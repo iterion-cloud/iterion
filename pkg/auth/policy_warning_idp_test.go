@@ -30,7 +30,12 @@ func TestMultiFactorConsumersPATWarning(t *testing.T) {
 				pod.SetStepUpObserver(func() (time.Time, time.Time, bool) { return at, at, true })
 				pod.SetDeploymentBindings(map[string]idpbind.Binding{"sso": configBinding(t, tc.live)})
 			}
-			if err := f.a.store.UpsertOIDCLink(t.Context(), identity.OIDCLink{UserID: f.owner.ID, Provider: "sso", ProviderUserID: "subject", CreatedAt: time.Unix(1, 0)}); err != nil {
+			// A link a session wrote, bound with no anchor: a row without
+			// provenance created after its account reads as an auto-link,
+			// whose mail anchor counts nowhere.
+			row := identity.OIDCLink{UserID: f.owner.ID, Provider: "sso", ProviderUserID: "subject", CreatedAt: time.Unix(1, 0)}
+			row.Provenance = row.BindLink(mfa.Credential{Version: 1, Anchors: mfa.Anchors{}}, f.now)
+			if err := f.a.store.UpsertOIDCLink(t.Context(), row); err != nil {
 				t.Fatal(err)
 			}
 			if _, _, err := f.a.facts(t.Context(), f.owner); err != nil {

@@ -538,6 +538,11 @@ func TestCredentialProfileReadsWhatDecides(t *testing.T) {
 			h.FirstSeen = h.FirstSeen.Add(-time.Hour)
 			a.IdPEvidence["L"] = h
 		},
+		"SigningKey": func(a *Account) {
+			h := a.IdPEvidence["L"]
+			h.Evidence.KeyID, h.Evidence.Alg, h.Evidence.JWKSURL, h.Evidence.ACR = "k2", "RS512", "https://idp.example/keys2", "urn:acr"
+			a.IdPEvidence["L"] = h
+		},
 		"Cursors": func(a *Account) {
 			lt := a.IdPTrust["L"]
 			lt.From, lt.ChangeSeq, lt.OnHistory, lt.Assessable = 9, 12, true, false
@@ -554,11 +559,21 @@ func TestCredentialProfileReadsWhatDecides(t *testing.T) {
 		"Flag":    func(a *Account) { lt := a.IdPTrust["L"]; lt.Flagged = false; a.IdPTrust["L"] = lt },
 		"Epoch":   func(a *Account) { lt := a.IdPTrust["L"]; lt.Epoch++; a.IdPTrust["L"] = lt },
 		"NoHint":  func(a *Account) { a.IdPEvidence = nil },
+		"Shape":   func(a *Account) { h := a.IdPEvidence["L"]; h.Evidence.AMRMalformed = true; a.IdPEvidence["L"] = h },
 	}
 	for name, f := range apart {
 		if got := edit(f); got == base {
 			t.Errorf("%s does not split the profile", name)
 		}
+	}
+	// A verified proof's evidence in its minted shape and out of it (a
+	// sub-millisecond mint clock, which prepare refuses) are two set keys.
+	ps := newProfiles(r, "")
+	minted := w.proof(true)
+	off := w.proof(true)
+	off.IdP.VerifiedAt = off.IdP.VerifiedAt.Add(time.Microsecond)
+	if ps.proof(minted) == ps.proof(off) {
+		t.Error("a verified proof's evidence out of its minted shape shares its set key")
 	}
 }
 
@@ -580,6 +595,21 @@ func TestProjectionAndCarriedEvidenceShape(t *testing.T) {
 		}
 		if p := (evaluation{Request: w.open(passwordProof())}).projected(w.link()); p.IdP != nil {
 			t.Fatalf("an invalid hint is projected: %+v", p.IdP)
+		}
+	})
+	t.Run("HintOfAnotherKeyLendsNothing", func(t *testing.T) {
+		for name, edit := range map[string]func(*IdPEvidence){
+			"Provider": func(ev *IdPEvidence) { ev.Provider = "q" },
+			"TrustKey": func(ev *IdPEvidence) { ev.TrustKey = OrgKey(idpOrg, "q") },
+		} {
+			w := newDeploymentWorld(t, true)
+			row := w.facts.Account.IdPEvidence["L"].Clone()
+			edit(&row.Evidence)
+			w.facts.Account.IdPEvidence = map[string]LinkEvidence{"L": row}
+			r := w.open(passwordProof())
+			if p := (evaluation{Request: r}).projected(w.link()); p.IdP != nil {
+				t.Fatalf("%s: a hint of another key is projected: %+v", name, p.IdP)
+			}
 		}
 	})
 	t.Run("PostClaimCarriesNoProjectedEvidence", func(t *testing.T) {

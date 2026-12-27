@@ -101,8 +101,9 @@ func (e evaluation) level(p Proof) Level {
 
 // projected is the proof a fresh answer of c would give: c's proof now,
 // and for a link an asserted time and the newest evidence of c the
-// request or the account's hint row holds at c's version (evidenceAfter;
-// a hint only in its minted shape), marked Projected. A projection never commits, and an evaluation refuses
+// request or the account's hint row holds at c's version and of c's
+// provider and trust key (evidenceAfter; a hint only in its minted shape),
+// marked Projected. A projection never commits, and an evaluation refuses
 // projected evidence outside one (Request.projection).
 func (e evaluation) projected(c Credential) Proof {
 	p := c.Proof(e.Now)
@@ -110,9 +111,13 @@ func (e evaluation) projected(c Credential) Proof {
 		return p
 	}
 	p.AssertedTime = true
+	// Only evidence of c's provider and trust key is lent: other evidence
+	// would make every trial of the answer refused (prepare) instead of
+	// judging it the plain link proof it is.
+	key := LinkKey(c.Provider, c.ProviderAnchor)
 	var newest *IdPEvidence
 	consider := func(ev *IdPEvidence) {
-		if ev != nil && (newest == nil || evidenceAfter(*ev, *newest)) {
+		if ev != nil && ev.Provider == c.Provider && ev.TrustKey == key && (newest == nil || evidenceAfter(*ev, *newest)) {
 			newest = ev
 		}
 	}

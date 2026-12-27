@@ -198,14 +198,16 @@ func proofValue(p Proof) string {
 	return fmt.Sprintf("%#v|%s", p, evidenceContent(ev))
 }
 
-// evidenceContent prints what a decision reads of an evidence: its
-// content and whether it is projected, never its watermark; "nil" when
-// absent.
+// evidenceContent prints what a decision reads of an evidence: the
+// fields the predicates and prepare read, its minted shape and whether it
+// is projected; never its watermark, key id, algorithm, JWKS location or
+// acr, which no decision reads. "nil" when absent.
 func evidenceContent(ev *IdPEvidence) string {
 	if ev == nil {
 		return "nil"
 	}
-	return fmt.Sprintf("%x|%t", contentKey(*ev), ev.Projected)
+	return fmt.Sprintf("%q|%q|%q|%q|%d|%q|%q|%q|%t|%t", ev.Provider, ev.TrustKey, ev.Issuer, ev.Binding, ev.Epoch,
+		ev.KeyUse, ev.KeyClasses, ev.AMR, ev.valid(), ev.Projected)
 }
 
 // proof is the profile of a proof: its credential's profile and what

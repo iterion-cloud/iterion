@@ -365,3 +365,137 @@ func TestTrustReplayBirthAndArming(t *testing.T) {
 		}
 	})
 }
+
+// twoProviderFacts: a trust change of provider q applies to q's links
+// only. The account holds link L to p and
+// link L2 to q, both flagged and multi-factor by their hints; q is voided
+// on day 1, read on day 2. It still meets aal2 through L, so no loss is
+// dated; q's state replayed onto L (the change applied to every link, or
+// the walk started from q's before state on every link) dates one.
+func twoProviderFacts(w replayWorld) (Facts, []TrustChange) {
+	q := OrgKey(idpOrg, "q")
+	entries := []TrustChange{change(1, false)}
+	entries[0].Sequence, entries[0].Key = 1, q
+	// q stands at another epoch than p: its states describe no evidence of p.
+	entries[0].Before.Epoch, entries[0].After.Epoch = idpEpoch+4, idpEpoch+4
+	f := w.facts(replayDay(2), true)
+	b := replayBinding()
+	l2 := Credential{ID: "L2", Version: 1, Method: KindLink, Level: AAL1, Provider: "q", ProviderAnchor: ProviderAnchor(idpOrg, "q"), Anchors: Anchors{ProviderAnchor(idpOrg, "q")}}
+	f.Account.Credentials = append(f.Account.Credentials, l2)
+	f.Account.Providers = append(f.Account.Providers, ProviderAnchor(idpOrg, "q"))
+	lt1 := f.Account.IdPTrust["L"]
+	lt1.Flagged, lt1.ChangeSeq = true, 0
+	lt2 := IdPTrust{Key: q, Issuer: b.Issuer, Binding: b.Digest(), Epoch: idpEpoch + 4, ChangeSeq: 1, Flagged: false, Assessable: true,
+		Family: FamilyEntra, RequiredAMR: [][]string{{"fido"}}}
+	f.Account.IdPTrust = map[string]IdPTrust{"L": lt1, "L2": lt2}
+	ev2 := testEvidence()
+	ev2.Provider, ev2.TrustKey, ev2.Binding, ev2.Epoch = "q", q, b.Digest(), idpEpoch+4
+	f.Account.IdPEvidence = map[string]LinkEvidence{"L": f.Account.IdPEvidence["L"], "L2": {Version: 1, Evidence: ev2, FirstSeen: ev2.VerifiedAt}}
+	return f, entries
+}
+
+// TestTrustReplayChangeAppliesToItsProvider: see twoProviderFacts.
+func TestTrustReplayChangeAppliesToItsProvider(t *testing.T) {
+	w := newReplayWorld()
+	f, entries := twoProviderFacts(w)
+	// Fixture: through L alone the account meets aal2 today; through L2 it
+	// did before q's void.
+	p := w.snap.at(f, Timeline{}, replayDay(2))
+	if got := p.inventoryFloor(f, w.x, replayDay(2), AAL2); got != AAL2 {
+		t.Fatalf("fixture: the account's floor is %q, want aal2 through L", got)
+	}
+	before := f
+	before.Account = before.Account.withIdPTrust(func(id string, lt IdPTrust) (IdPTrust, bool) {
+		if id == "L" {
+			lt.Flagged = false
+			return lt, true
+		}
+		return overlayTrust(lt, entries[0].Before), true
+	})
+	if got := p.inventoryFloor(before, w.x, replayDay(2), AAL2); got != AAL2 {
+		t.Fatalf("fixture: before its void, L2 alone floors the account at %q, want aal2", got)
+	}
+	var line Timeline
+	snap := w.snap
+	snap.Trust = entries
+	snap.Replay(&line, f, replayDay(2), replayDay0)
+	d := line.deadline(w.x.PolicyKey())
+	t.Logf("after the replay of q's void: cursor %d, deadline %+v", line.Through, *d)
+	if line.Through != 1 {
+		t.Fatalf("the cursor stops at %d, want 1", line.Through)
+	}
+	if !d.Since.IsZero() || !d.Due.IsZero() {
+		t.Fatalf("q's void dated a loss (%v) on an account that still meets aal2 through p's link", d.Since)
+	}
+}
+
+// TestTrustReplayAwardHoldsAMultiFactorLink: award judges with the
+// facts' step-up arming. The platform narrows its primaries to passwords with
+// a hold; the account met org X's aal2 through its multi-factor link alone,
+// so the rise holds the link at aal2 until the hold date.
+func TestTrustReplayAwardHoldsAMultiFactorLink(t *testing.T) {
+	w := newReplayWorld()
+	f := w.facts(replayDay(2), true)
+	before := w.snap.Current["platform"].Policy
+	after := before
+	after.Primaries = []Kind{KindPassword}
+	snap := w.snap
+	snap.Changes = []Revision{{Key: "platform", Scope: PlatformScope(), Revision: 2, Sequence: 1, At: replayDay(1), HoldUntil: replayDay(8),
+		Fields: []string{"primaries"}, Before: before, Policy: after}}
+	snap.Current = map[string]Revision{"platform": snap.Changes[0], w.x.PolicyKey(): w.snap.Current[w.x.PolicyKey()]}
+	var line Timeline
+	snap.Replay(&line, f, replayDay(2), replayDay0)
+	t.Logf("awards after the rise: %+v", line.Awards)
+	held := false
+	for _, a := range line.Awards {
+		if a.ID == "L" && a.Field == "primaries" && a.At == w.x.PolicyKey() && a.Minimum == AAL2 {
+			held = true
+		}
+	}
+	if !held {
+		t.Fatalf("the rise holds no award for the multi-factor link at aal2: %+v", line.Awards)
+	}
+	p := snap.at(f, line, replayDay(2))
+	if got := p.inventoryFloor(f, w.x, replayDay(2), AAL2); got != AAL2 {
+		t.Fatalf("inside the hold the account's floor is %q, want aal2 through its held link", got)
+	}
+}
+
+// TestTrustReplayExpiresHoldsBeforeATrustChange: the walk ends the holds
+// due before each trust change first. Org X refuses the account's
+// TOTP class but for a hold that ends on day 2; the link is multi-factor
+// until p's void on day 3. The hold's end takes nothing (the link still
+// stood), so only the void dates a loss: no deadline is due before a read.
+// Judged after the void, the hold's end would take aal2 and bind at once.
+func TestTrustReplayExpiresHoldsBeforeATrustChange(t *testing.T) {
+	w := newReplayWorld(change(3, false))
+	spec := requireRole("org:member", AAL2)
+	spec.Classes = []Class{SymmetricLegacy}
+	w.snap.Current[w.x.PolicyKey()] = Revision{Key: w.x.PolicyKey(), Scope: w.x, Policy: spec}
+	f := w.facts(replayDay(5), true)
+	totp := Credential{ID: "T", Version: 1, Method: KindTOTP, Class: Symmetric, Algorithm: SHA512, Transport: TransportPQ, Level: AAL2, Anchors: Anchors{}}
+	f.Account.Credentials = append(f.Account.Credentials, totp)
+	line := Timeline{Awards: []Award{{Field: "classes", Setter: w.x.PolicyKey(), At: w.x.PolicyKey(), ID: "T", Version: 1, Minimum: AAL2, Met: []Level{AAL2}, Until: replayDay(2)}}}
+	// Fixture: under the hold the TOTP meets aal2 at X, after it nothing but
+	// the link does.
+	held := w.snap.at(f, line, replayDay(1))
+	noLink := f
+	noLink.Account = noLink.Account.withIdPTrust(func(_ string, lt IdPTrust) (IdPTrust, bool) { lt.Flagged = false; return lt, true })
+	if got := held.inventoryFloor(noLink, w.x, replayDay(1), AAL2); got != AAL2 {
+		t.Fatalf("fixture: under its hold the TOTP floors the account at %q, want aal2", got)
+	}
+	if got := held.inventoryFloor(noLink, w.x, replayDay(2), AAL2); got == AAL2 {
+		t.Fatal("fixture: past its hold the TOTP still floors the account at aal2")
+	}
+	snap := w.snap
+	snap.Trust = w.entries
+	snap.Replay(&line, f, replayDay(5), replayDay0)
+	d := line.deadline(w.x.PolicyKey())
+	t.Logf("after the replay: since %v due %v lost %q, awards %d ended %d", d.Since, d.Due, d.Lost, len(line.Awards), len(line.Ended))
+	if !d.Since.Equal(replayDay(3)) {
+		t.Fatalf("the loss is dated %v, want the void's day 3", d.Since)
+	}
+	if !d.Due.IsZero() || d.Lost != "" {
+		t.Fatalf("the hold's end, judged after the void, binds a deadline at %v (lost %q): on day 2 the link still met aal2", d.Due, d.Lost)
+	}
+}
