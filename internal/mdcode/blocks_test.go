@@ -1203,6 +1203,46 @@ func TestTheLinesOfAPlainPage(t *testing.T) {
 	}
 }
 
+// TestAnHTMLBlocksLinesCarryItsType pins LineBlock.HTML: on each of an HTML
+// block's lines the type of the block, as the spec numbers them by their
+// start condition — one to six by their opener, seven a complete tag alone
+// on its line where no paragraph stands open —, and zero on every line that
+// is none's. A block of the first five types ends on the line its end
+// condition is met; one of the sixth or seventh on a blank line, and the
+// seventh opens none under a paragraph, where the sixth ends it. A line the
+// sanitizer's hold takes is held and carries none (#4774).
+func TestAnHTMLBlocksLinesCarryItsType(t *testing.T) {
+	t.Parallel()
+	types := func(page string) string {
+		lines, _ := ReadBlocks(page)
+		got := make([]string, len(lines))
+		for i, l := range lines {
+			got[i] = fmt.Sprint(l.HTML)
+		}
+		return strings.Join(got, " ")
+	}
+	for page, want := range map[string]string{
+		"<script>\nx\n</script>\n| a |\n":               "1 1 1 0 0",
+		"<!-- c -->\nx\n":                               "2 0 0",
+		"<?x\ny\n?>\nz\n":                               "3 3 3 0 0",
+		"<!DOCTYPE html>\n| a | b |\n| - | - |\n":       "4 0 0 0",
+		"<![CDATA[\nx\n]]>\ny\n":                        "5 5 5 0 0",
+		"<!--\nx\n| a | b |\n| - | - |\n":               "2 2 2 2 2",
+		"<details>\n<summary>s</summary>\n| a | b |\n":  "6 6 6 0",
+		"<div>\n\n<div>\nx\n</div>\n":                   "6 0 6 6 6 0",
+		"> <div>\n> | a |\n</div>\n":                    "6 6 6 0",
+		"<x>\n| a |\n\n<x>\ny\n":                        "7 7 0 7 7 0",
+		"p\n<x>\nq\n":                                   "0 0 0 0",
+		"p\n<details>\nq\n":                             "0 6 6 0",
+		"<div>\n<!-- x\n| a | b |\n| - | - |\n":         "6 0 0 0 0",
+		"| a | b |\n| - | - |\n\n    | c | d |\n```x\n": "0 0 0 0 0 0",
+	} {
+		if got := types(page); got != want {
+			t.Errorf("%q: the lines carry %q, want %q", page, got, want)
+		}
+	}
+}
+
 // TestTheRawInlineReaders pins the readers heldLines leans on: what of a text
 // container's lines the renderer emits as it stands — where a `-->` reaches
 // the page's rendering —, and what it escapes. Each line is one GitHub's

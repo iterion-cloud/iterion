@@ -3699,5 +3699,13 @@
 "Z16_Q_decl_para_lower": [],
 "Z16_Q_decl_AZ": [{"head": ["a", "b"], "rows": [["c", "d"]]}],
 "Z16_R_dropped_cell3": [],
-"Z16_FI_hex_tab": []
+"Z16_FI_hex_tab": [],
+"H52_then_table": [],
+"H52_blank_table": [{"head": ["a", "b"], "rows": [["c", ""]]}],
+"H52_closed_then_table": [],
+"H52_closed_blank_table": [{"head": ["a", "b"], "rows": [["c", ""]]}],
+"H52_after_rows": [{"head": ["a", "b"], "rows": [["c", ""]]}],
+"H52_table_then_then_table": [{"head": ["a", "b"], "rows": [["c", ""]]}],
+"H52_item_line": [],
+"H52_item_line_blank": [{"head": ["a", "b"], "rows": [["c", ""]]}]
 }

@@ -165,6 +165,11 @@ type LineBlock struct {
 	// Fenced says a code line's block is fenced; false, it is an indented
 	// code block.
 	Fenced bool
+	// HTML is the type of the HTML block the line is in, as the spec numbers
+	// them, one to seven; zero where the line is none's. Nothing of any type
+	// renders as markdown — a row among a block's lines is its text —, and a
+	// blank line ends the sixth and seventh alone.
+	HTML int
 }
 
 // Table is a table GitHub renders: the line of its header row, that of the
@@ -1287,7 +1292,7 @@ func (p *blockParser) addTextToContainer(container, lastMatched *block) {
 		o.Kind, o.Fenced, o.In, o.Text = KindCode, container.fenced, p.in(container), strings.TrimRight(p.rest(), "\n")
 		p.addLine(container)
 	case container.kind == bHTML:
-		o.Kind, o.In, o.Text = KindHTML, p.in(container), strings.TrimRight(p.rest(), "\n")
+		o.Kind, o.In, o.HTML, o.Text = KindHTML, p.in(container), container.htmlType, strings.TrimRight(p.rest(), "\n")
 		p.addLine(container)
 		if p.htmlBlockEnds(container) {
 			container = p.finalize(container)
