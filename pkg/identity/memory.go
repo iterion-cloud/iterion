@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 )
 
@@ -875,7 +877,11 @@ func (m *MemoryStore) upsertOrgMembershipRow(ctx context.Context, om OrgMembersh
 		return err
 	}
 	defer unlock()
-	m.orgMem[orgMemberKey(om.UserID, om.OrgID)] = om.snapshot()
+	key := orgMemberKey(om.UserID, om.OrgID)
+	if om.ID = m.orgMem[key].ID; om.ID == "" {
+		om.ID = uuid.NewString()
+	}
+	m.orgMem[key] = om.snapshot()
 	m.bumpGrant(om.UserID, true, om.OrgID)
 	return nil
 }
@@ -891,6 +897,12 @@ func (m *MemoryStore) GetOrgMembership(ctx context.Context, userID, orgID string
 		return OrgMembership{}, ErrNotFound
 	}
 	return om.snapshot(), nil
+}
+
+// IdentifyOrgMembership implements Store: every row of this store has its
+// identifier from the start.
+func (m *MemoryStore) IdentifyOrgMembership(ctx context.Context, userID, orgID string) (OrgMembership, error) {
+	return m.GetOrgMembership(ctx, userID, orgID)
 }
 
 func (m *MemoryStore) DeleteOrgMembership(ctx context.Context, userID, orgID string) error {

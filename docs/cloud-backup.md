@@ -477,6 +477,21 @@ finding, not a formality.
      'db.orgs.updateOne({_id: "<org id>", status: "pending_deletion"}, {$set: {status: "active"}, $unset: {purge_after: ""}})'
    ```
    When the live side cannot answer, see the last item of step 6 first.
+
+   Also before the pod starts, empty the Agora relay, whether or not Agora
+   is on ([ADR-194](adr/194-the-agora-relay-numbers-ciphertext-and-judges-nothing.md), §5):
+   ```sh
+   mongosh "${RESTORE_MONGO_URI}" --eval \
+     '["agora_logs", "agora_entries", "agora_key_packages", "agora_key_handouts", "agora_volumes"].forEach(c => db[c].deleteMany({}))'
+   ```
+   Kept, a log would give to new entries numbers that some devices already
+   hold for others, a key package would be handed out a second time, and an
+   access list would let back in the accounts removed since the backup. The
+   history of each channel is on its members' devices, and what one of them
+   had not read yet is lost. Members open a new channel, in a new log. An
+   administrator of the organisation posts the directory again from their own
+   device.
+
    Then verify:
    - `/readyz` returns 200.
    - `kubectl exec` into the server pod and `curl -sf
@@ -523,9 +538,10 @@ finding, not a formality.
      below.
    - **Rotations cannot be replayed**: the new value exists only live. On
      the restored side, revoke or delete the stale credential (personal
-     access token, webhook token, config-share token, secret, BYOK or LLM
-     key) so the operator or the tenant sets it again, and force a password
-     reset for every user whose password was changed or reset.
+     access token, Agora device token, webhook token, config-share token,
+     secret, BYOK or LLM key) so the operator or the tenant sets it again,
+     and force a password reset for every user whose password was changed or
+     reset.
    - **Organisation erasures.** An admin schedules an organisation's
      deletion (`purge_after` = now + `orgDeletionGrace`, 24 h, in
      `pkg/server/admin_orgs_routes.go`), and the org-purge sweeper
@@ -570,10 +586,15 @@ finding, not a formality.
      backup are lost with it, and nothing names what to replay. The
      restore then fails closed, before any route opens:
      - every bearer credential the restore brings back is cut: revoke all
-       sessions, personal access tokens, webhook and config-share tokens,
-       and force a password reset for every account; tenants rotate their
-       BYOK and LLM keys at the provider, since a key revoked there after
-       the backup is unknowable here;
+       sessions, personal access tokens, Agora devices, webhook and
+       config-share tokens, and force a password reset for every account;
+       tenants rotate their BYOK and LLM keys at the provider, since a key
+       revoked there after the backup is unknowable here. No route revokes
+       every Agora device at once:
+       ```sh
+       mongosh "${RESTORE_MONGO_URI}" --eval \
+         'db.agora_devices.updateMany({revoked_at: {$exists: false}}, {$set: {revoked_at: new Date()}}); db.agora_device_grants.deleteMany({})'
+       ```
      - no organisation is purged on the dump's word: before step 5, push
        the `purge_after` of every `pending_deletion` org of the dump past
        the boot (`db.orgs.updateMany({status: "pending_deletion"},

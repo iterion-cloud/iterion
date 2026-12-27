@@ -620,6 +620,13 @@ func (o Org) CanLaunch() bool {
 // team within it (see Membership). A user can be an org member with
 // zero team grants.
 type OrgMembership struct {
+	// ID tells this membership from another one the same account had, or will
+	// have, in the org. The store draws it at random when it creates the row
+	// and keeps it through every later write, whatever the writer passes: an
+	// access that names it ends with the membership, and a return does not
+	// revive it. Read it through Store.IdentifyOrgMembership, which gives one
+	// to a row that has none.
+	ID         string           `bson:"membership_id,omitempty" json:"-"`
 	Provenance *GrantProvenance `bson:"provenance,omitempty" json:"-"`
 	UserID     string           `bson:"user_id" json:"user_id"`
 	OrgID      string           `bson:"org_id" json:"org_id"`
