@@ -35,6 +35,10 @@ type StepContinuation struct{ Prompt StepUpPrompt }
 func (*StepContinuation) Error() string { return ErrStepUp.Error() }
 func (*StepContinuation) Unwrap() error { return ErrStepUp }
 
+// stepPrompt describes the step-up r owes. An enrolled account owes a held
+// factor ("held"), which a multi-factor sign-in through a trusted identity
+// provider also proves (ADR-191 §2 Rule 8); an unenrolled one a primary
+// credential.
 func stepPrompt(r mfa.Request) StepUpPrompt {
 	out := StepUpPrompt{Scope: r.Scope, Category: r.Category, Minimum: r.Policy.Minimum,
 		ProofKind: "primary", MaximumAgeSeconds: int64(r.StepUpAge() / time.Second)}
@@ -106,7 +110,8 @@ func (s *Service) IssueStepUp(ctx context.Context, id Identity, action mfa.Actio
 			if err != nil || len(candidates) == 0 {
 				return err
 			}
-			prompt, err := s.records.factors.Challenge(tx, b, candidates)
+			// A step flow admits its links whatever alone says.
+			prompt, err := s.records.factors.Challenge(tx, b, candidates, nil)
 			if err != nil {
 				return err
 			}

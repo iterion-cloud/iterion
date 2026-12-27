@@ -19,6 +19,15 @@ func DeploymentKey(slug string) ProviderKey { return ProviderKey("platform:" + s
 // OrgKey is the key of an org's provider, the same string as its anchor.
 func OrgKey(orgID, slug string) ProviderKey { return ProviderKey(ProviderAnchor(orgID, slug)) }
 
+// LinkKey is the trust key of a link to provider: its org anchor for an
+// org provider, the deployment key otherwise.
+func LinkKey(provider, anchor string) ProviderKey {
+	if anchor != "" {
+		return ProviderKey(anchor)
+	}
+	return DeploymentKey(provider)
+}
+
 // Parse splits k. deployment reports a platform key; ok is false for a key
 // of neither form, an unknown anchor included.
 func (k ProviderKey) Parse() (orgID, slug string, deployment, ok bool) {

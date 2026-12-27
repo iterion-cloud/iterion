@@ -143,6 +143,10 @@ type Facts struct {
 	Account     Account
 	Memberships []Membership
 	Admin       bool
+	// StepUpArmed is the step-up arming read once with these facts: the
+	// gate, the floors and the replay judge a link's multi-factor proof on
+	// this one observation.
+	StepUpArmed bool
 }
 
 func (f Facts) scopes() []Scope {
@@ -225,7 +229,8 @@ func (s Snapshot) loweredFailure(t *Timeline, r Revision) bool {
 
 func (s Snapshot) at(f Facts, t Timeline, now time.Time) Policy {
 	top := s.Effective(PlatformScope())
-	p := Policy{local: map[Scope]PolicySpec{}, Platform: top.Acceptance(), broken: top.Broken, Levels: map[Scope]Acceptance{}, awards: t.Awards}
+	p := Policy{local: map[Scope]PolicySpec{}, Platform: top.Acceptance(), broken: top.Broken, Levels: map[Scope]Acceptance{}, awards: t.Awards,
+		reopened: s.Current[PlatformScope().PolicyKey()].Policy.ProviderClasses}
 	for _, scope := range f.scopes() {
 		p.local[scope] = layerSpec(scope, s.Current[scope.PolicyKey()].Policy)
 		if scope.Kind != ScopePlatform {
@@ -240,7 +245,7 @@ func (s Snapshot) at(f Facts, t Timeline, now time.Time) Policy {
 // setter's requirement in force: below it only held factors count, so the
 // mailbox never floors a requirement it does not meet in full (Rule 9).
 func (p Policy) inventoryFloor(f Facts, scope Scope, now time.Time, required Level) Level {
-	e := evaluation{Request: Request{Account: f.Account, Policy: p, Now: now}, gate: compiled, memo: &memo{}}
+	e := evaluation{Request: Request{Account: f.Account, Policy: p, Now: now, StepUpArmed: f.StepUpArmed}, gate: compiled, memo: &memo{}}
 	for _, min := range []Level{PhishingResistant, AAL2, AAL1} {
 		if len(e.floorOffers(Requirement{Scope: scope, Minimum: min}, required)) != 0 {
 			return min

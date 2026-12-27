@@ -98,6 +98,7 @@ func (s *search) completes(r Request, proofs []Proof) bool {
 	}
 	trial := r
 	trial.Verified = proofs
+	trial.projection = true
 	done := completes(trial, s.gate.judge(trial, true))
 	s.done[key] = done
 	return done
@@ -121,7 +122,8 @@ func (s *search) evaluate(r Request) Decision {
 // acceptance, its anchors, provider and caps for trust and narrowing, its
 // flags for standing and holds, its version against a proof) and every
 // relation of the ID with the rest of the request: the awards (holds) and
-// the carried proofs that name it, and the IDs an offer compares
+// the carried proofs that name it, the link's provider trust and hint
+// (Account.IdPTrust, Account.IdPEvidence), and the IDs an offer compares
 // (the password, the mailbox, the ticket's primary).
 type profiles struct {
 	account Account
@@ -157,13 +159,17 @@ func (ps profiles) find(id string) (Credential, bool) {
 }
 
 // credentialProfile is c's profile in r; awards are the holds of r's
-// policy naming c's ID.
+// policy naming c's ID. The link's provider trust and its hint are read by
+// value: a pointer printed by address would split one profile in two.
 func credentialProfile(r Request, c Credential, primary string, awards []Award) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d|%q|%q|%q|%q|%q|%#v|%q|%q|%#v|%#v|%t|%t|%t|%t",
 		c.Version, c.Method, c.Class, c.Algorithm, c.Transport, c.Level, c.Anchors, c.Provider, c.ProviderAnchor,
 		c.AccountCap, c.StandsFor, c.Designated, c.SessionWritten, c.Unproven, c.Unusable)
 	fmt.Fprintf(&b, "|%t|%t|%t", c.ID == "password", c.ID == MailboxID, c.ID == primary)
+	trust, trusted := r.Account.IdPTrust[c.ID]
+	hint, hinted := r.Account.IdPEvidence[c.ID]
+	fmt.Fprintf(&b, "|%t:%#v|%t:%s", trusted, trust, hinted, hintProfile(hint))
 	var held []string
 	for _, a := range awards {
 		a.ID = ""
@@ -174,10 +180,30 @@ func credentialProfile(r Request, c Credential, primary string, awards []Award) 
 	for i, p := range r.Carried.Proofs {
 		if p.FactorID == c.ID {
 			p.FactorID = ""
-			fmt.Fprintf(&b, "|%d:%#v", i, p)
+			fmt.Fprintf(&b, "|%d:%s", i, proofValue(p))
 		}
 	}
 	return b.String()
+}
+
+// proofValue prints a proof with its evidence by value.
+func proofValue(p Proof) string {
+	ev := p.IdP
+	p.IdP = nil
+	return fmt.Sprintf("%#v|%s", p, evidenceValue(ev))
+}
+
+// evidenceValue prints an evidence by value, or "nil".
+func evidenceValue(ev *IdPEvidence) string {
+	if ev == nil {
+		return "nil"
+	}
+	return fmt.Sprintf("%#v", *ev)
+}
+
+// hintProfile prints a hint row by value.
+func hintProfile(h LinkEvidence) string {
+	return fmt.Sprintf("%d|%s|%#v", h.Version, evidenceValue(&h.Evidence), h.FirstSeen)
 }
 
 // proof is the profile of a proof: its credential's profile and what
@@ -187,10 +213,10 @@ func (ps profiles) proof(p Proof) string {
 	c, ok := ps.find(p.FactorID)
 	if !ok {
 		p.FactorID = ""
-		return fmt.Sprintf("unknown|%#v", p)
+		return "unknown|" + proofValue(p)
 	}
-	return fmt.Sprintf("%s|%d|%t|%t|%t", ps.byID[c.ID], p.At.UnixNano(), p.AssertedTime, p.Replaced,
-		c.Version == p.FactorVersion && c.Method == p.Method && p.Anchors.Equal(c.Anchors))
+	return fmt.Sprintf("%s|%d|%t|%t|%t|%s", ps.byID[c.ID], p.At.UnixNano(), p.AssertedTime, p.Replaced,
+		c.Version == p.FactorVersion && c.Method == p.Method && p.Anchors.Equal(c.Anchors), evidenceValue(p.IdP))
 }
 
 // set is the canonical key of a set of proofs: the sorted profiles of its

@@ -116,6 +116,12 @@ func (p PolicySpec) ValidateEdit(scope Scope, parent, held PolicySpec) error {
 	if !scope.Valid() || scope.PolicyKey() == "" {
 		return fmt.Errorf("invalid policy scope")
 	}
+	if p.ProviderClasses != nil {
+		// Reopening a provider's signature classes needs its own
+		// authorization and an observed binding, which no edit path checks
+		// yet: a document naming one is refused at every level.
+		return fmt.Errorf("provider_classes_unsupported")
+	}
 	platform := scope.Kind == ScopePlatform
 	if !platform && (p.GraceSeconds != nil || p.FloorSeconds != nil || p.Mode != "" || p.Primaries != nil || p.Broken != nil) {
 		return fmt.Errorf("platform field at tenant level")
@@ -350,5 +356,6 @@ func (p PolicySpec) AdminFeasible() bool {
 func (p PolicySpec) Clone() PolicySpec {
 	p.Categories = maps.Clone(p.Categories)
 	p.Roles = maps.Clone(p.Roles)
+	p.ProviderClasses = cloneReopens(p.ProviderClasses)
 	return p
 }

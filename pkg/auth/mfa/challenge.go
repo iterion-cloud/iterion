@@ -117,37 +117,64 @@ func (b Binding) clone() Binding {
 		step := *b.Step
 		step.Action = step.Action.Clone()
 		if step.First != nil {
-			first := step.First.Clone()
-			first.At = first.At.UTC().Truncate(time.Millisecond)
-			first.Anchors = Union(first.Anchors)
+			first := storedProof(*step.First)
 			step.First = &first
 		}
 		step.AccessExpires = step.AccessExpires.UTC().Truncate(time.Millisecond)
 		b.Step = &step
 	}
 	if b.Password != nil {
-		proof := b.Password.Clone()
-		proof.At = proof.At.UTC().Truncate(time.Millisecond)
-		proof.Anchors = Union(proof.Anchors)
+		proof := storedProof(*b.Password)
 		b.Password = &proof
 	}
 	if b.Answers != nil {
 		answers := make([]Proof, len(b.Answers))
 		for i, p := range b.Answers {
-			answers[i] = p.Clone()
-			answers[i].At = answers[i].At.UTC().Truncate(time.Millisecond)
-			answers[i].Anchors = Union(answers[i].Anchors)
+			answers[i] = storedProof(p)
 		}
 		b.Answers = answers
 	}
-	b.Primary = b.Primary.Clone()
-	b.Primary.At = b.Primary.At.UTC().Truncate(time.Millisecond)
-	b.Primary.Anchors = Union(b.Primary.Anchors)
+	b.Primary = storedProof(b.Primary)
 	return b
+}
+
+// storedProof is a deep copy of p in the form a store round trip gives:
+// its times UTC and millisecond-truncated, its anchors canonical.
+func storedProof(p Proof) Proof {
+	p = p.Clone()
+	p.At = p.At.UTC().Truncate(time.Millisecond)
+	p.Anchors = Union(p.Anchors)
+	if p.IdP != nil {
+		p.IdP.VerifiedAt = p.IdP.VerifiedAt.UTC().Truncate(time.Millisecond)
+	}
+	return p
+}
+
+// proofs lists every proof the binding holds.
+func (b Binding) proofs() []Proof {
+	out := []Proof{b.Primary}
+	if b.Password != nil {
+		out = append(out, *b.Password)
+	}
+	if b.Step != nil && b.Step.First != nil {
+		out = append(out, *b.Step.First)
+	}
+	return append(out, b.Answers...)
+}
+
+// projected reports a binding that holds projected evidence: a trial of
+// the offer searches builds one (With), and no ticket is ever issued on it.
+func (b Binding) projected() bool {
+	return slices.ContainsFunc(b.proofs(), func(p Proof) bool { return p.IdP != nil && p.IdP.Projected })
 }
 func (b Binding) equal(current Binding) bool { return reflect.DeepEqual(b.clone(), current.clone()) }
 func (b Binding) valid() bool {
 	if b.UserID == "" || b.Root == "" || b.Generation < 0 || !b.Scope.Valid() || !b.Primary.Method.primary() {
+		return false
+	}
+	// Evidence rides only on a link proof, in its minted shape: a sign-in's
+	// primary or link answer, a step-up's first answer.
+	if slices.ContainsFunc(b.proofs(), func(p Proof) bool { return p.IdP != nil && (p.Method != KindLink || !p.IdP.valid()) }) {
 		return false
 	}
 	if b.Primary.Method != KindStandIn && (b.Primary.FactorID == "" || b.Primary.At.IsZero()) {
@@ -190,7 +217,18 @@ func (b Binding) valid() bool {
 }
 func sameProof(got, want Proof) bool {
 	return got.FactorID == want.FactorID && got.FactorVersion == want.FactorVersion && got.Method == want.Method &&
-		got.AssertedTime == want.AssertedTime && got.At.UTC().Truncate(time.Millisecond).Equal(want.At.UTC().Truncate(time.Millisecond))
+		got.AssertedTime == want.AssertedTime && got.At.UTC().Truncate(time.Millisecond).Equal(want.At.UTC().Truncate(time.Millisecond)) &&
+		sameEvidence(got.IdP, want.IdP)
+}
+
+// sameEvidence compares two proofs' evidence by value: both absent, or the
+// same content verified at the same millisecond, projected alike.
+func sameEvidence(got, want *IdPEvidence) bool {
+	if got == nil || want == nil {
+		return got == want
+	}
+	return SameEvidenceContent(*got, *want) && got.Projected == want.Projected &&
+		got.VerifiedAt.UTC().Truncate(time.Millisecond).Equal(want.VerifiedAt.UTC().Truncate(time.Millisecond))
 }
 func (b Binding) authorized(v Verdict) bool {
 	if !b.valid() || !v.ValidFor(b.UserID, b.Root, b.Use, b.Scope) || !v.ValidGeneration(b.Generation) || v.Category() != b.Category || v.Act() != b.Act {
@@ -270,6 +308,10 @@ type Choice struct {
 	ID      string `bson:"id" json:"id"`
 	Kind    Kind   `bson:"kind" json:"kind"`
 	Version int64  `bson:"version" json:"-"`
+	// Alone marks an opening link the issuing evaluation offered alone
+	// (Decision.Alone): its reader admits it beside a primary that carries
+	// no mail (opensLink). Only issue writes it.
+	Alone bool `bson:"alone,omitempty" json:"-"`
 }
 type Prompt struct {
 	Ticket    string    `json:"ticket" bson:"-"`
@@ -306,26 +348,33 @@ func ChallengeID(ticket string) string {
 	return id
 }
 
-// Challenge offers only candidates the gate selected. Issuance goes through
-// the same standing transaction as an enrollment start, preventing creation
-// after an erasure. No credential has been issued at this point.
-func (s *Service) Challenge(ctx context.Context, b Binding, candidates []Credential) (Prompt, error) {
-	return s.issue(ctx, b, candidates, time.Time{})
+// Challenge offers only candidates the gate selected; alone lists the links
+// among them the issuing evaluation offered alone (Decision.Alone, through
+// AnswerableAlone), which a sign-in's ticket opens beside a primary that
+// carries no mail. Issuance goes through the same standing transaction as
+// an enrollment start, preventing creation after an erasure. No credential
+// has been issued at this point.
+func (s *Service) Challenge(ctx context.Context, b Binding, candidates []Credential, alone []string) (Prompt, error) {
+	return s.issue(ctx, b, candidates, alone, time.Time{})
 }
 
-func (s *Service) issue(ctx context.Context, b Binding, candidates []Credential, deadline time.Time) (Prompt, error) {
+func (s *Service) issue(ctx context.Context, b Binding, candidates []Credential, alone []string, deadline time.Time) (Prompt, error) {
 	if err := inAct(ctx); err != nil {
 		return Prompt{}, err
 	}
-	if !b.valid() {
+	if !b.valid() || b.projected() {
 		return Prompt{}, ErrExpiredChallenge
 	}
 	var result Prompt
 	visited(len(candidates))
 	for _, c := range candidates {
-		prompt, ok := s.offer(b, c)
+		lone := slices.Contains(alone, c.ID)
+		prompt, ok := s.offer(b, c, lone)
 		if !ok {
 			continue
+		}
+		if c.Method == KindLink && !b.stepAnswer() {
+			prompt.Factors[0].Alone = lone
 		}
 		result.Factors = append(result.Factors, prompt.Factors...)
 		if !slices.Contains(result.Methods, c.Method) {
@@ -355,8 +404,9 @@ func (s *Service) issue(ctx context.Context, b Binding, candidates []Credential,
 }
 
 // offer is the choice a ticket bound to b lists for the candidate c, or
-// false where b cannot ask c.
-func (s *Service) offer(b Binding, c Credential) (Prompt, bool) {
+// false where b cannot ask c; alone marks a link the evaluation offered
+// alone.
+func (s *Service) offer(b Binding, c Credential, alone bool) (Prompt, bool) {
 	request := ChallengeRequest{Binding: b, Credential: c}
 	var prompt Prompt
 	var err error
@@ -364,12 +414,20 @@ func (s *Service) offer(b Binding, c Credential) (Prompt, bool) {
 		prompt, err = method.Challenge(request)
 	} else if c.Method == KindPassword && c.ID == "password" && (b.stepAnswer() || b.Use == Open && b.Primary.Method == KindLink && b.Password == nil) {
 		prompt, err = request.prompt(KindPassword)
-	} else if c.Method == KindLink && c.Provider != "" && (b.stepAnswer() || b.Use == Open && b.Primary.Anchors.Contains(Mail) && c.ID != b.Primary.FactorID) {
+	} else if c.Method == KindLink && c.Provider != "" && (b.stepAnswer() || b.opensLink(c.ID, alone)) {
 		prompt, err = request.prompt(KindLink)
 	} else {
 		return Prompt{}, false
 	}
 	return prompt, err == nil
+}
+
+// opensLink is the one opening-link predicate: a sign-in's ticket asks the
+// link id, other than its primary, beside a primary that carries the mail
+// anchor (Rule 11, a fresh proof beside the mailbox), or alone where the
+// issuing evaluation offered it so (a multi-factor link, Rule 8).
+func (b Binding) opensLink(id string, alone bool) bool {
+	return b.Use == Open && id != b.Primary.FactorID && (b.Primary.Anchors.Contains(Mail) || alone)
 }
 
 // Answerable lists the candidates the evaluator asks of a ticket bound to b
@@ -392,30 +450,39 @@ func (s *Service) offer(b Binding, c Credential) (Prompt, bool) {
 // credentials (one profile) are judged once, and a continuation stops at
 // the first answer it accepts.
 func (s *Service) Answerable(b Binding, r Request) ([]string, bool) {
+	ids, _, asks := s.AnswerableAlone(b, r)
+	return ids, asks
+}
+
+// AnswerableAlone is Answerable with, among the answers accepted, the
+// links its evaluation offered alone (Decision.Alone): the alone list a
+// sign-in's Challenge takes, from the same evaluation as its answers.
+func (s *Service) AnswerableAlone(b Binding, r Request) ([]string, []string, bool) {
 	r.Verified = b.Verified()
 	return s.answerable(b, r, newSearch(compiled, r, b.Primary.FactorID), false)
 }
 
 // answerable lists the answers a ticket bound to b accepts, through the
-// search sr; first stops it at the first one, for a continuation whose
-// caller asks only whether it accepts any.
-func (s *Service) answerable(b Binding, r Request, sr *search, first bool) ([]string, bool) {
+// search sr, and apart those offered alone; first stops it at the first
+// one, for a continuation whose caller asks only whether it accepts any.
+func (s *Service) answerable(b Binding, r Request, sr *search, first bool) ([]string, []string, bool) {
 	r.Verified = b.Verified()
 	d := sr.evaluate(r)
 	if d.Outcome != asked(r.Use) {
-		return nil, false
+		return nil, nil, false
 	}
-	var ids []string
+	e := evaluation{Request: r, gate: sr.gate}
+	var ids, alone []string
 	for _, id := range d.Candidates {
 		c, ok := sr.profiles.find(id)
 		if !ok {
 			continue
 		}
-		if _, ok := s.offer(b, c); !ok {
+		lone := slices.Contains(d.Alone, id)
+		if _, ok := s.offer(b, c, lone); !ok {
 			continue
 		}
-		p := c.Proof(r.Now)
-		p.AssertedTime = c.Method == KindLink
+		p := e.projected(c)
 		trial := append(b.Verified(), p)
 		if !sr.completes(r, trial) {
 			if len(trial) >= sr.limit {
@@ -429,7 +496,11 @@ func (s *Service) answerable(b Binding, r Request, sr *search, first bool) ([]st
 			more, seen := sr.open[key]
 			if !seen {
 				sr.open[key] = false // a continuation never re-enters its own set
-				ids, _ := s.answerable(next, r, sr, true)
+				// The continuation verifies a projected proof: its
+				// evaluation is a trial.
+				trialRequest := r
+				trialRequest.projection = true
+				ids, _, _ := s.answerable(next, trialRequest, sr, true)
 				more = len(ids) > 0
 				sr.open[key] = more
 			}
@@ -438,11 +509,14 @@ func (s *Service) answerable(b Binding, r Request, sr *search, first bool) ([]st
 			}
 		}
 		ids = append(ids, id)
+		if lone {
+			alone = append(alone, id)
+		}
 		if first {
 			break
 		}
 	}
-	return ids, true
+	return ids, alone, true
 }
 
 // asked is the outcome by which the evaluator asks for another answer.
@@ -555,10 +629,15 @@ func (s *Service) linkChoice(ctx context.Context, id, factorID string, attempt, 
 	if err != nil {
 		return flow{}, Choice{}, err
 	}
-	if !f.Binding.valid() || step != f.Binding.stepAnswer() || !step && (f.Binding.Use != Open || !f.Binding.Primary.Anchors.Contains(Mail)) {
+	if !f.Binding.valid() || step != f.Binding.stepAnswer() || !step && f.Binding.Use != Open {
 		return flow{}, Choice{}, ErrExpiredChallenge
 	}
 	choice, err := f.choice(KindLink, factorID)
+	if !step && !f.Binding.opensLink(choice.ID, choice.Alone) {
+		// A failed lookup's zero choice opens nothing beside a primary that
+		// carries no mail.
+		return flow{}, Choice{}, ErrExpiredChallenge
+	}
 	return f, choice, err
 }
 
@@ -697,7 +776,9 @@ func (p *PreparedVerification) Continue(ctx context.Context, current Binding, r 
 	if current.Use != Open || current.Step != nil || !ok || !p.f.Binding.equal(current) {
 		return Prompt{}, ErrExpiredChallenge
 	}
-	ids, _ := p.service.Answerable(next, r)
+	// The continuation offers its own evaluation's alone links, never the
+	// first challenge's.
+	ids, alone, _ := p.service.AnswerableAlone(next, r)
 	var candidates []Credential
 	visited(len(r.Account.Credentials))
 	for _, c := range r.Account.Credentials {
@@ -708,7 +789,7 @@ func (p *PreparedVerification) Continue(ctx context.Context, current Binding, r 
 	if err := p.spend(ctx, current); err != nil {
 		return Prompt{}, err
 	}
-	return p.service.issue(ctx, next, candidates, p.f.ExpiresAt)
+	return p.service.issue(ctx, next, candidates, alone, p.f.ExpiresAt)
 }
 
 // ContinueStep replaces a step-up challenge in the caller's transaction
@@ -733,7 +814,8 @@ func (p *PreparedVerification) ContinueStep(ctx context.Context, current Binding
 	if err := p.spend(ctx, current); err != nil {
 		return Prompt{}, err
 	}
-	return p.service.issue(ctx, next, candidates, p.f.ExpiresAt)
+	// A step flow admits its links whatever alone says.
+	return p.service.issue(ctx, next, candidates, nil, p.f.ExpiresAt)
 }
 
 // Commit requires a fresh verdict containing the verified answer, not a

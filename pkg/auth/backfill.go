@@ -23,6 +23,7 @@ const patCollection = "personal_access_tokens"
 // For memory stores all participants use the same transaction coordinator.
 type Backfill struct {
 	writers      writerEpoch
+	trust        trustView
 	eager        bool
 	DB           *mongo.Database
 	Sessions     ProofStore
@@ -173,6 +174,7 @@ func (b Backfill) apply(ctx context.Context, store identity.Store, id string, cl
 
 type accountPlan struct {
 	writers writerEpoch
+	trust   trustView
 	user    identity.User
 	account mfa.Account
 	writes  []func(context.Context) error
@@ -188,7 +190,7 @@ func (b Backfill) plan(ctx context.Context, store identity.Store, id string, cla
 	if err != nil {
 		return nil, err
 	}
-	p := &accountPlan{user: user, writers: b.writers}
+	p := &accountPlan{user: user, writers: b.writers, trust: b.trust}
 	if user.Status == identity.UserStatusErased {
 		return p, nil
 	}

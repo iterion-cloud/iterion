@@ -67,7 +67,7 @@ func (m *mailCeremony) issueFor(t *testing.T, b Binding) Prompt {
 	var prompt Prompt
 	err := m.runner.Run(t.Context(), func(ctx context.Context) error {
 		var err error
-		prompt, err = m.service.Challenge(ctx, b, []Credential{mailboxCredential(m.box.Version)})
+		prompt, err = m.service.Challenge(ctx, b, []Credential{mailboxCredential(m.box.Version)}, nil)
 		return err
 	})
 	if err != nil {
@@ -450,7 +450,7 @@ func runMailedCodeStore(t *testing.T, store, other Store, runner credentialtx.Ru
 		var prompt Prompt
 		if err := m.runner.Run(t.Context(), func(ctx context.Context) error {
 			var err error
-			prompt, err = m.service.Challenge(ctx, m.b, factors)
+			prompt, err = m.service.Challenge(ctx, m.b, factors, nil)
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -463,7 +463,7 @@ func runMailedCodeStore(t *testing.T, store, other Store, runner credentialtx.Ru
 		step.Use, step.Scope, step.Category = StepUp, AccountScope(), AccountSecurity
 		step.Step = &StepBinding{Action: Action{Operation: "op", Target: m.b.UserID, Scope: AccountScope(), Use: StepUp, Category: AccountSecurity}, MaximumAge: time.Minute, AccessExpires: m.now.Add(time.Hour)}
 		if err := m.runner.Run(t.Context(), func(ctx context.Context) error {
-			_, err := m.service.Challenge(ctx, step, []Credential{mailboxCredential(m.box.Version)})
+			_, err := m.service.Challenge(ctx, step, []Credential{mailboxCredential(m.box.Version)}, nil)
 			return err
 		}); !errors.Is(err, ErrFactorChanged) {
 			t.Fatalf("a category step-up offered the mailbox: %v", err)

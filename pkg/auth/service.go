@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/iterion-cloud/iterion/pkg/auth/idpbind"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/identity"
@@ -157,10 +158,13 @@ type Service struct {
 	idpTrustObserver       atomic.Pointer[enforcementObserver]
 	// trustAudit audits a trust observer's write in its transaction
 	// (SetTrustAudit).
-	trustAudit     atomic.Pointer[TrustAudit]
-	removalCounter func(string)
-	store          identity.Store
-	sessions       SessionStore
+	trustAudit atomic.Pointer[TrustAudit]
+	// deploymentBindings holds each deployment connector's configured
+	// binding, by slug (SetDeploymentBindings).
+	deploymentBindings atomic.Pointer[map[string]idpbind.Binding]
+	removalCounter     func(string)
+	store              identity.Store
+	sessions           SessionStore
 	// patState reads a personal access token's row for CheckDerivation and
 	// CheckStanding (SetPATState).
 	patState   PATState

@@ -121,7 +121,7 @@ func (s *search) candidates(r Request) []string {
 				continue
 			}
 			explored[s.profiles.byID[c.ID]] = true
-			next := append(slices.Clone(proofs), c.Proof(r.Now))
+			next := append(slices.Clone(proofs), e.projected(c))
 			if project(next...) {
 				if !project(slices.DeleteFunc(slices.Clone(next), func(p Proof) bool { return p.FactorID == need })...) {
 					s.reached[key] = true
@@ -145,8 +145,7 @@ func (s *search) candidates(r Request) []string {
 		if !allowed(c) || len(r.Verified) > 0 && c.Method.primary() {
 			continue
 		}
-		proof := c.Proof(r.Now)
-		proof.AssertedTime = c.Method == KindLink
+		proof := e.projected(c)
 		if len(r.Verified) == 0 && project(proof) {
 			choices = append(choices, c.ID)
 			// When no binding applies, a factor that works alone needs no

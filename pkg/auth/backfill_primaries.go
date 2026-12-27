@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"time"
 
@@ -108,6 +109,13 @@ func (p *accountPlan) resolvePrimaries(ctx context.Context, store identity.Store
 	}
 	// A vanished row with a live manifest entry has no evidence of an
 	// authorized removal. Keep its cap, never re-create the credential.
+	if facts.source != nil {
+		trust, err := p.linkTrust(ctx, facts.source.Trust(), a, record.Links)
+		if err != nil {
+			return nil, err
+		}
+		a.IdPTrust = trust
+	}
 	for _, entry := range slices.Clone(record.Links) {
 		if slices.ContainsFunc(links, func(row identity.OIDCLink) bool {
 			return row.Provider == entry.Provider && row.ProviderUserID == entry.Subject
@@ -143,9 +151,82 @@ func (p *accountPlan) resolvePrimaries(ctx context.Context, store identity.Store
 	return record, nil
 }
 
-func providerKey(provider, anchor string) mfa.ProviderKey {
-	if anchor != "" {
-		return mfa.ProviderKey(anchor)
+func providerKey(provider, anchor string) mfa.ProviderKey { return mfa.LinkKey(provider, anchor) }
+
+// trustView is what an account's IdPTrust is assessed with: the providers'
+// live configuration (Service.liveConfig) and whether records are armed. A
+// nil live reads no configuration, so nothing assesses On.
+type trustView struct {
+	live  func(context.Context, mfa.ProviderKey) (mfa.Live, error)
+	armed bool
+}
+
+// linkTrust builds a fresh IdPTrust map for the account's manifest links,
+// the gone ones included (a vanished row whose entry the manifest still
+// lists): for each, the provider's trust record read now, assessed against
+// the provider's live configuration, and the entry's birth cursor. A gone
+// link has no credential, so only its OnHistory is ever read.
+func (p *accountPlan) linkTrust(ctx context.Context, store mfa.TrustStore, a mfa.Account, entries []identity.LinkEntry) (map[string]mfa.IdPTrust, error) {
+	var out map[string]mfa.IdPTrust
+	add := func(id string, key mfa.ProviderKey, from int64) error {
+		if _, ok := out[id]; ok {
+			return nil
+		}
+		t, err := p.idpTrust(ctx, store, key, from)
+		if err != nil {
+			return err
+		}
+		if out == nil {
+			out = map[string]mfa.IdPTrust{}
+		}
+		out[id] = t
+		return nil
 	}
-	return mfa.DeploymentKey(provider)
+	for _, c := range a.Credentials {
+		if c.Method != mfa.KindLink || c.Provider == "" {
+			continue
+		}
+		var from int64
+		for _, e := range entries {
+			if identity.LinkCredentialID(e.Provider, e.Subject) == c.ID {
+				from = e.TrustFrom
+				break
+			}
+		}
+		if err := add(c.ID, providerKey(c.Provider, c.ProviderAnchor), from); err != nil {
+			return nil, err
+		}
+	}
+	for _, e := range entries {
+		if err := add(identity.LinkCredentialID(e.Provider, e.Subject), providerKey(e.Provider, e.Anchor), e.TrustFrom); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// idpTrust is one provider's trust as this read sees it. Flagged is the
+// single trust predicate's On, read against the live configuration and
+// the writers this binary knows; OnHistory holds on a record actually read
+// that was ever enabled or voided.
+func (p *accountPlan) idpTrust(ctx context.Context, store mfa.TrustStore, key mfa.ProviderKey, from int64) (mfa.IdPTrust, error) {
+	rec, err := store.Get(ctx, key)
+	if err != nil {
+		return mfa.IdPTrust{}, fmt.Errorf("auth: read the trust record of %s: %w", key, err)
+	}
+	var live mfa.Live
+	if p.trust.live != nil {
+		if live, err = p.trust.live(ctx, key); err != nil {
+			return mfa.IdPTrust{}, err
+		}
+	}
+	return mfa.IdPTrust{
+		Key: key, Issuer: rec.Binding.Issuer, Binding: rec.Binding.Digest(), Epoch: rec.Epoch,
+		ChangeSeq: rec.ChangeSeq, From: from,
+		Flagged:     rec.Assess(live, p.writers.known, p.trust.armed).State == mfa.TrustOn,
+		Assessable:  p.trust.armed && p.writers.known(rec.Stamp.WrittenAt, rec.Stamp.Steps),
+		OnHistory:   rec.Exists() && (rec.Enabled || !rec.LastEnabled.IsZero() || rec.Voids > 0),
+		Family:      rec.Family,
+		RequiredAMR: rec.RequiredAMR,
+	}, nil
 }

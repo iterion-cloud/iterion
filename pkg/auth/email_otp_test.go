@@ -294,7 +294,7 @@ func TestEmailOTPSendRefusedWhereNotOffered(t *testing.T) {
 				checkRecord(t, err)
 				var listed mfa.Prompt
 				checkRecord(t, f.a.records.acts.runner.Run(ctx, func(tx context.Context) error {
-					listed, err = f.a.records.factors.Challenge(tx, b, []mfa.Credential{mfa.MailboxCredential(u.CredentialVersion)})
+					listed, err = f.a.records.factors.Challenge(tx, b, []mfa.Credential{mfa.MailboxCredential(u.CredentialVersion)}, nil)
 					return err
 				}))
 				notices := f.sent()
@@ -376,7 +376,7 @@ func (f *otpFixture) mailedTicket(t *testing.T, s *Service) (string, string, mfa
 	var prompt mfa.Prompt
 	var sent mfa.MailedCodeSend
 	checkRecord(t, s.records.acts.runner.Run(ctx, func(tx context.Context) error {
-		if prompt, err = s.records.factors.Challenge(tx, b, []mfa.Credential{mfa.MailboxCredential(row.CredentialVersion)}); err != nil {
+		if prompt, err = s.records.factors.Challenge(tx, b, []mfa.Credential{mfa.MailboxCredential(row.CredentialVersion)}, nil); err != nil {
 			return err
 		}
 		sent, err = s.records.factors.MailCode(tx, prompt.Ticket, box)

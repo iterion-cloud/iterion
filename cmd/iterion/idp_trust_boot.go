@@ -38,17 +38,13 @@ func bootIdPTrust(ctx context.Context, cfg iterconfig.Config, svc *iterauth.Serv
 	if !svc.RecordsEnabled() {
 		return
 	}
+	bindings := deploymentTrustBindings(cfg, logger)
+	// The evaluation reads the same configured bindings (liveConfig) as
+	// the boot comparison.
+	svc.SetDeploymentBindings(bindings)
 	for _, slug := range oidc.DeploymentSlugs() {
 		key := mfa.DeploymentKey(slug)
-		var live idpbind.Binding
-		if slug == "sso" && cfg.Auth.OIDC.Generic.Enabled {
-			b, err := oidc.ConfigBinding(cfg.Auth.OIDC.Generic.IssuerURL, cfg.Auth.OIDC.Generic.ClientID)
-			if err != nil {
-				logger.Warn("idp trust: the generic connector has no binding, its trust record is not compared: %v", err)
-			} else {
-				live = b
-			}
-		}
+		live := bindings[slug]
 		go func() {
 			got, err := svc.BootBinding(ctx, key, live, func(step iterauth.BootFailure, err error) {
 				logger.Warn("idp trust: boot comparison of %s failed at %s, retrying: %v", key, step, err)
@@ -65,4 +61,22 @@ func bootIdPTrust(ctx context.Context, cfg iterconfig.Config, svc *iterauth.Serv
 			}
 		}()
 	}
+}
+
+// deploymentTrustBindings is the configured binding of each deployment
+// connector this server's registry holds, by slug: the generic connector's
+// when it is enabled and a binding is built on its configuration. Google's
+// and GitHub's connectors are never trusted (decision 2), so they bind
+// nothing.
+func deploymentTrustBindings(cfg iterconfig.Config, logger *iterlog.Logger) map[string]idpbind.Binding {
+	bindings := map[string]idpbind.Binding{}
+	if cfg.Auth.OIDC.Generic.Enabled {
+		b, err := oidc.ConfigBinding(cfg.Auth.OIDC.Generic.IssuerURL, cfg.Auth.OIDC.Generic.ClientID)
+		if err != nil {
+			logger.Warn("idp trust: the generic connector has no binding, its trust record is not compared: %v", err)
+		} else {
+			bindings["sso"] = b
+		}
+	}
+	return bindings
 }

@@ -412,9 +412,9 @@ func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
 		guidance := "Sign in again with an interactive session."
 		switch category {
 		case mfa.Platform:
-			guidance = "Sign in again with an untainted authenticator if enrolled, otherwise an untainted primary credential. Recovery codes cannot authorize platform changes."
+			guidance = "Sign in again with an untainted authenticator, or an untainted multi-factor sign-in through a trusted identity provider, if enrolled, otherwise an untainted primary credential. Recovery codes cannot authorize platform changes."
 		case mfa.AccountSecurity:
-			guidance = "Sign in again with an authenticator or a recovery code that counts for the account. For first enrollment, prove a primary credential that counts for the account."
+			guidance = "Sign in again with an authenticator, a recovery code or a multi-factor sign-in through a trusted identity provider that counts for the account. For first enrollment, prove a primary credential that counts for the account."
 		}
 		age, _ := category.MaximumAge()
 		s.reflectAllowedOrigin(w, r)

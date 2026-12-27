@@ -97,7 +97,7 @@ action pkg/auth.Service.readStarter pkg/auth.Service.actionRequest 1
 action pkg/auth.Service.readStarter pkg/auth.evaluateAction 1
 action pkg/auth.Service.redeemLinkAnswer pkg/auth.Service.redeemStepUpLink 1
 action pkg/auth.Service.removeSessionLinks pkg/auth.evaluateAction 1
-action pkg/auth.Service.resolvePolicy pkg/auth.Service.StepUpArmed 1
+action pkg/auth.Service.roleFacts pkg/auth.Service.StepUpArmed 1
 action pkg/auth.Service.standingWrite pkg/auth.Service.platformAction 2
 action pkg/auth.Service.stepRequest pkg/auth.Service.actionRequest 1
 action pkg/auth.Service.writeStarter pkg/auth.Service.CheckStarter 1

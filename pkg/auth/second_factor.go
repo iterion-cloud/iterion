@@ -128,6 +128,7 @@ func (s *Service) facts(ctx context.Context, u identity.User) (identity.User, mf
 	}
 	b := r.backfill
 	b.writers = writers
+	b.trust = trustView{live: s.liveConfig, armed: r.Armed()}
 	row, a, err := b.LoadProvenance(ctx, s.store, u.ID, claim, held)
 	if err != nil {
 		return identity.User{}, mfa.Account{}, err
@@ -287,7 +288,7 @@ func (s *Service) challenge(ctx context.Context, r mfa.Request, d mfa.Decision) 
 		b := mfa.Binding{UserID: r.AccountID, Root: r.Root, Generation: r.Generation, Primary: r.Verified[0], Use: r.Use, Scope: r.Scope, Category: r.Category, Act: r.Act, Risk: r.Risk, RiskKnown: true}
 		// The ticket offers what it would accept: an answer that completes
 		// the sign-in or continues it (mfa.Answerable).
-		ids, _ := s.records.factors.Answerable(b, r)
+		ids, alone, _ := s.records.factors.AnswerableAlone(b, r)
 		if len(ids) == 0 {
 			// The gate asks and no answer completes the sign-in or
 			// continues it within the offer's bound (mfa.MaxFurtherAnswers):
@@ -301,7 +302,7 @@ func (s *Service) challenge(ctx context.Context, r mfa.Request, d mfa.Decision) 
 				candidates = append(candidates, c)
 			}
 		}
-		prompt, err = s.records.factors.Challenge(tx, b, candidates)
+		prompt, err = s.records.factors.Challenge(tx, b, candidates, alone)
 		if err != nil {
 			return err
 		}

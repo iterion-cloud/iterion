@@ -61,15 +61,25 @@ type Request struct {
 	TargetEnrolled   bool
 	ExcludeProviders []string
 	ExcludeAnchors   Anchors
+
+	// projection marks a trial of the offer searches: its verified proofs
+	// may carry projected evidence (evaluation.projected), which every
+	// other evaluation refuses. Only this package sets it.
+	projection bool
 }
 
 // Decision is a transaction plan. When it grants, the caller must commit
 // every change and consumption before publishing the credential. ReplaceRoot
 // requires moving the old lineage's links and retiring the old root.
 type Decision struct {
-	Outcome     Outcome
-	Verdict     Verdict
-	Candidates  []string
+	Outcome    Outcome
+	Verdict    Verdict
+	Candidates []string
+	// Alone lists, among Candidates, the links whose projected proof alone
+	// meets what the landing asks (a multi-factor link): a sign-in's ticket
+	// offers them beside a primary that carries no mail (opensLink). It is
+	// sorted and compacted, every member a link credential in Candidates.
+	Alone       []string
 	Changes     []Change
 	Consume     []string
 	ReplaceRoot bool
@@ -280,12 +290,20 @@ func (e *evaluation) prepare() bool {
 		if !e.accepted(c.Proof(p.At), PlatformScope()) {
 			return false
 		}
+		// Evidence rides only on a link proof, in its minted shape, of the
+		// provider and trust key of the verified credential; projected
+		// evidence only in a trial of the offer searches.
+		if ev := p.IdP; ev != nil && (c.Method != KindLink || !ev.valid() || ev.Provider != c.Provider ||
+			ev.TrustKey != LinkKey(c.Provider, c.ProviderAnchor) || ev.Projected && !e.projection) {
+			return false
+		}
 		if i == 0 {
 			e.Verified = cloneProofs(e.Verified)
 		}
 		// Take all decision fields from the verified credential's current
 		// row. In particular a link can never assert itself as a factor.
 		q := c.Proof(p.At)
+		q.IdP = p.IdP.Clone()
 		q.AssertedTime = p.AssertedTime
 		q.Replaced = p.Replaced
 		q.Opening = e.Use == Open
@@ -355,7 +373,8 @@ func (e evaluation) storedValid() bool {
 	for _, p := range a.Proofs {
 		if p.Challenge <= 0 || p.Method == "" || p.Level.rank() == 0 || p.Anchors == nil ||
 			(p.Method != KindStandIn && (p.FactorID == "" || p.At.IsZero())) ||
-			(p.ProviderAnchor != "" && !p.Anchors.Contains(p.ProviderAnchor)) {
+			(p.ProviderAnchor != "" && !p.Anchors.Contains(p.ProviderAnchor)) ||
+			(p.IdP != nil && (p.Method != KindLink || !p.IdP.valid() || p.IdP.Projected)) {
 			return false
 		}
 	}
@@ -405,13 +424,13 @@ func (e evaluation) decide() Decision {
 		}
 		a.Proofs = append(a.Proofs, fresh...)
 	}
-	outcome, offers := e.landing(a, e.landingNeed())
+	outcome, offers, alone := e.landing(a, e.landingNeed())
 	if e.PAT && outcome != Full {
 		return Decision{Outcome: Refused}
 	}
 	if e.Use == StepUp || e.Use == Enroll {
 		if e.Use == StepUp && (outcome != Full || e.marked(a)) {
-			return Decision{Outcome: StepUpRequired, Candidates: offers}
+			return Decision{Outcome: StepUpRequired, Candidates: offers, Alone: alone}
 		}
 		if e.Use == Enroll && (a.PostClaim || (e.Account.Marked && !e.designated(a.Proofs))) {
 			return Decision{Outcome: Refused}
@@ -445,7 +464,7 @@ func (e evaluation) decide() Decision {
 		if e.Use == Open {
 			outcome = ChallengeRequired
 		}
-		return Decision{Outcome: outcome, Candidates: offers}
+		return Decision{Outcome: outcome, Candidates: offers, Alone: alone}
 	}
 	authority := Authority{Proofs: a.Latest()}
 	if e.PAT {
@@ -495,7 +514,7 @@ func (e evaluation) opening(a *Assurance) (bool, Decision, bool) {
 			})
 		}, true)
 	}
-	if e.enrolled() && !slices.ContainsFunc(e.Verified, e.heldProof) {
+	if e.enrolled() && !slices.ContainsFunc(e.Verified, e.heldProof) && !e.multiFactorOpening() {
 		if e.canSkipOpening() {
 			return true, Decision{}, false
 		}
@@ -512,6 +531,14 @@ func (e evaluation) opening(a *Assurance) (bool, Decision, bool) {
 		}
 	}
 	return false, Decision{}, false
+}
+
+// multiFactorOpening reports an opening whose primary proof is a
+// multi-factor link proof that counts at the account level: it stands for
+// the held factor Rule 11 asks (ADR-191 §2 Rule 8). It is judged before
+// canSkipOpening, so such an opening owes no skipped factor.
+func (e evaluation) multiFactorOpening() bool {
+	return len(e.Verified) > 0 && e.multiFactor(e.Verified[0]) && e.counts(e.Verified[0], AccountScope())
 }
 
 // canSkipOpening reports whether Rule 11's held-factor challenge may be
@@ -592,29 +619,29 @@ const (
 	needFull
 )
 
-func (e evaluation) landing(a Assurance, need landingNeed) (Outcome, []string) {
+func (e evaluation) landing(a Assurance, need landingNeed) (Outcome, []string, []string) {
 	if a.PostClaim || e.marked(a) || (e.enrolled() && !slices.ContainsFunc(e.Account.Credentials, e.held)) {
-		return Restricted, nil
+		return Restricted, nil, nil
 	}
 	// A lineage that skipped the held factor under on_risk owes it before
 	// it lands where a level holds the account to a requirement, until a
 	// proof of that lineage proves a held factor (ADR-191 §4).
 	if e.riskDebt(a.Proofs) && (e.Policy.LandingRequired || len(e.Policy.Binding) > 0) {
 		if need != needOffers {
-			return StepUpRequired, nil
+			return StepUpRequired, nil, nil
 		}
-		return StepUpRequired, e.matching(e.held)
+		return StepUpRequired, e.matching(e.held), nil
 	}
 	if e.protected() && !slices.ContainsFunc(a.Proofs, func(p Proof) bool {
 		return p.Method.primary() && !p.Anchors.Contains(Mail) || e.heldProof(p)
 	}) {
-		return Restricted, nil
+		return Restricted, nil, nil
 	}
 	// A fresh proof of the mailbox joins the carried set, and beside a
 	// carried proof that carries mail it counts nowhere (Rule 6): the gate
 	// never asks it there, while the rest of its pair stays asked.
 	mailed := slices.ContainsFunc(e.Carried.Proofs, func(p Proof) bool { return p.Anchors.Contains(Mail) })
-	var offers []string
+	var offers, alone []string
 	asks := false
 	for _, req := range e.Policy.Binding {
 		if e.meets(req, a.Proofs) {
@@ -622,21 +649,22 @@ func (e evaluation) landing(a Assurance, need landingNeed) (Outcome, []string) {
 		}
 		switch need {
 		case needFull:
-			return StepUpRequired, nil
+			return StepUpRequired, nil, nil
 		case needAsks:
 			// Each offer names its pair's primary, which the mailbox
 			// filter below never drops: a requirement with an offer keeps
 			// the landing asking.
 			if !e.offersAny(req) {
-				return Restricted, nil
+				return Restricted, nil, nil
 			}
 			asks = true
 			continue
 		}
-		ids := e.offers(req)
+		ids, lone := e.offers(req)
 		if len(ids) == 0 {
-			return Restricted, nil
+			return Restricted, nil, nil
 		}
+		alone = append(alone, lone...)
 		if mailed {
 			ids = slices.DeleteFunc(ids, func(id string) bool {
 				c, _ := e.find(id)
@@ -646,13 +674,14 @@ func (e evaluation) landing(a Assurance, need landingNeed) (Outcome, []string) {
 		offers = append(offers, ids...)
 	}
 	if asks {
-		return StepUpRequired, nil
+		return StepUpRequired, nil, nil
 	}
 	if len(offers) > 0 {
 		slices.Sort(offers)
-		return StepUpRequired, slices.Compact(offers)
+		slices.Sort(alone)
+		return StepUpRequired, slices.Compact(offers), slices.Compact(alone)
 	}
-	return Full, nil
+	return Full, nil, nil
 }
 
 // riskDebt reports a skipped-factor opening proof with no held proof
@@ -690,14 +719,16 @@ func (e evaluation) owed(p Proof) bool {
 		// A consumed code may no longer be present in the inventory.
 		return e.Category == AccountSecurity
 	}
-	return !p.Method.primary() && e.heldProof(p)
+	// A multi-factor link proof stands for the held factor an enrolled
+	// account owes (ADR-191 §2 Rule 8).
+	return !p.Method.primary() && e.heldProof(p) || e.multiFactor(p)
 }
 
 func (e evaluation) stepCandidates() []string {
 	return e.matching(func(c Credential) bool {
-		p := c.Proof(e.Now)
+		p := e.projected(c)
 		return !c.Unusable && !c.Unproven && !e.excluded(p) && e.owed(p) && e.countsOnPath(p, true) &&
-			(e.Use == Enroll || p.Level.rank() >= e.Policy.Minimum.rank()) &&
+			(e.Use == Enroll || e.level(p).rank() >= e.Policy.Minimum.rank()) &&
 			(!e.Account.Marked || e.designated([]Proof{p}))
 	})
 }
@@ -718,7 +749,7 @@ func (e evaluation) authorize(a Assurance) (Authority, bool) {
 			continue
 		}
 		if p.Challenge <= challenge || !e.owed(p) || p.Unproven || p.Replaced ||
-			(e.Use != Enroll && p.Level.rank() < e.Policy.Minimum.rank()) || !e.countsOnPath(p, true) {
+			(e.Use != Enroll && e.level(p).rank() < e.Policy.Minimum.rank()) || !e.countsOnPath(p, true) {
 			continue
 		}
 		if age > 0 && (p.At.IsZero() || p.At.After(e.Now) || e.Now.Sub(p.At) > age) {

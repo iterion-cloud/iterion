@@ -16,6 +16,12 @@ type Account struct {
 	Marked         bool
 	Sticky         bool
 	UnknownPrimary bool
+	// IdPTrust is each link's provider trust, keyed by link credential ID,
+	// and IdPEvidence each link's projection hint. Both maps are read-only:
+	// Facts copies the account by value and the maps by reference, so no one
+	// writes through them (withIdPTrust returns a fresh copy).
+	IdPTrust    map[string]IdPTrust
+	IdPEvidence map[string]LinkEvidence
 }
 
 // Enrolled reports a second factor or a recovery batch, held or not. The

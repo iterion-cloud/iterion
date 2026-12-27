@@ -293,7 +293,7 @@ func TestW302_RetirementKeepsLastRecoveryVerifier(t *testing.T) {
 		var prompt mfa.Prompt
 		err = tx.Run(ctx, func(ctx context.Context) error {
 			var err error
-			prompt, err = service.Challenge(ctx, b, creds)
+			prompt, err = service.Challenge(ctx, b, creds, nil)
 			return err
 		})
 		if err != nil {

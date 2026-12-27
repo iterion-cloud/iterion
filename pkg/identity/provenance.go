@@ -80,6 +80,10 @@ type LinkEntry struct {
 	Mail       bool             `bson:"mail"`
 	WrittenAt  time.Time        `bson:"written_at"`
 	RemovedAt  *ProvenanceStamp `bson:"removed_at,omitempty"`
+	// TrustFrom is the link's birth cursor: the provider trust record's
+	// ChangeSeq read in the transaction that wrote the entry. A dated trust
+	// change replays onto the link only when its sequence is above it.
+	TrustFrom int64 `bson:"trust_from,omitempty"`
 }
 
 func cloneEntries(in []LinkEntry) []LinkEntry {
