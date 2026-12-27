@@ -1032,6 +1032,211 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agora/v0/key-packages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/agora/v0/key-packages
+         * @description What is left of the key packages this device published. It takes an Agora device token and refuses every other credential.
+         */
+        get: operations["getAgoraV0KeyPackages"];
+        put?: never;
+        /**
+         * POST /api/agora/v0/key-packages
+         * @description Publish up to 64 key packages of this device. One published twice counts once, by its bytes. It takes an Agora device token and refuses every other credential.
+         */
+        post: operations["postAgoraV0KeyPackages"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agora/v0/key-packages/take": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/agora/v0/key-packages/take
+         * @description Take a key package of a device: an ordinary one is handed out once, then the last-resort one each time. It takes an Agora device token and refuses every other credential.
+         */
+        post: operations["postAgoraV0KeyPackagesTake"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agora/v0/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/agora/v0/logs
+         * @description The logs the account can read. It takes an Agora device token and refuses every other credential.
+         */
+        get: operations["getAgoraV0Logs"];
+        put?: never;
+        /**
+         * POST /api/agora/v0/logs
+         * @description Create a log, whose first administrator is the account. The same request answers the same log. It takes an Agora device token and refuses every other credential.
+         */
+        post: operations["postAgoraV0Logs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agora/v0/logs/{log}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                log: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * DELETE /api/agora/v0/logs/{log}
+         * @description Close a log for good, as an administrator of it or of the organisation. What it holds stays readable until it is emptied. It takes an Agora device token and refuses every other credential.
+         */
+        delete: operations["deleteAgoraV0LogsByLog"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agora/v0/logs/{log}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                log: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * GET /api/agora/v0/logs/{log}/access
+         * @description The access list of a log. It takes an Agora device token and refuses every other credential.
+         */
+        get: operations["getAgoraV0LogsByLogAccess"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agora/v0/logs/{log}/access/{account}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                log: string;
+                account: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * PUT /api/agora/v0/logs/{log}/access/{account}
+         * @description Put an account of the organisation on the access list of a log. It takes an Agora device token and refuses every other credential.
+         */
+        put: operations["putAgoraV0LogsByLogAccessByAccount"];
+        post?: never;
+        /**
+         * DELETE /api/agora/v0/logs/{log}/access/{account}
+         * @description Take an account off the access list of a log. It takes an Agora device token and refuses every other credential.
+         */
+        delete: operations["deleteAgoraV0LogsByLogAccessByAccount"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agora/v0/logs/{log}/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                log: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * GET /api/agora/v0/logs/{log}/entries
+         * @description The entries after a number, in order and without a gap: at most 256 of them and 8 MiB. last is where the log ends. It takes an Agora device token and refuses every other credential.
+         */
+        get: operations["getAgoraV0LogsByLogEntries"];
+        put?: never;
+        /**
+         * POST /api/agora/v0/logs/{log}/entries
+         * @description Append an entry and answer its number. The same request answers the number it got first. It takes an Agora device token and refuses every other credential.
+         */
+        post: operations["postAgoraV0LogsByLogEntries"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agora/v0/relay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/agora/v0/relay
+         * @description The account and the device of the token, the log that is the organisation's directory, and the limits of this relay. It takes an Agora device token and refuses every other credential.
+         */
+        get: operations["getAgoraV0Relay"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agora/v0/wait": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/agora/v0/wait
+         * @description Wait until one of up to 256 logs has another last number than the one given, or cannot be read, and answer every log in that case. Both fields are empty when nothing happened in time, or when the server is about to stop. It takes an Agora device token and refuses every other credential.
+         */
+        post: operations["postAgoraV0Wait"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agora/versions": {
         parameters: {
             query?: never;
@@ -1041,7 +1246,7 @@ export interface paths {
         };
         /**
          * GET /api/agora/versions
-         * @description The versions of the relay contract this server speaks (ADR-194). Like every route under /api/agora/, it takes an Agora device token and refuses every other credential.
+         * @description The versions of the relay contract this server speaks (ADR-194). It takes an Agora device token and refuses every other credential.
          */
         get: operations["getAgoraVersions"];
         put?: never;
@@ -8267,6 +8472,13 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        Access: {
+            accounts: components["schemas"]["AccessPlace"][];
+        };
+        AccessPlace: {
+            account: string;
+            role: string;
+        };
         Accessibility: {
             date?: string;
             rate?: string;
@@ -8286,6 +8498,17 @@ export interface components {
             policy?: string;
             reason?: string;
             workflow_revision?: string;
+        };
+        Append: {
+            cites: components["schemas"]["Position"];
+            kind: string;
+            /** Format: byte */
+            payload: string;
+            request: string;
+        };
+        Appended: {
+            number: number;
+            time?: number;
         };
         ArtifactRevisionRef: {
             contract_logical_ref?: string;
@@ -8784,6 +9007,10 @@ export interface components {
             };
             version: number;
         };
+        CreateLog: {
+            audience: string;
+            request: string;
+        };
         CredentialPreview: {
             candidates: components["schemas"]["CredentialPreviewCandidate"][];
             context: components["schemas"]["CredentialPreviewContext"];
@@ -8973,6 +9200,17 @@ export interface components {
             id: string;
             new?: components["schemas"]["Spec"];
             old?: components["schemas"]["Spec"];
+        };
+        EntryView: {
+            cites?: components["schemas"]["Position"];
+            device?: string;
+            emptied?: boolean;
+            kind?: string;
+            number: number;
+            /** Format: byte */
+            payload?: string;
+            request?: string;
+            time?: number;
         };
         ExecutionContext: {
             business_stores?: components["schemas"]["ContextRef"][];
@@ -9182,6 +9420,9 @@ export interface components {
             run_id?: string;
             state?: string;
         };
+        Grant: {
+            role: string;
+        };
         Guidance: {
             allowed_totp: string[];
             armed: boolean;
@@ -9192,6 +9433,17 @@ export interface components {
             totp_requires_pq?: string[];
             user_id: string;
             warnings?: components["schemas"]["Warning"][];
+        };
+        Hello: {
+            account: string;
+            device: string;
+            directory: string;
+            limits: components["schemas"]["HelloLimits"];
+        };
+        HelloLimits: {
+            entry_bytes: number;
+            retention_days: number;
+            wait_seconds: number;
         };
         Hold: {
             fields: string[];
@@ -9368,6 +9620,15 @@ export interface components {
             strict?: boolean;
             triggers?: string[];
         };
+        LogView: {
+            audience: string;
+            closed: boolean;
+            last: number;
+            log: string;
+        };
+        Logs: {
+            logs: components["schemas"]["LogView"][];
+        };
         Maintenance: {
             fence_launches: boolean;
             reason: string;
@@ -9392,6 +9653,12 @@ export interface components {
             team_id: string;
             team_name: string;
             team_slug: string;
+        };
+        NewPackage: {
+            expires: number;
+            last_resort: boolean;
+            /** Format: byte */
+            package: string;
         };
         NodeFailureStreak: {
             count: number;
@@ -9486,6 +9753,10 @@ export interface components {
             model?: string;
             provider?: string;
             selector: string;
+        };
+        Page: {
+            entries: components["schemas"]["EntryView"][];
+            last: number;
         };
         ParallelCheckpoint: {
             artifact_allocations?: {
@@ -9669,6 +9940,10 @@ export interface components {
             };
             warnings?: string[];
         };
+        Position: {
+            digest: string;
+            number: number;
+        };
         PreEngineRefusal: {
             code: string;
             hint?: string;
@@ -9738,6 +10013,15 @@ export interface components {
             version: number;
             webhook_id: string;
             webhook_version: number;
+        };
+        Publish: {
+            packages: components["schemas"]["NewPackage"][];
+        };
+        Ready: {
+            logs: {
+                [key: string]: number;
+            };
+            unavailable: string[];
         };
         RepoRequirement: {
             allow_create?: boolean;
@@ -10175,6 +10459,10 @@ export interface components {
             state: string;
             status: string;
         };
+        Stock: {
+            available: number;
+            last_resort: boolean;
+        };
         Strategy: {
             margin_pct?: number;
             mode?: string;
@@ -10268,6 +10556,16 @@ export interface components {
             entries: {
                 [key: string]: components["schemas"]["PricefeedEntry"];
             };
+        };
+        Take: {
+            device: string;
+            request: string;
+        };
+        Taken: {
+            account: string;
+            last_resort: boolean;
+            /** Format: byte */
+            package: string;
         };
         Token: {
             /** Format: date-time */
@@ -10378,6 +10676,14 @@ export interface components {
         };
         VarsBlock: {
             fields?: components["schemas"]["VarField"][];
+        };
+        Versions: {
+            relay: string[];
+        };
+        Wait: {
+            after: {
+                [key: string]: number;
+            };
         };
         WarmHold: {
             interaction_id?: string;
@@ -10645,9 +10951,6 @@ export interface components {
         agoraOrgView: {
             id: string;
             name: string;
-        };
-        agoraVersionsView: {
-            relay: string[];
         };
         apiKeyView: {
             alive_runs?: number;
@@ -14807,6 +15110,787 @@ export interface operations {
             };
         };
     };
+    getAgoraV0KeyPackages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Stock"];
+                };
+            };
+            /** @description The request does not follow the contract (malformed) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The device token is missing, expired, revoked or of another kind (token_refused) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agora is not enabled for the device's organisation (not_enabled) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postAgoraV0KeyPackages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Publish"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Stock"];
+                };
+            };
+            /** @description The request does not follow the contract (malformed) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The device token is missing, expired, revoked or of another kind (token_refused) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agora is not enabled for the device's organisation (not_enabled) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The body is larger than an entry may be: setting names the ceiling (entry_too_large) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The organisation, or the account in the directory, keeps as much as it may: setting names the ceiling (volume_exceeded) */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postAgoraV0KeyPackagesTake: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Take"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Taken"];
+                };
+            };
+            /** @description The request does not follow the contract (malformed) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The device token is missing, expired, revoked or of another kind (token_refused) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agora is not enabled for the device's organisation (not_enabled) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description There is no such device in the organisation (unknown_device), or it has no package left (no_key_package) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The same request came before with another content (request_reused) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The organisation, or the account in the directory, keeps as much as it may: setting names the ceiling (volume_exceeded) */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getAgoraV0Logs: {
+        parameters: {
+            query?: {
+                /** @description true lists every log of the organisation, for its administrators alone. */
+                all?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Logs"];
+                };
+            };
+            /** @description The request does not follow the contract (malformed) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The device token is missing, expired, revoked or of another kind (token_refused) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agora is not enabled for the device's organisation (not_enabled), or the account may not do this (not_allowed) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postAgoraV0Logs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateLog"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogView"];
+                };
+            };
+            /** @description The request does not follow the contract (malformed) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The device token is missing, expired, revoked or of another kind (token_refused) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agora is not enabled for the device's organisation (not_enabled) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The same request came before with another content (request_reused) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The organisation, or the account in the directory, keeps as much as it may: setting names the ceiling (volume_exceeded) */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    deleteAgoraV0LogsByLog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                log: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request does not follow the contract (malformed) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The device token is missing, expired, revoked or of another kind (token_refused) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agora is not enabled for the device's organisation (not_enabled), or the account may not do this (not_allowed) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description There is no such log, or the account may not read it: the answer is the same (unknown_log) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getAgoraV0LogsByLogAccess: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                log: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Access"];
+                };
+            };
+            /** @description The request does not follow the contract (malformed) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The device token is missing, expired, revoked or of another kind (token_refused) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agora is not enabled for the device's organisation (not_enabled), or the account may not do this (not_allowed) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description There is no such log, or the account may not read it: the answer is the same (unknown_log) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    putAgoraV0LogsByLogAccessByAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                log: string;
+                account: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Grant"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request does not follow the contract (malformed) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The device token is missing, expired, revoked or of another kind (token_refused) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agora is not enabled for the device's organisation (not_enabled), or the account may not do this (not_allowed) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description There is no such log, or the account may not read it: the answer is the same (unknown_log) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    deleteAgoraV0LogsByLogAccessByAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                log: string;
+                account: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request does not follow the contract (malformed) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The device token is missing, expired, revoked or of another kind (token_refused) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agora is not enabled for the device's organisation (not_enabled), or the account may not do this (not_allowed) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description There is no such log, or the account may not read it: the answer is the same (unknown_log) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getAgoraV0LogsByLogEntries: {
+        parameters: {
+            query?: {
+                /** @description The number the page starts after, 0 by default. */
+                after?: number;
+            };
+            header?: never;
+            path: {
+                log: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page"];
+                };
+            };
+            /** @description The request does not follow the contract (malformed) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The device token is missing, expired, revoked or of another kind (token_refused) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agora is not enabled for the device's organisation (not_enabled) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description There is no such log, or the account may not read it: the answer is the same (unknown_log) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postAgoraV0LogsByLogEntries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                log: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Append"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Appended"];
+                };
+            };
+            /** @description The request does not follow the contract (malformed) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The device token is missing, expired, revoked or of another kind (token_refused) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agora is not enabled for the device's organisation (not_enabled) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description There is no such log, or the account may not read it: the answer is the same (unknown_log) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The same request came before with another content (request_reused), a group change came after the position a note cites (stale_note, with last_change), or the log is closed (log_closed) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The body is larger than an entry may be: setting names the ceiling (entry_too_large) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The organisation, or the account in the directory, keeps as much as it may: setting names the ceiling (volume_exceeded) */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getAgoraV0Relay: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Hello"];
+                };
+            };
+            /** @description The request does not follow the contract (malformed) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The device token is missing, expired, revoked or of another kind (token_refused) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agora is not enabled for the device's organisation (not_enabled) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postAgoraV0Wait: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Wait"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ready"];
+                };
+            };
+            /** @description The request does not follow the contract (malformed) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The device token is missing, expired, revoked or of another kind (token_refused) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agora is not enabled for the device's organisation (not_enabled) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The server is about to stop: ask again (draining) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     getAgoraVersions: {
         parameters: {
             query?: never;
@@ -14822,8 +15906,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["agoraVersionsView"];
+                    "application/json": components["schemas"]["Versions"];
                 };
+            };
+            /** @description The request does not follow the contract (malformed) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description The device token is missing, expired, revoked or of another kind (token_refused) */
             401: {
@@ -14834,6 +15925,13 @@ export interface operations {
             };
             /** @description Agora is not enabled for the device's organisation (not_enabled) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded) */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

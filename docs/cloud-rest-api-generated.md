@@ -146,6 +146,19 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 
 | Method | Path | Auth | Spec |
 |---|---|---|---|
+| `GET` | `/api/agora/v0/key-packages` | Agora device | yes |
+| `POST` | `/api/agora/v0/key-packages` | Agora device | yes |
+| `POST` | `/api/agora/v0/key-packages/take` | Agora device | yes |
+| `GET` | `/api/agora/v0/logs` | Agora device | yes |
+| `POST` | `/api/agora/v0/logs` | Agora device | yes |
+| `DELETE` | `/api/agora/v0/logs/{log}` | Agora device | yes |
+| `GET` | `/api/agora/v0/logs/{log}/access` | Agora device | yes |
+| `DELETE` | `/api/agora/v0/logs/{log}/access/{account}` | Agora device | yes |
+| `PUT` | `/api/agora/v0/logs/{log}/access/{account}` | Agora device | yes |
+| `GET` | `/api/agora/v0/logs/{log}/entries` | Agora device | yes |
+| `POST` | `/api/agora/v0/logs/{log}/entries` | Agora device | yes |
+| `GET` | `/api/agora/v0/relay` | Agora device | yes |
+| `POST` | `/api/agora/v0/wait` | Agora device | yes |
 | `GET` | `/api/agora/versions` | Agora device | yes |
 
 ## `/api/api` family

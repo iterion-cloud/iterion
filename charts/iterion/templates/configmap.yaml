@@ -166,6 +166,32 @@ data:
   ITERION_AGORA_TOKEN_MAX_TTL: {{ . | quote }}
   {{- end }}
   {{- end }}
+  {{- with .Values.config.agora.limits }}
+  {{- if ne (toString .entryBytes) "" }}
+  ITERION_AGORA_ENTRY_BYTES: {{ .entryBytes | int64 | quote }}
+  {{- end }}
+  {{- if ne (toString .waitSeconds) "" }}
+  ITERION_AGORA_WAIT_SECONDS: {{ .waitSeconds | int64 | quote }}
+  {{- end }}
+  {{- if ne (toString .retentionDays) "" }}
+  ITERION_AGORA_RETENTION_DAYS: {{ .retentionDays | int64 | quote }}
+  {{- end }}
+  {{- if ne (toString .requestsPerMinute) "" }}
+  ITERION_AGORA_REQUESTS_PER_MINUTE: {{ .requestsPerMinute | int64 | quote }}
+  {{- end }}
+  {{- if ne (toString .takesPerMinute) "" }}
+  ITERION_AGORA_TAKES_PER_MINUTE: {{ .takesPerMinute | int64 | quote }}
+  {{- end }}
+  {{- if ne (toString .waitsPerDevice) "" }}
+  ITERION_AGORA_WAITS_PER_DEVICE: {{ .waitsPerDevice | int64 | quote }}
+  {{- end }}
+  {{- if ne (toString .organisationBytes) "" }}
+  ITERION_AGORA_ORGANISATION_BYTES: {{ .organisationBytes | int64 | quote }}
+  {{- end }}
+  {{- if ne (toString .directoryBytes) "" }}
+  ITERION_AGORA_DIRECTORY_BYTES: {{ .directoryBytes | int64 | quote }}
+  {{- end }}
+  {{- end }}
   {{- with .Values.config.webpush.subscriber }}
   # --- Browser push notifications (VAPID contact; the keypair lives
   # in the auth secret) --------------------------------------------

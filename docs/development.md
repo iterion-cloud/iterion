@@ -300,6 +300,11 @@ A store twin or conformance change needs a run on the real replica set.
 `TestMongoGatedPackagesAreInTheCIJob` checks the package list and
 `TestMongoServerSelection` checks the [server filter](agents/testing/suite-scheduling.md#mongo-conformance).
 
+The job also builds `agora-conformance`, the program of
+[iterion-cloud/agora](https://github.com/iterion-cloud/agora) that judges the Agora relay from
+outside. `TestAgoraConformance` is skipped unless `ITERION_TEST_AGORA_CONFORMANCE`
+names that program. The local task does not build it.
+
 For individual tests and the exact qualification lane, keep a replica
 set running between commands. This example needs port `27018` free.
 The member advertises the same port inside and outside the container.

@@ -94,7 +94,7 @@ func group(fn *types.Func) string {
 			return "sign"
 		case "UpsertMembership", "UpsertOrgMembership", "DeleteMembership", "DeleteOrgMembership", "DeleteTeam", "DeleteOrg", "DeleteOrgCascade", "PatchOrg", "CreateOrg", "CreateTeam", "PatchTeam", "CreateInvitation", "UpdateInvitation", "DeleteInvitation", "DeleteInvitationsByEmail", "DeleteInvitationsByInviter", "DeletePendingSessionInvitations", "EraseUser", "MarkUserErased", "WriteCredential", "PatchUser", "UpdateUser", "CreateUser", "UpsertOIDCLink", "DeleteOIDCLink", "DeleteSessionOIDCLinks", "RestoreOIDCLink", "AnnotateOIDCLink", "AnnotateInvitation", "AnnotateMembership", "AnnotateOrgMembership":
 			return "write"
-		case "HasRole", "HasOrgRole", "GetMembership", "GetOrgMembership", "ListOrgMembershipsByOrg", "ListOrgMembershipsByUser", "ListMembershipsByUser", "ListMembershipsByTeam":
+		case "HasRole", "HasOrgRole", "GetMembership", "GetOrgMembership", "IdentifyOrgMembership", "ListOrgMembershipsByOrg", "ListOrgMembershipsByUser", "ListMembershipsByUser", "ListMembershipsByTeam":
 			return "scope"
 		case "PlanAction", "CheckStarter", "CheckStarterTarget", "WriteStarter", "writeStarter", "StarterReplay", "selectAuthority", "bindAction", "actionRequest", "readStarter", "checkStarter", "evaluateAction", "authorizeAction", "platformAction", "grantAuthority", "authorizePolicyWrite", "StandingSession", "StandingOfOpenSocket", "StepUpArmed", "IssueStepUp", "VerifyStepUp", "commitStep", "replaceProvingSession", "stepSnapshot", "BeginStepUpLink", "CheckStepUpLink", "FinishStepUpLink", "deferStepUpLink", "redeemStepUpLink", "DispatchEffect", "ReserveOAuthRefresh", "CompleteOAuthRefresh", "OAuthRefreshReplay":
 			return "action"

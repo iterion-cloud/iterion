@@ -131,6 +131,9 @@ type Store interface {
 	// Org memberships
 	UpsertOrgMembership(ctx context.Context, m OrgMembership) error
 	GetOrgMembership(ctx context.Context, userID, orgID string) (OrgMembership, error)
+	// IdentifyOrgMembership answers a membership whose ID is set, and draws
+	// one for a row written before memberships had any.
+	IdentifyOrgMembership(ctx context.Context, userID, orgID string) (OrgMembership, error)
 	DeleteOrgMembership(ctx context.Context, userID, orgID string) error
 	ListOrgMembershipsByUser(ctx context.Context, userID string) ([]OrgMembership, error)
 	ListOrgMembershipsByOrg(ctx context.Context, orgID string) ([]OrgMembership, error)

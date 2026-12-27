@@ -99,6 +99,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `internal/testparallel` | bounds how wide a test binary runs its parallel tests, from TestMain. | — |
 | `internal/treeskip` | names the trees this repository's generated artifacts never describe: vendored or installed third-party code, sibling worktrees, the engine's own run… | — |
 | `internal/yamlx` | centralizes the repository's yaml.v3 entry points so the canonical style lives in one place: strict unmarshaling (unknown fields rejected) and… | — |
+| `pkg/agora` | the relay of Agora (ADR-194): numbered logs of ciphertext that it stores, hands out and forgets, and never reads. | `Devices`, `People`, `Store` |
 | `pkg/agora/devicetoken` | holds the devices that reach the Agora relay, their `iag_` tokens, and the one-time codes a person's approval gives. | `Store` |
 | `pkg/alert` | implements run-health alerting for the iterion studio / server. | `ErrorReportingSink`, `ObservedLane`, `Sink` |
 | `pkg/artifactlabels` | derives semantic labels for a published artifact from the SHAPE of its output data — so an artifact groups under "Plans", "Verdicts", etc. | — |

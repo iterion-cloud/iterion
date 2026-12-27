@@ -213,6 +213,8 @@ POST /api/auth/refresh
 POST /api/auth/register
 
 [ordinary]
+DELETE /api/agora/v0/logs/{log}
+DELETE /api/agora/v0/logs/{log}/access/{account}
 DELETE /api/assistant-watches/{watchID}
 DELETE /api/projects/{id}
 DELETE /api/runs/{id}
@@ -235,6 +237,11 @@ PATCH /api/v1/native/board/fields/{name}
 PATCH /api/v1/native/board/states/{name}
 PATCH /api/v1/native/issues/{id}
 PATCH /api/v1/pipeline-board/tasks/{id}
+POST /api/agora/v0/key-packages
+POST /api/agora/v0/key-packages/take
+POST /api/agora/v0/logs
+POST /api/agora/v0/logs/{log}/entries
+POST /api/agora/v0/wait
 POST /api/files/dependency
 POST /api/files/open
 POST /api/files/save
@@ -319,6 +326,7 @@ POST /api/v1/pipeline-board/tasks/{id}/ready
 POST /api/v1/pipeline-board/tasks/{id}/reset
 POST /api/v1/triggers/preview
 POST /api/validate
+PUT /api/agora/v0/logs/{log}/access/{account}
 PUT /api/runs/{id}/files/content
 PUT /api/runs/{id}/tags
 PUT /api/v1/bots/{name}
@@ -449,6 +457,11 @@ GET /api/legal/{slug}
 GET /api/server/info
 
 [read]
+GET /api/agora/v0/key-packages
+GET /api/agora/v0/logs
+GET /api/agora/v0/logs/{log}/access
+GET /api/agora/v0/logs/{log}/entries
+GET /api/agora/v0/relay
 GET /api/agora/versions
 GET /api/auth/me
 GET /api/backends/detect

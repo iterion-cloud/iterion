@@ -104,6 +104,8 @@ func admissionPolicy(method, path string) requestPolicy {
 		p.limit = 4 << 10
 	case path == "/api/config-share/{id}/config":
 		p.limit = 128 << 10
+	case isAgoraPath(path):
+		p.limit = agoraSmallBody
 	case path == "/api/memory/doc" && method == "PUT":
 		p.limit = knowledge.DefaultMaxDocumentSize
 	case path == "/api/teams/{id}/bot-sources/{slug}" || path == "/api/teams/{id}/bot-sources/{slug}/files/{path...}":
@@ -251,6 +253,10 @@ func (s *Server) requestPolicy(r *http.Request) requestPolicy {
 	if !ok {
 		return admissionPolicy(r.Method, r.URL.Path)
 	}
+	switch pattern {
+	case "POST /api/agora/v0/logs/{log}/entries", "POST /api/agora/v0/key-packages":
+		p.limit = s.agoraPayloadBody()
+	}
 	if p.streaming {
 		max := applyUploadDefaults(s.cfg).MaxUploadSize
 		switch pattern {
@@ -319,8 +325,13 @@ func (s *Server) prepareRequest(w http.ResponseWriter, r *http.Request) (*http.R
 // contract that a concurrent Close unblocks a pending Read.
 func (s *Server) readRequestBody(w http.ResponseWriter, r *http.Request, p requestPolicy) (func(), bool) {
 	noop := func() {}
+	refuse := func(status int, format string, args ...any) {
+		if !s.agoraBodyRefused(w, r, p, status) {
+			httpError(w, status, format, args...)
+		}
+	}
 	if r.ContentLength > p.limit {
-		httpError(w, http.StatusRequestEntityTooLarge, "request body exceeds %d bytes", p.limit)
+		refuse(http.StatusRequestEntityTooLarge, "request body exceeds %d bytes", p.limit)
 		return noop, false
 	}
 	timeout := s.requestBodyTimeout
@@ -360,11 +371,11 @@ func (s *Server) readRequestBody(w http.ResponseWriter, r *http.Request, p reque
 	var tooLarge *http.MaxBytesError
 	switch {
 	case timedOut:
-		httpError(w, http.StatusRequestTimeout, "request body timed out")
+		refuse(http.StatusRequestTimeout, "request body timed out")
 	case errors.As(err, &tooLarge):
-		httpError(w, http.StatusRequestEntityTooLarge, "request body exceeds %d bytes", p.limit)
+		refuse(http.StatusRequestEntityTooLarge, "request body exceeds %d bytes", p.limit)
 	case err != nil || r.Context().Err() != nil:
-		httpError(w, http.StatusBadRequest, "could not read request body")
+		refuse(http.StatusBadRequest, "could not read request body")
 	default:
 		r.Body = io.NopCloser(bytes.NewReader(buf))
 		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(buf)), nil }

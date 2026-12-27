@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"embed"
+	"github.com/iterion-cloud/iterion/pkg/agora"
 	"github.com/iterion-cloud/iterion/pkg/agora/devicetoken"
 	"github.com/iterion-cloud/iterion/pkg/server/cloudpublisher"
 	"time"
@@ -271,12 +272,16 @@ type Config struct {
 
 	// AgoraEnabled opens the Agora relay's routes and the approval of its
 	// devices (ADR-194); each organisation then enables it for itself
-	// (identity.Org.AgoraEnabled). AgoraDevices holds the devices. It is
-	// wired whether or not Agora is on, so that what ends an account ends
-	// them too. AgoraTokenMaxTTL is their tokens' lifetime, read as
-	// PATMaxTTL is: zero is 90 days, pat.NoMaxTTL is no limit.
+	// (identity.Org.AgoraEnabled). AgoraDevices holds the devices, and
+	// AgoraStore the relay's rows. Both are wired whether or not Agora is on,
+	// so that what ends an account ends them too, and old entries are emptied.
+	// AgoraTokenMaxTTL is the tokens' lifetime, read as PATMaxTTL is: zero is
+	// 90 days, pat.NoMaxTTL is no limit. AgoraLimits has no default here: a
+	// relay whose ceilings are zero refuses every entry.
 	AgoraEnabled     bool
 	AgoraDevices     devicetoken.Store
+	AgoraStore       agora.Store
+	AgoraLimits      agora.Limits
 	AgoraTokenMaxTTL time.Duration
 
 	// Queue is the cloud-mode NATS connection (*natsq.Conn). When

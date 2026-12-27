@@ -2288,3 +2288,57 @@ func TestChartRenderForkAuthorBound(t *testing.T) {
 		})
 	}
 }
+
+// TestChartRenderAgoraLimits: each limit of the Agora relay (ADR-194) reaches
+// the server under its own name, whole and as written — a large one is no
+// "9e+09", and a 0 the server refuses at boot is carried. Unset renders no
+// key, with Agora on or off.
+//
+// Mutation: swap two names in templates/configmap.yaml, or drop an `int64` →
+// red on the row of that key.
+func TestChartRenderAgoraLimits(t *testing.T) {
+	limits := func(values string) map[string]string {
+		cm := must(t, manifests(t, mustRender(t, "-f", "values-prod.yaml", "-f", valuesFile(t, values))), "ConfigMap", "iterion-config")
+		out := map[string]string{}
+		data, _ := dig(cm, "data").(map[string]any)
+		for key, value := range data {
+			if strings.HasPrefix(key, "ITERION_AGORA_") {
+				out[key] = fmt.Sprint(value)
+			}
+		}
+		return out
+	}
+	if got := limits("config:\n  agora:\n    enabled: true\n"); len(got) != 1 || got["ITERION_AGORA_ENABLED"] != "true" {
+		t.Errorf("unset limits render %v, want the switch alone", got)
+	}
+	got := limits(`config:
+  agora:
+    limits:
+      entryBytes: 2097152
+      waitSeconds: 0
+      retentionDays: 60
+      requestsPerMinute: 700
+      takesPerMinute: 70
+      waitsPerDevice: 9
+      organisationBytes: 9000000000
+      directoryBytes: 33554432
+`)
+	want := map[string]string{
+		"ITERION_AGORA_ENTRY_BYTES":         "2097152",
+		"ITERION_AGORA_WAIT_SECONDS":        "0",
+		"ITERION_AGORA_RETENTION_DAYS":      "60",
+		"ITERION_AGORA_REQUESTS_PER_MINUTE": "700",
+		"ITERION_AGORA_TAKES_PER_MINUTE":    "70",
+		"ITERION_AGORA_WAITS_PER_DEVICE":    "9",
+		"ITERION_AGORA_ORGANISATION_BYTES":  "9000000000",
+		"ITERION_AGORA_DIRECTORY_BYTES":     "33554432",
+	}
+	for key, value := range want {
+		if got[key] != value {
+			t.Errorf("%s = %q, want %q", key, got[key], value)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("the limits render %v, want %d keys", got, len(want))
+	}
+}

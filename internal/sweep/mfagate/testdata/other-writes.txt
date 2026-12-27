@@ -417,8 +417,8 @@ writer pkg/server.Server.eraseAccountHoldings via ctx pkg/agora/devicetoken.Stor
 # and after its write, and discards the new device it wrote when they no longer
 # hold.
 writer pkg/server.Server.discardAgoraDevice via ctx pkg/agora/devicetoken.Store.Discard 1
+writer pkg/server.Server.revokeAgoraDevice via ctx pkg/agora/devicetoken.Store.Revoke 1
 writer pkg/server.Server.handleApproveAgoraDevice via net/http.Request.Context pkg/agora/devicetoken.Store.PutGrant 1
 writer pkg/server.Server.handleExchangeAgoraCode via net/http.Request.Context pkg/agora/devicetoken.Store.Create 1
 writer pkg/server.Server.handleExchangeAgoraCode via net/http.Request.Context pkg/agora/devicetoken.Store.Renew 1
 writer pkg/server.Server.handleExchangeAgoraCode via net/http.Request.Context pkg/agora/devicetoken.Store.TakeGrant 1
-writer pkg/server.Server.handleRevokeAgoraDevice via net/http.Request.Context pkg/agora/devicetoken.Store.Revoke 1

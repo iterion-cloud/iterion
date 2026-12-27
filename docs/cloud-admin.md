@@ -994,6 +994,8 @@ Also wired and admin-readable:
 - **Agora devices** — `ITERION_AGORA_ENABLED` for the server, then a switch
   per organization; token lifetime via `ITERION_AGORA_TOKEN_MAX_TTL`. See
   [Iterion Cloud admin guide §2.7](cloud-admin-guide.md#27-agora-devices).
+  The relay's retention, rates and volumes: `ITERION_AGORA_*`,
+  [§2.8](cloud-admin-guide.md#28-what-the-agora-relay-keeps).
 - **SMTP** — `ITERION_SMTP_*` env (or the chart's `config.smtp` +
   `secrets.smtp`); without it the `LogMailer` falls back to the log
   fallback and `/api/server/info` advertises `email_enabled=false`.

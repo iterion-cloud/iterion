@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -765,7 +766,8 @@ func (s *MongoStore) upsertOrgMembershipRow(ctx context.Context, m OrgMembership
 		return ErrInvalidRole
 	}
 	filter := bson.M{"user_id": m.UserID, "org_id": m.OrgID}
-	update := bson.M{"$set": m}
+	m.ID = ""
+	update := bson.M{"$set": m, "$setOnInsert": bson.M{"membership_id": uuid.NewString()}}
 	_, err := s.orgMemberships.UpdateOne(ctx, filter, update, options.UpdateOne().SetUpsert(true))
 	if err != nil {
 		return fmt.Errorf("identity: upsert org membership: %w", err)
@@ -775,6 +777,24 @@ func (s *MongoStore) upsertOrgMembershipRow(ctx context.Context, m OrgMembership
 
 func (s *MongoStore) GetOrgMembership(ctx context.Context, userID, orgID string) (OrgMembership, error) {
 	return mongoutil.FindOne[OrgMembership](ctx, s.orgMemberships, bson.M{"user_id": userID, "org_id": orgID}, ErrNotFound, "identity: get org membership")
+}
+
+// IdentifyOrgMembership implements Store.
+func (s *MongoStore) IdentifyOrgMembership(ctx context.Context, userID, orgID string) (OrgMembership, error) {
+	m, err := s.GetOrgMembership(ctx, userID, orgID)
+	if err != nil || m.ID != "" {
+		return m, err
+	}
+	// Of two replicas that draw one at the same moment, the first gives it,
+	// and both read what it gave.
+	_, err = s.orgMemberships.UpdateOne(ctx,
+		bson.M{"user_id": userID, "org_id": orgID, "membership_id": bson.M{"$exists": false}},
+		bson.M{"$set": bson.M{"membership_id": uuid.NewString()}},
+		options.UpdateOne())
+	if err != nil {
+		return OrgMembership{}, fmt.Errorf("identity: identify org membership: %w", err)
+	}
+	return s.GetOrgMembership(ctx, userID, orgID)
 }
 
 func (s *MongoStore) DeleteOrgMembership(ctx context.Context, userID, orgID string) error {

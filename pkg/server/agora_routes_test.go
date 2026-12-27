@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/agora"
 	"github.com/iterion-cloud/iterion/pkg/agora/devicetoken"
 	"github.com/iterion-cloud/iterion/pkg/audit"
 	"github.com/iterion-cloud/iterion/pkg/auth"
@@ -46,7 +47,11 @@ func TestDeviceTokenOpensTheAgoraTableAndNothingElse(t *testing.T) {
 	table := map[RouteInfo]bool{}
 	for _, r := range agoraTable(t, f.s) {
 		table[r] = true
-		if w := f.call(token, r.Method, probePath(r.Pattern), ""); w.Code >= 400 {
+		// Past the door, the relay judges the request, which names nothing.
+		w := f.call(token, r.Method, probePath(r.Pattern), "")
+		switch code := agora.Code(agoraErrorCode(w)); {
+		case w.Code < 300, code == agora.CodeMalformed, code == agora.CodeUnknownLog:
+		default:
 			t.Errorf("%s refuses a live device token: %d %s", routeInfoString(r), w.Code, w.Body)
 		}
 	}
@@ -317,6 +322,24 @@ func TestAgoraDeviceEndsWithItsAccessMemoryAndMongo(t *testing.T) {
 	}
 }
 
+// A server that dies between the end of a membership and the revocation of its
+// devices leaves their rows as they were. They do not work again when the
+// account comes back, until their owner approves them again.
+func TestAgoraDeviceEndsWithItsMembershipMemoryAndMongo(t *testing.T) {
+	newAgoraBackends(t).each(t, func(t *testing.T, f *agoraFixture) {
+		device, pending := f.grant(), f.approve("")
+		agoraCheck(t, f.users.DeleteOrgMembership(t.Context(), f.member.User.ID, f.org))
+		f.dead(device.Token)
+		seedOrgRow(t, f.s, f.member.User.ID, f.org, identity.OrgRoleMember)
+		if row, ok := f.row(device.Device); !ok || row.RevokedAt != nil {
+			t.Fatalf("something ended the device: present %v, %+v", ok, row)
+		}
+		f.dead(device.Token)
+		f.want(f.redeem(pending), http.StatusUnauthorized, "agora_code_refused")
+		f.alive(agoraDecode[agoraExchangeView](t, f.redeem(f.approve(device.Device)), http.StatusCreated).Token)
+	})
+}
+
 // Whatever refuses the personal tokens of an account refuses its devices, for
 // as long: each path is driven with one of each, and the device never works
 // where the other does not.
@@ -382,7 +405,7 @@ func TestAgoraDeviceStandingRefusesOnEachCondition(t *testing.T) {
 	}
 	standing := func(change func(*auth.DeviceSnapshot)) error {
 		snapshot := auth.DeviceSnapshot{
-			ID: d.ID, UserID: d.UserID, OrgID: d.OrgID, ProofKind: devicetoken.ProofKind, Usable: true,
+			ID: d.ID, UserID: d.UserID, OrgID: d.OrgID, Membership: d.Membership, ProofKind: devicetoken.ProofKind, Usable: true,
 			Floor: d.TokenFloor, RevocationFloor: d.TokenRevocationFloor, Assurance: d.Assurance, Stamp: d.ProofStamp,
 		}
 		change(&snapshot)
@@ -404,6 +427,8 @@ func TestAgoraDeviceStandingRefusesOnEachCondition(t *testing.T) {
 		"another token revocation":     func(s *auth.DeviceSnapshot) { s.RevocationFloor++ },
 		"no such account":              func(s *auth.DeviceSnapshot) { s.UserID = "nobody" },
 		"an organisation without them": func(s *auth.DeviceSnapshot) { s.OrgID = "org-without-them" },
+		"another membership":           func(s *auth.DeviceSnapshot) { s.Membership = "another" },
+		"no membership":                func(s *auth.DeviceSnapshot) { s.Membership = "" },
 		"no organisation":              func(s *auth.DeviceSnapshot) { s.OrgID = "" },
 	} {
 		refused(name, standing(change))
@@ -438,7 +463,9 @@ func TestAgoraDeviceStandingFollowsTheSignInPolicy(t *testing.T) {
 		f.Helper()
 		id, err := f.a.signer.Verify(f.member.AccessToken)
 		agoraCheck(f.T, err)
-		s := auth.DeviceSnapshot{ID: "ad_fixture", UserID: id.UserID, OrgID: "oy", ProofKind: devicetoken.ProofKind, Usable: true}
+		m, err := f.a.authStore().IdentifyOrgMembership(f.Context(), id.UserID, "oy")
+		agoraCheck(f.T, err)
+		s := auth.DeviceSnapshot{ID: "ad_fixture", UserID: id.UserID, OrgID: "oy", Membership: m.ID, ProofKind: devicetoken.ProofKind, Usable: true}
 		starter, err := f.a.authSvc.PlanAction(f.Context(), id, mfa.Action{
 			Operation: "approve-agora-device", Target: "oy", Scope: mfa.ScopeForOrg("oy"), Category: mfa.Credentials, Grant: mfa.View,
 		})
@@ -924,7 +951,6 @@ func TestAgoraExchangeInEveryOrder(t *testing.T) {
 		name string
 		run  func()
 	}
-	const away = "out of the organisation for a while"
 	events := []event{
 		{"approved and renewed", renew},
 		{"renewed by an earlier approval", func() {
@@ -961,7 +987,7 @@ func TestAgoraExchangeInEveryOrder(t *testing.T) {
 			send(f.admin.AccessToken, "PATCH", member, `{"status":"active"}`)
 			again()
 		}},
-		{away, func() {
+		{"out of the organisation for a while", func() {
 			end()
 			send(f.admin.AccessToken, "DELETE", "/api/orgs/"+f.org+"/members/"+f.member.User.ID, "")
 			seedOrgRow(t, f.s, f.member.User.ID, f.org, identity.OrgRoleMember)
@@ -1004,11 +1030,7 @@ func TestAgoraExchangeInEveryOrder(t *testing.T) {
 		f.devices.after.Store(nil)
 		f.openOrg(true)
 		off = false
-		// Someone who leaves the organisation and is back between the check and
-		// the write of a new device leaves no trace of it: the membership has no
-		// identifier of its own yet (#4729).
-		unseen := !renewal && at[before].name == away
-		if answered := w.Code == http.StatusCreated; answered == void && !unseen {
+		if answered := w.Code == http.StatusCreated; answered == void {
 			t.Errorf("%s: answered %d %q", name, w.Code, agoraErrorCode(w))
 		}
 

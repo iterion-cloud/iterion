@@ -64,6 +64,69 @@ type Config struct {
 	Alerts  AlertsConfig  `yaml:"alerts"`
 	WebPush WebPushConfig `yaml:"webpush"`
 	Legal   LegalConfig   `yaml:"legal"`
+	Agora   AgoraConfig   `yaml:"agora"`
+}
+
+// AgoraConfig bounds the Agora relay (ADR-194, §7). A refusal of the relay
+// names the setting that caused it by its name here.
+type AgoraConfig struct {
+	// EntryBytes is the largest entry of a log, and MaxAgoraEntryBytes its
+	// own ceiling: an entry fits in one document of the store.
+	EntryBytes int64 `yaml:"entry_bytes"`
+	// WaitSeconds is how long the relay holds a wait that has nothing to say.
+	// A proxy in front of the server must wait longer.
+	WaitSeconds int64 `yaml:"wait_seconds"`
+	// RetentionDays is how long an entry keeps its content. A device can
+	// catch up for that long.
+	RetentionDays int64 `yaml:"retention_days"`
+	// RequestsPerMinute is the rate of one device, TakesPerMinute the one at
+	// which a device takes key packages, and at which those of a device are
+	// taken.
+	RequestsPerMinute int64 `yaml:"requests_per_minute"`
+	TakesPerMinute    int64 `yaml:"takes_per_minute"`
+	// WaitsPerDevice is how many waits a device has open on one replica.
+	WaitsPerDevice int64 `yaml:"waits_per_device"`
+	// OrganisationBytes is all that the relay keeps for an organisation, the
+	// rows of emptied entries and the entries of the directory included.
+	// DirectoryBytes is what one account adds to the directory over the whole
+	// life of it.
+	OrganisationBytes int64 `yaml:"organisation_bytes"`
+	DirectoryBytes    int64 `yaml:"directory_bytes"`
+}
+
+// MaxAgoraEntryBytes is what a page of the relay's contract holds.
+const MaxAgoraEntryBytes = 8 << 20
+
+// Far above any use, and far below what overflows once it is turned into
+// another unit: a retention that wraps would empty every entry at once.
+const (
+	maxAgoraWaitSeconds   = 60 * 60
+	maxAgoraRetentionDays = 100 * 365
+	maxAgoraCount         = 1_000_000
+	maxAgoraBytes         = 1 << 50
+)
+
+func (a AgoraConfig) validate() error {
+	if a.EntryBytes < 1 || a.EntryBytes > MaxAgoraEntryBytes {
+		return fmt.Errorf("ITERION_AGORA_ENTRY_BYTES %d invalid (want 1 to %d)", a.EntryBytes, MaxAgoraEntryBytes)
+	}
+	for _, setting := range []struct {
+		name        string
+		value, most int64
+	}{
+		{"ITERION_AGORA_WAIT_SECONDS", a.WaitSeconds, maxAgoraWaitSeconds},
+		{"ITERION_AGORA_RETENTION_DAYS", a.RetentionDays, maxAgoraRetentionDays},
+		{"ITERION_AGORA_REQUESTS_PER_MINUTE", a.RequestsPerMinute, maxAgoraCount},
+		{"ITERION_AGORA_TAKES_PER_MINUTE", a.TakesPerMinute, maxAgoraCount},
+		{"ITERION_AGORA_WAITS_PER_DEVICE", a.WaitsPerDevice, maxAgoraCount},
+		{"ITERION_AGORA_ORGANISATION_BYTES", a.OrganisationBytes, maxAgoraBytes},
+		{"ITERION_AGORA_DIRECTORY_BYTES", a.DirectoryBytes, maxAgoraBytes},
+	} {
+		if setting.value < 1 || setting.value > setting.most {
+			return fmt.Errorf("%s %d invalid (want 1 to %d)", setting.name, setting.value, setting.most)
+		}
+	}
+	return nil
 }
 
 // LegalConfig is the operator's legal surface — the published legal notice,
@@ -608,7 +671,12 @@ type LogConfig struct {
 func Defaults() Config {
 	return Config{
 		WebPush: WebPushConfig{MaxSubscriptions: DefaultWebPushMaxSubscriptions},
-		Mode:    ModeLocal,
+		Agora: AgoraConfig{
+			EntryBytes: 1 << 20, WaitSeconds: 30, RetentionDays: 45,
+			RequestsPerMinute: 600, TakesPerMinute: 60, WaitsPerDevice: 8,
+			OrganisationBytes: 5 << 30, DirectoryBytes: 16 << 20,
+		},
+		Mode: ModeLocal,
 		NATS: NATSConfig{
 			Stream:         "ITERION_RUNS",
 			KVBucket:       "iterion-run-locks",
@@ -731,6 +799,9 @@ func Load(opts LoadOptions) (Config, error) {
 func (c *Config) Validate() error {
 	if c.WebPush.MaxSubscriptions < 0 {
 		return fmt.Errorf("ITERION_WEBPUSH_MAX_SUBSCRIPTIONS %d invalid (want 0, no bound, or a positive bound)", c.WebPush.MaxSubscriptions)
+	}
+	if err := c.Agora.validate(); err != nil {
+		return err
 	}
 	switch c.Mode {
 	case ModeLocal, ModeCloud:

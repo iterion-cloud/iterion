@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/agora"
 	"github.com/iterion-cloud/iterion/pkg/agora/devicetoken"
 	"github.com/iterion-cloud/iterion/pkg/audit"
 	iterauth "github.com/iterion-cloud/iterion/pkg/auth"
@@ -1068,6 +1069,8 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		PATMaxTTL:                   patMaxTTL,
 		AgoraEnabled:                agoraEnabled,
 		AgoraDevices:                stores.agoraDevices,
+		AgoraStore:                  stores.agora,
+		AgoraLimits:                 agoraLimits(cfg.Agora),
 		AgoraTokenMaxTTL:            agoraTokenMaxTTL,
 		Queue:                       natsConn,
 		EventsBus:                   eventsBus,
@@ -1202,6 +1205,7 @@ type cloudStores struct {
 	marketplace      marketplace.Store
 	pat              *pat.MongoStore
 	agoraDevices     *devicetoken.MongoStore
+	agora            *agora.MongoStore
 	memory           *mongostore.MongoMemoryStore
 }
 
@@ -1259,6 +1263,7 @@ func buildCloudStores(ctx context.Context, st *mongostore.Store, logger *iterlog
 		usageCapSettings: usagecap.NewMongoSettingsStore(st.DB()),
 		pat:              pat.NewMongoStore(st.DB()),
 		agoraDevices:     devicetoken.NewMongoStore(st.DB()),
+		agora:            agora.NewMongoStore(st.DB()),
 		memory:           mongostore.NewMongoMemoryStore(st.DB()).WithLogger(logger),
 	}
 
@@ -1318,6 +1323,7 @@ func buildCloudStores(ctx context.Context, st *mongostore.Store, logger *iterlog
 	schemas = append(schemas,
 		schemaEnsurer{"pat", func(c context.Context) error { return pat.EnsureSchema(c, st.DB()) }},
 		schemaEnsurer{"agora_devices", func(c context.Context) error { return devicetoken.EnsureSchema(c, st.DB()) }},
+		schemaEnsurer{"agora_relay", s.agora.EnsureSchema},
 		schemaEnsurer{"memory", s.memory.EnsureSchema},
 	)
 
@@ -1467,7 +1473,7 @@ func buildAuthStack(ctx context.Context, cfg iterconfig.Config, st *mongostore.S
 		return nil, fmt.Errorf("server: build auth service: %w", err)
 	}
 	svc.SetPATReader(nil, stores.pat)
-	svc.SetDeviceRevoker(stores.agoraDevices)
+	svc.SetDeviceRevoker(agora.Departures{Devices: stores.agoraDevices, Store: stores.agora})
 	a.authSvc = svc
 	return a, nil
 }
@@ -1692,6 +1698,15 @@ func agoraSettings(getenv func(string) string) (enabled bool, maxTTL time.Durati
 	}
 	maxTTL, err = devicetoken.MaxTTLFromEnv(getenv)
 	return enabled, maxTTL, err
+}
+
+// agoraLimits is the configuration of the relay in pkg/agora's terms.
+func agoraLimits(c iterconfig.AgoraConfig) agora.Limits {
+	return agora.Limits{
+		EntryBytes: c.EntryBytes, Wait: time.Duration(c.WaitSeconds) * time.Second, RetentionDays: c.RetentionDays,
+		RequestsPerMinute: c.RequestsPerMinute, TakesPerMinute: c.TakesPerMinute, WaitsPerDevice: c.WaitsPerDevice,
+		OrganisationBytes: c.OrganisationBytes, DirectoryBytes: c.DirectoryBytes,
+	}
 }
 
 // bootstrapAccountRevoker is the server's accountRevoker: the auth

@@ -25,6 +25,7 @@ const (
 	leaseConnectorPollers    = "connector-pollers"
 	leaseWarmEvictor         = "warm-evictor"
 	leaseIRCopyReaper        = "ir-copy-reaper"
+	leaseAgoraRetention      = "agora-retention"
 )
 
 // leasedNets is every name above, with what runs on every replica while that
@@ -59,6 +60,7 @@ var leasedNets = []struct {
 	{leaseConnectorPollers, "the connector pollers, whose every pass calls each due poller's vendor once per replica — the generation fence keeps one tick's writes, but every replica spends the connection's rate limit", (*Server).connectorPollersStart},
 	{leaseWarmEvictor, "the warm evictor, whose every pass parks the oldest run held warm in each pool with a backlog once per replica — several replicas park several holds for one waiting launch (ADR-183)", (*Server).warmEvictorStarts},
 	{leaseIRCopyReaper, "the IR copy reaper, whose every pass claims the due records of the IR copy ledger and deletes their objects once per replica — the claims keep each copy one replica's, but every replica lists and deletes (ADR-186)", (*Server).irCopyReaperStarts},
+	{leaseAgoraRetention, "the Agora retention, whose every pass empties the relay's old entries and counts every organisation's volume again once per replica — two passes at once can leave a volume counted a little off until the next one (ADR-194)", (*Server).agoraRetentionStarts},
 }
 
 // priceFeedSyncStarts is the price-feed sweep's start condition: both
