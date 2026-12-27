@@ -15,7 +15,8 @@ import (
 
 // DeleteRun permanently removes a run's entire directory (run.json,
 // events.jsonl, artifacts, interactions, attachments — everything under
-// runs/<id>/). Idempotent: a missing run dir is not an error.
+// runs/<id>/) and, for a protocol-1 run, the data root of its birth
+// (removeDeletedBirthLocked). Idempotent: a missing run dir is not an error.
 // deletionMarkerName is the durable tombstone DeleteRun leaves behind:
 // a single file inside the (otherwise emptied) run directory. Every
 // writer checks it before creating anything, so a late writer cannot
@@ -133,6 +134,9 @@ func (s *FilesystemRunStore) deleteRunContent(ctx context.Context, id string) er
 	} else if err != nil {
 		return fmt.Errorf("store: check deletion marker for %s: %w", id, err)
 	}
+	if err := s.removeDeletedBirthLocked(ctx, id); err != nil {
+		return err
+	}
 	// Remove everything EXCEPT the marker. A lock file whose removal an open
 	// handle refuses (heldLockEntry) stays beside the marker until a prune
 	// takes the directory: it is empty, and the tombstone already stops every
@@ -198,6 +202,9 @@ func (s *FilesystemRunStore) finishRunDeletion(ctx context.Context, id string) (
 	}
 	if len(left) == 0 {
 		return false, nil
+	}
+	if err := s.removeDeletedBirthLocked(ctx, id); err != nil {
+		return false, err
 	}
 	if _, err := removeRunEntries(dir); err != nil {
 		return false, fmt.Errorf("store: delete run %s: %w", id, err)
@@ -355,6 +362,9 @@ func (s *FilesystemRunStore) pruneDeletionMarker(ctx context.Context, id string,
 		return false, nil
 	}
 	if err := s.checkDeletionHeaderLocked(ctx, id); err != nil {
+		return false, fmt.Errorf("store: reap tombstone %s: %w", id, err)
+	}
+	if err := s.removeDeletedBirthLocked(ctx, id); err != nil {
 		return false, fmt.Errorf("store: reap tombstone %s: %w", id, err)
 	}
 	// Empty the directory before its marker goes: a lock file whose removal
@@ -521,6 +531,147 @@ func runJSONClaimsDataProtocol(ctx context.Context, raw []byte) (bool, error) {
 		return false, err
 	}
 	return false, ctx.Err()
+}
+
+// removeDeletedBirthLocked removes the data of the protocol-1 birth that the
+// deletion of id removes: every payload domain of that birth (ADR-181 D7's
+// FS protocol 1 column) lives under its own root,
+// .run-data-v1/f<format>/<run>/<birth>/, outside runs/<run>/
+// (removeIncarnationBirthRoot). The birth is the one run.json names. The
+// caller holds the deletion's locks (lockRunDeletion) and
+// checkDeletionHeaderLocked accepted that run.json, so the root is the deleted
+// run's own: no birth takes the ID while its marker stands. It runs before
+// run.json goes, so a deletion that stops on the way keeps the header that
+// names the root, for the decided delete or the prune to finish. A run.json of
+// protocol 0, without a data-protocol header, names no root, and an absent one
+// names none either: the deletion that removed it removed the root first.
+func (s *FilesystemRunStore) removeDeletedBirthLocked(ctx context.Context, id string) error {
+	raw, err := os.ReadFile(s.runJSONPath(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("store: delete run %s: read run.json: %w", id, err)
+	}
+	claimed, err := runJSONClaimsDataProtocol(ctx, raw)
+	if err != nil {
+		return runJSONUndecodable(id, raw, err)
+	}
+	if !claimed {
+		return nil
+	}
+	header, err := RunDataHeaderFromJSON(ctx, raw)
+	if err != nil {
+		return runJSONUndecodable(id, raw, err)
+	}
+	if header.Protocol != IncarnationRunData {
+		return nil
+	}
+	if header.RunID != id {
+		return ErrRunDataIdentityChanged
+	}
+	// The root is the deletion's anchor, read under its locks: it is resolved
+	// under the binding of run.json's own header, whatever binding ctx carries
+	// (checkDeletionHeaderLocked compared that one with the header already).
+	binding, err := CaptureRunDataBinding(header)
+	if err != nil {
+		return err
+	}
+	bound, err := WithRunDataBinding(WithoutRunDataBinding(ctx), binding)
+	if err != nil {
+		return err
+	}
+	scope, err := ResolveIncarnationDataScope(bound, header)
+	if err != nil {
+		return err
+	}
+	if err := removeIncarnationBirthRoot(ctx, s.root, scope); err != nil {
+		return fmt.Errorf("store: delete run %s: remove the data of birth %s: %w", id, header.BirthID, err)
+	}
+	return nil
+}
+
+// removeIncarnationBirthRoot removes the birth root scope names under the
+// filesystem store root storeRoot, .run-data-v1/f<format>/<run>/<birth>/,
+// then the run directory above it when no other birth is left in it: a census
+// reads each .run-data-v1/f<format>/<run>/ as a run holding incarnation data
+// (FSRunDataDir). Every directory is opened through its parent's retained
+// handle and a namespace symlink is refused (ErrRunDataIdentityChanged), as
+// on the write path. A run directory already gone is nothing left to remove,
+// on any platform; one that stands needs the retained handles, which a
+// platform without atomic birth publication refuses (ErrRunDataCapability).
+func removeIncarnationBirthRoot(ctx context.Context, storeRoot string, scope IncarnationDataScope) error {
+	parts, err := scope.components()
+	if err != nil {
+		return err
+	}
+	format, run, birth := parts[0], parts[1], parts[2]
+	if _, err := os.Lstat(filepath.Join(storeRoot, FSRunDataDir, format, run)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	base, err := openRunDataStoreRoot(storeRoot)
+	if err != nil {
+		return err
+	}
+	defer base.Close()
+	spaces, err := openIncarnationChildRoot(base, FSRunDataDir, false)
+	if err != nil {
+		return err
+	}
+	defer spaces.Close()
+	formats, err := openIncarnationChildRoot(spaces, format, false)
+	if err != nil {
+		return err
+	}
+	defer formats.Close()
+	runs, err := openIncarnationChildRoot(formats, run, false)
+	if err != nil {
+		return err
+	}
+	defer runs.Close()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	info, err := runs.Lstat(birth)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return err
+	case !info.IsDir():
+		return fmt.Errorf("birth root %s is not a directory: %w", birth, ErrRunDataIdentityChanged)
+	default:
+		if err := runs.RemoveAll(birth); err != nil {
+			return err
+		}
+		if err := syncRunPayloadRoot(runs); err != nil {
+			return err
+		}
+	}
+	empty, err := incarnationRootEmpty(runs)
+	if err != nil || !empty {
+		return err
+	}
+	if err := formats.Remove(run); err != nil {
+		return err
+	}
+	return syncRunPayloadRoot(formats)
+}
+
+// incarnationRootEmpty reports whether the directory root holds no entry.
+func incarnationRootEmpty(root *os.Root) (bool, error) {
+	dir, err := root.Open(".")
+	if err != nil {
+		return false, err
+	}
+	names, err := dir.Readdirnames(1)
+	closeErr := dir.Close()
+	if errors.Is(err, io.EOF) {
+		return true, closeErr
+	}
+	if err != nil {
+		return false, errors.Join(err, closeErr)
+	}
+	return len(names) == 0, closeErr
 }
 
 // boundDeletionAbsence answers a bound delete of a run without run.json what a
