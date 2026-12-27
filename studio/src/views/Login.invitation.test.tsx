@@ -74,7 +74,8 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const path = String(input).split("?")[0] ?? "";
     calls.push(`${init?.method ?? "GET"} ${path}`);
-    if (path === "/api/server/info") return json({ auth_required: true, mode: "cloud" });
+    if (path === "/api/server/info") return json({ auth_required: true, mode: "cloud", agora_enabled: true });
+    if (path === "/api/me/agora/devices") return json({ devices: [], organizations: [{ id: "o9", name: "Acme Org" }] });
     if (path === "/api/auth/me") return signedIn ? json(me) : json({ error: "unauthorized" }, 401);
     if (path === "/api/auth/refresh") return json({ error: "no refresh token" }, 401);
     if (path === "/api/me/mfa/totp/begin") return json({ error_code: "step_up_required" }, 403);
@@ -310,6 +311,18 @@ it("forgets a pending primary on departure before a challenge arrives", async ()
   expect(!!currentSignIn()).toBe(false);
 });
 
+it.each([
+  { path: "/cli-auth?state=s-1&redirect_uri=http://localhost", label: "Authorize" },
+  { path: "/agora-auth?state=s-1&label=laptop&code_challenge=c&redirect_uri=http://localhost:4000/", label: "Approve" },
+])("carries a client's request across the sign-in, up to $label", async ({ path, label }) => {
+  openPage(path);
+  fireEvent.change(await screen.findByPlaceholderText("Email", {}, { timeout: 6000 }), { target: { value: "u@example.test" } });
+  fireEvent.change(screen.getByPlaceholderText("Password"), { target: { value: "test" } });
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  expect(await screen.findByRole("button", { name: label }, { timeout: 6000 })).toBeTruthy();
+  expect(location.pathname + location.search).toBe(path);
+});
+
 it("keeps an SSO failure visible over a previous session", async () => {
   signedIn = true;
   openLogin("?sso_error=state_expired");
@@ -337,6 +350,7 @@ it("ignores a successful primary after departure and reconciles the cookie", asy
 it.each([
   { path: "/invitations/accept?token=inv-1", label: "Join Nine" },
   { path: "/cli-auth?state=inv-1&redirect_uri=http://localhost", label: "Authorize" },
+  { path: "/agora-auth?state=inv-1&label=laptop&code_challenge=c&redirect_uri=http://localhost:4000/", label: "Approve" },
 ].flatMap(route => [false, true].map(stepUp => ({ ...route, stepUp }))))(
   "keeps a restricted action in its original tab for $label (step-up $stepUp)", async ({ path, label, stepUp }) => {
     signedIn = true;

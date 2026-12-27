@@ -74,6 +74,10 @@ Authentication. Most routes accept any of:
   membership or team gone; a row the store could not read answers
   `500 {"error":"identity unavailable"}` with the cause logged, so a
   client never throws away a live credential over a store outage.
+- **Agora device token**: `Authorization: Bearer iag_…` on `/api/agora/`
+  alone, where no other credential is accepted; everywhere else, public
+  routes included, it answers `401 token_refused`. See
+  [Agora devices](#agora-devices).
 - **WS ticket**: `?ticket=<t>` on `/api/ws[/…]` and on a run's
   `browser/cdp` — a single-use ticket minted by an authenticated
   `POST /api/ws/ticket` from a live access token or a PAT (a ticket
@@ -1045,6 +1049,39 @@ delivery audit keeps its own TTL, so a row that aged out simply stops being
 stamped.
 
 Source: [pkg/server/triggers_routes.go](../pkg/server/triggers_routes.go).
+
+## Agora devices
+
+These routes exist on a server where `ITERION_AGORA_ENABLED` is set
+([ADR-194](adr/194-the-agora-relay-numbers-ciphertext-and-judges-nothing.md)).
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| `GET` | `/api/agora/versions` | Agora device token | The relay contract versions served: `{"relay":["agora.relay/0"]}` |
+| `GET` | `/api/me/agora/devices` | member | Own devices, revoked ones left out, and the organizations one can be approved for |
+| `POST` | `/api/me/agora/devices` | session (a PAT answers `403`), with the same proof of identity as a PAT mint | Approve a device: `{org_id, label, code_challenge}`, or `{org_id, device_id, code_challenge}` to renew one. Answers `201 {code, expires_at}` |
+| `DELETE` | `/api/me/agora/devices/{device_id}` | member (owner) | Revoke for good (`204`, idempotent) |
+| `POST` | `/api/auth/agora/exchange` | none: the code and its verifier | Trade `{code, code_verifier}` for `201 {token, device, account, org_id, expires_at}`. Rate limited like a sign-in |
+
+The client draws a PKCE verifier (RFC 7636, method `S256`) and opens
+`/agora-auth?code_challenge=…&label=…` in a browser, or `&device=<id>` in
+place of the label to renew. With `redirect_uri=http://127.0.0.1:<port>/…`
+(or `[::1]`, `localhost`) and an optional `state`, the page redirects there
+with `code` and `state`, or `error=access_denied`; without it, the page
+shows the code to paste.
+
+A code lives five minutes and serves once: a wrong verifier uses it up. Every
+refusal of a code reads the same, `401 agora_code_refused`; `403 not_enabled`
+says that the organization has Agora off or is suspended. A renewal keeps the
+device and ends its former token. Of two approvals of one device, the first
+exchanged counts, and the other code is refused. If the client misses the
+answer, the device is still there to renew.
+
+Under `/api/agora/`, a refusal carries the relay contract's code:
+`401 token_refused` for a missing, expired, revoked or foreign credential,
+`403 not_enabled` when the device's organization has Agora off or is
+suspended. A store failure answers `5xx`, never `401`: a client keeps its
+token.
 
 ## Personal access tokens (PATs)
 

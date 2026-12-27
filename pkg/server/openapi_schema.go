@@ -394,6 +394,41 @@ func routeSchemas() map[string]routeOp {
 			description:    "Revoke one remembered device of the account by its public id.",
 			errors:         map[int]string{401: "Authentication required"},
 		},
+		"GET " + agoraPrefix + "versions": {
+			response:    agoraVersionsView{},
+			description: "The versions of the relay contract this server speaks (ADR-194). Like every route under /api/agora/, it takes an Agora device token and refuses every other credential.",
+			errors: map[int]string{
+				http.StatusUnauthorized: "The device token is missing, expired, revoked or of another kind (token_refused)",
+				http.StatusForbidden:    "Agora is not enabled for the device's organisation (not_enabled)",
+			},
+		},
+		"GET /api/me/agora/devices": {
+			response:    agoraDevicesView{},
+			description: "List the account's Agora devices, never their tokens, and the organisations it can approve one for. Revoked devices are left out.",
+		},
+		"POST /api/me/agora/devices": {
+			request: agoraApprovalReq{}, response: agoraApprovalView{}, responseStatus: http.StatusCreated,
+			credentialAct: true, replayReceipt: true,
+			description: "Approve an Agora device for one organisation, from a session (a personal access token is refused 403). Answers a one-time code, bound to the client's PKCE S256 challenge and valid a few minutes, which the client trades at POST /api/auth/agora/exchange. With device_id, approves a new token for a device the account already has.",
+			errors: map[int]string{
+				http.StatusNotFound: "No such device in this organisation (agora_device_unknown)",
+				http.StatusConflict: "The device is revoked: it comes back as a new one (agora_device_revoked)",
+			},
+		},
+		"DELETE /api/me/agora/devices/{device_id}": {
+			responseStatus: http.StatusNoContent,
+			description:    "Revoke a device of the account for good. Idempotent.",
+			errors:         map[int]string{http.StatusNotFound: "No such device on this account"},
+		},
+		"POST /api/auth/agora/exchange": {
+			request: agoraExchangeReq{}, response: agoraExchangeView{}, responseStatus: http.StatusCreated,
+			description: "Trade an approval code and its PKCE verifier for an Agora device token, shown once. Public: the code and the verifier are the credential. A code serves once, and a wrong verifier uses it up.",
+			errors: map[int]string{
+				http.StatusBadRequest:   "The body lacks the code or the verifier (malformed)",
+				http.StatusUnauthorized: "The code is unknown, expired or used, the verifier is wrong, or the approval no longer stands (agora_code_refused)",
+				http.StatusForbidden:    "Agora is not enabled for the organisation (not_enabled)",
+			},
+		},
 		"DELETE /api/me/tokens/{token_id}": {
 			response:    patRevokedView{},
 			description: "Revoke a token. 204 when the revoke ended nothing; 200 naming the pending invitations the token had emailed (ADR-174), now revoked, with invitations_error when the sweep could not take every one out — re-issuing the revoke finishes it.",

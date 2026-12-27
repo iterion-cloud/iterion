@@ -339,6 +339,7 @@ var rateLimitBuckets = []string{
 	"login",
 	"mfa",
 	"mfa-mail",
+	"agora",
 	"register",
 	"refresh",
 	"pwproof",

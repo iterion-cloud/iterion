@@ -197,12 +197,14 @@ const (
 type MintedEnd struct {
 	Raised                      bool
 	PATs, SSOLinks, Invitations int64
+	// Devices counts the Agora devices revoked (SetDeviceRevoker).
+	Devices int64
 }
 
 // EndSessionsAndWhatTheyMinted is the account's compromise response ("sign
 // out everywhere", an admin disable): every session of userID ends, and
 // what they minted that outlives them — every personal access token (pats,
-// nil for none), every SSO link a signed-in session wrote and every pending
+// nil for none), every Agora device, every SSO link a signed-in session wrote and every pending
 // invitation a session created. See endMinted for the order.
 func (s *Service) EndSessionsAndWhatTheyMinted(ctx context.Context, userID string, pats PATRevoker) (MintedEnd, error) {
 	if s.records != nil {
@@ -254,8 +256,8 @@ func detachedWithin(ctx context.Context, bound time.Duration) (context.Context, 
 const endMintedTimeout = 60 * time.Second
 
 // endMinted ends every session of account userID and what they minted: the
-// SSO links (links), the personal access tokens (pats, nil for none) and the
-// pending invitations a session created are removed, the session generation
+// SSO links (links), the personal access tokens (pats, nil for none), the
+// Agora devices and the pending invitations a session created are removed, the session generation
 // is raised — with links set, in the same
 // write as the account's SSO link floor (revokeAccountWith) — and the links,
 // tokens and invitations are removed again. From the raise on, a link a session wrote
@@ -293,6 +295,11 @@ func (s *Service) endMinted(ctx context.Context, userID string, links MintedLink
 		end.Invitations += n
 		if err != nil {
 			errs = append(errs, fmt.Errorf("auth: end the pending invitations the sessions of user %s created %s they end: %w", userID, when, err))
+		}
+		n, err = s.devices.account(ctx, userID, s.now().UTC())
+		end.Devices += n
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s its sessions end: %w", when, err))
 		}
 		if pats != nil {
 			n, err := pats.RevokeAllByUser(ctx, userID, s.now().UTC())

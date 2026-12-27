@@ -13,6 +13,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"golang.org/x/term"
 
+	"github.com/iterion-cloud/iterion/pkg/agora/devicetoken"
 	"github.com/iterion-cloud/iterion/pkg/audit"
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
@@ -174,6 +175,7 @@ func openResetService(ctx context.Context, cfg iterconfig.Config, db *mongo.Data
 	if err != nil {
 		return nil, err
 	}
+	svc.SetDeviceRevoker(devicetoken.NewMongoStore(db))
 	if policy.seal {
 		if err := svc.ArmPasswordSealing(); err != nil {
 			return nil, err

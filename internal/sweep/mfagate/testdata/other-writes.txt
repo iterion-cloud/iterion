@@ -142,7 +142,7 @@ writer pkg/auth.Service.unlink via ctx pkg/identity.Store.DeleteOIDCLink 1
 writer pkg/auth.grantGuard.CreateInvitation via ctx pkg/identity.Store.CreateInvitation 1
 writer pkg/auth.grantGuard.UpsertMembership via c pkg/identity.Store.DeleteMembership 1
 writer pkg/auth.grantGuard.UpsertMembership via ctx pkg/identity.Store.UpsertMembership 1
-writer pkg/auth.grantGuard.UpsertOrgMembership via c pkg/identity.Store.DeleteOrgMembership 1
+writer pkg/auth.grantGuard.DeleteOrgMembership via ctx pkg/identity.Store.DeleteOrgMembership 1
 writer pkg/auth.grantGuard.UpsertOrgMembership via ctx pkg/identity.Store.UpsertOrgMembership 1
 
 # Bootstrap lifecycle.
@@ -403,3 +403,22 @@ writer pkg/trigger.ReconcileManifests via ctx pkg/trigger.SubscriptionStore.Upda
 writer pkg/auth.Service.ReleaseUnsentOAuthRefresh via tx pkg/secrets.OAuthStore.ReleaseRefreshClaim 1
 writer pkg/server.Server.refreshOAuthConnection via run pkg/secrets.OAuthStore.ReleaseRefreshClaim 1
 writer pkg/secrets.OAuthWrite.FinishIf via pkg/secrets.OAuthWrite.Context pkg/secrets.OAuthPendingStore.FinishIf 1
+
+# Ends of an account's access: its personal tokens, then its Agora devices.
+writer pkg/auth.Service.endAccountAccess via tx pkg/auth.PATRevoker.RevokeAllByUser 1
+writer pkg/auth.Service.endMinted via ctx pkg/auth.PATRevoker.RevokeAllByUser 1
+writer pkg/auth.deviceEnds.account via ctx pkg/auth.DeviceRevoker.RevokeAllByUser 1
+writer pkg/auth.deviceEnds.leaving via ctx pkg/auth.DeviceRevoker.RevokeByUserInOrg 1
+writer pkg/server.Server.eraseAccountHoldings via ctx pkg/agora/devicetoken.Store.DeleteByUser 1
+
+# Agora devices. The approval is bound to its starter in the callback; the
+# second PutGrant site serves a deployment without MFA records. The exchange
+# carries no session: it checks the approver's session and standing before
+# and after its write, and discards the new device it wrote when they no longer
+# hold.
+writer pkg/server.Server.discardAgoraDevice via ctx pkg/agora/devicetoken.Store.Discard 1
+writer pkg/server.Server.handleApproveAgoraDevice via net/http.Request.Context pkg/agora/devicetoken.Store.PutGrant 1
+writer pkg/server.Server.handleExchangeAgoraCode via net/http.Request.Context pkg/agora/devicetoken.Store.Create 1
+writer pkg/server.Server.handleExchangeAgoraCode via net/http.Request.Context pkg/agora/devicetoken.Store.Renew 1
+writer pkg/server.Server.handleExchangeAgoraCode via net/http.Request.Context pkg/agora/devicetoken.Store.TakeGrant 1
+writer pkg/server.Server.handleRevokeAgoraDevice via net/http.Request.Context pkg/agora/devicetoken.Store.Revoke 1

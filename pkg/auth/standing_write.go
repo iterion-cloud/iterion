@@ -33,8 +33,14 @@ type PATWriter interface {
 func (s *Service) SetPATReader(read PATReader, write PATWriter) { s.readPAT = read; s.writePAT = write }
 
 func (s *Service) patProof(row PATSnapshot, user, id string) mfa.Assurance {
-	if row.Assurance != nil && s.trustedStamp(row.Stamp) && row.Stamp.Matches("pat", user, id) {
-		return row.Assurance.Clone()
+	return s.carriedProof("pat", row.Assurance, row.Stamp, user, id)
+}
+
+// carriedProof is the proof frozen in a stored credential's row, trusted only
+// under a stamp that binds it to that kind of credential, account and row.
+func (s *Service) carriedProof(kind string, proof *mfa.Assurance, stamp *identity.ProvenanceStamp, user, id string) mfa.Assurance {
+	if proof != nil && s.trustedStamp(stamp) && stamp.Matches(kind, user, id) {
+		return proof.Clone()
 	}
 	if s.records != nil {
 		return mfa.MissingAssurance()
@@ -287,6 +293,9 @@ func (s *Service) endBootstrap(ctx context.Context, id string) error {
 		return err
 	}
 	if _, err := s.store.DeletePendingSessionInvitations(ctx, id); err != nil {
+		return err
+	}
+	if _, err := s.devices.account(ctx, id, s.now().UTC()); err != nil {
 		return err
 	}
 	if s.writePAT != nil {

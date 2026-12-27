@@ -1,6 +1,6 @@
 # ADR-194 — The Agora relay numbers ciphertext, waits and forgets; it judges no group change, because every client decides from the log alone
 
-- **Status**: Accepted — the operator accepted the design of #4721 on 2026-12-26, then, the same day, the rules its encryption proof (#4726) added. The relay itself is owed by #4729 and its device token by #4728: nothing is built yet.
+- **Status**: Accepted — the operator accepted the design of #4721 on 2026-12-26, then, the same day, the rules its encryption proof (#4726) added. The relay itself is owed by #4729 and its device token is `pkg/agora/devicetoken` (#4728).
 - **Date**: 2026-12-26
 - **Deciders**: jo (the direction and the arbitrations), Claude (the design and the proof), codex gpt-6-astra (the plan review and this record's) and GLM glm-5.4 (the plan review)
 - **Relates to**: [ADR-139](139-language-stays-go-sidecars-for-the-rest.md) (the engine stays Go) · [ADR-159](159-identity-data-lifecycle-erasure-by-anonymization.md) (erasure) · [ADR-168](168-an-event-source-is-a-connector-package.md) (how a bot will listen)

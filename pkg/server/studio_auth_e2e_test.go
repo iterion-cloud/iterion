@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/agora/devicetoken"
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
@@ -203,6 +204,7 @@ func TestStudioAuthenticationServer(t *testing.T) {
 		WorkDir: t.TempDir(), Bind: "127.0.0.1", SkipProjectRegistration: true, Mode: "cloud",
 		DisableAuth: false, AuthService: svc, AuthSigner: signer, PATs: pats, PublicURL: origin,
 		OIDCRegistry: registry, OIDCStates: states,
+		AgoraEnabled: true, AgoraDevices: devicetoken.NewMemoryStore(),
 	}, iterlog.New(iterlog.LevelError, nil))
 	hs.Config.Handler = s.Handler()
 	hs.Start()

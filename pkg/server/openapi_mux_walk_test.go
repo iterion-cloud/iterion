@@ -86,6 +86,11 @@ func walkedMuxes(t *testing.T) []walkedMux {
 // family the spec build leaves off.
 func newCloudWalkServer(t *testing.T) *Server {
 	t.Helper()
+	return newWalkServer(t, cloudWalkConfig(t))
+}
+
+func cloudWalkConfig(t *testing.T) Config {
+	t.Helper()
 	cfg, err := specConfig(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +102,7 @@ func newCloudWalkServer(t *testing.T) *Server {
 	cfg.PushSubscriptions = webpush.NewMemSubscriptionStore()
 	cfg.WebPushVAPIDPublicKey = "pub"
 	cfg.WebPushVAPIDPrivateKey = "priv"
-	return newWalkServer(t, cfg)
+	return cfg
 }
 
 // newLocalWalkServer is the local studio's wiring: the native board, the

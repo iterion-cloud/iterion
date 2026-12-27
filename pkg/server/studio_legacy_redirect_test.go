@@ -180,7 +180,7 @@ func rawGET(t *testing.T, serverURL, target string) (int, string) {
 // A segment that also names a root surface would silently steal it. The list
 // is frozen and hand-written, so the overlap is checked rather than trusted.
 func TestFrozenLegacySegmentsDoNotOverlapTheRootSurfaces(t *testing.T) {
-	rootSurfaces := []string{"api", "assets", "auth", "brand", "cli-auth", "config", "healthz", "invitations", "legal", "login", "marketplace", "readyz", "x"}
+	rootSurfaces := []string{"agora-auth", "api", "assets", "auth", "brand", "cli-auth", "config", "healthz", "invitations", "legal", "login", "marketplace", "readyz", "x"}
 	for _, seg := range legacyStudioSegments {
 		for _, root := range rootSurfaces {
 			if seg == root {

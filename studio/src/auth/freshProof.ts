@@ -6,9 +6,9 @@ const KEY = "iterion.fresh-proof";
 export const proofReturn = "/auth/reauth-return";
 
 // The restricted screen and its step-up dialog must keep the original
-// invitation or CLI request in this tab, including across provider redirects.
+// invitation, CLI or Agora request in this tab, including across provider redirects.
 export function needsSeparateSignIn(): boolean {
-  return !isScopedPane() && /^\/(?:invitations\/accept|cli-auth)\/?$/.test(window.location.pathname);
+  return !isScopedPane() && /^\/(?:invitations\/accept|cli-auth|agora-auth)\/?$/.test(window.location.pathname);
 }
 
 export function openSignInTab() {

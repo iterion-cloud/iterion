@@ -10,6 +10,7 @@ import (
 
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 
+	"github.com/iterion-cloud/iterion/pkg/agora/devicetoken"
 	"github.com/iterion-cloud/iterion/pkg/audit"
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
@@ -192,6 +193,8 @@ func specConfig(tmp string) (Config, error) {
 		OrgSSO:                      orgsso.NewMemoryStore(),
 		OrgDomains:                  orgsso.NewMemoryDomainStore(),
 		PATs:                        pat.NewMemoryStore(),
+		AgoraEnabled:                true,
+		AgoraDevices:                devicetoken.NewMemoryStore(),
 		TriggerStore:                trigger.NewMemorySubscriptionStore(),
 		OrgUsage:                    orgusage.NewMemoryCounter(),
 		CredUsage:                   credusage.NewMemoryCounter(),

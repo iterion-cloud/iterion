@@ -49,7 +49,7 @@ describe("the sitemap page", () => {
       "/runs", "/editor", "/board", "/whats-next", "/bots", "/plugins",
       "/marketplace", "/secrets", "/skills", "/triggers", "/settings",
       "/account", "/teams", "/admin", "/config", "/home", "/integrations",
-      "/project", "/onboarding",
+      "/project", "/onboarding", "/cli-auth", "/agora-auth",
     ]);
     const missing = routes.filter(
       (r) =>

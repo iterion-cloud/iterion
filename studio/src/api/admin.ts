@@ -149,6 +149,7 @@ export interface AdminEraseUserResponse {
   already_erased: boolean;
   sessions_deleted: number;
   personal_access_tokens_revoked: number;
+  agora_devices_removed: number;
   sso_links_removed: number;
   memberships_removed: number;
   org_memberships_removed: number;

@@ -25,6 +25,11 @@ the doctrine across them. Decision records:
   the session lineage already records.
 - `/cli-auth` mints a personal access token, not a session: its row is
   `pat.created`.
+- `/agora-auth` approves an Agora device, not a session. The org's trail
+  gets `agora.device_granted` or `agora.device_renewed` when the client
+  redeems the code, and `agora.device_revoked` when the owner revokes; none
+  holds the token. An act that ends every device of an account counts them on
+  its own row (`agora_devices_revoked`, `agora_devices_removed`).
 
 ## What a row carries, and what it never does
 

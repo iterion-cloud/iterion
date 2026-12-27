@@ -44,6 +44,8 @@ func removedIn(release, unit string) Fate { return Fate{In: release, Unit: unit}
 // census never reads it.
 var registryRows = []Var{
 	{Name: "ITERION_ACCESS_TTL", Class: Process, Type: Duration},
+	{Name: "ITERION_AGORA_ENABLED", Class: Process, Type: Bool, Note: noteGovernance},
+	{Name: "ITERION_AGORA_TOKEN_MAX_TTL", Class: Credential, Type: Duration, Note: "the lifetime of an Agora device token (ADR-194): a positive Go duration, or none (lowercase only) for no limit; the TOKEN segment reads as a credential"},
 	{Name: "ITERION_ALERTS_BASE_URL", Class: Process, Type: URL},
 	{Name: "ITERION_ALERTS_DESKTOP_ENABLED", Class: Process, Type: Bool},
 	{Name: "ITERION_ALERTS_STALL_TIMEOUT", Class: Process, Type: Duration},

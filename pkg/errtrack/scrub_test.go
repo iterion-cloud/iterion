@@ -101,7 +101,7 @@ func TestScrubEventCoversMetaSurfaces(t *testing.T) {
 		Transaction: "txn Bearer abcdefgh12345678",
 		Logger:      "logger iap_logtoken12345678",
 		Dist:        "dist iwh_disttoken12345678",
-		Fingerprint: []string{"fp glpat-fptoken12345678"},
+		Fingerprint: []string{"fp glpat-fptoken12345678", "fp iag_devicetoken12345678", "fp iagc_devicecode12345678"},
 	}
 	got := scrubEvent(ev, nil)
 	for label, s := range map[string]string{
@@ -119,6 +119,8 @@ func TestScrubEventCoversMetaSurfaces(t *testing.T) {
 		}
 	}
 	leakCheck(t, "Fingerprint", got.Fingerprint, "glpat-fptoken12345678")
+	leakCheck(t, "Fingerprint", got.Fingerprint, "devicetoken12345678")
+	leakCheck(t, "Fingerprint", got.Fingerprint, "devicecode12345678")
 	// A normal release string must pass through untouched.
 	normal := scrubEvent(&sentry.Event{Release: "iterion@v3.48.3+ed7f6ecad"}, nil)
 	if normal.Release != "iterion@v3.48.3+ed7f6ecad" {

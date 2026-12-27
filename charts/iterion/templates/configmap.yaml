@@ -159,6 +159,13 @@ data:
   # --- Hosted bot marketplace (public browse/download + submit) ----
   ITERION_CLOUD_MARKETPLACE: "true"
   {{- end }}
+  {{- if .Values.config.agora.enabled }}
+  # --- Agora relay and its device tokens (ADR-194) -----------------
+  ITERION_AGORA_ENABLED: "true"
+  {{- with .Values.config.agora.tokenMaxTtl }}
+  ITERION_AGORA_TOKEN_MAX_TTL: {{ . | quote }}
+  {{- end }}
+  {{- end }}
   {{- with .Values.config.webpush.subscriber }}
   # --- Browser push notifications (VAPID contact; the keypair lives
   # in the auth secret) --------------------------------------------

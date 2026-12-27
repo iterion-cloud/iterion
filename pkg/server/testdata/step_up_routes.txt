@@ -9,6 +9,7 @@
 # An upgrade or stream that consumes state belongs to a write class, never read.
 
 [access-only]
+DELETE /api/me/agora/devices/{device_id}
 DELETE /api/me/tokens/{token_id}
 POST /api/me/tokens/{token_id}/disable
 POST /api/me/tokens/{token_id}/purge
@@ -99,6 +100,7 @@ PATCH /api/teams/{id}/plugin-sources/{source_id}
 PATCH /api/teams/{id}/schedules/{sid}
 PATCH /api/teams/{id}/secrets/{secret_id}
 PATCH /api/teams/{id}/webhooks/{webhook_id}
+POST /api/me/agora/devices
 POST /api/me/api-keys
 POST /api/me/oauth/{kind}/authorize/complete
 POST /api/me/oauth/{kind}/authorize/start
@@ -202,6 +204,7 @@ PUT /api/teams/{id}/members/{user_id}
 PUT /api/teams/{id}/run-visibility
 
 [opening]
+POST /api/auth/agora/exchange
 POST /api/auth/desktop/exchange
 POST /api/auth/login
 POST /api/auth/logout
@@ -446,6 +449,7 @@ GET /api/legal/{slug}
 GET /api/server/info
 
 [read]
+GET /api/agora/versions
 GET /api/auth/me
 GET /api/backends/detect
 GET /api/effort-capabilities
@@ -456,6 +460,7 @@ GET /api/filesystem/list
 GET /api/local/secrets
 GET /api/local/skills
 GET /api/local/skills/{name}
+GET /api/me/agora/devices
 GET /api/me/api-keys
 GET /api/me/devices
 GET /api/me/github-orgs

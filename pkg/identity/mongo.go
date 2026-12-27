@@ -711,6 +711,9 @@ func (s *MongoStore) PatchOrg(ctx context.Context, id string, p OrgPatch) (Org, 
 	if p.CredentialAudience != nil {
 		set["credential_audience"] = *p.CredentialAudience
 	}
+	if p.AgoraEnabled != nil {
+		set["agora_enabled"] = *p.AgoraEnabled
+	}
 	var out Org
 	err := s.orgs.FindOneAndUpdate(ctx, bson.M{"_id": id}, bson.M{"$set": set},
 		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&out)
