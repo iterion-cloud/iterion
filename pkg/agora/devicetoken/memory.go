@@ -95,7 +95,7 @@ func (m *MemoryStore) Renew(ctx context.Context, r Renewal) (Device, error) {
 	if d.RevokedAt != nil {
 		return Device{}, ErrRevoked
 	}
-	d.Proof, d.TokenHash, d.IssuedAt = r.Proof.snapshot(), r.TokenHash, r.IssuedAt
+	d.Proof, d.TokenHash, d.IssuedAt = r.snapshot(), r.TokenHash, r.IssuedAt
 	s.devices.Put(d.ID, d)
 	return d.snapshot(), nil
 }

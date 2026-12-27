@@ -27,33 +27,36 @@ type MongoStore struct {
 	grants  *storekit.Mongo[Grant]
 }
 
-func collection(db *mongo.Database, name string) *mongo.Collection {
-	return db.Collection(name, options.Collection().SetReadPreference(readpref.Primary()))
+func onPrimary() *options.CollectionOptionsBuilder {
+	return options.Collection().SetReadPreference(readpref.Primary())
 }
 
 func NewMongoStore(db *mongo.Database) *MongoStore {
 	return &MongoStore{
-		devices: storekit.NewMongo[Device](collection(db, colDevices), ErrNotFound, "agora device"),
-		grants:  storekit.NewMongo[Grant](collection(db, colGrants), ErrNotFound, "agora device grant"),
+		devices: storekit.NewMongo[Device](db.Collection(colDevices, onPrimary()), ErrNotFound, "agora device"),
+		grants:  storekit.NewMongo[Grant](db.Collection(colGrants, onPrimary()), ErrNotFound, "agora device grant"),
 	}
 }
 
 // EnsureSchema creates the indexes idempotently.
 func EnsureSchema(ctx context.Context, db *mongo.Database) error {
-	for name, indexes := range map[string][]mongo.IndexModel{
-		colDevices: {
+	for _, c := range []struct {
+		coll    *mongo.Collection
+		indexes []mongo.IndexModel
+	}{
+		{db.Collection(colDevices), []mongo.IndexModel{
 			{Keys: bson.D{{Key: "token_hash", Value: 1}}, Options: options.Index().SetUnique(true).SetName("token_hash_unique")},
 			{Keys: bson.D{{Key: "user_id", Value: 1}, {Key: "created_at", Value: -1}}, Options: options.Index().SetName("user_recent")},
 			{Keys: bson.D{{Key: "org_id", Value: 1}}, Options: options.Index().SetName("org")},
-		},
-		colGrants: {
+		}},
+		{db.Collection(colGrants), []mongo.IndexModel{
 			{Keys: bson.D{{Key: "expires_at", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(0).SetName("expires_at_ttl")},
 			{Keys: bson.D{{Key: "user_id", Value: 1}}, Options: options.Index().SetName("user")},
 			{Keys: bson.D{{Key: "org_id", Value: 1}}, Options: options.Index().SetName("org")},
-		},
+		}},
 	} {
-		if _, err := collection(db, name).Indexes().CreateMany(ctx, indexes); err != nil && !mongoutil.IsIndexConflict(err) {
-			return fmt.Errorf("agora device: ensure the indexes of %s: %w", name, err)
+		if _, err := c.coll.Indexes().CreateMany(ctx, c.indexes); err != nil && !mongoutil.IsIndexConflict(err) {
+			return fmt.Errorf("agora device: ensure the indexes of %s: %w", c.coll.Name(), err)
 		}
 	}
 	return nil

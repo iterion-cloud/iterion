@@ -135,7 +135,7 @@ func (s *Server) requireAgoraDevice(next http.Handler) http.Handler {
 
 var (
 	errAgoraToken      = errors.New("this route takes a live device token")
-	errAgoraNotEnabled = errors.New("Agora is not enabled for this organisation")
+	errAgoraNotEnabled = errors.New("this organisation has not enabled Agora")
 )
 
 // verifyAgoraToken authenticates the bearer: its row exists, is not revoked,

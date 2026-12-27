@@ -1315,7 +1315,7 @@ jobs:
           # Keep the server subpackages here. The root server package
           # has its own Mongo selection below (#4538).
           go test -mod=vendor -count=1 -v -timeout 15m \
-            ./pkg/internal/storekit/... ./pkg/audit/... ./pkg/pat/... ./pkg/agora/... \
+            ./pkg/internal/storekit/... ./pkg/audit/... ./pkg/pat/... ./pkg/agora/devicetoken/... \
             ./pkg/connection/... \
             ./pkg/cloudsched/... ./pkg/auth/... \
             ./pkg/secrets/... ./pkg/orgusage/... ./pkg/credusage/... ./pkg/credpool/... \
