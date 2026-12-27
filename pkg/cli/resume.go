@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/ambient"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/git"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
@@ -125,12 +126,9 @@ type ResumeOptions struct {
 	BranchName    string
 	MergeStrategy string
 	AutoMerge     *bool
-	// ModelFor / BackendFor re-apply the launch-time per-node/-group model+
-	// backend overrides on resume (repeatable --model / --backend,
-	// "selector=value" or bare "value"). Resume does NOT persist the original
-	// run's overrides, so a run launched with e.g. `--model 'judge=...'` falls
-	// back to the node's DSL model unless the same flags are passed again here.
-	// Parsed via model.ParseModelOverrides in buildResumeExecutor.
+	// ModelFor / BackendFor override the run's recorded rows for this
+	// attempt (repeatable --model / --backend, "selector=value" or a bare
+	// "value"). Only these flags get a fresh reach warning.
 	ModelFor   []string
 	BackendFor []string
 	// Fallback re-applies the launch-time run-level fallback route
@@ -312,6 +310,12 @@ func RunResumeWithFile(ctx context.Context, iterFile string, opts ResumeOptions,
 	if err != nil {
 		return err
 	}
+	attemptFlags, err := model.ParseModelOverrides(opts.ModelFor, opts.BackendFor, opts.EffortFor)
+	if err != nil {
+		return err
+	}
+	warnUnreachedLaunchRows(p, wf, runview.BotIDForRun(r), attemptFlags)
+
 	// `--answer field=@./file.mp3` attaches a local file to the gate, the
 	// CLI counterpart of the studio's upload widget. Done after the
 	// compile so the '@' convention can be scoped to the fields the

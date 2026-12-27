@@ -10744,6 +10744,12 @@
           },
           "stored": {
             "$ref": "#/components/schemas/PlatformCredentials"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -11589,6 +11595,12 @@
           },
           "updated_by": {
             "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [

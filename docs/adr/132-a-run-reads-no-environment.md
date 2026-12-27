@@ -663,6 +663,12 @@ stated here:
   recorded in the provenance map: the
   snapshot's `Sources` is a persisted `field → level` map, and a count there is a schema change this
   slice does not make — named follow-up.
+- **Spelling hints (#3207).** When a literal bot selector misses every id and manifest name in
+  scope, a case or separator variant such as `Review_PR/work` prompts a suggestion for `review-pr`.
+  The selector stays exactly as written. A team sees its own effective catalog, an organization
+  its member teams' catalogs, and platform settings the platform catalog. Integrations check
+  enabled bots together. Schedules check the scheduled bot. Each launch checks its own bot
+  and logs a given warning once per process.
 - **One reading of a pinned route or supervisor**, `ModelOverrides.EffectiveFallback` /
   `EffectiveSupervisorModel`, read by the walk, dispatch's chain, `CallSites` (admission and the
   usage-cap pre-flight), `supervise.SpecsFromWorkflow` (every spawn and the pre-flight) with its

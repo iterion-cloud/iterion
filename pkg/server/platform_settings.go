@@ -282,6 +282,10 @@ func (s *Server) handleAdminPutBudgetFloor(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleAdminGetPlatformCredentials(w http.ResponseWriter, r *http.Request) {
+	s.writePlatformCredentialsView(w, r, nil)
+}
+
+func (s *Server) writePlatformCredentialsView(w http.ResponseWriter, r *http.Request, warnings []string) {
 	rec, err := s.platformCredsStore.Get(r.Context())
 	if err != nil {
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
@@ -313,6 +317,7 @@ func (s *Server) handleAdminGetPlatformCredentials(w http.ResponseWriter, r *htt
 		Routing:                routing,
 		RoutingEffective:       routingEffective,
 		RoutingEffectiveScope:  "platform",
+		Warnings:               warnings,
 	})
 }
 
@@ -415,7 +420,11 @@ func (s *Server) handleAdminPutPlatformCredentials(w http.ResponseWriter, r *htt
 		"routing_refused_pinned_key": rec.RefusedPinned(),
 		"routing_strict":             rec.Routing != nil && rec.Routing.Strict != nil && *rec.Routing.Strict,
 	})
-	s.handleAdminGetPlatformCredentials(w, r)
+	var warnings []string
+	if len(patch.Routing) > 0 {
+		warnings = s.routingSpellingWarnings(r.Context(), rec.Routing, "platform", "")
+	}
+	s.writePlatformCredentialsView(w, r, warnings)
 }
 
 func (s *Server) handleAdminGetBotRoles(w http.ResponseWriter, r *http.Request) {
@@ -777,5 +786,6 @@ type platformCredentialsSettingsView struct {
 	// default, the fold called with no tenant). It is never a tenant's
 	// effective policy — a team's answer runs through its org and team
 	// records at launch.
-	RoutingEffectiveScope string `json:"routing_effective_scope"`
+	RoutingEffectiveScope string   `json:"routing_effective_scope"`
+	Warnings              []string `json:"warnings,omitempty"`
 }

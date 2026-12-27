@@ -678,6 +678,20 @@ func foldAndScreen(wf *ir.Workflow, spec *LaunchSpec, runBackend string) ([]stri
 	}
 	warnings = append(warnings, screenWarnings...)
 	warnings = append(warnings, codemodeLaunchWarnings(wf, spec.Codemode, spec.CodemodeBounds)...)
+	// A launch knows only its own bot. The integration write screen
+	// instead asks about all enabled bots together so an exact match on
+	// another bot always wins over a spelling hint.
+	if pol := spec.LLMRoutePolicy; pol != nil {
+		for _, cell := range pol.Overrides {
+			sel, err := llmroute.ParseSelector(cell.Selector)
+			if err != nil {
+				continue
+			}
+			if hint := BotSelectorHint(sel, []llmroute.BotIdentity{bot}); hint != "" {
+				warnings = append(warnings, fmt.Sprintf("routing: override cell %q does not match this launch of bot %q — %s", cell.Selector, bot.ID, hint))
+			}
+		}
+	}
 	return append(warnings, zeroMatchWarnings(wf, spec.LLMRoutePolicy, bot)...), nil
 }
 
@@ -725,7 +739,7 @@ func codemodeLaunchWarnings(wf *ir.Workflow, codemode string, bounds *ir.Codemod
 // foldAndScreenLaunch is foldAndScreen for a launch of its own rows — the
 // cloud and in-process launches and the preview — warning, after its
 // warnings, on each row that reaches nothing in wf
-// (unreachedLaunchRowWarnings). A subbot child folds its root's rows
+// (UnreachedLaunchRowWarnings). A subbot child folds its root's rows
 // through foldAndScreen alone: a root row names the root's sites as well as
 // a child's, so one that pins nothing in a child is no typo.
 func foldAndScreenLaunch(wf *ir.Workflow, spec *LaunchSpec, runBackend string) ([]string, error) {
@@ -734,7 +748,7 @@ func foldAndScreenLaunch(wf *ir.Workflow, spec *LaunchSpec, runBackend string) (
 	if err != nil {
 		return nil, err
 	}
-	return append(warnings, unreachedLaunchRowWarnings(wf, rows, launchBotIdentity(spec))...), nil
+	return append(warnings, UnreachedLaunchRowWarnings(wf, rows, launchBotIdentity(spec))...), nil
 }
 
 // queuedBirthKey marks the context of a queued birth (withQueuedBirth).

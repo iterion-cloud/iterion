@@ -5,13 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/llmroute"
 	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/runview"
 )
 
 // The TENANT routing-policy control surface (ADR-121 delivery 2): an
@@ -45,6 +47,7 @@ type routingPolicyView struct {
 	Origin    string           `json:"origin"` // "default" | "db"
 	UpdatedAt *time.Time       `json:"updated_at,omitempty"`
 	UpdatedBy string           `json:"updated_by,omitempty"`
+	Warnings  []string         `json:"warnings,omitempty"`
 }
 
 // routingPolicyPutReq is the PUT body of both tenant routing-policy
@@ -105,8 +108,8 @@ func (s *Server) handlePutTeamRoutingPolicy(w http.ResponseWriter, r *http.Reque
 // A deployment without the tenant store (local mode) answers the empty
 // view: the level is genuinely unset there, and the UI stays
 // renderable.
-func (s *Server) writeRoutingPolicyView(w http.ResponseWriter, r *http.Request, scope, docID string) {
-	view := routingPolicyView{Scope: scope, Origin: "default"}
+func (s *Server) writeRoutingPolicyView(w http.ResponseWriter, r *http.Request, scope, docID string, warnings ...string) {
+	view := routingPolicyView{Scope: scope, Origin: "default", Warnings: warnings}
 	if get := s.routingPolicyStoreFor; get != nil {
 		rec, err := get(docID).Get(r.Context())
 		if err != nil {
@@ -174,6 +177,7 @@ func (s *Server) putRoutingPolicy(w http.ResponseWriter, r *http.Request, scope,
 	}
 
 	cleared := string(bytes.TrimSpace(req.Routing)) == "null"
+	var warnings []string
 	auditMeta := map[string]any{"cleared": cleared, "had_policy": old != nil}
 	write := func(commit func(context.Context) (bool, error)) bool {
 		err, answered := s.commitDoor(w, r, starter, receipt, func(tx context.Context) error {
@@ -233,13 +237,67 @@ func (s *Server) putRoutingPolicy(w http.ResponseWriter, r *http.Request, scope,
 		}) {
 			return
 		}
+		warnings = s.routingSpellingWarnings(r.Context(), policy, scope, tenantID)
 	}
 	if scope == "org" {
 		s.auditOrg(r, tenantID, auditAction, "routing_policy", docID, auditMeta)
 	} else {
 		s.auditTenant(r, tenantID, auditAction, "routing_policy", docID, auditMeta)
 	}
-	s.writeRoutingPolicyView(w, r, scope, docID)
+	s.writeRoutingPolicyView(w, r, scope, docID, warnings...)
+}
+
+// A policy of bare targets or globs needs no catalog or tenant reads.
+func needsBotSpellings(policy *llmroute.Policy) bool {
+	if policy == nil {
+		return false
+	}
+	for _, cell := range policy.Overrides {
+		if sel, err := llmroute.ParseSelector(cell.Selector); err == nil && sel.HasLiteralBot() {
+			return true
+		}
+	}
+	return false
+}
+
+// routingSpellingWarnings screens only submitted overrides. The platform
+// settings view has no team. An org policy reaches its member teams.
+func (s *Server) routingSpellingWarnings(ctx context.Context, policy *llmroute.Policy, scope, tenantID string) []string {
+	if !needsBotSpellings(policy) {
+		return nil
+	}
+	var teamIDs []string
+	switch scope {
+	case "team":
+		teamIDs = []string{tenantID}
+	case "org":
+		st := s.authStore()
+		if st == nil {
+			return nil
+		}
+		teams, err := st.ListTeamsByOrg(ctx, tenantID)
+		if err != nil {
+			return nil
+		}
+		for _, team := range teams {
+			teamIDs = append(teamIDs, team.ID)
+		}
+	}
+	return botSpellingWarnings(policy, s.routingBotIdentities(ctx, teamIDs))
+}
+
+func botSpellingWarnings(policy *llmroute.Policy, bots []llmroute.BotIdentity) []string {
+	var warnings []string
+	for _, cell := range policy.Overrides {
+		sel, err := llmroute.ParseSelector(cell.Selector)
+		if err != nil {
+			continue
+		}
+		if hint := runview.BotSelectorHint(sel, bots); hint != "" {
+			warnings = append(warnings, fmt.Sprintf("routing: override cell %q matches no known bot here — %s", cell.Selector, hint))
+		}
+	}
+	return warnings
 }
 
 // tenantRoutingDocID maps the route's scope + path id to the document

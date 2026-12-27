@@ -25,6 +25,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
 	"github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
 	"github.com/iterion-cloud/iterion/pkg/reviewtopology"
@@ -288,7 +289,8 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 	// buildEngine still stamps the same flags on the run document, so accepting
 	// malformed values only on the injected path would make that seam lie about
 	// production behaviour and silently omit the invalid rows.
-	if _, err := model.ParseModelOverrides(opts.ModelFor, opts.BackendFor, opts.EffortFor); err != nil {
+	launchFlags, err := model.ParseModelOverrides(opts.ModelFor, opts.BackendFor, opts.EffortFor)
+	if err != nil {
 		return err
 	}
 
@@ -354,6 +356,9 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 	if err != nil {
 		return err
 	}
+
+	botID := runview.ResolveBotID("", bundleManifestName(bundleHandle), iterFile)
+	warnUnreachedLaunchRows(p, wf, botID, launchFlags)
 
 	// Apply CLI budget overrides AFTER the workflow (and any recipe/preset
 	// budget) is resolved, but BEFORE buildRunExecutor — the executor
@@ -543,8 +548,7 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 		// own workDir with the process cwd and roots the run at that
 		// directory's repository, which is what the screen's probe then
 		// resolves from the same cwd.
-		"", exporterHooks,
-		runview.ResolveBotID("", bundleManifestName(bundleHandle), iterFile), hookObservers)
+		"", exporterHooks, botID, hookObservers)
 	if err != nil {
 		return err
 	}
@@ -1419,6 +1423,23 @@ func ParseAnswersFile(path string) (map[string]any, error) {
 // key this bot's memory on a name that changes with every edit to the bundle.
 func bundleManifestName(b *bundle.Bundle) string {
 	return b.Name()
+}
+
+// warnUnreachedLaunchRows screens only this invocation's flags at the root.
+// The shared executor builder also sees inherited rows in subbot children,
+// where a flag meant for the parent can legitimately match nothing.
+func warnUnreachedLaunchRows(p *Printer, wf *ir.Workflow, botID string, flags model.ModelOverrides) {
+	if flags.Empty() {
+		return
+	}
+	rows := runview.ModelOverrideEntriesFromRun(runModelOverrideRows(flags))
+	if p.Format == OutputJSON {
+		// Keep stdout a single result document.
+		p = &Printer{W: os.Stderr, Format: OutputHuman}
+	}
+	for _, warning := range runview.UnreachedLaunchRowWarnings(wf, rows, llmroute.BotIdentity{ID: botID}) {
+		p.Line("warning: %s", warning)
+	}
 }
 
 // launchRows is the run's launch rows as a child of its tree folds them:

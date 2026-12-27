@@ -194,6 +194,11 @@ Launch-time graph overrides:
 | `--loop-budget-guard on\|off` | Decline a loop back-edge the remaining budget cannot fund, so the run leaves through its own exit path with the work it banked instead of dying mid-iteration. Empty inherits the loop clause `guard:` then the workflow `loop_budget_guard:` then `ITERION_LOOP_BUDGET_GUARD`; default on. |
 | `--review-mode single\|paired\|auto` | Select the reviewer topology for workflows that declare a `review_mode` var (currently `review-pr` and `evolve`). `single` runs one reviewer, `paired` runs two and cross-checks, and `auto` — the default — is `single` on every host, a second reviewer being a deliberate spend. Which backend and model serves each role is the bot's route and the `llmroute` cells over it, never this flag. The retired spellings `mono`/`dual` still read as `single`/`paired`. No-op for other workflows. |
 
+`run` and `resume` warn once per selector when a `--model`, `--backend` or `--effort-for` flag
+matches no node, fallback route or supervisor in the root workflow. A sub-bot may still use the
+override. Children do not repeat the warning. A resume checks only flags supplied on that attempt.
+With `--json`, these warnings go to standard error.
+
 Access/isolation:
 
 | Flag | Meaning |

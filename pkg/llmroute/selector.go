@@ -154,6 +154,12 @@ const (
 	BotMatchID
 )
 
+// HasLiteralBot reports whether the bot dimension names a single spelling
+// eligible for a hint. Globs and escaped patterns use path.Match.
+func (s Selector) HasLiteralBot() bool {
+	return s.Bot != "" && !strings.ContainsAny(s.Bot, "*?[\\")
+}
+
 // MatchBot reports how the selector's bot dimension reaches b. A launch
 // naming no bot is reached by the every-bot spellings alone; a glob that
 // matches the empty name reaches no such launch.
