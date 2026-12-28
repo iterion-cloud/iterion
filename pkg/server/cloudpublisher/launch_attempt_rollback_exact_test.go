@@ -53,7 +53,7 @@ func TestMongoExactSupersededLaunchAttemptRollbackLeavesItsSuccessorsRun(t *test
 func TestExactFailedCompletionKeepsTheSlotsOfTheRunItCompletes(t *testing.T) {
 	for _, fail := range completionFailures {
 		t.Run(fail.name, func(t *testing.T) {
-			exactFilesystemLaunchAttempts(t, 1).requireFailedCompletionKeepsTheRunsSlots(t, fail)
+			exactFilesystemLaunchAttempts(t, 1).requireRedeliveryAfterFailure(t, fail)
 		})
 	}
 }
@@ -61,7 +61,7 @@ func TestExactFailedCompletionKeepsTheSlotsOfTheRunItCompletes(t *testing.T) {
 func TestMongoExactFailedCompletionKeepsTheSlotsOfTheRunItCompletes(t *testing.T) {
 	for _, fail := range completionFailures {
 		t.Run(fail.name, func(t *testing.T) {
-			exactMongoLaunchAttempts(t, 1).requireFailedCompletionKeepsTheRunsSlots(t, fail)
+			exactMongoLaunchAttempts(t, 1).requireRedeliveryAfterFailure(t, fail)
 		})
 	}
 }
@@ -143,4 +143,19 @@ func TestExactReassertParkGivesBackTheOtherSlots(t *testing.T) {
 
 func TestMongoExactReassertParkGivesBackTheOtherSlots(t *testing.T) {
 	exactMongoLaunchAttempts(t, 1).requireReassertParkGivesBackTheOtherSlots(t)
+}
+
+func TestExactTwinBirthKeepsSlot(t *testing.T) {
+	exactFilesystemLaunchAttempts(t, 1).requireTwinBirthKeepsSlot(t)
+}
+
+func TestMongoExactTwinBirthKeepsSlot(t *testing.T) {
+	exactMongoLaunchAttempts(t, 1).requireTwinBirthKeepsSlot(t)
+}
+
+func TestExactBothBirthsRefused(t *testing.T) {
+	exactFilesystemLaunchAttempts(t, 1).requireBothBirthsRefused(t)
+}
+func TestMongoExactBothBirthsRefused(t *testing.T) {
+	exactMongoLaunchAttempts(t, 1).requireBothBirthsRefused(t)
 }

@@ -4617,24 +4617,10 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 			return
 		}
 		if !persisted {
-			// A birth's admission reserved for a run this launch did not
-			// persist: its slots go back, each by the entry it wrote. A
-			// completion's admission re-admitted in place the entries the run
-			// it completes holds (store.CredSlotStore.ReserveCredSlot), and
-			// that run stands as its own attempt wrote it, queued, its message
-			// possibly claimed: the entries stay with it, and the reconcile
-			// frees them once it stops spending (store.CredSlotHolderStale) —
-			// at once for an entry on a key it never spent. They carry this
-			// admission's identity, not the one the first attempt's message
-			// holds: the first delivery of the queued run executes it (a
-			// runner proves no place on a queued run, which its publication's
-			// admission decided), but a redelivery of that message onto the
-			// run, parked since, no longer re-asserts them (ReassertCredSlot)
-			// and parks it on CRED_SLOT_WAIT for its retry. An admission that
-			// fails on a later key keeps, the same way, the entries it
-			// re-admitted in place before that key (undoCredSlotAdmission).
+			// A concurrent birth can already own the shared admission even
+			// when this attempt observed no prior run. Only undo fresh entries.
 			if prior == nil {
-				p.releaseCredSlots(ctx, runID, heldSlots)
+				p.undoCredSlotAdmission(ctx, runID, heldSlots, nil)
 			}
 			return
 		}
@@ -4695,7 +4681,13 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	if prior != nil {
 		completes = prior.run
 	}
-	held, refusal, err := p.admitCredSlots(ctx, runID, creds.credSlots, completes)
+	slotCtx := func() context.Context {
+		if spec.SubmissionKey != "" {
+			return store.WithKeyedLaunchSlots(ctx, runID, persisted)
+		}
+		return ctx
+	}
+	held, refusal, err := p.admitCredSlots(slotCtx(), runID, creds.credSlots, completes)
 	if err != nil {
 		return runview.LaunchSubmission{}, err
 	}
@@ -4811,7 +4803,7 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	// published — a launch that stalled between its admission and here past
 	// the ledger's grace may have lost one, or had it adopted. One gone and
 	// none free parks the persisted run instead of publishing it.
-	reasserted, lostSlot, err := p.reassertLaunchSlots(ctx, runID, heldSlots)
+	reasserted, lostSlot, err := p.reassertLaunchSlots(slotCtx(), runID, heldSlots)
 	heldSlots = reasserted
 	if err != nil {
 		return runview.LaunchSubmission{}, err

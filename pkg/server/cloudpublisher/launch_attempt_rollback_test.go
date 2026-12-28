@@ -286,11 +286,13 @@ var completionFailures = []completionFailure{
 // The run stays queued by its first attempt, and the ledger still names it on
 // the key: the completion's admission re-admitted the run's own entry in
 // place, and that entry is the run's. It returns the run as it stands.
-func (a launchAttempts) requireFailedCompletionKeepsTheRunsSlots(t *testing.T, fail completionFailure) *store.Run {
+func (a launchAttempts) requireFailedCompletionKeepsTheRunsSlots(t *testing.T, fail completionFailure) (*store.Run, []store.CapacityHold) {
 	t.Helper()
 	const key = "completed-then-failed"
 	id := runview.SubmissionRunID(cappedTeam, key)
-	if sub, err := a.submit(a.ctx, a.replica(), key); err != nil || sub.Status != store.RunStatusQueued {
+	broker := newGatedBroker(nil)
+	close(broker.release)
+	if sub, err := a.submit(a.ctx, a.gatedReplica(broker), key); err != nil || sub.Status != store.RunStatusQueued {
 		t.Fatalf("the keyed launch: %+v, %v: want queued", sub, err)
 	}
 	_, launched := a.observe(t, id)
@@ -311,7 +313,7 @@ func (a launchAttempts) requireFailedCompletionKeepsTheRunsSlots(t *testing.T, f
 	if status := a.newcomerStatus(t, "newcomer-while-held"); status != store.RunStatusFailedResumable {
 		t.Fatalf("a newcomer on the key the run holds is %s, want it parked: the key's one slot is the run's", status)
 	}
-	return after
+	return after, publishedHolds(t, broker)
 }
 
 // requireKeptSlotGoesBackOnceTheRunStopsSpending: the slot a failed
@@ -324,7 +326,7 @@ func (a launchAttempts) requireFailedCompletionKeepsTheRunsSlots(t *testing.T, f
 // and takes the slot.
 func (a launchAttempts) requireKeptSlotGoesBackOnceTheRunStopsSpending(t *testing.T) {
 	t.Helper()
-	held := a.requireFailedCompletionKeepsTheRunsSlots(t, completionFailures[0])
+	held, _ := a.requireFailedCompletionKeepsTheRunsSlots(t, completionFailures[0])
 	bound, run := a.observe(t, held.ID)
 	orphaned, err := runview.RecordOrphan(bound, a.runs, run, store.RunStatusFailedResumable,
 		"orphaned by a runner crash or exhausted redelivery — resume to retry",
@@ -457,7 +459,7 @@ func TestMongoSupersededLaunchAttemptRollbackLeavesItsSuccessorsRun(t *testing.T
 func TestFailedCompletionKeepsTheSlotsOfTheRunItCompletes(t *testing.T) {
 	for _, fail := range completionFailures {
 		t.Run(fail.name, func(t *testing.T) {
-			filesystemLaunchAttempts(t, 1).requireFailedCompletionKeepsTheRunsSlots(t, fail)
+			filesystemLaunchAttempts(t, 1).requireRedeliveryAfterFailure(t, fail)
 		})
 	}
 }
@@ -465,7 +467,7 @@ func TestFailedCompletionKeepsTheSlotsOfTheRunItCompletes(t *testing.T) {
 func TestMongoFailedCompletionKeepsTheSlotsOfTheRunItCompletes(t *testing.T) {
 	for _, fail := range completionFailures {
 		t.Run(fail.name, func(t *testing.T) {
-			mongoLaunchAttempts(t, 1).requireFailedCompletionKeepsTheRunsSlots(t, fail)
+			mongoLaunchAttempts(t, 1).requireRedeliveryAfterFailure(t, fail)
 		})
 	}
 }
@@ -509,3 +511,95 @@ func TestKeyedCompletionQueuesAfterTheAttemptItCompletes(t *testing.T) {
 func TestMongoKeyedCompletionQueuesAfterTheAttemptItCompletes(t *testing.T) {
 	mongoLaunchAttempts(t, 1).requireCompletionQueuesAfterTheAttemptItCompletes(t)
 }
+
+func publishedHolds(t *testing.T, broker *gatedBroker) []store.CapacityHold {
+	t.Helper()
+	msgs := broker.messages()
+	if len(msgs) != 1 || msgs[0].Capacity == nil || len(msgs[0].Capacity.Holds) != 1 {
+		t.Fatal("expected one published capacity hold")
+	}
+	return msgs[0].Capacity.Holds
+}
+
+func (a launchAttempts) requireRedeliveryAfterFailure(t *testing.T, fail completionFailure) {
+	t.Helper()
+	run, holds := a.requireFailedCompletionKeepsTheRunsSlots(t, fail)
+	bound, r := a.observe(t, run.ID)
+	changed, err := runview.RecordOrphan(bound, a.runs, r, store.RunStatusFailedResumable, "interrupted", store.RunOutcomeMeta{Code: store.FailureProcessOrphaned, Continuation: store.ContinuationFinal})
+	if err != nil || !changed {
+		t.Fatalf("park before redelivery: %v, %v", changed, err)
+	}
+	entry, err := store.EnterCapacityTransit(bound, store.AsCapacityTransitStore(a.runs), store.AsCredSlotStore(a.runs), run.ID, holds, store.CapacityTransit{Until: store.TransitInstant(time.Now().Add(time.Minute))})
+	if err != nil || !entry.Started || entry.Lost != "" || len(entry.Held) != 1 {
+		t.Fatalf("redelivery failed to retain the published hold: %+v, %v", entry, err)
+	}
+}
+
+func (a launchAttempts) requireTwinBirthKeepsSlot(t *testing.T) {
+	const key = "twin-birth"
+	id := runview.SubmissionRunID(cappedTeam, key)
+	broker := newGatedBroker(nil)
+	close(broker.release)
+	// The loser has already observed absence when the winner publishes.
+	loser := a.replica()
+	gate := &beforeReservation{refusingKeyLedger: refusingKeyLedger{RunStore: loser.store, ledger: store.AsCredSlotStore(loser.store)}, before: func() {
+		if sub, err := a.submit(a.ctx, a.gatedReplica(broker), key); err != nil || sub.Status != store.RunStatusQueued {
+			t.Fatalf("winner: %+v %v", sub, err)
+		}
+	}}
+	loser.store = gate
+	refused := errors.New("losing birth refused")
+	ctx := store.WithLaunchPersistenceGuard(a.ctx, func(context.Context, func(context.Context) error) error { return refused })
+	if _, err := a.submit(ctx, loser, key); !errors.Is(err, refused) {
+		t.Fatalf("want losing birth refused, got %v", err)
+	}
+	if !a.holdsSlot(t) {
+		t.Fatal("losing birth released the winner's slot")
+	}
+	h := publishedHolds(t, broker)[0]
+	if re, err := store.AsCredSlotStore(a.runs).ReassertCredSlot(a.ctx, h.Subject, id, h.Token); err != nil || !re.Held {
+		t.Fatalf("published admission no longer holds the slot: %+v, %v", re, err)
+	}
+}
+
+type beforeReservation struct {
+	refusingKeyLedger
+	before func()
+}
+
+func (s *beforeReservation) ReserveCredSlot(ctx context.Context, fp, id string, max int) (store.CredSlotAdmission, error) {
+	s.before()
+	return s.ledger.ReserveCredSlot(ctx, fp, id, max)
+}
+func TestTwinBirthKeepsSlot(t *testing.T) {
+	filesystemLaunchAttempts(t, 1).requireTwinBirthKeepsSlot(t)
+}
+func TestMongoTwinBirthKeepsSlot(t *testing.T) {
+	mongoLaunchAttempts(t, 1).requireTwinBirthKeepsSlot(t)
+}
+
+// Both replicas see no run. The inner attempt borrows the outer admission,
+// then neither persists. No run remains to spend the slot.
+func (a launchAttempts) requireBothBirthsRefused(t *testing.T) {
+	t.Helper()
+	const key = "both-refused"
+	refused := errors.New("birth refused")
+	reject := store.WithLaunchPersistenceGuard(a.ctx, func(context.Context, func(context.Context) error) error { return refused })
+	outer := store.WithLaunchPersistenceGuard(a.ctx, func(context.Context, func(context.Context) error) error {
+		if _, err := a.submit(reject, a.replica(), key); !errors.Is(err, refused) {
+			t.Fatalf("inner birth: %v", err)
+		}
+		return refused
+	})
+	if _, err := a.submit(outer, a.replica(), key); !errors.Is(err, refused) {
+		t.Fatalf("outer birth: %v", err)
+	}
+	if a.holdsSlot(t) {
+		t.Fatal("both births refused but the admission remains")
+	}
+	if status := a.newcomerStatus(t, "after-two-refusals"); status != store.RunStatusQueued {
+		t.Fatalf("newcomer: %s, want queued", status)
+	}
+}
+func TestBothBirthsRefused(t *testing.T)      { filesystemLaunchAttempts(t, 1).requireBothBirthsRefused(t) }
+func TestMongoBothBirthsRefused(t *testing.T) { mongoLaunchAttempts(t, 1).requireBothBirthsRefused(t) }
