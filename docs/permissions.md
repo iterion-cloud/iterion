@@ -491,7 +491,7 @@ WebFetch on a tool whose call is read as a path or as `k=v` arguments
 (`WebFetch(domain:)`), a WebFetch host spelled with a path
 (`WebFetch(domain:example.com/**)`), spelled otherwise than the fetcher reads
 it (`WebFetch(domain:Example.com)`, `WebFetch(domain:É.com)`, one carrying a
-userinfo (`WebFetch(domain:user@e.com)`) — the gate offers a host as the
+userinfo (`WebFetch(domain:user@example.com)`) — the gate offers a host as the
 fetcher reads it) or refused by it
 (`WebFetch(domain:example.com:port)`), a scope naming no `name=value` on an
 MCP tool (`mcp__fs__read(shared/**)`). C362 names the climb; the compiler
@@ -533,7 +533,7 @@ the host so spelled) or refused by it (`WebFetch(domain:example.com:port)`:
 every unread URL is met by every scoped rule). A host the URL as sent never
 offers is named, as on the opening side: net/url moves a userinfo out of the
 host and decodes or refuses a percent-encoding in it, so
-`WebFetch(domain:user@e.com)` bites no readable call. Two readings differ
+`WebFetch(domain:user@example.com)` bites no readable call. Two readings differ
 from the opening side's, and the warning says so: a climb behind a
 misspelling is the fix here, not a second defect — the hint hands back the
 scope `../shared/**` for `Read(path:../shared/**)` —, and `path:` naming a
