@@ -10,7 +10,6 @@ import (
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/runtime"
 	"github.com/iterion-cloud/iterion/pkg/store"
-	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 // ChildScreensLegacyRowsOnly runs a compute child under the same pins in
@@ -31,7 +30,10 @@ func ChildScreensLegacyRowsOnly(t *testing.T, adapter func(*testing.T, *iterlog.
 		t.Run(format, func(t *testing.T) {
 			var log bytes.Buffer
 			st, run, dir := adapter(t, iterlog.New(iterlog.LevelWarn, &log))
-			parent := storetest.SeedParentRun(t, st, "parent")
+			parent, err := st.CreateRun(t.Context(), "parent", "seeded-parent", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
 			parent.ModelOverrides = rows
 			if format == "raw" {
 				parent.LaunchModelOverrides = rows
@@ -54,7 +56,7 @@ func ChildScreensLegacyRowsOnly(t *testing.T, adapter func(*testing.T, *iterlog.
 			if err != nil || out["ok"] != true {
 				t.Fatalf("child did not finish under legacy rows: %v", err)
 			}
-			child, err := st.LoadRun(t.Context(), OnlyChildOf(t, t.Context(), st))
+			_, child, err := store.ObserveRun(t.Context(), st, OnlyChildOf(t, t.Context(), st))
 			if err != nil {
 				t.Fatal(err)
 			}
