@@ -324,7 +324,7 @@ func bytesToStrings(m map[string][]byte) map[string]string {
 	return out
 }
 
-// expectedTree is, written out by hand from the fixture (newWorld) and the
+// expectedTree is, written out by hand from the fixture (newWorldSeed) and the
 // scenario — never computed by the code under test — every path a release
 // of version may change over the fixture's base, and its bytes: the bump,
 // the chart, the CHANGELOG with the section on top (the fixture's header
@@ -493,10 +493,12 @@ func TestNoHandoverOrRefLandsAnythingButTheDerivation(t *testing.T) {
 	}
 	results := make(chan bool, len(scenarios))
 	t.Run("cases", func(t *testing.T) {
+		// The parent owns the seed until all parallel cases have finished.
+		seed := newWorldSeed(t)
 		for _, sc := range scenarios {
 			t.Run(sc.name, func(t *testing.T) {
 				t.Parallel()
-				w := newWorld(t)
+				w := seed.clone(t)
 				if sc.mismatch {
 					// The real case: main's HEADER names another URL than
 					// the base file's header line.
