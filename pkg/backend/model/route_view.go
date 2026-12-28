@@ -71,13 +71,13 @@ type RouteView struct {
 // late and only declared defaults narrow — the conservative half.
 // trusted carries the operator-pinned names (runview.LaunchSpec.TrustedVarNames).
 func RouteViewForLaunch[V any](wf *ir.Workflow, overrides ModelOverrides, runFallbacks []FallbackEntry, launchOverrides map[string]V, trusted []string) RouteView {
-	return routeViewUnder(context.Background(), ir.ValueContract{}, wf, overrides, runFallbacks, launchOverrides, trusted)
+	return RouteViewForLaunchUnder(context.Background(), ir.ValueContract{}, wf, overrides, runFallbacks, launchOverrides, trusted)
 }
 
-// routeViewUnder is RouteViewForLaunch under a run's value contract: the
+// RouteViewForLaunchUnder is RouteViewForLaunch under a run's value contract: the
 // launch values read as the run reads them (ir.LaunchVarsViewUnder), the
 // contract carried on the view for its `when:` gates.
-func routeViewUnder[V any](ctx context.Context, values ir.ValueContract, wf *ir.Workflow, overrides ModelOverrides, runFallbacks []FallbackEntry, launchOverrides map[string]V, trusted []string) RouteView {
+func RouteViewForLaunchUnder[V any](ctx context.Context, values ir.ValueContract, wf *ir.Workflow, overrides ModelOverrides, runFallbacks []FallbackEntry, launchOverrides map[string]V, trusted []string) RouteView {
 	if wf == nil {
 		return RouteView{Overrides: overrides, RunFallbacks: runFallbacks, Values: values}
 	}
@@ -127,7 +127,7 @@ func RouteViewForDispatchUnder[V any](ctx context.Context, values ir.ValueContra
 	if wf == nil {
 		return RouteView{Overrides: overrides, RunFallbacks: runFallbacks, Values: values}
 	}
-	return routeViewUnder(ctx, values, wf, overrides, runFallbacks, msgVars, ir.DeclaredVarNames(wf))
+	return RouteViewForLaunchUnder(ctx, values, wf, overrides, runFallbacks, msgVars, ir.DeclaredVarNames(wf))
 }
 
 // field resolves a routing field's `{{vars.*}}` spans against the view —

@@ -15,6 +15,17 @@ approval for launcher-placed tools. The sandbox plans the runner mount and
 `sandbox_claw_routed_via_runner` together, retaining authored Claw routes
 and including effective fallback backends before the first call.
 
+**Resume and usage caps.** A resume publication usually carries no variables.
+Use the invocation's stored inputs for the operator fallback, policy ladder,
+supervisor and usage-cap checks. A redelivered legacy launch still carries
+its variables. An Exact birth keeps the stored values even when the queue
+also carries them. The executor's launch text seeds its variables and guard
+separately. When diagnosing an unexpected park or missing crossing, check
+the stored route, the run's frozen content boundary and the
+`run_fallback_refused` events. A publisher that omitted a required
+`team_gateway` boundary must republish from an upgraded server
+([queue rollout](../../cloud-queue-schema-rollout.md)).
+
 **Cross-backend fallback (`fallbacks:`).** A node may declare ordered,
 named alternative **routes** (backend + model + credential hint) taken
 when its primary fails — the case `provider:` cannot serve: a CLI

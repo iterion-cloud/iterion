@@ -112,7 +112,7 @@ workflow main:
 					t.Fatal(err)
 				}
 				wf := compileTestSource(t, src)
-				view := launchPreviewProgram(spec, wf).view
+				view := mustLaunchPreviewProgram(t, p, spec, wf).view
 				_, err = p.resolveAndSealCredentials(ctx, "run-acp", "", "team1", "owner1", "", "", wf, nil, nil, view, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 				var refused *UnfundedProvidersError
 				if key {
@@ -160,7 +160,7 @@ func TestACPHintedOverrideCannotUseEvenTheMatchingKey(t *testing.T) {
 		if err != nil {
 			t.Fatalf("preview error %T", err)
 		}
-		view := launchPreviewProgram(spec, wf).view
+		view := mustLaunchPreviewProgram(t, p, spec, wf).view
 		_, err = p.resolveAndSealCredentials(ctx, "run-acp", "", "team1", "owner1", "", "", wf, nil, nil, view, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 		var refusal *UnfundedProvidersError
 		if !errors.As(err, &refusal) || !slices.Equal(refusal.ACPHints, []string{"implement"}) || preview.Refusal == nil || preview.Refusal.Reason != err.Error() || refusal.Waits() ||

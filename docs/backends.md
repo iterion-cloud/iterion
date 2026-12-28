@@ -1833,8 +1833,18 @@ selector := [ <bot> "/" ] <target>
   so a child resumed on its own replays the root's providers allowlist and
   its own children fold what the root froze. A root document that predates
   the raw launch rows hands its children its folded rows when its snapshot
-  froze no override cell; when it froze cells the run log warns the rows no
-  cell explains, and no child folds them. The launch's credential walk
+  froze no override cell. Only for these inferred rows, the child skips
+  invalid rows that could never pin a node under the old grammar. One
+  warning per root attempt identifies the run and skipped row numbers,
+  counting from one. A historical glob such as `[^/]*` can still pin a
+  node. When every separator in a rejected glob sits inside a valid
+  character class, the reader conservatively keeps the row, even for
+  classes such as `[/]*` that match no node. The CLI retains the old
+  matching rules. The cloud runner and in-process service explicitly
+  refuse these ambiguous globs and invalid rows recorded directly at
+  launch. When the old snapshot froze cells the
+  run log warns about rows no cell explains, and no child folds them.
+  The launch's credential walk
   reads no subbot child's site: a cell that moves a child's node onto the
   gateway is honoured at the child's dispatch, but seals the team's gateway
   key only when a route the walk reads uses it too, or on a runner pool —

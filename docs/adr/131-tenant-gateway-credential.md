@@ -216,6 +216,11 @@ stale replay, which a resume from an upgraded server recovers; the v29 rule
 still parks an untrusted message older than v29
 (docs/cloud-queue-schema-rollout.md, v29 and v30).
 
+**Update 2026-12-28 (#3246).** At pickup the runner also compares the
+delivery with the document. When the run froze `team_gateway`, an omitted
+or weaker boundary now parks the delivery as a version mismatch. Resume it
+from a server that republishes the boundary and the matching bundle.
+
 ### The pin's exclusivity (#2005 PR-C', same date)
 
 §6's pin lands; the Delivery's write-time guard is lifted. `validateKeyOverrides` admits a

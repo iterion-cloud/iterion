@@ -176,7 +176,7 @@ func TestUsageAdmissionRefusesUnappliedQuotaInsteadOfArmingQuotaFreeRetry(t *tes
 				t.Fatalf("present quota intent must be unspent: err=%v", err)
 			}
 			var refusal *unappliedQuotaUsageRefusal
-			if err := r.admitAttempt(ctx, capLLMWorkflow(), msg); !errors.As(err, &refusal) {
+			if err := r.admitAttempt(ctx, capLLMWorkflow(), msg, nil); !errors.As(err, &refusal) {
 				t.Fatalf("usage admission returned %v, want explicit refusal without retryable provider error", err)
 			}
 			queued, err := st.LoadRun(ctx, id)

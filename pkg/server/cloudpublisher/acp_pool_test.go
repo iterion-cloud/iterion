@@ -184,7 +184,7 @@ func checkACPPool(t *testing.T, w *waitWorld, wf *ir.Workflow, spec runview.Cred
 			count++
 		}
 	}
-	prog := launchPreviewProgram(spec, wf)
+	prog := mustLaunchPreviewProgram(t, q, spec, wf)
 	cr, err := w.pub.resolveAndSealCredentials(ctx, "run-acp-pool", poolOrg, poolTeam, spec.OwnerID, spec.Context.BotID, "", wf, nil, nil, prog.view, nil, store.RunTrustDefault, prog.pinned, spec.LLMRoutePolicy, w.att, boundaryDerived, cloneTarget{})
 	t.Cleanup(func() { w.rollback(cr) })
 	return cr, v.Refusal != nil, count, err
@@ -341,7 +341,7 @@ func TestACPImplicitProviderMatchesSingleLeg(t *testing.T) {
 					spec.Launch.ModelOverrides = []runview.ModelOverrideEntry{{Selector: n.ID, Provider: "auto:" + acp}}
 					n.Model = "anthropic/claude-sonnet-4-6"
 				}
-				prog := launchPreviewProgram(spec, wf)
+				prog := mustLaunchPreviewProgram(t, p, spec, wf)
 				legs := model.Legs(prog.view, n)
 				if len(legs) != 1 || legs[0].Provider != "" {
 					t.Fatal("not a single implicit provider")

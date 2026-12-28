@@ -2373,6 +2373,14 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 		return
 	}
 
+	// A publisher predating the stamp can omit it on resume. This schema
+	// check needs the document, so its park carries the pickup's binding.
+	if err := msg.ValidateContentBoundary(pre.preRun.ContentBoundary); err != nil {
+		finalStatus = "content_boundary_mismatch"
+		r.handleAdmissionMismatch(withPickedRun(runCtx, pre.picked), delivery, admissionMismatchSchema, err, r.cfg.SchemaMismatchDelay)
+		return
+	}
+
 	// The binding the pickup observed rides the delivery: every later read
 	// of the run is made under it (readRun), and every write of a protocol-1
 	// run (bindPickedDelivery).
@@ -3015,6 +3023,22 @@ func pickupLaunchVars(run *store.Run, vars map[string]any) map[string]any {
 	return vars
 }
 
+// attemptRouteInputs selects the inputs once for the attempt. A redelivered
+// legacy launch still carries its values even when admission stamped Resume.
+// A resume publication has none. Exact births always use the stored inputs.
+// A non-nil empty map means the launch used defaults, so an executor never
+// falls back to its separate (possibly minted) seed for this reading.
+func attemptRouteInputs(run *store.Run, msg *queue.RunMessage) map[string]any {
+	inputs := pickupLaunchVars(run, msg.Vars)
+	if msg.Resume != nil && len(msg.Vars) == 0 && run != nil {
+		inputs = run.Inputs
+	}
+	if inputs == nil {
+		return map[string]any{}
+	}
+	return inputs
+}
+
 // pickupBudget applies msg's budget ask to wf (applyBudgetOverrides) on the
 // max_duration an Exact run's birth bound (pickupBudgetDuration). It runs
 // before the pod's ceiling (applyCloudBudgetCeiling), which then tightens the
@@ -3219,7 +3243,8 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// container: at this point the run has cost nothing yet, so a capped
 	// run parks for free instead of paying a workspace and one LLM call to
 	// rediscover a ceiling another pod already measured.
-	if capErr := r.admitAttempt(ctx, wf, msg); capErr != nil {
+	routeInputs := attemptRouteInputs(invocation.Run, msg)
+	if capErr := r.admitAttempt(ctx, wf, msg, routeInputs); capErr != nil {
 		return capErr
 	}
 
@@ -3429,7 +3454,7 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	if superviseHub != nil {
 		hookObservers = []func(store.Event){superviseHub.Publish}
 	}
-	executor, usage, err := r.buildExecutor(ctx, msg, wf, workDir, runLogger, hookObservers, secretGuard)
+	executor, usage, err := r.buildExecutor(ctx, msg, wf, workDir, runLogger, hookObservers, secretGuard, routeInputs)
 	if err != nil {
 		return r.refuseBeforeEngine(ctx, msg, "executor", err)
 	}
@@ -3694,23 +3719,13 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	engineOpts = append(engineOpts, runtime.WithWarmHolder(warm))
 	engine := runtime.New(wf, r.cfg.Store, executor, append(slices.Clone(engineOpts), deliveryResumeOpts...)...)
 	if superviseHub != nil {
-		// The spawn resolves the run's OWN inputs: on a resume the message
-		// carries none (the engine re-reads the stored ones), so read the
-		// row — a pin resolved from the defaults alone would diverge from
-		// the nodes it watches.
-		spawnVars := msg.Vars
-		if msg.Resume != nil {
-			if run, err := readRun(ctx, r.cfg.Store, msg.RunID); err == nil && run.Inputs != nil {
-				spawnVars = run.Inputs
-			}
-		}
 		// The supervisors the resolver funds (ADR-161 decision 4): the
 		// content boundary's refusal, then the claw arm on each evaluator's
 		// model under the run's credentials — a stamped run's own sealed key
 		// serves its supervisor, the pod's money does not, and a spec no
 		// credential funds is dropped by name rather than refused at every
 		// evaluation. The pre-flight meters this same list.
-		specs := runview.FundedSupervisorSpecs(ctx, supervise.SpecsFromWorkflow(wf, engine.ResolveVars(spawnVars), modelOverridesFromMsg(msg.ModelOverrides), runLogger), msg.ContentBoundary, msg.RunnerPool, runLogger)
+		specs := runview.FundedSupervisorSpecs(ctx, supervise.SpecsFromWorkflow(wf, engine.ResolveVars(routeInputs), modelOverridesFromMsg(msg.ModelOverrides), runLogger), msg.ContentBoundary, msg.RunnerPool, runLogger)
 		// F12: a supervisor's evaluations are the run's money — each one
 		// books its tokens on its own route (source supervisor:<name>), the
 		// same route totals recordCredentialSpend meters per credential at
@@ -4165,7 +4180,7 @@ func envPositiveFloat(key string) (float64, bool) {
 // through — executeRun reads its RunTotals at the end of the attempt
 // to charge the org's monthly usage. Always wrapped (Prometheus
 // registry may be nil) so org metering works without metrics.
-func (r *Runner) buildExecutor(ctx context.Context, msg *queue.RunMessage, wf *ir.Workflow, workDir string, logger *iterlog.Logger, hookObservers []func(store.Event), guard *runSecretGuard) (runtime.NodeExecutor, *metricsEmitter, error) {
+func (r *Runner) buildExecutor(ctx context.Context, msg *queue.RunMessage, wf *ir.Workflow, workDir string, logger *iterlog.Logger, hookObservers []func(store.Event), guard *runSecretGuard, prepared ...map[string]any) (runtime.NodeExecutor, *metricsEmitter, error) {
 	if err := store.RequireRunValueFormat(ctx, msg.RunID); err != nil {
 		return nil, nil, err
 	}
@@ -4186,9 +4201,12 @@ func (r *Runner) buildExecutor(ctx context.Context, msg *queue.RunMessage, wf *i
 	if err != nil {
 		return nil, nil, err
 	}
-	spec.RouteInputs = pickupLaunchVars(run, msg.Vars)
-	if msg.Resume != nil && run != nil {
-		spec.RouteInputs = run.Inputs
+	// Keep the bound read above for the incarnation check and ACP identity.
+	// A subbot built outside executeRun has its own inputs.
+	if len(prepared) > 0 {
+		spec.RouteInputs = prepared[0]
+	} else {
+		spec.RouteInputs = attemptRouteInputs(run, msg)
 	}
 	if resolve := r.cfg.ACPProvidersFor; resolve != nil {
 		// Freeze the admitted identity now. Never retain the delivery,

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
@@ -56,7 +55,11 @@ func (p *Publisher) FundingRefusal(ctx context.Context, spec runview.CredentialP
 			return fmt.Errorf("cloudpublisher: the fork lane's runner pool does not route: %w", err)
 		}
 	}
-	_, verdict, err := p.previewCredentials(ctx, spec, wf, launchPreviewProgram(spec, wf))
+	prog, err := p.launchPreviewProgram(ctx, spec, wf)
+	if err != nil {
+		return err
+	}
+	_, verdict, err := p.previewCredentials(ctx, spec, wf, prog)
 	if err != nil {
 		return err
 	}
@@ -82,7 +85,10 @@ func (p *Publisher) ResumeFundingRefusal(ctx context.Context, prior *store.Run, 
 	if err := p.resumePoolRefusal(ctx, prior); err != nil {
 		return err
 	}
-	view := model.RouteViewForDispatch(wf, buildModelOverridesFromRun(prior.ModelOverrides), runFallbackEntriesFromRun(prior.Fallback), prior.Inputs)
+	view, err := resumeRouteView(ctx, prior, wf)
+	if err != nil {
+		return err
+	}
 	view.AllowedProviders = policyProviders(prior.LLMRoutePolicy)
 	spec := runview.CredentialPreviewSpec{
 		Context: runview.CredentialPreviewContext{

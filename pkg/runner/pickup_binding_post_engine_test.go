@@ -156,9 +156,20 @@ func TestTheUsageCapPreflightStopsOnASuccessor(t *testing.T) {
 	if err := r.usageCapPreflight(ctx, wf, msg, iterlog.Nop()); err != nil {
 		t.Fatalf("control: the picked run, whose launch pinned gpt off the capped route, parked: %v", err)
 	}
+	prepared := attemptRouteInputs(pre.preRun, msg)
+	if err := r.admitAttempt(ctx, wf, msg, prepared); err != nil {
+		t.Fatalf("prepared control: %v", err)
+	}
 	bornAgain(t, st, id)
 	successor := readRunJSON(t, st, id)
 	events := successorEvents(t, st, id)
+	// Neither an open route nor a capped route may decide anything for
+	// the successor, even with inputs already loaded before admission.
+	for _, inputs := range []map[string]any{prepared, {"mono_family": "claude"}} {
+		if err := r.admitAttempt(ctx, wf, msg, inputs); !errors.Is(err, store.ErrRunDataIdentityChanged) || !stoppedAttempt(err) {
+			t.Errorf("prepared admission on a successor = %v, want a stopped attempt", err)
+		}
+	}
 	err = r.usageCapPreflight(ctx, wf, msg, iterlog.Nop())
 	if !errors.Is(err, store.ErrRunDataIdentityChanged) || !stoppedAttempt(err) {
 		t.Fatalf("the pre-flight of a run born again = %v, want ErrRunDataIdentityChanged, a stopped attempt", err)

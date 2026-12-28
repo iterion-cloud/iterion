@@ -36,10 +36,11 @@ func TestLadderEscapes_ReadTheNodeRouteTheScreenReads(t *testing.T) {
 			if row.def != "" {
 				wf.Vars = map[string]*ir.Var{"model": {Name: "model", Type: ir.VarString, HasDefault: true, Default: row.def}}
 			}
-			if open := ladderEscapes(wf, &queue.RunMessage{Fallback: stages, Vars: row.vars}, false); !open["gw"] {
+			reading := ir.NewPolicyLadderReading(wf, row.vars)
+			if open := ladderEscapes(wf, &queue.RunMessage{Fallback: stages}, false, reading); !open["gw"] {
 				t.Fatalf("unstamped escapes = %v, want the gateway node — the control", open)
 			}
-			if held := ladderEscapes(wf, &queue.RunMessage{Fallback: stages, Vars: row.vars, ContentBoundary: teamGateway}, false); held["gw"] {
+			if held := ladderEscapes(wf, &queue.RunMessage{Fallback: stages, ContentBoundary: teamGateway}, false, reading); held["gw"] {
 				t.Fatalf("stamped escapes = %v: a node the run routes to the gateway takes no stage under team_gateway", held)
 			}
 		})

@@ -40,9 +40,9 @@ for the dated super-admin API, existing-run resume exemption and local
   the v29 section); a v27, v28 or v29 publisher never derives a
   `content_boundary`, and one that REPLAYS a frozen `team_gateway` stamp on a
   resume — an old server replica resuming a run a v30 replica stamped — is
-  parked as a version mismatch (see the v30 section; a v27 publisher, or a
-  v28 one built before PR-B'2, replays none); every other v27–v29 message
-  carries `own_keys` or no stamp, the readings the v30 runner applies.
+  parked as a version mismatch. On pickup the runner also compares the
+  delivery with the run document. A missing `team_gateway` boundary parks
+  even if the publisher omitted the stamp entirely (see the v30 section).
 - **Server first by default.** Both orders can park a message, and a resume
   recovers the run either way — but not at the same moment. Old runners
   rejecting the new version park runs a resume recovers as soon as the fleet
@@ -192,12 +192,16 @@ environment. The v30 runner parks such a message as a version mismatch
 (`ContentBoundaryProducerSchemaVersion`); the run document tells the operator
 to resume it from a server replica that publishes v30, which recovers it. As a
 second layer, the runner reads the message's `team_gateway` stamp as the
-ambient refusal whatever the bundle says, an empty bundle included. Every
-other v27–v29 message carries `own_keys` or no stamp, the readings the v30
-runner applies. A v27 publisher, or a v28 one built before PR-B'2, replays
-nothing: its resume of a stamped run publishes no stamp, which the runner —
-reading the message alone — cannot tell from an unstamped run. Do not roll
-the server back below PR-B'2 while `team_gateway` runs are resumable.
+ambient refusal whatever the bundle says, an empty bundle included.
+
+A v27 publisher, or a v28 one built before PR-B'2, can omit the stamp
+entirely on resume. Runners with #3246 check the frozen run document at
+pickup. If it says `team_gateway` and the delivery does not, they apply the
+same schema mismatch procedure before execution, whatever the wire version.
+Resume from a server that republishes the boundary at v30 or later. Replaying
+the old delivery cannot restore the missing funding decision. Unstamped and
+`own_keys` runs retain their previous behavior. While any runner lacks this
+check, keep servers at or above PR-B'2 whenever `team_gateway` runs can resume.
 
 Roll **runners and pools first**, the server after. With the minimum
 unchanged a v30 runner admits every trusted message an old server still
