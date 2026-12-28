@@ -237,6 +237,12 @@ func readDocRowFrom(r io.Reader, rel string) (docRow, error) {
 		raw := scanner.Text()
 		line := strings.TrimSpace(raw)
 		if front.Skip(raw) || fence.Code(raw) {
+			// A fence interrupts a paragraph, as CommonMark reads it: the
+			// header reader, which never sees the line, closes the one it was
+			// collecting.
+			if row.ADR != nil {
+				row.ADR.flush()
+			}
 			continue
 		}
 		// A header bullet and the lines continuing it are metadata: the
