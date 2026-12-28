@@ -319,8 +319,7 @@ const codemodeStoreSchemaVersion = 35
 
 // CapacityAdmission is the places a message's admission reserved
 // (RunMessage.Capacity): each capped subject it holds a ledger entry of, by
-// that entry's admission identity (store.CapacityHold.Token, the
-// CredSlotAdmission.At the reservation returned).
+// that entry's admission identity (store.CapacityHold.Token).
 type CapacityAdmission struct {
 	Holds []store.CapacityHold `json:"holds,omitempty"`
 }

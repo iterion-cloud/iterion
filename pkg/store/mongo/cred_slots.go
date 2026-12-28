@@ -160,12 +160,21 @@ func (s *Store) ReserveCredSlot(ctx context.Context, fingerprint, runID string, 
 			return store.CredSlotAdmission{}, fmt.Errorf("store/mongo: read cred slot row %s: %w", fingerprint, err)
 		}
 		if held, ok := current.holder(runID); ok && len(current.Holders) <= max {
-			at, refreshed, err := s.moveCredSlotHolder(ctx, s.credSlots, fingerprint, held, credSlotMove{bounded: true, max: max, readmit: true}, now)
+			share, persisted := store.LaunchSlotSharing(ctx, runID)
+			share = share && held.AdmittedAt != nil && !held.AdmittedAt.IsZero()
+			if share && !persisted {
+				return store.CredSlotAdmission{Granted: true, Held: len(current.Holders), At: held.At, SharedToken: *held.AdmittedAt}, nil
+			}
+			at, refreshed, err := s.moveCredSlotHolder(ctx, s.credSlots, fingerprint, held, credSlotMove{bounded: true, max: max, readmit: !share}, now)
 			if err != nil {
 				return store.CredSlotAdmission{}, err
 			}
 			if refreshed {
-				return store.CredSlotAdmission{Granted: true, Held: len(current.Holders), At: at}, nil
+				adm := store.CredSlotAdmission{Granted: true, Held: len(current.Holders), At: at}
+				if share {
+					adm.SharedToken = *held.AdmittedAt
+				}
+				return adm, nil
 			}
 			// The entry or the row moved since the read — pulled, admitted
 			// again by another call, or grown past this cap: decide again
