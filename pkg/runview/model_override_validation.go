@@ -18,20 +18,24 @@ import (
 // route onto a crossing the compiler refuses for the same route written in
 // the .bot (routeCellCrossings).
 //
-// It is the dispatching process's verdict: BuildExecutor calls it on every
-// plane — CLI launch/resume, local Studio, the cloud runner — and a node
-// backend a slot dial decides is read on this process's environment. The
+// This entry reads declared defaults and the dispatcher's environment.
+// BuildExecutor calls validateOverrideView with each run's inputs and
+// numeric contract. The engine revisits deferred models after setup. The
 // launch, which may run on another process than the one that dispatches,
 // reads the same screen through screenModelOverridePermissions. The
-// backend predicates are shared with C176, C135 and --fallback.
+// backend predicates are shared with C176, C135, C173 and --fallback.
 func ValidateModelOverridePermissions(wf *ir.Workflow, overrides model.ModelOverrides, runPermission string) error {
-	if err := refuseUngatedNodeOverride(wf, overrides, runPermission); err != nil {
+	return validateOverrideView(model.RouteViewForDispatch(wf, overrides, nil, map[string]string(nil)), runPermission)
+}
+
+func validateOverrideView(view model.RouteView, runPermission string) error {
+	if err := refuseUngatedNodeOverride(view.Workflow, view.Overrides, runPermission); err != nil {
 		return err
 	}
-	if found := routeCellCrossings(wf, overrides, runPermission, true); len(found) > 0 {
+	if found := routeCellCrossings(view.Workflow, view.Overrides, runPermission, true); len(found) > 0 {
 		return fmt.Errorf("runview: %s", found[0].sentence)
 	}
-	return nil
+	return view.ValidatePinnedFallbackModels(false)
 }
 
 // screenModelOverridePermissions is the launch's reading of the same
@@ -78,6 +82,37 @@ func refuseUngatedNodeOverride(wf *ir.Workflow, overrides model.ModelOverrides, 
 	return nil
 }
 
+// overrideSandboxWarnings applies C136 only to backends a cell selects.
+// The compiler already diagnosed the authored backends. As with other
+// launch readers, an undecidable gate keeps the route in scope.
+func overrideSandboxWarnings(view model.RouteView, runPermission string, extraAsk []string) []string {
+	if view.Workflow == nil || view.Overrides.Empty() {
+		return nil
+	}
+	var warnings []string
+	for _, site := range model.OverrideSites(view) {
+		llm, ok := site.Node.(ir.LLMNode)
+		if !ok {
+			continue
+		}
+		permission := firstPermission(runPermission, llm.GetPermission(), view.Workflow.Permission, os.Getenv("ITERION_PERMISSION"))
+		asks := slices.Concat(ir.EffectiveAskRules(llm, view.Workflow), extraAsk)
+		warn := func(selector, backend string) {
+			if backend == "" {
+				return
+			}
+			for _, reason := range ir.GatedSandboxWarnings(permission, asks, backend) {
+				warnings = append(warnings, fmt.Sprintf("[%s] model override for %s %q: %s", ir.DiagGatedCLIBackendSandbox, llm.NodeKind(), selector, reason))
+			}
+		}
+		warn(llm.NodeID(), view.Overrides.ForNode(llm.NodeID(), llm.NodeKind()).Backend)
+		for _, pin := range view.PinnedFallbacks(llm) {
+			warn(pin.Site, pin.Route.Backend)
+		}
+	}
+	return warnings
+}
+
 // routeCrossing is one refused route crossing. undecided marks a verdict
 // read on the default of the node backend dial the dispatching process
 // expands.
@@ -98,7 +133,7 @@ func nodeBackendDial(nodeBackend, workflowDefault string) string {
 	return ""
 }
 
-// routeCellCrossings is C176's verdict (ir.RouteCrossingReasons) and C135's
+// routeCellCrossings is C173's shape check, C176's verdict and C135's
 // (ir.RouteToolsUnresolvableReason) on every authored `fallbacks:` route
 // whose backend a route-scoped override pins — a routing cell's
 // `<bot>/<node>#<route>`, a launch row's `<node>#<route>` — judged as the
@@ -145,6 +180,9 @@ func routeCellCrossings(wf *ir.Workflow, overrides model.ModelOverrides, runPerm
 			// The arms that read no node backend: decided whatever a dial
 			// expands to.
 			decided := ir.RouteCrossingReasons(llm, wf, "", routeBackend, permission)
+			if r.authored.Action != ir.FallbackActionSkip && ir.FallbackNeedsModel(routeBackend, r.effective.Model) {
+				decided = append(decided, fmt.Sprintf("switches to backend %q without its own model — pin model on the route too", routeBackend))
+			}
 			if reason := ir.RouteToolsUnresolvableReason(wf, llm, routeBackend); reason != "" {
 				decided = append(decided, reason)
 			}

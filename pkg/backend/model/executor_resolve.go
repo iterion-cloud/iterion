@@ -32,6 +32,13 @@ import (
 // Step 4 is what makes the studio's empty default template "just work" when
 // the user has any credential configured.
 func (e *ClawExecutor) resolveBackendName(node ir.Node) string {
+	return e.EffectiveBackendNameWithVars(node, e.vars)
+}
+
+// EffectiveBackendNameWithVars resolves the primary backend fields with
+// a run's variables before SetVarsUnder, retaining the executor's actual
+// default (including WithDefaultBackend) and its detection chain.
+func (e *ClawExecutor) EffectiveBackendNameWithVars(node ir.Node, vars map[string]any) string {
 	// Launch-time override wins over everything — the operator explicitly
 	// re-targeted this node at launch (studio dropdown / CLI --backend).
 	if ov := e.modelOverrides.ForNode(node.NodeID(), node.NodeKind()); ov.Backend != "" {
@@ -46,14 +53,14 @@ func (e *ClawExecutor) resolveBackendName(node ir.Node) string {
 	case *ir.RouterNode:
 		backend = n.Backend
 	}
-	backend = e.resolveRoutingField(backend)
+	backend = ResolveRoutingFieldWith(vars, nil, backend)
 	if !ir.BackendFallsThrough(backend) {
 		return backend
 	}
 	// The workflow's `default_backend:` is a routing field like a node's:
 	// the same template-then-env reading, or `{{vars.b}}` there became the
 	// backend NAME at dispatch.
-	if d := e.resolveRoutingField(e.defaultBackend); !ir.BackendFallsThrough(d) {
+	if d := ResolveRoutingFieldWith(vars, nil, e.defaultBackend); !ir.BackendFallsThrough(d) {
 		return d
 	}
 	// A PROGRAM-ONLY executor stops here. Past this point the answer comes
@@ -405,10 +412,7 @@ func (e *ClawExecutor) fallbackWhenActive(nodeID string, fb ir.Fallback) bool {
 	ast, err := expr.Parse(fb.When)
 	if err == nil {
 		var active bool
-		active, err = ast.EvalBool(&expr.Context{
-			NumericMode: c.values.NumericMode(),
-			Vars:        func(path []string) any { return lookupPath(c.vars, path) },
-		})
+		active, err = evalFallbackGate(ast, c.vars, c.values)
 		if err == nil {
 			return active
 		}
@@ -418,6 +422,78 @@ func (e *ClawExecutor) fallbackWhenActive(nodeID string, fb ir.Fallback) bool {
 			nodeID, fb.Name, fb.When, err)
 	}
 	return false
+}
+
+// PinnedFallback is a backend override on an authored fallback the run
+// can reach. Its site is the selector even for a positional route.
+type PinnedFallback struct {
+	Site    string
+	Route   ir.Fallback
+	decided bool
+}
+
+// PinnedFallbacks keeps an unsettled gate for diagnostics and mounts.
+// A publisher supplies only decided variables. The runner has its own
+// environment, but engine-supplied variables can still be absent.
+func (v RouteView) PinnedFallbacks(n ir.LLMNode) []PinnedFallback {
+	return v.pinnedFallbacks(n, false)
+}
+
+func (v RouteView) pinnedFallbacks(n ir.LLMNode, final bool) []PinnedFallback {
+	var out []PinnedFallback
+	for i, fb := range n.GetFallbacks() {
+		if fb.RunStageSet || fb.Policy || fb.Action == ir.FallbackActionSkip || v.Overrides.ForRoute(n.NodeID(), i, fb.Name).Backend == "" {
+			continue
+		}
+		fb = v.Overrides.EffectiveFallback(n.NodeID(), i, fb)
+		active, decided := true, true
+		if strings.TrimSpace(fb.When) != "" {
+			ast, err := expr.Parse(fb.When)
+			switch {
+			case err != nil:
+				continue // dispatch drops a malformed gate
+			case final || len(ast.Refs()) == 0:
+				active, err = evalFallbackGate(ast, v.Vars, v.Values)
+				if err != nil {
+					continue
+				}
+			default:
+				active, decided = ir.DecideOnLaunchVars(ast, v.Vars, v.Values)
+			}
+		}
+		if active || !decided {
+			out = append(out, PinnedFallback{Site: fallbackSite(n.NodeID(), i, fb.Name), Route: fb, decided: decided})
+		}
+	}
+	return out
+}
+
+// ValidatePinnedFallbackModels checks C173 after expansion. A runner
+// defers undecided gates until the engine supplies the final variables,
+// including workspace and bundle paths. Never print an expanded model.
+func (v RouteView) ValidatePinnedFallbackModels(final bool) error {
+	if v.Overrides.Empty() {
+		return nil
+	}
+	for _, site := range OverrideSites(v) {
+		n, ok := site.Node.(ir.LLMNode)
+		if !ok {
+			continue
+		}
+		for _, pin := range v.pinnedFallbacks(n, final) {
+			if pin.decided && ir.FallbackNeedsModel(pin.Route.Backend, ResolveRoutingFieldWith(v.Vars, nil, pin.Route.Model)) {
+				return fmt.Errorf("model override for fallbacks: route %q switches to backend %q without its own model — pin model on the route too", pin.Site, pin.Route.Backend)
+			}
+		}
+	}
+	return nil
+}
+
+func evalFallbackGate(ast *expr.AST, vars map[string]any, values ir.ValueContract) (bool, error) {
+	return ast.EvalBool(&expr.Context{
+		NumericMode: values.NumericMode(),
+		Vars:        func(path []string) any { return lookupPath(vars, path) },
+	})
 }
 
 // FallbackWhenActive evaluates a route's optional `when:` gate against an

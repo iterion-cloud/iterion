@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
@@ -173,7 +172,7 @@ func effortAfterCut(ctx context.Context, opts GenerationOptions) (lowered Genera
 	if from == "" {
 		return opts, "", false
 	}
-	to, _ = gatewayReasoningEffort(ctx, opts.Model, coerceEffortForRoute("low", modelroute.Parse(opts.Model)), iterlog.NewFromEnv(os.Stderr).Warn)
+	to, _ = gatewayReasoningEffort(ctx, opts.Model, coerceEffortForRoute("low", modelroute.Parse(opts.Model)), effortWarnFrom(ctx))
 	if to == "" || effortRank(to) >= effortRank(from) {
 		return opts, "", false
 	}
@@ -196,7 +195,7 @@ func loweredFormattingEffort(ctx context.Context, opts GenerationOptions) (Gener
 	if from == "" || effortRank(from) <= effortRank("low") {
 		return opts, false
 	}
-	target, _ := gatewayReasoningEffort(ctx, opts.Model, "low", iterlog.NewFromEnv(os.Stderr).Warn)
+	target, _ := gatewayReasoningEffort(ctx, opts.Model, "low", effortWarnFrom(ctx))
 	if target == "" {
 		return opts, false
 	}

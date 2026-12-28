@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/iterion-cloud/iterion/internal/envtrust"
 	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 )
 
@@ -103,6 +106,124 @@ func TestAcceptedEffortsFallsBackToTheEnvTable(t *testing.T) {
 	}
 	if values, source := AcceptedEfforts("scaleway/glm-5.3", mapGet(nil), w.warn); values != nil || source != "" {
 		t.Fatalf("an empty environment answered %v from %q", values, source)
+	}
+}
+
+func TestEnvEffortsExactIDsAndMissWarnings(t *testing.T) {
+	ResetCatalogCaches()
+	t.Cleanup(ResetCatalogCaches)
+	get := mapGet(map[string]string{ReasoningEffortsEnv: `{"Vendor/Model":["low"]," vendor/model ":["high"],"empty":[]}`})
+	var w warnSink
+	for id, want := range map[string]string{"Vendor/Model": "low", " vendor/model ": "high"} {
+		got, source := AcceptedEfforts(id, get, w.warn)
+		if !slices.Equal(got, []string{want}) || source != SourceReasoningEffortsEnv {
+			t.Fatalf("exact id %q: %v from %q", id, got, source)
+		}
+		got[0] = "changed"
+		if again := ReasoningEfforts(id, get, w.warn); !slices.Equal(again, []string{want}) {
+			t.Fatalf("a caller changed another lookup: %v", again)
+		}
+	}
+	AcceptedEfforts("empty", get, w.warn)
+	CrossingReasoningEfforts("unlisted", get, w.warn)
+	if len(w.lines) != 0 {
+		t.Fatalf("exact keys or the crossing warned: %v", w.lines)
+	}
+	for range 10 {
+		for _, id := range []string{"vendor/model", "other"} {
+			if got, source := AcceptedEfforts(id, get, w.warn); got != nil || source != "" {
+				t.Fatalf("an unmatched id %q selected %v from %q", id, got, source)
+			}
+		}
+	}
+	if len(w.lines) != 2 || !w.said("REASONING_EFFORTS_MISSING", ReasoningEffortsEnv, "vendor/model", "case", "whitespace") ||
+		!w.said("REASONING_EFFORTS_MISSING", ReasoningEffortsEnv, "other") {
+		t.Fatalf("want one warning per missing wire id, including the near miss: %v", w.lines)
+	}
+}
+
+func TestEnvEffortsWarningsSharedAcrossLookupsAndCrossing(t *testing.T) {
+	ResetCatalogCaches()
+	t.Cleanup(ResetCatalogCaches)
+	var w warnSink
+	for _, raw := range []string{`{"model":["low"],"a":["typo"],"z":[101]}`, `{`, `{"model":["high"],"a":["typo"]}`} {
+		get := mapGet(map[string]string{ReasoningEffortsEnv: raw})
+		for range 10 {
+			AcceptedEfforts("model", get, w.warn)
+			CrossingReasoningEfforts("model", get, w.warn)
+		}
+	}
+	if len(w.lines) != 4 || !strings.Contains(w.lines[0], `["a"]`) || !strings.Contains(w.lines[1], `["z"]`) ||
+		!w.said("REASONING_EFFORTS_INVALID", "JSON object") {
+		t.Fatalf("want sorted invalid entries once per configuration, got %d warnings: %v", len(w.lines), w.lines[:min(4, len(w.lines))])
+	}
+}
+
+func TestEnvEffortsSilentReadersAndConcurrentWarnings(t *testing.T) {
+	ResetCatalogCaches()
+	t.Cleanup(ResetCatalogCaches)
+	get := mapGet(map[string]string{
+		ReasoningEffortsEnv: `{"model":["high"],"bad":["typo"]}`,
+		FeedTableEnv:        `{"entries":{},"efforts":{"model":{"feed":"test","values":["typo"]}}}`,
+	})
+	AcceptedEfforts("unlisted", get, nil)
+	CrossingReasoningEfforts("model", get, nil)
+	var warnings atomic.Int32
+	warn := func(string, ...any) { warnings.Add(1) }
+	var wg sync.WaitGroup
+	for range 32 {
+		wg.Go(func() {
+			AcceptedEfforts("unlisted", get, warn)
+			got, _ := AcceptedEfforts("model", get, warn)
+			if !slices.Equal(got, []string{"high"}) {
+				t.Errorf("fallback = %v", got)
+			}
+			CrossingReasoningEfforts("model", get, warn)
+		})
+	}
+	wg.Wait()
+	if n := warnings.Load(); n != 3 {
+		t.Fatalf("got %d warnings, want one invalid entry per source and one miss", n)
+	}
+}
+
+func TestEnvEffortsBoundedMemoAndProvenance(t *testing.T) {
+	inheritEnv(t)
+	get := mapGet(map[string]string{ReasoningEffortsEnv: `{"model":["high"]}`})
+	first := envEffortsTable(get, nil)
+	if first == nil || envEffortsTable(get, nil) != first {
+		t.Fatal("the same table was parsed twice")
+	}
+	for i := range tableMemoBound + 1 {
+		ReasoningEfforts(fmt.Sprintf("miss%d", i), get, imageSilent)
+	}
+	for i := range tableMemoBound + 1 {
+		other := mapGet(map[string]string{ReasoningEffortsEnv: fmt.Sprintf(`{"tenant%d":["low"]}`, i)})
+		ReasoningEfforts("model", other, nil)
+	}
+	if len(first.misses) > tableMemoBound || len(effortTables.entries) > tableMemoBound || envEffortsTable(get, nil) == first {
+		t.Fatal("the memo retained evicted entries")
+	}
+	envtrust.MarkPlanted(ReasoningEffortsEnv)
+	if got := ReasoningEfforts("model", get, t.Errorf); got != nil {
+		t.Fatalf("a memo hit bypassed the planted filter: %v", got)
+	}
+}
+
+func TestCrossingReasoningEffortsUsesOnlyTheHostsFeedKeys(t *testing.T) {
+	ResetCatalogCaches()
+	t.Cleanup(ResetCatalogCaches)
+	get := mapGet(map[string]string{
+		FeedTableEnv:        `{"efforts":{"model":{"feed":"test","values":["high"]},"Model":{"feed":"test","values":["low"]}," Other ":{"feed":"test","values":["low"]}}}`,
+		ReasoningEffortsEnv: `{"Other":["max"]}`,
+	})
+	for _, wire := range []string{"Model", "Other"} {
+		want, _ := AcceptedEfforts(wire, get, t.Errorf)
+		crossed := CrossingReasoningEfforts(wire, get, t.Errorf)
+		old := mapGet(map[string]string{ReasoningEffortsEnv: crossed})
+		if got := olderImageEfforts(wire, old, t.Errorf); !slices.Equal(got, want) {
+			t.Errorf("%s reads %v in the sandbox, %v on the host", wire, got, want)
+		}
 	}
 }
 

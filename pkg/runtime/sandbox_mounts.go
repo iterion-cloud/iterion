@@ -927,8 +927,8 @@ func applyHostUIDRemap(
 // at runner invocation time. A host binary the Linux container cannot
 // exec (CheckEngineBinaryMountable: a Windows .exe, a macOS Mach-O) is
 // not mounted over the image's own iterion; logger says so.
-func addClawBinaryMount(spec *sandbox.Spec, wf *ir.Workflow, resolver effectiveBackendResolver, logger *iterlog.Logger) {
-	if wf == nil || !containsClawNode(wf, resolver) {
+func addClawBinaryMount(spec *sandbox.Spec, needsClaw bool, logger *iterlog.Logger) {
+	if !needsClaw {
 		return
 	}
 	hostBin := locateHostIterionBinary()

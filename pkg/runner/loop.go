@@ -4186,6 +4186,10 @@ func (r *Runner) buildExecutor(ctx context.Context, msg *queue.RunMessage, wf *i
 	if err != nil {
 		return nil, nil, err
 	}
+	spec.RouteInputs = pickupLaunchVars(run, msg.Vars)
+	if msg.Resume != nil && run != nil {
+		spec.RouteInputs = run.Inputs
+	}
 	if resolve := r.cfg.ACPProvidersFor; resolve != nil {
 		// Freeze the admitted identity now. Never retain the delivery,
 		// run document or credential-bearing context in the resolver.

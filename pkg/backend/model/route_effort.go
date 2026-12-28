@@ -9,7 +9,29 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/backend/compatgw"
 	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
+
+// Retry and crossing helpers share the invocation's warning sink. A
+// preflight or a disabled logger must not consume a table's diagnostic.
+type effortWarnKey struct{}
+
+func effortWarn(logger *iterlog.Logger) func(string, ...any) {
+	if !logger.HasWarnSink() {
+		return nil
+	}
+	return logger.Warn
+}
+
+func effortWarnFrom(ctx context.Context) func(string, ...any) {
+	// The launcher diagnoses the original tables. Its merged compatibility
+	// table may contain feed entries even when no fallback was configured.
+	if rc, _ := ctx.Value(runtimeContextKey{}).(runtimeContext); rc.sandboxRunner {
+		return nil
+	}
+	logger, _ := ctx.Value(effortWarnKey{}).(*iterlog.Logger)
+	return effortWarn(logger)
+}
 
 // routeReasoningEffort honors the route's accepted efforts
 // (compatgw.AcceptedEfforts: the run's feed table, then the runner's env
@@ -18,7 +40,7 @@ import (
 // route's efforts, which it also answers as mappedBy ("" when the requested
 // effort is sent as asked). Equal distances prefer more effort.
 func (e *ClawExecutor) routeReasoningEffort(ctx context.Context, nodeID, spec, requested string) (applied, mappedBy string) {
-	applied, source := gatewayReasoningEffort(ctx, spec, requested, e.logger.Warn)
+	applied, source := gatewayReasoningEffort(ctx, spec, requested, effortWarn(e.logger))
 	if applied == requested {
 		return requested, ""
 	}

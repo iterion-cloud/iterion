@@ -148,7 +148,7 @@ func ApplyRunFallback(w *Workflow, routes []Fallback, sandboxed bool, vars map[s
 			// work — model specs are not portable — and a route naming the
 			// node's own backend with no model would re-issue the identical
 			// call. Both are dropped rather than left to fail at dispatch.
-			if route.Backend != "" && route.Model == "" {
+			if FallbackNeedsModel(route.Backend, route.Model) {
 				refuse(fmt.Sprintf(
 					"names backend %q with no model — model specs are not portable across backends",
 					route.Backend))

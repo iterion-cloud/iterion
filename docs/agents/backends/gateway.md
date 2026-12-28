@@ -74,6 +74,13 @@ the sandbox crossing writes the host's merged table under the env name, so
 an older sandbox image honours the database. `reasoning_effort_adjusted`
 names its `source`.
 
+For `REASONING_EFFORTS_MISSING`, compare the wire id's case and surrounding
+whitespace with the env key. Only the feed matches normalized ids. The runner
+remembers diagnostics per cached table, including misses by exact id.
+Silent lookups leave the warning for the next run logger. The launcher
+diagnoses the original tables. A sandbox retry maps through the merged
+table without diagnosing those synthetic keys again.
+
 Only closed-list, typed provider parameter refusals park as
 `PROVIDER_REQUEST_INVALID`; model prose and tool stderr do not. A sandboxed
 node's refusal arrives typed only from a runner image of the same release:

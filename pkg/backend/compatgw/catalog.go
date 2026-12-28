@@ -262,6 +262,7 @@ func ResetCatalogCaches() {
 	operatorTableMu.Unlock()
 	plantedTableWarnOnce = sync.Once{}
 	ResetFeedTableCache()
+	effortTables.reset()
 	unknownWarns.Range(func(k, _ any) bool {
 		unknownWarns.Delete(k)
 		return true

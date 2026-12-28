@@ -480,8 +480,9 @@ func NodeIDFromContext(ctx context.Context) string {
 type runtimeContextKey struct{}
 
 type runtimeContext struct {
-	runID string
-	store *nodeSessionStore
+	runID         string
+	store         *nodeSessionStore
+	sandboxRunner bool
 	// sink, when non-nil, fires whenever captureSessionMessages saves
 	// a fresh per-node session — it relays the snapshot to a side
 	// channel for V2-4's mirror-runner-store-back-to-host wiring.
@@ -523,7 +524,7 @@ func withRuntimeContext(ctx context.Context, runID string, store *nodeSessionSto
 // helpers — and we don't want every executor caller to discover a
 // "sink" parameter they'd have to thread nil through.
 func WithSandboxRunnerSession(ctx context.Context, runID string, store *NodeSessionStore, sink SessionCaptureSink) context.Context {
-	return context.WithValue(ctx, runtimeContextKey{}, runtimeContext{runID: runID, store: store, sink: sink})
+	return context.WithValue(ctx, runtimeContextKey{}, runtimeContext{runID: runID, store: store, sink: sink, sandboxRunner: true})
 }
 
 type launcherEndsNodeSessionKey struct{}

@@ -33,6 +33,23 @@ func (r *recorder) all() []record {
 	return out
 }
 
+func TestHasWarnSink(t *testing.T) {
+	root := New(LevelInfo, nil)
+	fork := root.WithField("node", "judge")
+	if !fork.IsEnabled(LevelWarn) || fork.HasWarnSink() || (*Logger)(nil).HasWarnSink() {
+		t.Fatal("enabled warnings without a destination should stay pending")
+	}
+	rec := &recorder{}
+	root.SetHook(rec.hook)
+	if !fork.HasWarnSink() {
+		t.Fatal("hook on a discard logger must count as a destination")
+	}
+	root.SetHook(nil)
+	if fork.HasWarnSink() || !fork.WithWriter(&bytes.Buffer{}).HasWarnSink() {
+		t.Fatal("sink did not follow hook removal or writer replacement")
+	}
+}
+
 func TestHookFiresAtWarnAndAbove(t *testing.T) {
 	var buf bytes.Buffer
 	rec := &recorder{}
