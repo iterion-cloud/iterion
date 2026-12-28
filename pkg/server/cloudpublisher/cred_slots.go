@@ -106,15 +106,16 @@ func (r *credSlotRefusal) Error() string {
 func (r *credSlotRefusal) Unwrap() error { return ErrCredentialAtCapacity }
 
 // heldCredSlot is a slot an admission holds: the key; the identity of the
-// ledger entry that admission wrote (token, its store.CredSlotAdmission.At,
+// ledger entry that admission wrote (token, shared or fresh,
 // which the entry keeps as its admitted_at and the queue message carries);
 // and the entry's newest instant (at) — what its undo names, so it never gives
 // back an entry a later admission of the same run wrote since. A
 // re-assertion moves at and keeps token.
 type heldCredSlot struct {
 	credSlotWant
-	token time.Time
-	at    time.Time
+	token    time.Time
+	at       time.Time
+	borrowed bool
 }
 
 // capacityHoldsOf is the message's record of what its admission reserved
@@ -156,26 +157,27 @@ func (p *Publisher) admitCredSlots(ctx context.Context, runID string, wants []cr
 			p.undoCredSlotAdmission(ctx, runID, held, completes)
 			return nil, &credSlotRefusal{want: w, held: adm.Held}, nil
 		}
-		held = append(held, heldCredSlot{credSlotWant: w, token: adm.At, at: adm.At})
+		held = append(held, w.hold(adm))
 	}
 	return held, nil, nil
 }
 
-// undoCredSlotAdmission gives back the slots an admission took before its
-// refusal or its error. A birth's and a resume's go back, each by the entry
-// it wrote. A completion's admission re-admits in place the entry the run it
-// completes holds on each key that run spends (store.Run.SpendsCredential,
-// the ledger's own predicate): that entry is the run's, which stands queued
-// by its first attempt, its message possibly claimed, and it stays. Only an
-// entry on a key that run does not spend is the completion's own new one,
-// and goes back.
-func (p *Publisher) undoCredSlotAdmission(ctx context.Context, runID string, held []heldCredSlot, completes *store.Run) {
-	if completes != nil {
-		now := time.Now().UTC()
-		held = slices.DeleteFunc(slices.Clone(held), func(h heldCredSlot) bool {
-			return completes.SpendsCredential(h.fingerprint, now)
-		})
+func (w credSlotWant) hold(adm store.CredSlotAdmission) heldCredSlot {
+	h := heldCredSlot{credSlotWant: w, token: adm.At, at: adm.At}
+	if !adm.SharedToken.IsZero() {
+		h.token, h.borrowed = adm.SharedToken, true
 	}
+	return h
+}
+
+// undoCredSlotAdmission releases only fresh reservations. A competing
+// launch may own a borrowed entry before either run is visible. A completion
+// also keeps fresh reservations on subjects its existing run spends.
+func (p *Publisher) undoCredSlotAdmission(ctx context.Context, runID string, held []heldCredSlot, completes *store.Run) {
+	now := time.Now().UTC()
+	held = slices.DeleteFunc(slices.Clone(held), func(h heldCredSlot) bool {
+		return h.borrowed || (completes != nil && completes.SpendsCredential(h.fingerprint, now))
+	})
 	p.releaseCredSlots(ctx, runID, held)
 }
 
@@ -355,7 +357,7 @@ func (p *Publisher) reassertLaunchSlots(ctx context.Context, runID string, held 
 			p.countLaunchReassert(metrics.CapacityLaunchParked)
 			return slices.Delete(out, i, i+1), &credSlotRefusal{want: h.credSlotWant, held: adm.Held}, nil
 		}
-		out[i].token, out[i].at = adm.At, adm.At
+		out[i] = h.hold(adm)
 		reserved = true
 	}
 	if reserved {

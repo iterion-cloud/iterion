@@ -74,16 +74,21 @@ type CredSlotStore interface {
 	// within max: under a cap lowered below its holders, a holder's
 	// re-admission waits like a newcomer's until enough of the others stop
 	// spending.
-	// Every admission writes the holder's entry at a new instant
+	// Every fresh admission writes the holder's entry at a new instant
 	// (NextCredSlotInstant), returned as the admission's At: the entry's
 	// identity, so an eviction or a release judged against an earlier
 	// admission misses it. The entry also keeps that instant as its
 	// admitted_at, which no later write moves: the token a re-assertion
 	// names (ReassertCredSlot). An adopted entry carries none.
+	// WithKeyedLaunchSlots preserves an existing admission token for the
+	// same run and reports it as SharedToken. Only a post-write reservation
+	// moves At on a shared entry. The owner
+	// can still undo a failed birth until the borrower re-asserts after
+	// persistence. A lost place must be reserved again before publication.
 	// max <= 0 is a caller error: an uncapped key reserves nothing.
 	ReserveCredSlot(ctx context.Context, fingerprint, runID string, max int) (CredSlotAdmission, error)
 	// ReassertCredSlot proves that the entry the admission `token` wrote
-	// (its CredSlotAdmission.At, kept as the entry's admitted_at) still
+	// (its SharedToken or, for a new admission, At) still
 	// holds runID's place under fingerprint, and moves the entry's instant
 	// forward (NextCredSlotInstant) so an eviction judged before the call
 	// misses it: Held, with the entry's new instant At — the one a release
@@ -116,10 +121,32 @@ type CredSlotReassertion struct {
 	At time.Time
 }
 
+type keyedLaunchSlotsKey struct{}
+type keyedLaunchSlots struct {
+	runID     string
+	persisted bool
+}
+
+// WithKeyedLaunchSlots scopes shared admission to competing launches of one
+// submission. Resumes use a fresh admission even for the same run.
+func WithKeyedLaunchSlots(ctx context.Context, runID string, persisted bool) context.Context {
+	return context.WithValue(ctx, keyedLaunchSlotsKey{}, keyedLaunchSlots{runID, persisted})
+}
+
+// LaunchSlotSharing distinguishes a pre-write loan from a post-write
+// reservation. Only the latter advances the release fence on a shared entry.
+func LaunchSlotSharing(ctx context.Context, runID string) (share, persisted bool) {
+	mode, ok := ctx.Value(keyedLaunchSlotsKey{}).(keyedLaunchSlots)
+	return ok && mode.runID == runID, mode.persisted
+}
+
 // CredSlotAdmission is what ReserveCredSlot decided.
 type CredSlotAdmission struct {
 	Granted bool
 	Held    int
+	// SharedToken names an existing admission borrowed by a keyed launch.
+	// Before persistence the borrower must not release this entry.
+	SharedToken time.Time
 	// At is the instant of the run's entry once Granted — its identity for
 	// ReleaseCredSlot. Zero when refused.
 	At time.Time

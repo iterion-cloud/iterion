@@ -60,6 +60,12 @@ func (s *FilesystemRunStore) ReserveCredSlot(ctx context.Context, fingerprint, r
 		}
 		switch {
 		case held >= 0 && len(holders) <= max:
+			if share, persisted := LaunchSlotSharing(ctx, runID); share && !holders[held].admittedAt.IsZero() {
+				if persisted {
+					holders[held].at = NextCredSlotInstant(holders[held].at, now)
+				}
+				return CredSlotAdmission{Granted: true, Held: len(holders), At: holders[held].at, SharedToken: holders[held].admittedAt}, nil
+			}
 			at := NextCredSlotInstant(holders[held].at, now)
 			holders[held].at, holders[held].admittedAt = at, at
 			return CredSlotAdmission{Granted: true, Held: len(holders), At: at}, nil

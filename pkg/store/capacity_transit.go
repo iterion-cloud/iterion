@@ -130,9 +130,9 @@ func (r *Run) StampsCapacity(subject string) bool {
 const CredSlotProbeInterval = 2 * time.Minute
 
 // CapacityHold is one place an admission reserved for a run: the ledger row's
-// subject and the identity of the entry that admission wrote
-// (CredSlotAdmission.At, kept by the entry as its admitted_at). A queue
-// message carries its admission's holds (queue.CapacityAdmission).
+// subject and its admitted_at identity (CredSlotAdmission.SharedToken when
+// nonzero, otherwise At). A queue message carries its admission's holds
+// (queue.CapacityAdmission).
 type CapacityHold struct {
 	Subject string    `json:"subject"`
 	Token   time.Time `json:"token"`
