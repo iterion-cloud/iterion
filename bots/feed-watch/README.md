@@ -4,7 +4,7 @@ Vigie replaces a Huginn-style veille scenario (RSS → dedup → digest → LLM 
 webhook) with a single bot running in two modes over one file-backed state in
 the target workspace. `mode=collect` polls feeds with no LLM at all;
 `mode=digest` synthesizes one chat-ready markdown message per category and
-POSTs it to Mattermost/Slack incoming webhooks. Nothing workspace-specific is
+POSTs it to Mattermost/Slack incoming webhooks or Matrix (Tchap) rooms. Nothing workspace-specific is
 baked in — categories, feeds, editorial guidance, language, sinks and cadences
 all come from a config file in the TARGET repo (default `feed-watch.json`, see
 [`skills/feed-config.md`](skills/feed-config.md)) plus the `webhooks` secret.
@@ -36,8 +36,10 @@ mode=digest — one LLM step + deterministic delivery
   synthesize   (agent) group same-story items, web_fetch the top articles,
                        rank, write ONE digest (permission-gated, WebFetch only)
   verify_message (tool) link firewall — hard-fail if any digest URL is not
-                       drawn from the collected items
-  notify       (tool)  POST to the configured sinks; never an LLM
+                       drawn from the collected items (or carries a
+                       control character); hands the allowed hosts on
+  notify       (tool)  post to the configured sinks (webhook or Matrix
+                       room); never an LLM
   commit_state (tool)  clear exactly the digested items, archive the digest
 ```
 
@@ -90,9 +92,11 @@ per category; the full recipe (incl. `--tz`) is in
 
 ## Notable
 
-- **Secrets** — `webhooks` (JSON map name → incoming-webhook URL), mounted
-  `as: file` and `optional: true`, so collect runs and dry-run digests need no
-  binding. Sinks reference webhooks by NAME, so URLs never enter the repo.
+- **Secrets** — `webhooks` (JSON map name → incoming-webhook URL, or name →
+  `{"type": "matrix", "homeserver", "access_token"}` for a Matrix/Tchap bot
+  account), mounted `as: file` and `optional: true`, so collect runs and
+  dry-run digests need no binding. Sinks reference entries by NAME, so URLs
+  and tokens never enter the repo; a Matrix sink names its room id.
   No forge secret is declared: the server resolves and seals the cloud run's
   clone credential, never mounted.
 - **State branch** — with `state_commit=true` the state lives on
@@ -112,6 +116,15 @@ per category; the full recipe (incl. `--tz`) is in
   takes the category's `editorial` verbatim, so the anti-injection gate hard-
   blocks every non-fetch tool for that one LLM node. Tool nodes are inert under
   the gate. Budget: 1 branch, `30m`, `max_cost_usd: 3`.
+- **Matrix (Tchap)** — Tchap has no incoming webhook and no service
+  account: a bot account's token PUTs one HTML-formatted `m.room.message`
+  per message into an unencrypted room, paced at one call per second, with
+  a run-derived transaction id so a retry or a resumed run is deduplicated
+  by the homeserver. The node renders the digest once and vets what it
+  emits: every link a plain URL to verify_message's allowed hosts, no other
+  link start in the text, the plain body derived from that same rendering;
+  anything else refuses the digest before anything is sent
+  ([details](skills/notify-webhooks.md#matrix-rooms-tchap)).
 - **State** — `<state_dir>/<category>/` holds `seen.json` (dedup FIFO),
   `pending.jsonl` (queue), `digests.jsonl` + `digests/*.md` (sent archive, the
   semantic-dedup context). Concurrent collect/digest serialize on an exclusive
