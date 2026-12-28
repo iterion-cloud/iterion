@@ -432,9 +432,12 @@ func (h *Handles) WithLedgerWriteTimeout(timeout time.Duration) *Handles {
 	return h
 }
 
-// WithSealer hands the secrets key ring to every Apply through Target, and
-// returns h.
+// WithSealer hands the secrets key ring to every Apply through Target
+// and returns h. A nil sealer, including a typed nil, clears the binding.
 func (h *Handles) WithSealer(sealer secrets.KeyedSealer) *Handles {
+	if unbound(sealer) {
+		sealer = nil
+	}
 	h.target.Sealer = sealer
 	return h
 }
@@ -493,7 +496,7 @@ func readOnlyBucket(b BucketReader) BucketReader {
 // unbound reports whether a seam's value binds nothing: a nil interface, or
 // a non-nil one whose dynamic value is a nil pointer, map, slice, func or
 // chan. Comparing the interface to nil sees the first alone, so a typed nil
-// would pass a census's "nothing bound" check and panic at its first call.
+// would pass a consumer's "nothing bound" check and panic at its first call.
 // The check is by kind, not by the types the tree binds today: every
 // implementer of an exported seam, a test fake or a future binder, takes it.
 func unbound(v any) bool {

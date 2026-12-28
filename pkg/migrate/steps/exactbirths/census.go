@@ -59,6 +59,9 @@ const (
 	// OffenderPrematureRun is a run document of the exact format or the
 	// incarnation protocol, either one alone, a deleted run's included.
 	OffenderPrematureRun OffenderKind = "premature-run"
+	// OffenderRunDir is a filesystem run directory whose records have no
+	// run document to establish their format.
+	OffenderRunDir OffenderKind = "run-dir"
 	// OffenderRunData is incarnation run data: an entry under the
 	// filesystem store's .run-data-v1, a document of a run_data_v1_*
 	// collection, or such a collection the census does not read by name.
@@ -76,15 +79,21 @@ const (
 // Offender is one record the census refuses.
 type Offender struct {
 	Kind OffenderKind `json:"kind"`
-	// Name is the run id, the run data's path or collection, the stream, or
-	// the bucket's root.
+	// Name identifies a run or directory, the run data's path or
+	// collection, the stream, or the bucket's root.
 	Name string `json:"name"`
 	// Detail says what the census found: the run's status, its format and
 	// protocol, a count of entries, documents or messages, the keys listed.
 	Detail string `json:"detail"`
 }
 
-func (o Offender) String() string { return fmt.Sprintf("%s %s (%s)", o.Kind, o.Name, o.Detail) }
+func (o Offender) String() string {
+	if o.Kind == OffenderRunDir {
+		// Directory names need not be valid run IDs.
+		return fmt.Sprintf("%s %q (%s)", o.Kind, o.Name, o.Detail)
+	}
+	return fmt.Sprintf("%s %s (%s)", o.Kind, o.Name, o.Detail)
+}
 
 // NotDrainedError is the census's refusal of a store that is not drained,
 // naming every offender in the order the census read them: runs in id
@@ -113,14 +122,14 @@ type surveyed struct {
 	notes       []string
 }
 
-// survey reads the source once: every run document, the incarnation run
-// data, and on Mongo the queue's streams and the bucket's exact roots.
+// survey reads every run document, any filesystem records missing their
+// document, the incarnation run data and, on Mongo, the queue and bucket.
 func survey(ctx context.Context, src migrate.Source) (surveyed, error) {
 	var out surveyed
 	fp := migrate.NewFingerprint(StepID)
 	var runs, cancelled int64
 	var latest time.Time
-	err := preflight.EachRunDocument(ctx, src, func(d preflight.RunDocument) error {
+	err := preflight.WalkRunDocuments(ctx, src, func(d preflight.RunDocument) error {
 		runs++
 		if d.UpdatedAt.After(latest) {
 			latest = d.UpdatedAt
@@ -141,6 +150,12 @@ func survey(ctx context.Context, src migrate.Source) (surveyed, error) {
 		case d.Status == store.RunStatusCancelled:
 			cancelled++
 		}
+		return nil
+	}, func(id, entry string) error {
+		out.offenders = append(out.offenders, Offender{
+			Kind: OffenderRunDir, Name: id,
+			Detail: fmt.Sprintf("cannot determine the run format, no readable %s, found %q", store.FSRunDocument, entry),
+		})
 		return nil
 	})
 	if err != nil {

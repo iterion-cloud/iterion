@@ -127,6 +127,12 @@ type fsRunDir struct {
 // a root is not a run store — a mistyped --store-dir — and every count read
 // from it would be a zero that says nothing.
 func walkFSRuns(ctx context.Context, fsys fs.FS, visit func(fsRunDir) error) error {
+	return walkFSRunDirs(ctx, fsys, nil, visit)
+}
+
+// walkFSRunDirs can also report the first record without a document. Only
+// that observer needs a listing of a non-deleted directory missing run.json.
+func walkFSRunDirs(ctx context.Context, fsys fs.FS, orphan func(id, entry string) error, visit func(fsRunDir) error) error {
 	entries, err := fs.ReadDir(fsys, store.FSRunsDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("the store root holds no %s/ directory: it is not a run store (the run store creates it when it opens); check --store-dir", store.FSRunsDir)
@@ -146,16 +152,6 @@ func walkFSRuns(ctx context.Context, fsys fs.FS, visit func(fsRunDir) error) err
 		switch _, err := fs.Stat(fsys, path.Join(base, store.FSRunDeletionMarker)); {
 		case err == nil:
 			dir.deleted = true
-			left, err := fs.ReadDir(fsys, base)
-			if err != nil {
-				return fmt.Errorf("run %s: read its deleted directory: %w", e.Name(), err)
-			}
-			for _, l := range left {
-				if !store.FSRunDeletionKeeps(l.Name()) {
-					dir.leftover = true
-					break
-				}
-			}
 		case !errors.Is(err, fs.ErrNotExist):
 			return fmt.Errorf("run %s: read its tombstone: %w", e.Name(), err)
 		}
@@ -170,6 +166,28 @@ func walkFSRuns(ctx context.Context, fsys fs.FS, visit func(fsRunDir) error) err
 				return err
 			}
 			dir.doc = &row
+		}
+		checkOrphan := dir.doc == nil && orphan != nil
+		if dir.deleted || checkOrphan {
+			entries, err := fs.ReadDir(fsys, base)
+			if err != nil {
+				return fmt.Errorf("run %q: list run directory: %w", dir.id, err)
+			}
+			for _, entry := range entries {
+				// The run-references item counts leftovers by name. When
+				// judging a missing document, only regular files can be
+				// deletion markers or held locks. Never open the entries.
+				if store.FSRunDeletionKeeps(entry.Name()) && (!checkOrphan || entry.Type().IsRegular()) {
+					continue
+				}
+				dir.leftover = true
+				if checkOrphan {
+					if err := orphan(dir.id, entry.Name()); err != nil {
+						return err
+					}
+				}
+				break
+			}
 		}
 		if err := visit(dir); err != nil {
 			return err
@@ -512,9 +530,17 @@ func (d RunDocument) Premature() bool {
 // refuses it, and so is a document whose header or updated_at does not read:
 // the census never counts a document it could not judge.
 func EachRunDocument(ctx context.Context, src migrate.Source, visit func(RunDocument) error) error {
+	return WalkRunDocuments(ctx, src, visit, nil)
+}
+
+// WalkRunDocuments visits the same documents as EachRunDocument. When
+// orphan is supplied, the same walk also reports filesystem directories
+// with records but no run.json, in run order. It passes the directory's
+// ID and the first remaining record name, without opening that record.
+func WalkRunDocuments(ctx context.Context, src migrate.Source, visit func(RunDocument) error, orphan func(id, entry string) error) error {
 	switch src.Backend {
 	case migrate.BackendFS:
-		return walkFSRuns(ctx, src.FS, func(d fsRunDir) error {
+		return walkFSRunDirs(ctx, src.FS, orphan, func(d fsRunDir) error {
 			if d.doc == nil {
 				return nil
 			}

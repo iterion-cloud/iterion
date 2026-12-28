@@ -137,6 +137,7 @@ every offender named):
 |---|---|---|
 | a live run the cut strands but a cancelled one (`preflight.HeldAtExactBirths`, Q6), whatever the registry says | `run.json` without the tombstone | `runs` LoadRun reads as not deleted (`preflight.MongoRunDocument`) |
 | format 2 or protocol 1, either alone, a deleted run's included | `run.json` | `runs` |
+| `run-dir`, records without a document to establish their format | first entry in `runs/<id>/` other than the deletion marker or lock files, when `run.json` is missing | not applicable |
 | incarnation run data | any entry under `.run-data-v1` | a `run_data_v1_*` document, or such a collection the census does not read by name |
 | an object under `blob.ExactRoots` | not applicable | 20 keys a root; unlistable refuses |
 | a message on a run or dead-letter stream | not applicable | `natsq.DrainReader` |
