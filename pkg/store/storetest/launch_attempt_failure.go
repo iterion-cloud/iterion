@@ -114,9 +114,9 @@ func testLaunchAttemptFailure(t *testing.T, s store.RunStore) {
 		const runID = "run-launch-attempt-superseded"
 		launched(t, runID, store.RunStatusQueued, marker)
 		// The next submission of the key completes the run: the same row at
-		// the next version, queued under the next marker.
+		// the next version, queued under the marker a completion takes.
 		r := observed(t, runID)
-		next := store.NextQueuedAt(time.Now(), r.QueuedAt)
+		next := store.RetiringQueuedAt(time.Now(), r.QueuedAt)
 		r.QueuedAt = &next
 		if err := s.SaveRun(ctx, r); err != nil {
 			t.Fatalf("complete %s: %v", runID, err)
@@ -173,7 +173,7 @@ func testLaunchAttemptFailure(t *testing.T, s store.RunStore) {
 		// persisted, its marker minted by store.LaunchCompletionOf on a clock
 		// that may read the first attempt's millisecond (the store's own mint
 		// right after it, another replica's clock) or an instant before it.
-		// The marker takes the floor (store.NextQueuedAt): a later
+		// The marker takes the floor (store.RetiringQueuedAt): a later
 		// millisecond than the first attempt's, so the first attempt's
 		// rollback, compared at the precision this store keeps, leaves the
 		// completed run queued. The row mints through LaunchCompletionOf at a
@@ -317,7 +317,7 @@ func testLaunchAttemptPark(t *testing.T, s store.RunStore) {
 		const runID = "run-launch-park-superseded"
 		launched(t, runID, marker)
 		r := observed(t, runID)
-		next := store.NextQueuedAt(time.Now(), r.QueuedAt)
+		next := store.RetiringQueuedAt(time.Now(), r.QueuedAt)
 		r.QueuedAt = &next
 		if err := s.SaveRun(ctx, r); err != nil {
 			t.Fatalf("complete %s: %v", runID, err)

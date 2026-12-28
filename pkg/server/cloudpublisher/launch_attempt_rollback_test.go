@@ -395,11 +395,13 @@ func (a launchAttempts) requireUnpersistedBirthGivesItsSlotBack(t *testing.T, ke
 }
 
 // requireCompletionQueuesAfterTheAttemptItCompletes: a completion queues
-// under the next marker after the attempt it completes (store.NextQueuedAt),
-// whatever this replica's clock reads — here the first attempt's marker
-// stands a second ahead of it, as another replica's clock may, or as a
-// marker minted within the completion's own millisecond does on a store that
-// keeps the millisecond. The completion's attempt is its submission's.
+// under the marker that retires the attempt it completes
+// (store.RetiringQueuedAt: two milliseconds past the later of its own
+// millisecond and that attempt's), whatever this replica's clock reads —
+// here the first attempt's marker stands a second ahead of it, as another
+// replica's clock may. The legacy twin mints in SubmitLaunch, the Exact one
+// through store.LaunchCompletionOf: each site is pinned by this value. The
+// completion's attempt is its submission's.
 func (a launchAttempts) requireCompletionQueuesAfterTheAttemptItCompletes(t *testing.T) {
 	t.Helper()
 	const key = "completed-after-a-clock-ahead"
@@ -422,8 +424,8 @@ func (a launchAttempts) requireCompletionQueuesAfterTheAttemptItCompletes(t *tes
 		t.Fatalf("the completion of %s: %+v, %v: want it completed queued", id, sub, err)
 	}
 	_, completed := a.observe(t, id)
-	if want := ahead.Add(time.Millisecond); completed.QueuedAt == nil || !completed.QueuedAt.Equal(want) {
-		t.Fatalf("the completion of %s queued at %v, want the next marker after the attempt it completes (%v): %v", id, completed.QueuedAt, ahead, want)
+	if want := ahead.Add(2 * time.Millisecond); completed.QueuedAt == nil || !completed.QueuedAt.Equal(want) {
+		t.Fatalf("the completion of %s queued at %v, want the marker that retires the attempt it completes (%v), two milliseconds past it: %v", id, completed.QueuedAt, ahead, want)
 	}
 	if !runview.QueuedBySubmission(completed) {
 		t.Fatalf("the completion of %s queued at %v records its submission attempt at %v, want the attempt it queued", id, completed.QueuedAt, completed.SubmissionAttemptAt)
