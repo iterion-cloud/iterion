@@ -90,9 +90,9 @@ func TestMongoExactFailedLaunchBirthIsEndedAndGivesItsSlotBack(t *testing.T) {
 }
 
 // TestExactKeyedCompletionQueuesAfterTheAttemptItCompletes: an Exact
-// completion's marker is the store's own mint (store.LaunchCompletionOf), on
-// the same floor as a legacy one's: the next marker after the first
-// attempt's, here a second ahead of this replica's clock.
+// completion's marker is the store's own mint (store.LaunchCompletionOf),
+// the marker that retires the first attempt as a legacy one's is: two
+// milliseconds past it, here a second ahead of this replica's clock.
 func TestExactKeyedCompletionQueuesAfterTheAttemptItCompletes(t *testing.T) {
 	exactFilesystemLaunchAttempts(t, 1).requireCompletionQueuesAfterTheAttemptItCompletes(t)
 }

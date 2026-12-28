@@ -359,11 +359,22 @@ func (w *r4World) checkHold(run string, kind int, prefer string, snap []r4Cand, 
 
 // --- operations -----------------------------------------------------------
 
+// r4AttemptMarker is the queued_at a launch attempt of a run takes, as the
+// publisher mints it: a birth's is its flip's millisecond (store.NextQueuedAt
+// with no prior); a completion's is the marker that retires the attempt it
+// completes (store.RetiringQueuedAt), ahead of the minting clock.
+func r4AttemptMarker(now time.Time, prior *time.Time) time.Time {
+	if prior == nil {
+		return store.NextQueuedAt(now, nil)
+	}
+	return store.RetiringQueuedAt(now, prior)
+}
+
 func (w *r4World) resolve(run string) {
 	ctx := context.Background()
 	w.nAttempt++
 	a := &r4Attempt{n: w.nAttempt, run: run, id: fmt.Sprintf("%s#A%d", run, w.nAttempt)}
-	a.marker = store.NextQueuedAt(w.h.now, w.markers[run])
+	a.marker = r4AttemptMarker(w.h.now, w.markers[run])
 	var kinds []int
 	for len(kinds) == 0 {
 		for k := range r4Kinds {

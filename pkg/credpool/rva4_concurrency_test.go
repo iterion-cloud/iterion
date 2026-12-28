@@ -120,7 +120,7 @@ func r4ConcurrentRound(t *testing.T, seed int64, fineOnly, withRollbacks bool) i
 				for attempt := 0; attempt < 1+rng.Intn(3); attempt++ {
 					attemptID := fmt.Sprintf("%s-A%d", run, attempt)
 					now := clock.Now()
-					m := store.NextQueuedAt(now, marker)
+					m := r4AttemptMarker(now, marker)
 					var sealed, released []*Grant
 					side := false
 					for k := 0; k < 3; k++ {
