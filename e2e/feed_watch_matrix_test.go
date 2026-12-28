@@ -137,7 +137,7 @@ func notifyMatrix(t *testing.T, msg string, sinks []any, maxChars int, secret st
 	inputs := map[string]any{
 		"message_markdown": msg, "sinks": sinks, "dry_run": false,
 		"allowed_hosts": mxAllowed,
-		"category": "demo", "digest_title": "Demo Watch",
+		"category":      "demo", "digest_title": "Demo Watch",
 		"max_message_chars": maxChars, "max_messages": 0,
 		"ai_model": "deepseek-x", "ai_backend": "claw",
 		"ai_tokens": 15340, "ai_fallback_used": false, "ai_served_by": "",
@@ -915,7 +915,7 @@ func TestFeedWatch_MatrixLinksReachOnlyAllowedHosts(t *testing.T) {
 		"[Avis](https://[2001:db8::1]/phish)",
 		"[Advisory](https://github.com。evil.test/GHSA-x)",
 		"[Advisory](https://github.com．evil.test/x) https://github.com｡evil.test/x",
-		"[Advisory](https://git­hub.com.evil.test/x) https://github​.com.evil.test/x",
+		"[Advisory](https://git\u00adhub.com.evil.test/x) https://github\u200b.com.evil.test/x",
 		"[Advisory](https://github.com».evil.test/x)",
 		"[A](https://github.com&#46;evil.test/x) [B](https:&#47;&#47;evil.test/x)",
 		"[Advisory](<https://github.com @evil.test/phish>)",

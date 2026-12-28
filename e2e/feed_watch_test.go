@@ -290,7 +290,7 @@ func TestFeedWatch_ScriptsStateMachine(t *testing.T) {
 	notifyInputs := map[string]any{
 		"message_markdown": "**digest**", "sinks": plan["sinks"], "dry_run": true,
 		"allowed_hosts": []any{"example.com"},
-		"category": "demo", "digest_title": "Demo Watch",
+		"category":      "demo", "digest_title": "Demo Watch",
 		"max_message_chars": 14000, "max_messages": 5,
 		"ai_model": "claude-fable-x", "ai_backend": "claude_code",
 		"ai_tokens": 15340, "ai_fallback_used": false, "ai_served_by": "",
@@ -908,7 +908,7 @@ func TestFeedWatch_NotifySplitsLongDigest(t *testing.T) {
 		inputs := map[string]any{
 			"message_markdown": msg, "sinks": sinks, "dry_run": false,
 			"allowed_hosts": []any{"example.com"},
-			"category": "demo", "digest_title": "Demo Watch",
+			"category":      "demo", "digest_title": "Demo Watch",
 			"max_message_chars": maxChars, "max_messages": maxMessages,
 		}
 		for k, v := range aiDefaults {
