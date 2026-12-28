@@ -358,7 +358,6 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 	}
 
 	botID := runview.ResolveBotID("", bundleManifestName(bundleHandle), iterFile)
-	warnUnreachedLaunchRows(p, wf, botID, launchFlags)
 
 	// Apply CLI budget overrides AFTER the workflow (and any recipe/preset
 	// budget) is resolved, but BEFORE buildRunExecutor — the executor
@@ -451,6 +450,11 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 	// auto-detection). See pkg/reviewtopology.
 	if inj := reviewtopology.InjectAll(wf, inputs, reviewtopology.InventoryFromReport(detect.Detect(ctx)), opts.ReviewMode); inj.Summary() != "" {
 		logger.Info("%s", inj.Summary())
+	}
+	// A conditional fallback sees these launch inputs. Refuse impossible
+	// overrides before recording the run or starting its executor.
+	if err := screenRootLaunchRows(ctx, p, runID, wf, botID, inputs, launchFlags, nil); err != nil {
+		return err
 	}
 
 	var preparation store.RunInvocationPreparation = store.ExistingRunInvocation{ID: runID}
@@ -917,7 +921,8 @@ func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *i
 		}
 		// Only a fresh child needs a birth capability; existing-child reads
 		// remain available to an exact parent with its original binding.
-		if _, err := runview.CheckSubbotBirthInvocation(ctx, s, req.ParentRunID); err != nil {
+		childFormat, err := runview.CheckSubbotBirthInvocation(ctx, s, req.ParentRunID)
+		if err != nil {
 			return nil, err
 		}
 
@@ -951,6 +956,25 @@ func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *i
 		childRunID, err := store.GenerateRunID()
 		if err != nil {
 			return nil, err
+		}
+		// Inherited selectors can first reach a node in this child. Read
+		// its own inputs and binding, leaving the parent's context intact
+		// for the birth below. Only the root warns about unmatched flags.
+		childBotID, _ := runview.SubbotChildBotIdentity(childPath, childBundle)
+		screenCtx, err := store.WithRunValueFormat(ctx, store.RunValueFormat{RunID: childRunID, Format: childFormat})
+		if err != nil {
+			return nil, err
+		}
+		flags, launchRows, err := opts.treeLaunchRows()
+		if err != nil {
+			return nil, err
+		}
+		warnings, err := runview.ScreenCLIOverrides(screenCtx, childRunID, childWf, childBotID, req.Vars, flags, opts.recordedLaunchRows)
+		if err != nil {
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("subbot %q", req.Source), err)
+		}
+		for _, warning := range warnings {
+			logger.Warn("subbot %q: %s", req.Source, warning)
 		}
 		var childContextSeed *store.ExecutionContext
 		if parentCtx, parent, loadErr := store.LoadRunWithValueFormat(ctx, s, req.ParentRunID); loadErr == nil && parent != nil {
@@ -1055,8 +1079,8 @@ func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *i
 		// flags. A resume's flags are that attempt's alone, on the child's
 		// document as on the root's, which keeps its launch rows across a
 		// resume.
-		if rows, rerr := childRunOpts.treeLaunchRows(); rerr == nil && len(rows) > 0 {
-			childOpts = append(childOpts, runtime.WithModelOverrides(rows), runtime.WithLaunchModelOverrides(rows))
+		if len(launchRows) > 0 {
+			childOpts = append(childOpts, runtime.WithModelOverrides(launchRows), runtime.WithLaunchModelOverrides(launchRows))
 		}
 		// The child is born from the launch preimage of the engine built
 		// below with these options (ADR-181 D3), its binding its parent's
@@ -1094,7 +1118,6 @@ func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *i
 			return nil, err
 		}
 
-		childBotID, _ := runview.SubbotChildBotIdentity(childPath, childBundle)
 		// The child's engine below is built with WithSharedSandbox and
 		// neither sandbox tier: this executor must not predict from the
 		// PARENT's flags.
@@ -1218,7 +1241,7 @@ func cliEngineOptions(
 	// No routing policy folds on this lane (ADR-129 §8), so the flags are
 	// both the rows the run executes with and its raw launch rows — the
 	// ones a later `iterion resume` hands the run's subbot children.
-	if rows, err := opts.treeLaunchRows(); err == nil && len(rows) > 0 {
+	if _, rows, err := opts.treeLaunchRows(); err == nil && len(rows) > 0 {
 		base = append(base, runtime.WithModelOverrides(rows), runtime.WithLaunchModelOverrides(rows))
 	}
 
@@ -1425,21 +1448,26 @@ func bundleManifestName(b *bundle.Bundle) string {
 	return b.Name()
 }
 
-// warnUnreachedLaunchRows screens only this invocation's flags at the root.
-// The shared executor builder also sees inherited rows in subbot children,
-// where a flag meant for the parent can legitimately match nothing.
-func warnUnreachedLaunchRows(p *Printer, wf *ir.Workflow, botID string, flags model.ModelOverrides) {
-	if flags.Empty() {
-		return
+// screenRootLaunchRows checks the effective overrides, including a resume's
+// recorded rows. Only the flags typed on this invocation get typo warnings.
+func screenRootLaunchRows(ctx context.Context, p *Printer, runID string, wf *ir.Workflow, botID string, inputs map[string]any, flags model.ModelOverrides, recorded []store.RunModelOverride) error {
+	warnings, err := runview.ScreenCLIOverrides(ctx, runID, wf, botID, inputs, flags, recorded)
+	if err != nil {
+		return err
 	}
 	rows := runview.ModelOverrideEntriesFromRun(runModelOverrideRows(flags))
+	warnings = append(warnings, runview.UnreachedLaunchRowWarnings(wf, rows, llmroute.BotIdentity{ID: botID})...)
+	if len(warnings) == 0 {
+		return nil
+	}
 	if p.Format == OutputJSON {
 		// Keep stdout a single result document.
 		p = &Printer{W: os.Stderr, Format: OutputHuman}
 	}
-	for _, warning := range runview.UnreachedLaunchRowWarnings(wf, rows, llmroute.BotIdentity{ID: botID}) {
+	for _, warning := range warnings {
 		p.Line("warning: %s", warning)
 	}
+	return nil
 }
 
 // launchRows is the run's launch rows as a child of its tree folds them:
@@ -1453,19 +1481,18 @@ func (o RunOptions) launchRows() (model.ModelOverrides, error) {
 	return flags.MergeOver(runview.ModelOverridesFromRun(o.recordedLaunchRows)), nil
 }
 
-// treeLaunchRows is the tree's launch rows as its root's document records
-// them (runtime.WithLaunchModelOverrides): a launch's flags, or the rows a
-// resume read off the root's document — never a resume's flags, which are
-// that attempt's alone.
-func (o RunOptions) treeLaunchRows() ([]store.RunModelOverride, error) {
-	if o.resumed {
-		return o.recordedLaunchRows, nil
-	}
+// treeLaunchRows returns this attempt's flags and the rows the tree records
+// (runtime.WithLaunchModelOverrides). A resume applies its flags only to
+// this attempt and keeps the root's recorded rows on the child's document.
+func (o RunOptions) treeLaunchRows() (model.ModelOverrides, []store.RunModelOverride, error) {
 	flags, err := model.ParseModelOverrides(o.ModelFor, o.BackendFor, o.EffortFor)
 	if err != nil {
-		return nil, err
+		return flags, nil, err
 	}
-	return runModelOverrideRows(flags), nil
+	if o.resumed {
+		return flags, o.recordedLaunchRows, nil
+	}
+	return flags, runModelOverrideRows(flags), nil
 }
 
 // runModelOverrideRows converts parsed CLI override directives into the
