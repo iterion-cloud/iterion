@@ -314,7 +314,9 @@ func RunResumeWithFile(ctx context.Context, iterFile string, opts ResumeOptions,
 	if err != nil {
 		return err
 	}
-	warnUnreachedLaunchRows(p, wf, runview.BotIDForRun(r), attemptFlags)
+	if err := screenRootLaunchRows(ctx, p, r.ID, wf, runview.BotIDForRun(r), r.Inputs, attemptFlags, r.ModelOverrides); err != nil {
+		return fmt.Errorf("cannot resume run %q: %w", r.ID, err)
+	}
 
 	// `--answer field=@./file.mp3` attaches a local file to the gate, the
 	// CLI counterpart of the studio's upload widget. Done after the

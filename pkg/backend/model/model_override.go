@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
@@ -526,7 +527,7 @@ func ParseModelOverrides(modelFlags, backendFlags, effortFlags []string) (ModelO
 // SelectorReaches reports whether a bot-free selector — the spelling a run's
 // folded override list carries — reaches anything in wf: an LLM node's own
 // route (agent, judge, an llm-mode router) or a tool's rung-4 recovery
-// agent (forEachOverriddenNode) for a node selector, an authored
+// agent (OverrideSites) for a node selector, an authored
 // `fallbacks:` route for a route-scoped one, a declared supervisor for a
 // supervisor one. The zero-match warning reads it: a cell written for a bot
 // by name that reaches nothing in it is a typo nothing else would name.
@@ -544,13 +545,13 @@ func SelectorReaches(wf *ir.Workflow, selector string) bool {
 		return false
 	}
 	if strings.Contains(selector, llmroute.SelectorRouteSeparator) {
-		for id, n := range wf.Nodes {
+		for _, n := range wf.Nodes {
 			gf, ok := n.(interface{ GetFallbacks() []ir.Fallback })
 			if !ok {
 				continue
 			}
 			for i, fb := range gf.GetFallbacks() {
-				if !fb.RunStageSet && !fb.Policy && fallbackSite(id, i, fb.Name) == selector {
+				if !fb.RunStageSet && !fb.Policy && fallbackSite(n.NodeID(), i, fb.Name) == selector {
 					return true
 				}
 			}
@@ -558,26 +559,65 @@ func SelectorReaches(wf *ir.Workflow, selector string) bool {
 		return false
 	}
 	reached := false
-	forEachOverriddenNode(wf, func(id string, kind ir.NodeKind) {
-		if _, ok := selectorScore(selector, id, kind); ok {
+	forEachOverriddenNode(RouteView{Workflow: wf}, func(site OverrideSite) {
+		n := site.Node
+		if _, ok := selectorScore(selector, n.NodeID(), n.NodeKind()); ok {
 			reached = true
 		}
 	})
 	return reached
 }
 
-// forEachOverriddenNode calls fn with the (id, kind) of every node dispatch
-// resolves a node override for (ForNode): each node with LLM fields of its
-// own, and each tool's rung-4 recovery agent `<tool>__recover` — the
-// synthetic agent dispatch runs when the tool's ladder reaches rung 4
-// (ir.ToolRecoveryAgentRung), and only then.
-func forEachOverriddenNode(wf *ir.Workflow, fn func(id string, kind ir.NodeKind)) {
-	for id, n := range wf.Nodes {
-		if _, ok := llmFieldsOf(n); ok {
-			fn(id, n.NodeKind())
+// OverrideSite pairs a dispatch node with its routing fields. LLM routers
+// have fields without implementing ir.LLMNode.
+type OverrideSite struct {
+	Node   ir.Node
+	Fields *ir.LLMFields
+	// ModelDefault is the recovery ladder's own fallback if its model
+	// template resolves empty. A reader retaining raw references for
+	// diagnostics needs the same fallback after resolving its vars.
+	ModelDefault string
+}
+
+// OverrideSites returns the nodes dispatch applies ForNode to, in id
+// order. Authored nodes (including LLM routers) are returned as written.
+// Each enabled rung-4 agent is built as at dispatch, with the view's
+// recovery model. Use the returned nodes directly since a synthetic agent
+// can share an authored node's id without being stored in Workflow.Nodes.
+func OverrideSites(v RouteView) []OverrideSite {
+	var sites []OverrideSite
+	forEachOverriddenNode(v, func(site OverrideSite) {
+		sites = append(sites, site)
+	})
+	slices.SortFunc(sites, func(left, right OverrideSite) int {
+		a, b := left.Node, right.Node
+		if order := strings.Compare(a.NodeID(), b.NodeID()); order != 0 || a == b {
+			return order
 		}
-		if _, _, agentRung := recoveryRungsOf(n); agentRung {
-			fn(agentRecoveryNodeID(id), ir.NodeAgent)
+		// If both dispatches use the same id, report the authored one first.
+		authored := v.Workflow.Nodes[a.NodeID()]
+		if a == authored {
+			return -1
+		}
+		if b == authored {
+			return 1
+		}
+		return 0
+	})
+	return sites
+}
+
+// Keep selector reach and the price feed on the same walk without sorting
+// a workflow for every selector.
+func forEachOverriddenNode(v RouteView, fn func(OverrideSite)) {
+	if v.Workflow == nil {
+		return
+	}
+	for _, n := range v.Workflow.Nodes {
+		if fields, ok := llmFieldsOf(n); ok && fields != nil {
+			fn(OverrideSite{Node: n, Fields: fields})
+		} else if _, _, syn := recoveryRungsOf(v, n); syn != nil {
+			fn(OverrideSite{Node: syn, Fields: &syn.LLMFields, ModelDefault: recoveryModelFallback()})
 		}
 	}
 }

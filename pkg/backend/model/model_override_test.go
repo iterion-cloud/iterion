@@ -382,6 +382,50 @@ func TestMergeOver_ALayeredTopKeepsItsInnerOrder(t *testing.T) {
 	}
 }
 
+// Match the nodes that take ForNode at dispatch. Direct calls and a tool's
+// own id carry no node override, even when the tool runs both recovery rungs.
+func TestOverrideSites(t *testing.T) {
+	if got := OverrideSites(RouteView{}); got != nil {
+		t.Fatalf("nil workflow yielded %v", got)
+	}
+	agent := &ir.AgentNode{BaseNode: ir.BaseNode{ID: "author"}}
+	judge := &ir.JudgeNode{BaseNode: ir.BaseNode{ID: "review"}}
+	router := &ir.RouterNode{BaseNode: ir.BaseNode{ID: "route"}, RouterMode: ir.RouterLLM}
+	rec := &ir.RecoverySpec{MaxRepairAttempts: 1, MaxAgentAttempts: 1, Model: "{{vars.m}}", AgentTools: []string{"read_file"}}
+	tool := recoveryToolWith("build", ir.PolicyRecover, rec)
+	tool.Permission = "off"
+	wf := &ir.Workflow{Permission: "ask", Nodes: map[string]ir.Node{
+		"author": agent, "review": judge, "route": router, "build": tool,
+		"inert":  recoveryToolWith("inert", ir.PolicyRequired, rec),
+		"repair": recoveryToolWith("repair", ir.PolicyRecover, &ir.RecoverySpec{MaxRepairAttempts: 1}),
+		"switch": &ir.RouterNode{BaseNode: ir.BaseNode{ID: "switch"}, RouterMode: ir.RouterCondition},
+		"human":  &ir.HumanNode{BaseNode: ir.BaseNode{ID: "human"}, InteractionFields: ir.InteractionFields{Interaction: ir.InteractionLLM}},
+	}}
+	view := RouteView{Workflow: wf, Vars: map[string]any{"m": "openai/gpt-5.4-mini"}}
+	got := OverrideSites(view)
+	if len(got) != 4 || got[0].Node != agent || got[2].Node != judge || got[3].Node != router || got[3].Fields != &router.LLMFields {
+		t.Fatalf("want author, build__recover, review, route in id order, got %v", got)
+	}
+	syn, ok := got[1].Node.(*ir.AgentNode)
+	if !ok || syn.ID != "build__recover" || syn.Model != view.Vars["m"] || syn.Permission != "" || !slicesEqual(syn.Tools, rec.AgentTools) {
+		t.Fatalf("recovery agent differs from dispatch: %v", got[1])
+	}
+	view.LateVars = map[string]bool{"m": true}
+	if got := OverrideSites(view)[1].Node.(*ir.AgentNode).Model; got != rec.Model {
+		t.Errorf("late model = %q, want %q", got, rec.Model)
+	}
+}
+
+func TestOverrideSites_SharedIDKeepsBothDispatches(t *testing.T) {
+	authored := &ir.JudgeNode{BaseNode: ir.BaseNode{ID: "build__recover"}}
+	tool := registryRecipeTool("build", &ir.RecoverySpec{MaxAgentAttempts: 1, Model: "openai/gpt-5.4-mini"})
+	wf := &ir.Workflow{Nodes: map[string]ir.Node{authored.ID: authored, tool.ID: tool}}
+	got := OverrideSites(RouteView{Workflow: wf})
+	if len(got) != 2 || got[0].Node != authored || got[1].Node.NodeKind() != ir.NodeAgent || got[1].Node.NodeID() != authored.ID {
+		t.Fatalf("want authored judge followed by the synthetic agent, got %v", got)
+	}
+}
+
 // The rung-4 agent `<tool>__recover` is a node dispatch applies ForNode to:
 // a selector reaching it reaches something. A ladder with no rung 4
 // dispatches no agent, so the same selector reaches nothing there.

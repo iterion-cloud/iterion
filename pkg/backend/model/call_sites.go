@@ -241,17 +241,12 @@ func nodeCallSites(v RouteView, n ir.Node, backendOf func(ir.Node) string) []Cal
 		}
 		return nil
 	case *ir.ToolNode:
-		spec, selfRepair, agentRung := recoveryRungsOf(n)
-		if !selfRepair && !agentRung {
-			return nil
-		}
-		spec = recoverySpecOf(v, spec)
+		spec, selfRepair, syn := recoveryRungsOf(v, n)
 		var out []CallSite
 		if selfRepair {
 			out = append(out, directSite(id+"#self_repair", id, SiteSelfRepair, spec, false))
 		}
-		if agentRung {
-			syn := recoveryAgentNode(id, spec, nil)
+		if syn != nil {
 			out = append(out, v.dispatchSite(id+agentRecoverySiteSuffix, id, SiteAgentRecovery, syn, backendOf(syn)))
 		}
 		return out

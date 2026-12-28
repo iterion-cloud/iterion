@@ -456,13 +456,16 @@ Return only the corrected command (one shell invocation, may use && / pipes). Do
 // recovery-agent entry point on the generation/backend layer.
 func (e *ClawExecutor) agentRecovery(ctx context.Context, node *ir.ToolNode, input map[string]any, lastRung string) error {
 	modelSpec := e.recoveryModel(node)
-	syn := recoveryAgentNode(node.ID, modelSpec, node.Recovery.AgentTools)
+	syn := recoveryAgentNode(node, modelSpec)
 	// A DEFAULT the serving backend cannot fund is refused before dispatch —
 	// claw-scoped like the router guard: a claude_code-serving deployment
 	// funds the recovery agent on the CLI's own login (FORBID's documented
 	// escape is exactly that backend), and refusing it there would drop a
 	// funded rung from the ladder. executeBackend resolves the same name.
-	if modelSpec == defaultVerifiedActionModel &&
+	// The first surviving provider step can replace even a model override.
+	// An empty chain gets dispatch's own allowlist refusal.
+	if chain := e.resolveProviderChain(syn); len(chain) > 0 &&
+		cmp.Or(chain[0].Model, e.baselineModel(syn)) == defaultVerifiedActionModel &&
 		e.resolveBackendName(syn) == delegate.BackendClaw && anthropicFunding(ctx) == "" {
 		return fmt.Errorf("the recovery model is the default (%s) and no anthropic credential serves it — set recovery.model or ITERION_VERIFIED_ACTION_MODEL", defaultVerifiedActionModel)
 	}
