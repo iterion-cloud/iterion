@@ -503,16 +503,26 @@ func NextQueuedAt(at time.Time, prior *time.Time) time.Time {
 }
 
 // RetiringQueuedAt is the marker a completion of an earlier attempt's run
-// takes: the first millisecond strictly after now, and never at or before
-// the millisecond prior occupies (NextQueuedAt). Every delivery published
-// up to now — the earlier attempt's included, which PublishAt may have
-// floored to the millisecond after prior's — is then strictly older than
-// the marker at the precision every store keeps, so it is retired
-// (queue.Superseded, ClaimQueuedRunIfAttempt). The completion's own
-// delivery is published after it: PublishAt never stamps a publication
-// inside its marker's millisecond.
+// takes: two milliseconds past the later of now's millisecond and prior's.
+// An earlier delivery is stamped at most one millisecond past either:
+// PublishAt floors a publication to the millisecond after its marker or
+// after the lease its grant opened, and a lease, a publication and a prior
+// marker minted here all precede now or sit within prior's floor. Every
+// delivery published up to now — a chained completion's included, whose
+// marker is itself ahead of the clock — is then strictly older than the
+// marker at the precision every store keeps, so it is retired
+// (queue.Superseded, ClaimQueuedRunIfAttempt); and the marker stays after
+// prior's millisecond (NextQueuedAt). The completion's own delivery is
+// published after it: PublishAt never stamps a publication inside its
+// marker's millisecond.
 func RetiringQueuedAt(now time.Time, prior *time.Time) time.Time {
-	return NextQueuedAt(QueuedFlipAt(now).Add(time.Millisecond), prior)
+	m := QueuedFlipAt(now)
+	if prior != nil {
+		if p := prior.Truncate(time.Millisecond); p.After(m) {
+			m = p
+		}
+	}
+	return m.Add(2 * time.Millisecond)
 }
 
 // MatchesExactQueuedAt tests an optional exact attempt fence. The precision
