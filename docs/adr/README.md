@@ -42,12 +42,13 @@ until the header is fixed.
   A note may follow the word after a non-letter — a date in
   parentheses, a dash and a sentence — and the next lines may continue it;
   a status or a relation declared with a colon inside the note
-  (`Accepted — Superseded by: x`) is refused.
+  (`Accepted — Superseded by: x`, `Accepted — superseded in part by: x`)
+  is refused.
   The word follows the colon after one space: none, two, a tab or a no-break
   space is refused. Any other spelling of a status (`Status: accepted`,
-  `- Status:`, `**Status:**`, `_Status_:`, a status after blockquote
-  markers, spaced or not, or list markers, stacked or not, a status inside
-  the date sentence) is refused.
+  `- Status:`, `**Status:**`, `_Status_:`, `<b>Status</b>:`, a status after
+  blockquote markers, spaced or not, or list markers, stacked or not, a
+  status inside the date sentence) is refused.
 - **Relation lines**, optional, one key per line, as many lines as needed:
 
   ```markdown
@@ -63,13 +64,25 @@ until the header is fixed.
   inline link to a record's file anywhere else in the bullet's paragraph —
   the note or a line continuing the bullet; by file name, `./`, a path
   through an `adr/` directory or a URL of this repository through one,
-  with a scheme or `www.`, dot segments resolved; markdown, HTML, an
-  autolink or a bare URL — is refused, so a record the
+  with a scheme or `www.`, its dot segments resolved (`././x.md` is the
+  file name, `adr/../x.md` too, `../x.md` leaves the directory); markdown,
+  HTML, an autolink or a bare URL — is refused, so a record the
   line names is a record it checks. Another repository's `docs/adr/` is not
-  this tree's. A link quoted in a code span is text; a backslash-escaped
-  backtick opens no code span, nor does a backtick inside an HTML tag, an
-  autolink or a link destination that opens before it. Reference-style links and a later paragraph
-  of the bullet are not read: targets never go there.
+  this tree's. A link quoted in a code span is text: code spans, raw HTML
+  and links are read as CommonMark reads them, a paragraph at a time — a
+  span may run from the relation line to a line continuing it, and a
+  stray backtick closes nothing. A paragraph ends where CommonMark ends
+  one: at a blank line, a list item (below the bullet: a nested bullet, or
+  a numbered item that starts at 1), a setext underline, a heading, a
+  thematic break, a blockquote, an HTML block or a fence. A
+  backslash-escaped backtick opens no code span, nor does a backtick inside
+  raw HTML (a tag whose quoted attribute holds it included), an autolink or
+  a link — its destination or its title — that opens before it. `](` is
+  read where CommonMark renders a link and only there: a `]` no `[`
+  opened, or one that opens no link, is literal; a link inside a link's
+  text leaves the outer one literal; a bracket inside raw HTML or inside a
+  link's destination or title is text. Reference-style links and a later
+  paragraph or block of the bullet are not read: targets never go there.
   Any other spelling of a relation is refused: another key spelling
   (`Superseded-by`, `superseded_by`, `AmendedBy`), a `Superseded … by` or
   `Amended … by` key with words inside it, bare or emphasised
@@ -78,12 +91,14 @@ until the header is fixed.
   (`- Supersedes: x`, `- amends the flow`), an emphasised key followed by
   anything but a letter, by a record number or by nothing (`*Amends*: x`,
   `_Amends_ [x](y)`, `**Supersedes** — [x](y)`, `**Amended by** ADR-9`,
-  `**Superseded by** → [x](y)`), a key and a colon after `+`, numbered or
+  `**Superseded by** → [x](y)`, `<b>Superseded by</b>: x`), a key and a
+  colon after `+`, numbered or
   blockquote markers (`>x` too), stacked or not,
   or inside a sentence (`Date: …. Supersedes: x`). Prose that merely opens
   with a relation's verb — emphasised, quoted or numbered — is not a field
-  and is not read, nor is text a code span quotes or the page's `# ` title
-  (its first `# ` line; a later one is header prose).
+  and is not read, nor is a code span after an emphasised key
+  (`**Amends** `pkg/runtime``), text a code span quotes, or the page's
+  `# ` title (its first `# ` line; a later one is header prose).
   A relation is keyed on the file name, never on the number: the numbers
   below are used twice, so `ADR-098` alone names no record.
 - **Relations are reciprocal.** `Supersedes` pairs with `Superseded by`, and
