@@ -547,7 +547,7 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 	stage = runtime.StageExecutor
 	// The connectors resolve for the trust the engine and the compile were
 	// given above: launchTrust, the one value for the whole run.
-	executor, err := buildRunExecutor(ctx, opts, tiersMatchTheEngine, wf, s, lineage{runID: runID, trust: connection.TrustOfRun(launchTrust)}, storeDir, logger,
+	executor, err := buildRunExecutor(ctx, opts, tiersMatchTheEngine, wf, s, lineage{runID: runID, inputs: inputs, trust: connection.TrustOfRun(launchTrust)}, storeDir, logger,
 		// This run's engine is built below with no WithWorkDir: it fills its
 		// own workDir with the process cwd and roots the run at that
 		// directory's repository, which is what the screen's probe then
@@ -755,6 +755,7 @@ const (
 // nothing, and its resolver refuses every mutating action instead of reading
 // as the tenant's own code.
 type lineage struct {
+	inputs      map[string]any
 	runID       string
 	parentRunID string
 	trust       connection.ActionTrust
@@ -800,10 +801,11 @@ func buildRunExecutor(
 		return nil, err
 	}
 	execSpec := runview.ExecutorSpec{
-		Ctx:      ctx,
-		Workflow: wf,
-		Vars:     opts.Vars,
-		Store:    s,
+		Ctx:         ctx,
+		Workflow:    wf,
+		Vars:        opts.Vars,
+		RouteInputs: ln.inputs,
+		Store:       s,
 		// The engine's root: Claw's relative file tools and the fallback
 		// screen's sandbox probe follow it. Empty keeps the process-cwd
 		// fallback of a top-level `iterion run` unchanged.
@@ -1125,7 +1127,7 @@ func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *i
 		// its compile read above: its code came out of the parent's
 		// workspace.
 		childExec, err := buildRunExecutor(childValueCtx, childRunOpts, tiersUnknownToAChild, childWf, s,
-			lineage{runID: childRunID, parentRunID: req.ParentRunID, trust: connection.TrustOfRun(trust)}, storeDir, childLogger,
+			lineage{runID: childRunID, inputs: req.Vars, parentRunID: req.ParentRunID, trust: connection.TrustOfRun(trust)}, storeDir, childLogger,
 			// The child's engine below is rooted at the parent's effective
 			// workdir when the parent passed one, else at the process cwd —
 			// the same two cases its screen must probe.

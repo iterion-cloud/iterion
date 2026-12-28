@@ -62,7 +62,7 @@ func TestAddClawBinaryMount_MountsOnlyAnELFHostBinary(t *testing.T) {
 			bin := hostBinaryWith(t, tc.content)
 			var logs bytes.Buffer
 			spec := &sandbox.Spec{}
-			addClawBinaryMount(spec, clawWorkflow(), nil, iterlog.New(iterlog.LevelWarn, &logs))
+			addClawBinaryMount(spec, containsClawNode(clawWorkflow(), nil), iterlog.New(iterlog.LevelWarn, &logs))
 
 			if got := hasIterionBinaryMount(spec.Mounts); got != tc.mount {
 				t.Fatalf("mounted = %v (mounts %v), want %v", got, spec.Mounts, tc.mount)
@@ -95,7 +95,7 @@ func TestAddClawBinaryMount_ReportsAnUnreadableHostBinary(t *testing.T) {
 	}
 	var logs bytes.Buffer
 	spec := &sandbox.Spec{}
-	addClawBinaryMount(spec, clawWorkflow(), nil, iterlog.New(iterlog.LevelWarn, &logs))
+	addClawBinaryMount(spec, containsClawNode(clawWorkflow(), nil), iterlog.New(iterlog.LevelWarn, &logs))
 	if hasIterionBinaryMount(spec.Mounts) {
 		t.Fatalf("mounts = %v: an unreadable host binary is not mounted", spec.Mounts)
 	}

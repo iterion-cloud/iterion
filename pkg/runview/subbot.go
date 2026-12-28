@@ -373,9 +373,10 @@ func (s *Service) subbotRunnerUnder(tree *subbotRoot, parentPath string, runLogg
 		}
 
 		childExec, err := BuildExecutor(ExecutorSpec{
-			Ctx:      managedCtx,
-			Workflow: childWf,
-			Store:    s.store,
+			Ctx:         managedCtx,
+			Workflow:    childWf,
+			RouteInputs: req.Vars,
+			Store:       s.store,
 			// The child's file tools and fallback screen follow the tree its
 			// engine runs in, not the server process's cwd.
 			WorkDir:             childWorkDir,

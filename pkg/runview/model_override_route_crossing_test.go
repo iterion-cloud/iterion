@@ -1,19 +1,24 @@
 package runview
 
 import (
+	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // A route-scoped cell's `backend:` re-pins an authored `fallbacks:` route,
 // so it meets the refusals the compiler gives the same route written in the
-// `.bot` (C176, C135): at launch on the folded list, at the write screen as
+// `.bot` (C176, C135, C173): at launch on the folded list, at the write screen as
 // a warning.
 
 const routeCrossingTail = `
@@ -108,6 +113,200 @@ func routeCrossingCases() []routeCrossingCase {
 			diag:   "[C135]",
 			reason: `"run_command"`,
 		},
+		{
+			name:     "backend without route model",
+			inherits: providerRouteBot,
+			authored: strings.Replace(providerRouteBot, "provider:", "backend: \"claw\"\n      provider:", 1),
+			cell:     llmroute.Override{Selector: "tb/x#cheap", Backend: "claw"},
+			diag:     "[C173]",
+			reason:   "without its own model",
+		},
+	}
+}
+
+const providerRouteBot = `agent x:
+  backend: "claude_code"
+  model: "claude-opus-5"
+  system: p
+  tools: [read_file]
+  fallbacks:
+    cheap:
+      provider: "zai"
+` + routeCrossingTail
+
+func TestRouteCellNeedsItsOwnModel(t *testing.T) {
+	wf, _, err := compileRouteCrossingBot(t, providerRouteBot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cell := llmroute.Override{Selector: "tb/x#cheap", Backend: "claw", Model: "anthropic/claude-sonnet-5"}
+	spec := &LaunchSpec{BotID: "tb", LLMRoutePolicy: routeCrossingSnapshot(t, cell)}
+	if _, err := foldAndScreen(wf, spec, ""); err != nil {
+		t.Fatalf("the cell supplies its own model: %v", err)
+	}
+	if err := ValidateModelOverridePermissions(wf, toModelOverrides(spec.ModelOverrides), ""); err != nil {
+		t.Fatalf("dispatch refused a complete route: %v", err)
+	}
+	o := backendOverride("x#cheap", "claw")
+	if err := ValidateModelOverridePermissions(wf, o, ""); err == nil || !strings.Contains(err.Error(), "pin model") {
+		t.Fatalf("backend-only launch row: %v, want the remedy", err)
+	}
+}
+
+func TestRouteCellNeedsResolvedModelAtDispatch(t *testing.T) {
+	t.Setenv("EMPTY_ROUTE_MODEL", "")
+	src := strings.Replace(providerRouteBot, `provider: "zai"`, `model: "${EMPTY_ROUTE_MODEL}"`, 1)
+	wf, _, err := compileRouteCrossingBot(t, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := &LaunchSpec{BotID: "tb", LLMRoutePolicy: routeCrossingSnapshot(t, llmroute.Override{Selector: "tb/x#cheap", Backend: "claw"})}
+	if _, err := foldAndScreen(wf, spec, ""); err != nil {
+		t.Fatalf("the publisher cannot decide the runner's dial: %v", err)
+	}
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex := preparedExecutorFixture(t, ExecutorSpec{
+		Workflow: wf, RunID: "dial", Store: st, WorkDir: t.TempDir(), Logger: iterlog.Nop(),
+		ModelOverrides: toModelOverrides(spec.ModelOverrides),
+	})
+	if _, err := BuildExecutor(ex); err == nil || !strings.Contains(err.Error(), "pin model") || !strings.Contains(err.Error(), "x#cheap") {
+		t.Fatalf("runner must refuse an empty model on x#cheap, got %v", err)
+	}
+	t.Setenv("EMPTY_ROUTE_MODEL", "anthropic/claude-sonnet-5")
+	if _, err := BuildExecutor(ex); err != nil {
+		t.Fatalf("runner has a model: %v", err)
+	}
+}
+
+func TestPinnedFallbackGateBeforeDispatch(t *testing.T) {
+	t.Setenv("EMPTY_ROUTE_MODEL", "")
+	t.Setenv("ROUTE_ENABLED", "false")
+	for _, tc := range []struct {
+		gate, input string
+		active      bool
+	}{
+		{"false", "true", false}, {"true", "false", true},
+		{"vars.enabled", "${ROUTE_ENABLED}", false}, {"vars.enabled", "true", true},
+	} {
+		wf := gatedOverrideWorkflow("ask", "")
+		wf.Vars = map[string]*ir.Var{"enabled": {Name: "enabled", Type: ir.VarBool}}
+		n := wf.Nodes["work"].(*ir.AgentNode)
+		n.Tools = []string{"read_file"}
+		n.Backend = "claude_code"
+		n.Fallbacks = []ir.Fallback{{Name: "cheap", When: tc.gate, Model: "${EMPTY_ROUTE_MODEL}"}}
+		o := backendOverride("work#cheap", "claw")
+		view := model.RouteViewForDispatch(wf, o, nil, map[string]string{"enabled": tc.input})
+		err := validateOverrideView(view, "")
+		warnings := overrideSandboxWarnings(view, "", nil)
+		if (err != nil) != tc.active || (err != nil && !strings.Contains(err.Error(), "pin model")) || (len(warnings) > 0) != tc.active {
+			t.Errorf("gate %q input %q: active=%v, refusal %v, warnings %v", tc.gate, tc.input, tc.active, err, warnings)
+		}
+	}
+}
+
+func TestSandboxOverrideWarnings(t *testing.T) {
+	for _, tc := range []struct {
+		name, site, backend, permission, want string
+	}{
+		{"node", "x", "claw", "ask", "launcher-placed tools"},
+		{"route", "x#cheap", "claw", "ask", "launcher-placed tools"},
+		{"external hook", "x#cheap", "grok", "deny", "host-side CLI hook"},
+		{"external hook on primary", "x", "grok", "deny", "host-side CLI hook"},
+		{"deny alone", "x#cheap", "claw", "deny", ""},
+		{"off", "x", "claw", "off", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wf, _, err := compileRouteCrossingBot(t, strings.Replace(providerRouteBot, `provider: "zai"`, `model: "anthropic/claude-sonnet-5"`, 1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wf.Permission = "ask"
+			pol := routeCrossingSnapshot(t, llmroute.Override{Selector: "tb/" + tc.site, Backend: tc.backend})
+			screen := func(want string) {
+				t.Helper()
+				warnings, err := foldAndScreen(wf, &LaunchSpec{BotID: "tb", LLMRoutePolicy: pol, Permission: tc.permission}, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := strings.Join(warnings, "\n")
+				if want == "" {
+					if strings.Contains(got, "C136") {
+						t.Errorf("unexpected sandbox warning: %s", got)
+					}
+					return
+				}
+				if strings.Count(got, "C136") != 1 || !strings.Contains(got, `"`+tc.site+`"`) || !strings.Contains(got, want) {
+					t.Errorf("got %q, want one C136 naming %s and %q", got, tc.site, want)
+				}
+			}
+			screen(tc.want)
+			wf.Sandbox = &ir.SandboxSpec{Mode: "none"}
+			screen("")
+		})
+	}
+}
+
+func TestBuildExecutorSandboxOverrideWarnings(t *testing.T) {
+	t.Setenv("ITERION_MODE", "local")
+	for _, active := range []bool{false, true} {
+		drivers := driverlessSandboxRegistry()
+		if active {
+			drivers["docker"] = func() (sandbox.Driver, error) { return stubSandboxDriver{name: "docker"}, nil }
+		}
+		st, err := store.New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		wf := gatedOverrideWorkflow("deny", "")
+		wf.Sandbox = &ir.SandboxSpec{Mode: "auto"}
+		wf.Nodes["work"].(*ir.AgentNode).Fallbacks = []ir.Fallback{{Name: "cheap", Model: "anthropic/claude-sonnet-5"}}
+		var logged bytes.Buffer
+		spec := ExecutorSpec{
+			Ctx: context.Background(), Store: st, RunID: "sandbox-override", Workflow: wf,
+			WorkDir: t.TempDir(), SandboxDrivers: drivers,
+			Logger:         iterlog.New(iterlog.LevelWarn, &logged),
+			ModelOverrides: backendOverride("work#cheap", "claw"), PermissionAsk: []string{"Bash(git push:*)"},
+		}
+		if _, err := BuildExecutor(preparedExecutorFixture(t, spec)); err != nil {
+			t.Fatal(err)
+		}
+		if got := logged.String(); strings.Contains(got, "C136") != active || (active && !strings.Contains(got, "work#cheap")) {
+			t.Errorf("real driver=%t, want C136 for work#cheap only with a driver, got %q", active, got)
+		}
+	}
+}
+
+// Resume replays stored inputs after building the executor. The gate
+// must read those inputs even when the workflow's default says otherwise.
+func TestSandboxOverrideWarningsOnResume(t *testing.T) {
+	t.Setenv("ITERION_MODE", "local")
+	for _, enabled := range []bool{false, true} {
+		st, err := store.New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		wf := gatedOverrideWorkflow("ask", "")
+		wf.Sandbox = &ir.SandboxSpec{Mode: "auto"}
+		wf.Vars = map[string]*ir.Var{"enabled": {Name: "enabled", Type: ir.VarBool, HasDefault: true, Default: !enabled}}
+		n := wf.Nodes["work"].(*ir.AgentNode)
+		n.Backend, n.Tools = "claude_code", []string{"read_file"}
+		n.Fallbacks = []ir.Fallback{{Name: "cheap", When: "vars.enabled", Model: "anthropic/claude-sonnet-5"}}
+		run := &store.Run{ID: "resumed", WorkDir: t.TempDir(), Inputs: map[string]any{"enabled": enabled},
+			ModelOverrides: []store.RunModelOverride{{Selector: "work#cheap", Backend: "claw"}}}
+		var logged bytes.Buffer
+		spec := (&Service{store: st}).resumeExecutorSpec(wf, run, iterlog.New(iterlog.LevelWarn, &logged), "")
+		spec.SandboxDrivers = map[string]sandbox.DriverConstructor{
+			"docker": func() (sandbox.Driver, error) { return stubSandboxDriver{name: "docker"}, nil },
+		}
+		if _, err := BuildExecutor(preparedExecutorFixture(t, spec)); err != nil {
+			t.Fatal(err)
+		}
+		if got := logged.String(); strings.Contains(got, "C136") != enabled {
+			t.Errorf("saved enabled=%t, want C136 only when active, got %q", enabled, got)
+		}
 	}
 }
 

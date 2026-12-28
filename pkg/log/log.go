@@ -257,6 +257,12 @@ func (l *Logger) IsEnabled(level Level) bool {
 	return level <= l.level
 }
 
+// HasWarnSink reports whether a warning currently has a destination.
+// A discard writer can still deliver warnings to the shared hook.
+func (l *Logger) HasWarnSink() bool {
+	return l.IsEnabled(LevelWarn) && (l.w != io.Discard || l.hook != nil && l.hook.Load() != nil)
+}
+
 // Error logs at error level with ❌ prefix.
 func (l *Logger) Error(format string, args ...any) {
 	l.log(LevelError, "❌", format, args...)
