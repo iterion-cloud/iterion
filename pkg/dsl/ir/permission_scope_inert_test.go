@@ -39,6 +39,7 @@ var inertAllowCases = []struct {
 	{"`path:` on the listing tool", `LS(path:sub/shared/**)`, "LS reads the path itself: `sub/shared/**`", "spells a climb"},
 	{"`path:` on a fetched URL", `WebFetch(path:example.com/**)`, "WebFetch reads a URL (`https://example.com/x/**`) or a host (`domain:example.com`), never a path", "reads the path itself"},
 	{"`domain:` off WebFetch", `Read(domain:example.com/**)`, "`domain:` names a WebFetch host, and Read offers no such dimension", "search's root"},
+	{"a `domain:` naming no host", "WebFetch(domain:)", "`domain:` names no host: name the host (`domain:example.com`)", "search's root"},
 	{"the reported host spelled with a path", `WebFetch(domain:example.com/**)`, "a host has no path; name the host alone: `domain:example.com`", "lower case"},
 	{"a bare host spelled with a path", `WebFetch(example.com/x/**)`, "a host has no path: name the URL (`https://example.com/x/**`) or the host (`domain:example.com`)", "name the host alone"},
 	{"the host in upper case", `WebFetch(domain:Example.com)`, "the fetcher does not read this spelling: `domain:example.com`", "has no path"},

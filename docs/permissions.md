@@ -487,10 +487,12 @@ climb: a quoted scope (`Read("shared/**")` — a quote at either end of it; one
 inside is a name's character, and `Read(say'hi.md)` opens the file so named),
 `path:` on a tool that is no search (`Read(path:shared/**)`), `domain:` off
 WebFetch on a tool whose call is read as a path or as `k=v` arguments
-(`Read(domain:example.com/**)`), a WebFetch host spelled with a path
+(`Read(domain:example.com/**)`), or naming no host on it
+(`WebFetch(domain:)`), a WebFetch host spelled with a path
 (`WebFetch(domain:example.com/**)`), spelled otherwise than the fetcher reads
-it (`WebFetch(domain:Example.com)`, `WebFetch(domain:É.com)` — the gate offers
-a host as the fetcher reads it) or refused by it
+it (`WebFetch(domain:Example.com)`, `WebFetch(domain:É.com)`, one carrying a
+userinfo (`WebFetch(domain:user@e.com)`) — the gate offers a host as the
+fetcher reads it) or refused by it
 (`WebFetch(domain:example.com:port)`), a scope naming no `name=value` on an
 MCP tool (`mcp__fs__read(shared/**)`). C362 names the climb; the compiler
 names these as C363, each with the hint that spells its dimension — and a row
@@ -512,7 +514,40 @@ argument named `git push`, a bare prefix idiom on WebFetch that is a readable
 scheme's in another case (`WebFetch(H:*)`, met by a URL sent as `HTTP://…`) —
 and none a call an author writes makes. Only `allow:` rows are read: a deny or
 an ask meets more candidates than an allow, and one of these spellings can
-still bite there.
+still bite there — the closing kinds are the next paragraph's.
+
+**A scope the gate offers no candidate of on the closing side (#4687).** The
+same misspellings read as a bound on a `deny:` or an `ask:` row and bite
+nothing an author means to refuse or to pause: the author believes a read, a
+fetch or a call is refused, and nothing refuses it. The compiler names them
+as C364, a code of its own, for the closing side is not the opening one read
+twice — it reads more (every path of the call, folded spellings, the tree a
+listing walks, the URL as sent, every unread URL), and a scope that opens
+nothing as an allow often bites as a deny. None of these is named: a bare
+scope on an MCP tool that spells a path (`mcp__fs__read(sub/shared/**)`,
+`mcp__fs__read(notes.md)`, a climb bare), `path:` naming a tree on the
+listing tool or on a search (`LS(path:sub/shared/**)`), a climb
+(`Read(../shared/**)`, read as sent), a WebFetch host spelled otherwise than
+the fetcher reads it (`WebFetch(domain:Example.com)`: the URL as sent offers
+the host so spelled) or refused by it (`WebFetch(domain:example.com:port)`:
+every unread URL is met by every scoped rule). A host the URL as sent never
+offers is named, as on the opening side: net/url moves a userinfo out of the
+host and decodes or refuses a percent-encoding in it, so
+`WebFetch(domain:user@e.com)` bites no readable call. Two readings differ
+from the opening side's, and the warning says so: a climb behind a
+misspelling is the fix here, not a second defect — the hint hands back the
+scope `../shared/**` for `Read(path:../shared/**)` —, and `path:` naming a
+tree on an MCP tool (`mcp__fs__read(path:sub/shared/**)`) is named with what
+it still bites said:
+a call rooted at or above the tree, never a path under it. On an MCP tool a bare
+scope is named only when its literal holds whitespace — a command's text
+(`mcp__shell__exec(git push:*)`) — for any text can be a path, and the
+closing side reads a path's spellings plainly. Never total on WebFetch: a
+named row's claim is that it bites no readable URL, and the warning says
+that one the gate cannot read is refused (asked about) all the same. The
+verdict is the gate's own (`permission.RuleScopeBitesNothing`, held to the
+real gate by `TestRuleScopeBitesNothingAgreesWithTheGate`, on the deny
+verdict and on the ask verdict, which agree on every row).
 
 **Behaviour break (#3086).** A search or listing rooted at the PARENT (or
 any ancestor) of a denied tree is now refused, where it used to walk the

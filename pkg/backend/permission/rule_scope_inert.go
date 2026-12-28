@@ -2,11 +2,13 @@ package permission
 
 import "strings"
 
-// ScopeInertness is why an allow rule's scope meets no candidate the gate's
-// OPENING side offers a call of its tool (#4660): the spelling reads as a
-// grant and opens nothing, silently, under whatever arms the gate. Each
-// value names one misspelling of a dimension; the compiler's C363 carries
-// the hint that spells it right.
+// ScopeInertness is why a rule's scope meets no candidate the gate offers a
+// call of its tool on the side the predicate reads: the OPENING side of an
+// allow (#4660 — the spelling reads as a grant and opens nothing, silently,
+// under whatever arms the gate), the closing side of a deny or an ask
+// (#4687 — it reads as a bound and bites nothing). Each value names one
+// misspelling of a dimension; the compiler's C363 and C364 carry the hint
+// that spells it right.
 type ScopeInertness int
 
 const (
@@ -22,16 +24,19 @@ const (
 	// names nothing.
 	ScopeQuoted
 	// ScopeAlienDimension: `path:` — a search's root — on a tool that
-	// offers no such dimension, or `domain:` — a fetched URL's host — off
-	// WebFetch.
+	// offers no such dimension, `domain:` — a fetched URL's host — off
+	// WebFetch, or naming no host on it.
 	ScopeAlienDimension
 	// ScopeHostWithPath: a WebFetch scope naming a host and spelling a
 	// path, a query or a fragment after it. A host has none.
 	ScopeHostWithPath
 	// ScopeHostSpelledOtherwise: a WebFetch host spelled otherwise than the
 	// fetcher reads it — in upper case, in Unicode, as an address in a
-	// spelling the URL serialises another way. The gate offers a host as the
-	// fetcher reads it, and never this spelling.
+	// spelling the URL serialises another way, with a userinfo before it or
+	// a percent-encoding net/url decodes or refuses. The opening side offers
+	// a host as the fetcher reads it, and never this spelling; the closing side offers
+	// it besides as the URL spells it — where net/url keeps the spelling as
+	// the URL's host, which RuleScopeBitesNothing reads.
 	ScopeHostSpelledOtherwise
 	// ScopeHostRefused: a WebFetch host the fetcher refuses — a port that is
 	// no number, a character no domain may hold. No call's host reads as it.
@@ -41,12 +46,13 @@ const (
 	ScopeBareOnJoinedArguments
 )
 
-// InertScope is what RuleScopeOpensNothing found in one rule: why the scope
-// opens nothing, the scope as its author spelled it, and — where one
-// spelling is the fix — that spelling, as the gate reads it. Tool is the
-// row's tool as the gate names it, lower-cased, and Joined says its call is
-// read through the joined `name=value` arguments (an MCP row): the words
-// that remedy the scope are the family's.
+// InertScope is what RuleScopeOpensNothing or RuleScopeBitesNothing found in
+// one rule: why the scope opens nothing, or bites nothing, the scope as its
+// author spelled it, and — where one spelling is the fix — that spelling, as
+// the gate reads it. Tool is the row's tool as the gate names it,
+// lower-cased, and Joined says its call is read through the joined
+// `name=value` arguments (an MCP row): the words that remedy the scope are
+// the family's.
 type InertScope struct {
 	Why    ScopeInertness
 	Scope  string
@@ -56,14 +62,27 @@ type InertScope struct {
 	// Climbs: the path the scope names spells a climb. No fix is handed
 	// back then — the fix of one misspelling is never another's — and the
 	// compiler carries the climb's remedy itself (C362 does not read a climb
-	// behind a `path:` it does not read as a path).
+	// behind a `path:` it does not read as a path). Set by the opening
+	// predicate alone: the closing side reads a path as sent, climb
+	// included, so there the scope without its `path:` is the fix.
 	Climbs bool
 	// HostInPart: the scope without the quotes at its ends spells a WebFetch
 	// host only in part — a wildcard in it. No fix is handed back then
 	// either: a partial host is never read whole, honoured or dead, so no
-	// spelling of it is vouched for — and C363 offers the scope without its
-	// quotes nowhere but as a fix or a climb.
+	// spelling of it is vouched for — and C363 and C364 offer the scope
+	// without its quotes nowhere but as a fix or a climb.
 	HostInPart bool
+	// HostRefused: the scope without its quotes names a WebFetch host the
+	// fetcher refuses — a port that is no number, a character no domain may
+	// hold. Set by the closing predicate alone: there such a host is not
+	// named again (every unread URL meets it), so no spelling of it is
+	// handed back either, and the words name the refusal.
+	HostRefused bool
+	// Listing: the scope names a tree behind a `path:` on an MCP tool, and a
+	// call rooted at or above the tree is bitten all the same, through the
+	// containment of #3086 — a path under the tree is not. Set by the closing
+	// predicate alone, so that its words say what the row still bites.
+	Listing bool
 }
 
 // RuleScopeOpensNothing reports whether an allow rule's argument scope is a
@@ -121,8 +140,8 @@ type InertScope struct {
 // The closing verdicts are not read here: a deny or an ask meets more
 // candidates than an allow (every path of the call, folded spellings, a tree
 // a search rooted above walks), so a scope inert on the opening side can
-// still bite on the closing one. The compiler feeds this predicate allow
-// rows alone.
+// still bite on the closing one. They are RuleScopeBitesNothing's; the
+// compiler feeds this predicate allow rows alone.
 func RuleScopeOpensNothing(rawRule string) (InertScope, bool) {
 	r, err := parseRule(rawRule)
 	if err != nil || r.argRe == nil || r.class != "" {
@@ -246,17 +265,20 @@ func unquoteScope(scope string) string {
 // predicate's, whatever its case. A text carrying another scheme is met as
 // sent by a call that carries it — exact, it is not named; as a pattern it
 // opens nothing, for the exact list alone carries a text the fetcher does
-// not read. A URL written inside `domain:`, and a host scope that spells
-// what no host carries — a path, a query, a fragment —, that the fetcher
-// reads under another spelling, or that the fetcher refuses, opens nothing.
-// A host with a wildcard in it is judged on its case alone: a partial host
-// is never read whole.
+// not read. A URL written inside `domain:`, a `domain:` naming no host, and a
+// host scope that spells what no host carries — a path, a query, a
+// fragment —, that the fetcher reads under another spelling, or that the
+// fetcher refuses, opens nothing. A host with a wildcard in it is judged on
+// its case alone: a partial host is never read whole.
 func webFetchScopeInert(scope string, exact bool, found func(ScopeInertness, string) (InertScope, bool)) (InertScope, bool) {
 	prefix, rest := "", scope
 	if h, ok := strings.CutPrefix(scope, "domain:"); ok {
 		prefix, rest = "domain:", h
 	} else if _, reads := readFetchURL(strings.ReplaceAll(scope, "*", "x")); reads {
 		return InertScope{}, false
+	}
+	if prefix != "" && rest == "" {
+		return found(ScopeAlienDimension, "") // `domain:` names no host, and no candidate equals it
 	}
 	host, tail := rest, ""
 	if i := strings.IndexAny(rest, `/\?#`); i >= 0 {
