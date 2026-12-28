@@ -1177,7 +1177,8 @@ done at zero cost), then an editorial agent groups same-story items,
 web_fetches the top articles to ground the takeaways, semantically
 dedups against the previously sent digests, ranks by importance and
 writes ONE chat-ready markdown message; a deterministic tool POSTs it
-to the configured Mattermost/Slack incoming webhooks and clears
+to the configured Mattermost/Slack incoming webhooks or Matrix
+(Tchap) rooms and clears
 exactly the digested items from the queue. A digest above a sink's
 per-message budget is delivered as consecutive numbered messages, so
 the channel gets all of it rather than a cut version.
@@ -1199,7 +1200,7 @@ schemes by default (opt into internal feeds with
 - **Use when**:
   Use to run a recurring technology/news watch over RSS/Atom feeds with
   LLM-synthesized digests delivered to chat (Mattermost/Slack incoming
-  webhooks): schedule `mode=collect` runs to poll feeds cheaply
+  webhooks, Matrix/Tchap rooms): schedule `mode=collect` runs to poll feeds cheaply
   (zero-LLM), and per-category `mode=digest` runs (daily/weekly) to
   synthesize and deliver. Replaces a Huginn RSS → dedup → digest → LLM
   → webhook scenario one-for-one. Not for one-shot research questions

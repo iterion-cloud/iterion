@@ -61,14 +61,30 @@ Per category:
   A digest above the budget is split into consecutive `_(i/n)_`
   messages per sink, never cut; see `skills/notify-webhooks.md`.
 
+  A **Matrix room** (Tchap) is a sink whose `webhooks` entry is a
+  Matrix object (below) and which names the room by its id — the
+  `!opaque:server` form shown in the room settings (Advanced tab), or
+  `!opaque` for a room of version 12 and later — not a `#alias`. `channel`, `username` and `icon_emoji` do not apply: the
+  identity is the bot account's, and `plan` refuses a sink carrying
+  both `room` and `channel`:
+
+  ```json
+  { "webhook": "tchap", "room": "!AbCdEf:example.org" }
+  ```
+
 ## The `webhooks` secret
 
 A single generic secret named `webhooks` holds the JSON map
-name → incoming-webhook URL:
+name → incoming-webhook URL, or name → Matrix object for a Matrix
+(Tchap) homeserver:
 
 ```sh
-iterion secret set webhooks '{"mattermost_dev": "https://mm.example.com/hooks/xxx", "mattermost_prod": "https://mm.example.com/hooks/yyy"}'
+iterion secret set webhooks '{"mattermost_dev": "https://mm.example.com/hooks/xxx", "tchap": {"type": "matrix", "homeserver": "https://matrix.example.org", "access_token": "..."} }'
 ```
+
+A Matrix entry carries the homeserver and the access token of the
+account that posts (one entry serves every room that account joined);
+the rooms stay in the config, the credential in the secret.
 
 It is mounted as a read-only file (`as: file`) and only read by the
 deterministic notify step — never into a prompt. `optional: true`:
