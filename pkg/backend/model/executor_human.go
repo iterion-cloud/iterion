@@ -135,6 +135,7 @@ func (e *ClawExecutor) executeHumanLLMWithSpend(ctx context.Context, node *ir.Hu
 	}
 	genOpts.ExplicitSchema = jsonSchema
 
+	ctx = context.WithValue(ctx, effortWarnKey{}, e.logger)
 	result, err := GenerateObjectDirect[map[string]any](ctx, client, e.generationForModel(genOpts))
 	if err != nil {
 		// The llm half of a human node is a real LLM call, and the engine

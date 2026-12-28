@@ -666,11 +666,20 @@ func foldAndScreen(wf *ir.Workflow, spec *LaunchSpec, runBackend string) ([]stri
 			return nil, err
 		}
 	}
-	screenWarnings, err := screenModelOverridePermissions(wf, toModelOverrides(spec.ModelOverrides), spec.Permission)
+	overrides := toModelOverrides(spec.ModelOverrides)
+	screenWarnings, err := screenModelOverridePermissions(wf, overrides, spec.Permission)
 	if err != nil {
 		return nil, err
 	}
 	warnings = append(warnings, screenWarnings...)
+	// As at compile time, predict the shipped sandbox default. Only the
+	// runner can check the actual driver, operator override and final vars.
+	effective, _ := runtime.ApplySandboxFloor(wf, spec.BotSourceTier, "")
+	if runtime.WorkflowSandboxActive(effective, "", "auto") {
+		view := model.RouteViewForLaunch(wf, overrides, nil, spec.Vars, spec.TrustedVarNames)
+		view.Vars = view.DecidedVars()
+		warnings = append(warnings, overrideSandboxWarnings(view, spec.Permission, nil)...)
+	}
 	warnings = append(warnings, codemodeLaunchWarnings(wf, spec.Codemode, spec.CodemodeBounds)...)
 	// A launch knows only its own bot. The integration write screen
 	// instead asks about all enabled bots together so an exact match on
@@ -1016,6 +1025,7 @@ func (s *Service) startInProcess(parent context.Context, runID string, spec Laun
 		Ctx:            context.WithoutCancel(parent),
 		Workflow:       wf,
 		Vars:           spec.Vars,
+		RouteInputs:    inputs,
 		Store:          s.store,
 		EventObservers: spec.ExtraObservers,
 		EventBroker:    s.broker,
@@ -1916,6 +1926,7 @@ func (s *Service) resumeExecutorSpec(wf *ir.Workflow, r *store.Run, runLogger *i
 	}
 	if r != nil {
 		spec.RunID = r.ID
+		spec.RouteInputs = r.Inputs
 		spec.ModelOverrides = ModelOverridesFromRun(r.ModelOverrides)
 		spec.LaunchModelOverrides = knownLaunchOverrides(LaunchOverridesOfRun(r))
 		spec.Permission = r.PermissionOverride

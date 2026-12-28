@@ -409,6 +409,7 @@ func carriesForkPin(task delegate.Task) bool {
 // no in-container form, Ask-capable permission policies, async interaction,
 // and an MCP server this launcher may not start for a sandboxed run).
 func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result delegate.Result, err error) {
+	ctx = context.WithValue(ctx, effortWarnKey{}, b.logger)
 	// The todo_write scope is decided HERE, before the placement branch: the
 	// sandboxed runner has neither the run id nor the home scope, so it
 	// keys the in-container list by the scope this launcher sends across
@@ -3893,7 +3894,7 @@ func forwardableProviderEnv(ctx context.Context, model, providerHint string) (ma
 		// sandbox image, which reads only this name, maps an effort by
 		// the table the host mapped it by; the explicit empty when
 		// neither table states anything.
-		env[compatgw.ReasoningEffortsEnv] = compatgw.CrossingReasoningEfforts(modelroute.Parse(model).Wire, func(name string) string { return credroute.Inherited(ctx, name) }, iterlog.NewFromEnv(os.Stderr).Warn)
+		env[compatgw.ReasoningEffortsEnv] = compatgw.CrossingReasoningEfforts(modelroute.Parse(model).Wire, func(name string) string { return credroute.Inherited(ctx, name) }, effortWarnFrom(ctx))
 		env[compatgw.CatalogProviderEnv] = ""
 		env[compatgw.ResolvedEnvName] = ""
 		// The run's price-feed table crosses beside them, the same

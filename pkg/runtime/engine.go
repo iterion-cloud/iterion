@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"sort"
 	"sync"
@@ -1177,6 +1178,27 @@ func (e *Engine) startRunState(ctx context.Context, run *store.Run, inputs map[s
 	rs.values = values
 	if rs.vars, err = e.resolveVarsUnder(ctx, values, inputs, e.logger); err != nil {
 		return nil, err
+	}
+	// Launch, pause resume and failure resume all reach this point once
+	// engine-supplied variables have their actual in-container values.
+	if viewer, ok := e.executor.(credentialRouteViewer); ok {
+		view := viewer.CredentialRouteView(e.workflow)
+		if view.Overrides.Empty() {
+			return rs, nil
+		}
+		// SetVarsUnder merges into the executor seed. Check the same map
+		// without changing the executor before the run is admitted.
+		vars := make(map[string]any, len(view.Vars)+len(rs.vars))
+		maps.Copy(vars, view.Vars)
+		maps.Copy(vars, rs.vars)
+		view.Vars = vars
+		view.Values = ir.ValueContract{}
+		if values.exact {
+			view.Values = ir.ExactValueContract()
+		}
+		if err := view.ValidatePinnedFallbackModels(true); err != nil {
+			return nil, err
+		}
 	}
 	return rs, nil
 }

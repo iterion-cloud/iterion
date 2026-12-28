@@ -161,31 +161,38 @@ func (c *compiler) validateFallbacks(w *Workflow) {
 // the gate at all", this one answers "what does enforcing it cost the run".
 var externalHookGateBackends = backendcaps.Set(backendcaps.PermissionExternalHook)
 
-// checkGatedCLIBackendSandbox warns when a gated node routes to an
-// external-hook backend on a workflow that has not opted out of the sandbox.
+// checkGatedCLIBackendSandbox reads the authored routes under the workflow's
+// sandbox. Only a workflow-level opt-out is honoured at run time.
 func (c *compiler) checkGatedCLIBackendSandbox(kind, id string, nn LLMNode, nodeBackend, permission string, w *Workflow) {
-	mode := strings.ToLower(strings.TrimSpace(permission))
-	if mode == "" || mode == "off" {
-		return
-	}
-	// Only the workflow's opt-out counts: a node-level `sandbox:` is not
-	// honoured at run time, so it cannot take this node out of the sandbox.
 	if sandboxOptsOut(w.Sandbox) {
 		return
 	}
-	routes := []string{}
-	if externalHookGateBackends[nodeBackend] {
-		routes = append(routes, nodeBackend)
-	}
+	backends := []string{nodeBackend}
 	for _, fb := range nn.GetFallbacks() {
-		if route := sourceBackend.routeName(fb.Backend); externalHookGateBackends[route] {
-			routes = append(routes, route)
+		backends = append(backends, sourceBackend.routeName(fb.Backend))
+	}
+	for _, reason := range GatedSandboxWarnings(permission, EffectiveAskRules(nn, w), backends...) {
+		c.warnfAt(DiagGatedCLIBackendSandbox, id, "", "%s %q: %s", kind, id, reason)
+	}
+}
+
+// GatedSandboxWarnings returns C136's reasons for the given routes inside a
+// sandbox. The compiler supplies the source backends, launch the winning pins.
+func GatedSandboxWarnings(permission string, askRules []string, backends ...string) []string {
+	mode := strings.ToLower(strings.TrimSpace(permission))
+	if mode == "" || mode == "off" {
+		return nil
+	}
+	var warnings, hooks []string
+	for _, backend := range backends {
+		if externalHookGateBackends[backend] {
+			hooks = append(hooks, backend)
 		}
 	}
-	if len(routes) > 0 {
-		c.warnfAt(DiagGatedCLIBackendSandbox, id, "",
-			"%s %q: permission: %s is enforced on %s through a host-side CLI hook, which a sandboxed run cannot reach — and the shipped default is sandbox: auto, so this node will FAIL at run time unless the workflow declares sandbox: none (or the run is launched with --sandbox none / ITERION_SANDBOX_DEFAULT=none)",
-			kind, id, mode, strings.Join(dedupeStrings(routes), ", "))
+	if len(hooks) > 0 {
+		warnings = append(warnings, fmt.Sprintf(
+			"permission: %s is enforced on %s through a host-side CLI hook, which a sandboxed run cannot reach — and the shipped default is sandbox: auto, so this node will FAIL at run time unless the workflow declares sandbox: none (or the run is launched with --sandbox none / ITERION_SANDBOX_DEFAULT=none)",
+			mode, strings.Join(dedupeStrings(hooks), ", ")))
 	}
 
 	// claw enforces the gate sandboxed too (the policy crosses the IPC as
@@ -198,23 +205,12 @@ func (c *compiler) checkGatedCLIBackendSandbox(kind, id string, nn LLMNode, node
 	// warning-not-error rationale as above: --sandbox none and
 	// ITERION_SANDBOX_DEFAULT=none make the run legal without the
 	// workflow saying anything.
-	askRules := EffectiveAskRules(nn, w)
-	if mode == "ask" || len(askRules) > 0 {
-		clawRoutes := []string{}
-		if nodeBackend == clawBackendName {
-			clawRoutes = append(clawRoutes, nodeBackend)
-		}
-		for _, fb := range nn.GetFallbacks() {
-			if sourceBackend.routeName(fb.Backend) == clawBackendName {
-				clawRoutes = append(clawRoutes, clawBackendName)
-			}
-		}
-		if len(clawRoutes) > 0 {
-			c.warnfAt(DiagGatedCLIBackendSandbox, id, "",
-				"%s %q: the permission policy can produce an Ask decision (mode %s%s). A sandboxed claw route serves the pause for launcher-placed tools (MCP, in-memory registries); if a container-executed tool (bash, the file tools) can be asked about, the node FAILS at run time on %s — scope ask rules to launcher-placed tools, or declare sandbox: none (or run with --sandbox none / ITERION_SANDBOX_DEFAULT=none)",
-				kind, id, mode, askRuleSuffix(len(askRules)), strings.Join(dedupeStrings(clawRoutes), ", "))
-		}
+	if (mode == "ask" || len(askRules) > 0) && slices.Contains(backends, clawBackendName) {
+		warnings = append(warnings, fmt.Sprintf(
+			"the permission policy can produce an Ask decision (mode %s%s). A sandboxed claw route serves the pause for launcher-placed tools (MCP, in-memory registries); if a container-executed tool (bash, the file tools) can be asked about, the node FAILS at run time on %s — scope ask rules to launcher-placed tools, or declare sandbox: none (or run with --sandbox none / ITERION_SANDBOX_DEFAULT=none)",
+			mode, askRuleSuffix(len(askRules)), clawBackendName))
 	}
+	return warnings
 }
 
 // askRuleSuffix names the ask-rule contribution in the C136 message.
@@ -318,6 +314,12 @@ func (c *compiler) checkFallbackWhen(w *Workflow, kind, id string, i int, fb Fal
 	}
 }
 
+// FallbackNeedsModel is C173's portability check on a route's own fields.
+// A route naming a backend cannot borrow the primary's model.
+func FallbackNeedsModel(backend, model string) bool {
+	return backend != "" && strings.TrimSpace(model) == ""
+}
+
 // checkFallbackShape validates the route on its own terms.
 func (c *compiler) checkFallbackShape(kind, id string, fb Fallback, seen map[string]bool) {
 	label := fallbackLabel(fb)
@@ -342,7 +344,7 @@ func (c *compiler) checkFallbackShape(kind, id string, fb Fallback, seen map[str
 	}
 	// A backend change with an inherited model cannot work: the
 	// model-spec forms are mutually incompatible across backends.
-	if route := sourceBackend.routeName(fb.Backend); route != "" && fb.Model == "" {
+	if route := sourceBackend.routeName(fb.Backend); FallbackNeedsModel(route, fb.Model) {
 		c.errorfAt(DiagFallbackMalformed, id, "",
 			"%s %q: fallback %s switches to backend %q without its own model: — model specs are not portable across backends (claw needs `provider/model`, claude_code accepts only a bare id or an `anthropic/` prefix)",
 			kind, id, label, route)

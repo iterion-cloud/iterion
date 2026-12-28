@@ -2215,6 +2215,14 @@ decoded `OPENAI_COMPATIBLE_MODELS`: old runners ignore it, so **no deployment
 order is required**. Do not add `reasoning_efforts` to the env pricing table,
 whose decoder refuses it; the feed-entry format is the one that carries it.
 
+When the feed has no answer and a populated env table lacks an exact key,
+`REASONING_EFFORTS_MISSING` names the requested wire ID. Check case and
+surrounding whitespace if the warning flags a close match. The runner passes
+the requested effort through. It caches up to 32 parsed tables per source
+and remembers up to 32 distinct missing IDs per env table. Invalid entries
+and misses warn once while cached. Silent reads leave the warning available
+for the run logger, including on retries.
+
 The mapping applies to delegation, the human/interaction LLM stand-in and the
 cut-turn effort reduction, using the invocation's environment. A sandboxed
 node's crossing writes the host's merged answer under

@@ -7,9 +7,9 @@ Execution contracts:
 | [backend-selection.md](backend-selection.md) | Wrong backend; leaving a bridge. |
 | [ACP](../../acp-turns.md) | v2 through claw, launcher relay, Claude and Codex proofs, checkpoint handoff and crash recovery. |
 | [Capabilities](../../backend-capability-registry.md) | Facts, proofs and registry guards. |
-| [gateway.md](gateway.md) | Serving `openai_compatible/…`: catalog, price feed seats (platform/org/team), declarations, accepted efforts, refusals, images; [image-acceptance](image-acceptance.md). |
+| [gateway.md](gateway.md) | `openai_compatible/…`, catalog, feed scopes, declarations, effort diagnostics, refusals, [images](image-acceptance.md). |
 | [key-pools.md](key-pools.md) | Named credential pools attached per scope, the fallback strategy, an entry that never serves, debugging the margins (ADR-164). |
-| [fallbacks-and-parity.md](fallbacks-and-parity.md) | `fallbacks:`, C173/C176, a "dumber" node, a degrading forfait. |
+| [fallbacks-and-parity.md](fallbacks-and-parity.md) | `fallbacks:`, route pins, mounts, C136/C173/C176, harness parity, forfait degradation. |
 | [facade-substitution.md](facade-substitution.md) | GLM/Kimi served under a claude/gpt label, or a base URL the substitution verdict ignores. |
 | [metering.md](metering.md) | Delegate output ownership, trusted counters, reserved metadata, interaction and retry costs. |
 | [plugins-compression.md](plugins-compression.md) | Output compression (rtk), secret substitution, or a plugin changing what a node sees. |

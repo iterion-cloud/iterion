@@ -117,7 +117,11 @@ type ExecutorSpec struct {
 	// An unavailable or invalid set refuses ACP only in this executor.
 	ResolveACPProviders func() ([]acp.TurnProvider, error)
 	Vars                map[string]string
-	Store               model.EventEmitter // typically *store.RunStore
+	// RouteInputs are the engine's inputs after presets and topology, or
+	// the stored inputs on resume. For route checks only. Vars remains
+	// the launch text supplied to the executor and the run's guard.
+	RouteInputs map[string]any
+	Store       model.EventEmitter // typically *store.RunStore
 	// Runs reads the run's record where Store cannot: a caller whose Store
 	// wraps the run store (the cloud runner's metrics emitter) passes the
 	// store itself. guardVars recovers a resumed run's server-minted
@@ -537,8 +541,20 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	// it: a run-level backend replaces the workflow's default
 	// (model.WithDefaultBackend below).
 	runWF := withRunDefaultBackend(spec.Workflow, spec.Backend)
-	if err := ValidateModelOverridePermissions(runWF, spec.ModelOverrides, spec.Permission); err != nil {
-		return nil, err
+	var routeView model.RouteView
+	if !spec.ModelOverrides.Empty() {
+		values, err := ir.RunValueContract(spec.Ctx, spec.RunID)
+		if err != nil {
+			return nil, err
+		}
+		inputs := spec.RouteInputs
+		if inputs == nil {
+			inputs = ir.DeclaredVarsOnly(runWF, spec.Vars)
+		}
+		routeView = model.RouteViewForDispatchUnder(spec.Ctx, values, runWF, spec.ModelOverrides, nil, inputs)
+		if err := validateOverrideView(routeView, spec.Permission); err != nil {
+			return nil, err
+		}
 	}
 	// Every plane builds its executor here — the CLI, the launch API, a
 	// resume, a subbot, the dispatcher, the cloud runner, a replay — so this
@@ -657,6 +673,11 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 		flooredWorkflow(spec), spec.SandboxOverride, spec.SandboxDefault,
 		runtime.EngineRepoRoot(spec.sandboxProbeRoot()), spec.SandboxDrivers)
 	overrides := spec.ModelOverrides
+	if sandboxedHere {
+		for _, warning := range overrideSandboxWarnings(routeView, spec.Permission, spec.PermissionAsk) {
+			spec.Logger.Warn("%s", warning)
+		}
+	}
 	fallbackRefusals := ir.ApplyRunFallback(runWF, spec.RunFallback, sandboxedHere, spec.Vars, func(n ir.LLMNode) string {
 		ov := overrides.ForNode(n.NodeID(), n.NodeKind())
 		return ov.Backend

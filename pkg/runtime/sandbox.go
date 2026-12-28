@@ -395,6 +395,11 @@ type SandboxParams struct {
 	// reading of an executor that applies none of its own.
 	Routes model.RouteView
 
+	// runnerRoutes keeps the run's numeric contract and unresolved
+	// engine-supplied names for the runner mount and routing event.
+	// Credential admission retains its own view above.
+	runnerRoutes model.RouteView
+
 	// DetectedClawSpec is the model the dispatch sends for a claw node that
 	// names none (model.ClawExecutor.DetectedClawSpec), which the credential
 	// admission judges in its place. Nil — an executor that picks none — and
@@ -950,6 +955,9 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 	if caps.SupportsPostCreate {
 		applyDevboxProvisioning(spec, p, bundleContainerPath, emitEvent, logger)
 	}
+	// Decide once for both the bind and the routing event. A driver without
+	// host mounts still routes through the runner baked into its image.
+	needsClaw := p.needsClawRunner()
 	// Host-convenience bind mounts — the claw/rtk runner binaries and the
 	// worktree .git — require a driver with a shared host filesystem. On
 	// kubernetes (SupportsHostBindMounts=false) type=bind is rejected at
@@ -959,7 +967,7 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 	// layering (a tmpfs at a bind's destination shadows the bind), and its
 	// #2069 shadows were already applied there.
 	if caps.SupportsHostBindMounts {
-		addClawBinaryMount(spec, p.Workflow, p.EffectiveBackend, logger)
+		addClawBinaryMount(spec, needsClaw, logger)
 		addRewriterMounts(spec)
 		addWorktreeGitMount(spec, p.WorktreeGitDir, logger, p.Trust)
 	}
@@ -1038,7 +1046,7 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 	// edits) execute inside the sandbox. Surface the routing decision
 	// so operators can audit it and opt out by setting `backend:` on
 	// the affected nodes.
-	if p.Workflow != nil && containsClawNode(p.Workflow, p.EffectiveBackend) {
+	if needsClaw {
 		_ = emitEvent(store.EventSandboxClawRoutedViaRunner, map[string]any{
 			"reason":         "claw nodes will run via iterion-claw-runner inside the container",
 			"limitations_v1": "MCP tools and ask_user run on the launcher, proxied over the runner channel: a stdio MCP server starts on the launcher, only the operator's servers start for a sandboxed run, and interaction: async is refused — see docs/sandbox.md",
@@ -2672,6 +2680,55 @@ func cloneStringMap(m map[string]string) map[string]string {
 	return cloneMap(m)
 }
 
+// startSandbox precedes pushExecutorVars. For pins the launch view can
+// open OR close a gate over the executor's seed. When we have that view,
+// use the same gated fallback pins as the launch diagnostics and ask the
+// executor only for primaries. Keep the authored union in either case.
+func (p SandboxParams) needsClawRunner() bool {
+	if p.Workflow == nil {
+		return false
+	}
+	resolver := p.EffectiveBackend
+	routes := p.runnerRoutes
+	if routes.Workflow == nil {
+		routes = p.Routes
+	}
+	useLaunch := routes.Workflow != nil && !routes.Overrides.Empty()
+	if _, ok := resolver.(credentialRouteViewer); ok && useLaunch {
+		// Expose only the primary seam, hiding EffectiveFallbackResolver.
+		type primaryOnly struct{ effectiveBackendResolver }
+		resolver = primaryOnly{resolver}
+	}
+	if containsClawNode(p.Workflow, resolver) {
+		return true
+	}
+	for _, site := range model.OverrideSites(routes) {
+		n, ok := site.Node.(ir.LLMNode)
+		if !ok {
+			continue
+		}
+		// The recovery agent is synthetic. Resolve it as a primary,
+		// including the run's replacement for default_backend.
+		if routes.Workflow.Nodes[n.NodeID()] != n {
+			if r, ok := p.EffectiveBackend.(interface {
+				EffectiveBackendNameWithVars(ir.Node, map[string]any) string
+			}); ok {
+				if name := r.EffectiveBackendNameWithVars(n, routes.Vars); name != "" && backendIsClaw(name) {
+					return true
+				}
+			} else if resolverRoutesToClaw(n, resolver) {
+				return true
+			}
+		}
+		for _, pin := range routes.PinnedFallbacks(n) {
+			if backendIsClaw(pin.Route.Backend) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // containsClawNode reports whether any route this run may take executes
 // on the in-process claw backend — the predicate the in-container
 // iterion bind-mount and the `sandbox_claw_routed_via_runner` event are
@@ -2682,7 +2739,8 @@ func cloneStringMap(m map[string]string) map[string]string {
 //
 //   - the IR as authored — the node's `backend:` (empty meaning claw, the
 //     implicit default) and its `fallbacks:` routes;
-//   - the backend DISPATCH will resolve, resolver being the executor's own
+//   - the primary and fallback backends DISPATCH will resolve, including
+//     route pins such as `--backend work#rescue=claw`, through the executor's
 //     chain (launch `--backend` overrides → DSL → workflow
 //     default → env → auto-detection). Overrides are applied at dispatch
 //     and never folded into the IR, so `--backend '*=claw'` on a workflow
@@ -2741,16 +2799,29 @@ func resolverRoutesToClaw(n ir.Node, resolver effectiveBackendResolver) bool {
 	default:
 		return false
 	}
-	name := strings.ToLower(strings.TrimSpace(resolver.EffectiveBackendName(n)))
-	return name == delegate.BackendClaw
+	if strings.EqualFold(strings.TrimSpace(resolver.EffectiveBackendName(n)), delegate.BackendClaw) {
+		return true
+	}
+	llm, ok := n.(ir.LLMNode)
+	if !ok || len(llm.GetFallbacks()) == 0 {
+		return false
+	}
+	if routes, ok := resolver.(EffectiveFallbackResolver); ok {
+		for _, name := range routes.EffectiveFallbackBackends(n) {
+			if strings.EqualFold(strings.TrimSpace(name), delegate.BackendClaw) || strings.Contains(name, "{{") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // fallbacksReachClaw reports whether any of a node's `fallbacks:` routes
 // (ADR-087) runs on claw.
 //
-// The mount decision is taken ONCE, before the run, from static backend
-// strings — so a claw route that exists only inside a fallbacks block
-// would otherwise get no in-container iterion binary and die with
+// The mount decision is taken ONCE, before the run — so a claw route
+// that exists only inside a fallbacks block would otherwise get no
+// in-container iterion binary and die with
 // `exec: iterion: not found`, at the worst possible moment: the primary
 // has just exhausted its quota and the chain is advancing.
 //
@@ -3057,6 +3128,19 @@ func (e *Engine) startSandbox(ctx context.Context, runID string, repoRoot string
 		secretVars = e.resolveVars(inputs)
 		secretInputs = inputs
 	}
+	routes := e.credentialRouteView(inputs)
+	var runnerRoutes model.RouteView
+	if !routes.Overrides.Empty() {
+		// The executor has not received the run's numeric contract yet.
+		// A gate depending on PROJECT_DIR cannot be decided until the
+		// driver has chosen the container workspace. Keep it reachable.
+		values, err := ir.RunValueContract(ctx, runID)
+		if err != nil {
+			localAttachmentsCleanup()
+			return noopCleanup, err
+		}
+		runnerRoutes = model.RouteViewForDispatchUnder(ctx, values, e.workflow, routes.Overrides, routes.RunFallbacks, inputs)
+	}
 	active, sbErr := resolveAndStartSandbox(ctx, SandboxParams{
 		Workflow:                 e.workflow,
 		RunID:                    runID,
@@ -3090,7 +3174,8 @@ func (e *Engine) startSandbox(ctx context.Context, runID string, repoRoot string
 		BoardMCPHandler:          e.boardMCPHandler,
 		BoardMCPConnectors:       e.boardMCPConnectors,
 		EffectiveBackend:         e.backendResolver(),
-		Routes:                   e.credentialRouteView(inputs),
+		Routes:                   routes,
+		runnerRoutes:             runnerRoutes,
 		DetectedClawSpec:         e.detectedClawSpec(),
 		GitGateway:               e.sandboxGitGateway,
 	})

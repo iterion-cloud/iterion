@@ -4,6 +4,17 @@ Read it when you write `fallbacks:`, hit C173/C176, a node acts "dumber"
 than its native harness, or a forfait route degrades. ADR-087 + ADR-091
 are the decisions; [docs/backends.md](../../backends.md) the reference.
 
+**Route overrides.** A backend pin on `node#route` needs a model on the
+route itself, either authored or supplied by the winning override (C173).
+The save screen warns and launch refuses a missing model. The runner checks
+the expanded model on active routes. The engine repeats that check once
+workspace and bundle variables resolve, including on resume. On a sandboxed
+run, a backend pin on a node or route also gets C136 when the gate needs
+a host hook or Claw may need approval for container tools. Claw can serve
+approval for launcher-placed tools. The sandbox plans the runner mount and
+`sandbox_claw_routed_via_runner` together, retaining authored Claw routes
+and including effective fallback backends before the first call.
+
 **Cross-backend fallback (`fallbacks:`).** A node may declare ordered,
 named alternative **routes** (backend + model + credential hint) taken
 when its primary fails — the case `provider:` cannot serve: a CLI

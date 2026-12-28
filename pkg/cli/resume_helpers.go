@@ -163,7 +163,9 @@ func buildResumeExecutor(
 	// back to the .bot's own model:/backend:/reasoning_effort:, so an
 	// operator's launch-time choice would last exactly one node — and the
 	// detached studio path resumes through this same CLI.
+	var routeInputs map[string]any
 	if r != nil {
+		routeInputs = r.Inputs
 		modelOverrides = modelOverrides.MergeOver(runview.ModelOverridesFromRun(r.ModelOverrides))
 	}
 	localStore, localSealer, err := localSecretsForRun(len(wf.Secrets) > 0, storeDir, logger)
@@ -183,11 +185,12 @@ func buildResumeExecutor(
 		// A resume passes no launch vars; the run's minted grant (its forge
 		// publish bearer and endpoints) is replayed from its record, where the
 		// engine reads every other input.
-		Vars:     store.MintedLaunchVarsOfRun(r),
-		Store:    s,
-		RunID:    opts.RunID,
-		Logger:   logger,
-		StoreDir: storeDir,
+		Vars:        store.MintedLaunchVarsOfRun(r),
+		RouteInputs: routeInputs,
+		Store:       s,
+		RunID:       opts.RunID,
+		Logger:      logger,
+		StoreDir:    storeDir,
 		// The resumed engine's repository, for the fallback screen's sandbox
 		// probe — the same helper the studio's resume answers with, so one
 		// precedence serves both. WorkDir stays unset: Claw's file tools keep
