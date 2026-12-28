@@ -37,7 +37,7 @@ func TestLadderEscapes(t *testing.T) {
 		{Backend: "claw", Provider: "zai_key", Policy: true, On: []string{"usage_window"}},
 	}}
 
-	got := ladderEscapes(wf, msg, false)
+	got := ladderEscapes(wf, msg, false, ir.NewPolicyLadderReading(wf, msg.Vars))
 	// The ladder is run-level: every eligible node WITH a servable model
 	// carries the codex stage and escapes. A MODELLESS node does not: the
 	// materializer drops its stages (StageModel maps nothing modelless),
@@ -57,7 +57,7 @@ func TestLadderEscapes(t *testing.T) {
 		{Backend: "claude_code", Provider: "anthropic_key", Policy: true},
 		{Backend: "claw", Provider: "zai_key", Policy: true},
 	}}
-	if got := ladderEscapes(wf, onWire, false); len(got) != 0 {
+	if got := ladderEscapes(wf, onWire, false, ir.NewPolicyLadderReading(wf, onWire.Vars)); len(got) != 0 {
 		t.Fatalf("on-wire stages escaped %v — they spend the very wire the cap protects", got)
 	}
 }
@@ -121,11 +121,11 @@ func TestLadderEscapes_ReadTheContentBoundary(t *testing.T) {
 		"vendor": &ir.AgentNode{BaseNode: ir.BaseNode{ID: "vendor"}, LLMFields: ir.LLMFields{Backend: "claude_code", Model: "claude-opus-5-5"}},
 	}}
 	stages := queue.RunFallback{{Backend: "codex", Provider: "chatgpt_forfait", Policy: true, On: []string{"usage_window"}}}
-	open := ladderEscapes(wf, &queue.RunMessage{Fallback: stages}, false)
+	open := ladderEscapes(wf, &queue.RunMessage{Fallback: stages}, false, ir.PolicyLadderReading{})
 	if !open["gw"] || !open["vendor"] {
 		t.Fatalf("unstamped escapes = %v, want both nodes — the control", open)
 	}
-	held := ladderEscapes(wf, &queue.RunMessage{Fallback: stages, ContentBoundary: &store.RunContentBoundary{Kind: store.ContentBoundaryTeamGateway}}, false)
+	held := ladderEscapes(wf, &queue.RunMessage{Fallback: stages, ContentBoundary: &store.RunContentBoundary{Kind: store.ContentBoundaryTeamGateway}}, false, ir.PolicyLadderReading{})
 	if held["gw"] {
 		t.Fatalf("stamped escapes = %v: the gateway node takes no stage under team_gateway", held)
 	}

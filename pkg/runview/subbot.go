@@ -140,6 +140,7 @@ func (s *Service) subbotRunnerUnder(tree *subbotRoot, parentPath string, runLogg
 		// this process runs many runs through s.logger (iterion#2822).
 		runLogger = s.logger.WithOwnRedactor()
 	}
+	var rootRows SubbotRowReader
 	return func(ctx context.Context, req runtime.SubbotRequest) (result map[string]any, returnErr error) {
 		depth, _ := ctx.Value(subbotDepthKey{}).(int)
 		if depth >= maxSubbotDepth {
@@ -226,7 +227,7 @@ func (s *Service) subbotRunnerUnder(tree *subbotRoot, parentPath string, runLogg
 		// above is the root.
 		root := tree
 		if root == nil {
-			root = &subbotRoot{policy: parentRun.LLMRoutePolicy, launchRows: SubbotRootLaunchRows(parentRun, runLogger)}
+			root = &subbotRoot{policy: parentRun.LLMRoutePolicy, launchRows: rootRows.LaunchRows(parentRun, runLogger)}
 		}
 		childRows, err := FoldForSubbotChild(childWf, root.policy, root.launchRows, childBot, "", runLogger)
 		if err != nil {

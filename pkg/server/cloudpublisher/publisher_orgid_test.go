@@ -334,7 +334,7 @@ func TestCredentialPreview_AFailedOrgReadMakesTheVerdictConditional(t *testing.T
 	p.identity = &fakeTeamResolver{err: errors.New("mongo: connection reset")}
 	spec := previewSpec("team1", "owner1")
 	wf := compileTestSource(t, anthropicPinnedBot)
-	out, verdict, err := p.previewCredentials(context.Background(), spec, wf, launchPreviewProgram(spec, wf))
+	out, verdict, err := p.previewCredentials(context.Background(), spec, wf, mustLaunchPreviewProgram(t, p, spec, wf))
 	if err != nil {
 		t.Fatalf("previewCredentials: %v", err)
 	}

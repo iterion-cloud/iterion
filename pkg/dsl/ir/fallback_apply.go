@@ -73,12 +73,16 @@ func ApplyRunFallback(w *Workflow, routes []Fallback, sandboxed bool, vars map[s
 	if w == nil || len(routes) == 0 {
 		return nil
 	}
-	// The screen reads the WHOLE view, lateness included: its premise is
-	// that this process's answer IS the route (the comment above), so a
-	// name whose text consults the environment is resolved with it — where
-	// a launch-time GATE must hold the late names undecided (ADR-129 §4).
-	view, _ := launchVarsView(context.Background(), ValueContract{}, w, vars)
-	run := runBackend.withVars(view)
+	return NewPolicyLadderReading(w, vars).ApplyRunFallback(w, routes, sandboxed, nodeBackend)
+}
+
+// ApplyRunFallback screens the operator's routes on the same resolved
+// variables as the policy ladder, including process-local expansions.
+func (reading PolicyLadderReading) ApplyRunFallback(w *Workflow, routes []Fallback, sandboxed bool, nodeBackend func(LLMNode) string) []string {
+	if w == nil || len(routes) == 0 {
+		return nil
+	}
+	run := runBackend.withVars(reading.view)
 
 	var refusals []string
 	for _, n := range w.Nodes {
@@ -519,6 +523,13 @@ func NewPolicyLadderReading[V any](w *Workflow, vars map[string]V) PolicyLadderR
 	return PolicyLadderReading{view: view}
 }
 
+// PolicyLadderFromView reuses the full result of LaunchVarsViewUnder,
+// including late names. Folding it as raw inputs again would expand values
+// twice and restore defaults for variables left unresolved by the engine.
+func PolicyLadderFromView(vars map[string]any) PolicyLadderReading {
+	return PolicyLadderReading{view: vars}
+}
+
 // field resolves one routing field: template, environment, trim.
 func (r PolicyLadderReading) field(raw string) string {
 	return strings.TrimSpace(ExpandWithDefault(expandVarsRefs(raw, r.view), lookupEnv))
@@ -630,14 +641,16 @@ func ApplyPolicyLadder(w *Workflow, stages []PolicyLadderStage, sandboxed bool, 
 	if w == nil || len(stages) == 0 {
 		return nil
 	}
-	// The screen reads the WHOLE view, lateness included: its premise is
-	// that this process's answer IS the route (the comment on
-	// ApplyRunFallback), so a name whose text consults the environment is
-	// resolved with it — where a launch-time GATE must hold the late names
-	// undecided (ADR-129 §4).
-	view, _ := launchVarsView(context.Background(), ValueContract{}, w, vars)
-	run := runBackend.withVars(view)
-	reading := PolicyLadderReading{view: view}
+	return NewPolicyLadderReading(w, vars).ApplyPolicyLadder(w, stages, sandboxed, nodeRoute, nodeBackend, classes, teamGateway)
+}
+
+// ApplyPolicyLadder materializes the policy stages using this reading for
+// both the node's backend and its model and provider.
+func (reading PolicyLadderReading) ApplyPolicyLadder(w *Workflow, stages []PolicyLadderStage, sandboxed bool, nodeRoute func(LLMNode) (model, provider string), nodeBackend func(LLMNode) string, classes llmroute.ClassTable, teamGateway bool) []string {
+	if w == nil || len(stages) == 0 {
+		return nil
+	}
+	run := runBackend.withVars(reading.view)
 
 	var refusals []string
 	for _, n := range w.Nodes {

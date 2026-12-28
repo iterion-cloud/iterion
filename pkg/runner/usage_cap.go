@@ -640,7 +640,7 @@ const usageCapStoreTimeout = 5 * time.Second
 // supervise.SpecsFromWorkflow name the supervisor) and the credential-read
 // refusal in cappedRoutes (it names the credential key). Rendered by the
 // runner's own format, which is JSON (cmd/iterion/runner.go).
-func (r *Runner) usageCapPreflight(ctx context.Context, wf *ir.Workflow, msg *queue.RunMessage, logger *iterlog.Logger) error {
+func (r *Runner) usageCapPreflight(ctx context.Context, wf *ir.Workflow, msg *queue.RunMessage, logger *iterlog.Logger, prepared ...map[string]any) error {
 	if r.cfg.UsageCapSource == nil || r.cfg.UsageCaps == nil {
 		return nil
 	}
@@ -687,9 +687,20 @@ func (r *Runner) usageCapPreflight(ctx context.Context, wf *ir.Workflow, msg *qu
 	if err != nil {
 		return fmt.Errorf("runner: run %s: the value contract of the usage-cap walk: %w", msg.RunID, err)
 	}
-	launchVars, haveLaunch, err := r.launchReading(ctx, msg, values, logger)
-	if err != nil {
-		return err
+	// executeRun already has the inputs of the prepared invocation. A
+	// standalone pre-flight reads the same inputs under the pickup binding.
+	var launchVars map[string]any
+	haveLaunch := len(prepared) > 0 && prepared[0] != nil
+	if haveLaunch {
+		if err := r.checkPreflightRun(ctx, msg); err != nil {
+			return err
+		}
+		launchVars = prepared[0]
+	} else {
+		launchVars, haveLaunch, err = r.launchReading(ctx, msg, values, logger)
+		if err != nil {
+			return err
+		}
 	}
 	view := usageCapRouteView(ctx, wf, msg, values, launchVars, haveLaunch)
 	routes := model.AnthropicWireRoutes(view)
@@ -725,7 +736,10 @@ func (r *Runner) usageCapPreflight(ctx context.Context, wf *ir.Workflow, msg *qu
 	// auto run degraded to the host is read as sandboxed, the residual.
 	flooredWf, _ := runtime.ApplySandboxFloor(wf, msg.BotSourceTier, r.cfg.SandboxOverride)
 	sandboxed := runtime.WorkflowSandboxActive(flooredWf, r.cfg.SandboxOverride, r.cfg.SandboxDefault)
-	escapable := ladderEscapes(wf, msg, sandboxed)
+	var escapable map[string]bool
+	if haveLaunch {
+		escapable = ladderEscapes(wf, msg, sandboxed, ir.PolicyLadderFromView(view.Vars))
+	}
 	if len(routes) == 0 && len(sups) == 0 {
 		if logger != nil {
 			logger.Debug("runner: run %s targets no anthropic-wire route — usage cap not applied", msg.RunID)
@@ -840,7 +854,7 @@ func (r *Runner) cappedRoutes(ctx context.Context, msg *queue.RunMessage, routes
 // (usage_window — the stage's On carries it) and the chain serves the
 // open stage: the run is not stranded on the capped wire, so it must not
 // be parked for it.
-func ladderEscapes(wf *ir.Workflow, msg *queue.RunMessage, sandboxed bool) map[string]bool {
+func ladderEscapes(wf *ir.Workflow, msg *queue.RunMessage, sandboxed bool, reading ir.PolicyLadderReading) map[string]bool {
 	if wf == nil {
 		return nil
 	}
@@ -873,10 +887,6 @@ func ladderEscapes(wf *ir.Workflow, msg *queue.RunMessage, sandboxed bool) map[s
 	// refused by one of them after its park was deleted converts the
 	// durable retry into a bare failure. Delivery-1 boundary.
 	ovs := modelOverridesFromMsg(msg.ModelOverrides)
-	// The screen's own reading of each node's route, over the vars the
-	// materializing screen reads (the message's): a `{{vars.model}}` node
-	// is judged by the route the run decides, never by its template text.
-	reading := ir.NewPolicyLadderReading(wf, msg.Vars)
 	for _, st := range stages {
 		if st.Backend == delegate.BackendClaudeCode {
 			continue // the anthropic wire itself: no escape
@@ -1060,6 +1070,26 @@ func (k runCredKeys) supervisorKey(ctx context.Context, spec, hint string) (key 
 		return "", false
 	}
 	return k.spendKey(delegate.BackendClaw, spec, spend, true)
+}
+
+// checkPreflightRun keeps the identity check formerly made by the stored
+// input read. The run can be replaced under the same ID while the runner
+// prepares credentials. Do not write a park verdict on the replacement.
+func (r *Runner) checkPreflightRun(ctx context.Context, msg *queue.RunMessage) error {
+	picked, ok := pickedRunFrom(ctx)
+	if !ok || picked.Header().RunID != msg.RunID {
+		return nil
+	}
+	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageCapStoreTimeout)
+	defer cancel()
+	check, err := runReadContext(store.WithIdentity(check, msg.TenantID, msg.OwnerID), msg.RunID)
+	if err == nil {
+		_, err = store.ObserveRunDataHeader(check, r.cfg.Store, msg.RunID)
+	}
+	if err != nil {
+		return r.confirmRebirth(ctx, msg, fmt.Errorf("%w: runner: verify run %s before the usage-cap walk: %w", store.ErrRunDataIdentityChanged, msg.RunID, err))
+	}
+	return nil
 }
 
 // launchReading resolves the launch values the pre-flight's walks read —
@@ -1280,8 +1310,8 @@ func parkDecision(wf *ir.Workflow, capped map[string]usagecap.Decision, open ir.
 // The order is the point, both ways: a run parked on a ceiling never held
 // anything (stamping it would date a key that served nothing), and a run
 // that starts must not wait until it ends to say which key it is spending.
-func (r *Runner) admitAttempt(ctx context.Context, wf *ir.Workflow, msg *queue.RunMessage) error {
-	if err := r.usageCapPreflight(ctx, wf, msg, r.cfg.Logger); err != nil {
+func (r *Runner) admitAttempt(ctx context.Context, wf *ir.Workflow, msg *queue.RunMessage, prepared map[string]any) error {
+	if err := r.usageCapPreflight(ctx, wf, msg, r.cfg.Logger, prepared); err != nil {
 		return err
 	}
 	r.markCredFingerprintsUsed(ctx, msg, time.Now().UTC())
