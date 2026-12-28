@@ -5312,9 +5312,35 @@ func TestBackground_TheRestCeilingAsksForTheReportWhileAResultIsOnItsWay(t *test
 	// notification: past the ceiling iterion asks for the report rather than
 	// end on a turn written without t1's result.
 	run := runBgSession(t, ceilingThenWave(false), ceilingEnv, Task{})
-	if run.err != nil || run.resultText() != "GOT t1: PASS" || !restWrapUpAsked(run, "turns on its own") || waveWrapUpAsked(run) {
-		t.Fatalf("err = %v, text = %q, events = %+v: the rest ceiling ended on a report written before t1's result on its way",
-			run.err, run.resultText(), run.events)
+	if run.err != nil || run.resultText() != "GOT t1: PASS" {
+		t.Fatalf("err = %v, text = %q, events = %+v", run.err, run.resultText(), run.events)
+	}
+	if !restWrapUpAsked(run, "turns on its own") || waveWrapUpAsked(run) {
+		t.Errorf("expected a request at rest while t1's result was on its way, events = %+v", run.events)
+	}
+
+	// Report now, name what depended on work whose result never came —
+	// never the wave wrap-up's "still running" text; the operator is warned,
+	// and the console event says how long the wave had been waited for.
+	for _, want := range []string{"Report now with what you have", "depended on work whose result you have not seen", "will not reach you any more"} {
+		if !strings.Contains(run.stdin, want) {
+			t.Errorf("the request for the report does not say %q", want)
+		}
+	}
+	if strings.Contains(run.stdin, "still running and will be stopped") {
+		t.Errorf("the request at rest carries the wave wrap-up's text")
+	}
+	var warned bool
+	for _, w := range run.warns {
+		warned = warned || strings.Contains(w, "turns on its own") && strings.Contains(w, "asking the agent to report now")
+	}
+	if !warned {
+		t.Errorf("no warning for the request at rest: %q", run.warns)
+	}
+	for _, e := range run.events {
+		if e.Phase == BackgroundFinalizing && e.WaitedFor <= 0 {
+			t.Errorf("the finalizing event says the wave was waited for %s", e.WaitedFor)
+		}
 	}
 }
 
@@ -7202,36 +7228,6 @@ func TestBackground_ASpentWaveBudgetFiresOnlyWhileTheWaveRuns(t *testing.T) {
 			t.Fatalf("sent %q with a turn in flight: its close decides", msg)
 		}
 	})
-}
-
-func TestBackground_TheRestRequestSaysWhatItAsks(t *testing.T) {
-	// Report now, name what depended on work whose result never came —
-	// never the wave wrap-up's "still running" text; the operator is warned,
-	// and the console event says how long the wave had been waited for.
-	run := runBgSession(t, ceilingThenWave(false), ceilingEnv, Task{})
-	if run.err != nil || run.resultText() != "GOT t1: PASS" {
-		t.Fatalf("scenario broken: err = %v, text = %q", run.err, run.resultText())
-	}
-	for _, want := range []string{"Report now with what you have", "depended on work whose result you have not seen", "will not reach you any more"} {
-		if !strings.Contains(run.stdin, want) {
-			t.Errorf("the request for the report does not say %q", want)
-		}
-	}
-	if strings.Contains(run.stdin, "still running and will be stopped") {
-		t.Errorf("the request at rest carries the wave wrap-up's text")
-	}
-	var warned bool
-	for _, w := range run.warns {
-		warned = warned || strings.Contains(w, "turns on its own") && strings.Contains(w, "asking the agent to report now")
-	}
-	if !warned {
-		t.Errorf("no warning for the request at rest: %q", run.warns)
-	}
-	for _, e := range run.events {
-		if e.Phase == BackgroundFinalizing && e.WaitedFor <= 0 {
-			t.Errorf("the finalizing event says the wave was waited for %s", e.WaitedFor)
-		}
-	}
 }
 
 // heldBehindAShell: t1 and two background shells run; b1's end prompts turn
