@@ -50,6 +50,36 @@ func appendScopeMessage(t *testing.T, s store.RunStore, r *store.Run, id string)
 		t.Fatal(err)
 	}
 }
+func TestInboxRetainsBindTimeOwner(t *testing.T) {
+	t.Parallel()
+	s, r, ctx := inboxScopeFixture(t)
+	acquire := func() context.Context {
+		t.Helper()
+		cur, err := s.LoadRun(ctx, r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, ok, err := s.AcquireRunExecutionIf(ctx, r.ID, store.RunExecutionExpectation{Version: cur.CASVersion, Epoch: cur.ExecutionEpoch, Status: cur.Status, QueuedAt: cur.QueuedAt}, store.ExecutionStart)
+		if err != nil || !ok {
+			t.Fatalf("acquire: %v %v", ok, err)
+		}
+		return store.WithInboxOwner(ctx, a)
+	}
+	h := (&StoreInboxBinder{Store: s}).Bind(acquire(), r.ID)
+	appendScopeMessage(t, s, r, "carried")
+	if got, err := h.Drain(t.Context()); err != nil || len(got) != 1 {
+		t.Fatal(got, err)
+	}
+	next := acquire()
+	appendScopeMessage(t, s, r, "pending")
+	if got, err := h.Drain(next); !errors.Is(err, store.ErrRunConflict) || len(got) != 0 {
+		t.Errorf("hook borrowed successor grant: %v %v", got, err)
+	}
+	if err := h.Consume(t.Context()); !errors.Is(err, store.ErrRunConflict) {
+		t.Errorf("detached consume lost original grant: %v", err)
+	}
+}
+
 func TestInboxRetainsBindTimeIdentity(t *testing.T) {
 	t.Parallel()
 	s, r, _ := inboxScopeFixture(t)

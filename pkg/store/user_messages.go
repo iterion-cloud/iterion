@@ -70,6 +70,20 @@ type QueuedUserMessage struct {
 // when the target message ID does not exist for the given run.
 var ErrQueuedMessageNotFound = errors.New("store: queued message not found")
 
+type inboxOwnerKey struct{}
+
+// WithInboxOwner pins relay transitions to the grant held at invocation start.
+// A present but empty grant is invalid, not an unowned operation.
+func WithInboxOwner(ctx context.Context, owner RunExecutionAuthority) context.Context {
+	return context.WithValue(ctx, inboxOwnerKey{}, owner)
+}
+
+// InboxOwner returns the execution fence for a queued message transition.
+func InboxOwner(ctx context.Context) (RunExecutionAuthority, bool) {
+	a, ok := ctx.Value(inboxOwnerKey{}).(RunExecutionAuthority)
+	return a, ok
+}
+
 // ErrQueuedMessageStatusConflict is returned by
 // UpdateQueuedMessageStatus when the message's current status is not
 // in the caller's expectedFrom whitelist (e.g. cancelling an already-
@@ -193,11 +207,14 @@ func (s *FilesystemRunStore) UpdateQueuedMessageStatus(ctx context.Context, runI
 	if msgID == "" {
 		return fmt.Errorf("store: queued message ID required")
 	}
-	_, unlock, err := s.lockRunMetadataMutation(ctx, runID)
+	parent, unlock, err := s.lockRunMetadataMutation(ctx, runID)
 	if err != nil {
 		return notApplied(err)
 	}
 	defer unlock()
+	if owner, fenced := InboxOwner(ctx); fenced && !owner.Matches(parent) {
+		return notApplied(ErrRunConflict)
+	}
 	path, err := s.openRunPayloadFile(ctx, runID, "user_messages.jsonl", false)
 	if err != nil {
 		return notApplied(err)
@@ -239,31 +256,28 @@ func statusMatches(cur QueuedMessageStatus, expectedFrom []QueuedMessageStatus) 
 // error) when the file does not exist (no messages have ever been
 // queued for this run).
 func (s *FilesystemRunStore) LoadPendingQueuedMessages(ctx context.Context, runID string) ([]QueuedUserMessage, error) {
-	path, err := s.openRunPayloadFile(ctx, runID, "user_messages.jsonl", false)
-	if err != nil {
-		return nil, err
-	}
-	defer path.Close()
-	latest, err := loadLatestQueuedMessages(path)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]QueuedUserMessage, 0, len(latest))
-	for _, m := range latest {
-		if m.Status == QueuedMessageStatusQueued {
-			out = append(out, m)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].QueuedAt.Before(out[j].QueuedAt)
-	})
-	return out, nil
+	return s.readInboxRows(ctx, runID, true)
 }
 
 // ListQueuedMessages returns every message recorded for the run, in
 // FIFO order by QueuedAt, with their CURRENT (latest) status. Used
 // by the studio for initial inbox hydration alongside the snapshot.
 func (s *FilesystemRunStore) ListQueuedMessages(ctx context.Context, runID string) ([]QueuedUserMessage, error) {
+	return s.readInboxRows(ctx, runID, false)
+}
+
+func (s *FilesystemRunStore) readInboxRows(ctx context.Context, runID string, pendingOnly bool) ([]QueuedUserMessage, error) {
+	// A detached settlement must not credit a successor's delivery to this grant.
+	if owner, fenced := InboxOwner(ctx); fenced {
+		parent, unlock, err := s.lockRunMetadataMutation(ctx, runID)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		if !owner.Matches(parent) {
+			return nil, ErrRunConflict
+		}
+	}
 	path, err := s.openRunPayloadFile(ctx, runID, "user_messages.jsonl", false)
 	if err != nil {
 		return nil, err
@@ -275,6 +289,9 @@ func (s *FilesystemRunStore) ListQueuedMessages(ctx context.Context, runID strin
 	}
 	out := make([]QueuedUserMessage, 0, len(latest))
 	for _, m := range latest {
+		if pendingOnly && m.Status != QueuedMessageStatusQueued {
+			continue
+		}
 		out = append(out, m)
 	}
 	sort.Slice(out, func(i, j int) bool {
