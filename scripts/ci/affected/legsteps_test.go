@@ -292,7 +292,7 @@ func TestEachLegCoversItsStepsInputs(t *testing.T) {
 	root := repoRoot(t)
 	in := realInputs(t, root)
 	w := readWorkflow(t, root)
-	_, tracked := realScan(t, root)
+	tracked := realTrackedFiles(t, root)
 	ix := treeIndex{tracked: tracked}
 	dirs, err := packageDirs(root)
 	if err != nil {
