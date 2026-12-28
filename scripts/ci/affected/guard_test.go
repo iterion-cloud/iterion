@@ -1,7 +1,7 @@
 package main
 
 import (
-	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -38,8 +38,20 @@ func realInputs(t *testing.T, root string) *inputs {
 	return in
 }
 
-func realScan(t *testing.T, root string) ([]evidence, []string) {
+func realTrackedFiles(t *testing.T, root string) []string {
 	t.Helper()
+	tracked, err := trackedFiles(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tracked
+}
+
+// TestEveryOutOfDirectoryReadIsDeclared is the guard: every read the static
+// scan finds outside a package's directory is covered by inputs.yaml.
+func TestEveryOutOfDirectoryReadIsDeclared(t *testing.T) {
+	root := repoRoot(t)
+	in := realInputs(t, root)
 	module, err := readModulePath(root)
 	if err != nil {
 		t.Fatal(err)
@@ -48,60 +60,37 @@ func realScan(t *testing.T, root string) ([]evidence, []string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tracked, err := trackedFiles(context.Background(), root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ev, tracked
-}
+	tracked := realTrackedFiles(t, root)
 
-// TestEveryOutOfDirectoryReadIsDeclared is the guard: every read the static
-// scan finds outside a package's directory is covered by inputs.yaml.
-func TestEveryOutOfDirectoryReadIsDeclared(t *testing.T) {
-	root := repoRoot(t)
-	in := realInputs(t, root)
-	ev, tracked := realScan(t, root)
-	if len(ev) < 100 {
-		t.Fatalf("the scan found %d reads; the tree holds hundreds — is it still looking?", len(ev))
-	}
-	for _, u := range undeclared(in, tracked, ev) {
-		t.Errorf("undeclared read: %s", u)
-	}
-	if t.Failed() {
-		t.Log("declare each read under `packages:` in " + inputsFile + " (`go run ./scripts/ci/affected -scan` lists them)")
-	}
-}
+	t.Run("declared", func(t *testing.T) {
+		if len(ev) < 100 {
+			t.Fatalf("the scan found %d reads; the tree holds hundreds — is it still looking?", len(ev))
+		}
+		for _, u := range undeclared(in, tracked, ev) {
+			t.Errorf("undeclared read: %s", u)
+		}
+		if t.Failed() {
+			t.Log("declare each read under `packages:` in " + inputsFile + " (`go run ./scripts/ci/affected -scan` lists them)")
+		}
+	})
 
-// TestTheGuardRefusesEachRemovedDeclaration proves the guard can go red: with
-// any one of these real declarations removed, the scan of the real tree
-// reports the package. A declaration the scan does not need would pass
-// here; these are the sweepers whose loss would hide the most.
-func TestTheGuardRefusesEachRemovedDeclaration(t *testing.T) {
-	root := repoRoot(t)
-	in := realInputs(t, root)
-	ev, tracked := realScan(t, root)
+	// Only the declarations change. Check each removal against the same
+	// complete scan and tracked files as the intact declarations.
 	for _, dir := range []string{"internal/mdcode", "internal/ciguard", "pkg/repomap", "pkg/git", "bots", "pkg/server", "internal/tenantguard", "pkg/sandbox/execenv/protocol"} {
-		if _, ok := in.Packages[dir]; !ok {
-			t.Errorf("%s has no declaration to remove", dir)
-			continue
-		}
-		cut := *in
-		cut.Packages = map[string]readDecl{}
-		for k, v := range in.Packages {
-			if k != dir {
-				cut.Packages[k] = v
+		t.Run("removed/"+dir, func(t *testing.T) {
+			if _, ok := in.Packages[dir]; !ok {
+				t.Fatalf("%s has no declaration to remove", dir)
 			}
-		}
-		named := false
-		for _, u := range undeclared(&cut, tracked, ev) {
-			if strings.HasPrefix(u, dir+": ") {
-				named = true
-				break
+			cut := *in
+			cut.Packages = maps.Clone(in.Packages)
+			delete(cut.Packages, dir)
+			for _, u := range undeclared(&cut, tracked, ev) {
+				if strings.HasPrefix(u, dir+": ") {
+					return
+				}
 			}
-		}
-		if !named {
 			t.Errorf("removing the declaration of %s left the guard green", dir)
-		}
+		})
 	}
 }
 
