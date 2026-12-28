@@ -3,6 +3,154 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.65.0](https://github.com/iterion-cloud/iterion/compare/v7.64.0...v7.65.0) (2026-12-28)
+
+### Features
+
+* **agora:** add the iag_ device token, which opens Agora's routes only ([#4753](https://github.com/iterion-cloud/iterion/issues/4753)) ([9f23679](https://github.com/iterion-cloud/iterion/commit/9f236796484dd66191ecb2567a4fba05ad179445)), closes [#4728](https://github.com/iterion-cloud/iterion/issues/4728), references [#4729](https://github.com/iterion-cloud/iterion/issues/4729)
+
+    <details><summary>why</summary>
+
+    One row per device in pkg/agora/devicetoken, bound to one account and one organisation. The token's hash is stored, its plaintext never is. A signed-in person approves the device in the studio with the proof a personal token asks for; the client trades the one-time code and its PKCE verifier for the token. A renewal takes a new approval and replaces the hash on the same row.
+
+    </details>
+* **agora:** the relay, a numbered log of ciphertext (ADR-194) ([#4766](https://github.com/iterion-cloud/iterion/issues/4766)) ([fac0808](https://github.com/iterion-cloud/iterion/commit/fac0808616f50337bf547285fd97dc21eb6aa4fb)), references [#4729](https://github.com/iterion-cloud/iterion/issues/4729)
+
+    <details><summary>why</summary>
+
+    pkg/agora gets the bodies of the relay's contract (#4729): the strict reader encoding/json is not, the types of every request and answer, and the refusals with their statuses. The vectors are copies of iterion-cloud/agora's, at the commit testdata/README.md names.
+
+    </details>
+* **migrate:** the exact-births census reads the bucket too, refusing the incarnation and format-2 objects a drained store still holds (Exact P15, Refs [#4739](https://github.com/iterion-cloud/iterion/issues/4739)) ([#4776](https://github.com/iterion-cloud/iterion/issues/4776)) ([6b50343](https://github.com/iterion-cloud/iterion/commit/6b50343be9fb265fe4de01e5453e0ec8641622b3))
+
+    <details><summary>why</summary>
+
+    On a cloud store the exact-births census read the database and the queue, never the object-storage bucket: a drained Mongo store whose bucket still held objects under run-data-v1/ or a format-2 root passed the census and the apply, and the flip made births Exact over that state. Reproduced at origin/main 99a9c1b76 with the real S3 client's own writers (one object per root): census censused, apply applied.
+
+    </details>
+* **migrate:** the exact-births step, its D6 census of a drained store and its read-only queue drain reader (Exact P15, [#3967](https://github.com/iterion-cloud/iterion/issues/3967)) ([#4752](https://github.com/iterion-cloud/iterion/issues/4752)) ([a4cb0a5](https://github.com/iterion-cloud/iterion/commit/a4cb0a51fb40b5ef71a7c6a1189d6fddf99b44b5)), closes [#4739](https://github.com/iterion-cloud/iterion/issues/4739), references [#3540](https://github.com/iterion-cloud/iterion/issues/3540)
+
+    <details><summary>why</summary>
+
+    The exact-births census (ADR-181 D6) needs a drained queue: no message on ITERION_RUNS, on any ITERION_RUNS_POOL_<pool>, nor on a dead-letter stream. natsq.DrainReader dials with no reconnect, lists the broker's streams once and keeps the run and dead-letter ones with their message count and last sequence; a configured shared stream the listing did not hold is asked for by name before it is reported absent. It creates no stream, consumer or bucket and joins no presence.
+
+    </details>
+
+### Bug Fixes
+
+* **acp:** acknowledge the operator messages a paused claw node already carried (P12) ([#4757](https://github.com/iterion-cloud/iterion/issues/4757)) ([58d604a](https://github.com/iterion-cloud/iterion/commit/58d604ae3cc40e81270b6a4b56f54b3591ffb841)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    A claw node that pauses on a question (human or async) exits its tool loop through the tool-error path, which returned without acknowledging the inbox. The model call that returned the pausing tool call had carried the drained operator message and completed, but the row stayed `delivered`. The resumed attempt binds a fresh inbox hook that holds no IDs, so the row stayed `delivered` after the run finished, and the Studio inbox showed a message the model had read as never consumed.
+
+    </details>
+* **cloudpublisher,store:** a keyed launch's rollback ends only its own attempt, and a failed completion keeps its run's credential slots (Refs [#4441](https://github.com/iterion-cloud/iterion/issues/4441)) ([#4771](https://github.com/iterion-cloud/iterion/issues/4771)) ([29eba7c](https://github.com/iterion-cloud/iterion/commit/29eba7c885110e9eb8d3e6262703af1bb614a74b)), references [#4765](https://github.com/iterion-cloud/iterion/issues/4765)
+
+    <details><summary>why</summary>
+
+    The next submission of a key completes the run its first attempt persisted and never handed on, as a new attempt (SubmitLaunch with a prior run). Two defects sat in the launch's deferred rollback.
+
+    </details>
+* **docsguard:** a row an HTML block holds is named — the reading carries the block's type on its line (Refs [#4774](https://github.com/iterion-cloud/iterion/issues/4774)) ([#4779](https://github.com/iterion-cloud/iterion/issues/4779)) ([4b50baa](https://github.com/iterion-cloud/iterion/commit/4b50baaefd05230d8330d8ab34579af3c24d7b9e)), references [#4690](https://github.com/iterion-cloud/iterion/issues/4690)
+
+    <details><summary>why</summary>
+
+    mdcode.LineBlock carries HTML now, the type of the block the line is in, the spec's one to seven, zero where the line is none's: set where the kind is. The rule names, in a block of the sixth or seventh type — those a blank line ends —, the first line of each run of pipe-led lines of two cells or more: "rows stand inside an HTML block — GitHub renders these N lines as the block's text, not as a table: a blank line ends the block, write one before the table"; a line alone, "a row stands". The…
+
+    </details>
+* **golden-master:** the oracle prints the report its schema declares from every path — one seed, and no object literal handed to a print (Refs [#4658](https://github.com/iterion-cloud/iterion/issues/4658)) ([#4770](https://github.com/iterion-cloud/iterion/issues/4770)) ([58733c9](https://github.com/iterion-cloud/iterion/commit/58733c966730c4f2082e360a533de7ad14e8b79c))
+
+    <details><summary>why</summary>
+
+    oracle_run declares `output: mutation_report` — twenty-two fields, each required — and the oracle program it carries answered from seven places with another object: its `extensions` mode printed `{"pending"}`, two `extend-verify` refusals `{"error"}`, the refusal taken when GM_CONFIG names no file `{"mode", "log_tail"}` — twenty-one of the twenty-two fields absent —, and the selftest's bench printed `{"log_tail": "CRASH…"}` from three crash handlers. The catalogue guard read each and listed…
+
+    </details>
+* **mdcode,docsguard:** a table is read as GitHub's parser reads it — a port of cmark-gfm's block structure — and the catalogue's merged row is two rows (Refs [#4690](https://github.com/iterion-cloud/iterion/issues/4690)) ([#4759](https://github.com/iterion-cloud/iterion/issues/4759)) ([cfaf1f7](https://github.com/iterion-cloud/iterion/commit/cfaf1f76f569f43a6cf4484bc25e73c45ebc3fde)), references [#3596](https://github.com/iterion-cloud/iterion/issues/3596)
+
+    <details><summary>why</summary>
+
+    GitHub decides which lines of a page are a table's in the first phase of its parser, cmark-gfm: a row is a row when the paragraph it stands in turned into a table on the delimiter row under it, and whether that paragraph stands, ends or is continued below its container's margin is that parser's whole algorithm. From #3596 to #4690 the C307 row of docs/references/diagnostics.md sat on C357's line behind a `||`: two rows written as one, rendered by GitHub as one row of eleven cells where the…
+
+    </details>
+* **routing:** warn on near-miss bot names and unused CLI overrides ([#4778](https://github.com/iterion-cloud/iterion/issues/4778)) ([aa30a81](https://github.com/iterion-cloud/iterion/commit/aa30a81833a12c628037736ea9fbdd4b9526c0f9)), closes [#3207](https://github.com/iterion-cloud/iterion/issues/3207) [#3217](https://github.com/iterion-cloud/iterion/issues/3217)
+
+    <details><summary>why</summary>
+
+    Suggest a spelling on routing writes and launches without changing which bots a selector reaches. Honor the resolved scope, including stored forks and shadowed names. Share the server's reach warning with the root CLI run and resume, keeping inherited rows quiet and JSON intact.
+
+    </details>
+* **runtime:** a resume stop reads the spend-refusal latch, and an exact approval's failed check is written by the claim's writer (Refs [#4713](https://github.com/iterion-cloud/iterion/issues/4713)) ([#4764](https://github.com/iterion-cloud/iterion/issues/4764)) ([0fdf96c](https://github.com/iterion-cloud/iterion/commit/0fdf96ceb46e4b78e77ae03f0a71095eed7a7f15)), references [#4735](https://github.com/iterion-cloud/iterion/issues/4735)
+
+    <details><summary>why</summary>
+
+    A resumed exact approval that fails one of its own checks once its claim landed (the approval names another interaction, or the paused question carries no valid permission marker) was failed by the run's own writer, failRunWithCheckpoint. That writer never asks whether the run still holds this attempt's claim: without an execution grant it records the failure over whatever document it finds, a successor's `running` run included, and announces run_failed for it.
+
+    </details>
+* **runtime:** end a resume under the accounting carrier SPEND_REFUSED once on an unbookable checkpoint counter (Refs [#4578](https://github.com/iterion-cloud/iterion/issues/4578)) ([#4755](https://github.com/iterion-cloud/iterion/issues/4755)) ([99a9c1b](https://github.com/iterion-cloud/iterion/commit/99a9c1b766a556d3d67945779563537b110d9be9))
+
+    <details><summary>why</summary>
+
+    Under the accounting carrier (the claw executor's correction protocol), a checkpoint holding a spend counter no booking could have written — `budget_tokens_used -5000`, left by an engine that booked `_tokens: -5000` as is — failed every resume before its claim with `output correction: invalid checkpoint accounting`, and the run stayed paused_waiting_human, resume after resume. Without the carrier the restore refuses such a counter once, latched, and the next resume goes on.
+
+    </details>
+* **runtime:** omit rejected values from schema errors and render absent prompt inputs empty ([#4758](https://github.com/iterion-cloud/iterion/issues/4758)) ([c073d5b](https://github.com/iterion-cloud/iterion/commit/c073d5b0fbba34ccfcfe9be12d0b30e0bec0a2f1)), closes [#3057](https://github.com/iterion-cloud/iterion/issues/3057) [#4071](https://github.com/iterion-cloud/iterion/issues/4071)
+
+    <details><summary>why</summary>
+
+    Keep rejected values in schema retry feedback only. Render declared inputs as empty on prompt paths that did not supply them.
+
+    </details>
+* **runtime:** record launch failures and name the refused child in parent remedies ([#4762](https://github.com/iterion-cloud/iterion/issues/4762)) ([fd06109](https://github.com/iterion-cloud/iterion/commit/fd06109cb1aa4ae2ba7fb4e65353755c2c094206)), closes [#4744](https://github.com/iterion-cloud/iterion/issues/4744) [#4745](https://github.com/iterion-cloud/iterion/issues/4745)
+
+    <details><summary>why</summary>
+
+    Record live launch refusals through the setup outcome writer. Name the refusing child in its parent's remedy on launch and reattachment.
+
+    </details>
+* **runview:** check gateway hints against the model each provider step can use ([#4772](https://github.com/iterion-cloud/iterion/issues/4772)) ([907d52d](https://github.com/iterion-cloud/iterion/commit/907d52dfe21ef5563c01a055e160dcaf9518bf93)), closes [#3214](https://github.com/iterion-cloud/iterion/issues/3214) [#3218](https://github.com/iterion-cloud/iterion/issues/3218)
+
+    <details><summary>why</summary>
+
+    Check agent and judge defaults without consulting host providers. Keep the fixed prefix of a dynamic provider chain, then filter the default steps under the same allowlist as dispatch. Only warn about crossings that depend on the runner. Preserve literal node overrides and inherited fallback models and omit resolved vars from warnings.
+
+    </details>
+* **runview:** keep a SPEND_REFUSED subbot child's binding when a re-driven parent re-attaches it (Refs [#4577](https://github.com/iterion-cloud/iterion/issues/4577)) ([#4756](https://github.com/iterion-cloud/iterion/issues/4756)) ([a8be5ef](https://github.com/iterion-cloud/iterion/commit/a8be5eff1444caa125fcce89496df2dedce689f9)), references [#4746](https://github.com/iterion-cloud/iterion/issues/4746) [#4748](https://github.com/iterion-cloud/iterion/issues/4748)
+
+    <details><summary>why</summary>
+
+    ReattachSubbotChild kept a failed, failed_resumable or cancelled child's binding only for AMBIGUOUS_EFFECT. A child that ended SPEND_REFUSED was cleared and re-run fresh. So a parent re-driven between the child's refusal write and its own failure write (a pod crash, an ownership takeover), or resumed by hand, ran the refused node again in a new child. When that child returned a bookable output, the parent went on past a spend no cap saw.
+
+    </details>
+* **runview:** rewind bound subbots and report refused cancellations ([#4754](https://github.com/iterion-cloud/iterion/issues/4754)) ([cdb1b56](https://github.com/iterion-cloud/iterion/commit/cdb1b561afbcc5627dd1a27be12f6645478767d7)), closes [#4746](https://github.com/iterion-cloud/iterion/issues/4746) [#4747](https://github.com/iterion-cloud/iterion/issues/4747)
+
+    <details><summary>why</summary>
+
+    Count a subbot binding when resolving or applying a rewind. Only report an inactive cancellation when the store applied it.
+
+    </details>
+* **store,store/mongo:** the cleanup of a protocol-1 run removes every D7 domain of its birth and none of a successor's, and the Exact prune names an odd record (Exact P10 cleanup gate, Refs [#3962](https://github.com/iterion-cloud/iterion/issues/3962), Refs [#4464](https://github.com/iterion-cloud/iterion/issues/4464)) ([#4750](https://github.com/iterion-cloud/iterion/issues/4750)) ([bd1269d](https://github.com/iterion-cloud/iterion/commit/bd1269dcf8e7fe391d0b74f368ea69628d00e2cf))
+
+    <details><summary>why</summary>
+
+    ADR-181 D7 names DeleteRun as the cleanup owner of every payload domain a protocol-1 birth keeps on the filesystem store: events, logs, plans, notes, inbox, artifacts, FS run files, all under .run-data-v1/f<format>/<run>/<birth>/, outside runs/<run>/. DeleteRun, the decided delete and the prune only emptied runs/<run>/, so every byte of a deleted protocol-1 birth outlived its deletion and the reap of its tombstone.
+
+    </details>
+* **store:** acknowledge an inbox row at most once ([#4769](https://github.com/iterion-cloud/iterion/issues/4769)) ([dfbf619](https://github.com/iterion-cloud/iterion/commit/dfbf619d87f3f05f900f218fd5df1ce439982553)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    store.MarkConsumed moved a row to `consumed` unconditionally, so a second acknowledgement of the same row wrote a second transition and emitted a second user_message_consumed event. A second acknowledgement happens on a retry after a write that landed while reporting an error, and the planned runner relay re-acknowledges after a lost reply.
+
+    </details>
+* **studio:** never let an older inbox observation regress a message's status ([#4768](https://github.com/iterion-cloud/iterion/issues/4768)) ([7b6c112](https://github.com/iterion-cloud/iterion/commit/7b6c112101b7c1beab91d04aad22ad408418dfe1)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    Studio's REST hydration of the operator inbox (setQueuedMessages) folds each REST row into the live one through mergeQueuedMessage, which took the second argument's status. The live record therefore always won: a row the backend had moved to `consumed` without emitting its event kept a live `delivered` badge until the page reloaded. A consumed event can be missing when an acknowledgement's write lands while reporting an error, or when the event append fails.
+
+    </details>
+
 ## [7.64.0](https://github.com/iterion-cloud/iterion/compare/v7.63.0...v7.64.0) (2026-12-27)
 
 ### Features
