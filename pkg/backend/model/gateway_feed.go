@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
@@ -40,42 +41,35 @@ func RouteGatewayModelIDs(wf *ir.Workflow, overrides ModelOverrides) []string {
 			}
 		}
 	}
-	for _, n := range wf.Nodes {
-		if f, ok := llmFieldsOf(n); ok && f != nil {
-			nodeModel := f.Model
-			if ov := overrides.ForNode(n.NodeID(), n.NodeKind()); ov.Model != "" {
-				nodeModel = ov.Model
-			}
-			add(nodeModel)
-			if fb, hasFallbacks := n.(interface{ GetFallbacks() []ir.Fallback }); hasFallbacks {
-				for i, route := range fb.GetFallbacks() {
-					route = overrides.EffectiveFallback(n.NodeID(), i, route)
-					// A fallback with no model of its own runs the node's.
-					if strings.TrimSpace(route.Model) == "" {
-						add(nodeModel)
-						continue
-					}
-					add(route.Model)
+	view := RouteView{Workflow: wf}
+	forEachOverriddenNode(view, func(site OverrideSite) {
+		n, f := site.Node, site.Fields
+		ov := overrides.ForNode(n.NodeID(), n.NodeKind())
+		nodeModel := cmp.Or(ov.Model, f.Model)
+		add(nodeModel)
+		// A provider:model step can replace the baseline on the wire.
+		for _, step := range parseProviderChain(cmp.Or(ov.Provider, f.Provider)) {
+			add(step.Model)
+		}
+		if fb, hasFallbacks := n.(interface{ GetFallbacks() []ir.Fallback }); hasFallbacks {
+			for i, route := range fb.GetFallbacks() {
+				route = overrides.EffectiveFallback(n.NodeID(), i, route)
+				// A fallback with no model of its own runs the node's.
+				if strings.TrimSpace(route.Model) == "" {
+					add(nodeModel)
+					continue
 				}
+				add(route.Model)
 			}
 		}
+	})
+	// Human completions and rung 3 generate directly, without a node pin.
+	for _, n := range wf.Nodes {
 		if spec, human := humanLLMModelOf(n); human {
 			add(spec)
 		}
-		// Rung 3 generates directly on the authored spec; rung 4 runs the
-		// synthetic agent `<tool>__recover`, whose model a node override
-		// reaching that id replaces, as at dispatch.
-		if spec, selfRepair, agentRung := recoveryRungsOf(n); selfRepair || agentRung {
-			if selfRepair {
-				add(spec)
-			}
-			if agentRung {
-				agentSpec := spec
-				if ov := overrides.ForNode(agentRecoveryNodeID(n.NodeID()), ir.NodeAgent); ov.Model != "" {
-					agentSpec = ov.Model
-				}
-				add(agentSpec)
-			}
+		if tool, ok := n.(*ir.ToolNode); ok && tool != nil && ir.ToolRecoverySelfRepairRung(tool) {
+			add(recoverySpecOf(view, tool.Recovery.Model))
 		}
 	}
 	for _, sup := range wf.Supervisors {

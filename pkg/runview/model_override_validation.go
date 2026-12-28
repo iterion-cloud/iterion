@@ -61,8 +61,8 @@ func refuseUngatedNodeOverride(wf *ir.Workflow, overrides model.ModelOverrides, 
 	if wf == nil || overrides.Empty() {
 		return nil
 	}
-	for _, node := range wf.Nodes {
-		llm, ok := node.(ir.LLMNode)
+	for _, site := range model.OverrideSites(model.RouteView{Workflow: wf}) {
+		llm, ok := site.Node.(ir.LLMNode)
 		if !ok {
 			continue
 		}
@@ -116,11 +116,12 @@ func nodeBackendDial(nodeBackend, workflowDefault string) string {
 // per refused reason, nodes in id order.
 func routeCellCrossings(wf *ir.Workflow, overrides model.ModelOverrides, runPermission string, atDispatch bool) []routeCrossing {
 	var out []routeCrossing
-	for _, id := range overrideSiteNodeIDs(wf) {
-		llm, ok := wf.Nodes[id].(ir.LLMNode)
+	for _, site := range model.OverrideSites(model.RouteView{Workflow: wf}) {
+		llm, ok := site.Node.(ir.LLMNode)
 		if !ok {
 			continue
 		}
+		id := llm.NodeID()
 		f := llm.GetLLMFields()
 		nodeBackend := overrides.ForNode(id, llm.NodeKind()).Backend
 		dial := ""
@@ -198,8 +199,8 @@ func ScreenPolicyOverrides(path, source, bundleDir, bundleEntry string, bot llmr
 	}
 	sourced := foldSourcedOverrides(nil, pol, bot)
 	overrides := toModelOverrides(plainModelOverrideEntries(sourced))
-	for _, node := range wf.Nodes {
-		llm, ok := node.(ir.LLMNode)
+	for _, site := range model.OverrideSites(model.RouteView{Workflow: wf}) {
+		llm, ok := site.Node.(ir.LLMNode)
 		if !ok {
 			continue
 		}

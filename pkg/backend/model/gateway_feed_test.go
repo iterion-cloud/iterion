@@ -156,11 +156,35 @@ func TestRouteGatewayModelIDs_ReadsThePins(t *testing.T) {
 func TestRouteGatewayModelIDs_ACellReachesTheRecoveryAgent(t *testing.T) {
 	agent := &ir.RecoverySpec{MaxAgentAttempts: 1, Model: "openai/gpt-5.4-mini"}
 	wf := &ir.Workflow{Nodes: map[string]ir.Node{"t": recoveryToolWith("t", ir.PolicyRecover, agent)}}
+	var step ModelOverrides
+	step.SetProvider("t__recover", "openai_compatible:openai_compatible/step-pin")
+	if got := RouteGatewayModelIDs(wf, step); !slices.Equal(got, []string{"step-pin"}) {
+		t.Errorf("recovery provider step = %v, want [step-pin]", got)
+	}
 	for _, sel := range []string{"t__recover", "agent", "*"} {
 		var ov ModelOverrides
 		ov.SetModel(sel, "openai_compatible/scaleway/deepseek-v4.1-flash")
 		if got := RouteGatewayModelIDs(wf, ov); !slices.Contains(got, "scaleway/deepseek-v4.1-flash") {
 			t.Errorf("cell %q: RouteGatewayModelIDs = %v, want the gateway id the rung-4 agent sends", sel, got)
 		}
+	}
+}
+
+func TestRouteGatewayModelIDs_RecoveryAgentUsesDispatchDefault(t *testing.T) {
+	t.Setenv("ITERION_VERIFIED_ACTION_MODEL", "openai_compatible/recovery-model")
+	tool := registryRecipeTool("t", &ir.RecoverySpec{MaxAgentAttempts: 1})
+	wf := &ir.Workflow{Nodes: map[string]ir.Node{"t": tool}}
+	if got := RouteGatewayModelIDs(wf, ModelOverrides{}); !slices.Equal(got, []string{"recovery-model"}) {
+		t.Fatalf("default recovery route = %v, want [recovery-model]", got)
+	}
+	// Once both rungs are enabled, only the agent follows the pin.
+	tool.Command = "make build"
+	tool.Recovery.MaxRepairAttempts = 1
+	var ov ModelOverrides
+	ov.SetModel("t__recover", "openai_compatible/agent-pin")
+	got := RouteGatewayModelIDs(wf, ov)
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"agent-pin", "recovery-model"}) {
+		t.Fatalf("both recovery rungs = %v, want [agent-pin recovery-model]", got)
 	}
 }

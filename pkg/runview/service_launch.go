@@ -657,15 +657,9 @@ func foldAndScreen(wf *ir.Workflow, spec *LaunchSpec, runBackend string) ([]stri
 	spec.LaunchModelOverrides = slices.Clone(spec.ModelOverrides)
 	sourced := foldSourcedOverrides(spec.ModelOverrides, spec.LLMRoutePolicy, bot)
 	spec.ModelOverrides = plainModelOverrideEntries(sourced)
-	// A finding a slot dial decides at the runner warns; the first decided
-	// one refuses.
-	var warnings []string
-	for _, f := range composedPairFindings(wf, sourced, runBackend, bot, spec) {
-		if f.undecided {
-			warnings = append(warnings, "the launch's override cells "+f.sentence())
-			continue
-		}
-		return nil, fmt.Errorf("runview: model overrides for %s: %w", f.subject(), f.err)
+	warnings, err := screenComposedPairs(composedPairFindings(wf, sourced, runBackend, bot, spec))
+	if err != nil {
+		return nil, err
 	}
 	if spec.RefuseUndecidedRoutingFields {
 		if err := refuseUndecidedRoutingFields(wf, spec); err != nil {

@@ -7,10 +7,8 @@ import (
 )
 
 // recoveryRungsOf answers for a tool node's Verified Action recovery ladder
-// (ADR-044) which rungs dispatch can spend, and on what spec. spec is the
-// authored `recovery.model`, RAW: the caller's view resolves it like every
-// other routing field (the run's vars by provenance, a late name kept as
-// written).
+// (ADR-044) which rungs dispatch can spend, and on what spec. The view
+// resolves the model once for both rungs, keeping late names as written.
 //
 // The two rungs spend the SAME spec differently, and the callers read each
 // the way dispatch runs it:
@@ -18,7 +16,7 @@ import (
 //   - rung 3 (selfRepair) is a DIRECT generation on the spec
 //     (registry.ResolveWithContext): no backend, no default_backend, no
 //     override cell — the class humanLLMModelOf answers for a human node;
-//   - rung 4 (agentRung) builds a SYNTHETIC agent node — id
+//   - rung 4 (agent) builds a SYNTHETIC agent node — id
 //     `<tool>__recover`, the resolved spec its whole model — and runs the
 //     full agent path on it, so a launch override whose selector reaches
 //     that id (a kind word, a glob) applies exactly as at dispatch.
@@ -31,17 +29,21 @@ import (
 // instead, the walks priced a rung dispatch never runs: a registry recipe
 // (a bare `command:`) has no command for rung 3 to correct, so a launch was
 // refused by name for a provider nothing could spend.
-func recoveryRungsOf(n ir.Node) (spec string, selfRepair, agentRung bool) {
+func recoveryRungsOf(v RouteView, n ir.Node) (spec string, selfRepair bool, agent *ir.AgentNode) {
 	t, ok := n.(*ir.ToolNode)
-	if !ok {
-		return "", false, false
+	if !ok || t == nil {
+		return "", false, nil
 	}
 	selfRepair = ir.ToolRecoverySelfRepairRung(t)
-	agentRung = ir.ToolRecoveryAgentRung(t)
+	agentRung := ir.ToolRecoveryAgentRung(t)
 	if !selfRepair && !agentRung {
-		return "", false, false
+		return "", false, nil
 	}
-	return t.Recovery.Model, selfRepair, agentRung
+	spec = recoverySpecOf(v, t.Recovery.Model)
+	if agentRung {
+		agent = recoveryAgentNode(t, spec)
+	}
+	return spec, selfRepair, agent
 }
 
 // recoveryModelFallback is the recovery ladder's default arm, shared by
@@ -92,10 +94,10 @@ func agentRecoveryNodeID(toolID string) string { return toolID + agentRecoveryID
 // (agentRecovery): same id, same single-field route, same tool set. The
 // walks resolve overrides and the backend against it, so a launch-time
 // routing cell sees the rung exactly where dispatch does.
-func recoveryAgentNode(toolID, spec string, agentTools []string) *ir.AgentNode {
+func recoveryAgentNode(tool *ir.ToolNode, spec string) *ir.AgentNode {
 	return &ir.AgentNode{
-		BaseNode:  ir.BaseNode{ID: agentRecoveryNodeID(toolID)},
+		BaseNode:  ir.BaseNode{ID: agentRecoveryNodeID(tool.ID)},
 		LLMFields: ir.LLMFields{Model: spec},
-		Tools:     agentTools,
+		Tools:     tool.Recovery.AgentTools,
 	}
 }

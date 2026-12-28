@@ -1,8 +1,9 @@
 package runview
 
 import (
+	"context"
 	"fmt"
-	"sort"
+	"slices"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
@@ -65,9 +66,68 @@ func composedPairFindings(wf *ir.Workflow, folded []sourcedOverrideEntry, runBac
 		return nil
 	}
 	overrides := toModelOverrides(plainModelOverrideEntries(folded))
+	view := model.RouteViewForLaunch(wf, overrides, nil, spec.Vars, spec.TrustedVarNames)
+	return composedPairFindingsForView(compositionView{RouteView: view}, folded, runBackend, bot, allowlist)
+}
+
+// ScreenCLIOverrides judges a CLI launch or resume as the executor reads it.
+// MergeOver preserves flag precedence even over more specific recorded rows.
+// The flat list is for diagnostics only: folding it back would lose those ranks.
+func ScreenCLIOverrides(ctx context.Context, runID string, wf *ir.Workflow, botID string, vars map[string]any, flags model.ModelOverrides, recorded []store.RunModelOverride) ([]string, error) {
+	if wf == nil || (flags.Empty() && len(recorded) == 0) {
+		return nil, nil
+	}
+	values, err := ir.RunValueContract(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	overrides := flags.MergeOver(ModelOverridesFromRun(recorded))
+	view := model.RouteViewForDispatchUnder(ctx, values, wf, overrides, nil, vars)
+	var sources []sourcedOverrideEntry
+	for _, row := range ModelOverrideEntriesFromRun(recorded) {
+		sources = append(sources, sourcedOverrideEntry{ModelOverrideEntry: row, origin: "the run's recorded override row"})
+	}
+	for _, row := range flags.Rows() {
+		sources = append(sources, sourcedOverrideEntry{
+			ModelOverrideEntry: ModelOverrideEntry{Selector: row.Selector, Backend: row.Backend, Provider: row.Provider, Model: row.Model, Effort: row.Effort},
+			origin:             originFlag,
+		})
+	}
+	return screenComposedPairs(composedPairFindingsForView(compositionView{RouteView: view, finalInputs: true}, sources, "", llmroute.BotIdentity{ID: botID}, gatewayAllowlist{}))
+}
+
+// A finding a slot dial decides at the runner warns; the first decided
+// one refuses, on every launch surface.
+func screenComposedPairs(findings []composedPairFinding) ([]string, error) {
+	var warnings []string
+	for _, f := range findings {
+		if f.undecided {
+			warnings = append(warnings, "the launch's override cells "+f.sentence())
+			continue
+		}
+		return nil, fmt.Errorf("runview: model overrides for %s: %w", f.subject(), f.err)
+	}
+	return warnings, nil
+}
+
+// The server fold precedes presets and topology injection. The CLI has
+// already applied both, or is replaying a run's inputs.
+type compositionView struct {
+	model.RouteView
+	finalInputs bool
+}
+
+func composedPairFindingsForView(view compositionView, folded []sourcedOverrideEntry, runBackend string, bot llmroute.BotIdentity, allowlist gatewayAllowlist) []composedPairFinding {
+	// Keep recovery.model templates as written, like authored node fields.
+	// gatewaySite.judge alone resolves vars so input values stay out of errors.
+	sites := model.OverrideSites(model.RouteView{Workflow: view.Workflow})
+	overrides := view.Overrides
+	vars := view.DecidedVars()
 	var findings []composedPairFinding
-	for _, id := range overrideSiteNodeIDs(wf) {
-		res, src := overrides.ForNodeFieldSources(id, wf.Nodes[id].NodeKind())
+	for _, site := range sites {
+		node := site.Node
+		id := node.NodeID()
+		res, src := overrides.ForNodeFieldSources(id, node.NodeKind())
 		if res.Backend != "" && res.Provider != "" {
 			err := llmroute.ValidateComposedPair(
 				res.Backend,
@@ -76,36 +136,20 @@ func composedPairFindings(wf *ir.Workflow, folded []sourcedOverrideEntry, runBac
 				foldedEntryOrigin(folded, src.Provider, res.Provider, llmroute.OverrideFieldProvider),
 			)
 			if err != nil {
-				findings = append(findings, composedPairFinding{kind: wf.Nodes[id].NodeKind(), id: id, err: err})
+				findings = append(findings, composedPairFinding{kind: node.NodeKind(), id: id, err: err})
 			}
 		}
-		findings = append(findings, routePairFindings(wf.Nodes[id], overrides, res.Backend, src.Backend, folded)...)
-	}
-	view := model.RouteViewForLaunch(wf, overrides, nil, spec.Vars, spec.TrustedVarNames)
-	return append(findings, gatewayCrossingFindings(view, folded, runBackend, bot, allowlist)...)
-}
-
-// overrideSiteNodeIDs is, sorted, every node whose LLM call a launch
-// override re-pins: the LLM nodes and the llm-mode routers. An llm-mode
-// router composes the same pair the executor spends — the resolve reads
-// ForNode before the router case — but *ir.RouterNode satisfies no
-// LLMNode, so it is listed here or a split pin stays live for it (#2637).
-// A deterministic router spends nothing, so its overrides stay unjudged.
-// The launch's composed checks — the pair, the gateway crossing, the
-// route crossing screen — walk this one list.
-func overrideSiteNodeIDs(wf *ir.Workflow) []string {
-	ids := make([]string, 0, len(wf.Nodes))
-	for id, node := range wf.Nodes {
-		if _, ok := node.(ir.LLMNode); ok {
-			ids = append(ids, id)
-			continue
+		// Presets and topology can still enable any authored pair in the
+		// server fold. Only a final input set can exempt an inactive pair.
+		var routes []authoredRoute
+		if view.finalInputs {
+			routes = view.activeRoutes(node, vars)
+		} else {
+			routes = authoredRoutes(node, overrides)
 		}
-		if r, ok := node.(*ir.RouterNode); ok && r.RouterMode == ir.RouterLLM {
-			ids = append(ids, id)
-		}
+		findings = append(findings, routePairFindings(node, routes, res.Backend, src.Backend, folded)...)
 	}
-	sort.Strings(ids)
-	return ids
+	return append(findings, gatewayCrossingFindings(view, sites, folded, runBackend, bot, allowlist)...)
 }
 
 // authoredRoute is one of a node's authored `fallbacks:` routes as a
@@ -143,14 +187,22 @@ func authoredRoutes(node ir.Node, overrides model.ModelOverrides) []authoredRout
 	return out
 }
 
+// activeRoutes excludes routes the current reading will not dispatch.
+func (v compositionView) activeRoutes(node ir.Node, vars map[string]any) []authoredRoute {
+	routes := authoredRoutes(node, v.Overrides)
+	return slices.DeleteFunc(routes, func(r authoredRoute) bool {
+		return r.authored.Action == ir.FallbackActionSkip || !model.FallbackWhenActive(vars, v.Values, node.NodeID(), r.effective, nil)
+	})
+}
+
 // routePairFindings is the composed-pair check on a node's authored
 // `fallbacks:` routes: a route-scoped cell's provider beside the backend
 // the route runs on when an override decided it — the route cell's own,
 // else, for a route that names no backend of its own, the node's
 // overridden backend (nodeBackend, written by nodeBackendSrc's rule).
-func routePairFindings(node ir.Node, overrides model.ModelOverrides, nodeBackend string, nodeBackendSrc model.FieldSource, folded []sourcedOverrideEntry) []composedPairFinding {
+func routePairFindings(node ir.Node, routes []authoredRoute, nodeBackend string, nodeBackendSrc model.FieldSource, folded []sourcedOverrideEntry) []composedPairFinding {
 	var out []composedPairFinding
-	for _, r := range authoredRoutes(node, overrides) {
+	for _, r := range routes {
 		if r.pin.Provider == "" {
 			continue
 		}

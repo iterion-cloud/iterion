@@ -1,10 +1,13 @@
 package model
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // registryRecipeTool is recoveryToolWith's registry twin: the same Verified
@@ -23,6 +26,52 @@ func recoveryToolWith(id, policy string, rec *ir.RecoverySpec) *ir.ToolNode {
 		Postcondition: "test -f build.ok",
 		Policy:        policy,
 		Recovery:      rec,
+	}
+}
+
+// Rung 4 dispatches with the recovery tools and the workflow's permission,
+// even when the tool itself overrides that permission.
+func TestCallSites_RecoveryAgentCarriesItsDispatchTools(t *testing.T) {
+	tool := registryRecipeTool("build", &ir.RecoverySpec{
+		MaxAgentAttempts: 1, Model: "openai/gpt-5.4-mini", AgentTools: []string{"read_file"},
+	})
+	tool.Permission = "off"
+	wf := &ir.Workflow{Permission: "ask", Nodes: map[string]ir.Node{"build": tool}}
+	sites := CallSites(RouteView{Workflow: wf}, nil)
+	if len(sites) != 1 || sites[0].Kind != SiteAgentRecovery {
+		t.Fatalf("want exactly one agent recovery site, got %v", sites)
+	}
+	agent, ok := sites[0].Node.(*ir.AgentNode)
+	if !ok || !slicesEqual(agent.Tools, tool.Recovery.AgentTools) || agent.Permission != "" {
+		t.Fatalf("want recovery tools and inherited permission, got %v", sites[0].Node)
+	}
+}
+
+func TestRecoveryFundingFollowsAgentOverride(t *testing.T) {
+	clearAnthropicFunding(t)
+	t.Setenv("ITERION_VERIFIED_ACTION_MODEL", "")
+	t.Setenv("OPENAI_COMPATIBLE_BASE_URL", "")
+	t.Setenv("OPENAI_COMPATIBLE_API_KEY", "")
+	tool := registryRecipeTool("build", &ir.RecoverySpec{MaxAgentAttempts: 1})
+	wf := &ir.Workflow{DefaultBackend: "claw", Nodes: map[string]ir.Node{"build": tool}}
+	rec := &recoveryRungBackend{}
+	reg := delegate.NewRegistry()
+	reg.Register(delegate.BackendClaw, rec)
+	dispatch := func(ov ModelOverrides) error {
+		exec := NewClawExecutor(NewRegistry(), wf, WithLogger(iterlog.Nop()), WithWorkDir(t.TempDir()), WithBackendRegistry(reg), WithModelOverrides(ov))
+		return exec.agentRecovery(t.Context(), tool, nil, "recipe")
+	}
+	var pin ModelOverrides
+	pin.SetModel("build__recover", "openai/gpt-5.4-mini")
+	if err := dispatch(pin); err != nil || rec.calls != 1 || rec.task.Model != "openai/gpt-5.4-mini" {
+		t.Fatalf("pinned agent should reach the backend on its own model: calls=%d, err=%v", rec.calls, err)
+	}
+	// A provider step replaces the baseline too. With no gateway configured,
+	// the refusal must come from the gateway and precede the backend call.
+	var step ModelOverrides
+	step.SetProvider("agent", "openai_compatible:openai_compatible/mock")
+	if err := dispatch(step); err == nil || !strings.Contains(err.Error(), "no gateway in the environment") || rec.calls != 1 {
+		t.Fatalf("expected the gateway's own refusal, got %v", err)
 	}
 }
 

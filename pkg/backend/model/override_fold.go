@@ -284,13 +284,12 @@ func EffectiveProviders(v RouteView, known map[string]bool) ProviderResolution {
 				acc.resolveDirect(v.field(mdl), "")
 				continue
 			}
-			if spec, selfRepair, agentRung := recoveryRungsOf(n); selfRepair || agentRung {
+			if spec, selfRepair, syn := recoveryRungsOf(v, n); selfRepair || syn != nil {
 				// A Verified Action's recovery ladder (#2783): the rungs
 				// spend the recovery model — resolved like dispatch's
 				// recoveryModel, default included — and each is read the
 				// way dispatch runs it.
 				seenAnyLLM = true
-				spec = recoverySpecOf(v, spec)
 				if selfRepair {
 					// Rung 3 is a DIRECT generation on the spec (the
 					// registry, rung 3 never consults ForNode): the human
@@ -299,13 +298,12 @@ func EffectiveProviders(v RouteView, known map[string]bool) ProviderResolution {
 					acc.site = n.NodeID() + "#self_repair"
 					acc.resolveDirect(spec, "")
 				}
-				if agentRung {
+				if syn != nil {
 					// Rung 4 dispatches a synthetic agent node — read it
 					// through the SAME shape dispatch builds, so the
 					// executor's whole precedence (a kind or glob override
 					// reaching `<tool>__recover`, the workflow's default
 					// backend) applies exactly as at dispatch.
-					syn := recoveryAgentNode(n.NodeID(), spec, nil)
 					ov := v.Overrides.ForNode(syn.NodeID(), syn.NodeKind())
 					b, fromEnv := resolveRouteBackend(v.field(ov.Backend), "", v.field(wf.DefaultBackend))
 					if fromEnv {

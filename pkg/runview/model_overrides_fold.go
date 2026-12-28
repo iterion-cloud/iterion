@@ -75,6 +75,7 @@ const (
 	originPolicy overrideOrigin = "the routing policy's override cell"
 	// originLaunch marks a row the launch body itself carried.
 	originLaunch overrideOrigin = "the launch's own override row"
+	originFlag   overrideOrigin = "CLI flag"
 )
 
 // sourcedOverrideEntry is one folded entry beside the record that wrote
@@ -99,6 +100,9 @@ type sourcedOverrideEntry struct {
 // launch row by its selector; a policy cell by the selector its level
 // wrote and that level (levelName), when the snapshot records it.
 func (e sourcedOverrideEntry) describe(field string) string {
+	if e.origin == originFlag {
+		return fmt.Sprintf("the --%s flag on %q", field, e.Selector)
+	}
 	if e.origin != originPolicy || e.written == "" {
 		return fmt.Sprintf("%s %q", e.origin, e.Selector)
 	}

@@ -196,8 +196,15 @@ Launch-time graph overrides:
 
 `run` and `resume` warn once per selector when a `--model`, `--backend` or `--effort-for` flag
 matches no node, fallback route or supervisor in the root workflow. A sub-bot may still use the
-override. Children do not repeat the warning. A resume checks only flags supplied on that attempt.
+override. Children do not repeat the warning. Only flags supplied on this attempt get typo warnings.
 With `--json`, these warnings go to standard error.
+
+Before a workflow starts, `run` and `resume` check how the overrides combine with each other
+and with the workflow's routes. For example, `--model work=openai_compatible/my-model`
+conflicts with `provider: anthropic` on `work`. A refusal names the selector and the flag or
+recorded override involved. On resume, a new flag wins for that field even if the recorded
+selector was more specific. A child checks inherited overrides against its own workflow.
+The `agent` selector also reaches `<tool>__recover` when the tool enables agent recovery.
 
 Access/isolation:
 
