@@ -11,6 +11,7 @@ import (
 	"testing/fstest"
 
 	"github.com/iterion-cloud/iterion/pkg/migrate"
+	"github.com/iterion-cloud/iterion/pkg/migrate/preflight"
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/exactbirths"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -120,8 +121,19 @@ func TestRunDirectoryWithoutDocumentMustBeListable(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(e.locator, store.FSRunsDir, "unreadable"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	e.writeRun(t, runDoc{id: "valid", status: store.RunStatusFinished})
 	src := e.handles.Source()
 	src.FS = unreadableRunDir{src.FS}
+	// Document-only callers can still read the other runs without
+	// listing this directory. The Exact census must inspect it.
+	var ids []string
+	err := preflight.EachRunDocument(t.Context(), src, func(d preflight.RunDocument) error {
+		ids = append(ids, d.ID)
+		return nil
+	})
+	if err != nil || !slices.Equal(ids, []string{"valid"}) {
+		t.Fatalf("document walk = %q, %v, want only valid", ids, err)
+	}
 	if _, err := (exactbirths.Step{}).Census(t.Context(), src); !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "unreadable") {
 		t.Fatalf("want the directory and its read error, got %v", err)
 	}
