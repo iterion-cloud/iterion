@@ -163,6 +163,11 @@ func refuseCapabilities(caps []string) error {
 // certificate block, and the gateway judges commands it can read.
 var errPushCert = errors.New("signed pushes (push-cert) are refused")
 
+// errNoCommand is returned for a request whose first packet is the flush.
+// Alone in the body it is git's authentication probe (isProbe); with anything
+// after it, it is a push the gateway cannot judge.
+var errNoCommand = fmt.Errorf("%w: the push names no command", errMalformedPkt)
+
 // parsePushRequest reads the command section of a receive-pack request from
 // r, up to and including its flush packet. Anything it cannot read exactly —
 // a malformed packet, a command that is not `<old> <new> <ref>`, an object id
@@ -214,7 +219,10 @@ func parsePushRequest(r io.Reader) (*pushRequest, error) {
 		req.commands = append(req.commands, cmd)
 	}
 	if len(req.commands) == 0 {
-		return nil, fmt.Errorf("%w: the push names no command", errMalformedPkt)
+		if req.shallow {
+			return nil, fmt.Errorf("%w: the push names shallow commits and no command", errMalformedPkt)
+		}
+		return nil, errNoCommand
 	}
 	req.capRefusal = refuseCapabilities(req.caps)
 	oidLen := 40
@@ -227,6 +235,21 @@ func parsePushRequest(r io.Reader) (*pushRequest, error) {
 		}
 	}
 	return req, nil
+}
+
+// isProbe reports whether the request parsePushRequest answered err for is
+// git's authentication probe, rest being what follows the part it read. A
+// push larger than http.postBuffer (1 MiB by default) cannot be replayed, so
+// git first posts a body of exactly one flush packet and sends the push only
+// once that request is accepted (probe_rpc in git's remote-curl.c). A body
+// that goes on after the flush, or that fails to be read, is no probe.
+func isProbe(err error, rest io.Reader) bool {
+	if !errors.Is(err, errNoCommand) {
+		return false
+	}
+	var next [1]byte
+	_, readErr := io.ReadFull(rest, next[:])
+	return errors.Is(readErr, io.EOF)
 }
 
 // parseCommand reads one `<old> SP <new> SP <ref>` command.

@@ -258,7 +258,9 @@ token through its environment. A subbot child pushes through its parent's
 gateway and is refused adoption when its own allowance is wider. The upstream
 waits `ITERION_GIT_GATEWAY_RESPONSE_TIMEOUT` (default `10m`) for the forge's
 answer to one request; `ITERION_GIT_GATEWAY_MAX_PACK` bounds one push (2 GiB).
-Both are the operator's: a stored bot variable may not set them.
+Both are the operator's: a stored bot variable may not set them. git probes the
+gateway before a push larger than `http.postBuffer` (1 MiB): the gateway
+answers that lone flush packet itself, and judges the push that follows.
 
 **The runner's git reads no git config file of its host.** The clone, the
 fetches, the bank, the LFS upload, the workspace checkpoint, the gateway's
