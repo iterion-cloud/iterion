@@ -26,7 +26,16 @@ workflow probe:
   check -> done
 `
 
+func TestSubbotChildScreensLegacyRowsOnly(t *testing.T) {
+	subbottest.ChildScreensLegacyRowsOnly(t, runnerSubbotWithLogger)
+}
+
 func reviewParentAdapter(t *testing.T) (store.RunStore, runtime.SubbotRunner, string) {
+	t.Helper()
+	return runnerSubbotWithLogger(t, iterlog.Nop())
+}
+
+func runnerSubbotWithLogger(t *testing.T, logger *iterlog.Logger) (store.RunStore, runtime.SubbotRunner, string) {
 	t.Helper()
 	dir := t.TempDir()
 	t.Chdir(t.TempDir())
@@ -39,7 +48,7 @@ func reviewParentAdapter(t *testing.T) (store.RunStore, runtime.SubbotRunner, st
 	}
 	r := &Runner{cfg: Config{Store: st, Logger: iterlog.Nop(), SandboxOverride: "none"}}
 	msg := &queue.RunMessage{RunID: "parent", TenantID: "synthetic-tenant", OwnerID: "synthetic-owner"}
-	run := r.subbotRunnerFor(msg, dir, dir, iterlog.Nop())
+	run := r.subbotRunnerFor(msg, dir, dir, logger)
 	return st, run, dir
 }
 

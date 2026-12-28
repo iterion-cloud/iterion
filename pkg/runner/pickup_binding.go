@@ -92,9 +92,9 @@ func detachedRunContext(src context.Context, runID string) (context.Context, err
 
 // parkedRunContext returns the base of an admission park's store calls on
 // the run env names: context.Background() carrying the binding src carries
-// for that run (withPickedRun), what a pool mismatch's pickup observed
-// (verifyPoolOrTerm), and otherwise the binding the park's own observation
-// binds (observeParkedRun). The park keeps none of src's cancellation.
+// for that run (withPickedRun) on a pool or content boundary mismatch,
+// and otherwise the binding the park observes (observeParkedRun). The park
+// keeps none of src's cancellation.
 func (r *Runner) parkedRunContext(src context.Context, env queue.Envelope, logger *iterlog.Logger) context.Context {
 	if picked, ok := pickedRunFrom(src); ok && picked.Header().RunID == env.RunID {
 		return withPickedRun(context.Background(), picked)
@@ -108,9 +108,9 @@ func (r *Runner) parkedRunContext(src context.Context, env queue.Envelope, logge
 // (withPickedRun): the park's flip and its announcements build their contexts
 // on it (detachedRunContext), so a run under the incarnation data protocol is
 // written and read on the birth observed here, and a protocol-0 run's stay
-// unbound. A schema or epoch fence parks a delivery before any pickup, so
-// nothing else observed the run; a pool mismatch parks one past its pickup,
-// and is handed the binding that pickup observed (parkedRunContext). An
+// unbound. A decode or epoch fence parks a delivery before any pickup.
+// Pool and content boundary checks at pickup pass the observed binding
+// to parkedRunContext and need no second observation. An
 // observation that fails is logged and returns context.Background(): the
 // flip is then attempted unbound, which a protocol-0 run takes and a
 // protocol-1 run's store refuses (store.ErrRunDataBindingRequired): the park

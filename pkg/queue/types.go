@@ -229,16 +229,11 @@ import (
 // AmbientLLMRefused — whose gateway routes would fall to the pod's
 // environment. Validate parks a message older than
 // ContentBoundaryProducerSchemaVersion carrying team_gateway as a version
-// mismatch, so a resume from an upgraded server recovers it; every other
-// v27–v29 message carries own_keys or no stamp, the readings the new runner
-// applies. A v27 publisher, or a v28 one built before PR-B'2, replays
-// nothing: its resume of a stamped run carries no stamp, which no rule can
-// tell from an unstamped run — the runner reads the message alone — so a
-// server rolled back below PR-B'2 drops a team_gateway run's boundary on
-// resume. Runners and pools roll FIRST, the server after: with the minimum
-// unchanged a new runner admits every trusted message the old server still
-// publishes (the v29 rule above still parks an untrusted message older than
-// v29), and an old runner never sees a v30 message.
+// mismatch. A v27 publisher, or a v28 one built before PR-B'2, can omit
+// the stamp entirely. At pickup ValidateContentBoundary checks the frozen
+// document too and parks a delivery missing its team_gateway boundary.
+// A resume from an upgraded server recovers either case. Runners and pools
+// roll FIRST, the server after. Older runners cannot see an omitted stamp.
 // v=31 (2026-11-13): the compiled IR carries `codemode:` (ADR-165), the
 // attribute that hands a node the script host's tool. NO new RunMessage
 // field — the value rides IRCompiled, which already travels — and the bump is
@@ -972,12 +967,12 @@ func checkSchemaWindow(v int) error {
 }
 
 // StaleProducerError is the version mismatch of a message whose version this
-// consumer accepts but whose publisher predates a decision the message needs
-// (ForkAuthorSubjectSchemaVersion, ContentBoundaryProducerSchemaVersion): a
-// server replica older than Want republished a run a newer one created. The
-// runner fleet is not what lags — only a resume from a server replica that
-// publishes Want or later recovers the run. ErrSchemaVersion is in its chain,
-// so it parks like every version mismatch.
+// consumer accepts but whose publisher missed a decision the message needs
+// (e.g. ForkAuthorSubjectSchemaVersion, ContentBoundaryProducerSchemaVersion).
+// A replica older than Want can republish a run a newer one created. The
+// same remedy applies if a newer publication omits the mandatory stamp.
+// A resume from a server making the decision at Want or later recovers the
+// run. ErrSchemaVersion is in its chain, so it parks like any mismatch.
 type StaleProducerError struct {
 	V    int // the message's wire version
 	Want int // the first wire version whose publisher makes every decision the message needs
@@ -1007,6 +1002,20 @@ func staleProducer(v int, rules []staleRule) error {
 		texts = append(texts, r.text)
 	}
 	return &StaleProducerError{V: v, Want: want, msg: ErrSchemaVersion.Error() + ": " + strings.Join(texts, "; and ")}
+}
+
+// ValidateContentBoundary supplements Validate at pickup, once the runner
+// knows which boundary the run froze. A pre-#2721 server can omit the stamp
+// entirely on resume. Copying it back would still leave the old bundle in
+// place. Require a fresh publication even if a newer wire version loses it.
+func (m *RunMessage) ValidateContentBoundary(frozen *store.RunContentBoundary) error {
+	if !frozen.TeamGateway() || m.ContentBoundary.TeamGateway() {
+		return nil
+	}
+	return staleProducer(m.V, []staleRule{{
+		want: ContentBoundaryProducerSchemaVersion,
+		text: fmt.Sprintf("a v%d message omits the run's frozen team_gateway content boundary", m.V),
+	}})
 }
 
 // Validate enforces the invariants a runner must rely on before

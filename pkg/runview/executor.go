@@ -542,7 +542,7 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	// (model.WithDefaultBackend below).
 	runWF := withRunDefaultBackend(spec.Workflow, spec.Backend)
 	var routeView model.RouteView
-	if !spec.ModelOverrides.Empty() {
+	if !spec.ModelOverrides.Empty() || len(spec.RunFallback) > 0 || len(spec.PolicyLadder) > 0 {
 		values, err := ir.RunValueContract(spec.Ctx, spec.RunID)
 		if err != nil {
 			return nil, err
@@ -552,6 +552,8 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 			inputs = ir.DeclaredVarsOnly(runWF, spec.Vars)
 		}
 		routeView = model.RouteViewForDispatchUnder(spec.Ctx, values, runWF, spec.ModelOverrides, nil, inputs)
+	}
+	if !spec.ModelOverrides.Empty() {
 		if err := validateOverrideView(routeView, spec.Permission); err != nil {
 			return nil, err
 		}
@@ -673,15 +675,19 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 		flooredWorkflow(spec), spec.SandboxOverride, spec.SandboxDefault,
 		runtime.EngineRepoRoot(spec.sandboxProbeRoot()), spec.SandboxDrivers)
 	overrides := spec.ModelOverrides
-	if sandboxedHere {
+	if sandboxedHere && !overrides.Empty() {
 		for _, warning := range overrideSandboxWarnings(routeView, spec.Permission, spec.PermissionAsk) {
 			spec.Logger.Warn("%s", warning)
 		}
 	}
-	fallbackRefusals := ir.ApplyRunFallback(runWF, spec.RunFallback, sandboxedHere, spec.Vars, func(n ir.LLMNode) string {
-		ov := overrides.ForNode(n.NodeID(), n.NodeKind())
-		return ov.Backend
-	})
+	// A resume message can lack the launch text. Reuse the route view
+	// with its stored inputs and numeric contract for both screens. Vars
+	// still seeds the executor and the guard separately below.
+	reading := ir.PolicyLadderFromView(routeView.Vars)
+	nodeBackend := func(n ir.LLMNode) string {
+		return overrides.ForNode(n.NodeID(), n.NodeKind()).Backend
+	}
+	fallbackRefusals := reading.ApplyRunFallback(runWF, spec.RunFallback, sandboxedHere, nodeBackend)
 	for _, refusal := range fallbackRefusals {
 		spec.Logger.Warn("run-level fallback not applied — %s", refusal)
 	}
@@ -690,13 +696,8 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	// node's own model, and the stage's On carries the resolved policy's
 	// trigger set — the chain's default set would stop the auth-typed
 	// failure the launch-time selection exists to fall through.
-	policyRefusals := ir.ApplyPolicyLadder(runWF, spec.PolicyLadder, sandboxedHere, spec.Vars, overrides.LadderRoute, func(n ir.LLMNode) string {
-		// The dispatch reads the override backend FIRST — the screen reads
-		// the same, or a cross-backend crossing crosses a session-bearing
-		// node unscreened (the review's F2).
-		ov := overrides.ForNode(n.NodeID(), n.NodeKind())
-		return ov.Backend
-	}, llmroute.ResolveClasses(spec.LLMRouteClasses), spec.ContentBoundary.TeamGateway())
+	policyRefusals := reading.ApplyPolicyLadder(runWF, spec.PolicyLadder, sandboxedHere, overrides.LadderRoute, nodeBackend,
+		llmroute.ResolveClasses(spec.LLMRouteClasses), spec.ContentBoundary.TeamGateway())
 	for _, refusal := range policyRefusals {
 		spec.Logger.Warn("policy ladder stage not applied — %s", refusal)
 	}

@@ -235,3 +235,20 @@ func TestSubbotRootLaunchRows(t *testing.T) {
 		})
 	}
 }
+
+// A launcher could use a path.Match class before slash and hash became
+// routing separators. The CLI must keep its pin, and child launch screens
+// must refuse any ambiguous row instead of proceeding without it.
+func TestSubbotRootLaunchRowsPreserveAmbiguousGlobs(t *testing.T) {
+	for _, selector := range []string{"[^/]*", "[a#]*", "[a/]*", "[a/#]*", "[\\]#a]*", " [a#]* "} {
+		const pin = "openai/gpt-6-sol"
+		root := &store.Run{ModelOverrides: []store.RunModelOverride{{Selector: selector, Model: pin}}}
+		rows := SubbotRootLaunchRows(root, iterlog.Nop())
+		if got := ModelOverridesFromRun(rows).ForNode("act", ir.NodeAgent).Model; got != pin {
+			t.Errorf("CLI lost the historical pin for %q", selector)
+		}
+		if _, err := FoldForSubbotChild(&ir.Workflow{}, nil, rows, llmroute.BotIdentity{}, "", iterlog.Nop()); err == nil {
+			t.Errorf("the child fold must refuse ambiguous %q", selector)
+		}
+	}
+}

@@ -24,7 +24,16 @@ workflow probe:
   check -> done
 `
 
+func TestSubbotChildScreensLegacyRowsOnly(t *testing.T) {
+	subbottest.ChildScreensLegacyRowsOnly(t, runviewSubbotWithLogger)
+}
+
 func reviewParentAdapter(t *testing.T) (store.RunStore, runtime.SubbotRunner, string) {
+	t.Helper()
+	return runviewSubbotWithLogger(t, iterlog.Nop())
+}
+
+func runviewSubbotWithLogger(t *testing.T, logger *iterlog.Logger) (store.RunStore, runtime.SubbotRunner, string) {
 	t.Helper()
 	dir := t.TempDir()
 	t.Chdir(t.TempDir())
@@ -40,7 +49,7 @@ func reviewParentAdapter(t *testing.T) (store.RunStore, runtime.SubbotRunner, st
 		t.Fatal(e)
 	}
 	t.Cleanup(func() { stopService(t, svc) })
-	run := svc.subbotRunnerFor(filepath.Join(dir, "parent.bot"), iterlog.Nop())
+	run := svc.subbotRunnerFor(filepath.Join(dir, "parent.bot"), logger)
 	return st, run, dir
 }
 

@@ -3435,10 +3435,8 @@ func runFallbackEntriesFromRun(entries []store.RunFallbackEntry) []model.Fallbac
 	return out
 }
 
-// launchVarsAsStrings is the screens' reading of the run document's stored
-// inputs: the texts, kept as the launch wrote them. A stored value that is
-// not a text is dropped — undecided for the screen that would resolve it —
-// the conservative half of what the run document carries.
+// launchVarsAsStrings is the text projection for launch options. The
+// routing screens read the full inputs through resumeRouteView.
 func launchVarsAsStrings(inputs map[string]any) map[string]string {
 	if len(inputs) == 0 {
 		return nil
@@ -3956,8 +3954,9 @@ func doorWantsFor(routePolicy *store.RunLLMRoutePolicy, view model.RouteView, la
 	// floor with. Advisory; the runner decides.
 	sandboxed := runtime.WorkflowSandboxActive(wf, "", "")
 	landed := map[string]bool{}
+	reading := publisherLadderReading(wf, view, launchVars)
 	for _, st := range missing {
-		_ = ir.ApplyPolicyLadder(wf, []ir.PolicyLadderStage{st}, sandboxed, launchVars, view.Overrides.LadderRoute, func(n ir.LLMNode) string {
+		_ = reading.ApplyPolicyLadder(wf, []ir.PolicyLadderStage{st}, sandboxed, view.Overrides.LadderRoute, func(n ir.LLMNode) string {
 			ov := view.Overrides.ForNode(n.NodeID(), n.NodeKind())
 			return ov.Backend
 		}, llmroute.ResolveClasses(routePolicy.ModelClasses), teamGateway)
@@ -4457,9 +4456,7 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	// (RouteViewForLaunch): declared defaults narrow the gate, launch
 	// values only where the lane pinned them (spec.TrustedVarNames), a
 	// late name leaves the route undecided (ADR-129 §4).
-	launchOverrides := buildModelOverrides(spec.ModelOverrides)
-	launchFallbacks := runFallbackEntries(spec.Fallback)
-	launchView := model.RouteViewForLaunch(wf, launchOverrides, launchFallbacks, spec.Vars, spec.TrustedVarNames)
+	launchView := launchRouteView(ctx, exact, wf, spec)
 	// The allowlist rides the view the stamp reads: a pruned rescue provider
 	// is not this run's spend, so the launch-frozen stamp names only the
 	// routes the tenant allows (ADR-129 §5). resolveAndSealCredentials
@@ -5516,10 +5513,11 @@ func (p *Publisher) SubmitResume(ctx context.Context, spec runview.ResumeSpec, w
 	// inputs late here would leave every templated routing field undecided
 	// and refuse the resume of a run the launch admitted — under a non-empty
 	// allowlist, a paused run could never be answered (ADR-129 §7's parity:
-	// fill, restore, preview and dispatch read one program one way). A
-	// stored value that is not a text is undecided for the screens
-	// (launchVarsAsStrings keeps texts only).
-	resumeView := model.RouteViewForDispatch(wf, buildModelOverridesFromRun(prior.ModelOverrides), runFallbackEntriesFromRun(prior.Fallback), prior.Inputs)
+	// fill, restore, preview and dispatch read one program one way).
+	resumeView, err := resumeRouteView(ctx, prior, wf)
+	if err != nil {
+		return err
+	}
 	secretsCtx = secrets.WithLaunchRepo(secretsCtx, prior.ProjectPath)
 	// The run's content boundary replays as the launch froze it (ADR-131
 	// §4): the bundle this resume seals carries the ambient refusal, and the

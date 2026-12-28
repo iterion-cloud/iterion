@@ -97,12 +97,9 @@ func TestBuildExecutor_PolicyLadderReadsTheNodeRouteDispatchServes(t *testing.T)
 	}
 }
 
-// The screen reads the message's vars at executor build; a resume message
-// carries none, and the engine restores the launch's vars into the executor
-// afterwards (pushExecutorVars). A launch that set `{{vars.model}}` to the
-// gateway over a vendor default is screened on the default, and the rung it
-// lands must not reach dispatch: under team_gateway the executor itself
-// drops every policy rung of a node its dispatch vars route to the gateway.
+// When the final variables differ from those available to the screen,
+// dispatch still has to hold the boundary. Simulate a later engine override
+// taking a vendor node to the gateway after the screen landed a stage.
 func TestBuildExecutor_TheBoundaryHoldsAGatewayNodeTheScreenReadAsVendor(t *testing.T) {
 	for _, row := range []struct {
 		name     string

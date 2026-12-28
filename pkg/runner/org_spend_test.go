@@ -319,7 +319,7 @@ func TestAdmitAttempt_BumpsHeldKeysOnceAdmitted(t *testing.T) {
 	if k := read(t); k.LastUsedAt != nil {
 		t.Fatal("last_used_at stamped by injectCredentials alone — a run the pre-flight parks would date a key it never spent")
 	}
-	if err := r.admitAttempt(ctx, nil, msg); err != nil {
+	if err := r.admitAttempt(ctx, nil, msg, nil); err != nil {
 		t.Fatalf("admitAttempt on an uncapped runner: %v", err)
 	}
 	if k := read(t); k.LastUsedAt == nil {
@@ -352,7 +352,7 @@ func TestAdmitAttempt_ParkedRunStampsNothing(t *testing.T) {
 	}
 	r := capRunner(capTestPolicy(), caps, &capStatusStore{})
 	r.cfg.ApiKeys = apiKeys
-	if err := r.admitAttempt(ctx, capLLMWorkflow(), msg); err == nil {
+	if err := r.admitAttempt(ctx, capLLMWorkflow(), msg, nil); err == nil {
 		t.Fatal("a capped run must be parked by the pre-flight")
 	}
 	got, err := apiKeys.Get(store.WithTenant(context.Background(), "team-a"), id)

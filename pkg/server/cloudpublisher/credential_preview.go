@@ -23,7 +23,11 @@ import (
 // calls Resolve, Acquire, a sealer, a provider probe, or a persistence method.
 // The selected slots assume materialization succeeds; unknowns stay explicit.
 func (p *Publisher) PreviewCredentials(ctx context.Context, spec runview.CredentialPreviewSpec, wf *ir.Workflow) (runview.CredentialPreview, error) {
-	out, _, err := p.previewCredentials(ctx, spec, wf, launchPreviewProgram(spec, wf))
+	prog, err := p.launchPreviewProgram(ctx, spec, wf)
+	if err != nil {
+		return runview.CredentialPreview{}, err
+	}
+	out, _, err := p.previewCredentials(ctx, spec, wf, prog)
 	return out, err
 }
 
@@ -56,10 +60,14 @@ type previewProgram struct {
 // run document, derived fresh: a preview describes a launch that has not
 // happened, so there is no frozen set to replay — it answers for the
 // program as it reads NOW.
-func launchPreviewProgram(spec runview.CredentialPreviewSpec, wf *ir.Workflow) previewProgram {
-	view := model.RouteViewForLaunch(wf, buildModelOverrides(spec.Launch.ModelOverrides), runFallbackEntries(spec.Launch.Fallback), spec.Launch.Vars, spec.Launch.TrustedVarNames)
+func (p *Publisher) launchPreviewProgram(ctx context.Context, spec runview.CredentialPreviewSpec, wf *ir.Workflow) (previewProgram, error) {
+	exact, err := p.launchBirthsExact(ctx)
+	if err != nil {
+		return previewProgram{}, err
+	}
+	view := launchRouteView(ctx, exact, wf, spec.Launch)
 	view.AllowedProviders = policyProviders(spec.LLMRoutePolicy)
-	return previewProgram{view: view, pinned: derivePinnedProviders(view)}
+	return previewProgram{view: view, pinned: derivePinnedProviders(view)}, nil
 }
 
 // previewVerdict is the live launch's unfunded refusal as the preview reads
