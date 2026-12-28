@@ -460,6 +460,23 @@ func TestTheFSCensusOfAnEmptyStoreCountsZero(t *testing.T) {
 	}
 }
 
+// The Exact step must check the type of a lock-like entry, but version 2
+// of run-references continues to count deletion leftovers by name.
+func TestRunReferencesKeepsItsLockNameRule(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, store.FSRunsDir, "deleted")
+	if err := os.MkdirAll(filepath.Join(dir, ".record.lock"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, store.FSRunDeletionMarker), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	it := itemOf(t, censusOf(t, root), "run-references")
+	if it.Breakdown["run-dirs:deleted"] != 1 || it.Breakdown["run-dirs:deleted-leftover"] != 0 {
+		t.Fatalf("run-references changed how it counts lock names: %v", it.Breakdown)
+	}
+}
+
 // A directory the run store never opened — a mistyped --store-dir — is no
 // store: the census fails, naming runs/, rather than count every item at 0.
 func TestTheFSCensusRefusesARootThatIsNotAStore(t *testing.T) {

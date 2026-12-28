@@ -1,14 +1,10 @@
 # Exact fleet barrier
 
 A fleet check: every live server and runner advertises `exact-births/1`.
-It is the `exact-births` step's barrier over the fleet registry (ADR-181
-P14), dormant: no build carries the token, and [the step](#the-exact-births-step)
-names the token but holds the registry empty
-([composition](#composition-the-census-wants-an-empty-registry)).
-The token and the birth policy:
-[exact birth policy](exact-birth-policy.md); the tagged lane:
-[the qualification lane](exact-qualification-lane.md); the runner and its
-ledger: [migration runner](../ops/migration-runner.md).
+No build does yet (ADR-181 P14). [The step](#the-exact-births-step)
+names the token and [requires an empty registry](#composition-the-census-wants-an-empty-registry).
+
+[Birth policy](exact-birth-policy.md) · [Qualification](exact-qualification-lane.md) · [Runner and ledger](../ops/migration-runner.md)
 
 ## The rule
 
@@ -137,6 +133,7 @@ every offender named):
 |---|---|---|
 | a live run the cut strands but a cancelled one (`preflight.HeldAtExactBirths`, Q6), whatever the registry says | `run.json` without the tombstone | `runs` LoadRun reads as not deleted (`preflight.MongoRunDocument`) |
 | format 2 or protocol 1, either alone, a deleted run's included | `run.json` | `runs` |
+| `run-dir` | `runs/<id>/` lacks `run.json` but holds more than marker or lock files | — |
 | incarnation run data | any entry under `.run-data-v1` | a `run_data_v1_*` document, or such a collection the census does not read by name |
 | an object under `blob.ExactRoots` | not applicable | 20 keys a root; unlistable refuses |
 | a message on a run or dead-letter stream | not applicable | `natsq.DrainReader` |
