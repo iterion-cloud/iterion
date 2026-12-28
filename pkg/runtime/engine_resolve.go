@@ -917,8 +917,8 @@ func (e *Engine) templateContext(ctx context.Context, rs *runState, sc resolveSc
 // execContext is templateContext plus the ctx run/node IDENTITY, which is
 // a key, not a value: every consumer of it addresses per-run-per-node state
 // — the compaction session store (`sessionKey(runID, session key)`, the
-// node's explicit `session_slot:` when it declares one), the operator-chat
-// inbox, the ADR-081 async-question binder. That key is unique only where
+// node's explicit `session_slot:` when it declares one), the ADR-081
+// async-question binder. That key is unique only where
 // the node's session key is reached once per run, i.e. on the trunk (and on
 // the resume/router paths, which are the trunk re-entered).
 //
@@ -928,11 +928,13 @@ func (e *Engine) templateContext(ctx context.Context, rs *runState, sc resolveSc
 // (eviction happens on success only) for the next item executing that node
 // id to have prepended, and a sibling succeeding evicts the slot a
 // concurrent retry depends on. No data race, just another item's
-// conversation. Branches therefore call templateContext alone; give them
-// the identity only once those stores key on the branch too.
+// conversation. Branches therefore call templateContext and carry only the
+// separate inbox identity; give them this session identity only once those
+// stores key on the branch too.
 func (e *Engine) execContext(ctx context.Context, rs *runState, nodeID string) context.Context {
 	ctx = model.WithRunID(ctx, rs.runID)
 	ctx = model.WithNodeID(ctx, nodeID)
+	ctx = model.WithInboxIdentity(ctx, rs.runID, nodeID)
 	ctx = model.WithRunnerHomeScope(ctx, model.RunnerHomeScopeForRun(rs.runID))
 	return e.templateContext(ctx, rs, rs.scope())
 }

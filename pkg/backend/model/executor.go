@@ -1043,18 +1043,31 @@ func (e *ClawExecutor) LifecycleHooks() *hooks.Runner {
 	return e.lifecycleHooks
 }
 
-// bindInboxDrain resolves the per-task inbox drain closure. Returns nil
-// when the executor has no binder, the run ID isn't on the context, or
-// the binder returns no hook for this run. Backends that can fire
-// hooks at tool / session boundaries (claude_code) consume this; claw
-// uses its own opts.Inbox wiring instead.
-func (e *ClawExecutor) bindInboxDrain(ctx context.Context) func() []string {
+// bindInboxDrain resolves the per-task inbox drain closure for nodeID.
+// Returns nil when the executor has no binder, the run ID isn't on the
+// context, or the binder returns no hook for this run. The hook is
+// scoped to nodeID, so a drain never releases another node's targeted
+// message. Only the backend that uses the drain reports a disagreement.
+// Backends that can fire hooks at tool / session boundaries
+// (claude_code) consume this; claw uses its own opts.Inbox wiring instead.
+func (e *ClawExecutor) bindInboxDrain(ctx context.Context, nodeID string) func() []string {
 	if e.inbox == nil {
 		return nil
 	}
 	runID := RunIDFromContext(ctx)
 	if runID == "" {
 		return nil
+	}
+	if _, err := resolveInboxBinding(ctx, runID, nodeID); err != nil {
+		// Claw builds this closure too, but reports at Execute instead.
+		var once sync.Once
+		return func() []string {
+			once.Do(func() { reportInboxUnbound(ctx, e.inbox, e.logger, err) })
+			return nil
+		}
+	}
+	if nodeID != "" {
+		ctx = WithInboxIdentity(ctx, runID, nodeID)
 	}
 	hook := e.inbox.Bind(ctx, runID)
 	if hook == nil {

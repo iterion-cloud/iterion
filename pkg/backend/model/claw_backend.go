@@ -2,6 +2,7 @@ package model
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -154,10 +155,91 @@ type StoreInboxBinder struct {
 	Publish func(store.Event)
 }
 
-// Bind returns the hook scoped to runID, or nil when the binder is
-// not configured for this run.
+type inboxBinding struct {
+	runID      string
+	activeNode string
+}
+
+// inboxScopeDisagreement names a claw execution whose run or node
+// identities disagree: the ones its task and its context carry, and the ones
+// of its dedicated inbox identity. No inbox belongs to it without a guess, so
+// nothing is bound for it. The error carries where the report of that goes:
+// the run of the execution, and the node it names first (the task's).
+type inboxScopeDisagreement struct {
+	RunID  string
+	NodeID string
+	Err    error
+}
+
+func (e *inboxScopeDisagreement) Error() string { return "operator inbox not bound: " + e.Err.Error() }
+func (e *inboxScopeDisagreement) Unwrap() error { return e.Err }
+
+// resolveInboxBinding checks every available identity before choosing the
+// run and active node. The task node is authoritative for a claw execution;
+// direct Bind callers have no task node and retain the run-scoped fallback.
+// Two identities that disagree leave no inbox to bind: the returned error is
+// an *inboxScopeDisagreement, and a caller binds nothing and reports it.
+func resolveInboxBinding(ctx context.Context, requestedRunID, taskNodeID string) (inboxBinding, error) {
+	contextRunID := RunIDFromContext(ctx)
+	contextNodeID := NodeIDFromContext(ctx)
+	identityRunID, identityNodeID, hasIdentity := InboxIdentityFrom(ctx)
+	disagree := func(format string, a, b string) (inboxBinding, error) {
+		return inboxBinding{}, &inboxScopeDisagreement{
+			RunID:  cmp.Or(contextRunID, requestedRunID, identityRunID),
+			NodeID: cmp.Or(taskNodeID, identityNodeID, contextNodeID),
+			Err:    fmt.Errorf(format, a, b),
+		}
+	}
+	if requestedRunID != "" && contextRunID != "" && requestedRunID != contextRunID {
+		return disagree("operator inbox bound run %q differs from context run %q", requestedRunID, contextRunID)
+	}
+	if hasIdentity {
+		if identityRunID == "" || identityNodeID == "" {
+			return disagree("operator inbox identity run %q node %q requires a non-empty run and node", identityRunID, identityNodeID)
+		}
+		if contextRunID != "" && identityRunID != contextRunID {
+			return disagree("operator inbox identity run %q differs from context run %q", identityRunID, contextRunID)
+		}
+		if requestedRunID != "" && identityRunID != requestedRunID {
+			return disagree("operator inbox identity run %q differs from bound run %q", identityRunID, requestedRunID)
+		}
+		if contextNodeID != "" && identityNodeID != contextNodeID {
+			return disagree("operator inbox identity node %q differs from context node %q", identityNodeID, contextNodeID)
+		}
+	}
+	if taskNodeID != "" {
+		if contextNodeID != "" && contextNodeID != taskNodeID {
+			return disagree("operator inbox context node %q differs from task node %q", contextNodeID, taskNodeID)
+		}
+		if hasIdentity && identityNodeID != taskNodeID {
+			return disagree("operator inbox identity node %q differs from task node %q", identityNodeID, taskNodeID)
+		}
+	}
+	scope := inboxBinding{runID: requestedRunID, activeNode: contextNodeID}
+	if contextRunID != "" {
+		scope.runID = contextRunID
+	}
+	if hasIdentity {
+		scope.runID = identityRunID
+		scope.activeNode = identityNodeID
+	}
+	if taskNodeID != "" {
+		scope.activeNode = taskNodeID
+	}
+	return scope, nil
+}
+
+// Bind returns the hook scoped to runID. It returns nil when the binder is
+// not configured for this run, and when the context's identities disagree
+// (resolveInboxBinding): nothing is then bound, so the execution runs without
+// an inbox and reads no row, and one inbox_unbound event records it.
 func (b *StoreInboxBinder) Bind(ctx context.Context, runID string) InboxHook {
 	if b == nil || b.Store == nil || runID == "" {
+		return nil
+	}
+	inboxScope, err := resolveInboxBinding(ctx, runID, "")
+	if err != nil {
+		b.reportUnbound(ctx, err)
 		return nil
 	}
 	binding, bound := store.RunDataBindingFrom(ctx)
@@ -171,9 +253,45 @@ func (b *StoreInboxBinder) Bind(ctx context.Context, runID string) InboxHook {
 		scopedVersioner: scoped,
 		store:           b.Store,
 		publish:         b.Publish,
-		runID:           runID,
-		activeNode:      NodeIDFromContext(ctx),
+		runID:           inboxScope.runID,
+		activeNode:      inboxScope.activeNode,
 		versioner:       asInboxVersioner(b.Store),
+	}
+}
+
+// reportUnbound records a claw execution that runs without its operator
+// inbox: one inbox_unbound event on the execution's run. The node succeeds
+// and a message queued for it stays queued, so the run record must say it.
+// Like the inbox's own events, the record is best-effort: the execution
+// already runs, and a store that cannot record the report does not fail it.
+// A disagreement that names no run has nothing to attach the event to.
+func (b *StoreInboxBinder) reportUnbound(ctx context.Context, err error) {
+	var disagreement *inboxScopeDisagreement
+	if b == nil || b.Store == nil || !errors.As(err, &disagreement) || disagreement.RunID == "" {
+		return
+	}
+	store.AppendAndPublish(ctx, b.Store, b.Publish, disagreement.RunID, store.Event{
+		Type:   store.EventInboxUnbound,
+		RunID:  disagreement.RunID,
+		NodeID: disagreement.NodeID,
+		Data:   map[string]any{"reason": disagreement.Err.Error()},
+	})
+}
+
+// inboxUnboundRecorder is a binder that records an execution which ran
+// without its inbox.
+type inboxUnboundRecorder interface {
+	reportUnbound(ctx context.Context, err error)
+}
+
+// reportInboxUnbound makes an execution that runs without its operator inbox
+// visible: the binder records it on the run, and the run log says it.
+func reportInboxUnbound(ctx context.Context, binder InboxBinder, logger *iterlog.Logger, err error) {
+	if recorder, ok := binder.(inboxUnboundRecorder); ok {
+		recorder.reportUnbound(ctx, err)
+	}
+	if logger != nil {
+		logger.Warn("[claw] %v", err)
 	}
 }
 
@@ -410,6 +528,21 @@ func carriesForkPin(task delegate.Task) bool {
 // and an MCP server this launcher may not start for a sandboxed run).
 func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result delegate.Result, err error) {
 	ctx = context.WithValue(ctx, effortWarnKey{}, b.logger)
+	// The operator inbox is bound only when the task, the context and the
+	// dedicated inbox identity agree on the run and the node. A dispatch that
+	// reuses a parent's context under its own node id (the verified-action
+	// recovery agent) disagrees: it runs without an inbox rather than fail or
+	// read another node's rows, and says so.
+	var inboxScope inboxBinding
+	if b.inbox != nil {
+		scope, scopeErr := resolveInboxBinding(ctx, "", task.NodeID)
+		if scopeErr != nil {
+			reportInboxUnbound(ctx, b.inbox, b.logger, scopeErr)
+		} else {
+			inboxScope = scope
+		}
+	}
+
 	// The todo_write scope is decided HERE, before the placement branch: the
 	// sandboxed runner has neither the run id nor the home scope, so it
 	// keys the in-container list by the scope this launcher sends across
@@ -1101,8 +1234,12 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 	// Resolved per-call so a backend shared across runs picks up the
 	// right hook for each run.
 	if b.inbox != nil {
-		if runID := RunIDFromContext(ctx); runID != "" {
-			opts.Inbox = b.inbox.Bind(ctx, runID)
+		if inboxScope.runID != "" {
+			bindCtx := ctx
+			if task.NodeID != "" {
+				bindCtx = WithInboxIdentity(ctx, inboxScope.runID, inboxScope.activeNode)
+			}
+			opts.Inbox = b.inbox.Bind(bindCtx, inboxScope.runID)
 			// A misread window is refused before the first model call:
 			// later, the turn's tools have run and its model call is
 			// billed, and the end-of-turn drain could only fail it.
