@@ -23,7 +23,7 @@ view: [architecture](../../architecture.md).
 | [run-value-formats.md](run-value-formats.md) | Exact formats and bound writers. |
 | [exact-qualification-lane.md](exact-qualification-lane.md) | Exact lane, compat matrix. |
 | [exact-birth-policy.md](exact-birth-policy.md) | Birth policy. |
-| [exact-fleet-barrier.md](exact-fleet-barrier.md) | Fleet barrier. |
+| [exact-fleet-barrier.md](exact-fleet-barrier.md) | Fleet and census. |
 | [run-invocation-preparation.md](run-invocation-preparation.md) | Prepared bindings, terminal writes. |
 | [run-birth.md](run-birth.md) | Birth identity, publication. |
 | [retained-payloads.md](retained-payloads.md) | FS/Mongo grants, cleanup limits. |

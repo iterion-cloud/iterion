@@ -27,7 +27,11 @@ type FleetWatcher interface {
 }
 
 // WithFleet binds the queue's read-only registry to a migration run.
+// A nil watcher, including a typed nil, clears the binding.
 func (h *Handles) WithFleet(f FleetWatcher) *Handles {
+	if unbound(f) {
+		f = nil
+	}
 	h.fleet = f
 	return h
 }

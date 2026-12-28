@@ -2,8 +2,9 @@
 // P15): the last step `iterion migrate epoch` applies, named explicitly. Its
 // census is the witness of the drain, on a fingerprinted snapshot: no live
 // run a cut strands but a cancelled one, no premature exact document (format
-// 2 or protocol 1, a deleted run's included), no protocol-1 run data, and on
-// Mongo no message on a run or dead-letter stream and no object under a root
+// 2 or protocol 1, a deleted run's included), no filesystem records missing
+// their run document, no protocol-1 run data, and on Mongo no message on
+// a run or dead-letter stream and no object under a root
 // of the bucket only an exact run writes (blob.ExactRoots); the runner holds
 // the step to an empty fleet registry (Requirements.FleetEmpty). Its apply
 // writes no record: it takes the census again, refuses a store that moved
