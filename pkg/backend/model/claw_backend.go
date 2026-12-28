@@ -243,11 +243,14 @@ func (b *StoreInboxBinder) Bind(ctx context.Context, runID string) InboxHook {
 		return nil
 	}
 	binding, bound := store.RunDataBindingFrom(ctx)
+	owner, fenced := store.InboxOwner(ctx)
 	scoped, _ := b.Store.(store.ScopedQueuedInboxVersioner)
 	window, windowErr := inboxFinalDrainWindow()
 	return &storeInboxHook{
 		drainWindow:     window,
 		drainWindowErr:  windowErr,
+		owner:           owner,
+		fenced:          fenced,
 		binding:         binding,
 		bound:           bound,
 		scopedVersioner: scoped,
@@ -314,6 +317,8 @@ type storeInboxHook struct {
 	activeNode      string
 	versioner       store.QueuedInboxVersioner
 	scopedVersioner store.ScopedQueuedInboxVersioner
+	owner           store.RunExecutionAuthority
+	fenced          bool
 	binding         store.RunDataBinding
 	bound           bool
 	lastDelivered   []string
@@ -370,11 +375,14 @@ func (h *storeInboxHook) Drain(ctx context.Context) ([]string, error) {
 // operationContext keeps the Bind-time observation but the current operation's
 // cancellation. A different binding cannot silently retarget an existing hook.
 func (h *storeInboxHook) operationContext(ctx context.Context) (context.Context, error) {
-	if h.bound {
-		return store.WithRunDataBinding(ctx, h.binding)
-	}
 	if ctx == nil {
 		return nil, store.ErrRunDataBindingRequired
+	}
+	if h.fenced {
+		ctx = store.WithInboxOwner(ctx, h.owner)
+	}
+	if h.bound {
+		return store.WithRunDataBinding(ctx, h.binding)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

@@ -115,6 +115,20 @@ func p12RowsAndEvents(t *testing.T, s store.RunStore, runID, msgID string) {
 	}
 }
 
+type p12OwnedInbox struct {
+	store.RunStore
+	t *testing.T
+}
+
+func (s *p12OwnedInbox) Unwrap() store.RunStore { return s.RunStore }
+
+func (s *p12OwnedInbox) UpdateQueuedMessageStatus(ctx context.Context, id, mid string, status store.QueuedMessageStatus, from ...store.QueuedMessageStatus) error {
+	if grant, ok := store.InboxOwner(ctx); !ok || grant.RunID != id || grant.Epoch == "" {
+		s.t.Errorf("%s: missing execution grant for %s", status, id)
+	}
+	return s.RunStore.UpdateQueuedMessageStatus(ctx, id, mid, status, from...)
+}
+
 func TestP12BranchTargetedInboxDuringTurn(t *testing.T) {
 	t.Parallel()
 	const runID, msg = "p12-branch-targeted", "P12-TARGET-A"
@@ -152,7 +166,7 @@ func TestP12BranchTargetedInboxDuringTurn(t *testing.T) {
 		}
 		return `{"text":"done"}`
 	}
-	engine := p12BranchEngine(t, s, p12BranchAllBot, answer)
+	engine := p12BranchEngine(t, &p12OwnedInbox{RunStore: s, t: t}, p12BranchAllBot, answer)
 	engine.onNodeFinished = func(_ context.Context, _, node string, _ map[string]any) {
 		if node == "b" {
 			close(bFinished)

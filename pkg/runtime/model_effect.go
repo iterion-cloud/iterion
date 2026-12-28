@@ -45,6 +45,7 @@ func (rs *runState) withModelEffect(ctx context.Context) context.Context {
 		}
 		rs.modelEffect = &modelEffect{authority: x.authority, bank: store.AsModelEffectStore(x.runs)}
 	}
+	ctx = store.WithInboxOwner(ctx, rs.modelEffect.authority)
 	return delegate.WithModelEffectGuard(ctx, rs.modelEffect.arm)
 }
 
