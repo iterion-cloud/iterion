@@ -59,12 +59,8 @@ func TestEveryParseCallerChoosesFileOrUnit(t *testing.T) {
 	// this detector reads.
 	seen := map[string]bool{}
 	var offenders []string
-	walkModuleSources(t, func(rel string, src []byte) {
-		calls, perr := referencesParse(rel, src)
-		if perr != nil {
-			t.Fatalf("%s: %v", rel, perr)
-		}
-		if !calls {
+	walkModuleSources(t, func(rel string, f *ast.File) {
+		if !referencesParse(f) {
 			return
 		}
 		seen[rel] = true
@@ -91,12 +87,7 @@ func TestEveryParseCallerChoosesFileOrUnit(t *testing.T) {
 // referencesParse reports whether a Go source references the DSL parser's
 // Parse — called, or taken as a value — under whatever name the file
 // imports the package by.
-func referencesParse(filename string, src []byte) (bool, error) {
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, filename, src, 0)
-	if err != nil {
-		return false, err
-	}
+func referencesParse(f *ast.File) bool {
 	local := ""
 	for _, imp := range f.Imports {
 		if strings.Trim(imp.Path.Value, `"`) != parserPackagePath {
@@ -108,7 +99,7 @@ func referencesParse(filename string, src []byte) (bool, error) {
 		}
 	}
 	if local == "" || local == "_" {
-		return false, nil
+		return false
 	}
 	found := false
 	ast.Inspect(f, func(n ast.Node) bool {
@@ -128,12 +119,22 @@ func referencesParse(filename string, src []byte) (bool, error) {
 		}
 		return !found
 	})
-	return found, nil
+	return found
 }
 
 // The detector finds the call however it is spelled — and only the DSL
 // parser's, not a same-named function of another package.
 func TestParseCallSitesAreFoundWhateverTheSpelling(t *testing.T) {
+	check := func(name, src string, want bool) {
+		t.Helper()
+		f, err := parser.ParseFile(token.NewFileSet(), name+".go", src, parser.ParseComments)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := referencesParse(f); got != want {
+			t.Errorf("%s: found=%v, want %v", name, got, want)
+		}
+	}
 	for name, src := range map[string]string{
 		"plain":   "package x\nimport \"github.com/iterion-cloud/iterion/pkg/dsl/parser\"\nfunc f() { parser.Parse(\"a\", \"b\") }\n",
 		"alias":   "package x\nimport p \"github.com/iterion-cloud/iterion/pkg/dsl/parser\"\nfunc f() { p.Parse(\"a\", \"b\") }\n",
@@ -141,18 +142,15 @@ func TestParseCallSitesAreFoundWhateverTheSpelling(t *testing.T) {
 		"dot":     "package x\nimport . \"github.com/iterion-cloud/iterion/pkg/dsl/parser\"\nfunc f() { Parse(\"a\", \"b\") }\n",
 		"comment": "package x\nimport \"github.com/iterion-cloud/iterion/pkg/dsl/parser\"\n// parser.Parse( is prose here\nfunc f() { p := parser.Parse; _ = p }\n",
 	} {
-		if got, err := referencesParse(name+".go", []byte(src)); err != nil || !got {
-			t.Errorf("%s: found=%v err=%v", name, got, err)
-		}
+		check(name, src, true)
 	}
 	for name, src := range map[string]string{
 		"other package":  "package x\nimport \"go/parser\"\nfunc f() { parser.ParseFile(nil, \"\", nil, 0) }\n",
 		"other function": "package x\nimport \"github.com/iterion-cloud/iterion/pkg/dsl/parser\"\nfunc f() { _ = parser.ReadPreamble(\"\") }\n",
 		"prose only":     "package x\nimport \"github.com/iterion-cloud/iterion/pkg/dsl/parser\"\n// parser.Parse( is prose\nvar _ = parser.MaxProfile\n",
 		"blank import":   "package x\nimport _ \"github.com/iterion-cloud/iterion/pkg/dsl/parser\"\nfunc Parse() {}\nfunc f() { Parse() }\n",
+		"shadowed dot":   "package x\nimport . \"github.com/iterion-cloud/iterion/pkg/dsl/parser\"\nfunc f() { Parse := func() {}; Parse(); _ = MaxProfile }\n",
 	} {
-		if got, err := referencesParse(name+".go", []byte(src)); err != nil || got {
-			t.Errorf("%s: found=%v err=%v, want not found", name, got, err)
-		}
+		check(name, src, false)
 	}
 }

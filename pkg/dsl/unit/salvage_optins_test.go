@@ -103,20 +103,26 @@ func theModule(t *testing.T) *modtypes.Module {
 // packages, by slash path from the module root: the files the build compiles
 // on this platform and the ones it compiles on another (IgnoredGoFiles) —
 // every Go file of the repository, which TestNoGuardIsReadAroundByTheBuild
-// holds to a package.
-func walkModuleSources(t *testing.T, fn func(rel string, src []byte)) {
+// holds to a package. Treat the trees as read-only. The compiled files
+// belong to the shared module, so only ignored files need parsing here.
+func walkModuleSources(t *testing.T, fn func(rel string, f *ast.File)) {
 	t.Helper()
 	m := theModule(t)
 	for _, p := range m.Packages {
-		for _, rel := range append(append([]string{}, p.FileRels...), p.IgnoredGoFiles...) {
+		for i, rel := range p.FileRels {
+			if !strings.HasSuffix(rel, "_test.go") {
+				fn(rel, p.Files[i])
+			}
+		}
+		for _, rel := range p.IgnoredGoFiles {
 			if strings.HasSuffix(rel, "_test.go") {
 				continue
 			}
-			src, err := os.ReadFile(filepath.Join(m.Root, filepath.FromSlash(rel))) // #nosec G304 -- this repository's own tree
+			f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(m.Root, filepath.FromSlash(rel)), nil, parser.ParseComments)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("%s: %v", rel, err)
 			}
-			fn(rel, src)
+			fn(rel, f)
 		}
 	}
 }
@@ -953,11 +959,7 @@ func TestNoGuardIsReadAroundByTheBuild(t *testing.T) {
 	}
 	unsafeSeen := map[string]bool{}
 	otherSeen := map[string]bool{}
-	walkModuleSources(t, func(rel string, src []byte) {
-		f, err := parser.ParseFile(token.NewFileSet(), rel, src, parser.ParseComments)
-		if err != nil {
-			t.Fatalf("%s: %v", rel, err)
-		}
+	walkModuleSources(t, func(rel string, f *ast.File) {
 		for _, imp := range f.Imports {
 			path, _ := strconv.Unquote(imp.Path.Value)
 			switch {
