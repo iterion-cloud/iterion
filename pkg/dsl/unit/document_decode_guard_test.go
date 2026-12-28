@@ -427,15 +427,30 @@ func funcDeclName(fd *ast.FuncDecl) string {
 	if fd.Recv == nil || len(fd.Recv.List) == 0 {
 		return fd.Name.Name
 	}
+	recv := fd.Recv.List[0].Type
 	star := ""
-	if t, ok := fd.Recv.List[0].Type.(*ast.StarExpr); ok {
+	if ptr, ok := recv.(*ast.StarExpr); ok {
 		star = "*"
-		fd.Recv.List[0].Type = t.X
+		recv = ptr.X
 	}
-	if t, ok := fd.Recv.List[0].Type.(*ast.Ident); ok {
+	if t, ok := recv.(*ast.Ident); ok {
 		return "(" + star + t.Name + ") " + fd.Name.Name
 	}
 	return fd.Name.Name
+}
+
+func TestFuncDeclNamePreservesSharedReceiver(t *testing.T) {
+	ptr := &ast.StarExpr{X: ast.NewIdent("A")}
+	fd := &ast.FuncDecl{
+		Name: ast.NewIdent("open"),
+		Recv: &ast.FieldList{List: []*ast.Field{{Type: ptr}}},
+	}
+	if got := funcDeclName(fd); got != "(*A) open" {
+		t.Errorf("got %q, want (*A) open", got)
+	}
+	if fd.Recv.List[0].Type != ptr {
+		t.Error("funcDeclName changed the shared receiver")
+	}
 }
 
 func TestADocumentIsDecodedThroughItsOneDoor(t *testing.T) {
