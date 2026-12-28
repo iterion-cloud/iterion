@@ -1631,7 +1631,7 @@ func (e *ClawExecutor) buildTask(ctx context.Context, node ir.Node, f backendFie
 		// ProviderHint is set per-attempt by dispatchWithProviderFallback
 		// as it walks the node's provider chain.
 		Hooks:      e.delegateHooksFor(f.id, backendName, LoopIterationFromContext(ctx)),
-		InboxDrain: e.bindInboxDrain(ctx),
+		InboxDrain: e.bindInboxDrain(ctx, f.id),
 	}
 	// The workspace and who wrote it, from the one stamp every task that
 	// names the workspace takes (stampWorkspace).

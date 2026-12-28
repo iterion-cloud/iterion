@@ -415,6 +415,27 @@ func RunIDFromContext(ctx context.Context) string {
 	return s
 }
 
+// inboxIdentityKey carries the run and active node used only by the operator
+// inbox. Branches set it without enabling run-keyed session state.
+type inboxIdentityKey struct{}
+
+type inboxIdentity struct {
+	runID  string
+	nodeID string
+}
+
+// WithInboxIdentity returns a context whose inbox drains belong to runID and
+// nodeID. Empty values remain visible to callers so binding can refuse them.
+func WithInboxIdentity(ctx context.Context, runID, nodeID string) context.Context {
+	return context.WithValue(ctx, inboxIdentityKey{}, inboxIdentity{runID: runID, nodeID: nodeID})
+}
+
+// InboxIdentityFrom returns the dedicated inbox identity and whether it is set.
+func InboxIdentityFrom(ctx context.Context) (runID, nodeID string, ok bool) {
+	identity, ok := ctx.Value(inboxIdentityKey{}).(inboxIdentity)
+	return identity.runID, identity.nodeID, ok
+}
+
 // runnerHomeScopeKey carries the identity of the runner-owned home. Unlike
 // the run/node identity above, a fan-out branch gets one: it scopes files
 // such as todos, not the session stores that deliberately stay branch-blind.
@@ -458,7 +479,8 @@ type nodeIDOnlyKey struct{}
 
 // WithNodeID returns a derived ctx carrying the active node id. The
 // runtime engine calls this once per node execution, alongside
-// WithRunID. Empty nodeID is a no-op (drain falls back to run-scope).
+// WithRunID. An empty nodeID is a no-op; an inbox execution still uses
+// its task node.
 func WithNodeID(ctx context.Context, nodeID string) context.Context {
 	if nodeID == "" {
 		return ctx
@@ -467,8 +489,8 @@ func WithNodeID(ctx context.Context, nodeID string) context.Context {
 }
 
 // NodeIDFromContext returns the active node id set by WithNodeID, or
-// "" when none is wired. "" means "run-scoped drain" — every queued
-// message is delivered regardless of its NodeID tag (legacy behaviour).
+// "" when none is wired. An inbox execution with a task node uses that node;
+// only a task with no node retains the run-scoped drain.
 func NodeIDFromContext(ctx context.Context) string {
 	s, _ := ctx.Value(nodeIDOnlyKey{}).(string)
 	return s

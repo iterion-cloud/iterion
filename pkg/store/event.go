@@ -1095,6 +1095,9 @@ const (
 	// closes the CDP WS and falls back to viewer mode. Data:
 	//   - session_id: matches the prior _started event
 	EventBrowserSessionEnded EventType = "browser_session_ended"
+	// EventInboxUnbound marks a task running without an inbox because its identities disagree.
+	EventInboxUnbound EventType = "inbox_unbound"
+
 	// EventUserMessageQueued is emitted when an operator enqueues a
 	// chat message against a running run via POST /api/runs/{id}/
 	// queue-message (or WS queue_message). The engine drains queued

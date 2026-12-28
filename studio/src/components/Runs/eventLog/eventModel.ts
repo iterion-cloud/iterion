@@ -41,6 +41,7 @@ export const EVENT_BADGE: Record<string, string> = {
   // A best-effort session that could not be resumed: the node ran, but
   // without the conversation it asked for. Same colour as fallback —
   // the run continues on a degraded input.
+  inbox_unbound: "bg-warning-soft text-warning-fg",
   session_degraded: "bg-warning-soft text-warning-fg",
   llm_request: "bg-surface-2 text-fg-muted",
   llm_step_finished: "bg-surface-2 text-fg-muted",

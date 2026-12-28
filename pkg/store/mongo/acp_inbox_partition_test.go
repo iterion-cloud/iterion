@@ -803,7 +803,7 @@ const inboxBranchSource = `router fan:
 agent a:
   backend: claw
   model: "acp/test-model"
-  user: "Read the brief."
+  user: "Branch A: read the brief."
   tools: [read_file]
   tool_max_steps: 5
 agent b:
@@ -829,24 +829,9 @@ workflow w:
   collect -> done
 `
 
-// loadCount counts the inbox loads the node makes through it.
-type loadCount struct {
-	store.RunStore
-	loads atomic.Int32
-}
-
-func (l *loadCount) LoadPendingQueuedMessages(ctx context.Context, runID string) ([]store.QueuedUserMessage, error) {
-	l.loads.Add(1)
-	return l.RunStore.LoadPendingQueuedMessages(ctx, runID)
-}
-
-// A claw node inside a fan-out branch does not read the operator inbox: the
-// engine hands branches no run identity (engine_resolve.go execContext), so
-// no inbox is bound there. An answer targeted at a branch node stays queued
-// and the node finishes without it, while the join node on the trunk reads
-// the inbox and leaves the row to its node; none of the drain guarantees
-// apply in a branch. The P12 row states this limit.
-func TestACPInboxBranchNodeDoesNotReadTheInbox(t *testing.T) {
+// A targeted answer queued during a's first call reaches only a, not its
+// sibling or the join, and the independent operator store sees the receipt.
+func TestACPInboxBranchNodeConsumesTargetedAnswer(t *testing.T) {
 	t.Parallel()
 	const runID = "acp-inbox-branch"
 	root := t.TempDir()
@@ -859,7 +844,7 @@ func TestACPInboxBranchNodeDoesNotReadTheInbox(t *testing.T) {
 	}
 	ctx := store.WithIdentity(t.Context(), "acp-tenant", "operator")
 	operator := open()
-	inbox := &loadCount{RunStore: open()}
+	inbox := open()
 	workspace := t.TempDir()
 	if err := os.WriteFile(filepath.Join(workspace, "brief"), []byte("observed"), 0o600); err != nil {
 		t.Fatal(err)
@@ -867,13 +852,17 @@ func TestACPInboxBranchNodeDoesNotReadTheInbox(t *testing.T) {
 	var queued atomic.Bool
 	var saw atomic.Int32
 	decide := func(req api.CreateMessageRequest) string {
-		if !queued.Swap(true) {
+		raw, _ := json.Marshal(req.Messages)
+		target := strings.Contains(string(raw), "Branch A:")
+		if target && !queued.Swap(true) {
 			if err := operator.AppendQueuedMessage(ctx, runID, store.QueuedUserMessage{ID: "msg-answer", RunID: runID, Text: inboxAnswer, QueuedAt: time.Now().UTC(), NodeID: "a"}); err != nil {
 				t.Error(err)
 			}
 		}
-		raw, _ := json.Marshal(req.Messages)
-		if strings.Contains(string(raw), inboxAnswer) {
+		if n := strings.Count(string(raw), inboxAnswer); n > 0 {
+			if !target || n != 1 {
+				t.Errorf("unexpected answer delivery: target=%t copies=%d", target, n)
+			}
 			saw.Add(1)
 		}
 		if len(req.Tools) == 0 || strings.Contains(string(raw), `"tool_result"`) {
@@ -888,8 +877,7 @@ func TestACPInboxBranchNodeDoesNotReadTheInbox(t *testing.T) {
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("want the one answer row: %+v %v", rows, err)
 	}
-	// The join node (trunk) reads the inbox and leaves a's row alone.
-	if inbox.loads.Load() == 0 || saw.Load() != 0 || rows[0].Status != store.QueuedMessageStatusQueued {
-		t.Fatalf("inbox loads=%d, model saw the answer %d times, row %s: want the trunk's loads, 0, queued", inbox.loads.Load(), saw.Load(), rows[0].Status)
+	if saw.Load() != 1 || rows[0].Status != store.QueuedMessageStatusConsumed {
+		t.Fatalf("model saw the answer %d times, row %s: want 1, consumed", saw.Load(), rows[0].Status)
 	}
 }

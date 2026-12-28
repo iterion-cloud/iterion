@@ -964,10 +964,11 @@ func (e *Engine) executeNodeForBranch(ctx context.Context, rs *runState, runID, 
 	// The template snapshot, against this branch's merged scope: a per-item
 	// tool command or prompt resolves `{{run.*}}` and reads `{{outputs.*}}`
 	// from the branch's own upstream view (the item a fan_out_each stamped
-	// included), not the trunk's. The snapshot ONLY — not execContext's ctx
-	// run/node identity, which keys per-run-per-node state that a replayed
+	// included), not the trunk's. The snapshot and dedicated inbox identity,
+	// not execContext's session run/node identity, which keys state a replayed
 	// node id would make sibling items share (see execContext).
 	execCtx := e.templateContext(ctx, rs, branchScope)
+	execCtx = model.WithInboxIdentity(execCtx, runID, currentNodeID)
 	execCtx = model.WithRunnerHomeScope(execCtx, model.RunnerHomeScopeForBranch(runID, branchID))
 	execCtx = model.WithLoopIteration(execCtx, iter)
 	execStart := time.Now()
