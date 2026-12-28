@@ -124,6 +124,9 @@ func (s *Store) UpdateQueuedMessageStatus(ctx context.Context, runID, msgID stri
 	committing := false
 	err := s.withRunMetadataWrite(ctx, runID, func(sc context.Context, parent *store.Run) error {
 		committing = false
+		if err := s.checkInboxOwner(sc, runID, parent); err != nil {
+			return err
+		}
 		ns, err := s.inboxNamespace(sc, runID, parent)
 		if err != nil {
 			return err
@@ -151,6 +154,25 @@ func (s *Store) UpdateQueuedMessageStatus(ctx context.Context, runID, msgID stri
 		return fmt.Errorf("%w: %w", store.ErrQueuedWriteNotApplied, err)
 	}
 	return err
+}
+
+// checkInboxOwner runs inside the parent-write transaction or the snapshot
+// that observes a settlement. The metadata projection omits status and epoch.
+func (s *Store) checkInboxOwner(sc context.Context, runID string, parent *store.Run) error {
+	if owner, fenced := store.InboxOwner(sc); fenced {
+		if parent == nil || owner.RunID != runID || owner.Epoch == "" {
+			return store.ErrRunConflict
+		}
+		grant := bson.M{"_id": runID, "execution_epoch": owner.Epoch, "status": store.RunStatusRunning}
+		err := s.runs.FindOne(sc, withTenantFilter(sc, grant), options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return store.ErrRunConflict
+		}
+		if err != nil {
+			return fmt.Errorf("store/mongo: check inbox owner for %s: %w", runID, err)
+		}
+	}
+	return nil
 }
 
 func (s *Store) userMessageExists(ctx context.Context, ns inboxDataNamespace, msgID string) (bool, error) {
@@ -230,6 +252,9 @@ func (s *Store) findObservedUserMessages(ctx context.Context, runID string, filt
 		result = nil
 		parent, err := s.valueParent(sc, runID)
 		if err != nil {
+			return nil, err
+		}
+		if err := s.checkInboxOwner(sc, runID, parent); err != nil {
 			return nil, err
 		}
 		ns, err := s.inboxNamespace(sc, runID, parent)
