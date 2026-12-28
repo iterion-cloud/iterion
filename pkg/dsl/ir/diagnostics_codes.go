@@ -606,6 +606,22 @@ const (
 	// (#4660). The verdict is the gate's own
 	// (permission.RuleScopeOpensNothing). A warning: the row still
 	// compiles, and the closing kinds meet more candidates than an allow
-	// does, so a deny or an ask is not read.
+	// does, so a deny or an ask is not read — that is C364's.
 	DiagAllowRuleScopeOpensNothing DiagCode = "C363" // an allow rule's scope is a spelling no candidate of its tool meets — the rule opens nothing (warning)
+
+	// A deny or an ask row whose scope is a spelling the gate's closing side
+	// offers no candidate of its tool but one that repeats the misspelling —
+	// a quoted scope, `path:` on a file tool, a WebFetch host spelled with a
+	// path, a command's text naming no argument on an MCP tool — reads as a
+	// bound and bites nothing an author means to refuse or to pause, under
+	// whatever arms the gate (#4687). C363's twin on the closing side: that
+	// one reads the opening verdicts of an allow, this one the closing
+	// verdicts — and the closing side reads more, so a scope inert as an
+	// allow often bites as a deny (a bare path on an MCP tool, `path:` naming
+	// a tree on the listing tool, a host the URL as sent offers) and is not
+	// read here. The verdict is the gate's own
+	// (permission.RuleScopeBitesNothing). A warning: the row still compiles,
+	// and never total on WebFetch — a URL the gate cannot read is met by
+	// every scoped closing rule.
+	DiagClosingRuleScopeBitesNothing DiagCode = "C364" // a deny or an ask rule's scope is a spelling no candidate of its tool meets — the rule bites nothing (warning)
 )
