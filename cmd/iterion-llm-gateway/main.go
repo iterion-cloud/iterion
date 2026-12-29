@@ -122,7 +122,7 @@ func run(ctx context.Context, getenv func(string) string, log *iterlog.Logger, n
 	inside.Handle("GET /metrics", metrics.Handler())
 	inside.HandleFunc("GET /livez", func(http.ResponseWriter, *http.Request) {})
 	public := &http.Server{Handler: g.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
-	internal := &http.Server{Handler: inside, ReadHeaderTimeout: 10 * time.Second}
+	internal := internalServer(inside, 10*time.Second)
 	defer internal.Close()
 
 	// Both ports are taken before either is served: a call is never accepted by

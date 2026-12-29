@@ -55,6 +55,13 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 			}
 			return n
 		}, says: "U+003C in a call's arguments"},
+		{name: "a template that escapes twice", target: generous, counts: func(body string) int {
+			n := 100 + len(body)/4
+			if strings.Contains(body, `"tools"`) {
+				n += 3 * strings.Count(body, `\\`)
+			}
+			return n
+		}, says: "U+005C in a tool"},
 		{name: "a template that is wordy for each message", target: generous, counts: func(body string) int {
 			return 100 + len(body)/4 + 60*strings.Count(body, `"role"`)
 		}, says: "messages"},

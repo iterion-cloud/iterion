@@ -22,7 +22,7 @@ import (
 // Certify sends target t of provider p the calls most likely to use more than
 // their bound, and returns t certified. A target serves nothing before that:
 // the budgets hold only as far as the bound does (ADR-196, decision 4). It makes
-// some eighty small calls, for a few cents; the one that passes the window must
+// some hundred small calls, for a few cents; the one that passes the window must
 // be refused, and costs a whole window if it is not.
 //
 // It takes the path of a real call: the same reading, the same bound, the same
@@ -150,8 +150,8 @@ func growths() []growth {
 
 	var all []growth
 	// Characters no tokenizer has a word for, that one may normalize into
-	// several, or that a template may escape.
-	for _, r := range "\u16a0\U00010330\U0001d160\ufdfa\u00e9\U0001f600<&" {
+	// several, or that a template may escape, those JSON escapes once included.
+	for _, r := range "\u16a0\U00010330\U0001d160\ufdfa\u00e9\U0001f600<&\\\"\n" {
 		text := func(n int) string { return strings.Repeat(string(r), n) }
 		most := 1200 / utf8.RuneLen(r)
 		all = append(all,

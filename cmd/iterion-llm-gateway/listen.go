@@ -2,7 +2,9 @@ package main
 
 import (
 	"net"
+	"net/http"
 	"sync"
+	"time"
 )
 
 // boundConnections accepts n connections at a time; the others wait in the
@@ -48,4 +50,10 @@ type placed struct {
 func (p *placed) Close() error {
 	defer p.leave()
 	return p.Conn.Close()
+}
+
+// internalServer gives a whole request, and its answer, within: the port has
+// few places, and its callers are probes and a scraper.
+func internalServer(h http.Handler, within time.Duration) *http.Server {
+	return &http.Server{Handler: h, ReadTimeout: within, WriteTimeout: within}
 }

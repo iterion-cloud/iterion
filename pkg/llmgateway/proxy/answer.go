@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -433,8 +434,9 @@ func reportedUsage(body []byte) *catalog.Usage {
 
 // unclearUsage is whether body, whose account nobody could read, may hold one:
 // it names a usage somewhere, or it is JSON that was cut or is no object. All
-// zeros where the account belongs is one: nothing was used. A page, a sentence
-// or a whole object that names no usage holds none.
+// zeros where the account belongs says nothing was used, unless another usage
+// is named elsewhere. A page, a sentence or a whole object that names no usage
+// holds none.
 func unclearUsage(body []byte) bool {
 	var v answerChunk
 	if json.Unmarshal(body, &v) != nil {
@@ -446,11 +448,14 @@ func unclearUsage(body []byte) bool {
 		Output *int `json:"completion_tokens"`
 		Total  int  `json:"total_tokens"`
 	}
-	if json.Unmarshal(v.Usage, &n) == nil && n.Input != nil && n.Output != nil && *n.Input == 0 && *n.Output == 0 && n.Total == 0 {
-		return false
+	var all map[string]any
+	if json.Unmarshal(body, &all) != nil {
+		return true
 	}
-	var all any
-	return json.Unmarshal(body, &all) != nil || namesUsage(all)
+	if json.Unmarshal(v.Usage, &n) == nil && n.Input != nil && n.Output != nil && *n.Input == 0 && *n.Output == 0 && n.Total == 0 {
+		maps.DeleteFunc(all, func(name string, _ any) bool { return strings.EqualFold(name, "usage") })
+	}
+	return namesUsage(all)
 }
 
 // namesUsage is whether a decoded value has a field named usage, however deep
