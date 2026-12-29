@@ -117,29 +117,28 @@ func run(ctx context.Context, getenv func(string) string, log *iterlog.Logger, n
 	internal := &http.Server{Handler: inside, ReadHeaderTimeout: 10 * time.Second}
 	defer internal.Close()
 
-	failed := make(chan error, 2)
-	var addrs [2]string
-	for i, s := range []struct {
-		server *http.Server
-		addr   string
-	}{{public, c.listen}, {internal, c.internal}} {
-		l, err := net.Listen("tcp", s.addr)
-		if err != nil {
-			return err
-		}
-		addrs[i] = l.Addr().String()
-		if s.server == public {
-			l = boundConnections(l, 4*max(c.maxCalls, 1000))
-		}
-		go func() {
-			if err := s.server.Serve(l); !errors.Is(err, http.ErrServerClosed) {
-				failed <- err
-			}
-		}()
+	// Both ports are taken before either is served: a call is never accepted by
+	// a process that is about to give up.
+	inner, err := net.Listen("tcp", c.internal)
+	if err != nil {
+		return err
 	}
-	log.Info("gateway: serving on %s, metrics on %s", addrs[0], addrs[1])
+	outer, err := net.Listen("tcp", c.listen)
+	if err != nil {
+		_ = inner.Close()
+		return err
+	}
+	failed := make(chan error, 2)
+	serve := func(s *http.Server, l net.Listener) {
+		if err := s.Serve(l); !errors.Is(err, http.ErrServerClosed) {
+			failed <- err
+		}
+	}
+	go serve(internal, inner)
+	go serve(public, boundConnections(outer, 4*max(c.maxCalls, 1000)))
+	log.Info("gateway: serving on %s, metrics on %s", outer.Addr(), inner.Addr())
 	if ready != nil {
-		ready(addrs[0], addrs[1])
+		ready(outer.Addr().String(), inner.Addr().String())
 	}
 
 	var why error

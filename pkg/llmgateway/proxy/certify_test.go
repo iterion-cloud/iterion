@@ -22,17 +22,37 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		server func(*fakeprovider.Options)
 		target func(*catalog.Target)
 		reply  fakeprovider.Reply
-		only   string // the reply goes to the calls that hold this text
-		says   string // "" when it certifies
+		counts func(body string) int // the input tokens the provider reports
+		only   string                // the reply goes to the calls that hold this text
+		says   string                // "" when it certifies
 	}{
 		{name: "an honest provider"},
-		{name: "a cap it does not read", target: func(t *catalog.Target) { t.Output = catalog.MaxCompletionTokens }, says: "a capped output"},
+		{name: "a cap it does not read", target: func(t *catalog.Target) { t.Output = catalog.MaxCompletionTokens }, says: "1300 out, for a bound of"},
 		{name: "a window it does not hold", server: func(o *fakeprovider.Options) { o.Window = 0 }, says: "its window is not the one declared"},
 		{name: "no usage", reply: fakeprovider.Reply{NoUsage: true}, says: "no usage that can be counted"},
-		{name: "a template larger than its allowance", reply: fakeprovider.Reply{Usage: &fakeprovider.Usage{Input: 9_000, Output: 1}}, says: "many tools"},
+		{name: "a template larger than its allowance", reply: fakeprovider.Reply{Usage: &fakeprovider.Usage{Input: 9_000, Output: 1}}, says: "it used 9000 tokens in"},
 		{name: "an effort that ignores the cap", target: func(t *catalog.Target) { t.Efforts = []string{"high", "low"} }, reply: fakeprovider.Reply{Usage: &fakeprovider.Usage{Input: 10, Output: 900}}, only: `"reasoning_effort":"high"`, says: "at the effort high"},
 		{name: "images in the window", target: func(t *catalog.Target) { t.Images = catalog.ImagesInWindow }},
 		{name: "images billed apart", target: func(t *catalog.Target) { t.Images = catalog.ImagesInWindow }, reply: fakeprovider.Reply{Usage: &fakeprovider.Usage{Input: 10, Output: 1}}, only: "image_url", says: "an image"},
+		// A generous allowance must not hide what grows with the content.
+		{name: "a tokenizer that takes characters apart", target: generous, counts: func(body string) int {
+			return 100 + len(body)/4 + 20*strings.Count(body, "\ufdfa")
+		}, says: "U+FDFA in a message"},
+		{name: "a template that escapes what it writes again", target: generous, counts: func(body string) int {
+			n := 100 + len(body)/4
+			if strings.Contains(body, `"tools"`) {
+				n += 9 * strings.Count(body, "\U0001f600")
+			}
+			return n
+		}, says: "U+1F600 in a tool"},
+		{name: "a template that escapes marks", target: generous, counts: func(body string) int {
+			return 100 + len(body)/4 + 5*strings.Count(body, "<")
+		}, says: "U+003C in a message"},
+		{name: "a template that is wordy for each message", target: generous, counts: func(body string) int {
+			return 100 + len(body)/4 + 60*strings.Count(body, `"role"`)
+		}, says: "messages"},
+		{name: "a generous allowance", target: generous},
+		{name: "a small output", target: func(t *catalog.Target) { t.MaxOutput = 8 }},
 		{name: "a price nobody wrote", target: func(t *catalog.Target) { t.Prices.Output = nil }, says: "a price is unknown"},
 		{name: "a wrong key", server: func(o *fakeprovider.Options) { o.Key = "another" }, says: "provider_misconfigured"},
 	} {
@@ -47,6 +67,9 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 			fake.Answer(func(call fakeprovider.Call) fakeprovider.Reply {
 				if !strings.Contains(string(call.Body), c.only) {
 					return fakeprovider.Text("a short answer")
+				}
+				if c.counts != nil {
+					return fakeprovider.Reply{Text: "x", Usage: &fakeprovider.Usage{Input: c.counts(string(call.Body)), Output: 1}}
 				}
 				return reply
 			})
@@ -76,3 +99,5 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		})
 	}
 }
+
+func generous(t *catalog.Target) { t.Allowance = catalog.Allowance{Base: 6_000, PerItem: 10} }

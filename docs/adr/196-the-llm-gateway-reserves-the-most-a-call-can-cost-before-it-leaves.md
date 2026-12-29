@@ -116,8 +116,11 @@ commercial edition holding back what is needed, and it stays simple to use.
    its type is missing.
 
    A target serves only once every meter its provider bills has a price, and
-   after a certification that sends it hostile inputs and a capped call at its
-   highest effort, and compares the reported usage with the hold. The budget
+   after a certification that sends it hostile inputs, a capped call at each
+   effort and one call past its window, and compares the reported usage with the
+   hold. Each hostile text goes in two sizes: what the second uses more must stay
+   within what is held more, since a fixed allowance would hide a tokenizer that
+   takes some characters apart. The budget
    guarantee is as good as that certification and those prices: a tariff the
    provider raises without the administrator following is outside it. Usage
    above a hold is settled as reported, raises an alert and takes the target out

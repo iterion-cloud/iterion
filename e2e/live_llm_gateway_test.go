@@ -36,7 +36,7 @@ import (
 //	LIVE_LLM_GATEWAY_EFFORTS   optional: "low,medium,high"
 //	LIVE_LLM_GATEWAY_FIELD     optional: max_tokens (default) or max_completion_tokens
 //
-// Expected: a minute or two and about a cent. The certification sends one
+// Expected: a few minutes and a few cents. The certification sends one
 // request past the window, which the provider must refuse: if it takes it, that
 // one costs a whole window of input.
 func TestLive_LLMGateway_CertifiesAndServesAClawRun(t *testing.T) {
