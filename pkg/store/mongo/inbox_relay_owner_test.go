@@ -20,15 +20,17 @@ import (
 )
 
 // The runner drains one page, settles the message when it got one, and
-// reports what it read. With "stopped" it settles only once the launcher
-// stopped its generation, as a node cancelled after its carrying call does.
+// reports what it read. With a "stopped" file it settles only once the
+// launcher stopped its generation, as a node cancelled after its carrying call
+// does. It takes its mode and its result as files: an empty argument and the
+// ones after it do not reach the sh of a Windows host as they were given.
 const relayRunner = `printf '%s\n' '{"type":"runner_capabilities","data":["inbox_relay_v1"]}'
 IFS= read -r task
 case "$task" in *inbox_relay_v1*) ;; *) echo "the launcher offers no inbox" >&2; exit 9;; esac
 printf '%s\n' '{"type":"inbox_drain","id":"inbox-drain-1","data":{}}'
 IFS= read -r page || exit 8
 printf '%s\n' "$page" > "$1/page.tmp"; mv "$1/page.tmp" "$1/page"
-if [ "$2" = stopped ]; then
+if [ -e "$1/stopped" ]; then
   IFS= read -r stop
   case "$stop" in *cancel_generation*) ;; *) exit 7;; esac
 fi
@@ -37,17 +39,17 @@ case "$page" in *'"final":true'*)
   IFS= read -r ack || exit 6
   printf '%s\n' "$ack" > "$1/ack";;
 esac
-printf '%s\n' "$3"
+cat "$1/result"
 `
 
-type relaySandbox struct{ dir, mode, result string }
+type relaySandbox struct{ dir string }
 
 func (relaySandbox) Driver() string { return "relay-runner-double" }
 func (s relaySandbox) Command(ctx context.Context, argv []string, _ sandbox.ExecOpts) *exec.Cmd {
 	if n := len(argv); n < 2 || argv[n-2] != "iterion" || argv[n-1] != "__claw-runner" {
 		return &exec.Cmd{Err: errors.New("only the runner starts in this double")}
 	}
-	return exec.CommandContext(ctx, "sh", "-c", relayRunner, "sh", s.dir, s.mode, s.result) // #nosec G204 -- a constant script
+	return exec.CommandContext(ctx, "sh", "-c", relayRunner, "sh", s.dir) // #nosec G204 -- a constant script
 }
 func (relaySandbox) Exec(context.Context, []string, sandbox.ExecOpts) (sandbox.ExecResult, error) {
 	return sandbox.ExecResult{}, nil
@@ -119,6 +121,15 @@ func (b *relayBank) cross(ctx context.Context, s store.RunStore, node, mode stri
 	if err != nil {
 		b.t.Error(err)
 	}
+	files := map[string][]byte{"result": append(line, '\n')}
+	if mode == "stopped" {
+		files["stopped"] = nil
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			b.t.Error(err)
+		}
+	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	if mode == "stopped" {
@@ -138,7 +149,7 @@ func (b *relayBank) cross(ctx context.Context, s store.RunStore, node, mode stri
 	}}
 	backend := model.NewClawBackend(model.NewRegistry(), model.EventHooks{}, model.RetryPolicy{}, model.WithInbox(binder))
 	_, err = backend.Execute(model.WithInboxIdentity(ctx, relayRun, node), delegate.Task{
-		NodeID: node, Model: "openai/gpt-5", UserPrompt: "Decide.", WorkDir: b.t.TempDir(), Sandbox: relaySandbox{dir, mode, string(line)},
+		NodeID: node, Model: "openai/gpt-5", UserPrompt: "Decide.", WorkDir: b.t.TempDir(), Sandbox: relaySandbox{dir},
 	})
 	read := func(name string) string {
 		data, err := os.ReadFile(filepath.Join(dir, name))
