@@ -1,9 +1,9 @@
 # ADR-196 — The LLM gateway reserves the most a call can cost before it leaves
 
-- **Status**: Accepted — the operator approved the design on 2026-12-29; nothing is built.
+- **Status**: Accepted — the operator approved the design on 2026-12-29, and the same day added the separation of organizations, the `gateway_admin` role and autoscaling. Built: S1, the ledger ([`pkg/llmgateway/ledger`](../../pkg/llmgateway/ledger/ledger.go)).
 - **Date**: 2026-12-29
 - **Deciders**: jo (the need, the constraints, the approval), Claude (the design), codex gpt-6-astra (the interface), codex gpt-6-sol (the adversarial reviews of the plan and of this record)
-- **Relates to**: [ADR-131](131-tenant-gateway-credential.md) (the tenant gateway key) · [ADR-139](139-language-stays-go-sidecars-for-the-rest.md) (iterion stays Go) · [ADR-155](155-reserved-capacity-is-a-durable-allocation.md) and [ADR-167](167-a-shared-gateway-bounds-its-alive-runs-through-the-run-admission-ledger.md) (reserved capacity, run admission) · [ADR-163](163-the-gateway-price-feed-syncs-into-the-database-and-rides-the-ipc.md) and [ADR-166](166-model-capabilities-ride-the-price-feed.md) (the price feed) · [ADR-175](175-the-org-is-the-envelope-of-budget-and-capacity.md) (the org's caps)
+- **Relates to**: [ADR-078](078-config-editor-role-sso-team-scoped-access.md) (a role outside the ladder) · [ADR-131](131-tenant-gateway-credential.md) (the tenant gateway key) · [ADR-139](139-language-stays-go-sidecars-for-the-rest.md) (iterion stays Go) · [ADR-155](155-reserved-capacity-is-a-durable-allocation.md) and [ADR-167](167-a-shared-gateway-bounds-its-alive-runs-through-the-run-admission-ledger.md) (reserved capacity, run admission) · [ADR-163](163-the-gateway-price-feed-syncs-into-the-database-and-rides-the-ipc.md) and [ADR-166](166-model-capabilities-ride-the-price-feed.md) (the price feed) · [ADR-175](175-the-org-is-the-envelope-of-budget-and-capacity.md) (the org's caps)
 - **Serves**: [#4820](https://github.com/iterion-cloud/iterion/issues/4820)
 
 iterion gets its own LLM gateway: a small Go service that issues keys, holds
@@ -19,8 +19,8 @@ needs four things the provider does not give:
   organization at 100 API keys and 100 applications by default.
 - **One budget that stops spend before it happens**, across every team and
   every provider.
-- **Quotas per key, per member and per team**, over a day, a week, a month or
-  the life of the key.
+- **Quotas per key, per member, per team and per organization**, over a day, a
+  week, a month or the life of the key.
 - **Usage measured per key**, in the currency of the invoice.
 
 iterion does not give them either. A tenant can hold its own gateway key
@@ -63,8 +63,18 @@ commercial edition holding back what is needed, and it stays simple to use.
 
 2. **No second account system.** A key belongs to a team, and optionally to one
    of its members or bots. Administration goes through the iterion server, with
-   its roles, audit log and second factor. Removing a member, or suspending or
-   deleting a team, first disables the keys in the gateway's database, then
+   its accounts, roles, audit log and second factor. The gateway knows only
+   keys: nobody signs in to it, so iterion does not become an identity provider.
+
+   Rights follow the roles iterion already has. The super-admin administers every
+   organization. The admins of an organization administer theirs and no other. The
+   admins of a team manage its keys. One role is added for someone who holds none
+   of these: `gateway_admin`, over the whole platform or over one organization.
+   Only the super-admin grants or withdraws it. Like `config_editor` (ADR-078) it
+   is outside the role ladder and gives no other right in iterion.
+
+   Removing a member, or suspending or deleting a team or an organization, first
+   disables the keys in the gateway's database, then
    writes the change; if the keys cannot be disabled, the removal fails and says
    so. A crash between the two writes leaves a member whose keys are disabled:
    repeating the removal completes it, and nothing re-enables a key without an
@@ -72,8 +82,10 @@ commercial edition holding back what is needed, and it stays simple to use.
    order.
 
 3. **One document per holder carries limits and amounts together.** The holders
-   are `global`, a team, a member within a team, and a key. A member's key has
-   those four; a key owned by the team or by a bot has three. The document holds
+   are `global`, an organization, a team, a member within a team, and a key. A
+   member's key has those five; a key owned by the team or by a bot has four. As
+   in ADR-175, a limit is a ceiling and promises nothing: the limits of an
+   organization's teams may add up to more than its own. The document holds
    the limits, the pause, the allowed models, the amounts per window and the
    holds in flight. One conditional update judges all of it and records the
    hold, so a lowered limit or a pause cannot race an admission. A lowered limit
@@ -109,14 +121,15 @@ commercial edition holding back what is needed, and it stays simple to use.
 6. **Holds are acknowledged by a majority, and a lost secondary does not stop
    the service.** A primary-secondary-arbiter set has no write majority without
    its secondary.
-   For the first 15 seconds the gateway answers 503: an isolated primary has
-   stepped down by then (MongoDB's default election timeout is 10 seconds). If
-   the primary still answers, the gateway continues at `w: 1`, raises an alert,
-   and returns to the majority as soon as the secondary does. The delay must stay
+   When it is lost, the gateway answers 503 for 15 to 25 seconds: an isolated
+   primary has stepped down by then (MongoDB's default election timeout is 10
+   seconds). If the primary still answers, the gateway continues at `w: 1`, raises
+   an alert, and returns to the majority as soon as the secondary does. The delay must stay
    above the set's own election timeout. In this mode an election before the
-   secondary has caught up rolls back the amounts written since, and that much
-   can be spent again: the operator accepts this double failure. A `strict`
-   setting refuses every call instead.
+   secondary has caught up, because the primary died or was cut off in its turn,
+   rolls back the amounts written since, and that much can be spent again: the
+   operator accepts this double failure. A `strict` setting refuses every call
+   instead.
 
 7. **A budget refusal is a 402** with `type: budget_exceeded`, the limits that
    block, the amount required, the amount available and the reset date. claw
@@ -160,6 +173,22 @@ commercial edition holding back what is needed, and it stays simple to use.
     and members call from outside the cluster. The ingress must not buffer, and
     its timeouts must exceed the longest call.
 
+13. **Replicas follow the load.** Any replica serves any call, since all state is
+    in the database. What fills a replica is its open streams, which wait more
+    than they compute. The chart offers two ways to scale, one at a time: KEDA on
+    the calls running per replica, or, on a cluster without KEDA, a
+    HorizontalPodAutoscaler on memory and CPU. There are never fewer than two
+    replicas. One that is removed takes no new call and stays until its streams
+    end, up to the longest call. One that is full answers 503 with `Retry-After`
+    before it writes anything, and counts it.
+
+    More replicas carry more streams, not more new calls per second: that limit
+    belongs to the database. A call with five holders costs it 13 writes, two of
+    them on the global holder. So each process sends a bounded number of
+    operations at once, and an operation that waits for its turn is not taken for
+    a database that does not answer
+    ([Measurements](#measurements)).
+
 ### The path of a call
 
 Authenticate by the unsalted SHA-384 digest of a 256-bit random secret, read
@@ -177,7 +206,9 @@ whatever the clocks do. While the database clock and its own differ by more than
 a minute, the gateway answers 503 and removes nothing.
 
 One durable record per attempt is the authority. An attempt is one call to one
-target; a fallback is a second attempt with its own id.
+target; a fallback is a second attempt with its own id. A refusal that a plain
+read of the holders already shows ends there, without a record: a blocked key
+that insists writes nothing on the documents every call shares.
 
 1. Insert the record, `open`, with the held amount, the holders and the frozen
    terms.
@@ -223,24 +254,60 @@ reconciliation with the invoice, and an administrator can grant a top-up.
 
 A fallback to another target happens only before the first byte is returned.
 
+### What belongs to an organization
+
+One gateway and one database serve every organization of the platform, and each
+one is separate there. The border is the organization each iterion team already
+belongs to. "The platform" below is the super-admin, or a `gateway_admin` of the
+whole platform.
+
+| What | Who it belongs to |
+|---|---|
+| Access | Closed until the platform gives the organization a budget: the ledger refuses a call that names a holder it does not know |
+| Budget, pause, allowed models | Each organization has its own, under the global budget. Its teams share it, then their members and keys |
+| Keys | A team, hence one organization |
+| Usage and call records | An organization sees its own only |
+| Administration | An organization's admins, or its `gateway_admin`, set the limits of its teams, members and keys, and pause them. The platform sets the organization's own budget and allowed models |
+| Providers, prices, public models | The platform, which chooses the organizations each provider serves |
+
+A team that moves to another organization counts there from its next call. What
+it spent before stays with the organization it left.
+
+Set aside:
+
+- **A gateway or a database per organization.** It isolates more, but each is one
+  more service to run, and no budget would cover them all. An organization that
+  must be alone can have a gateway of its own.
+- **iterion as an identity provider for a separate console.** Only this gateway
+  would use it, and it would put an authorization server on the Internet. The
+  question returns when several applications want to sign in with iterion, or when
+  someone without an iterion account must use the gateway.
+- **Accounts in the gateway.** Someone removed from iterion would keep access
+  until somebody thought of the second list.
+- **A provider account per organization**, billed to it. Not built, and nothing
+  here prevents it: a connection would name the organization it serves.
+
 ### The interface
 
 The studio gains one **Gateway** entry per role: the platform console (budget,
-alerts, teams, keys, connections), the team page (keys, usage, limits per member
-and per key) and the account page (what is left, own keys, a ready-to-paste
-example). Every budget shows spent, held and available. A refusal names the
-limit that blocks. A top-up applies to the current period and leaves the
-recurring limit alone. Keys the gateway issues are **Gateway keys**; the
-existing **API keys**, which a team supplies to iterion, become **Provider
-keys**. `iterion remote gateway` uses the same words.
+alerts, organizations, connections), the organization page (what is left, limits
+and usage of its teams), the team page (keys, usage, limits per member and per
+key) and the account page (what is left, own keys, a ready-to-paste example).
+Every budget shows spent, held and available. A refusal names the limit that
+blocks. A top-up applies to the current period and leaves the recurring limit
+alone. Keys the gateway issues are **Gateway keys**; the existing **API keys**,
+which a team supplies to iterion, become **Provider keys**. `iterion remote
+gateway` uses the same words.
 
 ## Relation to the other ledgers
 
 ADR-155 designed a general capacity ledger, and the operator decided on
 2026-11-24 not to build it: run slots stay in `store.CredSlotStore`, which
 ADR-167 extends. This record does not reopen that decision. It counts euros per
-call in another service, and iterion never reads its holders. The gateway does
-not replace #3254 either: a call that waits consumes the duration of its run, so
+call in another service, and iterion never reads its holders. An organization's
+budget here is not its monthly cost cap of ADR-175 either: that one is in dollars
+and judges the next launch, this one is in euros and judges each call. The gateway
+does not replace #3254 either: a call that waits consumes the duration of its run, so
 bounding concurrent runs stays iterion's work. The gateway has no waiting queue;
 a provider's 429 goes back to the caller.
 
@@ -258,10 +325,12 @@ Each guarantee ships with its witness, seen red on the defect it guards.
 | The bound holds | The certification of decision 4, run against each target |
 | Windows are right | Midnight, month end, both clock changes, a skewed pod clock, a primary whose clock is more than a week ahead, then behind |
 | A revoked, expired or orphaned key is refused | Revocation during a burst; member removal with a crash between the two writes |
-| A team never reads or uses another team's keys | Isolation suite over every administration route |
+| A team or an organization never reads, uses or changes what belongs to another | Isolation suite over every administration route |
+| An organization's admin or `gateway_admin` reaches no other organization, never raises the budget of their own and never grants the role | The same suite, with each role on every route |
+| An overload is not taken for a lost database | Writes that wait for their turn; more callers than the database serves, with 1 to 8 replicas |
 | No content or secret leaks | Unique markers in prompt, answer, key and provider error, searched in every output, the answer to the client included |
 | claw reacts as described | End to end: 402 parks and resumes, 503 retries, overflow compacts |
-| A rollout cuts no stream | Rolling update during long streams |
+| A rollout or a scale-in cuts no stream | Rolling update, then the removal of a replica, during long streams |
 
 ## Measurements
 
@@ -276,8 +345,9 @@ They compare variants; they are not production figures.
 | One conditional update per holder | 70/s, p99 78 ms | 280/s, p99 128 ms |
 | One transaction | 77/s, p99 131 ms | 117/s, p99 3.4 s |
 
-**The protocol above.** All its writes, with three or four holders; the delay is
-what the gateway adds before the call leaves:
+**The protocol above.** All its writes, with three or four holders, before the
+organization became one more, held in parallel with the others; the delay is what
+the gateway adds before the call leaves:
 
 | Holds | 8 calls in parallel | 64 calls in parallel |
 |---|---|---|
@@ -293,9 +363,51 @@ nothing left held. Each control broke: without the departure fence, 14 and 20
 holders disagreed with their records; without the walk, holds stayed; with an
 unconditional settlement, both, and the count passed the limit.
 
-Not measured yet: killed processes, lost acknowledgements, elections, decision
-6's degraded mode, and the delay on a production database, which the pilot must
-accept.
+**Failures of a real set.** The ledger itself, eight callers in a loop, on a
+primary-secondary-arbiter set whose members are killed or cut off
+(`task test:mongo:psa:llm-gateway`):
+
+| Failure | Calls refused after | Then | Billed | Counted |
+|---|---|---|---|---|
+| Secondary killed | 2.5 s | primary trusted alone 18 s later; majority back 5 s after the restart | 9,427 | 9,427 |
+| Primary killed | 1.1 s | new primary trusted alone 27 s later; majority back 5 s after the restart | 10,698 | 10,698 |
+| Secondary killed, then the primary while trusted alone | 2.1 s | the primary, back alone, trusted 37 s after its restart; majority back 3 s after the secondary's | 8,684 | 9,022 |
+| Primary cut off together with the gateway, 25 s | under 3 s | never trusted; majority back 12 s after the cut ends | 2,304 | 2,330 |
+
+What is counted above the bill is the held amount of calls whose answer was lost
+with the primary. In the last case, a control that trusted the primary after one
+second admitted 38 calls, and the election removed the records of all 38.
+
+**A holder with many running calls**, whose document grows by some 115 bytes
+each: one hold takes 10 ms with 1,000 of them, 13 ms with 10,000, 29 ms with
+50,000 and 69 ms with 90,000. Near 140,000 the document is full, and the calls
+of that holder are refused until others end.
+
+**More replicas.** The ledger on a primary-secondary-arbiter set, each replica
+with its own client and sweeps, 2,000 calls admitted and settled as fast as they
+go, all on the same global holder. The provider's time is not simulated, so the
+callers here are calls being admitted, not calls running:
+
+| Callers | Replicas | Calls per second | Delay before the call leaves | Refused as busy, per call |
+|---|---|---|---|---|
+| 64 | 1 | 111 | p50 0.4 s, p99 0.7 s | 0 |
+| 64 | 4 | 121 | p50 0.2 s, p99 3.1 s | 0 |
+| 64 | 8 | 143 | p50 0.2 s, p99 1.1 s | 0 |
+| 512 | 1 | 103 | p50 0.6 s, p99 1.6 s | 35 |
+| 512 | 4 | 188 | p50 1.2 s, p99 1.7 s | 8 |
+| 512 | 8 | 145 | p50 2.1 s, p99 4.5 s | 0 |
+
+The figures move from one run to the next with the load of the workstation, but
+the ceiling stays between 100 and 190 calls a second whatever the number of
+replicas. With calls that last 20 seconds, 100 a second are 2,000 running at
+once. Without the bound on operations, 512 callers on four replicas made writes
+wait past their time: the ledger took that for a lost majority and refused calls
+that the database could have served. Of about
+1,100 holds a second on 256 documents, 700 remain on a single one, and sending
+them in groups of up to 256 did not go past 1,150: the cost is the write itself.
+
+Not measured yet: the delay and the ceiling on a production database, which the
+pilot must accept.
 
 ## Consequences
 
@@ -304,6 +416,10 @@ accept.
   large calls. With a 256k-token window, a 32k-token output cap, €0.60 per
   million input tokens and €1.80 output, the largest call holds about €0.21:
   €5 a day admits some twenty of them at once.
+- New calls per second are bounded by the database, for all organizations
+  together. When the pilot or a later alert shows that bound near, the first
+  answer is a faster database, the second a gateway of its own for the largest
+  organization.
 - A provider outage that answers 5xx consumes budget at the held amounts until
   the connection declares failed calls unbilled. The pilot settles that question
   against the invoice, and checks that a refused call (4xx) is not billed.
@@ -325,18 +441,18 @@ accept.
   declares it. #3881 covers the same gap for third-party gateways.
 
 Out of the first version: response caching, content filtering, plugins, the
-Anthropic and Responses APIs, invoicing, budget shares guaranteed to a member,
-and organization quotas. Embeddings are the likely first extension.
+Anthropic and Responses APIs, invoicing, budget shares guaranteed to a member, and
+provider accounts per organization. Embeddings are the likely first extension.
 
 ## Delivery
 
 | Slice | Content |
 |---|---|
 | S1 | Attempt records, holders, limits, windows, sweep, degraded mode |
-| S2 | The service with one provider; a full claw run in a sandbox, through a public HTTPS address |
-| S3 | Administration API, CLI, price-feed declaration, keys of removed members |
-| S4 | Studio |
-| S5 | Image, chart, ingress, metrics, alerts, rehearsed restore; a one-week pilot on one team, reconciled with the invoice |
+| S2 | The service with one provider, its drain and its load metrics; a full claw run in a sandbox, through a public HTTPS address |
+| S3 | Administration API, the `gateway_admin` role, CLI, price-feed declaration, keys of removed members |
+| S4 | Studio, with the pages of the platform, the organization, the team and the account |
+| S5 | Image, chart, ingress, autoscaling (KEDA or HorizontalPodAutoscaler), metrics, alerts, rehearsed restore; a one-week pilot on one team, reconciled with the invoice |
 | S6 | Several targets per model, ordered fallback |
 | S7 | Migration of the teams, removal of direct provider keys |
 
