@@ -39,6 +39,12 @@ without its majority answers majority reads from the snapshot it last knew
 committed instead of timing out, and the degraded tests, which write their
 "committed" fixtures at `w:1` on that primary, then read none of it.
 
+The LLM gateway's ledger has its own harness,
+[`scripts/tests/llm-gateway-psa.sh`](../../../scripts/tests/llm-gateway-psa.sh)
+(`task test:mongo:psa:llm-gateway`): its tests ask for a failure while calls
+flow, and the script kills, restarts or isolates a member
+([llm-gateway.md](../backends/llm-gateway.md)).
+
 A mutant of these paths runs the same way: build the binary with
 `go test -c -overlay <mutant.json>` and run it on the network.
 

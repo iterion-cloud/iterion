@@ -213,6 +213,12 @@ var notPurged = map[string]string{
 	"schema_migration_aborts":       "the platform-wide record of each aborted data-migration step, one row per abort (pkg/migrate), carries no tenant",
 	"secrets_key_checks":            "the live servers' key-ring check values, one row per server process, TTL-reaped; carries no tenant (pkg/secrets/keyagreement)",
 	"secrets_key_pins":              "the key id pins, one row per secrets key id, never deleted; carries no tenant (pkg/secrets/keyagreement)",
+	// The LLM gateway's own database, which this sweep has no handle on and no
+	// service fills yet (ADR-196). Its administration removes an org's budgets
+	// when the org goes; the calls' records leave by themselves.
+	"gateway_attempts": "the LLM gateway's call records, in its own database: no content, removed by its sweep 90 days after the call",
+	"gateway_holders":  "the LLM gateway's budgets, in its own database: removing an org's belongs to the gateway's administration (ADR-196, S3)",
+	"gateway_probe":    "the LLM gateway's write probe, one document, in its own database; carries no tenant",
 	// Uploads a launch form staged and no run claimed yet: the staging sweep
 	// of every replica removes the bytes THEN the record within the TTL. A
 	// tenant-filtered purge of the records would orphan the bytes under

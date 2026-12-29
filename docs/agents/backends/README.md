@@ -7,7 +7,7 @@ Execution contracts:
 | [backend-selection.md](backend-selection.md) | Wrong backend; leaving a bridge. |
 | [ACP](../../acp-turns.md) | v2 through claw, launcher relay, Claude and Codex proofs, checkpoint handoff and crash recovery. |
 | [Capabilities](../../backend-capability-registry.md) | Facts, proofs and registry guards. |
-| [gateway.md](gateway.md) | `openai_compatible/…`, catalog, feed scopes, declarations, effort diagnostics, refusals, [images](image-acceptance.md). |
+| [gateway.md](gateway.md) | `openai_compatible/…`, catalog, feed scopes, declarations, effort diagnostics, refusals, [images](image-acceptance.md), [ledger](llm-gateway.md). |
 | [key-pools.md](key-pools.md) | Named credential pools attached per scope, the fallback strategy, an entry that never serves, debugging the margins (ADR-164). |
 | [fallbacks-and-parity.md](fallbacks-and-parity.md) | `fallbacks:`, resumed inputs, route pins, mounts, C136/C173/C176, harness parity, forfait degradation. |
 | [facade-substitution.md](facade-substitution.md) | GLM/Kimi served under a claude/gpt label, or a base URL the substitution verdict ignores. |

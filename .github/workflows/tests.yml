@@ -1346,7 +1346,8 @@ jobs:
             ./pkg/usagecap/... ./pkg/dispatcher/boardmongo/... ./pkg/identity/... ./pkg/usernotify/... ./pkg/configshare/... \
             ./pkg/pluginsource/... ./pkg/assistantmission/... ./pkg/runwatch/... ./pkg/webhooks/... ./pkg/server/cloudpublisher/... \
             ./pkg/forge/... ./pkg/trigger/... ./pkg/lease/... ./pkg/platformcfg/... ./pkg/server/projects/... \
-            ./pkg/connector/intake/... ./pkg/connector/poller/... ./pkg/migrate/...
+            ./pkg/connector/intake/... ./pkg/connector/poller/... ./pkg/migrate/... \
+            ./pkg/llmgateway/ledger/...
           # The store harness runs alone on the replica set: its transactions
           # and change streams saturate a shared mongod, which starves the
           # suites beside it, so it carries its own budget.
