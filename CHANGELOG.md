@@ -3,6 +3,105 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.66.0](https://github.com/iterion-cloud/iterion/compare/v7.65.0...v7.66.0) (2026-12-29)
+
+### Features
+
+* **feed-watch:** deliver digests to Matrix rooms (Tchap), links vetted on the output ([#4431](https://github.com/iterion-cloud/iterion/issues/4431)) ([4c26d89](https://github.com/iterion-cloud/iterion/commit/4c26d8982c5e70465935c36145fe937f03ba1a04)), references [#4406](https://github.com/iterion-cloud/iterion/issues/4406)
+
+    <details><summary>why</summary>
+
+    Tchap has no incoming webhook and no service account: a bot is an ordinary account whose access token PUTs events through the Matrix Client-Server API into an unencrypted room. Vigie's channels moved from Mattermost to Tchap, so notify and notify_silence now speak both.
+
+    </details>
+* **permissions:** C364 names a deny or ask rule whose scope bites nothing — the closing side of C363 (Refs [#4660](https://github.com/iterion-cloud/iterion/issues/4660)) ([#4801](https://github.com/iterion-cloud/iterion/issues/4801)) ([543ebc8](https://github.com/iterion-cloud/iterion/commit/543ebc8ba840af204b002bade039f8ca1c68a1b4)), closes [#4687](https://github.com/iterion-cloud/iterion/issues/4687)
+
+    <details><summary>why</summary>
+
+    The closing side of #4660: a deny or an ask row whose scope is a misspelling reads as a bound and bites nothing an author means to refuse or to pause — the author believes a read, a fetch or a call is refused, and nothing refuses it. permission.RuleScopeBitesNothing reads the closing verdicts as RuleScopeOpensNothing reads the opening ones, held to the real gate on both; the compiler warns as C364, a code of its own, for the closing side reads more than the opening one and a scope inert as an…
+
+    </details>
+
+### Bug Fixes
+
+* **acp:** fence inbox delivery and settlement by execution epoch ([#4804](https://github.com/iterion-cloud/iterion/issues/4804)) ([3414d94](https://github.com/iterion-cloud/iterion/commit/3414d9461e50ce10f64feca82bc1059b33686b1b)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    Pin the grant at bind time and check it under the file lock or in the Mongo transaction. Reconcile uncertain delivery against the same ownership snapshot, including after cancellation.
+
+    </details>
+* **acp:** scope operator inbox delivery to parallel branch nodes (P12) ([#4795](https://github.com/iterion-cloud/iterion/issues/4795)) ([01fc703](https://github.com/iterion-cloud/iterion/commit/01fc703fd355eb08ed50b6adf2f4efacfdc00d5d)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    Carry inbox identity independently of session keys so fan_out_each instances can share a target without sharing a conversation. Scope the bridge drain to the task node too. Keep the existing conditional delivery and document the uncertainty limit for simultaneous drainers.
+
+    </details>
+* **claw:** honor fallback pins in sandbox planning and deduplicate effort warnings ([#4794](https://github.com/iterion-cloud/iterion/issues/4794)) ([171cfab](https://github.com/iterion-cloud/iterion/commit/171cfab0e6cf98d1f7ebfccb060d158865e49be0)), closes [#3056](https://github.com/iterion-cloud/iterion/issues/3056) [#3215](https://github.com/iterion-cloud/iterion/issues/3215)
+
+    <details><summary>why</summary>
+
+    Use the selected route for C173 and C136, including the runner's inputs, gated fallbacks and recovery agents. Prepare the runner mount and routing event together. Check late model values before execution.
+
+    </details>
+* **cloudpublisher:** preserve slot ownership across keyed launches ([#4798](https://github.com/iterion-cloud/iterion/issues/4798)) ([acd54a9](https://github.com/iterion-cloud/iterion/commit/acd54a975755609a36af72785f03f52603eb152e)), references [#4765](https://github.com/iterion-cloud/iterion/issues/4765) [#4441](https://github.com/iterion-cloud/iterion/issues/4441)
+
+    <details><summary>why</summary>
+
+    Borrow the existing admission without advancing its release fence until persistence. Reassert before publishing and leave ordinary resumes fresh. FS and Mongo use the same distinction between admission and release.
+
+    </details>
+* **envtrust:** refuse COMSPEC, PATHEXT and CLAUDE_CONFIG_HOME at the .env plant ([#4812](https://github.com/iterion-cloud/iterion/issues/4812)) ([0bba9b0](https://github.com/iterion-cloud/iterion/commit/0bba9b02d47f90d021c18a6a064f124a9900ef3f)), closes [#4015](https://github.com/iterion-cloud/iterion/issues/4015), references [#4029](https://github.com/iterion-cloud/iterion/issues/4029) [#3527](https://github.com/iterion-cloud/iterion/issues/3527)
+
+    <details><summary>why</summary>
+
+    The execution grade — the generic host-env names a project `.env` may not plant — lacked three names whose plant makes a child of iterion execute or trust what the file chose (#4015, the follow-up scope of #4029):
+
+    </details>
+* **migrate:** refuse orphaned run data and treat typed-nil dependencies as unbound ([#4802](https://github.com/iterion-cloud/iterion/issues/4802)) ([bf0d96b](https://github.com/iterion-cloud/iterion/commit/bf0d96b3792d8c824c4060d22461323bc660eea3)), closes [#4767](https://github.com/iterion-cloud/iterion/issues/4767) [#4777](https://github.com/iterion-cloud/iterion/issues/4777)
+
+    <details><summary>why</summary>
+
+    Refuse the exact-births flip when filesystem records have no run document to establish their format. Reuse the directory walk and keep the run-references count and the document-only API stable.
+
+    </details>
+* **repomap:** mask ADR header spans as CommonMark reads them ([#4806](https://github.com/iterion-cloud/iterion/issues/4806)) ([2faca0f](https://github.com/iterion-cloud/iterion/commit/2faca0f485258fda723fbea2de0e057e2190b288)), closes [#3991](https://github.com/iterion-cloud/iterion/issues/3991), references [#3546](https://github.com/iterion-cloud/iterion/issues/3546) [#3534](https://github.com/iterion-cloud/iterion/issues/3534) [#3527](https://github.com/iterion-cloud/iterion/issues/3527)
+
+    <details><summary>why</summary>
+
+    Decide what a header line declares on a paragraph masked as CommonMark renders it: code spans closed by the next run of the same width on any line of the paragraph, raw HTML and autolinks with the specification's grammar, link destinations and titles with micromark's escapes, and a bracket stack that leaves a `]` visible exactly where a link opens. End a paragraph where CommonMark ends one — list items, setext underlines, headings, thematic breaks, blockquotes, HTML blocks, fences, with the…
+
+    </details>
+* **routing:** check recovery agents and CLI overrides before execution ([#4783](https://github.com/iterion-cloud/iterion/issues/4783)) ([8e36a45](https://github.com/iterion-cloud/iterion/commit/8e36a45a24f0e145248b6fa3accc802ad5caa790)), closes [#3211](https://github.com/iterion-cloud/iterion/issues/3211) [#3216](https://github.com/iterion-cloud/iterion/issues/3216)
+
+    <details><summary>why</summary>
+
+    Share the override site walk and synthetic agent with dispatch. Honor the effective recovery model and provider step for funding and pricing. Use the same composition checks for CLI starts, resumes and new children. Keep flag provenance, resume priority and input redaction intact.
+
+    </details>
+* **routing:** keep resume decisions aligned with the launch and frozen boundary ([#4797](https://github.com/iterion-cloud/iterion/issues/4797)) ([8841c1d](https://github.com/iterion-cloud/iterion/commit/8841c1d3863d196823a88c95f3bd855f08fe4d91)), closes [#3233](https://github.com/iterion-cloud/iterion/issues/3233) [#3246](https://github.com/iterion-cloud/iterion/issues/3246)
+
+    <details><summary>why</summary>
+
+    Use the prepared launch inputs for fallback composition, quota checks and supervisors. Preserve the executor seed and recheck pickup identity before a quota verdict. Read the same numeric contract on both sides of the publisher's funding check.
+
+    </details>
+* **runtime:** glue runes and edge breaks in RuntimeError's quote rule ([#4814](https://github.com/iterion-cloud/iterion/issues/4814)) ([22ac4c6](https://github.com/iterion-cloud/iterion/commit/22ac4c6cbb7e8b0f73e4fde952274f73f2795afb)), closes [#4353](https://github.com/iterion-cloud/iterion/issues/4353), references [#4352](https://github.com/iterion-cloud/iterion/issues/4352) [#4292](https://github.com/iterion-cloud/iterion/issues/4292)
+
+    <details><summary>why</summary>
+
+    RuntimeError.Error() leaves the cause out of its tail when the message quotes an error (Quotes) the cause carries, and prints only the cause's words beyond the quote. Two defects of that boundary, found by the bounded review round of #4352 (#4292):
+
+    </details>
+* **store,cloudpublisher:** a completion's marker retires every delivery the earlier attempt published (Refs [#4441](https://github.com/iterion-cloud/iterion/issues/4441), Refs [#4775](https://github.com/iterion-cloud/iterion/issues/4775)) ([#4781](https://github.com/iterion-cloud/iterion/issues/4781)) ([5b9661a](https://github.com/iterion-cloud/iterion/commit/5b9661a5b38027e8f52ac1377b5ff4443ce5476b)), references [#4771](https://github.com/iterion-cloud/iterion/issues/4771)
+
+    <details><summary>why</summary>
+
+    #4771 minted a keyed completion's queued_at with NextQueuedAt(now, prior), which truncates now to its millisecond. A publication is stamped PublishAt(now, marker): never inside the marker's millisecond, so the first attempt's delivery is published at or after trunc(prior)+1ms. The completion's marker could then tie that floored publication, or truncate below a publication of its own millisecond, and the first attempt's delivery was not superseded (queue.Superseded, ClaimQueuedRunIfAttempt):…
+
+    </details>
+
 ## [7.65.0](https://github.com/iterion-cloud/iterion/compare/v7.64.0...v7.65.0) (2026-12-28)
 
 ### Features
