@@ -104,15 +104,19 @@ func (c certifier) grows(ctx context.Context, g growth) error {
 		}
 	}
 	less, held, err := c.ask(ctx, g.body(n/5))
-	if g.optional && errors.Is(err, errNotTaken) {
-		return nil // it costs nothing at any size
-	}
-	if err != nil {
+	refused := g.optional && errors.Is(err, errNotTaken)
+	if err != nil && !refused {
 		return err
 	}
 	more, heldMore, err := c.ask(ctx, g.body(n))
+	if refused && errors.Is(err, errNotTaken) {
+		return nil // what it takes at no size costs nothing
+	}
 	if err != nil {
 		return err
+	}
+	if refused {
+		return fmt.Errorf("it refuses %d of them and takes %d: what they add cannot be measured", n/5, n)
 	}
 	if used, room := more.Input-less.Input, heldMore.Input-held.Input; used > room {
 		return fmt.Errorf("%d of them use %d tokens more than %d, for %d held", n, used, n/5, room)

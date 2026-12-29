@@ -175,6 +175,39 @@ func TestReadAnswerUsageRefusesWhatIsNoAccount(t *testing.T) {
 	}
 }
 
+// An account is believed when it is the only one, whatever carries it.
+func TestAnAccountInDoubtIsNone(t *testing.T) {
+	const counted, other = `{"prompt_tokens":11,"completion_tokens":7}`, `{"prompt_tokens":40,"completion_tokens":7}`
+	for name, body := range map[string]string{
+		"twice":             `{"choices":[],"usage":` + other + `,"usage":` + counted + `}`,
+		"in two cases":      `{"choices":[],"usage":` + other + `,"Usage":` + counted + `}`,
+		"then null":         `{"choices":[],"usage":` + other + `,"USAGE":null}`,
+		"a counter twice":   `{"choices":[],"usage":{"prompt_tokens":40,"completion_tokens":7,"Prompt_Tokens":11}}`,
+		"cached twice":      `{"choices":[],"usage":{"prompt_tokens":40,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":1,"cached_tokens":40}}}`,
+		"at great length":   `{"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":7,"x":"` + strings.Repeat("x", maxAccount) + `"}}`,
+		"an escaped second": `{"choices":[],"usage":` + other + `,"\u0075sage":` + counted + `}`,
+	} {
+		if _, out := copyStream(t, answerHello+answerFinish+"data: "+body+"\n\n"+answerDone, true); out.Usage != nil {
+			t.Errorf("%s, in a stream: %+v", name, *out.Usage)
+		}
+		if u := reportedUsage([]byte(body)); u != nil {
+			t.Errorf("%s, in one piece: %+v", name, *u)
+		}
+	}
+	for name, frame := range map[string]string{
+		"an account inside an error": `{"error":{"message":"no","usage":` + other + `}}`,
+		"an account and another":     `{"error":{"message":"no","usage":` + other + `},"usage":` + counted + `}`,
+	} {
+		if _, out := copyStream(t, answerHello+answerFinish+answerUsage+"data: "+frame+"\n\n", true); out.Usage != nil {
+			t.Errorf("%s: %+v", name, *out.Usage)
+		}
+	}
+	// What a server adds beside the account does not hide it.
+	if u := reportedUsage([]byte(`{"choices":[],"usage":` + counted + `,"x_groq":{"usage":` + other + `}}`)); u == nil || u.Input != 11 {
+		t.Errorf("beside a copy of its own: %+v", u)
+	}
+}
+
 func TestCopyStreamKeepsTheUsageTheClientDidNotAsk(t *testing.T) {
 	c, out := copyStream(t, answerHello+answerFinish+answerUsage+answerDone, false)
 	if got, want := c.Body.String(), answerHello+answerFinish+answerDone; got != want {
@@ -551,10 +584,10 @@ func (tc refusalCase) body() []byte {
 func TestRefusalClasses(t *testing.T) {
 	header := http.Header{"X-Request-Id": {leak}, "Www-Authenticate": {leak}, "Retry-After": {leak}}
 	for _, tc := range refusalCases {
-		p, usage := Refusal(tc.status, header, tc.body(), 4096)
+		p := Refusal(tc.status, header, tc.body(), 4096)
 		c := newAnswerClient()
 		p.write(c)
-		if c.Code != tc.want || p.Code != tc.code || usage != nil {
+		if c.Code != tc.want || p.Code != tc.code {
 			t.Errorf("%s: %d %s, want %d %s", tc.name, c.Code, p.Code, tc.want, tc.code)
 		}
 		sent := c.Body.String()
@@ -569,13 +602,14 @@ func TestRefusalClasses(t *testing.T) {
 		}
 	}
 	for _, body := range []string{leak, "", "<html>" + leak, `"` + leak + `"`, `{"detail":[{"msg":"` + leak + `"}]}`, `[1]`, `{"error":{"message":{"a":"` + leak + `"},"type":5}}`} {
-		p, _ := Refusal(400, nil, []byte(body), 1)
+		p := Refusal(400, nil, []byte(body), 1)
 		if b, _ := json.Marshal(p); p.Code != "request_refused" || strings.Contains(string(b), leak) {
 			t.Errorf("body %q: %s", body, b)
 		}
 	}
-	if _, u := Refusal(500, nil, []byte(`{"error":"x","usage":{"prompt_tokens":11,"completion_tokens":7}}`), 1); u == nil {
-		t.Error("the usage of a failed call is lost")
+	r := readRefusal(&http.Response{StatusCode: 500, Body: io.NopCloser(strings.NewReader(`{"error":"x","usage":{"prompt_tokens":11,"completion_tokens":7}}`))}, 1)
+	if r.usage == nil || r.usage.Input != 11 || r.free(true) {
+		t.Errorf("the usage of a failed call is lost: %+v", r)
 	}
 }
 
@@ -594,7 +628,7 @@ func TestReadRetryAfter(t *testing.T) {
 		}
 	}
 	for status, want := range map[int]time.Duration{429: 7 * time.Second, 503: 7 * time.Second, 400: 0, 402: 0} {
-		if p, _ := Refusal(status, http.Header{"Retry-After": {"7"}}, nil, 1); p.RetryAfter != want {
+		if p := Refusal(status, http.Header{"Retry-After": {"7"}}, nil, 1); p.RetryAfter != want {
 			t.Errorf("status %d: Retry-After %s, want %s", status, p.RetryAfter, want)
 		}
 	}
@@ -636,7 +670,7 @@ func clawShrinks(text string) bool {
 func TestClawReadsRefusals(t *testing.T) {
 	for _, tc := range refusalCases {
 		_, err := askClaw(t, func(w http.ResponseWriter, _ *http.Request) {
-			p, _ := Refusal(tc.status, nil, tc.body(), 4096)
+			p := Refusal(tc.status, nil, tc.body(), 4096)
 			p.write(w)
 		})
 		var got *api.APIError

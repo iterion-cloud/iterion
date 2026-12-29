@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -26,6 +25,8 @@ const (
 	firstWriteWithin = 15 * time.Second
 	// maxRetryAfter bounds the wait a provider can ask of a client.
 	maxRetryAfter = time.Hour
+	// maxAccount is more than a server writes of what a call used.
+	maxAccount = 16 << 10
 )
 
 // Outcome is what an answer tells the ledger.
@@ -168,6 +169,46 @@ type answerChoice struct {
 	FinishReason *string `json:"finish_reason"`
 }
 
+// read decodes body. A decoder keeps the last of two fields of the same name,
+// whatever their case: an account written twice, that counts something twice,
+// or that no server would write, becomes one that nobody can read.
+func (c *answerChunk) read(body []byte) error {
+	if err := json.Unmarshal(body, c); err != nil {
+		return err
+	}
+	accounts := 0
+	eachField(body, func(name string, v []byte) {
+		if foldName(name) == "usage" {
+			accounts++
+		}
+	})
+	if accounts > 1 || len(c.Usage) > maxAccount || repeats(c.Usage) {
+		c.Usage = json.RawMessage("false")
+	}
+	return nil
+}
+
+// eachField calls f on each field of raw, which is JSON, when it is an object.
+func eachField(raw []byte, f func(name string, v []byte)) {
+	if i := skipSpace(raw, 0); i < len(raw) && raw[i] == '{' {
+		_ = walkObject(raw, func(name string, v []byte) *Problem { f(name, v); return nil })
+	}
+}
+
+// foldName is the same for the names encoding/json takes for one field.
+func foldName(name string) string { return strings.ToLower(strings.ToUpper(name)) }
+
+// repeats is whether an object, raw or one inside it, has a field twice.
+func repeats(raw []byte) bool {
+	seen, twice := map[string]bool{}, false
+	eachField(raw, func(name string, v []byte) {
+		name = foldName(name)
+		twice = twice || seen[name] || repeats(v)
+		seen[name] = true
+	})
+	return twice
+}
+
 // data reads the data line of a frame.
 func (s *answerStream) data(line, data []byte, cut bool) bool {
 	switch {
@@ -191,7 +232,7 @@ func (s *answerStream) data(line, data []byte, cut bool) bool {
 		return true
 	}
 	var chunk answerChunk
-	if err := json.Unmarshal(data, &chunk); err != nil {
+	if err := chunk.read(data); err != nil {
 		if json.Valid(data) { // a value that is no object: the data of a ping
 			s.keepAlive()
 			return false
@@ -255,8 +296,11 @@ func (s *answerStream) sourceEnded() {
 
 // fail ends the stream on an error the provider wrote in it.
 func (s *answerStream) fail(data []byte) {
-	if u := reportedUsage(data); u != nil { // the account of the failed call
+	switch u, doubt := soleAccount(data); {
+	case u != nil: // the account of the failed call
 		s.account = answerAccount{last: u, closed: true}
+	case doubt:
+		s.account = s.account.unsure()
 	}
 	f := readAnswerFault(data)
 	s.finish(f.problem(f.status(), s.window), false)
@@ -422,10 +466,10 @@ func readAnswerUsage(raw json.RawMessage) (u *catalog.Usage, named bool) {
 	return &got, true
 }
 
-// reportedUsage is the account in a body or a frame that stands alone.
+// reportedUsage is the account of a completion in one piece.
 func reportedUsage(body []byte) *catalog.Usage {
 	var v answerChunk
-	if json.Unmarshal(body, &v) != nil {
+	if v.read(body) != nil {
 		return nil
 	}
 	u, _ := readAnswerUsage(v.Usage)
@@ -445,9 +489,12 @@ type refusal struct {
 // certifying a target both judge a refusal through it.
 func readRefusal(resp *http.Response, window int) refusal {
 	text, err := io.ReadAll(io.LimitReader(resp.Body, maxRefusal+1))
-	r := refusal{status: resp.StatusCode}
-	r.prob, r.usage = Refusal(resp.StatusCode, resp.Header, text, window)
-	r.unclear = r.usage == nil && (err != nil || len(text) > maxRefusal || unclearUsage(text))
+	r := refusal{status: resp.StatusCode, prob: Refusal(resp.StatusCode, resp.Header, text, window)}
+	if err != nil || len(text) > maxRefusal { // what was not read may hold the account
+		r.unclear = true
+	} else {
+		r.usage, r.unclear = soleAccount(text)
+	}
 	return r
 }
 
@@ -458,53 +505,86 @@ func (r refusal) free(failuresUnbilled bool) bool {
 		(r.status >= 400 && r.status < 500 || r.status >= 500 && failuresUnbilled)
 }
 
-// unclearUsage is whether body, whose account nobody could read, may hold one:
-// it names a usage somewhere, it is JSON that is no object or was cut, or it is
-// a text with an object inside, such as a stream or a page. All zeros where the
-// account belongs says nothing was used, unless another usage is named
-// elsewhere. A text without an object, or a whole object that names no usage,
-// holds none.
-func unclearUsage(body []byte) bool {
+// soleAccount finds the account of a failure: the answer of a refused call, or
+// the error a stream ends on. In doubt, body may hold an account nobody can
+// read, or more than one: it names a usage elsewhere or twice, it is JSON that
+// is no object or was cut, or it is a text with an object inside, such as a
+// stream or a page. A text without an object, or an object that names no usage
+// or whose usage is null or all zeros, says nothing was used.
+func soleAccount(body []byte) (u *catalog.Usage, doubt bool) {
 	text := bytes.TrimSpace(body)
 	if len(text) == 0 {
-		return false
+		return nil, false
 	}
 	if text[0] != '{' {
-		return json.Valid(text) || bytes.IndexByte(text, '{') >= 0
+		return nil, json.Valid(text) || bytes.IndexByte(text, '{') >= 0
 	}
 	var v answerChunk
-	if json.Unmarshal(body, &v) != nil {
-		return true
+	if v.read(text) != nil {
+		return nil, true
 	}
-	var n struct {
-		Input  *int `json:"prompt_tokens"`
-		Output *int `json:"completion_tokens"`
-		Total  int  `json:"total_tokens"`
+	switch named := usagesNamed(text); {
+	case named == 0:
+		return nil, false
+	case named > 1 || len(v.Usage) == 0: // more than one, or one that is inside
+		return nil, true
+	case absentAnswerValue(v.Usage) || countsNothing(v.Usage):
+		return nil, false
 	}
-	var all map[string]any
-	if json.Unmarshal(body, &all) != nil {
-		return true
-	}
-	if json.Unmarshal(v.Usage, &n) == nil && n.Input != nil && n.Output != nil && *n.Input == 0 && *n.Output == 0 && n.Total == 0 {
-		maps.DeleteFunc(all, func(name string, _ any) bool { return strings.EqualFold(name, "usage") })
-	}
-	return namesUsage(all)
+	u, _ = readAnswerUsage(v.Usage)
+	return u, u == nil
 }
 
-// namesUsage is whether a decoded value has a field named usage, however deep
-// and however it was written.
-func namesUsage(v any) bool {
+// countsNothing is whether raw is an account whose every count is zero.
+func countsNothing(raw json.RawMessage) bool {
+	var counters struct {
+		Input  *int `json:"prompt_tokens"`
+		Output *int `json:"completion_tokens"`
+	}
+	var all any
+	if json.Unmarshal(raw, &counters) != nil || counters.Input == nil || counters.Output == nil || json.Unmarshal(raw, &all) != nil {
+		return false
+	}
+	return allZero(all)
+}
+
+func allZero(v any) bool {
 	switch v := v.(type) {
+	case nil:
+		return true
+	case float64:
+		return v == 0
 	case map[string]any:
-		for name, field := range v {
-			if strings.EqualFold(name, "usage") || namesUsage(field) {
-				return true
+		for _, field := range v {
+			if !allZero(field) {
+				return false
 			}
 		}
+		return true
 	case []any:
-		return slices.ContainsFunc(v, namesUsage)
+		return !slices.ContainsFunc(v, func(e any) bool { return !allZero(e) })
 	}
 	return false
+}
+
+// usagesNamed is how many fields of raw, which is JSON, are named usage, however
+// deep and however it is written. It reads the text: a decoder drops what a
+// later field of the same name replaces.
+func usagesNamed(raw []byte) int {
+	n := 0
+	for i := 0; i < len(raw); {
+		if raw[i] != '"' {
+			i++
+			continue
+		}
+		end := skipString(raw, i)
+		// Only a name has a colon after it.
+		if next := skipSpace(raw, end); next < len(raw) && raw[next] == ':' && foldName(unquote(raw[i:end])) == "usage" {
+			n++
+		}
+		i = end
+	}
+	return n
 }
 
 // CopyWhole forwards a completion sent in one piece, limit bytes at most.
@@ -528,7 +608,11 @@ func CopyWhole(w http.ResponseWriter, src io.Reader, limit int64, window int, se
 	case err != nil:
 		out.Problem = problemAnswerCut()
 	default:
-		out.Problem, out.Usage = wholeProblem(body, window), reportedUsage(body)
+		if out.Problem = wholeProblem(body, window); out.Problem == nil {
+			out.Usage = reportedUsage(body)
+		} else {
+			out.Usage, _ = soleAccount(body) // in doubt, none
+		}
 	}
 	conclude(out)
 	out.Sent = true
@@ -564,14 +648,13 @@ func wholeProblem(body []byte, window int) *Problem {
 }
 
 // Refusal turns a provider's status other than 200 into a Problem of the
-// gateway's own words, and returns the usage the body reports, if any. The
-// caller bounds body.
-func Refusal(status int, header http.Header, body []byte, window int) (*Problem, *catalog.Usage) {
+// gateway's own words. The caller bounds body.
+func Refusal(status int, header http.Header, body []byte, window int) *Problem {
 	p := readAnswerFault(body).problem(status, window)
 	if p.Status == http.StatusTooManyRequests || p.Status == http.StatusServiceUnavailable {
 		p.RetryAfter = readRetryAfter(header.Get("Retry-After"), time.Now())
 	}
-	return p, reportedUsage(body)
+	return p
 }
 
 // readRetryAfter reads a number of seconds or an HTTP date; zero when v is

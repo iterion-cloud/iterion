@@ -25,6 +25,7 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		reply  fakeprovider.Reply
 		counts func(body string) int // the input tokens the provider reports
 		only   string                // the reply goes to the calls that hold this text
+		brief  fakeprovider.Reply    // the reply to those of them that are small, when it has a status
 		over   fakeprovider.Reply    // the reply to a call past the window
 		says   string                // "" when it certifies
 	}{
@@ -86,6 +87,9 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 			return n
 		}, says: "brackets in an output schema"},
 		{name: "a provider that takes no reasoning back", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, only: `"reasoning_content"`},
+		{name: "a provider that refuses only a short reasoning", target: generous, only: `"reasoning_content"`, brief: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, reply: fakeprovider.Reply{Usage: &fakeprovider.Usage{Input: 10, Output: 1}}, says: "it refuses 240 of them and takes 1200"},
+		{name: "a provider that bills a long reasoning it refuses", target: generous, only: `"reasoning_content"`, brief: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"},"usage":{"prompt_tokens":9}}`}, says: "in the reasoning: the provider answered 400"},
+		{name: "a provider that bills a short reasoning it refuses", target: generous, only: `"reasoning_content"`, brief: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"},"usage":{"prompt_tokens":9}}`}, reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, says: "in the reasoning: the provider answered 400"},
 		{name: "a provider that bills the reasoning it refuses", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"},"usage":{"prompt_tokens":9}}`}, only: `"reasoning_content"`, says: "in the reasoning: the provider answered 400"},
 		{name: "a provider that takes no result", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, only: `"role":"tool"`, says: "in a tool's result: the provider answered 400"},
 		{name: "a template that is wordy for each message", target: generous, counts: func(body string) int {
@@ -116,6 +120,9 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 			fake.Answer(func(call fakeprovider.Call) fakeprovider.Reply {
 				if !strings.Contains(string(call.Body), c.only) {
 					return fakeprovider.Text("a short answer")
+				}
+				if c.brief.Status != 0 && len(call.Body) < 1_000 {
+					return c.brief
 				}
 				if c.over.Status != 0 && len(call.Body) > testWindow {
 					return c.over

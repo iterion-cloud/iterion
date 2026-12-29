@@ -43,6 +43,9 @@ and its place in the chart do not yet: only code writes the catalog.
   4xx and a failure declared free count zero, and the last two only when their
   answer surely holds no usage. `readRefusal` and `refusal.free` decide it for a
   call and for a certification alike.
+- **An account is believed when it is the only one.** Go's decoder keeps the last
+  of two fields of the same name, whatever their case. `answerChunk.read` and
+  `soleAccount` look at the text, where nothing is lost.
 
 A request without an output cap gets the model's largest one. A server that
 refuses input plus cap above its window then refuses a long prompt it would have
