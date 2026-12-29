@@ -38,7 +38,9 @@ and its place in the chart do not yet: only code writes the catalog.
   refused.
 - **A call outlives its client.** Its cost is known only at its end.
 - **In doubt, what was held is counted.** Only a failure to open a connection, a
-  4xx and a failure declared free count zero.
+  4xx and a failure declared free count zero, and the last two only when their
+  answer surely holds no usage. `readRefusal` and `refusal.free` decide it for a
+  call and for a certification alike.
 
 A request without an output cap gets the model's largest one. A server that
 refuses input plus cap above its window then refuses a long prompt it would have

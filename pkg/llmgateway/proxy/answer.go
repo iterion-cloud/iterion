@@ -432,16 +432,48 @@ func reportedUsage(body []byte) *catalog.Usage {
 	return u
 }
 
+// refusal is an answer that is no completion, once read.
+type refusal struct {
+	status int
+	prob   *Problem
+	usage  *catalog.Usage // the account it holds, nil when none can be read
+	// unclear means it may hold an account nobody could read.
+	unclear bool
+}
+
+// readRefusal reads an answer whose status is not 200. Serving a call and
+// certifying a target both judge a refusal through it.
+func readRefusal(resp *http.Response, window int) refusal {
+	text, err := io.ReadAll(io.LimitReader(resp.Body, maxRefusal+1))
+	r := refusal{status: resp.StatusCode}
+	r.prob, r.usage = Refusal(resp.StatusCode, resp.Header, text, window)
+	r.unclear = r.usage == nil && (err != nil || len(text) > maxRefusal || unclearUsage(text))
+	return r
+}
+
+// free is whether the call cost nothing. failuresUnbilled is the
+// administrator's word on the provider's failures (5xx).
+func (r refusal) free(failuresUnbilled bool) bool {
+	return r.usage == nil && !r.unclear &&
+		(r.status >= 400 && r.status < 500 || r.status >= 500 && failuresUnbilled)
+}
+
 // unclearUsage is whether body, whose account nobody could read, may hold one:
-// it names a usage somewhere, or it is JSON that was cut or is no object. All
-// zeros where the account belongs says nothing was used, unless another usage
-// is named elsewhere. A page, a sentence or a whole object that names no usage
-// holds none.
+// it names a usage somewhere, it is JSON that is no object or was cut, or it is
+// a text with an object inside, such as a stream. All zeros where the account
+// belongs says nothing was used, unless another usage is named elsewhere. A
+// page, a sentence or a whole object that names no usage holds none.
 func unclearUsage(body []byte) bool {
+	text := bytes.TrimSpace(body)
+	if len(text) == 0 {
+		return false
+	}
+	if text[0] != '{' {
+		return json.Valid(text) || text[0] != '<' && bytes.IndexByte(text, '{') >= 0
+	}
 	var v answerChunk
 	if json.Unmarshal(body, &v) != nil {
-		text := bytes.TrimSpace(body)
-		return len(text) > 0 && (text[0] == '{' || text[0] == '[')
+		return true
 	}
 	var n struct {
 		Input  *int `json:"prompt_tokens"`
@@ -449,7 +481,7 @@ func unclearUsage(body []byte) bool {
 		Total  int  `json:"total_tokens"`
 	}
 	var all map[string]any
-	if json.Unmarshal(body, &all) != nil || all == nil { // null says nothing
+	if json.Unmarshal(body, &all) != nil {
 		return true
 	}
 	if json.Unmarshal(v.Usage, &n) == nil && n.Input != nil && n.Output != nil && *n.Input == 0 && *n.Output == 0 && n.Total == 0 {

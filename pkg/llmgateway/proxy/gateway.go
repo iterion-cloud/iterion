@@ -513,21 +513,17 @@ func (g *Gateway) send(w http.ResponseWriter, p *plan, a ledger.Attempt) {
 	g.opt.Metrics.firstByte.Observe(time.Since(start).Seconds())
 
 	if resp.StatusCode != http.StatusOK {
-		text, err := io.ReadAll(io.LimitReader(body, maxRefusal+1))
-		prob, usage := Refusal(resp.StatusCode, resp.Header, text, p.bound.Window)
-		// A bill that was not read, or that makes no sense, is not a call for
-		// free.
-		unclear := usage == nil && (err != nil || len(text) > maxRefusal || unclearUsage(text))
-		g.opt.Log.Warn("gateway: call %s: provider %s answered %d (%s)", a.ID, a.Terms.Provider, resp.StatusCode, prob.Code)
-		g.settle(p, a, g.outcome(p, a, resp.StatusCode, usage, unclear))
-		g.refuse(w, prob)
+		r := readRefusal(resp, p.bound.Window)
+		g.opt.Log.Warn("gateway: call %s: provider %s answered %d (%s)", a.ID, a.Terms.Provider, r.status, r.prob.Code)
+		g.settle(p, a, g.outcome(p, a, r.status, r.usage, r.free(a.Terms.FailuresUnbilled)))
+		g.refuse(w, r.prob)
 		return
 	}
 	c := &counted{r: body, total: &g.buffered, most: g.opt.MaxBuffered, stream: !inOnePiece(resp, p.stream)}
 	defer c.release()
 	resp.Body = io.NopCloser(c)
 	o := carry(w, resp, p.stream, p.wantsUsage, p.bound.Window, func(o Outcome) {
-		g.settle(p, a, g.outcome(p, a, resp.StatusCode, o.Usage, true))
+		g.settle(p, a, g.outcome(p, a, resp.StatusCode, o.Usage, false))
 	})
 	code := "ok"
 	if o.Problem != nil {
@@ -539,14 +535,13 @@ func (g *Gateway) send(w http.ResponseWriter, p *plan, a ledger.Attempt) {
 
 // outcome is what a call counts, by what the provider answered (ADR-196, the
 // table of outcomes). In doubt it counts what was held.
-func (g *Gateway) outcome(p *plan, a ledger.Attempt, status int, usage *catalog.Usage, unclear bool) ledger.Outcome {
+func (g *Gateway) outcome(p *plan, a ledger.Attempt, status int, usage *catalog.Usage, free bool) ledger.Outcome {
 	o := held(a)
 	switch {
 	case usage != nil && usage.Valid():
 		u := ledger.Usage(*usage)
 		o = ledger.Outcome{Amount: p.rates.Cost(*usage), Usage: &u}
-	case unclear:
-	case status >= 400 && status < 500, status >= 500 && a.Terms.FailuresUnbilled:
+	case free:
 		o = ledger.Outcome{}
 	}
 	o.Status = status

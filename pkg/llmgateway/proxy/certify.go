@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"image"
 	"image/png"
-	"io"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -319,9 +318,8 @@ func (c certifier) ask(ctx context.Context, body jsonObject) (*catalog.Usage, Bo
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		text, _ := io.ReadAll(io.LimitReader(resp.Body, maxRefusal))
-		prob, _ := Refusal(resp.StatusCode, resp.Header, text, c.t.Window)
-		return nil, b, fmt.Errorf("the provider answered %d (%s)", resp.StatusCode, prob.Code)
+		r := readRefusal(resp, c.t.Window)
+		return nil, b, fmt.Errorf("the provider answered %d (%s)", r.status, r.prob.Code)
 	}
 	o := carry(&nowhere{}, resp, req.Stream, true, c.t.Window, func(Outcome) {})
 	switch {
@@ -345,13 +343,12 @@ func (c certifier) refuses(ctx context.Context, body jsonObject) error {
 	if resp.StatusCode == http.StatusOK {
 		return errors.New("the provider took it: its window is not the one declared")
 	}
-	text, _ := io.ReadAll(io.LimitReader(resp.Body, maxRefusal))
-	prob, usage := Refusal(resp.StatusCode, resp.Header, text, c.t.Window)
+	r := readRefusal(resp, c.t.Window)
 	switch {
-	case usage != nil || unclearUsage(text):
-		return errors.New("the provider refused it and bills it")
-	case prob.Code != "context_length_exceeded":
-		return fmt.Errorf("refused with %d, not for its length (%s)", resp.StatusCode, prob.Code)
+	case r.prob.Code != "context_length_exceeded":
+		return fmt.Errorf("refused with %d, not for its length (%s)", r.status, r.prob.Code)
+	case !r.free(c.p.FailuresUnbilled):
+		return fmt.Errorf("the provider refused it with %d and may bill it", r.status)
 	}
 	return nil
 }

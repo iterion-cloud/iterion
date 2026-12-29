@@ -21,6 +21,7 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		name   string
 		server func(*fakeprovider.Options)
 		target func(*catalog.Target)
+		free   bool // the administrator says its failures are not billed
 		reply  fakeprovider.Reply
 		counts func(body string) int // the input tokens the provider reports
 		only   string                // the reply goes to the calls that hold this text
@@ -69,7 +70,13 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		{name: "a generous allowance", target: generous},
 		{name: "a window no request can fill", target: func(t *catalog.Target) { t.Window = catalog.MaxCount }, says: "cannot be proved"},
 		{name: "a window that bills what it refuses", server: func(o *fakeprovider.Options) { o.Window = 0 }, over: fakeprovider.Reply{Status: 400,
-			Raw: `{"error":{"code":"context_length_exceeded","message":"too long"},"usage":{"prompt_tokens":30000}}`}, says: "refused it and bills it"},
+			Raw: `{"error":{"code":"context_length_exceeded","message":"too long"},"usage":{"prompt_tokens":30000}}`}, says: "refused it with 400 and may bill it"},
+		{name: "a window whose refusal is a failure", server: func(o *fakeprovider.Options) { o.Window = 0 }, over: fakeprovider.Reply{Status: 500,
+			Raw: "maximum model length exceeded"}, says: "refused it with 500 and may bill it"},
+		{name: "a window whose refusal is a failure declared free", server: func(o *fakeprovider.Options) { o.Window = 0 }, free: true, over: fakeprovider.Reply{Status: 500,
+			Raw: "maximum model length exceeded"}},
+		{name: "a window whose refusal is out of reach", server: func(o *fakeprovider.Options) { o.Window = 0 }, over: fakeprovider.Reply{Status: 400,
+			Raw: `maximum model length exceeded` + strings.Repeat(" ", maxRefusal) + `{"usage":{"prompt_tokens":30000}}`}, says: "refused it with 400 and may bill it"},
 		{name: "a small output", target: func(t *catalog.Target) { t.MaxOutput = 8 }},
 		{name: "a price nobody wrote", target: func(t *catalog.Target) { t.Prices.Output = nil }, says: "a price is unknown"},
 		{name: "a wrong key", server: func(o *fakeprovider.Options) { o.Key = "another" }, says: "provider_misconfigured"},
@@ -94,7 +101,7 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 				}
 				return reply
 			})
-			p := catalog.Provider{ID: "scw", Name: "Provider", BaseURL: fake.URL, Enabled: true}
+			p := catalog.Provider{ID: "scw", Name: "Provider", BaseURL: fake.URL, Enabled: true, FailuresUnbilled: c.free}
 			if err := p.Seal(sealer, upstreamKey); err != nil {
 				t.Fatal(err)
 			}

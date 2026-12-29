@@ -36,7 +36,8 @@ type Provider struct {
 	// Orgs are the organizations it serves; empty serves all of them.
 	Orgs []string `bson:"orgs,omitempty"`
 	// FailuresUnbilled is the administrator's word that a call it fails (5xx)
-	// costs nothing. Without it such a call counts what was held.
+	// costs nothing. Without it such a call counts what was held. Certify
+	// believes it of a provider that refuses a call past its window with a 5xx.
 	FailuresUnbilled bool `bson:"failures_unbilled,omitempty"`
 }
 

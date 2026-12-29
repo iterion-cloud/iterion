@@ -277,6 +277,7 @@ A call lasts 30 minutes at most by default. What each outcome closes at:
 | The provider reports the usage, whatever the status | That usage, at the frozen prices |
 | The client leaves during the stream | The same: the gateway reads to the end, within the call's limit |
 | A holder refuses, or the provider refuses the call (4xx) without usage | Zero |
+| The provider refuses the call with an answer that may hold a usage nobody can read | The held amount, marked estimated |
 | The provider fails (5xx) | The held amount, marked estimated, unless the attempt's frozen terms say failed calls are not billed |
 | No connection to the provider could be opened | Zero |
 | The connection drops after that, or usage is missing | The held amount, marked estimated; no usage is invented in the answer, because claw would compact on it |
