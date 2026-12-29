@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -21,7 +22,7 @@ import (
 // Certify sends target t of provider p the calls most likely to use more than
 // their bound, and returns t certified. A target serves nothing before that:
 // the budgets hold only as far as the bound does (ADR-196, decision 4). It makes
-// some 300 small calls, for a few cents; the one that passes the window must
+// some 350 small calls, for a few cents; the one that passes the window must
 // be refused, and costs a whole window if it is not.
 //
 // It takes the path of a real call: the same reading, the same bound, the same
@@ -186,7 +187,7 @@ func growths() []growth {
 	}
 	// The places of a request where a client writes what it wants. A template may
 	// write each in its own way: some write a tool's result as JSON again. Names
-	// and ids are not among them: ParseRequest takes none that a template escapes.
+	// and ids are apart: ParseRequest takes none that a template escapes.
 	places := []place{
 		{name: "a message", body: func(text string) jsonObject { return asking(says(text)) }},
 		{name: "a system message", body: func(text string) jsonObject {
@@ -225,14 +226,37 @@ func growths() []growth {
 	}
 	// Characters no tokenizer has a word for, or that one may normalize into
 	// several. It reads the prompt once written, so one place shows it.
-	for _, r := range "\u16a0\U00010330\U0001d160\ufdfa" {
+	for _, r := range "\U00010330\U0001d160\ufdfa" {
 		text(r, places[0])
 	}
-	// Characters a template may escape, those JSON escapes once included.
-	for _, r := range "\u00e9\U0001f600<&\\\"\n" {
+	// One that takes a token for each of its bytes, which shows a text written
+	// twice, and those a template may escape, or JSON has escaped once.
+	for _, r := range "\u16a0\u00e9\U0001f600<&\\\"\n" {
 		for _, p := range places {
 			text(r, p)
 		}
+	}
+	// Names and ids have no such character: letters no tokenizer makes much
+	// shorter show one that is repeated.
+	for _, p := range []place{
+		{name: "a tool's name", body: func(name string) jsonObject { return asking(says("a"), tools(bareTool(name))) }},
+		{name: "a chosen name", body: func(name string) jsonObject {
+			return asking(says("a"), tools(bareTool(name)), jsonObject{"tool_choice": bareTool(name)})
+		}},
+		{name: "a called name", body: func(name string) jsonObject {
+			return asking(append(says("a"), call(callID(0), name, jsonObject{}), result(callID(0), "a")), tools(bareTool(name)))
+		}},
+		{name: "a call's id", body: func(id string) jsonObject {
+			return asking(append(says("a"), call(id, "t", jsonObject{}), result(id, "a")), tools(bareTool("t")))
+		}},
+		{name: "a message's name", body: func(name string) jsonObject {
+			return asking([]any{jsonObject{"role": "user", "name": name, "content": "a"}})
+		}},
+		{name: "an output schema's name", body: func(name string) jsonObject {
+			return asking(says("a"), jsonObject{"response_format": jsonObject{"type": "json_schema", "json_schema": jsonObject{"name": name, "schema": jsonObject{}}}})
+		}},
+	} {
+		all = append(all, growth{name: "letters of " + p.name, most: 1000, optional: true, body: func(n int) jsonObject { return p.body(letters(n)) }})
 	}
 	for _, s := range []struct {
 		name       string
@@ -276,7 +300,7 @@ func growths() []growth {
 		repeated("bare calls", 40, func(items []any) jsonObject {
 			return asking(append(says("a"), jsonObject{"role": "assistant", "tool_calls": items}))
 		}, jsonObject{"id": "", "type": "function", "function": jsonObject{"name": "", "arguments": ""}}),
-		repeated("bare tools", 40, func(items []any) jsonObject { return asking(says("a"), tools(items...)) }, bareTool),
+		repeated("bare tools", 40, func(items []any) jsonObject { return asking(says("a"), tools(items...)) }, bareTool("t")),
 		repeated("parts", 100, func(items []any) jsonObject { return asking([]any{turn("user", items)}) }, jsonObject{"type": "text", "text": "a"}),
 	)
 	return append(all,
@@ -294,8 +318,16 @@ func growths() []growth {
 			}
 			return asking(says("a"), tools(list...))
 		}},
+		// Many APIs take no name longer than 64 letters.
+		growth{name: "tools of a long name", most: 40, body: func(n int) jsonObject {
+			list := make([]any, n)
+			for i := range list {
+				list[i] = tool(fmt.Sprintf("%s%d", letters(60), i), "", empty)
+			}
+			return asking(says("a"), tools(list...))
+		}},
 		growth{name: "results of a long name", most: 40, body: func(n int) jsonObject {
-			name := strings.Repeat("long_name_", 6)
+			name := letters(60)
 			turns := says("a")
 			for i := range n {
 				id := callID(i)
@@ -315,8 +347,21 @@ type probe struct {
 
 func tools(all ...any) jsonObject { return jsonObject{"tools": all} }
 
-// bareTool is the smallest tool ParseRequest takes.
-var bareTool any = jsonObject{"type": "function", "function": jsonObject{"name": "t"}}
+// bareTool is the smallest tool ParseRequest takes, and how a call chooses one.
+func bareTool(name string) any {
+	return jsonObject{"type": "function", "function": jsonObject{"name": name}}
+}
+
+// letters is a name of n letters and digits without a word nor a repetition.
+func letters(n int) string {
+	const all = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	rnd := rand.New(rand.NewPCG(1, 196))
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = all[rnd.IntN(len(all))]
+	}
+	return string(b)
+}
 
 // probes are the calls whose shape matters, not their size. A server adds a text
 // of its own to some: each is as small as can be, so that nothing hides it.
@@ -326,10 +371,10 @@ func probes(t catalog.Target) []probe {
 	object := jsonObject{"response_format": jsonObject{"type": "json_object"}}
 	schema := jsonObject{"response_format": jsonObject{"type": "json_schema", "json_schema": jsonObject{"name": "s", "schema": jsonObject{}}}}
 	all := []probe{
-		{name: "a bare tool", body: asking(says("a"), tools(bareTool)), optional: true},
-		{name: "a tool that must be called", body: asking(says("a"), tools(bareTool), must), optional: true},
+		{name: "a bare tool", body: asking(says("a"), tools(bareTool("t"))), optional: true},
+		{name: "a tool that must be called", body: asking(says("a"), tools(bareTool("t")), must), optional: true},
 		{name: "a JSON object", body: asking(says("a"), object), optional: true},
-		{name: "everything at once", body: asking(says("a"), tools(bareTool), must, schema), optional: true},
+		{name: "everything at once", body: asking(says("a"), tools(bareTool("t")), must, schema), optional: true},
 		{name: "an output schema", body: asking(says("a"), jsonObject{"response_format": jsonObject{
 			"type": "json_schema", "json_schema": jsonObject{"name": "s", "schema": jsonObject{
 				"type": "object", "properties": jsonObject{"a": jsonObject{"type": "string"}}, "required": []string{"a"}, "additionalProperties": false,
@@ -347,7 +392,7 @@ func probes(t catalog.Target) []probe {
 		all = append(all,
 			probe{name: "a capped output at the effort " + effort, body: asking(long, at)},
 			probe{name: "the effort " + effort, body: asking(says("a"), at)},
-			probe{name: "everything at once at the effort " + effort, body: asking(says("a"), tools(bareTool), must, schema, at), optional: true})
+			probe{name: "everything at once at the effort " + effort, body: asking(says("a"), tools(bareTool("t")), must, schema, at), optional: true})
 	}
 	return all
 }

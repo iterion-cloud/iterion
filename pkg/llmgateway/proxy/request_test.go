@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/iterion-cloud/iterion/internal/fakeprovider"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
 )
@@ -190,6 +194,22 @@ func TestParseRequestRefuses(t *testing.T) {
 			t.Errorf("%s: %d %s, code %q param %q (%s), want code %q param %q", c.name, p.Status, p.Type, p.Code, p.Param, p.Message, c.code, c.param)
 		}
 	}
+	fields := func(n int) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, `"%d":0,`, i)
+		}
+		return b.String() + `"x\u0031":0`
+	}
+	if _, p := ParseRequest([]byte(schema(`{` + fields(16_000) + `}`))); p != nil {
+		t.Errorf("thousands of names: %v", p)
+	}
+	if _, p := ParseRequest([]byte(schema(`{` + fields(16_000) + `,"x1":0}`))); p == nil || !strings.Contains(p.Message, "twice") {
+		t.Errorf("a name again after thousands: %v", p)
+	}
+	if _, p := ParseRequest([]byte(schema(`{` + fields(10_000) + `,"a":{` + fields(10_000) + `}}`))); p == nil || !strings.Contains(p.Message, "16384 names") {
+		t.Errorf("more names than it takes: %v", p)
+	}
 	for name, why := range refusedFields {
 		_, p := ParseRequest([]byte(chat(`,"` + name + `":1`)))
 		if p == nil || p.Param != name || !strings.Contains(p.Message, why) {
@@ -309,6 +329,58 @@ func TestBoundCoversWhatTheTemplateWritesAgain(t *testing.T) {
 	} {
 		if r := parse(t, c.body); r.rendered < c.prompt {
 			t.Errorf("%s: counted %d tokens for a prompt of %d", c.what, r.rendered, c.prompt)
+		}
+	}
+}
+
+func TestNamesOfTheSameHashAreCompared(t *testing.T) {
+	s := scanner{b: []byte(`{"a":0,"b":0,"\u0061":0}`)}
+	if at := s.repeated([]seenName{{1, 1}, {1, 7}}); at != -1 {
+		t.Errorf("two names are one, at %d", at)
+	}
+	if at := s.repeated([]seenName{{1, 1}, {1, 7}, {1, 13}}); at != 13 {
+		t.Errorf("a name again is found at %d, want 13", at)
+	}
+}
+
+// No more requests are read at once than there are processors to read them.
+func TestRequestsAreReadInTurn(t *testing.T) {
+	r := newRig(t, nil)
+	r.fake.Script(fakeprovider.Text("x"))
+	for range cap(r.g.reading) {
+		r.g.reading <- struct{}{}
+	}
+	done := make(chan int, 1)
+	go func() { done <- r.post("").status }()
+	select {
+	case status := <-done:
+		t.Fatalf("read out of turn: %d", status)
+	case <-time.After(100 * time.Millisecond):
+	}
+	<-r.g.reading
+	if status := <-done; status != http.StatusOK {
+		t.Fatalf("status %d", status)
+	}
+	if n := len(r.g.reading); n != cap(r.g.reading)-1 {
+		t.Fatalf("%d places taken after the call, want %d", n, cap(r.g.reading)-1)
+	}
+}
+
+// What reading a request takes is a small part of its size, whatever it holds.
+func TestReadingTakesLittleMemory(t *testing.T) {
+	const size = 4 << 20
+	for name, body := range map[string]string{
+		"marks a tokenizer writes longer": withMessage(`{"role":"user","content":"` + strings.Repeat("\U0001D160", size/4) + `"}`),
+		"plain arguments":                 withMessage(`{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"` + strings.Repeat("[1],", size/4) + `"}}]}`),
+		"objects":                         chat(`,"tools":[{"type":"function","function":{"name":"f","parameters":{"a":[` + strings.Repeat(`{"a":1,"b":2},`, size/14) + `1]}}}]`),
+	} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, p := ParseRequest([]byte(body))
+		runtime.ReadMemStats(&after)
+		// The copy of the body made here is counted.
+		if taken := after.TotalAlloc - before.TotalAlloc - uint64(len(body)); p != nil || taken > size/2 {
+			t.Errorf("%s: %d bytes more for a body of %d (%v)", name, taken, len(body), p)
 		}
 	}
 }
@@ -535,9 +607,14 @@ func BenchmarkParseRequest(b *testing.B) {
 	prose := strings.Repeat(`Un café, \"please\".\n\tfunc main() { return }\n`, 200)
 	turn := `{"role":"user","content":"` + prose + `"},`
 	marks := strings.Repeat(`{"a":[1,2,{"b":null}]},`, 1<<20/23)
-	keys := make([]string, 1<<20/12)
-	for i := range keys {
-		keys[i] = fmt.Sprintf(`"k%07d":0`, i)
+	// As many objects of as many names as a mebibyte holds.
+	objects := func(name string) string {
+		one := make([]string, maxNames-20)
+		for i := range one {
+			one[i] = fmt.Sprintf(`"%s%07d":0`, name, i)
+		}
+		object := `{` + strings.Join(one, ",") + `},`
+		return `{"x":[` + strings.Repeat(object, max(1, 1<<20/len(object))) + `0]}`
 	}
 	schema := func(s string) string {
 		return chat(`,"tools":[{"type":"function","function":{"name":"f","parameters":` + s + `}}]`)
@@ -546,7 +623,8 @@ func BenchmarkParseRequest(b *testing.B) {
 		{"conversation", withMessage(strings.Repeat(turn, 1<<20/len(turn)) + `{"role":"user","content":"end"}`)},
 		{"one message", withMessage(`{"role":"user","content":"` + strings.Repeat("a", 1<<20) + `"}`)},
 		{"structure", schema(`{"x":[` + marks + `0]}`)},
-		{"keys", schema(`{` + strings.Join(keys, ",") + `}`)},
+		{"names", schema(objects("k"))},
+		{"escaped names", schema(objects(`\u006b`))},
 		{"open quotes", withMessage(`{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"` + strings.Repeat(`\"`, 1<<19) + `"}}]}`)},
 	} {
 		b.Run(c.name, func(b *testing.B) {

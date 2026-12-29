@@ -2,9 +2,11 @@ package proxy
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"math"
 	"net/http"
 	"regexp"
@@ -52,6 +54,9 @@ const (
 	// maxNesting is far above what a JSON schema needs. Decoders have limits of
 	// their own, and a template indents by depth.
 	maxNesting = 64
+	// maxNames is how many names the objects being read may hold, those around
+	// them included: far above what a schema has.
+	maxNames = 1 << 14
 	// maxModelName bounds a name that is looked up and may be logged.
 	maxModelName = 256
 	// maxCap is above any model's output.
@@ -733,7 +738,12 @@ func normalizedLen(b []byte) int {
 	if norm.NFC.IsNormal(b) {
 		return len(b)
 	}
-	return max(len(b), len(norm.NFC.Bytes(b)))
+	n := 0
+	var it norm.Iter
+	for it.Init(norm.NFC, b); !it.Done(); {
+		n += len(it.Next())
+	}
+	return max(len(b), n)
 }
 
 // rewriteGrowth bounds what writing a JSON text again can add to it: spacing
@@ -882,8 +892,43 @@ type scanner struct {
 	b     []byte
 	i     int
 	depth int
-	// names are the keys seen in the objects being read, the innermost last.
-	names []string
+	// names are those of the objects being read, the innermost last.
+	names []seenName
+}
+
+// seenName is where a name starts, and its hash: a copy of the names would
+// take far more than the request.
+type seenName struct {
+	hash uint64
+	at   int
+}
+
+var nameSeed = maphash.MakeSeed()
+
+// name is the name that starts at i, without its escapes.
+func (s *scanner) name(i int) []byte {
+	raw := s.b[i:skipString(s.b, i)]
+	if bytes.IndexByte(raw, '\\') < 0 {
+		return raw[1 : len(raw)-1]
+	}
+	return []byte(unquote(raw))
+}
+
+// repeated is where a name comes again among those of one object, or -1.
+func (s *scanner) repeated(names []seenName) int {
+	compare := func(a, b seenName) int {
+		if a.hash != b.hash {
+			return cmp.Compare(a.hash, b.hash)
+		}
+		return bytes.Compare(s.name(a.at), s.name(b.at))
+	}
+	slices.SortStableFunc(names, compare)
+	for i := 1; i < len(names); i++ {
+		if compare(names[i-1], names[i]) == 0 {
+			return names[i].at
+		}
+	}
+	return -1
 }
 
 func (s *scanner) errorf(what string) error {
@@ -982,7 +1027,6 @@ func (s *scanner) object() error {
 	}
 	first := len(s.names)
 	defer func() { s.names = s.names[:first] }()
-	var many map[string]bool // set once comparing one by one would be slow
 	for {
 		s.space()
 		start := s.i
@@ -992,22 +1036,10 @@ func (s *scanner) object() error {
 		if err := s.text(); err != nil {
 			return err
 		}
-		name := unquote(s.b[start:s.i])
-		if many == nil && len(s.names)-first >= 16 {
-			many = make(map[string]bool, 32)
-			for _, n := range s.names[first:] {
-				many[n] = true
-			}
+		if len(s.names) == maxNames {
+			return s.errorf(fmt.Sprintf("has more than %d names in one object", maxNames))
 		}
-		if many[name] || many == nil && slices.Contains(s.names[first:], name) {
-			s.i = start
-			return s.errorf("has the same key twice in one object, the second")
-		}
-		if many != nil {
-			many[name] = true
-		} else {
-			s.names = append(s.names, name)
-		}
+		s.names = append(s.names, seenName{maphash.Bytes(nameSeed, s.name(start)), start})
 		if s.space(); s.peek() != ':' {
 			return s.errorf("is not valid JSON")
 		}
@@ -1016,8 +1048,16 @@ func (s *scanner) object() error {
 		if err := s.value(); err != nil {
 			return err
 		}
-		if done, err := s.after('}'); done || err != nil {
+		done, err := s.after('}')
+		if err != nil {
 			return err
+		}
+		if done {
+			if at := s.repeated(s.names[first:]); at >= 0 {
+				s.i = at
+				return s.errorf("has the same key twice in one object, the second")
+			}
+			return nil
 		}
 	}
 }

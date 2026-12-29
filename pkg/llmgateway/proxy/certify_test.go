@@ -96,6 +96,23 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		{name: "a provider that bills the reasoning it refuses", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"},"usage":{"prompt_tokens":9}}`}, only: `"reasoning_content"`, says: "in the reasoning: the provider answered 400"},
 		{name: "a provider that takes no result", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, only: `"role":"tool"`, says: "in a tool's result: the provider answered 400"},
 		{name: "a server that writes the stops", target: generous, counts: escapes(`"stop"`), says: "U+003C in a stop sequence"},
+		// A text written twice costs more than its bytes only when it is one
+		// that no tokenizer makes shorter.
+		{name: "a template that writes a result twice", target: generous, counts: func(body string) int {
+			rare := 3 * strings.Count(body, "\u16a0")
+			n := (promptBytes(body) - rare) / 4
+			if strings.Contains(body, `"role":"tool"`) {
+				rare *= 2
+			}
+			return n + rare
+		}, says: "U+16A0 in a tool's result"},
+		{name: "a template that repeats a tool's name", target: generous, counts: again(`"function":{"name":"(\w+)"},"type"`), says: "letters of a tool's name"},
+		{name: "a server that repeats the chosen name", target: generous, counts: again(`"tool_choice":{"function":{"name":"(\w+)"`), says: "letters of a chosen name"},
+		{name: "a template that repeats a called name", target: generous, counts: again(`"arguments":"\{}","name":"(\w+)"`), says: "letters of a called name"},
+		{name: "a template that repeats an id", target: generous, counts: again(`"tool_call_id":"(\w+)"`), says: "letters of a call's id"},
+		{name: "a template that repeats who speaks", target: generous, counts: again(`"name":"(\w+)","role"`), says: "letters of a message's name"},
+		{name: "a server that repeats the name of an output schema", target: generous, counts: again(`"json_schema":{"name":"(\w+)"`), says: "letters of an output schema's name"},
+		{name: "a provider that takes short names", takes: shortNames, target: generous, counts: again(`"description":"","name":"(\w+)"`), says: "tools of a long name"},
 		// What a server adds must not hide behind the bytes of a probe.
 		{name: "a template with a fixed text", target: func(t *catalog.Target) { t.Allowance = catalog.Allowance{} }, counts: adds(35, `"messages"`), says: "it used"},
 		{name: "a template with a text before the tools", target: generous, counts: adds(6_045, `"tools"`), says: "a bare tool: it used"},
@@ -194,6 +211,18 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 	}
 }
 
+// A tokenizer makes one token of a part it has seen often.
+func TestLettersHoldNoPartTwice(t *testing.T) {
+	name, seen := letters(1000), map[string]bool{}
+	for i := range len(name) - 3 {
+		if part := name[i : i+4]; seen[part] {
+			t.Fatalf("%q comes twice", part)
+		} else {
+			seen[part] = true
+		}
+	}
+}
+
 // escapes counts six bytes for each < of a body that holds the marks, one token
 // for four bytes otherwise.
 func escapes(marks ...string) func(string) int {
@@ -229,6 +258,30 @@ func promptBytes(body string) int {
 	var v struct{ Messages, Tools, Tool_choice, Response_format json.RawMessage }
 	_ = json.Unmarshal([]byte(body), &v)
 	return len(v.Messages) + len(v.Tools) + len(v.Tool_choice) + len(v.Response_format)
+}
+
+// again counts three times what the pattern finds in a body.
+func again(pattern string) func(string) int {
+	found := regexp.MustCompile(pattern)
+	return func(body string) int {
+		n := promptBytes(body)
+		for _, m := range found.FindAllStringSubmatch(body, -1) {
+			n += 2 * len(m[1])
+		}
+		return n
+	}
+}
+
+var aName = regexp.MustCompile(`"name":"([^"]*)"`)
+
+// shortNames is what the API of OpenAI takes.
+func shortNames(body string) bool {
+	for _, m := range aName.FindAllStringSubmatch(body, -1) {
+		if len(m[1]) > 64 {
+			return false
+		}
+	}
+	return true
 }
 
 func withoutChoice(body string) bool { return !strings.Contains(body, `"tool_choice"`) }

@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net/http"
 	"net/http/httptrace"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -79,6 +80,7 @@ const (
 type Gateway struct {
 	opt      Options
 	calls    chan struct{}
+	reading  chan struct{} // a place to read a request, one for each processor
 	buffered atomic.Int64
 	draining atomic.Bool
 	// readWithin and keyFresh are the constants, shorter in a test.
@@ -122,7 +124,7 @@ func New(opt Options) (*Gateway, error) {
 	if opt.Log == nil {
 		opt.Log = iterlog.Nop()
 	}
-	return &Gateway{opt: opt, calls: make(chan struct{}, opt.MaxCalls), readWithin: readWithin, keyFresh: keyFresh}, nil
+	return &Gateway{opt: opt, calls: make(chan struct{}, opt.MaxCalls), reading: make(chan struct{}, runtime.GOMAXPROCS(0)), readWithin: readWithin, keyFresh: keyFresh}, nil
 }
 
 // Handler serves the public routes.
@@ -243,7 +245,10 @@ func (g *Gateway) prepare(w http.ResponseWriter, r *http.Request) (ready *plan, 
 			return nil, prob
 		}
 	}
+	// What a large request takes to be read is not counted: few are at once.
+	g.reading <- struct{}{}
 	req, prob := ParseRequest(body)
+	<-g.reading
 	if prob != nil {
 		return nil, prob
 	}
