@@ -131,8 +131,22 @@ keep it store-agnostic.
 - **"Off the actor goroutine" documented, not changed.** `ScanEvents`
   already holds no store lock and runs on the request goroutine; the
   cache's scan likewise runs outside its own mutex.
-- **Memory.** One small `map[string]float64` per terminal run, cleared on
-  project switch. Unbounded over a very long-lived single-project
+- **A failed cost scan is never silent** (#4643). Nothing is memoized
+  for a run whose scan errors, so the dashboard still answers — with what
+  the scan summed before failing — and the log says so, naming the run
+  and the cause, once per run version: a terminal run with a corrupted
+  trail is re-scanned on every load, and one line per load would bury the
+  next. A scan that fails with its context done (cancelled by a client
+  that left, or past its deadline) says nothing and marks nothing: the
+  context may be the cause, or overtake a genuine failure; the next load
+  that runs to its end says it. A scan that then succeeds ends the
+  episode, and the next failure is said anew. The memory of having
+  warned (`firstFailure`) lives beside the entries and is cleared with
+  them; without a cache nothing remembers, and every load says it.
+- **Memory.** One small `map[string]float64` per terminal run, and one
+  version string per run whose failed scan was said, cleared on project
+  switch.
+  Unbounded over a very long-lived single-project
   process; a soft size cap (or pruning entries not seen within the
   largest window) is a noted future safeguard, deliberately omitted for
   v1 because entries are tiny.
