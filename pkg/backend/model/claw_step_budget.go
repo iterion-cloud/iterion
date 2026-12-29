@@ -265,7 +265,7 @@ func runToolLoop(ctx context.Context, client api.APIClient, opts GenerationOptio
 		if opts.resumedToolResult || charged > 0 && executedToolAfter(opts.Messages, budget.anchor) {
 			opts.ForceInitialToolUse = false
 		}
-		opts.OnTurnCapture = captureToolRounds(ctx, budget.sessKey, opts.OnTurnCapture)
+		opts.OnTurnCapture = captureToolRounds(ctx, budget.sessKey, opts.operatorTurns, opts.OnTurnCapture)
 	}
 	if onRun != nil {
 		onRun()
@@ -305,10 +305,10 @@ func lastAssistantText(conversation []api.Message) string {
 // sandboxed runner, the host — as it completes, so a runner that dies
 // mid-loop leaves its completed turns where its retry replays them. The
 // final turn is the attempt's own capture, not a round.
-func captureToolRounds(ctx context.Context, sessKey string, next func(TurnCaptureInfo)) func(TurnCaptureInfo) {
+func captureToolRounds(ctx context.Context, sessKey string, operator *operatorTurns, next func(TurnCaptureInfo)) func(TurnCaptureInfo) {
 	return func(turn TurnCaptureInfo) {
 		if turn.Result.FinishReason == FinishToolCalls && len(turn.Result.ToolCalls) > 0 {
-			captureSessionMessages(ctx, sessKey, &TextResult{Messages: turn.Conversation})
+			captureSessionMessages(ctx, sessKey, &TextResult{Messages: turn.Conversation, operator: operator.held()})
 		}
 		if next != nil {
 			next(turn)

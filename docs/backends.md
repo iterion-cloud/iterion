@@ -2572,7 +2572,8 @@ stop). A node with tools and an `output:` schema climbs a bounded ladder
 before it fails. First, for free, when the tool loop ended on an answer
 turn (not on a tool call at its step limit) that showed no text, a JSON
 object carrying every required key of the schema that ends its reasoning
-is taken as the answer. Then one recovery pass, schema-forced, run at
+is taken as the answer, unless an operator's message was delivered to the
+node after it. Then one recovery pass, schema-forced, run at
 `reasoning_effort: low` when the final turn was cut before any answer
 (logged). Then one unforced re-ask — the `structured_output` tool still
 declared, `tool_choice` left to the model, a reply that is the JSON object
