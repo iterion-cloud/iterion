@@ -71,13 +71,21 @@ type AuthSessionResponse struct {
 // decodes /api/auth/me with these exact types (RemoteMe aliases
 // AuthMeResponse), so the CLI's decode target cannot drift from this
 // wire.
+//
+// OrgName is what the caller reads: for a personal organization, "Personal
+// space" to its owner and whose it is to anybody else, unless somebody chose
+// its name.
 type OrgTreeView struct {
-	OrgID    string           `json:"org_id"`
-	OrgName  string           `json:"org_name"`
-	OrgSlug  string           `json:"org_slug"`
-	OrgRole  string           `json:"org_role"`
-	Personal bool             `json:"personal,omitempty"`
-	Teams    []MembershipView `json:"teams"`
+	OrgID    string `json:"org_id"`
+	OrgName  string `json:"org_name"`
+	OrgSlug  string `json:"org_slug"`
+	OrgRole  string `json:"org_role"`
+	Personal bool   `json:"personal,omitempty"`
+	// OnlyMember is true when the caller owns this personal organization and
+	// is known to be the one account with access to it. Absent means "others,
+	// or unknown".
+	OnlyMember bool             `json:"only_member,omitempty"`
+	Teams      []MembershipView `json:"teams"`
 	// Unavailable identifies a corrupt org document, not an empty org.
 	// Only the membership's org ID is known; no role or teams are asserted.
 	Unavailable bool `json:"unavailable,omitempty"`
@@ -106,6 +114,8 @@ type UserView struct {
 	LastLoginAt string `json:"last_login_at,omitempty"`
 }
 
+// MembershipView is a team as the caller reads it: a personal space's team is
+// worded for them (membershipView), as its organization is.
 type MembershipView struct {
 	TeamID   string `json:"team_id"`
 	TeamName string `json:"team_name"`
@@ -541,6 +551,13 @@ func (s *Server) buildOrgTree(ctx context.Context, userID string) ([]OrgTreeView
 	if corrupt && s.logger != nil {
 		s.logger.Error("build org tree: %v", partial)
 	}
+	personal := make([]identity.Org, 0, 1)
+	for _, o := range orgsByID {
+		if o.Personal {
+			personal = append(personal, o)
+		}
+	}
+	owners := s.personalSpaceOwners(ctx, personal)
 	out := make([]OrgTreeView, 0, len(orgMems))
 	for _, om := range orgMems {
 		if corrupt && partial.Failures[om.OrgID] != nil {
@@ -569,21 +586,18 @@ func (s *Server) buildOrgTree(ctx context.Context, userID string) ([]OrgTreeView
 				}
 				role = identity.RoleAdmin
 			}
-			tv = append(tv, MembershipView{
-				TeamID:   t.ID,
-				TeamName: t.Name,
-				TeamSlug: t.Slug,
-				Role:     string(role),
-				Personal: t.Personal,
-			})
+			tv = append(tv, membershipView(t, role, owners, userID))
 		}
+		name, slug := spaceAsRead(org.Personal, org.CreatedBy, org.Name, org.Slug, org.ID, owners, userID, orgRole != "")
 		out = append(out, OrgTreeView{
 			OrgID:    org.ID,
-			OrgName:  org.Name,
-			OrgSlug:  org.Slug,
+			OrgName:  name,
+			OrgSlug:  slug,
 			OrgRole:  string(orgRole),
 			Personal: org.Personal,
 			Teams:    tv,
+
+			OnlyMember: s.aloneInSpace(ctx, org, teams, userID),
 		})
 	}
 	return out, nil

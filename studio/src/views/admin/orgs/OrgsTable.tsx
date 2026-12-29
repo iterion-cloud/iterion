@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Table, THead, Th, TBody, Tr, Td, TableSkeleton } from "@/components/ui/Table";
 import { pointerRowProps } from "@/lib/a11y";
+import { orgLabel } from "@/lib/personalSpace";
 
 import { orgStatusMeta } from "./orgStatusMeta";
 
@@ -51,8 +52,10 @@ export function OrgsTable({
                   {...pointerRowProps(() => onOpen(o))}
                 >
                   <Td>
-                    {o.name}
-                    {o.personal && <span className="ml-2 text-xs text-fg-muted">personal</span>}
+                    {orgLabel(o)}
+                    {o.owner_email && (
+                      <span className="block text-xs text-fg-muted">{o.owner_email}</span>
+                    )}
                   </Td>
                   <Td className="text-fg-muted">{o.slug}</Td>
                   <Td>
@@ -67,7 +70,7 @@ export function OrgsTable({
                     <Button
                       size="sm"
                       variant="ghost"
-                      aria-label={`Open ${o.name} ${o.slug}`}
+                      aria-label={`Open ${orgLabel(o)} ${o.slug}`}
                       onClick={(e) => { e.stopPropagation(); onOpen(o); }}
                     >
                       Open

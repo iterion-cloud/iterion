@@ -351,11 +351,7 @@ func RemoteTeamsList(ctx context.Context, c *RemoteClient, p *Printer) error {
 		if t.TeamID != "" && t.TeamID == active {
 			mark = "*"
 		}
-		name := t.TeamName
-		if t.Personal {
-			name += " (personal)"
-		}
-		rows = append(rows, []string{mark, t.TeamID, name, t.Role})
+		rows = append(rows, []string{mark, t.TeamID, t.TeamName, t.Role})
 	}
 	p.Table([]string{"", "TEAM ID", "NAME", "ROLE"}, rows)
 	return nil

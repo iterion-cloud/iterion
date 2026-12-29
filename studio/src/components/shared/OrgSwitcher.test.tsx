@@ -122,4 +122,63 @@ describe("OrgSwitcher", () => {
     fireEvent.click(within(content).getByRole("button", { name: /Organization 2/ }));
     expect(mocks.selectOrg).toHaveBeenCalledWith("org-2");
   });
+
+  describe("a personal space", () => {
+    const space = (over: Partial<OrgTreeView> = {}): OrgTreeView => ({
+      org_id: "p-1",
+      org_name: "Personal space",
+      org_slug: "adaexampleorg",
+      org_role: "owner",
+      personal: true,
+      only_member: true,
+      teams: [],
+      ...over,
+    });
+    const spaceTeam: MembershipView = {
+      team_id: "t-1",
+      team_name: "Personal space",
+      team_slug: "adaexampleorg",
+      role: "owner",
+      personal: true,
+    };
+
+    it("comes after the organizations, under its own name, and says who is in it", () => {
+      mockOrgs = [space(), ...orgs(1)];
+      mockTeams = [spaceTeam];
+      const content = openSwitcher();
+
+      const names = within(content)
+        .getAllByRole("button")
+        .map((b) => b.textContent);
+      expect(names.slice(0, 2)).toEqual(["Organization 1member", "Personal spaceOnly you"]);
+      fireEvent.click(within(content).getByRole("button", { name: /Personal space.*Only you/ }));
+      expect(mocks.selectOrg).toHaveBeenCalledWith("p-1");
+    });
+
+    it("is one level on the trigger: no organization caption, no team line", () => {
+      mockOrgs = [space()];
+      mockTeams = [spaceTeam];
+      render(<OrgSwitcher />);
+      const trigger = screen.getByRole("button", { name: "Switch organization — current: Personal space (Only you)" });
+      expect(trigger.textContent).toBe("PSOnly youPersonal space");
+    });
+
+    it("claims nobody is alone when the server did not say so", () => {
+      mockOrgs = [space({ only_member: undefined, org_name: "Personal space · Ada", org_role: "member" })];
+      mockTeams = [spaceTeam];
+      const content = openSwitcher();
+      expect(within(content).getByRole("button", { name: /Personal space · Ada.*member/ })).toBeTruthy();
+      expect(content.textContent).not.toContain("Only you");
+    });
+
+    it("still shows a second team its owner created in it", () => {
+      mockOrgs = [space()];
+      mockTeams = [{ ...spaceTeam, team_id: "t-2", team_name: "Side project", personal: false }, spaceTeam];
+      render(<OrgSwitcher />);
+      expect(screen.getByRole("button", { name: /Switch organization/ }).textContent).toContain("team: Side project");
+      fireEvent.click(screen.getByRole("button", { name: /Switch organization/ }));
+      const listed = within(screen.getByRole("dialog"));
+      expect(listed.getByRole("button", { name: /Side project/ })).toBeTruthy();
+    });
+  });
 });

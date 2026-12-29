@@ -2838,6 +2838,8 @@ scope pkg/identity.MemoryStore.IdentifyOrgMembership pkg/identity.MemoryStore.Ge
 scope pkg/identity.MongoStore.IdentifyOrgMembership pkg/identity.MongoStore.GetOrgMembership 2
 scope pkg/server.Server.agoraOrgFor pkg/identity.Store.IdentifyOrgMembership 1
 scope pkg/server.Server.allowCuratorRequest pkg/identity.Store.GetMembership 1
+scope pkg/server.Server.aloneInSpace pkg/identity.Store.ListMembershipsByTeam 1
+scope pkg/server.Server.aloneInSpace pkg/identity.Store.ListOrgMembershipsByOrg 1
 scope pkg/server.Server.buildAdminUserDetail pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/server.Server.buildAdminUserDetail pkg/identity.Store.ListOrgMembershipsByUser 1
 scope pkg/server.Server.buildOrgTree pkg/identity.Store.ListMembershipsByUser 1
@@ -3201,6 +3203,7 @@ sink pkg/secrets.StoredWrite.checkKey pkg/secrets.ApiKeyStore.Get 1
 sink pkg/secrets.StoredWrite.checkKey pkg/secrets.StoredWrite.Context 1
 sink pkg/server.Server.admitPledges pkg/credpool.PoolStore.Get 1
 sink pkg/server.Server.agoraOrgFor pkg/identity.Store.GetOrg 1
+sink pkg/server.Server.aloneInSpace pkg/identity.Store.ListMembershipsByTeam 1
 sink pkg/server.Server.answerPATRow pkg/pat.Store.Get 1
 sink pkg/server.Server.applyBotAvatarEffect pkg/auth.Write.Context 2
 sink pkg/server.Server.applyBotAvatarEffect pkg/connection.ForgeStore.Get 1

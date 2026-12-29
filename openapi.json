@@ -3934,6 +3934,9 @@
       },
       "OrgTreeView": {
         "properties": {
+          "only_member": {
+            "type": "boolean"
+          },
           "org_id": {
             "type": "string"
           },
@@ -10296,6 +10299,9 @@
           "created_at": {
             "type": "string"
           },
+          "display_name": {
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
@@ -10309,6 +10315,9 @@
             "type": "integer"
           },
           "name": {
+            "type": "string"
+          },
+          "owner_email": {
             "type": "string"
           },
           "personal": {

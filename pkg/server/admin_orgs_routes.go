@@ -36,11 +36,17 @@ func (s *Server) registerAdminOrgRoutes() {
 // ---- views / requests ----
 
 type orgView struct {
-	ID                string  `json:"id"`
-	Name              string  `json:"name"`
-	Slug              string  `json:"slug"`
-	Status            string  `json:"status"`
-	Personal          bool    `json:"personal,omitempty"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Slug     string `json:"slug"`
+	Status   string `json:"status"`
+	Personal bool   `json:"personal,omitempty"`
+	// DisplayName is how a personal organization reads to the caller; empty
+	// for any other one, whose Name is what is shown.
+	DisplayName string `json:"display_name,omitempty"`
+	// OwnerEmail tells two personal organizations of the same name apart. The
+	// platform's administrators alone read it.
+	OwnerEmail        string  `json:"owner_email,omitempty"`
 	MonthlyRunQuota   int     `json:"monthly_run_quota,omitempty"`
 	MemoryQuotaBytes  int64   `json:"memory_quota_bytes,omitempty"`
 	MonthlyCostCapUSD float64 `json:"monthly_cost_cap_usd,omitempty"`
@@ -325,13 +331,9 @@ func (s *Server) handleAdminListOrgs(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	views := make([]orgView, 0, len(orgs))
-	for _, o := range orgs {
-		views = append(views, toOrgView(o))
-	}
 	writeJSON(w, struct {
 		Orgs []orgView `json:"orgs"`
-	}{Orgs: views})
+	}{Orgs: s.adminOrgViews(r.Context(), orgs...)})
 }
 
 func (s *Server) handleAdminCreateOrg(w http.ResponseWriter, r *http.Request) {
@@ -366,7 +368,7 @@ func (s *Server) handleAdminCreateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditPlatform(r, o.ID, "org.created", "org", o.ID, map[string]any{"name": o.Name, "owner": ownerID})
-	writeJSON(w, toOrgView(o))
+	writeJSON(w, s.adminOrgViews(r.Context(), o)[0])
 }
 
 // orgDeletionGrace is how long a soft-deleted org sits restorable before the
@@ -400,7 +402,7 @@ func (s *Server) handleAdminDeleteOrg(w http.ResponseWriter, r *http.Request) {
 	s.auditPlatform(r, orgID, "org.deletion_scheduled", "org", orgID, map[string]any{
 		"name": o.Name, "purge_after": o.PurgeAfter,
 	})
-	writeJSON(w, toOrgView(o))
+	writeJSON(w, s.adminOrgViews(r.Context(), o)[0])
 }
 
 // handleAdminRestoreOrg cancels a pending org deletion (within the grace
@@ -420,7 +422,7 @@ func (s *Server) handleAdminRestoreOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditPlatform(r, orgID, "org.deletion_canceled", "org", orgID, map[string]any{"name": o.Name})
-	writeJSON(w, toOrgView(o))
+	writeJSON(w, s.adminOrgViews(r.Context(), o)[0])
 }
 
 func (s *Server) handleAdminGetOrg(w http.ResponseWriter, r *http.Request) {
@@ -428,7 +430,7 @@ func (s *Server) handleAdminGetOrg(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, toOrgView(o))
+	writeJSON(w, s.adminOrgViews(r.Context(), o)[0])
 }
 
 func (s *Server) handleAdminUpdateOrg(w http.ResponseWriter, r *http.Request) {
@@ -497,7 +499,7 @@ func (s *Server) handleAdminUpdateOrg(w http.ResponseWriter, r *http.Request) {
 		"monthly_cost_cap_usd":  o.MonthlyCostCapUSD,
 		"fork_author_run_quota": o.ForkAuthorRunQuota, "fork_author_cost_cap_usd": o.ForkAuthorCostCapUSD,
 	})
-	writeJSON(w, toOrgView(o))
+	writeJSON(w, s.adminOrgViews(r.Context(), o)[0])
 }
 
 // tenantMemoryQuotaSetter is the capability the cloud (Mongo) memory
@@ -543,7 +545,7 @@ func (s *Server) handleAdminSetOrgStatus(w http.ResponseWriter, r *http.Request)
 		s.logger.Info("admin: org %s status -> %s by %s", o.ID, st, id.UserID)
 	}
 	s.auditPlatform(r, o.ID, "org.status_changed", "org", o.ID, map[string]any{"status": string(st), "reason": req.Reason})
-	writeJSON(w, toOrgView(o))
+	writeJSON(w, s.adminOrgViews(r.Context(), o)[0])
 }
 
 func (s *Server) handleAdminOrgUsage(w http.ResponseWriter, r *http.Request) {

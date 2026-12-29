@@ -9681,6 +9681,7 @@ export interface components {
             state_ref?: string;
         };
         OrgTreeView: {
+            only_member?: boolean;
             org_id: string;
             org_name: string;
             org_role: string;
@@ -11531,11 +11532,13 @@ export interface components {
         };
         orgView: {
             created_at?: string;
+            display_name?: string;
             id: string;
             memory_quota_bytes?: number;
             monthly_cost_cap_usd?: number;
             monthly_run_quota?: number;
             name: string;
+            owner_email?: string;
             personal?: boolean;
             purge_after?: string;
             slug: string;

@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"regexp"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,6 +20,31 @@ func personalSpaceOf(t *testing.T, f *emailChangeFixture, id string) (identity.O
 		t.Fatalf("create the personal space of %s: %v", id, err)
 	}
 	return f.orgOf(t, space.orgID), space.team
+}
+
+// legacySpaceOf gives account id a personal space whose organization and team
+// carry the slug and the name a creation derived from the address when slugs
+// were derived.
+func legacySpaceOf(t *testing.T, f *emailChangeFixture, id, slug, name string) (identity.Org, identity.Team) {
+	t.Helper()
+	ctx := context.Background()
+	org, team := personalSpaceOf(t, f, id)
+	if _, err := f.store.PatchOrg(ctx, org.ID, identity.OrgPatch{Slug: &slug, Name: &name}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.PatchTeam(ctx, team.ID, identity.TeamPatch{Slug: &slug, Name: &name}); err != nil {
+		t.Fatal(err)
+	}
+	return f.orgOf(t, org.ID), f.teamOf(t, team.ID)
+}
+
+// drawnSlug fails unless slug is one a personal space draws: it carries
+// nothing of any address.
+func drawnSlug(t *testing.T, what, slug string) {
+	t.Helper()
+	if !regexp.MustCompile(`^personal-[0-9a-f]{12}$`).MatchString(slug) {
+		t.Fatalf("%s slug = %q; want a drawn one", what, slug)
+	}
 }
 
 func (f *emailChangeFixture) orgOf(t *testing.T, id string) identity.Org {
@@ -39,16 +65,28 @@ func (f *emailChangeFixture) teamOf(t *testing.T, id string) identity.Team {
 	return tm
 }
 
-// TestAConfirmedChangeMovesThePersonalSpaceDerivedFromTheAddress: the slug and
-// the name a registration derived from the address left move to the ones the
-// new address derives, on the personal organization and team both, and the
-// result names them.
-func TestAConfirmedChangeMovesThePersonalSpaceDerivedFromTheAddress(t *testing.T) {
+// TestANewPersonalSpaceCarriesNoAddressInItsSlug: a registration names the
+// space after the account and draws its slug, on the organization and the team.
+func TestANewPersonalSpaceCarriesNoAddressInItsSlug(t *testing.T) {
 	f := newEmailChangeFixture(t, nil)
 	org, team := personalSpaceOf(t, f, "u1")
-	if org.Slug != "oldexampleorg" || org.Name != "old@example.org" || team.Slug != "oldexampleorg" || team.Name != "old@example.org" {
-		t.Fatalf("the personal space a registration derives: org %q/%q, team %q/%q", org.Slug, org.Name, team.Slug, team.Name)
+	if want := "Personal space"; org.Name != want || team.Name != want {
+		t.Fatalf("names: org %q, team %q; want %q", org.Name, team.Name, want)
 	}
+	drawnSlug(t, "org", org.Slug)
+	drawnSlug(t, "team", team.Slug)
+	if org.Slug == team.Slug {
+		t.Fatalf("the org and the team drew the same slug %q", org.Slug)
+	}
+}
+
+// TestAConfirmedChangeMovesThePersonalSpaceDerivedFromTheAddress: a slug and a
+// name derived from the address left stop carrying it, on the personal
+// organization and team both: the slug becomes a drawn one, the name the label,
+// and the result names them.
+func TestAConfirmedChangeMovesThePersonalSpaceDerivedFromTheAddress(t *testing.T) {
+	f := newEmailChangeFixture(t, nil)
+	org, team := legacySpaceOf(t, f, "u1", "oldexampleorg", "old@example.org")
 
 	res, err := f.svc.ConfirmEmailChange(context.Background(), f.request(t, "new@example.org"))
 	if err != nil {
@@ -57,12 +95,13 @@ func TestAConfirmedChangeMovesThePersonalSpaceDerivedFromTheAddress(t *testing.T
 	if res.PersonalSpaceErr != nil {
 		t.Fatalf("PersonalSpaceErr = %v", res.PersonalSpaceErr)
 	}
-	if o := f.orgOf(t, org.ID); o.Slug != "newexampleorg" || o.Name != "new@example.org" {
-		t.Fatalf("personal org after the change: slug %q, name %q; want newexampleorg, new@example.org", o.Slug, o.Name)
+	want := "Personal space"
+	o, tm := f.orgOf(t, org.ID), f.teamOf(t, team.ID)
+	if o.Name != want || tm.Name != want {
+		t.Fatalf("names after the change: org %q, team %q; want %q", o.Name, tm.Name, want)
 	}
-	if tm := f.teamOf(t, team.ID); tm.Slug != "newexampleorg" || tm.Name != "new@example.org" {
-		t.Fatalf("personal team after the change: slug %q, name %q; want newexampleorg, new@example.org", tm.Slug, tm.Name)
-	}
+	drawnSlug(t, "org", o.Slug)
+	drawnSlug(t, "team", tm.Slug)
 	if len(res.PersonalSpaceRenamed) != 2 {
 		t.Fatalf("PersonalSpaceRenamed = %v; want the org and the team", res.PersonalSpaceRenamed)
 	}
@@ -93,32 +132,21 @@ func TestAPersonalSpaceItsOwnerRenamedStays(t *testing.T) {
 	}
 }
 
-// TestTheRenameReadsACollisionSlugAndTakesTheNextFreeOne: a registration that
-// met a taken slug derived a -N variant, which is still the address's; the
-// rename meets a taken slug too and takes the next variant.
-func TestTheRenameReadsACollisionSlugAndTakesTheNextFreeOne(t *testing.T) {
+// TestTheRenameReadsACollisionSlug: a registration that met a taken slug
+// derived a -N variant, which is still the address's, and moves off it.
+func TestTheRenameReadsACollisionSlug(t *testing.T) {
 	f := newEmailChangeFixture(t, nil)
 	ctx := context.Background()
-	now := time.Now().UTC()
-	for _, s := range []string{"oldexampleorg", "newexampleorg"} {
-		if _, err := f.store.CreateOrg(ctx, identity.Org{ID: "taken-" + s, Name: s, Slug: s, CreatedBy: "someone", CreatedAt: now, UpdatedAt: now}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	org, _ := personalSpaceOf(t, f, "u1")
-	if org.Slug != "oldexampleorg-2" {
-		t.Fatalf("the registration's slug = %q; want oldexampleorg-2", org.Slug)
-	}
+	org, _ := legacySpaceOf(t, f, "u1", "oldexampleorg-2", "old@example.org")
 	if _, err := f.svc.FollowAddressInPersonalSpace(ctx, "u1", "old@example.org", "new@example.org"); err != nil {
 		t.Fatal(err)
 	}
-	if o := f.orgOf(t, org.ID); o.Slug != "newexampleorg-2" {
-		t.Fatalf("org slug after the change = %q; want newexampleorg-2", o.Slug)
-	}
+	drawnSlug(t, "org", f.orgOf(t, org.ID).Slug)
 }
 
-// TestANamedAccountKeepsItsSpaceName: an account with a name had its space
-// named after it, not after its address: the slug moves, the name stays.
+// TestANamedAccountKeepsItsSpaceName: an account with a name has its space
+// named after it, not after its address, and its drawn slug carries neither:
+// nothing moves.
 func TestANamedAccountKeepsItsSpaceName(t *testing.T) {
 	f := newEmailChangeFixture(t, nil)
 	ctx := context.Background()
@@ -127,11 +155,12 @@ func TestANamedAccountKeepsItsSpaceName(t *testing.T) {
 		t.Fatal(err)
 	}
 	org, _ := personalSpaceOf(t, f, "u1")
-	if _, err := f.svc.FollowAddressInPersonalSpace(ctx, "u1", "old@example.org", "new@example.org"); err != nil {
-		t.Fatal(err)
+	renamed, err := f.svc.FollowAddressInPersonalSpace(ctx, "u1", "old@example.org", "new@example.org")
+	if err != nil || len(renamed) != 0 {
+		t.Fatalf("FollowAddressInPersonalSpace = %v, %v; want nothing renamed", renamed, err)
 	}
-	if o := f.orgOf(t, org.ID); o.Slug != "newexampleorg" || o.Name != "Ada's team" {
-		t.Fatalf("org after the change: %q/%q; want newexampleorg, Ada's team", o.Slug, o.Name)
+	if o := f.orgOf(t, org.ID); o.Slug != org.Slug || o.Name != "Personal space · Ada" {
+		t.Fatalf("org after the change: %q/%q; want %q, Personal space · Ada", o.Slug, o.Name, org.Slug)
 	}
 }
 
@@ -182,7 +211,7 @@ func (patchOrgFails) PatchOrg(context.Context, string, identity.OrgPatch) (ident
 // change in place and is answered beside what did move, for the audit line.
 func TestARenameThatFailsIsAnsweredNotUndone(t *testing.T) {
 	f := newEmailChangeFixture(t, func(c *Config) { c.Store = patchOrgFails{Store: c.Store} })
-	org, team := personalSpaceOf(t, f, "u1")
+	org, team := legacySpaceOf(t, f, "u1", "oldexampleorg", "old@example.org")
 	res, err := f.svc.ConfirmEmailChange(context.Background(), f.request(t, "new@example.org"))
 	if err != nil {
 		t.Fatalf("ConfirmEmailChange: %v", err)
@@ -196,8 +225,9 @@ func TestARenameThatFailsIsAnsweredNotUndone(t *testing.T) {
 	if o := f.orgOf(t, org.ID); o.Slug != "oldexampleorg" {
 		t.Fatalf("org slug = %q after a failed write", o.Slug)
 	}
-	if tm := f.teamOf(t, team.ID); tm.Slug != "newexampleorg" || len(res.PersonalSpaceRenamed) != 1 {
-		t.Fatalf("team slug %q, renamed %v; want the team moved despite the org", tm.Slug, res.PersonalSpaceRenamed)
+	drawnSlug(t, "team", f.teamOf(t, team.ID).Slug)
+	if len(res.PersonalSpaceRenamed) != 1 {
+		t.Fatalf("renamed %v; want the team moved despite the org", res.PersonalSpaceRenamed)
 	}
 }
 
@@ -223,7 +253,7 @@ func TestARenameThatFailedOnceIsMadeAtTheNextChange(t *testing.T) {
 	fail := &atomic.Bool{}
 	f := newEmailChangeFixture(t, func(c *Config) { c.Store = patchOrgFailsWhile{Store: c.Store, fail: fail} })
 	ctx := context.Background()
-	org, _ := personalSpaceOf(t, f, "u1")
+	org, _ := legacySpaceOf(t, f, "u1", "oldexampleorg", "old@example.org")
 
 	fail.Store(true)
 	res, err := f.svc.ConfirmEmailChange(ctx, f.request(t, "mid@example.org"))
@@ -238,7 +268,9 @@ func TestARenameThatFailedOnceIsMadeAtTheNextChange(t *testing.T) {
 	if _, err := f.svc.ConfirmEmailChange(ctx, f.request(t, "new@example.org")); err != nil {
 		t.Fatalf("second change: %v", err)
 	}
-	if o := f.orgOf(t, org.ID); o.Slug != "newexampleorg" || o.Name != "new@example.org" {
-		t.Fatalf("org after the second change: %q/%q; want newexampleorg, new@example.org", o.Slug, o.Name)
+	o := f.orgOf(t, org.ID)
+	drawnSlug(t, "org", o.Slug)
+	if o.Name != "Personal space" {
+		t.Fatalf("org name after the second change = %q", o.Name)
 	}
 }

@@ -3631,15 +3631,12 @@ type personalSpace struct {
 // createPersonalTeam provisions a personal Org wrapping a personal Team
 // for the given user, adds owner memberships at both levels, and returns
 // what it wrote. The personal org preserves the single-user
-// UX: one org, one team, the user owns both. Slugs derive from the email
-// local-part with a numeric suffix on collision (org and team share the
-// base; the team slug is suffixed "-team" to keep the namespaces clean).
+// UX: one org, one team, the user owns both. Each slug is drawn.
 //
 // It OWNS the compensation of its four writes, as CreateOrgFor owns its own:
 // whatever committed is removed when a later write fails, so a signup that
-// cannot finish leaves no personal org and no personal team holding the
-// slugs — the orphan a retry collided with, pushing the space of the account
-// that finally registers to <base>-2. Its three callers (registerOpen, the
+// cannot finish leaves no personal org and no personal team behind,
+// owned by an account that never got them. Its three callers (registerOpen, the
 // SSO first login, the bootstrap) therefore have nothing to undo of the
 // space. What it does NOT undo is the ACCOUNT row its callers wrote before
 // it: the identity store has no account delete (#2655 R1), so the email
@@ -3662,20 +3659,12 @@ func (s *Service) createPersonalSpaceIn(ctx context.Context, u identity.User, no
 	if err != nil {
 		return personalSpace{}, err
 	}
-	base := identity.SlugifyTeamName(u.Email)
-	if base == "" {
-		base = "team"
-	}
-	for attempt := 0; attempt < 10; attempt++ {
-		slug := base
-		if attempt > 0 {
-			slug = fmt.Sprintf("%s-%d", base, attempt+1)
-		}
+	for attempt := 0; attempt < personalSlugAttempts; attempt++ {
 		t := identity.Team{
 			ID:        uuid.NewString(),
 			OrgID:     org.ID,
-			Name:      defaultPersonalTeamName(u),
-			Slug:      slug,
+			Name:      identity.PersonalSpaceName(u),
+			Slug:      identity.NewPersonalSpaceSlug(),
 			CreatedBy: u.ID,
 			CreatedAt: now,
 			UpdatedAt: now,
@@ -3709,23 +3698,15 @@ func (s *Service) createPersonalSpaceIn(ctx context.Context, u identity.User, no
 }
 
 // createPersonalOrg provisions an Org with Personal=true and an owner
-// org-membership, and returns both. Slug derives from the email local-part
-// with a numeric suffix on collision. Write phase too: each write it commits
-// pushes its undo, bounded to the org id THIS call minted.
+// org-membership, and returns both. The slug is drawn, never derived from the
+// address, and drawn again on a collision. Write phase too: each write it
+// commits pushes its undo, bounded to the org id THIS call minted.
 func (s *Service) createPersonalOrg(ctx context.Context, u identity.User, now time.Time, undo *provisionUndo) (identity.Org, identity.OrgMembership, error) {
-	base := identity.SlugifyTeamName(u.Email)
-	if base == "" {
-		base = "org"
-	}
-	for attempt := 0; attempt < 10; attempt++ {
-		slug := base
-		if attempt > 0 {
-			slug = fmt.Sprintf("%s-%d", base, attempt+1)
-		}
+	for attempt := 0; attempt < personalSlugAttempts; attempt++ {
 		o := identity.Org{
 			ID:        uuid.NewString(),
-			Name:      defaultPersonalTeamName(u),
-			Slug:      slug,
+			Name:      identity.PersonalSpaceName(u),
+			Slug:      identity.NewPersonalSpaceSlug(),
 			CreatedBy: u.ID,
 			CreatedAt: now,
 			UpdatedAt: now,
@@ -3756,13 +3737,6 @@ func (s *Service) createPersonalOrg(ctx context.Context, u identity.User, now ti
 		return o, om, nil
 	}
 	return identity.Org{}, identity.OrgMembership{}, errors.New("auth: could not allocate slug for personal org")
-}
-
-func defaultPersonalTeamName(u identity.User) string {
-	if u.Name != "" {
-		return u.Name + "'s team"
-	}
-	return u.Email
 }
 
 // hashInvitationToken is a thin wrapper used only to keep this

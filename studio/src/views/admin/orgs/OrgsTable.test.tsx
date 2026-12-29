@@ -63,4 +63,22 @@ describe("OrgsTable activation paths", () => {
     const { container } = mount();
     await expectNoViolationsStrict(container, "OrgsTable");
   });
+
+  it("tells two personal spaces of the same name apart by their owner", () => {
+    const spaces: OrgView[] = ["p1", "p2"].map((id) => ({
+      id,
+      name: "probe's team",
+      slug: `personal-${id}`,
+      status: "active",
+      personal: true,
+      display_name: "Personal space · probe",
+      owner_email: `${id}@example.org`,
+    }));
+    render(<OrgsTable orgs={spaces} loaded onOpen={vi.fn()} />);
+    expect(screen.getAllByText("Personal space · probe")).toHaveLength(2);
+    expect(screen.getByText("p1@example.org")).toBeTruthy();
+    expect(screen.getByText("p2@example.org")).toBeTruthy();
+    expect(screen.queryByText("probe's team")).toBeNull();
+    expect(screen.getByRole("button", { name: "Open Personal space · probe personal-p2" })).toBeTruthy();
+  });
 });
