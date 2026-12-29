@@ -492,6 +492,21 @@ tasks:
         go test -mod=vendor -tags clilive -count=1 -run '^TestACPIsolatedResume$/^filesystem$' -v ./pkg/store/mongo
         {{end}}
 
+  test:clilive:inbox:docker:
+    desc: Relay the operator inbox to a real claw runner in a local container that cannot reach the store (scripted model, local mongo:8.0 image, $0 spend; ITERION_TEST_MONGO_URI adds the Mongo store, ITERION_SANDBOX_INBOX_OLD_RUNNER the mixed-version cases)
+    cmds:
+      - |
+        set -eu
+        tmp=$(mktemp -d)
+        trap 'rm -f "$tmp/iterion" && rmdir "$tmp"' EXIT
+        CGO_ENABLED=0 GOOS=linux go build -mod=vendor -o "$tmp/iterion" ./cmd/iterion
+        ITERION_SANDBOX_INBOX_RUNNER="$tmp/iterion" ITERION_SANDBOX_INBOX_IMAGE="${ITERION_SANDBOX_INBOX_IMAGE:-mongo:8.0}" go test -mod=vendor -tags clilive -count=1 -run '^TestSandboxInboxDocker$' -v ./pkg/store/mongo
+
+  test:clilive:inbox:kind:
+    desc: Relay the operator inbox through the Kubernetes driver's native exec, from a launcher pod to run pods without network, on a disposable local kind cluster (scripted model, $0 spend)
+    cmds:
+      - bash scripts/test-inbox-kind.sh
+
   test:clilive:compile:
     desc: Compile every -tags=clilive test without running anything, so the real-CLI proofs cannot bit-rot unseen
     cmds:

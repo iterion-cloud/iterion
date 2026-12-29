@@ -26,13 +26,17 @@ func (d *proxyDispatcher) callModel(ctx context.Context, data json.RawMessage) (
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	d.modelSeq++
-	if d.modelSeq == 0 || !delegate.ValidModelRelayData(data) {
+	id := delegate.ModelRequestID(d.modelSeq + 1)
+	request := delegate.Envelope{Type: delegate.EnvelopeModelRequest, ID: id, Data: data}
+	if err := delegate.CheckEnvelopeLine(request); errors.Is(err, delegate.ErrEnvelopeLineTooLong) {
+		return nil, err
+	}
+	if d.modelSeq+1 == 0 || !delegate.ValidModelRelayData(data) {
 		d.failAllPending(errModelRelay)
 		return nil, errModelRelay
 	}
-	id := delegate.ModelRequestID(d.modelSeq)
-	reply, err := d.call(ctx, delegate.Envelope{Type: delegate.EnvelopeModelRequest, ID: id, Data: data})
+	d.modelSeq++
+	reply, err := d.call(ctx, request)
 	if err != nil || ctx.Err() != nil || reply.Type != delegate.EnvelopeModelReply || reply.ID != id || !delegate.ValidModelRelayData(reply.Data) {
 		d.failAllPending(errModelRelay)
 		if ctx.Err() != nil {

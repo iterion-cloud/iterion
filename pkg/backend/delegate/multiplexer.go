@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/errtrack"
@@ -33,6 +34,10 @@ const multiplexerBusy = "launcher: tool/ask_user relay is at capacity"
 // is cancelled. Event and capture hooks run in wire order, independently of
 // the worker: any state shared across the two lanes needs synchronization.
 type MultiplexerHandler struct {
+	// Inbox serves the runner's operator inbox requests on a lane of their
+	// own. Set by [Multiplexer.NegotiateInbox] once the runner announced it.
+	Inbox InboxServer
+
 	// OnToolCall executes a tool the runner asked for and returns
 	// the (output, err) pair the launcher will forward back as a
 	// [EnvelopeToolResult]. The id is opaque to the handler — the
@@ -84,12 +89,15 @@ type MultiplexerHandler struct {
 // shutdown. A stream that can block must support concurrent Close that wakes
 // its pending operation.
 type Multiplexer struct {
+	first      <-chan startupFrame
 	reader     *EnvelopeReader
 	writer     *EnvelopeWriter
 	handler    MultiplexerHandler
 	stdout     io.Closer
 	stdin      io.Closer
 	replyDrain time.Duration
+	// inboxGrace bounds the settlement of the inbox once generation ended.
+	inboxGrace time.Duration
 	// values is the contract the runner's result and relayed events are
 	// read under (SetValueContract): legacy unless the crossing carries an
 	// exact task.
@@ -113,6 +121,7 @@ func NewMultiplexer(stdout io.Reader, stdin io.Writer, h MultiplexerHandler) *Mu
 		stdout:     stdoutCloser,
 		stdin:      stdinCloser,
 		replyDrain: defaultMultiplexerReplyDrain,
+		inboxGrace: InboxSettleGrace,
 	}
 }
 
@@ -150,9 +159,23 @@ func (m *Multiplexer) SetReplyDrainTimeout(timeout time.Duration) {
 // Run drives the relay until a terminal result, cancellation or a wire
 // failure. Shutdown cancels outstanding work, interrupts the pipes and joins
 // the workers before returning. Send is only for the initial seed, before Run.
-func (m *Multiplexer) Run(ctx context.Context) (result IOResult, runErr error) {
+func (m *Multiplexer) Run(ctx context.Context) (IOResult, error) { return m.RunGeneration(ctx, ctx) }
+
+// RunGeneration is Run with generation bounded apart from the transport.
+// When generation ends while a negotiated inbox still owes a settlement, the
+// runner is told to stop generating and the transport stays open, at most
+// inboxGrace, for that settlement and the result; nothing else is served.
+// Otherwise the end of generation ends the relay at once. The caller bounds
+// ctx, and joins the cause of a generation it ended to what comes back.
+func (m *Multiplexer) RunGeneration(ctx, generation context.Context) (result IOResult, runErr error) {
 	ctx, stop := context.WithCancelCause(ctx)
+	generation, endGeneration := context.WithCancelCause(generation)
+	defer endGeneration(nil)
 	workCtx, stopWork := context.WithCancel(ctx)
+	effects, cancelEffects := context.WithCancel(generation)
+	defer cancelEffects()
+	unlink := context.AfterFunc(workCtx, cancelEffects)
+	defer unlink()
 	calls := make(chan func() (Envelope, error), multiplexerPendingCalls)
 	type queuedReply struct {
 		env      Envelope
@@ -177,8 +200,9 @@ func (m *Multiplexer) Run(ctx context.Context) (result IOResult, runErr error) {
 	}
 
 	var wg sync.WaitGroup
-	var handlerPanic any
+	var handlerPanic, inboxPanic any
 	var ambiguousEffect bool // set by the FIFO worker, read after joining it
+	var failure atomic.Pointer[error]
 	defer func() {
 		stopWork()
 		stop(nil)
@@ -191,14 +215,89 @@ func (m *Multiplexer) Run(ctx context.Context) (result IOResult, runErr error) {
 		wg.Wait()
 		// EOF or cancellation can win the race with a launcher tool still
 		// settling its effect. Preserve its stop even on that earlier exit.
+		if err := failure.Load(); err != nil {
+			// The runner's answer to its stop, or its silence, does not
+			// replace what stopped it.
+			ambiguousEffect = ambiguousEffect || result.AmbiguousEffect
+			result, runErr = IOResult{}, *err
+		}
 		if ambiguousEffect && !errtrack.IsAmbiguousEffect(runErr) {
 			runErr = errors.Join(runErr, errtrack.ErrAmbiguousEffect)
+		}
+		if inboxPanic != nil {
+			panic(inboxPanic)
 		}
 		if handlerPanic != nil {
 			panic(handlerPanic)
 		}
 	}()
 
+	// A runner that exited leaves its last envelopes in the pipe. A write it
+	// no longer reads fails the relay only once the reader had replyDrain to
+	// reach them.
+	stopLate := func(err error) {
+		select {
+		case <-ctx.Done():
+		case <-time.After(m.replyDrain):
+			stop(err)
+		}
+	}
+	var inbox *inboxLane
+	// fail ends the relay on err, unless it is ending already: the first
+	// cause stands. With an inbox it ends generation alone: the model calls
+	// completed before the failure may still owe their acknowledgements.
+	fail := func(err error) {
+		switch {
+		case ctx.Err() != nil || generation.Err() != nil:
+		case inbox == nil:
+			stop(err)
+		default:
+			failure.CompareAndSwap(nil, &err)
+			endGeneration(err)
+		}
+	}
+	if m.handler.Inbox == nil {
+		unlink := context.AfterFunc(generation, func() { stop(context.Cause(generation)) })
+		defer unlink()
+	} else {
+		inbox = newInboxLane(m.handler.Inbox, func(env Envelope) {
+			stalled := time.AfterFunc(m.replyDrain, func() { stop(errors.New("delegate: inbox reply write deadline exceeded")) })
+			err := m.writer.Write(env)
+			stalled.Stop()
+			if err != nil {
+				stopLate(err)
+			}
+		})
+		wg.Go(func() {
+			defer func() {
+				if p := recover(); p != nil {
+					inboxPanic = p
+					stop(errors.New("delegate: inbox handler panicked"))
+				}
+			}()
+			if err := inbox.serve(ctx, effects); err != nil {
+				stop(err)
+			}
+		})
+		wg.Go(func() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-generation.Done():
+			}
+			cause := context.Cause(generation)
+			if !m.handler.Inbox.InboxOwed() {
+				stop(cause)
+				return
+			}
+			grace := time.AfterFunc(m.inboxGrace, func() { stop(cause) })
+			defer grace.Stop()
+			if err := m.writer.Write(Envelope{Type: EnvelopeCancelGeneration}); err != nil {
+				stopLate(err)
+			}
+			<-ctx.Done()
+		})
+	}
 	// The router asks for each read after the previous envelope is routed.
 	// A slow ordered callback must not prefetch an answer past the pipe
 	// owner's drain boundary.
@@ -215,7 +314,19 @@ func (m *Multiplexer) Run(ctx context.Context) (result IOResult, runErr error) {
 			case <-ctx.Done():
 				return
 			}
-			env, err := m.reader.Read()
+			var env Envelope
+			var err error
+			if m.first != nil {
+				select {
+				case f := <-m.first:
+					env, err = f.env, f.err
+					m.first = nil
+				case <-ctx.Done():
+					return
+				}
+			} else {
+				env, err = m.reader.Read()
+			}
 			select {
 			case incoming <- readResult{env, err}:
 			case <-ctx.Done():
@@ -245,13 +356,15 @@ func (m *Multiplexer) Run(ctx context.Context) (result IOResult, runErr error) {
 			case <-workCtx.Done():
 				return
 			case call := <-calls:
-				if workCtx.Err() != nil {
+				// The relay may outlive the node to settle its messages; no
+				// call starts for a node that stopped.
+				if workCtx.Err() != nil || generation.Err() != nil {
 					return
 				}
 				reply, err := call()
 				if queueErr := queueReply(reply, err); queueErr != nil {
 					ambiguousEffect = errtrack.IsAmbiguousEffect(queueErr)
-					stop(queueErr)
+					fail(queueErr)
 					return
 				}
 				if err != nil {
@@ -285,7 +398,7 @@ func (m *Multiplexer) Run(ctx context.Context) (result IOResult, runErr error) {
 					// already waiting on a request the worker cannot serve.
 					stopWork()
 					if len(calls) != 0 {
-						stop(afterRefusal)
+						fail(afterRefusal)
 					}
 					return
 				}
@@ -297,8 +410,8 @@ func (m *Multiplexer) Run(ctx context.Context) (result IOResult, runErr error) {
 	requests := 0
 	for {
 		// A send may have raced the writer's queue check above.
-		if workCtx.Err() != nil && ctx.Err() == nil && len(calls) != 0 {
-			return IOResult{}, afterRefusal
+		if workCtx.Err() != nil && len(calls) != 0 {
+			fail(afterRefusal)
 		}
 		select {
 		case readNext <- struct{}{}:
@@ -321,8 +434,24 @@ func (m *Multiplexer) Run(ctx context.Context) (result IOResult, runErr error) {
 		if m.handler.OnModelRequest != nil && env.Type != EnvelopeModelRequest && strings.HasPrefix(env.ID, "model-") {
 			return IOResult{}, errors.New("delegate: reserved model request ID on a different channel")
 		}
-		if workCtx.Err() != nil && env.Type != EnvelopeResult && env.Type != EnvelopeEvent && env.Type != EnvelopeSessionCapture {
-			return IOResult{}, afterRefusal
+		switch env.Type {
+		case EnvelopeResult, EnvelopeEvent, EnvelopeSessionCapture:
+		case EnvelopeInboxDrain, EnvelopeInboxAck:
+			if inbox == nil {
+				return IOResult{}, errors.New("delegate: inbox relay not negotiated")
+			}
+			if err := inbox.accept(env); err != nil {
+				return IOResult{}, err
+			}
+			continue
+		default:
+			if workCtx.Err() != nil {
+				fail(afterRefusal)
+			}
+			if workCtx.Err() != nil || generation.Err() != nil {
+				// Sent before the runner read its stop: nothing answers it.
+				continue
+			}
 		}
 		switch env.Type {
 		case EnvelopeResult:
@@ -353,7 +482,8 @@ func (m *Multiplexer) Run(ctx context.Context) (result IOResult, runErr error) {
 			if err := wait(writerDone); err != nil {
 				return IOResult{}, err
 			}
-			if written != requests {
+			// A stopped generation leaves requests nobody waits for.
+			if written != requests && generation.Err() == nil {
 				return IOResult{}, fmt.Errorf("delegate: terminal result arrived with %d unanswered requests", requests-written)
 			}
 			return ioRes, nil
@@ -365,7 +495,7 @@ func (m *Multiplexer) Run(ctx context.Context) (result IOResult, runErr error) {
 			}
 			requests++
 			select {
-			case calls <- func() (Envelope, error) { return m.handleModelRequest(workCtx, env) }:
+			case calls <- func() (Envelope, error) { return m.handleModelRequest(effects, env) }:
 			default:
 				return IOResult{}, errors.New("delegate: model relay queue full")
 			}
@@ -380,7 +510,7 @@ func (m *Multiplexer) Run(ctx context.Context) (result IOResult, runErr error) {
 				return IOResult{}, fmt.Errorf("delegate: decode tool_call: %w", err)
 			}
 			select {
-			case calls <- func() (Envelope, error) { return m.handleToolCall(workCtx, env.ID, call) }:
+			case calls <- func() (Envelope, error) { return m.handleToolCall(effects, env.ID, call) }:
 			default:
 				if err := queueReply(newToolResultData(env.ID, ToolResultData{Error: multiplexerBusy})); err != nil {
 					return IOResult{}, err
@@ -396,7 +526,7 @@ func (m *Multiplexer) Run(ctx context.Context) (result IOResult, runErr error) {
 			deadline := req.LauncherDeadline(time.Now())
 			select {
 			case calls <- func() (Envelope, error) {
-				stateCtx, cancel := context.WithDeadline(workCtx, deadline)
+				stateCtx, cancel := context.WithDeadline(effects, deadline)
 				defer cancel()
 				return m.handleState(stateCtx, env.ID, req)
 			}:
@@ -413,7 +543,7 @@ func (m *Multiplexer) Run(ctx context.Context) (result IOResult, runErr error) {
 				return IOResult{}, fmt.Errorf("delegate: decode ask_user: %w", err)
 			}
 			select {
-			case calls <- func() (Envelope, error) { return m.handleAskUser(workCtx, env.ID, data) }:
+			case calls <- func() (Envelope, error) { return m.handleAskUser(effects, env.ID, data) }:
 			default:
 				if err := queueReply(askUserErrorReply(env.ID, multiplexerBusy)); err != nil {
 					return IOResult{}, err
@@ -427,7 +557,7 @@ func (m *Multiplexer) Run(ctx context.Context) (result IOResult, runErr error) {
 				return IOResult{}, fmt.Errorf("delegate: decode permission_ask: %w", err)
 			}
 			select {
-			case calls <- func() (Envelope, error) { return m.handlePermissionAsk(workCtx, env.ID, ask) }:
+			case calls <- func() (Envelope, error) { return m.handlePermissionAsk(effects, env.ID, ask) }:
 			default:
 				// At capacity: the launcher cannot serve this approval now.
 				// Fail the ask — never a denial, and never a pause the

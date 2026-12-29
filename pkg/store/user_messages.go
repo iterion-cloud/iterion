@@ -212,7 +212,9 @@ func (s *FilesystemRunStore) UpdateQueuedMessageStatus(ctx context.Context, runI
 		return notApplied(err)
 	}
 	defer unlock()
-	if owner, fenced := InboxOwner(ctx); fenced && !owner.Matches(parent) {
+	// Only an execution that holds its run takes a message from the queue.
+	// What it took, it may settle after the run's end.
+	if owner, fenced := InboxOwner(ctx); fenced && !owner.Matches(parent) && (status == QueuedMessageStatusDelivered || !owner.Settles(parent)) {
 		return notApplied(ErrRunConflict)
 	}
 	path, err := s.openRunPayloadFile(ctx, runID, "user_messages.jsonl", false)
@@ -274,7 +276,7 @@ func (s *FilesystemRunStore) readInboxRows(ctx context.Context, runID string, pe
 			return nil, err
 		}
 		defer unlock()
-		if !owner.Matches(parent) {
+		if !owner.Settles(parent) {
 			return nil, ErrRunConflict
 		}
 	}
@@ -540,6 +542,12 @@ func DrainPendingMessagesForNode(ctx context.Context, s RunStore, publish func(E
 	if err != nil {
 		return nil, nil, fmt.Errorf("store: load the queued messages of run %s: %w", runID, err)
 	}
+	return DeliverInboxPage(ctx, s, publish, runID, activeNode, pending)
+}
+
+// DeliverInboxPage applies the normal conditional transitions to a page of
+// the launcher's pending snapshot, never to rows supplied by a runner.
+func DeliverInboxPage(ctx context.Context, s RunStore, publish func(Event), runID, activeNode string, pending []QueuedUserMessage) ([]QueuedUserMessage, []string, error) {
 	if len(pending) == 0 {
 		return nil, nil, nil
 	}

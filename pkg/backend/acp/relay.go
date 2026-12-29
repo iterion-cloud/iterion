@@ -182,7 +182,15 @@ func (c *relayClient) StreamResponse(ctx context.Context, req api.CreateMessageR
 	if err != nil {
 		return nil, ErrProtocol
 	}
+	// Even the shortest correlation ID needs room in the line. The runner
+	// checks its actual sequence before dispatching a near-limit request.
+	if err := delegate.CheckEnvelopeLine(delegate.Envelope{Type: delegate.EnvelopeModelRequest, ID: delegate.ModelRequestID(1), Data: raw}); err != nil {
+		return nil, err
+	}
 	data, err := c.call(ctx, raw)
+	if errors.Is(err, delegate.ErrEnvelopeLineTooLong) {
+		return nil, delegate.ErrEnvelopeLineTooLong
+	}
 	var reply relayReply
 	if err != nil || !decodeRelay(ctx, data, &reply) || reply.Model != c.model ||
 		(reply.Receipt != nil && (reply.Receipt.Model != c.model || !reply.Receipt.valid())) {

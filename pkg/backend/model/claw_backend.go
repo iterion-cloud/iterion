@@ -322,6 +322,7 @@ type storeInboxHook struct {
 	binding         store.RunDataBinding
 	bound           bool
 	lastDelivered   []string
+	refusedAcks     int // the leading lastDelivered an earlier Consume failed to settle
 	lastVersion     uint64
 	versionSeen     bool
 	// drainWindow is InboxFinalDrainWindowEnv read at Bind; drainWindowErr
@@ -346,17 +347,9 @@ func (h *storeInboxHook) Drain(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("inbox of run %s: %w", h.runID, err)
 	}
-	var version uint64
-	versioned := false
-	if h.scopedVersioner != nil {
-		version, err = h.scopedVersioner.QueuedInboxVersionContext(ctx, h.runID)
-		if err != nil {
-			return nil, fmt.Errorf("inbox of run %s: read the inbox version: %w", h.runID, err)
-		}
-		versioned = true
-	} else if _, bound := store.RunDataBindingFrom(ctx); !bound && h.versioner != nil {
-		version = h.versioner.QueuedInboxVersion(h.runID)
-		versioned = true
+	version, versioned, err := h.inboxVersion(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("inbox of run %s: %w", h.runID, err)
 	}
 	if versioned && h.versionSeen && version == h.lastVersion {
 		return nil, nil
@@ -370,6 +363,21 @@ func (h *storeInboxHook) Drain(ctx context.Context) ([]string, error) {
 		h.lastVersion, h.versionSeen = version, true
 	}
 	return texts, nil
+}
+
+// inboxVersion reads the store's inbox counter; versioned is false where the
+// store has none, or none for a bound run.
+func (h *storeInboxHook) inboxVersion(ctx context.Context) (version uint64, versioned bool, err error) {
+	if h.scopedVersioner != nil {
+		if version, err = h.scopedVersioner.QueuedInboxVersionContext(ctx, h.runID); err != nil {
+			return 0, false, fmt.Errorf("read the inbox version: %w", err)
+		}
+		return version, true, nil
+	}
+	if _, bound := store.RunDataBindingFrom(ctx); !bound && h.versioner != nil {
+		return h.versioner.QueuedInboxVersion(h.runID), true, nil
+	}
+	return 0, false, nil
 }
 
 // operationContext keeps the Bind-time observation but the current operation's
@@ -393,15 +401,22 @@ func (h *storeInboxHook) operationContext(ctx context.Context) (context.Context,
 // Consume marks the previously-drained messages as consumed. The IDs
 // whose acknowledgement failed stay pending for the next Consume.
 func (h *storeInboxHook) Consume(ctx context.Context) error {
-	if len(h.lastDelivered) == 0 {
+	h.refusedAcks = len(h.lastDelivered)
+	return h.RetryAcks(ctx)
+}
+
+// RetryAcks is Consume without the messages drained since the last one.
+func (h *storeInboxHook) RetryAcks(ctx context.Context) error {
+	if h.refusedAcks == 0 {
 		return nil
 	}
 	ctx, err := h.operationContext(ctx)
 	if err != nil {
 		return fmt.Errorf("inbox of run %s: %w", h.runID, err)
 	}
-	unacked, err := store.MarkConsumed(ctx, h.store, h.publish, h.runID, h.lastDelivered)
-	h.lastDelivered = unacked
+	unacked, err := store.MarkConsumed(ctx, h.store, h.publish, h.runID, h.lastDelivered[:h.refusedAcks])
+	h.lastDelivered = slices.Concat(unacked, h.lastDelivered[h.refusedAcks:])
+	h.refusedAcks = len(unacked)
 	if err != nil {
 		return fmt.Errorf("inbox of run %s: %w", h.runID, err)
 	}
@@ -832,7 +847,7 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 		if err := refuseToolsWithNoSandboxPlacement(task); err != nil {
 			return delegate.Result{}, err
 		}
-		return b.executeViaSandboxRunner(ctx, task)
+		return b.executeViaSandboxRunner(WithInboxIdentity(ctx, inboxScope.runID, inboxScope.activeNode), task)
 	}
 
 	// The node's shell and its settings hooks run in this process's namespace
@@ -2598,6 +2613,39 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 	// fails with the size named and no runner was started, where the same
 	// refusal after the spawn has to kill a process that is already reading.
 	ioTask := b.runnerIOTask(task, resolution.facts.funds)
+	var inbox *inboxRelay
+	var inboxStartup time.Duration
+	inboxRun, inboxNode, _ := InboxIdentityFrom(ctx)
+	warnUnbound := func(reason error) {
+		reportInboxUnbound(ctx, b.inbox, b.logger, &inboxScopeDisagreement{RunID: inboxRun, NodeID: inboxNode, Err: reason})
+	}
+	if b.inbox != nil && inboxRun != "" {
+		var hook InboxHook
+		if inboxNode != "" {
+			hook = b.inbox.Bind(ctx, inboxRun)
+		}
+		h, ok := hook.(*storeInboxHook)
+		switch {
+		case ok && h.fenced && task.NodeID != "":
+			window, err := h.FinalDrainWindow()
+			if err != nil {
+				return delegate.Result{}, err
+			}
+			if inboxStartup, err = inboxStartupWindow(); err != nil {
+				return delegate.Result{}, err
+			}
+			ioTask.InboxRelayV1 = &window
+			inbox = &inboxRelay{hook: h, warn: func(err error) {
+				if b.logger != nil {
+					b.logger.Warn("[%s#%d/claw] operator inbox: %v", task.NodeID, task.Iteration, err)
+				}
+			}}
+		case hook == nil && inboxNode != "":
+			// The binder has none for this run, or recorded why.
+		default:
+			warnUnbound(errors.New("a sandboxed inbox requires a node and the run's execution owner"))
+		}
+	}
 	stateRelay := codemodeStateRelay(ctx, task.Codemode)
 	ioTask.CodemodeState = stateRelay != nil
 	taskEnv, err := delegate.NewTaskEnvelope(ioTask)
@@ -2715,7 +2763,31 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 	// running in the container — the runner and everything it left are
 	// stopped (docs/adr/127-an-agent-nodes-processes-end-with-the-node.md).
 	wrap, endSession := delegate.SandboxNodeSession(run, task, delegate.BackendClaw, b.logger)
-	cmd := run.Command(ctx, wrap([]string{"iterion", "__claw-runner"}), sandbox.ExecOpts{
+	// The runner ends with its node, unless the relay still owes it the
+	// settlement of a message (delegate.Multiplexer.RunGeneration). That life
+	// past the node is bounded here too: the relay itself returns only once
+	// a store or a tool that ignores its context has answered.
+	transport := ctx
+	closeTransport := context.CancelCauseFunc(func(error) {})
+	var settling atomic.Bool
+	if inbox != nil {
+		transport, closeTransport = context.WithCancelCause(context.WithoutCancel(ctx))
+		defer closeTransport(nil)
+		unlink := context.AfterFunc(ctx, func() {
+			if !settling.Load() || !inbox.InboxOwed() {
+				closeTransport(context.Cause(ctx))
+				return
+			}
+			time.AfterFunc(delegate.InboxSettleGrace+clawPipeDrainGrace, func() { closeTransport(context.Cause(ctx)) })
+		})
+		defer unlink()
+		defer func() {
+			if cause := context.Cause(ctx); err != nil && cause != nil && !errors.Is(err, cause) {
+				err = errors.Join(err, cause)
+			}
+		}()
+	}
+	cmd := run.Command(transport, wrap([]string{"iterion", "__claw-runner"}), sandbox.ExecOpts{
 		KeepStdinOpen: true,
 		Env:           runnerEnv,
 	})
@@ -3033,9 +3105,31 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 		}
 	}
 
+	runnerEnded := false
+	if inbox != nil {
+		if reason := mux.NegotiateInbox(ctx, inboxStartup, inbox); reason != nil {
+			runnerEnded = errors.Is(reason, delegate.ErrRunnerEnded)
+			if !runnerEnded && ctx.Err() == nil {
+				warnUnbound(reason)
+			}
+			ioTask.InboxRelayV1 = nil
+			taskEnv, err = delegate.NewTaskEnvelope(ioTask)
+			if err != nil {
+				_ = cmd.Process.Kill()
+				_ = wait()
+				return delegate.Result{}, err
+			}
+		}
+	}
 	// Send the task envelope — built and sized before the spawn. The runner
-	// blocks on its EnvelopeReader.Read() until this arrives.
-	if err := mux.Send(taskEnv); err != nil {
+	// blocks on its EnvelopeReader.Read() until this arrives. One that
+	// already ended is left to the loop below, which reports its end: the
+	// broken pipe of this write would hide it.
+	var sendErr error
+	if !runnerEnded {
+		sendErr = mux.Send(taskEnv)
+	}
+	if err := sendErr; err != nil {
 		_ = cmd.Process.Kill()
 		_ = wait()
 		if ioTask.CodemodeState {
@@ -3045,7 +3139,21 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 	}
 
 	// Drive the multiplexer loop. Returns the terminal IOResult.
-	ioRes, runErr := mux.Run(ctx)
+	settling.Store(inbox != nil)
+	ioRes, runErr := mux.RunGeneration(transport, ctx)
+	if settling.Swap(false) && ctx.Err() != nil {
+		if runErr != nil {
+			closeTransport(context.Cause(ctx))
+		} else {
+			// The runner answered its stop: let it exit by itself.
+			defer time.AfterFunc(clawPipeDrainGrace, func() { closeTransport(context.Cause(ctx)) }).Stop()
+		}
+	}
+	if inbox != nil && b.logger != nil {
+		if left := inbox.unsettled(); left > 0 {
+			b.logger.Warn("[%s#%d/claw] ended with %d operator message(s) delivered and not acknowledged", task.NodeID, task.Iteration, left)
+		}
+	}
 
 	// Close stdin so the runner sees EOF if it's still reading; the
 	// terminal result envelope is supposed to be its last write, so

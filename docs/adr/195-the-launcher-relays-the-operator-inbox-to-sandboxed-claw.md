@@ -1,6 +1,6 @@
 # ADR-195 — The launcher relays the operator inbox to sandboxed claw
 
-- **Status**: Accepted — protocol decision; implementation and transport witnesses are still owed.
+- **Status**: Accepted — implemented, and witnessed through Docker and on a local Kubernetes cluster ([where](#where-the-evidence-lives)); no production cluster has shown it yet.
 - **Date**: 2026-12-28
 - **Serves**: [#4516](https://github.com/iterion-cloud/iterion/issues/4516), [P12](../acp-turns.md)
 
@@ -56,7 +56,10 @@ values. Accept only run-wide rows or rows targeted to that node.
 
 Both stores must check current execution ownership **atomically with each
 transition**, including detached acknowledgements. A preliminary lease read
-is not a fence. On ownership loss stop serving the invocation, including
+is not a fence. Taking a message requires a running execution. Settling one a
+completed call carried requires only that no other execution acquired the run
+since: a cancel recorded by another process ends the run before its node hears
+of it. On ownership loss stop serving the invocation, including
 cached deliveries. A frame already in transit cannot be recalled. A retired
 branch cannot transfer its authority to a sibling. This authorizes requests
 on this connection; it assumes a dedicated runner and controlled IPC ends.
@@ -116,25 +119,34 @@ and retry the remainder only at the next eligible drain, if any.
 Only a complete, error-free drain with no items across all pages proves emptiness.
 Do not advance the host's queue-version shortcut on a partial read. At an
 eligible final drain, withhold the provisional result on exhaustion; preserve the engine's
-`AMBIGUOUS_EFFECT` refusal. The window bounds retries, not store commit time.
+`AMBIGUOUS_EFFECT` refusal. The window bounds retries, not store commit time:
+the reply to the drain in flight when it closes is awaited for the launcher's
+own budget and its reading back of an uncertain delivery, and a message begun
+is read to its last fragment, since that row may be delivered already.
 Do not add drains after the last permitted call, on schema-only paths or in
 structured recovery where the existing loop makes no carrying call.
 
 ### Replay and scheduling
 
 Keep the operation kind, request contents and result by request ID in memory
-until the invocation ends. Reserve the ID before store work. A live-channel
+until the invocation ends. A live-channel
 timeout retries the **same ID and contents**: join in-flight work or replay
 its result, never repeat selection. Reject reuse with another kind or payload.
+A request the launcher left unanswered (its generation or its budget ended
+first) changed nothing, and holds up no other: the runner can settle a
+completed call before it repeats a cut drain. A drain is ordered by the page it
+continues, an acknowledgement by the IDs handed out; IDs need not follow each
+other.
 A completed partial result advances to a new request for the remainder. Apply
 each reply once. Route by kind and ID; discard stale inbox replies without
-resolving or refusing any waiting permission or model request. No message
+resolving or refusing any waiting permission or model request. The runner gets
+the code of a store failure, the launcher's log its cause. No message
 text belongs in diagnostic logs. Replay costs memory proportional to the
 invocation's traffic and does not survive a fresh crossing.
 
 Keep store work off the reader and shared writer. Use a separate bounded
-inbox worker and prioritize control, permission and model traffic between
-frames. The host caps request budgets, counts queue time, expires queued work
+inbox worker that writes one reply at a time: control, permission and model
+traffic passes between two of its frames. The host caps request budgets, counts queue time, expires queued work
 and cancels active work at expiry. Reconcile uncertain writes under the same
 ownership rules. A new wait for a cached reply does not extend store work.
 A stalled transport must time out, not hold the shared writer indefinitely.
@@ -149,6 +161,15 @@ separate from the overall shutdown deadline. Order normal settlement as
 claim consumption or turn a ready pause into a retry loop. Cancellation before
 pause persistence may still win. Close the channel and discard invocation state
 on teardown, even if settlement failed.
+
+The channel closes with its node when no message is owed, and otherwise
+fifteen seconds after it at most. Leaving the crossing then ends what still
+runs in the container ([ADR-127](127-an-agent-nodes-processes-end-with-the-node.md)).
+A commit or a launcher tool that ignores its cancellation holds that return.
+
+A model refusal or a launcher call that fails the relay ends the generation
+the same way, so completed calls settle first; a call sent past it is dropped,
+and the first cause stays the verdict.
 
 | Boundary | Fate of the IDs |
 | --- | --- |
@@ -175,5 +196,18 @@ writes. Transfer ownership between launchers during drain, ack and detached
 settlement. Cover partial failures, escaped frame boundaries, oversized text,
 interrupted fragments, unauthorized IDs, final-window expiry and zero, and
 count doorbell skips and forbidden post-call drains. A mock transport alone
-does not establish the cloud guarantee. Until these witnesses run, the
-[sandbox limitation](../acp-turns.md) stands.
+does not establish the cloud guarantee.
+
+### Where the evidence lives
+
+| Claim | Witness |
+| --- | --- |
+| Public engine, real runner, real container that cannot reach the store: delivery, cancellation, old runner, on both stores | [`TestSandboxInboxDocker`](../../pkg/store/mongo/inbox_sandbox_clilive_test.go) (`task test:clilive:inbox:docker`) |
+| The same through the Kubernetes driver's native exec, between pods | `TestSandboxInboxKubernetes`, on [a disposable cluster](../../scripts/test-inbox-kind.sh) (`task test:clilive:inbox:kind`) |
+| Competing readers, and takeover during drain, ack and detached settlement, on both stores | [inbox_relay_owner_test.go](../../pkg/store/mongo/inbox_relay_owner_test.go) |
+| Startup, late announcement, stalled drain beside an approval and a model call, repeated and lost requests, settlement after a stop | [delegate](../../pkg/backend/delegate/inbox_relay_test.go), [runner](../../cmd/iterion/claw_runner_inbox_test.go) and [startup window](../../pkg/backend/model/inbox_startup_window_test.go) tests |
+| Frame boundaries, oversized text, unauthorized IDs, partial failures, doorbell | [inbox_relay_test.go](../../pkg/backend/model/inbox_relay_test.go) |
+
+An old launcher ignores the announcement: its multiplexer drops an unknown
+runner envelope. No automated test keeps an old launcher; the pair ran once,
+by hand, with the launcher of commit `3414d9461`.
