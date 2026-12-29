@@ -94,7 +94,8 @@ func TrustAuditWriter(store audit.Store, warn func(format string, args ...any)) 
 // the row's under the org of its team, read at the first fence. While the
 // team has no org, its provider has no trust record (auth.TrustKeys): its
 // sign-ins pass, under an empty fence no evidence can match, and no discovery
-// is acknowledged, so the first one under a record is compared with it.
+// is acknowledged: the first one fenced under the org is compared with the
+// record, if there is one.
 func (s *Server) orgTrustObserver(row orgsso.OrgSSOProvider, wrote func(auth.TrustObservation)) oidc.DiscoveryObserver {
 	if !s.authSvc.RecordsEnabled() {
 		return oidc.NoDiscoveryObserver
@@ -124,8 +125,8 @@ func (s *Server) trustObserverFailed(step TrustObserverStep, err error) {
 	}
 }
 
-// errNoTrustRecord leaves unacknowledged a discovery there is no record to
-// compare with. It is no failure.
+// errNoTrustRecord leaves unacknowledged a discovery fenced or observed while
+// the provider had no trust record to compare with. It is no failure.
 var errNoTrustRecord = errors.New("server: the provider has no trust record")
 
 // target is the provider's trust key, "" while it has no trust record.
@@ -177,7 +178,7 @@ func (o *ssoTrustObserver) Observe(ctx context.Context, f oidc.Fence, obs oidc.O
 	if err != nil {
 		return o.fail(TrustObserverObserve, err)
 	}
-	if key == "" {
+	if key == "" || f.Key == "" {
 		return errNoTrustRecord
 	}
 	got, err := o.svc.ObserveDiscovery(ctx, key, f, obs)

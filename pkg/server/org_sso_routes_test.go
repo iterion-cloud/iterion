@@ -116,6 +116,64 @@ func TestOrgSSO_OIDC_CRUD(t *testing.T) {
 	}
 }
 
+// TestOrgSSO_ConfigMakesABinding: an issuer or a client id no trust binding is
+// made on is refused, at create and at update; a stored one that makes none
+// can still be disabled.
+func TestOrgSSO_ConfigMakesABinding(t *testing.T) {
+	s := newOrgSSOTestServer(t)
+	ctx := superAdminCtx()
+	const issuer = "https://sso.acme.example"
+	body := func(issuer, client string, enabled bool) string {
+		raw, err := json.Marshal(map[string]any{"kind": "oidc", "enabled": enabled, "issuer_url": issuer, "client_id": client, "client_secret": "s3cr3t", "default_role": "member"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	send := func(handle http.HandlerFunc, method, body, id string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		handle(w, ssoReq(ctx, method, "/x", body, "t1", id))
+		return w
+	}
+	w := send(s.handleCreateOrgSSOProvider, "POST", body(issuer, "iterion", true), "")
+	var created orgSSOProviderView
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("create: %d %v", w.Code, err)
+	}
+	for name, refused := range map[string]string{
+		"ClientID": body(issuer, strings.Repeat("c", 2049), true),
+		"Issuer":   body(issuer+"/"+strings.Repeat("i", 1<<20), "iterion", true),
+		"Host":     body("https://\u00e9xample.com", "iterion", true),
+	} {
+		for route, w := range map[string]*httptest.ResponseRecorder{
+			"create": send(s.handleCreateOrgSSOProvider, "POST", refused, ""),
+			"update": send(s.handleUpdateOrgSSOProvider, "PATCH", refused, created.ID),
+		} {
+			if w.Code != http.StatusBadRequest || w.Body.Len() > 1024 {
+				t.Errorf("%s at %s: HTTP %d, a body of %d bytes; want a short 400", name, route, w.Code, w.Body.Len())
+			}
+		}
+	}
+	row, err := s.orgSSO.Get(ctx, created.ID)
+	if err != nil || row.IssuerURL != issuer || row.ClientID != "iterion" {
+		t.Fatalf("a refused update changed the row: %+v, %v", row, err)
+	}
+
+	row.IssuerURL = "https://\u00e9xample.com"
+	if err := s.orgSSO.Update(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	if w := send(s.handleUpdateOrgSSOProvider, "PATCH", body(row.IssuerURL, row.ClientID, false), row.ID); w.Code != http.StatusOK {
+		t.Fatalf("disabling a stored provider: HTTP %d %s", w.Code, w.Body)
+	}
+	if row, err = s.orgSSO.Get(ctx, row.ID); err != nil || row.Enabled {
+		t.Fatalf("the provider stayed enabled (%v)", err)
+	}
+	if w := send(s.handleUpdateOrgSSOProvider, "PATCH", body(row.IssuerURL, "other", false), row.ID); w.Code != http.StatusBadRequest {
+		t.Fatalf("a new client id on an issuer that makes no binding: HTTP %d, want 400", w.Code)
+	}
+}
+
 func TestOrgSSO_GitHubCreate(t *testing.T) {
 	s := newOrgSSOTestServer(t)
 	ctx := superAdminCtx()
