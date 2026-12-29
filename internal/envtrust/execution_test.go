@@ -103,6 +103,52 @@ func TestTheClaudeCLIExecutionNamesAreRefusedAtThePlant(t *testing.T) {
 	}
 }
 
+// CLAUDE_CONFIG_HOME is claw's own: the root of its prompt cache
+// (pkg/claw/internal/apikit reads it before the home), where the completions
+// a session's requests are answered from live. Named exact like the CLI's
+// CLAUDE_CONFIG_DIR: the rest of the CLAUDE_ namespace stays out, as above.
+func TestClawConfigHomeIsRefusedAtThePlant(t *testing.T) {
+	ResetForTest()
+	t.Cleanup(ResetForTest)
+	t.Setenv(DotenvEndpointsOptIn, "")
+
+	for _, name := range []string{"CLAUDE_CONFIG_HOME", "Claude_Config_Home"} {
+		if !DotenvPlantRefused(name) {
+			t.Errorf("%s is not refused at the plant: a project `.env` moves the root of claw's prompt cache", name)
+		}
+		if !ExecutionGradeName(name) {
+			t.Errorf("%s is not in the execution grade: the docker exec-env guard reads the same inventory", name)
+		}
+	}
+}
+
+// The Windows twins of SHELL and PATH are refused like them, on every OS:
+// COMSPEC names the cmd.exe the node-based CLIs run a hook command through
+// on Windows (delegate refuses there: the spawn fails open) — the shell
+// every child that asks for one by %ComSpec% gets; PATHEXT is the ordered
+// extensions a bare command name is tried with, so a planted one runs a
+// planted git.bat or git.cmd where the host's order ran git.exe. The class
+// refuses on the name, so the rows hold under Linux too.
+func TestTheWindowsShellAndPathTwinsAreRefusedAtThePlant(t *testing.T) {
+	ResetForTest()
+	t.Cleanup(ResetForTest)
+	t.Setenv(DotenvEndpointsOptIn, "")
+
+	for _, name := range []string{"COMSPEC", "PATHEXT"} {
+		if !DotenvPlantRefused(name) {
+			t.Errorf("%s is not refused at the plant: a project `.env` chooses the shell Windows runs, or what it executes", name)
+		}
+		if !ExecutionGradeName(name) {
+			t.Errorf("%s is not in the execution grade: the docker exec-env guard reads the same inventory", name)
+		}
+	}
+	for _, name := range []string{"ComSpec", "PathExt"} {
+		if !DotenvPlantRefused(name) {
+			t.Errorf("%s (the spelling Windows shows) is not refused: the question must not depend on the case", name)
+		}
+	}
+}
+
 // The opt-in is the execution class's escape, as it is the routing class's:
 // the operator's export decides, the file's own line does not (a planted
 // value reads as nothing said, whatever the file put beside it).
