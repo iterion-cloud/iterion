@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"time"
 
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/runtime"
 	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -120,19 +121,22 @@ func (s *Server) handleRunsStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out := aggregateRunStats(ctx, runsSvc, runs, sinceDays, statsCache)
+	out := aggregateRunStats(ctx, runsSvc, runs, sinceDays, statsCache, s.logger)
 	writeJSON(w, out)
 }
 
 // aggregateRunStats turns a slice of run summaries into the
 // StatsResponse the studio consumes. Pulled out of the HTTP handler
-// so it can be unit-tested without spinning a server.
+// so it can be unit-tested without spinning a server. logger receives
+// warnCostScanFailed's warning — a run's failed cost scan, said once per
+// run version; nil silences it.
 func aggregateRunStats(
 	ctx context.Context,
 	svc *runview.Service,
 	runs []runview.RunSummary,
 	sinceDays int,
 	cache *runStatsCache,
+	logger *iterlog.Logger,
 ) StatsResponse {
 	// Pass 1: accumulate workflow counts/durations and bucket cost by
 	// each node_finished event's day (one ScanEvents call per run).
@@ -168,7 +172,7 @@ func aggregateRunStats(
 			acc.durations = append(acc.durations, dur)
 		}
 
-		for day, cost := range cachedRunCostByDay(ctx, svc, cache, r) {
+		for day, cost := range cachedRunCostByDay(ctx, svc, cache, r, logger) {
 			acc.totalCostUSD += cost
 			totalCost += cost
 			if _, ok := days[day]; !ok {
@@ -268,25 +272,57 @@ func finishedDuration(r *runview.RunSummary) float64 {
 // that run's lifetime (its version never changes again), stripping the
 // self-healing the uncached path had. The map handed back is read-only
 // by contract, so sharing the same reference with the cache is safe.
+//
+// A failed scan is answered with what it summed before failing, and said:
+// warnCostScanFailed, once per run version; a scan that then succeeds
+// ends the episode (runStatsCache.forgetFailure), and the next failure is
+// said anew.
 func cachedRunCostByDay(
 	ctx context.Context,
 	svc *runview.Service,
 	cache *runStatsCache,
 	r *runview.RunSummary,
+	logger *iterlog.Logger,
 ) map[string]float64 {
+	version := runVersion(r)
 	if cache == nil || !r.Status.IsTerminal() {
-		byDay, _ := sumRunCostByDay(ctx, svc, r.ID, r.CreatedAt)
+		byDay, err := sumRunCostByDay(ctx, svc, r.ID, r.CreatedAt)
+		if err == nil {
+			cache.forgetFailure(r.ID)
+		} else {
+			warnCostScanFailed(ctx, cache, logger, r, version, err)
+		}
 		return byDay
 	}
-	version := runVersion(r)
 	if byDay, ok := cache.get(r.ID, version); ok {
 		return byDay
 	}
 	byDay, err := sumRunCostByDay(ctx, svc, r.ID, r.CreatedAt)
 	if err == nil {
 		cache.put(r.ID, version, byDay)
+		cache.forgetFailure(r.ID)
+		return byDay
 	}
+	warnCostScanFailed(ctx, cache, logger, r, version, err)
 	return byDay
+}
+
+// warnCostScanFailed says it when a run's cost could not be summed whole:
+// the dashboard answers anyway, with what the scan summed before failing,
+// so the log is where the operator learns the figure is partial (#4643).
+// Once per run version (runStatsCache.firstFailure): a failed scan is never
+// cached, and a terminal run with a corrupted trail is re-scanned on every
+// dashboard load. A nil cache remembers nothing, so it warns every time.
+// A scan that fails with its context done — cancelled by a client that
+// left, or past its deadline — says nothing and marks nothing: the context
+// may be the cause, or overtake a genuine failure; either way the version
+// stays unsaid, and the next load that runs to its end says it. A nil
+// logger says nothing, so it marks nothing.
+func warnCostScanFailed(ctx context.Context, cache *runStatsCache, logger *iterlog.Logger, r *runview.RunSummary, version string, err error) {
+	if err == nil || logger == nil || ctx.Err() != nil || !cache.firstFailure(r.ID, version) {
+		return
+	}
+	logger.Warn("runs stats: run %s: the cost scan failed — its cost is shown partial: %v", r.ID, err)
 }
 
 // sumRunCostByDay walks the run's events.jsonl via ScanEvents and buckets
