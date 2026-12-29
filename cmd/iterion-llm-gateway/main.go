@@ -142,16 +142,17 @@ func run(ctx context.Context, getenv func(string) string, log *iterlog.Logger, n
 		ready(addrs[0], addrs[1])
 	}
 
+	var why error
 	select {
-	case err := <-failed:
-		_ = public.Close()
-		return err
+	case why = <-failed: // one port is gone, not the calls in progress
 	case <-ctx.Done():
 	}
 	log.Info("gateway: leaving; calls in progress finish first")
 	g.Drain()
 	time.Sleep(notice)
-	last, cancel := context.WithTimeout(context.Background(), c.callFor+time.Minute)
+	// The last call taken may still have to arrive, to be admitted, to last and
+	// to be settled.
+	last, cancel := context.WithTimeout(context.Background(), c.callFor+3*time.Minute)
 	defer cancel()
-	return errors.Join(public.Shutdown(last), g.Wait(last))
+	return errors.Join(why, public.Shutdown(last), g.Wait(last))
 }

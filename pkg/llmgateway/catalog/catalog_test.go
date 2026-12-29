@@ -24,7 +24,7 @@ func aTarget() Target {
 	return Target{
 		Provider: "scaleway", Upstream: "qwen/qwen3:235b", Window: 1000, MaxOutput: 999, Output: MaxTokens,
 		Efforts: []string{"low", "high"}, Images: ImagesInWindow, Allowance: Allowance{Base: 10, PerItem: 5},
-		Prices: Prices{Input: price(0), Cached: price(1), Output: price(MaxPrice)},
+		Prices: Prices{Input: price(1), Cached: price(0), Output: price(MaxPrice)},
 	}
 }
 
@@ -126,6 +126,7 @@ func TestModelValidate(t *testing.T) {
 		"model targets[0].allowance.per_item":    target(func(t *Target) { t.Allowance.PerItem = -1 }),
 		"model targets[0].allowance.base/huge":   target(func(t *Target) { t.Allowance.Base = MaxCount + 1 }),
 		"model targets[0].prices.input/negative": target(func(t *Target) { t.Prices.Input = price(-1) }),
+		"model targets[0].prices.cached/dearer":  target(func(t *Target) { t.Prices.Input, t.Prices.Cached = price(5), price(6) }),
 		"model targets[0].prices.cached/huge":    target(func(t *Target) { t.Prices.Cached = price(MaxPrice + 1) }),
 		"model targets[0].prices.output/huge":    target(func(t *Target) { t.Prices.Output = price(MaxPrice + 1) }),
 		"model targets[0].certified":             target(func(t *Target) { t.Certified = strings.ToUpper(digest("a")) }),

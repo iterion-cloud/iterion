@@ -145,7 +145,12 @@ func (s *answerStream) line(line []byte, cut bool) bool {
 	case text[0] == ':':
 		s.keepAlive()
 	case bytes.HasPrefix(text, []byte("event:")):
-		s.event = string(bytes.TrimSpace(text[len("event:"):]))
+		switch name := string(bytes.TrimSpace(text[len("event:"):])); name {
+		case "", "message", "error":
+			s.event = name
+		default: // its line leaves the count of what waits in memory
+			s.event = "other"
+		}
 	}
 	return false
 }

@@ -778,3 +778,18 @@ data: [DONE]
 		t.Error("the client received what another event carries")
 	}
 }
+
+// The name of an event outlives its line, and with it the count of what waits
+// in memory: only what tells one event from another is kept.
+func TestTheNameOfAnEventIsBounded(t *testing.T) {
+	s := answerStream{settle: func(Outcome) {}, w: httptest.NewRecorder()}
+	s.line([]byte("event: "+strings.Repeat("x", 1<<20)+"\n"), false)
+	if len(s.event) == 0 || len(s.event) > 16 {
+		t.Errorf("%d bytes are kept of the name of an event", len(s.event))
+	}
+	for _, name := range []string{"error", "message"} {
+		if s.line([]byte("event: "+name+"\n"), false); s.event != name {
+			t.Errorf("event %q became %q", name, s.event)
+		}
+	}
+}

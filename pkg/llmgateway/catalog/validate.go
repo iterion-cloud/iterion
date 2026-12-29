@@ -216,6 +216,11 @@ func (t Target) validate(at string) error {
 			return fmt.Errorf("catalog: %sprices.%s %d is outside 0..%d", at, p.meter, *p.price, MaxPrice)
 		}
 	}
+	// A usage may leave out how much of the input was cached. It then counts as
+	// none, which must be the dearer reading.
+	if t.Prices.Input != nil && t.Prices.Cached != nil && *t.Prices.Cached > *t.Prices.Input {
+		return fmt.Errorf("catalog: %sprices.cached %d is above the input's %d", at, *t.Prices.Cached, *t.Prices.Input)
+	}
 	if t.Certified != "" {
 		return checkShape(at+"certified", t.Certified, digestShape)
 	}
