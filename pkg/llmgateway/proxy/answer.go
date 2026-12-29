@@ -449,7 +449,7 @@ func unclearUsage(body []byte) bool {
 		Total  int  `json:"total_tokens"`
 	}
 	var all map[string]any
-	if json.Unmarshal(body, &all) != nil {
+	if json.Unmarshal(body, &all) != nil || all == nil { // null says nothing
 		return true
 	}
 	if json.Unmarshal(v.Usage, &n) == nil && n.Input != nil && n.Output != nil && *n.Input == 0 && *n.Output == 0 && n.Total == 0 {

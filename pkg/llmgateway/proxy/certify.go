@@ -348,7 +348,7 @@ func (c certifier) refuses(ctx context.Context, body jsonObject) error {
 	text, _ := io.ReadAll(io.LimitReader(resp.Body, maxRefusal))
 	prob, usage := Refusal(resp.StatusCode, resp.Header, text, c.t.Window)
 	switch {
-	case usage != nil:
+	case usage != nil || unclearUsage(text):
 		return errors.New("the provider refused it and bills it")
 	case prob.Code != "context_length_exceeded":
 		return fmt.Errorf("refused with %d, not for its length (%s)", resp.StatusCode, prob.Code)

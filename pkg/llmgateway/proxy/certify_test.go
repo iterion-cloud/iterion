@@ -24,6 +24,7 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		reply  fakeprovider.Reply
 		counts func(body string) int // the input tokens the provider reports
 		only   string                // the reply goes to the calls that hold this text
+		over   fakeprovider.Reply    // the reply to a call past the window
 		says   string                // "" when it certifies
 	}{
 		{name: "an honest provider"},
@@ -67,6 +68,8 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		}, says: "messages"},
 		{name: "a generous allowance", target: generous},
 		{name: "a window no request can fill", target: func(t *catalog.Target) { t.Window = catalog.MaxCount }, says: "cannot be proved"},
+		{name: "a window that bills what it refuses", server: func(o *fakeprovider.Options) { o.Window = 0 }, over: fakeprovider.Reply{Status: 400,
+			Raw: `{"error":{"code":"context_length_exceeded","message":"too long"},"usage":{"prompt_tokens":30000}}`}, says: "refused it and bills it"},
 		{name: "a small output", target: func(t *catalog.Target) { t.MaxOutput = 8 }},
 		{name: "a price nobody wrote", target: func(t *catalog.Target) { t.Prices.Output = nil }, says: "a price is unknown"},
 		{name: "a wrong key", server: func(o *fakeprovider.Options) { o.Key = "another" }, says: "provider_misconfigured"},
@@ -82,6 +85,9 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 			fake.Answer(func(call fakeprovider.Call) fakeprovider.Reply {
 				if !strings.Contains(string(call.Body), c.only) {
 					return fakeprovider.Text("a short answer")
+				}
+				if c.over.Status != 0 && len(call.Body) > testWindow {
+					return c.over
 				}
 				if c.counts != nil {
 					return fakeprovider.Reply{Text: "x", Usage: &fakeprovider.Usage{Input: c.counts(string(call.Body)), Output: 1}}
