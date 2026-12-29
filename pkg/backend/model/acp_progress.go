@@ -77,6 +77,7 @@ func markToolEffect(ctx context.Context) {
 func (p *acpToolProgress) remember(result *TextResult) {
 	if result != nil && len(result.Messages) > 0 && validateToolPairs(result.Messages) == nil {
 		p.messages = append([]api.Message(nil), result.Messages...)
+		result.operator.keptInProgress()
 		return
 	}
 	if p.effect.Load() {
@@ -87,12 +88,16 @@ func (p *acpToolProgress) remember(result *TextResult) {
 // toolLoopMessages returns the conversation a generation starts from: this
 // invocation's latest complete history once a loop of it completed a tool
 // round, else the history applySessionMessagesForTask picks (the task's
-// carried conversation, or the run's stored session).
+// carried conversation, or the run's stored session). Either is completed with
+// the operator turns it does not hold.
 func toolLoopMessages(ctx context.Context, task delegate.Task, opts GenerationOptions) GenerationOptions {
 	if len(opts.Tools) > 0 {
 		if budget := toolStepBudgetFrom(ctx); budget != nil && budget.progress != nil && len(budget.progress.messages) > 0 {
 			opts.Messages = append([]api.Message(nil), budget.progress.messages...)
-			return opts
+			// The attempt that made this history had the prompt screened, and
+			// its last user text can be the operator's.
+			opts.SkipUserPromptSubmit = true
+			return opts.operatorTurns.missing(opts, opts.operatorTurns.inProgress())
 		}
 	}
 	return applySessionMessagesForTask(ctx, task, opts)

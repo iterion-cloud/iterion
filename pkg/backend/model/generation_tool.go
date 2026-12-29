@@ -61,6 +61,9 @@ type GenerationOptions struct {
 	// of a generation (withRouteImagePolicy); buildRequest bounds each
 	// request's images by it.
 	images tool.ImagePolicy
+	// operatorTurns records the turns Inbox delivers, for the retries of the
+	// Execute that owns it. Nil records nothing.
+	operatorTurns *operatorTurns
 	// Model is the routing spec the client was resolved from
 	// ("anthropic/claude-sonnet-4-6"). buildRequest strips its routing prefix
 	// exactly once: pass the spec, never an id already stripped — a model id

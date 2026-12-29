@@ -205,6 +205,7 @@ func GenerateTextDirect(ctx context.Context, client api.APIClient, opts Generati
 			TotalUsage:   totalUsage,
 			FinishReason: lastFinish,
 			Messages:     messages,
+			operator:     opts.operatorTurns.held(),
 		}
 	}
 
@@ -829,14 +830,14 @@ func flushInboxAcks(ctx context.Context, opts GenerationOptions) {
 const inboxExitAckTimeout = 10 * time.Second
 
 // acknowledgeInboxOnExit writes the acknowledgements a completed model call
-// earned when the loop leaves through a tool error: a pause on a question,
-// an ambiguous effect, a cancellation. It makes one attempt, detached from
-// ctx's cancellation and bounded by inboxExitAckTimeout, so the exit it
-// precedes is neither held for the end-of-turn retry window nor turned into
-// another outcome, and a cancelled node still records what its completed
-// call carried. A failed attempt is reported; its rows stay delivered
-// unless the write landed despite the reported error, which leaves them
-// consumed without their event.
+// earned when the loop leaves through a tool error (a pause on a question, an
+// ambiguous effect, a cancellation), or when the call is a structured one,
+// which no loop settles. It makes one attempt, detached from ctx's cancellation
+// and bounded by inboxExitAckTimeout, so the exit it precedes is neither held
+// for the end-of-turn retry window nor turned into another outcome, and a
+// cancelled node still records what its completed call carried. A failed
+// attempt is reported; its rows stay delivered unless the write landed despite
+// the reported error, which leaves them consumed without their event.
 func acknowledgeInboxOnExit(ctx context.Context, opts GenerationOptions) {
 	if opts.Inbox != nil {
 		exitAcknowledgement(ctx, opts, opts.Inbox.Consume)
@@ -912,14 +913,17 @@ func consumeAndDrainInbox(ctx context.Context, opts GenerationOptions) (msg api.
 	return msg, ok, ackErr, err
 }
 
-// drainInbox wraps the newly-queued texts into one synthetic operator turn.
-// ok reports texts to inject, which a failing drain can also deliver.
+// drainInbox wraps the newly-queued texts into one synthetic operator turn and
+// records it for the retries of this Execute. ok reports a turn to inject,
+// which a failing drain can also deliver; the caller always injects it.
 func drainInbox(ctx context.Context, opts GenerationOptions) (msg api.Message, ok bool, err error) {
 	drained, err := opts.Inbox.Drain(ctx)
 	if len(drained) == 0 {
 		return api.Message{}, false, err
 	}
-	return buildOperatorMessage(drained), true, err
+	msg = buildOperatorMessage(drained)
+	opts.operatorTurns.add(msg)
+	return msg, true, err
 }
 
 func reportInboxFailure(opts GenerationOptions, err error) {
@@ -1188,6 +1192,13 @@ func GenerateObjectDirect[T any](ctx context.Context, client api.APIClient, opts
 	// persistence all ride the compacted history.
 	turn := func(o GenerationOptions, msgs []api.Message, tc *api.ToolChoice, number int) (agg *aggregatedResponse, step StepResult, used []api.Message, served bool, err error) {
 		used = msgs
+		// A failed call read nothing, but an earlier one may still owe its
+		// acknowledgements.
+		defer func() {
+			if err != nil {
+				retryInboxAcks(ctx, o)
+			}
+		}()
 		reqOpts := o
 		// Request-only overlay: buildRequest then carries the synthetic tool
 		// alone, through extraTools.
@@ -1217,8 +1228,8 @@ func GenerateObjectDirect[T any](ctx context.Context, client api.APIClient, opts
 			if !ok {
 				break
 			}
-			msgs = compacted
-			used = compacted
+			msgs = o.operatorTurns.unfold(msgs, compacted)
+			used = msgs
 			if o.OnContextCompactRetry != nil {
 				o.OnContextCompactRetry(attempt+1, e, len(compacted), 0)
 			}
@@ -1240,6 +1251,8 @@ func GenerateObjectDirect[T any](ctx context.Context, client api.APIClient, opts
 				ReasoningEffort: agg.effort, MaxTokens: agg.maxTokens,
 			}, used, true, agg.err
 		}
+		// The call read what the inbox delivered, whatever its answer is worth.
+		acknowledgeInboxOnExit(ctx, o)
 		step = StepResult{
 			Number:          number,
 			Text:            agg.text,

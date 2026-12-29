@@ -1263,6 +1263,7 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 				bindCtx = WithInboxIdentity(ctx, inboxScope.runID, inboxScope.activeNode)
 			}
 			opts.Inbox = b.inbox.Bind(bindCtx, inboxScope.runID)
+			opts.operatorTurns = &operatorTurns{}
 			// A misread window is refused before the first model call:
 			// later, the turn's tools have run and its model call is
 			// billed, and the end-of-turn drain could only fail it.
@@ -2008,6 +2009,7 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 	// A resumed tool completed in this invocation also counts, even
 	// though it predates the new budget. A prior retry alone doesn't.
 	acpCall := modelroute.Parse(task.Model).Provider == modelroute.ACP
+	predated := false
 	if task.NeedsToolLoop() && countToolCalls(result) == 0 && !looksStructured(result.Text) && !opts.resumedToolResult {
 		nudged := opts
 		// The nudge is the harness's re-ask, not the operator's prompt —
@@ -2043,16 +2045,27 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 			// retryLoop re-issues the whole turn; only a permanent failure
 			// (e.g. context overflow — retrying won't help) falls through to
 			// recovery with the original result.
+			// The first pass's answer predates an operator turn the nudge
+			// drained.
+			predated = opts.operatorTurns.held().n > result.operator.n
 			// The nudge may have completed a round before failing or
 			// suspending on another call. Never overwrite captureToolRounds
-			// with the earlier prefix or an unanswered tool call.
+			// with the earlier prefix or an unanswered tool call, which ends
+			// the conversation: its message goes, with the text announcing
+			// what was not done, and a pause keeps it in its own conversation.
 			if completedToolTurns(reRun) > 0 {
-				snapshot = nil
-				if validateToolPairs(reRun.Messages) == nil {
-					result.Messages = reRun.Messages
-					snapshot = reRun
+				last := len(reRun.Messages) - 1
+				if slices.ContainsFunc(reRun.Messages[last].Content, func(b api.ContentBlock) bool { return b.Type == "tool_use" }) {
+					reRun.Messages = reRun.Messages[:last]
 				}
+				reRun.Messages, _ = sanitizeToolPairs(reRun.Messages, nil, false)
+				result.Messages, result.operator = reRun.Messages, reRun.operator
+				snapshot = reRun
 			}
+			// The nudge can have drained an operator turn the conversation
+			// kept here does not hold.
+			result.Messages = opts.operatorTurns.completed(result.Messages, result.operator.n)
+			result.operator = opts.operatorTurns.held()
 			// A pause, a failed call and a recovery all owe both passes.
 			accumulateUsage(&result.TotalUsage, partialUsage(reRun))
 			if r, ok := askUserResult(ctx, task, result.TotalUsage, reErr); ok {
@@ -2103,9 +2116,10 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 	// mid-task, and its reasoning holds a provisional draft the recovery's
 	// finalizeReminder exists to replace. harvestStructured takes nothing
 	// from a turn cut at max_tokens, and only an object with the schema's
-	// shape that ends the reasoning.
+	// shape that ends the reasoning. An answer that predates an operator turn
+	// is left to the recovery, which reads that turn.
 	final := lastStep(result)
-	if answerTurn := final.FinishReason != FinishToolCalls && len(final.ToolCalls) == 0; answerTurn {
+	if answerTurn := !predated && final.FinishReason != FinishToolCalls && len(final.ToolCalls) == 0; answerTurn {
 		raw, source := harvestStructured(task.OutputSchema, result.Text, final.Thinking, final.FinishReason == FinishLength, true)
 		var output map[string]any
 		harvested := false
@@ -2301,6 +2315,9 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 		// says what every turn came back with, so the next run is fixed at
 		// its cause rather than re-run blind.
 		finalTurn := describeFinalTurn(final, stepMaxTokens(final, opts), recErr)
+		if predated {
+			finalTurn += ", followed by an operator's message it does not answer"
+		}
 		if !ran {
 			finalTurn = fmt.Sprintf("none on this attempt, the conversation it replays already holding the %d tool turns of its tool_max_steps", toolStepBudgetFrom(ctx).limit)
 		}
