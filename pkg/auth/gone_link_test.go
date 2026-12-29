@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -245,6 +246,68 @@ func goneLinkSources(t *testing.T, pods atomicPods) {
 
 // TestProtectionEnded: an end takes the cursor of the last trust change it
 // saw, which never brings the protection back.
+func TestOlderBinaryRewritesALink(t *testing.T)      { olderBinaryRewritesALink(t, memoryActPods) }
+func TestMongoOlderBinaryRewritesALink(t *testing.T) { olderBinaryRewritesALink(t, mongoActPods) }
+
+// olderBinaryRewritesALink: a binary older than the step-up step writes a link
+// again after the step's claim. This one reads the row as carrying mail, and
+// the manifest's entry stays as it was: what the link protected before is not
+// forgotten, and an undo is judged on the row it puts back.
+func olderBinaryRewritesALink(t *testing.T, pods atomicPods) {
+	rewrite := func(w *flaggedWorld) {
+		w.Helper()
+		ext := w.external("sso")
+		row, err := w.b.store.GetOIDCLink(w.Context(), ext.Provider, ext.Subject)
+		checkRecord(w.T, err)
+		row.Provenance = row.Provenance.Clone()
+		row.Provenance.Stamp.Steps = []string{identity.RecordsStep}
+		row.Provenance.Stamp.At = w.now.UTC().Truncate(time.Millisecond)
+		checkRecord(w.T, w.b.store.UpsertOIDCLink(w.Context(), row))
+		w.folds(w.b)
+	}
+	t.Run("ProtectedThenGone", func(t *testing.T) {
+		w := newFlaggedWorld(t, pods)
+		w.arm()
+		w.link("sso")
+		w.flag("sso")
+		w.protected(true, "a flagged link")
+		rewrite(w)
+		w.oldBinaryRemoves("sso")
+		w.folds(w.a)
+		w.gone("a link that protected, rewritten, then gone")
+	})
+	t.Run("UndoPutsItBack", func(t *testing.T) {
+		w := newFlaggedWorld(t, pods)
+		w.arm()
+		w.link("sso")
+		rewrite(w)
+		w.flag("sso")
+		w.protected(false, "a row that carries mail")
+		_, err := w.a.sessions.RecordAccountRevocation(t.Context(), w.u.ID, w.now.UTC(), true)
+		checkRecord(t, err)
+		*w.now = w.now.Add(time.Minute)
+		_, again := w.link("sso")
+		w.protected(true, "connected again, without mail")
+		checkRecord(t, w.b.UndoLinkWrite(t.Context(), again))
+		for _, read := range []func(){func() {}, func() { w.folds(w.a) }, func() { w.folds(w.b) }} {
+			read()
+			ext := w.external("sso")
+			row, err := w.b.store.GetOIDCLink(t.Context(), ext.Provider, ext.Subject)
+			checkRecord(t, err)
+			if !reflect.DeepEqual(row.Provenance.Credential, again.prior.Provenance.Credential) {
+				t.Fatalf("the undo left the row %+v, want the one before the flow %+v", row.Provenance.Credential, again.prior.Provenance.Credential)
+			}
+			if e := w.entry("sso"); !reflect.DeepEqual(e, *again.priorEntry) {
+				t.Fatalf("the undo left the entry %+v, want the one before the flow %+v", e, *again.priorEntry)
+			}
+		}
+		// The link that protected is gone, on no proof.
+		w.protected(true, "undone")
+		w.kept(mfa.ProtectionUndo)
+		w.refusesEnrolment(challengeFixturePassword, "undone")
+	})
+}
+
 func TestProtectionEnded(t *testing.T)      { protectionEnded(t, memoryActPods) }
 func TestMongoProtectionEnded(t *testing.T) { protectionEnded(t, mongoActPods) }
 

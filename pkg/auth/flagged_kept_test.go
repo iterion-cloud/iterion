@@ -559,18 +559,23 @@ func resetPathWrites(t *testing.T, pods atomicPods) {
 // The undo of a link flow takes a protection unless the row it puts back
 // gives the same one.
 func TestUndoReturnsProtection(t *testing.T) {
-	written := identity.LinkEntry{Provider: "sso", Subject: "s", Anchor: "org:x"}
-	mail, moved := written, written
-	mail.Mail, moved.Anchor = true, "org:y"
+	row := func(provider string, anchors ...string) identity.OIDCLink {
+		return identity.OIDCLink{Provider: "sso", ProviderUserID: "s", Provenance: &identity.LinkProvenance{Credential: mfa.Credential{ProviderAnchor: provider, Anchors: anchors}}}
+	}
+	clean, mail, moved := row("org:x", "org:x"), row("org:x", "org:x", mfa.Mail), row("org:y", "org:y")
+	deployment, unbound := row(""), identity.OIDCLink{Provider: "sso", ProviderUserID: "s"}
 	for name, tc := range map[string]struct {
-		prior, written *identity.LinkEntry
-		want           bool
+		prior   *identity.OIDCLink
+		written identity.OIDCLink
+		want    bool
 	}{
-		"SameProvider":    {&written, &written, true},
-		"NoPriorRow":      {nil, &written, false},
-		"PriorCarryMail":  {&mail, &written, false},
-		"PriorOtherOwner": {&moved, &written, false},
-		"NotListed":       {&written, nil, false},
+		"SameProvider":    {&clean, clean, true},
+		"Deployment":      {&deployment, deployment, true},
+		"NoPriorRow":      {nil, clean, false},
+		"PriorCarryMail":  {&mail, clean, false},
+		"PriorOtherOwner": {&moved, clean, false},
+		"PriorUnbound":    {&unbound, clean, false},
+		"WrittenUnbound":  {&clean, unbound, false},
 	} {
 		if got := returnsProtection(tc.prior, tc.written); got != tc.want {
 			t.Errorf("%s: %t", name, got)

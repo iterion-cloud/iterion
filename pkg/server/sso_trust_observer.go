@@ -125,10 +125,6 @@ func (s *Server) trustObserverFailed(step TrustObserverStep, err error) {
 	}
 }
 
-// errNoTrustRecord leaves unacknowledged a discovery fenced or observed while
-// the provider had no trust record to compare with. It is no failure.
-var errNoTrustRecord = errors.New("server: the provider has no trust record")
-
 // target is the provider's trust key, "" while it has no trust record.
 func (o *ssoTrustObserver) target(ctx context.Context) (mfa.ProviderKey, error) {
 	o.mu.Lock()
@@ -177,9 +173,6 @@ func (o *ssoTrustObserver) Observe(ctx context.Context, f oidc.Fence, obs oidc.O
 	key, err := o.target(ctx)
 	if err != nil {
 		return o.fail(TrustObserverObserve, err)
-	}
-	if key == "" || f.Key == "" {
-		return errNoTrustRecord
 	}
 	got, err := o.svc.ObserveDiscovery(ctx, key, f, obs)
 	if errors.Is(err, auth.ErrObservationStale) {
