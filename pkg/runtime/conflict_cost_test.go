@@ -56,20 +56,18 @@ func randomConflictContent(r *mrand.Rand) string {
 	return b.String()
 }
 
-// conflictBoundaryContents puts a line of the scanner's limit, one byte on
-// either side, after and inside a region, with each ending.
-func conflictBoundaryContents() []string {
-	var out []string
+// forEachConflictBoundary visits one 4 MiB case at a time. Put the long
+// line after a region, inside one and on its own, with each ending.
+func forEachConflictBoundary(check func(string)) {
+	padding := strings.Repeat("x", conflictLineMax+1)
 	for _, n := range []int{conflictLineMax - 2, conflictLineMax - 1, conflictLineMax, conflictLineMax + 1} {
-		long := strings.Repeat("x", n)
+		long := padding[:n]
 		for _, end := range []string{"", "\n", "\r\n", "\r"} {
-			out = append(out,
-				"<<<<<<< a\nours\n=======\ntheirs\n>>>>>>> b\nafter-1\n"+long+end+"after-2\n<<<<<<<\n=======\n>>>>>>>\n",
-				"before\n<<<<<<<\n"+long+end+"=======\n>>>>>>>\n",
-				long+end)
+			check("<<<<<<< a\nours\n=======\ntheirs\n>>>>>>> b\nafter-1\n" + long + end + "after-2\n<<<<<<<\n=======\n>>>>>>>\n")
+			check("before\n<<<<<<<\n" + long + end + "=======\n>>>>>>>\n")
+			check(long + end)
 		}
 	}
-	return out
 }
 
 // conflictEdgeContents are the contents whose lines the scanner cuts in a
@@ -96,9 +94,7 @@ func TestParseConflictHunks_IsTheScannerParser(t *testing.T) {
 	for _, c := range conflictEdgeContents {
 		check(c)
 	}
-	for _, c := range conflictBoundaryContents() {
-		check(c)
-	}
+	forEachConflictBoundary(check)
 	seed := uint64(time.Now().UnixNano())
 	t.Logf("seed %d", seed)
 	r := mrand.New(mrand.NewPCG(seed, 2))
@@ -134,9 +130,7 @@ func TestConflictEntryCost_IsTheBuiltEntrysCost(t *testing.T) {
 	for _, c := range conflictEdgeContents {
 		check("p", c)
 	}
-	for _, c := range conflictBoundaryContents() {
-		check("p", c)
-	}
+	forEachConflictBoundary(func(c string) { check("p", c) })
 	seed := uint64(time.Now().UnixNano())
 	t.Logf("seed %d", seed)
 	r := mrand.New(mrand.NewPCG(seed, 3))
