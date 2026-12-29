@@ -431,11 +431,14 @@ func reportedUsage(body []byte) *catalog.Usage {
 	return u
 }
 
-// unclearUsage is whether body names a usage nobody can read. All zeros is an
-// account: nothing was used.
+// unclearUsage is whether body names a usage nobody can read, one that was cut
+// included. All zeros is an account: nothing was used.
 func unclearUsage(body []byte) bool {
 	var v answerChunk
-	if json.Unmarshal(body, &v) != nil || absentAnswerValue(v.Usage) {
+	if json.Unmarshal(body, &v) != nil {
+		return bytes.Contains(body, []byte(`"usage"`))
+	}
+	if absentAnswerValue(v.Usage) {
 		return false
 	}
 	if u, _ := readAnswerUsage(v.Usage); u != nil {

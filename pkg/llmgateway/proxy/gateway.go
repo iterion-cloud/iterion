@@ -139,9 +139,9 @@ func (g *Gateway) Handler() http.Handler {
 
 func (g *Gateway) routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/chat/completions", g.complete)
-	mux.HandleFunc("GET /v1/models", g.models)
-	mux.HandleFunc("GET /v1/usage", g.usage)
+	mux.HandleFunc("POST /v1/chat/completions", g.placed(g.complete))
+	mux.HandleFunc("GET /v1/models", g.placed(g.models))
+	mux.HandleFunc("GET /v1/usage", g.placed(g.usage))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		if g.Draining() {
 			http.Error(w, "draining", http.StatusServiceUnavailable)
@@ -187,17 +187,22 @@ type plan struct {
 	payload            *payload
 }
 
-func (g *Gateway) complete(w http.ResponseWriter, r *http.Request) {
-	select {
-	case g.calls <- struct{}{}:
-	default:
-		g.refuse(w, busy("This replica carries all the calls it can."))
-		return
+// placed gives serve one of the process's MaxCalls places.
+func (g *Gateway) placed(serve http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case g.calls <- struct{}{}:
+		default:
+			g.refuse(w, busy("This replica carries all the calls it can."))
+			return
+		}
+		g.opt.Metrics.running.Inc()
+		defer func() { <-g.calls; g.opt.Metrics.running.Dec() }()
+		serve(w, r)
 	}
-	g.opt.Metrics.running.Inc()
-	release := sync.OnceFunc(func() { <-g.calls; g.opt.Metrics.running.Dec() })
-	defer release()
+}
 
+func (g *Gateway) complete(w http.ResponseWriter, r *http.Request) {
 	p, prob := g.prepare(w, r)
 	if prob != nil {
 		g.refuse(w, prob)
@@ -316,7 +321,8 @@ type counted struct {
 	stream bool
 	n      int64
 	// whole is whether what was read ends a line. Its reader asks for more once
-	// the client has it.
+	// the client has it. What follows that line in the same read, 32 KiB at most
+	// for a stream, is not counted.
 	whole bool
 }
 

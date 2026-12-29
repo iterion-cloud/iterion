@@ -412,6 +412,8 @@ func TestWhatEachOutcomeCounts(t *testing.T) {
 		{"a refused key of the gateway", nil, "", fakeprovider.Unauthorized(), 502, "provider_misconfigured", "nothing"},
 		{"a refusal whose bill is out of reach", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"` + strings.Repeat("x", maxRefusal) + `"},"usage":{"prompt_tokens":50,"completion_tokens":10}}`}, 400, "request_refused", "held"},
 		{"a refusal whose bill makes no sense", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"no"},"usage":{"prompt_tokens":50}}`}, 400, "request_refused", "held"},
+		{"a refusal cut inside its bill", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"error":"bad","usage":{"prompt_tokens":10,"completion_tokens":`}, 400, "request_refused", "held"},
+		{"a refusal in a page", nil, "", fakeprovider.Reply{Status: 400, Raw: `<html>bad request</html>`}, 400, "request_refused", "nothing"},
 		{"a refusal that says it is free", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"no"},"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`}, 400, "request_refused", "nothing"},
 		{"a rate limit", nil, "", fakeprovider.TooManyRequests(3 * time.Second), 429, "rate_limit_exceeded", "nothing"},
 		{"a failure", nil, "", fakeprovider.Failure(500, 0), 502, "provider_error", "held"},
@@ -744,6 +746,9 @@ func TestAFullReplicaRefusesBeforeItReads(t *testing.T) {
 	r.wants(got, 503, "busy")
 	if got.header.Get("Retry-After") == "" {
 		t.Error("no Retry-After")
+	}
+	for _, path := range []string{"/v1/models", "/v1/usage"} {
+		r.wants(r.do(r.request("GET", path, "")), 503, "busy")
 	}
 	close(leave)
 	if got := <-first; got.status != 200 {
