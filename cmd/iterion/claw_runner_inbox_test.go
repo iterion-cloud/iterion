@@ -8,6 +8,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,16 +18,18 @@ import (
 )
 
 // inboxPeer is the launcher's end of a runner inbox's channel. It reads all
-// the runner writes, so a repeat never blocks it, and expect skips the
-// repeats of a request already answered.
+// the runner writes, so a repeat never blocks it. Like the launcher, it sends
+// the reply of an answered request again when the runner repeats it.
 type inboxPeer struct {
-	t        *testing.T
-	ctx      context.Context // the transport
-	inbox    *runnerInbox
-	disp     *proxyDispatcher
-	recv     chan delegate.Envelope
-	answered map[string]bool
-	send     *delegate.EnvelopeWriter
+	t     *testing.T
+	ctx   context.Context // the transport
+	inbox *runnerInbox
+	disp  *proxyDispatcher
+	recv  chan delegate.Envelope
+	send  *delegate.EnvelopeWriter
+
+	mu      sync.Mutex
+	replies map[string]delegate.Envelope // by request ID
 }
 
 func newInboxPeer(t *testing.T, retry time.Duration) *inboxPeer {
@@ -44,7 +47,7 @@ func newInboxPeerFor(t *testing.T, retry, life time.Duration) *inboxPeer {
 	d := newProxyDispatcher(stdin, runner)
 	p := &inboxPeer{
 		t: t, ctx: ctx, disp: d, inbox: &runnerInbox{dispatcher: d, retry: retry},
-		recv: make(chan delegate.Envelope, 256), answered: make(map[string]bool), send: delegate.NewEnvelopeWriter(host),
+		recv: make(chan delegate.Envelope, 256), replies: make(map[string]delegate.Envelope), send: delegate.NewEnvelopeWriter(host),
 	}
 	p.inbox.Bind(ctx, "")
 	go func() {
@@ -54,10 +57,21 @@ func newInboxPeerFor(t *testing.T, retry, life time.Duration) *inboxPeer {
 			if err != nil {
 				return
 			}
-			p.recv <- env
+			if reply, ok := p.answered(env.ID); !ok {
+				p.recv <- env
+			} else if p.send.Write(reply) != nil {
+				return
+			}
 		}
 	}()
 	return p
+}
+
+func (p *inboxPeer) answered(id string) (delegate.Envelope, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	reply, ok := p.replies[id]
+	return reply, ok
 }
 
 func (p *inboxPeer) expect(kind delegate.EnvelopeType, n uint64, req delegate.InboxRequest) string {
@@ -67,7 +81,12 @@ func (p *inboxPeer) expect(kind delegate.EnvelopeType, n uint64, req delegate.In
 		p.t.Fatal(err)
 	}
 	env, ok := <-p.recv
-	for ok && p.answered[env.ID] {
+	for ok {
+		// A repeat read before its request was answered: the reply sent
+		// since settles it.
+		if _, repeat := p.answered(env.ID); !repeat {
+			break
+		}
 		env, ok = <-p.recv
 	}
 	if !ok {
@@ -85,7 +104,9 @@ func (p *inboxPeer) reply(kind delegate.EnvelopeType, id string, body delegate.I
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	p.answered[id] = true
+	p.mu.Lock()
+	p.replies[id] = env
+	p.mu.Unlock()
 	if err := p.send.Write(env); err != nil {
 		p.t.Fatal(err)
 	}
@@ -110,33 +131,35 @@ func (p *inboxPeer) consume(ctx context.Context) <-chan error {
 
 func TestRunnerInboxLostReplies(t *testing.T) {
 	t.Parallel()
-	p := newInboxPeer(t, 50*time.Millisecond)
-	p.disp.start()
-	const drain, drainResult = delegate.EnvelopeInboxDrain, delegate.EnvelopeInboxDrainResult
-	got := p.drain(p.ctx)
-	after := ""
-	for i, page := range []delegate.InboxReply{
-		{Items: []delegate.InboxItem{{ID: "one", Text: "a"}}, More: true},
-		{Items: []delegate.InboxItem{{ID: "one", Text: "界", Offset: 1, Final: true}}, More: true},
-		{Items: []delegate.InboxItem{{ID: "two", Text: "next", Final: true}}, Complete: true},
-	} {
-		// The first reply to every request is lost.
-		p.expect(drain, uint64(i+1), delegate.InboxRequest{After: after})
-		after = p.expect(drain, uint64(i+1), delegate.InboxRequest{After: after})
-		p.reply(drainResult, after, page)
-	}
-	if out := <-got; out.err != nil || !slices.Equal(out.texts, []string{"a界", "next"}) {
-		t.Fatalf("drain: %q %v", out.texts, out.err)
-	}
-	acked := p.consume(p.ctx)
-	for i, mid := range []string{"one", "two"} {
-		req := delegate.InboxRequest{IDs: []string{mid}}
-		p.expect(delegate.EnvelopeInboxAck, uint64(i+4), req)
-		p.reply(delegate.EnvelopeInboxAckResult, p.expect(delegate.EnvelopeInboxAck, uint64(i+4), req), delegate.InboxReply{Complete: true})
-	}
-	if err := <-acked; err != nil || len(p.inbox.ids) != 0 {
-		t.Fatalf("settlement: %v, remaining %v", err, p.inbox.ids)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		p := newInboxPeer(t, 50*time.Millisecond)
+		p.disp.start()
+		const drain, drainResult = delegate.EnvelopeInboxDrain, delegate.EnvelopeInboxDrainResult
+		got := p.drain(p.ctx)
+		after := ""
+		for i, page := range []delegate.InboxReply{
+			{Items: []delegate.InboxItem{{ID: "one", Text: "a"}}, More: true},
+			{Items: []delegate.InboxItem{{ID: "one", Text: "界", Offset: 1, Final: true}}, More: true},
+			{Items: []delegate.InboxItem{{ID: "two", Text: "next", Final: true}}, Complete: true},
+		} {
+			// The first reply to every request is lost.
+			p.expect(drain, uint64(i+1), delegate.InboxRequest{After: after})
+			after = p.expect(drain, uint64(i+1), delegate.InboxRequest{After: after})
+			p.reply(drainResult, after, page)
+		}
+		if out := <-got; out.err != nil || !slices.Equal(out.texts, []string{"a界", "next"}) {
+			t.Fatalf("drain: %q %v", out.texts, out.err)
+		}
+		acked := p.consume(p.ctx)
+		for i, mid := range []string{"one", "two"} {
+			req := delegate.InboxRequest{IDs: []string{mid}}
+			p.expect(delegate.EnvelopeInboxAck, uint64(i+4), req)
+			p.reply(delegate.EnvelopeInboxAckResult, p.expect(delegate.EnvelopeInboxAck, uint64(i+4), req), delegate.InboxReply{Complete: true})
+		}
+		if err := <-acked; err != nil || len(p.inbox.ids) != 0 {
+			t.Fatalf("settlement: %v, remaining %v", err, p.inbox.ids)
+		}
+	})
 }
 
 func TestRunnerInboxCancellationReplaysPendingAck(t *testing.T) {
@@ -400,39 +423,41 @@ func TestRunnerInboxSettlesAfterAModelRefusal(t *testing.T) {
 // is still read, until the node itself stops.
 func TestRunnerInboxReadsTheReplyPastItsWindow(t *testing.T) {
 	t.Parallel()
-	for _, stopped := range []bool{false, true} {
-		p := newInboxPeer(t, time.Minute)
-		p.disp.start()
-		node, stop := context.WithCancel(p.ctx)
-		defer stop()
-		p.inbox.Bind(node, "")
-		window, closed := context.WithTimeout(node, 50*time.Millisecond)
-		defer closed()
-		got := p.drain(window)
-		id := p.expect(delegate.EnvelopeInboxDrain, 1, delegate.InboxRequest{})
-		<-window.Done()
-		// The request is sent again on the longer wait.
-		if env := <-p.recv; env.ID != id {
-			t.Fatalf("got %s, want %s again", env.ID, id)
-		}
-		if stopped {
-			stop()
-			if out := <-got; !errors.Is(out.err, context.Canceled) || p.ctx.Err() != nil {
-				t.Fatalf("drain of a stopped node: %q %v", out.texts, out.err)
+	synctest.Test(t, func(t *testing.T) {
+		for _, stopped := range []bool{false, true} {
+			p := newInboxPeer(t, time.Minute)
+			p.disp.start()
+			node, stop := context.WithCancel(p.ctx)
+			defer stop()
+			p.inbox.Bind(node, "")
+			window, closed := context.WithTimeout(node, 50*time.Millisecond)
+			defer closed()
+			got := p.drain(window)
+			id := p.expect(delegate.EnvelopeInboxDrain, 1, delegate.InboxRequest{})
+			<-window.Done()
+			// The request is sent again on the longer wait.
+			if env := <-p.recv; env.ID != id {
+				t.Fatalf("got %s, want %s again", env.ID, id)
 			}
-			continue
+			if stopped {
+				stop()
+				if out := <-got; !errors.Is(out.err, context.Canceled) || p.ctx.Err() != nil {
+					t.Fatalf("drain of a stopped node: %q %v", out.texts, out.err)
+				}
+				continue
+			}
+			p.reply(delegate.EnvelopeInboxDrainResult, id, delegate.InboxReply{Items: []delegate.InboxItem{{ID: "one", Text: "late", Final: true}}, Complete: true})
+			if out := <-got; out.err != nil || !slices.Equal(out.texts, []string{"late"}) || !slices.Equal(p.inbox.ids, []string{"one"}) {
+				t.Fatalf("late page: %q %v, owed %v", out.texts, out.err, p.inbox.ids)
+			}
+			// An acknowledgement delivers nothing: its wait ends when it says.
+			brief, over := context.WithTimeout(node, 50*time.Millisecond)
+			defer over()
+			if err := <-p.consume(brief); !errors.Is(err, context.DeadlineExceeded) || p.ctx.Err() != nil {
+				t.Fatalf("unanswered acknowledgement: %v", err)
+			}
 		}
-		p.reply(delegate.EnvelopeInboxDrainResult, id, delegate.InboxReply{Items: []delegate.InboxItem{{ID: "one", Text: "late", Final: true}}, Complete: true})
-		if out := <-got; out.err != nil || !slices.Equal(out.texts, []string{"late"}) || !slices.Equal(p.inbox.ids, []string{"one"}) {
-			t.Fatalf("late page: %q %v, owed %v", out.texts, out.err, p.inbox.ids)
-		}
-		// An acknowledgement delivers nothing: its wait ends when it says.
-		brief, over := context.WithTimeout(node, 50*time.Millisecond)
-		defer over()
-		if err := <-p.consume(brief); !errors.Is(err, context.DeadlineExceeded) || p.ctx.Err() != nil {
-			t.Fatalf("unanswered acknowledgement: %v", err)
-		}
-	}
+	})
 }
 
 // The launcher's budget for a request and its reading back of a delivery whose
@@ -459,50 +484,54 @@ func TestRunnerInboxOutwaitsASettledDelivery(t *testing.T) {
 // the runner read the rest of that message, and ask for no other one.
 func TestRunnerInboxFinishesAMessagePastItsWindow(t *testing.T) {
 	t.Parallel()
-	for _, stopped := range []bool{false, true} {
-		p := newInboxPeer(t, time.Minute)
-		p.disp.start()
-		node, stop := context.WithCancel(p.ctx)
-		defer stop()
-		p.inbox.Bind(node, "")
-		window, closed := context.WithTimeout(node, 50*time.Millisecond)
-		defer closed()
-		got := p.drain(window)
-		first := p.expect(delegate.EnvelopeInboxDrain, 1, delegate.InboxRequest{})
-		<-window.Done()
-		p.reply(delegate.EnvelopeInboxDrainResult, first, delegate.InboxReply{Items: []delegate.InboxItem{{ID: "one", Text: "be"}}, More: true})
-		second := p.expect(delegate.EnvelopeInboxDrain, 2, delegate.InboxRequest{After: first})
-		if stopped {
-			stop()
-			if out := <-got; !errors.Is(out.err, context.Canceled) || len(out.texts) != 0 {
-				t.Fatalf("message cut by the node's stop: %q %v", out.texts, out.err)
+	synctest.Test(t, func(t *testing.T) {
+		for _, stopped := range []bool{false, true} {
+			p := newInboxPeer(t, time.Minute)
+			p.disp.start()
+			node, stop := context.WithCancel(p.ctx)
+			defer stop()
+			p.inbox.Bind(node, "")
+			window, closed := context.WithTimeout(node, 50*time.Millisecond)
+			defer closed()
+			got := p.drain(window)
+			first := p.expect(delegate.EnvelopeInboxDrain, 1, delegate.InboxRequest{})
+			<-window.Done()
+			p.reply(delegate.EnvelopeInboxDrainResult, first, delegate.InboxReply{Items: []delegate.InboxItem{{ID: "one", Text: "be"}}, More: true})
+			second := p.expect(delegate.EnvelopeInboxDrain, 2, delegate.InboxRequest{After: first})
+			if stopped {
+				stop()
+				if out := <-got; !errors.Is(out.err, context.Canceled) || len(out.texts) != 0 {
+					t.Fatalf("message cut by the node's stop: %q %v", out.texts, out.err)
+				}
+				continue
 			}
-			continue
+			p.reply(delegate.EnvelopeInboxDrainResult, second, delegate.InboxReply{Items: []delegate.InboxItem{{ID: "one", Offset: 2, Text: "gun", Final: true}}, More: true})
+			if out := <-got; !errors.Is(out.err, context.DeadlineExceeded) || p.ctx.Err() != nil || p.inbox.seq != 2 || !slices.Equal(out.texts, []string{"begun"}) || !slices.Equal(p.inbox.ids, []string{"one"}) {
+				t.Fatalf("message finished past the window: %q %v, owed %v", out.texts, out.err, p.inbox.ids)
+			}
 		}
-		p.reply(delegate.EnvelopeInboxDrainResult, second, delegate.InboxReply{Items: []delegate.InboxItem{{ID: "one", Offset: 2, Text: "gun", Final: true}}, More: true})
-		if out := <-got; !errors.Is(out.err, context.DeadlineExceeded) || p.ctx.Err() != nil || p.inbox.seq != 2 || !slices.Equal(out.texts, []string{"begun"}) || !slices.Equal(p.inbox.ids, []string{"one"}) {
-			t.Fatalf("message finished past the window: %q %v, owed %v", out.texts, out.err, p.inbox.ids)
-		}
-	}
+	})
 }
 
 // A launcher that stops answering costs a failed drain, not the turn.
 func TestRunnerInboxGivesUpOnASilentLauncher(t *testing.T) {
 	t.Parallel()
-	p := newInboxPeer(t, 10*time.Millisecond)
-	p.disp.start()
-	got := p.drain(p.ctx)
-	for range inboxAttempts {
+	synctest.Test(t, func(t *testing.T) {
+		p := newInboxPeer(t, 10*time.Millisecond)
+		p.disp.start()
+		got := p.drain(p.ctx)
+		for range inboxAttempts {
+			p.expect(delegate.EnvelopeInboxDrain, 1, delegate.InboxRequest{})
+		}
+		out := <-got
+		if out.err == nil || p.ctx.Err() != nil || errors.Is(out.err, store.ErrQueuedMessagesUnreadable) || !strings.Contains(out.err.Error(), "did not answer") {
+			t.Fatalf("silent launcher: %v", out.err)
+		}
+		got = p.drain(p.ctx)
 		p.expect(delegate.EnvelopeInboxDrain, 1, delegate.InboxRequest{})
-	}
-	out := <-got
-	if out.err == nil || p.ctx.Err() != nil || errors.Is(out.err, store.ErrQueuedMessagesUnreadable) || !strings.Contains(out.err.Error(), "did not answer") {
-		t.Fatalf("silent launcher: %v", out.err)
-	}
-	got = p.drain(p.ctx)
-	p.expect(delegate.EnvelopeInboxDrain, 1, delegate.InboxRequest{})
-	p.reply(delegate.EnvelopeInboxDrainResult, "inbox-drain-1", delegate.InboxReply{Items: []delegate.InboxItem{{ID: "one", Text: "", Final: true}}, Complete: true})
-	if out := <-got; out.err != nil || !slices.Equal(out.texts, []string{""}) {
-		t.Fatalf("answered at last: %q %v", out.texts, out.err)
-	}
+		p.reply(delegate.EnvelopeInboxDrainResult, "inbox-drain-1", delegate.InboxReply{Items: []delegate.InboxItem{{ID: "one", Text: "", Final: true}}, Complete: true})
+		if out := <-got; out.err != nil || !slices.Equal(out.texts, []string{""}) {
+			t.Fatalf("answered at last: %q %v", out.texts, out.err)
+		}
+	})
 }

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
@@ -169,24 +170,26 @@ func TestInboxExitFlushSettlesWhenTheNodeStops(t *testing.T) {
 	for name, after := range map[string]time.Duration{"during the attempt": 0, "between attempts": 20 * time.Millisecond} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			hook := &stopDuringFlushInbox{failingAckInbox: failingAckInbox{window: 10 * time.Second}, stop: cancel}
-			if after > 0 {
-				hook.stop = func() { time.AfterFunc(after, cancel) }
-			}
-			client := newMockClient(toolUseEvents("tu_1", "probe", `{}`, 10, 5), textEvents("done", 10, 5))
-			_, _ = GenerateTextDirect(ctx, client, GenerationOptions{
-				Model:    "claude-sonnet-4-6",
-				MaxSteps: 3,
-				Tools: []GenerationTool{{Name: "probe", InputSchema: json.RawMessage(`{"type":"object"}`),
-					Execute: func(context.Context, json.RawMessage) (string, error) { return "ok", nil }}},
-				Inbox:    hook,
-				Messages: []api.Message{{Role: "user", Content: []api.ContentBlock{{Type: "text", Text: "go"}}}},
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				hook := &stopDuringFlushInbox{failingAckInbox: failingAckInbox{window: 10 * time.Second}, stop: cancel}
+				if after > 0 {
+					hook.stop = func() { time.AfterFunc(after, cancel) }
+				}
+				client := newMockClient(toolUseEvents("tu_1", "probe", `{}`, 10, 5), textEvents("done", 10, 5))
+				_, _ = GenerateTextDirect(ctx, client, GenerationOptions{
+					Model:    "claude-sonnet-4-6",
+					MaxSteps: 3,
+					Tools: []GenerationTool{{Name: "probe", InputSchema: json.RawMessage(`{"type":"object"}`),
+						Execute: func(context.Context, json.RawMessage) (string, error) { return "ok", nil }}},
+					Inbox:    hook,
+					Messages: []api.Message{{Role: "user", Content: []api.ContentBlock{{Type: "text", Text: "go"}}}},
+				})
+				if len(client.getCalls()) != 2 || !hook.settled || hook.attempts != 3 {
+					t.Fatalf("calls=%d attempts=%d settled=%v; want the third attempt to settle", len(client.getCalls()), hook.attempts, hook.settled)
+				}
 			})
-			if len(client.getCalls()) != 2 || !hook.settled || hook.attempts != 3 {
-				t.Fatalf("calls=%d attempts=%d settled=%v; want the third attempt to settle", len(client.getCalls()), hook.attempts, hook.settled)
-			}
 		})
 	}
 }
