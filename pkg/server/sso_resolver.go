@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
@@ -26,6 +27,12 @@ func (s *Server) outboundStrict() bool {
 // looks like", shared by resolveConnector (login flows) and the config test
 // endpoint — the caller owns the enabled/kind gating.
 func (s *Server) buildOrgOIDCConnector(ctx context.Context, row orgsso.OrgSSOProvider) (oidc.Connector, error) {
+	return s.observedOrgOIDCConnector(ctx, row, nil)
+}
+
+// observedOrgOIDCConnector is buildOrgOIDCConnector whose trust observer
+// also hands each write it makes to wrote.
+func (s *Server) observedOrgOIDCConnector(ctx context.Context, row orgsso.OrgSSOProvider, wrote func(auth.TrustObservation)) (oidc.Connector, error) {
 	secret, err := orgsso.UseClientSecret(ctx, s.credentialUses(), s.sealer, row)
 	if err != nil {
 		return nil, err
@@ -33,7 +40,7 @@ func (s *Server) buildOrgOIDCConnector(ctx context.Context, row orgsso.OrgSSOPro
 	strict := s.outboundStrict()
 	return oidc.NewGenericConnectorWithSlug(
 		row.OIDCSlug(), row.IssuerURL, row.ClientID, secret, row.DisplayName, row.Scopes,
-		oidc.SafeGenericClient(strict), strict,
+		oidc.SafeGenericClient(strict), strict, s.orgTrustObserver(row, wrote),
 	), nil
 }
 

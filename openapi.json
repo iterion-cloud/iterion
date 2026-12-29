@@ -4724,6 +4724,12 @@
             },
             "type": "array"
           },
+          "provider_classes": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderReopen"
+            },
+            "type": "array"
+          },
           "remember_seconds": {
             "type": "integer"
           },
@@ -5024,6 +5030,32 @@
           "methods",
           "factors",
           "expires_at"
+        ],
+        "type": "object"
+      },
+      "ProviderReopen": {
+        "properties": {
+          "classes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "epoch": {
+            "type": "integer"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "issuer",
+          "epoch",
+          "classes"
         ],
         "type": "object"
       },

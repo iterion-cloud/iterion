@@ -271,8 +271,7 @@ func (s *Service) reset(ctx context.Context, actor Identity, target identity.Use
 			p := current.Provenance.Clone()
 			p.SetPassword(hash, bootstrapPassword(p.Password.Version+1, armed), s.now())
 			if armed {
-				p.Marked = true
-				p.Sticky = false
+				p.Marked, p.Sticky, p.FlagKept = true, false, nil
 				if err = s.records.store.DeleteByUser(tx, u.ID); err != nil {
 					return err
 				}
@@ -363,7 +362,7 @@ func (s *Service) ChangeAccount(ctx context.Context, actor Identity, target iden
 				if _, err = s.store.WriteCredential(tx, u.ID, identity.CredentialWrite{RevokeTokens: true}); err != nil {
 					return err
 				}
-				return s.endSessionAccess(tx, u.ID)
+				return s.endSessionAccess(tx, u.ID, mfa.ProtectionDisable)
 			}
 			return nil
 		}, nil
@@ -375,11 +374,11 @@ func (s *Service) ChangeAccount(ctx context.Context, actor Identity, target iden
 	return updated, false, nil
 }
 
-func (s *Service) endSessionAccess(ctx context.Context, id string) error {
+func (s *Service) endSessionAccess(ctx context.Context, id string, why mfa.ProtectionCause) error {
 	if _, err := s.raiseInTransaction(ctx, id, true); err != nil {
 		return err
 	}
-	if _, err := s.removeSessionLinks(ctx, identity.User{ID: id}, "", s.now().UTC()); err != nil {
+	if _, err := s.removeSessionLinks(ctx, identity.User{ID: id}, "", s.now().UTC(), why, nil); err != nil {
 		return err
 	}
 	if _, err := s.store.DeletePendingSessionInvitations(ctx, id); err != nil {
@@ -459,7 +458,11 @@ func (s *Service) removeAccountAccess(ctx context.Context, actor Identity, targe
 				return err
 			}
 		}
-		if err = s.endSessionAccess(tx, live.ID); err != nil {
+		why := mfa.ProtectionSignOut
+		if disable {
+			why = mfa.ProtectionDisable
+		}
+		if err = s.endSessionAccess(tx, live.ID, why); err != nil {
 			return err
 		}
 		if !actor.ExpiresAt.IsZero() && !s.now().Before(actor.ExpiresAt) {

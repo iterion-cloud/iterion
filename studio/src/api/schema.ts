@@ -9918,6 +9918,7 @@ export interface components {
             passwordless_algorithms: string[];
             passwordless_classes: string[];
             primaries: string[];
+            provider_classes?: components["schemas"]["ProviderReopen"][];
             remember_seconds?: number;
             require_pq_transport?: boolean;
             risk_rules: string[];
@@ -10001,6 +10002,12 @@ export interface components {
             factors: components["schemas"]["Choice"][];
             methods: string[];
             ticket: string;
+        };
+        ProviderReopen: {
+            classes: string[];
+            epoch: number;
+            issuer: string;
+            key: string;
         };
         ProviderStatus: {
             available: boolean;

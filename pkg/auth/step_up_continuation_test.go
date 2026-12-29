@@ -21,9 +21,10 @@ func onRiskSkippedSession(t *testing.T, f *otpFixture, platform, org []mfa.Kind)
 	ctx := t.Context()
 	e, _ := enrollChallengeFixture(t, f.a, f.u)
 	*f.now = f.now.Add(time.Minute)
-	armIdPTrust(f.a, true)
 	zero := int64(0)
-	checkRecord(t, putPolicy(t, f.a, f.actor, mfa.PlatformScope(), mfa.PolicySpec{Methods: platform, GraceSeconds: &zero, Mode: "on_risk", RiskRules: []mfa.RiskRule{}}))
+	withIdPTrust(f.a, func() {
+		checkRecord(t, putPolicy(t, f.a, f.actor, mfa.PlatformScope(), mfa.PolicySpec{Methods: platform, GraceSeconds: &zero, Mode: "on_risk", RiskRules: []mfa.RiskRule{}}))
+	})
 	armEnforcementNow(f.a)
 	armEnforcementNow(f.b)
 	in := RiskInputs{Network: "10.0.0.1", UserAgent: "ua", Transport: mfa.TransportPQ, Now: *f.now}
@@ -268,7 +269,7 @@ func TestStepUpLinkBeginsOnlyForAnAnswerableLink(t *testing.T) {
 	if choice.ID == "" {
 		t.Fatalf("fixture: the step-up does not offer the link: %+v", prompt.Factors)
 	}
-	c, err := b.offeredLink(ctx, id, bound, choice)
+	c, _, err := b.offeredLink(ctx, id, bound, choice)
 	checkRecord(t, err)
 	proof := c.Proof(*now)
 	proof.AssertedTime = true
@@ -276,7 +277,7 @@ func TestStepUpLinkBeginsOnlyForAnAnswerableLink(t *testing.T) {
 	if !ok {
 		t.Fatal("fixture: no continuation carries the verified link")
 	}
-	if _, err := b.offeredLink(ctx, id, carried, choice); !errors.Is(err, mfa.ErrExpiredChallenge) {
+	if _, _, err := b.offeredLink(ctx, id, carried, choice); !errors.Is(err, mfa.ErrExpiredChallenge) {
 		t.Fatalf("a ticket carrying a verified primary began a link exchange: %v", err)
 	}
 }

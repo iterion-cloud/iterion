@@ -36,7 +36,7 @@ func (s *Service) policyRead(ctx context.Context, read func(context.Context) err
 		return b.Transactions.Run(attempt, func(tx context.Context) error {
 			var dirty bool
 			err := read(context.WithValue(tx, policyDirtyKey{}, &dirty))
-			if errors.Is(err, ErrStepUp) || errors.Is(err, ErrRestricted) || errors.Is(err, ErrPATPolicy) {
+			if errors.Is(err, ErrStepUp) || errors.Is(err, ErrRestricted) || errors.Is(err, ErrPATPolicy) || errors.Is(err, ErrResetPathRequired) {
 				refusal = err
 				err = nil
 			}
@@ -53,7 +53,9 @@ func (s *Service) policyRead(ctx context.Context, read func(context.Context) err
 }
 
 func (s *Service) roleFacts(ctx context.Context, u identity.User, a mfa.Account) (mfa.Facts, error) {
-	f := mfa.Facts{Admin: u.IsSuperAdmin, Account: a}
+	// Step-up arming is read once here: the gate, the floors and the
+	// replay judge a link's multi-factor proof on this one observation.
+	f := mfa.Facts{Admin: u.IsSuperAdmin, Account: a, StepUpArmed: s.StepUpArmed()}
 	orgs, err := s.store.ListOrgMembershipsByUser(ctx, u.ID)
 	if err != nil {
 		return f, err
@@ -133,10 +135,34 @@ func (s *Service) loadPolicy(tx context.Context, u identity.User, a mfa.Account,
 			keys = append(keys, scope.PolicyKey())
 		}
 	}
-	state.keys = keys
 	state.snapshot, err = s.records.store.PolicySnapshot(tx, keys, state.current.Through)
 	if err != nil {
 		return state, err
+	}
+	// The trust changes of the linked providers replay with the revisions:
+	// a provider whose record moved past both the cursor and a link's birth
+	// is pending, read from the records facts() already read, so nothing
+	// pending costs no query. Every linked provider's trust fence joins the
+	// keys a drain fences, so no drain commits between a trust change and
+	// its replay into this account.
+	var pending []mfa.ProviderKey
+	for _, c := range a.Credentials {
+		t, ok := a.IdPTrust[c.ID]
+		if c.Method != mfa.KindLink || !ok {
+			continue
+		}
+		if fence := mfa.TrustFenceKey(t.Key); !slices.Contains(keys, fence) {
+			keys = append(keys, fence)
+		}
+		if t.ChangeSeq > max(state.current.Through, t.From) && !slices.Contains(pending, t.Key) {
+			pending = append(pending, t.Key)
+		}
+	}
+	state.keys = keys
+	if len(pending) > 0 {
+		if state.snapshot.Trust, err = s.records.store.TrustChanges(tx, pending, state.current.Through); err != nil {
+			return state, err
+		}
 	}
 	state.snapshot.Replay(&state.current, state.facts, state.now, armedAt)
 	return state, nil
@@ -195,7 +221,7 @@ func (s *Service) resolvePolicy(tx context.Context, u identity.User, r *mfa.Requ
 		return mfa.Guidance{}, err
 	}
 	var info mfa.Guidance
-	r.StepUpArmed = s.StepUpArmed()
+	r.StepUpArmed = st.facts.StepUpArmed
 	r.Policy, info = st.snapshot.ResolveFor(&st.current, st.facts, r.Scope, r.Category, st.now, st.armedAt)
 	if !r.RiskFixed {
 		r.Risk = r.RiskFailed || r.Signals.Matches(r.Policy.RiskRules)

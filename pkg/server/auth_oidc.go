@@ -795,6 +795,8 @@ func linkErrorCode(err error) string {
 		return "already_linked"
 	case errors.Is(err, auth.ErrCredentialLimit):
 		return "credential_limit"
+	case errors.Is(err, auth.ErrResetPathRequired):
+		return "admin_reset_required"
 	}
 	return "failed"
 }

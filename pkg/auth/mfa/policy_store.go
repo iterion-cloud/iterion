@@ -17,6 +17,12 @@ type PolicyStore interface {
 	EraseTimeline(context.Context, string) error
 	PurgePolicies(context.Context, []string) error
 	DueWarnings(context.Context, time.Time, int) ([]string, error)
+	// Sequence reads, in the caller's transaction, the highest sequence
+	// allocated to a policy revision or a trust change. Allocators serialize
+	// on the counter, so Sequence(tx) ≥ s exactly when the entry with
+	// sequence s is visible to the transaction (PE3).
+	Sequence(context.Context) (int64, error)
+	TrustLog
 }
 type Revision struct {
 	Key        string     `bson:"_id"`
@@ -35,6 +41,10 @@ type Revision struct {
 type Snapshot struct {
 	Current map[string]Revision
 	Changes []Revision
+	// Trust lists the unseen trust changes of the account's linked
+	// providers, by sequence (TrustChanges after Timeline.Through): Replay
+	// merges them with Changes.
+	Trust []TrustChange
 }
 
 func (s Snapshot) Path(scope Scope) []Layer {
@@ -153,6 +163,7 @@ func (p PolicySpec) deepCopy() PolicySpec {
 	p.PasswordlessAlgorithms = slices.Clone(p.PasswordlessAlgorithms)
 	p.TOTPAlgorithms = slices.Clone(p.TOTPAlgorithms)
 	p.Broken = slices.Clone(p.Broken)
+	p.ProviderClasses = cloneReopens(p.ProviderClasses)
 	p.FloorSeconds = copyPtr(p.FloorSeconds)
 	p.GraceSeconds = copyPtr(p.GraceSeconds)
 	p.RememberSeconds = copyPtr(p.RememberSeconds)

@@ -542,6 +542,13 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	// Provider trust decides what protects an account, and the records'
+	// arming and the bootstrap reconcile below both judge one: the audit of
+	// a trust write and the deployment connectors' configured bindings come
+	// before them.
+	trustBindings := deploymentTrustBindings(cfg, logger)
+	authStack.authSvc.SetTrustAudit(server.TrustAuditWriter(stores.audit, logger.Warn))
+	authStack.authSvc.SetDeploymentBindings(trustBindings)
 	// Password hashes are written sealed once the password-hash-sealing
 	// migration is applied: armed now when the ledger already says so,
 	// else by a poll of the ledger (startPasswordSealingArming). Before the
@@ -736,7 +743,9 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		}, logger)
 	}
 
-	registry := buildOIDCRegistry(cfg)
+	authStack.authSvc.SetEvidenceWatermarkFailure(mreg.IdPEvidenceWatermarkFailuresTotal.Inc)
+	registry := buildOIDCRegistry(cfg, server.DeploymentTrustObserver(authStack.authSvc, "sso", trustObserverFailures(mreg.IdPTrustObservationFailuresTotal, logger)))
+	bootIdPTrust(rootCtx, trustBindings, authStack.authSvc, mreg.AuthTrustVoidWriteFailuresTotal, logger)
 
 	if disableAuth {
 		logger.Warn("server: ITERION_DISABLE_AUTH set — /api/* endpoints are unauthenticated; do not expose the server publicly")
@@ -2340,8 +2349,9 @@ func buildMailer(logger *iterlog.Logger) (mail.Mailer, error) {
 }
 
 // buildOIDCRegistry wires the enabled OIDC connectors (Google, GitHub,
-// generic) into a fresh registry.
-func buildOIDCRegistry(cfg iterconfig.Config) *oidc.Registry {
+// generic) into a fresh registry. The generic connector tells ssoObserver
+// of each discovery it makes.
+func buildOIDCRegistry(cfg iterconfig.Config, ssoObserver oidc.DiscoveryObserver) *oidc.Registry {
 	registry := oidc.NewRegistry()
 	if cfg.Auth.OIDC.Google.Enabled {
 		registry.Register(oidc.NewGoogleConnector(cfg.Auth.OIDC.Google.ClientID, cfg.Auth.OIDC.Google.ClientSecret, cfg.Auth.OIDC.Google.DisplayName))
@@ -2350,7 +2360,7 @@ func buildOIDCRegistry(cfg iterconfig.Config) *oidc.Registry {
 		registry.Register(oidc.NewGitHubConnector(cfg.Auth.OIDC.GitHub.ClientID, cfg.Auth.OIDC.GitHub.ClientSecret, cfg.Auth.OIDC.GitHub.DisplayName))
 	}
 	if cfg.Auth.OIDC.Generic.Enabled {
-		registry.Register(oidc.NewGenericConnector(cfg.Auth.OIDC.Generic.IssuerURL, cfg.Auth.OIDC.Generic.ClientID, cfg.Auth.OIDC.Generic.ClientSecret, cfg.Auth.OIDC.Generic.DisplayName, cfg.Auth.OIDC.Generic.Scopes))
+		registry.Register(oidc.NewGenericConnector(cfg.Auth.OIDC.Generic.IssuerURL, cfg.Auth.OIDC.Generic.ClientID, cfg.Auth.OIDC.Generic.ClientSecret, cfg.Auth.OIDC.Generic.DisplayName, cfg.Auth.OIDC.Generic.Scopes, ssoObserver))
 	}
 	return registry
 }

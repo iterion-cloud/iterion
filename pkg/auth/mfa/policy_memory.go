@@ -14,11 +14,12 @@ type memoryPolicies struct {
 	current  map[string]Revision
 	history  []Revision
 	users    map[string]Timeline
+	trust    []TrustChange
 	sequence int64
 }
 
 func (m memoryPolicies) copy() memoryPolicies {
-	return memoryPolicies{maps.Clone(m.current), slices.Clone(m.history), maps.Clone(m.users), m.sequence}
+	return memoryPolicies{maps.Clone(m.current), slices.Clone(m.history), maps.Clone(m.users), slices.Clone(m.trust), m.sequence}
 }
 func (m *MemoryStore) PolicySnapshot(ctx context.Context, keys []string, after int64) (Snapshot, error) {
 	v, unlock, err := m.view(ctx)
@@ -57,12 +58,56 @@ func (m *MemoryStore) CommitPolicy(ctx context.Context, r Revision) error {
 	if v.policy.current == nil {
 		v.policy.current = map[string]Revision{}
 	}
-	v.policy.sequence++
-	r.Sequence = v.policy.sequence
+	r.Sequence = v.policy.nextSequence()
 	r = r.clone()
 	v.policy.current[r.Key] = r
 	v.policy.history = append(v.policy.history, r)
 	return nil
+}
+
+// nextSequence allocates on the counter policy revisions and trust changes
+// share.
+func (m *memoryPolicies) nextSequence() int64 {
+	m.sequence++
+	return m.sequence
+}
+func (m *MemoryStore) Sequence(ctx context.Context) (int64, error) {
+	if err := inAct(ctx); err != nil {
+		return 0, err
+	}
+	v, unlock, err := m.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	return v.policy.sequence, nil
+}
+func (m *MemoryStore) CommitTrustChange(ctx context.Context, c TrustChange) (int64, error) {
+	if err := m.FencePolicy(ctx, []string{TrustFenceKey(c.Key)}); err != nil {
+		return 0, err
+	}
+	v, unlock, err := m.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	c.Sequence = v.policy.nextSequence()
+	v.policy.trust = append(v.policy.trust, c.clone())
+	return c.Sequence, nil
+}
+func (m *MemoryStore) TrustChanges(ctx context.Context, keys []ProviderKey, after int64) ([]TrustChange, error) {
+	v, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	var out []TrustChange
+	for _, c := range v.policy.trust {
+		if c.Sequence > after && slices.Contains(keys, c.Key) {
+			out = append(out, c.clone())
+		}
+	}
+	return out, nil
 }
 func (m *MemoryStore) ReadTimeline(ctx context.Context, id string) (Timeline, error) {
 	v, unlock, err := m.view(ctx)

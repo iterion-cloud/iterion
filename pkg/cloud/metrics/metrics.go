@@ -76,7 +76,16 @@ type Registry struct {
 	// AccessRemovalsNotDurableTotal has one fixed-cardinality label and
 	// never identifies the account or credential being retired.
 	AccessRemovalsNotDurableTotal *prometheus.CounterVec
-	LaunchDeniedTotal             *prometheus.CounterVec // reason (org_suspended|monthly_run_quota_exceeded|…)
+	// IdPTrustObservationFailuresTotal counts the provider trust fences and
+	// observations an OIDC connector could not complete, by step
+	// (fence|observe); the connector refetches at its next use.
+	IdPTrustObservationFailuresTotal  *prometheus.CounterVec
+	IdPEvidenceWatermarkFailuresTotal prometheus.Counter
+	// AuthTrustVoidWriteFailuresTotal counts the failed attempts of the
+	// boot's comparison of a deployment connector with its trust record, by
+	// outcome (ensure_off|fence|observe); each is retried.
+	AuthTrustVoidWriteFailuresTotal *prometheus.CounterVec
+	LaunchDeniedTotal               *prometheus.CounterVec // reason (org_suspended|monthly_run_quota_exceeded|…)
 	// LaunchGateFailOpenTotal counts the admission checks a launch passed
 	// because a store or the limiter errored (ADR-175 D5), by arm: one
 	// increment per check skipped, so a launch can count an arm more than
@@ -484,6 +493,17 @@ func New() *Registry {
 		Name: "iterion_password_hash_unsealed_after_arming_total",
 		Help: "Unsealed password hashes read once password hash sealing is armed; each is sealed at its account's next sign-in.",
 	})
+	r.IdPEvidenceWatermarkFailuresTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "iterion_idp_evidence_watermark_failures_total", Help: "Link evidence watermark advances with an unknown write outcome.",
+	})
+	r.IdPTrustObservationFailuresTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "iterion_idp_trust_observation_failures_total",
+		Help: "Provider trust fences and observations an OIDC connector could not complete, by step (fence|observe).",
+	}, []string{"step"})
+	r.AuthTrustVoidWriteFailuresTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "iterion_auth_trust_void_write_failures_total",
+		Help: "Failed attempts of the boot's comparison of a deployment OIDC connector with its trust record, by outcome (ensure_off|fence|observe); each is retried.",
+	}, []string{"outcome"})
 	r.AuthPasswordResetsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "iterion_auth_password_resets_total",
 		Help: "Self-service password reset flow progression (requested|confirmed).",
@@ -598,6 +618,7 @@ func New() *Registry {
 		r.RunnerAdmissionRejected, r.RolloutEpochRegression,
 		r.WebhookDeliveriesTotal, r.WebhookThrottledTotal,
 		r.AuthLoginsTotal, r.AuthPasswordResetsTotal, r.PasswordHashUnsealedAfterArming, r.AccessRemovalsNotDurableTotal,
+		r.IdPTrustObservationFailuresTotal, r.AuthTrustVoidWriteFailuresTotal, r.IdPEvidenceWatermarkFailuresTotal,
 		r.LaunchDeniedTotal, r.LaunchGateFailOpenTotal, r.RateLimitFailOpenTotal, r.RateLimitDeniedTotal,
 		r.RunsOrphanRecovered, r.OrphanSweepErrors, r.DLQDepth, r.DLQDepthByPool,
 		r.BotOverrideShadowsNewer, r.BotShadowCheckUnavailable, r.BotOverrideUnorderableVersion,

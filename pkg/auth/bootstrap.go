@@ -179,6 +179,9 @@ type bootstrapPlan struct {
 	result                BootstrapResult
 	patch                 identity.UserPatch
 	end, protect, advance bool
+	// loss is the links the reconcile removes, nil when it removes none. The
+	// transaction judges it: a provider's flag moves without the account.
+	loss *mfa.ProtectionLoss
 }
 
 func (s *Service) planBootstrap(ctx context.Context, u identity.User, a mfa.Account) (bootstrapPlan, error) {
@@ -221,16 +224,20 @@ func (s *Service) planBootstrap(ctx context.Context, u identity.User, a mfa.Acco
 		if declared != "" {
 			// judgeDeclaration checked all replaced verifiers before installing
 			// or confirming the untainted declaration.
-			p.Marked = true
+			p.Mark()
 			p.Password.Designated = true
 		} else if err := s.markBootstrap(ctx, u, p); err != nil {
 			return bootstrapPlan{}, err
 		}
 	}
-	if plan.end {
+	if plan.end && len(p.Links) > 0 {
+		// No proof of the account authorizes the removal.
+		loss := mfa.ProtectionLoss{Cause: mfa.ProtectionBootstrap}
 		for _, link := range slices.Clone(p.Links) {
+			loss.Taken = append(loss.Taken, identity.LinkCredentialID(link.Provider, link.Subject))
 			p.RemoveLink(link.Provider, link.Subject, false, now)
 		}
+		plan.loss = &loss
 	}
 	if !reflect.DeepEqual(p, u.Provenance) {
 		patch.Provenance = p
@@ -308,7 +315,11 @@ func (s *Service) writeBootstrap(ctx context.Context, u identity.User, plan boot
 	if err := s.records.store.FencePolicy(ctx, []string{"admin-primaries"}); err != nil {
 		return err
 	}
-	prior, err := s.beforeChange(ctx, u, mfa.PlatformScope())
+	live, before, err := s.facts(ctx, u)
+	if err != nil {
+		return err
+	}
+	prior, err := s.beforeFactsChange(ctx, live, before, mfa.PlatformScope())
 	if err != nil {
 		return err
 	}
@@ -325,6 +336,16 @@ func (s *Service) writeBootstrap(ctx context.Context, u identity.User, plan boot
 	patch.IfPasswordHash = &u.PasswordHash
 	patch.IfProvenance = &u.Provenance
 	patch.IfGrantRevocationPending = &u.GrantRevocationPending
+	if plan.loss != nil {
+		// Judged as the account stood, before any marking.
+		out := before.AfterProtectionLoss(*plan.loss, s.now())
+		if patch.Provenance = patch.Provenance.Clone(); patch.Provenance.Marked {
+			out = out.Marked()
+		}
+		if err = s.writeProtectionLoss(ctx, u.ID, before, patch.Provenance, out); err != nil {
+			return err
+		}
+	}
 	if _, err = s.store.PatchUser(ctx, u.ID, patch); err != nil {
 		return bootstrapConflict(err)
 	}
@@ -333,13 +354,14 @@ func (s *Service) writeBootstrap(ctx context.Context, u identity.User, plan boot
 			return err
 		}
 	}
-	if err = s.afterChange(ctx, prior, mfa.UnprovedRemoval); err != nil {
-		return err
-	}
 	if plan.end {
-		return s.endBootstrap(ctx, u.ID)
+		// The rows go before afterChange reads the account again: a row the
+		// manifest no longer lists reads as a link older than the manifest.
+		if err = s.endBootstrap(ctx, u.ID); err != nil {
+			return err
+		}
 	}
-	return nil
+	return s.afterChange(ctx, prior, mfa.UnprovedRemoval)
 }
 
 // ResealBootstrap preserves designation and writer time. A late arming

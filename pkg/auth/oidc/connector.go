@@ -70,6 +70,41 @@ type ExternalUser struct {
 	// providers that don't surface groups (Google). A future OIDC group-claim
 	// mapping can populate the same field.
 	Groups []string
+	// Proof is what the verified ID token proves, nil when the exchange
+	// verified none (Google, GitHub, and a non-strict exchange without an
+	// id_token).
+	Proof *IDProof
+}
+
+// IDProof is a verified ID token's proof: its verified issuer and subject,
+// its authentication time, the methods and context it asserts, and the key
+// that verified it. Whether a method counts is decided later, against the
+// provider's trust; nothing here refuses a sign-in.
+type IDProof struct {
+	Issuer   string
+	Subject  string
+	AuthTime time.Time
+	// AMR is deduplicated and sorted. AMRMalformed holds when the amr or
+	// the acr was not of its type: AMR is then nil, and no method counts.
+	AMR          []string
+	AMRMalformed bool
+	ACR          string
+	Key          VerifiedKey
+	// Binding is the provider's binding the exchange observed, its JWKS the
+	// location the token was verified against; zero when no binding can
+	// be made on the issuer.
+	Binding Binding
+	// ExchangeHTTPS says the document the exchange used advertises https
+	// authorization, token and userinfo endpoints. For the authorization
+	// endpoint it is the advertised scheme of the first URL the browser is
+	// sent to, never its journey (A1). A connector that fetched again
+	// between the sign-in's start and its exchange (its cached document
+	// expired or was never observed) judges the later document: only the
+	// provider itself serves the two.
+	ExchangeHTTPS bool
+	// Generation is the trust record's generation read before the token
+	// was verified.
+	Generation TrustGeneration
 }
 
 // Sentinel errors raised by connectors. The HTTP layer maps them.

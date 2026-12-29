@@ -59,6 +59,32 @@ func (f Factor) credential() Credential {
 	return Credential{ID: f.ID, Version: f.Version, Method: f.Method, Algorithm: f.Algorithm, Class: f.Class, Transport: f.Transport, Anchors: slices.Clone(f.Anchors), Level: AAL2}
 }
 
+// HeldCredentials is the account's second factors as a store without a key
+// ring reads them: held, and unusable, for nothing there proves a secret
+// readable.
+func HeldCredentials(ctx context.Context, store Store, userID string) ([]Credential, error) {
+	factors, err := store.Factors(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Credential, 0, len(factors)+1)
+	for _, f := range factors {
+		c := f.credential()
+		c.Unusable = true
+		out = append(out, c)
+	}
+	b, err := store.Recovery(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if len(b.Digests) > 0 {
+		c := b.credential()
+		c.Unusable = true
+		out = append(out, c)
+	}
+	return out, nil
+}
+
 // Credentials includes unreadable factors, so a missing key can restrict
 // an enrolled account but can never turn it into an unenrolled account.
 func (s *Service) Credentials(ctx context.Context, userID string) ([]Credential, error) {

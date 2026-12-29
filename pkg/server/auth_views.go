@@ -368,6 +368,9 @@ func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, auth.ErrCredentialLimit):
 		s.credentialError(w, r, http.StatusConflict, "credential_limit_reached", auth.ErrCredentialLimit.Error())
 		return
+	case errors.Is(err, auth.ErrResetPathRequired):
+		s.credentialError(w, r, http.StatusForbidden, "admin_reset_required", auth.ErrResetPathRequired.Error())
+		return
 	case errors.Is(err, auth.ErrPATPolicy):
 		if id, ok := auth.FromContext(r.Context()); ok && id.Credential == auth.CredentialPAT {
 			s.auditPlatform(r, "", "mfa.pat_refused", "pat", id.CredentialID, map[string]any{"owner_id": id.UserID})
@@ -412,9 +415,9 @@ func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
 		guidance := "Sign in again with an interactive session."
 		switch category {
 		case mfa.Platform:
-			guidance = "Sign in again with an untainted authenticator if enrolled, otherwise an untainted primary credential. Recovery codes cannot authorize platform changes."
+			guidance = "Sign in again with an untainted authenticator, or an untainted multi-factor sign-in through a trusted identity provider, if enrolled, otherwise an untainted primary credential. Recovery codes cannot authorize platform changes."
 		case mfa.AccountSecurity:
-			guidance = "Sign in again with an authenticator or a recovery code that counts for the account. For first enrollment, prove a primary credential that counts for the account."
+			guidance = "Sign in again with an authenticator, a recovery code or a multi-factor sign-in through a trusted identity provider that counts for the account. For first enrollment, prove a primary credential that counts for the account."
 		}
 		age, _ := category.MaximumAge()
 		s.reflectAllowedOrigin(w, r)
@@ -620,7 +623,8 @@ func mapAuthErrorStatus(err error) int {
 	case errors.Is(err, auth.ErrMFAUnknown):
 		return http.StatusServiceUnavailable
 	case errors.Is(err, auth.ErrPATPolicy), errors.Is(err, auth.ErrPolicyNotMet), errors.Is(err, auth.ErrEmailOTPNotArmed),
-		errors.Is(err, auth.ErrRestricted), errors.Is(err, auth.ErrStepUp), errors.Is(err, auth.ErrSecondFactor):
+		errors.Is(err, auth.ErrRestricted), errors.Is(err, auth.ErrStepUp), errors.Is(err, auth.ErrSecondFactor),
+		errors.Is(err, auth.ErrResetPathRequired):
 		return http.StatusForbidden
 	case errors.Is(err, auth.ErrPolicyInvalid):
 		return http.StatusBadRequest

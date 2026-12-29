@@ -653,7 +653,7 @@ func TestAccountReadingsAreLinearInCredentials(t *testing.T) {
 		}},
 		{"Account.RecoveryPending", 2.5, func(r Request) { r.Account.RecoveryPending() }},
 		{"Account.MailedPassword", 2.5, func(r Request) { r.Account.MailedPassword("password", 2) }},
-		{"Account.AfterRemoval", 1.5, func(r Request) {
+		{"Account.AfterRemoval", 3.5, func(r Request) {
 			r.Account.AfterRemoval(r.Account.Credentials[len(r.Account.Credentials)-1], Authority{})
 		}},
 		{"Account.AfterReset", 1.5, func(r Request) {

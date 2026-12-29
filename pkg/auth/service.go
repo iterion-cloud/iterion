@@ -15,7 +15,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/iterion-cloud/iterion/pkg/auth/idpbind"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
@@ -51,6 +53,10 @@ var (
 	// an account that already holds its cap of second factors and SSO
 	// links together (Config.MaxAccountCredentials).
 	ErrCredentialLimit = errors.New("auth: the account holds the most second factors and SSO links it may; remove one before adding another")
+	// ErrResetPathRequired refuses the first enrolment, and a link before
+	// it, of an account whose flagged link an act took without ending the
+	// protection it gave (ADR-191 §4): the administrator's reset comes first.
+	ErrResetPathRequired = errors.New("auth: this account's first two-factor enrolment waits for an administrator's reset")
 )
 
 // DefaultMaxAccountCredentials is the number of second factors and SSO
@@ -155,9 +161,16 @@ type Service struct {
 	enforcement            atomic.Pointer[enforcementObserver]
 	stepUpObserver         atomic.Pointer[enforcementObserver]
 	idpTrustObserver       atomic.Pointer[enforcementObserver]
-	removalCounter         func(string)
-	store                  identity.Store
-	sessions               SessionStore
+	// trustAudit audits a trust observer's write in its transaction
+	// (SetTrustAudit).
+	trustAudit       atomic.Pointer[TrustAudit]
+	watermarkFailure func()
+	// deploymentBindings holds each deployment connector's configured
+	// binding, by slug (SetDeploymentBindings).
+	deploymentBindings atomic.Pointer[map[string]idpbind.Binding]
+	removalCounter     func(string)
+	store              identity.Store
+	sessions           SessionStore
 	// patState reads a personal access token's row for CheckDerivation and
 	// CheckStanding (SetPATState).
 	patState   PATState
@@ -1177,17 +1190,25 @@ func (s *Service) commitLogin(ctx context.Context, lc loginContext, u identity.U
 // finishExternalLogin binds the exact external identity and verified
 // authentication time, falling back to callback time only in its absence.
 // A desktop callback stores the proof only.
-func (s *Service) finishExternalLogin(ctx context.Context, u identity.User, root SessionRoot, preferredTeamID, userAgent, ip string, desktop *DesktopLogin, credentialID string, authenticated time.Time) (LoginResult, error) {
+func (s *Service) finishExternalLogin(ctx context.Context, u identity.User, root SessionRoot, preferredTeamID, userAgent, ip string, desktop *DesktopLogin, ext oidc.ExternalUser) (LoginResult, error) {
 	lc, err := s.prepareLogin(ctx, u, preferredTeamID)
 	if err != nil {
 		return LoginResult{}, err
 	}
-	primary, err := s.primary(ctx, u, credentialID)
+	c, a, err := s.primaryFacts(ctx, u, identity.LinkCredentialID(ext.Provider, ext.Subject))
 	if err != nil {
 		return LoginResult{}, err
 	}
-	if !authenticated.IsZero() {
-		primary.At, primary.AssertedTime = authenticated.UTC().Truncate(time.Millisecond), true
+	// An embedded service without records has no trust generation to assess.
+	if s.records == nil {
+		ext.Proof = nil
+	}
+	primary, err := s.linkProof(c, a.IdPTrust[c.ID], ext, s.now())
+	if err != nil {
+		return LoginResult{}, err
+	}
+	if err := s.recordCallbackEvidence(ctx, u.ID, a, primary); err != nil {
+		return LoginResult{}, err
 	}
 	if desktop != nil {
 		if !s.MFAAvailable() {

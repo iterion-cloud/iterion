@@ -55,12 +55,20 @@ func NewRecords(store mfa.Store, ring mfa.KeyRing, acts *CredentialActs, b Backf
 	}
 	r := &Records{store: store, acts: acts, backfill: b}
 	r.backfill.Transactions = acts.runner
+	// A linked account loads its hint rows from the store that holds its
+	// credentials, in the same snapshot.
+	if hints, ok := store.(mfa.EvidenceStore); ok && r.backfill.Hints == nil {
+		r.backfill.Hints = hints.LinkEvidence
+	}
 	opts.RecordsArmed = r.Armed
 	f, err := mfa.NewService(store, ring, opts)
 	if err != nil {
 		return nil, err
 	}
 	r.factors = f
+	r.backfill.Held = func(ctx context.Context, userID string, known func(time.Time, []string) bool) ([]mfa.Credential, error) {
+		return f.WithWriterCheck(known).Credentials(ctx, userID)
+	}
 	return r, nil
 }
 
@@ -105,6 +113,7 @@ func (s *Service) facts(ctx context.Context, u identity.User) (identity.User, mf
 		if p := u.Provenance; p != nil {
 			a.Marked = p.Marked
 			a.Sticky = p.Sticky
+			a.FlagKept = p.FlagKept.Clone()
 		}
 		if u.PasswordHash != "" {
 			c := mfa.Credential{ID: "password", Version: 1, Method: mfa.KindPassword, Level: mfa.AAL1, Anchors: mfa.Anchors{}}
@@ -128,15 +137,11 @@ func (s *Service) facts(ctx context.Context, u identity.User) (identity.User, mf
 	}
 	b := r.backfill
 	b.writers = writers
+	b.trust = s.trustView()
 	row, a, err := b.LoadProvenance(ctx, s.store, u.ID, claim, held)
 	if err != nil {
 		return identity.User{}, mfa.Account{}, err
 	}
-	factors, err := r.factors.WithWriterCheck(writers.known).Credentials(ctx, row.ID)
-	if err != nil {
-		return identity.User{}, mfa.Account{}, err
-	}
-	a.Credentials = append(a.Credentials, factors...)
 	if row.Email != "" && s.EmailEnabled() {
 		// The mailbox is read, never stored: the gate counts it only where
 		// a policy allows the email OTP, and no inventory lists it.
@@ -155,30 +160,37 @@ func findCredential(a mfa.Account, id string) (mfa.Credential, error) {
 }
 
 func (s *Service) primary(ctx context.Context, u identity.User, credentialID string) (mfa.Proof, error) {
-	now := s.now().UTC().Truncate(time.Millisecond)
-	row, a, err := s.facts(ctx, u)
+	c, _, err := s.primaryFacts(ctx, u, credentialID)
 	if err != nil {
 		return mfa.Proof{}, err
 	}
+	return c.Proof(s.now().UTC().Truncate(time.Millisecond)), nil
+}
+
+func (s *Service) primaryFacts(ctx context.Context, u identity.User, credentialID string) (mfa.Credential, mfa.Account, error) {
+	row, a, err := s.facts(ctx, u)
+	if err != nil {
+		return mfa.Credential{}, mfa.Account{}, err
+	}
 	if credentialID == "password" && row.PasswordHash != u.PasswordHash {
-		return mfa.Proof{}, ErrCredentialConflict
+		return mfa.Credential{}, mfa.Account{}, ErrCredentialConflict
 	}
 	if s.records == nil && credentialID != "password" {
 		links, err := s.store.ListOIDCLinksByUser(ctx, u.ID)
 		if err != nil {
-			return mfa.Proof{}, err
+			return mfa.Credential{}, mfa.Account{}, err
 		}
 		for _, link := range links {
 			if identity.LinkCredentialID(link.Provider, link.ProviderUserID) == credentialID {
-				return historicLink(link, u.CreatedAt, "").Proof(now), nil
+				return historicLink(link, u.CreatedAt, ""), a, nil
 			}
 		}
 	}
 	c, err := findCredential(a, credentialID)
 	if err != nil {
-		return mfa.Proof{}, err
+		return mfa.Credential{}, mfa.Account{}, err
 	}
-	return c.Proof(now), nil
+	return c, a, nil
 }
 
 func (s *Service) opening(ctx context.Context, lc loginContext, root SessionRoot, primary mfa.Proof) (loginContext, error) {
@@ -287,7 +299,7 @@ func (s *Service) challenge(ctx context.Context, r mfa.Request, d mfa.Decision) 
 		b := mfa.Binding{UserID: r.AccountID, Root: r.Root, Generation: r.Generation, Primary: r.Verified[0], Use: r.Use, Scope: r.Scope, Category: r.Category, Act: r.Act, Risk: r.Risk, RiskKnown: true}
 		// The ticket offers what it would accept: an answer that completes
 		// the sign-in or continues it (mfa.Answerable).
-		ids, _ := s.records.factors.Answerable(b, r)
+		ids, alone, _ := s.records.factors.AnswerableAlone(b, r)
 		if len(ids) == 0 {
 			// The gate asks and no answer completes the sign-in or
 			// continues it within the offer's bound (mfa.MaxFurtherAnswers):
@@ -301,7 +313,7 @@ func (s *Service) challenge(ctx context.Context, r mfa.Request, d mfa.Decision) 
 				candidates = append(candidates, c)
 			}
 		}
-		prompt, err = s.records.factors.Challenge(tx, b, candidates)
+		prompt, err = s.records.factors.Challenge(tx, b, candidates, alone)
 		if err != nil {
 			return err
 		}

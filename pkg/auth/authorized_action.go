@@ -320,18 +320,20 @@ func (s *Service) actionRequest(ctx context.Context, id Identity, a mfa.Action) 
 	return u, r, a, anchors, nil
 }
 
-func (s *Service) stepRequest(ctx context.Context, id Identity, a mfa.Action) (mfa.Request, error) {
+// stepRequest evaluates action a for session id, and answers with the
+// account it was evaluated on.
+func (s *Service) stepRequest(ctx context.Context, id Identity, a mfa.Action) (identity.User, mfa.Request, error) {
 	if id.Credential != CredentialAccessToken || a.Authority == "" {
-		return mfa.Request{}, ErrNotDerivable
+		return identity.User{}, mfa.Request{}, ErrNotDerivable
 	}
-	_, r, _, _, err := s.actionRequest(ctx, id, a)
+	u, r, _, _, err := s.actionRequest(ctx, id, a)
 	if err != nil {
-		return mfa.Request{}, err
+		return identity.User{}, mfa.Request{}, err
 	}
 	if !r.Action.Equal(a) {
-		return mfa.Request{}, ErrNotDerivable
+		return identity.User{}, mfa.Request{}, ErrNotDerivable
 	}
-	return r, nil
+	return u, r, nil
 }
 
 func evaluateAction(r mfa.Request) (mfa.Verdict, error) {

@@ -22,6 +22,7 @@ writer pkg/auth.Service.beginErasure via tx pkg/auth/mfa.Store.DeleteByUser 1
 writer pkg/auth.Service.beginErasure via tx pkg/identity.Store.DeleteOrgMembership 1
 writer pkg/auth.Service.beginErasure via tx pkg/identity.Store.MarkUserErased 1
 writer pkg/auth.Service.beginErasure via tx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.birthTrust via tx pkg/auth/mfa.TrustStore.EnsureOff 1
 writer pkg/auth.Service.finishErasure via ctx pkg/identity.Store.EraseUser 1
 writer pkg/auth.Service.finishErasure via tx pkg/auth/mfa.PolicyStore.EraseTimeline 1
 writer pkg/auth.Service.finishErasure via tx pkg/auth/mfa.Store.DeleteByUser 1
@@ -111,6 +112,7 @@ writer pkg/auth.Service.endLineage via tx pkg/identity.Store.DeletePendingSessio
 writer pkg/auth.Service.endLineage via tx pkg/identity.Store.WriteCredential 1
 writer pkg/auth.Service.endMinted via ctx pkg/identity.Store.DeletePendingSessionInvitations 1
 writer pkg/auth.Service.endSessionAccess via ctx pkg/identity.Store.DeletePendingSessionInvitations 1
+writer pkg/auth.Service.ensureTrustCurrent via tx pkg/auth/mfa.TrustStore.MaterializeBinding 1
 writer pkg/auth.Service.grantMembership via ctx pkg/identity.Store.UpsertMembership 2
 writer pkg/auth.Service.linkAct via tx pkg/identity.Store.PatchUser 1
 writer pkg/auth.Service.mintInvitation via ctx pkg/identity.Store.CreateInvitation 1
@@ -127,6 +129,7 @@ writer pkg/auth.Service.removeAccountAccess via tx pkg/identity.Store.WriteCrede
 writer pkg/auth.Service.removeReusedSSOLinks via rctx pkg/identity.Store.DeleteSessionOIDCLinks 1
 writer pkg/auth.Service.removeSessionLinks via tx pkg/identity.Store.DeleteSessionOIDCLinks 1
 writer pkg/auth.Service.removeSessionLinks via tx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.removeSessionLinks via tx pkg/identity.Store.WriteCredential 1
 writer pkg/auth.Service.reset via tx pkg/auth/mfa.Store.DeleteByUser 1
 writer pkg/auth.Service.reset via tx pkg/identity.Store.PatchUser 1
 writer pkg/auth.Service.savePolicyState via tx pkg/auth/mfa.PolicyStore.FencePolicy 1
@@ -422,3 +425,22 @@ writer pkg/server.Server.handleApproveAgoraDevice via net/http.Request.Context p
 writer pkg/server.Server.handleExchangeAgoraCode via net/http.Request.Context pkg/agora/devicetoken.Store.Create 1
 writer pkg/server.Server.handleExchangeAgoraCode via net/http.Request.Context pkg/agora/devicetoken.Store.Renew 1
 writer pkg/server.Server.handleExchangeAgoraCode via net/http.Request.Context pkg/agora/devicetoken.Store.TakeGrant 1
+
+# Provider trust records (ADR-191 §6): created off with the provider in the
+# act transaction, ensured off by a link's own transaction and by the
+# backfill's staged plan; a trust change fences its key and is appended by
+# the trust store's one writer. The idp-trust step's apply inserts the
+# missing records off under an acknowledged claim (unregistered until the
+# slice's last commit).
+writer pkg/auth.Service.CreateOrgProvider via tx pkg/auth/mfa.TrustStore.EnsureOff 1
+writer pkg/auth.Service.CreateOrgProvider via tx pkg/auth/orgsso.Store.Create 1
+writer pkg/auth.Service.EnsureTrustRecord via tx pkg/auth/mfa.TrustStore.EnsureOff 1
+writer pkg/auth.Service.observeRecord via tx pkg/auth/mfa.TrustStore.MaterializeBinding 1
+writer pkg/auth.accountPlan.resolvePrimaries via tx pkg/auth/mfa.TrustStore.EnsureOff 1
+writer pkg/auth/mfa.MemoryStore.CommitTrustChange via ctx pkg/auth/mfa.MemoryStore.FencePolicy 1
+writer pkg/auth/mfa.MongoStore.CommitTrustChange via ctx pkg/auth/mfa.MongoStore.FencePolicy 1
+writer pkg/auth/mfa.stageTrustWrite via ctx pkg/auth/mfa.TrustLog.CommitTrustChange 1
+writer pkg/migrate/steps/mfaidptrust.Step.Apply via ctx pkg/auth/mfa.MongoTrustStore.EnsureOff 1
+
+# Link evidence replacement serializes on the user without advancing its version.
+writer pkg/auth.Service.writeLinkEvidence via tx pkg/identity.Store.WriteCredential 1

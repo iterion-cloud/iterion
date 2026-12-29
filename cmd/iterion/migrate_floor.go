@@ -532,6 +532,36 @@ func stepUpArm(fleet migrate.FleetReader, period time.Duration) (migrationArm, f
 	}
 }
 
+// idpTrustArm observes mfa-idp-trust-armed as stepUpArm observes step-up:
+// the arm is its first apply claim, fixed once armed. It is not installed
+// until the step is registered, with every protection it arms, by the
+// slice's last commit; until then a pod reads the step unarmed.
+func idpTrustArm(fleet migrate.FleetReader, period time.Duration) (migrationArm, func() (time.Time, time.Time, bool)) {
+	s := newSealingArming(period)
+	arm := migrationArm{
+		stepID: epoch.IdPTrustStepID, capability: epoch.IdPTrustCapability,
+		state: s, fleet: fleet,
+		arm: func(_ context.Context, e migrate.Entry) error {
+			claim := e.FirstApplyAt()
+			if e.StepID != epoch.IdPTrustStepID || claim.IsZero() || e.Apply == nil {
+				return fmt.Errorf("incomplete idp-trust claim")
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if !s.claim.IsZero() && !claim.Equal(s.claim) {
+				return fmt.Errorf("idp-trust claim changed after arming")
+			}
+			s.claim = claim
+			return nil
+		},
+	}
+	return arm, func() (time.Time, time.Time, bool) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.claim, s.claim, !s.pending && s.missed < 3 && s.recentLocked()
+	}
+}
+
 // Install all MFA observers before any boot read. The single ticker polls
 // prerequisites first, with an independent committed-read lease per arm.
 func mfaObservers(svc *auth.Service, records migrationArm, period time.Duration, ledger migrate.ActivationObserver) []migrationArm {

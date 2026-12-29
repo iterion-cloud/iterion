@@ -104,8 +104,10 @@ func (p Policy) Restriction(a Account) string {
 	}
 	// The held predicate of the gate (evaluation.held): the mailbox stands
 	// beside the factors, so it never spares an enrolled account the reset.
+	// A first enrolment on the reset path is refused.
+	enrolled := a.Enrolled()
 	visited(len(a.Credentials))
-	if a.Enrolled() && !slices.ContainsFunc(a.Credentials, p.usableHeld) {
+	if enrolled && !slices.ContainsFunc(a.Credentials, p.usableHeld) || !enrolled && a.ResetPath() {
 		return "admin_reset"
 	}
 	return "enrol"

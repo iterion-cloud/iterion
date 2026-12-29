@@ -73,6 +73,9 @@ func (s *Service) factorAuthority(ctx context.Context, id Identity, act mfa.Act,
 		if err != nil {
 			return err
 		}
+		if act == "" && !r.Account.Enrolled() && r.Account.ResetPath() {
+			return ErrResetPathRequired
+		}
 		if len(r.Carried.Proofs) == 0 {
 			return ErrStepUp
 		}
@@ -339,7 +342,7 @@ func (s *Service) FinishTOTP(ctx context.Context, id Identity, pendingID, ticket
 			result := FactorResult{Downgraded: p.Downgraded(), Codes: p.Codes()}
 			if first {
 				prov := live.user.Provenance.Clone()
-				prov.Marked = false
+				prov.Marked, prov.FlagKept = false, nil
 				if live.verdict.Authority().Untainted() {
 					prov.Sticky = false
 				}
@@ -420,16 +423,21 @@ func (s *Service) RemoveFactor(ctx context.Context, id Identity, factorID, ua, i
 			if err != nil {
 				return FactorResult{}, err
 			}
-			after := live.account.AfterRemoval(c, live.verdict.Authority())
+			out := live.account.AfterProtectionLoss(mfa.ProtectionLoss{Taken: []string{c.ID}, Authority: live.verdict.Authority(), Cause: mfa.ProtectionFactorRemoval}, s.now())
 			prov := live.user.Provenance.Clone()
-			prov.Sticky = after.Sticky
-			if !after.Enrolled() && s.records.Armed() {
+			if !out.Account.Enrolled() && s.records.Armed() {
 				if marking == nil || live.user.Email != f.user.Email || live.user.PasswordHash != f.user.PasswordHash ||
 					!reflect.DeepEqual(live.user.Provenance, f.user.Provenance) {
 					return FactorResult{}, ErrCredentialConflict
 				}
-				prov.Marked = marking.Marked
+				if marking.Marked {
+					prov.Mark()
+					out = out.Marked()
+				}
 				prov.Password.Designated = marking.Password.Designated
+			}
+			if err = s.writeProtectionLoss(tx, id.UserID, live.account, prov, out); err != nil {
+				return FactorResult{}, err
 			}
 			u, err := s.store.PatchUser(tx, id.UserID, identity.UserPatch{Provenance: prov, IfProvenance: &live.user.Provenance})
 			if err != nil {
@@ -438,7 +446,7 @@ func (s *Service) RemoveFactor(ctx context.Context, id Identity, factorID, ua, i
 			if err = s.afterChange(tx, live.prior, mfa.ProvedRemoval); err != nil {
 				return FactorResult{}, err
 			}
-			if after.Enrolled() {
+			if out.Account.Enrolled() {
 				return FactorResult{}, nil
 			}
 			next, err := s.replaceSession(tx, id, u, live.verdict.Assurance(), mfa.Proof{}, false, ua, ip)

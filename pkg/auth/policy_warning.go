@@ -54,7 +54,7 @@ func (s *Service) risk(tx context.Context, u identity.User, st policyState, w mf
 		}
 		clone := st.current.Clone()
 		policy, info := st.snapshot.ResolveFor(&clone, st.facts, scope, "", st.now, st.armedAt)
-		req := mfa.Request{AccountID: u.ID, Root: row.ID, Use: mfa.Check, Scope: scope, PAT: true, Account: st.facts.Account, Policy: policy, Now: st.now, Carried: s.patProof(row, u.ID, row.ID), RecordsArmed: s.RecordsArmed()}
+		req := mfa.Request{AccountID: u.ID, Root: row.ID, Use: mfa.Check, Scope: scope, PAT: true, Account: st.facts.Account, Policy: policy, Now: st.now, Carried: s.patProof(row, u.ID, row.ID), RecordsArmed: s.RecordsArmed(), StepUpArmed: st.facts.StepUpArmed}
 		if mfa.Evaluate(req).Outcome != mfa.Full {
 			continue
 		}

@@ -7,7 +7,6 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
-	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // BeginStepUpLink can name only the exact existing link chosen by the
@@ -20,7 +19,7 @@ func (s *Service) BeginStepUpLink(ctx context.Context, id Identity, ticket, fact
 	if err != nil {
 		return oidc.LinkAnswer{}, err
 	}
-	c, err := s.offeredLink(ctx, id, b, choice)
+	c, _, err := s.offeredLink(ctx, id, b, choice)
 	if err != nil {
 		return oidc.LinkAnswer{}, err
 	}
@@ -28,19 +27,19 @@ func (s *Service) BeginStepUpLink(ctx context.Context, id Identity, ticket, fact
 		StartedAt: s.now().UTC().Truncate(time.Millisecond), MaximumAge: b.Step.MaximumAge}, nil
 }
 
-func (s *Service) offeredLink(ctx context.Context, actor Identity, b mfa.Binding, choice mfa.Choice) (mfa.Credential, error) {
+func (s *Service) offeredLink(ctx context.Context, actor Identity, b mfa.Binding, choice mfa.Choice) (mfa.Credential, mfa.IdPTrust, error) {
 	_, req, err := s.stepSnapshot(ctx, actor, b)
 	if err != nil {
-		return mfa.Credential{}, err
+		return mfa.Credential{}, mfa.IdPTrust{}, err
 	}
 	// The ticket still accepts this link as the commit will judge it.
 	ids, _ := s.records.factors.Answerable(b, req)
 	c, err := findCredential(req.Account, choice.ID)
 	if err != nil || c.Method != mfa.KindLink || c.Provider == "" || c.Unusable || c.Version != choice.Version ||
 		!slices.Contains(ids, choice.ID) {
-		return mfa.Credential{}, mfa.ErrExpiredChallenge
+		return mfa.Credential{}, mfa.IdPTrust{}, mfa.ErrExpiredChallenge
 	}
-	return c, nil
+	return c, req.Account.IdPTrust[c.ID], nil
 }
 
 // A desktop flow returns to the loopback client. Its browser need not
@@ -65,7 +64,7 @@ func (s *Service) CheckStepUpLink(ctx context.Context, pending oidc.LinkAnswer, 
 	if browser != nil {
 		actor = *browser
 	}
-	c, err := s.offeredLink(ctx, actor, b, choice)
+	c, _, err := s.offeredLink(ctx, actor, b, choice)
 	if err != nil {
 		return err
 	}
@@ -75,36 +74,19 @@ func (s *Service) CheckStepUpLink(ctx context.Context, pending oidc.LinkAnswer, 
 	return nil
 }
 
-// Both opening and step-up answers retain the connector's verified time.
-// The challenge separately checks the use and any required freshness.
-func verifiedLinkProof(c mfa.Credential, ext oidc.ExternalUser, now time.Time) (mfa.Proof, error) {
-	if ext.Subject == "" || c.Method != mfa.KindLink || c.Provider != ext.Provider || c.ID != identity.LinkCredentialID(ext.Provider, ext.Subject) {
-		return mfa.Proof{}, mfa.ErrBadCode
-	}
-	if ext.AuthTime.IsZero() {
-		return c.Proof(now.UTC().Truncate(time.Millisecond)), nil
-	}
-	if ext.AuthTime.After(now) {
-		return mfa.Proof{}, mfa.ErrBadCode
-	}
-	proof := c.Proof(ext.AuthTime.UTC().Truncate(time.Millisecond))
-	proof.AssertedTime = true
-	return proof, nil
-}
-
 func (s *Service) FinishStepUpLink(ctx context.Context, actor Identity, pending oidc.LinkAnswer, ext oidc.ExternalUser, ua, ip string) (LoginResult, error) {
 	if s.records == nil || actor.ExpiresAt.IsZero() || pending.Provider == "" || pending.Provider != ext.Provider {
 		return LoginResult{}, mfa.ErrExpiredChallenge
 	}
 	p, err := s.records.factors.PrepareStepLink(ctx, pending.Challenge, pending.Factor, pending.StartedAt, func(b mfa.Binding, choice mfa.Choice) (mfa.Proof, error) {
-		c, err := s.offeredLink(ctx, actor, b, choice)
+		c, trust, err := s.offeredLink(ctx, actor, b, choice)
 		if err != nil {
 			return mfa.Proof{}, err
 		}
 		if b.Step.MaximumAge != pending.MaximumAge {
 			return mfa.Proof{}, mfa.ErrExpiredChallenge
 		}
-		return verifiedLinkProof(c, ext, s.now())
+		return s.linkProof(c, trust, ext, s.now())
 	})
 	if err != nil {
 		return LoginResult{}, err
@@ -117,11 +99,11 @@ func (s *Service) deferStepUpLink(ctx context.Context, pending oidc.LinkAnswer, 
 	if err != nil {
 		return DesktopLogin{}, err
 	}
-	c, err := s.offeredLink(ctx, stepStarter(b), b, choice)
+	c, trust, err := s.offeredLink(ctx, stepStarter(b), b, choice)
 	if err != nil {
 		return DesktopLogin{}, err
 	}
-	proof, err := verifiedLinkProof(c, ext, s.now())
+	proof, err := s.linkProof(c, trust, ext, s.now())
 	if err != nil || pending.StartedAt.After(s.now()) || pending.MaximumAge != b.Step.MaximumAge ||
 		pending.MaximumAge > 0 && (!proof.AssertedTime || proof.At.Before(pending.StartedAt.Add(-pending.MaximumAge))) {
 		return DesktopLogin{}, mfa.ErrBadCode
@@ -136,7 +118,7 @@ func (s *Service) redeemStepUpLink(ctx context.Context, d DesktopLogin, ua, ip s
 		if b.UserID != d.UserID || b.Step.TeamID != d.PreferredTeamID || d.Root.ID != b.Root || d.Root.Generation != b.Generation {
 			return mfa.Proof{}, mfa.ErrExpiredChallenge
 		}
-		c, err := s.offeredLink(ctx, stepStarter(b), b, choice)
+		c, _, err := s.offeredLink(ctx, stepStarter(b), b, choice)
 		if err != nil {
 			return mfa.Proof{}, err
 		}

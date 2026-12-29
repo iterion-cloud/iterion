@@ -70,7 +70,7 @@ func TestExchangeCodeProviderClockAheadStillSignsIn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			offset := tc.offset
 			ts := signInProvider(t, &offset, nil)
-			c := NewGenericConnectorWithSlug("oidc-org-x", ts.URL, "client", "secret", "Acme", nil, ts.Client(), false)
+			c := NewGenericConnectorWithSlug("oidc-org-x", ts.URL, "client", "secret", "Acme", nil, ts.Client(), false, NoDiscoveryObserver)
 			ext, err := c.ExchangeCode(context.Background(), "code", "https://app/cb", "verifier")
 			if err != nil {
 				t.Fatalf("exchange failed: %v", err)
@@ -94,7 +94,7 @@ func TestExchangeCodeMalformedAuthTimeRefused(t *testing.T) {
 		t.Run(raw, func(t *testing.T) {
 			var zero time.Duration
 			ts := signInProvider(t, &zero, func(time.Time) json.RawMessage { return json.RawMessage(raw) })
-			c := NewGenericConnectorWithSlug("oidc-org-x", ts.URL, "client", "secret", "Acme", nil, ts.Client(), false)
+			c := NewGenericConnectorWithSlug("oidc-org-x", ts.URL, "client", "secret", "Acme", nil, ts.Client(), false, NoDiscoveryObserver)
 			if _, err := c.ExchangeCode(context.Background(), "code", "https://app/cb", "verifier"); err == nil || !strings.Contains(err.Error(), "authentication time") {
 				t.Fatalf("malformed auth_time %s accepted: %v", raw, err)
 			}

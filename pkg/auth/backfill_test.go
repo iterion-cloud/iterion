@@ -45,7 +45,11 @@ func newRecordsFixture(t *testing.T, ids ...string) *recordFixture {
 	f.slug = (orgsso.OrgSSOProvider{ID: "p"}).OIDCSlug()
 	f.anchor = mfa.ProviderAnchor("X", f.slug)
 	f.history = &MemoryEvidence{Catalog: []ProviderFact{{ID: "p", TeamID: "T", Kind: orgsso.KindOIDC, DefaultRole: identity.RoleAdmin}}}
-	f.b = Backfill{Evidence: f.history, Sessions: f.sessions, Now: func() time.Time { return f.now }}
+	factors := mfa.NewMemoryStore()
+	f.b = Backfill{Evidence: f.history, Sessions: f.sessions, Hints: factors.LinkEvidence, Now: func() time.Time { return f.now },
+		Held: func(ctx context.Context, id string, _ func(time.Time, []string) bool) ([]mfa.Credential, error) {
+			return mfa.HeldCredentials(ctx, factors, id)
+		}}
 	for _, id := range ids {
 		_, err := f.store.CreateUser(t.Context(), identity.User{ID: id, Email: id + "@example.org", CreatedAt: f.now.Add(-time.Hour), Status: identity.UserStatusActive})
 		checkRecord(t, err)
@@ -306,7 +310,7 @@ func lineageWitnesses(t *testing.T) {
 			checkRecord(t, f.store.DeleteOIDCLink(t.Context(), f.slug, "a"))
 			f.history.Catalog = nil
 			if !history {
-				f.history.off = nil
+				loseTrustHistory(f.history)
 			}
 			u, a := f.load(t, "a")
 			if a.Sticky == history || len(u.Provenance.Removed) != 1 {
@@ -370,7 +374,7 @@ func TestBackfillAtomic(t *testing.T) {
 	checkRecord(t, err)
 	link, err := f.store.GetOIDCLink(t.Context(), f.slug, "a")
 	checkRecord(t, err)
-	if u.Provenance != nil || link.Provenance != nil || f.history.off != nil {
+	if u.Provenance != nil || link.Provenance != nil || trustRecord(t, f.history, f.anchor).Exists() {
 		t.Fatal("partial migration published")
 	}
 }
