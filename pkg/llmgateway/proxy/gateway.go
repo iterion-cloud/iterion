@@ -131,8 +131,9 @@ func (g *Gateway) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// It also bounds what the server still reads of a request refused before
 		// its end: a client without a key would keep its connection that way.
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(g.readWithin))
-		mux.ServeHTTP(w, r)
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Now().Add(g.readWithin))
+		mux.ServeHTTP(&patientWriter{ResponseWriter: w, rc: rc}, r)
 	})
 }
 
@@ -473,7 +474,6 @@ func (g *Gateway) send(w http.ResponseWriter, p *plan, a ledger.Attempt) {
 	var connected atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }})
 
-	w = &patientWriter{ResponseWriter: w, rc: http.NewResponseController(w)}
 	start := time.Now()
 	resp, err := g.opt.Transport.RoundTrip(p.http.WithContext(ctx))
 	p.payload.answered()

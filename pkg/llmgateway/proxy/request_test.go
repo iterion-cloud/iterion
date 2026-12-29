@@ -546,7 +546,7 @@ func BenchmarkParseRequest(b *testing.B) {
 
 // Some runtimes write a number without its exponent, whatever its size.
 func TestTheBoundCoversANumberWrittenInFull(t *testing.T) {
-	for _, n := range []string{"1e308", "-1.7976931348623157e+308", "5e-324", "2.2250738585072014E-308", "1e21", "0e999999", "12.5e3"} {
+	for _, n := range []string{"1e308", "-1.7976931348623157e+308", "5e-324", "2.2250738585072014E-308", "1e21", "12.5e3"} {
 		v, err := strconv.ParseFloat(n, 64)
 		if err != nil {
 			t.Fatal(err)
@@ -555,5 +555,18 @@ func TestTheBoundCoversANumberWrittenInFull(t *testing.T) {
 		if got := len(n) + rewriteGrowth([]byte(n)); got < full {
 			t.Errorf("%s: %d bytes counted, written in full it takes %d", n, got, full)
 		}
+	}
+}
+
+// A runtime that keeps decimals writes every zero of a number a float64 rounds
+// to nothing.
+func TestTheBoundCoversANumberTooSmallForAFloat(t *testing.T) {
+	const n = "1e-1000"
+	if got, full := len(n)+rewriteGrowth([]byte(n)), 1000+len("0."); got < full {
+		t.Errorf("%s: %d bytes counted, written in full it takes %d", n, got, full)
+	}
+	huge := strings.Repeat("0e99999999999999999999,", 1000)
+	if got := rewriteGrowth([]byte(huge)); got < 0 {
+		t.Errorf("the count of huge exponents overflows: %d", got)
 	}
 }

@@ -59,9 +59,8 @@ const (
 	// maxNumber is the longest a decimal number becomes when it is written
 	// again: -2.2250738585072014e-308.
 	maxNumber = 24
-	// maxExponent is past any exponent of a float64 that is not zero, digits
-	// before or after the point included.
-	maxExponent = 400
+	// maxExponent is past any window, and keeps a sum of them inside an int.
+	maxExponent = 1e9
 	// markGrowth is what a template can add around one bracket, comma or colon
 	// of a JSON value it writes again: a line break and a run of spaces.
 	markGrowth = 2
@@ -738,8 +737,6 @@ func writtenInFull(number []byte) int {
 	if e < 0 {
 		return len(number)
 	}
-	// An exponent past maxExponent belongs to zero: the scanner refuses what
-	// leaves a float64.
 	exponent, err := strconv.Atoi(strings.TrimLeft(string(number[e+1:]), "+-"))
 	if err != nil || exponent > maxExponent {
 		exponent = maxExponent

@@ -968,3 +968,34 @@ func TestEuroString(t *testing.T) {
 		}
 	}
 }
+
+// deadlines is a client whose connection records the deadlines it is given.
+type deadlines struct {
+	*httptest.ResponseRecorder
+	write   time.Time
+	written bool
+	late    bool
+}
+
+func (d *deadlines) SetReadDeadline(time.Time) error     { return nil }
+func (d *deadlines) SetWriteDeadline(at time.Time) error { d.write = at; return nil }
+func (d *deadlines) Write(b []byte) (int, error) {
+	d.written = true
+	d.late = d.late || time.Until(d.write) <= 0
+	return d.ResponseRecorder.Write(b)
+}
+
+func TestEveryAnswerHasAWriteDeadline(t *testing.T) {
+	r := newRig(t, nil)
+	r.fake.Script(fakeprovider.Text("x"))
+	for _, q := range []*http.Request{
+		r.request("GET", "/v1/models", ""), r.request("GET", "/v1/usage", ""), r.request("GET", "/healthz", ""),
+		r.request("GET", "/nowhere", ""), r.request("POST", "/v1/chat/completions", "{"), r.request("POST", "/v1/chat/completions", body("")),
+	} {
+		w := &deadlines{ResponseRecorder: httptest.NewRecorder()}
+		r.g.Handler().ServeHTTP(w, q)
+		if !w.written || w.late {
+			t.Errorf("%s %s: written %v, without a deadline %v", q.Method, q.URL.Path, w.written, w.late)
+		}
+	}
+}

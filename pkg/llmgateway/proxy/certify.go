@@ -126,9 +126,9 @@ func growths() []growth {
 	tools := func(all ...any) jsonObject { return jsonObject{"tools": all} }
 	const empty = `{"type":"object","properties":{}}`
 	call := func(id, name string, arguments jsonObject) any {
-		text, _ := json.Marshal(arguments) // strings always marshal
+		text, _ := asAClientWrites(arguments) // strings always marshal
 		return jsonObject{"role": "assistant", "content": nil, "tool_calls": []any{jsonObject{
-			"id": id, "type": "function", "function": jsonObject{"name": name, "arguments": string(text)}}}}
+			"id": id, "type": "function", "function": jsonObject{"name": name, "arguments": strings.TrimSpace(string(text))}}}}
 	}
 	result := func(id string) any { return jsonObject{"role": "tool", "tool_call_id": id, "content": "a"} }
 	schema := func(name string, most int, properties func(n int) string) growth {
@@ -228,6 +228,9 @@ func words(n int) string {
 
 // countsImages proves an image is billed among the input tokens, which the
 // window bounds: the same call reports more of them with an image than without.
+// That the window is held is proved with text alone; a provider that counts the
+// tokens of images and does not refuse them past its window is stopped at its
+// first overrun.
 func (c certifier) countsImages(ctx context.Context) error {
 	var picture bytes.Buffer
 	if err := png.Encode(&picture, image.NewGray(image.Rect(0, 0, 256, 256))); err != nil {
@@ -249,17 +252,23 @@ func (c certifier) countsImages(ctx context.Context) error {
 	return nil
 }
 
+// asAClientWrites is v in JSON without the escapes Go adds to some marks: they
+// would count more bytes than the marks have, and hide what a template adds.
+func asAClientWrites(v any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	err := enc.Encode(v)
+	return b.Bytes(), err
+}
+
 // bound reads body as a client's, and bounds it.
 func (c certifier) bound(body jsonObject) (*Request, Bound, error) {
-	// The bytes a client would send: a character is not escaped for it, which
-	// would count more bytes than it has.
-	var raw bytes.Buffer
-	enc := json.NewEncoder(&raw)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(body); err != nil {
+	raw, err := asAClientWrites(body)
+	if err != nil {
 		return nil, Bound{}, err
 	}
-	req, prob := ParseRequest(raw.Bytes())
+	req, prob := ParseRequest(raw)
 	if prob != nil {
 		return nil, Bound{}, prob
 	}
