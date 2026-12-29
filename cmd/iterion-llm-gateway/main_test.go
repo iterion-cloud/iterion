@@ -244,3 +244,20 @@ func TestTheProgramServesAndLeavesWithoutCuttingAStream(t *testing.T) {
 		t.Errorf("the budget after the stop: %+v", h)
 	}
 }
+
+// The driver quotes what it cannot read, and the address of a database holds a
+// password.
+func TestAnUnreadableAddressIsNotRepeated(t *testing.T) {
+	for _, uri := range []string{
+		"mongodb://user:abc123@db/?authMechanismProperties=AWS_SESSION_TOKEN%3Aabc123%ZZ",
+		"mongodb://user:abc123%ZZ@db/", "mongo://user:abc123@db", "abc123",
+	} {
+		m := map[string]string{
+			"ITERION_LLM_GATEWAY_MONGO_URI": uri, "ITERION_LLM_GATEWAY_SECRETS_KEY": randomKey(), "ITERION_LLM_GATEWAY_TIMEZONE": "UTC",
+		}
+		err := run(t.Context(), env(m), iterlog.Nop(), 0, nil)
+		if err == nil || strings.Contains(err.Error(), "abc123") || !strings.Contains(err.Error(), "ITERION_LLM_GATEWAY_MONGO_URI") {
+			t.Errorf("error %v, want one that names the variable and not its value", err)
+		}
+	}
+}

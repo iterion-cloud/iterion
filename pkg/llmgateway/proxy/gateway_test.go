@@ -416,6 +416,8 @@ func TestWhatEachOutcomeCounts(t *testing.T) {
 		{"a refusal cut before it can be read", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"Usage":{"prompt_tokens":10,`}, 400, "request_refused", "held"},
 		{"a refusal cut in a list", nil, "", fakeprovider.Reply{Status: 400, Raw: `[{"usage":{"prompt_tokens":10,`}, 400, "request_refused", "held"},
 		{"a refusal in a list", nil, "", fakeprovider.Reply{Status: 400, Raw: `[{"error":{"message":"no"},"usage":{"prompt_tokens":10,"completion_tokens":1}}]`}, 400, "request_refused", "held"},
+		{"a refusal whose bill is inside its error", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"no","Usage":{"prompt_tokens":50,"completion_tokens":10}}}`}, 400, "request_refused", "held"},
+		{"a refusal that speaks of usage", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"the \"usage\" field is not supported"}}`}, 400, "request_refused", "nothing"},
 		{"a refusal in a page", nil, "", fakeprovider.Reply{Status: 400, Raw: `<html>bad request</html>`}, 400, "request_refused", "nothing"},
 		{"a refusal that says it is free", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"no"},"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`}, 400, "request_refused", "nothing"},
 		{"a rate limit", nil, "", fakeprovider.TooManyRequests(3 * time.Second), 429, "rate_limit_exceeded", "nothing"},

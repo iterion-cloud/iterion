@@ -55,8 +55,8 @@ func run(ctx context.Context, getenv func(string) string, log *iterlog.Logger, n
 	var dbs [2]*mongo.Database
 	for i := range dbs {
 		client, err := mongo.Connect(options.Client().ApplyURI(c.mongoURI).SetAppName("iterion-llm-gateway"))
-		if err != nil {
-			return fmt.Errorf("connect to MongoDB: %w", err)
+		if err != nil { // the driver quotes the address, which holds a password
+			return errors.New("configuration: ITERION_LLM_GATEWAY_MONGO_URI is not an address the MongoDB driver can read")
 		}
 		defer func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

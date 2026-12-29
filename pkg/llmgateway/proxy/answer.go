@@ -431,28 +431,25 @@ func reportedUsage(body []byte) *catalog.Usage {
 	return u
 }
 
-// unclearUsage is whether body names a usage nobody can read, one that was cut
-// included. All zeros is an account: nothing was used.
+// unclearUsage is whether body, whose account nobody could read, may hold one:
+// it names a usage somewhere, or it is JSON that was cut or is no object. All
+// zeros where the account belongs is one: nothing was used. A page, a sentence
+// or a whole object that names no usage holds none.
 func unclearUsage(body []byte) bool {
 	var v answerChunk
 	if json.Unmarshal(body, &v) != nil {
-		// JSON that was cut, or that is no object, could hold a bill. A page or
-		// a sentence does not.
 		text := bytes.TrimSpace(body)
 		return len(text) > 0 && (text[0] == '{' || text[0] == '[')
 	}
-	if absentAnswerValue(v.Usage) {
-		return false
-	}
-	if u, _ := readAnswerUsage(v.Usage); u != nil {
-		return false
-	}
 	var n struct {
-		Input  int `json:"prompt_tokens"`
-		Output int `json:"completion_tokens"`
-		Total  int `json:"total_tokens"`
+		Input  *int `json:"prompt_tokens"`
+		Output *int `json:"completion_tokens"`
+		Total  int  `json:"total_tokens"`
 	}
-	return json.Unmarshal(v.Usage, &n) != nil || n.Input != 0 || n.Output != 0 || n.Total != 0
+	if json.Unmarshal(v.Usage, &n) == nil && n.Input != nil && n.Output != nil && *n.Input == 0 && *n.Output == 0 && n.Total == 0 {
+		return false
+	}
+	return bytes.Contains(bytes.ToLower(body), []byte(`"usage"`))
 }
 
 // CopyWhole forwards a completion sent in one piece, limit bytes at most.

@@ -59,6 +59,7 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 			return 100 + len(body)/4 + 60*strings.Count(body, `"role"`)
 		}, says: "messages"},
 		{name: "a generous allowance", target: generous},
+		{name: "a window no request can fill", target: func(t *catalog.Target) { t.Window = catalog.MaxCount }, says: "cannot be proved"},
 		{name: "a small output", target: func(t *catalog.Target) { t.MaxOutput = 8 }},
 		{name: "a price nobody wrote", target: func(t *catalog.Target) { t.Prices.Output = nil }, says: "a price is unknown"},
 		{name: "a wrong key", server: func(o *fakeprovider.Options) { o.Key = "another" }, says: "provider_misconfigured"},

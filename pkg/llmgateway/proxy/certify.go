@@ -31,6 +31,9 @@ func Certify(ctx context.Context, transport http.RoundTripper, sealer seal.Seale
 	if _, ok := t.Prices.Rates(); !ok {
 		return t, errors.New("proxy: certify: a price is unknown")
 	}
+	if t.Window > maxProvedWindow {
+		return t, fmt.Errorf("proxy: certify %s at %s: a window of %d tokens cannot be proved: no request passes it (%d at most)", t.Upstream, p.ID, t.Window, maxProvedWindow)
+	}
 	c := certifier{transport: transport, sealer: sealer, p: p, t: t}
 	var errs []error
 	check := func(name string, err error) {
@@ -48,8 +51,7 @@ func Certify(ctx context.Context, transport http.RoundTripper, sealer seal.Seale
 		_, _, err := c.ask(ctx, q.body)
 		check(q.name, err)
 	}
-	// Eight bytes a token is more than any text of words needs.
-	check("a call past the window", c.refuses(ctx, asking(says(words(8*t.Window)))))
+	check("a call past the window", c.refuses(ctx, asking(says(words(bytesPerToken*t.Window)))))
 	if t.Images == catalog.ImagesInWindow {
 		check("an image", c.countsImages(ctx))
 	}
@@ -59,6 +61,14 @@ func Certify(ctx context.Context, transport http.RoundTripper, sealer seal.Seale
 	t.Certified = t.Digest(p.BaseURL)
 	return t, nil
 }
+
+const (
+	// bytesPerToken is more than any text of words needs.
+	bytesPerToken = 8
+	// maxProvedWindow is the largest window a request of the default MaxBody
+	// can pass.
+	maxProvedWindow = 32 << 20 / bytesPerToken
+)
 
 type certifier struct {
 	transport http.RoundTripper
