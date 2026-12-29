@@ -274,12 +274,14 @@ func (e *RuntimeError) messageQuotesCause(cause string) bool {
 
 // causeBeyondQuote is cause, the text of e.Cause, without the text of the
 // error the message quotes (Quotes): the words the cause adds to what the
-// message already prints, joined where the quote stood. ok is false — the
-// cause is printed whole — unless e.Cause's chain carries Quotes, the message
-// prints Quotes' text (printsQuote), and the cause prints that text as a
-// quote (quoteIndex): a cause that holds the quoted words by coincidence,
-// inside other words or without wrapping the quoted error, keeps them, and so
-// does a cause whose quoted words the message holds only inside its own.
+// message already prints, joined where the quote stood — a tail the quote's
+// line ends carries no trailing break, and one it opens, after empty lines
+// at most, no leading break. ok is false — the cause is printed whole —
+// unless e.Cause's chain carries Quotes, the message prints Quotes' text
+// (printsQuote), and the cause prints that text as a quote (quoteIndex): a
+// cause that holds the quoted words by coincidence, inside other words or
+// without wrapping the quoted error, keeps them, and so does a cause whose
+// quoted words the message holds only inside its own.
 func (e *RuntimeError) causeBeyondQuote(cause string) (rest string, ok bool) {
 	if e.Quotes == nil || !errors.Is(e.Cause, e.Quotes) {
 		return "", false
@@ -293,27 +295,36 @@ func (e *RuntimeError) causeBeyondQuote(cause string) (rest string, ok bool) {
 		return "", false
 	}
 	before, after := cause[:start], cause[start+len(quoted):]
-	before, cut := strings.CutSuffix(before, ": ")
-	if cut && before != "" {
-		return before + after, true
+	introduced := false
+	if b, cut := strings.CutSuffix(before, ": "); cut {
+		before, introduced = b, b != ""
 	}
-	// The quote opened the cause or one of its lines (errors.Join's
-	// separator): what follows it stands on its own, on that line.
-	if a, cut := strings.CutPrefix(after, ": "); cut {
-		after = a
-	} else {
-		after = strings.TrimPrefix(strings.TrimPrefix(after, "\n"), " ")
+	if !introduced {
+		// The quote opened the cause or one of its lines (errors.Join's
+		// separator): what follows it stands on its own, on that line.
+		if a, cut := strings.CutPrefix(after, ": "); cut {
+			after = a
+		} else {
+			after = strings.TrimPrefix(strings.TrimPrefix(after, "\n"), " ")
+		}
 	}
+	// When the quote ends the cause, its line loses its break; when only
+	// empty lines precede the quote, the breaks that lead what follows it go
+	// too, and the space after them as in the branch above.
 	if after == "" {
-		before = strings.TrimSuffix(before, "\n")
+		before = strings.TrimRight(before, "\n")
+	}
+	if strings.Trim(before, "\n") == "" {
+		before, after = "", strings.TrimPrefix(strings.TrimLeft(after, "\n"), " ")
 	}
 	return before + after, true
 }
 
-// printsQuote reports whether text prints quoted with no letter or digit
-// glued to it: a quote whose first or last rune is a letter or a digit is not
-// printed where text holds it only inside a longer word (`exit 1` in
-// `exit 10`); a bracket, a space or a colon around it is a boundary.
+// printsQuote reports whether text prints quoted with no word rune glued to
+// it: a quote whose first or last rune is a word rune is not printed where
+// text holds it only inside a longer word (`exit 1` in `exit 10`, in
+// `exit 1.5`, in `exit 1_000`, `boom` in `boom-box`); a bracket, a space or a
+// colon around it is a boundary.
 func printsQuote(text, quoted string) bool {
 	for from := 0; ; {
 		i := strings.Index(text[from:], quoted)
@@ -335,8 +346,15 @@ func printsQuote(text, quoted string) bool {
 	}
 }
 
-// isWordRune reports whether r is a letter or a digit.
-func isWordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+// isWordRune reports whether r is a rune a word is made of: a letter, a
+// digit, a dot, an underscore, a hyphen or a combining mark — `exit 1.5`,
+// `exit 1_000`, `boom-box` and `boom` under a combining accent are each one
+// word, and the quote they hold is not printed. A sentence's closing dot
+// glued to a quote (`failed: boom.`) is read the same way: the cause is
+// printed again, never lost.
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '.' || r == '_' || r == '-' || unicode.Is(unicode.Mn, r)
+}
 
 // quotesErrorText reports whether text prints cause as a quote (quoteIndex).
 func quotesErrorText(text, cause string) bool {
