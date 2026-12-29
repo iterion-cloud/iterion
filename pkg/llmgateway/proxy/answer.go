@@ -460,16 +460,17 @@ func (r refusal) free(failuresUnbilled bool) bool {
 
 // unclearUsage is whether body, whose account nobody could read, may hold one:
 // it names a usage somewhere, it is JSON that is no object or was cut, or it is
-// a text with an object inside, such as a stream. All zeros where the account
-// belongs says nothing was used, unless another usage is named elsewhere. A
-// page, a sentence or a whole object that names no usage holds none.
+// a text with an object inside, such as a stream or a page. All zeros where the
+// account belongs says nothing was used, unless another usage is named
+// elsewhere. A text without an object, or a whole object that names no usage,
+// holds none.
 func unclearUsage(body []byte) bool {
 	text := bytes.TrimSpace(body)
 	if len(text) == 0 {
 		return false
 	}
 	if text[0] != '{' {
-		return json.Valid(text) || text[0] != '<' && bytes.IndexByte(text, '{') >= 0
+		return json.Valid(text) || bytes.IndexByte(text, '{') >= 0
 	}
 	var v answerChunk
 	if json.Unmarshal(body, &v) != nil {

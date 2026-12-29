@@ -120,7 +120,9 @@ commercial edition holding back what is needed, and it stays simple to use.
    effort and one call past its window, and compares the reported usage with the
    hold. Each hostile text goes in two sizes: what the second uses more must stay
    within what is held more, since a fixed allowance would hide a tokenizer that
-   takes some characters apart. The budget
+   takes some characters apart. It goes in each place where a client writes a
+   text, since a template may write each in its own way; the gateway takes only
+   names and ids that no template escapes. The budget
    guarantee is as good as that certification and those prices: a tariff the
    provider raises without the administrator following is outside it. Usage
    above a hold, or above the bound in tokens, is settled as reported, raises an

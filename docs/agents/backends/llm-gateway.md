@@ -32,7 +32,9 @@ and its place in the chart do not yet: only code writes the catalog.
   `image_url is only supported by certain models`), and `answer_test.go` checks
   them against claw's own client.
 - **A bound is proved by growth, not by size.** A probe of one size passes on the
-  target's allowance; `growths` sends two and compares what each adds.
+  target's allowance; `growths` sends two and compares what each adds. A new
+  field that takes a text is one more of its `places`; a name or an id is a
+  `label`, which no template escapes.
 - **Only what was certified is served.** Certify sends every effort a target
   declares, and an image when it takes them; an effort it does not declare is
   refused.

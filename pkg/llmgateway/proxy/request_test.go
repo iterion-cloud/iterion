@@ -171,6 +171,13 @@ func TestParseRequestRefuses(t *testing.T) {
 		{"text part with an image", part(`{"type":"text","text":"a","image_url":{"url":"u"}}`), "unsupported_parameter", "messages[0].content[0].image_url"},
 		{"cache write", part(`{"type":"text","text":"a","cache_control":{"type":"ephemeral"}}`), "unsupported_parameter", "messages[0].content[0].cache_control"},
 		{"string part", part(`"a"`), "invalid_value", "messages[0].content[0]"},
+		{"name of a message", withMessage(`{"role":"user","name":"<","content":"a"}`), "invalid_value", "messages[0].name"},
+		{"name of a tool", chat(`,"tools":[{"type":"function","function":{"name":"\u00e9"}}]`), "invalid_value", "tools[0].function.name"},
+		{"name of the chosen tool", chat(`,"tool_choice":{"type":"function","function":{"name":"a b"}}`), "invalid_value", "tool_choice.function.name"},
+		{"name of a called tool", withMessage(`{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"&","arguments":"{}"}}]}`), "invalid_value", "messages[0].tool_calls[0].function.name"},
+		{"name of an output schema", chat(`,"response_format":{"type":"json_schema","json_schema":{"name":"\\"}}`), "invalid_value", "response_format.json_schema.name"},
+		{"id of a call", withMessage(`{"role":"assistant","tool_calls":[{"id":"'","type":"function","function":{"name":"f","arguments":"{}"}}]}`), "invalid_value", "messages[0].tool_calls[0].id"},
+		{"id of a result", withMessage(`{"role":"tool","tool_call_id":"\n","content":"a"}`), "invalid_value", "messages[0].tool_call_id"},
 		{"arguments object", withMessage(`{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":{}}}]}`), "invalid_value", "messages[0].tool_calls[0].function.arguments"},
 	} {
 		_, p := ParseRequest([]byte(c.body))

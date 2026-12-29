@@ -326,8 +326,8 @@ func toolCall(r *Request, raw []byte) *Problem {
 }
 
 func (r *Request) calledName(raw []byte) *Problem {
-	r.longestCall = max(r.longestCall, normalizedLen(raw))
-	return text(r, raw)
+	r.longestCall = max(r.longestCall, len(raw))
+	return label(r, raw)
 }
 
 // arguments are a string that holds JSON, which a template may parse and write
@@ -369,12 +369,12 @@ var (
 	streamOptionFields = map[string]check{"include_usage": (*Request).includeUsage}
 
 	plainMessage = map[string]check{
-		"role": text, "name": nullable(text), "content": nullable(content),
+		"role": text, "name": nullable(label), "content": nullable(content),
 	}
 	messageFields = map[string]map[string]check{
 		"system": plainMessage, "developer": plainMessage, "user": plainMessage,
 		"assistant": {
-			"role": text, "name": nullable(text), "content": nullable(content),
+			"role": text, "name": nullable(label), "content": nullable(content),
 			"tool_calls":        nullable(arrayOf(toolCall)),
 			"reasoning_content": nullable(text),
 			"reasoning":         nullable(text), // the name vLLM gives it now
@@ -384,8 +384,8 @@ var (
 			"function_call":     nullOnly,
 		},
 		"tool": {
-			"role": text, "name": nullable(text), "content": nullable(content),
-			"tool_call_id": text,
+			"role": text, "name": nullable(label), "content": nullable(content),
+			"tool_call_id": label,
 		},
 	}
 
@@ -396,24 +396,38 @@ var (
 
 	functionType   = oneOf("function")
 	toolCallFields = map[string]check{
-		"id": text, "type": functionType, "function": objectOf(calledFields, "name", "arguments"),
+		"id": label, "type": functionType, "function": objectOf(calledFields, "name", "arguments"),
 		"index": integer, // left by a client that assembled a stream
 	}
 	calledFields = map[string]check{"name": (*Request).calledName, "arguments": (*Request).arguments}
 
 	toolFields       = map[string]check{"type": functionType, "function": objectOf(functionFields, "name")}
-	functionFields   = map[string]check{"name": text, "description": nullable(text), "parameters": nullable(object), "strict": nullable(boolean)}
+	functionFields   = map[string]check{"name": label, "description": nullable(text), "parameters": nullable(object), "strict": nullable(boolean)}
 	toolChoiceFields = map[string]check{"type": functionType, "function": objectOf(chosenFields, "name")}
-	chosenFields     = map[string]check{"name": text}
+	chosenFields     = map[string]check{"name": label}
 
 	responseFormatFields = map[string]check{
 		"type":        oneOf("text", "json_object", "json_schema"),
 		"json_schema": nullable(objectOf(schemaFields, "name")),
 	}
-	schemaFields = map[string]check{"name": text, "description": nullable(text), "strict": nullable(boolean), "schema": nullable(object)}
+	schemaFields = map[string]check{"name": label, "description": nullable(text), "strict": nullable(boolean), "schema": nullable(object)}
 )
 
 // The checks of a plain value.
+
+// label is a name or an id. A template writes them wherever it wants, so only
+// marks that none escapes are taken; the function names of the API are narrower.
+func label(r *Request, raw []byte) *Problem {
+	if p := text(r, raw); p != nil {
+		return p
+	}
+	for _, c := range []byte(unquote(raw)) {
+		if c <= ' ' || c > '~' || strings.IndexByte("\"'&<>\\", c) >= 0 {
+			return badValue("must be printable ASCII, without a space, a quote, &, <, > or a backslash")
+		}
+	}
+	return nil
+}
 
 func text(_ *Request, raw []byte) *Problem {
 	if raw[0] != '"' {

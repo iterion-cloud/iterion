@@ -46,7 +46,7 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 				n += 9 * strings.Count(body, "\U0001f600")
 			}
 			return n
-		}, says: "U+1F600 in a tool"},
+		}, says: "U+1F600 in a tool:"},
 		{name: "a template that escapes marks", target: generous, counts: func(body string) int {
 			return 100 + len(body)/4 + 5*strings.Count(body, "<")
 		}, says: "U+003C in a message"},
@@ -63,7 +63,31 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 				n += 3 * strings.Count(body, `\\`)
 			}
 			return n
-		}, says: "U+005C in a tool"},
+		}, says: "U+005C in a tool:"},
+		{name: "a template that escapes a system message", target: generous, counts: escapes(`"role":"system"`), says: "U+003C in a system message"},
+		{name: "a template that escapes a developer's message", target: generous, counts: escapes(`"role":"developer"`), says: "U+003C in a developer's message"},
+		{name: "a template that escapes an answer", target: generous, counts: escapes(`"content":"<`, `"role":"assistant"`), says: "U+003C in an answer"},
+		{name: "a template that escapes a result in parts", target: generous, counts: escapes(`"type":"text"`, `"role":"tool"`), says: "U+003C in a tool's result, in parts"},
+		{name: "a provider without developers", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown role"}}`}, only: `"role":"developer"`},
+		{name: "a template that escapes a part", target: generous, counts: escapes(`"type":"text"`), says: "U+003C in a text part"},
+		{name: "a template that escapes a tool's result", target: generous, counts: escapes(`"role":"tool"`), says: "U+003C in a tool's result"},
+		{name: "a template that escapes a tool's schema", target: generous, counts: escapes(`"parameters":{"type":"object","properties":{"a":{"enum":["<`), says: "U+003C in a tool's schema"},
+		{name: "a server that escapes an output schema", target: generous, counts: escapes(`"schema":{"type":"object","properties":{"a":{"enum":["<`), says: "U+003C in an output schema"},
+		{name: "a server that escapes what an output schema says", target: generous, counts: escapes(`"response_format":{"json_schema":{"description"`), says: "U+003C in an output schema's description"},
+		{name: "a template that escapes the reasoning", target: generous, counts: escapes(`"reasoning_content"`), says: "U+003C in the reasoning"},
+		{name: "a template that escapes the reasoning vLLM names", target: generous, counts: escapes(`"reasoning":`), says: "U+003C in the reasoning, as vLLM names it"},
+		{name: "a template that escapes a refusal", target: generous, counts: escapes(`"content":"a","refusal":`), says: "U+003C in a refusal"},
+		{name: "a template that escapes the part of a refusal", target: generous, counts: escapes(`"type":"refusal"`), says: "U+003C in a refusal's part"},
+		{name: "a server that writes an output schema at length", target: generous, counts: func(body string) int {
+			n := 100 + len(body)/4
+			if strings.Contains(body, `"response_format"`) {
+				n += 12 * strings.Count(body, "[")
+			}
+			return n
+		}, says: "brackets in an output schema"},
+		{name: "a provider that takes no reasoning back", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, only: `"reasoning_content"`},
+		{name: "a provider that bills the reasoning it refuses", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"},"usage":{"prompt_tokens":9}}`}, only: `"reasoning_content"`, says: "in the reasoning: the provider answered 400"},
+		{name: "a provider that takes no result", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, only: `"role":"tool"`, says: "in a tool's result: the provider answered 400"},
 		{name: "a template that is wordy for each message", target: generous, counts: func(body string) int {
 			return 100 + len(body)/4 + 60*strings.Count(body, `"role"`)
 		}, says: "messages"},
@@ -125,6 +149,20 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 				t.Errorf("certified %q, error %v; want one that says %q", got.Certified, err, c.says)
 			}
 		})
+	}
+}
+
+// escapes counts six bytes for each < of a body that holds the marks, one token
+// for four bytes otherwise.
+func escapes(marks ...string) func(string) int {
+	return func(body string) int {
+		n := 100 + len(body)/4
+		for _, mark := range marks {
+			if !strings.Contains(body, mark) {
+				return n
+			}
+		}
+		return n + 5*strings.Count(body, "<")
 	}
 }
 

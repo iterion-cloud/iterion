@@ -21,7 +21,7 @@ import (
 // Certify sends target t of provider p the calls most likely to use more than
 // their bound, and returns t certified. A target serves nothing before that:
 // the budgets hold only as far as the bound does (ADR-196, decision 4). It makes
-// some hundred small calls, for a few cents; the one that passes the window must
+// some 250 small calls, for a few cents; the one that passes the window must
 // be refused, and costs a whole window if it is not.
 //
 // It takes the path of a real call: the same reading, the same bound, the same
@@ -81,7 +81,12 @@ type growth struct {
 	name string
 	most int
 	body func(n int) jsonObject
+	// optional means a provider may refuse it, which must then be for free.
+	optional bool
 }
+
+// errNotTaken is a request refused as such, for free.
+var errNotTaken = errors.New("it takes no such request")
 
 // grows sends g in two sizes. What it uses more must stay within what is held
 // more: one size alone would pass on the target's allowance, which is fixed,
@@ -99,6 +104,9 @@ func (c certifier) grows(ctx context.Context, g growth) error {
 		}
 	}
 	less, held, err := c.ask(ctx, g.body(n/5))
+	if g.optional && errors.Is(err, errNotTaken) {
+		return nil // it costs nothing at any size
+	}
 	if err != nil {
 		return err
 	}
@@ -127,6 +135,13 @@ func asking(messages []any, more ...jsonObject) jsonObject {
 	return b
 }
 
+// place is where a text goes in a request.
+type place struct {
+	name     string
+	body     func(text string) jsonObject
+	optional bool
+}
+
 // growths are what a tokenizer or a chat template can make longer than it was
 // received.
 func growths() []growth {
@@ -140,65 +155,124 @@ func growths() []growth {
 		return jsonObject{"role": "assistant", "content": nil, "tool_calls": []any{jsonObject{
 			"id": id, "type": "function", "function": jsonObject{"name": name, "arguments": strings.TrimSpace(string(text))}}}}
 	}
-	result := func(id string) any { return jsonObject{"role": "tool", "tool_call_id": id, "content": "a"} }
-	schema := func(name string, most int, properties func(n int) string) growth {
-		return growth{name, most, func(n int) jsonObject {
-			return asking(says("a"), tools(tool("t", "", `{"type":"object","properties":{`+properties(n)+`}}`)))
-		}}
+	result := func(id string, content any) any {
+		return jsonObject{"role": "tool", "tool_call_id": id, "content": content}
+	}
+	// called is a conversation with one call of a tool.
+	called := func(arguments jsonObject, content any) jsonObject {
+		return asking(append(says("a"), call("c", "t", arguments), result("c", content)), tools(tool("t", "", empty)))
+	}
+	turn := func(role string, content any) any { return jsonObject{"role": role, "content": content} }
+	parts := func(text string) any { return []any{jsonObject{"type": "text", "text": text}} }
+	// answered is a conversation whose assistant said more than its content.
+	answered := func(field, text string) jsonObject {
+		return asking(append(says("a"), jsonObject{"role": "assistant", "content": "a", field: text}, turn("user", "a")))
+	}
+	output := func(description, schema string) jsonObject {
+		return asking(says("a"), jsonObject{"response_format": jsonObject{"type": "json_schema", "json_schema": jsonObject{
+			"name": "s", "description": description, "schema": json.RawMessage(schema)}}})
+	}
+	// choice is the schema of an object whose only value is text.
+	choice := func(text string) string {
+		value, _ := asAClientWrites(text) // a string always marshals
+		return `{"type":"object","properties":{"a":{"enum":[` + strings.TrimSpace(string(value)) + `]}}}`
+	}
+	// The places of a request where a client writes what it wants. A template may
+	// write each in its own way: some write a tool's result as JSON again. Names
+	// and ids are not among them: ParseRequest takes none that a template escapes.
+	places := []place{
+		{name: "a message", body: func(text string) jsonObject { return asking(says(text)) }},
+		{name: "a system message", body: func(text string) jsonObject {
+			return asking(append([]any{turn("system", text)}, says("a")...))
+		}},
+		{name: "a developer's message", optional: true, body: func(text string) jsonObject {
+			return asking(append([]any{turn("developer", text)}, says("a")...))
+		}},
+		{name: "an answer", body: func(text string) jsonObject {
+			return asking(append(says("a"), turn("assistant", text), turn("user", "a")))
+		}},
+		{name: "a text part", body: func(text string) jsonObject { return asking([]any{turn("user", parts(text))}) }},
+		{name: "the reasoning", optional: true, body: func(text string) jsonObject { return answered("reasoning_content", text) }},
+		{name: "the reasoning, as vLLM names it", optional: true, body: func(text string) jsonObject { return answered("reasoning", text) }},
+		{name: "a refusal", optional: true, body: func(text string) jsonObject { return answered("refusal", text) }},
+		{name: "a refusal's part", optional: true, body: func(text string) jsonObject {
+			return asking(append(says("a"), turn("assistant", []any{jsonObject{"type": "refusal", "refusal": text}}), turn("user", "a")))
+		}},
+		{name: "a tool's result", body: func(text string) jsonObject { return called(jsonObject{}, text) }},
+		{name: "a tool's result, in parts", optional: true, body: func(text string) jsonObject { return called(jsonObject{}, parts(text)) }},
+		{name: "a call's arguments", body: func(text string) jsonObject { return called(jsonObject{"a": text}, "a") }},
+		{name: "a tool", body: func(text string) jsonObject { return asking(says("a"), tools(tool("t", text, empty))) }},
+		{name: "a tool's schema", body: func(text string) jsonObject { return asking(says("a"), tools(tool("t", "", choice(text)))) }},
+		{name: "an output schema", body: func(text string) jsonObject { return output("", choice(text)) }},
+		{name: "an output schema's description", body: func(text string) jsonObject { return output(text, choice("a")) }},
 	}
 
 	var all []growth
-	// Characters no tokenizer has a word for, that one may normalize into
-	// several, or that a template may escape, those JSON escapes once included.
-	for _, r := range "\u16a0\U00010330\U0001d160\ufdfa\u00e9\U0001f600<&\\\"\n" {
-		text := func(n int) string { return strings.Repeat(string(r), n) }
-		most := 1200 / utf8.RuneLen(r)
+	text := func(r rune, p place) {
+		all = append(all, growth{
+			name: fmt.Sprintf("%U in %s", r, p.name), most: 1200 / utf8.RuneLen(r), optional: p.optional,
+			body: func(n int) jsonObject { return p.body(strings.Repeat(string(r), n)) },
+		})
+	}
+	// Characters no tokenizer has a word for, or that one may normalize into
+	// several. It reads the prompt once written, so one place shows it.
+	for _, r := range "\u16a0\U00010330\U0001d160\ufdfa" {
+		text(r, places[0])
+	}
+	// Characters a template may escape, those JSON escapes once included.
+	for _, r := range "\u00e9\U0001f600<&\\\"\n" {
+		for _, p := range places {
+			text(r, p)
+		}
+	}
+	for _, s := range []struct {
+		name       string
+		most       int
+		properties func(n int) string
+	}{
+		{"numbers", 200, func(n int) string { return `"a":{"enum":[` + strings.Repeat("1e15,", n) + `1]}` }},
+		{"brackets", 200, func(n int) string { return `"a":{"enum":[` + strings.Repeat("[1],", n) + `1]}` }},
+		{"properties", 100, func(n int) string {
+			var b strings.Builder
+			for i := range n {
+				fmt.Fprintf(&b, `"p%d":{"type":"null"},`, i)
+			}
+			return b.String() + `"z":{"type":"null"}`
+		}},
+		{"depth", 50, func(n int) string {
+			return `"a":{"enum":[` + strings.Repeat("[", n) + "1" + strings.Repeat("]", n) + `]}`
+		}},
+	} {
+		schema := func(n int) string { return `{"type":"object","properties":{` + s.properties(n) + `}}` }
 		all = append(all,
-			growth{fmt.Sprintf("%U in a message", r), most, func(n int) jsonObject { return asking(says(text(n))) }},
-			growth{fmt.Sprintf("%U in a tool", r), most, func(n int) jsonObject {
-				return asking(says("a"), tools(tool("t", text(n), empty)))
-			}},
-			growth{fmt.Sprintf("%U in a call's arguments", r), most, func(n int) jsonObject {
-				return asking(append(says("a"), call("c", "t", jsonObject{"a": text(n)}), result("c")), tools(tool("t", "", empty)))
-			}},
+			growth{name: s.name + " in a tool's schema", most: s.most, body: func(n int) jsonObject { return asking(says("a"), tools(tool("t", "", schema(n)))) }},
+			growth{name: s.name + " in an output schema", most: s.most, body: func(n int) jsonObject { return output("", schema(n)) }},
 		)
 	}
 	return append(all,
-		growth{"messages", 100, func(n int) jsonObject {
+		growth{name: "messages", most: 100, body: func(n int) jsonObject {
 			turns := says("a")
 			for range n {
 				turns = append(turns, jsonObject{"role": "assistant", "content": "a"}, jsonObject{"role": "user", "content": "a"})
 			}
 			return asking(turns)
 		}},
-		growth{"tools", 40, func(n int) jsonObject {
+		growth{name: "tools", most: 40, body: func(n int) jsonObject {
 			list := make([]any, n)
 			for i := range list {
 				list[i] = tool(fmt.Sprintf("t%d", i), "", empty)
 			}
 			return asking(says("a"), tools(list...))
 		}},
-		growth{"results of a long name", 40, func(n int) jsonObject {
+		growth{name: "results of a long name", most: 40, body: func(n int) jsonObject {
 			name := strings.Repeat("long_name_", 6)
 			turns := says("a")
 			for i := range n {
 				id := fmt.Sprintf("c%d", i)
-				turns = append(turns, call(id, name, jsonObject{}), result(id))
+				turns = append(turns, call(id, name, jsonObject{}), result(id, "a"))
 			}
 			return asking(turns, tools(tool(name, "", empty)))
 		}},
-		schema("numbers in a schema", 200, func(n int) string { return `"a":{"enum":[` + strings.Repeat("1e15,", n) + `1]}` }),
-		schema("brackets in a schema", 200, func(n int) string { return `"a":{"enum":[` + strings.Repeat("[1],", n) + `1]}` }),
-		schema("properties of a schema", 100, func(n int) string {
-			var b strings.Builder
-			for i := range n {
-				fmt.Fprintf(&b, `"p%d":{"type":"null"},`, i)
-			}
-			return b.String() + `"z":{"type":"null"}`
-		}),
-		schema("depth of a schema", 50, func(n int) string {
-			return `"a":{"enum":[` + strings.Repeat("[", n) + "1" + strings.Repeat("]", n) + `]}`
-		}),
 	)
 }
 
@@ -319,7 +393,11 @@ func (c certifier) ask(ctx context.Context, body jsonObject) (*catalog.Usage, Bo
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		r := readRefusal(resp, c.t.Window)
-		return nil, b, fmt.Errorf("the provider answered %d (%s)", r.status, r.prob.Code)
+		err := fmt.Errorf("the provider answered %d (%s)", r.status, r.prob.Code)
+		if r.prob.Code == "request_refused" && r.free(false) {
+			err = fmt.Errorf("%w: %w", err, errNotTaken)
+		}
+		return nil, b, err
 	}
 	o := carry(&nowhere{}, resp, req.Stream, true, c.t.Window, func(Outcome) {})
 	switch {
