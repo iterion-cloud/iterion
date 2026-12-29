@@ -72,16 +72,22 @@ func NewMongo(ctx context.Context, db *mongo.Database, opt MongoOptions) (*Mongo
 		suspensionsAlone: with(db.Collection(colSuspensions), alone),
 		opt:              opt,
 	}
-	// The gateway must open while no majority answers, and an index that exists
-	// already waits for none under this acknowledgement.
-	keys := with(db.Collection(colKeys), alone)
-	if _, err := keys.Indexes().CreateOne(ctx, mongo.IndexModel{
+	return m, nil
+}
+
+// Prepare creates the index PutKey and KeyByDigest rely on: no two keys share a
+// secret. The administration calls it before its first PutKey. The gateway
+// never does: its user may read the keys, not write them.
+func (m *Mongo) Prepare(ctx context.Context) error {
+	ctx, cancel := m.bound(ctx)
+	defer cancel()
+	if _, err := m.keys.Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys:    bson.D{{Key: "digests.sum", Value: 1}},
 		Options: options.Index().SetName(indexSecrets).SetUnique(true),
 	}); err != nil {
-		return nil, fmt.Errorf("catalog: ensure index: %w", err)
+		return fmt.Errorf("catalog: ensure index: %w", err)
 	}
-	return m, nil
+	return nil
 }
 
 // bound gives one operation its time, whatever becomes of the caller: a write

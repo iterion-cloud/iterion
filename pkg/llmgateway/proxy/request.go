@@ -628,9 +628,13 @@ func (r *Request) Bound(t catalog.Target) (Bound, *Problem) {
 	if r.Output > 0 {
 		b.Output = r.Output
 	}
-	if r.effort != "" && len(t.Efforts) > 0 && !slices.Contains(t.Efforts, r.effort) {
-		return refuse("reasoning_effort", "invalid_value",
-			"reasoning_effort: this model accepts "+strings.Join(t.Efforts, ", "))
+	// An effort nobody certified may reason past the cap.
+	if r.effort != "" && !slices.Contains(t.Efforts, r.effort) {
+		accepts := "no reasoning effort"
+		if len(t.Efforts) > 0 {
+			accepts = strings.Join(t.Efforts, ", ")
+		}
+		return refuse("reasoning_effort", "invalid_value", "reasoning_effort: this model accepts "+accepts)
 	}
 	return b, nil
 }

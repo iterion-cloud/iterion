@@ -330,6 +330,9 @@ func TestNoCallLeavesWithoutAHold(t *testing.T) {
 		{name: "a request nobody can read", q: func(r *rig) *http.Request {
 			return r.request("POST", "/v1/chat/completions", `{"model":"deep"`)
 		}, status: 400, code: "invalid_json"},
+		{name: "an effort nobody certified", q: func(r *rig) *http.Request {
+			return r.request("POST", "/v1/chat/completions", body(`,"reasoning_effort":"high"`))
+		}, status: 400, code: "invalid_value", says: "no reasoning effort"},
 		{name: "a cap above the model's", q: func(r *rig) *http.Request {
 			return r.request("POST", "/v1/chat/completions", body(`,"max_tokens":1001`))
 		}, status: 400, code: "max_tokens_too_large"},
@@ -606,6 +609,31 @@ func TestAConnectionServesSeveralCalls(t *testing.T) {
 	if n := opened.Load(); n != 1 {
 		t.Errorf("%d connections for four calls in a row", n)
 	}
+}
+
+// A request may take a minute to arrive: the key is judged again at its end.
+func TestAKeyRevokedDuringASlowUploadIsRefused(t *testing.T) {
+	r := newRig(t, nil)
+	r.g.keyFresh = 0
+	part, more := io.Pipe()
+	q := r.request("POST", "/v1/chat/completions", "")
+	q.Body, q.ContentLength = part, -1
+	done := make(chan reply)
+	go func() { done <- r.do(q) }()
+	text := body("")
+	_, _ = io.WriteString(more, text[:10])
+	for deadline := time.Now().Add(5 * time.Second); r.g.buffered.Load() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the request is not being read")
+		}
+	}
+	k := r.key
+	k.Disabled = true
+	r.must(r.cat.PutKey(t.Context(), k))
+	_, _ = io.WriteString(more, text[10:])
+	more.Close()
+	r.wants(<-done, 401, "invalid_api_key")
+	r.idle()
 }
 
 func TestACallThatLastsTooLongIsCut(t *testing.T) {

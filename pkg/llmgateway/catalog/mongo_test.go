@@ -43,6 +43,7 @@ func openMongo(t *testing.T, privateHTTP bool) *Mongo {
 	t.Helper()
 	m, err := NewMongo(t.Context(), mongoDatabase(t), MongoOptions{AckWithin: 30 * time.Second, AllowPrivateHTTP: privateHTTP})
 	must(t, err)
+	must(t, m.Prepare(t.Context()))
 	return m
 }
 
@@ -123,11 +124,28 @@ func TestMongoOperationsOutliveTheirCaller(t *testing.T) {
 }
 
 // Every replica opens the catalog, and finds the index already there.
+// The gateway opens the catalog with a user that may not write its keys: the
+// index on them is the administration's to create.
+func TestMongoOpensWithoutWritingTheKeys(t *testing.T) {
+	db := mongoDatabase(t)
+	if _, err := NewMongo(t.Context(), db, MongoOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	names, err := db.ListCollectionNames(t.Context(), bson.M{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 0 {
+		t.Errorf("opening it wrote %v", names)
+	}
+}
+
 func TestMongoOpensTwice(t *testing.T) {
 	db := mongoDatabase(t)
 	for range 2 {
-		_, err := NewMongo(t.Context(), db, MongoOptions{})
+		m, err := NewMongo(t.Context(), db, MongoOptions{})
 		must(t, err)
+		must(t, m.Prepare(t.Context()))
 	}
 	cur, err := db.Collection(colKeys).Indexes().List(t.Context())
 	must(t, err)

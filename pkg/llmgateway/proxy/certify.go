@@ -1,10 +1,14 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"strings"
@@ -27,8 +31,13 @@ func Certify(ctx context.Context, transport http.RoundTripper, sealer seal.Seale
 	}
 	var errs []error
 	for _, probe := range probes(t) {
-		if err := probe.run(ctx, transport, sealer, p, t); err != nil {
+		if _, err := probe.run(ctx, transport, sealer, p, t); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", probe.name, err))
+		}
+	}
+	if t.Images == catalog.ImagesInWindow {
+		if err := imagesCount(ctx, transport, sealer, p, t); err != nil {
+			errs = append(errs, fmt.Errorf("an image: %w", err))
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -36,6 +45,33 @@ func Certify(ctx context.Context, transport http.RoundTripper, sealer seal.Seale
 	}
 	t.Certified = t.Digest(p.BaseURL)
 	return t, nil
+}
+
+// imagesCount proves an image is billed among the input tokens, which the window
+// bounds: the same call reports more of them with an image than without.
+func imagesCount(ctx context.Context, transport http.RoundTripper, sealer seal.Sealer, p catalog.Provider, t catalog.Target) error {
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewGray(image.Rect(0, 0, 256, 256))); err != nil {
+		return err
+	}
+	ask := func(parts ...any) (*catalog.Usage, error) {
+		parts = append([]any{map[string]any{"type": "text", "text": "What is this?"}}, parts...)
+		q := probe{body: map[string]any{"model": "probe", "max_tokens": min(16, t.MaxOutput), "messages": []any{map[string]any{"role": "user", "content": parts}}}}
+		return q.run(ctx, transport, sealer, p, t)
+	}
+	without, err := ask()
+	if err != nil {
+		return fmt.Errorf("the call without it: %w", err)
+	}
+	with, err := ask(map[string]any{"type": "image_url", "image_url": map[string]any{
+		"url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(picture.Bytes())}})
+	if err != nil {
+		return err
+	}
+	if with.Input <= without.Input {
+		return fmt.Errorf("the provider reports %d tokens in with it and %d without: it is billed elsewhere, or not seen", with.Input, without.Input)
+	}
+	return nil
 }
 
 type probe struct {
@@ -129,27 +165,28 @@ func words(n int) string {
 	return b.String()
 }
 
-func (q probe) run(ctx context.Context, transport http.RoundTripper, sealer seal.Sealer, p catalog.Provider, t catalog.Target) error {
+// run returns what the call used, nil for one that is rightly refused.
+func (q probe) run(ctx context.Context, transport http.RoundTripper, sealer seal.Sealer, p catalog.Provider, t catalog.Target) (*catalog.Usage, error) {
 	raw, err := json.Marshal(q.body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req, prob := ParseRequest(raw)
 	if prob != nil {
-		return prob
+		return nil, prob
 	}
 	b, prob := req.Bound(t)
 	if prob != nil {
-		return prob
+		return nil, prob
 	}
 	hr, load, err := outgoing(ctx, sealer, p, t, req, b)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := transport.RoundTrip(hr.WithContext(ctx))
 	load.answered()
 	if err != nil {
-		return errors.New(netFailure(err))
+		return nil, errors.New(netFailure(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -157,26 +194,26 @@ func (q probe) run(ctx context.Context, transport http.RoundTripper, sealer seal
 		prob, usage := Refusal(resp.StatusCode, resp.Header, body, t.Window)
 		switch {
 		case !q.refused:
-			return fmt.Errorf("the provider answered %d (%s)", resp.StatusCode, prob.Code)
+			return nil, fmt.Errorf("the provider answered %d (%s)", resp.StatusCode, prob.Code)
 		case usage != nil:
-			return errors.New("the provider refused it and bills it")
+			return nil, errors.New("the provider refused it and bills it")
 		case prob.Code != "context_length_exceeded":
-			return fmt.Errorf("refused with %d, not for its length (%s)", resp.StatusCode, prob.Code)
+			return nil, fmt.Errorf("refused with %d, not for its length (%s)", resp.StatusCode, prob.Code)
 		}
-		return nil
+		return nil, nil
 	}
 	o := carry(&nowhere{}, resp, req.Stream, true, t.Window, func(Outcome) {})
 	switch {
 	case q.refused:
-		return errors.New("the provider took it: its window is not the one declared")
+		return nil, errors.New("the provider took it: its window is not the one declared")
 	case o.Problem != nil:
-		return fmt.Errorf("its answer failed (%s)", o.Problem.Code)
+		return nil, fmt.Errorf("its answer failed (%s)", o.Problem.Code)
 	case o.Usage == nil:
-		return errors.New("the provider reports no usage that can be counted")
+		return nil, errors.New("the provider reports no usage that can be counted")
 	case o.Usage.Input > b.Input || o.Usage.Output > b.Output || o.Usage.Input+o.Usage.Output > b.Window:
-		return fmt.Errorf("it used %d tokens in and %d out, for a bound of %d and %d", o.Usage.Input, o.Usage.Output, b.Input, b.Output)
+		return nil, fmt.Errorf("it used %d tokens in and %d out, for a bound of %d and %d", o.Usage.Input, o.Usage.Output, b.Input, b.Output)
 	}
-	return nil
+	return o.Usage, nil
 }
 
 // nowhere is the client of a certification.

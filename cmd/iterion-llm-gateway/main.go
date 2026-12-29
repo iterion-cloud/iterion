@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -77,6 +78,13 @@ func run(ctx context.Context, getenv func(string) string, log *iterlog.Logger, n
 		return err
 	}
 
+	// A target that overruns must stop on every replica. A user who may write the
+	// ledger but not this would show it only on that day. No target has this
+	// digest, so the entry suspends nothing.
+	if err := cat.Suspend(ctx, catalog.Suspension{ID: strings.Repeat("0", 96), Model: "startup", Attempt: "startup", At: time.Now().UTC().Truncate(time.Millisecond)}); err != nil {
+		return fmt.Errorf("record a suspension: %w", err)
+	}
+
 	transport := httpdial.SafeTransport(!c.allowPrivate)
 	// A model may think for minutes before its first byte; the call's own time
 	// bounds it. A compressed stream would arrive in blocks.
@@ -120,6 +128,9 @@ func run(ctx context.Context, getenv func(string) string, log *iterlog.Logger, n
 			return err
 		}
 		addrs[i] = l.Addr().String()
+		if s.server == public {
+			l = boundConnections(l, 4*max(c.maxCalls, 1000))
+		}
 		go func() {
 			if err := s.server.Serve(l); !errors.Is(err, http.ErrServerClosed) {
 				failed <- err

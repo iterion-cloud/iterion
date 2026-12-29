@@ -728,3 +728,26 @@ func FuzzCopyStream(f *testing.F) {
 		}
 	})
 }
+
+// The end of an answer is said in the answer: the same words in an event no
+// client knows end nothing, and the account that follows is the final one.
+func TestTheEndSaidInAnotherEventIsNotTheEnd(t *testing.T) {
+	src := `data: {"choices":[{"index":0,"delta":{"content":"x"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}}
+
+event: ping
+data: [DONE]
+
+data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":10,"total_tokens":15}}
+
+data: [DONE]
+
+`
+	w := httptest.NewRecorder()
+	out := CopyStream(w, strings.NewReader(src), true, 1000, func(Outcome) {})
+	if out.Usage == nil || out.Usage.Output != 10 || out.Problem != nil {
+		t.Errorf("outcome %+v, usage %+v, want the last account", out, out.Usage)
+	}
+	if n := strings.Count(w.Body.String(), "[DONE]"); n != 1 {
+		t.Errorf("the client sees %d ends", n)
+	}
+}

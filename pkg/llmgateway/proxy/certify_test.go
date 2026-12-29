@@ -31,6 +31,8 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		{name: "no usage", reply: fakeprovider.Reply{NoUsage: true}, says: "no usage that can be counted"},
 		{name: "a template larger than its allowance", reply: fakeprovider.Reply{Usage: &fakeprovider.Usage{Input: 9_000, Output: 1}}, says: "many tools"},
 		{name: "an effort that ignores the cap", target: func(t *catalog.Target) { t.Efforts = []string{"high", "low"} }, reply: fakeprovider.Reply{Usage: &fakeprovider.Usage{Input: 10, Output: 900}}, only: `"reasoning_effort":"high"`, says: "at the effort high"},
+		{name: "images in the window", target: func(t *catalog.Target) { t.Images = catalog.ImagesInWindow }},
+		{name: "images billed apart", target: func(t *catalog.Target) { t.Images = catalog.ImagesInWindow }, reply: fakeprovider.Reply{Usage: &fakeprovider.Usage{Input: 10, Output: 1}}, only: "image_url", says: "an image"},
 		{name: "a price nobody wrote", target: func(t *catalog.Target) { t.Prices.Output = nil }, says: "a price is unknown"},
 		{name: "a wrong key", server: func(o *fakeprovider.Options) { o.Key = "another" }, says: "provider_misconfigured"},
 	} {

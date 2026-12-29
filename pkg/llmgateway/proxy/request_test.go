@@ -217,6 +217,7 @@ func TestTheSmallerCapHolds(t *testing.T) {
 }
 
 var target = catalog.Target{
+	Efforts:  []string{"low", "medium", "high"},
 	Upstream: "org/model<1>", Window: 100_000, MaxOutput: 8000, Output: catalog.MaxCompletionTokens,
 	Allowance: catalog.Allowance{Base: 100, PerItem: 10},
 }

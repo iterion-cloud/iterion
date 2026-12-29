@@ -31,6 +31,9 @@ and its place in the chart do not yet: only code writes the catalog.
   gateway's words; claw reads some of them (`context_length_exceeded`,
   `image_url is only supported by certain models`), and `answer_test.go` checks
   them against claw's own client.
+- **Only what was certified is served.** Certify sends every effort a target
+  declares, and an image when it takes them; an effort it does not declare is
+  refused.
 - **A call outlives its client.** Its cost is known only at its end.
 - **In doubt, what was held is counted.** Only a failure to open a connection, a
   4xx and a failure declared free count zero.
@@ -112,6 +115,7 @@ second, the database's clock goes stale and the ledger stops admitting calls.
 | The program on MongoDB, drain included | `go test ./cmd/iterion-llm-gateway/`, with `ITERION_TEST_MONGO_URI` |
 | What the gateway adds to a call, with 1 and 4 replicas | `go test -run '^$' -bench Gateway -benchtime 1000x ./cmd/iterion-llm-gateway`, with the same variable |
 | Real claw runs behind it | `go test -run "^TestGateway" ./e2e/` |
+| A real provider: its target certified, then a claw run | `task test:live:llm-gateway`; it costs a cent or two, and its key stays in a file |
 | The ledger's calls per second with 1, 4 and 8 replicas | `go test -run '^$' -bench MongoReplicas -benchtime 2000x ./pkg/llmgateway/ledger`, with the same variable |
 | Secondary lost, primary killed, primary restarted while trusted alone, primary isolated | `task test:mongo:psa:llm-gateway`; needs docker, no CI job runs it |
 

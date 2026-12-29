@@ -175,7 +175,9 @@ func (s *answerStream) data(line, data []byte, cut bool) bool {
 	case s.event == "error":
 		s.fail(data)
 		return true
-	case bytes.HasPrefix(data, []byte("[DONE]")): // by prefix, like claw
+	// By prefix, like claw, and in the answer's own events: under another name
+	// it ends something else, and the final account may follow.
+	case bytes.HasPrefix(data, []byte("[DONE]")) && (s.event == "" || s.event == "message"):
 		s.finish(nil, true)
 		return true
 	}

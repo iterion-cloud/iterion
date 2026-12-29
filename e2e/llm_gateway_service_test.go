@@ -15,7 +15,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/secure/seal/sealtest"
 )
 
-// llmGateway is iterion's own gateway, in memory, before a fake provider. The
+// llmGateway is iterion's own gateway, in memory, before a provider. The
 // key it gives belongs to a team, and stands where a tenant's gateway key does.
 type llmGateway struct {
 	t      *testing.T
@@ -26,7 +26,26 @@ type llmGateway struct {
 	rates  catalog.Rates
 }
 
-func startLLMGateway(t *testing.T, provider *fakeprovider.Server) *llmGateway {
+// gatewayTarget is what stands behind the gateway: a provider's address and key,
+// and the certified target it serves.
+type gatewayTarget struct {
+	url, key string
+	catalog.Target
+}
+
+// fakeTarget is the target of a fake provider. Certify is tested beside its
+// code.
+func fakeTarget(provider *fakeprovider.Server) gatewayTarget {
+	input, cached, output := ledger.Micros(600_000), ledger.Micros(60_000), ledger.Micros(1_800_000)
+	g := gatewayTarget{url: provider.URL, key: gatewayProviderKey, Target: catalog.Target{
+		Upstream: "vendor/upstream-model", Window: 1_000_000, MaxOutput: 4096, Output: catalog.MaxTokens,
+		Allowance: catalog.Allowance{Base: 1000, PerItem: 20}, Prices: catalog.Prices{Input: &input, Cached: &cached, Output: &output},
+	}}
+	g.Certified = g.Digest(provider.URL)
+	return g
+}
+
+func startLLMGateway(t *testing.T, target gatewayTarget) *llmGateway {
 	t.Helper()
 	must := func(err error) {
 		t.Helper()
@@ -34,24 +53,20 @@ func startLLMGateway(t *testing.T, provider *fakeprovider.Server) *llmGateway {
 			t.Fatal(err)
 		}
 	}
-	input, cached, output := ledger.Micros(600_000), ledger.Micros(60_000), ledger.Micros(1_800_000)
-	g := &llmGateway{t: t, store: ledger.NewMemory(), key: catalog.NewSecret(), rates: catalog.Rates{Input: input, Cached: cached, Output: output}}
+	rates, _ := target.Prices.Rates()
+	g := &llmGateway{t: t, store: ledger.NewMemory(), key: catalog.NewSecret(), rates: rates}
 	var err error
 	g.ledger, err = ledger.New(g.store, ledger.Options{Location: time.UTC})
 	must(err)
 
 	sealer, cat := sealtest.New(t), catalog.NewMemory()
-	p := catalog.Provider{ID: "fake", Name: "Fake", BaseURL: provider.URL, Enabled: true}
-	must(p.Seal(sealer, gatewayProviderKey))
-	target := catalog.Target{
-		Provider: p.ID, Upstream: "vendor/upstream-model", Window: 1_000_000, MaxOutput: 4096, Output: catalog.MaxTokens,
-		Allowance: catalog.Allowance{Base: 1000, PerItem: 20}, Prices: catalog.Prices{Input: &input, Cached: &cached, Output: &output},
-	}
-	target.Certified = target.Digest(p.BaseURL)
+	p := catalog.Provider{ID: "provider", Name: "Provider", BaseURL: target.url, Enabled: true}
+	must(p.Seal(sealer, target.key))
+	target.Provider = p.ID
 	sum, _ := catalog.SecretDigest(g.key)
 	key := catalog.Key{ID: "k1", Digests: []catalog.Digest{{Sum: sum}}, Org: "org", Team: "team", Created: time.Now()}
 	must(cat.PutProvider(t.Context(), p))
-	must(cat.PutModel(t.Context(), catalog.Model{Name: gatewayModel, Enabled: true, Targets: []catalog.Target{target}}))
+	must(cat.PutModel(t.Context(), catalog.Model{Name: gatewayModel, Enabled: true, Targets: []catalog.Target{target.Target}}))
 	must(cat.PutKey(t.Context(), key))
 	for _, h := range key.Holders() {
 		must(g.store.Configure(t.Context(), h, ledger.Settings{}))

@@ -130,6 +130,7 @@ func deploy(t testing.TB, providerURL, providerKey string) deployment {
 	must(err)
 	cat, err := catalog.NewMongo(t.Context(), db, catalog.MongoOptions{})
 	must(err)
+	must(cat.Prepare(t.Context()))
 	p := catalog.Provider{ID: "scw", Name: "Provider", BaseURL: providerURL, Enabled: true}
 	must(p.Seal(c.sealer, providerKey))
 	cheap := ledger.Micros(1_000_000)

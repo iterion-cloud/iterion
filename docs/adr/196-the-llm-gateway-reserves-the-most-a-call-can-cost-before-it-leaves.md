@@ -159,7 +159,10 @@ commercial edition holding back what is needed, and it stays simple to use.
 9. **Separated storage.** The service has its own database and its own sealing
    key ring. Its MongoDB user reads configuration and keys, and writes only
    holders, call records and suspensions: it can take a target out of service,
-   and only the administration puts it back. It cannot read any other iterion data. A
+   and only the administration puts it back. The index that keeps two keys from
+   sharing a secret is created by the administration too. The gateway writes a
+   suspension of no target when it starts, and does not start if it may not: a
+   missing right would otherwise show on the day a target overruns. It cannot read any other iterion data. A
    compromised gateway holds the provider key, so no internal quota stops it:
    the second line is a budget set at the provider, on a dedicated project.
 
@@ -183,7 +186,9 @@ commercial edition holding back what is needed, and it stays simple to use.
 
 12. **A public HTTPS address.** ADR-131 accepts nothing else for a tenant key,
     and members call from outside the cluster. The ingress must not buffer, and
-    its timeouts must exceed the longest call.
+    its timeouts must exceed the longest call. The gateway bounds how many
+    connections and calls it carries; how many one client may open is the
+    ingress's to bound.
 
 13. **Replicas follow the load.** Any replica serves any call, since all state is
     in the database. What fills a replica is its open streams, which wait more

@@ -76,15 +76,22 @@ type gatewayRun struct {
 
 func newGatewayRun(t *testing.T, provider *fakeprovider.Server, sandbox string, rewrite func(baseURL string) string) *gatewayRun {
 	t.Helper()
+	r := newGatewayRunOn(t, fakeTarget(provider), sandbox, rewrite)
+	r.provider = provider
+	return r
+}
+
+func newGatewayRunOn(t *testing.T, target gatewayTarget, sandbox string, rewrite func(baseURL string) string) *gatewayRun {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping binary-spawning e2e in short mode")
 	}
-	gateway := startLLMGateway(t, provider)
+	gateway := startLLMGateway(t, target)
 	baseURL := gateway.url
 	if rewrite != nil {
 		baseURL = rewrite(baseURL)
 	}
-	r := &gatewayRun{t: t, provider: provider, gateway: gateway, workspace: t.TempDir(), storeDir: filepath.Join(t.TempDir(), "store"), id: fmt.Sprintf("llm-gateway-%x", time.Now().UnixNano())}
+	r := &gatewayRun{t: t, gateway: gateway, workspace: t.TempDir(), storeDir: filepath.Join(t.TempDir(), "store"), id: fmt.Sprintf("llm-gateway-%x", time.Now().UnixNano())}
 	refuseAncestorDotEnv(t, filepath.Join(r.workspace, "x"))
 	if err := os.WriteFile(filepath.Join(r.workspace, "gateway.bot"), []byte(gatewayBot(sandbox)), 0o600); err != nil {
 		t.Fatal(err)

@@ -90,6 +90,7 @@ erDiagram
 ```
 
 - The gateway reads these on every call and keeps no copy. It writes one of them: a suspension, which only the administration removes.
+- `gateway_suspensions` holds one entry whose digest is all zeros: the gateway writes it when it starts, to prove that it may.
 - `targets[].certified` is the digest of the target as it was certified. A target whose address, window, output cap, efforts or allowance changed since serves nothing until it is certified again.
 - A price that is absent is unknown, and the target serves nothing; zero is a price somebody wrote.
 

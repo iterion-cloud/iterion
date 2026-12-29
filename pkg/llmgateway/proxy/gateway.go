@@ -58,6 +58,9 @@ const (
 	// gone for the gateway, which still reads the provider's answer.
 	readWithin  = time.Minute
 	writeWithin = 30 * time.Second
+	// keyFresh is how old the judgement of a key may be when its call is
+	// admitted: a request may take readWithin to arrive.
+	keyFresh = time.Second
 	// settleWithin is how long the end of an answer waits for its settlement.
 	// Past it the client gets its answer and the settlement goes on.
 	settleWithin = 5 * time.Second
@@ -76,8 +79,8 @@ type Gateway struct {
 	calls    chan struct{}
 	buffered atomic.Int64
 	draining atomic.Bool
-	// readWithin is the constant, shorter in a test.
-	readWithin time.Duration
+	// readWithin and keyFresh are the constants, shorter in a test.
+	readWithin, keyFresh time.Duration
 	// settling counts the settlements that outlived their answer.
 	settling sync.WaitGroup
 	// overran are the targets this replica stops using before the database
@@ -117,7 +120,7 @@ func New(opt Options) (*Gateway, error) {
 	if opt.Log == nil {
 		opt.Log = iterlog.Nop()
 	}
-	return &Gateway{opt: opt, calls: make(chan struct{}, opt.MaxCalls), readWithin: readWithin}, nil
+	return &Gateway{opt: opt, calls: make(chan struct{}, opt.MaxCalls), readWithin: readWithin, keyFresh: keyFresh}, nil
 }
 
 // Handler serves the public routes.
@@ -213,6 +216,7 @@ func (g *Gateway) complete(w http.ResponseWriter, r *http.Request) {
 // prepare reads and judges everything that needs no budget, so a call that
 // cannot be sent holds nothing.
 func (g *Gateway) prepare(w http.ResponseWriter, r *http.Request) (ready *plan, prob *Problem) {
+	judged := time.Now()
 	key, prob := g.authenticate(r)
 	if prob != nil {
 		return nil, prob
@@ -225,6 +229,11 @@ func (g *Gateway) prepare(w http.ResponseWriter, r *http.Request) (ready *plan, 
 	}()
 	if prob != nil {
 		return nil, prob
+	}
+	if time.Since(judged) > g.keyFresh {
+		if key, prob = g.authenticate(r); prob != nil {
+			return nil, prob
+		}
 	}
 	req, prob := ParseRequest(body)
 	if prob != nil {
