@@ -454,6 +454,11 @@ tasks:
     cmds:
       - bash scripts/test-acp-kind.sh
 
+  test:clilive:acp:mcp-kind:
+    desc: Run a sandboxed claw node that inherits or opts out of a builtin plugin's MCP server through the cloud runner's executeRun, on a disposable local kind cluster (simulated ACP peer, $0 spend)
+    cmds:
+      - bash scripts/test-acp-mcp-kind.sh
+
   test:clilive:acp:worker-handoff:
     desc: Transfer a funded run across Docker runners and fresh ACP guests (test Mongo replica set and NATS required, $0 spend)
     preconditions:
