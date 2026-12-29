@@ -95,9 +95,18 @@ func ParseRequest(body []byte) (*Request, *Problem) {
 		}
 		return nil, p
 	}
-	r.rendered = normalizedLen(body) + r.growth + r.toolResults*r.longestCall
+	r.rendered = r.growth + r.toolResults*r.longestCall
+	for _, f := range r.top {
+		if slices.Contains(promptFields, f.name) {
+			r.rendered += normalizedLen(f.raw)
+		}
+	}
 	return r, nil
 }
+
+// promptFields are those a server writes in the prompt. The bytes of the others
+// count for nothing: held, they would hide what a template adds.
+var promptFields = []string{"messages", "tools", "tool_choice", "response_format"}
 
 // complete judges what only the whole request shows.
 func (r *Request) complete() *Problem {
@@ -167,11 +176,11 @@ var topFields = map[string]check{
 	"repetition_penalty": number,
 	"seed":               integer,
 	"stop":               stop,
-	"logit_bias":         mapOf(number),
+	"logit_bias":         logitBias,
 	"logprobs":           boolean,
 	"top_logprobs":       integer,
 
-	"user":  text,
+	"user":  text, // Body leaves it out
 	"store": never,
 }
 
@@ -514,13 +523,16 @@ func objectOf(fields map[string]check, required ...string) check {
 	return func(r *Request, raw []byte) *Problem { return readObject(r, raw, fields, required...) }
 }
 
-func mapOf(c check) check {
-	return func(r *Request, raw []byte) *Problem {
-		if raw[0] != '{' {
-			return badValue("must be an object")
-		}
-		return walkObject(raw, func(_ string, v []byte) *Problem { return c(r, v) })
+func logitBias(r *Request, raw []byte) *Problem {
+	if raw[0] != '{' {
+		return badValue("must be an object")
 	}
+	return walkObject(raw, func(token string, v []byte) *Problem {
+		if !isDigits([]byte(token)) {
+			return badValue("must have the ids of tokens as names")
+		}
+		return number(r, v)
+	})
 }
 
 func arrayOf(c check) check {
@@ -680,7 +692,7 @@ func (b Bound) Cost(rates catalog.Rates) ledger.Micros {
 
 // Body is what the target receives: the fields as received, the target's model
 // id, its output cap in its own field, and the usage of a stream always asked
-// for.
+// for. The user stays here: it says to the provider whose call it is.
 func (r *Request) Body(t catalog.Target, b Bound) ([]byte, error) {
 	if t.Output != catalog.MaxTokens && t.Output != catalog.MaxCompletionTokens {
 		return nil, fmt.Errorf("proxy: target %q reads its output cap in an unknown field %q", t.Upstream, t.Output)
@@ -697,7 +709,7 @@ func (r *Request) Body(t catalog.Target, b Bound) ([]byte, error) {
 	out = append(out, model...)
 	for _, f := range r.top {
 		switch f.name {
-		case "model", "max_tokens", "max_completion_tokens", "stream_options":
+		case "model", "max_tokens", "max_completion_tokens", "stream_options", "user":
 			continue
 		}
 		out = append(out, `,"`...)

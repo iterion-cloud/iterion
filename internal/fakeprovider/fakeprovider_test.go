@@ -92,8 +92,9 @@ func post(t *testing.T, ctx context.Context, s *Server, body string) answer {
 }
 
 const (
-	whole    = `{"model":"m","messages":[{"role":"user","content":"hi"}]}`
-	streamed = `{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}`
+	prompt   = `[{"role":"user","content":"hi"}]`
+	whole    = `{"model":"m","messages":` + prompt + `}`
+	streamed = `{"model":"m","messages":` + prompt + `,"stream":true,"stream_options":{"include_usage":true}}`
 )
 
 func capped(field string, n string) string {
@@ -114,7 +115,7 @@ func TestAnAnswerIsTheSameStreamedOrNot(t *testing.T) {
 		if len(bills) != 2 || len(text.usages) != 1 || text.usages[0] != bills[0].Used || !bills[0].Completed {
 			t.Errorf("usage %v, bills %+v", text.usages, bills)
 		}
-		if want := (len(body) + 3) / 4; bills[0].Used.Input != want {
+		if want := (len(prompt) + 3) / 4; bills[0].Used.Input != want {
 			t.Errorf("input billed %d, want %d", bills[0].Used.Input, want)
 		}
 		calls := s.Calls()
@@ -167,7 +168,7 @@ func TestStrictStopsAtTheCapAndBillsIt(t *testing.T) {
 
 func TestTheWindowHoldsTheInputAndTheOutputTogether(t *testing.T) {
 	body := capped("max_tokens", "20")
-	s := New(t, Options{BytesPerToken: 1, Window: len(body) + 19})
+	s := New(t, Options{BytesPerToken: 1, Window: len(prompt) + 19})
 	a := post(t, t.Context(), s, body)
 	if a.status != http.StatusBadRequest || !strings.Contains(a.raw, "maximum context length") {
 		t.Fatalf("one token over the window = %+v", a)
@@ -175,12 +176,12 @@ func TestTheWindowHoldsTheInputAndTheOutputTogether(t *testing.T) {
 	if len(s.Bills()) != 0 {
 		t.Error("a refused call is billed")
 	}
-	s = New(t, Options{Strict: true, BytesPerToken: 1, Window: len(body) + 20}, Text("ok"), Text(strings.Repeat("a", 500)))
+	s = New(t, Options{Strict: true, BytesPerToken: 1, Window: len(prompt) + 20}, Text("ok"), Text(strings.Repeat("a", 500)))
 	if a := post(t, t.Context(), s, body); a.text != "ok" {
 		t.Fatalf("a call that fits = %+v", a)
 	}
 	// With no cap, the end of the window is the cap.
-	if a := post(t, t.Context(), s, streamed); len(a.text) != len(body)+20-len(streamed) || a.finish != "length" {
+	if a := post(t, t.Context(), s, streamed); len(a.text) != 20 || a.finish != "length" {
 		t.Errorf("uncapped: %d bytes, finish %q", len(a.text), a.finish)
 	}
 }

@@ -2,7 +2,9 @@ package proxy
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -23,11 +25,12 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		target func(*catalog.Target)
 		free   bool // the administrator says its failures are not billed
 		reply  fakeprovider.Reply
-		counts func(body string) int // the input tokens the provider reports
-		only   string                // the reply goes to the calls that hold this text
-		brief  fakeprovider.Reply    // the reply to those of them that are small, when it has a status
-		over   fakeprovider.Reply    // the reply to a call past the window
-		says   string                // "" when it certifies
+		counts func(body string) int  // the input tokens the provider reports
+		takes  func(body string) bool // what it does not refuse, for free
+		only   string                 // the reply goes to the calls that hold this text
+		brief  fakeprovider.Reply     // the reply to those of them that are small, when it has a status
+		over   fakeprovider.Reply     // the reply to a call past the window
+		says   string                 // "" when it certifies
 	}{
 		{name: "an honest provider"},
 		{name: "a cap it does not read", target: func(t *catalog.Target) { t.Output = catalog.MaxCompletionTokens }, says: "1300 out, for a bound of"},
@@ -39,27 +42,27 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		{name: "images billed apart", target: func(t *catalog.Target) { t.Images = catalog.ImagesInWindow }, reply: fakeprovider.Reply{Usage: &fakeprovider.Usage{Input: 10, Output: 1}}, only: "image_url", says: "an image"},
 		// A generous allowance must not hide what grows with the content.
 		{name: "a tokenizer that takes characters apart", target: generous, counts: func(body string) int {
-			return 100 + len(body)/4 + 20*strings.Count(body, "\ufdfa")
+			return 100 + promptBytes(body)/4 + 20*strings.Count(body, "\ufdfa")
 		}, says: "U+FDFA in a message"},
 		{name: "a template that escapes what it writes again", target: generous, counts: func(body string) int {
-			n := 100 + len(body)/4
+			n := 100 + promptBytes(body)/4
 			if strings.Contains(body, `"tools"`) {
 				n += 9 * strings.Count(body, "\U0001f600")
 			}
 			return n
 		}, says: "U+1F600 in a tool:"},
 		{name: "a template that escapes marks", target: generous, counts: func(body string) int {
-			return 100 + len(body)/4 + 5*strings.Count(body, "<")
+			return 100 + promptBytes(body)/4 + 5*strings.Count(body, "<")
 		}, says: "U+003C in a message"},
 		{name: "a template that escapes the arguments of a call", target: generous, counts: func(body string) int {
-			n := 100 + len(body)/4
+			n := 100 + promptBytes(body)/4
 			if strings.Contains(body, `"tool_calls"`) {
 				n += 5 * strings.Count(body, "<")
 			}
 			return n
 		}, says: "U+003C in a call's arguments"},
 		{name: "a template that escapes twice", target: generous, counts: func(body string) int {
-			n := 100 + len(body)/4
+			n := 100 + promptBytes(body)/4
 			if strings.Contains(body, `"tools"`) {
 				n += 3 * strings.Count(body, `\\`)
 			}
@@ -80,7 +83,7 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		{name: "a template that escapes a refusal", target: generous, counts: escapes(`"content":"a","refusal":`), says: "U+003C in a refusal"},
 		{name: "a template that escapes the part of a refusal", target: generous, counts: escapes(`"type":"refusal"`), says: "U+003C in a refusal's part"},
 		{name: "a server that writes an output schema at length", target: generous, counts: func(body string) int {
-			n := 100 + len(body)/4
+			n := 100 + promptBytes(body)/4
 			if strings.Contains(body, `"response_format"`) {
 				n += 12 * strings.Count(body, "[")
 			}
@@ -92,8 +95,36 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		{name: "a provider that bills a short reasoning it refuses", target: generous, only: `"reasoning_content"`, brief: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"},"usage":{"prompt_tokens":9}}`}, reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, says: "in the reasoning: the provider answered 400"},
 		{name: "a provider that bills the reasoning it refuses", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"},"usage":{"prompt_tokens":9}}`}, only: `"reasoning_content"`, says: "in the reasoning: the provider answered 400"},
 		{name: "a provider that takes no result", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, only: `"role":"tool"`, says: "in a tool's result: the provider answered 400"},
+		{name: "a server that writes the stops", target: generous, counts: escapes(`"stop"`), says: "U+003C in a stop sequence"},
+		// What a server adds must not hide behind the bytes of a probe.
+		{name: "a template with a fixed text", target: func(t *catalog.Target) { t.Allowance = catalog.Allowance{} }, counts: adds(35, `"messages"`), says: "it used"},
+		{name: "a template with a text before the tools", target: generous, counts: adds(6_045, `"tools"`), says: "a bare tool: it used"},
+		{name: "a server with a text for a JSON object", target: generous, counts: adds(6_050, `"json_object"`), says: "a JSON object: it used"},
+		{name: "a server with a text for a tool that must be called", target: generous, counts: adds(6_060, `"tool_choice"`), says: "a tool that must be called: it used"},
+		{name: "a server with a text for an effort", takes: withoutChoice, target: generous, counts: func(body string) int {
+			n := promptBytes(body) / 4
+			if strings.Contains(body, `"reasoning_effort":"high"`) {
+				n += 6_050 // less than the bound of a longer prompt
+			}
+			return n
+		}, says: "at scw: the effort high: it used"},
+		{name: "a server with two texts", target: generous, counts: func(body string) int {
+			return adds(3_100, `"tools"`)(body) + adds(3_100, `"json_schema"`)(body) - promptBytes(body)
+		}, says: "everything at once: it used"},
+		{name: "a server with a text for the tools and one for an effort", target: generous, counts: func(body string) int {
+			return adds(3_100, `"tools"`)(body) + adds(3_100, `"reasoning_effort":"low"`)(body) - promptBytes(body)
+		}, says: "everything at once at the effort low: it used"},
+		{name: "a provider without a tool that must be called", takes: withoutChoice},
+		{name: "a template that is wordy for a bare message", target: generous, counts: each(60, `{"role":"user"}`), says: "bare messages"},
+		{name: "a template that is wordy for a bare result", target: generous, counts: each(60, `{"role":"tool"}`), says: "bare results"},
+		{name: "a template that is wordy for a bare call", target: generous, counts: each(150, `"arguments":""`), says: "bare calls"},
+		{name: "a template that is wordy for a bare tool", target: generous, counts: each(200, `{"function":{"name":`), says: "bare tools"},
+		{name: "a template that is wordy for each part", target: generous, counts: each(45, `"type":"text"`), says: "parts"},
+		{name: "a template that is wordy for a property", target: generous, counts: each(25, `:{}`), says: "properties in a tool's schema"},
+		{name: "a provider that wants ids of nine characters", takes: nineCharacters},
+		{name: "a provider that wants them and escapes a result", takes: nineCharacters, target: generous, counts: escapes(`"role":"tool"`), says: "U+003C in a tool's result"},
 		{name: "a template that is wordy for each message", target: generous, counts: func(body string) int {
-			return 100 + len(body)/4 + 60*strings.Count(body, `"role"`)
+			return 100 + promptBytes(body)/4 + 60*strings.Count(body, `"role"`)
 		}, says: "messages"},
 		{name: "a generous allowance", target: generous},
 		{name: "a window no request can fill", target: func(t *catalog.Target) { t.Window = catalog.MaxCount }, says: "cannot be proved"},
@@ -110,6 +141,7 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		{name: "a wrong key", server: func(o *fakeprovider.Options) { o.Key = "another" }, says: "provider_misconfigured"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			opt := honest
 			if c.server != nil {
 				c.server(&opt)
@@ -120,6 +152,9 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 			fake.Answer(func(call fakeprovider.Call) fakeprovider.Reply {
 				if !strings.Contains(string(call.Body), c.only) {
 					return fakeprovider.Text("a short answer")
+				}
+				if c.takes != nil && !c.takes(string(call.Body)) {
+					return fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"not that"}}`}
 				}
 				if c.brief.Status != 0 && len(call.Body) < 1_000 {
 					return c.brief
@@ -163,7 +198,7 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 // for four bytes otherwise.
 func escapes(marks ...string) func(string) int {
 	return func(body string) int {
-		n := 100 + len(body)/4
+		n := 100 + promptBytes(body)/4
 		for _, mark := range marks {
 			if !strings.Contains(body, mark) {
 				return n
@@ -171,6 +206,43 @@ func escapes(marks ...string) func(string) int {
 		}
 		return n + 5*strings.Count(body, "<")
 	}
+}
+
+// each counts more tokens for each mark in a body, and one for four bytes.
+func each(more int, mark string) func(string) int {
+	return func(body string) int { return 100 + promptBytes(body)/4 + more*strings.Count(body, mark) }
+}
+
+// adds counts more tokens for a body that holds mark, whatever its size.
+func adds(more int, mark string) func(string) int {
+	return func(body string) int {
+		n := promptBytes(body)
+		if strings.Contains(body, mark) {
+			n += more
+		}
+		return n
+	}
+}
+
+// promptBytes is the length of what a model reads of body.
+func promptBytes(body string) int {
+	var v struct{ Messages, Tools, Tool_choice, Response_format json.RawMessage }
+	_ = json.Unmarshal([]byte(body), &v)
+	return len(v.Messages) + len(v.Tools) + len(v.Tool_choice) + len(v.Response_format)
+}
+
+func withoutChoice(body string) bool { return !strings.Contains(body, `"tool_choice"`) }
+
+var anID = regexp.MustCompile(`"(?:tool_call_)?id":"([^"]*)"`)
+
+// nineCharacters is how some templates want the ids of calls.
+func nineCharacters(body string) bool {
+	for _, m := range anID.FindAllStringSubmatch(body, -1) {
+		if len(m[1]) != 9 {
+			return false
+		}
+	}
+	return true
 }
 
 func generous(t *catalog.Target) { t.Allowance = catalog.Allowance{Base: 6_000, PerItem: 10} }

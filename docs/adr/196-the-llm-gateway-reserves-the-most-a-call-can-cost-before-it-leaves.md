@@ -98,8 +98,9 @@ commercial edition holding back what is needed, and it stays simple to use.
 4. **A hold is an upper bound the target enforces, not an estimate.** A
    provider refuses a call whose input and output together exceed the model's
    window. So:
-   - input holds one token per received byte, plus an allowance declared for the
-     target (chat template, tools, output schema), plus what a template can add by
+   - input holds one token per byte of the messages, the tools, the tool choice
+     and the output format, plus an allowance declared for the target (what its
+     template and its server add), plus what a template can add by
      writing the request again in its own way: spaces around the brackets and
      commas of a schema, a number such as `1e15` written in full, characters that
      normalize into several, the name of a function beside each result. It never
@@ -122,7 +123,9 @@ commercial edition holding back what is needed, and it stays simple to use.
    within what is held more, since a fixed allowance would hide a tokenizer that
    takes some characters apart. It goes in each place where a client writes a
    text, since a template may write each in its own way; the gateway takes only
-   names and ids that no template escapes. The budget
+   names and ids that no template escapes. The smallest shapes the gateway takes
+   go too, alone, repeated and all together: the bytes of a larger probe would
+   hide what a server adds of its own. The budget
    guarantee is as good as that certification and those prices: a tariff the
    provider raises without the administrator following is outside it. Usage
    above a hold, or above the bound in tokens, is settled as reported, raises an

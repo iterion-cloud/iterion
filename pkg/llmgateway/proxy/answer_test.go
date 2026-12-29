@@ -202,6 +202,11 @@ func TestAnAccountInDoubtIsNone(t *testing.T) {
 			t.Errorf("%s: %+v", name, *out.Usage)
 		}
 	}
+	// A count beside a choice is not the last word, though the decoder drops it.
+	beside := `data: {"choices":[{"delta":{"content":"x"}}],"Choices":[],"usage":` + counted + "}\n\n"
+	if _, out := copyStream(t, answerHello+answerFinish+beside, true); out.Usage != nil {
+		t.Errorf("beside a choice written before none: %+v", *out.Usage)
+	}
 	// What a server adds beside the account does not hide it.
 	if u := reportedUsage([]byte(`{"choices":[],"usage":` + counted + `,"x_groq":{"usage":` + other + `}}`)); u == nil || u.Input != 11 {
 		t.Errorf("beside a copy of its own: %+v", u)
@@ -245,6 +250,7 @@ var answerFaults = []struct {
 	{"string", `data: {"error":"` + leak + `"}`, "provider_error", 502},
 	{"string of a kind", `data: {"error":"` + leak + `","error_type":"validation"}`, "request_refused", 400},
 	{"beside a choice", `data: {"choices":[{"delta":{"content":"` + leak + `"},"finish_reason":"error"}],"error":{"message":"` + leak + `"}}`, "provider_error", 502},
+	{"twice, the last one empty", `data: {"choices":[{"delta":{}}],"error":{"message":"` + leak + `"},"Error":null}`, "provider_error", 502},
 	{"beside an odd field", `data: {"choices":"` + leak + `","error":{"message":"` + leak + `"}}`, "provider_error", 502},
 	{"odd choices", `data: {"choices":"` + leak + `"}`, "provider_answer_unreadable", 502},
 	{"flat", `data: {"object":"error","message":"` + leak + `","type":"BadRequestError","code":400}`, "provider_error", 502},
@@ -516,6 +522,7 @@ func TestCopyWhole(t *testing.T) {
 		{"overflow", strings.NewReader(`{"error":{"message":"` + leak + `","code":"context_length_exceeded"}}`), 400, "context_length_exceeded"},
 		{"flat error", strings.NewReader(`{"message":"` + leak + `","code":429}`), 429, "rate_limit_exceeded"},
 		{"HTML", strings.NewReader("<html>" + leak), 502, "provider_answer_unreadable"},
+		{"error, then none", strings.NewReader(`{"choices":[{}],"error":{"message":"` + leak + `"},"ERROR":null}`), 502, "provider_error"},
 		{"no choices", strings.NewReader(`{"id":"` + leak + `","choices":[]}`), 502, "provider_answer_unreadable"},
 		{"truncated", strings.NewReader(answerWhole[:60]), 502, "provider_answer_unreadable"},
 		{"two bodies", strings.NewReader(answerWhole + answerWhole), 502, "provider_answer_unreadable"},

@@ -151,6 +151,7 @@ func TestParseRequestRefuses(t *testing.T) {
 		{"stream string", chat(`,"stream":"true"`), "invalid_value", "stream"},
 		{"stream 1", chat(`,"stream":1`), "invalid_value", "stream"},
 		{"stream option", chat(`,"stream":true,"stream_options":{"continuous_usage_stats":true}`), "unsupported_parameter", "stream_options.continuous_usage_stats"},
+		{"bias of a word", chat(`,"logit_bias":{"<":1}`), "invalid_value", "logit_bias"},
 		{"stored", chat(`,"store":true`), "invalid_value", "store"},
 		{"effort", chat(`,"reasoning_effort":3`), "invalid_value", "reasoning_effort"},
 		{"structural tag", chat(`,"response_format":{"type":"structural_tag"}`), "invalid_value", "response_format.type"},
@@ -231,10 +232,19 @@ var target = catalog.Target{
 }
 
 func TestBound(t *testing.T) {
-	body := chat("")
-	b, p := parse(t, body).Bound(target)
-	if want := (Bound{Input: len(body) + 110, Output: 8000, Window: 100_000}); p != nil || b != want {
+	b, p := parse(t, chat("")).Bound(target)
+	if want := (Bound{Input: len(`[{"role":"user","content":"hi"}]`) + 110, Output: 8000, Window: 100_000}); p != nil || b != want {
 		t.Fatalf("bound %+v (%v), want %+v", b, p, want)
+	}
+	// What no model reads would hide what a template adds.
+	around := chat(`,"user":"someone","seed":1000000,"temperature":0.123456,"stop":["END"],"stream":true,"reasoning_effort":"high"`)
+	if more, p := parse(t, strings.Replace(around, `"m"`, `"a-model-with-a-long-name"`, 1)).Bound(target); p != nil || more != b {
+		t.Fatalf("bound %+v (%v) with more around the prompt, %+v without", more, p, b)
+	}
+	for _, c := range []struct{ name, value string }{{"tool_choice", `"none"`}, {"tools", `[ ]`}, {"response_format", `{"type":"text"}`}} {
+		if more, _ := parse(t, chat(`,"`+c.name+`":`+c.value)).Bound(target); more.Input < b.Input+len(c.value) {
+			t.Fatalf("bound %+v with %s, %+v without", more, c.name, b)
+		}
 	}
 	if b, p = parse(t, chat(`,"max_tokens":8000`)).Bound(target); p != nil || b.Output != 8000 {
 		t.Fatalf("a cap at the maximum: %+v, %v", b, p)
@@ -407,6 +417,7 @@ func TestBodyDecidesTheCapAndTheUsage(t *testing.T) {
 		{``, `,"max_tokens":8000}`},
 		{`,"max_tokens":9,"max_completion_tokens":7`, `,"max_tokens":7}`},
 		{`,"max_completion_tokens":null,"seed":null`, `,"max_tokens":8000}`},
+		{`,"user":"someone@example.org"`, `,"max_tokens":8000}`}, // whose call it is stays here
 		{`,"stream":false,"stream_options":{"include_usage":true}`, `,"stream":false,"max_tokens":8000}`},
 		{`,"stream":true`, `,"stream":true,"max_tokens":8000,"stream_options":{"include_usage":true}}`},
 		{`,"stream":true,"stream_options":{"include_usage":false}`, `,"stream":true,"max_tokens":8000,"stream_options":{"include_usage":true}}`},

@@ -34,7 +34,10 @@ and its place in the chart do not yet: only code writes the catalog.
 - **A bound is proved by growth, not by size.** A probe of one size passes on the
   target's allowance; `growths` sends two and compares what each adds. A new
   field that takes a text is one more of its `places`; a name or an id is a
-  `label`, which no template escapes.
+  `label`, which no template escapes. A new shape goes in its smallest form.
+- **Only what a model reads is held.** `promptFields` lists it. A field outside it
+  must not reach the prompt, which `Certify` checks for `stop`; `user` is accepted
+  and not sent.
 - **Only what was certified is served.** Certify sends every effort a target
   declares, and an image when it takes them; an effort it does not declare is
   refused.

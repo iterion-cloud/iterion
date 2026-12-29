@@ -23,7 +23,8 @@ type Options struct {
 	// a 401 and takes no answer from the script. Empty accepts every call.
 	Key string
 	// BytesPerToken is its tokenizer: one token per that many bytes of the
-	// request and of what it generates, rounded up. Zero is 4.
+	// prompt and of what it generates, rounded up. Zero is 4. The prompt is the
+	// messages, the tools, the tool choice and the output format, as received.
 	BytesPerToken int
 	// Window refuses a call whose input and output cap together pass it; zero
 	// has no window.
@@ -52,6 +53,8 @@ type Call struct {
 	Cap      int
 	Messages []json.RawMessage
 	Tools    []string
+
+	prompt int // the bytes its model reads
 }
 
 // Usage is in tokens. Input includes Cached.
@@ -165,7 +168,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	call.Header = r.Header.Clone()
 
 	authorized := s.opt.Key == "" || r.Header.Get("Authorization") == "Bearer "+s.opt.Key
-	input := s.tokens(len(body))
+	input := s.tokens(call.prompt)
 	fits := s.opt.Window == 0 || input+max(call.Cap, 1) <= s.opt.Window
 
 	s.mu.Lock()
@@ -205,15 +208,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 // parse reads the fields a provider acts on.
 func (s *Server) parse(body []byte) (Call, error) {
 	var req struct {
-		Model    string            `json:"model"`
-		Messages []json.RawMessage `json:"messages"`
-		Tools    []struct {
-			Function struct {
-				Name string `json:"name"`
-			} `json:"function"`
-		} `json:"tools"`
-		Stream        bool `json:"stream"`
-		StreamOptions struct {
+		Model          string          `json:"model"`
+		Messages       json.RawMessage `json:"messages"`
+		Tools          json.RawMessage `json:"tools"`
+		ToolChoice     json.RawMessage `json:"tool_choice"`
+		ResponseFormat json.RawMessage `json:"response_format"`
+		Stream         bool            `json:"stream"`
+		StreamOptions  struct {
 			IncludeUsage bool `json:"include_usage"`
 		} `json:"stream_options"`
 		MaxTokens           int `json:"max_tokens"`
@@ -223,9 +224,25 @@ func (s *Server) parse(body []byte) (Call, error) {
 	if err := json.Unmarshal(body, &req); err != nil {
 		return call, err
 	}
-	call.Model, call.Messages = req.Model, req.Messages
+	var tools []struct {
+		Function struct {
+			Name string `json:"name"`
+		} `json:"function"`
+	}
+	if len(req.Messages) > 0 {
+		if err := json.Unmarshal(req.Messages, &call.Messages); err != nil {
+			return call, err
+		}
+	}
+	if len(req.Tools) > 0 {
+		if err := json.Unmarshal(req.Tools, &tools); err != nil {
+			return call, err
+		}
+	}
+	call.Model = req.Model
 	call.Stream, call.StreamUsage = req.Stream, req.StreamOptions.IncludeUsage
-	for _, tool := range req.Tools {
+	call.prompt = len(req.Messages) + len(req.Tools) + len(req.ToolChoice) + len(req.ResponseFormat)
+	for _, tool := range tools {
 		call.Tools = append(call.Tools, tool.Function.Name)
 	}
 	switch s.opt.OutputField {

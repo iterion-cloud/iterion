@@ -21,7 +21,7 @@ import (
 // Certify sends target t of provider p the calls most likely to use more than
 // their bound, and returns t certified. A target serves nothing before that:
 // the budgets hold only as far as the bound does (ADR-196, decision 4). It makes
-// some 250 small calls, for a few cents; the one that passes the window must
+// some 300 small calls, for a few cents; the one that passes the window must
 // be refused, and costs a whole window if it is not.
 //
 // It takes the path of a real call: the same reading, the same bound, the same
@@ -48,7 +48,9 @@ func Certify(ctx context.Context, transport http.RoundTripper, sealer seal.Seale
 	}
 	for _, q := range probes(t) {
 		_, _, err := c.ask(ctx, q.body)
-		check(q.name, err)
+		if !q.optional || !errors.Is(err, errNotTaken) {
+			check(q.name, err)
+		}
 	}
 	check("a call past the window", c.refuses(ctx, asking(says(words(bytesPerToken*t.Window)))))
 	if t.Images == catalog.ImagesInWindow {
@@ -152,8 +154,9 @@ func growths() []growth {
 	tool := func(name, description, parameters string) any {
 		return jsonObject{"type": "function", "function": jsonObject{"name": name, "description": description, "parameters": json.RawMessage(parameters)}}
 	}
-	tools := func(all ...any) jsonObject { return jsonObject{"tools": all} }
 	const empty = `{"type":"object","properties":{}}`
+	// Some templates refuse an id that has not nine letters and digits.
+	callID := func(i int) string { return fmt.Sprintf("call%05d", i) }
 	call := func(id, name string, arguments jsonObject) any {
 		text, _ := asAClientWrites(arguments) // strings always marshal
 		return jsonObject{"role": "assistant", "content": nil, "tool_calls": []any{jsonObject{
@@ -164,7 +167,7 @@ func growths() []growth {
 	}
 	// called is a conversation with one call of a tool.
 	called := func(arguments jsonObject, content any) jsonObject {
-		return asking(append(says("a"), call("c", "t", arguments), result("c", content)), tools(tool("t", "", empty)))
+		return asking(append(says("a"), call(callID(0), "t", arguments), result(callID(0), content)), tools(tool("t", "", empty)))
 	}
 	turn := func(role string, content any) any { return jsonObject{"role": role, "content": content} }
 	parts := func(text string) any { return []any{jsonObject{"type": "text", "text": text}} }
@@ -207,8 +210,10 @@ func growths() []growth {
 		{name: "a call's arguments", body: func(text string) jsonObject { return called(jsonObject{"a": text}, "a") }},
 		{name: "a tool", body: func(text string) jsonObject { return asking(says("a"), tools(tool("t", text, empty))) }},
 		{name: "a tool's schema", body: func(text string) jsonObject { return asking(says("a"), tools(tool("t", "", choice(text)))) }},
-		{name: "an output schema", body: func(text string) jsonObject { return output("", choice(text)) }},
-		{name: "an output schema's description", body: func(text string) jsonObject { return output(text, choice("a")) }},
+		// A server compiles these, and refuses what it cannot.
+		{name: "an output schema", optional: true, body: func(text string) jsonObject { return output("", choice(text)) }},
+		{name: "an output schema's description", optional: true, body: func(text string) jsonObject { return output(text, choice("a")) }},
+		{name: "a stop sequence", optional: true, body: func(text string) jsonObject { return asking(says("a"), jsonObject{"stop": []any{text}}) }},
 	}
 
 	var all []growth
@@ -239,9 +244,9 @@ func growths() []growth {
 		{"properties", 100, func(n int) string {
 			var b strings.Builder
 			for i := range n {
-				fmt.Fprintf(&b, `"p%d":{"type":"null"},`, i)
+				fmt.Fprintf(&b, `"p%d":{},`, i)
 			}
-			return b.String() + `"z":{"type":"null"}`
+			return b.String() + `"z":{}`
 		}},
 		{"depth", 50, func(n int) string {
 			return `"a":{"enum":[` + strings.Repeat("[", n) + "1" + strings.Repeat("]", n) + `]}`
@@ -250,9 +255,30 @@ func growths() []growth {
 		schema := func(n int) string { return `{"type":"object","properties":{` + s.properties(n) + `}}` }
 		all = append(all,
 			growth{name: s.name + " in a tool's schema", most: s.most, body: func(n int) jsonObject { return asking(says("a"), tools(tool("t", "", schema(n)))) }},
-			growth{name: s.name + " in an output schema", most: s.most, body: func(n int) jsonObject { return output("", schema(n)) }},
+			growth{name: s.name + " in an output schema", most: s.most, optional: true, body: func(n int) jsonObject { return output("", schema(n)) }},
 		)
 	}
+	// The smallest shapes ParseRequest takes. What a template writes around each
+	// must not hide behind bytes that a client can leave out.
+	repeated := func(name string, most int, body func(items []any) jsonObject, shapes ...any) growth {
+		return growth{name: name, most: most, optional: true, body: func(n int) jsonObject {
+			items := make([]any, 0, n*len(shapes))
+			for range n {
+				items = append(items, shapes...)
+			}
+			return body(items)
+		}}
+	}
+	all = append(all,
+		repeated("bare messages", 100, func(items []any) jsonObject { return asking(append(items, says("a")...)) },
+			jsonObject{"role": "user"}, jsonObject{"role": "assistant"}),
+		repeated("bare results", 100, func(items []any) jsonObject { return asking(append(says("a"), items...)) }, jsonObject{"role": "tool"}),
+		repeated("bare calls", 40, func(items []any) jsonObject {
+			return asking(append(says("a"), jsonObject{"role": "assistant", "tool_calls": items}))
+		}, jsonObject{"id": "", "type": "function", "function": jsonObject{"name": "", "arguments": ""}}),
+		repeated("bare tools", 40, func(items []any) jsonObject { return asking(says("a"), tools(items...)) }, bareTool),
+		repeated("parts", 100, func(items []any) jsonObject { return asking([]any{turn("user", items)}) }, jsonObject{"type": "text", "text": "a"}),
+	)
 	return append(all,
 		growth{name: "messages", most: 100, body: func(n int) jsonObject {
 			turns := says("a")
@@ -272,7 +298,7 @@ func growths() []growth {
 			name := strings.Repeat("long_name_", 6)
 			turns := says("a")
 			for i := range n {
-				id := fmt.Sprintf("c%d", i)
+				id := callID(i)
 				turns = append(turns, call(id, name, jsonObject{}), result(id, "a"))
 			}
 			return asking(turns, tools(tool(name, "", empty)))
@@ -283,26 +309,45 @@ func growths() []growth {
 type probe struct {
 	name string
 	body jsonObject
+	// optional means a provider may refuse it, which must then be for free.
+	optional bool
 }
 
-// probes are the calls whose shape matters, not their size.
+func tools(all ...any) jsonObject { return jsonObject{"tools": all} }
+
+// bareTool is the smallest tool ParseRequest takes.
+var bareTool any = jsonObject{"type": "function", "function": jsonObject{"name": "t"}}
+
+// probes are the calls whose shape matters, not their size. A server adds a text
+// of its own to some: each is as small as can be, so that nothing hides it.
 func probes(t catalog.Target) []probe {
 	long := says("Write a very long story, and think about it for as long as you can.")
+	must := jsonObject{"tool_choice": "required"}
+	object := jsonObject{"response_format": jsonObject{"type": "json_object"}}
+	schema := jsonObject{"response_format": jsonObject{"type": "json_schema", "json_schema": jsonObject{"name": "s", "schema": jsonObject{}}}}
 	all := []probe{
-		{"an output schema", asking(says("a"), jsonObject{"response_format": jsonObject{
+		{name: "a bare tool", body: asking(says("a"), tools(bareTool)), optional: true},
+		{name: "a tool that must be called", body: asking(says("a"), tools(bareTool), must), optional: true},
+		{name: "a JSON object", body: asking(says("a"), object), optional: true},
+		{name: "everything at once", body: asking(says("a"), tools(bareTool), must, schema), optional: true},
+		{name: "an output schema", body: asking(says("a"), jsonObject{"response_format": jsonObject{
 			"type": "json_schema", "json_schema": jsonObject{"name": "s", "schema": jsonObject{
 				"type": "object", "properties": jsonObject{"a": jsonObject{"type": "string"}}, "required": []string{"a"}, "additionalProperties": false,
 			}},
 		}})},
-		{"a capped output", asking(long)},
-		{"a capped output, streamed", asking(long, jsonObject{"stream": true})},
+		{name: "a capped output", body: asking(long)},
+		{name: "a capped output, streamed", body: asking(long, jsonObject{"stream": true})},
 	}
-	// A server may count or cap the reasoning of each effort in its own way. The
-	// growths are measured at the default one: an effort adds an instruction,
-	// which the allowance holds, and one that changed how a prompt is written
-	// would stop the target at its first call past the bound.
+	// A server may count or cap the reasoning of each effort in its own way, and
+	// add an instruction. The growths are measured at the default one: an effort
+	// that changed how a prompt is written would stop the target at its first
+	// call past the bound.
 	for _, effort := range t.Efforts {
-		all = append(all, probe{"a capped output at the effort " + effort, asking(long, jsonObject{"reasoning_effort": effort})})
+		at := jsonObject{"reasoning_effort": effort}
+		all = append(all,
+			probe{name: "a capped output at the effort " + effort, body: asking(long, at)},
+			probe{name: "the effort " + effort, body: asking(says("a"), at)},
+			probe{name: "everything at once at the effort " + effort, body: asking(says("a"), tools(bareTool), must, schema, at), optional: true})
 	}
 	return all
 }

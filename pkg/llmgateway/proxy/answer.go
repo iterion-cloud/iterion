@@ -171,19 +171,26 @@ type answerChoice struct {
 
 // read decodes body. A decoder keeps the last of two fields of the same name,
 // whatever their case: an account written twice, that counts something twice,
-// or that no server would write, becomes one that nobody can read.
+// or that no server would write, becomes one that nobody can read. Choices
+// written twice become unreadable too, and an error written twice is one.
 func (c *answerChunk) read(body []byte) error {
 	if err := json.Unmarshal(body, c); err != nil {
 		return err
 	}
-	accounts := 0
-	eachField(body, func(name string, v []byte) {
-		if foldName(name) == "usage" {
-			accounts++
+	times := map[string]int{"choices": 0, "usage": 0, "error": 0}
+	eachField(body, func(name string, _ []byte) {
+		if n, ok := times[foldName(name)]; ok {
+			times[foldName(name)] = n + 1
 		}
 	})
-	if accounts > 1 || len(c.Usage) > maxAccount || repeats(c.Usage) {
+	if times["usage"] > 1 || len(c.Usage) > maxAccount || repeats(c.Usage) {
 		c.Usage = json.RawMessage("false")
+	}
+	if times["choices"] > 1 {
+		c.Choices = json.RawMessage("false")
+	}
+	if times["error"] > 1 {
+		c.Error = json.RawMessage("true")
 	}
 	return nil
 }
@@ -632,7 +639,7 @@ func CopyWhole(w http.ResponseWriter, src io.Reader, limit int64, window int, se
 // wholeProblem is what is wrong with a 200's body, nil for a completion.
 func wholeProblem(body []byte, window int) *Problem {
 	var v answerChunk
-	if json.Unmarshal(body, &v) != nil {
+	if v.read(body) != nil {
 		return problemAnswerUnreadable()
 	}
 	var choices []answerChoice
