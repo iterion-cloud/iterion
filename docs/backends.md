@@ -2403,6 +2403,9 @@ HTTP status, so its rendered 400 remains unclassified as a parameter refusal.
 > makes a child of iterion execute, load or trust what the file chose —
 > `BASH_ENV` (a tool-node's bash sources it), `LD_PRELOAD` (every engine
 > child preloads it), `PATH`, `IFS`, `SHELLOPTS`/`PS4`, `NODE_OPTIONS`,
+> `COMSPEC`/`PATHEXT` (the Windows twins of `SHELL` and `PATH`: the cmd.exe
+> the node-based CLIs run a hook command through, the ordered extensions a
+> bare command name is tried with),
 > `EDITOR`, `SSH_ASKPASS`, git's editor chain and pager
 > (`GIT_EDITOR`/`GIT_SEQUENCE_EDITOR`/`GIT_PAGER` — an agent's own
 > `git commit` without `-m` runs the editor, measured), the interpreter
@@ -2410,8 +2413,9 @@ HTTP status, so its rendered 400 remains unclassified as a parameter refusal.
 > startup — with `PYTHONHOME`/`PYTHONSTARTUP`, `RUBYOPT`, `PERL5OPT`/
 > `PERL5LIB`, `JAVA_TOOL_OPTIONS`/`JDK_JAVA_OPTIONS`/`CLASSPATH`,
 > `CLOUDSDK_PYTHON`), the agent config homes including opencode's
-> (`OPENCODE_CONFIG*`, `OPENCODE_PERMISSION`), the claude CLI's own shell
-> choices (`CLAUDE_CODE_SHELL_PREFIX` — the program its commands run
+> (`OPENCODE_CONFIG*`, `OPENCODE_PERMISSION`) and claw's
+> (`CLAUDE_CONFIG_HOME`, the root of its prompt cache), the claude CLI's own
+> shell choices (`CLAUDE_CODE_SHELL_PREFIX` — the program its commands run
 > through, a stdio MCP server's start included, measured —
 > `CLAUDE_CODE_SHELL`, `CLAUDE_CODE_GIT_BASH_PATH`, `CLAUDE_ENV_FILE` — a
 > script sourced before each Bash command — and `CLAUDE_CODE_PLUGIN_DIRS`,

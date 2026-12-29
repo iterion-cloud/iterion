@@ -6,15 +6,17 @@ import "strings"
 // host-environment names whose PLANT makes a child of iterion execute,
 // load or trust what a dotenv file chose.
 //
-// The inventory is the execution portion of the devcontainer deny class
-// (pkg/sandbox/devcontainer/spec.go deniedEnvNames / deniedEnvNamespaces,
-// #2303), which answered this question first for a different planter: a
-// devcontainer.json there, a project `.env` here — the same children on
-// the receiving end. The H-10 round-6 review measured the gap: the three
-// dotenv loaders planted BASH_ENV and LD_PRELOAD silently (a tool-node
-// bash SOURCED the planted file; every engine child PRELOADED the planted
-// shared object), because the plant gate asked only the routing shapes
-// and the operator grade, and neither answers a generic execution name.
+// The inventory opens with the execution portion of the devcontainer deny
+// class (pkg/sandbox/devcontainer/spec.go deniedEnvNames /
+// deniedEnvNamespaces, #2303) and is wider than it — IFS is its own
+// strengthening, and COMSPEC, PATHEXT and CLAUDE_CONFIG_HOME are not in
+// that class. The class answered this question first for a different
+// planter: a devcontainer.json there, a project `.env` here — the same
+// children on the receiving end. The H-10 round-6 review measured the gap:
+// the three dotenv loaders planted BASH_ENV and LD_PRELOAD silently (a
+// tool-node bash SOURCED the planted file; every engine child PRELOADED the
+// planted shared object), because the plant gate asked only the routing
+// shapes and the operator grade, and neither answers a generic execution name.
 // The loader doctrine extends (ARB-122): the loader is the one site that
 // knows it is planting, so the class closes at the plant — one predicate,
 // the three lanes. The reads carry the same belt they always did.
@@ -93,6 +95,14 @@ var executionNames = map[string]bool{
 	// scripts the engine's tool nodes run.
 	"BASH_ENV": true, "BASHOPTS": true, "SHELLOPTS": true, "PS4": true,
 	"ENV": true, "ZDOTDIR": true, "SHELL": true, "IFS": true,
+	// The Windows twins of SHELL and PATH, refused by name on every OS like
+	// the rest of this table: COMSPEC names the cmd.exe the node-based CLIs
+	// run a hook command through on Windows (delegate refuses there, since
+	// the spawn fails open) — the shell every child that asks for one by
+	// %ComSpec% gets; PATHEXT is the ordered extensions a bare command
+	// name is tried with (cmd.exe, Go's os/exec), so a planted one runs a
+	// planted git.bat or git.cmd where the host's order ran git.exe.
+	"COMSPEC": true, "PATHEXT": true,
 	// glibc's iconv modules, loaded by name on the first conversion.
 	"GCONV_PATH": true,
 	// The node runtime's options and module path: NODE_OPTIONS carries
@@ -168,11 +178,14 @@ var executionNames = map[string]bool{
 	// admission answers for: the explicit names, not the XDG default
 	// paths, are what a planted variable moves.
 	// (CLAUDE_CONFIG_DIR is the claude CLI's, spelled exact here: the
-	// dotenv question does not adopt the whole CLAUDE_ namespace.)
+	// dotenv question does not adopt the whole CLAUDE_ namespace.
+	// CLAUDE_CONFIG_HOME is claw's own, named exact like it: the root of
+	// its prompt cache, read before the home by pkg/claw/internal/apikit.)
 	"CODEX_HOME":              true,
 	"KIMI_CODE_HOME":          true,
 	"PI_CODING_AGENT_DIR":     true,
 	"CLAUDE_CONFIG_DIR":       true,
+	"CLAUDE_CONFIG_HOME":      true,
 	"OPENCODE_CONFIG":         true,
 	"OPENCODE_CONFIG_DIR":     true,
 	"OPENCODE_CONFIG_CONTENT": true,
