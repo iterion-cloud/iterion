@@ -132,8 +132,9 @@ func TestParseRequestRefuses(t *testing.T) {
 		{"no messages", `{"model":"m"}`, "missing_required_parameter", "messages"},
 		{"empty messages", `{"model":"m","messages":[ ]}`, "invalid_value", "messages"},
 		{"another case", chat(`,"Max_Tokens":5`), "unsupported_parameter", "Max_Tokens"},
-		{"unknown field", chat(`,"é\n":5`), "unsupported_parameter", `\u00e9\n`},
-		{"long unknown field", chat(`,"` + strings.Repeat("x", 100) + `":5`), "unsupported_parameter", strings.Repeat("x", 64) + "..."},
+		{"unknown field", chat(`,"é\n":5`), "unsupported_parameter", "unknown"},
+		{"named field", chat(`,"maxTokens":5`), "unsupported_parameter", "maxTokens"},
+		{"long unknown field", chat(`,"` + strings.Repeat("x", 100) + `":5`), "unsupported_parameter", "unknown"},
 		{"unknown null field", chat(`,"best_of":null`), "unsupported_parameter", "best_of"},
 
 		{"cap 1e3", chat(`,"max_tokens":1e3`), "invalid_value", "max_tokens"},

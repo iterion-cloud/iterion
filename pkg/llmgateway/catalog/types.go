@@ -59,7 +59,8 @@ const (
 	// ImagesRefused is the zero value: a call with an image is refused.
 	ImagesRefused Images = ""
 	// ImagesInWindow counts an image in the window's tokens, so a call with one
-	// holds the whole window.
+	// holds the whole window. It is also the administrator's word, as every price
+	// is, that the provider bills nothing else for an image: no answer says so.
 	ImagesInWindow Images = "window"
 )
 
@@ -125,7 +126,10 @@ type Key struct {
 	// rotation leaves the former one valid for a time.
 	Digests []Digest `bson:"digests"`
 	Last4   string   `bson:"last4,omitempty"`
-	// Org and Team own it. Member or Bot, one at most, is who uses it.
+	// Org and Team own it. Org is the organization the team belongs to in
+	// iterion: whoever writes a key reads it from the team, never from a request,
+	// since a team's budget is one whatever its keys say. Member or Bot, one at
+	// most, is who uses it.
 	Org    string `bson:"org"`
 	Team   string `bson:"team"`
 	Member string `bson:"member,omitempty"`

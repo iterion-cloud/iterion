@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -573,17 +574,13 @@ func unknownField(name, why string) *Problem {
 	return p
 }
 
-// printable is a name the client chose, safe to show: short and in ASCII.
+var fieldName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,31}$`)
+
+// printable is a name the client chose, if it looks like a field's. Anything
+// else may be content or a key that slipped there.
 func printable(name string) string {
-	const most = 64
-	cut := len(name) > most
-	if cut {
-		name = name[:most]
-	}
-	quoted := strconv.QuoteToASCII(name)
-	name = quoted[1 : len(quoted)-1]
-	if cut {
-		name += "..."
+	if !fieldName.MatchString(name) {
+		return "unknown"
 	}
 	return name
 }

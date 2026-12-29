@@ -778,6 +778,41 @@ func TestAnswersAreBoundedInMemory(t *testing.T) {
 	r.idle()
 }
 
+// A line that does not end stays in memory until it does.
+func TestStreamsAreBoundedInMemory(t *testing.T) {
+	chunk := `data: {"choices":[{"index":0,"delta":{"content":"` + strings.Repeat("z", 900) + `"}}]}` + "\n\n"
+	end := `data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\n" +
+		`data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":10,"total_tokens":20}}` + "\n\ndata: [DONE]\n\n"
+	for name, c := range map[string]struct {
+		stream string
+		cut    bool
+	}{
+		"a long stream of short lines": {strings.Repeat(chunk, 100) + end, false},
+		"one endless line":             {`data: {"choices":[{"index":0,"delta":{"content":"` + strings.Repeat("z", 100_000) + `"}}]}` + "\n\n" + end, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, c.stream)
+			}))
+			defer provider.Close()
+			r := newRig(t, func(o *Options, p *catalog.Provider) {
+				o.MaxBody, o.MaxBuffered, p.BaseURL = 1000, 50_000, provider.URL
+			})
+			got := r.post(`,"stream":true`)
+			if cut := !strings.Contains(got.body, "[DONE]"); cut != c.cut {
+				t.Errorf("cut: %v, want %v (%d bytes, status %d)", cut, c.cut, len(got.body), got.status)
+			}
+			if c.cut {
+				r.charged(r.held(`,"stream":true`))
+			} else {
+				r.charged(r.cost(fakeprovider.Usage{Input: 10, Output: 10}))
+			}
+			r.idle()
+		})
+	}
+}
+
 // A client without a key must not keep a connection by sending its request
 // one byte at a time.
 func TestAnUnreadRequestDoesNotHoldItsConnection(t *testing.T) {
@@ -849,6 +884,8 @@ func TestNothingOfACallIsKeptOrRepeated(t *testing.T) {
 	ask("", fakeprovider.Reply{Raw: words + prompt})
 	ask(`,"stream":true`, fakeprovider.Reply{Text: "abcdefgh", Chunk: 1, Break: &fakeprovider.Break{After: 2, Frame: fakeprovider.ErrorFrame(words, words, words+prompt)}})
 	ask(fmt.Sprintf(`,%q:1`, "unknown_field"))
+	ask(fmt.Sprintf(`,%q:1`, r.secret))
+	ask(fmt.Sprintf(`,"tools":[{"type":"function","function":{"name":"t",%q:1}}]`, prompt))
 	ask("", fakeprovider.Reply{Text: "fine", Usage: &fakeprovider.Usage{Input: 10, Output: 100_000}})
 
 	metrics := httptest.NewRecorder()

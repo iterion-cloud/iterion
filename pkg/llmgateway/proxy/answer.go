@@ -175,9 +175,12 @@ func (s *answerStream) data(line, data []byte, cut bool) bool {
 	case s.event == "error":
 		s.fail(data)
 		return true
-	// By prefix, like claw, and in the answer's own events: under another name
-	// it ends something else, and the final account may follow.
-	case bytes.HasPrefix(data, []byte("[DONE]")) && (s.event == "" || s.event == "message"):
+	// Another event is not the answer: neither its usage nor its end counts,
+	// and what it says stays here.
+	case s.event != "" && s.event != "message":
+		s.keepAlive()
+		return false
+	case bytes.HasPrefix(data, []byte("[DONE]")): // by prefix, like claw
 		s.finish(nil, true)
 		return true
 	}
@@ -191,10 +194,6 @@ func (s *answerStream) data(line, data []byte, cut bool) bool {
 			s.account = s.account.unsure()
 			return false
 		}
-		if s.event != "" { // the data of an event no client knows
-			s.keepAlive()
-			return false
-		}
 		s.fail(data)
 		return true
 	}
@@ -204,7 +203,7 @@ func (s *answerStream) data(line, data []byte, cut bool) bool {
 	}
 	if absentAnswerValue(chunk.Choices) && absentAnswerValue(chunk.Usage) {
 		// No chunk. It is not forwarded, since it can carry any text.
-		if s.event == "" && readAnswerFault(data).words != "" {
+		if readAnswerFault(data).words != "" {
 			s.fail(data)
 			return true
 		}

@@ -5,6 +5,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -41,8 +42,9 @@ type Options struct {
 	CallFor time.Duration
 	// MaxCalls is how many calls one process carries: 1000. MaxBody bounds one
 	// request: 32 MiB. MaxBuffered bounds what waits in memory, all calls
-	// together: requests being read or sent, and answers in one piece, which are
-	// whole before the client sees them: 512 MiB.
+	// together: requests being read or sent, answers in one piece, which are
+	// whole before the client sees them, and unfinished lines of streams: 512
+	// MiB.
 	MaxCalls    int
 	MaxBody     int64
 	MaxBuffered int64
@@ -302,20 +304,27 @@ func outgoing(ctx context.Context, sealer seal.Sealer, p catalog.Provider, t cat
 	return hr, load, nil
 }
 
-// counted counts what is read of an answer among the bytes in memory, and cuts
+// counted counts what waits of an answer among the bytes in memory, and cuts
 // the answer when there is no room: a client can ask for answers of many
-// megabytes, each of them with the odds of every token.
+// megabytes, each of them with the odds of every token. An answer in one piece
+// waits whole; a stream waits for the end of its line.
 type counted struct {
-	r     io.Reader
-	total *atomic.Int64
-	most  int64
-	n     int64
+	r      io.Reader
+	total  *atomic.Int64
+	most   int64
+	stream bool
+	n      int64
 }
 
 func (c *counted) Read(b []byte) (int, error) {
 	n, err := c.r.Read(b)
-	c.n += int64(n)
-	if c.total.Add(int64(n)) > c.most {
+	waits := c.n + int64(n)
+	if c.stream && bytes.IndexByte(b[:n], '\n') >= 0 {
+		waits = 0 // the start of the next line is less than one read
+	}
+	now := c.total.Add(waits - c.n)
+	c.n = waits
+	if now > c.most {
 		return n, errors.New("proxy: too much is in memory")
 	}
 	return n, err
@@ -500,11 +509,9 @@ func (g *Gateway) send(w http.ResponseWriter, p *plan, a ledger.Attempt) {
 		g.refuse(w, prob)
 		return
 	}
-	if inOnePiece(resp, p.stream) {
-		c := &counted{r: body, total: &g.buffered, most: g.opt.MaxBuffered}
-		defer c.release()
-		resp.Body = io.NopCloser(c)
-	}
+	c := &counted{r: body, total: &g.buffered, most: g.opt.MaxBuffered, stream: !inOnePiece(resp, p.stream)}
+	defer c.release()
+	resp.Body = io.NopCloser(c)
 	o := carry(w, resp, p.stream, p.wantsUsage, p.window, func(o Outcome) {
 		g.settle(a, g.outcome(p, a, resp.StatusCode, o.Usage, true))
 	})

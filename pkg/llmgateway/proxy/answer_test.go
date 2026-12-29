@@ -188,7 +188,8 @@ func TestCopyStreamKeepsTheUsageTheClientDidNotAsk(t *testing.T) {
 func TestCopyStreamForwardsNoTextOutsideChunks(t *testing.T) {
 	src := ": " + leak + "\n\n" + "id: " + leak + "\nretry: 5\n" + "event: " + leak + "\ndata: " + leak + "\n\n" +
 		"event: ping\ndata: {\"message\":\"" + leak + "\"}\n\n" + `data: {"note":"` + leak + `"}` + "\n\n" + `data: "` + leak + "\"\n\ndata:\n\n" +
-		"event: " + leak + "\n" + answerHello + answerFinish + "data: [DONE] " + leak + "\n\n"
+		"event: " + leak + "\n" + `data: {"choices":[{"index":0,"delta":{"content":"` + leak + `"}}]}` + "\n\n" +
+		"event: message\n" + answerHello + answerFinish + "data: [DONE] " + leak + "\n\n"
 	c, out := copyStream(t, src, true)
 	if out.Problem != nil {
 		t.Fatalf("problem %v", out.Problem)
@@ -749,5 +750,31 @@ data: [DONE]
 	}
 	if n := strings.Count(w.Body.String(), "[DONE]"); n != 1 {
 		t.Errorf("the client sees %d ends", n)
+	}
+}
+
+// What another event says of the usage or of the end is not the answer's
+// account.
+func TestAnAccountInAnotherEventIsNotTheAnswers(t *testing.T) {
+	src := `data: {"choices":[{"index":0,"delta":{"content":"x"},"finish_reason":"stop"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":100,"total_tokens":200}}
+
+event: ping
+data: {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}
+
+event: ping
+data: {"choices":[{"index":0,"delta":{"content":"MARKER"},"finish_reason":null}]}
+
+data: [DONE]
+
+`
+	w := httptest.NewRecorder()
+	out := CopyStream(w, strings.NewReader(src), true, 1000, func(Outcome) {})
+	if out.Usage == nil || out.Usage.Output != 100 || out.Problem != nil {
+		t.Errorf("usage %+v, problem %v, want the answer's own account", out.Usage, out.Problem)
+	}
+	if strings.Contains(w.Body.String(), "MARKER") {
+		t.Error("the client received what another event carries")
 	}
 }
