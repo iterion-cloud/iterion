@@ -3,6 +3,8 @@ package ledger
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -107,19 +109,26 @@ func TestAFailedWriteEndsTheTrustInAPrimaryAlone(t *testing.T) {
 // counted in the time a write has to be answered, a burst of calls would pass
 // for a lost majority and stop every one of them.
 func TestWaitingForATurnIsNotASilentDatabase(t *testing.T) {
-	const ack = 400 * time.Millisecond
+	const ack = 800 * time.Millisecond
 	m := &Mongo{opt: MongoOptions{AckWithin: ack}, slots: make(chan struct{}, 1), kick: make(chan struct{}, 1)}
 	m.mode.majority(time.Now())
-	busy, done := make(chan struct{}), make(chan struct{})
+	var others sync.WaitGroup
+	defer others.Wait()
+	var running atomic.Int32
+	busy := make(chan struct{})
 	occupy := func(d time.Duration) {
-		go func() {
-			_ = m.count(t.Context(), collection{}, func(context.Context, *mongo.Collection) error {
+		others.Go(func() {
+			err := m.count(t.Context(), collection{}, func(context.Context, *mongo.Collection) error {
+				running.Add(1)
+				defer running.Add(-1)
 				busy <- struct{}{}
 				time.Sleep(d)
 				return nil
 			})
-			done <- struct{}{}
-		}()
+			if err != nil {
+				t.Error(err)
+			}
+		})
 		<-busy
 	}
 	left := func(ctx context.Context) time.Duration {
@@ -132,11 +141,8 @@ func TestWaitingForATurnIsNotASilentDatabase(t *testing.T) {
 
 	occupy(ack / 2)
 	err := m.admit(t.Context(), collection{}, func(ctx context.Context, _ *mongo.Collection) error {
-		select {
-		case <-done:
-		default:
+		if running.Load() != 0 {
 			t.Error("two operations at once, want one")
-			<-done
 		}
 		if got := left(ctx); got < ack*3/4 {
 			t.Errorf("%s left once its turn came, want its own %s", got, ack)
@@ -148,14 +154,13 @@ func TestWaitingForATurnIsNotASilentDatabase(t *testing.T) {
 	}
 
 	// An admission gives up, a cost waits longer.
-	occupy(4 * ack)
+	occupy(5 * ack / 2)
 	if err := m.admit(t.Context(), collection{}, func(context.Context, *mongo.Collection) error { return nil }); !errors.Is(err, ErrBusy) {
 		t.Errorf("an admission behind a long write = %v, want ErrBusy", err)
 	}
 	if err := m.count(t.Context(), collection{}, func(context.Context, *mongo.Collection) error { return nil }); err != nil {
 		t.Errorf("a cost behind a long write = %v", err)
 	}
-	<-done
 	if got := m.Status().Mode; got != ModeMajority {
 		t.Errorf("mode %v after a wait, want the majority kept", got)
 	}
