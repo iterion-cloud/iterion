@@ -21,11 +21,11 @@ const (
 
 // PersonalSpaceName names u's personal space on a surface that is not u's
 // own: the label, then the account's display name. An account with none, or
-// whose display name is its address, gets the label alone. It never carries the address: the name is read by people
+// whose display name is an address it holds or held, gets the label alone. It never carries the address: the name is read by people
 // who may not read the owner's, a config curator of one of its teams among
 // them.
 func PersonalSpaceName(u User) string {
-	if name := strings.TrimSpace(u.Name); name != "" && !strings.EqualFold(name, u.Email) {
+	if name := strings.TrimSpace(u.Name); name != "" && !heldAddress(u, name) {
 		return personalSpaceNamePrefix + name
 	}
 	return PersonalSpaceLabel
@@ -42,7 +42,13 @@ func PersonalSpaceNameGiven(stored string, owner User) bool {
 		strings.HasSuffix(stored, legacyPersonalSpaceSuffix) {
 		return true
 	}
-	return stored != "" && (stored == owner.Email || slices.Contains(owner.EmailHistory, stored))
+	return heldAddress(owner, stored)
+}
+
+// heldAddress reports whether s is an address u holds or held.
+func heldAddress(u User, s string) bool {
+	return s != "" && (strings.EqualFold(s, u.Email) ||
+		slices.ContainsFunc(u.EmailHistory, func(a string) bool { return strings.EqualFold(s, a) }))
 }
 
 // PersonalSpaceTitle is what viewerID reads for a personal space stored under

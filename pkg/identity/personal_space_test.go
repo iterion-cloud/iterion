@@ -14,19 +14,20 @@ func TestPersonalSpaceTitle(t *testing.T) {
 		viewer string
 		want   string
 	}{
-		"its owner reads the label alone":               {"Personal space · Ada", ada, "u1", "Personal space"},
-		"another member reads whose it is":              {"Personal space · Ada", ada, "u9", "Personal space · Ada"},
-		"the console reads whose it is":                 {"Personal space · Ada", ada, "", "Personal space · Ada"},
-		"an older name is worded the current way":       {"Ada's team", ada, "", "Personal space · Ada"},
-		"an older name, to its owner":                   {"Ada's team", ada, "u1", "Personal space"},
-		"an address the account left":                   {"ada@old.example", ada, "", "Personal space · Ada"},
-		"an account with no name, never by its address": {"anon@example.org", anon, "", "Personal space"},
-		"the account changed name since":                {"Personal space · Augusta", ada, "", "Personal space · Ada"},
-		"the account changed name since an older name":  {"Augusta's team", ada, "u1", "Personal space"},
-		"a display name that is the address":            {"anon@example.org", User{ID: "u3", Name: "anon@example.org", Email: "anon@example.org"}, "", "Personal space"},
-		"a chosen name stays, to its owner":             {"My lab", ada, "u1", "My lab"},
-		"a chosen name stays, to others":                {"My lab", ada, "", "My lab"},
-		"no viewer is not the owner with no id":         {"Personal space · Ada", User{Name: "Ada"}, "", "Personal space · Ada"},
+		"its owner reads the label alone":                    {"Personal space · Ada", ada, "u1", "Personal space"},
+		"another member reads whose it is":                   {"Personal space · Ada", ada, "u9", "Personal space · Ada"},
+		"the console reads whose it is":                      {"Personal space · Ada", ada, "", "Personal space · Ada"},
+		"an older name is worded the current way":            {"Ada's team", ada, "", "Personal space · Ada"},
+		"an older name, to its owner":                        {"Ada's team", ada, "u1", "Personal space"},
+		"an address the account left":                        {"ada@old.example", ada, "", "Personal space · Ada"},
+		"an account with no name, never by its address":      {"anon@example.org", anon, "", "Personal space"},
+		"the account changed name since":                     {"Personal space · Augusta", ada, "", "Personal space · Ada"},
+		"the account changed name since an older name":       {"Augusta's team", ada, "u1", "Personal space"},
+		"a display name that is an address the account left": {"Personal space", User{ID: "u4", Name: "Old@example.org", Email: "new@example.org", EmailHistory: []string{"old@example.org"}}, "", "Personal space"},
+		"a display name that is the address":                 {"anon@example.org", User{ID: "u3", Name: "anon@example.org", Email: "anon@example.org"}, "", "Personal space"},
+		"a chosen name stays, to its owner":                  {"My lab", ada, "u1", "My lab"},
+		"a chosen name stays, to others":                     {"My lab", ada, "", "My lab"},
+		"no viewer is not the owner with no id":              {"Personal space · Ada", User{Name: "Ada"}, "", "Personal space · Ada"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := PersonalSpaceTitle(c.stored, c.owner, c.viewer); got != c.want {
