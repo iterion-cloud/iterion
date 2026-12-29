@@ -3,7 +3,11 @@
 // transaction that validates standing and commits the resulting changes.
 package mfa
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/iterion-cloud/iterion/pkg/auth/sigclass"
+)
 
 // Kind identifies a method on a stored record. An unknown factor is still
 // evidence of enrolment but cannot answer a challenge on this binary.
@@ -61,6 +65,15 @@ func (l Level) rank() int {
 }
 
 type Class string
+
+// The signature classes of ADR-191 §5, from the one table.
+const (
+	ClassPQ           = Class(sigclass.PQ)
+	ClassInterim      = Class(sigclass.Interim)
+	ClassLegacy       = Class(sigclass.Legacy)
+	ClassClassical256 = Class(sigclass.Classical256)
+	ClassEdDSA        = Class(sigclass.EdDSA)
+)
 
 const (
 	Symmetric       Class = "symmetric"

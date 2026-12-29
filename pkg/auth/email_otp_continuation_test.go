@@ -173,7 +173,7 @@ func anchoredLinkFixture(t *testing.T, s *Service, u identity.User, provider, su
 	link := identity.OIDCLink{UserID: u.ID, Provider: provider, ProviderUserID: subject, CreatedAt: s.now().UTC().Truncate(time.Millisecond)}
 	link.Provenance = link.BindLink(mfa.Credential{Version: 1, Anchors: anchors, Unproven: anchors.Contains(mfa.Mail)}, link.CreatedAt)
 	checkRecord(t, s.store.UpsertOIDCLink(ctx, link))
-	u.Provenance.RecordLink(link, link.CreatedAt)
+	u.Provenance.RecordLink(link, link.CreatedAt, 0)
 	_, err = s.store.PatchUser(ctx, u.ID, identity.UserPatch{Provenance: u.Provenance})
 	checkRecord(t, err)
 	return link

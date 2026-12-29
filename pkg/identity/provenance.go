@@ -68,6 +68,18 @@ type AccountProvenance struct {
 	StandIn           mfa.Anchors      `bson:"stand_in" json:"-"`
 	Links             []LinkEntry      `bson:"links" json:"-"`
 	Removed           []LinkEntry      `bson:"removed" json:"-"`
+	// ProtectionEndedSeq is the shared sequence at the last act that ended
+	// the account's protection; zero when none did. A vanished link protected
+	// the account only if its provider stood since the later of its birth and
+	// this cursor.
+	ProtectionEndedSeq int64 `bson:"protection_ended_seq,omitempty" json:"-"`
+	// FlagKept is the reset path the account's first enrolment owes. Read it
+	// through mfa.Account.ResetPath: the links it names may lift it.
+	FlagKept *mfa.KeptFlag `bson:"flag_kept,omitempty" json:"-"`
+	// TrustSeen holds the committed voids the loss state absorbed, sorted by
+	// provider key: a map would decode in a random order and miss the exact
+	// compare-and-set of the provenance.
+	TrustSeen []mfa.TrustMark `bson:"trust_seen,omitempty" json:"-"`
 }
 
 // LinkEntry retains account trust across an unauthorized removal. A
@@ -80,6 +92,10 @@ type LinkEntry struct {
 	Mail       bool             `bson:"mail"`
 	WrittenAt  time.Time        `bson:"written_at"`
 	RemovedAt  *ProvenanceStamp `bson:"removed_at,omitempty"`
+	// TrustFrom is the link's birth cursor: the provider trust record's
+	// ChangeSeq read in the transaction that wrote the entry. A dated trust
+	// change replays onto the link only when its sequence is above it.
+	TrustFrom int64 `bson:"trust_from,omitempty"`
 }
 
 func cloneEntries(in []LinkEntry) []LinkEntry {
@@ -103,6 +119,8 @@ func (p *AccountProvenance) Clone() *AccountProvenance {
 	out.StandIn = slices.Clone(p.StandIn)
 	out.Links = cloneEntries(p.Links)
 	out.Removed = cloneEntries(p.Removed)
+	out.FlagKept = p.FlagKept.Clone()
+	out.TrustSeen = slices.Clone(p.TrustSeen)
 	return &out
 }
 
@@ -161,33 +179,83 @@ func (l OIDCLink) BindLink(c mfa.Credential, at time.Time) *LinkProvenance {
 	return &LinkProvenance{Credential: c, Stamp: StampProvenance(at, "link", l.UserID, l.Provider, l.ProviderUserID)}
 }
 
-func (p *AccountProvenance) RecordLink(l OIDCLink, at time.Time) {
+// linkEntry is what a link's credential contributes to account trust.
+func linkEntry(l OIDCLink) LinkEntry {
 	c := l.Provenance.Credential
-	entry := LinkEntry{Provider: l.Provider, Subject: l.ProviderUserID, Anchor: c.ProviderAnchor,
-		CountedFor: c.CountedFor(), Mail: c.Anchors.Contains(mfa.Mail), WrittenAt: at}
-	for i, old := range p.Links {
-		if old.Provider == entry.Provider && old.Subject == entry.Subject {
-			p.Links[i] = entry
-			return
-		}
+	return LinkEntry{Provider: l.Provider, Subject: l.ProviderUserID, Anchor: c.ProviderAnchor,
+		CountedFor: c.CountedFor(), Mail: c.Anchors.Contains(mfa.Mail)}
+}
+
+func (p *AccountProvenance) linkIndex(provider, subject string) int {
+	return slices.IndexFunc(p.Links, func(e LinkEntry) bool { return e.Provider == provider && e.Subject == subject })
+}
+
+// LinkEntry is a copy of the link's manifest entry, nil when the manifest
+// does not list it.
+func (p *AccountProvenance) LinkEntry(provider, subject string) *LinkEntry {
+	i := -1
+	if p != nil {
+		i = p.linkIndex(provider, subject)
+	}
+	if i < 0 {
+		return nil
+	}
+	return &cloneEntries(p.Links[i : i+1])[0]
+}
+
+// RecordLink records a link's birth: at, for display, and from, the birth
+// cursor (LinkEntry.TrustFrom).
+func (p *AccountProvenance) RecordLink(l OIDCLink, at time.Time, from int64) {
+	entry := linkEntry(l)
+	entry.WrittenAt, entry.TrustFrom = at, from
+	p.RestoreLink(entry)
+}
+
+// NarrowLink rewrites the contribution of a recorded link whose anchors
+// narrowed. Re-anchoring writes no link, so the entry keeps its birth. It
+// reports whether the manifest lists the link.
+func (p *AccountProvenance) NarrowLink(l OIDCLink) bool {
+	i := p.linkIndex(l.Provider, l.ProviderUserID)
+	if i < 0 {
+		return false
+	}
+	entry := linkEntry(l)
+	entry.WrittenAt, entry.TrustFrom = p.Links[i].WrittenAt, p.Links[i].TrustFrom
+	p.Links[i] = entry
+	return true
+}
+
+// RestoreLink writes an entry back as it was, its birth included.
+func (p *AccountProvenance) RestoreLink(entry LinkEntry) {
+	entry = cloneEntries([]LinkEntry{entry})[0]
+	if i := p.linkIndex(entry.Provider, entry.Subject); i >= 0 {
+		p.Links[i] = entry
+		return
 	}
 	p.Links = append(p.Links, entry)
+}
+
+// Mark protects the account until its first enrolment, which its designated
+// password proves in place of any reset path left. A marking already there
+// is left as it stands, so a reconcile that confirms it writes nothing.
+func (p *AccountProvenance) Mark() {
+	if !p.Marked {
+		p.Marked, p.FlagKept = true, nil
+	}
 }
 
 // RemoveLink records the absence before the row can disappear. An
 // unauthorized removal retains its contribution to account trust.
 func (p *AccountProvenance) RemoveLink(provider, subject string, authorized bool, at time.Time) {
-	for i, old := range p.Links {
-		if old.Provider != provider || old.Subject != subject {
-			continue
-		}
-		if !authorized {
-			old.RemovedAt = StampProvenance(at, "removal", provider, subject)
-			p.Removed = append(p.Removed, old)
-		}
-		p.Links = slices.Delete(p.Links, i, i+1)
+	i := p.linkIndex(provider, subject)
+	if i < 0 {
 		return
 	}
+	if old := p.Links[i]; !authorized {
+		old.RemovedAt = StampProvenance(at, "removal", provider, subject)
+		p.Removed = append(p.Removed, old)
+	}
+	p.Links = slices.Delete(p.Links, i, i+1)
 }
 
 type LinkProvenance struct {

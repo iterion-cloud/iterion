@@ -16,7 +16,14 @@ func emailOTPMethods() []mfa.Kind {
 	return []mfa.Kind{mfa.KindTOTP, mfa.KindRecovery, mfa.KindEmailOTP}
 }
 
+// armIdPTrust reads mfa.IdPTrustStep armed or unarmed on s. Armed, it
+// first arms enforcement and step-up: the step is read armed only through
+// its predecessors (D-31), and a fixture that forgets them answers
+// ErrMFAUnknown, on which a refusal assertion could pass vacuously.
 func armIdPTrust(s *Service, armed bool) {
+	if armed {
+		armProofs(time.Now(), s)
+	}
 	s.SetIdPTrustObserver(func() (time.Time, time.Time, bool) {
 		if !armed {
 			return time.Time{}, time.Time{}, true
@@ -24,6 +31,20 @@ func armIdPTrust(s *Service, armed bool) {
 		at := time.Now().Add(-time.Minute)
 		return at, at, true
 	})
+}
+
+// withIdPTrust runs fn with mfa.IdPTrustStep read armed on s, through its
+// predecessors, then restores the observers s had: a fixture that only
+// needs the email OTP allowance's write keeps the arming it set up.
+func withIdPTrust(s *Service, fn func()) {
+	enforcement, stepUp, idpTrust := s.enforcement.Load(), s.stepUpObserver.Load(), s.idpTrustObserver.Load()
+	defer func() {
+		s.enforcement.Store(enforcement)
+		s.stepUpObserver.Store(stepUp)
+		s.idpTrustObserver.Store(idpTrust)
+	}()
+	armIdPTrust(s, true)
+	fn()
 }
 
 // putPolicy writes spec at scope over its current revision.
@@ -57,8 +78,13 @@ func TestEmailOTPAllowanceAwaitsIdPTrustStep(t *testing.T) {
 			if err := put(a, mfa.PlatformScope(), allow); !errors.Is(err, ErrEmailOTPNotArmed) {
 				t.Fatalf("allowance with no observer: %v", err)
 			}
+			// The request is admitted before the step reads unknown, so the
+			// write's own admission answers it and nothing commits.
+			rows, err := a.records.store.PolicySnapshot(t.Context(), []string{"platform"}, 0)
+			checkRecord(t, err)
+			req := policyRequest(t, a, actor)
 			a.SetIdPTrustObserver(func() (time.Time, time.Time, bool) { return time.Time{}, time.Time{}, false })
-			if err := put(a, mfa.PlatformScope(), allow); !errors.Is(err, ErrMFAUnknown) {
+			if _, err := a.PutMFAPolicy(req, actor, mfa.PlatformScope(), mfa.PolicyChange{Revision: rows.Current["platform"].Revision, Policy: &allow}); !errors.Is(err, ErrMFAUnknown) {
 				t.Fatalf("allowance with the step unknown: %v", err)
 			}
 			armIdPTrust(a, false)
@@ -92,7 +118,7 @@ func TestEmailOTPAllowanceAwaitsIdPTrustStep(t *testing.T) {
 
 			org := mfa.ScopeForOrg(target.DefaultOrgID)
 			checkRecord(t, put(b, org, mfa.PolicySpec{Methods: []mfa.Kind{mfa.KindTOTP, mfa.KindRecovery}}))
-			rows, err := b.records.store.PolicySnapshot(t.Context(), []string{"platform", org.PolicyKey()}, 0)
+			rows, err = b.records.store.PolicySnapshot(t.Context(), []string{"platform", org.PolicyKey()}, 0)
 			checkRecord(t, err)
 			if slices.Contains(rows.Effective(org).Methods, mfa.KindEmailOTP) {
 				t.Fatal("the org did not refuse the email OTP again")

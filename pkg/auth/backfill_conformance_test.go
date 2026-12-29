@@ -21,8 +21,9 @@ func TestMemoryProvenanceConformance(t *testing.T) {
 	store := identity.NewMemoryStore()
 	sessions := NewMemorySessionStore()
 	evidence := &MemoryEvidence{}
-	a := Backfill{Sessions: sessions, Evidence: evidence}
-	b := Backfill{Sessions: sessions, Evidence: evidence}
+	hints := mfa.NewMemoryStore().LinkEvidence
+	a := Backfill{Sessions: sessions, Evidence: evidence, Hints: hints}
+	b := Backfill{Sessions: sessions, Evidence: evidence, Hints: hints}
 	runProvenanceConformance(t, t.Context(), store, store, sessions, a, b)
 }
 

@@ -27,6 +27,7 @@ func oracleCandidates(g Gate, r Request, limit int) []string {
 	project := func(proofs ...Proof) bool {
 		trial := r
 		trial.Verified = proofs
+		trial.projection = true
 		test := evaluation{Request: trial, gate: g}
 		if !test.prepare() {
 			return false
@@ -61,7 +62,7 @@ func oracleCandidates(g Gate, r Request, limit int) []string {
 			if !allowed(c) || c.Method.primary() || answered(proofs, c) {
 				continue
 			}
-			next := append(slices.Clone(proofs), c.Proof(r.Now))
+			next := append(slices.Clone(proofs), e.projected(c))
 			if project(next...) {
 				if !project(slices.DeleteFunc(slices.Clone(next), func(p Proof) bool { return p.FactorID == need })...) {
 					seen[key] = true
@@ -84,8 +85,7 @@ func oracleCandidates(g Gate, r Request, limit int) []string {
 		if !allowed(c) || len(r.Verified) > 0 && c.Method.primary() {
 			continue
 		}
-		proof := c.Proof(r.Now)
-		proof.AssertedTime = c.Method == KindLink
+		proof := e.projected(c)
 		if project(proof) {
 			if len(r.Verified) == 0 {
 				choices = append(choices, c.ID)
@@ -160,13 +160,13 @@ func oracleAnswerableTo(s *Service, b Binding, r Request, open map[string]bool, 
 		if !ok {
 			continue
 		}
-		if _, ok := s.offer(b, c); !ok {
+		if _, ok := s.offer(b, c, slices.Contains(d.Alone, id)); !ok {
 			continue
 		}
-		p := c.Proof(r.Now)
-		p.AssertedTime = c.Method == KindLink
+		p := evaluation{Request: r, gate: compiled}.projected(c)
 		trial := r
 		trial.Verified = append(b.Verified(), p)
+		trial.projection = true
 		if completes(trial, compiled.decision(trial)) {
 			ids = append(ids, id)
 			continue
@@ -187,7 +187,9 @@ func oracleAnswerableTo(s *Service, b Binding, r Request, open map[string]bool, 
 		more, seen := open[key]
 		if !seen {
 			open[key] = false
-			ids, _ := oracleAnswerableTo(s, next, r, open, limit)
+			trialRequest := r
+			trialRequest.projection = true
+			ids, _ := oracleAnswerableTo(s, next, trialRequest, open, limit)
 			more = len(ids) > 0
 			open[key] = more
 		}

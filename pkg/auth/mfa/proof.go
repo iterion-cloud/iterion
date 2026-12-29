@@ -71,6 +71,11 @@ type Proof struct {
 	// without proving a held factor. The session owes that factor before it
 	// lands in a scope that holds the account to a requirement.
 	RiskSkipped bool `bson:"risk_skipped,omitempty" json:"risk_skipped,omitempty"`
+	// IdP is a link proof's verified identity-provider evidence; nil on
+	// every other proof. It is the last field, so a proof without it keeps
+	// its encoding and the exact filters that compare stored proofs still
+	// match.
+	IdP *IdPEvidence `bson:"idp,omitempty" json:"idp,omitempty"`
 }
 
 // Proof snapshots a verified credential. At is the verification instant,
@@ -91,6 +96,7 @@ func (c Credential) Proof(at time.Time) Proof {
 
 func (p Proof) Clone() Proof {
 	p.Anchors = slices.Clone(p.Anchors)
+	p.IdP = p.IdP.Clone()
 	return p
 }
 

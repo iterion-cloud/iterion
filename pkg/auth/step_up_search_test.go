@@ -31,7 +31,7 @@ func TestRefusedActionRunsOnlyTheSearchOfItsTicket(t *testing.T) {
 	}
 	var r mfa.Request
 	checkRecord(t, f.a.policyRead(ctx, func(tx context.Context) error {
-		r, err = f.a.stepRequest(tx, id, action)
+		_, r, err = f.a.stepRequest(tx, id, action)
 		return err
 	}))
 	b := mfa.Binding{UserID: id.UserID, Root: id.SessionLineage, Generation: id.SessionGeneration,

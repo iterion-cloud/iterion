@@ -35,6 +35,10 @@ type StepContinuation struct{ Prompt StepUpPrompt }
 func (*StepContinuation) Error() string { return ErrStepUp.Error() }
 func (*StepContinuation) Unwrap() error { return ErrStepUp }
 
+// stepPrompt describes the step-up r owes. An enrolled account owes a held
+// factor ("held"), which a multi-factor sign-in through a trusted identity
+// provider also proves (ADR-191 §2 Rule 8); an unenrolled one a primary
+// credential.
 func stepPrompt(r mfa.Request) StepUpPrompt {
 	out := StepUpPrompt{Scope: r.Scope, Category: r.Category, Minimum: r.Policy.Minimum,
 		ProofKind: "primary", MaximumAgeSeconds: int64(r.StepUpAge() / time.Second)}
@@ -87,7 +91,7 @@ func (s *Service) IssueStepUp(ctx context.Context, id Identity, action mfa.Actio
 	var out StepUpPrompt
 	err := credentialtx.Retry(ctx, s.records.acts.timeout, func(attempt context.Context) error {
 		return s.records.acts.runner.Run(attempt, func(tx context.Context) error {
-			r, err := s.stepRequest(tx, id, action)
+			_, r, err := s.stepRequest(tx, id, action)
 			if err != nil {
 				return err
 			}
@@ -106,7 +110,8 @@ func (s *Service) IssueStepUp(ctx context.Context, id Identity, action mfa.Actio
 			if err != nil || len(candidates) == 0 {
 				return err
 			}
-			prompt, err := s.records.factors.Challenge(tx, b, candidates)
+			// A step flow admits its links whatever alone says.
+			prompt, err := s.records.factors.Challenge(tx, b, candidates, nil)
 			if err != nil {
 				return err
 			}
@@ -127,6 +132,10 @@ func (s *Service) VerifyStepUp(ctx context.Context, id Identity, ticket string, 
 	return s.verifyAnswer(ctx, &id, ticket, kind, factorID, code, ua, ip)
 }
 
+// stepSnapshot reads the account of step-up ticket b and evaluates the
+// ticket's action on it. The account is the one the evaluation read, loss
+// state folded: an answer admitted on it is compared with the account its
+// own transaction reads.
 func (s *Service) stepSnapshot(ctx context.Context, actor Identity, b mfa.Binding) (identity.User, mfa.Request, error) {
 	if b.Step == nil || actor.Credential != CredentialAccessToken || actor.UserID != b.UserID ||
 		actor.SessionLineage != b.Root || actor.SessionGeneration != b.Generation ||
@@ -137,15 +146,14 @@ func (s *Service) stepSnapshot(ctx context.Context, actor Identity, b mfa.Bindin
 	var r mfa.Request
 	err := s.policyRead(ctx, func(tx context.Context) error {
 		var err error
-		r, err = s.stepRequest(tx, actor, b.Step.Action)
+		u, r, err = s.stepRequest(tx, actor, b.Step.Action)
 		if err != nil {
 			return err
 		}
 		if !r.Action.Equal(b.Step.Action) || r.StepUpAge() != b.Step.MaximumAge {
 			return mfa.ErrExpiredChallenge
 		}
-		u, err = s.store.GetUser(tx, b.UserID)
-		return err
+		return nil
 	})
 	return u, r, err
 }
@@ -188,6 +196,9 @@ func (s *Service) commitStep(tx context.Context, answer *signInAnswer, final *fi
 		return mfa.ErrBadCode
 	}
 	if err := s.commitProof(tx, u, r.Account, p, d, final); err != nil {
+		return err
+	}
+	if err := s.recordLinkAnswers(tx, u.ID, r.Verified); err != nil {
 		return err
 	}
 	next, err := s.replaceProvingSession(tx, b, u, d.Verdict.Assurance(), answer.userAgent, answer.ip)

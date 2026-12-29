@@ -98,6 +98,7 @@ func (s *search) completes(r Request, proofs []Proof) bool {
 	}
 	trial := r
 	trial.Verified = proofs
+	trial.projection = true
 	done := completes(trial, s.gate.judge(trial, true))
 	s.done[key] = done
 	return done
@@ -121,7 +122,8 @@ func (s *search) evaluate(r Request) Decision {
 // acceptance, its anchors, provider and caps for trust and narrowing, its
 // flags for standing and holds, its version against a proof) and every
 // relation of the ID with the rest of the request: the awards (holds) and
-// the carried proofs that name it, and the IDs an offer compares
+// the carried proofs that name it, the link's provider trust and hint
+// (Account.IdPTrust, Account.IdPEvidence), and the IDs an offer compares
 // (the password, the mailbox, the ticket's primary).
 type profiles struct {
 	account Account
@@ -157,13 +159,22 @@ func (ps profiles) find(id string) (Credential, bool) {
 }
 
 // credentialProfile is c's profile in r; awards are the holds of r's
-// policy naming c's ID.
+// policy naming c's ID. A link adds what the evaluation reads of its
+// provider trust and the content of its projected evidence (the newest of
+// the request's and the hint's), by value: never a watermark, a first
+// sight, a cursor or a pointer, which no decision reads and which would
+// split one profile into many.
 func credentialProfile(r Request, c Credential, primary string, awards []Award) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d|%q|%q|%q|%q|%q|%#v|%q|%q|%#v|%#v|%t|%t|%t|%t",
 		c.Version, c.Method, c.Class, c.Algorithm, c.Transport, c.Level, c.Anchors, c.Provider, c.ProviderAnchor,
 		c.AccountCap, c.StandsFor, c.Designated, c.SessionWritten, c.Unproven, c.Unusable)
 	fmt.Fprintf(&b, "|%t|%t|%t", c.ID == "password", c.ID == MailboxID, c.ID == primary)
+	if c.Method == KindLink {
+		t, trusted := r.Account.IdPTrust[c.ID]
+		fmt.Fprintf(&b, "|%t:%q|%q|%q|%d|%t|%q|%q|%s", trusted, t.Key, t.Issuer, t.Binding, t.Epoch, t.Flagged, t.Family, t.RequiredAMR,
+			evidenceContent(evaluation{Request: r}.projected(c).IdP))
+	}
 	var held []string
 	for _, a := range awards {
 		a.ID = ""
@@ -174,10 +185,29 @@ func credentialProfile(r Request, c Credential, primary string, awards []Award) 
 	for i, p := range r.Carried.Proofs {
 		if p.FactorID == c.ID {
 			p.FactorID = ""
-			fmt.Fprintf(&b, "|%d:%#v", i, p)
+			fmt.Fprintf(&b, "|%d:%s", i, proofValue(p))
 		}
 	}
 	return b.String()
+}
+
+// proofValue prints a proof with its evidence's content.
+func proofValue(p Proof) string {
+	ev := p.IdP
+	p.IdP = nil
+	return fmt.Sprintf("%#v|%s", p, evidenceContent(ev))
+}
+
+// evidenceContent prints what a decision reads of an evidence: the
+// fields the predicates and prepare read, its minted shape and whether it
+// is projected; never its watermark, key id, algorithm, JWKS location or
+// acr, which no decision reads. "nil" when absent.
+func evidenceContent(ev *IdPEvidence) string {
+	if ev == nil {
+		return "nil"
+	}
+	return fmt.Sprintf("%q|%q|%q|%q|%d|%q|%q|%q|%t|%t|%t", ev.Provider, ev.TrustKey, ev.Issuer, ev.Binding, ev.Epoch,
+		ev.KeyUse, ev.KeyClasses, ev.AMR, ev.ExchangeHTTPS, ev.valid(), ev.Projected)
 }
 
 // proof is the profile of a proof: its credential's profile and what
@@ -187,10 +217,10 @@ func (ps profiles) proof(p Proof) string {
 	c, ok := ps.find(p.FactorID)
 	if !ok {
 		p.FactorID = ""
-		return fmt.Sprintf("unknown|%#v", p)
+		return "unknown|" + proofValue(p)
 	}
-	return fmt.Sprintf("%s|%d|%t|%t|%t", ps.byID[c.ID], p.At.UnixNano(), p.AssertedTime, p.Replaced,
-		c.Version == p.FactorVersion && c.Method == p.Method && p.Anchors.Equal(c.Anchors))
+	return fmt.Sprintf("%s|%d|%t|%t|%t|%s", ps.byID[c.ID], p.At.UnixNano(), p.AssertedTime, p.Replaced,
+		c.Version == p.FactorVersion && c.Method == p.Method && p.Anchors.Equal(c.Anchors), evidenceContent(p.IdP))
 }
 
 // set is the canonical key of a set of proofs: the sorted profiles of its

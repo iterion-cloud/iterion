@@ -124,7 +124,7 @@ func TestEachPairJudgesAPrimarySharingASecondsIDOnItsOwn(t *testing.T) {
 			t.Fatalf("fixture: the pair (%s, the TOTP) meets the requirement: %t", p.ID, met)
 		}
 	}
-	if ids, any := e.eachPair(req, e.held, true); !any || !slices.Equal(ids, []string{"Lp", "x"}) {
+	if ids, _, any := e.eachPair(req, e.held, true); !any || !slices.Equal(ids, []string{"Lp", "x"}) {
 		t.Fatalf("eachPair lists %v (any %t), want Lp and the TOTP alone", ids, any)
 	}
 }

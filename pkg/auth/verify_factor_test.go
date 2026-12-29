@@ -161,7 +161,7 @@ func markSSOFixture(t *testing.T, s *Service, u identity.User) identity.OIDCLink
 	if err = s.store.UpsertOIDCLink(ctx, link); err != nil {
 		t.Fatal(err)
 	}
-	u.Provenance.RecordLink(link, link.CreatedAt)
+	u.Provenance.RecordLink(link, link.CreatedAt, 0)
 	u.Provenance.Marked, u.Provenance.Password.Designated = true, true
 	if _, err = s.store.PatchUser(ctx, u.ID, identity.UserPatch{Provenance: u.Provenance}); err != nil {
 		t.Fatal(err)

@@ -331,7 +331,7 @@ erDiagram
 erDiagram
     users {
         string _id PK
-        object provenance "password binding, anchors, designation and bootstrap verifier history"
+        object provenance "password binding, anchors, designation, protection loss state and bootstrap verifier history"
         int credential_version "admission version for credential changes"
         int standing_stamp
         int protection_version
@@ -409,12 +409,40 @@ erDiagram
         binary binding "keyed digest of canonical public inputs"
         datetime expires_at
     }
+    mfa_link_evidence {
+        string _id PK "user id / link credential id"
+        string user_id FK
+        string trust_key FK "provider key"
+        int version "link credential version"
+        object evidence "verified claims and key metadata, binding, epoch, verified_at watermark"
+        datetime first_seen "installation time of this content"
+    }
     mfa_provider_trust {
-        string _id PK "provider anchor"
+        string _id PK "provider key: platform:<slug> or org:<org>/<slug>"
         bool enabled
         datetime created_at
         datetime last_enabled
-        datetime last_disabled
+        datetime last_disabled "a flag that stood went off"
+        array required_amr "canonical amr alternatives"
+        string family "entra, okta, generic or an unknown value kept"
+        object binding "issuer, discovery, jwks, client_id, claims, jwks_observed"
+        string binding_digest "sha384 of the length-prefixed binding"
+        int epoch "moved only by a void, a rebind or a delete"
+        int change_seq "sequence of the last trust change"
+        int voids "voids of a flag that stood"
+        datetime last_voided "display only"
+        int void_seq "sequence of the last void's trust change"
+        int link_seq "membership fence, never moves revision"
+        int revision "compare and set of every trust write"
+        object stamp "writer steps and time"
+    }
+    mfa_trust_changes {
+        int _id PK "global sequence shared with policy revisions"
+        string key "provider key"
+        datetime at "store clock of the write"
+        object before "standing, binding, epoch, family, required_amr"
+        object after "standing, binding, epoch, family, required_amr"
+        string cause "flag_on, flag_off, required_amr, family, repoint, rebind, void, delete or purge"
     }
     mfa_policies {
         string _id PK "platform, org level or team level"
@@ -447,9 +475,9 @@ erDiagram
         datetime next_notice
     }
     mfa_policy_fences {
-        string _id PK "scope or shared coordination key"
+        string _id PK "scope, trust:<provider key> or shared coordination key"
         int touch "write conflict counter"
-        int n "global sequence allocator"
+        int n "global sequence allocator, shared by revisions and trust changes"
     }
     mfa_policies }o..o| orgs : "scope.org_id"
     mfa_policies }o..o| teams : "scope.team_id"
@@ -457,6 +485,9 @@ erDiagram
     mfa_policy_timelines |o--|| users : "_id"
     mfa_policy_timelines }o..o{ mfa_policies : "levels.key and awards.setter"
     mfa_policy_fences |o..o| mfa_policies : "scope key when a local policy exists"
+    mfa_link_evidence }o--|| users : "user_id"
+    mfa_link_evidence }o..|| mfa_provider_trust : "trust_key"
+    mfa_trust_changes }o..|| mfa_provider_trust : "key"
     mfa_factors }o--|| users : "user_id"
     mfa_recovery_batches |o--|| users : "_id"
     mfa_enrollments }o--|| users : "binding.user_id"
@@ -507,7 +538,7 @@ identifiers available for the next sweep.
 | `mfa_policies` | `pkg/auth/mfa` | `Revision` | `_id` is `platform`, `org:<id>` or `team:<id>` | `scope.org_id`, no TTL | memory |
 | `mfa_policy_revisions` | `pkg/auth/mfa` | `historyEntry` | `change._id` identifies the setting scope | `{change._id, _id}`, no TTL | memory |
 | `mfa_policy_timelines` | `pkg/auth/mfa` | `Timeline` | one per account via `_id` | sparse indexes on `next_notice`, `levels.key`, `awards.setter`, `awards.at`, `warnings.scope`, no TTL | memory |
-| `mfa_policy_fences` | `pkg/auth/mfa` | write counter or sequence allocator | scope key or shared coordination row | `touch`, no TTL | memory |
+| `mfa_policy_fences` | `pkg/auth/mfa` | write counter or sequence allocator | scope key, `trust:<provider key>`, or shared coordination row | `touch`, no TTL | memory |
 | `mfa_factors` | `pkg/auth/mfa` | `Factor` | account via `user_id` | `user_id`, no TTL | memory |
 | `mfa_recovery_batches` | `pkg/auth/mfa` | `RecoveryBatch` | one per account via `_id` | unique `batch_id`, no TTL | memory |
 | `mfa_enrollments` | `pkg/auth/mfa` | `flow` with a pending factor | `binding.user_id` | `{binding.user_id, binding.generation}` and TTL on `expires_at` | memory |
@@ -515,7 +546,9 @@ identifiers available for the next sweep.
 | `mfa_devices` | `pkg/auth/mfa` | `RememberedDevice` | account via `user_id` | `user_id` and `{user_id, key_id, digest}`, no TTL (expiry is judged on read) | memory |
 | `mfa_risk_marks` | `pkg/auth/mfa` | `riskMark` | one per account via `_id` | `_id` only, no TTL | memory |
 | `credential_acts` | `pkg/auth` | `actRecord` | target account via `user_id` | `user_id`, `actor` and TTL on `expires_at` (24 hours by default) | memory |
-| `mfa_provider_trust` | `pkg/auth` | provider history read by `mongoEvidence` | provider anchor | `_id` only | `MemoryEvidence` |
+| `mfa_link_evidence` | `pkg/auth/mfa` | `linkEvidenceRow`, one projection hint per link; a removed or superseded link cannot use its old row | `user_id`, erased with the account | `{user_id}`, `{trust_key, first_seen}`, no TTL | `MemoryStore` |
+| `mfa_provider_trust` | `pkg/auth/mfa` | `ProviderTrust`, read and written through `TrustStore` | provider key | `_id` only | `MemoryTrustStore` |
+| `mfa_trust_changes` | `pkg/auth/mfa` | `TrustChange`, appended in the trust write's transaction | provider key via `key`; no account data, so not erased with an account | `{key, _id}`, no TTL | memory |
 | `sessions` | `pkg/auth` | `auth.Session` | none — the hash is the credential | `token_hash` unique; TTL `expires_at` at 0s; `{user_id, issued_at}`; `{user_id, lineage}` | none (cloud-only) |
 | `session_revocations` | `pkg/auth` | `auth.sessionRevocation` | none — `user_id` names the account | `_id` only, no TTL: no row is reaped | none (cloud-only) |
 | `password_resets` | `pkg/auth` | `auth.PasswordReset` | none — the hash is the credential | `token_hash` unique; TTL `expires_at` at 0s | none (cloud-only) |

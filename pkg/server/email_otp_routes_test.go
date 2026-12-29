@@ -42,12 +42,7 @@ func emailOTPWitness(t *testing.T, name string, run func(*policyFixture, *record
 	mailer := &recordingMailer{}
 	policyScenario(t, name, true, "", func(f *policyFixture) {
 		f.selectTeam("ty")
-		for _, s := range []*Server{f.a, f.b} {
-			s.authSvc.SetIdPTrustObserver(func() (time.Time, time.Time, bool) {
-				at := time.Now().Add(-time.Minute)
-				return at, at, true
-			})
-		}
+		f.armIdPTrust()
 		f.put(policyPlatform, policyAllowEmailOTP)
 		f.put(policyY, policyRequireAAL1)
 		armStoredRoutes(f)
@@ -367,7 +362,7 @@ func TestPasswordSignInWithNothingAnswerableIsRefusedPolicyNotMet(t *testing.T) 
 			f.Fatal(err)
 		}
 		p := u.Provenance.Clone()
-		p.RecordLink(link, link.CreatedAt)
+		p.RecordLink(link, link.CreatedAt, 0)
 		p.Password.Anchors = mfa.Anchors{mfa.ProviderAnchor("elsewhere", "github")}
 		if _, err := store.PatchUser(ctx, u.ID, identity.UserPatch{Provenance: p}); err != nil {
 			f.Fatal(err)
@@ -419,7 +414,7 @@ func TestSSOSignInWithNothingAnswerableLandsOnPolicyNotMet(t *testing.T) {
 			if err := store.UpsertOIDCLink(ctx, link); err != nil {
 				f.Fatal(err)
 			}
-			p.RecordLink(link, link.CreatedAt)
+			p.RecordLink(link, link.CreatedAt, 0)
 		}
 		none := ""
 		if _, err := store.PatchUser(ctx, u.ID, identity.UserPatch{Provenance: p, PasswordHash: &none}); err != nil {
@@ -484,12 +479,9 @@ func TestInvitedRegistrationAnswersTheSignInChallenge(t *testing.T) {
 		for _, s := range []*Server{f.a, f.b} {
 			s.auditStore = f.audit
 			s.authSvc.SetEnforcementObserver(func() (time.Time, time.Time, bool) { return f.claim, f.armed, f.known })
-			s.authSvc.SetIdPTrustObserver(func() (time.Time, time.Time, bool) {
-				at := time.Now().Add(-time.Minute)
-				return at, at, true
-			})
 			f.armRecords(s)
 		}
+		f.armIdPTrust()
 		const invitee, token = "invitee@example.test", "invited-registration-token"
 		if err := f.a.authStore().CreateInvitation(ctx, identity.Invitation{ID: "inv-ty", TeamID: "ty", Email: invitee, Role: identity.RoleMember, OrgRole: identity.OrgRoleMember,
 			TokenHash: auth.HashRefreshToken(token), InvitedBy: f.admin.User.ID, CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {

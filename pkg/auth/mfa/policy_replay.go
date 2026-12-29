@@ -6,10 +6,23 @@ import (
 	"time"
 )
 
-// Replay walks only the unseen revisions of the account's setters. A
-// personal writer drains them against its pre-change facts in the same act.
+// Replay walks only the unseen revisions of the account's setters and the
+// unseen trust changes of its linked providers, merged in sequence order (a
+// single counter allocates both). A personal writer drains them against
+// its pre-change facts in the same act.
+//
+// Each trust change applies at its own At to the links of its provider
+// born before it (Sequence > IdPTrust.From), and a loss it causes is dated
+// there (EligibilityLoss): re-evaluating current trust never dates one.
+//
+// I-T11: Replay never writes through f. It walks a working copy w whose
+// IdPTrust map is replaced, never mutated (Account.withIdPTrust), so after
+// it returns the caller's facts, which ResolveFor and Evaluate read next,
+// still hold the live assessment, and each change's before state is the
+// state before that change, never its after. A revision merged into the
+// walk is judged on w, the trust state at its own sequence.
 func (s Snapshot) Replay(t *Timeline, f Facts, now, armedAt time.Time) {
-	if len(s.Changes) == 0 {
+	if len(s.Changes) == 0 && len(s.Trust) == 0 {
 		s.expire(t, f, now, armedAt)
 		return
 	}
@@ -17,71 +30,124 @@ func (s Snapshot) Replay(t *Timeline, f Facts, now, armedAt time.Time) {
 	for _, r := range slices.Backward(s.Changes) {
 		work.Current[r.Key] = Revision{Key: r.Key, Scope: r.Scope, Revision: r.Revision - 1, Policy: r.Before}
 	}
-	for _, r := range s.Changes {
-		work.expire(t, f, r.At, armedAt)
-		old := work.at(f, *t, r.At)
-		previousRules := work.assignments(f)
-		previous := requirements(previousRules)
-		work.Current[r.Key] = r
-		old.awards = slices.Clone(t.Awards)
-		// A hold whose date passed ends with its credential, a break or a
-		// reopening of its filter as a running one does: a later rise of
-		// that filter dates from its own hold (the model's reopen).
-		cancelled := func(a Award) bool {
-			c, ok := f.Account.find(a.ID)
-			if !ok || !a.names(c.ID, c.Version, c.Method) {
-				return true
+	w := f
+	w.Account = w.Account.withIdPTrust(func(_ string, lt IdPTrust) (IdPTrust, bool) {
+		for _, e := range s.Trust {
+			if e.Key == lt.Key && e.Sequence > lt.From {
+				return overlayTrust(lt, e.Before), true
 			}
-			if brokenClass(r.Policy.Broken, c.Method, c.Class) {
-				return true
-			}
-			return a.Setter == r.Key && !slices.Contains(layerSpec(r.Scope, r.Policy).excluded(c.Proof(r.At)), a.Field)
 		}
-		t.Awards = slices.DeleteFunc(t.Awards, cancelled)
-		t.Ended = slices.DeleteFunc(t.Ended, cancelled)
-		next := work.at(f, *t, r.At)
-		rules := work.assignments(f)
-		current := requirements(rules)
-		lowered := work.loweredFailure(t, r)
-		scopes := f.scopes()
-		// A departed account has no active requirements at its old setter.
-		// Its own lowering can clear the debt, but never awards a new hold.
-		if lowered && !slices.Contains(scopes, r.Scope) {
-			scopes = append(scopes, r.Scope)
+		return lt, false
+	})
+	revisions, changes := s.Changes, s.Trust
+	for len(revisions) > 0 || len(changes) > 0 {
+		if len(changes) == 0 || len(revisions) > 0 && revisions[0].Sequence < changes[0].Sequence {
+			r := revisions[0]
+			revisions = revisions[1:]
+			work.replayRevision(t, w, r, armedAt)
+			t.Through = max(t.Through, r.Sequence)
+			continue
 		}
-		for _, scope := range scopes {
-			if !scope.includes(r.Scope) {
-				continue
+		e := changes[0]
+		changes = changes[1:]
+		work.expire(t, w, e.At, armedAt)
+		before := w
+		w.Account = w.Account.withIdPTrust(func(_ string, lt IdPTrust) (IdPTrust, bool) {
+			if e.Key != lt.Key || e.Sequence <= lt.From {
+				return lt, false
 			}
-			if len(r.Fields) > 0 && r.At.Before(r.HoldUntil) {
-				work.award(t, f, scope, minima(previousRules, scope), old, next, r)
-			}
-			next.awards = t.Awards
-			if armedAt.IsZero() || r.At.Before(armedAt) {
-				continue
-			}
-			met := next.inventoryFloor(f, scope, r.At, current[scope])
-			// What this edit took, each requirement in force judged before
-			// and after it, as the model reads a break and a hold's end.
-			lost := lostLevel(old, f, r.At, next, f, r.At, scope, minima(rules, scope))
-			lower := scope == r.Scope && lowered
-			if !lower && previous[scope] == "" && current[scope] == "" {
-				continue
-			}
-			cause := Evaluation
-			if !subset(r.Policy.Broken, r.Before.Broken) {
-				cause = Break
-			} else if len(r.Fields) > 0 && r.At.Equal(r.HoldUntil) {
-				// No award is issued for zero grace. An actual loss
-				// still binds at the withdrawal, even on a later read.
-				cause = HoldEnd
-			}
-			d := t.deadline(scope.PolicyKey())
-			d.Advance(Transition{assignments: rules, At: r.At, Grace: work.Effective(PlatformScope()).Grace(), Required: current[scope], PreviouslyMet: lost, Met: met, Cause: cause, Lowered: lower, Historical: true, holdEnd: work.holdEnded(t, f, scope, rules)})
+			return overlayTrust(lt, e.After), true
+		})
+		if !armedAt.IsZero() && !e.At.Before(armedAt) {
+			work.ApplyLoss(t, before, w, e.At, EligibilityLoss)
 		}
-		t.Through = max(t.Through, r.Sequence)
+		t.Through = max(t.Through, e.Sequence)
 	}
-	work.expire(t, f, now, armedAt)
+	work.expire(t, w, now, armedAt)
+}
+
+// overlayTrust is lt with the trust state st replayed onto it, built from
+// scratch: the state's standing (kept only where the current read's
+// records-armed and writer terms held), its bound issuer, binding digest,
+// epoch, family and a deep copy of its required_amr. The key, the change
+// cursor, the birth cursor and the on-history read stay the current
+// read's.
+func overlayTrust(lt IdPTrust, st TrustState) IdPTrust {
+	return IdPTrust{
+		Key: lt.Key, ChangeSeq: lt.ChangeSeq, From: lt.From, OnHistory: lt.OnHistory, Assessable: lt.Assessable,
+		Flagged: st.Standing && lt.Assessable,
+		Issuer:  st.Binding.Issuer, Binding: st.Binding.Digest(), Epoch: st.Epoch,
+		Family: st.Family, RequiredAMR: cloneAMR(st.RequiredAMR),
+	}
+}
+
+// replayRevision replays one policy revision r against the facts f, the
+// trust state at its sequence.
+func (s Snapshot) replayRevision(t *Timeline, f Facts, r Revision, armedAt time.Time) {
+	s.expire(t, f, r.At, armedAt)
+	old := s.at(f, *t, r.At)
+	previousRules := s.assignments(f)
+	previous := requirements(previousRules)
+	s.Current[r.Key] = r
+	old.awards = slices.Clone(t.Awards)
+	// A hold whose date passed ends with its credential, a break or a
+	// reopening of its filter as a running one does: a later rise of
+	// that filter dates from its own hold (the model's reopen).
+	cancelled := func(a Award) bool {
+		c, ok := f.Account.find(a.ID)
+		if !ok || !a.names(c.ID, c.Version, c.Method) {
+			return true
+		}
+		if brokenClass(r.Policy.Broken, c.Method, c.Class) {
+			return true
+		}
+		return a.Setter == r.Key && !slices.Contains(layerSpec(r.Scope, r.Policy).excluded(c.Proof(r.At)), a.Field)
+	}
+	t.Awards = slices.DeleteFunc(t.Awards, cancelled)
+	t.Ended = slices.DeleteFunc(t.Ended, cancelled)
+	next := s.at(f, *t, r.At)
+	rules := s.assignments(f)
+	current := requirements(rules)
+	lowered := s.loweredFailure(t, r)
+	scopes := f.scopes()
+	// A departed account has no active requirements at its old setter.
+	// Its own lowering can clear the debt, but never awards a new hold.
+	if lowered && !slices.Contains(scopes, r.Scope) {
+		scopes = append(scopes, r.Scope)
+	}
+	for _, scope := range scopes {
+		if !scope.includes(r.Scope) {
+			continue
+		}
+		if len(r.Fields) > 0 && r.At.Before(r.HoldUntil) {
+			s.award(t, f, scope, minima(previousRules, scope), old, next, r)
+		}
+		next.awards = t.Awards
+		if armedAt.IsZero() || r.At.Before(armedAt) {
+			continue
+		}
+		met := next.inventoryFloor(f, scope, r.At, current[scope])
+		// What this edit took, each requirement in force judged before
+		// and after it, as the model reads a break and a hold's end.
+		lost := lostLevel(old, f, r.At, next, f, r.At, scope, minima(rules, scope))
+		lower := scope == r.Scope && lowered
+		if !lower && previous[scope] == "" && current[scope] == "" {
+			continue
+		}
+		cause := Evaluation
+		if !subset(r.Policy.Broken, r.Before.Broken) {
+			cause = Break
+		} else if len(r.Fields) > 0 && r.At.Equal(r.HoldUntil) {
+			// No award is issued for zero grace. An actual loss
+			// still binds at the withdrawal, even on a later read.
+			cause = HoldEnd
+		} else if reopenNarrowed(r.Before, r.Policy) {
+			// A reopen withdrawn takes its classes back at once.
+			cause = EligibilityLoss
+		}
+		d := t.deadline(scope.PolicyKey())
+		d.Advance(Transition{assignments: rules, At: r.At, Grace: s.Effective(PlatformScope()).Grace(), Required: current[scope], PreviouslyMet: lost, Met: met, Cause: cause, Lowered: lower, Historical: true, holdEnd: s.holdEnded(t, f, scope, rules)})
+	}
 }
 
 // A hold excuses exactly one filter on one path. Reopening cancels
@@ -122,12 +188,12 @@ func (p PolicySpec) excluded(proof Proof) []string {
 // full (ADR-191 §4: the factor counts for every minimum level of that
 // setting level it met).
 func (s Snapshot) award(t *Timeline, f Facts, scope Scope, mins []Level, old, next Policy, r Revision) {
-	e := evaluation{Request: Request{Account: f.Account, Policy: old, Now: r.At}, gate: compiled, memo: &memo{}}
+	e := evaluation{Request: Request{Account: f.Account, Policy: old, Now: r.At, StepUpArmed: f.StepUpArmed}, gate: compiled, memo: &memo{}}
 	levels := old.metLevels(f, scope, r.At, mins)
 	offered := map[Level][]string{}
 	for _, l := range slices.Concat(levels, mins) {
 		if _, ok := offered[l]; !ok {
-			offered[l] = e.offers(Requirement{Scope: scope, Minimum: l})
+			offered[l], _ = e.offers(Requirement{Scope: scope, Minimum: l})
 		}
 	}
 	prior, edited := layerSpec(r.Scope, r.Before), layerSpec(r.Scope, r.Policy)

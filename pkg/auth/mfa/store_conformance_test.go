@@ -148,7 +148,7 @@ func (c *ceremony) issue(t *testing.T, b Binding) Prompt {
 	var prompt Prompt
 	err = c.runner.Run(t.Context(), func(ctx context.Context) error {
 		var err error
-		prompt, err = c.service.Challenge(ctx, b, factors)
+		prompt, err = c.service.Challenge(ctx, b, factors, nil)
 		return err
 	})
 	if err != nil {
@@ -391,6 +391,7 @@ func runFactorStore(t *testing.T, store, other Store, runner credentialtx.Runner
 		}
 	})
 	runFactorRaces(t, fixture)
+	t.Run("OpeningLink", func(t *testing.T) { runOpeningLink(t, fixture) })
 }
 
 func TestMemoryFactorStore(t *testing.T) {

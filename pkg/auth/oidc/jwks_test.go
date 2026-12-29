@@ -85,7 +85,7 @@ func TestVerifyIDToken_HappyPath(t *testing.T) {
 	key := testRSAKey(t)
 	cache := jwksTestServer(t, rsaJWK("k1", &key.PublicKey))
 	token := signRS256(t, key, "k1", idClaims("https://iss.example", "client-1", "sub-1", time.Now().Add(time.Hour)))
-	claims, err := verifyIDToken(context.Background(), cache, token, "https://iss.example", "client-1")
+	claims, _, err := verifyIDToken(context.Background(), cache, token, "https://iss.example", "client-1")
 	if err != nil {
 		t.Fatalf("verify: %v", err)
 	}
@@ -103,25 +103,25 @@ func TestVerifyIDToken_Rejections(t *testing.T) {
 
 	t.Run("bad signature (wrong key)", func(t *testing.T) {
 		tok := signRS256(t, otherKey, "k1", good) // signed by a key not in the JWKS
-		if _, err := verifyIDToken(ctx, cache, tok, "https://iss.example", "client-1"); err == nil {
+		if _, _, err := verifyIDToken(ctx, cache, tok, "https://iss.example", "client-1"); err == nil {
 			t.Fatal("expected bad-signature rejection")
 		}
 	})
 	t.Run("wrong issuer", func(t *testing.T) {
 		tok := signRS256(t, key, "k1", idClaims("https://evil.example", "client-1", "s", time.Now().Add(time.Hour)))
-		if _, err := verifyIDToken(ctx, cache, tok, "https://iss.example", "client-1"); err == nil {
+		if _, _, err := verifyIDToken(ctx, cache, tok, "https://iss.example", "client-1"); err == nil {
 			t.Fatal("expected wrong-issuer rejection")
 		}
 	})
 	t.Run("wrong audience", func(t *testing.T) {
 		tok := signRS256(t, key, "k1", idClaims("https://iss.example", "other-client", "s", time.Now().Add(time.Hour)))
-		if _, err := verifyIDToken(ctx, cache, tok, "https://iss.example", "client-1"); err == nil {
+		if _, _, err := verifyIDToken(ctx, cache, tok, "https://iss.example", "client-1"); err == nil {
 			t.Fatal("expected wrong-audience rejection")
 		}
 	})
 	t.Run("expired", func(t *testing.T) {
 		tok := signRS256(t, key, "k1", idClaims("https://iss.example", "client-1", "s", time.Now().Add(-time.Hour)))
-		if _, err := verifyIDToken(ctx, cache, tok, "https://iss.example", "client-1"); err == nil {
+		if _, _, err := verifyIDToken(ctx, cache, tok, "https://iss.example", "client-1"); err == nil {
 			t.Fatal("expected expired rejection")
 		}
 	})
@@ -129,7 +129,7 @@ func TestVerifyIDToken_Rejections(t *testing.T) {
 		tok := jwt.NewWithClaims(jwt.SigningMethodNone, good)
 		tok.Header["kid"] = "k1"
 		s, _ := tok.SignedString(jwt.UnsafeAllowNoneSignatureType)
-		if _, err := verifyIDToken(ctx, cache, s, "https://iss.example", "client-1"); err == nil {
+		if _, _, err := verifyIDToken(ctx, cache, s, "https://iss.example", "client-1"); err == nil {
 			t.Fatal("expected alg=none rejection")
 		}
 	})
@@ -139,7 +139,7 @@ func TestVerifyIDToken_Rejections(t *testing.T) {
 		tok := jwt.NewWithClaims(jwt.SigningMethodHS256, good)
 		tok.Header["kid"] = "k1"
 		s, _ := tok.SignedString(key.N.Bytes())
-		if _, err := verifyIDToken(ctx, cache, s, "https://iss.example", "client-1"); err == nil {
+		if _, _, err := verifyIDToken(ctx, cache, s, "https://iss.example", "client-1"); err == nil {
 			t.Fatal("expected HS256 rejection (alg confusion)")
 		}
 	})
@@ -167,6 +167,8 @@ func TestGenericConnector_VerifiesIDToken(t *testing.T) {
 	mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
 		claims := idClaims(base, "client", "kc-sub", time.Now().Add(time.Hour))
 		claims.AuthTime = json.RawMessage("1700000000")
+		claims.AMR = json.RawMessage(`["pwd","mfa","pwd"]`)
+		claims.ACR = json.RawMessage(`"urn:acr:silver"`)
 		idt := signRS256(t, key, "k1", claims)
 		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "at", "token_type": "Bearer", "id_token": idt})
 	})
@@ -182,13 +184,71 @@ func TestGenericConnector_VerifiesIDToken(t *testing.T) {
 	// strict=false + http loopback (strict's https-endpoint check would reject
 	// the test server's http endpoints); id_token verification runs regardless
 	// of strict (verify-if-present).
-	c := NewGenericConnectorWithSlug("oidc-org-x", ts.URL, "client", "secret", "Acme", nil, ts.Client(), false)
+	c := NewGenericConnectorWithSlug("oidc-org-x", ts.URL, "client", "secret", "Acme", nil, ts.Client(), false, NoDiscoveryObserver)
 	ext, err := c.ExchangeCode(context.Background(), "code", "https://app/cb", "verifier")
 	if err != nil {
 		t.Fatalf("ExchangeCode: %v", err)
 	}
 	if ext.Subject != "kc-sub" || ext.Email != "u@acme.example" || !ext.AuthTime.Equal(time.Unix(1700000000, 0)) {
 		t.Error("verified subject or authentication time missing")
+	}
+	p := ext.Proof
+	if p == nil || p.Issuer != base || p.Subject != "kc-sub" || !p.AuthTime.Equal(ext.AuthTime) || strings.Join(p.AMR, ",") != "mfa,pwd" || p.AMRMalformed ||
+		p.ACR != "urn:acr:silver" || p.Key.KeyID != "k1" || p.Key.KeyType != "RSA" || p.Key.Alg != "RS256" || p.Key.JWKSURL != base+"/jwks" {
+		t.Fatalf("the exchange's proof is %+v", p)
+	}
+}
+
+// TestGenericConnector_ProofOnlyFromAVerifiedToken: a non-strict exchange
+// without an id_token proves nothing, and a malformed amr or acr counts no
+// method without refusing the sign-in.
+func TestGenericConnector_ProofOnlyFromAVerifiedToken(t *testing.T) {
+	key := testRSAKey(t)
+	for name, amr := range map[string]string{"NoIDToken": "", "MalformedAMR": `"mfa"`, "MalformedACR": `["mfa"]`} {
+		t.Run(name, func(t *testing.T) {
+			var base string
+			mux := http.NewServeMux()
+			mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]string{"issuer": base, "authorization_endpoint": base + "/authorize",
+					"token_endpoint": base + "/token", "userinfo_endpoint": base + "/userinfo", "jwks_uri": base + "/jwks"})
+			})
+			mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(jwkSet{Keys: []jwk{rsaJWK("k1", &key.PublicKey)}})
+			})
+			mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
+				body := map[string]any{"access_token": "at", "token_type": "Bearer"}
+				if name != "NoIDToken" {
+					claims := idClaims(base, "client", "kc-sub", time.Now().Add(time.Hour))
+					claims.AMR = json.RawMessage(amr)
+					if name == "MalformedACR" {
+						claims.ACR = json.RawMessage(`7`)
+					}
+					body["id_token"] = signRS256(t, key, "k1", claims)
+				}
+				_ = json.NewEncoder(w).Encode(body)
+			})
+			mux.HandleFunc("/userinfo", func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"sub": "kc-sub", "email": "u@acme.example", "email_verified": true})
+			})
+			ts := httptest.NewServer(mux)
+			defer ts.Close()
+			base = ts.URL
+			c := NewGenericConnectorWithSlug("oidc-org-x", ts.URL, "client", "secret", "Acme", nil, ts.Client(), false, NoDiscoveryObserver)
+			ext, err := c.ExchangeCode(context.Background(), "code", "https://app/cb", "verifier")
+			if err != nil {
+				t.Fatalf("ExchangeCode: %v", err)
+			}
+			switch name {
+			case "NoIDToken":
+				if ext.Proof != nil {
+					t.Fatalf("an exchange without an id_token proves %+v", ext.Proof)
+				}
+			default:
+				if ext.Proof == nil || ext.Proof.AMR != nil || !ext.Proof.AMRMalformed {
+					t.Fatalf("a malformed claim proves %+v", ext.Proof)
+				}
+			}
+		})
 	}
 }
 
@@ -217,7 +277,7 @@ func TestGenericConnector_StrictRequiresIDToken(t *testing.T) {
 	ts := httptest.NewTLSServer(mux)
 	defer ts.Close()
 	base = ts.URL
-	c := NewGenericConnectorWithSlug("oidc-org-x", ts.URL, "client", "secret", "Acme", nil, ts.Client(), true)
+	c := NewGenericConnectorWithSlug("oidc-org-x", ts.URL, "client", "secret", "Acme", nil, ts.Client(), true, NoDiscoveryObserver)
 	if _, err := c.ExchangeCode(context.Background(), "code", "https://app/cb", "v"); err == nil {
 		t.Fatal("expected strict connector to reject a response with no id_token")
 	} else if !strings.Contains(err.Error(), "no id_token") {

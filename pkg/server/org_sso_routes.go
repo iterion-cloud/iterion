@@ -7,11 +7,13 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/connection"
 	"github.com/iterion-cloud/iterion/pkg/forge"
@@ -137,7 +139,7 @@ func (s *Server) handleCreateOrgSSOProvider(w http.ResponseWriter, r *http.Reque
 		if err := s.checkSSOProofs(tx, teamID, proofs); err != nil {
 			return err
 		}
-		return s.orgSSO.Create(tx, row)
+		return s.authSvc.CreateOrgProvider(tx, s.orgSSO, orgID, row)
 	})
 	if replayed && err == nil {
 		actDone(w, r)
@@ -283,15 +285,26 @@ func (s *Server) handleTestOrgSSOProvider(w http.ResponseWriter, r *http.Request
 		httpError(w, http.StatusBadRequest, "test is only supported for oidc providers")
 		return
 	}
-	conn, err := s.buildOrgOIDCConnector(r.Context(), row)
+	var voided atomic.Bool
+	conn, err := s.observedOrgOIDCConnector(r.Context(), row, func(got auth.TrustObservation) {
+		if got.Outcome.Kind == mfa.OutcomeVoid {
+			voided.Store(true)
+		}
+	})
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "open secret")
 		return
 	}
 	// AuthorizeURL triggers discovery; a build success means the issuer is
-	// reachable, advertises matching endpoints, and (strict) is https.
+	// reachable, advertises matching endpoints, and (strict) is https. The
+	// discovery is observed as any other: when it voids the provider's
+	// trust flag, the answer says so.
 	if _, derr := conn.AuthorizeURL(r.Context(), s.oidcRedirectURI(row.OIDCSlug()), "test-state", "test-verifier"); derr != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": derr.Error()})
+		return
+	}
+	if voided.Load() {
+		writeJSON(w, map[string]any{"ok": true, "trust_voided": true})
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true})

@@ -51,10 +51,13 @@ type Requirement struct {
 // value is optional with a challenge on every login. No age override can
 // weaken the defaults for an always-required step-up.
 type Policy struct {
-	local       map[Scope]PolicySpec
-	asOf        time.Time
-	awards      []Award
-	broken      []Class
+	local  map[Scope]PolicySpec
+	asOf   time.Time
+	awards []Award
+	broken []Class
+	// reopened are the platform's provider reopens (ProviderReopen), read
+	// by signatureAccepted alone.
+	reopened    []ProviderReopen
 	enrolment   []Acceptance
 	Platform    Acceptance
 	Levels      map[Scope]Acceptance
@@ -162,6 +165,11 @@ func (e evaluation) meets(req Requirement, proofs []Proof) bool {
 		}
 		if p.Method.primary() {
 			primary = true
+			// A multi-factor link proof is both conditions at once (ADR-191
+			// §2 Rule 8), up to the level it proves.
+			if e.multiFactor(p) && e.level(p).rank() >= req.Minimum.rank() {
+				second = true
+			}
 		} else if p.Level.rank() >= req.Minimum.rank() &&
 			(p.Method != KindRecovery || e.heldSecond(req)) &&
 			(!e.gate.mailAnchored(p.Method) || !otherMail(proofs, i)) {
@@ -194,16 +202,26 @@ func (e evaluation) offerable(c Credential, req Requirement) bool {
 	return !c.Method.primary() && e.gate.notHeld(c.Method) && !c.Unusable && e.counts(c.Proof(e.Now), req.Scope)
 }
 
+// mayStandAlone reports a link credential whose projected proof may be
+// multi-factor: step-ups armed and its provider flagged, two terms
+// multiFactor requires. eachPair judges a primary alone only then.
+func (e evaluation) mayStandAlone(c Credential) bool {
+	return c.Method == KindLink && e.StepUpArmed && e.Account.IdPTrust[c.ID].Flagged
+}
+
 // offers lists what Rule 10 asks for req: each primary credential and
-// credential it may ask (offerable) whose fresh pair would meet it.
-func (e evaluation) offers(req Requirement) []string {
-	return e.pairs(req, func(c Credential) bool { return e.offerable(c, req) })
+// credential it may ask (offerable) whose fresh pair would meet it, and
+// each link whose projected proof alone meets it. The second list holds
+// those links, which the first lists too.
+func (e evaluation) offers(req Requirement) ([]string, []string) {
+	ids, alone, _ := e.eachPair(req, func(c Credential) bool { return e.offerable(c, req) }, true)
+	return ids, alone
 }
 
 // offersAny reports whether offers(req) lists anything, stopping at the
-// first pair that meets req.
+// first pair, or link alone, that meets req.
 func (e evaluation) offersAny(req Requirement) bool {
-	_, any := e.eachPair(req, func(c Credential) bool { return e.offerable(c, req) }, false)
+	_, _, any := e.eachPair(req, func(c Credential) bool { return e.offerable(c, req) }, false)
 	return any
 }
 
@@ -214,20 +232,23 @@ func (e evaluation) floorOffers(req Requirement, required Level) []string {
 	if req.Minimum.rank() < required.rank() {
 		return e.pairs(req, e.held)
 	}
-	return e.offers(req)
+	ids, _ := e.offers(req)
+	return ids
 }
 
 // An offer is useful only if a fresh pair, after re-anchoring together,
 // would meet the requirement. The projection never commits the plan.
 func (e evaluation) pairs(req Requirement, second func(Credential) bool) []string {
-	ids, _ := e.eachPair(req, second, true)
+	ids, _, _ := e.eachPair(req, second, true)
 	return ids
 }
 
-// eachPair judges the fresh pairs of a primary and a second credential
-// against req: it reports whether one meets req and, when list is set,
-// lists in the account's order each primary and second credential of a
-// pair that meets it. Credentials of one profile (credentialProfile: every
+// eachPair judges the fresh pairs of a primary and a second credential,
+// and each primary alone (a multi-factor link), against req, every fresh
+// proof projected (evaluation.projected): it reports whether one meets req
+// and, when list is set, lists in the account's order each primary and
+// second credential of a pair that meets it and each primary that meets it
+// alone, and apart the primaries that meet it alone. Credentials of one profile (credentialProfile: every
 // field the evaluator reads and every relation of the ID with the
 // request), whose IDs lead find to credentials of one profile, are
 // interchangeable for narrow and meets, so one pair is judged per primary
@@ -236,10 +257,10 @@ func (e evaluation) pairs(req Requirement, second func(Credential) bool) []strin
 // primary profiles times the distinct second profiles. narrow reads two
 // proofs of one ID as one credential, so an account where a primary and a
 // second credential share an ID has every pair judged on its own.
-func (e evaluation) eachPair(req Requirement, second func(Credential) bool, list bool) ([]string, bool) {
+func (e evaluation) eachPair(req Requirement, second func(Credential) bool, list bool) ([]string, []string, bool) {
 	n := len(e.Account.Credentials)
 	isSecond := make([]bool, n)
-	seconds, sharedID := 0, false
+	seconds, lone, sharedID := 0, 0, false
 	primaryIDs, secondIDs := map[string]bool{}, map[string]bool{}
 	first := make(map[string]int, n)
 	visited(len(e.Account.Credentials))
@@ -256,14 +277,17 @@ func (e evaluation) eachPair(req Requirement, second func(Credential) bool, list
 		case c.Method.primary() && !c.Unusable:
 			primaryIDs[c.ID] = true
 			sharedID = sharedID || secondIDs[c.ID]
+			if e.mayStandAlone(c) {
+				lone++
+			}
 		}
 	}
-	if seconds == 0 {
-		return nil, false
+	if seconds == 0 && lone == 0 {
+		return nil, nil, false
 	}
-	meets := func(p, f Credential) bool {
-		pair, _ := e.narrow([]Proof{p.Proof(e.Now), f.Proof(e.Now)})
-		return e.meets(req, pair)
+	meets := func(proofs ...Proof) bool {
+		set, _ := e.narrow(proofs)
+		return e.meets(req, set)
 	}
 	pairable := func(i int) bool {
 		c := e.Account.Credentials[i]
@@ -326,30 +350,39 @@ func (e evaluation) eachPair(req Requirement, second func(Credential) bool, list
 			group[i] = g
 		}
 	}
-	primaryMet, secondMet := make([]bool, len(primaries)), make([]bool, len(secondaries))
+	primaryMet, aloneMet, secondMet := make([]bool, len(primaries)), make([]bool, len(primaries)), make([]bool, len(secondaries))
 	any := false
 	visited(len(primaries))
 	for gp, p := range primaries {
+		if e.mayStandAlone(p) && meets(e.projected(p)) {
+			if !list {
+				return nil, nil, true
+			}
+			primaryMet[gp], aloneMet[gp], any = true, true, true
+		}
 		visited(len(secondaries))
 		for gs, f := range secondaries {
-			if meets(p, f) {
+			if meets(e.projected(p), e.projected(f)) {
 				if !list {
-					return nil, true
+					return nil, nil, true
 				}
 				primaryMet[gp], secondMet[gs], any = true, true, true
 			}
 		}
 	}
 	if !list || !any {
-		return nil, any
+		return nil, nil, any
 	}
-	var ids []string
+	var ids, alone []string
 	visited(len(e.Account.Credentials))
 	for i, c := range e.Account.Credentials {
 		switch {
 		case isSecond[i] && secondMet[group[i]], !isSecond[i] && pairable(i) && primaryMet[group[i]]:
 			ids = append(ids, c.ID)
 		}
+		if !isSecond[i] && pairable(i) && aloneMet[group[i]] {
+			alone = append(alone, c.ID)
+		}
 	}
-	return ids, true
+	return ids, alone, true
 }

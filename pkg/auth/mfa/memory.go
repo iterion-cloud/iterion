@@ -20,9 +20,11 @@ type MemoryStore struct {
 	flows   map[string]flow
 	devices map[string]RememberedDevice
 	risk    map[string]riskMark
+	hints   map[string]linkEvidenceRow
 }
 
 var _ Store = (*MemoryStore)(nil)
+var _ EvidenceStore = (*MemoryStore)(nil)
 
 func NewMemoryStore(coordinators ...*credentialtx.Memory) *MemoryStore {
 	var coord *credentialtx.Memory
@@ -32,7 +34,7 @@ func NewMemoryStore(coordinators ...*credentialtx.Memory) *MemoryStore {
 	if coord == nil {
 		coord = credentialtx.SharedMemory()
 	}
-	return &MemoryStore{coord: coord, factors: map[string]Factor{}, batches: map[string]RecoveryBatch{}, flows: map[string]flow{}, devices: map[string]RememberedDevice{}, risk: map[string]riskMark{}}
+	return &MemoryStore{coord: coord, factors: map[string]Factor{}, batches: map[string]RecoveryBatch{}, flows: map[string]flow{}, devices: map[string]RememberedDevice{}, risk: map[string]riskMark{}, hints: map[string]linkEvidenceRow{}}
 }
 
 func (m *MemoryStore) clone() *MemoryStore {
@@ -40,11 +42,72 @@ func (m *MemoryStore) clone() *MemoryStore {
 	for k, v := range m.devices {
 		devices[k] = v.Clone()
 	}
-	return &MemoryStore{coord: m.coord, policy: m.policy.copy(), factors: maps.Clone(m.factors), batches: maps.Clone(m.batches), flows: maps.Clone(m.flows), devices: devices, risk: maps.Clone(m.risk)}
+	return &MemoryStore{coord: m.coord, policy: m.policy.copy(), factors: maps.Clone(m.factors), batches: maps.Clone(m.batches), flows: maps.Clone(m.flows), devices: devices, risk: maps.Clone(m.risk), hints: maps.Clone(m.hints)}
 }
 func (m *MemoryStore) publish(staged *MemoryStore) {
 	m.policy = staged.policy
-	m.factors, m.batches, m.flows, m.devices, m.risk = staged.factors, staged.batches, staged.flows, staged.devices, staged.risk
+	m.factors, m.batches, m.flows, m.devices, m.risk, m.hints = staged.factors, staged.batches, staged.flows, staged.devices, staged.risk, staged.hints
+}
+
+// RecordLinkEvidence writes next in the caller's transaction, by an exact
+// compare-and-set on prior.
+func (m *MemoryStore) RecordLinkEvidence(ctx context.Context, user, credential string, prior *LinkEvidence, next LinkEvidence) error {
+	if err := inAct(ctx); err != nil {
+		return err
+	}
+	row, err := linkEvidenceRowOf(user, credential, next)
+	if err != nil {
+		return err
+	}
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	stored, ok := view.hints[row.ID]
+	if prior == nil && ok || prior != nil && (!ok || !linkEvidenceEqual(stored.linkEvidence(), *prior)) {
+		return credentialtx.ErrConflict
+	}
+	view.hints[row.ID] = row
+	return nil
+}
+
+// ObserveLinkEvidence advances prior's watermark under the coordinator's
+// lock: outside any transaction the view is the live store, so the
+// advance serializes with every memory transaction.
+func (m *MemoryStore) ObserveLinkEvidence(ctx context.Context, user, credential string, prior, next LinkEvidence) (bool, error) {
+	if credentialtx.InTransaction(ctx) {
+		return false, ErrObserveInTransaction
+	}
+	if err := observeStep(prior, next); err != nil {
+		return false, err
+	}
+	row, err := linkEvidenceRowOf(user, credential, next)
+	if err != nil {
+		return false, err
+	}
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	stored, ok := view.hints[row.ID]
+	if !ok || !linkEvidenceEqual(stored.linkEvidence(), prior) {
+		return false, nil
+	}
+	staged := view.clone()
+	staged.hints[row.ID] = row
+	m.publish(staged)
+	return true, nil
+}
+
+func (m *MemoryStore) LinkEvidence(ctx context.Context, user string) (map[string]LinkEvidence, error) {
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return linkEvidenceOf(view.hints, user), nil
 }
 func (m *MemoryStore) view(ctx context.Context) (*MemoryStore, func(), error) {
 	return credentialtx.ViewContext(ctx, m.coord, m, m.clone, m.publish)
@@ -291,5 +354,6 @@ func (m *MemoryStore) DeleteByUser(ctx context.Context, userID string) error {
 		}
 	}
 	delete(view.risk, userID)
+	maps.DeleteFunc(view.hints, func(_ string, r linkEvidenceRow) bool { return r.UserID == userID })
 	return nil
 }

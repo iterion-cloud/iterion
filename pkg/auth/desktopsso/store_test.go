@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 )
 
 func pendingLogin(userID, lineage, team string) auth.DesktopLogin {
@@ -111,5 +112,30 @@ func TestMemoryStore_NothingRedeemableRestsInIt(t *testing.T) {
 		if strings.Contains(string(raw), ticket) {
 			t.Errorf("the stored entry holds the ticket itself: %s", raw)
 		}
+	}
+}
+
+func TestDesktopPrimarySnapshot(t *testing.T) {
+	store := NewMemoryStore(time.Minute)
+	d := pendingLogin("user", "root", "team")
+	d.Primary = &mfa.Proof{IdP: &mfa.IdPEvidence{AMR: []string{"fido"}}}
+	ticket, err := store.Mint(t.Context(), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Primary.IdP.AMR[0] = "changed"
+	store.mu.Lock()
+	stored := store.m[ticketKey(ticket)].pending
+	store.mu.Unlock()
+	if stored.Primary.IdP.AMR[0] != "fido" {
+		t.Fatal("mint shares the caller's evidence")
+	}
+	got, err := store.Redeem(t.Context(), ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got.Primary.IdP.AMR[0] = "changed"
+	if stored.Primary.IdP.AMR[0] != "fido" {
+		t.Fatal("redeem shares the stored evidence")
 	}
 }

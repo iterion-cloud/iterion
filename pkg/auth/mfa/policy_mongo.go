@@ -18,6 +18,8 @@ const (
 	RevisionsCollection    = "mfa_policy_revisions"
 	TimelinesCollection    = "mfa_policy_timelines"
 	PolicyFencesCollection = "mfa_policy_fences"
+	// TrustChangesCollection is the trust-change log, keyed by sequence.
+	TrustChangesCollection = "mfa_trust_changes"
 )
 
 type historyEntry struct {
@@ -89,14 +91,11 @@ func (m *MongoStore) CommitPolicy(ctx context.Context, r Revision) error {
 	if err := inAct(ctx); err != nil {
 		return err
 	}
-	var counter struct {
-		N int64 `bson:"n"`
-	}
-	err := m.policyFences.FindOneAndUpdate(ctx, bson.M{"_id": "revisions"}, bson.M{"$inc": bson.M{"n": int64(1)}}, options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)).Decode(&counter)
+	seq, err := m.nextSequence(ctx)
 	if err != nil {
-		return policyWriteErr(err)
+		return err
 	}
-	r.Sequence = counter.N
+	r.Sequence = seq
 	if r.Revision == 1 {
 		if _, err = m.policies.InsertOne(ctx, r); err != nil {
 			return policyWriteErr(err)
@@ -110,8 +109,70 @@ func (m *MongoStore) CommitPolicy(ctx context.Context, r Revision) error {
 			return credentialtx.ErrConflict
 		}
 	}
-	_, err = m.revisions.InsertOne(ctx, historyEntry{counter.N, r})
+	_, err = m.revisions.InsertOne(ctx, historyEntry{seq, r})
 	return policyWriteErr(err)
+}
+
+// sequenceCounter is the one counter policy revisions and trust changes
+// share: its write is in the allocating transaction, so allocators
+// serialize on it and a visible sequence implies every lower one.
+var sequenceCounter = bson.M{"_id": "revisions"}
+
+func (m *MongoStore) nextSequence(ctx context.Context) (int64, error) {
+	var counter struct {
+		N int64 `bson:"n"`
+	}
+	err := m.policyFences.FindOneAndUpdate(ctx, sequenceCounter, bson.M{"$inc": bson.M{"n": int64(1)}}, options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)).Decode(&counter)
+	if err != nil {
+		return 0, policyWriteErr(err)
+	}
+	return counter.N, nil
+}
+
+// Sequence is a read, not an allocation: transactions abort on write-write
+// conflicts only, so an ending act stays out of the allocators' contention.
+func (m *MongoStore) Sequence(ctx context.Context) (int64, error) {
+	if err := inAct(ctx); err != nil {
+		return 0, err
+	}
+	var counter struct {
+		N int64 `bson:"n"`
+	}
+	err := m.policyFences.FindOne(ctx, sequenceCounter).Decode(&counter)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return 0, nil
+	}
+	return counter.N, err
+}
+
+func (m *MongoStore) CommitTrustChange(ctx context.Context, c TrustChange) (int64, error) {
+	if err := m.FencePolicy(ctx, []string{TrustFenceKey(c.Key)}); err != nil {
+		return 0, err
+	}
+	seq, err := m.nextSequence(ctx)
+	if err != nil {
+		return 0, err
+	}
+	c.Sequence = seq
+	if _, err = m.trustChanges.InsertOne(ctx, c); err != nil {
+		return 0, policyWriteErr(err)
+	}
+	return seq, nil
+}
+
+func (m *MongoStore) TrustChanges(ctx context.Context, keys []ProviderKey, after int64) ([]TrustChange, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	c, err := m.trustChanges.Find(ctx, bson.M{"key": bson.M{"$in": keys}, "_id": bson.M{"$gt": after}}, options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}))
+	if err != nil {
+		return nil, err
+	}
+	var changes []TrustChange
+	if err = c.All(ctx, &changes); err != nil {
+		return nil, err
+	}
+	return changes, nil
 }
 func (m *MongoStore) ReadTimeline(ctx context.Context, id string) (Timeline, error) {
 	var t Timeline

@@ -631,7 +631,7 @@ func partialBootstrap(t *testing.T) {
 		anchor := mfa.ProviderAnchor(u.DefaultOrgID, provider.Provider)
 		linkFixture(t, s, signInForAct(t, s, u, challengeFixturePassword), provider)
 		history := s.records.backfill.Evidence.(*MemoryEvidence)
-		if !history.off[anchor] {
+		if rec := trustRecord(t, history, anchor); !rec.Exists() || rec.Stood() {
 			t.Fatal("missing initial provider history")
 		}
 		_, err := s.MarkOrgForDeletion(ctx, u.DefaultOrgID, time.Hour)
@@ -643,7 +643,7 @@ func partialBootstrap(t *testing.T) {
 		checkRecord(t, s.DeleteOrgCascade(ctx, u.DefaultOrgID))
 		history.Catalog = nil
 		after, a := partialRead(t, s, u.ID)
-		if !history.off[anchor] || len(after.Provenance.Links) != 1 || after.Provenance.Links[0].Anchor != anchor || a.Providers.Contains(anchor) {
+		if rec := trustRecord(t, history, anchor); !rec.Exists() || rec.Stood() || len(after.Provenance.Links) != 1 || after.Provenance.Links[0].Anchor != anchor || a.Providers.Contains(anchor) {
 			t.Fatal("provider history followed the deleted org")
 		}
 	})
