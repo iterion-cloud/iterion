@@ -76,6 +76,21 @@ func TestLinkEvidenceLoss(t *testing.T) {
 		return w
 	}
 
+	t.Run("PlaintextExchangeNeverOpensInFull", func(t *testing.T) {
+		w := opened(t)
+		for _, step := range []struct {
+			day   int
+			https bool
+			want  string
+		}{{30, false, "restricted"}, {38, false, "restricted"}, {40, true, "full"}, {41, false, "restricted"}} {
+			at(w, step.day)
+			ext := w.answer(strong, interim)
+			ext.Proof.ExchangeHTTPS = step.https
+			if got := outcome(w, ext); got != step.want {
+				t.Errorf("day %d, https %t: opened %s, want %s", step.day, step.https, got, step.want)
+			}
+		}
+	})
 	t.Run("FirstFactorAloneNeverOpensInFull", func(t *testing.T) {
 		w := opened(t)
 		for _, step := range []struct {

@@ -20,7 +20,9 @@ const ClaimMapping = "oidc-claims-v1"
 // issuer in the bound form, its discovery location, its client and the
 // claim mapping, with no JWKS observed. An issuer whose host holds a byte
 // outside ASCII is refused: case and Unicode foldings of such a host do
-// not match what an HTTP client dials, so no binding is made on it.
+// not match what an HTTP client dials, so no binding is made on it. A client
+// id over maxProviderURL bytes makes none either: the trust record, its log
+// and its audit rows copy the binding.
 func ConfigBinding(issuer, clientID string) (Binding, error) {
 	u, err := url.Parse(issuer)
 	if err != nil {
@@ -30,6 +32,9 @@ func ConfigBinding(issuer, clientID string) (Binding, error) {
 		if u.Host[i] >= 0x80 {
 			return Binding{}, fmt.Errorf("oidc: issuer %q: the host holds a non-ASCII byte", issuer)
 		}
+	}
+	if len(clientID) > maxProviderURL {
+		return Binding{}, fmt.Errorf("oidc: issuer %q: the client id is %d bytes long, over %d", issuer, len(clientID), maxProviderURL)
 	}
 	bound := idpbind.Issuer(issuer)
 	return Binding{

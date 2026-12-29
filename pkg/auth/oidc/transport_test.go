@@ -25,6 +25,11 @@ func TestConfigBinding(t *testing.T) {
 			t.Errorf("ConfigBinding(%q) made a binding on a non-ASCII host", issuer)
 		}
 	}
+	for _, size := range []int{maxProviderURL, maxProviderURL + 1} {
+		if _, err := ConfigBinding("https://idp.example", strings.Repeat("c", size)); (err != nil) != (size > maxProviderURL) {
+			t.Errorf("a client id of %d bytes: %v; want refused only past %d", size, err, maxProviderURL)
+		}
+	}
 }
 
 func chainRequests(t *testing.T, schemes string) []*http.Request {

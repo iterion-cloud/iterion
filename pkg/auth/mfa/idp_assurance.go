@@ -78,13 +78,13 @@ func amrAdmitted(t IdPTrust, ev IdPEvidence) bool {
 
 // EvidenceLoss is the cause of what an account loses when ev replaces its
 // link's evidence. Whoever answers at the provider chooses what to present
-// there, so an amr short of required_amr takes away only as a removal no
+// there, and whoever holds a plaintext leg what it delivers, so an amr short
+// of required_amr or a plaintext exchange takes away only as a removal no
 // proof authorized does: what the link met keeps binding until the deadline
-// (ADR-191 §4). With an admitted amr the loss is the provider's own, a
-// signing key whose class the policy refuses: like any trust change, it gets
-// the grace.
+// (ADR-191 §4). Otherwise the loss is the provider's own, a signing key whose
+// class the policy refuses: like any trust change, it gets the grace.
 func EvidenceLoss(t IdPTrust, ev IdPEvidence) Loss {
-	if amrAdmitted(t, ev) {
+	if ev.ExchangeHTTPS && amrAdmitted(t, ev) {
 		return EligibilityLoss
 	}
 	return UnprovedRemoval

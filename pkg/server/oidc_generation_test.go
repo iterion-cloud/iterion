@@ -49,8 +49,9 @@ func TestOIDCCallbackEvidenceGeneration(t *testing.T) {
 }
 
 // TestProviderOfATeamWithoutOrg: a team may hold a provider and no
-// organisation. Its members sign in, nothing of it is observed, and the
-// provider's trust record is read as soon as the team has an organisation.
+// organisation. Its members sign in and nothing of it is observed. As soon as
+// the team has an organisation, the provider's trust record is read and the
+// provider's discovery is fetched again, to be compared with it.
 func TestProviderOfATeamWithoutOrg(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 3072)
 	if err != nil {
@@ -76,7 +77,8 @@ func TestProviderOfATeamWithoutOrg(t *testing.T) {
 	evidence.Catalog = append(evidence.Catalog, auth.ProviderFact{ID: row.ID, TeamID: team.ID, Kind: orgsso.KindOIDC})
 	var wrote []auth.TrustObservation
 	obs := a.orgTrustObserver(row, func(got auth.TrustObservation) { wrote = append(wrote, got) })
-	conn := oidc.NewGenericConnectorWithSlug(row.OIDCSlug(), row.IssuerURL, row.ClientID, "fixture", "Fixture", nil, idp.Client(), true, obs)
+	discoveries := &discoveryCounter{RoundTripper: idp.Client().Transport}
+	conn := oidc.NewGenericConnectorWithSlug(row.OIDCSlug(), row.IssuerURL, row.ClientID, "fixture", "Fixture", nil, &http.Client{Transport: discoveries}, true, obs)
 	signIn := func(want string) {
 		t.Helper()
 		ext, err := conn.ExchangeCode(ctx, "code", "https://app/cb", "verifier")
@@ -110,7 +112,25 @@ func TestProviderOfATeamWithoutOrg(t *testing.T) {
 	if err := a.authStore().UpdateTeam(ctx, team); err != nil {
 		t.Fatal(err)
 	}
-	signIn(string(mfa.OrgKey(org.ID, row.OIDCSlug())))
+	for range 2 {
+		signIn(string(mfa.OrgKey(org.ID, row.OIDCSlug())))
+	}
+	if n := discoveries.Load(); n != 2 {
+		t.Errorf("%d discoveries: want one without a record, and one more, then cached, under it", n)
+	}
+}
+
+// discoveryCounter counts the discovery documents fetched through it.
+type discoveryCounter struct {
+	http.RoundTripper
+	atomic.Int32
+}
+
+func (c *discoveryCounter) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(r.URL.Path, "/.well-known/openid-configuration") {
+		c.Add(1)
+	}
+	return c.RoundTripper.RoundTrip(r)
 }
 
 type generationProvider struct {
