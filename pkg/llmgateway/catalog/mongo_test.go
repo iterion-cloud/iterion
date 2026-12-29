@@ -68,8 +68,12 @@ func TestMongoWithoutAMajority(t *testing.T) {
 	ctx := t.Context()
 	m.suspensions, m.keys = outOfReach(m.suspensions), outOfReach(m.keys)
 	first := Suspension{ID: digest("t"), Model: "m", Attempt: "a1", At: now}
-	must(t, m.Suspend(ctx, first))
-	must(t, m.Suspend(ctx, Suspension{ID: first.ID, Model: "m", Attempt: "a2", At: now}))
+	// Again and again, until a majority has it.
+	for _, attempt := range []string{"a1", "a2"} {
+		if err := m.Suspend(ctx, Suspension{ID: first.ID, Model: "m", Attempt: attempt, At: now}); !errors.Is(err, ErrAlone) {
+			t.Fatalf("%s: %v, want ErrAlone", attempt, err)
+		}
+	}
 	if on, err := m.Suspended(ctx, first.ID); err != nil || !on {
 		t.Fatalf("suspended: %v %v", on, err)
 	}

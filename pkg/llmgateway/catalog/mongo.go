@@ -162,29 +162,32 @@ func (m *Mongo) Models(ctx context.Context) ([]Model, error) {
 }
 
 // Suspend asks for a majority, then for the primary alone: a target that used
-// more than was held must stop now, majority or not. What the primary alone took
-// can vanish in an election; the target is suspended again by its next excess.
+// more than was held must stop now, majority or not. The caller repeats it
+// until a majority has it.
 func (m *Mongo) Suspend(ctx context.Context, s Suspension) error {
 	if err := checkShape("suspension id", s.ID, digestShape); err != nil {
 		return err
 	}
-	insert := func(c *mongo.Collection) error {
+	// The first one stays. The count makes each repetition a write of its own,
+	// whose acknowledgement covers the entry: a write that changes nothing would
+	// say nothing of it.
+	write := func(c *mongo.Collection) error {
 		ctx, cancel := m.bound(ctx)
 		defer cancel()
-		_, err := c.InsertOne(ctx, s)
-		if mongo.IsDuplicateKeyError(err) {
-			return nil // the first one stays
-		}
+		_, err := c.UpdateOne(ctx, bson.M{"_id": s.ID}, bson.M{
+			"$setOnInsert": bson.M{"model": s.Model, "attempt": s.Attempt, "at": s.At},
+			"$inc":         bson.M{"writes": int64(1)},
+		}, options.UpdateOne().SetUpsert(true))
 		return err
 	}
-	majority := insert(m.suspensions)
+	majority := write(m.suspensions)
 	if majority == nil {
 		return nil
 	}
-	if alone := insert(m.suspensionsAlone); alone != nil {
+	if alone := write(m.suspensionsAlone); alone != nil {
 		return fmt.Errorf("catalog: suspend: %w", errors.Join(majority, alone))
 	}
-	return nil
+	return ErrAlone
 }
 
 func (m *Mongo) put(ctx context.Context, c *mongo.Collection, id string, v any) error {

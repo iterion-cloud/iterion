@@ -16,6 +16,10 @@ import (
 // ErrNotFound means the catalog has no such entry.
 var ErrNotFound = errors.New("catalog: not found")
 
+// ErrAlone means the primary recorded a suspension and no majority did: it
+// stops the target now, and an election can lose it.
+var ErrAlone = errors.New("catalog: only the primary has the suspension")
+
 // Provider is one account at a company that serves models.
 type Provider struct {
 	ID   string `bson:"_id"`
@@ -169,7 +173,9 @@ type Reader interface {
 	Models(ctx context.Context) ([]Model, error)
 	Provider(ctx context.Context, id string) (Provider, error)
 	Suspended(ctx context.Context, digest string) (bool, error)
-	// Suspend records s once; a target already suspended keeps the first.
+	// Suspend records s once; a target already suspended keeps the first. It
+	// returns nil once a majority has it, and ErrAlone when only the primary
+	// does.
 	Suspend(ctx context.Context, s Suspension) error
 }
 

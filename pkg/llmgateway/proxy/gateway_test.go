@@ -413,6 +413,7 @@ func TestWhatEachOutcomeCounts(t *testing.T) {
 		{"a refusal whose bill is out of reach", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"` + strings.Repeat("x", maxRefusal) + `"},"usage":{"prompt_tokens":50,"completion_tokens":10}}`}, 400, "request_refused", "held"},
 		{"a refusal whose bill makes no sense", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"no"},"usage":{"prompt_tokens":50}}`}, 400, "request_refused", "held"},
 		{"a refusal cut inside its bill", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"error":"bad","usage":{"prompt_tokens":10,"completion_tokens":`}, 400, "request_refused", "held"},
+		{"a refusal cut before it can be read", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"Usage":{"prompt_tokens":10,`}, 400, "request_refused", "held"},
 		{"a refusal in a page", nil, "", fakeprovider.Reply{Status: 400, Raw: `<html>bad request</html>`}, 400, "request_refused", "nothing"},
 		{"a refusal that says it is free", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"no"},"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`}, 400, "request_refused", "nothing"},
 		{"a rate limit", nil, "", fakeprovider.TooManyRequests(3 * time.Second), 429, "rate_limit_exceeded", "nothing"},
@@ -514,12 +515,13 @@ type hesitant struct {
 	*catalog.Memory
 	wait  time.Duration
 	fails atomic.Int64
+	as    error
 }
 
 func (h *hesitant) Suspend(ctx context.Context, s catalog.Suspension) error {
 	time.Sleep(h.wait)
 	if h.fails.Add(-1) >= 0 {
-		return errors.New("no primary")
+		return h.as
 	}
 	return h.Memory.Suspend(ctx, s)
 }
@@ -549,11 +551,11 @@ func TestATargetThatPassesItsTokensStops(t *testing.T) {
 
 func TestASuspensionComesBeforeTheNextCall(t *testing.T) {
 	lie := fakeprovider.Reply{Text: "x", Usage: &fakeprovider.Usage{Input: 50, Output: 5_000}}
-	for name, h := range map[string]*hesitant{"slow": {wait: 200 * time.Millisecond}, "failing": {}} {
+	for name, h := range map[string]*hesitant{"slow": {wait: 200 * time.Millisecond}, "failing": {as: errors.New("no primary")}, "alone": {as: catalog.ErrAlone}} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, nil)
 			h.Memory = r.cat
-			if name == "failing" {
+			if h.as != nil {
 				h.fails.Store(3)
 			}
 			r.g.opt.Catalog = h

@@ -81,7 +81,7 @@ func run(ctx context.Context, getenv func(string) string, log *iterlog.Logger, n
 	// A target that overruns must stop on every replica. A user who may write the
 	// ledger but not this would show it only on that day. No target has this
 	// digest, so the entry suspends nothing.
-	if err := cat.Suspend(ctx, catalog.Suspension{ID: strings.Repeat("0", 96), Model: "startup", Attempt: "startup", At: time.Now().UTC().Truncate(time.Millisecond)}); err != nil {
+	if err := cat.Suspend(ctx, catalog.Suspension{ID: strings.Repeat("0", 96), Model: "startup", Attempt: "startup", At: time.Now().UTC().Truncate(time.Millisecond)}); err != nil && !errors.Is(err, catalog.ErrAlone) {
 		return fmt.Errorf("record a suspension: %w", err)
 	}
 

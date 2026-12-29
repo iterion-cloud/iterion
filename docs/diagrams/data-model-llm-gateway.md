@@ -81,7 +81,8 @@ erDiagram
   gateway_suspensions {
     string _id PK "digest of the target"
     string model
-    string attempt FK "gateway_attempts._id, the call that cost more than was held"
+    string attempt FK "gateway_attempts._id, the call that passed its bound"
+    int64 writes "raised by each repetition, until a majority has the entry"
     datetime at
   }
   gateway_models }o--|{ gateway_providers : "targets[].provider"
