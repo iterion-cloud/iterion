@@ -414,6 +414,8 @@ func TestWhatEachOutcomeCounts(t *testing.T) {
 		{"a refusal whose bill makes no sense", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"no"},"usage":{"prompt_tokens":50}}`}, 400, "request_refused", "held"},
 		{"a refusal cut inside its bill", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"error":"bad","usage":{"prompt_tokens":10,"completion_tokens":`}, 400, "request_refused", "held"},
 		{"a refusal cut before it can be read", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"Usage":{"prompt_tokens":10,`}, 400, "request_refused", "held"},
+		{"a refusal cut in a list", nil, "", fakeprovider.Reply{Status: 400, Raw: `[{"usage":{"prompt_tokens":10,`}, 400, "request_refused", "held"},
+		{"a refusal in a list", nil, "", fakeprovider.Reply{Status: 400, Raw: `[{"error":{"message":"no"},"usage":{"prompt_tokens":10,"completion_tokens":1}}]`}, 400, "request_refused", "held"},
 		{"a refusal in a page", nil, "", fakeprovider.Reply{Status: 400, Raw: `<html>bad request</html>`}, 400, "request_refused", "nothing"},
 		{"a refusal that says it is free", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"no"},"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`}, 400, "request_refused", "nothing"},
 		{"a rate limit", nil, "", fakeprovider.TooManyRequests(3 * time.Second), 429, "rate_limit_exceeded", "nothing"},
@@ -793,6 +795,26 @@ func TestRequestsAreBoundedInMemory(t *testing.T) {
 		<-done
 		r.idle()
 	}
+}
+
+// A request that does not say its length counts for the most it can be only
+// while it arrives.
+func TestARequestCountsForWhatItIs(t *testing.T) {
+	r := newRig(t, func(o *Options, _ *catalog.Provider) { o.MaxBody, o.MaxBuffered = 10_000, 15_000 })
+	counted := make(chan int64, 1)
+	r.fake.Answer(func(fakeprovider.Call) fakeprovider.Reply {
+		counted <- r.g.buffered.Load()
+		return fakeprovider.Text("x")
+	})
+	q := r.request("POST", "/v1/chat/completions", "")
+	q.Body, q.ContentLength = io.NopCloser(strings.NewReader(body(""))), -1
+	if got := r.do(q); got.status != 200 {
+		t.Fatalf("answer %d: %s", got.status, got.body)
+	}
+	if n := <-counted; n != int64(len(body(""))) {
+		t.Errorf("%d bytes are counted for a request of %d", n, len(body("")))
+	}
+	r.idle()
 }
 
 func TestAnswersAreBoundedInMemory(t *testing.T) {

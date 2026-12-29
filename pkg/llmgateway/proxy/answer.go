@@ -435,8 +435,11 @@ func reportedUsage(body []byte) *catalog.Usage {
 // included. All zeros is an account: nothing was used.
 func unclearUsage(body []byte) bool {
 	var v answerChunk
-	if json.Unmarshal(body, &v) != nil { // JSON that was cut could hold a bill
-		return bytes.HasPrefix(bytes.TrimSpace(body), []byte("{"))
+	if json.Unmarshal(body, &v) != nil {
+		// JSON that was cut, or that is no object, could hold a bill. A page or
+		// a sentence does not.
+		text := bytes.TrimSpace(body)
+		return len(text) > 0 && (text[0] == '{' || text[0] == '[')
 	}
 	if absentAnswerValue(v.Usage) {
 		return false

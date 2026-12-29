@@ -425,6 +425,9 @@ func (g *Gateway) read(w http.ResponseWriter, r *http.Request) (body []byte, don
 		return nil, done, &Problem{Status: http.StatusBadRequest, Type: typeInvalidRequest, Code: "request_not_read",
 			Message: "The request ended before its body did."}
 	}
+	// It counts for what it is from now on, not for the most it could be.
+	g.buffered.Add(int64(len(body)) - size)
+	size = int64(len(body))
 	// Read whole, it has no deadline left: one that passed during the answer
 	// would look like a client that left.
 	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
