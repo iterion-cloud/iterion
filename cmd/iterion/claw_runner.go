@@ -48,12 +48,23 @@ var clawRunnerCmd = &cobra.Command{
 	Hidden: true,
 	Args:   cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return runClawRunner(cmd.Context(), os.Stdin, os.Stdout, os.Stderr)
+		return serveClawRunner(cmd.Context(), os.Stdin, os.Stdout, os.Stderr)
 	},
 }
 
 func init() {
 	rootCmd.AddCommand(clawRunnerCmd)
+}
+
+func serveClawRunner(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) error {
+	caps, err := json.Marshal([]string{delegate.InboxRelayV1})
+	if err != nil {
+		return err
+	}
+	if err := delegate.NewEnvelopeWriter(stdout).Write(delegate.Envelope{Type: delegate.EnvelopeRunnerCapabilities, Data: caps}); err != nil {
+		return err
+	}
+	return runClawRunner(ctx, stdin, stdout, stderr)
 }
 
 // sandboxRunnerSessionID is the runID half of the (runID, session key)
@@ -200,6 +211,12 @@ func runClawRunner(ctx context.Context, stdin io.Reader, stdout, stderr io.Write
 	// EnvelopeReader is not goroutine-safe, so the boot loop must
 	// drain the pre-task envelopes (task + optional session_replay)
 	// before handing the reader to the background reader goroutine.
+	if ioTask.InboxRelayV1 != nil {
+		generation, cancel := context.WithCancel(ctx)
+		defer cancel()
+		ctx = generation
+		dispatcher.cancelGeneration = cancel
+	}
 	dispatcher.start()
 
 	task := delegate.FromIOTask(ioTask)
@@ -372,7 +389,15 @@ func runClawRunner(ctx context.Context, stdin io.Reader, stdout, stderr io.Write
 	// in-process path promises never fires here; when settings hooks ARE
 	// present, claw_backend merges them over a fresh default, so the
 	// safety hook holds either way.
-	backend := model.NewClawBackend(registry, relayHooks, model.RetryPolicyFromWire(ioTask.Retry),
+	var inbox model.InboxBinder
+	if window := ioTask.InboxRelayV1; window != nil {
+		if *window < 0 || task.NodeID == "" {
+			return emitFatal(dispatcher, stderr, &ioTask, errors.New("invalid inbox relay confirmation"))
+		}
+		ctx = model.WithInboxIdentity(ctx, sandboxRunnerSessionID, task.NodeID)
+		inbox = &runnerInbox{dispatcher: dispatcher, window: *window, retry: inboxRetry}
+	}
+	backend := model.NewClawBackend(registry, relayHooks, model.RetryPolicyFromWire(ioTask.Retry), model.WithInbox(inbox),
 		model.WithBackendLifecycleHooks(model.NewDefaultLifecycleHooks(relayHooks)),
 		model.WithSlashCommandCeiling(ioTask.SlashCommandMaxBytes),
 		model.WithClawLogger(iterlog.NewFromEnv(stderr)))

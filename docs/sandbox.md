@@ -3543,6 +3543,22 @@ The bind and the `sandbox_claw_routed_via_runner` event are decided on
 the backend DISPATCH resolves, launch overrides included — so a workflow
 of `claude_code` nodes run with `--backend '*=claw'` gets both.
 
+### `inbox_unbound` on a sandboxed `claw` node
+
+The node ran without the operator inbox: messages queued for it stay
+`queued`. The launcher relays the inbox to a runner that announces it can
+read one, and the event's `reason` says why it did not:
+
+- the runner did not announce the relay in time — the container was slow to
+  start (raise `ITERION_INBOX_STARTUP_WINDOW`), or its `iterion` predates the
+  relay (update the image, or let the host binary be mounted as above), or
+  the window is `0`;
+- the launcher found no execution owner for the run, or run and node
+  identities that disagree: nothing in the sandbox settings changes that.
+
+The run store itself never needs to be reachable from the container
+([ADR-195](adr/195-the-launcher-relays-the-operator-inbox-to-sandboxed-claw.md)).
+
 ### `network_blocked` events you don't expect
 
 This only happens when the workflow opted in to an `allowlist`

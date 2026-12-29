@@ -255,3 +255,17 @@ func TestRelayCancellationAfterSettlement(t *testing.T) {
 		t.Error("cancelled decision passed through the relay")
 	}
 }
+
+func TestRelayRequestLineLimit(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	client := NewRelayClient(probeModel, func(context.Context, json.RawMessage) (json.RawMessage, error) {
+		calls++
+		return nil, errors.New("unexpected dispatch")
+	})
+	req := api.CreateMessageRequest{Model: probeModel, MaxTokens: 3, System: "private-marker" + strings.Repeat("<", delegate.MaxEnvelopeLineBytes/6)}
+	ch, err := client.StreamResponse(t.Context(), req)
+	if !errors.Is(err, delegate.ErrEnvelopeLineTooLong) || strings.Contains(err.Error(), "private-marker") || ch != nil || calls != 0 {
+		t.Fatalf("oversized model request: calls=%d err=%v", calls, err)
+	}
+}

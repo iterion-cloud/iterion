@@ -1095,7 +1095,8 @@ const (
 	// closes the CDP WS and falls back to viewer mode. Data:
 	//   - session_id: matches the prior _started event
 	EventBrowserSessionEnded EventType = "browser_session_ended"
-	// EventInboxUnbound marks a task running without an inbox because its identities disagree.
+	// EventInboxUnbound marks a task running without an inbox: its identities
+	// disagree, or its sandboxed runner did not announce the relay in time.
 	EventInboxUnbound EventType = "inbox_unbound"
 
 	// EventUserMessageQueued is emitted when an operator enqueues a

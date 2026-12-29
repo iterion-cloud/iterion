@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -30,8 +31,9 @@ import (
 // Each call gets a fresh ID so concurrent tool_use blocks (parallel
 // tool calls in Anthropic / OpenAI loops) don't collide.
 type proxyDispatcher struct {
-	reader *delegate.EnvelopeReader
-	writer *delegate.EnvelopeWriter
+	cancelGeneration context.CancelFunc
+	reader           *delegate.EnvelopeReader
+	writer           *delegate.EnvelopeWriter
 
 	mu      sync.Mutex
 	pending map[string]chan delegate.Envelope
@@ -120,6 +122,32 @@ func (d *proxyDispatcher) start() {
 // (V2-4) session_replay; all carry the ID of their corresponding
 // outbound request.
 func (d *proxyDispatcher) route(env delegate.Envelope) {
+	if env.Type == delegate.EnvelopeCancelGeneration && d.cancelGeneration != nil && env.ID == "" && len(env.Data) == 0 {
+		d.cancelGeneration()
+		return
+	}
+	// Inbox replies are scoped by kind as well as ID. A late reply must
+	// neither settle a model request nor interrupt an approval.
+	if env.Type == delegate.EnvelopeInboxDrainResult || env.Type == delegate.EnvelopeInboxAckResult {
+		prefix := "inbox-drain-"
+		if env.Type == delegate.EnvelopeInboxAckResult {
+			prefix = "inbox-ack-"
+		}
+		if !strings.HasPrefix(env.ID, prefix) {
+			return
+		}
+		d.mu.Lock()
+		ch := d.pending[env.ID]
+		delete(d.pending, env.ID)
+		d.mu.Unlock()
+		if ch != nil {
+			ch <- env
+		}
+		return
+	}
+	if strings.HasPrefix(env.ID, "inbox-") {
+		return
+	}
 	if d.routeModelReply(env) {
 		return
 	}
@@ -185,17 +213,22 @@ func (d *proxyDispatcher) route(env delegate.Envelope) {
 
 // failAllPending unblocks every outstanding proxy call with a
 // synthetic envelope carrying err. Used when the reader goroutine
-// exits unexpectedly.
+// exits unexpectedly, and when the model relay is refused: the
+// acknowledgements in flight then keep their wait.
 func (d *proxyDispatcher) failAllPending(err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if errors.Is(err, errModelRelay) {
+	refused := errors.Is(err, errModelRelay)
+	if refused {
 		d.modelFailed = true
 	}
 	if err == nil {
 		err = errors.New("runner: launcher closed envelope channel")
 	}
 	for id, ch := range d.pending {
+		if refused && strings.HasPrefix(id, "inbox-ack-") {
+			continue // still settled by the launcher, as in call
+		}
 		// Synthetic tool_result with the error; the proxy closure
 		// translates it into a Go error inside the LLM loop.
 		env, _ := delegate.NewToolResultEnvelope(id, "", err.Error())
@@ -225,7 +258,8 @@ func (d *proxyDispatcher) call(ctx context.Context, env delegate.Envelope) (dele
 	}
 	ch := make(chan delegate.Envelope, 1)
 	d.mu.Lock()
-	if d.modelFailed {
+	// The launcher still settles what earlier model calls carried.
+	if d.modelFailed && env.Type != delegate.EnvelopeInboxAck {
 		d.mu.Unlock()
 		return delegate.Envelope{}, errModelRelay
 	}

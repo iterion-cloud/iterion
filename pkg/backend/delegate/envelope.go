@@ -21,6 +21,11 @@ import (
 type EnvelopeType string
 
 const (
+	EnvelopeInboxDrain       EnvelopeType = "inbox_drain"
+	EnvelopeInboxDrainResult EnvelopeType = "inbox_drain_result"
+	EnvelopeInboxAck         EnvelopeType = "inbox_ack"
+	EnvelopeInboxAckResult   EnvelopeType = "inbox_ack_result"
+
 	// EnvelopeTask: launcher → runner. Sent once at startup. Data is
 	// the full [IOTask].
 	EnvelopeTask EnvelopeType = "task"

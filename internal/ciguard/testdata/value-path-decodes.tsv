@@ -13,7 +13,7 @@ pkg/backend/delegate/codex_web_search.go	codexCompletedToolErrored	1	frozen: cod
 pkg/backend/delegate/grok.go	parseGrokOutput	1	frozen: grok's answer, refused for an Exact run's task before it runs
 pkg/backend/delegate/io.go	(*IOTask).UnmarshalJSON	2	config: the task envelope's injected settings hooks (InjectedHooks), its one untyped field
 pkg/backend/delegate/io.go	DecodeIOResult	1	legacy: the legacy arm of a result envelope's reading, its Output read by json.Unmarshal as a legacy run has always read; the exact arm reads Output through delegate.ValueContract.DecodeObject
-pkg/backend/delegate/multiplexer.go	(*Multiplexer).Run	1	config: a permission ask's rule marker (PermissionAskData.Marker), from the operator's policy, display and audit only; the ask's input crosses as json.RawMessage
+pkg/backend/delegate/multiplexer.go	(*Multiplexer).RunGeneration	1	config: a permission ask's rule marker (PermissionAskData.Marker), from the operator's policy, display and audit only; the ask's input crosses as json.RawMessage
 pkg/backend/delegate/multiplexer.go	decodeEventData	1	legacy: the legacy arm of a relayed event's reading, as a legacy run has always read; the exact arm reads its payload through delegate.ValueContract.DecodeObject
 pkg/backend/delegate/opencode.go	parseOpenCodeOutput	1	frozen: opencode's answer, refused for an Exact run's task before it runs
 pkg/backend/delegate/parse.go	structuredObject	3	frozen: parseSDKOutput's structured answer, read for claude_code, codex, pi and the CLI agents only, every one refused for an Exact run's task before it runs

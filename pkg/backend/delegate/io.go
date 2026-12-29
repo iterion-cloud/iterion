@@ -52,6 +52,8 @@ import (
 // a proxy ToolDef whose Execute emits [EnvelopeToolCall] and blocks on the
 // matching [EnvelopeToolResult] (placement: tool.SandboxPlacementOf).
 type IOTask struct {
+	// InboxRelayV1 confirms the runner announcement. Zero is an unlimited final drain window.
+	InboxRelayV1          *time.Duration   `json:"inbox_relay_v1,omitempty"`
 	NodeID                string           `json:"node_id"`
 	Iteration             int              `json:"iteration,omitempty"`
 	TodoScope             string           `json:"todo_scope,omitempty"`

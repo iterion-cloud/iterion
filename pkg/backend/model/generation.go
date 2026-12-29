@@ -241,6 +241,7 @@ func GenerateTextDirect(ctx context.Context, client api.APIClient, opts Generati
 				accumulateUsage(&totalUsage, agg.usage)
 				observeFailedTurn(client, opts, step, agg)
 			}
+			retryInboxAcks(ctx, opts)
 			return result(), err
 		}
 
@@ -266,7 +267,17 @@ func GenerateTextDirect(ctx context.Context, client api.APIClient, opts Generati
 		if len(agg.toolUses) == 0 || stepResult.FinishReason != FinishToolCalls {
 			if step < maxSteps {
 				drained, ok, err := finalDrainInbox(ctx, messages, agg.text, opts)
+				if ok || err != nil {
+					// A pending or unconfirmed inbox makes this answer provisional.
+					// Keep the step for accounting, not as the turn's final answer.
+					lastText = ""
+				}
 				if err != nil {
+					// This call completed, but the final drain may have lost its
+					// generation context before it could settle the carried batch.
+					if ctx.Err() != nil {
+						acknowledgeInboxOnExit(ctx, opts)
+					}
 					return result(), err
 				}
 				if ok {
@@ -618,8 +629,8 @@ const (
 
 // inboxFinalDrainWindow reads InboxFinalDrainWindowEnv from the process
 // environment (envtrust.Inherited). It is read where the inbox is bound
-// (StoreInboxBinder.Bind), on the host: the sandbox runner's claw backend
-// binds no inbox.
+// (StoreInboxBinder.Bind), on the host: a sandboxed node's window crosses to
+// its runner in the task envelope.
 func inboxFinalDrainWindow() (time.Duration, error) {
 	return parseInboxFinalDrainWindow(envtrust.Inherited(InboxFinalDrainWindowEnv))
 }
@@ -794,13 +805,18 @@ func flushInboxAcks(ctx context.Context, opts GenerationOptions) {
 			return
 		}
 		reportInboxFailure(opts, err)
-		if ctx.Err() != nil || time.Now().Add(delay).After(deadline) {
+		if ctx.Err() != nil {
+			acknowledgeInboxOnExit(ctx, opts)
+			return
+		}
+		if time.Now().Add(delay).After(deadline) {
 			return
 		}
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			acknowledgeInboxOnExit(ctx, opts)
 			return
 		case <-timer.C:
 		}
@@ -822,13 +838,33 @@ const inboxExitAckTimeout = 10 * time.Second
 // unless the write landed despite the reported error, which leaves them
 // consumed without their event.
 func acknowledgeInboxOnExit(ctx context.Context, opts GenerationOptions) {
-	if opts.Inbox == nil {
-		return
+	if opts.Inbox != nil {
+		exitAcknowledgement(ctx, opts, opts.Inbox.Consume)
 	}
+}
+
+func exitAcknowledgement(ctx context.Context, opts GenerationOptions, write func(context.Context) error) {
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inboxExitAckTimeout)
 	defer cancel()
-	if err := opts.Inbox.Consume(actx); err != nil {
+	if err := write(actx); err != nil {
 		reportInboxFailure(opts, err)
+	}
+}
+
+// inboxAckRetrier is an InboxHook that tells the acknowledgements an earlier
+// Consume failed to write from the deliveries no completed call has carried.
+// RetryAcks writes the first and leaves the second alone.
+type inboxAckRetrier interface {
+	RetryAcks(context.Context) error
+}
+
+// retryInboxAcks is acknowledgeInboxOnExit after a model call that failed:
+// the call earned nothing for the texts it carried, and an earlier completed
+// call may still be owed its own. A hook that cannot tell them apart leaves
+// both delivered.
+func retryInboxAcks(ctx context.Context, opts GenerationOptions) {
+	if h, ok := opts.Inbox.(inboxAckRetrier); ok {
+		exitAcknowledgement(ctx, opts, h.RetryAcks)
 	}
 }
 
@@ -837,11 +873,23 @@ func acknowledgeInboxOnExit(ctx context.Context, opts GenerationOptions) {
 // failure here does not end the turn: the rows it could not deliver stay
 // queued, and the end-of-turn drain must read the inbox to the end before
 // the turn can close.
+//
+// A node can end inside a tool, whose failure then reads as an ordinary
+// result. No later call carries a new delivery, so nothing is drained. The
+// acknowledgements its completed calls earned are left to the next model
+// call, which fails on the ended node (retryInboxAcks).
 func drainOperatorInbox(ctx context.Context, messages []api.Message, opts GenerationOptions) []api.Message {
-	operatorMsg, ok, ackErr, err := consumeAndDrainInbox(ctx, opts)
+	if opts.Inbox == nil {
+		return messages
+	}
+	ackErr := opts.Inbox.Consume(ctx)
+	if ctx.Err() != nil {
+		return messages
+	}
 	if ackErr != nil {
 		reportInboxFailure(opts, ackErr)
 	}
+	operatorMsg, ok, err := drainInbox(ctx, opts)
 	if err != nil {
 		reportInboxFailure(opts, err)
 	}
@@ -851,22 +899,27 @@ func drainOperatorInbox(ctx context.Context, messages []api.Message, opts Genera
 	return messages
 }
 
-// consumeAndDrainInbox is the shared drain core: Consume runs FIRST so
-// the studio inbox transitions delivered → consumed in lockstep with the
-// next request, then any newly-queued texts are wrapped into one
-// synthetic operator turn. ok reports texts to inject, which a failing
-// drain can also deliver; ackErr is the acknowledgement's failure, whose
-// IDs the hook keeps for its next Consume; err is the drain's.
+// consumeAndDrainInbox runs Consume FIRST so the studio inbox transitions
+// delivered → consumed in lockstep with the next request, then drains.
+// ackErr is the acknowledgement's failure, whose IDs the hook keeps for its
+// next Consume; the rest is drainInbox's.
 func consumeAndDrainInbox(ctx context.Context, opts GenerationOptions) (msg api.Message, ok bool, ackErr, err error) {
 	if opts.Inbox == nil {
 		return api.Message{}, false, nil, nil
 	}
 	ackErr = opts.Inbox.Consume(ctx)
+	msg, ok, err = drainInbox(ctx, opts)
+	return msg, ok, ackErr, err
+}
+
+// drainInbox wraps the newly-queued texts into one synthetic operator turn.
+// ok reports texts to inject, which a failing drain can also deliver.
+func drainInbox(ctx context.Context, opts GenerationOptions) (msg api.Message, ok bool, err error) {
 	drained, err := opts.Inbox.Drain(ctx)
 	if len(drained) == 0 {
-		return api.Message{}, false, ackErr, err
+		return api.Message{}, false, err
 	}
-	return buildOperatorMessage(drained), true, ackErr, err
+	return buildOperatorMessage(drained), true, err
 }
 
 func reportInboxFailure(opts GenerationOptions, err error) {
