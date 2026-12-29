@@ -1091,6 +1091,11 @@ tasks:
     cmds:
       - bash scripts/tests/mongo-psa.sh
 
+  test:mongo:psa:llm-gateway:
+    desc: "The LLM gateway's ledger through the failures of a primary-secondary-arbiter set, while calls flow: secondary lost, primary killed, primary isolated with the client beside it (ADR-196 decision 6). About four minutes. No CI job runs it: it needs docker. docs/agents/backends/llm-gateway.md"
+    cmds:
+      - bash scripts/tests/llm-gateway-psa.sh
+
   ci:mongo-conformance:
     desc: "The local member of CI's held `mongo-conformance` job (heavy layer: push, nightly, dispatch, ci:full) — a real one-member mongo:8.0 replica set (change streams + transactions), then every `go test` invocation read from the job. Needs Docker and ITERION_TEST_NATS_URI (JetStream) for the combined tests. `ITERION_CI_GATE_EVIDENCE=<dir>` keeps the per-invocation logs and the exit-code matrix"
     cmds:
