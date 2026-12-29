@@ -106,7 +106,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/askusermcp` | holds the ask-user MCP tool surface shared by the two transports that expose it to a claude_code session: - the stdio server (`iterion`… | — |
 | `pkg/assistantmission` | persists bounded, host-authorized control loops between a conversational assistant and one target run. | `Store` |
 | `pkg/audit` | persists control-plane mutations into a queryable, tenant-scoped log. | `Store` |
-| `pkg/auth` | implements the multitenant authentication core: password hashing, JWT issuance/verification, refresh token rotation, and the per-request Identity… | `ActKeyRing`, `DeviceRevoker`, `EmailChangeStore`, `JWTDenylist`, `PATRemover`, `PATRevoker`, `PATWriter`, `PasswordResetStore`, `ProofStore`, `ProvenanceEvidence`, `RiskEvaluator`, `SessionStore` |
+| `pkg/auth` | implements the multitenant authentication core: password hashing, JWT issuance/verification, refresh token rotation, and the per-request Identity… | `ActKeyRing`, `DeviceRevoker`, `EmailChangeStore`, `JWTDenylist`, `KeyFinder`, `PATRemover`, `PATRevoker`, `PATWriter`, `PasswordResetStore`, `ProofStore`, `ProvenanceEvidence`, `RiskEvaluator`, `SessionStore` |
 | `pkg/auth/desktopsso` | holds the single-use, TTL-bounded ticket store that carries a DEFERRED login between the OIDC callback (which MINTS a ticket for a desktop SSO flow)… | `Store` |
 | `pkg/auth/idpbind` | holds the identity-provider binding a flagged provider's trust stands on (ADR-191 §6): the five components a discovery or the provider's… | — |
 | `pkg/auth/mfa` | evaluates the assurance of human credentials under ADR-191. | `Beside`, `DeviceStore`, `EvidenceStore`, `KeyRing`, `Method`, `PolicyStore`, `RiskStore`, `Store`, `TrustLog`, `TrustStore` |
@@ -317,6 +317,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/migrate/steps/dslv8` | the migration step that rewrites the bot sources the cloud store holds (pkg/botsource) with the remedies of `iterion fix --to v8` (pkg/dsl/fix): v8… | — |
 | `pkg/migrate/steps/exactbirths` | the exact-births step of the v8 epoch (ADR-181 D6, P15): the last step `iterion migrate epoch` applies, named explicitly. | — |
 | `pkg/migrate/steps/mfaenforcement` | arms the scoped MFA requirements of ADR-191 §9. | — |
+| `pkg/migrate/steps/mfaidptrust` | the migration step mfa-idp-trust-armed of ADR-191 §6 and §9: it writes every provider's trust record off, so turning a provider's flag on, and the… | — |
 | `pkg/migrate/steps/mfarecords` | implements the explicit provenance backfill and first-claim role snapshot of ADR-191 §2 and §9. | `Backfill` |
 | `pkg/migrate/steps/mfastepup` | arms the action categories of ADR-191 §9. | — |
 | `pkg/migrate/steps/pairorder` | the migration step that rewrites the routing pair orders the cloud store holds from the codex harness to claw, before the codex pairs are refused:… | — |

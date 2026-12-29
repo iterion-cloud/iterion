@@ -184,13 +184,17 @@ func (o *ssoTrustObserver) Observe(ctx context.Context, f oidc.Fence, obs oidc.O
 
 // TrustAuditEvent is the audit row of a trust observation's write: sso.*
 // for a deployment provider, platform-scoped; org_sso.* for an org
-// provider, visible to the org's admins. Each voiding is audited.
+// provider, visible to the org's admins. Each voiding is audited; one an
+// account's act committed says observed_by writer.
 func TrustAuditEvent(key mfa.ProviderKey, got auth.TrustObservation) audit.Event {
 	action := "trust_rebound"
 	if got.Outcome.Kind == mfa.OutcomeVoid {
 		action = "trust_voided"
 	}
 	meta := map[string]any{"cause": string(got.Outcome.Cause), "before": trustAuditState(got.Before), "after": trustAuditState(got.After)}
+	if got.ByWriter {
+		meta["observed_by"] = "writer"
+	}
 	orgID, slug, deployment, _ := key.Parse()
 	if deployment {
 		return audit.Event{Scope: audit.ScopePlatform, ActorID: trustAuditActor, ActorKind: "system", Action: "sso." + action, Target: "sso_provider", TargetID: slug, Meta: meta}

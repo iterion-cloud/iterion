@@ -401,8 +401,13 @@ func signInRequest(u identity.User, a mfa.Account, b mfa.Binding, now time.Time,
 func (s *Service) applyProofChanges(tx context.Context, u identity.User, a mfa.Account, decision mfa.Decision, prepared *mfa.PreparedVerification, final *finalCodeAdmission) error {
 	p := u.Provenance.Clone()
 	changed := false
+	account := a
 	if decision.ClearSticky {
-		p.Sticky, changed = false, true
+		out := account.AfterStickyCleared()
+		if err := s.writeProtectionLoss(tx, u.ID, a, p, out); err != nil {
+			return err
+		}
+		account, changed = out.Account, true
 	}
 	for _, ch := range decision.Changes {
 		c, err := findCredential(a, ch.ID)
@@ -434,7 +439,9 @@ func (s *Service) applyProofChanges(tx context.Context, u identity.User, a mfa.A
 					return err
 				}
 				l.Provenance = next
-				p.RecordLink(l, s.now())
+				if !p.NarrowLink(l) {
+					return ErrCredentialConflict
+				}
 				found = true
 			}
 			if !found {
@@ -456,15 +463,21 @@ func (s *Service) applyProofChanges(tx context.Context, u identity.User, a mfa.A
 			return err
 		}
 		// Consumption is authorized by this challenge's proofs, after Rule 5.
-		// A previous source of sticky protection is never cleared here.
-		after := a.AfterRemoval(c, mfa.Authority{Met: true, Proofs: decision.Verdict.Assurance().Latest()})
-		p.Sticky = after.Sticky
-		if !after.Enrolled() && s.records.Armed() {
+		// It never clears a protection an earlier act kept: only the step-up
+		// that ends one does, above.
+		out := account.AfterProtectionLoss(mfa.ProtectionLoss{Taken: []string{c.ID}, Authority: mfa.Authority{Met: true, Proofs: decision.Verdict.Assurance().Latest()}, Cause: mfa.ProtectionFactorRemoval}, s.now())
+		if !out.Account.Enrolled() && s.records.Armed() {
 			if final == nil || final.marking == nil {
 				return ErrCredentialConflict
 			}
-			p.Marked = final.marking.Marked
+			if final.marking.Marked {
+				p.Mark()
+				out = out.Marked()
+			}
 			p.Password.Designated = final.marking.Password.Designated
+		}
+		if err = s.writeProtectionLoss(tx, u.ID, a, p, out); err != nil {
+			return err
 		}
 		changed = true
 	}

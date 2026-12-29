@@ -119,6 +119,9 @@ func (s *Service) trustAuditor() TrustAudit {
 type TrustObservation struct {
 	Outcome       mfa.BindingOutcome
 	Before, After mfa.ProviderTrust
+	// ByWriter holds on a void an account act committed in its transaction
+	// (ensureTrustCurrent), rather than an observer.
+	ByWriter bool
 }
 
 // Written reports whether the observation wrote the record.

@@ -542,6 +542,13 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	// Provider trust decides what protects an account, and the records'
+	// arming and the bootstrap reconcile below both judge one: the audit of
+	// a trust write and the deployment connectors' configured bindings come
+	// before them.
+	trustBindings := deploymentTrustBindings(cfg, logger)
+	authStack.authSvc.SetTrustAudit(server.TrustAuditWriter(stores.audit, logger.Warn))
+	authStack.authSvc.SetDeploymentBindings(trustBindings)
 	// Password hashes are written sealed once the password-hash-sealing
 	// migration is applied: armed now when the ledger already says so,
 	// else by a poll of the ledger (startPasswordSealingArming). Before the
@@ -737,11 +744,8 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	}
 
 	authStack.authSvc.SetEvidenceWatermarkFailure(mreg.IdPEvidenceWatermarkFailuresTotal.Inc)
-	// A trust observer's write is audited in its own transaction; set before
-	// any connector or the boot can observe.
-	authStack.authSvc.SetTrustAudit(server.TrustAuditWriter(stores.audit, logger.Warn))
 	registry := buildOIDCRegistry(cfg, server.DeploymentTrustObserver(authStack.authSvc, "sso", trustObserverFailures(mreg.IdPTrustObservationFailuresTotal, logger)))
-	bootIdPTrust(rootCtx, cfg, authStack.authSvc, mreg.AuthTrustVoidWriteFailuresTotal, logger)
+	bootIdPTrust(rootCtx, trustBindings, authStack.authSvc, mreg.AuthTrustVoidWriteFailuresTotal, logger)
 
 	if disableAuth {
 		logger.Warn("server: ITERION_DISABLE_AUTH set — /api/* endpoints are unauthenticated; do not expose the server publicly")

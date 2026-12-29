@@ -53,6 +53,10 @@ var (
 	// an account that already holds its cap of second factors and SSO
 	// links together (Config.MaxAccountCredentials).
 	ErrCredentialLimit = errors.New("auth: the account holds the most second factors and SSO links it may; remove one before adding another")
+	// ErrResetPathRequired refuses the first enrolment, and a link before
+	// it, of an account whose flagged link an act took without ending the
+	// protection it gave (ADR-191 §4): the administrator's reset comes first.
+	ErrResetPathRequired = errors.New("auth: this account's first two-factor enrolment waits for an administrator's reset")
 )
 
 // DefaultMaxAccountCredentials is the number of second factors and SSO

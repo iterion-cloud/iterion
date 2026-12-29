@@ -2,10 +2,10 @@ package auth
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/auth/idpbind"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 )
@@ -59,7 +59,7 @@ func (p *accountPlan) resolvePrimaries(ctx context.Context, store identity.Store
 	}
 	p.writers.password(record)
 	resolvedPassword(u, record, claim, now, eager)
-	a := mfa.Account{Providers: facts.live, Marked: record.Marked, Sticky: record.Sticky, Disabled: u.Status.SignInRefused()}
+	a := mfa.Account{Providers: facts.live, Marked: record.Marked, Sticky: record.Sticky, FlagKept: record.FlagKept.Clone(), Disabled: u.Status.SignInRefused()}
 	if u.PasswordHash != "" {
 		a.Credentials = append(a.Credentials, record.Password.Clone())
 	}
@@ -97,7 +97,9 @@ func (p *accountPlan) resolvePrimaries(ctx context.Context, store identity.Store
 			p.stage(func(tx context.Context) error { return store.AnnotateOIDCLink(tx, row, next.Provenance) })
 		}
 		if !known(row.Provider, row.ProviderUserID) {
-			record.RecordLink(next, now)
+			// Every writer records the entry with its link: this one is a
+			// link older than the manifest, whose birth no cursor dates.
+			record.RecordLink(next, now, 0)
 			if facts.source != nil {
 				key := providerKey(row.Provider, c.ProviderAnchor)
 				p.stage(func(tx context.Context) error {
@@ -107,8 +109,6 @@ func (p *accountPlan) resolvePrimaries(ctx context.Context, store identity.Store
 			}
 		}
 	}
-	// A vanished row with a live manifest entry has no evidence of an
-	// authorized removal. Keep its cap, never re-create the credential.
 	if facts.source != nil {
 		trust, err := p.linkTrust(ctx, facts.source.Trust(), a, record.Links)
 		if err != nil {
@@ -116,25 +116,47 @@ func (p *accountPlan) resolvePrimaries(ctx context.Context, store identity.Store
 		}
 		a.IdPTrust = trust
 	}
+	// A vanished row with a live manifest entry has no evidence of an
+	// authorized removal. Keep its cap, never re-create the credential.
+	var gone []string
 	for _, entry := range slices.Clone(record.Links) {
 		if slices.ContainsFunc(links, func(row identity.OIDCLink) bool {
 			return row.Provider == entry.Provider && row.ProviderUserID == entry.Subject
 		}) {
 			continue
 		}
-		if !entry.Mail && facts.source != nil {
-			// No trust change can stand before idp-trust is armed, so the
-			// whole log reads as today: an absent record is on.
-			wasOn, err := facts.source.Trust().ProviderEverOn(ctx, providerKey(entry.Provider, entry.Anchor), 0)
+		if facts.source != nil {
+			protected, err := goneProtected(ctx, facts.source.Trust(), entry, record.ProtectionEndedSeq)
 			if err != nil {
 				return nil, err
 			}
-			if wasOn {
-				record.Sticky = true
-				a.Sticky = true
+			if protected {
+				gone = append(gone, identity.LinkCredentialID(entry.Provider, entry.Subject))
 			}
 		}
 		record.RemoveLink(entry.Provider, entry.Subject, false, now)
+	}
+	if len(gone) > 0 {
+		// The entries are consumed with this judgement, so it is written
+		// with them, whatever read met them first.
+		full, err := p.inventory(a)
+		if err != nil {
+			return nil, err
+		}
+		after := full.AfterGoneLinks(gone, now)
+		record.Sticky, a.Sticky = after.Sticky, after.Sticky
+		if p.trust.inEffect(a) {
+			record.FlagKept, a.FlagKept = after.FlagKept.Clone(), after.FlagKept
+			if p.trust.kept != nil {
+				p.stage(func(tx context.Context) error {
+					p.trust.kept(tx, u.ID)
+					return nil
+				})
+			}
+		}
+	}
+	if err := p.foldVoids(&a, record); err != nil {
+		return nil, err
 	}
 	for _, entry := range record.Removed {
 		if entry.CountedFor != nil {
@@ -153,12 +175,16 @@ func (p *accountPlan) resolvePrimaries(ctx context.Context, store identity.Store
 
 func providerKey(provider, anchor string) mfa.ProviderKey { return mfa.LinkKey(provider, anchor) }
 
-// trustView is what an account's IdPTrust is assessed with: the providers'
-// live configuration (Service.liveConfig) and whether records are armed. A
-// nil live reads no configuration, so nothing assesses On.
-type trustView struct {
-	live  func(context.Context, mfa.ProviderKey) (mfa.Live, error)
-	armed bool
+// goneProtected reports whether a vanished link protected the account: it
+// carried no mail and its provider stood since the later of the link's
+// birth and the last act that ended the account's protection (ADR-191
+// §2). A deployment provider decision 2 refuses never protects.
+func goneProtected(ctx context.Context, trust mfa.TrustStore, entry identity.LinkEntry, ended int64) (bool, error) {
+	key := providerKey(entry.Provider, entry.Anchor)
+	if entry.Mail || mfa.FlagRefused(key, 0, idpbind.Binding{}) {
+		return false, nil
+	}
+	return trust.ProviderEverOn(ctx, key, max(entry.TrustFrom, ended))
 }
 
 // linkTrust builds a fresh IdPTrust map for the account's manifest links,
@@ -210,22 +236,17 @@ func (p *accountPlan) linkTrust(ctx context.Context, store mfa.TrustStore, a mfa
 // the writers this binary knows; OnHistory holds on a record actually read
 // that was ever enabled or voided.
 func (p *accountPlan) idpTrust(ctx context.Context, store mfa.TrustStore, key mfa.ProviderKey, from int64) (mfa.IdPTrust, error) {
-	rec, err := store.Get(ctx, key)
+	k, err := p.keyTrust(ctx, store, key)
 	if err != nil {
-		return mfa.IdPTrust{}, fmt.Errorf("auth: read the trust record of %s: %w", key, err)
+		return mfa.IdPTrust{}, err
 	}
-	var live mfa.Live
-	if p.trust.live != nil {
-		if live, err = p.trust.live(ctx, key); err != nil {
-			return mfa.IdPTrust{}, err
-		}
-	}
+	rec := k.record
 	return mfa.IdPTrust{
 		Key: key, Issuer: rec.Binding.Issuer, Binding: rec.Binding.Digest(), Epoch: rec.Epoch,
 		ChangeSeq: rec.ChangeSeq, From: from,
-		Flagged:     rec.Assess(live, p.writers.known, p.trust.armed).State == mfa.TrustOn,
+		Flagged:     k.state == mfa.TrustOn,
 		Assessable:  p.trust.armed && p.writers.known(rec.Stamp.WrittenAt, rec.Stamp.Steps),
-		OnHistory:   rec.Exists() && (rec.Enabled || !rec.LastEnabled.IsZero() || rec.Voids > 0),
+		OnHistory:   rec.OnHistory(),
 		Family:      rec.Family,
 		RequiredAMR: rec.RequiredAMR,
 	}, nil

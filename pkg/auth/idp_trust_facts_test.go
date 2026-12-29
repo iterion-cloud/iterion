@@ -144,26 +144,26 @@ func TestIdPTrustFacts(t *testing.T) {
 func TestLiveConfig(t *testing.T) {
 	f := newObserveFixture(t)
 	live, err := f.a.liveConfig(t.Context(), f.org)
-	if err != nil || live.Row != mfa.RowPresent || live.Binding != configBinding(t, observeIssuer) || live.Authoritative {
+	if err != nil || live.Row != mfa.RowPresent || live.Binding != configBinding(t, observeIssuer) || !live.Authoritative {
 		t.Fatalf("org row: %+v, %v", live, err)
 	}
-	if live, err := f.a.liveConfig(t.Context(), mfa.OrgKey("org-1", (orgsso.OrgSSOProvider{ID: "missing"}).OIDCSlug())); err != nil || live.Row != mfa.RowAbsent {
+	if live, err := f.a.liveConfig(t.Context(), mfa.OrgKey("org-1", (orgsso.OrgSSOProvider{ID: "missing"}).OIDCSlug())); err != nil || live != (mfa.Live{Row: mfa.RowAbsent, Authoritative: true}) {
 		t.Fatalf("absent row: %+v, %v", live, err)
 	}
 	gh := orgsso.OrgSSOProvider{ID: "gh1", TenantID: "team-1", Kind: orgsso.KindGitHub, Enabled: true}
 	if err := f.rows.Create(t.Context(), gh); err != nil {
 		t.Fatal(err)
 	}
-	if live, err := f.a.liveConfig(t.Context(), mfa.OrgKey("org-1", gh.OIDCSlug())); err != nil || live.Row != mfa.RowGitHub {
+	if live, err := f.a.liveConfig(t.Context(), mfa.OrgKey("org-1", gh.OIDCSlug())); err != nil || live != (mfa.Live{Row: mfa.RowGitHub, Authoritative: true}) {
 		t.Fatalf("GitHub row: %+v, %v", live, err)
 	}
-	if live, err := f.a.liveConfig(t.Context(), mfa.DeploymentKey("sso")); err != nil || live.Row != 0 {
+	if live, err := f.a.liveConfig(t.Context(), mfa.DeploymentKey("sso")); err != nil || live != (mfa.Live{}) {
 		t.Fatalf("unrecorded connector: %+v, %v", live, err)
 	}
 	bindings := map[string]idpbind.Binding{"sso": configBinding(t, observeIssuer)}
 	f.a.SetDeploymentBindings(bindings)
 	bindings["sso"] = idpbind.Binding{}
-	if live, err := f.a.liveConfig(t.Context(), mfa.DeploymentKey("sso")); err != nil || live.Row != mfa.RowPresent || live.Binding != configBinding(t, observeIssuer) {
+	if live, err := f.a.liveConfig(t.Context(), mfa.DeploymentKey("sso")); err != nil || live != (mfa.Live{Binding: configBinding(t, observeIssuer), Row: mfa.RowPresent, Authoritative: true}) {
 		t.Fatalf("recorded connector: %+v, %v (the caller's map must be copied)", live, err)
 	}
 	for _, key := range []mfa.ProviderKey{"nonsense", mfa.ProviderKey("unknown:" + (orgsso.OrgSSOProvider{ID: "gone"}).OIDCSlug())} {
@@ -171,7 +171,33 @@ func TestLiveConfig(t *testing.T) {
 			t.Fatalf("a key naming no provider: %+v, %v; want no configuration and no error", live, err)
 		}
 	}
+	// A row of a kind this binary does not know, and one no binding is built
+	// on, are read by a binary that cannot say what they are.
+	for id, row := range map[string]orgsso.OrgSSOProvider{
+		"unknown-kind": {Kind: "later", TenantID: "team-1"},
+		"unbound":      {Kind: orgsso.KindOIDC, TenantID: "team-1", IssuerURL: "https://idé.example"},
+	} {
+		f.a.orgSSO = oneRow{f.rows, row}
+		if live, err := f.a.liveConfig(t.Context(), mfa.OrgKey("org-1", (orgsso.OrgSSOProvider{ID: id}).OIDCSlug())); err != nil || live.Authoritative {
+			t.Fatalf("%s row: %+v, %v; want it to void nothing", id, live, err)
+		}
+	}
+	// An offline process judges with what it reads and never voids.
+	f.a.orgSSO, f.a.offline = f.rows, true
+	for _, key := range []mfa.ProviderKey{f.org, mfa.OrgKey("org-1", gh.OIDCSlug()), mfa.OrgKey("org-1", (orgsso.OrgSSOProvider{ID: "missing"}).OIDCSlug()), mfa.DeploymentKey("sso")} {
+		if live, err := f.a.liveConfig(t.Context(), key); err != nil || live.Row == 0 || live.Authoritative {
+			t.Fatalf("%s offline: %+v, %v", key, live, err)
+		}
+	}
 }
+
+// oneRow answers every read with row.
+type oneRow struct {
+	orgsso.Store
+	row orgsso.OrgSSOProvider
+}
+
+func (s oneRow) Get(context.Context, string) (orgsso.OrgSSOProvider, error) { return s.row, nil }
 
 // TestDiscoveryVoidAdmissionNeverVoids: an evaluation's read of a link's
 // trust (facts) judges a flag its live configuration no longer confirms

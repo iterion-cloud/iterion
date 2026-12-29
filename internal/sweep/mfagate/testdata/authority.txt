@@ -1288,7 +1288,7 @@ factor pkg/auth.Service.evaluatePresentation pkg/auth/mfa.Verdict.ValidFor 1
 factor pkg/auth.Service.evaluatePresentation pkg/auth/mfa.Verdict.ValidGeneration 1
 factor pkg/auth.Service.finishErasure pkg/auth/mfa.Store.DeleteByUser 1
 factor pkg/auth.Service.grantAuthority pkg/auth/mfa.Verdict.Authority 1
-factor pkg/auth.Service.linkAct pkg/auth/mfa.Verdict.Authority 2
+factor pkg/auth.Service.linkAct pkg/auth/mfa.Verdict.Authority 3
 factor pkg/auth.Service.linkAct pkg/auth/mfa.Verdict.Restricted 2
 factor pkg/auth.Service.policyAuthority pkg/auth/mfa.Scope.Valid 1
 factor pkg/auth.Service.policyDecision pkg/auth/mfa.Evaluate 1
@@ -2977,7 +2977,7 @@ sign pkg/auth.Service.replaceSession pkg/auth.Service.signLogin 1
 sign pkg/auth.Service.signLogin pkg/auth.JWTSigner.IssueAccessFor 1
 sign pkg/auth.Service.writeSuccessor pkg/auth.SessionStore.CreateSession 1
 sink pkg/agora.afterCommit pkg/internal/credentialtx.InTransaction 1
-sink pkg/auth.Backfill.apply pkg/internal/credentialtx.InTransaction 1
+sink pkg/auth.Backfill.apply pkg/internal/credentialtx.InTransaction 2
 sink pkg/auth.IssueSession pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth.Service.CompleteOAuthRefresh pkg/secrets.OAuthStore.GetByID 1
 sink pkg/auth.Service.CreateOrgFor pkg/identity.Store.DeleteOrgMembership 1
@@ -3019,6 +3019,7 @@ sink pkg/auth.Service.createTeamIn pkg/identity.Store.DeleteMembership 1
 sink pkg/auth.Service.createTeamIn pkg/identity.Store.DeleteTeam 1
 sink pkg/auth.Service.createTeamIn pkg/identity.Store.UpsertMembership 1
 sink pkg/auth.Service.dispatch pkg/auth.Write.Context 2
+sink pkg/auth.Service.ensureTrustCurrent pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth.Service.finishOAuthReservation pkg/secrets.OAuthStore.GetByID 1
 sink pkg/auth.Service.grantMembership pkg/identity.Store.UpsertMembership 2
 sink pkg/auth.Service.grantMembership pkg/internal/credentialtx.InTransaction 1
@@ -3712,7 +3713,7 @@ sink pkg/trigger.Scheduler.launchPlan pkg/trigger.SubscriptionStore.Get 1
 stamp pkg/server.agoraUseMarker pkg/agora/devicetoken.Store.MarkUsed 1
 stamp pkg/server.patUseMarker pkg/pat.Store.MarkUsed 1
 transaction pkg/agora.afterCommit pkg/internal/credentialtx.InTransaction 1
-transaction pkg/auth.Backfill.apply pkg/internal/credentialtx.InTransaction 1
+transaction pkg/auth.Backfill.apply pkg/internal/credentialtx.InTransaction 2
 transaction pkg/auth.Backfill.apply pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.CredentialActs.run pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.IssueSession pkg/internal/credentialtx.InTransaction 1
@@ -3741,6 +3742,7 @@ transaction pkg/auth.Service.createWithPrimary pkg/internal/credentialtx.Runner.
 transaction pkg/auth.Service.dispatch pkg/auth.Write.Context 2
 transaction pkg/auth.Service.dispatchBegin pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.Service.dispatchFinish pkg/internal/credentialtx.Runner.Run 1
+transaction pkg/auth.Service.ensureTrustCurrent pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.Service.finishAnswer pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.Service.finishErasure pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.Service.finishOAuthReservation pkg/internal/credentialtx.Runner.Run 1
@@ -3892,6 +3894,7 @@ transition pkg/auth.Service.linkAct set-pkg/identity.CredentialWrite.IfVersion 1
 transition pkg/auth.Service.linkAct set-pkg/identity.CredentialWrite.Protection 1
 transition pkg/auth.Service.removeAccountAccess set-pkg/identity.CredentialWrite.RevokeTokens 1
 transition pkg/auth.Service.removeAccountAccess set-pkg/identity.CredentialWrite.Standing 1
+transition pkg/auth.Service.removeSessionLinks set-pkg/identity.CredentialWrite.Protection 1
 transition pkg/auth.Service.reset set-pkg/identity.CredentialWrite.Advance 1
 transition pkg/auth.Service.reset set-pkg/identity.CredentialWrite.DisableTokens 1
 transition pkg/auth.Service.reset set-pkg/identity.CredentialWrite.Protection 1
@@ -4012,6 +4015,7 @@ write pkg/auth.Service.removeAccountAccess pkg/identity.Store.WriteCredential 1
 write pkg/auth.Service.removeReusedSSOLinks pkg/identity.Store.DeleteSessionOIDCLinks 1
 write pkg/auth.Service.removeSessionLinks pkg/identity.Store.DeleteSessionOIDCLinks 1
 write pkg/auth.Service.removeSessionLinks pkg/identity.Store.PatchUser 1
+write pkg/auth.Service.removeSessionLinks pkg/identity.Store.WriteCredential 1
 write pkg/auth.Service.reset pkg/identity.Store.PatchUser 1
 write pkg/auth.Service.restoreOwnerships pkg/identity.Store.UpsertOrgMembership 1
 write pkg/auth.Service.savePolicyState pkg/identity.Store.WriteCredential 1

@@ -39,13 +39,13 @@ func (s *Service) createWithPrimary(ctx context.Context, u identity.User, link *
 					}
 					return ErrLinkAlreadyOwned
 				}
-				anchor, err := s.linkAnchor(tx, u, l.Provider)
+				anchor, rec, err := s.linkAnchor(tx, u, l.Provider)
 				if err != nil {
 					return err
 				}
 				c := historicLink(l, l.CreatedAt, anchor)
 				l.Provenance = l.BindLink(c, now)
-				p.RecordLink(l, now)
+				p.RecordLink(l, now, s.birthCursor(mfa.Account{}, rec))
 				if err = s.store.UpsertOIDCLink(tx, l); err != nil {
 					return err
 				}
@@ -62,18 +62,21 @@ func (s *Service) createWithPrimary(ctx context.Context, u identity.User, link *
 	return created, nil
 }
 
-func (s *Service) linkAnchor(ctx context.Context, u identity.User, provider string) (string, error) {
+// linkAnchor is the anchor a link of provider carries, and the trust record
+// it is born under (birthTrust): the zero record where none is kept.
+func (s *Service) linkAnchor(tx context.Context, u identity.User, provider string) (string, mfa.ProviderTrust, error) {
 	b := s.records.backfill
 	b.configure()
-	e, err := readEvidence(ctx, s.store, b.Evidence, u)
+	e, err := readEvidence(tx, s.store, b.Evidence, u)
 	if err != nil {
-		return "", err
+		return "", mfa.ProviderTrust{}, err
 	}
 	anchor := e.anchor(provider)
-	if b.Evidence != nil {
-		_, err = b.Evidence.Trust().EnsureOff(ctx, providerKey(provider, anchor), s.now().UTC())
+	if b.Evidence == nil {
+		return anchor, mfa.ProviderTrust{}, nil
 	}
-	return anchor, err
+	rec, err := s.birthTrust(tx, b.Evidence.Trust(), providerKey(provider, anchor))
+	return anchor, rec, err
 }
 
 func (s *Service) autoLink(ctx context.Context, l identity.OIDCLink) error {
@@ -201,6 +204,10 @@ func (s *Service) linkAct(ctx context.Context, actor Identity, l identity.OIDCLi
 						return err
 					}
 					p.RemoveLink(l.Provider, l.ProviderUserID, v.Authority().Met, s.now())
+					out := a.AfterProtectionLoss(mfa.ProtectionLoss{Taken: []string{identity.LinkCredentialID(l.Provider, l.ProviderUserID)}, Authority: v.Authority(), Cause: mfa.ProtectionUnlink}, s.now())
+					if err = s.writeProtectionLoss(tx, id, a, p, out); err != nil {
+						return err
+					}
 				} else {
 					changed, err = s.recordLink(tx, live, a, p, l, v, auto, flow)
 					if err != nil || !changed {
@@ -245,7 +252,7 @@ func (s *Service) linkAct(ctx context.Context, actor Identity, l identity.OIDCLi
 
 func (s *Service) recordLink(ctx context.Context, u identity.User, a mfa.Account, p *identity.AccountProvenance, l identity.OIDCLink, v mfa.Verdict, auto bool, flow *LinkWrite) (bool, error) {
 	if flow != nil {
-		flow.prior = nil
+		flow.prior, flow.priorEntry = nil, nil
 	}
 	existing, err := s.store.GetOIDCLink(ctx, l.Provider, l.ProviderUserID)
 	if err == nil {
@@ -261,7 +268,7 @@ func (s *Service) recordLink(ctx context.Context, u identity.User, a mfa.Account
 		}
 		l.CreatedAt = existing.CreatedAt
 		if flow != nil {
-			flow.prior = &existing
+			flow.prior, flow.priorEntry = &existing, p.LinkEntry(l.Provider, l.ProviderUserID)
 		}
 	} else if !errors.Is(err, identity.ErrNotFound) {
 		return false, err
@@ -272,13 +279,18 @@ func (s *Service) recordLink(ctx context.Context, u identity.User, a mfa.Account
 	} else if err := s.credentialRoom(a); err != nil {
 		return false, err
 	}
-	if a.Marked && !a.Enrolled() && s.records.Armed() && !v.Restricted() {
-		return false, ErrLinkRequiresConsent
+	if !a.Enrolled() {
+		switch {
+		case a.Marked && s.records.Armed() && (auto || !v.Restricted()),
+			auto && (a.ResetPath() || len(a.FlaggedSources()) > 0):
+			return false, ErrLinkRequiresConsent
+		case a.ResetPath() && !restrictedRelink(u, v, l):
+			// A link written now would prove the enrolment the reset path
+			// holds back. The relink restores an identity a removal took.
+			return false, ErrResetPathRequired
+		}
 	}
-	if auto && s.records.Armed() && a.Marked && !a.Enrolled() {
-		return false, ErrLinkRequiresConsent
-	}
-	anchor, err := s.linkAnchor(ctx, u, l.Provider)
+	anchor, rec, err := s.linkAnchor(ctx, u, l.Provider)
 	if err != nil {
 		return false, err
 	}
@@ -291,11 +303,21 @@ func (s *Service) recordLink(ctx context.Context, u identity.User, a mfa.Account
 	if flow != nil {
 		l.Provenance.Flow = flow.flow
 	}
-	p.RecordLink(l, s.now())
+	p.RecordLink(l, s.now(), s.birthCursor(a, rec))
 	if err = s.store.UpsertOIDCLink(ctx, l); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// birthCursor orders a link of account a born under rec against the
+// provider's trust changes: those at or below it came before the link.
+// It is zero, before every change, while trust is not in effect.
+func (s *Service) birthCursor(a mfa.Account, rec mfa.ProviderTrust) int64 {
+	if !s.trustInEffect(a, rec) {
+		return 0
+	}
+	return rec.ChangeSeq
 }
 
 // A failed callback owns exactly one write. A subsequent link from the
@@ -337,6 +359,10 @@ func (s *Service) undoRecordedLink(ctx context.Context, w LinkWrite) error {
 			if p == nil {
 				return ErrCredentialConflict
 			}
+			loss := mfa.ProtectionLoss{Cause: mfa.ProtectionUndo}
+			if !returnsProtection(w.priorEntry, p.LinkEntry(l.Provider, l.ProviderUserID)) {
+				loss.Taken = []string{identity.LinkCredentialID(l.Provider, l.ProviderUserID)}
+			}
 			p.RemoveLink(l.Provider, l.ProviderUserID, false, s.now())
 			if w.prior != nil {
 				restored, e := s.store.RestoreOIDCLink(tx, *w.prior, w.lineage)
@@ -346,10 +372,13 @@ func (s *Service) undoRecordedLink(ctx context.Context, w LinkWrite) error {
 				if !restored {
 					return ErrCredentialConflict
 				}
-				if w.prior.Bound() {
-					p.RecordLink(*w.prior, s.now())
+				if w.priorEntry != nil {
+					p.RestoreLink(*w.priorEntry)
 				}
 			} else if err = s.store.DeleteOIDCLink(tx, l.Provider, l.ProviderUserID); err != nil {
+				return err
+			}
+			if err = s.writeProtectionLoss(tx, u.ID, before, p, before.AfterProtectionLoss(loss, s.now())); err != nil {
 				return err
 			}
 			if _, err = s.store.PatchUser(tx, u.ID, identity.UserPatch{Provenance: p, IfProvenance: &u.Provenance}); err != nil {
@@ -365,6 +394,13 @@ func (s *Service) undoRecordedLink(ctx context.Context, w LinkWrite) error {
 			return err
 		})
 	})
+}
+
+// returnsProtection reports whether a link put back as prior protects the
+// account wherever written, the entry it replaces, did: the same provider's
+// flag answers for both, and a link that carries mail protects nothing.
+func returnsProtection(prior, written *identity.LinkEntry) bool {
+	return prior != nil && written != nil && !prior.Mail && prior.Anchor == written.Anchor
 }
 
 // restrictedRelink reports the one link a restricted session may write:

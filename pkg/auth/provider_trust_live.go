@@ -26,8 +26,10 @@ func (s *Service) SetDeploymentBindings(bindings map[string]idpbind.Binding) {
 // discovery (the row ID in the key's slug names the row; its team's org is
 // the key's): an org provider's row (present with its configured binding,
 // a GitHub team gate, or absent), or a deployment connector's configured
-// binding. It is not authoritative: a reader judges with it and never
-// materializes a void.
+// binding. It is authoritative where it says what the provider is: an org
+// row this binary reads, or its absence, and a connector this server holds.
+// A store or a connector this process lacks, a row it cannot read and an
+// offline process say nothing, and never void a flag.
 func (s *Service) liveConfig(ctx context.Context, key mfa.ProviderKey) (mfa.Live, error) {
 	_, slug, deployment, ok := key.Parse()
 	if !ok {
@@ -39,7 +41,7 @@ func (s *Service) liveConfig(ctx context.Context, key mfa.ProviderKey) (mfa.Live
 	if deployment {
 		if m := s.deploymentBindings.Load(); m != nil {
 			if b, ok := (*m)[slug]; ok {
-				return mfa.Live{Binding: b, Row: mfa.RowPresent}, nil
+				return mfa.Live{Binding: b, Row: mfa.RowPresent, Authoritative: !s.offline}, nil
 			}
 		}
 		return mfa.Live{}, nil
@@ -50,14 +52,14 @@ func (s *Service) liveConfig(ctx context.Context, key mfa.ProviderKey) (mfa.Live
 	}
 	row, err := s.orgSSO.Get(ctx, id)
 	if errors.Is(err, orgsso.ErrNotFound) {
-		return mfa.Live{Row: mfa.RowAbsent}, nil
+		return mfa.Live{Row: mfa.RowAbsent, Authoritative: !s.offline}, nil
 	}
 	if err != nil {
 		return mfa.Live{}, fmt.Errorf("auth: read SSO provider %s: %w", id, err)
 	}
 	switch {
 	case row.Kind == orgsso.KindGitHub:
-		return mfa.Live{Row: mfa.RowGitHub}, nil
+		return mfa.Live{Row: mfa.RowGitHub, Authoritative: !s.offline}, nil
 	case row.Kind != orgsso.KindOIDC:
 		return mfa.Live{Row: mfa.RowAbsent}, nil
 	}
@@ -66,5 +68,5 @@ func (s *Service) liveConfig(ctx context.Context, key mfa.ProviderKey) (mfa.Live
 		// A row no binding is built on confirms no stored binding.
 		return mfa.Live{Row: mfa.RowPresent}, nil
 	}
-	return mfa.Live{Binding: b, Row: mfa.RowPresent}, nil
+	return mfa.Live{Binding: b, Row: mfa.RowPresent, Authoritative: !s.offline}, nil
 }

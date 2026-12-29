@@ -14,10 +14,6 @@ func (s *Service) SetEvidenceWatermarkFailure(report func()) {
 	s.watermarkFailure = report
 }
 
-func (s *Service) trustInEffect(t mfa.IdPTrust) bool {
-	return t.OnHistory || s.IdPTrustArmed()
-}
-
 // evidenceStep records an observation only for the link credential version it
 // was made on and the trust generation it was verified under. The row names
 // the external identity (identity.LinkCredentialID): a link removed and bound
@@ -33,7 +29,7 @@ func (s *Service) evidenceStep(a mfa.Account, proof mfa.Proof) (mfa.EvidenceStep
 		return mfa.EvidenceSkip, nil
 	}
 	trust := a.IdPTrust[c.ID]
-	if !s.trustInEffect(trust) || !mfa.EvidenceDescribes(trust, *ev) {
+	if !s.trustInEffect(a) || !mfa.EvidenceDescribes(trust, *ev) {
 		return mfa.EvidenceSkip, nil
 	}
 	var prior *mfa.LinkEvidence

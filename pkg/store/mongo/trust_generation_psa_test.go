@@ -34,6 +34,13 @@ import (
 // cannot do.
 func trustPod(t *testing.T, db *mongo.Database, actTimeout time.Duration, schema bool) *auth.Service {
 	t.Helper()
+	svc, _ := signingTrustPod(t, db, actTimeout, schema)
+	return svc
+}
+
+// signingTrustPod is trustPod with the signer its sessions' tokens open under.
+func signingTrustPod(t *testing.T, db *mongo.Database, actTimeout time.Duration, schema bool) (*auth.Service, *auth.JWTSigner) {
+	t.Helper()
 	ring, signer := accessFixtureKeys(t)
 	users, sessions := identity.NewMongoStore(db), auth.NewMongoSessionStore(db)
 	acts, factors, rows := auth.NewMongoCredentialActs(db, ring, actTimeout, time.Hour), mfa.NewMongoStore(db), orgsso.NewMongoStore(db)
@@ -53,7 +60,7 @@ func trustPod(t *testing.T, db *mongo.Database, actTimeout time.Duration, schema
 		t.Fatal(err)
 	}
 	svc.SetTrustAudit(auth.NoTrustAudit)
-	return svc
+	return svc, signer
 }
 
 // standTrustMongo writes key's record standing on b in a majority act.
@@ -347,6 +354,92 @@ func linkWatermarkOnPSA(t *testing.T) {
 	if !old.Evidence.VerifiedAt.Equal(prior.Evidence.VerifiedAt) {
 		t.Fatal("secondary did not stall before the watermark update")
 	}
+}
+
+// TestVoidKeepsProtectionOnPSA: on a set whose secondary stopped
+// replicating, a sign-in on an account whose provider's flag just lost its
+// binding answers like any other and writes nothing for it. A writer's
+// transaction, once a majority acknowledges again, commits the void and the
+// account's loss state together.
+func TestVoidKeepsProtectionOnPSA(t *testing.T) {
+	t.Run("DegradedPSASignIn", func(t *testing.T) {
+		db, stall, restore := psaWithoutItsSecondary(t)
+		const actTimeout = 4 * time.Second
+		svc, signer := signingTrustPod(t, db, actTimeout, true)
+		ext := psaLinkIdentity(t, db, svc)
+		first, err := svc.LoginWithExternal(t.Context(), ext, "ua", "ip")
+		if err != nil {
+			t.Fatalf("the first sign-in: %v", err)
+		}
+		trust, key := mfa.NewMongoTrustStore(db, mfa.NewMongoStore(db)), mfa.DeploymentKey("sso")
+		state := func() (rec mfa.ProviderTrust, provenance bson.Raw) {
+			t.Helper()
+			rec, err := trust.Get(t.Context(), key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := db.Collection("users").FindOne(t.Context(), bson.M{"_id": first.User.ID}).Raw()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return rec, doc.Lookup("provenance").Document()
+		}
+		stood, before := state()
+		if !stood.Enabled {
+			t.Fatalf("premise: the flag does not stand: %+v", stood)
+		}
+		signsIn := func(when string) auth.LoginResult {
+			t.Helper()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			timer := time.AfterFunc(actTimeout+2*time.Second, cancel)
+			defer timer.Stop()
+			ext.Proof = nil
+			began := time.Now()
+			res, err := svc.LoginWithExternal(ctx, ext, "ua", "ip")
+			if err != nil {
+				t.Fatalf("a sign-in %s: %v", when, err)
+			}
+			if took := time.Since(began); took > actTimeout/2 {
+				t.Fatalf("a sign-in %s took %s, want none of it waiting for a majority", when, took)
+			}
+			return res
+		}
+		stall()
+		stalled := true
+		defer func() {
+			if stalled {
+				restore()
+			}
+		}()
+		signsIn("on the stalled set")
+		moved, err := oidc.ConfigBinding("https://idp.example", "rotated")
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc.SetDeploymentBindings(map[string]idpbind.Binding{"sso": moved})
+		last := signsIn("once the binding moved")
+		if rec, after := state(); rec.Voids != 0 || !rec.Enabled || !bytes.Equal(before, after) {
+			t.Fatalf("the sign-in wrote the void or its judgement: %+v,\n%v\nover\n%v", rec, after, before)
+		}
+		restore()
+		stalled = false
+		id, err := signer.Verify(last.AccessToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = svc.EndSessionsAndWhatTheyMinted(auth.WithIdentity(t.Context(), id), id.UserID, nil); err != nil {
+			t.Fatalf("an act once the set replicates again: %v", err)
+		}
+		rec, after := state()
+		var p identity.AccountProvenance
+		if err = bson.Unmarshal(after, &p); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Voids != 1 || len(p.TrustSeen) != 1 || p.TrustSeen[0] != (mfa.TrustMark{Key: key, Voids: 1}) || !p.Sticky || p.FlagKept == nil || p.FlagKept.Cause != mfa.ProtectionVoid {
+			t.Fatalf("the act left the record %+v and the loss state sticky %v, kept %+v, marks %+v", rec, p.Sticky, p.FlagKept, p.TrustSeen)
+		}
+	})
 }
 
 func psaLinkIdentity(t *testing.T, db *mongo.Database, svc *auth.Service) oidc.ExternalUser {

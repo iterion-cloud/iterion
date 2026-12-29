@@ -200,7 +200,7 @@ func (s *Service) endLineage(ctx context.Context, session Session, reuse bool) e
 			if _, err := s.store.DeletePendingSessionInvitations(tx, id); err != nil {
 				return err
 			}
-			_, err := s.removeSessionLinks(tx, u, "", at)
+			_, err := s.removeSessionLinks(tx, u, "", at, mfa.ProtectionReuse, nil)
 			return err
 		}
 		if err := s.sessions.RecordLineageRevocation(tx, id, lineage, at); err != nil {
@@ -210,7 +210,7 @@ func (s *Service) endLineage(ctx context.Context, session Session, reuse bool) e
 			return err
 		}
 		if reuse {
-			_, err = s.removeSessionLinks(tx, u, lineage, at)
+			_, err = s.removeSessionLinks(tx, u, lineage, at, mfa.ProtectionReuse, nil)
 		}
 		return err
 	}})
@@ -219,7 +219,9 @@ func (s *Service) endLineage(ctx context.Context, session Session, reuse bool) e
 
 // Resolve the difference inside the transaction. A passwordless account
 // keeps its oldest required sign-in link and no removal is recorded for it.
-func (s *Service) removeSessionLinks(tx context.Context, u identity.User, lineage string, at time.Time, actions ...*mfa.Request) (int64, error) {
+// action is the account's own act, whose proofs authorize the removal; nil
+// leaves it unproved.
+func (s *Service) removeSessionLinks(tx context.Context, u identity.User, lineage string, at time.Time, why mfa.ProtectionCause, action *mfa.Request) (int64, error) {
 	// Resolve every older credential while its last provider link is
 	// still visible. The actor check may already have staged annotations
 	// in this transaction, so keep its fresh account image for the CAS.
@@ -250,21 +252,18 @@ func (s *Service) removeSessionLinks(tx context.Context, u identity.User, lineag
 	for _, l := range remaining {
 		kept[[2]string{l.Provider, l.ProviderUserID}] = true
 	}
-	var action *mfa.Request
-	if len(actions) > 0 {
-		action = actions[0]
-	}
 	var removed []identity.OIDCLink
+	loss := mfa.ProtectionLoss{Cause: why}
 	for _, l := range before {
 		if kept[[2]string{l.Provider, l.ProviderUserID}] {
 			continue
 		}
 		removed = append(removed, l)
+		loss.Taken = append(loss.Taken, identity.LinkCredentialID(l.Provider, l.ProviderUserID))
 		if action != nil {
 			excludeLink(&action.Action, account, l.Provider)
 		}
 	}
-	authorized := false
 	cause := mfa.UnprovedRemoval
 	if action != nil {
 		action.ExcludeProviders, action.ExcludeAnchors = action.Action.ExcludeProviders, action.Action.ExcludeAnchors
@@ -272,8 +271,7 @@ func (s *Service) removeSessionLinks(tx context.Context, u identity.User, lineag
 		if err != nil {
 			return 0, err
 		}
-		authorized = v.Authority().Met
-		if authorized {
+		if loss.Authority = v.Authority(); loss.Authority.Met {
 			cause = mfa.ProvedRemoval
 		}
 	}
@@ -282,9 +280,17 @@ func (s *Service) removeSessionLinks(tx context.Context, u identity.User, lineag
 		p = &identity.AccountProvenance{}
 	}
 	for _, l := range removed {
-		p.RemoveLink(l.Provider, l.ProviderUserID, authorized, at)
+		p.RemoveLink(l.Provider, l.ProviderUserID, loss.Authority.Met, at)
+	}
+	if err = s.writeProtectionLoss(tx, u.ID, account, p, account.AfterProtectionLoss(loss, at)); err != nil {
+		return n, err
 	}
 	_, err = s.store.PatchUser(tx, u.ID, identity.UserPatch{Provenance: p, IfProvenance: &u.Provenance})
+	if err == nil {
+		// A removed link may have protected the account, whose protection
+		// version moves with it.
+		_, err = s.store.WriteCredential(tx, u.ID, identity.CredentialWrite{Protection: true})
+	}
 	if err == nil {
 		err = s.afterChange(tx, prior, cause)
 	}
@@ -336,7 +342,7 @@ func (s *Service) endAccountAccess(ctx context.Context, id string, pats PATRevok
 		if _, err = s.raiseInTransaction(tx, id, true); err != nil {
 			return err
 		}
-		if end.SSOLinks, err = s.removeSessionLinks(tx, u, "", at, request); err != nil {
+		if end.SSOLinks, err = s.removeSessionLinks(tx, u, "", at, mfa.ProtectionSignOut, request); err != nil {
 			return err
 		}
 		if v.Restricted() && end.SSOLinks != 0 {

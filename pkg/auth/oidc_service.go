@@ -479,6 +479,8 @@ type LinkWrite struct {
 	ext     oidc.ExternalUser
 	lineage string
 	prior   *identity.OIDCLink
+	// priorEntry is prior's manifest entry, its birth included.
+	priorEntry *identity.LinkEntry
 }
 
 // ConnectExternal is LinkExternalToUser answering what it wrote, for a

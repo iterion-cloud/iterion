@@ -57,8 +57,10 @@ func walkDecls(p *modtypes.Package, visit func(file, name string, n ast.Node, wr
 }
 
 // trustMapBuilders build a fresh trust or hint map and alone may write
-// into one (I-T11, R4-F3): the replay's overlay and pkg/auth's builder.
-var trustMapBuilders = []string{"mfa.Account.withIdPTrust", "auth.accountPlan.linkTrust", "mfa.linkEvidenceOf"}
+// into one (I-T11, R4-F3), which each makes itself (aliasedWrites): the
+// replay's overlay, the view a loss of protection is judged from and
+// pkg/auth's builder.
+var trustMapBuilders = []string{"mfa.Account.withIdPTrust", "mfa.Account.protectedBy", "auth.accountPlan.linkTrust", "mfa.linkEvidenceOf"}
 
 // genericMapReaders only read the map they are given. Any other generic
 // function may write into it through a type parameter, where its body
@@ -116,9 +118,89 @@ func calledValue(info *types.Info, call *ast.CallExpr) bool {
 	return callee(info, fun) == nil && genericCallee(info, call) == nil
 }
 
+// aliasedWrites returns the writes of a body into a map of elems the body
+// did not make itself: a variable that ever holds another value than a made
+// or literal map, a parameter, or a field.
+func aliasedWrites(p *modtypes.Package, body ast.Node, elems ...string) (writes []ast.Expr) {
+	made, foreign := map[types.Object]bool{}, map[types.Object]bool{}
+	held := func(lhs, rhs ast.Expr) {
+		id, ok := ast.Unparen(lhs).(*ast.Ident)
+		if !ok {
+			return
+		}
+		obj := p.Info.ObjectOf(id)
+		if obj == nil {
+			return
+		}
+		fresh := rhs == nil
+		switch x := ast.Unparen(rhs).(type) {
+		case *ast.CompositeLit:
+			fresh = true
+		case *ast.CallExpr:
+			if fun, ok := ast.Unparen(x.Fun).(*ast.Ident); ok {
+				b, builtin := p.Info.Uses[fun].(*types.Builtin)
+				fresh = builtin && b.Name() == "make"
+			}
+		}
+		if fresh {
+			made[obj] = true
+		} else {
+			foreign[obj] = true
+		}
+	}
+	var indexed []*ast.IndexExpr
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			for i, lhs := range x.Lhs {
+				if ix, ok := ast.Unparen(lhs).(*ast.IndexExpr); ok {
+					indexed = append(indexed, ix)
+				}
+				if len(x.Rhs) == len(x.Lhs) {
+					held(lhs, x.Rhs[i])
+				} else {
+					held(lhs, x.Rhs[0])
+				}
+			}
+		case *ast.ValueSpec:
+			for i, name := range x.Names {
+				if i < len(x.Values) {
+					held(name, x.Values[i])
+				} else {
+					held(name, nil)
+				}
+			}
+		}
+		return true
+	})
+	for _, ix := range indexed {
+		if !slices.ContainsFunc(elems, func(elem string) bool { return mapOf(p.Info, ix.X, elem) }) {
+			continue
+		}
+		id, ok := ast.Unparen(ix.X).(*ast.Ident)
+		if ok {
+			obj := p.Info.ObjectOf(id)
+			ok = made[obj] && !foreign[obj]
+		}
+		if !ok {
+			writes = append(writes, ix)
+		}
+	}
+	return writes
+}
+
 func trustMapViolations(p *modtypes.Package) []string {
 	trust, hint := mfaPackage+".IdPTrust", mfaPackage+".LinkEvidence"
 	var out []string
+	for i, f := range p.Files {
+		for _, d := range f.Decls {
+			if name, body := declScope(p, d); body != nil && slices.Contains(trustMapBuilders, name) {
+				for range aliasedWrites(p, body, trust, hint) {
+					out = append(out, fmt.Sprintf("%s: %s writes into a trust map it did not make", p.FileRels[i], name))
+				}
+			}
+		}
+	}
 	walkDecls(p, func(file, name string, n ast.Node, written map[ast.Expr]bool) bool {
 		report := func(what string) {
 			out = append(out, fmt.Sprintf("%s: %s %s", file, name, what))
@@ -228,6 +310,34 @@ func read(a, b mfa.Account) int { return len(a.IdPTrust) + len(maps.Clone(b.IdPE
 		}, "\n")
 		if got != want {
 			t.Fatalf("census answered:\n%s\nwant:\n%s", got, want)
+		}
+	})
+	t.Run("BuildersMakeTheirMap", func(t *testing.T) {
+		for body, aliased := range map[string]bool{
+			`trust := make(map[string]mfa.IdPTrust); trust["L"] = t`:                               false,
+			`var trust map[string]mfa.IdPTrust; trust = map[string]mfa.IdPTrust{}; trust["L"] = t`: false,
+			`trust := a.IdPTrust; trust["L"] = t`:                                                  true,
+			`trust := map[string]mfa.IdPTrust{}; trust = a.IdPTrust; trust["L"] = t`:               true,
+			`trust, _ := given(a); trust["L"] = t`:                                                 true,
+			`a.IdPTrust["L"] = t`:                                                                  true,
+			`handed["L"] = t`:                                                                      true,
+		} {
+			fixture, err := m.CheckSource(authPackage, "fixture.go", `package auth
+import "github.com/iterion-cloud/iterion/pkg/auth/mfa"
+func given(a mfa.Account) (map[string]mfa.IdPTrust, error) { return a.IdPTrust, nil }
+type accountPlan struct{}
+func (*accountPlan) linkTrust(a mfa.Account, t mfa.IdPTrust, handed map[string]mfa.IdPTrust) { `+body+` }
+`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ""
+			if aliased {
+				want = "fixture.go: auth.accountPlan.linkTrust writes into a trust map it did not make"
+			}
+			if got := strings.Join(trustMapViolations(fixture), "\n"); got != want {
+				t.Errorf("%s: census answered %q, want %q", body, got, want)
+			}
 		}
 	})
 }
@@ -401,6 +511,7 @@ var proofSites = []string{
 // a request resolvePolicy completes (it sets the arming from the facts'
 // one observation), or the listed password-only fixture.
 var requestLiteralExempt = []string{
+	"auth.Service.DeviceStanding",        // evaluatePresentation → policyDecision
 	"auth.Service.MyMFAPolicy",           // resolvePolicy
 	"auth.Service.carry",                 // evaluatePresentation → policyDecision
 	"auth.Service.enrolmentRoom",         // resolvePolicy

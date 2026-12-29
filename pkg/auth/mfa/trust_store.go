@@ -191,18 +191,24 @@ func (m *MemoryTrustStore) ProviderEverOn(ctx context.Context, key ProviderKey, 
 	return everStood(ctx, m.log, key, after)
 }
 
-// everStood reads the changes after the cursor for a standing state.
+// everStood reports whether key's log has it standing at the cursor or at a
+// change after it. The state at the cursor is the log's, never the record's:
+// a record lost and inserted again reads off, and no change says so.
 func everStood(ctx context.Context, log TrustLog, key ProviderKey, after int64) (bool, error) {
-	changes, err := log.TrustChanges(ctx, []ProviderKey{key}, after)
+	changes, err := log.TrustChanges(ctx, []ProviderKey{key}, 0)
 	if err != nil {
 		return false, err
 	}
+	stood := false
 	for _, c := range changes {
-		if c.Before.Standing || c.After.Standing {
+		switch {
+		case c.Sequence <= after:
+			stood = c.After.Standing
+		case c.After.Standing:
 			return true, nil
 		}
 	}
-	return false, nil
+	return stood, nil
 }
 
 func (m *MemoryTrustStore) Put(ctx context.Context, next ProviderTrust, ifRevision, ifLinkSeq int64, cause TrustCause, now time.Time) (ProviderTrust, error) {

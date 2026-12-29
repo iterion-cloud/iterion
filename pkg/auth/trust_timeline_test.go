@@ -222,3 +222,62 @@ func runTrustTimeline(t *testing.T, replace bool) {
 		t.Errorf("after the void: flagged %t, cursor %d (change %d), loss dated %s, want %s", lt.Flagged, line.Through, voided.ChangeSeq, d.Since.Sub(start), voidAt.Sub(start))
 	}
 }
+
+// TestTrustReplay: a sign-in creates an account whose link is multi-factor
+// by its hint in every state of its provider, after a flag-on and a flag-off.
+// Its timeline starts at zero, so only the link's birth cursor keeps both
+// changes off its first policy read, whose grace runs from that read and not
+// from a flag-off older than the link. A flag-off after the birth dates its
+// loss.
+func TestTrustReplay(t *testing.T) {
+	t.Run("LinkBornAfterChanges", func(t *testing.T) {
+		f := newWarningFixture(t)
+		ctx := t.Context()
+		put, _, ext := timelineLink(t, f, "", []string{"hwk", "pin"})
+		turn := func(on bool) mfa.ProviderTrust {
+			f.now = f.now.Add(time.Hour)
+			if on {
+				return put(mfa.TrustCauseFlagOn, f.now, func(r *mfa.ProviderTrust) { r.Enabled, r.LastEnabled = true, f.now })
+			}
+			return put(mfa.TrustCauseFlagOff, f.now, func(r *mfa.ProviderTrust) { r.Enabled, r.LastDisabled = false, f.now })
+		}
+		before := turn(false)
+		f.now = f.now.Add(time.Hour)
+
+		proof := *ext.Proof
+		proof.Subject = "newcomer"
+		ext.Subject, ext.Email, ext.Proof = proof.Subject, "newcomer@example.test", &proof
+		if _, err := f.a.LoginWithExternal(ctx, ext, "ua", "ip"); err != nil {
+			t.Fatalf("the first sign-in: %v", err)
+		}
+		u, err := f.a.store.GetUserByEmail(ctx, ext.Email)
+		checkRecord(t, err)
+		checkRecord(t, f.a.store.UpsertMembership(ctx, identity.Membership{UserID: u.ID, TeamID: f.scope.TeamID, Role: identity.RoleMember, JoinedAt: f.now}))
+		f.owner = u
+		entry := u.Provenance.LinkEntry(ext.Provider, ext.Subject)
+		if entry == nil || entry.TrustFrom != before.ChangeSeq || before.ChangeSeq < 2 {
+			t.Fatalf("born as %+v, want the cursor of the last change, %d", entry, before.ChangeSeq)
+		}
+		if _, a, err := f.a.facts(ctx, u); err != nil || len(a.IdPEvidence) != 1 || f.read().Through != 0 {
+			t.Fatalf("premise: hints %+v, cursor %d, %v", a.IdPEvidence, f.read().Through, err)
+		}
+		since := func() time.Time {
+			f.discover(f.b)
+			for _, d := range f.read().Levels {
+				if d.Key == f.scope.PolicyKey() {
+					return d.Since
+				}
+			}
+			return time.Time{}
+		}
+		if at := since(); !at.Equal(f.now) {
+			t.Fatalf("the first policy read dated the loss at %v, want its own time %v: the flag-off of %v is older than the link", at, f.now, before.LastDisabled)
+		}
+		turn(true)
+		lost := turn(false)
+		f.now = f.now.Add(time.Hour)
+		if at := since(); !at.Equal(lost.LastDisabled) {
+			t.Fatalf("the flag-off after the link's birth dated %v, want %v", at, lost.LastDisabled)
+		}
+	})
+}

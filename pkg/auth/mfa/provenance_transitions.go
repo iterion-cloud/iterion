@@ -20,6 +20,7 @@ func (a Account) AfterReset(password Credential, recordsArmed bool) Account {
 	a.Credentials = credentials
 	a.Marked = recordsArmed
 	a.Sticky = false
+	a.FlagKept = nil
 	return a
 }
 
@@ -40,6 +41,7 @@ func (a Account) AfterEnrollment(factor, batch Credential) Account {
 		}
 		a.Credentials = append(a.Credentials, batch.Clone())
 		a.Marked = false
+		a.FlagKept = nil
 	}
 	a.Credentials = append(a.Credentials, factor.Clone())
 	return a

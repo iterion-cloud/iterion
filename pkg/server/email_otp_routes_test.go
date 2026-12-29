@@ -362,7 +362,7 @@ func TestPasswordSignInWithNothingAnswerableIsRefusedPolicyNotMet(t *testing.T) 
 			f.Fatal(err)
 		}
 		p := u.Provenance.Clone()
-		p.RecordLink(link, link.CreatedAt)
+		p.RecordLink(link, link.CreatedAt, 0)
 		p.Password.Anchors = mfa.Anchors{mfa.ProviderAnchor("elsewhere", "github")}
 		if _, err := store.PatchUser(ctx, u.ID, identity.UserPatch{Provenance: p}); err != nil {
 			f.Fatal(err)
@@ -414,7 +414,7 @@ func TestSSOSignInWithNothingAnswerableLandsOnPolicyNotMet(t *testing.T) {
 			if err := store.UpsertOIDCLink(ctx, link); err != nil {
 				f.Fatal(err)
 			}
-			p.RecordLink(link, link.CreatedAt)
+			p.RecordLink(link, link.CreatedAt, 0)
 		}
 		none := ""
 		if _, err := store.PatchUser(ctx, u.ID, identity.UserPatch{Provenance: p, PasswordHash: &none}); err != nil {

@@ -331,7 +331,7 @@ erDiagram
 erDiagram
     users {
         string _id PK
-        object provenance "password binding, anchors, designation and bootstrap verifier history"
+        object provenance "password binding, anchors, designation, protection loss state and bootstrap verifier history"
         int credential_version "admission version for credential changes"
         int standing_stamp
         int protection_version

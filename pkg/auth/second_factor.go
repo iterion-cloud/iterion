@@ -66,6 +66,9 @@ func NewRecords(store mfa.Store, ring mfa.KeyRing, acts *CredentialActs, b Backf
 		return nil, err
 	}
 	r.factors = f
+	r.backfill.Held = func(ctx context.Context, userID string, known func(time.Time, []string) bool) ([]mfa.Credential, error) {
+		return f.WithWriterCheck(known).Credentials(ctx, userID)
+	}
 	return r, nil
 }
 
@@ -110,6 +113,7 @@ func (s *Service) facts(ctx context.Context, u identity.User) (identity.User, mf
 		if p := u.Provenance; p != nil {
 			a.Marked = p.Marked
 			a.Sticky = p.Sticky
+			a.FlagKept = p.FlagKept.Clone()
 		}
 		if u.PasswordHash != "" {
 			c := mfa.Credential{ID: "password", Version: 1, Method: mfa.KindPassword, Level: mfa.AAL1, Anchors: mfa.Anchors{}}
@@ -133,16 +137,11 @@ func (s *Service) facts(ctx context.Context, u identity.User) (identity.User, mf
 	}
 	b := r.backfill
 	b.writers = writers
-	b.trust = trustView{live: s.liveConfig, armed: r.Armed()}
+	b.trust = s.trustView()
 	row, a, err := b.LoadProvenance(ctx, s.store, u.ID, claim, held)
 	if err != nil {
 		return identity.User{}, mfa.Account{}, err
 	}
-	factors, err := r.factors.WithWriterCheck(writers.known).Credentials(ctx, row.ID)
-	if err != nil {
-		return identity.User{}, mfa.Account{}, err
-	}
-	a.Credentials = append(a.Credentials, factors...)
 	if row.Email != "" && s.EmailEnabled() {
 		// The mailbox is read, never stored: the gate counts it only where
 		// a policy allows the email OTP, and no inventory lists it.

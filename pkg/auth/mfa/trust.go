@@ -132,6 +132,12 @@ func (r ProviderTrust) Exists() bool { return r.Key != "" }
 // binding decision 2 does not refuse.
 func (r ProviderTrust) Stood() bool { return r.Enabled && !FlagRefused(r.Key, RowPresent, r.Binding) }
 
+// OnHistory reports a record that was ever enabled or voided; never an
+// absent one.
+func (r ProviderTrust) OnHistory() bool {
+	return r.Exists() && (r.Enabled || !r.LastEnabled.IsZero() || r.Voids > 0)
+}
+
 // settingsStand reports whether anything bumpEpoch clears is set
 // (TestSettingsStandCoversBumpEpoch).
 func (r ProviderTrust) settingsStand() bool {
@@ -232,12 +238,14 @@ type Assessment struct {
 }
 
 // Assess is the single trust predicate. A nil known is no writer check:
-// no stamp is known, so nothing reads On.
+// no stamp is known, so nothing reads On. A flag that stands on an OIDC
+// binding is void once the row is a GitHub team gate, as when the row is
+// gone; one set on a gate, which has no binding, never stood.
 func (r ProviderTrust) Assess(live Live, known WriterCheck, recordsArmed bool) Assessment {
 	if !r.Exists() {
 		return Assessment{State: TrustAbsent}
 	}
-	if live.Row == RowGitHub || !r.Stood() {
+	if !r.Stood() || live.Row == RowGitHub && !r.Binding.Config().Bound() {
 		return Assessment{State: TrustOff}
 	}
 	writerKnown := known != nil && known(r.Stamp.WrittenAt, r.Stamp.Steps)
@@ -245,7 +253,7 @@ func (r ProviderTrust) Assess(live Live, known WriterCheck, recordsArmed bool) A
 		a := Assessment{State: TrustVoidPending}
 		if live.Authoritative {
 			switch live.Row {
-			case RowAbsent:
+			case RowAbsent, RowGitHub:
 				a.Materialize = &BindingOutcome{Kind: OutcomeVoid, Cause: CauseRowAbsent}
 			case RowPresent:
 				if out := decideNormalize(r, live); out.Kind == OutcomeVoid {

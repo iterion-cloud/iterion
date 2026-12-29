@@ -138,7 +138,7 @@ func stepUpHistories(t *testing.T, pods atomicPods) {
 				prev, err := a.store.GetUser(ctx, u.ID)
 				checkRecord(t, err)
 				p := prev.Provenance.Clone()
-				p.RecordLink(row, *now)
+				p.RecordLink(row, *now, 0)
 				_, err = a.store.PatchUser(ctx, u.ID, identity.UserPatch{Provenance: p})
 				checkRecord(t, err)
 			}

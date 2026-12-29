@@ -162,17 +162,22 @@ func TestAssess(t *testing.T) {
 			state(t, stood(org, a), configLive(a), func(time.Time, []string) bool { return false }, true, TrustVoidPending)
 			state(t, stood(org, a), configLive(a), nil, true, TrustVoidPending)
 		})
-		t.Run("RowAbsent", func(t *testing.T) {
-			live := Live{Row: RowAbsent, Authoritative: true}
-			got := state(t, stood(org, a), live, knownWriter, true, TrustVoidPending)
-			if got.Materialize == nil || *got.Materialize != (BindingOutcome{OutcomeVoid, CauseRowAbsent}) {
-				t.Fatalf("an authoritative absent row materializes %+v", got.Materialize)
-			}
-			live.Authoritative = false
-			if got = state(t, stood(org, a), live, knownWriter, true, TrustVoidPending); got.Materialize != nil {
-				t.Fatal("a non-authoritative read materializes")
-			}
-		})
+		// Every row state but a present row leaves a flag that stood pending;
+		// a missing row and a GitHub gate, read with authority, end it.
+		for _, tc := range []struct {
+			name string
+			row  RowState
+			ends bool
+		}{{"RowUnknown", 0, false}, {"RowAbsent", RowAbsent, true}, {"RowDeleted", RowDeleted, false}, {"RowGitHub", RowGitHub, true}} {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, authoritative := range []bool{true, false} {
+					got := state(t, stood(org, a), Live{Row: tc.row, Authoritative: authoritative}, knownWriter, true, TrustVoidPending)
+					if ends := got.Materialize != nil; ends != (tc.ends && authoritative) || ends && *got.Materialize != (BindingOutcome{OutcomeVoid, CauseRowAbsent}) {
+						t.Fatalf("authoritative %v: materializes %+v", authoritative, got.Materialize)
+					}
+				}
+			})
+		}
 	})
 	t.Run("MovedOntoRefusedIssuerIsVoidPending", func(t *testing.T) {
 		for name, key := range map[string]ProviderKey{"Org": org, "Deployment": dep} {
@@ -220,9 +225,7 @@ func TestAssess(t *testing.T) {
 			state(t, stood(DeploymentKey("google"), a), configLive(a), knownWriter, true, TrustOff)
 		})
 		t.Run("KindGitHub", func(t *testing.T) {
-			live := configLive(a)
-			live.Row = RowGitHub
-			state(t, stood(org, a), live, knownWriter, true, TrustOff)
+			state(t, stood(org, idpbind.Binding{}), Live{Row: RowGitHub, Authoritative: true}, knownWriter, true, TrustOff)
 		})
 	})
 	// The oracle is R3-F1's enumerated list for a Config-only live (normalize

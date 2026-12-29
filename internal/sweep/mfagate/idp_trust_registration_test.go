@@ -27,7 +27,7 @@ var idpTrustReads = map[string][]string{
 	"Service.idpTrustObserver": {"Service.SetIdPTrustObserver", "Service.observedArms", "Service.IdPTrustArmed"},
 	"mfaArms.idpTrustArmed":    {"Service.idpTrustGate"},
 	"mfaArms.idpTrustClaim":    {"Service.writerEpoch"},
-	"Service.IdPTrustArmed":    {"trustInEffect", "Service.trustInEffect"},
+	"Service.IdPTrustArmed":    {"Service.trustView"},
 }
 
 // idpTrustGated are the functions that must decide through idpTrustGate.

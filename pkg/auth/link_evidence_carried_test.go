@@ -170,6 +170,8 @@ func standingOutcome(t *testing.T, err error) string {
 		return "pat-policy"
 	case errors.Is(err, ErrRestricted):
 		return "restricted"
+	case errors.Is(err, ErrResetPathRequired):
+		return "reset-path"
 	}
 	t.Fatalf("unexpected refusal: %v", err)
 	return ""
@@ -183,14 +185,15 @@ func TestCarriedIdPProofPaths(t *testing.T) {
 		name string
 		// lost is the outcome once the evidence no longer stands.
 		lost string
-		// flagged is the outcome once the flag stands again without the
-		// evidence, where it differs from lost.
-		flagged string
+		// voided is the outcome once a void took the flag, and flagged once
+		// the flag stands again without the evidence, where either differs
+		// from lost.
+		voided, flagged string
 		// prepare runs before the trust changes, present after it.
 		prepare func(*carriedMember) (present func() string)
 	}
 	paths := []path{
-		{"Refresh", "step-up", "", func(m *carriedMember) func() string {
+		{"Refresh", "step-up", "", "", func(m *carriedMember) func() string {
 			return func() string {
 				res, err := m.b.Refresh(m.Context(), m.open.RefreshToken, "ua", "ip")
 				if err != nil {
@@ -199,7 +202,7 @@ func TestCarriedIdPProofPaths(t *testing.T) {
 				return m.session(m.b, res, nil)
 			}
 		}},
-		{"Rescope", "step-up", "", func(m *carriedMember) func() string {
+		{"Rescope", "step-up", "", "", func(m *carriedMember) func() string {
 			moved, err := m.a.SwitchTeam(m.Context(), m.id, "other-team")
 			checkRecord(m.T, err)
 			elsewhere, err := m.a.signer.Verify(moved.AccessToken)
@@ -209,7 +212,7 @@ func TestCarriedIdPProofPaths(t *testing.T) {
 				return standingOutcome(m.T, err)
 			}
 		}},
-		{"CheckStanding", "step-up", "", func(m *carriedMember) func() string {
+		{"CheckStanding", "step-up", "", "", func(m *carriedMember) func() string {
 			return func() string {
 				_, _, err := m.b.StandingAt(m.Context(), m.id, m.scope, "list-runs")
 				return standingOutcome(m.T, err)
@@ -217,20 +220,22 @@ func TestCarriedIdPProofPaths(t *testing.T) {
 		}},
 		// The authenticator's answer stands by itself, whatever the provider
 		// became: these three rows hold what the replaced session carries.
-		{"StepUpLineage", "full", "", func(m *carriedMember) func() string {
+		{"StepUpLineage", "full", "", "", func(m *carriedMember) func() string {
 			return func() string {
 				return m.session(m.a, m.stepUp(), nil)
 			}
 		}},
-		{"Replace", "full", "", func(m *carriedMember) func() string {
+		{"Replace", "full", "", "", func(m *carriedMember) func() string {
 			return func() string {
 				return m.session(m.b, m.dropFactors(), nil)
 			}
 		}},
 		// Without its flag the link is a fresh single-factor proof, enough to
-		// enrol. The flag set again protects the account through the link,
-		// which the replaced binding's evidence no longer proves.
-		{"Enroll", "full", "step-up", func(m *carriedMember) func() string {
+		// enrol; a flag a void took still protects the account, whose first
+		// enrolment takes the reset path. The flag set again protects it
+		// through the link, which the replaced binding's evidence no longer
+		// proves.
+		{"Enroll", "full", "reset-path", "step-up", func(m *carriedMember) func() string {
 			m.dropFactors()
 			open, err := m.a.LoginWithExternal(m.Context(), m.ext, "ua", "ip")
 			checkRecord(m.T, err)
@@ -238,7 +243,9 @@ func TestCarriedIdPProofPaths(t *testing.T) {
 			checkRecord(m.T, err)
 			return func() string {
 				e, err := m.b.BeginTOTP(m.Context(), id, mfa.TransportPQ)
-				checkRecord(m.T, err)
+				if err != nil {
+					return standingOutcome(m.T, err)
+				}
 				res, err := m.a.FinishTOTP(m.Context(), id, e.ID, e.Ticket, authenticatorCode(m.T, e.URI, m.now), mfa.TransportPQ, "ua", "ip")
 				if err != nil {
 					return standingOutcome(m.T, err)
@@ -249,7 +256,7 @@ func TestCarriedIdPProofPaths(t *testing.T) {
 				return m.session(m.a, *res.Session, nil)
 			}
 		}},
-		{"DesktopRedemption", "challenge", "", func(m *carriedMember) func() string {
+		{"DesktopRedemption", "challenge", "", "", func(m *carriedMember) func() string {
 			pending, err := m.a.LoginWithExternalDesktop(m.Context(), m.ext, "ua", "ip")
 			checkRecord(m.T, err)
 			return func() string {
@@ -257,7 +264,7 @@ func TestCarriedIdPProofPaths(t *testing.T) {
 				return m.session(m.b, res, err)
 			}
 		}},
-		{"PAT", "pat-policy", "", func(m *carriedMember) func() string {
+		{"PAT", "pat-policy", "", "", func(m *carriedMember) func() string {
 			u, err := m.a.store.GetUser(m.Context(), m.owner.ID)
 			checkRecord(m.T, err)
 			frozen := mfa.Assurance{Version: mfa.AssuranceVersion, Proofs: m.carries(m.a, m.id)}
@@ -301,7 +308,10 @@ func TestCarriedIdPProofPaths(t *testing.T) {
 				if !c.stands {
 					want = p.lost
 				}
-				if c.name == "AfterRepointAndFlagOn" && p.flagged != "" {
+				switch {
+				case c.name == "AfterRepoint" && p.voided != "":
+					want = p.voided
+				case c.name == "AfterRepointAndFlagOn" && p.flagged != "":
 					want = p.flagged
 				}
 				if got := present(); got != want {

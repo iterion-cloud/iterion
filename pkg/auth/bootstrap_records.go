@@ -65,11 +65,14 @@ func (s *Service) armAdmin(ctx context.Context, id string, claim time.Time, held
 				return nil, err
 			}
 			return func(tx context.Context) error {
-				factors, err := r.factors.Credentials(tx, id)
+				// Read again in the act: it commits the loss state the
+				// admission folded without writing it, which the
+				// compare-and-set below then meets.
+				_, a, err := r.backfill.LoadProvenance(tx, s.store, id, claim, held)
 				if err != nil {
 					return err
 				}
-				if len(factors) > 0 {
+				if a.Enrolled() {
 					return nil
 				}
 				if reflect.DeepEqual(user.Provenance, p) {
@@ -100,7 +103,7 @@ func (s *Service) markBootstrap(ctx context.Context, u identity.User, p *identit
 		return errors.New("auth: missing bootstrap password annotation")
 	}
 	previouslyMarked := p.Marked
-	p.Marked = true
+	p.Mark()
 	if u.PasswordHash == "" || !p.PasswordStamp.Matches("password", u.PasswordHash) || p.Password.Anchors == nil || len(p.Password.Anchors) > 0 {
 		p.Password.Designated = false
 		return nil

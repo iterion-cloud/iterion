@@ -30,18 +30,15 @@ func trustObserverFailures(failures *prometheus.CounterVec, logger *iterlog.Logg
 // bootIdPTrust compares each deployment connector with its trust record
 // (ADR-191 D10), in the background: it inserts the records of the
 // compiled deployment slugs off, and compares the configured generic
-// connector's Config with its record's. Each comparison retries until it
+// connector's Config, from bindings (deploymentTrustBindings), with its
+// record's. Each comparison retries until it
 // lands or ctx ends; its failed attempts are logged and counted on
 // iterion_auth_trust_void_write_failures_total, and its writes are audited
 // in their transactions (SetTrustAudit) and logged.
-func bootIdPTrust(ctx context.Context, cfg iterconfig.Config, svc *iterauth.Service, failures *prometheus.CounterVec, logger *iterlog.Logger) {
+func bootIdPTrust(ctx context.Context, bindings map[string]idpbind.Binding, svc *iterauth.Service, failures *prometheus.CounterVec, logger *iterlog.Logger) {
 	if !svc.RecordsEnabled() {
 		return
 	}
-	bindings := deploymentTrustBindings(cfg, logger)
-	// The evaluation reads the same configured bindings (liveConfig) as
-	// the boot comparison.
-	svc.SetDeploymentBindings(bindings)
 	for _, slug := range oidc.DeploymentSlugs() {
 		key := mfa.DeploymentKey(slug)
 		live := bindings[slug]

@@ -208,7 +208,9 @@ func (e evaluation) enrolled() bool {
 }
 
 // protected is Account.Protected through the memo.
-func (e evaluation) protected() bool { return e.Account.Marked || e.Account.Sticky || e.enrolled() }
+func (e evaluation) protected() bool {
+	return e.Account.Marked || e.Account.Sticky || e.enrolled() || len(e.Account.FlaggedSources()) > 0
+}
 
 // awardsOf lists the holds of the policy naming the credential id: an award
 // names only the credential of its ID (Award.names), so a proof's holds
@@ -439,7 +441,7 @@ func (e evaluation) decide() Decision {
 		if e.Use == StepUp && (outcome != Full || e.marked(a)) {
 			return Decision{Outcome: StepUpRequired, Candidates: offers, Alone: alone}
 		}
-		if e.Use == Enroll && (a.PostClaim || (e.Account.Marked && !e.designated(a.Proofs))) {
+		if e.Use == Enroll && (a.PostClaim || e.Account.ResetPath() || (e.Account.Marked && !e.designated(a.Proofs))) {
 			return Decision{Outcome: Refused}
 		}
 		if e.Category != "" {
@@ -483,7 +485,7 @@ func (e evaluation) decide() Decision {
 func (e evaluation) grant(a Assurance, restricted bool, auth Authority, changes []Change, fresh []Proof) Decision {
 	d := Decision{
 		Outcome: Full, Changes: changes, ReplaceRoot: e.Use != Open && len(fresh) > 0,
-		ClearSticky: e.Account.Sticky && !e.enrolled() && !e.Account.Marked && e.Category == AccountSecurity && auth.Untainted(),
+		ClearSticky: e.Account.Sticky && !e.Account.Marked && !e.Account.VoidStands && e.Category == AccountSecurity && auth.Untainted(),
 		Verdict: Verdict{account: e.AccountID, root: e.Root, use: e.Use, scope: e.Scope, category: e.Category, generation: e.Generation, act: e.Act,
 			restricted: restricted, assurance: a, authority: auth, action: e.Action.Clone()},
 	}

@@ -66,6 +66,13 @@ func callbackCases(t *testing.T, mode string, org, desktop bool) {
 					ext.Subject = "fresh-subject"
 				}
 				if path == "AutoLink" {
+					// The fixture's flagged link protects its owner, on whose
+					// account no auto-link is written: this one lands on an
+					// account that holds a password alone.
+					ext.Email = "auto-link@example.org"
+					registered, err := f.a.Register(ctx, ext.Email, "synthetic fixture only", "U", "", "ua", "ip")
+					checkRecord(t, err)
+					owner = registered.User.ID
 					f.row.AutoLinkOnEmail = true
 					checkRecord(t, f.rows.Update(ctx, f.row))
 					domains := orgsso.NewMemoryDomainStore()

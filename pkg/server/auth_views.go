@@ -368,6 +368,9 @@ func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, auth.ErrCredentialLimit):
 		s.credentialError(w, r, http.StatusConflict, "credential_limit_reached", auth.ErrCredentialLimit.Error())
 		return
+	case errors.Is(err, auth.ErrResetPathRequired):
+		s.credentialError(w, r, http.StatusForbidden, "admin_reset_required", auth.ErrResetPathRequired.Error())
+		return
 	case errors.Is(err, auth.ErrPATPolicy):
 		if id, ok := auth.FromContext(r.Context()); ok && id.Credential == auth.CredentialPAT {
 			s.auditPlatform(r, "", "mfa.pat_refused", "pat", id.CredentialID, map[string]any{"owner_id": id.UserID})
@@ -620,7 +623,8 @@ func mapAuthErrorStatus(err error) int {
 	case errors.Is(err, auth.ErrMFAUnknown):
 		return http.StatusServiceUnavailable
 	case errors.Is(err, auth.ErrPATPolicy), errors.Is(err, auth.ErrPolicyNotMet), errors.Is(err, auth.ErrEmailOTPNotArmed),
-		errors.Is(err, auth.ErrRestricted), errors.Is(err, auth.ErrStepUp), errors.Is(err, auth.ErrSecondFactor):
+		errors.Is(err, auth.ErrRestricted), errors.Is(err, auth.ErrStepUp), errors.Is(err, auth.ErrSecondFactor),
+		errors.Is(err, auth.ErrResetPathRequired):
 		return http.StatusForbidden
 	case errors.Is(err, auth.ErrPolicyInvalid):
 		return http.StatusBadRequest

@@ -16,6 +16,13 @@ type Account struct {
 	Marked         bool
 	Sticky         bool
 	UnknownPrimary bool
+	// FlagKept is the reset path the first enrolment owes; read it through
+	// ResetPath, for a restored flag may have lifted it.
+	FlagKept *KeptFlag
+	// VoidStands holds while a pending void that this read's act cannot
+	// commit took a link. Every read judges that void again, so no step-up
+	// ends the protection it keeps.
+	VoidStands bool
 	// IdPTrust is each link's provider trust, keyed by link credential ID,
 	// and IdPEvidence each link's projection hint. Both maps are read-only:
 	// Facts copies the account by value and the maps by reference, so no one
@@ -32,7 +39,9 @@ func (a Account) Enrolled() bool {
 	return slices.ContainsFunc(a.Credentials, func(c Credential) bool { return !c.Method.primary() && !compiled.notHeld(c.Method) })
 }
 
-func (a Account) Protected() bool { return a.Marked || a.Sticky || a.Enrolled() }
+// Protected is ADR-191 §2 Rule 3: enrolled, linked to a flagged provider,
+// reset by an administrator since, or a protection an act kept.
+func (a Account) Protected() bool { return a.Sticky || a.baseProtected() }
 
 func (a Account) RecoveryPending() bool {
 	visited(len(a.Credentials))
@@ -120,23 +129,6 @@ type Authority struct {
 
 func (a Authority) Untainted() bool {
 	return a.Met && len(a.Proofs) > 0 && len(a.Grant) == 0 && len(ProofAnchors(a.Proofs)) == 0
-}
-
-// AfterRemoval computes the state the remover must write atomically with
-// the removal. A removal with no authorizing proof also retains the old
-// account trust contribution, even when it was the empty set.
-func (a Account) AfterRemoval(removed Credential, auth Authority) Account {
-	visited(len(a.Credentials))
-	a.Credentials = slices.DeleteFunc(slices.Clone(a.Credentials), func(c Credential) bool { return c.ID == removed.ID })
-	if !removed.Method.primary() && !auth.Untainted() {
-		a.Sticky = true
-	}
-	if removed.Method.primary() && (!auth.Met || len(auth.Proofs) == 0) {
-		if set := removed.CountedFor(); set != nil {
-			a.Retained = append(slices.Clone(a.Retained), set)
-		}
-	}
-	return a
 }
 
 // Change is a conditional, auditable edit to one credential. The writer

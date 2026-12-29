@@ -325,10 +325,13 @@ func newTestServiceWithoutRecords(f *policyFixture) *auth.Service {
 }
 
 // TestTrustAuditEventActions: a void is audited trust_voided, a rebind
-// trust_rebound, each under its provider's scope.
+// trust_rebound, each under its provider's scope; the void an account's act
+// committed is told from an observer's.
 func TestTrustAuditEventActions(t *testing.T) {
 	void := auth.TrustObservation{Outcome: mfa.BindingOutcome{Kind: mfa.OutcomeVoid, Cause: mfa.CauseJWKSMoved}}
 	rebind := auth.TrustObservation{Outcome: mfa.BindingOutcome{Kind: mfa.OutcomeRebind, Cause: mfa.CauseJWKSMoved}}
+	written := void
+	written.ByWriter = true
 	org := mfa.OrgKey("ox", (orgsso.OrgSSOProvider{ID: "p"}).OIDCSlug())
 	for _, tc := range []struct {
 		key                    mfa.ProviderKey
@@ -340,10 +343,15 @@ func TestTrustAuditEventActions(t *testing.T) {
 		{org, rebind, "org_sso.trust_rebound", "ox", "p", audit.ScopeTenant},
 		{mfa.DeploymentKey("sso"), void, "sso.trust_voided", "", "sso", audit.ScopePlatform},
 		{mfa.DeploymentKey("sso"), rebind, "sso.trust_rebound", "", "sso", audit.ScopePlatform},
+		{org, written, "org_sso.trust_voided", "ox", "p", audit.ScopeTenant},
+		{mfa.DeploymentKey("sso"), written, "sso.trust_voided", "", "sso", audit.ScopePlatform},
 	} {
 		e := TrustAuditEvent(tc.key, tc.got)
 		if e.Action != tc.action || e.TenantID != tc.tenant || e.TargetID != tc.target || e.Scope != tc.scope || e.Meta["cause"] != string(mfa.CauseJWKSMoved) {
 			t.Errorf("%s %v: event %+v, want %s on %s/%s", tc.key, tc.got.Outcome.Kind, e, tc.action, tc.tenant, tc.target)
+		}
+		if by, said := e.Meta["observed_by"]; said != tc.got.ByWriter || said && by != "writer" {
+			t.Errorf("%s %v, by a writer %v: observed_by %v", tc.key, tc.got.Outcome.Kind, tc.got.ByWriter, by)
 		}
 	}
 }

@@ -16,14 +16,18 @@ import (
 
 func TestTrustInEffect(t *testing.T) {
 	s := &Service{}
-	if s.trustInEffect(mfa.IdPTrust{}) {
+	link := func(t mfa.IdPTrust) mfa.Account { return mfa.Account{IdPTrust: map[string]mfa.IdPTrust{"L": t}} }
+	if s.trustInEffect(link(mfa.IdPTrust{})) {
 		t.Fatal("an absent record is not evidence of arming")
 	}
-	if !s.trustInEffect(mfa.IdPTrust{OnHistory: true}) {
+	if !s.trustInEffect(link(mfa.IdPTrust{OnHistory: true})) {
 		t.Fatal("a record with on-history was ignored")
 	}
+	if s.trustInEffect(mfa.Account{}, mfa.ProviderTrust{}) || !s.trustInEffect(mfa.Account{}, mfa.ProviderTrust{Key: "org:X/p", Voids: 1}) {
+		t.Fatal("a birth's own record was not read as evidence")
+	}
 	s.SetIdPTrustObserver(func() (time.Time, time.Time, bool) { return time.Time{}, time.Now(), false })
-	if !s.trustInEffect(mfa.IdPTrust{}) {
+	if !s.trustInEffect(link(mfa.IdPTrust{})) {
 		t.Fatal("the latch was lost during an outage")
 	}
 }

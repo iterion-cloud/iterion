@@ -38,7 +38,16 @@ type Backfill struct {
 	// links loads them with the links, whatever any record assesses; a
 	// Backfill without Hints cannot read such an account.
 	Hints func(context.Context, string) (map[string]mfa.LinkEvidence, error)
+	// Held reads a user's second factors, judged with known's writers. A
+	// loss of protection is judged on them beside the primaries, in the
+	// same snapshot; a Backfill without Held cannot judge one.
+	Held func(ctx context.Context, userID string, known func(time.Time, []string) bool) ([]mfa.Credential, error)
 }
+
+// errHeldInventoryMissing answers a loss of protection met by a Backfill
+// that cannot load the held factors: the judgement would read an enrolled
+// account as unenrolled.
+var errHeldInventoryMissing = errors.New("auth: the held factors are not loaded")
 
 // errHintsMissing answers a read of a linked account by a Backfill that
 // cannot load its hint rows: a projection would then judge the account on
@@ -96,8 +105,11 @@ func (Backfill) NeedsMigration(ctx context.Context, src migrate.Source, id strin
 	return false, nil
 }
 
-// LoadProvenance returns the effective role and primary credentials. The
-// caller adds held-factor store facts before evaluating the gate.
+// LoadProvenance returns the effective role, the primary credentials and
+// the held factors. The provenance it returns carries the loss state the
+// account reads now, written or not: in an act's transaction the voids the
+// account had not absorbed are folded and committed with it; any other read
+// folds the same state and writes none of it.
 func (b Backfill) LoadProvenance(ctx context.Context, store identity.Store, id string, claimTime time.Time, hadPlatformRole bool) (identity.User, mfa.Account, error) {
 	u, a, _, err := b.apply(ctx, store, id, claimTime, hadPlatformRole)
 	if err == nil && u.Status == identity.UserStatusErased {
@@ -117,6 +129,12 @@ func (b *Backfill) configure() {
 		if b.Hints == nil {
 			b.Hints = mongoEvidence{b.DB}.Hints().LinkEvidence
 		}
+		if b.Held == nil {
+			store := mfa.NewMongoStore(b.DB)
+			b.Held = func(ctx context.Context, id string, _ func(time.Time, []string) bool) ([]mfa.Credential, error) {
+				return mfa.HeldCredentials(ctx, store, id)
+			}
+		}
 		if b.Sessions == nil {
 			b.Sessions = mongoProofs{b.DB.Collection(SessionsCollectionName, primaryOptions()), true}
 		}
@@ -133,11 +151,15 @@ func (b *Backfill) configure() {
 
 func (b Backfill) apply(ctx context.Context, store identity.Store, id string, claimTime time.Time, hadRole bool) (identity.User, mfa.Account, bool, error) {
 	b.configure()
+	// Only an act's own transaction commits a void's fold and its
+	// materialization: a policy snapshot (policyRead) and a read outside any
+	// transaction must stay possible on a set without its majority.
+	staging := credentialtx.InTransaction(ctx) && ctx.Value(policyDirtyKey{}) == nil
 	var u identity.User
 	var a mfa.Account
 	var changed bool
 	read := func(tx context.Context) error {
-		plan, err := b.plan(tx, store, id, claimTime, hadRole)
+		plan, err := b.plan(tx, store, id, claimTime, hadRole, staging)
 		if err != nil {
 			return err
 		}
@@ -189,6 +211,15 @@ func (b Backfill) apply(ctx context.Context, store identity.Store, id string, cl
 type accountPlan struct {
 	writers writerEpoch
 	trust   trustView
+	// staging holds in an act's transaction (apply).
+	staging bool
+	// keys caches each linked provider's trust as this read assessed it.
+	keys    map[mfa.ProviderKey]keyTrust
+	held    []mfa.Credential
+	hasHeld bool
+	// folded is the loss state the voids the account had not absorbed
+	// leave; nil when nothing moved.
+	folded  *lossState
 	user    identity.User
 	account mfa.Account
 	writes  []func(context.Context) error
@@ -199,12 +230,12 @@ func (p *accountPlan) stage(fn func(context.Context) error) { p.writes = append(
 // Compute every missing annotation to a fixed point before publishing
 // the first CAS. An outgoing grant participates even if its grantee has
 // never signed in on this binary.
-func (b Backfill) plan(ctx context.Context, store identity.Store, id string, claim time.Time, hadRole bool) (*accountPlan, error) {
+func (b Backfill) plan(ctx context.Context, store identity.Store, id string, claim time.Time, hadRole, staging bool) (*accountPlan, error) {
 	user, err := store.GetUser(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	p := &accountPlan{user: user, writers: b.writers, trust: b.trust}
+	p := &accountPlan{user: user, writers: b.writers, trust: b.trust, staging: staging, keys: map[mfa.ProviderKey]keyTrust{}}
 	if user.Status == identity.UserStatusErased {
 		return p, nil
 	}
@@ -230,6 +261,12 @@ func (b Backfill) plan(ctx context.Context, store identity.Store, id string, cla
 			return nil, fmt.Errorf("auth: read the link evidence of %s: %w", id, err)
 		}
 	}
+	if b.Held != nil {
+		if p.held, err = b.Held(ctx, id, b.writers.known); err != nil {
+			return nil, err
+		}
+		p.hasHeld = true
+	}
 	record, err := p.resolvePrimaries(ctx, store, user, links, facts, claim, now, b.eager)
 	if err != nil {
 		return nil, err
@@ -242,6 +279,16 @@ func (b Backfill) plan(ctx context.Context, store identity.Store, id string, cla
 	if record.PlatformRole == nil && !claim.IsZero() {
 		record.SetPlatformRole(p.user.IsSuperAdmin, now)
 	}
+	// The reader gets the folded loss state whether or not this read may
+	// write it, so an outside read and the act that commits it agree.
+	view := record
+	if p.folded != nil {
+		view = record.Clone()
+		p.folded.write(view)
+		if staging {
+			record = view
+		}
+	}
 	if !reflect.DeepEqual(record, user.Provenance) {
 		p.stage(func(tx context.Context) error {
 			_, err := store.PatchUser(tx, id, identity.UserPatch{
@@ -251,7 +298,7 @@ func (b Backfill) plan(ctx context.Context, store identity.Store, id string, cla
 			return err
 		})
 	}
-	p.user.Provenance = record
+	p.user.Provenance = view
 	standIn := mfa.Union(record.StandIn, facts.signins(id))
 	for _, c := range p.account.Credentials {
 		standIn = mfa.Union(standIn, c.Anchors)
@@ -276,5 +323,6 @@ func (b Backfill) plan(ctx context.Context, store identity.Store, id string, cla
 	if err := p.planGrants(ctx, store, facts, standIn, now, claim); err != nil {
 		return nil, err
 	}
+	p.account.Credentials = append(p.account.Credentials, p.held...)
 	return p, nil
 }
