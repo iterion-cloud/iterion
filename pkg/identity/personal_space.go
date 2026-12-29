@@ -20,12 +20,12 @@ const (
 )
 
 // PersonalSpaceName names u's personal space on a surface that is not u's
-// own: the label, then the account's display name. An account with none gets
-// the label alone. It never carries the address: the name is read by people
+// own: the label, then the account's display name. An account with none, or
+// whose display name is its address, gets the label alone. It never carries the address: the name is read by people
 // who may not read the owner's, a config curator of one of its teams among
 // them.
 func PersonalSpaceName(u User) string {
-	if name := strings.TrimSpace(u.Name); name != "" {
+	if name := strings.TrimSpace(u.Name); name != "" && !strings.EqualFold(name, u.Email) {
 		return personalSpaceNamePrefix + name
 	}
 	return PersonalSpaceLabel
@@ -58,17 +58,9 @@ func PersonalSpaceTitle(stored string, owner User, viewerID string) string {
 	}
 }
 
-const personalSpaceSlugPrefix = "personal-"
-
-// PersonalSpaceSlugDrawn reports whether slug is one a personal space draws,
-// rather than an older one derived from its owner's address.
-func PersonalSpaceSlugDrawn(slug string) bool {
-	return strings.HasPrefix(slug, personalSpaceSlugPrefix)
-}
-
 // NewPersonalSpaceSlug draws a slug for a personal space. It carries nothing
 // of the account: a slug sits in links, lists and logs that other people read.
 func NewPersonalSpaceSlug() string {
 	id := uuid.New()
-	return personalSpaceSlugPrefix + strings.ReplaceAll(id.String(), "-", "")[:12]
+	return "personal-" + strings.ReplaceAll(id.String(), "-", "")[:12]
 }

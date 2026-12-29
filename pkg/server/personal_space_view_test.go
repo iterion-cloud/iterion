@@ -14,11 +14,15 @@ import (
 )
 
 // seedPersonalSpace gives the account id, called name, a personal organization
-// stored under the name stored.
+// stored under the name stored, which is its address when it holds one.
 func seedPersonalSpace(t *testing.T, s *Server, id, name, stored string) {
 	t.Helper()
 	ctx, now := context.Background(), time.Now().UTC()
-	if _, err := s.authStore().CreateUser(ctx, identity.User{ID: id, Name: name, Email: id + "@example.org", Status: identity.UserStatusActive, CreatedAt: now, UpdatedAt: now}); err != nil {
+	email := id + "@example.org"
+	if strings.Contains(stored, "@") {
+		email = stored
+	}
+	if _, err := s.authStore().CreateUser(ctx, identity.User{ID: id, Name: name, Email: email, Status: identity.UserStatusActive, CreatedAt: now, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.authStore().CreateOrg(ctx, identity.Org{ID: "p-" + id, Name: stored, Slug: "p-" + id, CreatedBy: id, Personal: true, CreatedAt: now, UpdatedAt: now}); err != nil {
@@ -72,44 +76,58 @@ func TestThePersonalSpaceIsWordedForItsReader(t *testing.T) {
 	}
 }
 
-// TestACuratorOfAPersonalTeamReadsNoAddressAndIsCounted: a config curator holds
-// a grant on the team and no membership of the organization. They read neither
-// roster, so no name they are shown carries the owner's address, and the owner
-// is not told they are alone.
-func TestACuratorOfAPersonalTeamReadsNoAddressAndIsCounted(t *testing.T) {
-	s := newOrgTestServer(t)
-	seedPersonalSpace(t, s, "ada", "", "ada@example.org")
-	ctx, now := context.Background(), time.Now().UTC()
-	if _, err := s.authStore().CreateTeam(ctx, identity.Team{ID: "t-ada", OrgID: "p-ada", Name: "ada@example.org", Slug: "adaexampleorg", CreatedBy: "ada", Personal: true, CreatedAt: now, UpdatedAt: now}); err != nil {
-		t.Fatal(err)
-	}
-	grant := func(user string, role identity.Role) {
-		if err := s.authStore().UpsertMembership(ctx, identity.Membership{UserID: user, TeamID: "t-ada", Role: role, JoinedAt: now}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	grant("ada", identity.RoleOwner)
-	slug := "adaexampleorg"
-	if _, err := s.authStore().PatchOrg(ctx, "p-ada", identity.OrgPatch{Slug: &slug}); err != nil {
-		t.Fatal(err)
-	}
-	if o := treeOrg(t, s, "ada", "p-ada"); !o.OnlyMember || o.Teams[0].TeamName != "Personal space" {
-		t.Fatalf("its owner, alone: %+v", o)
-	}
+// TestAConfigRoleOnAPersonalTeamReadsNoAddressAndIsCounted: a config curator or
+// editor holds a grant on the team and no membership of the organization. They
+// read neither roster, so no name and no slug they are shown carries the
+// owner's address, whatever the older slug looks like, and the owner is not
+// told they are alone.
+func TestAConfigRoleOnAPersonalTeamReadsNoAddressAndIsCounted(t *testing.T) {
+	for _, role := range []identity.Role{identity.RoleConfigCurator, identity.RoleConfigEditor} {
+		for _, address := range []string{"ada@example.org", "personal-ada@example.org"} {
+			t.Run(string(role)+" "+address, func(t *testing.T) {
+				s := newOrgTestServer(t)
+				seedPersonalSpace(t, s, "ada", "", address)
+				ctx, now := context.Background(), time.Now().UTC()
+				slug := identity.SlugifyTeamName(address)
+				if _, err := s.authStore().PatchOrg(ctx, "p-ada", identity.OrgPatch{Slug: &slug}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.authStore().CreateTeam(ctx, identity.Team{ID: "t-ada", OrgID: "p-ada", Name: address, Slug: slug, CreatedBy: "ada", Personal: true, CreatedAt: now, UpdatedAt: now}); err != nil {
+					t.Fatal(err)
+				}
+				grant := func(user string, role identity.Role) {
+					if err := s.authStore().UpsertMembership(ctx, identity.Membership{UserID: user, TeamID: "t-ada", Role: role, JoinedAt: now}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				grant("ada", identity.RoleOwner)
+				if o := treeOrg(t, s, "ada", "p-ada"); !o.OnlyMember || o.OrgSlug != slug {
+					t.Fatalf("its owner, alone: %+v", o)
+				}
+				grant("guest", role)
+				if o := treeOrg(t, s, "ada", "p-ada"); o.OnlyMember {
+					t.Fatalf("the owner is told they are alone beside a %s: %+v", role, o)
+				}
 
-	grant("cur", identity.RoleConfigCurator)
-	if o := treeOrg(t, s, "ada", "p-ada"); o.OnlyMember {
-		t.Fatalf("the owner is told they are alone beside a curator: %+v", o)
-	}
-	for what, srv := range map[string]*Server{"readable": s, "owner unreadable": orgTestServerOver(t, failingSpaceReads{s.authStore()})} {
-		o := treeOrg(t, srv, "cur", "p-ada")
-		b, _ := json.Marshal(o)
-		w := httptest.NewRecorder()
-		srv.handleListTeams(w, orgReq(auth.WithIdentity(ctx, auth.Identity{UserID: "cur"}), "GET", "/api/teams", "", ""))
-		for _, body := range []string{string(b), w.Body.String()} {
-			if strings.Contains(body, "example") || !strings.Contains(body, `"team_name":"Personal space"`) || !strings.Contains(body, `"team_slug":"t-ada"`) {
-				t.Fatalf("%s: a curator reads %s", what, body)
-			}
+				for what, srv := range map[string]*Server{"readable": s, "owner unreadable": orgTestServerOver(t, failingSpaceReads{s.authStore()})} {
+					w := httptest.NewRecorder()
+					srv.handleListTeams(w, orgReq(auth.WithIdentity(ctx, auth.Identity{UserID: "guest"}), "GET", "/api/teams", "", ""))
+					tree, err := srv.buildOrgTree(ctx, "guest")
+					if err != nil {
+						t.Fatal(err)
+					}
+					b, _ := json.Marshal(tree)
+					if strings.Contains(string(b)+w.Body.String(), "example") {
+						t.Fatalf("%s: the owner's address is in %s %s", what, b, w.Body)
+					}
+					if !strings.Contains(w.Body.String(), `"team_name":"Personal space","team_slug":"t-ada"`) {
+						t.Fatalf("%s: GET /api/teams = %s", what, w.Body)
+					}
+					if role == identity.RoleConfigCurator && !strings.Contains(string(b), `"org_name":"Personal space","org_slug":"p-ada"`) {
+						t.Fatalf("%s: the tree = %s", what, b)
+					}
+				}
+			})
 		}
 	}
 }

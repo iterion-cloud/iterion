@@ -23,6 +23,7 @@ func TestPersonalSpaceTitle(t *testing.T) {
 		"an account with no name, never by its address": {"anon@example.org", anon, "", "Personal space"},
 		"the account changed name since":                {"Personal space · Augusta", ada, "", "Personal space · Ada"},
 		"the account changed name since an older name":  {"Augusta's team", ada, "u1", "Personal space"},
+		"a display name that is the address":            {"anon@example.org", User{ID: "u3", Name: "anon@example.org", Email: "anon@example.org"}, "", "Personal space"},
 		"a chosen name stays, to its owner":             {"My lab", ada, "u1", "My lab"},
 		"a chosen name stays, to others":                {"My lab", ada, "", "My lab"},
 		"no viewer is not the owner with no id":         {"Personal space · Ada", User{Name: "Ada"}, "", "Personal space · Ada"},

@@ -55,9 +55,9 @@ func personalSpaceTitle(o identity.Org, owners map[string]identity.User, viewerI
 // spaceAsRead answers the name and the slug viewerID reads for an organization
 // or a team. One that is not personal reads as stored. A personal one reads
 // under its title, or its stored name when the owner could not be read; and a
-// viewer who may not read its roster (a config curator) gets neither a name nor
-// a slug that can be the owner's address: the label, and the id, which every
-// route takes where it takes a slug.
+// viewer who may not read its roster gets neither a stored name nor a slug,
+// which can both be the owner's address and do not say so: the title or the
+// label, and the id, which every route takes where it takes a slug.
 func spaceAsRead(personal bool, createdBy, name, slug, id string, owners map[string]identity.User, viewerID string, readsRoster bool) (string, string) {
 	if !personal {
 		return name, slug
@@ -75,15 +75,13 @@ func spaceAsRead(personal bool, createdBy, name, slug, id string, owners map[str
 	if title == "" {
 		title = identity.PersonalSpaceLabel
 	}
-	if !identity.PersonalSpaceSlugDrawn(slug) {
-		slug = id
-	}
-	return title, slug
+	return title, id
 }
 
-// membershipView is team t as viewerID, who holds role on it, reads it.
+// membershipView is team t as viewerID, who holds role on it, reads it. A role
+// that only edits configuration reads no roster.
 func membershipView(t identity.Team, role identity.Role, owners map[string]identity.User, viewerID string) MembershipView {
-	name, slug := spaceAsRead(t.Personal, t.CreatedBy, t.Name, t.Slug, t.ID, owners, viewerID, role != identity.RoleConfigCurator)
+	name, slug := spaceAsRead(t.Personal, t.CreatedBy, t.Name, t.Slug, t.ID, owners, viewerID, !role.IsConfigOnly())
 	return MembershipView{TeamID: t.ID, TeamName: name, TeamSlug: slug, Role: string(role), Personal: t.Personal}
 }
 
