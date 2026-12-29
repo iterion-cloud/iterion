@@ -42,6 +42,21 @@ func main() {
 	}
 }
 
+// providerTransport reaches the providers. Its bounds are on what it keeps of
+// one answer before the gateway reads it: a provider can send faster than a
+// client reads.
+func providerTransport(c config) *http.Transport {
+	t := httpdial.SafeTransport(!c.allowPrivate)
+	// A model may think for minutes before its first byte; the call's own time
+	// bounds it. A compressed stream would arrive in blocks.
+	t.ResponseHeaderTimeout = 0
+	t.DisableCompression = true
+	t.MaxIdleConnsPerHost = 64
+	t.MaxResponseHeaderBytes = 64 << 10
+	t.HTTP2 = &http.HTTP2Config{MaxReceiveBufferPerStream: 256 << 10}
+	return t
+}
+
 // run serves until ctx ends, then lets every call finish. ready, when not nil,
 // receives the public and the internal address once both are served.
 func run(ctx context.Context, getenv func(string) string, log *iterlog.Logger, notice time.Duration, ready func(public, internal string)) error {
@@ -85,17 +100,10 @@ func run(ctx context.Context, getenv func(string) string, log *iterlog.Logger, n
 		return fmt.Errorf("record a suspension: %w", err)
 	}
 
-	transport := httpdial.SafeTransport(!c.allowPrivate)
-	// A model may think for minutes before its first byte; the call's own time
-	// bounds it. A compressed stream would arrive in blocks.
-	transport.ResponseHeaderTimeout = 0
-	transport.DisableCompression = true
-	transport.MaxIdleConnsPerHost = 64
-
 	metrics := proxy.NewMetrics()
 	metrics.WatchLedger(store.Status)
 	g, err := proxy.New(proxy.Options{
-		Catalog: cat, Ledger: led, Sealer: c.sealer, Transport: transport,
+		Catalog: cat, Ledger: led, Sealer: c.sealer, Transport: providerTransport(c),
 		CallFor: c.callFor, MaxCalls: c.maxCalls, Metrics: metrics, Log: log,
 	})
 	if err != nil {
@@ -134,7 +142,7 @@ func run(ctx context.Context, getenv func(string) string, log *iterlog.Logger, n
 			failed <- err
 		}
 	}
-	go serve(internal, inner)
+	go serve(internal, boundConnections(inner, 64))
 	go serve(public, boundConnections(outer, 4*max(c.maxCalls, 1000)))
 	log.Info("gateway: serving on %s, metrics on %s", outer.Addr(), inner.Addr())
 	if ready != nil {

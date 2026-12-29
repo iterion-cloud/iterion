@@ -449,7 +449,24 @@ func unclearUsage(body []byte) bool {
 	if json.Unmarshal(v.Usage, &n) == nil && n.Input != nil && n.Output != nil && *n.Input == 0 && *n.Output == 0 && n.Total == 0 {
 		return false
 	}
-	return bytes.Contains(bytes.ToLower(body), []byte(`"usage"`))
+	var all any
+	return json.Unmarshal(body, &all) != nil || namesUsage(all)
+}
+
+// namesUsage is whether a decoded value has a field named usage, however deep
+// and however it was written.
+func namesUsage(v any) bool {
+	switch v := v.(type) {
+	case map[string]any:
+		for name, field := range v {
+			if strings.EqualFold(name, "usage") || namesUsage(field) {
+				return true
+			}
+		}
+	case []any:
+		return slices.ContainsFunc(v, namesUsage)
+	}
+	return false
 }
 
 // CopyWhole forwards a completion sent in one piece, limit bytes at most.
