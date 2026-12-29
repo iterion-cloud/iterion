@@ -16,6 +16,7 @@ import { errorMessage } from "@/lib/errorHints";
 import { OrgDangerZone } from "./OrgDangerZone";
 import { OrgQuotasSection } from "./OrgQuotasSection";
 import { OrgStatusSection } from "./OrgStatusSection";
+import { orgLabel } from "@/lib/personalSpace";
 import { OrgTeamsSection } from "./OrgTeamsSection";
 import { UsageReadErrors } from "@/views/orgs/UsageReadErrors";
 import { OrgUsageStats } from "./OrgUsageStats";
@@ -69,11 +70,11 @@ export function OrgDrawer({
       onOpenChange={(v) => {
         if (!v) onClose();
       }}
-      title={org.name}
+      title={orgLabel(org)}
       description={
         <span>
           <span className="font-mono text-xs">{org.id}</span>
-          {org.personal ? " · personal" : ""}
+          {org.owner_email ? ` · ${org.owner_email}` : ""}
         </span>
       }
       widthClass="max-w-3xl"

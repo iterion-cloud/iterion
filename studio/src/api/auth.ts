@@ -57,6 +57,8 @@ export interface OrgTreeView {
   org_slug: string;
   org_role: OrgRole | "";
   personal?: boolean;
+  /** True when the caller is known to be alone in a personal space. */
+  only_member?: boolean;
   teams: MembershipView[];
   unavailable?: boolean;
 }

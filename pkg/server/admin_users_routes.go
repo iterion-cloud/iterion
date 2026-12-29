@@ -186,6 +186,14 @@ func (s *Server) buildAdminUserDetail(ctx context.Context, u identity.User) (adm
 		return adminUserDetailView{}, err
 	}
 
+	// The account's own personal space, named the way the console names it.
+	spaceTitle := func(personal bool, createdBy, stored string) string {
+		if personal && createdBy == u.ID {
+			return identity.PersonalSpaceTitle(stored, u, "")
+		}
+		return stored
+	}
+
 	orgs := make([]adminUserOrgView, 0, len(orgMems))
 	for _, om := range orgMems {
 		v := adminUserOrgView{OrgID: om.OrgID, Role: string(om.Role)}
@@ -196,7 +204,7 @@ func (s *Server) buildAdminUserDetail(ctx context.Context, u identity.User) (adm
 		// fact, and dropping the row would turn a dangling reference into
 		// an account that merely "has no orgs".
 		if o, ok := orgsByID[om.OrgID]; ok {
-			v.OrgName, v.OrgSlug, v.Personal = o.Name, o.Slug, o.Personal
+			v.OrgName, v.OrgSlug, v.Personal = spaceTitle(o.Personal, o.CreatedBy, o.Name), o.Slug, o.Personal
 			v.Status = string(o.EffectiveStatus())
 			if o.PurgeAfter != nil {
 				v.PurgeAfter = o.PurgeAfter.Format(time.RFC3339)
@@ -217,11 +225,11 @@ func (s *Server) buildAdminUserDetail(ctx context.Context, u identity.User) (adm
 		// which needs the team's org (ADR-078 decision 4).
 		v.OffLadder = !grantNeedsOrgBoundary(m.Role)
 		if t, ok := teamsByID[m.TeamID]; ok {
-			v.TeamName, v.TeamSlug, v.Personal = t.Name, t.Slug, t.Personal
+			v.TeamName, v.TeamSlug, v.Personal = spaceTitle(t.Personal, t.CreatedBy, t.Name), t.Slug, t.Personal
 			v.Status = string(t.EffectiveStatus())
 			v.OrgID = t.OrgID
 			if o, ok := orgsByID[t.OrgID]; ok {
-				v.OrgName = o.Name
+				v.OrgName = spaceTitle(o.Personal, o.CreatedBy, o.Name)
 				v.OrgStatus = string(o.EffectiveStatus())
 			}
 			// A personal team sits in a personal org whose membership row

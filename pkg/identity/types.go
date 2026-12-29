@@ -293,8 +293,7 @@ type Team struct {
 	CreatedAt time.Time `bson:"created_at" json:"created_at"`
 	UpdatedAt time.Time `bson:"updated_at" json:"updated_at"`
 	// Personal is true for the team auto-created when a user signs
-	// up without an invitation. Used to label the UI and to prevent
-	// inviting other users into someone's personal space.
+	// up without an invitation. Used to label the UI.
 	Personal bool `bson:"personal,omitempty" json:"personal,omitempty"`
 
 	// Lifecycle (super-admin managed). Empty Status == active. A team
@@ -445,7 +444,8 @@ type Org struct {
 	UpdatedAt time.Time `bson:"updated_at" json:"updated_at"`
 	// Personal is true for the org auto-created on a password signup
 	// (one personal org wrapping one personal team) — preserves the
-	// single-user UX. Personal orgs reject member invitations.
+	// single-user UX. The two read as one thing, the account's personal
+	// space (PersonalSpaceTitle).
 	Personal bool `bson:"personal,omitempty" json:"personal,omitempty"`
 	// MigratedFromTeamID records the source team when this org was
 	// created by the teams→orgs backfill. It is the idempotency key

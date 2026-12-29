@@ -128,7 +128,9 @@ export default function OrgPage() {
     left: org ? (
       <span className="text-sm font-semibold">
         {org.name}
-        <span className="ml-2 text-xs text-fg-muted font-normal">/{org.slug}</span>
+        {!org.personal && (
+          <span className="ml-2 text-xs text-fg-muted font-normal">/{org.slug}</span>
+        )}
       </span>
     ) : (
       <span className="text-sm font-semibold">
@@ -843,14 +845,15 @@ function OrgTeams({ orgID, canManage }: { orgID: string; canManage: boolean }) {
             </Tr>
           )}
           {teams.map((t) => {
-            const role = myTeams.find((m) => m.team_id === t.id)?.role ?? null;
+            const mine = myTeams.find((m) => m.team_id === t.id);
+            const role = mine?.role ?? null;
             return (
               <Tr key={t.id}>
                 <Td>
                   {/* The drill-down this list was missing: an org's teams are
                       a way IN to them, not just an inventory. */}
                   <Link href={`/teams/${t.id}`} className="text-accent-text hover:underline">
-                    {t.name}
+                    {mine?.team_name ?? t.name}
                   </Link>
                   {t.personal && (
                     <span className="ml-2 text-xs text-fg-muted">personal</span>

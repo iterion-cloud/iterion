@@ -226,8 +226,12 @@ func TestCreateUserAndPersonalTeam_aFailedReadNeverAnswersAFact(t *testing.T) {
 		// The damage the fall-through did: a second provisioning over the
 		// account the read could not see.
 		gate.disarm()
-		if _, gerr := gate.raw().GetOrgBySlug(ctx, identity.SlugifyTeamName("ops@example.com")+"-2"); !errors.Is(gerr, identity.ErrNotFound) {
-			t.Fatalf("a failed email read provisioned a second personal space")
+		orgs, lerr := gate.raw().ListOrgs(ctx, identity.Page{Limit: 500})
+		if lerr != nil {
+			t.Fatalf("list the orgs: %v", lerr)
+		}
+		if len(orgs) != 1 {
+			t.Fatalf("a failed email read left %d organizations, want the one personal space: %+v", len(orgs), orgs)
 		}
 	})
 

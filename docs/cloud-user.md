@@ -50,10 +50,12 @@ clicking it lets you:
   - manage **team-scoped API keys** (see §3).
 - Open your account settings (`/account`).
 
-A sign-up nobody invited gets a "personal team" auto-created;
+A sign-up nobody invited gets a **personal space**: an organization
+wrapping one team, which the studio shows as one entry, under your
+organizations in the switcher, with "Only you" while nobody else is in it;
 accepting an invitation lands you in the team that invited you, and an
 SSO login an org claims (GitHub team-gating, the org's own IdP) lands
-you in that org's team. No collaborators land in a personal team
+you in that org's team. No collaborators land in your personal space
 unless you invite them. Move shared work to a real team.
 
 ## 3. API keys (BYOK — bring your own key)
@@ -231,10 +233,10 @@ trigger a notice. These notices never contain a setup URI or recovery code.
   changing your password or signing out everywhere cancels it. Once
   confirmed you sign in with the new address, your sessions stay open,
   your old address gets a notice, and password-reset links sent to it stop
-  working. Your personal organization and team, where their name or slug
-  is still the one made from your old address, take the ones of the new
-  address (a script that names your personal team by its slug uses the new
-  one). An address that belongs, or belonged, to another account is
+  working. Your personal space, where its name or slug still carries
+  your old address, drops it: the name becomes "Personal space", the slug
+  a neutral one (a script that names your personal team by its slug
+  uses the new one). A space created with a neutral slug keeps it. An address that belongs, or belonged, to another account is
   refused. An address you leave stays yours: no other account can take it
   until your account is erased. An account with no password (SSO only)
   sets one first with **Forgot password**; a deployment without email
