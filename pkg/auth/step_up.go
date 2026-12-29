@@ -195,6 +195,9 @@ func (s *Service) commitStep(tx context.Context, answer *signInAnswer, final *fi
 	if err := s.commitProof(tx, u, r.Account, p, d, final); err != nil {
 		return err
 	}
+	if err := s.recordLinkAnswers(tx, u.ID, r.Verified); err != nil {
+		return err
+	}
 	next, err := s.replaceProvingSession(tx, b, u, d.Verdict.Assurance(), answer.userAgent, answer.ip)
 	if err != nil {
 		return err

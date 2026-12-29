@@ -167,6 +167,8 @@ func TestDiscoveryVoid(t *testing.T) {
 			r.Binding = observedBinding(t, observeIssuer, jwks)
 		})
 	}
+	t.Run("VoidWriteFailsProofNotCounted", voidWriteFails)
+	t.Run("MatchingBindingCounts", matchingBinding)
 	t.Run("NothingToVoid", func(t *testing.T) {
 		f := newObserveFixture(t)
 		before := stand(t, f, f.org, "https://idp.example/jwks")

@@ -1752,7 +1752,7 @@ password pkg/auth.Service.judgeDeclaration pkg/identity.UserPatch.PasswordHash 2
 password pkg/auth.Service.keptSignInMethod pkg/identity.User.PasswordHash 1
 password pkg/auth.Service.markBootstrap pkg/identity.User.PasswordHash 3
 password pkg/auth.Service.planBootstrap pkg/identity.UserPatch.PasswordHash 1
-password pkg/auth.Service.primary pkg/identity.User.PasswordHash 2
+password pkg/auth.Service.primaryFacts pkg/identity.User.PasswordHash 2
 password pkg/auth.Service.provePassword pkg/identity.User.PasswordHash 1
 password pkg/auth.Service.putEmailAct pkg/identity.User.PasswordHash 2
 password pkg/auth.Service.registerOpen set-pkg/identity.User.PasswordHash 1
@@ -3032,6 +3032,7 @@ sink pkg/auth.Service.policyAuthority pkg/identity.Store.GetOrgMembership 1
 sink pkg/auth.Service.policyRead pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth.Service.raiseInTransaction pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth.Service.reconcileGitHubGrants pkg/identity.Store.DeleteMembership 1
+sink pkg/auth.Service.recordCallbackEvidence pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth.Service.registerWithInvitation pkg/identity.Store.UpsertMembership 1
 sink pkg/auth.Service.releaseOwnerships pkg/identity.Store.DeleteOrgMembership 1
 sink pkg/auth.Service.releaseOwnerships pkg/identity.Store.GetOrg 1
@@ -3043,6 +3044,7 @@ sink pkg/auth.Service.selectAuthority pkg/identity.Store.GetOrgMembership 1
 sink pkg/auth.Service.sweepAccountGrants pkg/identity.Store.DeleteMembership 1
 sink pkg/auth.Service.sweepAccountGrants pkg/identity.Store.DeleteOrgMembership 1
 sink pkg/auth.Service.verifyLanding pkg/identity.Store.GetOrg 1
+sink pkg/auth.Service.writeLinkEvidence pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth.Write.Context pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth.deviceEnds.leaving pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth.grantGuard.DeleteOrgMembership pkg/identity.Store.DeleteOrgMembership 1
@@ -3057,7 +3059,9 @@ sink pkg/auth.memoryHistory.insert pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth.mongoHistory.change pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth.mongoHistory.erase pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth.mongoHistory.insert pkg/internal/credentialtx.InTransaction 1
+sink pkg/auth/mfa.MemoryStore.ObserveLinkEvidence pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth/mfa.MemoryTrustStore.Generation pkg/internal/credentialtx.InTransaction 1
+sink pkg/auth/mfa.MongoStore.ObserveLinkEvidence pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth/mfa.MongoTrustStore.Generation pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth/mfa.Service.attempt pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth/mfa.Service.linkChoice pkg/internal/credentialtx.InTransaction 1
@@ -3726,6 +3730,8 @@ transaction pkg/auth.Service.adminAct pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Service.armAdmin pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Service.challenge pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.Service.challenge pkg/internal/credentialtx.Runner.Run 1
+transaction pkg/auth.Service.recordCallbackEvidence pkg/internal/credentialtx.InTransaction 1
+transaction pkg/auth.Service.recordCallbackEvidence pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.Service.sendMailedCode pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.Service.changeFactor pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Service.confirmEmailAct pkg/auth.CredentialActs.run 1
@@ -3753,6 +3759,7 @@ transaction pkg/auth.Service.runPasswordAct pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Service.standingWrite construct-pkg/auth.Write 1
 transaction pkg/auth.Service.standingWrite pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Service.undoRecordedLink pkg/internal/credentialtx.Runner.Run 1
+transaction pkg/auth.Service.writeLinkEvidence pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.Service.writeStarter construct-pkg/auth.Write 1
 transaction pkg/auth.Service.writeStarter pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Write.Context pkg/internal/credentialtx.InTransaction 1
@@ -3764,7 +3771,9 @@ transaction pkg/auth.memoryHistory.insert pkg/internal/credentialtx.InTransactio
 transaction pkg/auth.mongoHistory.change pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.mongoHistory.erase pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.mongoHistory.insert pkg/internal/credentialtx.InTransaction 1
+transaction pkg/auth/mfa.MemoryStore.ObserveLinkEvidence pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth/mfa.MemoryTrustStore.Generation pkg/internal/credentialtx.InTransaction 1
+transaction pkg/auth/mfa.MongoStore.ObserveLinkEvidence pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth/mfa.MongoTrustStore.Generation pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth/mfa.Service.attempt pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth/mfa.Service.linkChoice pkg/internal/credentialtx.InTransaction 1
@@ -4020,6 +4029,7 @@ write pkg/auth.Service.undoRecordedLink pkg/identity.Store.WriteCredential 1
 write pkg/auth.Service.unlink pkg/identity.Store.DeleteOIDCLink 1
 write pkg/auth.Service.writeBootstrap pkg/identity.Store.PatchUser 1
 write pkg/auth.Service.writeBootstrap pkg/identity.Store.WriteCredential 1
+write pkg/auth.Service.writeLinkEvidence pkg/identity.Store.WriteCredential 1
 write pkg/auth.accountPlan.planGrants pkg/identity.ProvenanceStore.AnnotateInvitation 1
 write pkg/auth.accountPlan.resolvePrimaries pkg/identity.ProvenanceStore.AnnotateOIDCLink 1
 write pkg/auth.grantGraph.load pkg/identity.ProvenanceStore.AnnotateMembership 1

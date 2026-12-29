@@ -7,22 +7,41 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/auth/idpbind"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // TestTrustTimelineLoader holds D8c end to end through Service.facts,
 // loadPolicy, Replay, ResolveFor and savePolicyState, on the memory twins:
 // each trust change is dated at its own time, read once, cleared by the
-// restoration at its time. No hint row is loaded yet, so the test adds the
-// hint to the account facts() returns, the one thing it injects.
+// restoration at its time. Both pods load the stored hint.
 func TestTrustTimelineLoader(t *testing.T) {
-	f := newWarningFixture(t)
+	runTrustTimeline(t, false)
+}
+
+// A watermark alone leaves the pending edit for the next drain. Replacing
+// content must replay it against the old hint before installing the new one.
+func TestLinkEvidenceDrain(t *testing.T) {
+	runTrustTimeline(t, true)
+}
+
+type trustWriter func(mfa.TrustCause, time.Time, func(*mfa.ProviderTrust)) mfa.ProviderTrust
+
+func timelineLink(t *testing.T, f *warningFixture, family mfa.Family, required []string) (trustWriter, mfa.ProviderTrust, oidc.ExternalUser) {
+	t.Helper()
 	ctx := t.Context()
-	trust := mfa.NewMemoryTrustStore(nil, f.a.records.store.(*mfa.MemoryStore))
+	if mem, ok := f.a.records.store.(*mfa.MemoryStore); ok {
+		shared := mfa.NewMemoryTrustStore(nil, mem)
+		for _, pod := range []*Service{f.a, f.b} {
+			pod.records.backfill.Evidence = &MemoryEvidence{TrustRecords: shared}
+		}
+	}
+	backfill := f.a.records.backfill
+	backfill.configure()
+	trust := backfill.Evidence.Trust()
 	b := observedBinding(t, observeIssuer, observeIssuer+"/jwks")
 	armed := f.now.Add(-time.Hour)
 	for _, pod := range []*Service{f.a, f.b} {
-		pod.records.backfill.Evidence = &MemoryEvidence{TrustRecords: trust}
 		pod.SetStepUpObserver(func() (time.Time, time.Time, bool) { return armed, armed, true })
 		pod.SetDeploymentBindings(map[string]idpbind.Binding{"sso": configBinding(t, observeIssuer)})
 	}
@@ -37,7 +56,6 @@ func TestTrustTimelineLoader(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := mfa.DeploymentKey("sso")
-	id := identity.LinkCredentialID("sso", "subject")
 	put := func(cause mfa.TrustCause, when time.Time, edit func(*mfa.ProviderTrust)) mfa.ProviderTrust {
 		t.Helper()
 		var written mfa.ProviderTrust
@@ -56,8 +74,27 @@ func TestTrustTimelineLoader(t *testing.T) {
 		}
 		return written
 	}
-	var epoch int64
-	var link mfa.Credential
+	start := f.now
+
+	// Enable trust before the first observation.
+	on := put(mfa.TrustCauseFlagOn, start, func(r *mfa.ProviderTrust) {
+		r.Family = family
+		r.Binding, r.Enabled, r.RequiredAMR, r.LastEnabled = b, true, [][]string{required}, start
+	})
+	ext := oidc.ExternalUser{Provider: "sso", Subject: "subject", Proof: &oidc.IDProof{
+		Subject: "subject", Issuer: b.Issuer, Binding: b, AMR: []string{"hwk", "pin"}, ExchangeHTTPS: true,
+		Generation: oidc.TrustGeneration{Key: string(key), Epoch: on.Epoch}, Key: oidc.VerifiedKey{Alg: "PS384", RSABits: 3072, Use: "sig", JWKSURL: b.JWKS},
+	}}
+	return put, on, ext
+}
+
+func runTrustTimeline(t *testing.T, replace bool) {
+	t.Helper()
+	f := newWarningFixture(t)
+	put, on, ext := timelineLink(t, f, "", []string{"hwk", "pin"})
+	ctx := t.Context()
+	id := identity.LinkCredentialID(ext.Provider, ext.Subject)
+	start := f.now
 	resolve := func(pod *Service) (mfa.Guidance, mfa.Timeline, mfa.IdPTrust) {
 		t.Helper()
 		var info mfa.Guidance
@@ -68,14 +105,8 @@ func TestTrustTimelineLoader(t *testing.T) {
 				return err
 			}
 			lt = a.IdPTrust[id]
-			for _, c := range a.Credentials {
-				if c.ID == id {
-					link = c
-					ev := mfa.IdPEvidence{Provider: "sso", TrustKey: key, Issuer: b.Issuer, AMR: []string{"hwk", "pin"}, Alg: "PS384", KeyUse: "sig",
-						JWKSURL: b.JWKS, KeyClasses: []mfa.Class{mfa.ClassInterim}, Binding: b.Digest(), Epoch: epoch,
-						VerifiedAt: armed.UTC().Truncate(time.Millisecond), ExchangeHTTPS: true}
-					a.IdPEvidence = map[string]mfa.LinkEvidence{id: {Version: c.Version, Evidence: ev, FirstSeen: ev.VerifiedAt}}
-				}
+			if _, ok := a.IdPEvidence[id]; !ok {
+				t.Error("policy read did not load the persisted hint")
 			}
 			info, err = pod.resolvePolicy(tx, u, &mfa.Request{Account: a, Scope: f.scope})
 			return err
@@ -93,13 +124,11 @@ func TestTrustTimelineLoader(t *testing.T) {
 		}
 		return mfa.Deadline{}
 	}
-	start := f.now
-
-	// Flag on, then a first read: the account meets aal2 through its link.
-	on := put(mfa.TrustCauseFlagOn, start, func(r *mfa.ProviderTrust) {
-		r.Binding, r.Enabled, r.RequiredAMR, r.LastEnabled = b, true, [][]string{{"hwk", "pin"}}, start
-	})
-	epoch = on.Epoch
+	link, account, err := f.a.primaryFacts(ctx, f.owner, id)
+	checkRecord(t, err)
+	proof, err := f.a.linkProof(link, account.IdPTrust[id], ext, start)
+	checkRecord(t, err)
+	checkRecord(t, f.a.recordCallbackEvidence(ctx, f.owner.ID, account, proof))
 	f.now = start.Add(time.Minute)
 	info, line, lt := resolve(f.a)
 	t.Logf("the link credential: %+v", link)
@@ -113,6 +142,30 @@ func TestTrustTimelineLoader(t *testing.T) {
 	offAt := start.Add(time.Hour)
 	off := put(mfa.TrustCauseFlagOff, offAt, func(r *mfa.ProviderTrust) { r.Enabled, r.LastDisabled = false, offAt })
 	f.now = offAt.Add(48 * time.Hour)
+	if replace {
+		c, current, err := f.b.primaryFacts(ctx, f.owner, id)
+		checkRecord(t, err)
+		observed, err := f.b.linkProof(c, current.IdPTrust[id], ext, f.now)
+		checkRecord(t, err)
+		checkRecord(t, f.b.recordCallbackEvidence(ctx, f.owner.ID, current, observed))
+		if got := f.read().Through; got >= off.ChangeSeq {
+			t.Fatalf("watermark drained pending flag-off: cursor %d", got)
+		}
+		ext.Proof.AMR = []string{"pwd"}
+		changed, err := f.b.linkProof(c, current.IdPTrust[id], ext, f.now.Add(time.Second))
+		checkRecord(t, err)
+		checkRecord(t, f.b.recordCallbackEvidence(ctx, f.owner.ID, current, changed))
+		drained := f.read()
+		if drained.Through < off.ChangeSeq || !deadline(drained).Since.Equal(offAt) {
+			t.Fatalf("replacement did not replay the flag-off on the old hint: cursor %d, since %v", drained.Through, deadline(drained).Since)
+		}
+		_, after, err := f.a.facts(ctx, f.owner)
+		checkRecord(t, err)
+		if !mfa.SameEvidenceContent(after.IdPEvidence[id].Evidence, *changed.IdP) {
+			t.Fatal("other pod did not read the replacement")
+		}
+		return
+	}
 	info, line, lt = resolve(f.a)
 	d := deadline(line)
 	t.Logf("2 flag off : flagged=%t changeSeq=%d through=%d warnings=%d since=%s due=%s", lt.Flagged, lt.ChangeSeq, line.Through, len(info.Warnings), d.Since.Sub(start), d.Due.Sub(start))

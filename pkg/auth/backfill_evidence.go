@@ -52,6 +52,9 @@ func (e mongoEvidence) Trust() mfa.TrustStore {
 	return mfa.NewMongoTrustStore(e.db, mfa.NewMongoStore(e.db))
 }
 
+// Hints is the database's link evidence rows.
+func (e mongoEvidence) Hints() mfa.EvidenceStore { return mfa.NewMongoStore(e.db) }
+
 func (e mongoEvidence) ProviderFacts(ctx context.Context) ([]ProviderFact, error) {
 	cur, err := e.db.Collection(orgsso.SSOProvidersCollectionName, primaryOptions()).Find(ctx, bson.M{}, options.Find().SetProjection(
 		bson.M{"kind": 1, "tenant_id": 1, "default_role": 1}))

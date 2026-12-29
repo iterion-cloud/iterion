@@ -192,10 +192,12 @@ func TestW2403W2603W2801RemovalElection(t *testing.T) {
 	}
 	policy := newPSAPolicy(t, db.Client().Database(db.Name()+"_policy"))
 	resetStalled, resetRolledBack, resetRestored := resetElection(t, db)
+	trustStalled, trustRolledBack, trustRestored := trustElection(t, db)
 	barrier()
 	stall()
 	policy.stalled()
 	resetStalled()
+	trustStalled()
 	remove(false)
 	checkState(true)
 	if strings.Count(log.String(), "access removal not durable") != 4 {
@@ -204,6 +206,7 @@ func TestW2403W2603W2801RemovalElection(t *testing.T) {
 	elected := awaitElection(t, db, "primary-applied", "secondary-elected", hello.Me)
 	policy.checkRows(readconcern.Local(), 0)
 	resetRolledBack()
+	trustRolledBack()
 	checkState(false)
 	if _, err := st.GetInvitation(ctx, pending.ID); err != nil {
 		t.Fatal("invitation did not return after election")
@@ -214,6 +217,7 @@ func TestW2403W2603W2801RemovalElection(t *testing.T) {
 	barrier()
 	policy.recover(false)
 	resetRestored()
+	trustRestored()
 	checkState(false)
 	inGap := login()
 	second := join("second@example.test", code)

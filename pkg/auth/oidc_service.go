@@ -91,7 +91,7 @@ func (s *Service) loginWithExternal(ctx context.Context, ext oidc.ExternalUser, 
 		if errors.Is(err, ErrAccountDisabled) {
 			return LoginResult{}, err
 		}
-		return s.finishExternalLogin(ctx, u, root, "", userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject), ext.AuthTime)
+		return s.finishExternalLogin(ctx, u, root, "", userAgent, ip, desktop, ext)
 	}
 	if !errors.Is(err, identity.ErrNotFound) {
 		return LoginResult{}, err
@@ -146,7 +146,7 @@ func (s *Service) loginWithExternal(ctx context.Context, ext oidc.ExternalUser, 
 		if errors.Is(err, ErrAccountDisabled) {
 			return LoginResult{}, err
 		}
-		return s.finishExternalLogin(ctx, u, root, "", userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject), ext.AuthTime)
+		return s.finishExternalLogin(ctx, u, root, "", userAgent, ip, desktop, ext)
 	}
 	if !errors.Is(err, identity.ErrNotFound) {
 		return LoginResult{}, err
@@ -230,7 +230,7 @@ func (s *Service) loginWithExternal(ctx context.Context, ext oidc.ExternalUser, 
 	// be retried — the second attempt finds the email taken and, under the
 	// default config, answers 409 link_required forever (patchBestEffort).
 	u = s.patchBestEffort(ctx, u, patch, "the landing defaults of the new SSO account")
-	return s.finishExternalLogin(ctx, u, NewAccountRoot(), preferredTeam, userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject), ext.AuthTime)
+	return s.finishExternalLogin(ctx, u, NewAccountRoot(), preferredTeam, userAgent, ip, desktop, ext)
 }
 
 // provisionSubmitter creates a teamless account for a GitHub login that is
@@ -263,7 +263,7 @@ func (s *Service) provisionSubmitter(ctx context.Context, ext oidc.ExternalUser,
 	// are already written (patchBestEffort).
 	u = s.patchBestEffort(ctx, u, identity.UserPatch{LastLoginAt: &now}, "the sign-in stamp of the new submitter account")
 	// No team: the login lands with an empty active team.
-	return s.finishExternalLogin(ctx, u, NewAccountRoot(), "", userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject), ext.AuthTime)
+	return s.finishExternalLogin(ctx, u, NewAccountRoot(), "", userAgent, ip, desktop, ext)
 }
 
 // LoginWithExternalForOrg completes a per-org OIDC flow (a tenant's own
@@ -347,7 +347,7 @@ func (s *Service) loginWithExternalForOrg(ctx context.Context, ext oidc.External
 		if errors.Is(err, ErrAccountDisabled) {
 			return LoginResult{}, err
 		}
-		return s.finishExternalLogin(ctx, u, root, tenantID, userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject), ext.AuthTime)
+		return s.finishExternalLogin(ctx, u, root, tenantID, userAgent, ip, desktop, ext)
 	}
 	if !errors.Is(err, identity.ErrNotFound) {
 		return LoginResult{}, err
@@ -403,7 +403,7 @@ func (s *Service) loginWithExternalForOrg(ctx context.Context, ext oidc.External
 		if errors.Is(err, ErrAccountDisabled) {
 			return LoginResult{}, err
 		}
-		return s.finishExternalLogin(ctx, existing, root, tenantID, userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject), ext.AuthTime)
+		return s.finishExternalLogin(ctx, existing, root, tenantID, userAgent, ip, desktop, ext)
 	} else if !errors.Is(err, identity.ErrNotFound) {
 		return LoginResult{}, err
 	}
@@ -447,7 +447,7 @@ func (s *Service) loginWithExternalForOrg(ctx context.Context, ext oidc.External
 	// through the one tolerant writer, so the cause reaches the log instead
 	// of nothing at all (patchBestEffort).
 	u = s.patchBestEffort(ctx, u, identity.UserPatch{LastLoginAt: &now}, "the sign-in stamp of the new org SSO account")
-	return s.finishExternalLogin(ctx, u, NewAccountRoot(), tenantID, userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject), ext.AuthTime)
+	return s.finishExternalLogin(ctx, u, NewAccountRoot(), tenantID, userAgent, ip, desktop, ext)
 }
 
 // LinkExternalToUser attaches a freshly-authenticated external identity to an

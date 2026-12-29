@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"time"
 
@@ -32,7 +33,17 @@ type Backfill struct {
 	Transactions credentialtx.Runner
 	Timeout      time.Duration
 	Now          func() time.Time
+	// Hints reads a user's link evidence rows (the projection hints,
+	// mfa.LinkEvidence), keyed by link credential ID. An account with
+	// links loads them with the links, whatever any record assesses; a
+	// Backfill without Hints cannot read such an account.
+	Hints func(context.Context, string) (map[string]mfa.LinkEvidence, error)
 }
+
+// errHintsMissing answers a read of a linked account by a Backfill that
+// cannot load its hint rows: a projection would then judge the account on
+// absent hints.
+var errHintsMissing = errors.New("auth: link evidence hints are not loaded")
 
 func (b Backfill) MigrateAccount(ctx context.Context, dst migrate.Target, id string, claimTime time.Time, hadPlatformRole bool) (bool, error) {
 	if dst.Mongo == nil || claimTime.IsZero() {
@@ -102,6 +113,9 @@ func (b *Backfill) configure() {
 	if b.DB != nil {
 		if b.Evidence == nil {
 			b.Evidence = mongoEvidence{b.DB}
+		}
+		if b.Hints == nil {
+			b.Hints = mongoEvidence{b.DB}.Hints().LinkEvidence
 		}
 		if b.Sessions == nil {
 			b.Sessions = mongoProofs{b.DB.Collection(SessionsCollectionName, primaryOptions()), true}
@@ -203,10 +217,24 @@ func (b Backfill) plan(ctx context.Context, store identity.Store, id string, cla
 	if err != nil {
 		return nil, err
 	}
+	// The hint rows load with the links, whatever any record assesses: a
+	// replay and a projection judge a usable link on its row, and one read
+	// never sees a link without the row the same snapshot holds. A removed
+	// link's row is inert: a projection needs the credential at its version.
+	var hints map[string]mfa.LinkEvidence
+	if len(links) > 0 {
+		if b.Hints == nil {
+			return nil, errHintsMissing
+		}
+		if hints, err = b.Hints(ctx, id); err != nil {
+			return nil, fmt.Errorf("auth: read the link evidence of %s: %w", id, err)
+		}
+	}
 	record, err := p.resolvePrimaries(ctx, store, user, links, facts, claim, now, b.eager)
 	if err != nil {
 		return nil, err
 	}
+	p.account.IdPEvidence = hints
 	p.user.IsSuperAdmin = record.EffectivePlatformRole(user.IsSuperAdmin, !claim.IsZero(), hadRole)
 	if record.PlatformRole != nil && !b.writers.trusted(record.PlatformRole) {
 		p.user.IsSuperAdmin = false

@@ -269,7 +269,7 @@ func TestStepUpLinkBeginsOnlyForAnAnswerableLink(t *testing.T) {
 	if choice.ID == "" {
 		t.Fatalf("fixture: the step-up does not offer the link: %+v", prompt.Factors)
 	}
-	c, err := b.offeredLink(ctx, id, bound, choice)
+	c, _, err := b.offeredLink(ctx, id, bound, choice)
 	checkRecord(t, err)
 	proof := c.Proof(*now)
 	proof.AssertedTime = true
@@ -277,7 +277,7 @@ func TestStepUpLinkBeginsOnlyForAnAnswerableLink(t *testing.T) {
 	if !ok {
 		t.Fatal("fixture: no continuation carries the verified link")
 	}
-	if _, err := b.offeredLink(ctx, id, carried, choice); !errors.Is(err, mfa.ErrExpiredChallenge) {
+	if _, _, err := b.offeredLink(ctx, id, carried, choice); !errors.Is(err, mfa.ErrExpiredChallenge) {
 		t.Fatalf("a ticket carrying a verified primary began a link exchange: %v", err)
 	}
 }

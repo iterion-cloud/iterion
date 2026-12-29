@@ -409,6 +409,14 @@ erDiagram
         binary binding "keyed digest of canonical public inputs"
         datetime expires_at
     }
+    mfa_link_evidence {
+        string _id PK "user id / link credential id"
+        string user_id FK
+        string trust_key FK "provider key"
+        int version "link credential version"
+        object evidence "verified claims and key metadata, binding, epoch, verified_at watermark"
+        datetime first_seen "installation time of this content"
+    }
     mfa_provider_trust {
         string _id PK "provider key: platform:<slug> or org:<org>/<slug>"
         bool enabled
@@ -477,6 +485,8 @@ erDiagram
     mfa_policy_timelines |o--|| users : "_id"
     mfa_policy_timelines }o..o{ mfa_policies : "levels.key and awards.setter"
     mfa_policy_fences |o..o| mfa_policies : "scope key when a local policy exists"
+    mfa_link_evidence }o--|| users : "user_id"
+    mfa_link_evidence }o..|| mfa_provider_trust : "trust_key"
     mfa_trust_changes }o..|| mfa_provider_trust : "key"
     mfa_factors }o--|| users : "user_id"
     mfa_recovery_batches |o--|| users : "_id"
@@ -536,6 +546,7 @@ identifiers available for the next sweep.
 | `mfa_devices` | `pkg/auth/mfa` | `RememberedDevice` | account via `user_id` | `user_id` and `{user_id, key_id, digest}`, no TTL (expiry is judged on read) | memory |
 | `mfa_risk_marks` | `pkg/auth/mfa` | `riskMark` | one per account via `_id` | `_id` only, no TTL | memory |
 | `credential_acts` | `pkg/auth` | `actRecord` | target account via `user_id` | `user_id`, `actor` and TTL on `expires_at` (24 hours by default) | memory |
+| `mfa_link_evidence` | `pkg/auth/mfa` | `linkEvidenceRow`, one projection hint per link; a removed or superseded link cannot use its old row | `user_id`, erased with the account | `{user_id}`, `{trust_key, first_seen}`, no TTL | `MemoryStore` |
 | `mfa_provider_trust` | `pkg/auth/mfa` | `ProviderTrust`, read and written through `TrustStore` | provider key | `_id` only | `MemoryTrustStore` |
 | `mfa_trust_changes` | `pkg/auth/mfa` | `TrustChange`, appended in the trust write's transaction | provider key via `key`; no account data, so not erased with an account | `{key, _id}`, no TTL | memory |
 | `sessions` | `pkg/auth` | `auth.Session` | none — the hash is the credential | `token_hash` unique; TTL `expires_at` at 0s; `{user_id, issued_at}`; `{user_id, lineage}` | none (cloud-only) |

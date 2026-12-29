@@ -17,6 +17,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/auth/idpbind"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
@@ -158,7 +159,8 @@ type Service struct {
 	idpTrustObserver       atomic.Pointer[enforcementObserver]
 	// trustAudit audits a trust observer's write in its transaction
 	// (SetTrustAudit).
-	trustAudit atomic.Pointer[TrustAudit]
+	trustAudit       atomic.Pointer[TrustAudit]
+	watermarkFailure func()
 	// deploymentBindings holds each deployment connector's configured
 	// binding, by slug (SetDeploymentBindings).
 	deploymentBindings atomic.Pointer[map[string]idpbind.Binding]
@@ -1184,17 +1186,25 @@ func (s *Service) commitLogin(ctx context.Context, lc loginContext, u identity.U
 // finishExternalLogin binds the exact external identity and verified
 // authentication time, falling back to callback time only in its absence.
 // A desktop callback stores the proof only.
-func (s *Service) finishExternalLogin(ctx context.Context, u identity.User, root SessionRoot, preferredTeamID, userAgent, ip string, desktop *DesktopLogin, credentialID string, authenticated time.Time) (LoginResult, error) {
+func (s *Service) finishExternalLogin(ctx context.Context, u identity.User, root SessionRoot, preferredTeamID, userAgent, ip string, desktop *DesktopLogin, ext oidc.ExternalUser) (LoginResult, error) {
 	lc, err := s.prepareLogin(ctx, u, preferredTeamID)
 	if err != nil {
 		return LoginResult{}, err
 	}
-	primary, err := s.primary(ctx, u, credentialID)
+	c, a, err := s.primaryFacts(ctx, u, identity.LinkCredentialID(ext.Provider, ext.Subject))
 	if err != nil {
 		return LoginResult{}, err
 	}
-	if !authenticated.IsZero() {
-		primary.At, primary.AssertedTime = authenticated.UTC().Truncate(time.Millisecond), true
+	// An embedded service without records has no trust generation to assess.
+	if s.records == nil {
+		ext.Proof = nil
+	}
+	primary, err := s.linkProof(c, a.IdPTrust[c.ID], ext, s.now())
+	if err != nil {
+		return LoginResult{}, err
+	}
+	if err := s.recordCallbackEvidence(ctx, u.ID, a, primary); err != nil {
+		return LoginResult{}, err
 	}
 	if desktop != nil {
 		if !s.MFAAvailable() {

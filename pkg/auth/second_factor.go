@@ -55,6 +55,11 @@ func NewRecords(store mfa.Store, ring mfa.KeyRing, acts *CredentialActs, b Backf
 	}
 	r := &Records{store: store, acts: acts, backfill: b}
 	r.backfill.Transactions = acts.runner
+	// A linked account loads its hint rows from the store that holds its
+	// credentials, in the same snapshot.
+	if hints, ok := store.(mfa.EvidenceStore); ok && r.backfill.Hints == nil {
+		r.backfill.Hints = hints.LinkEvidence
+	}
 	opts.RecordsArmed = r.Armed
 	f, err := mfa.NewService(store, ring, opts)
 	if err != nil {
@@ -156,30 +161,37 @@ func findCredential(a mfa.Account, id string) (mfa.Credential, error) {
 }
 
 func (s *Service) primary(ctx context.Context, u identity.User, credentialID string) (mfa.Proof, error) {
-	now := s.now().UTC().Truncate(time.Millisecond)
-	row, a, err := s.facts(ctx, u)
+	c, _, err := s.primaryFacts(ctx, u, credentialID)
 	if err != nil {
 		return mfa.Proof{}, err
 	}
+	return c.Proof(s.now().UTC().Truncate(time.Millisecond)), nil
+}
+
+func (s *Service) primaryFacts(ctx context.Context, u identity.User, credentialID string) (mfa.Credential, mfa.Account, error) {
+	row, a, err := s.facts(ctx, u)
+	if err != nil {
+		return mfa.Credential{}, mfa.Account{}, err
+	}
 	if credentialID == "password" && row.PasswordHash != u.PasswordHash {
-		return mfa.Proof{}, ErrCredentialConflict
+		return mfa.Credential{}, mfa.Account{}, ErrCredentialConflict
 	}
 	if s.records == nil && credentialID != "password" {
 		links, err := s.store.ListOIDCLinksByUser(ctx, u.ID)
 		if err != nil {
-			return mfa.Proof{}, err
+			return mfa.Credential{}, mfa.Account{}, err
 		}
 		for _, link := range links {
 			if identity.LinkCredentialID(link.Provider, link.ProviderUserID) == credentialID {
-				return historicLink(link, u.CreatedAt, "").Proof(now), nil
+				return historicLink(link, u.CreatedAt, ""), a, nil
 			}
 		}
 	}
 	c, err := findCredential(a, credentialID)
 	if err != nil {
-		return mfa.Proof{}, err
+		return mfa.Credential{}, mfa.Account{}, err
 	}
-	return c.Proof(now), nil
+	return c, a, nil
 }
 
 func (s *Service) opening(ctx context.Context, lc loginContext, root SessionRoot, primary mfa.Proof) (loginContext, error) {

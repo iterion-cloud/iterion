@@ -410,7 +410,7 @@ func stepUpLineage(t *testing.T, pods atomicPods) {
 		// Membership already has a held proof. The public route must not
 		// offer this mail-bound link. Exercise the verified proof directly
 		// at Rule 5, where the model submits it anyway.
-		proof, err := verifiedLinkProof(link, ext, *now)
+		proof, err := b.linkProof(link, r.Account.IdPTrust[link.ID], ext, *now)
 		checkRecord(t, err)
 		r.Use, r.Category, r.Verified = mfa.StepUp, mfa.Members, []mfa.Proof{proof}
 		d := mfa.Evaluate(r)

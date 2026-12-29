@@ -121,31 +121,38 @@ func fenceWithin(t *testing.T, svc *auth.Service, key mfa.ProviderKey, bound tim
 	return oidc.Fence{}, nil
 }
 
-// TestW44TrustGenerationOnPSA (the fence half): on a set whose secondary
+// TestW44TrustGenerationOnPSA: on a set whose secondary
 // stopped replicating, a connector's fence names the generation a majority
 // holds, never a bump only the primary holds; once the secondary catches
-// up, the fence reads it.
+// up, the fence reads it but the earlier proof keeps its original epoch.
 func TestW44TrustGenerationOnPSA(t *testing.T) {
 	db, stall, restore := psaWithoutItsSecondary(t)
 	svc := trustPod(t, db, 3*time.Second, true)
 	key := mfa.DeploymentKey("sso")
-	if err := svc.EnsureTrustRecord(t.Context(), key); err != nil {
+	ext := psaLinkIdentity(t, db, svc)
+	initial, err := svc.LoginWithExternalDesktop(t.Context(), ext, "ua", "ip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := svc.TrustFence(t.Context(), key)
+	if err != nil {
 		t.Fatal(err)
 	}
 	stall()
-	bumpTrustAtW1(t, db, key, 1, 1)
+	bumpTrustAtW1(t, db, key, before.Revision+1, before.Epoch+1)
 	f, err := fenceWithin(t, svc, key, 3*time.Second)
 	if err != nil {
 		t.Fatalf("fence on the stalled set: %v", err)
 	}
-	if f.Epoch != 0 || f.Revision != 0 {
-		t.Fatalf("fence returned the primary-only epoch %+v, want what a majority holds {%s 0 0}", f, key)
+	if f != before {
+		t.Fatalf("fence returned the primary-only generation %+v, want %+v", f, before)
 	}
+	ext.Proof.Generation = oidc.TrustGeneration{Key: f.Key, Epoch: f.Epoch}
 	restore()
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		f, err = svc.TrustFence(t.Context(), key)
-		if err == nil && f.Epoch == 1 && f.Revision == 1 {
+		if err == nil && f.Epoch == before.Epoch+1 && f.Revision == before.Revision+1 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -153,6 +160,24 @@ func TestW44TrustGenerationOnPSA(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+	// Complete a verification begun before the new generation reached a majority.
+	ext.Proof.AMR = []string{"pwd"}
+	late, err := svc.LoginWithExternalDesktop(t.Context(), ext, "ua", "ip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if late.Primary == nil || late.Primary.IdP == nil || late.Primary.IdP.Epoch != before.Epoch {
+		t.Fatal("callback relabelled the earlier verification")
+	}
+	rows, err := mfa.NewMongoStore(db).LinkEvidence(t.Context(), initial.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, ok := rows[late.Primary.FactorID]
+	if !ok || initial.Primary == nil || initial.Primary.IdP == nil || !mfa.SameEvidenceContent(row.Evidence, *initial.Primary.IdP) || !row.Evidence.VerifiedAt.Equal(initial.Primary.IdP.VerifiedAt) {
+		t.Fatal("late proof changed the hint across generations")
+	}
+
 }
 
 // TestTrustGenerationOnADegradedPSASet: on a primary restarted without its
@@ -206,6 +231,7 @@ func (o *psaObserver) Observe(ctx context.Context, f oidc.Fence, obs oidc.Observ
 // no transaction, so it answers at once and is acknowledged; one that
 // voids waits its act's bound and is refused, left for the next discovery.
 func TestOIDCSignInOnPSA(t *testing.T) {
+	t.Run("LinkWatermark", linkWatermarkOnPSA)
 	db, stall, restore := psaWithoutItsSecondary(t)
 	const actTimeout = 4 * time.Second
 	svc := trustPod(t, db, actTimeout, true)
@@ -258,4 +284,85 @@ func TestOIDCSignInOnPSA(t *testing.T) {
 			t.Fatalf("a void on the stalled set took %s, want its act's bound %s", took, actTimeout)
 		}
 	})
+}
+
+// A returning callback with unchanged content only advances a watermark, and
+// answers at once: a transaction would wait its act's bound for a majority,
+// then be forgiven as a watermark that may be lost. Compare the local and
+// majority views to prove the secondary is stalled.
+func linkWatermarkOnPSA(t *testing.T) {
+	db, stall, restore := psaWithoutItsSecondary(t)
+	const actTimeout = 4 * time.Second
+	svc := trustPod(t, db, actTimeout, true)
+	ext := psaLinkIdentity(t, db, svc)
+	first, err := svc.LoginWithExternalDesktop(t.Context(), ext, "ua", "ip")
+	if err != nil {
+		t.Fatalf("initial callback: %v", err)
+	}
+	if first.Primary == nil || first.Primary.IdP == nil {
+		t.Fatal("initial callback lacks evidence")
+	}
+	store := mfa.NewMongoStore(db)
+	read := func() mfa.LinkEvidence {
+		t.Helper()
+		rows, err := store.LinkEvidence(t.Context(), first.UserID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, ok := rows[first.Primary.FactorID]
+		if !ok {
+			t.Fatal("callback wrote no hint")
+		}
+		return row
+	}
+	prior := read()
+	if !prior.FirstSeen.Equal(first.Primary.IdP.VerifiedAt) || !mfa.SameEvidenceContent(prior.Evidence, *first.Primary.IdP) {
+		t.Fatal("first hint differs from the verified proof")
+	}
+	stall()
+	defer restore()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	timer := time.AfterFunc(actTimeout+2*time.Second, cancel)
+	defer timer.Stop()
+	began := time.Now()
+	second, err := svc.LoginWithExternalDesktop(ctx, ext, "ua", "ip")
+	if err != nil {
+		t.Fatalf("unchanged callback while stalled: %v", err)
+	}
+	if took := time.Since(began); took > actTimeout/2 {
+		t.Fatalf("an unchanged callback took %s on the stalled set, want no transaction waiting for a majority", took)
+	}
+	got := read()
+	if second.Primary == nil || second.Primary.IdP == nil || !got.Evidence.VerifiedAt.Equal(second.Primary.IdP.VerifiedAt) || !got.Evidence.VerifiedAt.After(prior.Evidence.VerifiedAt) || !got.FirstSeen.Equal(prior.FirstSeen) || !mfa.SameEvidenceContent(got.Evidence, prior.Evidence) {
+		t.Fatal("unchanged callback did not advance only the watermark")
+	}
+	majority := db.Collection(mfa.LinkEvidenceCollection, options.Collection().SetReadConcern(readconcern.Majority()))
+	var old struct {
+		Evidence mfa.IdPEvidence `bson:"evidence"`
+	}
+	if err := majority.FindOne(ctx, bson.M{"user_id": first.UserID}).Decode(&old); err != nil {
+		t.Fatal(err)
+	}
+	if !old.Evidence.VerifiedAt.Equal(prior.Evidence.VerifiedAt) {
+		t.Fatal("secondary did not stall before the watermark update")
+	}
+}
+
+func psaLinkIdentity(t *testing.T, db *mongo.Database, svc *auth.Service) oidc.ExternalUser {
+	t.Helper()
+	const issuer = "https://idp.example"
+	b, err := oidc.ConfigBinding(issuer, "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetDeploymentBindings(map[string]idpbind.Binding{"sso": b})
+	b.JWKS, b.JWKSObserved = issuer+"/jwks", true
+	key := mfa.DeploymentKey("sso")
+	rec := standTrustMongo(t, db, key, b)
+	ext := oidc.ExternalUser{Provider: "sso", Subject: "subject", Email: "psa@example.org", Name: "Fixture", Proof: &oidc.IDProof{
+		Subject: "subject", Issuer: issuer, Binding: b, AMR: []string{"fido"}, ExchangeHTTPS: true,
+		Key: oidc.VerifiedKey{Alg: "PS384", RSABits: 3072, JWKSURL: b.JWKS}, Generation: oidc.TrustGeneration{Key: string(key), Epoch: rec.Epoch},
+	}}
+	return ext
 }

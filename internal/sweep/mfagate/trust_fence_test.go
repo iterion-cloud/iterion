@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -227,13 +228,25 @@ func (s *Service) comparesGeneration(g oidc.TrustGeneration) bool { return g != 
 	})
 }
 
-// generationHandleViolations judges the Mongo trust store's generation
-// read (G-I1): Generation reads only through the majority field, which
-// one constructor assigns once from a collection built at read
-// preference primary and read concern majority, and no other method reads.
-func generationHandleViolations(p *modtypes.Package) []string {
+// handleRule reserves one collection handle of a Mongo store to one
+// method: the method goes through field alone, which one constructor
+// assigns once from a collection built with exactly these options, and no
+// other method uses it.
+type handleRule struct {
+	store, method, field string
+	// options are the collection options the handle sets, by setter; built
+	// names them in a violation.
+	options map[string]string
+	built   string
+}
+
+// generationHandle is the Mongo trust store's generation read (G-I1).
+var generationHandle = handleRule{store: "MongoTrustStore", method: "Generation", field: "majority", built: "primary and majority",
+	options: map[string]string{"SetReadPreference": "readpref.Primary", "SetReadConcern": "readconcern.Majority"}}
+
+// violations judges p's store against the rule.
+func (r handleRule) violations(p *modtypes.Package) []string {
 	var out []string
-	const store = "MongoTrustStore"
 	isStoreField := func(sel *ast.SelectorExpr) (string, bool) {
 		s := p.Info.Selections[sel]
 		if s == nil {
@@ -244,44 +257,44 @@ func generationHandleViolations(p *modtypes.Package) []string {
 			recv = ptr.Elem()
 		}
 		named, ok := types.Unalias(recv).(*types.Named)
-		if !ok || named.Obj().Name() != store || named.Obj().Pkg() != p.Types {
+		if !ok || named.Obj().Name() != r.store || named.Obj().Pkg() != p.Types {
 			return "", false
 		}
 		return s.Obj().Name(), true
 	}
 	assigned := 0
-	sawGeneration := false
+	sawMethod := false
 	for i, f := range p.Files {
 		for _, d := range f.Decls {
 			fn, ok := d.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
 				continue
 			}
-			generation := receiverName(fn) == store && fn.Name.Name == "Generation"
-			sawGeneration = sawGeneration || generation
+			reserved := receiverName(fn) == r.store && fn.Name.Name == r.method
+			sawMethod = sawMethod || reserved
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				switch n := n.(type) {
 				case *ast.SelectorExpr:
 					field, ok := isStoreField(n)
 					switch {
 					case !ok:
-					case generation && field != "majority":
-						out = append(out, fmt.Sprintf("%s: %s.Generation reads %s, not the majority handle", p.FileRels[i], store, field))
-					case !generation && field == "majority":
-						out = append(out, fmt.Sprintf("%s: %s reads the majority handle", p.FileRels[i], fn.Name.Name))
+					case reserved && field != r.field:
+						out = append(out, fmt.Sprintf("%s: %s.%s uses %s, not the %s handle", p.FileRels[i], r.store, r.method, field, r.field))
+					case !reserved && field == r.field:
+						out = append(out, fmt.Sprintf("%s: %s uses the %s handle", p.FileRels[i], fn.Name.Name, r.field))
 					}
 				case *ast.CompositeLit:
-					if typeName(p.Info.TypeOf(n)) != p.ImportPath+"."+store {
+					if typeName(p.Info.TypeOf(n)) != p.ImportPath+"."+r.store {
 						return true
 					}
 					for _, e := range n.Elts {
 						kv, ok := e.(*ast.KeyValueExpr)
-						if id, isID := kv.Key.(*ast.Ident); !ok || !isID || id.Name != "majority" {
+						if id, isID := kv.Key.(*ast.Ident); !ok || !isID || id.Name != r.field {
 							continue
 						}
 						assigned++
-						if !majorityCollection(p.Info, fn.Body, kv.Value) {
-							out = append(out, fmt.Sprintf("%s: %s assigns the majority handle from a collection not built at primary and majority", p.FileRels[i], fn.Name.Name))
+						if !r.builds(p.Info, fn.Body, kv.Value) {
+							out = append(out, fmt.Sprintf("%s: %s assigns the %s handle from a collection not built at %s", p.FileRels[i], fn.Name.Name, r.field, r.built))
 						}
 					}
 				}
@@ -289,20 +302,20 @@ func generationHandleViolations(p *modtypes.Package) []string {
 			})
 		}
 	}
-	if !sawGeneration {
-		out = append(out, store+".Generation is gone")
+	if !sawMethod {
+		out = append(out, r.store+"."+r.method+" is gone")
 	}
 	if assigned != 1 {
-		out = append(out, fmt.Sprintf("the majority handle is assigned %d times, want once", assigned))
+		out = append(out, fmt.Sprintf("the %s handle is assigned %d times, want once", r.field, assigned))
 	}
 	slices.Sort(out)
 	return out
 }
 
-// majorityCollection reports whether value is db.Collection(name, opts)
-// with opts, inline or a variable of body, a chain that sets read
-// preference primary and read concern majority and nothing else.
-func majorityCollection(info *types.Info, body *ast.BlockStmt, value ast.Expr) bool {
+// builds reports whether value is db.Collection(name, opts) with opts,
+// inline or a variable of body, a chain that sets the rule's options and
+// nothing else.
+func (r handleRule) builds(info *types.Info, body *ast.BlockStmt, value ast.Expr) bool {
 	call, ok := value.(*ast.CallExpr)
 	if !ok || len(call.Args) != 2 {
 		return false
@@ -357,7 +370,7 @@ func majorityCollection(info *types.Info, body *ast.BlockStmt, value ast.Expr) b
 		setters[sel.Sel.Name] = fn.Pkg().Name() + "." + fn.Name()
 		e = sel.X
 	}
-	return len(setters) == 2 && setters["SetReadPreference"] == "readpref.Primary" && setters["SetReadConcern"] == "readconcern.Majority"
+	return maps.Equal(setters, r.options)
 }
 
 // generationCallers are the only callers of a trust store's Generation:
@@ -420,7 +433,7 @@ func TestTrustGenerationMajorityHandle(t *testing.T) {
 	if p == nil {
 		t.Fatal("no pkg/auth/mfa")
 	}
-	for _, v := range generationHandleViolations(p) {
+	for _, v := range generationHandle.violations(p) {
 		t.Error(v)
 	}
 	for _, pkg := range m.Packages {
@@ -451,7 +464,7 @@ func (s *MongoTrustStore) Generation(ctx context.Context) error {
 	}
 	return nil
 }
-`, "MongoTrustStore.Generation reads records, not the majority handle"},
+`, "MongoTrustStore.Generation uses records, not the majority handle"},
 		"LocalHandle": {`
 func New(db *mongo.Database) *MongoTrustStore {
 	majority := options.Collection().SetReadPreference(readpref.Primary()).SetReadConcern(readconcern.Local())
@@ -465,7 +478,7 @@ func New(db *mongo.Database) *MongoTrustStore {
 }
 func (s *MongoTrustStore) Generation(ctx context.Context) error { return s.majority.FindOne(ctx, bson.M{}).Err() }
 func (s *MongoTrustStore) Get(ctx context.Context) error { return s.majority.FindOne(ctx, bson.M{}).Err() }
-`, "Get reads the majority handle"},
+`, "Get uses the majority handle"},
 	}
 	for name, tc := range cases {
 		t.Run("SelfCheck/"+name, func(t *testing.T) {
@@ -473,7 +486,7 @@ func (s *MongoTrustStore) Get(ctx context.Context) error { return s.majority.Fin
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := strings.Join(generationHandleViolations(fixture), "\n")
+			got := strings.Join(generationHandle.violations(fixture), "\n")
 			if got != "fixture.go: "+tc.want {
 				t.Fatalf("census answered:\n%s\nwant fixture.go: %s", got, tc.want)
 			}

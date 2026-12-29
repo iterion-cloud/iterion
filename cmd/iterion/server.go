@@ -736,6 +736,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		}, logger)
 	}
 
+	authStack.authSvc.SetEvidenceWatermarkFailure(mreg.IdPEvidenceWatermarkFailuresTotal.Inc)
 	// A trust observer's write is audited in its own transaction; set before
 	// any connector or the boot can observe.
 	authStack.authSvc.SetTrustAudit(server.TrustAuditWriter(stores.audit, logger.Warn))

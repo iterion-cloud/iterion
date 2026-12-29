@@ -58,7 +58,63 @@ func walkDecls(p *modtypes.Package, visit func(file, name string, n ast.Node, wr
 
 // trustMapBuilders build a fresh trust or hint map and alone may write
 // into one (I-T11, R4-F3): the replay's overlay and pkg/auth's builder.
-var trustMapBuilders = []string{"mfa.Account.withIdPTrust", "auth.accountPlan.linkTrust"}
+var trustMapBuilders = []string{"mfa.Account.withIdPTrust", "auth.accountPlan.linkTrust", "mfa.linkEvidenceOf"}
+
+// genericMapReaders only read the map they are given. Any other generic
+// function may write into it through a type parameter, where its body
+// names no trust or hint map.
+var genericMapReaders = []string{"maps.All", "maps.Clone", "maps.Equal", "maps.EqualFunc", "maps.Keys", "maps.Values"}
+
+// genericCallee is the generic function a call names, its type arguments
+// written or inferred, or the method it names on a generic type, or nil.
+func genericCallee(info *types.Info, call *ast.CallExpr) *types.Func {
+	fun := ast.Unparen(call.Fun)
+	switch x := fun.(type) {
+	case *ast.IndexExpr:
+		fun = x.X
+	case *ast.IndexListExpr:
+		fun = x.X
+	}
+	f := callee(info, fun)
+	if f == nil {
+		return nil
+	}
+	f = f.Origin()
+	if sig := f.Signature(); sig.TypeParams().Len()+sig.RecvTypeParams().Len() == 0 {
+		return nil
+	}
+	return f
+}
+
+// handedMap reports whether a call receives a trust or hint map, as an
+// argument, through a pointer to it, or as a method's receiver.
+func handedMap(info *types.Info, call *ast.CallExpr, elems ...string) bool {
+	operands := slices.Clone(call.Args)
+	if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+		if s := info.Selections[sel]; s != nil && s.Kind() == types.MethodVal {
+			operands = append(operands, sel.X)
+		}
+	}
+	return slices.ContainsFunc(operands, func(e ast.Expr) bool {
+		t := types.Unalias(info.TypeOf(e)).Underlying()
+		if p, ok := t.(*types.Pointer); ok {
+			t = types.Unalias(p.Elem()).Underlying()
+		}
+		m, ok := t.(*types.Map)
+		return ok && slices.Contains(elems, typeName(m.Elem()))
+	})
+}
+
+// calledValue reports whether a call goes through a function value: no
+// declared function, builtin or conversion names what it runs, which may be
+// an instantiated generic function.
+func calledValue(info *types.Info, call *ast.CallExpr) bool {
+	fun := ast.Unparen(call.Fun)
+	if tv := info.Types[fun]; tv.IsType() || tv.IsBuiltin() {
+		return false
+	}
+	return callee(info, fun) == nil && genericCallee(info, call) == nil
+}
 
 func trustMapViolations(p *modtypes.Package) []string {
 	trust, hint := mfaPackage+".IdPTrust", mfaPackage+".LinkEvidence"
@@ -86,13 +142,19 @@ func trustMapViolations(p *modtypes.Package) []string {
 				base = ix.X
 			}
 		case *ast.CallExpr:
-			id, ok := ast.Unparen(x.Fun).(*ast.Ident)
-			if !ok || len(x.Args) == 0 {
+			if slices.Contains(trustMapBuilders, name) || !handedMap(p.Info, x, trust, hint) {
 				return true
 			}
-			if b, ok := p.Info.Uses[id].(*types.Builtin); ok && (b.Name() == "delete" || b.Name() == "clear") &&
-				(mapOf(p.Info, x.Args[0], trust) || mapOf(p.Info, x.Args[0], hint)) && !slices.Contains(trustMapBuilders, name) {
-				report(b.Name() + "s from a trust map")
+			if id, ok := ast.Unparen(x.Fun).(*ast.Ident); ok {
+				if b, ok := p.Info.Uses[id].(*types.Builtin); ok && (b.Name() == "delete" || b.Name() == "clear") {
+					report(b.Name() + "s from a trust map")
+				}
+			}
+			if f := genericCallee(p.Info, x); f != nil && !slices.Contains(genericMapReaders, f.FullName()) {
+				report("hands a trust map to " + f.FullName())
+			}
+			if calledValue(p.Info, x) {
+				report("hands a trust map to a function value")
 			}
 		}
 		return true
@@ -113,7 +175,10 @@ func TestAccountTrustMapsCopyOnWrite(t *testing.T) {
 	}
 	t.Run("SelfCheck", func(t *testing.T) {
 		fixture, err := m.CheckSource(authPackage, "fixture.go", `package auth
-import "github.com/iterion-cloud/iterion/pkg/auth/mfa"
+import (
+	"maps"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+)
 func overlayInPlace(a mfa.Account, t mfa.IdPTrust) { a.IdPTrust["L"] = t }
 func dropHint(a mfa.Account) { delete(a.IdPEvidence, "L") }
 func clearTrust(f mfa.Facts) { clear(f.Account.IdPTrust) }
@@ -121,6 +186,23 @@ func alias(a mfa.Account) { m := a.IdPTrust; m["L"] = mfa.IdPTrust{} }
 func shared(t mfa.IdPTrust) { t.RequiredAMR[0][0] = "pwd" }
 func sharedSet(t mfa.IdPTrust) { t.RequiredAMR[0] = nil }
 func fresh(t mfa.IdPTrust) mfa.IdPTrust { t.RequiredAMR = nil; return t }
+func prune(a mfa.Account) { maps.DeleteFunc(a.IdPTrust, func(string, mfa.IdPTrust) bool { return true }) }
+func pruneHints(a mfa.Account) { maps.DeleteFunc(a.IdPEvidence, func(string, mfa.LinkEvidence) bool { return true }) }
+func merge(a, b mfa.Account) { maps.Copy(a.IdPTrust, b.IdPTrust) }
+func put[M ~map[string]V, V any](m M, v V) { m["L"] = v }
+func indirect(a mfa.Account, t mfa.IdPTrust) { put(a.IdPTrust, t) }
+func explicit(a mfa.Account, t mfa.IdPTrust) { put[map[string]mfa.IdPTrust](a.IdPTrust, t) }
+type bag[V any] map[string]V
+func (b bag[V]) put(k string, v V) { b[k] = v }
+func converted(a mfa.Account, t mfa.IdPTrust) { bag[mfa.IdPTrust](a.IdPTrust).put("L", t) }
+func assigned(a mfa.Account, t mfa.IdPTrust) { var b bag[mfa.IdPTrust] = a.IdPTrust; b.put("L", t) }
+type box[V any] struct{}
+func (box[V]) put(m map[string]V, v V) { m["L"] = v }
+func boxed(a mfa.Account, t mfa.IdPTrust) { box[mfa.IdPTrust]{}.put(a.IdPTrust, t) }
+func reset[M any](m *M) { var zero M; *m = zero }
+func pointed(a *mfa.Account) { reset(&a.IdPEvidence) }
+func value(a mfa.Account) { f := maps.DeleteFunc[map[string]mfa.IdPTrust]; f(a.IdPTrust, nil) }
+func read(a, b mfa.Account) int { return len(a.IdPTrust) + len(maps.Clone(b.IdPEvidence)) }
 `)
 		if err != nil {
 			t.Fatal(err)
@@ -133,6 +215,16 @@ func fresh(t mfa.IdPTrust) mfa.IdPTrust { t.RequiredAMR = nil; return t }
 			"fixture.go: auth.alias writes into a trust map",
 			"fixture.go: auth.shared writes into a trust's required_amr",
 			"fixture.go: auth.sharedSet writes into a trust's required_amr",
+			"fixture.go: auth.prune hands a trust map to maps.DeleteFunc",
+			"fixture.go: auth.pruneHints hands a trust map to maps.DeleteFunc",
+			"fixture.go: auth.merge hands a trust map to maps.Copy",
+			"fixture.go: auth.indirect hands a trust map to " + authPackage + ".put",
+			"fixture.go: auth.explicit hands a trust map to " + authPackage + ".put",
+			"fixture.go: auth.converted hands a trust map to (" + authPackage + ".bag[V]).put",
+			"fixture.go: auth.assigned hands a trust map to (" + authPackage + ".bag[V]).put",
+			"fixture.go: auth.boxed hands a trust map to (" + authPackage + ".box[V]).put",
+			"fixture.go: auth.pointed hands a trust map to " + authPackage + ".reset",
+			"fixture.go: auth.value hands a trust map to a function value",
 		}, "\n")
 		if got != want {
 			t.Fatalf("census answered:\n%s\nwant:\n%s", got, want)
@@ -143,10 +235,16 @@ func fresh(t mfa.IdPTrust) mfa.IdPTrust { t.RequiredAMR = nil; return t }
 // verifiedAtReaders may read an evidence's VerifiedAt: the watermark only
 // orders observations and is never a trust judgement (R5-F3).
 var verifiedAtReaders = []string{
-	"mfa.IdPEvidence.valid", // the minted shape
-	"mfa.evidenceAfter",     // the order of observations
-	"mfa.storedProof",       // a store round trip's normal form
-	"mfa.sameEvidence",      // a proof's identity, never its trust
+	"auth.Service.writeLinkEvidence",      // first sight and watermark
+	"auth.Service.recordCallbackEvidence", // watermark only
+	"mfa.linkEvidenceRowOf",               // first sight cannot follow the watermark
+	"mfa.linkEvidenceEqual",               // exact compare-and-set
+	"mfa.observeStep",                     // watermark advance
+	"mfa.MongoStore.ObserveLinkEvidence",  // watermark update
+	"mfa.IdPEvidence.valid",               // the minted shape
+	"mfa.evidenceAfter",                   // the order of observations
+	"mfa.storedProof",                     // a store round trip's normal form
+	"mfa.sameEvidence",                    // a proof's identity, never its trust
 }
 
 func verifiedAtViolations(p *modtypes.Package) []string {

@@ -66,7 +66,27 @@ func effectiveFamily(t IdPTrust) Family {
 // the flag stands, the evidence is usable, and an admitted set of the
 // provider's required_amr is among the asserted methods.
 func (p Policy) idpStands(t IdPTrust, ev IdPEvidence) bool {
-	return t.Flagged && p.idpUsable(t, ev) && MeetsRequiredAMR(effectiveFamily(t), t.RequiredAMR, ev.AMR)
+	return t.Flagged && p.idpUsable(t, ev) && amrAdmitted(t, ev)
+}
+
+// amrAdmitted reports evidence whose asserted methods meet the provider's
+// required_amr under its family.
+func amrAdmitted(t IdPTrust, ev IdPEvidence) bool {
+	return MeetsRequiredAMR(effectiveFamily(t), t.RequiredAMR, ev.AMR)
+}
+
+// EvidenceLoss is the cause of what an account loses when ev replaces its
+// link's evidence. Whoever answers at the provider chooses what to present
+// there, so an amr short of required_amr takes away only as a removal no
+// proof authorized does: what the link met keeps binding until the deadline
+// (ADR-191 §4). With an admitted amr the loss is the provider's own, a
+// signing key whose class the policy refuses: like any trust change, it gets
+// the grace.
+func EvidenceLoss(t IdPTrust, ev IdPEvidence) Loss {
+	if amrAdmitted(t, ev) {
+		return EligibilityLoss
+	}
+	return UnprovedRemoval
 }
 
 // multiFactor reports a link proof the evaluation counts as multi-factor

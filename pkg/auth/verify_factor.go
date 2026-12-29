@@ -167,7 +167,7 @@ func (s *Service) FinishLinkAnswer(ctx context.Context, pending oidc.LinkAnswer,
 		if err != nil || c.Provider != ext.Provider || c.Unusable {
 			return mfa.Proof{}, mfa.ErrExpiredChallenge
 		}
-		return verifiedLinkProof(c, ext, s.now())
+		return s.linkProof(c, a.IdPTrust[c.ID], ext, s.now())
 	})
 	if err != nil {
 		return LoginResult{}, err
@@ -357,6 +357,9 @@ func (s *Service) commitAnswer(tx context.Context, answer *signInAnswer, final *
 			return mfa.ErrBadCode
 		}
 		if err = s.commitProof(tx, u, a, p, d, final); err != nil {
+			return err
+		}
+		if err := s.recordLinkAnswers(tx, u.ID, req.Verified[1:]); err != nil {
 			return err
 		}
 		lc, err = s.signLogin(lc, SessionRoot{ID: b.Root, Generation: b.Generation}, d.Verdict, mfa.Open)

@@ -220,6 +220,19 @@ func (s *Service) linkAct(ctx context.Context, actor Identity, l identity.OIDCLi
 				if err = s.afterChange(tx, prior, cause); err != nil {
 					return err
 				}
+				if flow != nil && !unlink && flow.ext.Proof != nil {
+					c, current, err := s.primaryFacts(tx, live, identity.LinkCredentialID(l.Provider, l.ProviderUserID))
+					if err != nil {
+						return err
+					}
+					proof, err := s.linkProof(c, current.IdPTrust[c.ID], flow.ext, s.now())
+					if err != nil {
+						return err
+					}
+					if err = s.recordCallbackEvidence(tx, id, current, proof); err != nil {
+						return err
+					}
+				}
 				if err := s.reportRecovery(tx, live, a); err != nil {
 					return err
 				}

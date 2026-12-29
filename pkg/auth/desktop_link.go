@@ -33,7 +33,7 @@ func (s *Service) DeferLinkAnswer(ctx context.Context, pending oidc.LinkAnswer, 
 	if err != nil || credential.Provider != ext.Provider || credential.Unusable || credential.Version != choice.Version || credential.Method != mfa.KindLink {
 		return DesktopLogin{}, mfa.ErrExpiredChallenge
 	}
-	proof, err := verifiedLinkProof(credential, ext, s.now())
+	proof, err := s.linkProof(credential, account.IdPTrust[credential.ID], ext, s.now())
 	if err != nil {
 		return DesktopLogin{}, err
 	}

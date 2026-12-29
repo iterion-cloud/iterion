@@ -27,10 +27,16 @@ type MongoStore struct {
 	trustChanges                                 *mongo.Collection
 	factors, batches, challenges, enrollments    *mongo.Collection
 	devices, risk                                *mongo.Collection
+	linkEvidence                                 *mongo.Collection
+	// watermark is the link evidence collection's write-one handle: a
+	// watermark advance is a signal written and read on the primary, never
+	// waiting for a majority. ObserveLinkEvidence alone uses it.
+	watermark *mongo.Collection
 }
 
 var _ DeviceStore = (*MongoStore)(nil)
 var _ RiskStore = (*MongoStore)(nil)
+var _ EvidenceStore = (*MongoStore)(nil)
 
 var _ Store = (*MongoStore)(nil)
 
@@ -38,6 +44,7 @@ func NewMongoStore(db *mongo.Database) *MongoStore {
 	// Override any URI read preference. Transaction commits inherit the
 	// coordinator's majority write concern. Flow reservations also require it.
 	opts := options.Collection().SetReadPreference(readpref.Primary()).SetWriteConcern(writeconcern.Majority())
+	w1 := options.Collection().SetReadPreference(readpref.Primary()).SetWriteConcern(writeconcern.W1())
 	return &MongoStore{
 		policies: db.Collection(PoliciesCollection, opts), revisions: db.Collection(RevisionsCollection, opts),
 		timelines: db.Collection(TimelinesCollection, opts), policyFences: db.Collection(PolicyFencesCollection, opts),
@@ -48,6 +55,9 @@ func NewMongoStore(db *mongo.Database) *MongoStore {
 		enrollments:  db.Collection(EnrollmentsCollection, opts),
 		devices:      db.Collection(DevicesCollection, opts),
 		risk:         db.Collection(RiskMarksCollection, opts),
+
+		linkEvidence: db.Collection(LinkEvidenceCollection, opts),
+		watermark:    db.Collection(LinkEvidenceCollection, w1),
 	}
 }
 
@@ -75,6 +85,10 @@ func (m *MongoStore) EnsureSchema(ctx context.Context) error {
 		{m.batches, mongo.IndexModel{Keys: bson.D{{Key: "batch_id", Value: 1}}, Options: options.Index().SetUnique(true)}},
 		{m.devices, mongo.IndexModel{Keys: bson.D{{Key: "user_id", Value: 1}}}},
 		{m.devices, mongo.IndexModel{Keys: bson.D{{Key: "user_id", Value: 1}, {Key: "key_id", Value: 1}, {Key: "digest", Value: 1}}}},
+		// A link's hint row is read with its links, and the trust view
+		// lists a provider's seen methods by their first sight.
+		{m.linkEvidence, mongo.IndexModel{Keys: bson.D{{Key: "user_id", Value: 1}}}},
+		{m.linkEvidence, mongo.IndexModel{Keys: bson.D{{Key: "trust_key", Value: 1}, {Key: "first_seen", Value: 1}}}},
 	} {
 		if _, err := index.coll.Indexes().CreateOne(ctx, index.model); err != nil {
 			return fmt.Errorf("mfa: index %s: %w", index.coll.Name(), err)
@@ -302,10 +316,88 @@ func (m *MongoStore) DeleteByUser(ctx context.Context, userID string) error {
 		owner string
 	}{
 		{m.challenges, "binding.user_id"}, {m.enrollments, "binding.user_id"}, {m.factors, "user_id"}, {m.batches, "_id"}, {m.devices, "user_id"}, {m.risk, "_id"},
+		{m.linkEvidence, "user_id"},
 	} {
 		if _, err := target.coll.DeleteMany(ctx, bson.M{target.owner: userID}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// RecordLinkEvidence writes next in the caller's transaction, by an exact
+// compare-and-set on prior: a nil prior inserts.
+func (m *MongoStore) RecordLinkEvidence(ctx context.Context, user, credential string, prior *LinkEvidence, next LinkEvidence) error {
+	if err := inAct(ctx); err != nil {
+		return err
+	}
+	row, err := linkEvidenceRowOf(user, credential, next)
+	if err != nil {
+		return err
+	}
+	if prior == nil {
+		return insertRecord(ctx, m.linkEvidence, row, credentialtx.ErrConflict)
+	}
+	old, err := linkEvidenceRowOf(user, credential, *prior)
+	if err != nil {
+		return err
+	}
+	res, err := m.linkEvidence.ReplaceOne(ctx, linkEvidenceFilter(old), row)
+	if err != nil {
+		return err
+	}
+	if res.MatchedCount != 1 {
+		return credentialtx.ErrConflict
+	}
+	return nil
+}
+
+// linkEvidenceFilter names prior's row exactly, the evidence document
+// included: a row that moved in any field no longer matches. A pod that
+// cannot read a field back matches no row carrying it: a new field is omitted
+// while empty, and written only once every pod reads it.
+func linkEvidenceFilter(prior linkEvidenceRow) bson.M {
+	return bson.M{"_id": prior.ID, "user_id": prior.UserID, "trust_key": prior.TrustKey, "version": prior.Version,
+		"evidence": prior.Evidence, "first_seen": prior.FirstSeen}
+}
+
+// ObserveLinkEvidence advances prior's watermark alone: one update, no
+// upsert, through the write-one handle, answered false when the row is no
+// longer prior.
+func (m *MongoStore) ObserveLinkEvidence(ctx context.Context, user, credential string, prior, next LinkEvidence) (bool, error) {
+	if credentialtx.InTransaction(ctx) {
+		return false, ErrObserveInTransaction
+	}
+	if err := observeStep(prior, next); err != nil {
+		return false, err
+	}
+	old, err := linkEvidenceRowOf(user, credential, prior)
+	if err != nil {
+		return false, err
+	}
+	if _, err := linkEvidenceRowOf(user, credential, next); err != nil {
+		return false, err
+	}
+	res, err := m.watermark.UpdateOne(ctx, linkEvidenceFilter(old), bson.M{"$set": bson.M{"evidence.verified_at": next.Evidence.VerifiedAt}})
+	if err != nil {
+		return false, err
+	}
+	return res.MatchedCount == 1, nil
+}
+
+func (m *MongoStore) LinkEvidence(ctx context.Context, user string) (map[string]LinkEvidence, error) {
+	cur, err := m.linkEvidence.Find(ctx, bson.M{"user_id": user})
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close(ctx)
+	var rows []linkEvidenceRow
+	if err := cur.All(ctx, &rows); err != nil {
+		return nil, err
+	}
+	stored := make(map[string]linkEvidenceRow, len(rows))
+	for _, r := range rows {
+		stored[r.ID] = r
+	}
+	return linkEvidenceOf(stored, user), nil
 }

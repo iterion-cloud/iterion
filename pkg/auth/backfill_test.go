@@ -45,7 +45,7 @@ func newRecordsFixture(t *testing.T, ids ...string) *recordFixture {
 	f.slug = (orgsso.OrgSSOProvider{ID: "p"}).OIDCSlug()
 	f.anchor = mfa.ProviderAnchor("X", f.slug)
 	f.history = &MemoryEvidence{Catalog: []ProviderFact{{ID: "p", TeamID: "T", Kind: orgsso.KindOIDC, DefaultRole: identity.RoleAdmin}}}
-	f.b = Backfill{Evidence: f.history, Sessions: f.sessions, Now: func() time.Time { return f.now }}
+	f.b = Backfill{Evidence: f.history, Sessions: f.sessions, Hints: mfa.NewMemoryStore().LinkEvidence, Now: func() time.Time { return f.now }}
 	for _, id := range ids {
 		_, err := f.store.CreateUser(t.Context(), identity.User{ID: id, Email: id + "@example.org", CreatedAt: f.now.Add(-time.Hour), Status: identity.UserStatusActive})
 		checkRecord(t, err)

@@ -79,7 +79,8 @@ type Registry struct {
 	// IdPTrustObservationFailuresTotal counts the provider trust fences and
 	// observations an OIDC connector could not complete, by step
 	// (fence|observe); the connector refetches at its next use.
-	IdPTrustObservationFailuresTotal *prometheus.CounterVec
+	IdPTrustObservationFailuresTotal  *prometheus.CounterVec
+	IdPEvidenceWatermarkFailuresTotal prometheus.Counter
 	// AuthTrustVoidWriteFailuresTotal counts the failed attempts of the
 	// boot's comparison of a deployment connector with its trust record, by
 	// outcome (ensure_off|fence|observe); each is retried.
@@ -492,6 +493,9 @@ func New() *Registry {
 		Name: "iterion_password_hash_unsealed_after_arming_total",
 		Help: "Unsealed password hashes read once password hash sealing is armed; each is sealed at its account's next sign-in.",
 	})
+	r.IdPEvidenceWatermarkFailuresTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "iterion_idp_evidence_watermark_failures_total", Help: "Link evidence watermark advances with an unknown write outcome.",
+	})
 	r.IdPTrustObservationFailuresTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "iterion_idp_trust_observation_failures_total",
 		Help: "Provider trust fences and observations an OIDC connector could not complete, by step (fence|observe).",
@@ -614,7 +618,7 @@ func New() *Registry {
 		r.RunnerAdmissionRejected, r.RolloutEpochRegression,
 		r.WebhookDeliveriesTotal, r.WebhookThrottledTotal,
 		r.AuthLoginsTotal, r.AuthPasswordResetsTotal, r.PasswordHashUnsealedAfterArming, r.AccessRemovalsNotDurableTotal,
-		r.IdPTrustObservationFailuresTotal, r.AuthTrustVoidWriteFailuresTotal,
+		r.IdPTrustObservationFailuresTotal, r.AuthTrustVoidWriteFailuresTotal, r.IdPEvidenceWatermarkFailuresTotal,
 		r.LaunchDeniedTotal, r.LaunchGateFailOpenTotal, r.RateLimitFailOpenTotal, r.RateLimitDeniedTotal,
 		r.RunsOrphanRecovered, r.OrphanSweepErrors, r.DLQDepth, r.DLQDepthByPool,
 		r.BotOverrideShadowsNewer, r.BotShadowCheckUnavailable, r.BotOverrideUnorderableVersion,

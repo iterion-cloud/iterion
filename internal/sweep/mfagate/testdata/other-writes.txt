@@ -439,3 +439,6 @@ writer pkg/auth/mfa.MemoryStore.CommitTrustChange via ctx pkg/auth/mfa.MemorySto
 writer pkg/auth/mfa.MongoStore.CommitTrustChange via ctx pkg/auth/mfa.MongoStore.FencePolicy 1
 writer pkg/auth/mfa.stageTrustWrite via ctx pkg/auth/mfa.TrustLog.CommitTrustChange 1
 writer pkg/migrate/steps/mfaidptrust.Step.Apply via ctx pkg/auth/mfa.MongoTrustStore.EnsureOff 1
+
+# Link evidence replacement serializes on the user without advancing its version.
+writer pkg/auth.Service.writeLinkEvidence via tx pkg/identity.Store.WriteCredential 1
