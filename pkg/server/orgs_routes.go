@@ -56,7 +56,9 @@ func (s *Server) handleGetOrg(w http.ResponseWriter, r *http.Request) {
 		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
 		return
 	}
-	writeJSON(w, toOrgView(o))
+	v := toOrgView(o)
+	v.DisplayName = personalSpaceTitle(o, s.personalSpaceOwners(r.Context(), []identity.Org{o}), id.UserID)
+	writeJSON(w, v)
 }
 
 // orgSettingsView is the org-admin-managed slice of Org settings — the

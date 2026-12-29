@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +86,7 @@ func (f *emailChangeFixture) meEmail(t *testing.T, bearer string) string {
 // line and the notice to the address left.
 func TestTheOwnerChangesTheAccountEmail(t *testing.T) {
 	f := newEmailChangeFixture(t, &recordingMailer{})
+	deriveSpaceFromAddress(t, f.s.authStore(), f.user.User.ID)
 	code, _, body := f.call(t, http.MethodPost, "/api/me/email", f.user.AccessToken,
 		`{"new_email":"Moved@Example.com","current_password":"`+fixturePassword+`"}`)
 	if code != http.StatusAccepted || !strings.Contains(body, `"pending_email":"moved@example.com"`) {
@@ -121,13 +123,50 @@ func TestTheOwnerChangesTheAccountEmail(t *testing.T) {
 	if len(rows) != 1 || rows[0].TargetID != f.user.User.ID || rows[0].Meta["previous_email"] != fixtureEmail || rows[0].Meta["email"] != "moved@example.com" {
 		t.Fatalf("audit rows = %+v", rows)
 	}
-	assertPersonalSpaceFollowed(t, rows[0].Meta, "movedexamplecom")
+	assertPersonalSpaceFollowed(t, rows[0].Meta)
+}
+
+// deriveSpaceFromAddress gives the fixture account's personal organization and
+// team the slug and the name a registration derived from its address when slugs
+// were derived.
+func deriveSpaceFromAddress(t *testing.T, st identity.Store, userID string) {
+	t.Helper()
+	ctx := context.Background()
+	name, slug := fixtureEmail, identity.SlugifyTeamName(fixtureEmail)
+	orgs, err := st.ListOrgs(ctx, identity.Page{Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	teams, err := st.ListTeams(ctx, identity.Page{Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeded := 0
+	for _, o := range orgs {
+		if o.Personal && o.CreatedBy == userID {
+			if _, err := st.PatchOrg(ctx, o.ID, identity.OrgPatch{Name: &name, Slug: &slug}); err != nil {
+				t.Fatal(err)
+			}
+			seeded++
+		}
+	}
+	for _, tm := range teams {
+		if tm.Personal && tm.CreatedBy == userID {
+			if _, err := st.PatchTeam(ctx, tm.ID, identity.TeamPatch{Name: &name, Slug: &slug}); err != nil {
+				t.Fatal(err)
+			}
+			seeded++
+		}
+	}
+	if seeded != 2 {
+		t.Fatalf("%d personal rows of %s, want its organization and its team", seeded, userID)
+	}
 }
 
 // assertPersonalSpaceFollowed checks a user.email_changed audit line names
-// the personal organization and team that moved with the address (both
-// registered from it, so both derived), each to slug, and no failure.
-func assertPersonalSpaceFollowed(t *testing.T, meta map[string]any, slug string) {
+// the personal organization and team that dropped the address they were derived
+// from, and no failure.
+func assertPersonalSpaceFollowed(t *testing.T, meta map[string]any) {
 	t.Helper()
 	var lines []string
 	switch v := meta["personal_space_renamed"].(type) {
@@ -138,8 +177,9 @@ func assertPersonalSpaceFollowed(t *testing.T, meta map[string]any, slug string)
 			lines = append(lines, fmt.Sprint(l))
 		}
 	}
-	if len(lines) != 2 || !strings.Contains(lines[0], "-> "+slug) || !strings.Contains(lines[1], "-> "+slug) {
-		t.Fatalf("personal_space_renamed = %#v; want the org and the team moved to %s", meta["personal_space_renamed"], slug)
+	drawn := regexp.MustCompile(`: slug [a-z0-9]+ -> personal-[0-9a-f]{12}, name$`)
+	if len(lines) != 2 || !drawn.MatchString(lines[0]) || !drawn.MatchString(lines[1]) {
+		t.Fatalf("personal_space_renamed = %#v; want the org and the team moved to a drawn slug", meta["personal_space_renamed"])
 	}
 	if e, ok := meta["personal_space_error"]; ok {
 		t.Fatalf("personal_space_error = %v", e)
@@ -211,6 +251,7 @@ func (*disabledServerMailer) Enabled() bool { return false }
 // leaves the rest of the same edit unwritten.
 func TestASuperAdminChangesAnEmailInOneWrite(t *testing.T) {
 	f := newEmailChangeFixture(t, &recordingMailer{})
+	deriveSpaceFromAddress(t, f.s.authStore(), f.user.User.ID)
 	admin := f.superAdmin(t)
 	path := "/api/admin/users/" + f.user.User.ID
 
@@ -235,7 +276,7 @@ func TestASuperAdminChangesAnEmailInOneWrite(t *testing.T) {
 	if len(rows) != 1 || rows[0].ActorID != admin.User.ID || rows[0].Meta["by"] != "admin" {
 		t.Fatalf("audit rows = %+v", rows)
 	}
-	assertPersonalSpaceFollowed(t, rows[0].Meta, "fixedexamplecom")
+	assertPersonalSpaceFollowed(t, rows[0].Meta)
 	if _, err := f.svc.Login(context.Background(), "fixed@example.com", fixturePassword, "ua", "ip"); err != nil {
 		t.Fatalf("sign-in with the address the admin set: %v", err)
 	}

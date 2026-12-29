@@ -8,22 +8,26 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
-// personalSlugAttempts is how many slugs a personal space's creation tries
-// for one address: the address's slug, then its -2 … -N variants
-// (createPersonalOrg, createPersonalSpaceIn).
+// personalSlugAttempts is how many slugs a personal space's creation, or its
+// rename, draws before it gives up (createPersonalOrg, createPersonalSpaceIn).
 const personalSlugAttempts = 10
 
-// FollowAddressInPersonalSpace rewrites the slug and the name of the
-// personal organization and team account userID created, where they are
-// still ones derived from an address the account held — the address it left
-// (from), or any older one its history keeps (identity.User.EmailHistory):
-// the slug from the slugified address (or a -N variant a collision chose),
-// the name from the address itself (an account with no name). They become
-// what the address it moved to (to) derives, so no address it left stays on
-// what the account and the platform's administrators read — a rename that
-// failed at one change is made at the next. A slug or a name that is not
-// derived from one of its addresses was chosen by someone and stays, and a
-// personal space of another account this one is a member of is not touched.
+// derivedSlugVariants is how many slugs a creation tried for one address when
+// slugs were derived from it: the address's slug, then its -2 … -N variants.
+const derivedSlugVariants = 10
+
+// FollowAddressInPersonalSpace takes the address an account left off its
+// personal organization and team: the ones account userID created, where the
+// slug or the name still is one derived from an address the account held — the
+// address it left (from), or any older one its history keeps
+// (identity.User.EmailHistory). The slug (the slugified address, or a -N
+// variant a collision chose) becomes a drawn one that carries no address; the
+// name (the bare address, given to an account with no display name) becomes the
+// label. So no address it left stays on what the account and the
+// platform's administrators read — a rename that failed at one change is made
+// at the next. A slug or a name that is not derived from one of its addresses
+// stays, and a personal space of another account this one is a member of is
+// not touched.
 //
 // It runs after the address change is committed, detached from the request
 // so a client that hangs up does not stop it halfway. A failure does not undo
@@ -63,7 +67,7 @@ func (s *Service) FollowAddressInPersonalSpace(ctx context.Context, userID, from
 		if !o.Personal || o.CreatedBy != userID {
 			continue
 		}
-		line, err := renameDerived(o.ID, o.Slug, o.Name, held, to, "org", func(p identity.OrgPatch) error {
+		line, err := renameDerived(o.ID, o.Slug, o.Name, held, func(p identity.OrgPatch) error {
 			_, err := s.store.PatchOrg(rctx, o.ID, p)
 			return err
 		}, identity.ErrOrgSlugAlreadyTaken, func(name, slug *string) identity.OrgPatch {
@@ -92,7 +96,7 @@ func (s *Service) FollowAddressInPersonalSpace(ctx context.Context, userID, from
 		if !t.Personal || t.CreatedBy != userID {
 			continue
 		}
-		line, err := renameDerived(t.ID, t.Slug, t.Name, held, to, "team", func(p identity.TeamPatch) error {
+		line, err := renameDerived(t.ID, t.Slug, t.Name, held, func(p identity.TeamPatch) error {
 			_, err := s.store.PatchTeam(rctx, t.ID, p)
 			return err
 		}, identity.ErrSlugAlreadyTaken, func(name, slug *string) identity.TeamPatch {
@@ -113,16 +117,16 @@ func (s *Service) FollowAddressInPersonalSpace(ctx context.Context, userID, from
 }
 
 // renameDerived moves one personal organization or team (id, its current
-// slug and name) to the address to, for whichever of the two fields is still
-// one an address in held (the addresses the account left) derived, trying
-// the slug to derives and its -N variants while another holds it. It answers
-// a line naming what moved, empty when nothing was derived from them.
-func renameDerived[P any](id, slug, name string, held []string, to, fallback string, patch func(P) error, taken error, build func(name, slug *string) P) (string, error) {
+// slug and name) off the addresses in held (the ones the account left), for
+// whichever of the two fields is derived from one: the name to the label, the
+// slug to a drawn one, drawn again while another holds it. It answers a line naming what moved, empty when nothing was derived
+// from them.
+func renameDerived[P any](id, slug, name string, held []string, patch func(P) error, taken error, build func(name, slug *string) P) (string, error) {
 	var newName *string
 	slugMoves := false
 	for _, addr := range held {
 		if name == addr && newName == nil {
-			n := to
+			n := identity.PersonalSpaceLabel
 			newName = &n
 		}
 		slugMoves = slugMoves || slugDerivedFrom(slug, addr)
@@ -136,25 +140,8 @@ func renameDerived[P any](id, slug, name string, held []string, to, fallback str
 		}
 		return fmt.Sprintf("%s: name", id), nil
 	}
-	base := identity.SlugifyTeamName(to)
-	if base == "" {
-		base = fallback
-	}
 	for attempt := 0; attempt < personalSlugAttempts; attempt++ {
-		next := base
-		if attempt > 0 {
-			next = fmt.Sprintf("%s-%d", base, attempt+1)
-		}
-		if next == slug {
-			// The address it moved to derives the slug it already has.
-			if newName == nil {
-				return "", nil
-			}
-			if err := patch(build(newName, nil)); err != nil {
-				return "", err
-			}
-			return fmt.Sprintf("%s: name", id), nil
-		}
+		next := identity.NewPersonalSpaceSlug()
 		err := patch(build(newName, &next))
 		if errors.Is(err, taken) {
 			continue
@@ -168,12 +155,12 @@ func renameDerived[P any](id, slug, name string, held []string, to, fallback str
 		}
 		return moved, nil
 	}
-	return "", fmt.Errorf("no free slug among %s and its %d variants", base, personalSlugAttempts-1)
+	return "", fmt.Errorf("no free slug among %d drawn", personalSlugAttempts)
 }
 
-// slugDerivedFrom reports whether slug is one a personal space's creation
-// derives from addr: the slugified address, or that slug with the -N suffix a
-// collision appended. An address that slugifies to nothing derived the
+// slugDerivedFrom reports whether slug is one a personal space was given from
+// addr, before slugs were drawn: the slugified address, or that slug with the
+// -N suffix a collision appended. An address that slugifies to nothing gave a
 // fallback slug, which carries none of it: false.
 func slugDerivedFrom(slug, addr string) bool {
 	base := identity.SlugifyTeamName(addr)
@@ -183,7 +170,7 @@ func slugDerivedFrom(slug, addr string) bool {
 	if slug == base {
 		return true
 	}
-	for n := 2; n <= personalSlugAttempts; n++ {
+	for n := 2; n <= derivedSlugVariants; n++ {
 		if slug == fmt.Sprintf("%s-%d", base, n) {
 			return true
 		}

@@ -117,19 +117,14 @@ func (s *Server) handleListTeams(w http.ResponseWriter, r *http.Request) {
 		s.identityFailure(w, r, fmt.Errorf("list teams: %w", err))
 		return
 	}
+	owners := s.personalTeamOwners(r.Context(), teamsByID)
 	views := make([]MembershipView, 0, len(memberships))
 	for _, m := range memberships {
 		t, ok := teamsByID[m.TeamID]
 		if !ok {
 			continue
 		}
-		views = append(views, MembershipView{
-			TeamID:   t.ID,
-			TeamName: t.Name,
-			TeamSlug: t.Slug,
-			Role:     string(m.Role),
-			Personal: t.Personal,
-		})
+		views = append(views, membershipView(t, m.Role, owners, id.UserID))
 	}
 	writeJSON(w, struct {
 		Teams []MembershipView `json:"teams"`

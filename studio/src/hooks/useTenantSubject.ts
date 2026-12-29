@@ -14,6 +14,7 @@
 // fall back to the server when the subject is not in it. The server stays
 // the authority on who may look: the fallback simply asks.
 
+import { orgLabel } from "@/lib/personalSpace";
 import { useQuery } from "@tanstack/react-query";
 
 import type { OrgTreeView, MembershipView } from "@/api/auth";
@@ -133,7 +134,7 @@ function classify(err: unknown): Pick<SubjectResult<never>, "denied" | "notFound
 function fromOrgView(o: OrgView): OrgSubject {
   return {
     orgID: o.id,
-    name: o.name,
+    name: orgLabel(o),
     slug: o.slug,
     role: null,
     personal: o.personal ?? false,

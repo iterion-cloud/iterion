@@ -18,6 +18,21 @@ import (
 
 func newOrgTestServer(t *testing.T) *Server {
 	t.Helper()
+	mem := identity.NewMemoryStore()
+	// The super-admin behind superAdminCtx(): a claim is re-read from the
+	// account at the identity (accessTokenStanding), so the row exists.
+	if _, err := mem.CreateUser(context.Background(), identity.User{
+		ID: "admin", Email: "admin@fixture", Status: identity.UserStatusActive, IsSuperAdmin: true,
+	}); err != nil {
+		t.Fatalf("seed the fixture super-admin: %v", err)
+	}
+	return orgTestServerOver(t, mem)
+}
+
+// orgTestServerOver is newOrgTestServer over a store the test brings, which
+// may be one that fails some of its reads.
+func orgTestServerOver(t *testing.T, st identity.Store) *Server {
+	t.Helper()
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		t.Fatalf("rand: %v", err)
@@ -26,9 +41,8 @@ func newOrgTestServer(t *testing.T) *Server {
 	if err != nil {
 		t.Fatalf("signer: %v", err)
 	}
-	mem := identity.NewMemoryStore()
 	svc, err := auth.NewService(auth.Config{
-		Store:      mem,
+		Store:      st,
 		Sessions:   auth.NewMemorySessionStore(),
 		Signer:     signer,
 		SignupMode: auth.SignupOpen,
@@ -36,13 +50,6 @@ func newOrgTestServer(t *testing.T) *Server {
 	})
 	if err != nil {
 		t.Fatalf("auth service: %v", err)
-	}
-	// The super-admin behind superAdminCtx(): a claim is re-read from the
-	// account at the identity (accessTokenStanding), so the row exists.
-	if _, err := mem.CreateUser(context.Background(), identity.User{
-		ID: "admin", Email: "admin@fixture", Status: identity.UserStatusActive, IsSuperAdmin: true,
-	}); err != nil {
-		t.Fatalf("seed the fixture super-admin: %v", err)
 	}
 	s := New(Config{}, iterlog.New(iterlog.LevelError, nil))
 	t.Cleanup(s.hub.Stop)

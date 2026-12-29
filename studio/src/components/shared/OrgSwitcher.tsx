@@ -4,6 +4,7 @@ import { useLocation } from "wouter";
 
 import { hasOrgRole, useAuth } from "@/auth/AuthContext";
 import { Popover, PopoverClose } from "@/components/ui/Popover";
+import { personalSpaceAudience } from "@/lib/personalSpace";
 import { adminPath } from "@/views/admin/adminRoutes";
 
 // Dedicated organization switcher, pinned at the top of the sidebar
@@ -56,19 +57,30 @@ export default function OrgSwitcher({ collapsed = false }: { collapsed?: boolean
   // No org context (restricted/no-org user) → nothing to switch.
   if (isLocal || orgs.length === 0) return null;
 
-  const orgLabel = activeOrg?.unavailable ? "Organization unavailable" : activeOrg?.org_name ?? "Select organization";
+  const orgLabel = activeOrg?.unavailable
+    ? "Organization unavailable"
+    : activeOrg
+      ? activeOrg.org_name
+      : "Select organization";
+  const inPersonalSpace = !!activeOrg?.personal && !activeOrg.unavailable;
+  const sharedOrgs = orgs.filter((o) => !o.personal);
+  const personalSpaces = orgs.filter((o) => o.personal);
   // Every resource is team-scoped, so the active team is context the
   // operator should always be able to see — even in the common
   // single-team org where no switching is possible.
+  // The one team of a personal space is the space itself: not a level to show.
+  const activeTeam = teams.find((t) => t.team_id === activeTeamID);
   const activeTeamName =
-    teams.find((t) => t.team_id === activeTeamID)?.team_name ?? null;
+    activeTeam && !(inPersonalSpace && activeTeam.personal) ? activeTeam.team_name : null;
   const canManageActiveOrg = !!user?.is_super_admin || hasOrgRole(activeOrgRole, "admin");
   const isSuper = user?.is_super_admin ?? false;
   const initials = orgInitials(orgLabel, user?.email?.[0]?.toUpperCase() ?? "?");
+  // The visible caption, for the readers the explicit aria-label replaces it for.
+  const audience = inPersonalSpace ? ` (${personalSpaceAudience(activeOrg)})` : "";
   const orgTitle = treeStale ? `Organization: ${orgLabel} — ${STALE_TREE_HINT}` : `Organization: ${orgLabel}`;
   const orgAriaLabel = treeStale
-    ? `Switch organization — current: ${orgLabel}. ${STALE_TREE_HINT}`
-    : `Switch organization — current: ${orgLabel}`;
+    ? `Switch organization — current: ${orgLabel}${audience}. ${STALE_TREE_HINT}`
+    : `Switch organization — current: ${orgLabel}${audience}`;
 
   const closeAfter = (fn: () => void) => () => {
     fn();
@@ -108,7 +120,9 @@ export default function OrgSwitcher({ collapsed = false }: { collapsed?: boolean
               {initials}
             </span>
             <span className="min-w-0 flex-1 leading-tight">
-              <span className="block text-caption text-fg-muted">Organization</span>
+              <span className="block text-caption text-fg-muted">
+                {inPersonalSpace ? personalSpaceAudience(activeOrg) : "Organization"}
+              </span>
               <span className="block truncate text-xs font-medium text-fg-default">
                 {orgLabel}
               </span>
@@ -128,10 +142,12 @@ export default function OrgSwitcher({ collapsed = false }: { collapsed?: boolean
         )
       }
     >
-      <div className="px-2 py-1 text-xs uppercase tracking-wider text-fg-muted">
-        Organizations
-      </div>
-      {orgs.map((o) => (
+      {sharedOrgs.length > 0 && (
+        <div className="px-2 py-1 text-xs uppercase tracking-wider text-fg-muted">
+          Organizations
+        </div>
+      )}
+      {sharedOrgs.map((o) => (
         <PopoverClose asChild key={o.org_id}>
           <button
             disabled={o.unavailable}
@@ -143,8 +159,23 @@ export default function OrgSwitcher({ collapsed = false }: { collapsed?: boolean
             <span className="block font-medium">{o.unavailable ? `Organization ${o.org_id} unavailable` : o.org_name}</span>
             <span className="block text-xs text-fg-muted">
               {o.unavailable ? "Could not read this organization" : o.org_role || "member"}
-              {o.personal && " · personal"}
             </span>
+          </button>
+        </PopoverClose>
+      ))}
+      {sharedOrgs.length > 0 && personalSpaces.length > 0 && (
+        <div className="my-1 border-t border-border-subtle" />
+      )}
+      {personalSpaces.map((o) => (
+        <PopoverClose asChild key={o.org_id}>
+          <button
+            onClick={closeAfter(() => void selectOrg(o.org_id))}
+            className={`w-full text-left px-2 py-1.5 rounded hover:bg-surface-2 ${
+              o.org_id === activeOrgID ? "bg-surface-2" : ""
+            }`}
+          >
+            <span className="block font-medium">{o.org_name}</span>
+            <span className="block text-xs text-fg-muted">{personalSpaceAudience(o)}</span>
           </button>
         </PopoverClose>
       ))}
@@ -169,7 +200,6 @@ export default function OrgSwitcher({ collapsed = false }: { collapsed?: boolean
                 <span className="block font-medium">{t.team_name}</span>
                 <span className="block text-xs text-fg-muted">
                   {t.role}
-                  {t.personal && " · personal"}
                 </span>
               </button>
             </PopoverClose>
@@ -208,7 +238,11 @@ export default function OrgSwitcher({ collapsed = false }: { collapsed?: boolean
             onClick={closeAfter(() => navigate(`/orgs/${activeOrgID}`))}
             className="w-full text-left px-2 py-1.5 rounded hover:bg-surface-2"
           >
-            {canManageActiveOrg ? "Organization settings" : "Organization"}
+            {inPersonalSpace
+              ? "Personal space settings"
+              : canManageActiveOrg
+                ? "Organization settings"
+                : "Organization"}
           </button>
         </PopoverClose>
       )}
