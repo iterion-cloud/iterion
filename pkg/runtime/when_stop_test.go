@@ -2,10 +2,13 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,7 +17,10 @@ import (
 
 	"github.com/iterion-cloud/iterion/internal/enginefixture"
 	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -150,7 +156,7 @@ workflow w:
 // choose b; read as a false `when` it handed the crossing to the
 // unconditional fallback and checkpointed the stop there, so the resume ran
 // the fallback. The stop is the stop: recorded at a, the fallback never runs,
-// and the resume goes on from a — re-executing it, then choosing b.
+// and the resume goes on from a — choosing b without re-executing a.
 func TestWhenStopOnTheLaunchPathIsTheStop(t *testing.T) {
 	for _, stop := range runStops {
 		t.Run(stop.name, func(t *testing.T) {
@@ -172,8 +178,8 @@ func TestWhenStopOnTheLaunchPathIsTheStop(t *testing.T) {
 			if loadErr != nil {
 				t.Fatal(loadErr)
 			}
-			if r.Status != store.RunStatusFinished || runs.of("fallback") != 0 || runs.of("b") != 1 || runs.of("a") != 2 {
-				t.Fatalf("resume: status=%s a=%d b=%d fallback=%d; want finished through a again, then b, never the fallback",
+			if r.Status != store.RunStatusFinished || runs.of("fallback") != 0 || runs.of("b") != 1 || runs.of("a") != 1 {
+				t.Fatalf("resume: status=%s a=%d b=%d fallback=%d; want finished through a once, then b, never the fallback",
 					r.Status, runs.of("a"), runs.of("b"), runs.of("fallback"))
 			}
 		})
@@ -242,8 +248,8 @@ func TestWhenStopInABranchIsTheStop(t *testing.T) {
 			if loadErr != nil {
 				t.Fatal(loadErr)
 			}
-			if r.Status != store.RunStatusFinished || runs.of("xfb") != 0 || runs.of("xb") != 1 || runs.of("x") != 2 {
-				t.Fatalf("resume: status=%s x=%d xb=%d xfb=%d; want finished through x again, then xb, never xfb",
+			if r.Status != store.RunStatusFinished || runs.of("xfb") != 0 || runs.of("xb") != 1 || runs.of("x") != 1 {
+				t.Fatalf("resume: status=%s x=%d xb=%d xfb=%d; want finished through x once, then xb, never xfb",
 					r.Status, runs.of("x"), runs.of("xb"), runs.of("xfb"))
 			}
 		})
@@ -280,8 +286,7 @@ func TestWhenStopAtALoopBackEdgeIsTheStop(t *testing.T) {
 			x := newStubExecutor()
 			x.on("a", func(map[string]any) (map[string]any, error) {
 				runs.add("a")
-				// Two passes ask for another: the stopped one and the one the
-				// resume re-executes; the loop then leaves by its exit.
+				// The stopped pass and the next pass each request a crossing.
 				return map[string]any{"again": runs.of("a") <= 2}, nil
 			})
 			x.on("exit", func(map[string]any) (map[string]any, error) { runs.add("exit"); return map[string]any{}, nil })
@@ -303,7 +308,7 @@ func TestWhenStopAtALoopBackEdgeIsTheStop(t *testing.T) {
 				t.Fatal(loadErr)
 			}
 			if r.Status != store.RunStatusFinished || runs.of("a") != 3 || runs.of("exit") != 1 {
-				t.Fatalf("resume: status=%s a=%d exit=%d; want a re-executed, one crossing, then exit", r.Status, runs.of("a"), runs.of("exit"))
+				t.Fatalf("resume: status=%s a=%d exit=%d; want two crossings, then exit", r.Status, runs.of("a"), runs.of("exit"))
 			}
 		})
 	}
@@ -431,10 +436,8 @@ func (s *stopAtNodeFinishedStore) AppendEvent(ctx context.Context, id string, e 
 // node_finished, then chooses the gate's edges — and a stop lands there. Read
 // as false `when`s, the stop handed the crossing to the unconditional `fail`,
 // where the next resume ended the run FAIL_NODE although the verdict routes to
-// impl. The stop is recorded at the gate and neither impl nor fail runs. A
-// review gate's verdict is not replayed (answeredHumanGateReplay replays the
-// blocking human interaction only): the next resume restarts the gate, which
-// pauses for the human again.
+// impl. The stop is recorded at the gate and neither impl nor fail runs. The
+// next resume uses the stored verdict and requests one revision.
 func TestWhenStopAtAReviewGateResumeIsTheStop(t *testing.T) {
 	for _, stop := range runStops {
 		t.Run(stop.name, func(t *testing.T) {
@@ -476,8 +479,8 @@ func TestWhenStopAtAReviewGateResumeIsTheStop(t *testing.T) {
 				t.Fatal(loadErr)
 			}
 			requireNeverReached(t, base, id, "fail")
-			if !errors.Is(err, ErrRunPaused) || after.Status != store.RunStatusPausedWaitingHuman || after.Checkpoint == nil || after.Checkpoint.NodeID != "gate" || runs.of("impl") != 0 {
-				t.Fatalf("next resume: err=%v status=%s impl=%d; want the gate paused for the human again", err, after.Status, runs.of("impl"))
+			if !errors.Is(err, ErrRunPaused) || after.Status != store.RunStatusPausedWaitingHuman || after.Checkpoint == nil || after.Checkpoint.NodeID != "gate" || runs.of("impl") != 1 {
+				t.Fatalf("next resume: err=%v status=%s impl=%d; want one revision before the next gate", err, after.Status, runs.of("impl"))
 			}
 		})
 	}
@@ -583,6 +586,98 @@ func TestWhenStopLandingInAWhenEvaluationIsTheStop(t *testing.T) {
 					if asked != 0 {
 						t.Fatalf("STOP_HANDED_TO_THE_STAND_IN: the stop at read %d of %d asked the stand-in %d time(s)", n+1, reads, asked)
 					}
+				}
+			})
+		}
+	}
+}
+
+const whenStopComputeBot = `schema s:
+  n: int
+agent a:
+  model: "m"
+  output: s
+compute sum:
+  output: s
+  expr:
+    n: "outputs.a.n + 1"
+agent b:
+  model: "m"
+workflow w:
+  entry: a
+  worktree: none
+  sandbox: none
+  a -> sum
+  sum -> b
+  b -> done
+`
+
+const whenStopComputeBranchBot = `schema s:
+  n: int
+router fan:
+  mode: fan_out_all
+agent a:
+  model: "m"
+  output: s
+compute sum:
+  output: s
+  expr:
+    n: "outputs.a.n + 1"
+agent y:
+  model: "m"
+agent b:
+  model: "m"
+  await: wait_all
+workflow w:
+  entry: fan
+  worktree: none
+  sandbox: none
+  fan -> a
+  fan -> y
+  a -> sum
+  sum -> b
+  y -> b
+  b -> done
+`
+
+// TestWhenStopInAComputeNodeIsTheStop: a compute node's expressions read the
+// run's context as a `when` does, on the trunk and in a branch. A stop in one
+// is no verdict on the expression: the run records the stop and never
+// EXPRESSION_FAILED, whose retry policy holds the failure deterministic, and
+// the stand-in of a simulation is not asked for the field. The resume
+// computes the node.
+func TestWhenStopInAComputeNodeIsTheStop(t *testing.T) {
+	for _, at := range []struct{ name, bot, node string }{
+		{"trunk", whenStopComputeBot, "sum"},
+		{"branch", whenStopComputeBranchBot, "fan"},
+	} {
+		for _, stop := range runStops {
+			t.Run(at.name+"/"+stop.name, func(t *testing.T) {
+				wf := enginefixture.CompileBotText(t, at.bot)
+				s := tmpStore(t)
+				runs := &nodeRuns{}
+				x := countedStub(runs, map[string]map[string]any{"a": {"n": 1}}, "a", "y", "b")
+				invented := &standInRecorder{}
+				ctx, fire := stop.start(context.Background())
+				stopped := &stopAtEventStore{RunStore: s, node: "sum", typ: store.EventNodeStarted, fire: fire}
+				err := New(wf, stopped, x, WithSimulation(Simulation{Invented: invented})).Run(ctx, "compute", nil)
+				requireStopAt(t, s, "compute", stop, at.node, err)
+				invented.mu.Lock()
+				asked := len(invented.errs)
+				invented.mu.Unlock()
+				if asked != 0 {
+					t.Fatalf("STOP_HANDED_TO_THE_STAND_IN: the stand-in was asked %d time(s)", asked)
+				}
+
+				if err := New(wf, s, x).Resume(context.Background(), "compute", nil); err != nil {
+					t.Fatalf("resume: %v", err)
+				}
+				r, loadErr := s.LoadRun(context.Background(), "compute")
+				if loadErr != nil {
+					t.Fatal(loadErr)
+				}
+				if r.Status != store.RunStatusFinished || runs.of("a") != 1 || runs.of("b") != 1 {
+					t.Fatalf("resume: status=%s a=%d b=%d; want finished, each once", r.Status, runs.of("a"), runs.of("b"))
 				}
 			})
 		}
@@ -975,11 +1070,10 @@ workflow w:
   fallback -> done
 `
 
-// TestWhenStopAtASubbotRunsTheChildAgain: a stop at a subbot node's
+// TestWhenStopAtASubbotKeepsTheChildResult: a stop at a subbot node's
 // completion lands while its `when` is evaluated. It is recorded at kid, and
-// the resume goes on from kid: it calls the subbot runner for a child run
-// again before it chooses b — the cost of a stop that lands there.
-func TestWhenStopAtASubbotRunsTheChildAgain(t *testing.T) {
+// the resume goes on from kid: it chooses b from the stored result.
+func TestWhenStopAtASubbotKeepsTheChildResult(t *testing.T) {
 	for _, stop := range runStops {
 		t.Run(stop.name, func(t *testing.T) {
 			wf := enginefixture.CompileBotText(t, whenStopSubbotBot)
@@ -1004,8 +1098,8 @@ func TestWhenStopAtASubbotRunsTheChildAgain(t *testing.T) {
 			if loadErr != nil {
 				t.Fatal(loadErr)
 			}
-			if r.Status != store.RunStatusFinished || runs.of("kid") != 2 || runs.of("b") != 1 || runs.of("fallback") != 0 {
-				t.Fatalf("resume: status=%s children=%d b=%d fallback=%d; want a second child, then b, never the fallback",
+			if r.Status != store.RunStatusFinished || runs.of("kid") != 1 || runs.of("b") != 1 || runs.of("fallback") != 0 {
+				t.Fatalf("resume: status=%s children=%d b=%d fallback=%d; want one child, then b, never the fallback",
 					r.Status, runs.of("kid"), runs.of("b"), runs.of("fallback"))
 			}
 		})
@@ -1023,5 +1117,218 @@ func requireNeverReached(t *testing.T, s store.RunStore, runID, node string) {
 		if ev.NodeID == node {
 			t.Fatalf("FALLBACK_TAKEN: the run reached %q (%s), which the verdict never chose", node, ev.Type)
 		}
+	}
+}
+
+func TestWhenStopPreservesSpendAcrossAnotherPause(t *testing.T) {
+	for _, stop := range runStops {
+		t.Run(stop.name, func(t *testing.T) {
+			bg := context.Background()
+			wf := enginefixture.CompileBotText(t, whenStopLaunchBot)
+			wf.Budget = &ir.Budget{MaxIterations: 3}
+			base := tmpStore(t)
+			st := &checkpointCapturingStore{RunStore: base}
+			runs := &nodeRuns{}
+			x := countedStub(runs, map[string]map[string]any{"a": {"go": true, "_tokens": 100, "_cost_usd": 0.25}, "b": {"_tokens": 20, "_cost_usd": 0.125}}, "a", "b", "fallback")
+			ctx, fire := stop.start(bg)
+			err := New(wf, st, x, WithOnNodeFinished(stopOnceAt("a", fire))).Run(ctx, "spent", nil)
+			requireStopAt(t, base, "spent", stop, "a", err)
+			pause := make(chan struct{})
+			close(pause)
+			if err := New(wf, st, x, WithPauseSignal(pause)).Resume(bg, "spent", nil); !errors.Is(err, ErrRunPausedOperator) {
+				t.Fatalf("pause: %v", err)
+			}
+			r, err := st.LoadRun(bg, "spent")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cp := r.Checkpoint; cp == nil || !cp.EdgesPending || cp.NodeID != "a" || cp.BudgetTokensUsed != 100 || cp.BudgetCostUSD != 0.25 {
+				t.Fatalf("pause lost pending edges or spend: %+v", cp)
+			}
+			if err := New(wf, st, x).Resume(bg, "spent", nil); err != nil {
+				t.Fatal(err)
+			}
+			cp := st.lastCheckpoint()
+			if cp == nil || cp.EdgesPending || cp.BudgetTokensUsed != 120 || cp.BudgetCostUSD != 0.375 || cp.BudgetIterationsUsed != 2 || runs.of("a") != 1 || runs.of("b") != 1 || runs.of("fallback") != 0 {
+				t.Fatalf("expected two executions charged once: a=%d b=%d checkpoint=%+v", runs.of("a"), runs.of("b"), cp)
+			}
+		})
+	}
+}
+
+func TestWhenStopAfterApprovalRefusesPlainReplay(t *testing.T) {
+	for _, stop := range runStops {
+		t.Run(stop.name, func(t *testing.T) {
+			bg := context.Background()
+			wf := enginefixture.CompileBotText(t, whenStopLaunchBot)
+			wf.Nodes["a"].(*ir.AgentNode).Interaction = ir.InteractionHuman
+			s := tmpStore(t)
+			calls := 0
+			x := newStubExecutor()
+			x.on("a", func(map[string]any) (map[string]any, error) {
+				calls++
+				if calls == 1 {
+					return nil, &model.ErrNeedsInteraction{NodeID: "a", Questions: map[string]any{"approval": "approve?"}, SessionID: "session-approval", Backend: delegate.BackendClaw, PermissionInput: json.RawMessage(`{"tool":"bash"}`)}
+				}
+				// Record the dispatch on the actual claim before returning output.
+				live, err := s.LoadRun(bg, "approved")
+				if err != nil || live.ToolApprovalClaim == nil {
+					t.Fatalf("missing approval claim: %v", err)
+				}
+				if won, err := store.AsToolApprovalSpender(s).SpendToolApproval(bg, "approved", *live.ToolApprovalClaim); err != nil || !won {
+					t.Fatalf("approval dispatch: won=%v err=%v", won, err)
+				}
+				return map[string]any{"go": true}, nil
+			})
+			if err := New(wf, s, x).Run(bg, "approved", nil); !errors.Is(err, ErrRunPaused) {
+				t.Fatalf("approval pause: %v", err)
+			}
+			ctx, fire := stop.start(bg)
+			err := New(wf, s, x, WithOnNodeFinished(stopOnceAt("a", fire))).Resume(ctx, "approved", map[string]any{delegate.AskUserQuestionKey: "yes"})
+			r, loadErr := s.LoadRun(bg, "approved")
+			if loadErr != nil {
+				t.Fatal(loadErr)
+			}
+			if err == nil || calls != 2 || r.FailureCode != store.FailureAmbiguousEffect || r.Status != store.RunStatusFailedResumable {
+				t.Fatalf("claimed stop: %v calls=%d status=%s code=%s", err, calls, r.Status, r.FailureCode)
+			}
+			err = New(wf, s, x).Resume(bg, "approved", nil)
+			if err == nil || !strings.Contains(err.Error(), string(store.FailureAmbiguousEffect)) || calls != 2 {
+				t.Fatalf("plain resume: %v calls=%d", err, calls)
+			}
+			if !strings.Contains(RemedyOf(err).Hint, "without running it again") {
+				t.Fatalf("the refusal promises a replay --force does not make: %v", err)
+			}
+			requireNeverReached(t, s, "approved", "b")
+			requireNeverReached(t, s, "approved", "fallback")
+			x.on("b", func(map[string]any) (map[string]any, error) { return map[string]any{}, nil })
+			if err := New(wf, s, x, WithForceResume(true)).Resume(bg, "approved", nil); err != nil || calls != 2 {
+				t.Fatalf("forced resume: %v calls=%d; want the recorded output's crossing", err, calls)
+			}
+			requireNeverReached(t, s, "approved", "fallback")
+		})
+	}
+}
+
+type pendingWriteStore struct {
+	store.RunStore
+	failures int32
+	attempts atomic.Int32
+}
+
+func (s *pendingWriteStore) SaveCheckpoint(ctx context.Context, id string, cp *store.Checkpoint) error {
+	if cp.EdgesPending && s.attempts.Add(1) <= s.failures {
+		return errors.New("pending write failed")
+	}
+	return s.RunStore.SaveCheckpoint(ctx, id, cp)
+}
+func TestWhenStopPendingWrite(t *testing.T) {
+	bg := context.Background()
+	bot := strings.Replace(whenStopLaunchBot, "workflow w:", "agent pre:\n  model: \"m\"\nworkflow w:", 1)
+	wf := enginefixture.CompileBotText(t, strings.Replace(bot, "entry: a", "entry: pre\n  pre -> a", 1))
+	wf.Budget = &ir.Budget{MaxIterations: 4}
+	for _, failures := range []int32{1, 2} {
+		t.Run(fmt.Sprintf("failures=%d", failures), func(t *testing.T) {
+			s := &pendingWriteStore{RunStore: tmpStore(t), failures: failures}
+			runs := &nodeRuns{}
+			x := countedStub(runs, map[string]map[string]any{"a": {"go": true, "_cost_usd": 0.25}}, "pre", "a", "b", "fallback")
+			ctx, fire := runStops[0].start(bg)
+			stop := New(wf, s, x, WithOnNodeFinished(stopOnceAt("a", fire))).Run(ctx, "lost", nil)
+			r, err := s.LoadRun(bg, "lost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resume := New(wf, s, x).Resume(bg, "lost", nil)
+			if runs.of("a") != 1 {
+				t.Fatalf("stale replay: a=%d status=%s resume=%v", runs.of("a"), r.Status, resume)
+			}
+			if failures == 1 {
+				if !errors.Is(stop, ErrRunCancelled) || resume != nil || runs.of("b") != 1 || r.Checkpoint == nil || !r.Checkpoint.EdgesPending || r.Checkpoint.BudgetCostUSD != 0.25 {
+					t.Fatalf("lost continuation: stop=%v resume=%v status=%s", stop, resume, r.Status)
+				}
+			} else if r.Status != store.RunStatusFailed || resume == nil || runs.of("b") != 0 || stop == nil || !strings.Contains(stop.Error(), "pending write failed") {
+				t.Fatalf("expected terminal storage failure: %v status=%s resume=%v", stop, r.Status, resume)
+			}
+		})
+	}
+}
+
+// Stop only during edge selection, after the answer, artifact and resume claim.
+type stopAtSelection struct {
+	context.Context
+	fire func()
+}
+
+func (c *stopAtSelection) Err() error {
+	if strings.Contains(string(debug.Stack()), ".selectEdgeRS(") {
+		c.fire()
+	}
+	return c.Context.Err()
+}
+func (c *stopAtSelection) Done() <-chan struct{} { _ = c.Err(); return c.Context.Done() }
+
+func TestWhenStopAfterHumanPublication(t *testing.T) {
+	bg := context.Background()
+	wf := enginefixture.CompileBotText(t, `prompt p:
+  Approve?
+schema decision:
+  approve: bool
+human h:
+  interaction: human
+  output: decision
+  instructions: p
+  publish: verdict
+agent yes:
+  model: "m"
+agent no:
+  model: "m"
+workflow w:
+  entry: h
+  worktree: none
+  sandbox: none
+  h -> yes when "outputs.h.approve == true"
+  h -> no
+  yes -> done
+  no -> done
+`)
+	base := tmpStore(t)
+	runs := &nodeRuns{}
+	x := countedStub(runs, nil, "yes", "no")
+	if err := New(wf, base, x).Run(bg, "human", nil); !errors.Is(err, ErrRunPaused) {
+		t.Fatal(err)
+	}
+	ctx, fire := runStops[1].start(bg)
+	ctx = &stopAtSelection{ctx, fire}
+	if err := New(wf, base, x).Resume(ctx, "human", map[string]any{"approve": true}); !errors.Is(err, ErrRunInterrupted) {
+		t.Fatalf("drain: %v", err)
+	}
+	r, err := base.LoadRun(bg, "human")
+	if err != nil || r.Checkpoint == nil || !r.Checkpoint.EdgesPending {
+		t.Fatalf("expected pending human edges: %v", err)
+	}
+	if err := New(wf, base, x).Resume(bg, "human", nil); err != nil {
+		t.Fatal(err)
+	}
+	events, err := base.LoadEvents(bg, "human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fin, art int
+	for _, ev := range events {
+		if ev.NodeID == "h" {
+			if ev.Type == store.EventNodeFinished {
+				fin++
+			}
+			if ev.Type == store.EventArtifactWritten {
+				art++
+			}
+		}
+	}
+	if _, err := base.LoadArtifact(bg, "human", "h", 0); err != nil {
+		t.Fatal(err)
+	}
+	_, err = base.LoadArtifact(bg, "human", "h", 1)
+	if !errors.Is(err, fs.ErrNotExist) || fin != 1 || art != 1 || runs.of("yes") != 1 || runs.of("no") != 0 {
+		t.Fatalf("yes=%d no=%d finished=%d published=%d second artifact: %v", runs.of("yes"), runs.of("no"), fin, art, err)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/iterion-cloud/iterion/internal/enginefixture"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The tests of this file hold the process-wide exact-births grant: none calls
@@ -53,6 +54,16 @@ func TestWhenStopAtAForeachCollectionIsTheStop(t *testing.T) {
 			}
 			if r.Checkpoint.LoopCounters[foreachCounterKey("scan")] != 0 {
 				t.Fatalf("the stopped crossing advanced the foreach: %v", r.Checkpoint.LoopCounters)
+			}
+			bound, _, err := store.ObserveRun(context.Background(), s, "foreach")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := New(wf, s, x, numericContractOptions(t)...).Resume(bound, "foreach", nil); err != nil {
+				t.Fatal(err)
+			}
+			if runs.of("proc") != 3 || runs.of("exit") != 1 {
+				t.Fatalf("resume: proc=%d exit=%d, want one call per item and one exit", runs.of("proc"), runs.of("exit"))
 			}
 		})
 	}

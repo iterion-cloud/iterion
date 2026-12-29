@@ -64,6 +64,7 @@ pkg/notify/completion.go	(*Notifier).FireForRun	LoadRun	1	P5e: kept: runview mak
 pkg/runner/loop.go	(*Runner).executeRun	PrepareRunInvocation	1	P5e: an API or background reader, through PrepareRunInvocation (pkg/store/run_invocation.go)
 pkg/runner/subbot.go	(*Runner).subbotRunnerUnder	PrepareInvocation	1	P5e: an API or background reader, through (*SubbotLease).PrepareInvocation (pkg/runview/subbot_invocation.go)
 pkg/runtime/admission.go	(*Engine).admitRun	LoadRunWithValueFormat	1	P5e: an API or background reader
+pkg/runtime/branch.go	(*Engine).pauseLanded	readOwnRun	1	P5e: an API or background reader, through (*Engine).readOwnRun (pkg/runtime/failure_record.go)
 pkg/runtime/child_resources.go	(*Engine).persistedParentResources	LoadRun	1	P5e: an API or background reader
 pkg/runtime/engine.go	(*Engine).markFailedBestEffort	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/engine_resolve.go	(*Engine).resolveRunScratchOwner	LoadRun	1	P5e: an API or background reader
@@ -85,6 +86,7 @@ pkg/runtime/engine_run.go	(*Engine).runStartQueued	LoadRunWithValueFormat	1	P5e:
 pkg/runtime/engine_run.go	(*Engine).saveRunOwned	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/failure_record.go	(*Engine).noteOwnPause	readOwnRun	1	P5e: an API or background reader, through (*Engine).readOwnRun (pkg/runtime/failure_record.go)
 pkg/runtime/failure_record.go	(*Engine).readOwnRun	LoadRunWithValueFormat	1	P5e: an API or background reader: the engine's read-back of its own run for a fenced write, under the execution's context as it is; the run-origin witness (pkg/server TestUncheckedExpectedMutationsStayUnbound) holds an execution an unchecked request started unbound, and the compare-and-set the read feeds fences the write on the version and epoch it read
+pkg/runtime/failure_record.go	(*Engine).recordContextStopPark	readOwnRun	1	P5e: an API or background reader, through (*Engine).readOwnRun (pkg/runtime/failure_record.go)
 pkg/runtime/failure_record.go	(*Engine).recordFailureStatusIf	writeOutcomeIf	1	P5e: an API or background reader, through (*Engine).writeOutcomeIf (pkg/runtime/failure_record.go)
 pkg/runtime/failure_record.go	(*Engine).recordOwnOutcome	readOwnRun	1	P5e: an API or background reader, through (*Engine).readOwnRun (pkg/runtime/failure_record.go)
 pkg/runtime/failure_record.go	(*Engine).recordOwnOutcome	writeOutcomeIf	1	P5e: an API or background reader, through (*Engine).writeOutcomeIf (pkg/runtime/failure_record.go)
@@ -100,13 +102,18 @@ pkg/runtime/output_correction_invocation.go	(*Engine).reconcileExecutionAccounts
 pkg/runtime/prepared_entry.go	stopPreparedSnapshot	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/prepared_queued_start.go	(*Engine).acquirePreparedQueuedStart	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/resume.go	(*Engine).ResumeWithHostInputs	LoadRunWithValueFormat	1	P5e: an API or background reader
+pkg/runtime/resume.go	(*Engine).cancelBehindRefusal	readOwnRun	1	P5e: an API or background reader, through (*Engine).readOwnRun (pkg/runtime/failure_record.go)
 pkg/runtime/resume.go	(*Engine).clearForkSuppliedInputs	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/resume.go	(*Engine).declinedStopErr	LoadRunWithValueFormat	1	P5e: an API or background reader
+pkg/runtime/resume.go	(*Engine).failClaimedApproval	readOwnRun	1	P5e: an API or background reader, through (*Engine).readOwnRun (pkg/runtime/failure_record.go)
+pkg/runtime/resume.go	(*Engine).failClaimedApproval	runAtPendingEdges	1	P5e: an API or background reader, through (*Engine).runAtPendingEdges (pkg/runtime/resume_pause_handoff.go)
 pkg/runtime/resume.go	(*Engine).lostQueuedMove	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/resume.go	(*Engine).restampWorkflowSource	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/resume.go	(*Engine).restampWorkflowSource	saveRunOwned	1	P5e: an API or background reader, through (*Engine).saveRunOwned (pkg/runtime/engine_run.go)
 pkg/runtime/resume.go	(*Engine).resumeFromFailure	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/resume.go	(*Engine).writeResumeStop	LoadRunWithValueFormat	1	P5e: an API or background reader
+pkg/runtime/resume_pause_handoff.go	(*Engine).finishHandoffOnPendingEdges	runAtPendingEdges	1	P5e: an API or background reader, through (*Engine).runAtPendingEdges (pkg/runtime/resume_pause_handoff.go)
+pkg/runtime/resume_pause_handoff.go	(*Engine).runAtPendingEdges	readOwnRun	1	P5e: an API or background reader, through (*Engine).readOwnRun (pkg/runtime/failure_record.go)
 pkg/runtime/review.go	(*Engine).buildCompanionMessage	LoadRun	1	P5e: an API or background reader
 pkg/runtime/review.go	(*Engine).performGateMerge	LoadRun	1	P5e: an API or background reader
 pkg/runtime/review.go	(*Engine).persistGateMerge	LoadRun	1	P5e: an API or background reader

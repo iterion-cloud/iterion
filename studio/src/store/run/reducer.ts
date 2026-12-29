@@ -636,7 +636,9 @@ export function reduceEvents(
       case "run_failed": {
         const errMsg = evt.data?.error ?? null;
         const exec = currentExec(executionsById, lastExecIDByNode, branch, evt.node_id);
-        if (exec) {
+        // A stop that left only the node's edges to choose names a node that
+        // finished; the resume re-emits no node_started to clear a failure.
+        if (exec && evt.data?.edges_pending !== true) {
           ensureExecCopy();
           executionsById.set(exec.execution_id, {
             ...exec,

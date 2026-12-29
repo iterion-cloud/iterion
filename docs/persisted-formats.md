@@ -374,6 +374,25 @@ the same with-mappings (issue #484). Missing fields on historical
 checkpoints take their zero-value compatibility behavior — for
 `selected_incoming` that means the pre-#484 fallback of merging every
 incoming edge whose source has produced output.
+`visit_interaction_id` names the interaction this visit of the gate `node_id`
+asked its human with. It is written with the pause and outlives
+`interaction_id`, which the claim of a resume or a cancel takes away; an edge
+leaving the gate drops it, and so does a rewind. An edge to a fail node
+that declares `resumable: true` keeps it, since that node hands the run back to
+the gate. A resume crosses a gate with a recorded answer only when that answer
+belongs to this visit: a gate a `foreach` or a cycle comes back to can carry the
+same interaction ID and owe its own question. A checkpoint an older binary wrote
+has no such field: a pause still pending is named by the claim that resumes it,
+and a gate whose pause was already consumed asks again. A gate inside a fan-out
+branch does not go by this field: its answer is on the branch's own cursor.
+`edges_pending` marks a checkpoint whose `node_id` finished and whose outgoing
+edge a stop left to choose: the node's output is in `outputs`, and a resume
+chooses the edge from it instead of running the node. A branch cursor under
+`parallel.branches` carries its own. The marker is absent from historical
+checkpoints, which run the node again, and reads as absent when the node's
+output is missing — an older binary's rewind moves the checkpoint and keeps the
+field it does not know. The `run_failed` event of such a stop carries
+`edges_pending: true`: the node it names did not fail.
 
 ### Bot code provenance and delegated workers
 

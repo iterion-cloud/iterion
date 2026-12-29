@@ -223,19 +223,29 @@ func (e *Engine) declinedOwnOutcome(ctx context.Context, runID, phase string, st
 // store error leaves the run as it is and returns that retriable error.
 // Without a grant it is
 // recordFailureResumable, whose FailRunResumable writes over any status but
-// `cancelled`: an engine that holds no grant has no epoch to fence with.
+// `cancelled`: an engine that holds no grant has no epoch to fence with. The
+// run's own finish or pause, landed under the stop, is read first and stands.
+//
+// A write that fails is tried once more, within the caller's budget and never
+// after a refusal, when cp records a finished node whose edges alone remain:
+// the stale cursor it leaves would run that node again.
 func (e *Engine) recordContextStopPark(ctx context.Context, runID string, cp *store.Checkpoint, msg string, code store.FailureCode, returned error) (declined, err error) {
-	if _, granted := grantEpoch(ctx, runID); !granted {
-		return e.recordFailureResumable(ctx, runID, cp, msg, code, returned)
+	for last := !pendingSelection(cp); ; last = true {
+		if _, granted := grantEpoch(ctx, runID); granted {
+			var parked bool
+			if parked, err = e.writeResumableParkIf(ctx, runID, cp, msg, code); err == nil && !parked {
+				return e.declinedStopErr(ctx, runID, "context stop", store.RunStatusFailedResumable, returned, returned), nil
+			}
+		} else if cur, rerr := e.readOwnRun(ctx, runID); rerr == nil && cur != nil && (cur.Status.IsFinalSuccess() || cur.Status == store.RunStatusPausedWaitingHuman) {
+			// The finish or the pause whose write the stop answered for landed.
+			return e.declinedStopErr(ctx, runID, "context stop", store.RunStatusFailedResumable, returned, returned), nil
+		} else {
+			declined, err = e.recordFailureResumable(ctx, runID, cp, msg, code, returned)
+		}
+		if err == nil || last || terminationRefusal(err) {
+			return declined, err
+		}
 	}
-	parked, err := e.writeResumableParkIf(ctx, runID, cp, msg, code)
-	if err != nil {
-		return nil, err
-	}
-	if !parked {
-		return e.declinedStopErr(ctx, runID, "context stop", store.RunStatusFailedResumable, returned, returned), nil
-	}
-	return nil, nil
 }
 
 // grantEpoch is the epoch of this run's execution grant when the engine
@@ -331,6 +341,7 @@ func pausePointerKept(cp *store.Checkpoint, cur *store.Run) *store.Checkpoint {
 	kept := *cp
 	kept.InteractionID = cur.Checkpoint.InteractionID
 	kept.InteractionQuestions = cur.Checkpoint.InteractionQuestions
+	kept.VisitInteractionID = cur.Checkpoint.VisitInteractionID
 	return &kept
 }
 

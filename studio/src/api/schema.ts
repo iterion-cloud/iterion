@@ -8718,6 +8718,7 @@ export interface components {
             completed?: boolean;
             cost_usd?: number;
             current_node_id?: string;
+            edges_pending?: boolean;
             join_node_id?: string;
             loop_budget_marks?: {
                 [key: string]: {
@@ -8869,6 +8870,7 @@ export interface components {
             budget_unreported_calls?: number;
             correction_accounting?: components["schemas"]["CorrectionAccounting"];
             cost_usd_total?: number;
+            edges_pending?: boolean;
             fired_events?: {
                 [key: string]: {
                     [key: string]: unknown;
@@ -8936,6 +8938,7 @@ export interface components {
             vars: {
                 [key: string]: unknown;
             };
+            visit_interaction_id?: string;
         };
         Choice: {
             id: string;

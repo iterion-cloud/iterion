@@ -770,6 +770,7 @@ func retireOutputCorrections(run *store.Run, invalidated []string, retiredAt tim
 //     identities is handled at resolve time (untracked fallback for the
 //     selection, per-edge revalidation for the floor).
 func applyRewind(cp *store.Checkpoint, wf *ir.Workflow, nodeID string, dropped, invalidated []string) {
+	cp.EdgesPending = false
 	cp.NodeID = nodeID
 	// From this point the checkpoint's (possibly empty) revision map is an
 	// explicit post-rewind snapshot. Do not let a later resume resurrect
@@ -975,6 +976,7 @@ func applyRewind(cp *store.Checkpoint, wf *ir.Workflow, nodeID string, dropped, 
 	// make the resume try to answer a question the rewound run never
 	// asked.
 	cp.InteractionID = ""
+	cp.VisitInteractionID = ""
 	cp.InteractionQuestions = nil
 	// A pivot inside a fan-out is promoted to its router so every branch is
 	// replayed as one unit. Keeping its durable branch cursors would turn that

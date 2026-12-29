@@ -199,7 +199,9 @@ export function buildExecutionsAt(
       case "run_failed": {
         const errMsg = (evt.data?.["error"] as string) ?? null;
         const cur = currentExecFor(branch, evt.node_id ?? "");
-        if (cur) {
+        // A stop that left only the node's edges to choose names a node that
+        // finished; the resume re-emits no node_started to clear a failure.
+        if (cur && evt.data?.["edges_pending"] !== true) {
           execs.set(cur.execution_id, {
             ...cur,
             status: "failed",

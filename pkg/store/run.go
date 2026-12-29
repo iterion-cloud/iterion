@@ -2581,8 +2581,16 @@ type NodeFailureStreak struct {
 // event replay. The separate interaction file (interactions/<id>.json) is a
 // convenience for tooling; InteractionQuestions is embedded here for resilience.
 type Checkpoint struct {
-	NodeID             string                    `json:"node_id" bson:"node_id"`                                               // the node where we paused
-	InteractionID      string                    `json:"interaction_id" bson:"interaction_id,omitempty"`                       // pending interaction ID
+	// EdgesPending resumes selection from the finished node’s stored output.
+	EdgesPending  bool   `json:"edges_pending,omitempty" bson:"edges_pending,omitempty"`
+	NodeID        string `json:"node_id" bson:"node_id"`                         // the node where we paused
+	InteractionID string `json:"interaction_id" bson:"interaction_id,omitempty"` // pending interaction ID
+	// VisitInteractionID is the interaction this visit of the gate NodeID asked
+	// its human with. It outlives InteractionID, which the claim of a resume
+	// consumes, and leaves with the gate: another visit of it can carry the
+	// same interaction ID and still owe its own question. A resumable fail node
+	// NodeID the gate routed to carries it as well: it hands the run back.
+	VisitInteractionID string                    `json:"visit_interaction_id,omitempty" bson:"visit_interaction_id,omitempty"`
 	Outputs            map[string]map[string]any `json:"outputs" bson:"outputs"`                                               // per-node outputs accumulated so far
 	LoopCounters       map[string]int            `json:"loop_counters" bson:"loop_counters"`                                   // current loop iteration counts
 	RoundRobinCounters map[string]int            `json:"round_robin_counters,omitempty" bson:"round_robin_counters,omitempty"` // round-robin router counters (keyed by router node ID)
@@ -2835,6 +2843,8 @@ type ParallelCheckpoint struct {
 // values produced inside the branch; the immutable parent snapshot is rebuilt
 // by the router when the invocation resumes.
 type BranchCheckpoint struct {
+	// EdgesPending resumes selection from the finished node’s stored output.
+	EdgesPending       bool                           `json:"edges_pending,omitempty" bson:"edges_pending,omitempty"`
 	BranchID           string                         `json:"branch_id" bson:"branch_id"`
 	StartNodeID        string                         `json:"start_node_id" bson:"start_node_id"`
 	CurrentNodeID      string                         `json:"current_node_id,omitempty" bson:"current_node_id,omitempty"`

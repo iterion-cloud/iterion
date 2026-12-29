@@ -249,6 +249,13 @@ func (e *Engine) saveParallelCheckpoint(ctx context.Context, p *parallelExecutio
 	if p.saveRefused {
 		return errCorrectionOwnershipLost
 	}
+	if cp.InteractionID != "" {
+		// A stop writes nothing over the pause of a branch's gate: no later
+		// write would carry what the other branches finished.
+		var done context.CancelFunc
+		ctx, done = outlastStop(ctx)
+		defer done()
+	}
 	err := e.store.SaveCheckpoint(p.checkpointContext(ctx), id, cp)
 	if p.modelOwner.Epoch != "" && errors.Is(err, store.ErrRunConflict) {
 		p.saveRefused = true
@@ -941,6 +948,7 @@ func cloneBranchCheckpoint(src *store.BranchCheckpoint) *store.BranchCheckpoint 
 		return nil
 	}
 	return &store.BranchCheckpoint{
+		EdgesPending:       src.EdgesPending,
 		BranchID:           src.BranchID,
 		StartNodeID:        src.StartNodeID,
 		CurrentNodeID:      src.CurrentNodeID,

@@ -33,7 +33,6 @@ func (e *Engine) execRoundRobin(ctx context.Context, rs *runState, routerNodeID 
 	// Cyclical selection: counter % len(edges).
 	counter := rs.roundRobinCounters[routerNodeID]
 	selected := edges[counter%len(edges)]
-	rs.roundRobinCounters[routerNodeID] = counter + 1
 
 	// Clear stale outputs from sibling targets not selected this round.
 	// Without this, buildNodeInput would pick up with-mappings from edges
@@ -77,6 +76,9 @@ func (e *Engine) execRoundRobin(ctx context.Context, rs *runState, routerNodeID 
 		return "", err
 	}
 
+	// The rotation turns with the crossing: a stop before it leaves the target
+	// this turn chose to the resume.
+	rs.roundRobinCounters[routerNodeID] = counter + 1
 	rs.setIncoming(selected)
 	return selected.To, nil
 }
@@ -237,7 +239,9 @@ func (e *Engine) execLLMRouterSingle(rs *runState, routerNodeID string, output m
 		"from": routerNodeID,
 		"to":   selected,
 	}); err != nil {
-		return "", err
+		// The answer is recorded: the crossing holds, and the loop records a
+		// stop at its target rather than asking the model again.
+		e.logger.Warn("failed to emit edge_selected: %v", err)
 	}
 
 	rs.setIncoming(e.firstEdge(routerNodeID, selected))
