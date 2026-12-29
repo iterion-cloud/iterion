@@ -66,6 +66,7 @@ func TestIdPEvidenceDerivedAtRead(t *testing.T) {
 			setTrust(e, func(lt *IdPTrust) { lt.Key = DeploymentKey("github") })
 			p.IdP.TrustKey = DeploymentKey("github")
 		}},
+		{"PlaintextExchange", func(_ *evaluation, p *Proof) { p.IdP.ExchangeHTTPS = false }},
 		{"NotASigningKey", func(_ *evaluation, p *Proof) { p.IdP.KeyUse = "enc" }},
 		{"KeyUseAbsent", func(_ *evaluation, p *Proof) { p.IdP.KeyUse = "" }},
 		{"NoKeyClass", func(_ *evaluation, p *Proof) { p.IdP.KeyClasses = []Class{} }},

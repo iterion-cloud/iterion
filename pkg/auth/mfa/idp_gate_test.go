@@ -577,6 +577,62 @@ func TestCredentialProfileReadsWhatDecides(t *testing.T) {
 	}
 }
 
+// TestOfferReadsEachEvidenceField: of two links of one provider whose hints
+// differ in one field, only the one whose evidence stands is offered alone.
+// A profile that dropped the field would offer both.
+func TestOfferReadsEachEvidenceField(t *testing.T) {
+	for name, edit := range map[string]func(*IdPEvidence){
+		"Issuer":     func(ev *IdPEvidence) { ev.Issuer = "https://former.example" },
+		"Binding":    func(ev *IdPEvidence) { ev.Binding = "binding-digest-former" },
+		"Epoch":      func(ev *IdPEvidence) { ev.Epoch-- },
+		"KeyUse":     func(ev *IdPEvidence) { ev.KeyUse = "" },
+		"KeyClasses": func(ev *IdPEvidence) { ev.KeyClasses = []Class{ClassLegacy} },
+		"AMR":        func(ev *IdPEvidence) { ev.AMR = []string{"pwd"} },
+		"Transport":  func(ev *IdPEvidence) { ev.ExchangeHTTPS = false },
+	} {
+		w := newDeploymentWorld(t, true, Credential{ID: "L2", Version: 1, Method: KindLink, Level: AAL1, Provider: "sso", Anchors: Anchors{}})
+		w.facts.Account.IdPTrust = map[string]IdPTrust{"L": deploymentTrust(), "L2": deploymentTrust()}
+		stands := w.facts.Account.IdPEvidence["L"]
+		other := stands.Clone()
+		edit(&other.Evidence)
+		if !other.Evidence.valid() {
+			t.Fatalf("%s: the fixture is out of its minted shape", name)
+		}
+		w.facts.Account.IdPEvidence = map[string]LinkEvidence{"L": stands, "L2": other}
+		w.policy = resolved(w.snap, w.facts, w.y, "", mfNow)
+		if d := Evaluate(w.open(passwordProof())); !slices.Equal(d.Alone, []string{"L"}) {
+			t.Errorf("%s: offered alone %v, want L", name, d.Alone)
+		}
+	}
+}
+
+// TestProjectionLendsTheLinksOwnEvidence: whatever holds it, the request's
+// proofs or the hint row, evidence of another provider or trust key is not
+// lent to a link's fresh answer.
+func TestProjectionLendsTheLinksOwnEvidence(t *testing.T) {
+	w := newDeploymentWorld(t, true)
+	link := w.link()
+	for name, edit := range map[string]func(*IdPEvidence){
+		"Own":      func(*IdPEvidence) {},
+		"Provider": func(ev *IdPEvidence) { ev.Provider = "other" },
+		"TrustKey": func(ev *IdPEvidence) { ev.TrustKey = DeploymentKey("other") },
+	} {
+		p := w.proof(true)
+		edit(p.IdP)
+		hint := LinkEvidence{Version: link.Version, Evidence: *p.IdP.Clone()}
+		for holder, r := range map[string]Request{
+			"Verified": {Verified: []Proof{p}},
+			"Carried":  {Carried: Assurance{Proofs: []Proof{p}}},
+			"Hint":     {Account: Account{IdPEvidence: map[string]LinkEvidence{link.ID: hint}}},
+		} {
+			r.Now = mfNow
+			if lent := (evaluation{Request: r}).projected(link).IdP != nil; lent != (name == "Own") {
+				t.Errorf("%s evidence held by %s: lent %t", name, holder, lent)
+			}
+		}
+	}
+}
+
 // TestProjectionAndCarriedEvidenceShape: a hint lends no evidence outside
 // its minted shape, and no carried assurance, a post-claim one included,
 // hands a verdict misplaced, invalid or projected evidence (I5).

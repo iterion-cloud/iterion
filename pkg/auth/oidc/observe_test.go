@@ -224,19 +224,32 @@ func TestDiscoveryObservation(t *testing.T) {
 	})
 	for _, member := range []string{"authorization_endpoint", "token_endpoint", "userinfo_endpoint", "jwks_uri"} {
 		t.Run("EndpointLengthBounded/"+member, func(t *testing.T) {
-			for _, size := range []int{maxEndpointURL, maxEndpointURL + 1} {
+			for _, size := range []int{maxProviderURL, maxProviderURL + 1} {
 				obs := &recordingObserver{fence: fence}
 				c, p := connector(t, true, obs)
 				p.doc = func(d map[string]string) {
 					d[member] = p.base + "/" + strings.Repeat("k", size-len(p.base)-1)
 				}
 				_, err := c.AuthorizeURL(ctx, "https://app/cb", "s", "v")
-				if refused := err != nil; refused != (size > maxEndpointURL) {
-					t.Fatalf("a %d-byte %s: %v; want refused only past %d bytes", size, member, err, maxEndpointURL)
+				if refused := err != nil; refused != (size > maxProviderURL) {
+					t.Fatalf("a %d-byte %s: %v; want refused only past %d bytes", size, member, err, maxProviderURL)
 				}
 			}
 		})
 	}
+	t.Run("IssuerLengthBounded", func(t *testing.T) {
+		doc := discoveryDoc{AuthorizeURL: "https://p/a", TokenURL: "https://p/t", UserInfoURL: "https://p/u"}
+		for _, size := range []int{maxProviderURL, maxProviderURL + 1} {
+			configured := &GenericConnector{issuerURL: "https://" + strings.Repeat("p", size-len("https://"))}
+			published := doc
+			published.Issuer = "https://p" + strings.Repeat("/", size-len("https://p"))
+			for name, err := range map[string]error{"configured": configured.validateDiscovery(doc), "published": (&GenericConnector{issuerURL: "https://p"}).validateDiscovery(published)} {
+				if refused := err != nil; refused != (size > maxProviderURL) {
+					t.Errorf("a %d-byte %s issuer: %v; want refused only past %d bytes", size, name, err, maxProviderURL)
+				}
+			}
+		}
+	})
 	t.Run("ConcurrentColdStartsFetchOnce", func(t *testing.T) {
 		const starts = 8
 		var inFlight sync.WaitGroup

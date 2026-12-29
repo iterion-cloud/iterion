@@ -63,10 +63,11 @@ func effectiveFamily(t IdPTrust) Family {
 }
 
 // idpStands reports evidence the flagged provider's required_amr admits:
-// the flag stands, the evidence is usable, and an admitted set of the
-// provider's required_amr is among the asserted methods.
+// the flag stands, the evidence is usable and was exchanged over https, and
+// an admitted set of the provider's required_amr is among the asserted
+// methods.
 func (p Policy) idpStands(t IdPTrust, ev IdPEvidence) bool {
-	return t.Flagged && p.idpUsable(t, ev) && amrAdmitted(t, ev)
+	return t.Flagged && ev.ExchangeHTTPS && p.idpUsable(t, ev) && amrAdmitted(t, ev)
 }
 
 // amrAdmitted reports evidence whose asserted methods meet the provider's

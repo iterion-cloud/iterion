@@ -206,8 +206,8 @@ func evidenceContent(ev *IdPEvidence) string {
 	if ev == nil {
 		return "nil"
 	}
-	return fmt.Sprintf("%q|%q|%q|%q|%d|%q|%q|%q|%t|%t", ev.Provider, ev.TrustKey, ev.Issuer, ev.Binding, ev.Epoch,
-		ev.KeyUse, ev.KeyClasses, ev.AMR, ev.valid(), ev.Projected)
+	return fmt.Sprintf("%q|%q|%q|%q|%d|%q|%q|%q|%t|%t|%t", ev.Provider, ev.TrustKey, ev.Issuer, ev.Binding, ev.Epoch,
+		ev.KeyUse, ev.KeyClasses, ev.AMR, ev.ExchangeHTTPS, ev.valid(), ev.Projected)
 }
 
 // proof is the profile of a proof: its credential's profile and what

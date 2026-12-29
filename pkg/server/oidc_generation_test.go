@@ -20,7 +20,11 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/auth/desktopsso"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
+	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
+	"github.com/iterion-cloud/iterion/pkg/cloud/metrics"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	dto "github.com/prometheus/client_model/go"
 )
 
 func TestOIDCCallbackEvidenceGeneration(t *testing.T) {
@@ -42,6 +46,71 @@ func TestOIDCCallbackEvidenceGeneration(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestProviderOfATeamWithoutOrg: a team may hold a provider and no
+// organisation. Its members sign in, nothing of it is observed, and the
+// provider's trust record is read as soon as the team has an organisation.
+func TestProviderOfATeamWithoutOrg(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 3072)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idp := newGenerationProvider(t, key, "")
+	rows := orgsso.NewMemoryStore()
+	evidence := &auth.MemoryEvidence{}
+	a, _, _, _ := platformTestPods(t, "", nil, platformTestConfig{authOnly: true, providers: rows, evidence: evidence, factors: func(m *mfa.MemoryStore) mfa.Store {
+		evidence.TrustRecords = mfa.NewMemoryTrustStore(nil, m)
+		return m
+	}})
+	a.orgSSO, a.cfg.Metrics = rows, metrics.New()
+	ctx := t.Context()
+	team := identity.Team{ID: "legacy", Slug: "legacy", Name: "legacy", CreatedAt: time.Now()}
+	if team, err = a.authStore().CreateTeam(ctx, team); err != nil {
+		t.Fatal(err)
+	}
+	row := orgsso.OrgSSOProvider{ID: "p", TenantID: team.ID, Kind: orgsso.KindOIDC, Enabled: true, IssuerURL: idp.URL, ClientID: "client", DefaultRole: identity.RoleMember}
+	if err := rows.Create(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	evidence.Catalog = append(evidence.Catalog, auth.ProviderFact{ID: row.ID, TeamID: team.ID, Kind: orgsso.KindOIDC})
+	var wrote []auth.TrustObservation
+	obs := a.orgTrustObserver(row, func(got auth.TrustObservation) { wrote = append(wrote, got) })
+	conn := oidc.NewGenericConnectorWithSlug(row.OIDCSlug(), row.IssuerURL, row.ClientID, "fixture", "Fixture", nil, idp.Client(), true, obs)
+	signIn := func(want string) {
+		t.Helper()
+		ext, err := conn.ExchangeCode(ctx, "code", "https://app/cb", "verifier")
+		if err != nil {
+			t.Fatalf("exchange: %v", err)
+		}
+		if ext.Proof == nil || ext.Proof.Generation.Key != want {
+			t.Fatalf("verified under %+v, want the record %q", ext.Proof, want)
+		}
+		ext.Email = "member@legacy.example" // the provider's own address names a fixture account
+		if _, err := a.authSvc.LoginWithExternalForOrg(ctx, ext, team.ID, row.ID, "ua", "ip"); err != nil {
+			t.Fatalf("sign-in: %v", err)
+		}
+	}
+	signIn("")
+	var m dto.Metric
+	for _, step := range []TrustObserverStep{TrustObserverFence, TrustObserverObserve} {
+		if err := a.cfg.Metrics.IdPTrustObservationFailuresTotal.WithLabelValues(string(step)).Write(&m); err != nil || m.GetCounter().GetValue() != 0 {
+			t.Errorf("%s failures counted %v (%v), want none", step, m.GetCounter().GetValue(), err)
+		}
+	}
+	if len(wrote) != 0 {
+		t.Errorf("observed %+v, want nothing", wrote)
+	}
+
+	org, err := a.authStore().CreateOrg(ctx, identity.Org{ID: "adopted", Slug: "adopted", Name: "adopted", CreatedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	team.OrgID = org.ID
+	if err := a.authStore().UpdateTeam(ctx, team); err != nil {
+		t.Fatal(err)
+	}
+	signIn(string(mfa.OrgKey(org.ID, row.OIDCSlug())))
 }
 
 type generationProvider struct {

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -151,6 +153,16 @@ func TestVerifyIDTokenKeyFacts(t *testing.T) {
 			t.Fatalf("key facts %+v, %v; want %+v", got, err, want)
 		}
 	})
+	t.Run("KeyIDBounded", func(t *testing.T) {
+		key := testRSAKey(t)
+		longest := strings.Repeat("k", maxAsserted)
+		for kid, want := range map[string]string{longest: longest, longest + "k": longest[:clipLen] + "\u2026"} {
+			_, got, err := verifyIDToken(ctx, jwksTestServer(t, rsaJWK(kid, &key.PublicKey)), signRS256(t, key, kid, claims), iss, aud)
+			if err != nil || got.KeyID != want {
+				t.Errorf("a kid of %d bytes is kept as %d bytes, %v; want %d", len(kid), len(got.KeyID), err, len(want))
+			}
+		}
+	})
 	t.Run("ES256ClassNeverRefuses", func(t *testing.T) {
 		key := testECKey(t, elliptic.P256())
 		k := ecJWK(t, "k1", key)
@@ -183,6 +195,18 @@ func TestVerifyIDTokenKeyFacts(t *testing.T) {
 }
 
 func TestParseAMRAndACR(t *testing.T) {
+	// methods is an amr of n distinct methods of fill+3 bytes.
+	methods := func(n, fill int) string {
+		values := make([]string, n)
+		for i := range values {
+			values[i] = fmt.Sprintf("m%s%02d", strings.Repeat("x", fill), i)
+		}
+		raw, err := json.Marshal(values)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
 	for raw, want := range map[string]struct {
 		amr       []string
 		malformed bool
@@ -194,6 +218,11 @@ func TestParseAMRAndACR(t *testing.T) {
 		`["pwd","mfa","pwd","hwk"]`: {[]string{"hwk", "mfa", "pwd"}, false},
 		`"mfa"`:                     {nil, true},
 		`[1]`:                       {nil, true},
+		methods(maxMethods, 1):      {strings.Split(strings.Trim(methods(maxMethods, 1), `[]"`), `","`), false},
+		methods(maxMethods+1, 1):    {nil, true},
+		methods(1, maxAsserted-3):   {[]string{"m" + strings.Repeat("x", maxAsserted-3) + "00"}, false},
+		methods(1, maxAsserted-2):   {nil, true},
+		methods(maxMethods+1, 0):    {nil, true},
 	} {
 		amr, malformed := parseAMR(json.RawMessage(raw))
 		if malformed != want.malformed || !slices.Equal(amr, want.amr) {
@@ -203,7 +232,11 @@ func TestParseAMRAndACR(t *testing.T) {
 	if acr, malformed := parseACR(json.RawMessage(`"urn:mace:incommon:iap:silver"`)); acr != "urn:mace:incommon:iap:silver" || malformed {
 		t.Fatalf("acr %q %v", acr, malformed)
 	}
-	for _, raw := range []string{`{"x":1}`, `null`, `7`} {
+	longest := strings.Repeat("a", maxAsserted)
+	if acr, malformed := parseACR(json.RawMessage(`"` + longest + `"`)); acr != longest || malformed {
+		t.Fatalf("an acr of %d bytes reads %d bytes, malformed %t", len(longest), len(acr), malformed)
+	}
+	for _, raw := range []string{`{"x":1}`, `null`, `7`, `"` + longest + `a"`} {
 		if acr, malformed := parseACR(json.RawMessage(raw)); acr != "" || !malformed {
 			t.Fatalf("the acr %s reads %q %v", raw, acr, malformed)
 		}
@@ -532,11 +565,26 @@ func TestJWKSDocumentBounds(t *testing.T) {
 		}
 	})
 	t.Run("RefusalValuesClipped", func(t *testing.T) {
-		long := strings.Repeat("u", 120000)
-		cache, _ := rawJWKSServer(t, `{"keys":[`+strings.Replace(entry, `"kty":"RSA"`, `"kty":"RSA","use":"`+long+`"`, 1)+`]}`)
-		_, err := cache.keyFor(ctx, "k1", "RS256")
-		if !errors.Is(err, ErrKeyNotForSignature) || len(err.Error()) > 512 {
-			t.Fatalf("a long use: %d bytes", len(err.Error()))
+		// Each value fills the refusal alone, with a rune across the cut.
+		long := strings.Repeat("u", clipLen-1) + "\u00e9" + strings.Repeat("u", 120000)
+		cut := strings.Repeat("u", clipLen-1) + "\u2026"
+		for name, c := range map[string]struct {
+			kid, from, to string
+			want          error
+		}{
+			"Use":         {"k1", `"kty":"RSA"`, `"kty":"RSA","use":"` + long + `"`, ErrKeyNotForSignature},
+			"KeyType":     {"k1", `"kty":"RSA"`, `"kty":"` + long + `"`, ErrUnsupportedKey},
+			"DeclaredAlg": {"k1", `"kty":"RSA"`, `"kty":"RSA","alg":"` + long + `"`, ErrAlgMismatch},
+			"KeyID":       {long, `"kid":"k1"`, `"kid":"` + long + `","use":"enc"`, ErrKeyNotForSignature},
+		} {
+			if !strings.Contains(entry, c.from) {
+				t.Fatalf("%s: the fixture holds no %s", name, c.from)
+			}
+			cache, _ := rawJWKSServer(t, `{"keys":[`+strings.Replace(entry, c.from, c.to, 1)+`]}`)
+			_, err := cache.keyFor(ctx, c.kid, "RS256")
+			if !errors.Is(err, c.want) || len(err.Error()) > 512 || !strings.Contains(err.Error(), cut) || !utf8.ValidString(err.Error()) {
+				t.Errorf("a long %s: %d bytes, %.200q; want %v quoting %q", name, len(err.Error()), err, c.want, cut)
+			}
 		}
 	})
 }

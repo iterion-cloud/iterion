@@ -14,7 +14,6 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
-	"github.com/iterion-cloud/iterion/pkg/identity"
 	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 )
 
@@ -39,8 +38,8 @@ const (
 type ssoTrustObserver struct {
 	svc  *auth.Service
 	slug string
-	// resolve names the provider's trust key; its answer is kept once it
-	// succeeds.
+	// resolve names the provider's trust key, "" while it has no trust
+	// record; a key is kept once named.
 	resolve func(context.Context) (mfa.ProviderKey, error)
 	failed  func(TrustObserverStep, error)
 	// wrote, when set, also receives each write.
@@ -92,9 +91,10 @@ func TrustAuditWriter(store audit.Store, warn func(format string, args ...any)) 
 }
 
 // orgTrustObserver observes the discoveries of row's connector. The key is
-// the row's under the org of its team, read at the first fence; a team
-// without an org has no trust record (auth.TrustKeys), so its connector
-// observes nothing.
+// the row's under the org of its team, read at the first fence. While the
+// team has no org, its provider has no trust record (auth.TrustKeys): its
+// sign-ins pass, under an empty fence no evidence can match, and nothing is
+// observed.
 func (s *Server) orgTrustObserver(row orgsso.OrgSSOProvider, wrote func(auth.TrustObservation)) oidc.DiscoveryObserver {
 	if !s.authSvc.RecordsEnabled() {
 		return oidc.NoDiscoveryObserver
@@ -103,11 +103,11 @@ func (s *Server) orgTrustObserver(row orgsso.OrgSSOProvider, wrote func(auth.Tru
 	return &ssoTrustObserver{svc: s.authSvc, slug: slug, failed: s.trustObserverFailed, wrote: wrote,
 		resolve: func(ctx context.Context) (mfa.ProviderKey, error) {
 			team, err := s.authStore().GetTeam(ctx, row.TenantID)
-			if errors.Is(err, identity.ErrNotFound) || err == nil && team.OrgID == "" {
-				return "", fmt.Errorf("server: SSO provider %s names team %q, which has no org: it has no trust record", row.ID, row.TenantID)
-			}
 			if err != nil {
-				return "", fmt.Errorf("server: read the team of SSO provider %s: %w", row.ID, err)
+				return "", fmt.Errorf("server: read the team %q of SSO provider %s: %w", row.TenantID, row.ID, err)
+			}
+			if team.OrgID == "" {
+				return "", nil
 			}
 			return mfa.OrgKey(team.OrgID, slug), nil
 		}}
@@ -124,12 +124,13 @@ func (s *Server) trustObserverFailed(step TrustObserverStep, err error) {
 	}
 }
 
+// target is the provider's trust key, "" while it has no trust record.
 func (o *ssoTrustObserver) target(ctx context.Context) (mfa.ProviderKey, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if !o.resolved {
 		key, err := o.resolve(ctx)
-		if err != nil {
+		if err != nil || key == "" {
 			return "", err
 		}
 		o.key, o.resolved = key, true
@@ -154,6 +155,9 @@ func (o *ssoTrustObserver) Fence(ctx context.Context, slug string) (oidc.Fence, 
 	if err != nil {
 		return oidc.Fence{}, o.fail(TrustObserverFence, err)
 	}
+	if key == "" {
+		return oidc.Fence{}, nil
+	}
 	f, err := o.svc.TrustFence(ctx, key)
 	if err != nil {
 		return oidc.Fence{}, o.fail(TrustObserverFence, err)
@@ -168,6 +172,9 @@ func (o *ssoTrustObserver) Observe(ctx context.Context, f oidc.Fence, obs oidc.O
 	key, err := o.target(ctx)
 	if err != nil {
 		return o.fail(TrustObserverObserve, err)
+	}
+	if key == "" {
+		return nil
 	}
 	got, err := o.svc.ObserveDiscovery(ctx, key, f, obs)
 	if errors.Is(err, auth.ErrObservationStale) {

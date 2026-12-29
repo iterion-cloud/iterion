@@ -181,12 +181,12 @@ func TestSSOTrustObserver(t *testing.T) {
 			f.Fatalf("failures %v, want the fence's", failures.steps)
 		}
 	})
-	policyScenario(t, "TeamWithoutOrgFailsItsFence", true, "", func(f *policyFixture) {
+	policyScenario(t, "MissingTeamFailsItsFence", true, "", func(f *policyFixture) {
 		f.a.cfg.Metrics = metrics.New()
 		row := orgsso.OrgSSOProvider{ID: "lost", TenantID: "no-such-team", Kind: orgsso.KindOIDC, Enabled: true, IssuerURL: issuer, ClientID: "app"}
 		obs := f.a.orgTrustObserver(row, nil)
 		if _, err := obs.Fence(f.Context(), row.OIDCSlug()); err == nil {
-			f.Fatal("a provider whose team has no org was fenced")
+			f.Fatal("a provider whose team is gone was fenced")
 		}
 		var m dto.Metric
 		if err := f.a.cfg.Metrics.IdPTrustObservationFailuresTotal.WithLabelValues(string(TrustObserverFence)).Write(&m); err != nil || m.GetCounter().GetValue() != 1 {
@@ -354,6 +354,17 @@ func TestTrustAuditEventActions(t *testing.T) {
 			t.Errorf("%s %v, by a writer %v: observed_by %v", tc.key, tc.got.Outcome.Kind, tc.got.ByWriter, by)
 		}
 	}
+}
+
+// TestTrustAuditWriterNeedsAStore: a process without an audit store says so
+// (auth.NoTrustAudit); a missing one is not taken for that choice.
+func TestTrustAuditWriterNeedsAStore(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("a trust audit writer was built on no store")
+		}
+	}()
+	TrustAuditWriter(nil, nil)
 }
 
 // TestTrustAuditWriterOutsideMongo: a store that takes no part in the

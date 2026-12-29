@@ -58,6 +58,41 @@ func TestIdPTrustObserver(t *testing.T) {
 			t.Fatal("a changed claim re-armed")
 		}
 	})
+	t.Run("Unknown", func(t *testing.T) {
+		// Each case breaks one condition of a known answer.
+		started := migrationObservation{started: true, committed: true, entry: claim(epoch.IdPTrustStepID, at)}
+		for name, c := range map[string]struct {
+			do   func(s *sealingArming, now *time.Time)
+			want bool
+		}{
+			"JustRead":  {func(s *sealingArming, _ *time.Time) { s.observe(migrationObservation{committed: true}) }, true},
+			"NeverRead": {func(*sealingArming, *time.Time) {}, false},
+			"StaleRead": {func(s *sealingArming, now *time.Time) {
+				s.observe(migrationObservation{committed: true})
+				*now = now.Add(4 * time.Minute)
+			}, false},
+			"TwoMissed": {func(s *sealingArming, _ *time.Time) {
+				s.observe(migrationObservation{committed: true})
+				s.observe(migrationObservation{})
+				s.observe(migrationObservation{})
+			}, true},
+			"ThreeMissed": {func(s *sealingArming, _ *time.Time) {
+				s.observe(migrationObservation{committed: true})
+				for range 3 {
+					s.observe(migrationObservation{})
+				}
+			}, false},
+			"ArmingNotEnd": {func(s *sealingArming, _ *time.Time) { s.observe(started) }, false},
+		} {
+			arm, observe := idpTrustArm(&observerFleet{}, time.Minute)
+			now := at
+			arm.state.now = func() time.Time { return now }
+			c.do(arm.state, &now)
+			if _, _, known := observe(); known != c.want {
+				t.Errorf("%s: known=%t, want %t", name, known, c.want)
+			}
+		}
+	})
 	t.Run("NotInstalled", func(t *testing.T) {
 		svc, _, _, _, _ := remoteMFAService(t)
 		for _, a := range stepUpObservers(svc) {

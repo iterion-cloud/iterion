@@ -264,7 +264,8 @@ func clip(s string) string {
 }
 
 // VerifiedKey is what the connector knows of the key that verified an ID
-// token, read from that key's entry after the signature checked.
+// token, read from that key's entry after the signature checked. KeyID names
+// the key to a reader; one past maxAsserted bytes is clipped.
 type VerifiedKey struct {
 	KeyID       string
 	KeyType     string
@@ -560,7 +561,11 @@ func verifyIDToken(ctx context.Context, cache *jwksCache, idToken, issuer, audie
 		return idTokenClaims{}, VerifiedKey{}, fmt.Errorf("oidc/jwks: id token missing sub")
 	}
 	claims.AMR, claims.ACR = exactClaims(idToken)
-	return claims, VerifiedKey{KeyID: chosen.kid, KeyType: chosen.kty, Curve: chosen.crv, Use: chosen.use, DeclaredAlg: chosen.alg, Alg: alg, RSABits: chosen.rsaBits, JWKSURL: cache.url}, nil
+	kid := chosen.kid
+	if len(kid) > maxAsserted {
+		kid = clip(kid)
+	}
+	return claims, VerifiedKey{KeyID: kid, KeyType: chosen.kty, Curve: chosen.crv, Use: chosen.use, DeclaredAlg: chosen.alg, Alg: alg, RSABits: chosen.rsaBits, JWKSURL: cache.url}, nil
 }
 
 // exactClaims reads a verified token's amr and acr by their exact names:
@@ -593,20 +598,29 @@ func exactClaims(idToken string) (amr, acr json.RawMessage) {
 	return amr, acr
 }
 
+// What a provider asserts is copied into every session, token and device of
+// the link, and each request of the account reads those rows: maxMethods
+// bounds the methods of an amr, maxAsserted the bytes of each method, of the
+// acr and of the verifying key's id.
+const (
+	maxMethods  = 32
+	maxAsserted = 256
+)
+
 // parseAMR reads a verified token's amr: deduplicated and sorted. A value
-// that is not an array of strings (null, or one element of another type)
-// is malformed: no method, and the sign-in proceeds.
+// that is not an array of strings (null, or one element of another type), or
+// past a bound, is malformed: no method, and the sign-in proceeds.
 func parseAMR(raw json.RawMessage) (amr []string, malformed bool) {
 	if len(raw) == 0 {
 		return nil, false
 	}
 	var elems []json.RawMessage
-	if err := json.Unmarshal(raw, &elems); err != nil || elems == nil {
+	if err := json.Unmarshal(raw, &elems); err != nil || elems == nil || len(elems) > maxMethods {
 		return nil, true
 	}
 	for _, e := range elems {
 		var m string
-		if !jsonString(e) || json.Unmarshal(e, &m) != nil {
+		if !jsonString(e) || json.Unmarshal(e, &m) != nil || len(m) > maxAsserted {
 			return nil, true
 		}
 		amr = append(amr, m)
@@ -615,13 +629,13 @@ func parseAMR(raw json.RawMessage) (amr []string, malformed bool) {
 	return slices.Compact(amr), false
 }
 
-// parseACR reads a verified token's acr, a string; any other value, null
-// included, is malformed.
+// parseACR reads a verified token's acr, a string of at most maxAsserted
+// bytes; any other value, null included, is malformed.
 func parseACR(raw json.RawMessage) (acr string, malformed bool) {
 	if len(raw) == 0 {
 		return "", false
 	}
-	if !jsonString(raw) || json.Unmarshal(raw, &acr) != nil {
+	if !jsonString(raw) || json.Unmarshal(raw, &acr) != nil || len(acr) > maxAsserted {
 		return "", true
 	}
 	return acr, false

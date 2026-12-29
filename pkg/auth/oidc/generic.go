@@ -232,14 +232,15 @@ func (c *GenericConnector) Expire() {
 	c.docOK = false
 }
 
+// maxProviderURL bounds a discovered endpoint and the issuer: the trust
+// record's binding and its audit rows keep the JWKS location and the issuer,
+// and a link's evidence copies both.
+const maxProviderURL = 2048
+
 // validateDiscovery enforces the spec + security checks on a discovery doc:
 // required endpoints present, issuer matches the configured issuer (RFC 8414 —
 // prevents discovery/issuer confusion), and (strict) discovered endpoints are
 // https (defence-in-depth atop the SSRF-pinned transport).
-// maxEndpointURL bounds a discovered endpoint URL: the JWKS location is
-// stored in the trust record's binding and quoted in its audit rows.
-const maxEndpointURL = 2048
-
 func (c *GenericConnector) validateDiscovery(doc discoveryDoc) error {
 	if doc.AuthorizeURL == "" || doc.TokenURL == "" || doc.UserInfoURL == "" {
 		return fmt.Errorf("oidc/generic: discovery missing endpoints")
@@ -247,9 +248,9 @@ func (c *GenericConnector) validateDiscovery(doc discoveryDoc) error {
 	if doc.Issuer != "" && strings.TrimRight(doc.Issuer, "/") != c.issuerURL {
 		return fmt.Errorf("oidc/generic: discovery issuer mismatch")
 	}
-	for _, raw := range []string{doc.AuthorizeURL, doc.TokenURL, doc.UserInfoURL, doc.JWKSURL} {
-		if len(raw) > maxEndpointURL {
-			return fmt.Errorf("oidc/generic: a discovered endpoint is %d bytes long, over %d", len(raw), maxEndpointURL)
+	for _, raw := range []string{c.issuerURL, doc.Issuer, doc.AuthorizeURL, doc.TokenURL, doc.UserInfoURL, doc.JWKSURL} {
+		if len(raw) > maxProviderURL {
+			return fmt.Errorf("oidc/generic: the issuer or a discovered endpoint is %d bytes long, over %d", len(raw), maxProviderURL)
 		}
 	}
 	if c.strict {
