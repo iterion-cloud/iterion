@@ -1,0 +1,905 @@
+package proxy
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/iterion-cloud/iterion/internal/fakeprovider"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secure/seal"
+)
+
+const upstreamKey = "upstream-key-that-stays-inside"
+
+// rig is a gateway in memory, before a provider that enforces what a real one
+// does.
+type rig struct {
+	t      *testing.T
+	fake   *fakeprovider.Server
+	cat    *catalog.Memory
+	store  *ledger.Memory
+	led    *ledger.Ledger
+	g      *Gateway
+	url    string
+	secret string
+	key    catalog.Key
+	target catalog.Target
+	prov   catalog.Provider
+	log    *lockedBuffer
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func price(m ledger.Micros) *ledger.Micros { return &m }
+
+const testWindow, testOutput = 20_000, 1_000
+
+// newRig opens every budget without a limit. change edits the options and the
+// provider before they are used.
+func newRig(t *testing.T, change func(*Options, *catalog.Provider)) *rig {
+	t.Helper()
+	r := &rig{t: t, cat: catalog.NewMemory(), store: ledger.NewMemory(), log: &lockedBuffer{}}
+	r.fake = fakeprovider.New(t, fakeprovider.Options{Key: upstreamKey, Window: testWindow, Strict: true, OutputField: "max_tokens", BytesPerToken: 1})
+	sealer, err := seal.NewAESGCMSealer(bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.prov = catalog.Provider{ID: "scw", Name: "Provider", BaseURL: r.fake.URL, Enabled: true}
+	if r.led, err = ledger.New(r.store, ledger.Options{Location: time.UTC}); err != nil {
+		t.Fatal(err)
+	}
+	opt := Options{
+		Catalog: r.cat, Ledger: r.led, Sealer: sealer, Log: iterlog.New(iterlog.LevelDebug, r.log),
+		Transport: http.DefaultTransport.(*http.Transport).Clone(),
+	}
+	if change != nil {
+		change(&opt, &r.prov)
+	}
+	if err := r.prov.Seal(sealer, upstreamKey); err != nil {
+		t.Fatal(err)
+	}
+	r.target = catalog.Target{
+		Provider: "scw", Upstream: "vendor/deep-model", Window: testWindow, MaxOutput: testOutput, Output: catalog.MaxTokens,
+		Allowance: catalog.Allowance{Base: 100, PerItem: 10},
+		Prices:    catalog.Prices{Input: price(1_000_000), Cached: price(100_000), Output: price(3_000_000)},
+	}
+	r.target.Certified = r.target.Digest(r.prov.BaseURL)
+	r.putModel()
+	r.must(r.cat.PutProvider(t.Context(), r.prov))
+	r.secret = catalog.NewSecret()
+	sum, _ := catalog.SecretDigest(r.secret)
+	r.key = catalog.Key{ID: "k1", Digests: []catalog.Digest{{Sum: sum}}, Org: "o1", Team: "t1", Member: "u1", Created: time.Now()}
+	r.must(r.cat.PutKey(t.Context(), r.key))
+	for _, h := range r.key.Holders() {
+		r.limit(h, ledger.Settings{})
+	}
+	if r.g, err = New(opt); err != nil {
+		t.Fatal(err)
+	}
+	s := httptest.NewServer(r.g.Handler())
+	t.Cleanup(s.Close)
+	r.url = s.URL
+	return r
+}
+
+func (r *rig) must(err error) {
+	r.t.Helper()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rig) putModel() {
+	r.t.Helper()
+	r.must(r.cat.PutModel(r.t.Context(), catalog.Model{Name: "deep", Enabled: true, Targets: []catalog.Target{r.target}}))
+}
+
+func (r *rig) limit(h ledger.HolderID, s ledger.Settings) {
+	r.t.Helper()
+	r.must(r.store.Configure(context.Background(), h, s))
+}
+
+// counts is what holder h spent and holds, in total.
+func (r *rig) counts(h ledger.HolderID) (spent, held ledger.Micros) {
+	r.t.Helper()
+	_, all, err := r.led.Standings(context.Background(), h)
+	r.must(err)
+	for _, s := range all[h] {
+		if s.Period == ledger.Total {
+			return s.Spent, s.Held
+		}
+	}
+	r.t.Fatalf("holder %s has no total", h)
+	return 0, 0
+}
+
+// charged checks that every holder counts want and holds nothing.
+func (r *rig) charged(want ledger.Micros) {
+	r.t.Helper()
+	for _, h := range r.key.Holders() {
+		if spent, held := r.counts(h); spent != want || held != 0 {
+			r.t.Errorf("%s: spent %d, held %d; want %d and nothing held", h, spent, held, want)
+		}
+	}
+}
+
+func (r *rig) cost(u fakeprovider.Usage) ledger.Micros {
+	rates, _ := r.target.Prices.Rates()
+	return rates.Cost(catalog.Usage(u))
+}
+
+const hello = `{"model":"deep","messages":[{"role":"user","content":"hello"}]%s}`
+
+func body(extra string) string { return fmt.Sprintf(hello, extra) }
+
+func (r *rig) request(method, path, body string) *http.Request {
+	r.t.Helper()
+	q, err := http.NewRequest(method, r.url+path, strings.NewReader(body))
+	r.must(err)
+	q.Header.Set("Authorization", "Bearer "+r.secret)
+	return q
+}
+
+type reply struct {
+	status int
+	header http.Header
+	body   string
+	code   string // of an error
+}
+
+func (r *rig) do(q *http.Request) reply {
+	r.t.Helper()
+	resp, err := http.DefaultClient.Do(q)
+	r.must(err)
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	r.must(err)
+	var e struct{ Error struct{ Code string } }
+	_ = json.Unmarshal(b, &e)
+	return reply{resp.StatusCode, resp.Header, string(b), e.Error.Code}
+}
+
+func (r *rig) post(extra string) reply {
+	r.t.Helper()
+	return r.do(r.request("POST", "/v1/chat/completions", body(extra)))
+}
+
+func (r *rig) wants(got reply, status int, code string) {
+	r.t.Helper()
+	if got.status != status || got.code != code {
+		r.t.Errorf("answer %d %q, want %d %q: %s", got.status, got.code, status, code, got.body)
+	}
+}
+
+// idle checks that nothing of a finished call stays in the process.
+func (r *rig) idle() {
+	r.t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if len(r.g.calls) == 0 && r.g.buffered.Load() == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			r.t.Fatalf("%d calls and %d bytes are still counted", len(r.g.calls), r.g.buffered.Load())
+		}
+	}
+}
+
+func TestACallIsForwardedAndCharged(t *testing.T) {
+	for name, extra := range map[string]string{"whole": "", "stream": `,"stream":true,"stream_options":{"include_usage":true}`} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, nil)
+			r.fake.Script(fakeprovider.Text("an answer of some length"))
+			q := r.request("POST", "/v1/chat/completions", body(extra))
+			q.Header.Set("X-Client-Secret", "client-header")
+			q.Header.Set("Cookie", "a=b")
+			got := r.do(q)
+			if got.status != 200 || !strings.Contains(got.body, "an answer") || !strings.Contains(got.body, `"usage"`) {
+				t.Fatalf("answer %d: %s", got.status, got.body)
+			}
+			call, bill := r.fake.Calls()[0], r.fake.WaitBills(1)[0]
+			if call.Model != "vendor/deep-model" || call.Cap != testOutput {
+				t.Errorf("the provider received model %q and cap %d", call.Model, call.Cap)
+			}
+			for h := range call.Header {
+				switch h {
+				case "Authorization", "Content-Type", "Content-Length", "Accept", "Accept-Encoding", "User-Agent":
+				default:
+					t.Errorf("header %s went out", h)
+				}
+			}
+			if got := call.Header.Get("Accept-Encoding"); got != "identity" {
+				t.Errorf("the provider may compress: %q", got)
+			}
+			r.charged(r.cost(bill.Used))
+			if got.header.Get("X-Request-Id") == "" {
+				t.Error("no request id")
+			}
+			r.idle()
+		})
+	}
+}
+
+// The next call of an agent leaves as soon as it reads the end of this one, and
+// must not be refused for an amount that is only held.
+func TestTheBudgetIsChargedBeforeTheAnswerEnds(t *testing.T) {
+	r := newRig(t, nil)
+	r.fake.Script(fakeprovider.Text("one"), fakeprovider.Text("two"))
+	resp, err := http.DefaultClient.Do(r.request("POST", "/v1/chat/completions", body(`,"stream":true`)))
+	r.must(err)
+	defer resp.Body.Close()
+	lines, done := bufio.NewScanner(resp.Body), false
+	for !done && lines.Scan() {
+		done = strings.Contains(lines.Text(), "[DONE]")
+	}
+	if !done {
+		t.Fatal("the stream has no end")
+	}
+	r.charged(r.cost(r.fake.WaitBills(1)[0].Used))
+
+	q := r.request("POST", "/v1/chat/completions", body(""))
+	resp, err = http.DefaultClient.Do(q)
+	r.must(err)
+	defer resp.Body.Close()
+	if _, err := resp.Body.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	bills := r.fake.WaitBills(2)
+	r.charged(r.cost(bills[0].Used) + r.cost(bills[1].Used))
+}
+
+func TestNoCallLeavesWithoutAHold(t *testing.T) {
+	month := func(m ledger.Micros) ledger.Settings {
+		return ledger.Settings{Limits: map[ledger.Period]ledger.Micros{ledger.Month: m}}
+	}
+	for _, c := range []struct {
+		name   string
+		set    func(*rig)
+		q      func(*rig) *http.Request
+		status int
+		code   string
+		says   string
+	}{
+		{name: "a limit", set: func(r *rig) { r.limit(ledger.Team("t1"), month(500)) }, status: 402, code: "budget_exceeded", says: "team's budget has 0.0005 € left (month)"},
+		{name: "the platform's limit", set: func(r *rig) { r.limit(ledger.Global, month(0)) }, status: 402, code: "budget_exceeded", says: `"scope":"global"`},
+		{name: "a pause", set: func(r *rig) { r.limit(ledger.Org("o1"), ledger.Settings{Paused: true}) }, status: 402, code: "budget_exceeded", says: "organization's budget is paused"},
+		{name: "an organization nobody opened", set: func(r *rig) {
+			r.key.Org = "o2"
+			r.must(r.cat.PutKey(t.Context(), r.key))
+		}, status: 403, code: "no_access"},
+		{name: "a model the key may not use", set: func(r *rig) { r.limit(ledger.Key("k1"), ledger.Settings{Models: []string{"other"}}) }, status: 403, code: "model_not_allowed"},
+		{name: "a provider closed to the organization", set: func(r *rig) {
+			r.prov.Orgs = []string{"o9"}
+			r.must(r.cat.PutProvider(t.Context(), r.prov))
+		}, status: 404, code: "model_not_found"},
+		{name: "a disabled provider", set: func(r *rig) {
+			r.prov.Enabled = false
+			r.must(r.cat.PutProvider(t.Context(), r.prov))
+		}, status: 503, code: "model_unavailable"},
+		{name: "a target changed since its certification", set: func(r *rig) { r.target.Window++; r.putModel() }, status: 503, code: "model_unavailable"},
+		{name: "an unknown price", set: func(r *rig) { r.target.Prices.Cached = nil; r.putModel() }, status: 503, code: "model_unavailable"},
+		{name: "a suspended target", set: func(r *rig) {
+			r.must(r.cat.Suspend(t.Context(), catalog.Suspension{ID: r.target.Certified, Model: "deep", Attempt: "a", At: time.Now()}))
+		}, status: 503, code: "model_unavailable"},
+		{name: "an unknown model", q: func(r *rig) *http.Request {
+			return r.request("POST", "/v1/chat/completions", `{"model":"other","messages":[{"role":"user","content":"x"}]}`)
+		}, status: 404, code: "model_not_found"},
+		{name: "a disabled key", set: func(r *rig) {
+			r.key.Disabled = true
+			r.must(r.cat.PutKey(t.Context(), r.key))
+		}, status: 401, code: "invalid_api_key"},
+		{name: "an expired key", set: func(r *rig) {
+			r.key.Expires = time.Now().Add(-time.Second)
+			r.must(r.cat.PutKey(t.Context(), r.key))
+		}, status: 401, code: "invalid_api_key"},
+		{name: "another key", set: func(r *rig) { r.secret = catalog.NewSecret() }, status: 401, code: "invalid_api_key"},
+		{name: "no key", q: func(r *rig) *http.Request {
+			q := r.request("POST", "/v1/chat/completions", body(""))
+			q.Header.Del("Authorization")
+			return q
+		}, status: 401, code: "invalid_api_key"},
+		{name: "a request nobody can read", q: func(r *rig) *http.Request {
+			return r.request("POST", "/v1/chat/completions", `{"model":"deep"`)
+		}, status: 400, code: "invalid_json"},
+		{name: "a cap above the model's", q: func(r *rig) *http.Request {
+			return r.request("POST", "/v1/chat/completions", body(`,"max_tokens":1001`))
+		}, status: 400, code: "max_tokens_too_large"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t, nil)
+			if c.set != nil {
+				c.set(r)
+			}
+			q := r.request("POST", "/v1/chat/completions", body(""))
+			if c.q != nil {
+				q = c.q(r)
+			}
+			got := r.do(q)
+			r.wants(got, c.status, c.code)
+			if !strings.Contains(got.body, c.says) {
+				t.Errorf("the answer does not say %q: %s", c.says, got.body)
+			}
+			if n := len(r.fake.Calls()); n != 0 {
+				t.Errorf("the provider received %d calls", n)
+			}
+			r.idle()
+		})
+	}
+}
+
+// silent is a ledger whose database does not answer.
+type silent struct{ ledger.Store }
+
+func (silent) Insert(context.Context, ledger.Attempt) error { return errors.New("no majority") }
+
+type mute struct{ catalog.Reader }
+
+func (mute) KeyByDigest(context.Context, string) (catalog.Key, error) {
+	return catalog.Key{}, errors.New("no primary")
+}
+
+func TestNoCallLeavesWhenADatabaseIsSilent(t *testing.T) {
+	for name, change := range map[string]func(*Options, *rig){
+		"the budgets": func(o *Options, r *rig) {
+			l, err := ledger.New(silent{r.store}, ledger.Options{Location: time.UTC})
+			r.must(err)
+			o.Ledger = l
+		},
+		"the keys": func(o *Options, r *rig) { o.Catalog = mute{r.cat} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, nil)
+			change(&r.g.opt, r)
+			got := r.post("")
+			r.wants(got, 503, "gateway_unavailable")
+			if got.header.Get("Retry-After") == "" {
+				t.Error("no Retry-After")
+			}
+			if n := len(r.fake.Calls()); n != 0 {
+				t.Errorf("the provider received %d calls", n)
+			}
+			r.idle()
+		})
+	}
+}
+
+// What each outcome counts: the table of ADR-196, "The path of a call".
+func TestWhatEachOutcomeCounts(t *testing.T) {
+	const stream = `,"stream":true`
+	free := func(_ *Options, p *catalog.Provider) { p.FailuresUnbilled = true }
+	for _, c := range []struct {
+		name   string
+		change func(*Options, *catalog.Provider)
+		extra  string
+		reply  fakeprovider.Reply
+		status int
+		code   string
+		want   string // "used", "held" or "nothing"
+	}{
+		{"a refusal of the provider", nil, "", fakeprovider.OverflowVLLM(testWindow, 1, 1), 400, "context_length_exceeded", "nothing"},
+		{"a refused key of the gateway", nil, "", fakeprovider.Unauthorized(), 502, "provider_misconfigured", "nothing"},
+		{"a refusal whose bill is out of reach", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"` + strings.Repeat("x", maxRefusal) + `"},"usage":{"prompt_tokens":50,"completion_tokens":10}}`}, 400, "request_refused", "held"},
+		{"a refusal whose bill makes no sense", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"no"},"usage":{"prompt_tokens":50}}`}, 400, "request_refused", "held"},
+		{"a refusal that says it is free", nil, "", fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"no"},"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`}, 400, "request_refused", "nothing"},
+		{"a rate limit", nil, "", fakeprovider.TooManyRequests(3 * time.Second), 429, "rate_limit_exceeded", "nothing"},
+		{"a failure", nil, "", fakeprovider.Failure(500, 0), 502, "provider_error", "held"},
+		{"a failure declared free", free, "", fakeprovider.Failure(503, 0), 503, "provider_unavailable", "nothing"},
+		{"no usage", nil, "", fakeprovider.Reply{Text: "x", NoUsage: true}, 200, "", "held"},
+		{"no usage in a stream", nil, stream, fakeprovider.Reply{Text: "x", NoUsage: true}, 200, "", "held"},
+		{"a page instead of an answer", nil, "", fakeprovider.NotJSON(), 502, "provider_answer_unreadable", "held"},
+		{"a stream cut with a running usage", nil, stream, fakeprovider.Reply{Text: strings.Repeat("x", 200), RunningUsage: true, Break: &fakeprovider.Break{After: 3}}, 200, "", "held"},
+		{"a stream that ends well", nil, stream, fakeprovider.Reply{Text: "x", RunningUsage: true}, 200, "", "used"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t, c.change)
+			r.fake.Script(c.reply)
+			got := r.post(c.extra)
+			r.wants(got, c.status, c.code)
+			var want ledger.Micros
+			switch c.want {
+			case "used":
+				want = r.cost(r.fake.WaitBills(1)[0].Used)
+			case "held":
+				want = r.held(c.extra)
+			}
+			r.charged(want)
+			r.idle()
+		})
+	}
+}
+
+// held is what a call with these options holds.
+func (r *rig) held(extra string) ledger.Micros {
+	r.t.Helper()
+	q, prob := ParseRequest([]byte(body(extra)))
+	if prob != nil {
+		r.t.Fatal(prob)
+	}
+	b, prob := q.Bound(r.target)
+	if prob != nil {
+		r.t.Fatal(prob)
+	}
+	rates, _ := r.target.Prices.Rates()
+	return b.Cost(rates)
+}
+
+func TestAProviderThatCannotBeReachedCostsNothing(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, func(_ *Options, p *catalog.Provider) { p.BaseURL = "http://" + l.Addr().String() })
+	l.Close()
+	r.wants(r.post(""), 502, "provider_unreachable")
+	r.charged(0)
+	r.idle()
+
+	// Once connected, nobody knows whether the request was read.
+	l, err = net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = c.Read(make([]byte, 1))
+			c.Close()
+		}
+	}()
+	r = newRig(t, func(_ *Options, p *catalog.Provider) { p.BaseURL = "http://" + l.Addr().String() })
+	r.wants(r.post(""), 502, "provider_unreachable")
+	r.charged(r.held(""))
+	r.idle()
+}
+
+func TestATargetThatCostsMoreThanItsBoundStops(t *testing.T) {
+	r := newRig(t, nil)
+	lie := fakeprovider.Usage{Input: 50, Output: 5_000}
+	r.fake.Script(fakeprovider.Reply{Text: "x", Usage: &lie})
+	if got := r.post(""); got.status != 200 {
+		t.Fatalf("answer %d: %s", got.status, got.body)
+	}
+	r.charged(r.cost(lie))
+	r.wants(r.post(""), 503, "model_unavailable")
+	if n := len(r.fake.Calls()); n != 1 {
+		t.Errorf("the provider received %d calls, want the first alone", n)
+	}
+	r.must(r.cat.Unsuspend(t.Context(), r.target.Certified))
+	r.fake.Script(fakeprovider.Text("back"))
+	if got := r.post(""); got.status != 200 {
+		t.Errorf("back in service: answer %d: %s", got.status, got.body)
+	}
+}
+
+// hesitant is a catalog that is slow, or fails, to record a suspension.
+type hesitant struct {
+	*catalog.Memory
+	wait  time.Duration
+	fails atomic.Int64
+}
+
+func (h *hesitant) Suspend(ctx context.Context, s catalog.Suspension) error {
+	time.Sleep(h.wait)
+	if h.fails.Add(-1) >= 0 {
+		return errors.New("no primary")
+	}
+	return h.Memory.Suspend(ctx, s)
+}
+
+func TestASuspensionComesBeforeTheNextCall(t *testing.T) {
+	lie := fakeprovider.Reply{Text: "x", Usage: &fakeprovider.Usage{Input: 50, Output: 5_000}}
+	for name, h := range map[string]*hesitant{"slow": {wait: 200 * time.Millisecond}, "failing": {}} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, nil)
+			h.Memory = r.cat
+			if name == "failing" {
+				h.fails.Store(3)
+			}
+			r.g.opt.Catalog = h
+			r.fake.Script(lie)
+			if got := r.post(""); got.status != 200 {
+				t.Fatalf("answer %d: %s", got.status, got.body)
+			}
+			if name == "slow" { // another replica knows it as soon
+				other, err := New(r.g.opt)
+				r.must(err)
+				server := httptest.NewServer(other.Handler())
+				defer server.Close()
+				first := r.url
+				r.url = server.URL
+				r.wants(r.post(""), 503, "model_unavailable")
+				r.url = first
+			}
+			r.wants(r.post(""), 503, "model_unavailable")
+			// It is recorded in the end, and only the record then counts.
+			for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				off, err := r.cat.Suspended(t.Context(), r.target.Certified)
+				r.must(err)
+				if off {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the suspension was never recorded")
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			r.must(r.g.Wait(ctx))
+			r.must(r.cat.Unsuspend(t.Context(), r.target.Certified))
+			r.fake.Script(fakeprovider.Text("back"))
+			if got := r.post(""); got.status != 200 {
+				t.Errorf("back in service: answer %d: %s", got.status, got.body)
+			}
+		})
+	}
+}
+
+func TestACallOutlivesItsClient(t *testing.T) {
+	r := newRig(t, nil)
+	r.fake.Script(fakeprovider.Reply{Text: strings.Repeat("word ", 60), Every: 10 * time.Millisecond})
+	ctx, leave := context.WithCancel(t.Context())
+	resp, err := http.DefaultClient.Do(r.request("POST", "/v1/chat/completions", body(`,"stream":true`)).WithContext(ctx))
+	r.must(err)
+	if _, err := resp.Body.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	leave()
+	resp.Body.Close()
+	bill := r.fake.WaitBills(1)[0]
+	if !bill.Completed {
+		t.Error("the provider was cut when the client left")
+	}
+	r.idle()
+	r.charged(r.cost(bill.Used))
+}
+
+// A new connection to a provider costs a TLS handshake.
+func TestAConnectionServesSeveralCalls(t *testing.T) {
+	var opened atomic.Int64
+	r := newRig(t, func(o *Options, _ *catalog.Provider) {
+		dial := (&net.Dialer{}).DialContext
+		o.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			opened.Add(1)
+			return dial(ctx, network, addr)
+		}
+	})
+	r.fake.Answer(func(fakeprovider.Call) fakeprovider.Reply { return fakeprovider.Text("x") })
+	for _, extra := range []string{`,"stream":true`, "", `,"stream":true`, ""} {
+		if got := r.post(extra); got.status != 200 {
+			t.Fatal(got.body)
+		}
+		r.idle()
+	}
+	if n := opened.Load(); n != 1 {
+		t.Errorf("%d connections for four calls in a row", n)
+	}
+}
+
+func TestACallThatLastsTooLongIsCut(t *testing.T) {
+	r := newRig(t, func(o *Options, _ *catalog.Provider) { o.CallFor = 150 * time.Millisecond })
+	r.fake.Script(fakeprovider.Reply{Text: "late", Every: 2 * time.Second})
+	r.wants(r.post(""), 504, "provider_timeout")
+	r.charged(r.held(""))
+}
+
+func TestARevokedKeyStopsAtOnce(t *testing.T) {
+	r := newRig(t, nil)
+	r.fake.Answer(func(fakeprovider.Call) fakeprovider.Reply { return fakeprovider.Text("x") })
+	var revoked atomic.Bool
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 30 {
+				after := revoked.Load()
+				got := r.post("")
+				if after && got.status != 401 {
+					t.Errorf("answer %d after the revocation", got.status)
+				}
+			}
+		})
+	}
+	time.Sleep(20 * time.Millisecond)
+	k := r.key
+	k.Disabled = true
+	r.must(r.cat.PutKey(t.Context(), k))
+	revoked.Store(true)
+	wg.Wait()
+}
+
+// The bill of the provider never passes the limit, however many calls arrive
+// together.
+func TestTheBillStaysUnderTheLimit(t *testing.T) {
+	r := newRig(t, nil)
+	r.fake.Answer(func(c fakeprovider.Call) fakeprovider.Reply {
+		return fakeprovider.Reply{Text: strings.Repeat("y", 10+c.N%200), Every: time.Millisecond, Chunk: 50}
+	})
+	const limit = 60_000
+	r.limit(ledger.Org("o1"), ledger.Settings{Limits: map[ledger.Period]ledger.Micros{ledger.Day: limit}})
+	var ok, refused atomic.Int64
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			for range 40 {
+				switch got := r.post(`,"max_tokens":300`); {
+				case got.status == 200:
+					ok.Add(1)
+				case got.status == 402:
+					refused.Add(1)
+				case got.status == 503 && got.code == "busy":
+					// Room came back between the refusal and its explanation.
+				default:
+					t.Errorf("answer %d: %s", got.status, got.body)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	r.idle()
+	var billed ledger.Micros
+	for _, b := range r.fake.WaitBills(int(ok.Load())) {
+		billed += r.cost(b.Used)
+	}
+	r.charged(billed)
+	if billed > limit || ok.Load() == 0 || refused.Load() == 0 {
+		t.Errorf("billed %d under a limit of %d, %d calls served, %d refused", billed, limit, ok.Load(), refused.Load())
+	}
+}
+
+func TestAFullReplicaRefusesBeforeItReads(t *testing.T) {
+	r := newRig(t, func(o *Options, _ *catalog.Provider) { o.MaxCalls = 1 })
+	inside, leave := make(chan struct{}), make(chan struct{})
+	r.fake.Answer(func(fakeprovider.Call) fakeprovider.Reply {
+		inside <- struct{}{}
+		<-leave
+		return fakeprovider.Text("x")
+	})
+	first := make(chan reply)
+	go func() { first <- r.post("") }()
+	<-inside
+	got := r.post("")
+	r.wants(got, 503, "busy")
+	if got.header.Get("Retry-After") == "" {
+		t.Error("no Retry-After")
+	}
+	close(leave)
+	if got := <-first; got.status != 200 {
+		t.Errorf("the call inside: %d %s", got.status, got.body)
+	}
+	r.idle()
+}
+
+func TestRequestsAreBoundedInMemory(t *testing.T) {
+	r := newRig(t, func(o *Options, _ *catalog.Provider) { o.MaxBody, o.MaxBuffered = 1000, 1500 })
+	r.wants(r.post(`,"user":"`+strings.Repeat("u", 1000)+`"`), 413, "request_too_large")
+	// Without a length, the whole bound is counted until the end is known.
+	q := r.request("POST", "/v1/chat/completions", "")
+	q.Body, q.ContentLength = io.NopCloser(io.MultiReader(strings.NewReader(body("")), strings.NewReader(strings.Repeat(" ", 2000)))), -1
+	r.wants(r.do(q), 413, "request_too_large")
+	r.idle()
+
+	// One request being read leaves no room for another, whether or not it says
+	// its length.
+	for _, length := range []int64{1000, -1} {
+		part, more := io.Pipe()
+		q = r.request("POST", "/v1/chat/completions", "")
+		q.Body, q.ContentLength = part, length
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if resp, err := http.DefaultClient.Do(q); err == nil {
+				resp.Body.Close()
+			}
+		}()
+		_, _ = more.Write([]byte("{"))
+		for deadline := time.Now().Add(5 * time.Second); len(r.g.calls) == 0 || r.g.buffered.Load() == 0; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Errorf("length %d: a request being read counts for nothing", length)
+				break
+			}
+		}
+		r.wants(r.post(`,"user":"`+strings.Repeat("u", 600)+`"`), 503, "busy")
+		more.CloseWithError(errors.New("the client left"))
+		<-done
+		r.idle()
+	}
+}
+
+func TestAnswersAreBoundedInMemory(t *testing.T) {
+	r := newRig(t, func(o *Options, _ *catalog.Provider) { o.MaxBody, o.MaxBuffered = 1000, 20_000 })
+	r.fake.Script(fakeprovider.Reply{Text: strings.Repeat("z", 100), Usage: &fakeprovider.Usage{Input: 100, Output: 100}},
+		fakeprovider.Reply{Raw: `{"choices":[{"message":{"content":"` + strings.Repeat("z", 100_000) + `"}}],"usage":{"prompt_tokens":10,"completion_tokens":10}}`})
+	if got := r.post(""); got.status != 200 {
+		t.Fatalf("a small answer: %d %s", got.status, got.body)
+	}
+	before, _ := r.counts(ledger.Global)
+	r.wants(r.post(""), 502, "provider_answer_cut")
+	r.charged(before + r.held(""))
+	r.idle()
+}
+
+// A client without a key must not keep a connection by sending its request
+// one byte at a time.
+func TestAnUnreadRequestDoesNotHoldItsConnection(t *testing.T) {
+	r := newRig(t, nil)
+	r.g.readWithin = 300 * time.Millisecond
+	conn, err := net.Dial("tcp", strings.TrimPrefix(r.url, "http://"))
+	r.must(err)
+	defer conn.Close()
+	_, err = io.WriteString(conn, "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer nothing\r\nTransfer-Encoding: chunked\r\n\r\n")
+	r.must(err)
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		_, _ = io.Copy(io.Discard, conn)
+	}()
+	start := time.Now()
+	for {
+		select {
+		case <-closed:
+			return
+		case <-time.After(20 * time.Millisecond):
+			_, _ = io.WriteString(conn, "1\r\nx\r\n")
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("the connection is still open")
+		}
+	}
+}
+
+// ahead is a ledger whose database is ahead of this replica's clock.
+type ahead struct {
+	*ledger.Memory
+	by time.Duration
+}
+
+func (a ahead) Clock() (time.Time, error) { return time.Now().Add(a.by), nil }
+
+func TestAKeyExpiresByTheDatabasesClock(t *testing.T) {
+	r := newRig(t, nil)
+	l, err := ledger.New(ahead{r.store, 45 * time.Second}, ledger.Options{Location: time.UTC})
+	r.must(err)
+	r.g.opt.Ledger = l
+	r.key.Expires = time.Now().Add(20 * time.Second)
+	r.must(r.cat.PutKey(t.Context(), r.key))
+	r.wants(r.post(""), 401, "invalid_api_key")
+}
+
+// Markers are planted wherever content or a secret passes, and looked for
+// wherever something is kept or said.
+func TestNothingOfACallIsKeptOrRepeated(t *testing.T) {
+	const prompt, words, header = "PROMPT-MARKER", "PROVIDER-MARKER", "HEADER-MARKER"
+	r := newRig(t, nil)
+	say := func(status int) fakeprovider.Reply {
+		return fakeprovider.Reply{
+			Status: status, Header: map[string]string{"X-Provider": header, "Retry-After": header},
+			Raw: fmt.Sprintf(`{"error":{"message":%q,"type":%q,"code":%q,"param":%q}}`, words+prompt, words, words, words),
+		}
+	}
+	var heard strings.Builder
+	ask := func(extra string, reply ...fakeprovider.Reply) {
+		r.fake.Script(reply...)
+		q := r.request("POST", "/v1/chat/completions", fmt.Sprintf(`{"model":"deep","messages":[{"role":"user","content":%q}]%s}`, prompt, extra))
+		got := r.do(q)
+		fmt.Fprintln(&heard, got.status, got.header, got.body)
+	}
+	for _, status := range []int{302, 400, 401, 402, 403, 404, 408, 409, 413, 418, 422, 429, 500, 502, 503, 504, 529} {
+		ask("", say(status))
+	}
+	ask("", fakeprovider.Reply{Raw: words + prompt})
+	ask(`,"stream":true`, fakeprovider.Reply{Text: "abcdefgh", Chunk: 1, Break: &fakeprovider.Break{After: 2, Frame: fakeprovider.ErrorFrame(words, words, words+prompt)}})
+	ask(fmt.Sprintf(`,%q:1`, "unknown_field"))
+	ask("", fakeprovider.Reply{Text: "fine", Usage: &fakeprovider.Usage{Input: 10, Output: 100_000}})
+
+	metrics := httptest.NewRecorder()
+	r.g.opt.Metrics.Handler().ServeHTTP(metrics, httptest.NewRequest("GET", "/metrics", nil))
+	due, err := r.store.Due(t.Context(), ledger.Closed, time.Now().Add(1000*time.Hour*24), 1000)
+	r.must(err)
+	records := fmt.Sprintf("%+v", due)
+	if len(due) < 18 {
+		t.Fatalf("%d records", len(due))
+	}
+	for where, text := range map[string]string{"an answer": heard.String(), "the log": r.log.String(), "the metrics": metrics.Body.String(), "a record": records} {
+		if text == "" {
+			t.Errorf("%s is empty: nothing was checked", where)
+		}
+		for _, secret := range []string{prompt, words, header, upstreamKey, r.secret} {
+			if strings.Contains(text, secret) {
+				t.Errorf("%s holds %q:\n%s", where, secret, text)
+			}
+		}
+	}
+	r.idle()
+}
+
+func TestModelsAndUsageOfAKey(t *testing.T) {
+	r := newRig(t, nil)
+	r.must(r.cat.PutModel(t.Context(), catalog.Model{Name: "hidden", Enabled: true, Targets: []catalog.Target{r.target}}))
+	off := r.target
+	off.Certified = ""
+	r.must(r.cat.PutModel(t.Context(), catalog.Model{Name: "uncertified", Enabled: true, Targets: []catalog.Target{off}}))
+	r.limit(ledger.Team("t1"), ledger.Settings{Models: []string{"deep", "uncertified"}})
+	r.limit(ledger.Key("k1"), ledger.Settings{Limits: map[ledger.Period]ledger.Micros{ledger.Day: 2_500_000}})
+	r.fake.Script(fakeprovider.Reply{Text: "x", Usage: &fakeprovider.Usage{Input: 100, Output: 10}})
+	if got := r.post(""); got.status != 200 {
+		t.Fatal(got.body)
+	}
+
+	var models struct {
+		Data []modelEntry
+	}
+	got := r.do(r.request("GET", "/v1/models", ""))
+	r.must(json.Unmarshal([]byte(got.body), &models))
+	if len(models.Data) != 1 || models.Data[0].ID != "deep" || models.Data[0].ContextWindow != testWindow || models.Data[0].MaxOutputTokens != testOutput {
+		t.Errorf("models: %s", got.body)
+	}
+
+	var usage struct {
+		Currency string
+		Budgets  []struct {
+			Scope   string
+			Windows []struct {
+				Period, Spent    string
+				Limit, Available *string
+			}
+		}
+	}
+	got = r.do(r.request("GET", "/v1/usage", ""))
+	r.must(json.Unmarshal([]byte(got.body), &usage))
+	if len(usage.Budgets) != 2 || usage.Budgets[0].Scope != "member" || usage.Budgets[1].Scope != "key" {
+		t.Fatalf("a key reads its member's budget and its own: %s", got.body)
+	}
+	day := usage.Budgets[1].Windows[0]
+	if day.Period != "day" || day.Spent != "0.00013" || day.Limit == nil || *day.Limit != "2.50" || day.Available == nil || *day.Available != "2.49987" {
+		t.Errorf("the key's day: %s", got.body)
+	}
+	if usage.Budgets[0].Windows[0].Limit != nil {
+		t.Errorf("a budget without a limit shows one: %s", got.body)
+	}
+
+	r.secret = catalog.NewSecret()
+	for _, path := range []string{"/v1/models", "/v1/usage"} {
+		r.wants(r.do(r.request("GET", path, "")), 401, "invalid_api_key")
+	}
+	r.wants(r.do(r.request("POST", "/v1/embeddings", "{}")), 404, "unknown_route")
+}
+
+func TestEuroString(t *testing.T) {
+	for m, want := range map[ledger.Micros]string{0: "0.00", 1: "0.000001", 10_000: "0.01", 130: "0.00013", 1_500_000: "1.50", 12_345_678: "12.345678", -20_000: "-0.02"} {
+		if got := euroString(m); got != want {
+			t.Errorf("euroString(%d) = %q, want %q", m, got, want)
+		}
+	}
+}

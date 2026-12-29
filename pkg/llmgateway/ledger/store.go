@@ -5,13 +5,12 @@ import (
 	"time"
 )
 
-// Move is a change of an attempt's state. Amount and Estimated are written
-// when To is Closed.
+// Move is a change of an attempt's state. The outcome is written when To is
+// Closed.
 type Move struct {
-	To        State
-	Due       time.Time
-	Amount    Micros
-	Estimated bool
+	To  State
+	Due time.Time
+	Outcome
 }
 
 // Store keeps attempts and holders. Each method is one conditional write or

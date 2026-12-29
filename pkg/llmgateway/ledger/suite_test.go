@@ -97,6 +97,8 @@ func runSuite(t *testing.T, open func(*testing.T) rig) {
 		{"an organization bounds the sum of its teams", testOrg},
 		{"a busy process refuses before it writes", testBusy},
 		{"what a caller does to its attempt leaves the record alone", testOwnRecord},
+		{"a record keeps the terms, then the outcome", testTermsAndOutcome},
+		{"a holder's standing is what admission judges", testStandings},
 		{"a call whose departure is unclear does not leave", testUnclearDeparture},
 		{"a call that took too long to hold does not leave", testLateDeparture},
 		{"a settlement that arrives after the closing changes nothing", testLateSettlement},
@@ -198,7 +200,7 @@ func testLifecycle(t *testing.T, s rig) {
 	for _, h := range hs {
 		wantAmounts(t, s, h, 0, 60)
 	}
-	if err := l.Settle(t.Context(), a, 25, false); err != nil {
+	if err := l.Settle(t.Context(), a, Outcome{Amount: 25}); err != nil {
 		t.Fatal(err)
 	}
 	for _, h := range hs {
@@ -222,12 +224,12 @@ func testLifecycle(t *testing.T, s rig) {
 	// A cost above the hold is counted as it is, unless no call can cost it.
 	b := admit(t, l, Call{Holders: hs, Model: "m", Held: 10})
 	for _, cost := range []Micros{-1, MaxHeld + 1} {
-		if err := l.Settle(t.Context(), b, cost, false); err == nil || errors.Is(err, ErrClosed) {
+		if err := l.Settle(t.Context(), b, Outcome{Amount: cost}); err == nil || errors.Is(err, ErrClosed) {
 			t.Errorf("a cost of %d settled: %v", cost, err)
 		}
 	}
 	wantAmounts(t, s, Global, 25, 10)
-	if err := l.Settle(t.Context(), b, 90, false); err != nil {
+	if err := l.Settle(t.Context(), b, Outcome{Amount: 90}); err != nil {
 		t.Fatal(err)
 	}
 	wantAmounts(t, s, Global, 115, 0)
@@ -260,7 +262,7 @@ func testOrg(t *testing.T, s rig) {
 	call := func(o, team HolderID, held Micros) Call {
 		return Call{Holders: []HolderID{Global, o, team}, Held: held}
 	}
-	if err := l.Settle(t.Context(), admit(t, l, call(org, a, 80)), 70, false); err != nil {
+	if err := l.Settle(t.Context(), admit(t, l, call(org, a, 80)), Outcome{Amount: 70}); err != nil {
 		t.Fatal(err)
 	}
 	blocks := refusal(t, l, call(org, b, 31))
@@ -309,7 +311,7 @@ func testRefusal(t *testing.T, s rig) {
 	refusal(t, l, call(1))
 	free := admit(t, l, call(0))
 	for _, a := range []Attempt{first, second, free} {
-		if err := l.Settle(t.Context(), a, a.Held, false); err != nil {
+		if err := l.Settle(t.Context(), a, Outcome{Amount: a.Held}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -327,7 +329,7 @@ func testRefusal(t *testing.T, s rig) {
 	if b := refusal(t, l, call(6)); len(b) != 1 || b[0].Limit != 45 || b[0].Available() != 5 {
 		t.Errorf("blocks after a top-up = %+v", b)
 	}
-	if err := l.Settle(t.Context(), admit(t, l, call(5)), 5, false); err != nil {
+	if err := l.Settle(t.Context(), admit(t, l, call(5)), Outcome{Amount: 5}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.TopUp(t.Context(), Key("nobody"), first.Windows[3], 5); !errors.Is(err, ErrNoHolder) {
@@ -436,6 +438,57 @@ func testOwnRecord(t *testing.T, s rig) {
 	}
 }
 
+func testTermsAndOutcome(t *testing.T, s rig) {
+	configure(t, s, map[HolderID]Settings{Global: {}})
+	l := newLedger(t, s, Options{})
+	terms := Terms{Provider: "p", Upstream: "deep/seek", Target: "d1", Input: 600_000, Cached: 60_000, Output: 1_800_000, FailuresUnbilled: true}
+	a := admit(t, l, Call{Holders: []HolderID{Global}, Held: 50, Terms: terms})
+	if got := s.all(t)[0]; got.Terms != terms || got.Usage != nil {
+		t.Errorf("sent record: terms %+v, usage %+v", got.Terms, got.Usage)
+	}
+	used := Usage{Input: 40, Cached: 10, Output: 7}
+	if err := l.Settle(t.Context(), a, Outcome{Amount: 30, Usage: &used, Status: 200}); err != nil {
+		t.Fatal(err)
+	}
+	got := s.all(t)[0]
+	if got.Terms != terms || got.Usage == nil || *got.Usage != used || got.Status != 200 || got.Amount != 30 || got.Estimated {
+		t.Errorf("closed record = %+v, usage %+v", got, got.Usage)
+	}
+}
+
+func testStandings(t *testing.T, s rig) {
+	configure(t, s, map[HolderID]Settings{Global: {}, Key("k"): {Limits: map[Period]Micros{Day: 100}, Models: []string{"m"}}})
+	l := newLedger(t, s, Options{})
+	call := Call{Holders: []HolderID{Global, Key("k")}, Model: "m", Held: 40}
+	if err := l.Settle(t.Context(), admit(t, l, call), Outcome{Amount: 25}); err != nil {
+		t.Fatal(err)
+	}
+	admit(t, l, call)
+	if err := l.TopUp(t.Context(), Key("k"), Day, 10); err != nil {
+		t.Fatal(err)
+	}
+	settings, standings, err := l.Standings(t.Context(), Key("k"), Key("unknown"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := standings[Key("unknown")]; ok || len(standings[Key("k")]) != len(WindowsAt(time.Now(), time.UTC)) || !slices.Equal(settings[Key("k")].Models, []string{"m"}) {
+		t.Fatalf("settings %+v, standings %+v", settings, standings)
+	}
+	for _, w := range standings[Key("k")] {
+		if w.Spent != 25 || w.Held != 40 || w.Limited != (w.Period == Day) || w.Limited && (w.Limit != 110 || w.Available() != 45) {
+			t.Errorf("standing %+v", w)
+		}
+		if w.ResetsAt.IsZero() != (w.Period == Total) {
+			t.Errorf("%s resets at %s", w.Period, w.ResetsAt)
+		}
+	}
+	// What it shows as available is what admission grants, to the unit.
+	call.Held = 46
+	refusal(t, l, call)
+	call.Held = 45
+	admit(t, l, call)
+}
+
 // stuckInsert holds every admission at its first write.
 type stuckInsert struct {
 	rig
@@ -527,7 +580,7 @@ func testLateSettlement(t *testing.T, s rig) {
 	}
 	wantAmounts(t, s, Global, 60, 0)
 	for range 2 {
-		if err := l.Settle(t.Context(), a, 25, false); !errors.Is(err, ErrClosed) {
+		if err := l.Settle(t.Context(), a, Outcome{Amount: 25}); !errors.Is(err, ErrClosed) {
 			t.Fatalf("late settlement = %v", err)
 		}
 	}
@@ -732,7 +785,7 @@ func testTopUpWindow(t *testing.T, s rig) {
 	configure(t, s, map[HolderID]Settings{Global: {}, key: {Limits: map[Period]Micros{Total: 100, Month: 100}}})
 	l := newLedger(t, s, Options{})
 	call := func(held Micros) Call { return Call{Holders: []HolderID{Global, key}, Held: held} }
-	if err := l.Settle(t.Context(), admit(t, l, call(100)), 100, false); err != nil {
+	if err := l.Settle(t.Context(), admit(t, l, call(100)), Outcome{Amount: 100}); err != nil {
 		t.Fatal(err)
 	}
 	old := time.Now().AddDate(0, 0, -8)
@@ -874,7 +927,7 @@ func testSettingsDuringABurst(t *testing.T, s rig) {
 					} else {
 						before.Add(1)
 					}
-					_ = l.Settle(t.Context(), a, 5, false)
+					_ = l.Settle(t.Context(), a, Outcome{Amount: 5})
 				}
 			})
 		}
@@ -1143,7 +1196,7 @@ func chaos(t *testing.T, s rig, run string, limit Micros, long, pace, drain time
 				}
 				cost := rand.N(a.Held + 1)
 				billed.Add(int64(cost))
-				_ = l.Settle(context.Background(), a, cost, false)
+				_ = l.Settle(context.Background(), a, Outcome{Amount: cost})
 			}
 		})
 	}

@@ -413,6 +413,12 @@ func (m *Mongo) Move(ctx context.Context, id string, mv Move, from ...State) (bo
 	run := m.admit
 	if mv.To == Closed {
 		set["amount"], set["estimated"] = mv.Amount, mv.Estimated
+		if mv.Usage != nil {
+			set["usage"] = mv.Usage
+		}
+		if mv.Status != 0 {
+			set["status"] = mv.Status
+		}
 		run = m.count
 	}
 	var moved bool

@@ -1,0 +1,146 @@
+// Command iterion-llm-gateway serves the LLM gateway: it issues no key and has
+// no administration route, it only lets through the calls their budgets can pay
+// (ADR-196). Configuration comes from ITERION_LLM_GATEWAY_* variables.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+	_ "time/tzdata" // the image holds no time zone file
+
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/proxy"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
+)
+
+// notice is how long the gateway still takes calls after it said it is
+// leaving: the time for the cluster to stop sending some.
+const notice = 5 * time.Second
+
+func main() {
+	log := iterlog.NewFromEnv(os.Stderr)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	// A second signal ends the process at once.
+	context.AfterFunc(ctx, stop)
+	if err := run(ctx, os.Getenv, log, notice, nil); err != nil {
+		log.Error("gateway: %v", err)
+		os.Exit(1)
+	}
+}
+
+// run serves until ctx ends, then lets every call finish. ready, when not nil,
+// receives the public and the internal address once both are served.
+func run(ctx context.Context, getenv func(string) string, log *iterlog.Logger, notice time.Duration, ready func(public, internal string)) error {
+	c, err := readConfig(getenv)
+	if err != nil {
+		return fmt.Errorf("configuration: %w", err)
+	}
+
+	// Two clients, two pools: the ledger bounds its own operations below its
+	// pool, and the reads of the catalog must not take its connections.
+	var dbs [2]*mongo.Database
+	for i := range dbs {
+		client, err := mongo.Connect(options.Client().ApplyURI(c.mongoURI).SetAppName("iterion-llm-gateway"))
+		if err != nil {
+			return fmt.Errorf("connect to MongoDB: %w", err)
+		}
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = client.Disconnect(ctx)
+		}()
+		dbs[i] = client.Database(c.db)
+	}
+	store, err := ledger.NewMongo(ctx, dbs[0], ledger.MongoOptions{Strict: c.strict, Log: log})
+	if err != nil {
+		return err
+	}
+	led, err := ledger.New(store, ledger.Options{Location: c.location, CallFor: c.callFor + time.Minute, Log: log})
+	if err != nil {
+		return err
+	}
+	cat, err := catalog.NewMongo(ctx, dbs[1], catalog.MongoOptions{})
+	if err != nil {
+		return err
+	}
+
+	transport := httpdial.SafeTransport(!c.allowPrivate)
+	// A model may think for minutes before its first byte; the call's own time
+	// bounds it. A compressed stream would arrive in blocks.
+	transport.ResponseHeaderTimeout = 0
+	transport.DisableCompression = true
+	transport.MaxIdleConnsPerHost = 64
+
+	metrics := proxy.NewMetrics()
+	metrics.WatchLedger(store.Status)
+	g, err := proxy.New(proxy.Options{
+		Catalog: cat, Ledger: led, Sealer: c.sealer, Transport: transport,
+		CallFor: c.callFor, MaxCalls: c.maxCalls, Metrics: metrics, Log: log,
+	})
+	if err != nil {
+		return err
+	}
+
+	// The sweeps and the probes go on until the last call is settled.
+	work, done := context.WithCancel(context.Background())
+	var loops sync.WaitGroup
+	loops.Go(func() { store.Run(work) })
+	loops.Go(func() { led.Run(work) })
+	defer loops.Wait()
+	defer done()
+
+	inside := http.NewServeMux()
+	inside.Handle("GET /metrics", metrics.Handler())
+	inside.HandleFunc("GET /livez", func(http.ResponseWriter, *http.Request) {})
+	public := &http.Server{Handler: g.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
+	internal := &http.Server{Handler: inside, ReadHeaderTimeout: 10 * time.Second}
+	defer internal.Close()
+
+	failed := make(chan error, 2)
+	var addrs [2]string
+	for i, s := range []struct {
+		server *http.Server
+		addr   string
+	}{{public, c.listen}, {internal, c.internal}} {
+		l, err := net.Listen("tcp", s.addr)
+		if err != nil {
+			return err
+		}
+		addrs[i] = l.Addr().String()
+		go func() {
+			if err := s.server.Serve(l); !errors.Is(err, http.ErrServerClosed) {
+				failed <- err
+			}
+		}()
+	}
+	log.Info("gateway: serving on %s, metrics on %s", addrs[0], addrs[1])
+	if ready != nil {
+		ready(addrs[0], addrs[1])
+	}
+
+	select {
+	case err := <-failed:
+		_ = public.Close()
+		return err
+	case <-ctx.Done():
+	}
+	log.Info("gateway: leaving; calls in progress finish first")
+	g.Drain()
+	time.Sleep(notice)
+	last, cancel := context.WithTimeout(context.Background(), c.callFor+time.Minute)
+	defer cancel()
+	return errors.Join(public.Shutdown(last), g.Wait(last))
+}

@@ -71,7 +71,7 @@ func (m *Memory) Move(_ context.Context, id string, mv Move, from ...State) (boo
 	}
 	a.State, a.Due = mv.To, mv.Due
 	if mv.To == Closed {
-		a.Amount, a.Estimated = mv.Amount, mv.Estimated
+		a.Amount, a.Estimated, a.Usage, a.Status = mv.Amount, mv.Estimated, mv.Usage, mv.Status
 	}
 	m.attempts[id] = a
 	return true, nil
