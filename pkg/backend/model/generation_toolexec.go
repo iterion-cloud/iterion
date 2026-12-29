@@ -1005,7 +1005,7 @@ func callWithContextRetry(ctx context.Context, client api.APIClient, opts Genera
 		if !ok {
 			return agg, e // no rung shrank the transcript → surface the original error
 		}
-		*messages = compacted
+		*messages = opts.operatorTurns.unfold(*messages, compacted)
 		// Same reseed as the threshold path: after a forced squeeze the
 		// model must re-read its todo list before continuing.
 		if hasTodoTool(opts.Tools) {

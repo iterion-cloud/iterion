@@ -75,6 +75,9 @@ type TextResult struct {
 	// retries — capture this slice and feed it back as opts.Messages
 	// on the next attempt.
 	Messages []api.Message
+
+	// operator says which recorded operator turns Messages holds.
+	operator heldOperatorTurns
 }
 
 // ObjectResult is a typed wrapper around a text generation result that includes

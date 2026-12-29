@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -534,4 +537,90 @@ func TestRunnerInboxGivesUpOnASilentLauncher(t *testing.T) {
 			t.Fatalf("answered at last: %q %v", out.texts, out.err)
 		}
 	})
+}
+
+// The runner resumes a pause; the call that carries the operator's message
+// fails, and the runner issues it again itself. The retried request
+// presents the message, and the launcher is asked to settle it only then.
+func TestClawRunnerRetriedCallCarriesTheMessage(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		bodies = append(bodies, string(body))
+		n := len(bodies)
+		mu.Unlock()
+		if n == 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("OPENAI_API_KEY", "sk-test")
+	t.Setenv("OPENAI_BASE_URL", srv.URL)
+	t.Setenv("ITERION_OPENAI_USE_OAUTH", "")
+	carried := func() (counts []int) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, body := range bodies {
+			counts = append(counts, strings.Count(body, "operator-witness"))
+		}
+		return counts
+	}
+
+	task, err := delegate.NewTaskEnvelope(delegate.IOTask{
+		NodeID: "a", Model: "openai/gpt-test", UserPrompt: "Judge.", InboxRelayV1: new(time.Second),
+		ResumeConversation:     json.RawMessage(`[{"role":"user","content":[{"type":"text","text":"Judge."}]},{"role":"assistant","content":[{"type":"tool_use","id":"tu_ask","name":"ask_user","input":{"question":"go?"}}]}]`),
+		ResumePendingToolUseID: "tu_ask", ResumeAnswer: "yes",
+		Retry: &delegate.IORetryPolicy{MaxAttempts: 2, MaxAttemptsTransient: 2, BackoffBase: time.Millisecond},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	stdin, host := io.Pipe()
+	stdout, runner := io.Pipe()
+	defer context.AfterFunc(ctx, func() { stdin.Close(); stdout.Close() })()
+	go func() { runner.CloseWithError(runClawRunner(ctx, stdin, runner, io.Discard)) }()
+	send := delegate.NewEnvelopeWriter(host)
+	go func() { _ = send.Write(task) }()
+
+	settled, served := [][]int{}, false
+	for reader := delegate.NewEnvelopeReader(stdout); ; {
+		env, err := reader.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kind delegate.EnvelopeType
+		body := delegate.InboxReply{Complete: true}
+		switch env.Type {
+		case delegate.EnvelopeInboxDrain:
+			if kind = delegate.EnvelopeInboxDrainResult; !served {
+				body.Items, served = []delegate.InboxItem{{ID: "msg", Text: "operator-witness", Final: true}}, true
+			}
+		case delegate.EnvelopeInboxAck:
+			kind, settled = delegate.EnvelopeInboxAckResult, append(settled, carried())
+		case delegate.EnvelopeResult:
+			if want := [][]int{{0, 1, 1}}; !reflect.DeepEqual(settled, want) || !strings.Contains(string(env.Data), `"ok"`) {
+				t.Fatalf("message per request at each settlement %v, want %v; result %s", settled, want, env.Data)
+			}
+			return
+		default:
+			continue
+		}
+		reply, err := delegate.InboxEnvelope(kind, env.ID, body)
+		if err == nil {
+			err = send.Write(reply)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 }

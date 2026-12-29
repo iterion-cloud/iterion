@@ -620,12 +620,13 @@ func applySessionMessages(ctx context.Context, sessKey string, opts GenerationOp
 //
 // A retry of such a task therefore replays its carried history alone: none
 // of a dead attempt's turns, so the tool-step budget charges it none and it
-// runs the whole bound again from what it carries (claw_step_budget.go).
+// runs the whole bound again from what it carries (claw_step_budget.go). The
+// operator's turns are the exception: they are presented again (operatorTurns).
 func applySessionMessagesForTask(ctx context.Context, task delegate.Task, opts GenerationOptions) GenerationOptions {
 	if len(task.ResumeConversation) > 0 || len(task.ContinueConversation) > 0 {
-		return opts
+		return opts.operatorTurns.missing(opts, 0)
 	}
-	return applySessionMessages(ctx, taskSessionKey(task), opts)
+	return opts.operatorTurns.missing(applySessionMessages(ctx, taskSessionKey(task), opts), opts.operatorTurns.inSession())
 }
 
 // captureSessionMessages writes back the final accumulated messages
@@ -647,6 +648,7 @@ func captureSessionMessages(ctx context.Context, sessKey string, result *TextRes
 	}
 	if store != nil {
 		store.save(runID, sessKey, result.Messages)
+		result.operator.storedInSession()
 	}
 	if sink != nil {
 		snapshot, err := json.Marshal(result.Messages)
