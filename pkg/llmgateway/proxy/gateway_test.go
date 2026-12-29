@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 
 	"github.com/iterion-cloud/iterion/internal/fakeprovider"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
@@ -821,13 +825,40 @@ func TestRequestsAreBoundedInMemory(t *testing.T) {
 	}
 }
 
+// The transport may close a body it already closed, and must not read it then.
+func TestARequestGivesItsMemoryBackOnce(t *testing.T) {
+	times := 0
+	p := &payload{r: bytes.NewReader([]byte("abc")), release: func() { times++ }}
+	_, _ = p.Close(), p.Close()
+	if n, err := p.Read(make([]byte, 3)); n != 0 || err == nil || times != 1 {
+		t.Errorf("read %d bytes (%v), given back %d times", n, err, times)
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 // A request that does not say its length counts for the most it can be only
-// while it arrives.
+// while it arrives, and for nothing once the provider has it.
 func TestARequestCountsForWhatItIs(t *testing.T) {
-	r := newRig(t, func(o *Options, _ *catalog.Provider) { o.MaxBody, o.MaxBuffered = 10_000, 15_000 })
-	counted := make(chan int64, 1)
+	var r *rig
+	var leaving int64
+	r = newRig(t, func(o *Options, _ *catalog.Provider) {
+		o.MaxBody, o.MaxBuffered = 10_000, 15_000
+		next := o.Transport
+		o.Transport = roundTrip(func(q *http.Request) (*http.Response, error) {
+			leaving = r.g.buffered.Load()
+			return next.RoundTrip(q)
+		})
+	})
 	r.fake.Answer(func(fakeprovider.Call) fakeprovider.Reply {
-		counted <- r.g.buffered.Load()
+		for deadline := time.Now().Add(5 * time.Second); r.g.buffered.Load() != 0; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Errorf("%d bytes are counted while the provider thinks", r.g.buffered.Load())
+				break
+			}
+		}
 		return fakeprovider.Text("x")
 	})
 	q := r.request("POST", "/v1/chat/completions", "")
@@ -835,8 +866,8 @@ func TestARequestCountsForWhatItIs(t *testing.T) {
 	if got := r.do(q); got.status != 200 {
 		t.Fatalf("answer %d: %s", got.status, got.body)
 	}
-	if n := <-counted; n != int64(len(body(""))) {
-		t.Errorf("%d bytes are counted for a request of %d", n, len(body("")))
+	if leaving != int64(len(body(""))) {
+		t.Errorf("%d bytes are counted for a request of %d", leaving, len(body("")))
 	}
 	r.idle()
 }
@@ -1103,6 +1134,77 @@ func TestEveryAnswerHasAWriteDeadline(t *testing.T) {
 		r.g.Handler().ServeHTTP(w, q)
 		if !w.written || w.late {
 			t.Errorf("%s %s: written %v, without a deadline %v", q.Method, q.URL.Path, w.written, w.late)
+		}
+	}
+}
+
+// resettingProvider speaks HTTP/2. It resets the first call once it has read it
+// whole, and answers the others.
+func resettingProvider(t *testing.T) (url string, transport *http.Transport, received *atomic.Int64) {
+	t.Helper()
+	certified := httptest.NewTLSServer(nil) // for its certificate
+	t.Cleanup(certified.Close)
+	transport = certified.Client().Transport.(*http.Transport).Clone()
+	transport.ForceAttemptHTTP2 = true
+	l, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: certified.TLS.Certificates, NextProtos: []string{"h2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close(); transport.CloseIdleConnections() })
+	received = new(atomic.Int64)
+	serve := func(c net.Conn) {
+		defer c.Close()
+		if _, err := io.ReadFull(c, make([]byte, len(http2.ClientPreface))); err != nil {
+			return
+		}
+		f := http2.NewFramer(c, c)
+		_ = f.WriteSettings()
+		for {
+			frame, err := f.ReadFrame()
+			if err != nil {
+				return
+			}
+			if s, ok := frame.(*http2.SettingsFrame); ok && !s.IsAck() {
+				_ = f.WriteSettingsAck()
+			}
+			d, ok := frame.(*http2.DataFrame)
+			if !ok || !d.StreamEnded() {
+				continue
+			}
+			if received.Add(1) == 1 {
+				_ = f.WriteRSTStream(d.StreamID, http2.ErrCodeProtocol)
+				continue
+			}
+			var head bytes.Buffer
+			_ = hpack.NewEncoder(&head).WriteField(hpack.HeaderField{Name: ":status", Value: "200"})
+			_ = f.WriteHeaders(http2.HeadersFrameParam{StreamID: d.StreamID, BlockFragment: head.Bytes(), EndHeaders: true})
+			_ = f.WriteData(d.StreamID, true, []byte(answerWhole))
+		}
+	}
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go serve(c)
+		}
+	}()
+	return "https://" + l.Addr().String(), transport, received
+}
+
+// A provider may have done the work of a call it then resets. Sent again by the
+// transport on its own, the call would be billed twice for one hold.
+func TestACallLeavesOnce(t *testing.T) {
+	url, transport, received := resettingProvider(t)
+	r := newRig(t, func(o *Options, p *catalog.Provider) { o.Transport, p.BaseURL = transport, url })
+	got := r.post("")
+	if n := received.Load(); n != 1 || got.status == http.StatusOK {
+		t.Errorf("the provider received the call %d times, status %d", n, got.status)
+	}
+	for _, h := range r.key.Holders() {
+		if spent, held := r.counts(h); spent < 1000 || held != 0 {
+			t.Errorf("%v: spent %d, held %d; want what was held", h, spent, held)
 		}
 	}
 }

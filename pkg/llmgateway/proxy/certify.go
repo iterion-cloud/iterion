@@ -22,7 +22,7 @@ import (
 // Certify sends target t of provider p the calls most likely to use more than
 // their bound, and returns t certified. A target serves nothing before that:
 // the budgets hold only as far as the bound does (ADR-196, decision 4). It makes
-// some 350 small calls, for a few cents; the one that passes the window must
+// some 400 small calls, for a few cents; the one that passes the window must
 // be refused, and costs a whole window if it is not.
 //
 // It takes the path of a real call: the same reading, the same bound, the same
@@ -293,15 +293,22 @@ func growths() []growth {
 			return body(items)
 		}}
 	}
+	conversation := func(items []any) jsonObject { return asking(append(items, says("a")...)) }
+	for _, role := range []string{"system", "developer", "user", "assistant", "tool"} {
+		all = append(all,
+			repeated("bare "+role+" messages", 100, conversation, jsonObject{"role": role}),
+			repeated("empty "+role+" messages", 100, conversation, turn(role, "")),
+			repeated("parts of a "+role+" message", 100, func(items []any) jsonObject { return conversation([]any{turn(role, items)}) },
+				jsonObject{"type": "text", "text": ""}),
+		)
+	}
 	all = append(all,
-		repeated("bare messages", 100, func(items []any) jsonObject { return asking(append(items, says("a")...)) },
-			jsonObject{"role": "user"}, jsonObject{"role": "assistant"}),
-		repeated("bare results", 100, func(items []any) jsonObject { return asking(append(says("a"), items...)) }, jsonObject{"role": "tool"}),
+		// Some templates want the user and the assistant in turn.
+		repeated("bare turns", 100, conversation, jsonObject{"role": "user"}, jsonObject{"role": "assistant"}),
 		repeated("bare calls", 40, func(items []any) jsonObject {
 			return asking(append(says("a"), jsonObject{"role": "assistant", "tool_calls": items}))
 		}, jsonObject{"id": "", "type": "function", "function": jsonObject{"name": "", "arguments": ""}}),
 		repeated("bare tools", 40, func(items []any) jsonObject { return asking(says("a"), tools(items...)) }, bareTool("t")),
-		repeated("parts", 100, func(items []any) jsonObject { return asking([]any{turn("user", items)}) }, jsonObject{"type": "text", "text": "a"}),
 	)
 	return append(all,
 		growth{name: "messages", most: 100, body: func(n int) jsonObject {
@@ -466,12 +473,11 @@ func (c certifier) send(ctx context.Context, body jsonObject) (*http.Response, *
 	if err != nil {
 		return nil, nil, b, err
 	}
-	hr, load, err := outgoing(ctx, c.sealer, c.p, c.t, req, b)
+	hr, _, err := outgoing(ctx, c.sealer, c.p, c.t, req, b)
 	if err != nil {
 		return nil, nil, b, err
 	}
 	resp, err := c.transport.RoundTrip(hr.WithContext(ctx))
-	load.answered()
 	if err != nil {
 		return nil, nil, b, errors.New(netFailure(err))
 	}

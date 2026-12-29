@@ -132,11 +132,22 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 			return adds(3_100, `"tools"`)(body) + adds(3_100, `"reasoning_effort":"low"`)(body) - promptBytes(body)
 		}, says: "everything at once at the effort low: it used"},
 		{name: "a provider without a tool that must be called", takes: withoutChoice},
-		{name: "a template that is wordy for a bare message", target: generous, counts: each(60, `{"role":"user"}`), says: "bare messages"},
-		{name: "a template that is wordy for a bare result", target: generous, counts: each(60, `{"role":"tool"}`), says: "bare results"},
+		{name: "a template that is wordy for a bare user", target: generous, counts: each(60, `{"role":"user"}`), says: "bare user messages"},
+		{name: "a template that is wordy for a bare answer", target: generous, counts: each(60, `{"role":"assistant"}`), says: "bare assistant messages"},
+		{name: "a template that is wordy for a bare system message", target: generous, counts: each(60, `{"role":"system"}`), says: "bare system messages"},
+		{name: "a template that is wordy for a bare developer", target: generous, counts: each(60, `{"role":"developer"}`), says: "bare developer messages"},
+		{name: "a template that is wordy for a bare result", target: generous, counts: each(60, `{"role":"tool"}`), says: "bare tool messages"},
+		{name: "a template that is wordy for an empty system message", target: generous, counts: each(60, `{"content":"","role":"system"}`), says: "empty system messages"},
+		{name: "a template that is wordy for a turn", takes: inTurn, target: generous, counts: each(60, `{"role":"assistant"}`), says: "bare turns"},
+		{name: "a template that is wordy for a part of a system message", target: generous, counts: func(body string) int {
+			if !strings.Contains(body, `],"role":"system"`) {
+				return promptBytes(body) / 4
+			}
+			return each(45, `"type":"text"`)(body)
+		}, says: "parts of a system message"},
 		{name: "a template that is wordy for a bare call", target: generous, counts: each(150, `"arguments":""`), says: "bare calls"},
 		{name: "a template that is wordy for a bare tool", target: generous, counts: each(200, `{"function":{"name":`), says: "bare tools"},
-		{name: "a template that is wordy for each part", target: generous, counts: each(45, `"type":"text"`), says: "parts"},
+		{name: "a template that is wordy for each part", target: generous, counts: each(45, `"type":"text"`), says: "parts of a user message"},
 		{name: "a template that is wordy for a property", target: generous, counts: each(25, `:{}`), says: "properties in a tool's schema"},
 		{name: "a provider that wants ids of nine characters", takes: nineCharacters},
 		{name: "a provider that wants them and escapes a result", takes: nineCharacters, target: generous, counts: escapes(`"role":"tool"`), says: "U+003C in a tool's result"},
@@ -283,6 +294,11 @@ func shortNames(body string) bool {
 	}
 	return true
 }
+
+var sameTwice = regexp.MustCompile(`"role":"user"},{[^{}]*"role":"user"|"role":"assistant"},{[^{}]*"role":"assistant"`)
+
+// inTurn is a template that wants the user and the assistant in turn.
+func inTurn(body string) bool { return !sameTwice.MatchString(body) }
 
 func withoutChoice(body string) bool { return !strings.Contains(body, `"tool_choice"`) }
 

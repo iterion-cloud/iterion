@@ -11,74 +11,32 @@ import (
 	"time"
 )
 
-// payload is a request on its way to a provider. It gives its memory back as
-// soon as the provider answers and the transport is done reading, not at the
-// end of a stream that may last half an hour.
+// payload is the body of a request on its way to a provider, read once. The
+// transport closes it when it is done with it; it then gives its memory back,
+// not at the end of a stream that may last half an hour.
 type payload struct {
 	mu      sync.Mutex
-	data    []byte
-	readers int
-	over    bool
+	r       *bytes.Reader
 	release func()
 }
 
-func (p *payload) reader() io.ReadCloser {
+func (p *payload) Read(out []byte) (int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.readers++
-	return &payloadReader{p: p, r: bytes.NewReader(p.data)}
+	if p.r == nil {
+		return 0, errors.New("proxy: read of a closed request")
+	}
+	return p.r.Read(out)
 }
 
-// answered says no other reader will be asked for.
-func (p *payload) answered() {
+func (p *payload) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.over = true
-	p.free()
-}
-
-// drop gives back a payload that was never sent.
-func (p *payload) drop() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.over, p.readers = true, 0
-	p.free()
-}
-
-func (p *payload) free() {
-	if p.over && p.readers == 0 && p.release != nil {
-		p.data = nil
+	p.r = nil
+	if p.release != nil {
 		p.release()
 		p.release = nil
 	}
-}
-
-type payloadReader struct {
-	mu sync.Mutex
-	p  *payload
-	r  *bytes.Reader
-}
-
-func (b *payloadReader) Read(out []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.r == nil {
-		return 0, errors.New("proxy: read of a closed request")
-	}
-	return b.r.Read(out)
-}
-
-func (b *payloadReader) Close() error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.r == nil {
-		return nil
-	}
-	b.r = nil
-	b.p.mu.Lock()
-	defer b.p.mu.Unlock()
-	b.p.readers--
-	b.p.free()
 	return nil
 }
 

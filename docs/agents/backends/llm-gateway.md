@@ -42,6 +42,8 @@ and its place in the chart do not yet: only code writes the catalog.
   declares, and an image when it takes them; an effort it does not declare is
   refused.
 - **A call outlives its client.** Its cost is known only at its end.
+- **A call leaves once.** Its request has no `GetBody`: with one, Go sends again a
+  call that an HTTP/2 server reset after it read it, and one hold gets two bills.
 - **In doubt, what was held is counted.** Only a failure to open a connection, a
   4xx and a failure declared free count zero, and the last two only when their
   answer surely holds no usage. `readRefusal` and `refusal.free` decide it for a

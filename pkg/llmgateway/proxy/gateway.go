@@ -214,7 +214,7 @@ func (g *Gateway) complete(w http.ResponseWriter, r *http.Request) {
 	a, err := g.opt.Ledger.Admit(r.Context(), p.call)
 	g.opt.Metrics.admission.Observe(time.Since(start).Seconds())
 	if err != nil {
-		p.payload.drop()
+		_ = p.payload.Close()
 		g.refuse(w, g.notAdmitted(err))
 		return
 	}
@@ -294,12 +294,12 @@ func outgoing(ctx context.Context, sealer seal.Sealer, p catalog.Provider, t cat
 	if err != nil {
 		return nil, nil, err
 	}
-	load := &payload{data: body}
+	load := &payload{r: bytes.NewReader(body)}
 	hr.ContentLength = int64(len(body))
-	hr.Body = load.reader()
-	// The transport asks for the body again only when a connection it kept
-	// proved dead before a byte was written.
-	hr.GetBody = func() (io.ReadCloser, error) { return load.reader(), nil }
+	hr.Body = load
+	// Without a GetBody the call leaves once. With one, the transport sends again
+	// on its own a call that an HTTP/2 server reset, even after it read it whole:
+	// two bills for one hold.
 	// Nothing of the client's own headers goes out.
 	hr.Header = http.Header{
 		"Authorization": {"Bearer " + secret},
@@ -495,7 +495,6 @@ func (g *Gateway) send(w http.ResponseWriter, p *plan, a ledger.Attempt) {
 
 	start := time.Now()
 	resp, err := g.opt.Transport.RoundTrip(p.http.WithContext(ctx))
-	p.payload.answered()
 	if err != nil {
 		g.opt.Log.Warn("gateway: call %s: provider %s did not answer: %s", a.ID, a.Terms.Provider, netFailure(err))
 		o := ledger.Outcome{}
