@@ -450,7 +450,7 @@ provider accounts per organization. Embeddings are the likely first extension.
 |---|---|
 | S1 | Attempt records, holders, limits, windows, sweep, degraded mode |
 | S2 | The service with one provider, its drain and its load metrics; a full claw run in a sandbox, through a public HTTPS address |
-| S3 | Administration API, the `gateway_admin` role, CLI, price-feed declaration, keys of removed members |
+| S3 | Administration API, the `gateway_admin` role, CLI, price-feed declaration, keys of removed members, budgets of deleted organizations |
 | S4 | Studio, with the pages of the platform, the organization, the team and the account |
 | S5 | Image, chart, ingress, autoscaling (KEDA or HorizontalPodAutoscaler), metrics, alerts, rehearsed restore; a one-week pilot on one team, reconciled with the invoice |
 | S6 | Several targets per model, ordered fallback |
