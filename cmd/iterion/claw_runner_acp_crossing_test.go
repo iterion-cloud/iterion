@@ -15,11 +15,13 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/internal/acptest"
+	"github.com/iterion-cloud/iterion/pkg/backend/acp"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 	"github.com/iterion-cloud/iterion/pkg/errtrack"
 	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 const (
@@ -63,8 +65,11 @@ func (p *acpDetailProbe) Write(b []byte) (int, error) {
 func TestClawRunnerACPHelperProcess(t *testing.T) {
 	var stdin io.Reader = os.Stdin
 	var stdout io.Writer = os.Stdout
+	serve := serveClawRunner
 	switch os.Getenv(acpRunnerHelperEnv) {
-	case "complete", "exhausted":
+	case "legacy-inbox":
+		serve = runClawRunner
+	case "complete", "exhausted", "inbox", "cancel-call", "cancel-ack", "cancel-tool", "cancel-recorded", "refused-call":
 	case "ambiguous":
 		stdin = io.TeeReader(os.Stdin, &acpDetailProbe{})
 	case "lost":
@@ -72,7 +77,7 @@ func TestClawRunnerACPHelperProcess(t *testing.T) {
 	default:
 		t.Skip("helper process")
 	}
-	if err := runClawRunner(context.Background(), stdin, stdout, os.Stderr); err != nil {
+	if err := serve(context.Background(), stdin, stdout, os.Stderr); err != nil {
 		os.Exit(1)
 	}
 	os.Exit(0)
@@ -99,7 +104,7 @@ func (s *acpRunnerSandbox) Command(ctx context.Context, argv []string, opts sand
 	s.launches.Add(1)
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestClawRunnerACPHelperProcess$") // #nosec G204 -- the test binary itself
 	cmd.Dir = s.workspace
-	cmd.Env = []string{acpRunnerHelperEnv + "=" + s.mode, "HOME=" + s.home, "TMPDIR=" + s.home}
+	cmd.Env = []string{acpRunnerHelperEnv + "=" + s.mode, "HOME=" + s.home, "TMPDIR=" + s.home, "PATH=" + os.Getenv("PATH")}
 	return cmd
 }
 func (*acpRunnerSandbox) Exec(context.Context, []string, sandbox.ExecOpts) (sandbox.ExecResult, error) {
@@ -282,4 +287,189 @@ func testAmbiguousACPLauncherTool(t *testing.T, values delegate.ValueContract) {
 		(err != nil && strings.Contains(err.Error(), acpToolDetail)) {
 		t.Error("the crossing exposed the private tool diagnostic")
 	}
+}
+
+func TestClawRunnerACPInboxCrossing(t *testing.T) {
+	for _, mode := range []string{"inbox", "legacy-inbox", "cancel-call", "cancel-ack", "cancel-tool", "cancel-recorded", "refused-call"} {
+		t.Run(mode, func(t *testing.T) { testACPInboxCrossing(t, mode) })
+	}
+}
+func testACPInboxCrossing(t *testing.T, mode string) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	s, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.CreateRun(ctx, "inbox", "wf", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := store.CaptureRunDataBinding(store.RunDataHeader{RunID: r.ID, Format: store.LegacyValueFormat, Protocol: r.DataProtocol, BirthID: r.BirthID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, err = store.WithRunDataBinding(ctx, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cur, err := store.ObserveRun(ctx, s, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, ok, err := s.AcquireRunExecutionIf(ctx, r.ID, store.RunExecutionExpectation{Version: cur.CASVersion, Epoch: cur.ExecutionEpoch, Status: cur.Status}, store.ExecutionStart)
+	if !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	ctx = model.WithInboxIdentity(store.WithInboxOwner(ctx, grant), r.ID, "judge")
+	run := &acpRunnerSandbox{workspace: t.TempDir(), home: t.TempDir(), mode: mode}
+	started := filepath.Join(run.workspace, "started")
+	// Another process records the cancel before the node hears of it.
+	recorded := mode == "cancel-recorded"
+	cancelsTool := mode == "cancel-tool" || recorded
+	var calls atomic.Int32
+	provider := acptest.Provider(t, func(req api.CreateMessageRequest) string {
+		if calls.Add(1) == 1 {
+			if err := s.AppendQueuedMessage(ctx, r.ID, store.QueuedUserMessage{ID: "operator", NodeID: "judge", Text: "operator-witness", QueuedAt: time.Now().UTC()}); err != nil {
+				t.Error(err)
+			}
+			if cancelsTool || mode == "refused-call" {
+				return `{"calls":[{"name":"bash","arguments":{"command":"true"}}]}`
+			}
+			return `{"text":"provisional"}`
+		}
+
+		data, err := json.Marshal(req.Messages)
+		if err != nil || bytes.Count(data, []byte("operator-witness")) != 1 {
+			t.Error("missing or duplicated inbox message", err)
+		}
+		if cancelsTool {
+			return `{"calls":[{"name":"bash","arguments":{"command":": > ` + started + `; sleep 60"}}]}`
+		}
+		if mode == "refused-call" {
+			// Its acknowledgement fails once, then the relay refuses a third call.
+			return `{"calls":[{"name":"bash","arguments":{"command":"true"}}]}`
+		}
+		return `{"text":"settled"}`
+	})
+	if mode == "cancel-call" {
+		open := provider.Open
+		provider.Open = func(ctx context.Context, limits acp.Limits) (acp.TurnLaunch, error) {
+			launch, err := open(ctx, limits)
+			if calls.Load() == 1 && err == nil {
+				launch.Release = cancel
+			}
+			return launch, err
+		}
+	}
+	provider.RelayMaxCalls = 2
+	reg := model.NewRegistry()
+	reg.Register("acp", func(string) (api.APIClient, error) { return provider, nil })
+	var warnings atomic.Int32
+	binder := &model.StoreInboxBinder{Store: s, Publish: func(e store.Event) {
+		if e.Type == store.EventInboxUnbound {
+			warnings.Add(1)
+		}
+	}}
+	if mode == "cancel-ack" {
+		binder.Store = &cancelAckStore{s, cancel, ctx}
+	}
+	if mode == "refused-call" {
+		binder.Store = &refusedAckStore{FilesystemRunStore: s}
+	}
+	wait := 5 * time.Second
+	wantCalls, wantWarnings, wantStatus := int32(2), int32(0), store.QueuedMessageStatusConsumed
+	if mode == "legacy-inbox" {
+		wait = 25 * time.Millisecond
+		wantCalls, wantWarnings, wantStatus = 1, 1, store.QueuedMessageStatusQueued
+	}
+	t.Setenv(model.InboxStartupWindowEnv, wait.String())
+	backend := model.NewClawBackend(reg, model.EventHooks{}, model.RetryPolicy{}, model.WithInbox(binder))
+	task := delegate.Task{NodeID: "judge", Model: "acp/test-model", UserPrompt: "Decide.", ToolMaxSteps: 6, WorkDir: run.workspace, Sandbox: run}
+	var stopped atomic.Int64
+	if cancelsTool || mode == "refused-call" {
+		task.ToolDefs = []delegate.ToolDef{{
+			Name: "bash", Description: "Run a command.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}`),
+			Execute: func(context.Context, json.RawMessage) (string, error) {
+				t.Error("bash was executed on the launcher")
+				return "", errors.New("launcher must not run the command")
+			},
+		}}
+	}
+	if cancelsTool {
+		// The stop finds the runner inside its own command.
+		go func() {
+			for ctx.Err() == nil {
+				if _, err := os.Stat(started); err == nil {
+					if recorded {
+						changed, err := s.UpdateRunOutcome(ctx, r.ID, store.RunStatusCancelled, "cancelled by operator", store.RunOutcomeMeta{Code: store.FailureCancelled}, []store.RunStatus{store.RunStatusRunning})
+						if err != nil || !changed {
+							t.Errorf("record the cancel: %v %v", changed, err)
+						}
+					}
+					stopped.Store(time.Now().UnixNano())
+					cancel()
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}()
+	}
+	result, err := backend.Execute(ctx, task)
+	if strings.HasPrefix(mode, "cancel-") {
+		if mode == "cancel-call" {
+			wantStatus = store.QueuedMessageStatusDelivered
+		}
+		if err == nil || ctx.Err() == nil || calls.Load() != 2 {
+			t.Fatalf("expected cancellation on carrying call or ack, calls=%d err=%v", calls.Load(), err)
+		}
+		if cancelsTool && errtrack.IsAmbiguousEffect(err) {
+			t.Fatalf("the cancel reads as an undecided effect: %v", err)
+		}
+		if cancelsTool && (stopped.Load() == 0 || time.Since(time.Unix(0, stopped.Load())) > 9*time.Second) {
+			t.Fatalf("the runner did not stop its command: %v", err)
+		}
+	} else if mode == "refused-call" {
+		if err == nil || ctx.Err() != nil || calls.Load() != 2 {
+			t.Fatalf("expected the relay to refuse the third call, calls=%d err=%v", calls.Load(), err)
+		}
+	} else if err != nil || calls.Load() != wantCalls || result.Tokens != 13*int(wantCalls) || warnings.Load() != wantWarnings {
+		t.Fatalf("calls=%d tokens=%d warnings=%d err=%v", calls.Load(), result.Tokens, warnings.Load(), err)
+	}
+	rows, err := s.ListQueuedMessages(context.WithoutCancel(ctx), r.ID)
+	if err != nil || len(rows) != 1 || rows[0].Status != wantStatus {
+		t.Fatalf("inbox settlement: %v %v", rows, err)
+	}
+}
+
+// refusedAckStore fails the first acknowledgement.
+type refusedAckStore struct {
+	*store.FilesystemRunStore
+	refused atomic.Bool
+}
+
+func (s *refusedAckStore) UpdateQueuedMessageStatus(ctx context.Context, runID, id string, status store.QueuedMessageStatus, expected ...store.QueuedMessageStatus) error {
+	if status == store.QueuedMessageStatusConsumed && !s.refused.Swap(true) {
+		return errors.New("no reachable servers")
+	}
+	return s.FilesystemRunStore.UpdateQueuedMessageStatus(ctx, runID, id, status, expected...)
+}
+
+// Cancel after the carrying call, just as the launcher starts its write.
+type cancelAckStore struct {
+	*store.FilesystemRunStore
+	stop       context.CancelFunc
+	generation context.Context
+}
+
+func (s *cancelAckStore) UpdateQueuedMessageStatus(ctx context.Context, runID, id string, status store.QueuedMessageStatus, expected ...store.QueuedMessageStatus) error {
+	if status == store.QueuedMessageStatusConsumed {
+		s.stop()
+		<-s.generation.Done()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	return s.FilesystemRunStore.UpdateQueuedMessageStatus(ctx, runID, id, status, expected...)
 }

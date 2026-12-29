@@ -124,7 +124,7 @@ func (s *Store) UpdateQueuedMessageStatus(ctx context.Context, runID, msgID stri
 	committing := false
 	err := s.withRunMetadataWrite(ctx, runID, func(sc context.Context, parent *store.Run) error {
 		committing = false
-		if err := s.checkInboxOwner(sc, runID, parent); err != nil {
+		if err := s.checkInboxOwner(sc, runID, parent, status != store.QueuedMessageStatusDelivered); err != nil {
 			return err
 		}
 		ns, err := s.inboxNamespace(sc, runID, parent)
@@ -158,12 +158,20 @@ func (s *Store) UpdateQueuedMessageStatus(ctx context.Context, runID, msgID stri
 
 // checkInboxOwner runs inside the parent-write transaction or the snapshot
 // that observes a settlement. The metadata projection omits status and epoch.
-func (s *Store) checkInboxOwner(sc context.Context, runID string, parent *store.Run) error {
+// settles admits what store.RunExecutionAuthority.Settles does, for every
+// access but the one that takes a message from the queue.
+func (s *Store) checkInboxOwner(sc context.Context, runID string, parent *store.Run, settles bool) error {
 	if owner, fenced := store.InboxOwner(sc); fenced {
 		if parent == nil || owner.RunID != runID || owner.Epoch == "" {
 			return store.ErrRunConflict
 		}
 		grant := bson.M{"_id": runID, "execution_epoch": owner.Epoch, "status": store.RunStatusRunning}
+		if settles {
+			grant = bson.M{"_id": runID, "$or": bson.A{
+				bson.M{"execution_epoch": owner.Epoch, "status": store.RunStatusRunning},
+				bson.M{"execution_grant_epoch": owner.Epoch, "status": bson.M{"$ne": store.RunStatusRunning}},
+			}}
+		}
 		err := s.runs.FindOne(sc, withTenantFilter(sc, grant), options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
 		if errors.Is(err, mongo.ErrNoDocuments) {
 			return store.ErrRunConflict
@@ -254,7 +262,7 @@ func (s *Store) findObservedUserMessages(ctx context.Context, runID string, filt
 		if err != nil {
 			return nil, err
 		}
-		if err := s.checkInboxOwner(sc, runID, parent); err != nil {
+		if err := s.checkInboxOwner(sc, runID, parent, true); err != nil {
 			return nil, err
 		}
 		ns, err := s.inboxNamespace(sc, runID, parent)

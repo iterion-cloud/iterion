@@ -71,6 +71,13 @@ func (a RunExecutionAuthority) Matches(r *Run) bool {
 	return r != nil && a.RunID == r.ID && a.Epoch != "" && a.Epoch == r.ExecutionEpoch && r.Status == RunStatusRunning
 }
 
+// Settles reports whether the execution may still record what it already did:
+// it holds its run, or the run ended — a cancel another process recorded —
+// and no execution acquired it since.
+func (a RunExecutionAuthority) Settles(r *Run) bool {
+	return a.Matches(r) || r != nil && a.RunID == r.ID && a.Epoch != "" && a.Epoch == r.ExecutionGrantEpoch && r.Status != RunStatusRunning
+}
+
 func (s *FilesystemRunStore) AcquireRunExecutionIf(ctx context.Context, id string, expected RunExecutionExpectation, intent RunExecutionIntent) (RunExecutionAuthority, bool, error) {
 	if err := expected.Validate(intent); err != nil {
 		return RunExecutionAuthority{}, false, err

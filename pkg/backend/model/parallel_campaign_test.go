@@ -169,6 +169,7 @@ var serialFamily = map[string]string{
 	"generation_test.go":                       "Setenv",
 	"glm_routes_to_zai_test.go":                "SetCredentialsLookup, Setenv",
 	"human_route_test.go":                      "Setenv",
+	"inbox_startup_window_test.go":             "Setenv",
 	"memory_global_gate_test.go":               "via memTest() in memory_tools_test.go",
 	"memory_tools_test.go":                     "Setenv",
 	"model_boundary_injected_turn_test.go":     "via memTest() in memory_tools_test.go",

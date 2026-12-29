@@ -119,6 +119,7 @@ func RunWithOpts(t *testing.T, factory Factory, opts Opts) {
 	t.Run("PreEngineRefusal", func(t *testing.T) { RunPreEngineRefusalConformance(t, factory(t)) })
 	t.Run("UserMessagesInbox", func(t *testing.T) { testUserMessagesInbox(t, factory(t)) })
 	t.Run("InboxOwner", func(t *testing.T) { testInboxOwner(t, factory(t)) })
+	t.Run("InboxOwnerSettlesACancelledRun", func(t *testing.T) { testInboxOwnerSettlesACancelledRun(t, factory(t)) })
 	t.Run("MarkConsumedIdempotent", func(t *testing.T) { testMarkConsumedIdempotent(t, factory(t)) })
 	t.Run("WatchedIssues", func(t *testing.T) { testWatchedIssues(t, factory(t)) })
 	t.Run("AwaitAnswersWaits", func(t *testing.T) { RunAwaitAnswersWaitConformance(t, factory(t)) })

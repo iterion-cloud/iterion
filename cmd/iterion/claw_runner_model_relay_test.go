@@ -190,3 +190,45 @@ func TestModelRelayRunnerAmbiguousEffectCrossesResult(t *testing.T) {
 		}
 	}
 }
+
+func TestModelRelayRunnerLineLimit(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	d := newProxyDispatcher(strings.NewReader(""), &buf)
+	payload := json.RawMessage(`"` + strings.Repeat("a", delegate.MaxEnvelopeLineBytes-3) + `"`)
+	if !delegate.ValidModelRelayData(payload) {
+		t.Fatal("fixture must fit before framing")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	_, err := d.callModel(ctx, payload)
+	if !errors.Is(err, delegate.ErrEnvelopeLineTooLong) || buf.Len() != 0 || d.modelSeq != 0 {
+		t.Fatalf("size refusal: err=%v bytes=%d seq=%d", err, buf.Len(), d.modelSeq)
+	}
+}
+
+func TestInboxReplyIsolation(t *testing.T) {
+	t.Parallel()
+	d := newProxyDispatcher(strings.NewReader(""), &bytes.Buffer{})
+	d.approvalInFlight = "approval-1"
+	d.approvalCh = make(chan delegate.Envelope, 1)
+	for _, id := range []string{"model-1", "tool-1", "inbox-drain-1", "inbox-ack-2"} {
+		d.pending[id] = make(chan delegate.Envelope, 1)
+	}
+	for _, id := range []string{"model-1", "tool-1", "inbox-drain-1", "approval-1", "inbox-ack-0"} {
+		d.route(delegate.Envelope{Type: delegate.EnvelopeInboxAckResult, ID: id})
+	}
+	d.route(delegate.Envelope{Type: delegate.EnvelopeToolResult, ID: "inbox-ack-2"})
+	if len(d.pending) != 4 || d.approvalInFlight != "approval-1" || d.modelFailed {
+		t.Fatal("unrelated reply disturbed pending calls")
+	}
+	for id, kind := range map[string]delegate.EnvelopeType{"inbox-ack-2": delegate.EnvelopeInboxAckResult, "inbox-drain-1": delegate.EnvelopeInboxDrainResult} {
+		ch := d.pending[id]
+		reply := delegate.Envelope{Type: kind, ID: id}
+		d.route(reply)
+		d.route(reply)
+		if len(ch) != 1 || (<-ch).Type != kind || d.pending[id] != nil || d.approvalInFlight != "approval-1" {
+			t.Fatal("correlated inbox reply not delivered exactly once")
+		}
+	}
+}

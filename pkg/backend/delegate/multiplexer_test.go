@@ -302,6 +302,13 @@ type relayOutcome struct {
 
 func startRelayPeer(t *testing.T, handler MultiplexerHandler, options ...func(*Multiplexer)) *relayPeer {
 	t.Helper()
+	return startGenerationPeer(t, nil, handler, options...)
+}
+
+// startGenerationPeer bounds the relay's generation apart from its transport;
+// nil bounds both by the peer's context, as Run does.
+func startGenerationPeer(t *testing.T, generation context.Context, handler MultiplexerHandler, options ...func(*Multiplexer)) *relayPeer {
+	t.Helper()
 	stdinR, stdinW := io.Pipe()
 	stdoutR, stdoutW := io.Pipe()
 	deadline, expire := context.WithTimeout(context.Background(), 3*time.Second)
@@ -328,7 +335,10 @@ func startRelayPeer(t *testing.T, handler MultiplexerHandler, options ...func(*M
 		for _, option := range options {
 			option(mux)
 		}
-		result, err := mux.Run(ctx)
+		if generation == nil {
+			generation = ctx
+		}
+		result, err := mux.RunGeneration(ctx, generation)
 		p.done <- relayOutcome{result, err}
 	}()
 	return p

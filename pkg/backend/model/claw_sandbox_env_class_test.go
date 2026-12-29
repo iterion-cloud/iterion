@@ -160,7 +160,8 @@ var hostSideEnvReads = map[string]hostSideRead{
 	"ITERION_SECRETS_PLACEHOLDERS":         {whySinkGuard, []string{"secretGuardConfigFromEnv"}},
 	"ITERION_TREE_NOISE":                   {whyHostTool, []string{"(*ClawExecutor).treeNoiseEnvAppend"}},
 	"ITERION_SCRIPT_DATA_SPILL_MAX":        {"the bound on a script node's data written into its script, read where the executor writes the script file", []string{"scriptDataSpillMaxFromEnv"}},
-	"ITERION_INBOX_FINAL_DRAIN_WINDOW":     {"read where the operator inbox is bound (StoreInboxBinder.Bind), which only the host does: the runner's claw backend binds no inbox, so its turns never run the end-of-turn drain", []string{"inboxFinalDrainWindow"}},
+	"ITERION_INBOX_FINAL_DRAIN_WINDOW":     {"read where the operator inbox is bound (StoreInboxBinder.Bind), which only the host does: a sandboxed node's window crosses resolved, in the task's inbox_relay_v1", []string{"inboxFinalDrainWindow"}},
+	"ITERION_INBOX_STARTUP_WINDOW":         {"how long the launcher waits for a runner to announce the inbox relay: the runner launches none", []string{"inboxStartupWindow"}},
 }
 
 // binaryHostOnly: functions of the runner binary that only another command
