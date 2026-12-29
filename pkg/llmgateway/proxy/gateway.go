@@ -178,9 +178,9 @@ func (g *Gateway) Wait(ctx context.Context) error {
 
 // plan is a call ready to leave, before any budget was asked.
 type plan struct {
-	call   ledger.Call
-	rates  catalog.Rates
-	window int
+	call  ledger.Call
+	rates catalog.Rates
+	bound Bound
 	// stream and wantsUsage are what the client asked for.
 	stream, wantsUsage bool
 	http               *http.Request
@@ -257,7 +257,7 @@ func (g *Gateway) prepare(w http.ResponseWriter, r *http.Request) (ready *plan, 
 	}
 	load.release = done
 	return &plan{
-		rates: rates, window: target.Window, stream: req.Stream, wantsUsage: req.WantsUsage, http: hr, payload: load,
+		rates: rates, bound: bound, stream: req.Stream, wantsUsage: req.WantsUsage, http: hr, payload: load,
 		call: ledger.Call{
 			Holders: key.Holders(), Model: req.Model, Held: bound.Cost(rates),
 			Terms: ledger.Terms{
@@ -315,23 +315,28 @@ type counted struct {
 	most   int64
 	stream bool
 	n      int64
+	// whole is whether what was read ends a line. Its reader asks for more once
+	// the client has it.
+	whole bool
 }
 
 func (c *counted) Read(b []byte) (int, error) {
-	n, err := c.r.Read(b)
-	waits := c.n + int64(n)
-	if c.stream && bytes.IndexByte(b[:n], '\n') >= 0 {
-		waits = 0 // the start of the next line is less than one read
+	if c.whole {
+		c.release()
 	}
-	now := c.total.Add(waits - c.n)
-	c.n = waits
-	if now > c.most {
+	n, err := c.r.Read(b)
+	c.n += int64(n)
+	c.whole = c.stream && bytes.IndexByte(b[:n], '\n') >= 0
+	if c.total.Add(int64(n)) > c.most {
 		return n, errors.New("proxy: too much is in memory")
 	}
 	return n, err
 }
 
-func (c *counted) release() { c.total.Add(-c.n) }
+func (c *counted) release() {
+	c.total.Add(-c.n)
+	c.n = 0
+}
 
 // carry copies a 200 of a provider to w.
 func carry(w http.ResponseWriter, resp *http.Response, stream, wantsUsage bool, window int, settle func(Outcome)) Outcome {
@@ -483,7 +488,7 @@ func (g *Gateway) send(w http.ResponseWriter, p *plan, a ledger.Attempt) {
 		if connected.Load() {
 			o = held(a)
 		}
-		g.settle(a, o)
+		g.settle(p, a, o)
 		g.refuse(w, upstreamDown(ctx))
 		return
 	}
@@ -500,20 +505,20 @@ func (g *Gateway) send(w http.ResponseWriter, p *plan, a ledger.Attempt) {
 
 	if resp.StatusCode != http.StatusOK {
 		text, err := io.ReadAll(io.LimitReader(body, maxRefusal+1))
-		prob, usage := Refusal(resp.StatusCode, resp.Header, text, p.window)
+		prob, usage := Refusal(resp.StatusCode, resp.Header, text, p.bound.Window)
 		// A bill that was not read, or that makes no sense, is not a call for
 		// free.
 		unclear := usage == nil && (err != nil || len(text) > maxRefusal || unclearUsage(text))
 		g.opt.Log.Warn("gateway: call %s: provider %s answered %d (%s)", a.ID, a.Terms.Provider, resp.StatusCode, prob.Code)
-		g.settle(a, g.outcome(p, a, resp.StatusCode, usage, unclear))
+		g.settle(p, a, g.outcome(p, a, resp.StatusCode, usage, unclear))
 		g.refuse(w, prob)
 		return
 	}
 	c := &counted{r: body, total: &g.buffered, most: g.opt.MaxBuffered, stream: !inOnePiece(resp, p.stream)}
 	defer c.release()
 	resp.Body = io.NopCloser(c)
-	o := carry(w, resp, p.stream, p.wantsUsage, p.window, func(o Outcome) {
-		g.settle(a, g.outcome(p, a, resp.StatusCode, o.Usage, true))
+	o := carry(w, resp, p.stream, p.wantsUsage, p.bound.Window, func(o Outcome) {
+		g.settle(p, a, g.outcome(p, a, resp.StatusCode, o.Usage, true))
 	})
 	code := "ok"
 	if o.Problem != nil {
@@ -543,7 +548,7 @@ func (g *Gateway) outcome(p *plan, a ledger.Attempt, status int, usage *catalog.
 func held(a ledger.Attempt) ledger.Outcome { return ledger.Outcome{Amount: a.Held, Estimated: true} }
 
 // settle closes a, and waits for it settleWithin at most.
-func (g *Gateway) settle(a ledger.Attempt, o ledger.Outcome) {
+func (g *Gateway) settle(p *plan, a ledger.Attempt, o ledger.Outcome) {
 	g.opt.Metrics.settled.Add(euros(o.Amount))
 	if o.Estimated {
 		g.opt.Metrics.estimated.Inc()
@@ -551,7 +556,7 @@ func (g *Gateway) settle(a ledger.Attempt, o ledger.Outcome) {
 	done := make(chan struct{})
 	g.settling.Go(func() {
 		defer close(done)
-		if o.Amount > a.Held {
+		if o.Amount > a.Held || p.bound.passed(o.Usage) {
 			g.suspend(a, o)
 		}
 		g.persist(a, "settle", a.Due, func(ctx context.Context) error { return g.opt.Ledger.Settle(ctx, a, o) })
@@ -569,8 +574,8 @@ func (g *Gateway) settle(a ledger.Attempt, o ledger.Outcome) {
 // bound of every other call to it is wrong too.
 func (g *Gateway) suspend(a ledger.Attempt, o ledger.Outcome) {
 	g.opt.Metrics.overruns.Inc()
-	g.opt.Log.Error("gateway: call %s to %s at provider %s cost %s € for %s € held; the target is out of service until an administrator puts it back",
-		a.ID, a.Model, a.Terms.Provider, euroString(o.Amount), euroString(a.Held))
+	g.opt.Log.Error("gateway: call %s to %s at provider %s used more than its bound: %d tokens in and %d out, %s € for %s € held; the target is out of service until an administrator puts it back",
+		a.ID, a.Model, a.Terms.Provider, o.Usage.Input, o.Usage.Output, euroString(o.Amount), euroString(a.Held))
 	s := catalog.Suspension{ID: a.Terms.Target, Model: a.Model, Attempt: a.ID, At: time.Now().UTC().Truncate(time.Millisecond)}
 	g.overran.Store(s.ID, true)
 	record := func(ctx context.Context) error {

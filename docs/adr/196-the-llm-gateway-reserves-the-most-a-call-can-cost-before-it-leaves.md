@@ -123,7 +123,8 @@ commercial edition holding back what is needed, and it stays simple to use.
    takes some characters apart. The budget
    guarantee is as good as that certification and those prices: a tariff the
    provider raises without the administrator following is outside it. Usage
-   above a hold is settled as reported, raises an alert and takes the target out
+   above a hold, or above the bound in tokens, is settled as reported, raises an
+   alert and takes the target out
    of service. The attempt freezes the target, its prices, the exchange rate and
    whether failed calls are billed; settlement uses those.
 

@@ -522,6 +522,29 @@ func (h *hesitant) Suspend(ctx context.Context, s catalog.Suspension) error {
 	return h.Memory.Suspend(ctx, s)
 }
 
+// The bound is in tokens too: a cheap side that overruns says as well that the
+// certification no longer holds.
+func TestATargetThatPassesItsTokensStops(t *testing.T) {
+	for name, lie := range map[string]fakeprovider.Usage{"input": {Input: 500, Output: 1}, "output": {Input: 1, Output: 1_001}} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, nil)
+			if name == "output" { // the output is the cheap side
+				r.target.Prices.Input, r.target.Prices.Output = price(50_000_000), price(1)
+				r.target.Certified = r.target.Digest(r.prov.BaseURL)
+				r.putModel()
+			}
+			r.fake.Script(fakeprovider.Reply{Text: "x", Usage: &lie})
+			if got := r.post(""); got.status != 200 {
+				t.Fatalf("answer %d: %s", got.status, got.body)
+			}
+			if spent, _ := r.counts(ledger.Global); spent >= r.held("") {
+				t.Fatalf("it cost %d, what was held or more: nothing is tested", spent)
+			}
+			r.wants(r.post(""), 503, "model_unavailable")
+		})
+	}
+}
+
 func TestASuspensionComesBeforeTheNextCall(t *testing.T) {
 	lie := fakeprovider.Reply{Text: "x", Usage: &fakeprovider.Usage{Input: 50, Output: 5_000}}
 	for name, h := range map[string]*hesitant{"slow": {wait: 200 * time.Millisecond}, "failing": {}} {
@@ -810,6 +833,37 @@ func TestStreamsAreBoundedInMemory(t *testing.T) {
 			}
 			r.idle()
 		})
+	}
+}
+
+// watched is a client that looks at what is counted in memory at each write.
+type watched struct {
+	http.ResponseWriter
+	total *atomic.Int64
+	least int64
+}
+
+func (w *watched) Write(b []byte) (int, error) {
+	if len(b) > 50_000 {
+		w.least = w.total.Load()
+	}
+	return len(b), nil
+}
+
+// A line is in memory until its client has it, not until it is read.
+func TestALineCountsUntilItIsWritten(t *testing.T) {
+	src := `data: {"choices":[{"index":0,"delta":{"content":"` + strings.Repeat("z", 100_000) + `"}}]}` + "\n\n" +
+		`data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
+	var total atomic.Int64
+	c := &counted{r: strings.NewReader(src), total: &total, most: 1 << 30, stream: true}
+	w := &watched{ResponseWriter: httptest.NewRecorder(), total: &total}
+	CopyStream(w, c, true, 1000, func(Outcome) {})
+	if w.least < 100_000 {
+		t.Errorf("%d bytes are counted while a line of 100000 is written", w.least)
+	}
+	c.release()
+	if n := total.Load(); n != 0 {
+		t.Errorf("%d bytes are still counted", n)
 	}
 }
 

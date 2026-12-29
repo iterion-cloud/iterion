@@ -643,6 +643,11 @@ func (r *Request) capField() catalog.OutputField {
 	return catalog.MaxCompletionTokens
 }
 
+// passed is whether u, when somebody reported it, is outside b.
+func (b Bound) passed(u *ledger.Usage) bool {
+	return u != nil && (u.Input > b.Input || u.Output > b.Output || u.Input+u.Output > b.Window)
+}
+
 // Cost is the highest cost of any usage within b. The cost rises with each
 // count, so the highest fills the window with the dearer side first, and the
 // input is either all cached or not at all.

@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
 	"github.com/iterion-cloud/iterion/pkg/secure/seal"
 )
 
@@ -209,7 +210,10 @@ func probes(t catalog.Target) []probe {
 		{"a capped output", asking(long)},
 		{"a capped output, streamed", asking(long, jsonObject{"stream": true})},
 	}
-	// A server may count or cap the reasoning of each effort in its own way.
+	// A server may count or cap the reasoning of each effort in its own way. The
+	// growths are measured at the default one: an effort adds an instruction,
+	// which the allowance holds, and one that changed how a prompt is written
+	// would stop the target at its first call past the bound.
 	for _, effort := range t.Efforts {
 		all = append(all, probe{"a capped output at the effort " + effort, asking(long, jsonObject{"reasoning_effort": effort})})
 	}
@@ -315,7 +319,7 @@ func (c certifier) ask(ctx context.Context, body jsonObject) (*catalog.Usage, Bo
 		return nil, b, fmt.Errorf("its answer failed (%s)", o.Problem.Code)
 	case o.Usage == nil:
 		return nil, b, errors.New("the provider reports no usage that can be counted")
-	case o.Usage.Input > b.Input || o.Usage.Output > b.Output || o.Usage.Input+o.Usage.Output > b.Window:
+	case b.passed((*ledger.Usage)(o.Usage)):
 		return nil, b, fmt.Errorf("it used %d tokens in and %d out, for a bound of %d and %d", o.Usage.Input, o.Usage.Output, b.Input, b.Output)
 	}
 	return o.Usage, b, nil
