@@ -207,7 +207,10 @@ func assertNestedSubbotFailureText(t *testing.T, fanOut bool) {
 // as a quote keeps only its own words in the tail, a line of an errors.Join
 // staying its own line; one that holds the quoted words inside its own,
 // prints them without carrying the error, or carries an error the message
-// does not quote — or holds only inside a longer word — is printed whole.
+// does not quote — absent from it, or glued inside a longer word of it by a
+// digit, a dot, an underscore, a hyphen or a combining mark — is printed
+// whole; and a tail the quote's line opens or ends carries no break of its
+// own.
 func TestRuntimeErrorPrintsACauseItsMessageDoesNotEndBy(t *testing.T) {
 	boom := errors.New("boom")
 	cases := []struct {
@@ -349,6 +352,63 @@ func TestRuntimeErrorPrintsACauseItsMessageDoesNotEndBy(t *testing.T) {
 			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: boom`,
 				Quotes: boom, Cause: errors.Join(errors.New("A"), fmt.Errorf("%w (node: b)", boom))},
 			"[EXECUTION_FAILED] node \"n\" execution failed: boom (node: n): A\n(node: b)"},
+		// A quote glued to a digit, a letter, a dot, an underscore, a hyphen or
+		// a combining mark is inside a longer word: the message does not print
+		// it, and the cause is printed whole.
+		{"cause carries an error the message holds only before a decimal",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: exit 1.5`,
+				Quotes: errExit1, Cause: fmt.Errorf("verdict: %w", errExit1)},
+			`[EXECUTION_FAILED] node "n" execution failed: exit 1.5 (node: n): verdict: exit 1`},
+		{"cause carries an error the message holds only before an underscore",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: exit 1_000`,
+				Quotes: errExit1, Cause: fmt.Errorf("verdict: %w", errExit1)},
+			`[EXECUTION_FAILED] node "n" execution failed: exit 1_000 (node: n): verdict: exit 1`},
+		{"cause carries an error the message holds only inside a hyphenated word",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: boom-box`,
+				Quotes: boom, Cause: fmt.Errorf("verdict: %w", boom)},
+			`[EXECUTION_FAILED] node "n" execution failed: boom-box (node: n): verdict: boom`},
+		{"cause carries an error the message holds only before a combining mark",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: "node \"n\" execution failed: boom\u0301",
+				Quotes: boom, Cause: fmt.Errorf("verdict: %w", boom)},
+			"[EXECUTION_FAILED] node \"n\" execution failed: boom\u0301 (node: n): verdict: boom"},
+		{"message ends with the quote's closing dot: the cause is printed again, not lost",
+			&RuntimeError{Code: ErrCodeToolFailedPermanent, NodeID: "t", Message: "node \"t\" execution failed: boom.",
+				Quotes: boom, Cause: fmt.Errorf("the same failure 3 times in a row: %w", boom)},
+			"[TOOL_FAILED_PERMANENT] node \"t\" execution failed: boom. (node: t): the same failure 3 times in a row: boom"},
+		// A line of an errors.Join that held only the quote, or an empty one,
+		// leaves no line break of its own in the tail.
+		{"cause joins another before the quoted error, on a line of its own",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: boom`,
+				Quotes: boom, Cause: errors.Join(errors.New("A"), fmt.Errorf(": %w", boom))},
+			`[EXECUTION_FAILED] node "n" execution failed: boom (node: n): A`},
+		{"cause joins the quoted error, an empty line, then another",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: boom`,
+				Quotes: boom, Cause: errors.Join(boom, errors.New(""), errors.New("C"))},
+			`[EXECUTION_FAILED] node "n" execution failed: boom (node: n): C`},
+		{"cause joins the quoted error, two empty lines, then another",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: boom`,
+				Quotes: boom, Cause: errors.Join(boom, errors.New(""), errors.New(""), errors.New("C"))},
+			`[EXECUTION_FAILED] node "n" execution failed: boom (node: n): C`},
+		{"cause joins another, an empty line, then the quoted error",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: boom`,
+				Quotes: boom, Cause: errors.Join(errors.New("A"), errors.New(""), boom)},
+			`[EXECUTION_FAILED] node "n" execution failed: boom (node: n): A`},
+		{"cause joins an empty line, the quoted error, then another",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: boom`,
+				Quotes: boom, Cause: errors.Join(errors.New(""), boom, errors.New("C"))},
+			`[EXECUTION_FAILED] node "n" execution failed: boom (node: n): C`},
+		{"cause joins another, an empty line, then the quoted error on a line of its own",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: boom`,
+				Quotes: boom, Cause: errors.Join(errors.New("A"), errors.New(""), fmt.Errorf(": %w", boom))},
+			`[EXECUTION_FAILED] node "n" execution failed: boom (node: n): A`},
+		{"cause joins the quoted error, an empty line, then an indented line",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: boom`,
+				Quotes: boom, Cause: errors.Join(boom, errors.New(""), errors.New(" x"))},
+			`[EXECUTION_FAILED] node "n" execution failed: boom (node: n): x`},
+		{"cause joins the quoted error, an empty line, then a line of two indents: one space goes with the breaks",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: boom`,
+				Quotes: boom, Cause: errors.Join(boom, errors.New(""), errors.New("  x"))},
+			`[EXECUTION_FAILED] node "n" execution failed: boom (node: n):  x`},
 	}
 	for _, tc := range cases {
 		if got := tc.err.Error(); got != tc.want {
