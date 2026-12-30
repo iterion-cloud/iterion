@@ -425,6 +425,19 @@ func TestTheEvidenceInARefusalIsBoundedInBytes(t *testing.T) {
 	}
 }
 
+// The bound is cut on a rune boundary (#4466): a multi-byte character at the
+// cut used to leave half of itself in the refusal message.
+func TestTheEvidenceInARefusalIsCutOnARuneBoundary(t *testing.T) {
+	// "a" then 100 × "é": byte 100 is the second byte of the 50th é.
+	got := clip("a"+strings.Repeat("é", 100), 100)
+	if want := "a" + strings.Repeat("é", 49) + "…"; got != want {
+		t.Fatalf("clip = %q (%d bytes), want the 99 bytes before the straddling é, then the marker", got, len(got))
+	}
+	if got, want := clip(strings.Repeat("y", 150), 100), strings.Repeat("y", 100)+"…"; got != want {
+		t.Fatalf("clip of 150 ASCII bytes = %q, want the 100 of the bound, then the marker", got)
+	}
+}
+
 // The posture verdict is ONE place, and its refusing branches are unreachable
 // through the real syscalls on a healthy kernel and build — which is exactly
 // why they are a function with a witness.

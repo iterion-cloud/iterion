@@ -380,3 +380,17 @@ func TestResponseContractBoundsAndClosedVocabulary(t *testing.T) {
 		t.Fatalf("enum decoding is unbounded: %v", err)
 	}
 }
+
+// The path is cut on a rune boundary (#4466): an authored property name with
+// a multi-byte character at the cut used to leave half of itself in the
+// violation, which %q then showed as an escaped byte.
+func TestResponseViolationCutsThePathOnARuneBoundary(t *testing.T) {
+	// "a" then 200 × "é": byte 256 is the second byte of the 128th é.
+	path := "a" + strings.Repeat("é", 200)
+	if got, want := responseViolation(path, "why").Error(), `response contract at "a`+strings.Repeat("é", 127)+`…": why`; got != want {
+		t.Fatalf("violation = %s, want %s", got, want)
+	}
+	if got, want := responseViolation(strings.Repeat("k", 300), "why").Error(), `response contract at "`+strings.Repeat("k", 256)+`…": why`; got != want {
+		t.Fatalf("violation of 300 ASCII bytes = %s, want the 256 of the bound, then the marker", got)
+	}
+}

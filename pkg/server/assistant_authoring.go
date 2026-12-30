@@ -25,6 +25,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/bundle"
 	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 const botSourceEditorScheme = "botsource://"
@@ -1085,9 +1086,8 @@ func validateAuthoringPythonSyntax(parent context.Context, path, source string) 
 		diagnostic = "Python syntax validation failed"
 	}
 	diagnostic = strings.Join(strings.Fields(diagnostic), " ")
-	if len(diagnostic) > 512 {
-		diagnostic = diagnostic[:512] + "..."
-	}
+	// Cut on a rune boundary, never mid-character (#4466).
+	diagnostic = textclip.Clip(diagnostic, 512, "...")
 	return authoringValidationFailure{Code: "python_syntax_failed", Message: fmt.Sprintf("Python syntax validation failed for %s: %s", filepath.ToSlash(filepath.Clean(path)), diagnostic)}
 }
 

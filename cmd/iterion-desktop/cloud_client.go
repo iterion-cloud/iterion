@@ -31,6 +31,7 @@ import (
 	"github.com/iterion-cloud/iterion/internal/mfaclient"
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	iserver "github.com/iterion-cloud/iterion/pkg/server"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 const (
@@ -825,10 +826,8 @@ func parseCloudErrorBody(raw []byte) string {
 		}
 	}
 	s := strings.TrimSpace(string(raw))
-	if len(s) > 200 {
-		s = s[:200]
-	}
-	return s
+	// The snippet is cut on a rune boundary, never mid-character (#4466).
+	return textclip.Clip(s, 200, "")
 }
 
 // parseCloudExpiry resolves the access-token expiry: prefer the RFC3339
