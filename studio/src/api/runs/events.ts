@@ -315,6 +315,9 @@ export interface RunFailedEvent extends RunEventBase {
     // RuntimeError code (EXECUTION_FAILED, BUDGET_EXCEEDED, …).
     code?: string;
     resumable?: boolean;
+    // The run stopped while node_id's edges were being chosen: that node
+    // finished, it did not fail.
+    edges_pending?: boolean;
     [key: string]: unknown;
   };
 }

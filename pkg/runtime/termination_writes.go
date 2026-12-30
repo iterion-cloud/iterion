@@ -28,6 +28,19 @@ func terminationRefusal(err error) bool {
 	return errors.Is(err, errCorrectionOwnershipLost) || store.IsValueFormatRefusal(err)
 }
 
+// outlastStop returns a context a stop of ctx ends only resumeParkWriteBudget
+// later: the write that records a node's completion lands although the run was
+// stopped, and a wedged store does not hold the stop. While ctx lives it sets
+// no deadline, as ctx itself sets none on the write.
+func outlastStop(ctx context.Context) (context.Context, context.CancelFunc) {
+	out, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	unhook := context.AfterFunc(ctx, func() {
+		grace := time.AfterFunc(resumeParkWriteBudget, cancel)
+		context.AfterFunc(out, func() { grace.Stop() })
+	})
+	return out, func() { unhook(); cancel() }
+}
+
 func (e *Engine) newTerminationWrites(ctx context.Context, original error) *terminationWrites {
 	budget := e.terminationWriteTimeout
 	if budget == 0 {

@@ -1147,7 +1147,10 @@ func (b *SnapshotBuilder) handleRunFailed(evt *store.Event, branch string) {
 	// regardless of which node id (if any) the event carries.
 	b.accumulateActive(evt.Timestamp)
 	errMsg, _ := evt.Data["error"].(string)
-	if evt.NodeID != "" {
+	// A stop that left only the node's edges to choose names a node that
+	// finished: no node_started follows on the resume to clear a failure.
+	finished, _ := evt.Data["edges_pending"].(bool)
+	if evt.NodeID != "" && !finished {
 		exec := b.currentExec(branch, evt.NodeID)
 		if exec != nil {
 			ts := evt.Timestamp

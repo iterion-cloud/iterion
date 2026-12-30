@@ -609,6 +609,28 @@ describe("applyEventsBatch — run termination & pause status overrides", () => 
     expect(e.error).toBe("budget exhausted");
   });
 
+  it("run_failed keeps a finished exec whose edges the stop left to choose", () => {
+    seed();
+    runStore.getState().applyEventsBatch([
+      nodeStarted("work", 1),
+      { seq: 2, timestamp: ts(2), type: "node_finished", run_id: "run_test", branch_id: "main", node_id: "work" },
+      {
+        seq: 3,
+        timestamp: ts(3),
+        type: "run_failed",
+        run_id: "run_test",
+        branch_id: "main",
+        node_id: "work",
+        data: { error: "interrupted", code: "INTERRUPTED", resumable: true, edges_pending: true },
+      },
+    ]);
+    const st = runStore.getState();
+    expect(st.snapshot?.run.status).toBe("failed_resumable");
+    const e = Array.from(st.executionsById.values())[0]!;
+    expect(e.status).toBe("finished");
+    expect(e.error).toBeUndefined();
+  });
+
   it("run_cancelled closes running execs with the reason and sets status cancelled", () => {
     seed();
     runStore.getState().applyEventsBatch([

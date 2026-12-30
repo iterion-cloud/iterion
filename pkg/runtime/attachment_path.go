@@ -63,15 +63,8 @@ func (e *Engine) resolveFileAnswers(ctx context.Context, runID string, answers m
 		return byName
 	}
 
-	resolve := func(v any) {
-		desc, ok := v.(map[string]any)
-		if !ok {
-			return
-		}
+	forEachAnswerFile(answers, func(desc map[string]any) {
 		name, _ := desc[answerAttachmentKey].(string)
-		if name == "" {
-			return
-		}
 		rec, found := index()[name]
 		if !found {
 			if e.logger != nil {
@@ -82,18 +75,29 @@ func (e *Engine) resolveFileAnswers(ctx context.Context, runID string, answers m
 		if p := e.attachmentPath(rec); p != "" {
 			desc["path"] = p
 		}
-	}
+	})
+}
 
+// forEachAnswerFile calls fn on every file descriptor answers carry: a declared
+// `file` field's, and those of the reserved `_attachments` list.
+func forEachAnswerFile(answers map[string]any, fn func(desc map[string]any)) {
+	visit := func(v any) {
+		if desc, ok := v.(map[string]any); ok {
+			if name, _ := desc[answerAttachmentKey].(string); name != "" {
+				fn(desc)
+			}
+		}
+	}
 	for key, val := range answers {
 		if key == answerUploadsKey {
 			if list, ok := val.([]any); ok {
 				for _, item := range list {
-					resolve(item)
+					visit(item)
 				}
 			}
 			continue
 		}
-		resolve(val)
+		visit(val)
 	}
 }
 

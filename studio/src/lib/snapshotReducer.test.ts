@@ -72,6 +72,25 @@ describe("snapshotReducer terminal run events", () => {
     expect(byNode.b?.error).toBe("boom");
   });
 
+  it("keeps a finished node whose edges a stop left to choose", () => {
+    const stopped = (edges_pending?: boolean): RunEvent[] => [
+      nodeStarted(1, "a"),
+      { seq: 2, timestamp: "2026-05-14T12:00:30Z", type: "node_finished", run_id: "r1", branch_id: "main", node_id: "a" },
+      {
+        seq: 3,
+        timestamp: "2026-05-14T12:01:00Z",
+        type: "run_failed",
+        run_id: "r1",
+        branch_id: "main",
+        node_id: "a",
+        data: { error: "interrupted", code: "INTERRUPTED", resumable: true, edges_pending },
+      },
+    ];
+    expect(buildExecutionsAt(stopped(true), 999)[0]?.status).toBe("finished");
+    expect(buildExecutionsAt(stopped(true), 999)[0]?.error).toBeUndefined();
+    expect(buildExecutionsAt(stopped(), 999)[0]?.status).toBe("failed");
+  });
+
   it("does not touch already-terminal executions", () => {
     const events: RunEvent[] = [
       nodeStarted(1, "a"),

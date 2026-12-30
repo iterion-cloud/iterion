@@ -187,6 +187,11 @@ func (e *Engine) computeOutput(ctx context.Context, rs *runState, nodeID string,
 	exprCtx := e.exprContextScoped(rs, sc, nodeInput)
 	for _, ce := range cn.Exprs {
 		v, err := evalComputeExpr(ctx, ce.AST, exprCtx)
+		if stop := evaluationStop(ctx, err); stop != nil {
+			// No verdict on the expression, whatever it returned: the node is
+			// computed again by the resume.
+			return nil, fmt.Errorf("compute %q: field %q: %w", nodeID, ce.Key, stop)
+		}
 		if err != nil {
 			// A simulation may know the failure rests on a value it made
 			// up: the field takes the stand-in and the node goes on, so

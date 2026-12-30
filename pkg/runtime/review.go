@@ -229,8 +229,7 @@ func (e *Engine) gateMergeAndSelectEdge(ctx context.Context, rs *runState, hn *i
 	if err := e.performGateMerge(ctx, rs, hn, nodeID, answers); err != nil {
 		// A merge failure is resumable: preserve the checkpoint so the
 		// operator can fix the tree and re-approve / force.
-		return "", e.failRunWithCheckpoint(rs, nodeID,
-			fmt.Sprintf("review gate %q merge failed: %v", nodeID, err))
+		return "", e.failRunErrWithCheckpoint(rs, nodeID, fmt.Errorf("review gate %q merge failed: %w", nodeID, err))
 	}
 	return e.gateSelectEdge(ctx, rs, hn, nodeID, interactionID, verdict)
 }

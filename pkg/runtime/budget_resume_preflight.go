@@ -182,7 +182,7 @@ func (e *Engine) finalizeSpentBudgetBeforeResume(ctx context.Context, r *store.R
 		if e.logger != nil {
 			e.logger.Error("failed to persist pre-resume budget failure: %v", err)
 		}
-		return e.failSpentBudgetTerminal(ctx, r.ID, nodeID, rtErr, remedy, data)
+		return e.failSpentBudgetTerminal(ctx, r.ID, r.Checkpoint, rtErr, remedy, data)
 	case !parked:
 		return e.declinedPreflightErr(ctx, r.ID, store.RunStatusFailedResumable, rtErr, rtErr)
 	}
@@ -192,6 +192,7 @@ func (e *Engine) finalizeSpentBudgetBeforeResume(ctx context.Context, r *store.R
 		"resumable": true,
 	}
 	remedy.Record(failed)
+	stopEventData(r.Checkpoint, failed)
 	e.announceLandedOutcome(r.ID,
 		e.outcomeEvent(ctx, r.ID, store.EventBudgetExceeded, nodeID, data),
 		e.outcomeEvent(ctx, r.ID, store.EventRunFailed, nodeID, failed),
@@ -203,7 +204,8 @@ func (e *Engine) finalizeSpentBudgetBeforeResume(ctx context.Context, r *store.R
 // failSpentBudgetTerminal is finalizeSpentBudgetBeforeResume's fallback when
 // its park could not be written: a terminal failed, so the run does not
 // linger `running`, compare-and-set like the park (recordStopIf).
-func (e *Engine) failSpentBudgetTerminal(ctx context.Context, runID, nodeID string, rtErr *RuntimeError, remedy Remedy, budgetData map[string]any) error {
+func (e *Engine) failSpentBudgetTerminal(ctx context.Context, runID string, cp *store.Checkpoint, rtErr *RuntimeError, remedy Remedy, budgetData map[string]any) error {
+	nodeID := cp.NodeID
 	changed, err := e.recordStopIf(ctx, runID, store.RunStatusFailed, remedy.Annotate(rtErr.Message), rtErr.Code, budgetPreflightRunning)
 	if isRunValueFormatRefusal(err) || errors.Is(err, errCorrectionOwnershipLost) {
 		return err
@@ -222,6 +224,7 @@ func (e *Engine) failSpentBudgetTerminal(ctx context.Context, runID, nodeID stri
 		"code":  string(rtErr.Code),
 	}
 	remedy.Record(data)
+	stopEventData(cp, data)
 	e.announceLandedOutcome(runID,
 		e.outcomeEvent(ctx, runID, store.EventBudgetExceeded, nodeID, budgetData),
 		e.outcomeEvent(ctx, runID, store.EventRunFailed, nodeID, data),

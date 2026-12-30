@@ -824,6 +824,9 @@
           "current_node_id": {
             "type": "string"
           },
+          "edges_pending": {
+            "type": "boolean"
+          },
           "join_node_id": {
             "type": "string"
           },
@@ -1241,6 +1244,9 @@
           "cost_usd_total": {
             "type": "number"
           },
+          "edges_pending": {
+            "type": "boolean"
+          },
           "fired_events": {
             "additionalProperties": {
               "additionalProperties": {},
@@ -1376,6 +1382,9 @@
           "vars": {
             "additionalProperties": {},
             "type": "object"
+          },
+          "visit_interaction_id": {
+            "type": "string"
           }
         },
         "required": [

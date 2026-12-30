@@ -80,6 +80,27 @@ func (e *Engine) execLoop(ctx context.Context, rs *runState, startNodeID string)
 			})
 		}
 
+		// A router other than `condition` chooses its own edges: under an edited
+		// source the id now names one, and the crossing left pending is not its.
+		if r, ok := node.(*ir.RouterNode); ok && r.RouterMode != ir.RouterCondition {
+			rs.edgesPending = false
+		}
+		// The node's output is durable. Retry only the interrupted crossing,
+		// before dispatching even a special node such as a subbot or gate.
+		// Without that output the marker is not this cursor's (a rewind by a
+		// binary that does not know the field moved it): the node runs.
+		output, recorded := rs.outputs[currentNodeID]
+		rs.edgesPending = rs.edgesPending && recorded
+		if rs.edgesPending {
+			next, err := e.selectEdgeRS(rs, currentNodeID, output)
+			if err != nil {
+				return e.failRunErrWithCheckpoint(rs, currentNodeID, err)
+			}
+			releaseRestartPin(rs, currentNodeID)
+			currentNodeID = next
+			continue
+		}
+
 		// A specially-dispatched node (fan-out, round-robin, LLM router,
 		// compute, review gate, subbot) is bracketed here rather than in
 		// execLoopAfterExec, which it never reaches. Two distinct needs:
@@ -98,7 +119,7 @@ func (e *Engine) execLoop(ctx context.Context, rs *runState, startNodeID string)
 		if handled {
 			releaseRestartPin(rs, currentNodeID)
 			if terminate {
-				return e.settleSpendRefusal(rs, currentNodeID, err)
+				return e.settleLoopPhaseError(rs, currentNodeID, err)
 			}
 			// A specially-dispatched node (fan-out, round-robin, LLM
 			// router, compute, review gate, subbot) never reaches
@@ -141,6 +162,9 @@ func (e *Engine) execLoop(ctx context.Context, rs *runState, startNodeID string)
 
 // settleLoopPhaseError routes only an unclassified context failure from the
 // active node's execution/persistence phases through the existing stop writer.
+// The stop is recorded at the node it met, a terminal or special one included:
+// left raw, the checkpoint names the node before it, which finished, and a
+// resume runs that node again.
 // A terminal verdict, ownership loss, format refusal or sibling cause remains
 // authoritative even when the request context has also ended.
 func (e *Engine) settleLoopPhaseError(rs *runState, nodeID string, err error) error {
@@ -836,8 +860,10 @@ func (e *Engine) execLoopAfterExec(ctx context.Context, rs *runState, currentNod
 	// That error is what the cloud runner's terminal-ack carve-out
 	// matches; a naked NO_OUTGOING_EDGE goes back to JetStream and is
 	// redelivered onto the same spent budget. With no successor the run
-	// has nowhere to go, so it stops where it stands.
-	if rs.budget != nil {
+	// has nowhere to go, so it stops where it stands. A stop is no edge the
+	// node lacks: it is recorded as itself, and the checkpoint carries the
+	// spend the resume's preflight judges, grace included.
+	if rs.budget != nil && !contextStopped(rs.ctx, edgeErr) {
 		// Steering is drained HERE too, not only at the top of the loop: a
 		// raise_budget posted while the run is busy inside a long node lands
 		// in the channel during that node, and the node's own overrun is
@@ -1047,6 +1073,9 @@ func (e *Engine) execSubbot(ctx context.Context, rs *runState, nodeID string, sn
 // `fix_loop -> outer_loop` or `loop_edge -> done`.
 func (e *Engine) selectEdgeRS(rs *runState, fromNodeID string, output map[string]any) (string, error) {
 	selected, capErr := e.evaluateEdgesWithLoopsRS(fromNodeID, "main", output, rs)
+	// Only a stop leaves the selection to a resume: a routing failure is the
+	// node's own, and a resume re-executes it.
+	rs.edgesPending = capErr != nil && contextStopped(rs.ctx, capErr) && !rs.modelEffectPending()
 	if capErr != nil {
 		return "", capErr
 	}
@@ -1166,6 +1195,16 @@ func (e *Engine) selectEdgeRS(rs *runState, fromNodeID string, output map[string
 	}
 
 	rs.setIncoming(selected)
+	if rs.gateVisit.nodeID == fromNodeID {
+		// The visit ends here: the next one asks its own question. Not at a
+		// resumable fail node, which hands the run back to the gate: the visit
+		// follows it there and back (failRunDeliberate).
+		if fail, ok := e.workflow.Nodes[selected.To].(*ir.FailNode); ok && fail.Resumable {
+			rs.gateVisit.nodeID = selected.To
+		} else {
+			rs.gateVisit = gateVisit{}
+		}
+	}
 	return selected.To, nil
 }
 
