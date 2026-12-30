@@ -691,6 +691,10 @@ func (b *ClaudeCodeBackend) wireBoardMCP(task Task, opts []claudesdk.Option, ext
 		return opts
 	}
 	if task.Sandbox == nil {
+		if task.HostBoard {
+			b.Logger.Warn("[%s#%d/claude-code] board capabilities granted, but the run's board is the host's and only a sandboxed node of this backend reaches it; board MCP server disabled for this node", task.NodeID, task.Iteration)
+			return opts
+		}
 		selfPath := proc.LocateIterionBinary()
 		if selfPath == "" {
 			b.Logger.Warn("[%s#%d/claude-code] could not resolve iterion CLI binary path; board MCP server disabled", task.NodeID, task.Iteration)

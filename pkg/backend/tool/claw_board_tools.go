@@ -11,11 +11,12 @@ import (
 )
 
 // BoardConfig configures in-process board access for the claw backend. It
-// is intentionally tiny: the store handle is shared with the dispatcher (so
-// changes are visible immediately) and the cap list is whatever the node
-// was granted. Pass nil store to disable board tool registration.
+// is intentionally tiny: the store is the instance's own board, the file store
+// the dispatcher shares (so changes are visible immediately) or a team's
+// board in cloud, and the cap list is whatever the node was granted. Pass nil
+// store to disable board tool registration.
 type BoardConfig struct {
-	Store        *native.Store
+	Store        native.BoardStore
 	Capabilities []string
 	// SourceIssueID is the ticket that owns the calling run (if any).
 	// Auto-stamped as parent_id on create_issue when the agent omits it.

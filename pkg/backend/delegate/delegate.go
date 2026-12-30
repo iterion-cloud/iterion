@@ -499,6 +499,13 @@ type Task struct {
 	// explicitly whenever they want a specific store binding.
 	StoreDir string
 
+	// HostBoard says the run's board is one only the host reaches (a team's,
+	// in cloud). The __mcp-board subcommand opens a file store, which is then
+	// not the run's board: a backend without BoardHTTPEndpoint gives the node
+	// no board server and says so. It is read in the host, before any
+	// crossing into a sandbox.
+	HostBoard bool
+
 	// RunStoreDir is the host-resolved run-store root used only by the
 	// non-sandboxed stdio runs.read transport. It is never model-authored and
 	// is empty in cloud, where the host HTTP/in-process transport owns access.
