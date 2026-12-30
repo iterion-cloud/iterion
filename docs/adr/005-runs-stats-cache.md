@@ -143,6 +143,25 @@ keep it store-agnostic.
   episode, and the next failure is said anew. The memory of having
   warned (`firstFailure`) lives beside the entries and is cleared with
   them; without a cache nothing remembers, and every load says it.
+- **The response says it too** (#4819). `partial_cost_runs` counts the
+  runs whose cost scan failed while the response was built: each one's
+  cost is summed up to where its scan stopped, so every total it feeds —
+  the response's, a day's, a workflow's — may be short by an unknown
+  amount, and the studio's cost panel says so. Possibly by nothing: the
+  store can refuse a trail whole — a line beyond float64, malformation
+  past its tolerance — after the sum read its last cost. Counted per run,
+  never per day: a scan that stops does not say where in the run's
+  timeline it stopped, so a day-level mark would be a guess. A scan that
+  fails with the request's context done counts for nothing — that
+  response never leaves — and the count does not depend on the log: a
+  nil logger silences the warning, not the figure, and the log names a
+  run once per version while the count says it on every load. Nothing is
+  memoized for a failed scan, so every load counts the run anew until its
+  scan heals. And the count cannot see what the sum never fails on:
+  corrupt lines the store skips under its tolerance — a torn last line, a
+  few below its threshold — bring a warning of the store's own and no
+  error, and a cost the sum cannot read as a number is dropped without a
+  word, so such a run reads as whole.
 - **Memory.** One small `map[string]float64` per terminal run, and one
   version string per run whose failed scan was said, cleared on project
   switch.
