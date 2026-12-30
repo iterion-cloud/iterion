@@ -1147,9 +1147,11 @@ proof authorized took, on that identity's fresh proof (below).
   link is written until that reset, an auto-link included, but the identity a removal no proof
   authorized took, which the restricted credential links again on that identity's fresh proof. A
   flag a boot, a discovery or an older binary's edit of the provider voided keeps its protection
-  the same way, and that reset path ends once the flag is on again over the same link. An unlink, a
-  sign-out everywhere, or turning a provider's flag off, re-pointing or deleting it, that would
-  take away a flagged link protecting the actor's own account while it is neither enrolled nor
+  the same way, and that reset path ends once the flag is on again over the same link. An act
+  untainted proofs authorize that ends the protection such a link still gives takes that link out
+  of what the reset path waits for; a link whose flag is void stays in it, whoever unlinks it. An
+  unlink, a sign-out everywhere, or turning a provider's flag off, re-pointing or deleting it, that
+  would take away a flagged link protecting the actor's own account while it is neither enrolled nor
   holding a passwordless passkey owes that link's own fresh proof, as the first enrolment owes it,
   timed by the provider's authentication time, which a provider that asserts none never gives there
   (§3), beside the step-up and not among the proofs that authorize it (§2, Rule 3), counted there

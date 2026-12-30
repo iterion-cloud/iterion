@@ -679,6 +679,15 @@ func (w *flaggedWorld) connect(s *Service, id Identity, slug string) (LinkWrite,
 	return s.ConnectExternal(ctx, w.external(slug), id.UserID, id.SessionLineage, id.SessionGeneration)
 }
 
+// unlinks removes slug's link after a step-up on the password.
+func (w *flaggedWorld) unlinks(slug string) {
+	w.Helper()
+	ext := w.external(slug)
+	id := w.stepUp(w.a, w.signIn(w.a, challengeFixturePassword), challengeFixturePassword)
+	checkRecord(w.T, w.a.UnlinkExternal(WithIdentity(w.Context(), id), w.u.ID, ext.Provider, ext.Subject))
+	w.unlinked(slug, "after its unlink")
+}
+
 // unlinked checks that slug's identity signs no one in.
 func (w *flaggedWorld) unlinked(slug, after string) {
 	w.Helper()
