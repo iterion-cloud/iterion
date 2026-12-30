@@ -64,7 +64,7 @@ func (l *Ledger) closeDue(ctx context.Context, now time.Time, state State, n *in
 		if state == Sent {
 			amount = a.Held
 		}
-		ok, err := l.close(ctx, a, amount, state == Sent, state)
+		ok, err := l.close(ctx, a, Outcome{Amount: amount, Estimated: state == Sent}, state)
 		if ok {
 			*n++
 		}

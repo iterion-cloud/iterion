@@ -135,6 +135,12 @@ func New(store Store, opt Options) (*Ledger, error) {
 	return &Ledger{store: store, opt: opt, admitting: make(chan struct{}, opt.MaxAdmitting)}, nil
 }
 
+// CallFor is how long a sent call may last before the sweep settles it.
+func (l *Ledger) CallFor() time.Duration { return l.opt.CallFor }
+
+// Now is the instant a call admitted now would carry: the database's clock.
+func (l *Ledger) Now() (time.Time, error) { return l.store.Clock() }
+
 // Call is what a caller asks the ledger to admit.
 type Call struct {
 	// Holders are the budgets the call counts against, Global among them.
@@ -143,6 +149,8 @@ type Call struct {
 	Model string
 	// Held is the most the call can cost.
 	Held Micros
+	// Terms are kept with the attempt.
+	Terms Terms
 }
 
 func (c Call) validate() error {
@@ -183,7 +191,7 @@ func (l *Ledger) Admit(ctx context.Context, c Call) (Attempt, error) {
 	a := Attempt{
 		ID: newID(), State: Open, At: at.Truncate(time.Millisecond), Due: at.Add(l.opt.OpenFor),
 		Holders: slices.Clone(c.Holders), Windows: WindowsAt(at, l.opt.Location),
-		Model: c.Model, Held: c.Held,
+		Model: c.Model, Held: c.Held, Terms: c.Terms,
 	}
 	// A refusal a plain read already shows needs no record: a blocked key that
 	// insists costs reads, never writes on the holders everyone shares.
@@ -202,7 +210,7 @@ func (l *Ledger) Admit(ctx context.Context, c Call) (Attempt, error) {
 	}
 	// The call does not leave, so the attempt closes at zero even if a write
 	// whose answer was lost did move it to sent.
-	l.close(ctx, a, 0, false, Open, Sent)
+	l.close(ctx, a, Outcome{}, Open, Sent)
 	if err != nil {
 		return Attempt{}, err
 	}
@@ -287,22 +295,26 @@ func (l *Ledger) explain(ctx context.Context, a Attempt, holders []HolderID) err
 	return r
 }
 
-// Settle closes a, sent, at the amount its call cost. estimated marks an
-// amount nobody reported. ErrClosed means a sweep closed it first; any other
-// error leaves the attempt to the sweep, which counts what was held.
-func (l *Ledger) Settle(ctx context.Context, a Attempt, amount Micros, estimated bool) error {
-	if amount < 0 || amount > MaxHeld {
-		return fmt.Errorf("ledger: settled amount %d is outside 0..%d", amount, MaxHeld)
+// Settle closes a, sent, as its call ended. ErrClosed means a sweep closed it
+// first at what was held, and that the amount is kept beside. After an
+// ErrUnavailable, trying again is safe and loses nothing.
+func (l *Ledger) Settle(ctx context.Context, a Attempt, o Outcome) error {
+	if o.Amount < 0 || o.Amount > MaxHeld {
+		return fmt.Errorf("ledger: settled amount %d is outside 0..%d", o.Amount, MaxHeld)
 	}
-	ok, err := l.close(ctx, a, amount, estimated, Sent)
+	ok, err := l.close(ctx, a, o, Sent)
 	if err != nil {
 		return unavailable("settle", err)
 	}
 	if ok {
 		return nil
 	}
-	if err := l.store.Report(ctx, a.ID, amount); err != nil {
-		return errors.Join(ErrClosed, err)
+	kept, err := l.store.Report(ctx, a.ID, o.Amount)
+	switch {
+	case err != nil:
+		return unavailable("keep an amount learned too late", err)
+	case !kept:
+		return errors.New("ledger: the attempt was closed before its settlement, and its record is gone")
 	}
 	return ErrClosed
 }
@@ -322,18 +334,58 @@ func (l *Ledger) TopUp(ctx context.Context, h HolderID, p Period, amount Micros)
 	return fmt.Errorf("ledger: unknown period %q", p)
 }
 
-// close closes a at amount, then settles its holders. It reports whether this
+// Standing is what a holder may still spend in one window, now.
+type Standing struct {
+	Period Period
+	// Limited is false when the period has no limit: Limit, top-up included, is
+	// then meaningless.
+	Limited     bool
+	Limit       Micros
+	Spent, Held Micros
+	// ResetsAt is when the window ends; zero for the total.
+	ResetsAt time.Time
+}
+
+// Available is what the window still admits, never below zero.
+func (s Standing) Available() Micros { return max(0, s.Limit-s.Spent-s.Held) }
+
+// Standings returns, for each holder that exists, its settings and what it
+// counts in the windows of now. It is a read: only Admit decides.
+func (l *Ledger) Standings(ctx context.Context, ids ...HolderID) (map[HolderID]Settings, map[HolderID][]Standing, error) {
+	now, err := l.store.Clock()
+	if err != nil {
+		return nil, nil, unavailable("clock", err)
+	}
+	found, err := l.store.Holders(ctx, ids)
+	if err != nil {
+		return nil, nil, unavailable("read the holders", err)
+	}
+	settings, standings := map[HolderID]Settings{}, map[HolderID][]Standing{}
+	for id, h := range found {
+		settings[id] = h.Settings
+		for _, w := range WindowsAt(now, l.opt.Location) {
+			n := h.Windows[w.Key]
+			limit, limited := h.Limits[w.Period]
+			standings[id] = append(standings[id], Standing{
+				Period: w.Period, Limited: limited, Limit: limit + n.TopUp, Spent: n.Spent, Held: n.Held, ResetsAt: w.End,
+			})
+		}
+	}
+	return settings, standings, nil
+}
+
+// close closes a at its outcome, then settles its holders. It reports whether this
 // call closed it. A holder left out is the sweep's to settle.
-func (l *Ledger) close(ctx context.Context, a Attempt, amount Micros, estimated bool, from ...State) (bool, error) {
+func (l *Ledger) close(ctx context.Context, a Attempt, o Outcome, from ...State) (bool, error) {
 	ok, err := l.store.Move(ctx, a.ID, Move{
-		To: Closed, Due: a.At.Add(l.opt.RecordsKept), Amount: amount, Estimated: estimated,
+		To: Closed, Due: a.At.Add(l.opt.RecordsKept), Outcome: o,
 	}, from...)
 	if err != nil || !ok {
 		return false, err
 	}
 	var wg sync.WaitGroup
 	for _, h := range a.Holders {
-		wg.Go(func() { _, _ = l.store.Settle(ctx, h, a.ID, a.hold(), amount) })
+		wg.Go(func() { _, _ = l.store.Settle(ctx, h, a.ID, a.hold(), o.Amount) })
 	}
 	wg.Wait()
 	return true, nil

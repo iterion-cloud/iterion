@@ -547,6 +547,11 @@ tasks:
     cmds:
       - go test -v -tags live -count=1 -run 'TestLive_Feat_OpenAICompatible' -timeout 30m ./e2e/...
 
+  test:live:llm-gateway:
+    desc: "Certify a target of iterion's own LLM gateway against its real provider, then run claw through it (ADR-196; requires the LIVE_LLM_GATEWAY_* of e2e/live_llm_gateway_test.go, the key in a file). A few minutes and a few cents"
+    cmds:
+      - go test -v -tags live -count=1 -run 'TestLive_LLMGateway' -timeout 20m ./e2e/...
+
   test:live:kanban:
     desc: Run the kanban board plan/implement/review live e2e test (requires claude CLI + ANTHROPIC_API_KEY + OPENAI_API_KEY)
     cmds:

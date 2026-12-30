@@ -21,6 +21,8 @@ import (
 
 const (
 	secretsPkg    = modulePath + "/pkg/secrets"
+	sealPkg       = modulePath + "/pkg/secure/seal"
+	catalogPkg    = modulePath + "/pkg/llmgateway/catalog"
 	connectionPkg = modulePath + "/pkg/connection"
 	forgePkg      = modulePath + "/pkg/forge"
 	webhooksPkg   = modulePath + "/pkg/webhooks"
@@ -107,11 +109,12 @@ var sealerOpenSites = map[string]string{
 	webhooksPkg + ".OpenHMACSecret":                        "raw primitive",
 	webhooksPkg + ".VerifyHMACSignature":                   "verifies a delivery in process and hands no plaintext out; the lane that accepts the delivery records the webhook's use",
 	orgssoPkg + ".OpenClientSecret":                        "raw primitive",
-	"(*" + secretsPkg + ".AESGCMSealer).Open":              "a sealer's own implementation",
-	"(*" + secretsPkg + ".KeyRingSealer).Open":             "a sealer's own implementation",
-	"(*" + secretsPkg + ".KeyRingSealer).OpenWith":         "a sealer's own implementation",
-	"(*" + secretsPkg + ".KeyRingSealer).OpenAny":          "a sealer's own implementation",
+	"(*" + sealPkg + ".AESGCMSealer).Open":                 "a sealer's own implementation",
+	"(*" + sealPkg + ".KeyRingSealer).Open":                "a sealer's own implementation",
+	"(*" + sealPkg + ".KeyRingSealer).OpenWith":            "a sealer's own implementation",
+	"(*" + sealPkg + ".KeyRingSealer).OpenAny":             "a sealer's own implementation",
 	"(*" + secretsPkg + ".lazySealer).Open":                "a sealer's own implementation",
+	"(" + catalogPkg + ".Provider).Open":                   "the LLM gateway's provider key, sealed under the gateway's own ring in its own database: each call it serves is a record of the gateway's ledger",
 	secretsPkg + ".OpenRunBundle":                          "the per-run sealed bundle, not a stored credential: the credentials it carries were recorded where the publisher resolved them",
 	secretsPkg + ".openLegacyBundle":                       "the per-run sealed bundle (legacy AAD), not a stored credential",
 	secretsPkg + ".OpenOAuthVerifier":                      "a pending OAuth flow's PKCE verifier: transient state of one authorization, not a stored credential",
@@ -124,8 +127,8 @@ var sealerOpenNames = map[string]bool{"Open": true, "OpenWith": true, "OpenAny":
 
 // isSealerOpen reports whether fn is a sealer's opening method: Open,
 // OpenWith or OpenAny, returning ([]byte, error), whose last two parameters
-// are the sealed bytes and the AAD, on a receiver of pkg/secrets or one that
-// implements secrets.Sealer.
+// are the sealed bytes and the AAD, on a receiver of pkg/secrets or
+// pkg/secure/seal, or one that implements seal.Sealer.
 func isSealerOpen(fn *types.Func, sealer *types.Interface) bool {
 	if fn == nil || !sealerOpenNames[fn.Name()] {
 		return false
@@ -147,7 +150,7 @@ func isSealerOpen(fn *types.Func, sealer *types.Interface) bool {
 		return false
 	}
 	recv := sig.Recv().Type()
-	if n := namedOf(recv); n != nil && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == secretsPkg {
+	if n := namedOf(recv); n != nil && n.Obj().Pkg() != nil && (n.Obj().Pkg().Path() == secretsPkg || n.Obj().Pkg().Path() == sealPkg) {
 		return true
 	}
 	return sealer != nil && (types.Implements(recv, sealer) || types.Implements(types.NewPointer(recv), sealer))

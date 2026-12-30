@@ -71,7 +71,7 @@ func (m *Memory) Move(_ context.Context, id string, mv Move, from ...State) (boo
 	}
 	a.State, a.Due = mv.To, mv.Due
 	if mv.To == Closed {
-		a.Amount, a.Estimated = mv.Amount, mv.Estimated
+		a.Amount, a.Estimated, a.Usage, a.Status = mv.Amount, mv.Estimated, mv.Usage, mv.Status
 	}
 	m.attempts[id] = a
 	return true, nil
@@ -98,14 +98,16 @@ func (m *Memory) count(id HolderID, attempt string, hold Hold, amount Micros) {
 	}
 }
 
-func (m *Memory) Report(_ context.Context, id string, amount Micros) error {
+func (m *Memory) Report(_ context.Context, id string, amount Micros) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if a, ok := m.attempts[id]; ok && a.State == Closed {
-		a.Reported = &amount
-		m.attempts[id] = a
+	a, ok := m.attempts[id]
+	if !ok || a.State != Closed {
+		return false, nil
 	}
-	return nil
+	a.Reported = &amount
+	m.attempts[id] = a
+	return true, nil
 }
 
 func (m *Memory) Due(_ context.Context, state State, now time.Time, limit int) ([]Attempt, error) {

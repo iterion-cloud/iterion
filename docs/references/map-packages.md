@@ -16,6 +16,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `cmd/iterion-desktop/updatesig` | verifies the desktop updater's signature. | — |
 | `cmd/iterion-execenv-guest` | — | — |
 | `cmd/iterion-live-status` | Command iterion-live-status is the entry point behind `task test:live:status`. | — |
+| `cmd/iterion-llm-gateway` | Command iterion-llm-gateway serves the LLM gateway: it issues no key and has no administration route, it only lets through the calls their budgets… | — |
 | `cmd/release-floors` | Command release-floors realigns the syntax-floor pins to the release being cut: release-it runs it with --apply from its before:git:beforeRelease… | — |
 | `cmd/render-gate` | Command render-gate reads a rendered Kubernetes manifest stream (`helm template`, `kustomize build`, an Argo CD manifest dump) and refuses every… | — |
 | `cmd/skill-share` | Command skill-share writes, checks, or re-pins the shared skills of the bot catalogue. | — |
@@ -52,6 +53,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `internal/dotenv` | parses dotenv files the way every iterion loader plants them: ONE Go reader for the CLI's cwd walk (cmd/iterion applyDotEnv), the studio's… | — |
 | `internal/enginefixture` | the fixture support pkg/runtime's tests and the sweeps that drive its engine from outside it (internal/sweep/runtimecatalog,… | — |
 | `internal/envtrust` | tells apart the environment iterion INHERITED from the part a project `.env` filled in. | — |
+| `internal/fakeprovider` | an OpenAI-compatible provider for tests: it answers chat completions as a script says, keeps what it received and bills what it generated. | — |
 | `internal/floorsalign` | realigns the syntax-floor pins at the release cut. | — |
 | `internal/floortest` | derives, for a syntax-floor test, the release below a floor from the floor itself. | — |
 | `internal/fswatch` | preserves filesystem watcher errors with resource evidence captured in the failing process, where the limits actually apply. | — |
@@ -302,7 +304,9 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/lease` | elects one holder per named lease across the replicas of a deployment, so a periodic net runs on ONE replica instead of every one. | `Store` |
 | `pkg/legal` | the operator's legal surface: the documents a deployment publishes (legal notice, privacy policy, terms of use, accessibility statement), the contact… | — |
 | `pkg/liveledger` | keeps a committed, single-file record of the LAST run of every `task test:live:*` target. | `TB` |
+| `pkg/llmgateway/catalog` | what the LLM gateway knows before a call: the providers it may call, the public models it serves and the keys it issued (ADR-196, decisions 2, 4, 9… | `Reader`, `Store` |
 | `pkg/llmgateway/ledger` | counts what LLM calls cost, before and after they leave (ADR-196). | `Store` |
+| `pkg/llmgateway/proxy` | the LLM gateway's data path: it reads a chat completion strictly, holds the most it can cost on every budget it counts against, sends it to the… | — |
 | `pkg/llmroute` | the adaptive-routing contract (ADR-121): the multi-level policy that picks which (harness, credential) pair a run may occupy. | — |
 | `pkg/log` | provides a leveled logger with emoji-rich console output for the iterion workflow engine. | — |
 | `pkg/mail` | iterion's minimal transactional mailer: stdlib SMTP (explicit STARTTLS) + embedded templates for the two flows that need email — invitations and… | `Mailer` |
@@ -369,12 +373,14 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/schedgate` | the shared "should this scheduled bot fire now?" gate used by all three scheduled-launch paths: pkg/cli/schedule (host crontab),… | `LaunchVerdictError`, `ScheduleRunLister` |
 | `pkg/scripthost` | runs model-authored JavaScript in a child process that holds no credential and no capability. | `BudgetRefusalObserver`, `ToolServer` |
 | `pkg/scripthost/toolindex` | codemode's discovery surface (CM-3, ADR-165): the catalogue of the tools a program may call, their TypeScript declarations, a BM25 index over them,… | — |
-| `pkg/secrets` | seals and unseals sensitive values (BYOK API keys, OAuth credentials, OIDC client secrets) at rest. | `ApiKeyStore`, `BotSecretBindingStore`, `GatewayKeyLookup`, `GenericSecretStore`, `KeyedSealer`, `OAuthPendingStore`, `OAuthStore`, `RunCloneTokenLister`, `RunSecretsStore`, `Sealer`, `UseRecorder` |
+| `pkg/secrets` | holds the credentials iterion keeps at rest (BYOK API keys, OAuth credentials, generic secrets, run bundles), each sealed under the server's key ring. | `ApiKeyStore`, `BotSecretBindingStore`, `GatewayKeyLookup`, `GenericSecretStore`, `OAuthPendingStore`, `OAuthStore`, `RunCloneTokenLister`, `RunSecretsStore`, `UseRecorder` |
 | `pkg/secrets/keyagreement` | lets a process that writes under the secrets key ring check, before it writes, that the ring it holds is the one every live server holds. | `Ring`, `Store` |
 | `pkg/secure/gitproxy` | the connect-time guard of a git network fetch the server runs on a host named by someone else: a team's plugin source, a marketplace submission, a… | — |
 | `pkg/secure/gitproxy/gitproxytest` | holds the test doubles the tests of pkg/secure/gitproxy and of its callers share: a resolver answering fixed names with one address or several, a… | — |
 | `pkg/secure/hostfold` | folds a URL hostname to the name a dial resolves. | — |
 | `pkg/secure/httpdial` | the single source of truth for iterion's SSRF guard: resolving an operator/admin-supplied host to a safe IP and dialing only that pinned IP… | `HostResolver` |
+| `pkg/secure/seal` | seals and unseals sensitive values (API keys, OAuth credentials, OIDC client secrets) at rest. | `KeyedSealer`, `Sealer` |
+| `pkg/secure/seal/sealtest` | makes the sealers and rings of tests. | — |
 | `pkg/server` | Admin team console: the super-admin surface for team-scoped settings an org admin must not touch. | `BoardMCPTokenStore`, `FleetRegistry`, `ForgePublishTokenStore`, `QueueBackend` |
 | `pkg/server/cloudpublisher` | wires runview.LaunchPublisher on top of NATS + Mongo so the cloud-mode `iterion server` can hand work off to the runner pool instead of executing… | `BudgetFloorSource`, `RunnerPoolResolver`, `TeamResolver` |
 | `pkg/server/projects` | manages the studio's per-user project registry. | — |

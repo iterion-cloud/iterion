@@ -1,8 +1,8 @@
 # Data model — the LLM gateway's ledger
 
-Three collections in a database of their own count what each LLM call may cost, then what it did.
+Seven collections in a database of their own: what the gateway serves and to whom, and what each call may cost, then what it did.
 
-> Drawn from the code of the change that adds `pkg/llmgateway/ledger` ([#4820](https://github.com/iterion-cloud/iterion/issues/4820)), on main at `cf2cbb3aa`; how this page is kept true: [README](README.md).
+> Drawn from the code of the change that adds the service ([#4820](https://github.com/iterion-cloud/iterion/issues/4820)), on main at `7f58017b5`; how this page is kept true: [README](README.md).
 
 ## Block 1 — an attempt and the budgets it counts against
 
@@ -20,6 +20,9 @@ erDiagram
     int64 amount "micro-euros counted, final once closed"
     bool estimated "nobody reported the amount"
     int64 reported "a usage learned after the closing, never counted"
+    object terms "provider, upstream, target digest, prices, failures_unbilled: frozen before the call"
+    object usage "tokens: input, cached, output; absent when nobody reported them"
+    int status "the provider's HTTP status"
   }
   gateway_holders {
     string _id PK "global | org:<org> | team:<team> | member:<team>/<user> | key:<key>"
@@ -43,6 +46,55 @@ erDiagram
 - `gateway_holders.w` keeps a window's amounts for a week after its end, then drops them and raises `cutoff` in the same write.
 - `gateway_attempts.due` is no expiry index: a record goes 90 days after its call, and only once no holder has a hold for it.
 
+## Block 2 — what the gateway serves, and to whom
+
+```mermaid
+erDiagram
+  gateway_providers {
+    string _id PK
+    string name
+    string base_url
+    bytes sealed "the provider's key, bound to _id and base_url"
+    string last4
+    bool enabled
+    string[] orgs "organizations it serves, absent = all"
+    bool failures_unbilled "the administrator's word that a 5xx costs nothing"
+  }
+  gateway_models {
+    string _id PK "public name"
+    bool enabled
+    object[] targets "provider, upstream, window, max_output, output_field, efforts, images, allowance, prices, certified"
+  }
+  gateway_keys {
+    string _id PK
+    string name
+    object[] digests "sum: SHA-384 of a secret, unique over all keys; until"
+    string last4
+    string org
+    string team
+    string member "or bot, one at most"
+    string bot
+    bool disabled
+    datetime expires
+    datetime created
+  }
+  gateway_suspensions {
+    string _id PK "digest of the target"
+    string model
+    string attempt FK "gateway_attempts._id, the call that passed its bound"
+    int64 writes "raised by each repetition, until a majority has the entry"
+    datetime at
+  }
+  gateway_models }o--|{ gateway_providers : "targets[].provider"
+  gateway_suspensions |o--o{ gateway_models : "targets[].certified"
+  gateway_keys ||--o{ gateway_holders : "org, team, member and _id name the holders"
+```
+
+- The gateway reads these on every call and keeps no copy. It writes one of them: a suspension, which only the administration removes.
+- `gateway_suspensions` holds one entry whose digest is all zeros: the gateway writes it when it starts, to prove that it may.
+- `targets[].certified` is the digest of the target as it was certified. A target whose address, window, output cap, efforts or allowance changed since serves nothing until it is certified again.
+- A price that is absent is unknown, and the target serves nothing; zero is a price somebody wrote.
+
 ## Collections
 
 | collection | package | document struct | tenant field (values) | unique / TTL indexes | twin |
@@ -50,6 +102,10 @@ erDiagram
 | `gateway_attempts` | `pkg/llmgateway/ledger` | `Attempt` | none — `holders` names the org and the team | none unique; no TTL (`state_due` paces the sweep) | `memory-only` |
 | `gateway_holders` | `pkg/llmgateway/ledger` | `Holder` | none — `_id` names the org or the team | none unique; no TTL (`holding`, partial, lists those with a hold) | `memory-only` |
 | `gateway_probe` | `pkg/llmgateway/ledger` | — | none — one document | none unique; no TTL | none: the memory store has no majority to ask |
+| `gateway_providers` | `pkg/llmgateway/catalog` | `Provider` | none — `orgs` names those it serves | none unique; no TTL | `memory-only` |
+| `gateway_models` | `pkg/llmgateway/catalog` | `Model` | none — the platform's | none unique; no TTL | `memory-only` |
+| `gateway_keys` | `pkg/llmgateway/catalog` | `Key` | `org`, `team` | `digests.sum` unique; no TTL | `memory-only` |
+| `gateway_suspensions` | `pkg/llmgateway/catalog` | `Suspension` | none | none unique; no TTL | `memory-only` |
 
 ## Related
 
