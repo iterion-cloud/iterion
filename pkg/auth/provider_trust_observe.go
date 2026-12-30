@@ -271,9 +271,8 @@ const (
 // A stale observation, or a compare-and-set lost to a writer, writes
 // nothing and answers ErrObservationStale.
 //
-// No writer stores a provider reopen, so the pre-check and the transaction
-// both observe with reopened false: the pre-check opens a transaction
-// exactly when the transaction can write.
+// Both read whether a reopened class stands on the record's binding, so the
+// pre-check opens a transaction exactly when the transaction can write.
 func (s *Service) observeRecord(ctx context.Context, key mfa.ProviderKey, f oidc.Fence, live mfa.Live) (TrustObservation, error) {
 	if credentialtx.InTransaction(ctx) {
 		return TrustObservation{}, fmt.Errorf("auth: an observation of %s opens its own transaction", key)

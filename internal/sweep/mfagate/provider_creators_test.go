@@ -8,23 +8,34 @@ import (
 	"github.com/iterion-cloud/iterion/internal/modtypes"
 )
 
-// orgProviderCreator is the one production creator of an org provider row:
-// it writes the provider's trust record in the same transaction (ADR-191
-// F15).
-const orgProviderCreator = "(*" + module + "pkg/auth.Service).CreateOrgProvider"
+// orgProviderWriters names, per write of an org provider row, the one
+// production function that makes it: each writes the provider's trust record
+// in the same transaction (ADR-191 F15, §6).
+var orgProviderWriters = map[string]string{
+	"Create": "(*" + module + "pkg/auth.Service).CreateOrgProvider",
+	"Update": "(*" + module + "pkg/auth.Service).UpdateOrgProvider",
+}
 
 // TestProviderRowCreators: no production code outside CreateOrgProvider
-// creates an org provider row, through the orgsso.Store interface or any
-// concrete store that implements it, so no provider exists without its
-// trust record.
+// creates an org provider row, and none outside UpdateOrgProvider edits
+// one, through the orgsso.Store interface or any concrete store that
+// implements it: no provider exists without its trust record, and none
+// moves under it.
 func TestProviderRowCreators(t *testing.T) {
+	for method, writer := range orgProviderWriters {
+		t.Run(method, func(t *testing.T) { oneRowWriter(t, method, writer) })
+	}
+}
+
+func oneRowWriter(t *testing.T, method, writer string) {
+	t.Helper()
 	m := load(t)
 	orgsso := m.Package(module + "pkg/auth/orgsso")
 	if orgsso == nil {
 		t.Fatal("no pkg/auth/orgsso")
 	}
 	iface := orgsso.Types.Scope().Lookup("Store").Type().Underlying().(*types.Interface)
-	creates := map[string]bool{}
+	writes := map[string]bool{}
 	for _, name := range orgsso.Types.Scope().Names() {
 		tn, ok := orgsso.Types.Scope().Lookup(name).(*types.TypeName)
 		if !ok {
@@ -41,13 +52,13 @@ func TestProviderRowCreators(t *testing.T) {
 		if types.IsInterface(typ) {
 			recv = typ
 		}
-		obj, _, _ := types.LookupFieldOrMethod(recv, true, orgsso.Types, "Create")
+		obj, _, _ := types.LookupFieldOrMethod(recv, true, orgsso.Types, method)
 		if fn, ok := obj.(*types.Func); ok {
-			creates[modtypes.Key(fn)] = true
+			writes[modtypes.Key(fn)] = true
 		}
 	}
-	if len(creates) < 3 {
-		t.Fatalf("found %d Create methods of org provider stores, want the interface and both twins", len(creates))
+	if len(writes) < 3 {
+		t.Fatalf("found %d %s methods of org provider stores, want the interface and both twins", len(writes), method)
 	}
 	callers := 0
 	for _, p := range m.Packages {
@@ -71,12 +82,12 @@ func TestProviderRowCreators(t *testing.T) {
 						return true
 					}
 					target, ok := s.Obj().(*types.Func)
-					if !ok || !creates[modtypes.Key(target)] {
+					if !ok || !writes[modtypes.Key(target)] {
 						return true
 					}
 					callers++
-					if owner == nil || modtypes.Key(owner) != orgProviderCreator {
-						t.Errorf("%s creates an org provider row outside CreateOrgProvider", m.Fset.Position(sel.Pos()))
+					if owner == nil || modtypes.Key(owner) != writer {
+						t.Errorf("%s calls %s on an org provider store outside %s", m.Fset.Position(sel.Pos()), method, writer)
 					}
 					return true
 				})
@@ -84,6 +95,6 @@ func TestProviderRowCreators(t *testing.T) {
 		}
 	}
 	if callers != 1 {
-		t.Fatalf("found %d references to an org provider store's Create, want CreateOrgProvider's one", callers)
+		t.Fatalf("found %d references to an org provider store's %s, want the one of %s", callers, method, writer)
 	}
 }

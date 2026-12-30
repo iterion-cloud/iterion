@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -36,6 +37,8 @@ func (s *Server) registerOrgSSORoutes() {
 	s.mux.Handle("POST /api/orgs/{id}/sso/providers", s.requireAuth(s.gateDerivation(auth.ChangeSignIn, s.handleCreateOrgSSOProvider)))
 	s.mux.Handle("PATCH /api/orgs/{id}/sso/providers/{provider_id}", s.requireAuth(s.gateDerivation(auth.ChangeSignIn, s.handleUpdateOrgSSOProvider)))
 	s.mux.Handle("DELETE /api/orgs/{id}/sso/providers/{provider_id}", s.requireAuth(s.gateDerivation(auth.ChangeSignIn, s.handleDeleteOrgSSOProvider)))
+	s.mux.Handle("GET /api/orgs/{id}/sso/providers/{provider_id}/trust", s.requireAuth(http.HandlerFunc(s.handleOrgProviderTrust)))
+	s.mux.Handle("PUT /api/orgs/{id}/sso/providers/{provider_id}/trust", s.requireAuth(s.gateDerivation(auth.ChangeSignIn, s.handleOrgProviderTrust)))
 	s.mux.Handle("POST /api/orgs/{id}/sso/providers/{provider_id}/test", s.requireAuth(http.HandlerFunc(s.handleTestOrgSSOProvider)))
 }
 
@@ -54,6 +57,26 @@ type orgSSOProviderReq struct {
 	// GitHub fields (wired in Phase 2).
 	AutoProvision bool                     `json:"auto_provision"`
 	Grants        []orgsso.GitHubTeamGrant `json:"grants"`
+}
+
+// orgSSOProviderBody decodes a create or update body. The provider's trust
+// settings are not among its fields: a body that names one is refused
+// rather than answered as if it had been applied.
+func (s *Server) orgSSOProviderBody(w http.ResponseWriter, r *http.Request) (orgSSOProviderReq, bool) {
+	var body struct {
+		orgSSOProviderReq
+		IdPSatisfiesMFA json.RawMessage `json:"idp_satisfies_mfa"`
+		RequiredAMR     json.RawMessage `json:"required_amr"`
+		IssuerFamily    json.RawMessage `json:"issuer_family"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return orgSSOProviderReq{}, false
+	}
+	if body.IdPSatisfiesMFA != nil || body.RequiredAMR != nil || body.IssuerFamily != nil {
+		s.httpErrorCode(w, r, http.StatusBadRequest, "use_trust_route", "a provider's trust is changed at /api/orgs/{id}/sso/providers/{provider_id}/trust")
+		return orgSSOProviderReq{}, false
+	}
+	return body.orgSSOProviderReq, true
 }
 
 // Include only public settings. The input of a credential replacement
@@ -112,8 +135,8 @@ func (s *Server) handleCreateOrgSSOProvider(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	var req orgSSOProviderReq
-	if !decodeJSON(w, r, &req) {
+	req, ok := s.orgSSOProviderBody(w, r)
+	if !ok {
 		return
 	}
 	now := time.Now().UTC()
@@ -148,11 +171,7 @@ func (s *Server) handleCreateOrgSSOProvider(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err != nil {
-		if isGrantRefusal(err) {
-			s.authError(w, r, err)
-			return
-		}
-		s.writeOrgSSOError(w, err)
+		s.orgSSOActError(w, r, err)
 		return
 	}
 	s.auditOrg(r, orgID, "org_sso.created", "org_sso_provider", row.ID, map[string]any{
@@ -178,8 +197,8 @@ func (s *Server) handleUpdateOrgSSOProvider(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	var req orgSSOProviderReq
-	if !decodeJSON(w, r, &req) {
+	req, ok := s.orgSSOProviderBody(w, r)
+	if !ok {
 		return
 	}
 	// Kind is immutable; ignore any kind in the body.
@@ -204,18 +223,14 @@ func (s *Server) handleUpdateOrgSSOProvider(w http.ResponseWriter, r *http.Reque
 		if err := s.checkSSOProofs(tx, teamID, proofs); err != nil {
 			return err
 		}
-		return s.orgSSO.Update(tx, row)
+		return s.authSvc.UpdateOrgProvider(tx, s.orgSSO, orgID, row)
 	})
 	if replayed && err == nil {
 		actDone(w, r)
 		return
 	}
 	if err != nil {
-		if isGrantRefusal(err) {
-			s.authError(w, r, err)
-			return
-		}
-		s.writeOrgSSOError(w, err)
+		s.orgSSOActError(w, r, err)
 		return
 	}
 	s.auditOrg(r, orgID, "org_sso.updated", "org_sso_provider", row.ID, map[string]any{
@@ -253,11 +268,7 @@ func (s *Server) handleDeleteOrgSSOProvider(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err != nil {
-		if isGrantRefusal(err) {
-			s.authError(w, r, err)
-			return
-		}
-		httpError(w, http.StatusInternalServerError, "delete provider: %v", err)
+		s.orgSSOActError(w, r, err)
 		return
 	}
 	s.auditOrg(r, orgID, "org_sso.deleted", "org_sso_provider", providerID, map[string]any{"kind": string(row.Kind)})
@@ -429,8 +440,21 @@ func (s *Server) gitHubControl(ctx context.Context, teamID, org string) (control
 	return controlProof{}, false
 }
 
+// orgSSOActError answers a refused act on an org provider: a refusal the
+// auth routes classify keeps its status and code there, and what is left is
+// the provider store's own.
+func (s *Server) orgSSOActError(w http.ResponseWriter, r *http.Request, err error) {
+	if isGrantRefusal(err) || mapAuthErrorStatus(err) < http.StatusInternalServerError {
+		s.authError(w, r, err)
+		return
+	}
+	s.writeOrgSSOError(w, err)
+}
+
 func (s *Server) writeOrgSSOError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, orgsso.ErrNotFound):
+		httpError(w, http.StatusNotFound, "provider not found")
 	case errors.Is(err, errPlatformCAS):
 		httpError(w, http.StatusConflict, "provider or control proof changed")
 	case errors.Is(err, orgsso.ErrExists):

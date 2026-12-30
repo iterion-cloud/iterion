@@ -471,6 +471,10 @@ type Server struct {
 	orgDomains        orgsso.DomainStore
 	orgDomainTXT      orgsso.TXTLookupFunc
 	memStore          knowledge.MemoryStore
+	// orgOIDCHTTP overrides the HTTP client of the org providers'
+	// connectors (test seam: the SSRF guard trusts the system's
+	// certificate authorities alone).
+	orgOIDCHTTP *http.Client
 	// webhookLaunchBot overrides the inbound-webhook launch path (test
 	// seam). nil → realWebhookLaunchBot (resolve bot source + s.runs.Launch).
 	webhookLaunchBot func(ctx context.Context, botID string, vars map[string]string, repoURL, repoRef, projectPath string, keyOverrides, secretOverrides map[string]string) (string, error)

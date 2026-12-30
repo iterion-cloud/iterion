@@ -149,7 +149,7 @@ func (s *Service) admitWidening(p TrustPut, live mfa.Live, eff trustEffect) erro
 		return ErrFlagNeedsDiscovery
 	case eff.Binds && live.Binding.JWKS == "":
 		return ErrFlagNeedsJWKS
-	case eff.Binds && !s.plaintextAllowed(p.Key) && !(p.EndpointsHTTPS && mfa.BindingHTTPS(live.Binding)):
+	case eff.Binds && !s.plaintextAllowed(p.Key) && (!p.EndpointsHTTPS || !mfa.BindingHTTPS(live.Binding)):
 		return ErrFlagNeedsHTTPS
 	}
 	return nil
@@ -171,11 +171,13 @@ func (s *Service) authorizeTrustPut(a *mfa.Action, p TrustPut) error {
 	return s.admitWidening(p, p.Live, eff)
 }
 
-// TrustPutResult is what a trust PUT wrote. Voided reports a void its fence
+// TrustPutResult is what a trust PUT wrote, and the configuration Live its
+// transaction judged it under. Voided reports a void its fence
 // committed first, Rebound a record that did not stand moved to another
 // binding, its settings cleared, before the body applied.
 type TrustPutResult struct {
 	Before, After   mfa.ProviderTrust
+	Live            mfa.Live
 	Voided, Rebound bool
 }
 
@@ -206,7 +208,7 @@ func (s *Service) PutProviderTrust(tx context.Context, p TrustPut) (TrustPutResu
 	if err != nil {
 		return TrustPutResult{}, err
 	}
-	res := TrustPutResult{Before: at.Pre, Voided: at.voided()}
+	res := TrustPutResult{Before: at.Pre, Live: at.Live, Voided: at.voided()}
 	cur := at.Cur
 	if !cur.Exists() {
 		if cur, err = trust.EnsureOff(tx, p.Key, now); err != nil {
@@ -223,11 +225,11 @@ func (s *Service) PutProviderTrust(tx context.Context, p TrustPut) (TrustPutResu
 			return TrustPutResult{}, err
 		}
 		res.Rebound, cur = true, next
-	case mfa.OutcomeUnchanged:
-		if eff == (trustEffect{}) {
-			res.After = cur
-			return res, nil
-		}
+	}
+	if eff == (trustEffect{}) {
+		// The body asks for what stands already.
+		res.After = cur
+		return res, nil
 	}
 	res.After, err = trust.Put(tx, p.Body.ApplyTo(next, now), cur.Revision, cur.LinkSeq, p.Body.cause(next), now)
 	if errors.Is(err, mfa.ErrTrustMoved) {

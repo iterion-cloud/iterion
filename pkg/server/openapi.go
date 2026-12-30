@@ -355,6 +355,8 @@ var gatedRouteChokepointCodes = map[string][]int{
 	"POST /api/teams/{id}/config-shares/{sid}/rotate":    {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/teams/{id}/invitations":                   {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/orgs/{id}/invitations":                    {http.StatusUnauthorized, http.StatusForbidden},
+	// A provider's trust decides whose sign-ins stand for a second factor.
+	"PUT /api/orgs/{id}/sso/providers/{provider_id}/trust": {http.StatusUnauthorized, http.StatusForbidden},
 	// The repo-bot provisioning mints the repo's webhook token through the
 	// orchestrator (forge.Orchestrator.Provision → webhooks.MintToken), and
 	// the org approval replays that exact request.

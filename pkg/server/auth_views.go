@@ -361,6 +361,10 @@ func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, auth.ErrGatewayAccess):
 		s.credentialError(w, r, http.StatusServiceUnavailable, "llm_gateway_unavailable", auth.ErrGatewayAccess.Error())
 		return
+	case errors.Is(err, mfa.ErrReopenRefusedProvider):
+		// Before the policy refusal that wraps it.
+		s.credentialError(w, r, http.StatusBadRequest, "reopen_refused_provider", mfa.ErrReopenRefusedProvider.Error())
+		return
 	case errors.Is(err, auth.ErrPolicyInvalid):
 		s.credentialError(w, r, http.StatusBadRequest, "mfa_policy_invalid", auth.ErrPolicyInvalid.Error())
 		return
@@ -372,6 +376,32 @@ func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	case errors.Is(err, auth.ErrEmailOTPNotArmed):
 		s.credentialError(w, r, http.StatusForbidden, "email_otp_not_armed", auth.ErrEmailOTPNotArmed.Error())
+		return
+	case errors.Is(err, auth.ErrIdPTrustNotArmed):
+		s.credentialError(w, r, http.StatusForbidden, "idp_trust_not_armed", auth.ErrIdPTrustNotArmed.Error())
+		return
+	case errors.Is(err, auth.ErrProviderChanged):
+		s.credentialError(w, r, http.StatusConflict, "provider_changed", auth.ErrProviderChanged.Error())
+		return
+	case errors.Is(err, auth.ErrProviderRebound):
+		s.credentialError(w, r, http.StatusConflict, "provider_rebound", auth.ErrProviderRebound.Error())
+		return
+	case errors.Is(err, auth.ErrFlagRefusedProvider):
+		s.credentialError(w, r, http.StatusBadRequest, "flag_refused_provider", auth.ErrFlagRefusedProvider.Error())
+		return
+	case errors.Is(err, auth.ErrInvalidIssuerFamily):
+		s.credentialError(w, r, http.StatusBadRequest, "invalid_issuer_family", err.Error())
+		return
+	case errors.Is(err, auth.ErrFlagNeedsJWKS):
+		s.credentialError(w, r, http.StatusBadRequest, "flag_needs_jwks", auth.ErrFlagNeedsJWKS.Error())
+		return
+	case errors.Is(err, auth.ErrFlagNeedsHTTPS):
+		// The two refusals of a discovery say what it met: whoever may trust
+		// the provider may test its connection.
+		s.credentialError(w, r, http.StatusBadRequest, "flag_needs_https", err.Error())
+		return
+	case errors.Is(err, auth.ErrFlagNeedsDiscovery):
+		s.credentialError(w, r, http.StatusBadRequest, "flag_needs_discovery", err.Error())
 		return
 	case errors.Is(err, auth.ErrCredentialLimit):
 		s.credentialError(w, r, http.StatusConflict, "credential_limit_reached", auth.ErrCredentialLimit.Error())
@@ -428,13 +458,18 @@ func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
 			guidance = "Sign in again with an authenticator, a recovery code or a multi-factor sign-in through a trusted identity provider that counts for the account. For first enrollment, prove a primary credential that counts for the account."
 		}
 		age, _ := category.MaximumAge()
+		body := map[string]any{
+			"error_code": "step_up_required", "error": auth.ErrStepUp.Error(),
+			"category": category, "maximum_age_seconds": int(age.Seconds()), "act_id": auth.ActID(r.Context()),
+		}
+		if auth.StepUpNeedsSuperAdmin(err) {
+			body["required_actor"] = "super_admin"
+			guidance = "Ask a platform administrator whose own access to this organization does not rest on an identity provider. No proof of yours authorizes this change."
+		}
+		body["required_proof"] = guidance
 		s.reflectAllowedOrigin(w, r)
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSONStatus(w, http.StatusForbidden, map[string]any{
-			"error_code": "step_up_required", "error": auth.ErrStepUp.Error(),
-			"category": category, "required_proof": guidance,
-			"maximum_age_seconds": int(age.Seconds()), "act_id": auth.ActID(r.Context()),
-		})
+		writeJSONStatus(w, http.StatusForbidden, body)
 		return
 	}
 
@@ -634,11 +669,12 @@ func mapAuthErrorStatus(err error) int {
 		return http.StatusServiceUnavailable
 	case errors.Is(err, auth.ErrPATPolicy), errors.Is(err, auth.ErrPolicyNotMet), errors.Is(err, auth.ErrEmailOTPNotArmed),
 		errors.Is(err, auth.ErrRestricted), errors.Is(err, auth.ErrStepUp), errors.Is(err, auth.ErrSecondFactor),
-		errors.Is(err, auth.ErrResetPathRequired):
+		errors.Is(err, auth.ErrResetPathRequired), errors.Is(err, auth.ErrIdPTrustNotArmed), errors.Is(err, auth.ErrWideningTaintedGrant):
 		return http.StatusForbidden
-	case errors.Is(err, auth.ErrPolicyInvalid):
+	case errors.Is(err, auth.ErrPolicyInvalid), errors.Is(err, mfa.ErrReopenRefusedProvider), errors.Is(err, auth.ErrFlagRefusedProvider),
+		errors.Is(err, auth.ErrInvalidIssuerFamily), errors.Is(err, auth.ErrFlagNeedsDiscovery), errors.Is(err, auth.ErrFlagNeedsJWKS), errors.Is(err, auth.ErrFlagNeedsHTTPS):
 		return http.StatusBadRequest
-	case errors.Is(err, auth.ErrPolicyConflict), errors.Is(err, auth.ErrCredentialConflict), errors.Is(err, auth.ErrDispatchHeld), errors.Is(err, auth.ErrOAuthRefreshBusy),
+	case errors.Is(err, auth.ErrProviderChanged), errors.Is(err, auth.ErrProviderRebound), errors.Is(err, auth.ErrPolicyConflict), errors.Is(err, auth.ErrCredentialConflict), errors.Is(err, auth.ErrDispatchHeld), errors.Is(err, auth.ErrOAuthRefreshBusy),
 		errors.Is(err, auth.ErrCredentialLimit):
 		return http.StatusConflict
 	case errors.Is(err, auth.ErrCredentialNotDurable):

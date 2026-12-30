@@ -34,14 +34,17 @@ func wideningTaintedGrant(t *testing.T, pods atomicPods) {
 	// what refused.
 	allowed := func(r *standingRoster, err error, who string) {
 		r.Helper()
-		if err != nil && !errors.Is(err, ErrStepUp) {
+		if err != nil && !refusedFor(err, ErrStepUp) {
 			r.Fatalf("%s: %v", who, err)
 		}
 	}
 	refused := func(r *standingRoster, err error, who string) {
 		r.Helper()
-		if !errors.Is(err, ErrWideningTaintedGrant) {
-			r.Fatalf("%s: %v, want ErrWideningTaintedGrant", who, err)
+		if !errors.Is(err, ErrWideningTaintedGrant) || !StepUpNeedsSuperAdmin(err) || StepUpCategory(err) != mfa.SignInConfig {
+			r.Fatalf("%s: %v, want ErrWideningTaintedGrant, of the act's category", who, err)
+		}
+		if a, ok := StepUpAction(err); ok {
+			r.Fatalf("%s: a refusal no proof lifts asks one for %+v", who, a)
 		}
 	}
 	roster := func(t *testing.T) (*standingRoster, mfa.ProviderKey) {
@@ -113,4 +116,10 @@ type orgMembershipDown struct {
 
 func (s orgMembershipDown) GetOrgMembership(context.Context, string, string) (identity.OrgMembership, error) {
 	return identity.OrgMembership{}, s.err
+}
+
+// refusedFor reports err as want. A refusal only a super-admin lifts is a
+// step-up refusal too, and never the one a proof answers.
+func refusedFor(err, want error) bool {
+	return errors.Is(err, want) && (want != ErrStepUp || !StepUpNeedsSuperAdmin(err))
 }

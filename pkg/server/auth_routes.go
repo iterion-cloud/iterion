@@ -131,6 +131,7 @@ func (s *Server) registerAuthRoutes() {
 	s.registerOrgRoutes()
 
 	s.registerMFAPolicyRoutes()
+	s.registerSSOTrustRoutes()
 
 	// Super-admin only.
 	s.mux.Handle("GET /api/admin/mfa/inventory", s.requireSuperAdmin(http.HandlerFunc(s.handleFactorInventory)))

@@ -126,7 +126,31 @@ func routeSchemas() map[string]routeOp {
 	policyErrors := map[int]string{400: "mfa_policy_invalid", 401: "Authentication required", 403: "Insufficient permissions, restricted_session, step_up_required (the stepUpResponse shape) or mfa_policy_not_met", 409: "session_changed, mfa_policy_conflict or credential_change_busy", 422: "idempotency_key_mismatch", 503: "mfa_state_unknown or credential_not_durable"}
 	readPolicy := routeOp{response: mfa.PolicyView{}, errors: policyErrors, description: "Read this level, effective policy, sources and time-limited holds."}
 	writePolicy := routeOp{request: mfa.PolicyChange{}, response: mfa.PolicyView{}, errors: policyErrors, credentialAct: true, description: "Replace this level at its current revision. Supply an empty policy object to inherit."}
+	readTrustErrors := map[int]string{401: "Authentication required", 403: "Insufficient permissions, or restricted_session", 404: "The organization has no team, or no such provider", 409: "session_changed", 503: "mfa_state_unknown"}
+	writeTrustErrors := map[int]string{
+		400: "trust_settings_invalid: a field is missing, repeated or unknown; invalid_issuer_family; flag_refused_provider: Google, GitHub and GitHub team gates never stand for the second factor; " +
+			"flag_needs_discovery: the provider's discovery document could not be read; flag_needs_jwks: it names no jwks_uri; flag_needs_https: a location of the provider, or a redirect to it, is not https",
+		401: "Authentication required",
+		403: "Insufficient permissions; idp_trust_not_armed: the migration step mfa-idp-trust-armed is not applied; mfa_pat_refused; restricted_session; " +
+			"step_up_required (the stepUpResponse shape), with required_actor super_admin when no proof of the caller's authorizes the change",
+		404: "The organization has no team, or no such provider",
+		409: "provider_changed: the provider's trust or configuration moved since if_revision was read; read it again and submit anew; session_changed or credential_change_busy",
+	}
+	writePlatformTrustErrors := maps.Clone(writeTrustErrors)
+	writePlatformTrustErrors[404] = "unknown_provider: this server is not configured with that identity provider"
+	const writeTrust = "Replace whether, and on which sign-in methods, the provider's sign-ins stand for the second factor, at the revision read. Every field is required. " +
+		"Each set of required_amr is an alternative; a set the issuer family does not admit is accepted and stands for nothing (warning required_amr_set_inert:<index>). " +
+		"A change that lets a sign-in count asks for a fresh proof made through no provider this account's access rests on. " +
+		"When the provider's configuration moved since the settings were made, the act ends them first (warning binding_voided or binding_rebound) and applies the body after. "
 	out := map[string]routeOp{
+		"GET /api/orgs/{id}/sso/providers/{provider_id}/trust": {response: auth.ProviderTrustView{}, errors: readTrustErrors,
+			description: "Read whether an organization's identity provider stands for the second factor, and what its trust is bound to. Organization admins only."},
+		"PUT /api/orgs/{id}/sso/providers/{provider_id}/trust": {request: providerTrustReq{}, response: auth.ProviderTrustView{}, errors: writeTrustErrors, credentialAct: true, replayReceipt: true,
+			description: writeTrust + "Organization admins only."},
+		"GET /api/admin/sso/providers": {response: deploymentProvidersResponse{}, errors: map[int]string{401: "Authentication required", 403: "Super-admin required", 409: "session_changed", 503: "mfa_state_unknown"},
+			description: "Super-admin only. List the identity providers this server is configured with, each with its trust."},
+		"PUT /api/admin/sso/providers/{provider}/trust": {request: providerTrustReq{}, response: auth.ProviderTrustView{}, errors: writePlatformTrustErrors, credentialAct: true, replayReceipt: true,
+			description: writeTrust + "Super-admin only; {provider} is a slug of GET /api/admin/sso/providers."},
 		"POST /api/webhooks/deliveries/{id}/retry": {
 			response: webhookAcceptedResponse{}, responseStatus: 202,
 			description: "Super-admin only. Claims a launch_error delivery for retry under its original tenant and idempotency key. Bypasses the scheduled delay, never the attempt limit or a prior run.",

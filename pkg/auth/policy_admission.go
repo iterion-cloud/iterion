@@ -227,6 +227,26 @@ type categoryError struct{ category mfa.Category }
 func (e categoryError) Error() string { return ErrStepUp.Error() }
 func (e categoryError) Unwrap() error { return ErrStepUp }
 
+// superAdminRefusal is a step-up refusal no proof of the actor lifts: only a
+// super-admin whose own access does not rest on the provider may act. It is
+// never a proofNeeded, so no challenge is issued for it.
+type superAdminRefusal struct {
+	category mfa.Category
+	cause    error
+}
+
+func (e superAdminRefusal) Error() string { return e.cause.Error() }
+func (e superAdminRefusal) Unwrap() []error {
+	return []error{categoryError{e.category}, e.cause}
+}
+
+// StepUpNeedsSuperAdmin reports a step-up refusal that another account, a
+// super-admin's, must act on.
+func StepUpNeedsSuperAdmin(err error) bool {
+	var e superAdminRefusal
+	return errors.As(err, &e)
+}
+
 func StepUpCategory(err error) mfa.Category {
 	var e categoryError
 	if errors.As(err, &e) {

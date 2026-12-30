@@ -281,7 +281,7 @@ func (s *Service) bindAction(ctx context.Context, id Identity, u identity.User, 
 // provider, which the platform's authority does not show (ADR-191 §3).
 func (s *Service) untaintedGrant(ctx context.Context, u identity.User, a mfa.Action, selected mfa.Anchors) error {
 	if len(selected) > 0 {
-		return ErrWideningTaintedGrant
+		return superAdminRefusal{a.Category, ErrWideningTaintedGrant}
 	}
 	writers, err := s.writerEpoch()
 	if err != nil {
@@ -300,7 +300,7 @@ func (s *Service) untaintedGrant(ctx context.Context, u identity.User, a mfa.Act
 			return err
 		}
 		if len(writers.grant(g.Provenance).Resolve(string(g.Role), nil)) > 0 {
-			return ErrWideningTaintedGrant
+			return superAdminRefusal{a.Category, ErrWideningTaintedGrant}
 		}
 	}
 	return nil
