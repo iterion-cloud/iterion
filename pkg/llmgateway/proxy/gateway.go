@@ -262,11 +262,11 @@ func (g *Gateway) prepare(w http.ResponseWriter, r *http.Request) (ready *plan, 
 	}
 	target, provider, prob := g.resolve(r.Context(), req.Model, key)
 	if prob != nil {
-		return nil, g.aboutModels(r.Context(), key, prob)
+		return nil, g.aboutModels(r.Context(), key, req.Model, prob)
 	}
 	bound, prob := req.Bound(target)
 	if prob != nil {
-		return nil, g.aboutModels(r.Context(), key, prob)
+		return nil, g.aboutModels(r.Context(), key, req.Model, prob)
 	}
 	rates, _ := target.Prices.Rates() // resolve refuses a target with an unknown price
 	hr, load, err := outgoing(r.Context(), g.opt.Sealer, provider, target, req, bound)
@@ -448,11 +448,24 @@ func (g *Gateway) read(w http.ResponseWriter, r *http.Request) (body []byte, don
 }
 
 // aboutModels is the answer to a call refused for its model. Such a refusal says
-// what the gateway serves, which a key whose access is closed may not learn.
-// The ledger, which refuses the others, was not asked yet.
-func (g *Gateway) aboutModels(ctx context.Context, key catalog.Key, refusal *Problem) *Problem {
-	if _, prob := g.accounts(ctx, key.Holders()); prob != nil {
+// what the gateway serves: a key whose access is closed or was never opened, or
+// that may not use this model, gets the answer the ledger would give, whether
+// the model exists or not.
+func (g *Gateway) aboutModels(ctx context.Context, key catalog.Key, model string, refusal *Problem) *Problem {
+	accounts, prob := g.accounts(ctx, key.Holders())
+	if prob != nil {
 		return prob
+	}
+	r := &ledger.Refusal{}
+	for _, h := range key.Holders() {
+		if a := accounts[h]; !a.Opened() {
+			r.Blocks = append(r.Blocks, ledger.Block{Holder: h, Reason: ledger.ReasonMissing})
+		} else if !a.Admits(model) {
+			r.Blocks = append(r.Blocks, ledger.Block{Holder: h, Reason: ledger.ReasonModel})
+		}
+	}
+	if len(r.Blocks) > 0 {
+		return refusedBy(r)
 	}
 	return refusal
 }

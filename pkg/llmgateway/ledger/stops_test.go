@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,33 @@ func lift(t *testing.T, s Store, id HolderID, why Stop) {
 	t.Helper()
 	if err := s.Lift(t.Context(), id, holder(t, s, id).Rev, why); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func testOwnHolder(t *testing.T, s rig) {
+	key := Key("k")
+	set := Settings{Limits: map[Period]Micros{Total: 100}, Models: []string{"m"}}
+	configure(t, s, map[HolderID]Settings{Global: {}, key: set})
+	l := newLedger(t, s, Options{})
+	admit(t, l, Call{Holders: []HolderID{Global, key}, Model: "m", Held: 1})
+	stop(t, s, key, StopPaused)
+	want := holder(t, s, key)
+	want.Settings = Settings{Limits: map[Period]Micros{Total: 100}, Models: []string{"m"}} // shared with nobody
+	spoil := func(h Holder) {
+		h.Limits[Total], h.Models[0] = 0, "x"
+		clear(h.Windows)
+		clear(h.Stops)
+		clear(h.Holds)
+	}
+	set.Limits[Total], set.Models[0] = 0, "x"
+	spoil(holder(t, s, key))
+	page, err := s.HoldersFrom(t.Context(), "key:", "", 1)
+	if err != nil || len(page) != 1 {
+		t.Fatalf("%+v, %v", page, err)
+	}
+	spoil(page[0])
+	if got := holder(t, s, key); !reflect.DeepEqual(got, want) {
+		t.Errorf("the holder is now %+v\nwant %+v", got, want)
 	}
 }
 

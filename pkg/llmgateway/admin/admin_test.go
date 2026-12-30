@@ -145,11 +145,22 @@ func TestAKeyIsIssuedOnce(t *testing.T) {
 	if h := r.read(ledger.Key(k.ID)); h.Limits[ledger.Day] != 5 || h.Rev != 1 {
 		t.Errorf("the repeated request changed the key's limits: %+v", h)
 	}
+	// Somebody else's request of the same name, or one for somebody else, does
+	// not read it.
+	r.dir.members["t1/u2"] = true
+	for by, member := range map[string]string{"ann": "u1", "root": "u2"} {
+		other := n
+		other.Member = member
+		found, none, err := r.CreateKey(t.Context(), other, by)
+		if r.wants(err, ErrExists); none != "" || !reflect.DeepEqual(found, catalog.Key{}) {
+			t.Errorf("%s asking for %s got %+v", by, member, found)
+		}
+	}
 	r.must(r.RevokeKey(t.Context(), k.ID, "root"))
 	_, _, err = r.CreateKey(t.Context(), n, "root")
 	r.wants(err, ErrExists)
 	if left, err := r.Ledger.HoldersFrom(t.Context(), "key:", "", 9); err != nil || len(left) != 1 {
-		t.Errorf("three times the same request left %d holders (%v)", len(left), err)
+		t.Errorf("the same request again and again left %d holders (%v)", len(left), err)
 	}
 	// Another team's request of the same name is another request, and learns
 	// nothing of this one.
@@ -203,17 +214,19 @@ func TestTwoCreationsDoNotMix(t *testing.T) {
 	var won catalog.Key
 	var works string
 	r.Catalog = &putting{plain.Catalog, func() (err error) {
-		won, works, err = plain.CreateKey(t.Context(), NewKey{Request: "r1", Name: "second", Team: "t1", Settings: limits(7)}, "ann")
+		won, works, err = plain.CreateKey(t.Context(), NewKey{Request: "r1", Name: "second", Team: "t1", Settings: limits(7)}, "root")
 		return err
 	}}
 	k, secret, err := r.CreateKey(t.Context(), NewKey{Request: "r1", Name: "first", Team: "t1", Settings: limits(5)}, "root")
 	r.wants(err, ErrExists)
-	if secret != "" || k.ID != won.ID || k.Name != "second" || k.By != "ann" || r.read(ledger.Key(k.ID)).Limits[ledger.Day] != 7 || !r.passes(works) {
+	if secret != "" || k.ID != won.ID || k.Name != "second" || r.read(ledger.Key(k.ID)).Limits[ledger.Day] != 7 || !r.passes(works) {
 		t.Errorf("the two requests gave %+v with %+v, and the secret %q", k, r.read(ledger.Key(k.ID)), secret)
 	}
 	keys, err := plain.Catalog.Keys(t.Context(), catalog.Owner{Team: "t1"}, "", 0)
-	if r.must(err); len(keys) != 1 {
-		t.Errorf("one request left %d keys", len(keys))
+	r.must(err)
+	left, err := plain.Ledger.HoldersFrom(t.Context(), "key:", "", 9)
+	if r.must(err); len(keys) != 1 || len(left) != 1 {
+		t.Errorf("one request left %d keys and %d holders", len(keys), len(left))
 	}
 }
 

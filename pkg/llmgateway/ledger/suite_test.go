@@ -109,6 +109,7 @@ func runSuite(t *testing.T, open func(*testing.T) rig) {
 		{"a removal never takes a window in use", testPruneRacesAHold},
 		{"a top-up never ends the total", testTopUpWindow},
 		{"settings apply to the next call", testSettingsDuringABurst},
+		{"what a caller does to a holder it read changes nothing", testOwnHolder},
 		{"any stop refuses, and each is lifted alone", testStops},
 		{"a holder a stop created stays closed until somebody opens it", testStopCreates},
 		{"an edit of what changed since is a conflict", testConflicts},

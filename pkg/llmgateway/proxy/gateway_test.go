@@ -1292,6 +1292,27 @@ func TestAClosedAccessReadsNothing(t *testing.T) {
 			}
 		}
 	}
+	// Nor does a key learn of a model it may not use, by a refusal that differs
+	// when the model exists; nor one whose team nobody opened.
+	for _, c := range []struct {
+		name, code string
+		set        func(r *rig)
+	}{
+		{"may use another model only", "model_not_allowed", func(r *rig) { r.limit(ledger.Team("t1"), ledger.Settings{Models: []string{"mine"}}) }},
+		{"has a team nobody opened", "no_access", func(r *rig) {
+			r.key.Team = "t9"
+			r.putKey(r.key)
+			r.limit(ledger.Member("t9", "u1"), ledger.Settings{})
+		}},
+	} {
+		for name, body := range aboutModels {
+			r := newRig(t, nil)
+			c.set(r)
+			if got := r.do(r.request("POST", "/v1/chat/completions", body)); got.status != 403 || !strings.Contains(got.body, c.code) {
+				t.Errorf("a key that %s asks for %s: %d %s", c.name, name, got.status, got.body)
+			}
+		}
+	}
 	// A pause leaves both to read, and says so.
 	r := newRig(t, nil)
 	r.stop(ledger.Key("k1"), ledger.StopPaused)

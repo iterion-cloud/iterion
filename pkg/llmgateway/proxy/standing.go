@@ -138,8 +138,7 @@ func (g *Gateway) accounts(ctx context.Context, holders []ledger.HolderID) (map[
 // allowed is whether somebody opened every holder, and each admits the model.
 func allowed(model string, holders []ledger.HolderID, accounts map[ledger.HolderID]ledger.Account) bool {
 	for _, h := range holders {
-		a := accounts[h]
-		if !a.Opened() || len(a.Models) > 0 && !slices.Contains(a.Models, model) {
+		if a := accounts[h]; !a.Opened() || !a.Admits(model) {
 			return false
 		}
 	}

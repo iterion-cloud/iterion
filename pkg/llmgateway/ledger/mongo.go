@@ -689,7 +689,9 @@ func (m *Mongo) Lift(ctx context.Context, h HolderID, rev int64, s Stop) error {
 
 func (m *Mongo) Drop(ctx context.Context, h HolderID) (bool, error) {
 	kept := false
-	// What a purge reports as gone must not come back with an election.
+	// What a purge reports as gone must not come back with an election. A
+	// deletion that finds nothing waits for the majority as well, so a second try
+	// does not pass for the first one's acknowledgement.
 	err := m.lasting(ctx, m.holders, func(ctx context.Context, c *mongo.Collection) error {
 		r, err := c.DeleteOne(ctx, bson.M{"_id": h, "holds": bson.M{}, "stops": bson.M{"$gt": bson.M{}}})
 		if err != nil || r.DeletedCount == 1 {

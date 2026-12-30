@@ -162,6 +162,11 @@ func (h Holder) Opened() bool {
 	return h.Rev > 0 && !unset
 }
 
+// Admits reports whether the settings let the holder call model.
+func (s Settings) Admits(model string) bool {
+	return len(s.Models) == 0 || slices.Contains(s.Models, model)
+}
+
 // blocks lists what refuses a on h. The store's conditional write must refuse
 // exactly when it returns something.
 func (h Holder) blocks(a Attempt) []Block {
@@ -170,7 +175,7 @@ func (h Holder) blocks(a Attempt) []Block {
 	case len(h.Stops) > 0:
 		at.Reason = stopped(h.Stops)
 		return []Block{at}
-	case len(h.Models) > 0 && !slices.Contains(h.Models, a.Model):
+	case !h.Admits(a.Model):
 		at.Reason = ReasonModel
 		return []Block{at}
 	case !h.Cutoff.IsZero() && !a.firstEnd().After(h.Cutoff):

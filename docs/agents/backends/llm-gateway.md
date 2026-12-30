@@ -126,8 +126,10 @@ second, the database's clock goes stale and the ledger stops admitting calls.
   kept nowhere, so the answer is that key and `ErrExists`, and a rotation gives
   another secret. Each attempt draws its own key id, hence its own holder: two
   requests never write the limits of one key.
-- **A closed access learns nothing.** A refusal that says which models exist, or
-  what they take, goes through `aboutModels` first.
+- **A key learns nothing of the models it may not use.** A refusal that says which
+  exist, or what they take, goes through `aboutModels`: a closed access, one
+  nobody opened and a model that is not allowed answer the same whether the
+  model exists or not.
 
 ## Traps of the driver
 

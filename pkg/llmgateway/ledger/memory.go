@@ -186,8 +186,7 @@ func (m *Memory) Holders(_ context.Context, ids []HolderID) (map[HolderID]Holder
 	out := map[HolderID]Holder{}
 	for _, id := range ids {
 		if h, ok := m.holders[id]; ok {
-			h.Windows, h.Stops, h.Holds = maps.Clone(h.Windows), maps.Clone(h.Stops), maps.Clone(h.Holds)
-			out[id] = h
+			out[id] = h.copy()
 		}
 	}
 	return out, nil
@@ -202,12 +201,23 @@ func (m *Memory) HoldersFrom(_ context.Context, prefix string, after HolderID, l
 	var out []Holder
 	for id, h := range m.holders {
 		if id > after && strings.HasPrefix(string(id), prefix) {
-			h.Windows, h.Stops, h.Holds = maps.Clone(h.Windows), maps.Clone(h.Stops), nil
+			h = h.copy()
+			h.Holds = nil
 			out = append(out, h)
 		}
 	}
 	slices.SortFunc(out, func(a, b Holder) int { return cmp.Compare(a.ID, b.ID) })
 	return out[:min(limit, len(out))], nil
+}
+
+func (s Settings) copy() Settings {
+	return Settings{Limits: maps.Clone(s.Limits), Models: slices.Clone(s.Models)}
+}
+
+// copy is a holder its reader may change.
+func (h Holder) copy() Holder {
+	h.Settings, h.Windows, h.Stops, h.Holds = h.Settings.copy(), maps.Clone(h.Windows), maps.Clone(h.Stops), maps.Clone(h.Holds)
+	return h
 }
 
 func newHolder(id HolderID) Holder {
@@ -236,7 +246,7 @@ func (m *Memory) Configure(_ context.Context, id HolderID, rev int64, s Settings
 		return err
 	}
 	return m.edit(id, rev, func(h *Holder) {
-		h.Settings = Settings{Limits: maps.Clone(s.Limits), Models: slices.Clone(s.Models)}
+		h.Settings = s.copy()
 		delete(h.Stops, StopUnset)
 	})
 }

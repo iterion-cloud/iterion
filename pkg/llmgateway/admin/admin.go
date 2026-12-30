@@ -112,14 +112,15 @@ type NewKey struct {
 
 // CreateKey issues a key and returns its secret, which is kept nowhere. The
 // organization is the one iterion gives the team. A request that created a key
-// already gets that key, no secret, and ErrExists.
+// already gets ErrExists, no secret, and that key if it is by the same person for
+// the same owner: somebody else's is not theirs to read.
 func (a *Admin) CreateKey(ctx context.Context, n NewKey, by string) (catalog.Key, string, error) {
 	fail := func(err error) (catalog.Key, string, error) { return catalog.Key{}, "", err }
 	if n.Request == "" {
 		return fail(errors.New("gateway administration: a key without a request"))
 	}
 	if k, err := a.Catalog.KeyByRequest(ctx, n.Team, n.Request); err == nil {
-		return k, "", ErrExists
+		return n.repeated(k, by), "", ErrExists
 	} else if !errors.Is(err, catalog.ErrNotFound) {
 		return fail(err)
 	}
@@ -159,21 +160,35 @@ func (a *Admin) CreateKey(ctx context.Context, n NewKey, by string) (catalog.Key
 		}
 	}
 	// The holder comes first, so the key never lives without its limits. Its id
-	// is this attempt's own: no other request writes them, and what an attempt
-	// that stopped here leaves counts nothing.
-	if err := a.Ledger.Configure(ctx, ledger.Key(k.ID), 0, n.Settings); err != nil {
+	// is this attempt's own: no other request writes them. An attempt that stops
+	// here leaves a holder no key names, which counts nothing.
+	own := ledger.Key(k.ID)
+	if err := a.Ledger.Configure(ctx, own, 0, n.Settings); err != nil {
 		return fail(err)
 	}
 	if err := a.Catalog.PutKey(ctx, k); errors.Is(err, catalog.ErrRepeated) {
+		// Surely unused, unlike after an unclear answer. What fails here leaves
+		// it, no worse.
+		if a.Ledger.Stop(ctx, own, ledger.StopInactive, ledger.Mark{At: now, By: by}) == nil {
+			_, _ = a.Ledger.Drop(ctx, own)
+		}
 		if k, err = a.Catalog.KeyByRequest(ctx, n.Team, n.Request); err != nil {
 			return fail(err)
 		}
-		return k, "", ErrExists
+		return n.repeated(k, by), "", ErrExists
 	} else if err != nil {
 		return fail(err)
 	}
 	k.Rev++
 	return k, secret, nil
+}
+
+// repeated is what the request n, made again, may read of the key it finds.
+func (n NewKey) repeated(k catalog.Key, by string) catalog.Key {
+	if k.By != by || k.Member != n.Member || k.Bot != n.Bot {
+		return catalog.Key{}
+	}
+	return k
 }
 
 func newID() string {
