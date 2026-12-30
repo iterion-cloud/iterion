@@ -56,9 +56,9 @@ func TestTheEpochFloorPassesAnEmptyOrMissingLedger(t *testing.T) {
 			t.Fatalf("step %s requires %v, which this binary does not compile in", s.ID(), missing)
 		}
 	}
-	want := "[bot-sources-dsl-v8 password-hash-sealing pair-order mfa-records-armed mfa-enforcement-armed mfa-step-up-armed]"
+	want := "[bot-sources-dsl-v8 password-hash-sealing pair-order mfa-records-armed mfa-enforcement-armed mfa-step-up-armed mfa-idp-trust-armed]"
 	if store.ExactQualificationBuild() {
-		want = "[bot-sources-dsl-v8 password-hash-sealing pair-order mfa-records-armed mfa-enforcement-armed mfa-step-up-armed exact-births]"
+		want = "[bot-sources-dsl-v8 password-hash-sealing pair-order mfa-records-armed mfa-enforcement-armed mfa-step-up-armed mfa-idp-trust-armed exact-births]"
 	}
 	if fmt.Sprint(ids) != want {
 		t.Fatalf("the epoch registers %v, want %s", ids, want)

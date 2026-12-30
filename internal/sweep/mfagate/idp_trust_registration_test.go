@@ -16,6 +16,8 @@ const (
 	authPackage   = module + "pkg/auth"
 	idpTrustStep  = "mfa-idp-trust-armed"
 	idpTrustCapab = "mfa-idp-trust-v1"
+
+	idpTrustPackage = module + "pkg/migrate/steps/mfaidptrust"
 )
 
 // idpTrustReads are the functions of pkg/auth allowed to read each piece of
@@ -232,8 +234,8 @@ func lookupTarget(m *modtypes.Module, x target) *types.Func {
 }
 
 // siteNames reports whether the declaration at x names the step or its
-// capability: an expression whose constant value is either, a reference to
-// the observer's setter, or the arming's claim.
+// capability: an expression whose constant value is either, a value of the
+// step's own type, a reference to the observer's setter, or the arming's claim.
 func siteNames(m *modtypes.Module, x target) bool {
 	p := m.Package(x.pkg)
 	return p != nil && declNames(p, x)
@@ -269,6 +271,9 @@ func declNames(p *modtypes.Package, x target) bool {
 					if v := constant.StringVal(tv.Value); v == idpTrustStep || v == idpTrustCapab {
 						named = true
 					}
+				}
+				if n, ok := p.Info.TypeOf(e).(*types.Named); ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == idpTrustPackage {
+					named = true
 				}
 				if sel, ok := e.(*ast.SelectorExpr); ok && (sel.Sel.Name == "SetIdPTrustObserver" || sel.Sel.Name == "idpTrustClaim") {
 					named = true
@@ -338,6 +343,19 @@ func TestIdPTrustStepShipsWithItsProtections(t *testing.T) {
 		missing := func(from, to target) (bool, bool) { return false, false }
 		if got := registrationVerdict(map[string]bool{}, missing); len(got) == 0 || !strings.Contains(got[0], "does not exist") {
 			t.Fatalf("a step whose protections do not exist: %v", got)
+		}
+	})
+	t.Run("SelfCheck/SiteSeesTheStep", func(t *testing.T) {
+		fixture, err := m.CheckSource(module+"pkg/migrate/epoch", "fixture.go", `package epoch
+import ("github.com/iterion-cloud/iterion/pkg/migrate"; "github.com/iterion-cloud/iterion/pkg/migrate/steps/mfaidptrust"; "github.com/iterion-cloud/iterion/pkg/migrate/steps/mfastepup")
+func steps() []migrate.Step { return []migrate.Step{mfastepup.Step{}, mfaidptrust.Step{}} }
+func others() []migrate.Step { return []migrate.Step{mfastepup.Step{}} }
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !declNames(fixture, target{module + "pkg/migrate/epoch", "", "steps"}) || declNames(fixture, target{module + "pkg/migrate/epoch", "", "others"}) {
+			t.Fatal("a step is not told by its own type")
 		}
 	})
 	t.Run("SelfCheck/SiteSeesTheCapability", func(t *testing.T) {

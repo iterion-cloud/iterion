@@ -9,9 +9,8 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/migrate/epoch"
 )
 
-// TestIdPTrustObserver: the idp-trust observer function reads the step's
-// first apply claim and keeps it once armed; it is installed nowhere until
-// the step is registered.
+// TestIdPTrustObserver: the idp-trust observer reads the step's first apply
+// claim and keeps it once armed.
 func TestIdPTrustObserver(t *testing.T) {
 	ctx := t.Context()
 	at := time.Now().UTC().Truncate(time.Millisecond)
@@ -91,17 +90,6 @@ func TestIdPTrustObserver(t *testing.T) {
 			if _, _, known := observe(); known != c.want {
 				t.Errorf("%s: known=%t, want %t", name, known, c.want)
 			}
-		}
-	})
-	t.Run("NotInstalled", func(t *testing.T) {
-		svc, _, _, _, _ := remoteMFAService(t)
-		for _, a := range stepUpObservers(svc) {
-			if a.stepID == epoch.IdPTrustStepID {
-				t.Fatal("the idp-trust observer is installed before its step is registered")
-			}
-		}
-		if svc.IdPTrustArmed() {
-			t.Fatal("a pod reads idp-trust armed with no observer")
 		}
 	})
 }

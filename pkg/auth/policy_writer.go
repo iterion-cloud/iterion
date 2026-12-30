@@ -20,6 +20,7 @@ func (s *Service) writerEpoch() (writerEpoch, error) {
 	return writerEpoch{
 		mfa.EnforcementStep: arms.enforcementClaim,
 		mfa.StepUpStep:      arms.stepUpClaim,
+		mfa.IdPTrustStep:    arms.idpTrustClaim,
 	}, nil
 }
 

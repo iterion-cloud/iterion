@@ -305,12 +305,12 @@ Their own account stays closed where a requirement binds it: Studio keeps their
 workspace, says so, and asks for an authenticator before they change a
 password, a token, a connection or a linked identity.
 
-The method is dormant in this release. A platform policy that starts
-allowing `email_otp` answers `403 email_otp_not_armed` until the migration
-step `mfa-idp-trust-armed` is read armed, and that step ships with the
-next slice: its fleet check guarantees that no server of an earlier
-release, which does not know the method, still serves. Until then no
-challenge offers the mailbox.
+A platform policy that starts allowing `email_otp` answers
+`403 email_otp_not_armed` until the migration step `mfa-idp-trust-armed` is
+applied and read by the server
+([how to apply it](#trust-an-identity-providers-second-factor)): its fleet
+check guarantees that no server of an earlier release, which does not know
+the method, still serves. Until then no challenge offers the mailbox.
 
 Once allowed, Studio's sign-in form offers "Emailed code" with a
 "Send code" button (`POST /api/auth/mfa/email-otp`, the requirement
@@ -402,8 +402,9 @@ store can return success with `not-applicable` and leave MFA dormant.
 The runner checks for a majority-visible records apply at enforcement
 census and again before the enforcement claim. Each step needs at least
 one live server and its own capability on every live server and runner
-(`mfa-records-v1` for records, `mfa-v1` for enforcement and
-`mfa-step-up-v1` for action step-ups).
+(`mfa-records-v1` for records, `mfa-v1` for enforcement,
+`mfa-step-up-v1` for action step-ups and `mfa-idp-trust-v1` for identity
+provider trust).
 
 A failed fleet watch before the claim leaves the ledger unchanged.
 The watch lasts twice the clock-skew bound. The first claim raises the

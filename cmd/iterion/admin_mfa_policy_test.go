@@ -143,7 +143,7 @@ func TestOfflineMFAPolicy(t *testing.T) {
 			{"readable", resetFixture{servers: fleet}, "", false},
 			{"registry", resetFixture{down: true, registryDown: true}, "", false},
 			{"no-server", resetFixture{down: true, servers: []queue.FleetMember{{Role: queue.FleetRoleRunner, Capabilities: epoch.CapabilityNames()}}}, "", false},
-			{"known", outage, epoch.RecordsStepID + ", " + epoch.EnforcementStepID + ", " + epoch.StepUpStepID, true},
+			{"known", outage, epoch.RecordsStepID + ", " + epoch.EnforcementStepID + ", " + epoch.StepUpStepID + ", " + epoch.IdPTrustStepID, true},
 			{"empty", outage, "", true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

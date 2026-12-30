@@ -45,16 +45,13 @@ const (
 	EnforcementCapability = mfaenforcement.Capability
 	StepUpStepID          = mfastepup.StepID
 	StepUpCapability      = mfastepup.Capability
-	// IdPTrustStepID and IdPTrustCapability name mfa-idp-trust-armed for
-	// its observer. The step is in none of steps(), stepIDs or
-	// capabilities() until the slice's last commit registers it.
-	IdPTrustStepID     = mfaidptrust.StepID
-	IdPTrustCapability = mfaidptrust.Capability
+	IdPTrustStepID        = mfaidptrust.StepID
+	IdPTrustCapability    = mfaidptrust.Capability
 )
 
 // stepIDs are the ids of steps(), named apart so the sealing step can be
 // told them without building the list it belongs to.
-var stepIDs = withExactBirths([]string{dslv8.StepID, passwordseal.StepID, pairorder.StepID, RecordsStepID, EnforcementStepID, StepUpStepID}, exactbirths.StepID)
+var stepIDs = withExactBirths([]string{dslv8.StepID, passwordseal.StepID, pairorder.StepID, RecordsStepID, EnforcementStepID, StepUpStepID, IdPTrustStepID}, exactbirths.StepID)
 
 // withExactBirths returns list with last appended in the iterion_exact
 // qualification build (store.ExactQualificationBuild), list alone in every
@@ -84,6 +81,7 @@ func steps() []migrate.Step {
 		mfarecords.New(auth.Backfill{}),
 		mfaenforcement.Step{},
 		mfastepup.Step{},
+		mfaidptrust.Step{},
 	},
 		// The flip, last and explicit-only: the census of a drained store,
 		// then the claim the ledger records under the token (ADR-181 D6).
@@ -97,7 +95,7 @@ func censusItems() []migrate.CensusItem {
 
 // capabilities returns the capabilities this binary compiles in.
 func capabilities() []string {
-	return []string{passwordseal.Capability, RecordsCapability, EnforcementCapability, StepUpCapability}
+	return []string{passwordseal.Capability, RecordsCapability, EnforcementCapability, StepUpCapability, IdPTrustCapability}
 }
 
 // Registry returns the epoch's validated registry: its steps and its

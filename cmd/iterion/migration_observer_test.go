@@ -114,7 +114,7 @@ func TestMFARecordsAbortCannotTouchTheLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{epoch.RecordsStepID, epoch.EnforcementStepID, epoch.StepUpStepID, passwordseal.StepID} {
+	for _, id := range []string{epoch.RecordsStepID, epoch.EnforcementStepID, epoch.StepUpStepID, epoch.IdPTrustStepID, passwordseal.StepID} {
 		s, ok := reg.Lookup(id)
 		if !ok {
 			t.Fatalf("the epoch registers no step %s", id)
