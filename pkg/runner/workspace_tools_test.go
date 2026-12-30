@@ -115,9 +115,8 @@ func TestRunnerBuildExecutorCreatesAMissingWorkspace(t *testing.T) {
 	podBase := gittest.SourceRepo(t)
 	t.Chdir(podBase)
 
-	// A run with no repository to clone keeps the runner's base WorkDir,
-	// which nothing materializes before the executor is built — the
-	// cloud-e2e pod died on exactly that stat.
+	// The executor is built before the engine writes anything, and stats the
+	// directory it is given.
 	missing := filepath.Join(t.TempDir(), "not-yet-created")
 	r := &Runner{cfg: Config{Store: st, Logger: iterlog.Nop(), WorkDir: podBase, SandboxOverride: "none"}}
 	msg := &queue.RunMessage{RunID: "run-missing-workspace", WorkflowName: "wf"}

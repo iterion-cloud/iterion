@@ -630,13 +630,28 @@ resume therefore starts from a pristine checkout of the run's ref — **anything
 an earlier node edited but did not commit is gone**, and the resume is normally
 claimed by a different pod anyway.
 
+A cloud run without a repository starts every claim in an empty directory of
+its own, `<runner workdir>/workspaces/<run id>`, deleted when the run returns:
+a file one of its nodes wrote does not survive a pause or a redelivery either.
+What must last goes in an output, an artifact or the bot's
+[memory](memory-and-knowledge.md). `${PROJECT_MEMORY_DIR}` and
+`${PROJECT_SCRATCH_DIR}` are named after that directory, so they too belong to
+the run alone; like a clone's, they stay on the runner after it.
+
+A subbot works in its parent's workspace. Resumed on its own, it goes back
+there when that workspace is on the pod that takes the resume, which lasts as
+long as the parent's own claim: the files go when the parent returns, even
+under a subbot still at work. On any other pod, a subbot of a run without a
+repository starts in an empty directory of its own, and a subbot of a clone
+does not have the files of the repository.
+
 The checkpoint still replays that node's *outputs*. So a downstream node reads
 "the previous node changed these files" against a tree where they no longer
 exist, and the two disagree with nothing failing. A re-executing run emits
 `run_workspace_reset` so the discarded tree is visible on the timeline —
 keyed on the checkpoint's existence rather than on the delivery being shaped
 as a resume, since a redelivery of a run still marked `running` re-clones the
-same way.
+same way. A run without a repository carries no `repo_url` in it.
 
 What the fresh clone does NOT lose is committed work. A re-execution restores
 what the run's earlier attempt left on the forge — the storage branch its

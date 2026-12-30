@@ -91,6 +91,7 @@ func TestRecordWorkspaceReset_storeFailureStillReportsToTheLog(t *testing.T) {
 	}}
 
 	r.recordWorkspaceReset(context.Background(), &queue.RunMessage{
+		RepoURL: "https://forge.example/team/repo.git",
 		RunID:   "run-1",
 		RepoSHA: "ec2ff4b9e54e61f28f2cd43cd8281e18a5e0af0a",
 	}, "resume")

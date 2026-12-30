@@ -57,6 +57,7 @@ func checkQ05Projections(t *testing.T, fail bool) {
 	const tenant, owner, runID = "team-q05", "owner-q05", "run-q05"
 	q := acptest.NewQ05(t, fail)
 	q.CheckSearch(t)
+	// ws gathers what each delivery leaves in its workspace.
 	root, ws := t.TempDir(), t.TempDir()
 	st, err := store.New(root)
 	if err != nil {
@@ -79,14 +80,14 @@ func checkQ05Projections(t *testing.T, fail bool) {
 		return dek
 	}
 	pod := &q05PodLog{}
-	r := &Runner{cfg: Config{Store: st, WorkDir: ws, RunSecrets: bundles, SandboxOverride: "none", Logger: iterlog.New(iterlog.LevelDebug, pod),
+	r := &Runner{cfg: Config{Store: st, WorkDir: t.TempDir(), RunSecrets: bundles, SandboxOverride: "none", Logger: iterlog.New(iterlog.LevelDebug, pod),
 		ACPProvidersFor: func(tenantID, id string) ([]acp.TurnProvider, error) {
 			if tenantID != tenant || id != runID {
 				t.Errorf("ACP resolver called for %q/%q", tenantID, id)
 				return nil, nil
 			}
 			return []acp.TurnProvider{*q.Provider()}, nil
-		}}}
+		}}, runWorkspaceSeam: gatherWorkspaces(t, ws)}
 	preparedRunnerFixture(t, ctx, r, runID)
 
 	// Each delivery goes through the runner's own executeRun, as a runner

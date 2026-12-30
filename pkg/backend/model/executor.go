@@ -115,6 +115,9 @@ type ClawExecutor struct {
 	// root, never a torn or empty one. Access goes through
 	// RepoRoot/SetRepoRoot only.
 	repoRoot atomic.Pointer[string]
+	// projectDir names the project of a run without a repository
+	// (delegate.Task.ProjectDir). Set at construction.
+	projectDir string
 	// workspaceTrust is who wrote the code in the run's workspace, pushed by
 	// the engine beside workDir (SetWorkspaceTrust) and stamped on every task
 	// that names the workspace (stampWorkspace). Nil is the trusted zero
@@ -731,6 +734,12 @@ func WithBackendRegistry(dr *delegate.Registry) ClawExecutorOption {
 // When set, backend nodes will run their CLI in this directory.
 func WithWorkDir(dir string) ClawExecutorOption {
 	return func(e *ClawExecutor) { e.workDir.Store(&dir) }
+}
+
+// WithProjectDir names the project of a run without a repository whose
+// workspace is its own (delegate.Task.ProjectDir). Empty keeps the workspace.
+func WithProjectDir(dir string) ClawExecutorOption {
+	return func(e *ClawExecutor) { e.projectDir = dir }
 }
 
 // WithDefaultBackend sets the workflow-level default backend.

@@ -805,6 +805,14 @@ func WithWorkDir(dir string) EngineOption {
 	}
 }
 
+// WithAttemptWorkspace says that the directory WithWorkDir names was made for
+// this attempt of the run. A resume then works there, not in the directory the
+// run's document names: that one belonged to an earlier attempt, or to the
+// parent of a fork. A managed worktree keeps the document's.
+func WithAttemptWorkspace() EngineOption {
+	return func(e *Engine) { e.attemptWorkspace = true }
+}
+
 // WithRunEnv supplies the immutable project environment snapshot used by host
 // commands and the changed keys inherited by a sandbox.
 func WithRunEnv(env []string) EngineOption {

@@ -699,6 +699,12 @@ type Task struct {
 	// worktree they execute in.
 	RepoRoot string
 
+	// ProjectDir names the project of a run that has no repository, when
+	// WorkDir does not: a directory whose path is the same from one run to
+	// the next. It is an identity only (see ProjectBase); nothing reads or
+	// writes there on its account. Empty leaves WorkDir as the project.
+	ProjectDir string
+
 	// ScratchReadRoots are the run's scratch read roots as the RUNNER must
 	// see them (#2869): the run family's own subtree first, then the
 	// shared project scratch while the workflow still references it. The
@@ -1218,6 +1224,19 @@ type Task struct {
 	// node into a single human-readable block (the await_answers tool
 	// result when nothing is pending).
 	CollectAsyncAnswers func() (string, error)
+}
+
+// ProjectBase is the directory whose path keys what the task keeps per
+// project, its memory first: the repository when the consumer is
+// project-rooted and there is one, else the run's project, else its workspace.
+func (t Task) ProjectBase(projectRooted bool) string {
+	switch {
+	case projectRooted && t.RepoRoot != "":
+		return t.RepoRoot
+	case t.ProjectDir != "":
+		return t.ProjectDir
+	}
+	return t.WorkDir
 }
 
 // MCPLauncherRefusal is why the launcher declined one MCP server, carrying

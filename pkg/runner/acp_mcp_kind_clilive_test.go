@@ -161,10 +161,6 @@ workflow wf:
 	falcon := installACPMCPKindServer(t, filepath.Join(bin, "falcon"))
 	command := filepath.Join(t.TempDir(), "server")
 	checkout := installACPMCPKindServer(t, command)
-	workspace := t.TempDir()
-	if err := os.WriteFile(filepath.Join(workspace, ".mcp.json"), fmt.Appendf(nil, `{"mcpServers":{"checkout":{"command":%q,"args":["mcp"]}}}`, command), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	st, err := store.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -213,8 +209,9 @@ workflow wf:
 		return `{"text":"unexpected"}`
 	})
 	client.RelayMaxCalls = 4
-	runner := &Runner{cfg: Config{Store: st, WorkDir: workspace, Logger: iterlog.Nop(),
-		ACPProvidersFor: func(string, string) ([]acp.TurnProvider, error) { return []acp.TurnProvider{*client}, nil }}}
+	runner := &Runner{cfg: Config{Store: st, WorkDir: t.TempDir(), Logger: iterlog.Nop(),
+		ACPProvidersFor: func(string, string) ([]acp.TurnProvider, error) { return []acp.TurnProvider{*client}, nil }},
+		runWorkspaceSeam: seedWorkspace(t, ".mcp.json", fmt.Sprintf(`{"mcpServers":{"checkout":{"command":%q,"args":["mcp"]}}}`, command))}
 	preparedRunnerFixture(t, ctx, runner, runID)
 	runErr := runner.executeRun(ctx, &queue.RunMessage{RunID: runID, TenantID: tenant, OwnerID: "owner", WorkflowName: "wf", IRCompiled: body}, nil, nil)
 
