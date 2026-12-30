@@ -206,3 +206,20 @@ func TestAReadWaitsNoLongerThanItsClient(t *testing.T) {
 		t.Error("it still waits for its turn")
 	}
 }
+
+// A turn that comes as the client leaves is given back: a read would keep it
+// for as long as the database takes.
+func TestATurnIsNotForAClientThatLeft(t *testing.T) {
+	m := &Mongo{opt: MongoOptions{AckWithin: time.Second}, slots: make(chan struct{}, 1), kick: make(chan struct{}, 1)}
+	ctx, leave := context.WithCancel(t.Context())
+	leave()
+	for range 200 { // both are ready, and select picks either
+		if release, err := m.slot(ctx, time.Second); err == nil {
+			release()
+			t.Fatal("a client that left has a turn")
+		}
+	}
+	if len(m.slots) != 0 {
+		t.Errorf("%d turns are still taken", len(m.slots))
+	}
+}

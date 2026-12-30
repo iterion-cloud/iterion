@@ -278,6 +278,10 @@ func (m *Mongo) slot(ctx context.Context, wait time.Duration) (release func(), e
 	defer t.Stop()
 	select {
 	case m.slots <- struct{}{}:
+		if err := ctx.Err(); err != nil { // both came at once
+			<-m.slots
+			return nil, err
+		}
 		return func() { <-m.slots }, nil
 	case <-t.C:
 		return nil, ErrBusy
