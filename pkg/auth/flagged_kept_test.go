@@ -321,6 +321,29 @@ func keptAcrossVoids(t *testing.T, pods atomicPods) {
 			w.flag("sso2")
 			w.resetPath(false, "with both links flagged again")
 		})
+		t.Run("OwnerRemovesTheOneStanding", func(t *testing.T) {
+			// The owner's untainted unlink ended what the link the void left
+			// standing gave: only the voided one is waited for.
+			w, both := two(t)
+			w.voided(w.rotate("sso", "rotated", w.b))
+			w.unlinks("sso2")
+			w.kept(mfa.ProtectionVoid, both[0])
+			w.refusesEnrolment(challengeFixturePassword, "with the voided flag still off")
+			w.flag("sso")
+			w.protected(true, "once the voided flag is on again")
+			w.resetPath(false, "once the voided flag is on again")
+		})
+		t.Run("ThiefRemovesTheVoidedOne", func(t *testing.T) {
+			// The password alone unlinks a link whose flag is void: that
+			// frees nothing.
+			w, _, link := flaggedMember(t, pods)
+			w.voided(w.rotate("sso", "rotated", w.b))
+			w.unlinks("sso")
+			w.kept(mfa.ProtectionVoid, linkID(link.ext))
+			w.refusesEnrolment(challengeFixturePassword, "after the thief's unlink")
+			w.flag("sso")
+			w.refusesEnrolment(challengeFixturePassword, "with the flag on again over no link")
+		})
 		t.Run("SecondVoidBeforeRestoration", func(t *testing.T) {
 			w, both := two(t)
 			w.voided(w.rotate("sso", "rotated", w.b))

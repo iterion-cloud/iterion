@@ -40,8 +40,9 @@ type KeptFlag struct {
 	At    time.Time       `bson:"at,omitempty"`
 	Cause ProtectionCause `bson:"cause"`
 	// VoidLinks, set by voids alone, are the links they took and those that
-	// protected the account when an act judged them, sorted: the obligation
-	// lifts once they all protect it again.
+	// protected the account when an act judged them, sorted, less those whose
+	// protection an untainted act ended since: the obligation lifts once they
+	// all protect it again.
 	VoidLinks []string `bson:"void_links,omitempty"`
 }
 
@@ -134,6 +135,7 @@ func (a Account) AfterProtectionLoss(l ProtectionLoss, now time.Time) Protection
 		return ProtectionOutcome{Account: out}
 	}
 	if l.Authority.Untainted() && len(l.Grant) == 0 && !l.Void {
+		out.FlagKept = out.FlagKept.released(l.Taken, sources)
 		return ProtectionOutcome{Account: out, Kept: !out.baseProtected() && out.Sticky, Ended: !out.baseProtected() && !out.Sticky}
 	}
 	out.Sticky = true
@@ -141,6 +143,22 @@ func (a Account) AfterProtectionLoss(l ProtectionLoss, now time.Time) Protection
 		out.FlagKept = out.FlagKept.after(l, sources, now)
 	}
 	return ProtectionOutcome{Account: out, Kept: true}
+}
+
+// released is the obligation once an untainted act took links from an account
+// sources protected: it no longer waits for those of them that did. A taken
+// link whose flag a void took stays owed, for whoever holds the password
+// alone could otherwise unlink it and enrol. What is left is never empty: an
+// obligation whose links all protect the account is lifted before.
+func (k *KeptFlag) released(taken, sources []string) *KeptFlag {
+	if k == nil {
+		return nil
+	}
+	out := k.Clone()
+	out.VoidLinks = slices.DeleteFunc(out.VoidLinks, func(id string) bool {
+		return slices.Contains(taken, id) && slices.Contains(sources, id)
+	})
+	return out
 }
 
 // after is the obligation once l took a flag from an account sources
