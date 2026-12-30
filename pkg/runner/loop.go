@@ -3287,6 +3287,7 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 		return r.refuseBeforeEngine(ctx, msg, "workspace", fmt.Errorf("runner: prepare %s workspace for %s: %w", what, msg.RunID, derr))
 	}
 	defer r.removeWorkspace(msg.RunID, workDir, kind)
+	defer r.removeRunState(ctx, msg.RunID)
 	if baseline != "" {
 		gitBase = baseline
 	} else if hasRepo {
@@ -4329,7 +4330,7 @@ func (r *Runner) executorSpec(ctx context.Context, msg *queue.RunMessage, wf *ir
 		// per-node Logs tab filters on; on the raw pod logger they would
 		// reach stdout but never the persisted run.log.
 		Logger:   logger,
-		StoreDir: r.cfg.WorkDir,
+		StoreDir: r.runStateDir(msg.RunID),
 		// The directory the ENGINE is rooted at (its runtime.WithWorkDir):
 		// the per-run clone for a repo-bound run, its parent's directory for
 		// a subbot, the run's own directory otherwise — never r.cfg.WorkDir.

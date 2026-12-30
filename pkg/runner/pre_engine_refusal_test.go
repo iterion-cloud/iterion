@@ -35,7 +35,7 @@ func TestEveryPreEngineRefusalRecordsItsVerdict(t *testing.T) {
 			if err = st.UpdateRunStatus(ctx, id, store.RunStatusQueued, ""); err != nil {
 				t.Fatal(err)
 			}
-			work := synctestWorkDir(t)
+			work := t.TempDir()
 			r := &Runner{cfg: Config{Store: st, WorkDir: work, Logger: iterlog.Nop()}}
 			src := "workflow main:\n  entry: done\n"
 			if name == "usage_cap" {

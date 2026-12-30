@@ -667,6 +667,7 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		// The child's rotation loops register on the CHILD's guard (#2756):
 		// the handle is created before buildExecutor fills it.
 		childGuard := &runSecretGuard{}
+		defer r.removeRunState(parkCtx, childRunID)
 		childExec, childUsage, err := r.buildExecutor(childValueCtx, &child, childWf, childWorkDir, childLogger, nil, childGuard)
 		if err != nil {
 			return nil, err

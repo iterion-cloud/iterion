@@ -366,7 +366,7 @@ func pausedChild(t *testing.T, s store.RunStore, parent string, done <-chan erro
 			t.Fatal(err)
 		}
 		for _, id := range ids {
-			if run, err := s.LoadRun(t.Context(), id); err == nil && run.ParentRunID == parent && run.Status == store.RunStatusPausedWaitingHuman {
+			if run, err := s.LoadRun(t.Context(), id); err == nil && (parent == "" || run.ParentRunID == parent) && run.Status == store.RunStatusPausedWaitingHuman {
 				return run
 			}
 		}
