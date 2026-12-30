@@ -96,6 +96,35 @@ spec:
               value: {{ .Values.config.rollout.runnerEpoch | int64 | quote }}
             - name: ITERION_RUNNER_EPOCH_MISMATCH_DELAY
               value: {{ .Values.config.rollout.epochMismatchDelay | quote }}
+            {{- with .Values.llmGateway }}
+            {{- if .enabled }}
+            # The LLM gateway's administration, on the server alone: the runner
+            # reads the same ConfigMap, and none of this. The database user is the
+            # server's own, the sealing keys are the gateway's.
+            - name: ITERION_LLM_GATEWAY_ADMIN_MONGO_URI
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .admin.existingSecret }}
+                  key: ITERION_LLM_GATEWAY_ADMIN_MONGO_URI
+            {{- $secret := .existingSecret }}
+            {{- range list "SECRETS_KEY" "SECRETS_KEYS" "SECRETS_KEY_ID" }}
+            - name: ITERION_LLM_GATEWAY_ADMIN_{{ . }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: ITERION_LLM_GATEWAY_{{ . }}
+                  optional: true
+            {{- end }}
+            - name: ITERION_LLM_GATEWAY_ADMIN_MONGO_DB
+              value: {{ .database | quote }}
+            - name: ITERION_LLM_GATEWAY_ADMIN_TIMEZONE
+              value: {{ .timezone | quote }}
+            - name: ITERION_LLM_GATEWAY_ADMIN_PUBLIC_URL
+              value: {{ .publicURL | quote }}
+            - name: ITERION_LLM_GATEWAY_ADMIN_ALLOW_PRIVATE_PROVIDERS
+              value: {{ .allowPrivateProviders | quote }}
+            {{- end }}
+            {{- end }}
           envFrom:
             - configMapRef:
                 name: {{ include "iterion.fullname" . }}-config

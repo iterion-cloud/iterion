@@ -26,6 +26,9 @@ import (
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
+// version is written by the image's build (Dockerfile.llm-gateway).
+var version = "dev"
+
 // notice is how long the gateway still takes calls after it said it is
 // leaving: the time for the cluster to stop sending some.
 const notice = 5 * time.Second
@@ -91,7 +94,7 @@ func run(ctx context.Context, getenv func(string) string, log *iterlog.Logger, n
 	metrics.WatchLedger(store.Status)
 	g, err := proxy.New(proxy.Options{
 		Catalog: cat, Ledger: led, Sealer: c.sealer, Transport: proxy.Transport(c.allowPrivate),
-		CallFor: c.callFor, MaxCalls: c.maxCalls, Metrics: metrics, Log: log,
+		CallFor: c.callFor, MaxCalls: c.maxCalls, Metrics: metrics, Status: store.Status, Log: log,
 	})
 	if err != nil {
 		return err
@@ -131,7 +134,7 @@ func run(ctx context.Context, getenv func(string) string, log *iterlog.Logger, n
 	}
 	go serve(internal, boundConnections(inner, 64))
 	go serve(public, boundConnections(outer, 4*max(c.maxCalls, 1000)))
-	log.Info("gateway: serving on %s, metrics on %s", outer.Addr(), inner.Addr())
+	log.Info("gateway: %s serving on %s, metrics on %s", version, outer.Addr(), inner.Addr())
 	if ready != nil {
 		ready(outer.Addr().String(), inner.Addr().String())
 	}

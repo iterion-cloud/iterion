@@ -503,3 +503,71 @@ JSON list ("" when runner.acp is off).
 {{- toJson (append $args (printf "--acp-control-timeout=%v" $acp.controlTimeout)) -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+The LLM gateway (ADR-196). iterion.llmGateway.name is the name of all its
+objects, cut so that the suffix always fits.
+*/}}
+{{- define "iterion.llmGateway.name" -}}
+{{- include "iterion.devStoreName" (dict "root" . "suffix" "llm-gateway") -}}
+{{- end -}}
+
+{{/*
+iterion.llmGateway.image — the gateway's own reference: its digest, else its
+tag, else the chart's version.
+*/}}
+{{- define "iterion.llmGateway.image" -}}
+{{- $i := .Values.llmGateway.image -}}
+{{- $ref := printf "%s:%s" $i.repository (default .Chart.AppVersion $i.tag) -}}
+{{- if $i.digest -}}
+{{- if not (regexMatch "^sha256:[0-9a-f]{64}$" $i.digest) -}}
+{{- fail (printf "llmGateway.image.digest must be sha256:<64 hex chars>, got %q" $i.digest) -}}
+{{- end -}}
+{{- $ref = printf "%s@%s" $i.repository $i.digest -}}
+{{- end -}}
+{{- include "iterion.pinnedImage" (dict "root" . "ref" $ref "field" "llmGateway.image") -}}
+{{- end -}}
+
+{{/*
+iterion.llmGateway.check — refuses the settings under which the gateway, or the
+server that administers it, would not start, or would lose calls.
+*/}}
+{{- define "iterion.llmGateway.check" -}}
+{{- $g := .Values.llmGateway -}}
+{{- $a := $g.autoscaling -}}
+{{- if ne .Values.mode "cloud" -}}
+{{- fail "llmGateway.enabled needs mode=cloud: the gateway and the server that administers it share a MongoDB replica set" -}}
+{{- end -}}
+{{- if not (regexMatch "^https://[^/?#@]+/?$" $g.publicURL) -}}
+{{- fail (printf "llmGateway.publicURL must be the https address of the gateway, without a path, such as https://llm.example.org (got %q)" $g.publicURL) -}}
+{{- end -}}
+{{- $_ := required "llmGateway.timezone is required: a budget's day starts at midnight there, for example Europe/Paris" $g.timezone -}}
+{{- $_ := required "llmGateway.existingSecret is required: the Secret that holds ITERION_LLM_GATEWAY_MONGO_URI and ITERION_LLM_GATEWAY_SECRETS_KEY" $g.existingSecret -}}
+{{- $_ := required "llmGateway.admin.existingSecret is required: the Secret that holds ITERION_LLM_GATEWAY_ADMIN_MONGO_URI, the server's own database user" $g.admin.existingSecret -}}
+{{- if not (has $a.kind (list "none" "keda" "hpa")) -}}
+{{- fail (printf "llmGateway.autoscaling.kind must be none, keda or hpa (got %q)" $a.kind) -}}
+{{- end -}}
+{{- if lt (int $g.replicas) 2 -}}
+{{- fail (printf "llmGateway.replicas must be at least 2 (got %v): every run and every client of the gateway stops with a single one" $g.replicas) -}}
+{{- end -}}
+{{- if and (ne $a.kind "none") (lt (int $a.maxReplicas) (int $g.replicas)) -}}
+{{- fail (printf "llmGateway.autoscaling.maxReplicas (%v) is under llmGateway.replicas (%v), the fewest there may be" $a.maxReplicas $g.replicas) -}}
+{{- end -}}
+{{- if eq $a.kind "keda" -}}
+{{- $_ := required "llmGateway.autoscaling.prometheusAddress is required with kind=keda: it reads the calls running per replica there" $a.prometheusAddress -}}
+{{- if not .Values.metrics.enabled -}}
+{{- fail "llmGateway.autoscaling.kind=keda needs metrics.enabled, and Prometheus to scrape the pods (metrics.podMonitor.enabled): the calls running per replica are read there" -}}
+{{- end -}}
+{{- if gt (int $a.callsPerReplica) (int $g.maxCalls) -}}
+{{- fail (printf "llmGateway.autoscaling.callsPerReplica (%v) is over llmGateway.maxCalls (%v): a replica would refuse calls before another is added" $a.callsPerReplica $g.maxCalls) -}}
+{{- end -}}
+{{- end -}}
+{{- if $g.networkPolicy.enabled -}}
+{{- if not (or $g.networkPolicy.database ((.Values.devStack).mongodb).enabled) -}}
+{{- fail "llmGateway.networkPolicy.database is required: the peers of the gateway's MongoDB, or llmGateway.networkPolicy.enabled=false" -}}
+{{- end -}}
+{{- if not (or $g.networkPolicy.controllerNamespaces $g.networkPolicy.extraIngress) -}}
+{{- fail "llmGateway.networkPolicy.controllerNamespaces is required: the namespaces of the ingress controller, the only pods that may call the gateway" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

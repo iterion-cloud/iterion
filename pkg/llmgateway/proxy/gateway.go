@@ -50,6 +50,10 @@ type Options struct {
 	MaxBody     int64
 	MaxBuffered int64
 
+	// Status is the ledger's. While it refuses every call, /healthz fails: another
+	// replica may reach the database. Nil is a ledger that always counts.
+	Status func() ledger.Status
+
 	Metrics *Metrics
 	// Log never receives a prompt, an answer, a key or a provider's words.
 	Log *iterlog.Logger
@@ -150,6 +154,10 @@ func (g *Gateway) routes() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		if g.Draining() {
 			http.Error(w, "draining", http.StatusServiceUnavailable)
+			return
+		}
+		if g.opt.Status != nil && g.opt.Status().Mode == ledger.ModeRefusing {
+			http.Error(w, "refusing", http.StatusServiceUnavailable)
 			return
 		}
 		_, _ = io.WriteString(w, "ok\n")

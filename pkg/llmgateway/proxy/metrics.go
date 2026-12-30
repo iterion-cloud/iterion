@@ -47,6 +47,11 @@ func NewMetrics() *Metrics {
 		admission: histogram("admission_seconds", "Time to hold a call on its budgets.", prometheus.ExponentialBuckets(0.005, 2, 12)),
 		firstByte: histogram("provider_first_byte_seconds", "Time until the provider's status line.", prometheus.ExponentialBuckets(0.05, 2, 14)),
 	}
+	// At zero from the start: the first of these is an event an alert must see.
+	for _, code := range []string{"ok", "busy", "gateway_error", "gateway_unavailable", "provider_error", "provider_misconfigured",
+		"provider_timeout", "provider_unavailable", "provider_unreachable"} {
+		m.answers.WithLabelValues(code)
+	}
 	m.registry.MustRegister(m.running, m.answers, m.held, m.settled, m.estimated, m.unsettled, m.overruns, m.admission, m.firstByte)
 	return m
 }

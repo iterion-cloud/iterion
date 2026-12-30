@@ -1928,6 +1928,11 @@ tasks:
     cmds:
       - helm package charts/iterion --destination dist/
 
+  chart:kind:llm-gateway:
+    desc: Deploy the LLM gateway as the chart renders it on a disposable kind cluster, and replace every replica during a call (fake provider, $0 spend; about two minutes)
+    cmds:
+      - bash scripts/test-llm-gateway-kind.sh
+
   chart:kind:
     desc: Smoke-test the chart on a kind cluster (helm install + helm test)
     deps: [chart:dep-update]

@@ -159,6 +159,95 @@ spec:
         # per-gateway bound moves to enforce.
         - record: iterion:capacity_reassert_legacy:increase24h
           expr: sum((max_over_time(iterion_capacity_reassert_total{outcome="legacy"}[24h]) unless present_over_time(iterion_capacity_reassert_total{outcome="legacy"}[24h] offset 24h)) or increase(iterion_capacity_reassert_total{outcome="legacy"}[24h]))
+    {{- if (.Values.llmGateway).enabled }}
+    {{- $its := printf "namespace=%q,pod=~%q" .Release.Namespace (printf "%s-.*" (include "iterion.llmGateway.name" .)) }}
+    # The LLM gateway. Every counter read here is served at zero from
+    # the start. The sums drop the labels that say which release it is: the rules put
+    # them back, or Alertmanager would take two for one.
+    - name: iterion.llm-gateway
+      rules:
+        - alert: IterionLlmGatewayAbsent
+          expr: {{ `absent(iterion_llm_gateway_calls_running{@})` | replace "@" $its | quote }}
+          for: 5m
+          labels:
+            severity: critical
+            namespace: {{ .Release.Namespace }}
+            release: {{ .Release.Name }}
+          annotations:
+            summary: "No replica of the LLM gateway answers Prometheus"
+            description: "Either no replica runs, and every call of the gateway's models fails, or its metrics port is not scraped, and the other alerts here see nothing."
+        - alert: IterionLlmGatewayRefusing
+          expr: {{ `min(iterion_llm_gateway_ledger_mode{@,mode="refusing"}) == 1` | replace "@" $its | quote }}
+          for: 1m
+          labels:
+            severity: critical
+            namespace: {{ .Release.Namespace }}
+            release: {{ .Release.Name }}
+          annotations:
+            summary: "The LLM gateway refuses every call"
+            description: "Its database does not answer, or no member of the set can be trusted alone: a call that cannot be counted does not leave. Check the MongoDB replica set."
+        - alert: IterionLlmGatewayReplicaRefusing
+          expr: {{ `max(iterion_llm_gateway_ledger_mode{@,mode="refusing"}) == 1` | replace "@" $its | quote }}
+          for: 10m
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace }}
+            release: {{ .Release.Name }}
+          annotations:
+            summary: "A replica of the LLM gateway refuses every call"
+            description: "It does not reach the database, and takes no new call; when the others do, look at its node."
+        - alert: IterionLlmGatewayDegraded
+          expr: {{ `max(iterion_llm_gateway_ledger_mode{@,mode="degraded"}) == 1` | replace "@" $its | quote }}
+          for: 10m
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace }}
+            release: {{ .Release.Name }}
+          annotations:
+            summary: "The LLM gateway counts on the primary alone"
+            description: "No majority of the MongoDB replica set answers. Calls still leave; should the primary be lost now, what it counted since may be counted again at the amount held, never less."
+        - alert: IterionLlmGatewayFull
+          expr: {{ `sum(increase(iterion_llm_gateway_answers_total{@,code="busy"}[5m])) > 0` | replace "@" $its | quote }}
+          for: 10m
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace }}
+            release: {{ .Release.Name }}
+          annotations:
+            summary: "The LLM gateway has turned calls away for ten minutes"
+            description: "Replicas answer 503 with Retry-After. Raise llmGateway.autoscaling.maxReplicas or llmGateway.maxCalls; if admission_seconds is high too, the database is the limit, and replicas do not help."
+        - alert: IterionLlmGatewayProviderRefusesItsKey
+          expr: {{ `sum(increase(iterion_llm_gateway_answers_total{@,code="provider_misconfigured"}[10m])) > 0` | replace "@" $its | quote }}
+          for: 5m
+          labels:
+            severity: critical
+            namespace: {{ .Release.Namespace }}
+            release: {{ .Release.Name }}
+          annotations:
+            summary: "A provider refuses the key of the LLM gateway"
+            description: "The key is revoked, or the address or the model's name is wrong: the calls it serves fail. Check the provider in the studio, Admin, LLM gateway."
+        - alert: IterionLlmGatewayProviderFailing
+          expr: {{ `sum(rate(iterion_llm_gateway_answers_total{@,code=~"provider_error|provider_timeout|provider_unavailable|provider_unreachable"}[10m])) > 0.1 * sum(rate(iterion_llm_gateway_answers_total{@}[10m]))` | replace "@" $its | quote }}
+          for: 10m
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace }}
+            release: {{ .Release.Name }}
+          annotations:
+            summary: "More than one call in ten fails at a provider"
+            description: "The gateway answers, its providers do not. The logs name the provider and the attempt."
+        # Its target is out of service from that moment, so it may never count a
+        # second one: a replica's first counts as well as an increase.
+        - alert: IterionLlmGatewayModelSuspended
+          expr: {{ `sum((max_over_time(iterion_llm_gateway_overruns_total{@}[1h]) unless present_over_time(iterion_llm_gateway_overruns_total{@}[1h] offset 1h)) or increase(iterion_llm_gateway_overruns_total{@}[1h])) > 0` | replace "@" $its | quote }}
+          labels:
+            severity: critical
+            namespace: {{ .Release.Namespace }}
+            release: {{ .Release.Name }}
+          annotations:
+            summary: "A call cost more than the LLM gateway had held for it"
+            description: "Its model is out of service, and a budget may have been passed. Admin, LLM gateway, Models names the call; put the model back once you know why."
+    {{- end }}
     {{- if .Values.backup.enabled }}
     {{- $fullname := include "iterion.fullname" . }}
     # The off-cluster copy (#2013): a failed Job, a tier without a success

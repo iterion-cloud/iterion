@@ -9,8 +9,8 @@
 #
 # Usage: scripts/ci/verify-release-image.sh TAG PACKAGE
 #   TAG      a release tag, vX.Y.Z
-#   PACKAGE  iterion, iterion-runner-devbox or iterion-sandbox-<variant>
-#            (slim, full, sec, browser, rgaa)
+#   PACKAGE  iterion, iterion-runner-devbox, iterion-llm-gateway or
+#            iterion-sandbox-<variant> (slim, full, sec, browser, rgaa)
 #
 # Requires gh 2.57 or later (`gh auth status --active`), authenticated to
 # github.com, docker with buildx, and cosign.
@@ -221,7 +221,7 @@ fi
 tag=$1
 package=$2
 [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "tag '${tag}' is not a release tag vX.Y.Z"
-[[ $package =~ ^(iterion|iterion-runner-devbox|iterion-sandbox-(slim|full|sec|browser|rgaa))$ ]] || die "package '${package}' is not a release package (iterion, iterion-runner-devbox, iterion-sandbox-slim|full|sec|browser|rgaa)"
+[[ $package =~ ^(iterion|iterion-runner-devbox|iterion-llm-gateway|iterion-sandbox-(slim|full|sec|browser|rgaa))$ ]] || die "package '${package}' is not a release package (iterion, iterion-runner-devbox, iterion-llm-gateway, iterion-sandbox-slim|full|sec|browser|rgaa)"
 
 # The private directory: entered once, checked to be the empty directory
 # mktemp made and this account's, then reached only as the working directory.

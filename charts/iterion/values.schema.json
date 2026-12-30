@@ -51,11 +51,191 @@
     "ingress": {
       "type": "object"
     },
+    "llmGateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "repository": {
+              "type": "string"
+            },
+            "tag": {
+              "type": "string"
+            },
+            "digest": {
+              "type": "string"
+            }
+          }
+        },
+        "publicURL": {
+          "type": "string"
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "database": {
+          "type": "string",
+          "minLength": 1
+        },
+        "existingSecret": {
+          "type": "string"
+        },
+        "admin": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingSecret": {
+              "type": "string"
+            }
+          }
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxCalls": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "callTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "strict": {
+          "type": "boolean"
+        },
+        "allowPrivateProviders": {
+          "type": "boolean"
+        },
+        "autoscaling": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string"
+            },
+            "maxReplicas": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "callsPerReplica": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "prometheusAddress": {
+              "type": "string"
+            },
+            "targetMemoryUtilizationPercentage": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "targetCPUUtilizationPercentage": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "resources": {
+          "type": "object"
+        },
+        "pdb": {
+          "type": "object"
+        },
+        "scheduling": {
+          "type": "object"
+        },
+        "affinity": {
+          "type": "object"
+        },
+        "nodeSelector": {
+          "type": "object"
+        },
+        "tolerations": {
+          "type": "array"
+        },
+        "podAnnotations": {
+          "type": "object"
+        },
+        "priorityClassName": {
+          "type": "string"
+        },
+        "ingress": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "className": {
+              "type": "string"
+            },
+            "annotations": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "tlsSecretName": {
+              "type": "string"
+            }
+          }
+        },
+        "networkPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "database": {
+              "type": "array"
+            },
+            "databasePort": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "providerPorts": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              }
+            },
+            "controllerNamespaces": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "metricsFrom": {
+              "type": "array"
+            },
+            "extraIngress": {
+              "type": "array"
+            },
+            "extraEgress": {
+              "type": "array"
+            }
+          }
+        }
+      }
+    },
     "metrics": {
       "type": "object"
     },
     "minio": {
-      "type": ["object", "null"],
+      "type": [
+        "object",
+        "null"
+      ],
       "description": "Retired sub-chart (4.4): accepted only in its off form (an empty, disabled or nulled block) so a values file that merely disabled it keeps rendering; anything else is refused.",
       "properties": {
         "enabled": {
@@ -72,7 +252,10 @@
       ]
     },
     "mongodb": {
-      "type": ["object", "null"],
+      "type": [
+        "object",
+        "null"
+      ],
       "description": "Retired sub-chart (4.4): accepted only in its off form (an empty, disabled or nulled block) so a values file that merely disabled it keeps rendering; anything else is refused.",
       "properties": {
         "enabled": {
