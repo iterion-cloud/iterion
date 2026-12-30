@@ -180,7 +180,7 @@ func (s *Service) rescope(ctx context.Context, actor, dest Identity) (mfa.Verdic
 		return mfa.Verdict{}, ErrTokenInvalid
 	}
 	if v.Restricted() {
-		return mfa.Verdict{}, ErrRestricted
+		return mfa.Verdict{}, restrictedAt{scope}
 	}
 	return v, nil
 }

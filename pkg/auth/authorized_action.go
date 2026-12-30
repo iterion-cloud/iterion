@@ -403,7 +403,7 @@ func evaluateAction(r mfa.Request) (mfa.Verdict, error) {
 		return mfa.Verdict{}, ErrNotDerivable
 	}
 	if v.Restricted() && r.Use != mfa.Enroll {
-		return mfa.Verdict{}, ErrRestricted
+		return mfa.Verdict{}, restrictedAt{r.Scope}
 	}
 	if r.Category != "" && !v.Authority().Met {
 		return mfa.Verdict{}, ErrNotDerivable

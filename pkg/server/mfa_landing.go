@@ -110,6 +110,15 @@ func replaySelector[T any](w http.ResponseWriter, r *http.Request, dst *T) bool 
 func (s *Server) requestLanding(w http.ResponseWriter, r *http.Request, id auth.Identity, pattern string, p requestPolicy) (mfa.Scope, bool) {
 	ctx := r.Context()
 	switch pattern {
+	case "GET /api/auth/me":
+		// Where the session works, as the answer that minted it: the two
+		// name one restriction.
+		scope, err := s.authSvc.ProfileLanding(ctx, id)
+		if err != nil {
+			s.identityFailure(w, r, err)
+			return mfa.Scope{}, false
+		}
+		return scope, true
 	case "POST /api/v1/assistant/authoring/commit":
 		if s.botSources != nil {
 			var req struct {

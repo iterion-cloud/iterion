@@ -61,8 +61,8 @@ function factorLabel(factor: FactorView): string {
 }
 
 export default function SecurityPanel({ restricted = false }: { restricted?: boolean }) {
-  const { user, sessionLineage, formLineage, mfaRestricted } = useAuth();
-  const limited = restricted || mfaRestricted;
+  const { user, sessionLineage, formLineage, mfaRestricted, accountRestricted } = useAuth();
+  const limited = restricted || mfaRestricted || accountRestricted;
   // Never reuse a pending enrollment or confirmation on another identity.
   const owner = JSON.stringify([user?.id, formLineage ?? sessionLineage, limited]);
   return <FactorManager key={owner} owner={owner} restricted={limited} />;

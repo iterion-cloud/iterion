@@ -29,7 +29,7 @@ func (s *Service) putEmailAct(ctx context.Context, before identity.User, rec Ema
 				return err
 			}
 			if v.Restricted() {
-				return ErrRestricted
+				return errAccountRestricted
 			}
 			if u.Email != before.Email || u.PasswordHash != before.PasswordHash || u.StandingStamp != before.StandingStamp ||
 				u.CredentialVersion != before.CredentialVersion || rec.Generation != id.SessionGeneration {

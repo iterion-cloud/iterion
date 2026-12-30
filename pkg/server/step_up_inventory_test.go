@@ -59,7 +59,7 @@ func validStepUpRoute(r RouteInfo, class string, p requestPolicy) bool {
 		landing = mfa.ScopeTeam
 	case r.Pattern == "/api/orgs/{id}", strings.HasPrefix(r.Pattern, "/api/orgs/{id}/"):
 		landing = mfa.ScopeOrg
-	case class == "public-account", r.Pattern == "/api/auth/me", strings.HasPrefix(r.Pattern, "/api/me/"):
+	case class == "public-account", strings.HasPrefix(r.Pattern, "/api/me/"):
 		landing = mfa.ScopeAccount
 	}
 	if p.landing != landing {

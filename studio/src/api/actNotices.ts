@@ -16,7 +16,8 @@ export type ActNotice = Message & (
 );
 
 type Listener = () => void;
-type RestrictionReason = "mfa_state_unknown";
+// "account_restricted": the account level alone refused; the workspace stays.
+type RestrictionReason = "mfa_state_unknown" | "account_restricted";
 type RestrictionListener = (reason?: RestrictionReason) => void;
 const restrictions = new Set<RestrictionListener>();
 const listeners = new Set<Listener>();

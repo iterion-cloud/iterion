@@ -57,6 +57,11 @@ const RULES: ErrorHintRule[] = [
     hint: "That path points to a file, not a folder. Pick the parent directory.",
   },
   {
+    match: /auth: restricted session/i,
+    title: "This needs a second factor of yours",
+    hint: "Add an authenticator under Account → Security, then try again.",
+  },
+  {
     match: /\beconnrefused\b|connection refused/i,
     title: "Can't reach the server",
     hint: "The iterion server isn't reachable on this port. Make sure it's running.",

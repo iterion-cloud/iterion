@@ -71,7 +71,12 @@ import {
 } from "@/api/auth";
 
 interface AuthState {
+  // The session is restricted where it works: orgs then lists only the teams
+  // it can still switch to, and no context is active.
   mfaRestricted: boolean;
+  // Acts on the account itself wait for a second factor. Alone, it closes
+  // nothing of the workspace.
+  accountRestricted: boolean;
   mfaRecordsArmed?: boolean;
   sessionLineage?: string;
   // React mount identity only. Network requests always bind sessionLineage.
@@ -216,6 +221,7 @@ const Ctx = createContext<AuthCtx | null>(null);
 
 const initial: AuthState = {
   mfaRestricted: false,
+  accountRestricted: false,
   status: "loading",
   user: null,
   orgs: [],
@@ -275,6 +281,7 @@ async function probeAuth(): Promise<"required" | "not_required" | "unreachable">
 // requireAuth middleware injects when DisableAuth=true.
 const localIdentity: AuthState = {
   mfaRestricted: false,
+  accountRestricted: false,
   status: "authenticated",
   user: {
     id: "dev",
@@ -307,6 +314,7 @@ function applyIdentity(prev: AuthState, me: AuthIdentity, step = false): AuthSta
     sessionLineage: me.session_lineage,
     formLineage: step || sameRoot ? prev.formLineage : me.session_lineage,
     mfaRecordsArmed: me.mfa_records_armed,
+    accountRestricted: me.account_restricted === true,
   }, me, me.orgs ?? [], false);
 }
 
@@ -323,10 +331,11 @@ function withActiveContext(prev: AuthState, res: AuthIdentity | AuthSession, org
     sessionLineage: prev.sessionLineage,
     formLineage: prev.formLineage,
     mfaRecordsArmed: prev.mfaRecordsArmed,
+    accountRestricted: prev.accountRestricted,
     mfaRestricted: res.restricted === true,
   };
   if (security.mfaRestricted) {
-    return { ...initial, ...security, status: "authenticated", user: res.user };
+    return { ...initial, ...security, status: "authenticated", user: res.user, orgs };
   }
   // Resolve the active org: the server's value, else the org that
   // contains the active team, else the first org.
@@ -955,7 +964,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // (signOutOfServer — which a second sign-out joins), and finishSignOut
   // closes the window on what it came to.
   useEffect(() => subscribeRestriction((reason) => {
-    if (signOutInProgress()) return;
+    if (reason === "account_restricted" || signOutInProgress()) return;
     abortSwitches();
     leaveActContext();
     cancelScheduledRefresh();
@@ -1116,6 +1125,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     console.warn(`auth: the identity could not be re-read (${got.kind}); the state keeps the tree it holds, marked out of date, and re-reads it`);
     markTreeStale();
   }, [adoptIdentity, markTreeStale, readIdentityUnder]);
+
+  // The account level alone refused: the workspace stands. The profile says so
+  // once, for the surfaces that show it, and later refusals read nothing.
+  useEffect(() => subscribeRestriction((reason) => {
+    if (reason === "account_restricted" && !state.accountRestricted && !signOutInProgress()) void reloadIdentity();
+  }), [reloadIdentity, state.accountRestricted]);
 
   // A switch answers the new active context; the state moves to it at once,
   // on the tree it holds (applySession), so the page never shows the context

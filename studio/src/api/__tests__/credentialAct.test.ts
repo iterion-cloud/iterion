@@ -640,6 +640,25 @@ describe("independent tabs and replicas", () => {
     expect(restricted).toHaveBeenCalledOnce();
     expect(currentActNotice()?.detail).toContain("linked identity");
   });
+
+  it.each([
+    ["POST", "/me/password", "account_restricted", true],
+    ["DELETE", "/me/sso/links/p/s", "account_restricted", true],
+    ["GET", "/me/sso/p/link/start", "account_restricted", true],
+    ["GET", "/me/oauth", "account_restricted", false],
+  ])("keeps the workspace over an account-level refusal of %s %s", async (method, path, reason, told) => {
+    server(() => json({ error_code: "restricted_session", scope: "account" }, 403));
+    await expect(request(path, { method })).rejects.toMatchObject({ status: 403 });
+    expect(restricted.mock.calls).toEqual([[reason]]);
+    expect(currentActNotice()?.title).toBe(told ? "Add an authenticator first" : undefined);
+  });
+
+  it("leaves the workspace over a refusal of the team", async () => {
+    server(() => json({ error_code: "restricted_session" }, 403));
+    await expect(request("/teams/one/members", { method: "GET" })).rejects.toMatchObject({ status: 403 });
+    expect(restricted.mock.calls).toEqual([[undefined]]);
+    expect(currentActNotice()).toBeNull();
+  });
 });
 
 describe("unavailable session services", () => {

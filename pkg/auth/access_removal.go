@@ -353,7 +353,7 @@ func (s *Service) endAccountAccess(ctx context.Context, id string, pats PATRevok
 			return err
 		}
 		if v.Restricted() && end.SSOLinks != 0 {
-			return ErrRestricted
+			return errAccountRestricted
 		}
 		if end.Invitations, err = s.store.DeletePendingSessionInvitations(tx, id); err != nil {
 			return err

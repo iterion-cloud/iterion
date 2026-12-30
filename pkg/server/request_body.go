@@ -42,7 +42,6 @@ func admissionPolicy(method, path string) requestPolicy {
 	switch method + " " + path {
 	case "GET /api/auth/me", "GET /api/me/mfa/policy":
 		p.operation = mfa.ReadOwnProfile
-		p.landing = mfa.ScopeAccount
 	case "POST /api/me/sessions/revoke-all", "DELETE /api/me/tokens/{token_id}", "POST /api/me/tokens/{token_id}/disable", "POST /api/me/tokens/{token_id}/purge",
 		"DELETE /api/me/agora/devices/{device_id}":
 		p.operation = mfa.RevokeAccess

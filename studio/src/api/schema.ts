@@ -9362,6 +9362,7 @@ export interface components {
             teams?: string[];
         };
         AuthMeResponse: {
+            account_restricted?: boolean;
             active_org_id?: string;
             active_org_role?: string;
             active_role?: string;

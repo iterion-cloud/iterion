@@ -20,14 +20,22 @@ import (
 // carries. /api/auth/me marks individually corrupt orgs unavailable; a read
 // it cannot complete is answered as an error, never as an empty tree.
 type AuthMeResponse struct {
-	MFARecordsArmed bool          `json:"mfa_records_armed"`
-	Restricted      bool          `json:"restricted,omitempty"`
-	User            UserView      `json:"user"`
-	Orgs            []OrgTreeView `json:"orgs"`
-	ActiveOrg       string        `json:"active_org_id,omitempty"`
-	ActiveOrgRole   string        `json:"active_org_role,omitempty"`
-	ActiveTeam      string        `json:"active_team_id,omitempty"`
-	ActiveRole      string        `json:"active_role,omitempty"`
+	MFARecordsArmed bool `json:"mfa_records_armed"`
+	// Restricted reports the session restricted where it works — its team,
+	// else its organization, else the account level —, the restriction the
+	// answer that minted it names. It then carries no active context, and
+	// Orgs lists only the teams the session can still switch to.
+	Restricted bool `json:"restricted,omitempty"`
+	// AccountRestricted reports the session restricted at the account level:
+	// the routes of the account itself (/api/me/…) wait for a factor that
+	// counts there, whatever the session may do in its team.
+	AccountRestricted bool          `json:"account_restricted,omitempty"`
+	User              UserView      `json:"user"`
+	Orgs              []OrgTreeView `json:"orgs"`
+	ActiveOrg         string        `json:"active_org_id,omitempty"`
+	ActiveOrgRole     string        `json:"active_org_role,omitempty"`
+	ActiveTeam        string        `json:"active_team_id,omitempty"`
+	ActiveRole        string        `json:"active_role,omitempty"`
 	// SessionLineage is the lineage of the refresh session the presented
 	// access token belongs to — what POST /api/auth/logout?lineage= names, so
 	// a client's pending sign-out ends that session and no other. Empty for a
@@ -430,7 +438,7 @@ func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	if errors.Is(err, auth.ErrRestricted) {
-		s.credentialError(w, r, http.StatusForbidden, "restricted_session", auth.ErrRestricted.Error())
+		s.restrictedSession(w, r, auth.RestrictedAtAccount(err))
 		return
 	}
 	if errors.Is(err, auth.ErrStepUp) {
@@ -785,6 +793,26 @@ func (s *Server) credentialChangeError(w http.ResponseWriter, r *http.Request, e
 	default:
 		s.authError(w, r, err)
 	}
+}
+
+// restrictedSessionResponse is a restricted_session refusal. Scope "account"
+// says the account level refused an act on the account: the session may still
+// stand in its team, and a client keeps the workspace it shows.
+type restrictedSessionResponse struct {
+	ErrorCode string `json:"error_code"`
+	Error     string `json:"error"`
+	Scope     string `json:"scope,omitempty"`
+	ActID     string `json:"act_id,omitempty"`
+}
+
+func (s *Server) restrictedSession(w http.ResponseWriter, r *http.Request, account bool) {
+	body := restrictedSessionResponse{ErrorCode: "restricted_session", Error: auth.ErrRestricted.Error(), ActID: auth.ActID(r.Context())}
+	if account {
+		body.Scope = string(mfa.ScopeAccount)
+	}
+	s.reflectAllowedOrigin(w, r)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSONStatus(w, http.StatusForbidden, body)
 }
 
 func (s *Server) credentialError(w http.ResponseWriter, r *http.Request, status int, code, message string) {

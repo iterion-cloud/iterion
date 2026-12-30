@@ -247,7 +247,7 @@ func (s *Service) CheckDerivation(ctx context.Context, presented Identity, mint 
 	}
 	u, v, err := s.presentation(ctx, presented, scope, mfa.Check)
 	if err == nil && v.Restricted() {
-		return Derivation{}, ErrRestricted
+		return Derivation{}, restrictedAt{scope}
 	}
 	if err != nil {
 		return Derivation{}, err

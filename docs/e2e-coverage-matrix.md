@@ -88,9 +88,9 @@ a session, which only that route's handler answers), then the platform's allowan
 refused in Studio while `mfa-idp-trust-armed` is not armed. The fixture's
 `emailOTP` operation reads that step armed through the service's observer
 seam (the step itself ships with slice 6b) and `otp` returns the captured
-code; the full sign-in row is `test.fixme` until slice 6b resolves how
-`/api/auth/me` presents the account-level restriction ADR-191 W01 gives an
-emailed-code sign-in ([#4612](https://github.com/iterion-cloud/iterion/issues/4612)).
+code. The full sign-in row lands in the team that accepts the code, finds the
+account's own acts waiting for a factor (`account_restricted`, ADR-191 W01),
+and enrols one from there.
 
 Keep credentials and page content out of assertions and reports. The
 status-only reporter rejects attachments. Keep screenshots, video, traces,

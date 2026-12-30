@@ -5,6 +5,7 @@ import { attemptSignal, confirmRetry, leaveActContext, reconcileSession, showNot
 import { confirmResumption, requestStepUp, requirements, stepPath, validRequirements } from "./stepUp";
 import { isLinkProofNeed } from "./linkProofNeed";
 import { currentHeldIdentity, signOutInProgress } from "./signOutMachine";
+import { ACCOUNT_RESTRICTED } from "@/lib/accountRestriction";
 import { LINK_PROOF_REQUIRED } from "@/lib/linkProofText";
 
 const BASE = apiBase().replace(/\/$/, "");
@@ -189,11 +190,14 @@ function handleRefusal(r: Response, body: Envelope | undefined, key: string, wor
       currentHeldIdentity().account && !signOutInProgress()) {
     reconcileSession(code);
   } else if ((r.status === 403 && code === "restricted_session") || (r.status === 409 && code === "session_changed")) {
+    const account = code === "restricted_session" && body?.scope === "account";
     if (code === "restricted_session" && key === "POST /me/sessions/revoke-all") {
       showNotice({ kind: "warning", title: "Unable to sign out everywhere",
         detail: "Signing out everywhere could remove a linked identity. Sign in with full access or contact an administrator." });
+    } else if (account && (!key.startsWith("GET ") || key.endsWith("/link/start"))) {
+      showNotice({ kind: "warning", title: "Add an authenticator first", detail: ACCOUNT_RESTRICTED });
     }
-    reconcileSession();
+    reconcileSession(account ? "account_restricted" : undefined);
   } else if (r.status === 403 && code === "link_proof_required" && body) {
     const missing = Array.isArray(body.missing) ? body.missing.filter(isLinkProofNeed) : [];
     if (missing.length) showNotice({ kind: "link-proof", title: "Confirm it is you", detail: LINK_PROOF_REQUIRED, missing });
