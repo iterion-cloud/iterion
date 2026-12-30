@@ -352,7 +352,7 @@ func TestOrgProviderTrustRefusals(t *testing.T) {
 				w.Fatal(err)
 			}
 		}, check: func(w *trustRoutes, body map[string]any) {
-			if body["required_actor"] != "super_admin" || body["challenge"] != nil || !strings.Contains(fmt.Sprint(body["required_proof"]), "platform administrator") {
+			if body["required_actor"] != "super_admin" || body["reason"] != "tainted_grant" || body["challenge"] != nil || !strings.Contains(fmt.Sprint(body["required_proof"]), "platform administrator") {
 				w.Fatalf("answered %v", body)
 			}
 		}},

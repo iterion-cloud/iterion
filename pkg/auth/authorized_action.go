@@ -246,7 +246,7 @@ func (s *Service) bindAction(ctx context.Context, id Identity, u identity.User, 
 		return a, nil, ErrNotDerivable
 	}
 	if a.Category == mfa.SignInConfig && slices.ContainsFunc(a.ExcludeAnchors, anchors.Contains) {
-		return a, nil, ErrNotDerivable
+		return a, nil, ErrAdminThroughProvider
 	}
 	if authority == "platform" || a.Untainted {
 		own, err := s.providerGrants(ctx, u, a.ExcludeAnchors)
@@ -254,7 +254,7 @@ func (s *Service) bindAction(ctx context.Context, id Identity, u identity.User, 
 			return a, nil, err
 		}
 		if own.changes && !a.Untainted {
-			return a, nil, ErrNotDerivable
+			return a, nil, ErrAdminThroughProvider
 		}
 		anchors = mfa.Union(anchors, own.anchors)
 	}

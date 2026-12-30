@@ -172,6 +172,11 @@ type notDerivable struct{ msg string }
 func (e notDerivable) Error() string        { return e.msg }
 func (e notDerivable) Is(target error) bool { return target == ErrNotDerivable }
 
+// ErrAdminThroughProvider is the ErrNotDerivable of an act on a
+// provider by an account whose own role in the organization came through that
+// provider (ADR-191 §3). Neither a proof nor the platform's authority lifts it.
+var ErrAdminThroughProvider error = notDerivable{msg: "auth: your role in this organization came through this identity provider: another administrator changes it"}
+
 // Derivation is what a route may mint from a presented credential.
 type Derivation struct {
 	// User is the account as the store reads it now — dev mode excepted,

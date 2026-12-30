@@ -6,10 +6,13 @@ import type { PolicyActor } from "@/api/mfaPolicy";
 import { Button } from "@/components/ui/Button";
 import { InlineBanner } from "@/components/ui/InlineBanner";
 import { Spinner } from "@/components/ui/Spinner";
+import { someoneElse } from "@/lib/providerTrustText";
 import { useConfirm, type ConfirmOptions } from "./useConfirm";
 
 function explain(error: unknown, write: boolean) {
   if (error instanceof ApiError) {
+    const other = someoneElse(error);
+    if (other) return other;
     switch (error.errorCode) {
       case "mfa_state_unknown": return "MFA status is unavailable. Try again when the server can check your sign-in requirements.";
       case "step_up_required": return "This request was not repeated. Reload the latest values and review the change again.";

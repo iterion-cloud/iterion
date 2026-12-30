@@ -417,6 +417,9 @@ func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, auth.ErrResetPathRequired):
 		s.credentialError(w, r, http.StatusForbidden, "admin_reset_required", auth.ErrResetPathRequired.Error())
 		return
+	case errors.Is(err, auth.ErrAdminThroughProvider):
+		s.credentialError(w, r, http.StatusForbidden, "administered_through_provider", auth.ErrAdminThroughProvider.Error())
+		return
 	case errors.Is(err, auth.ErrLinkProofRequired):
 		s.reflectAllowedOrigin(w, r)
 		w.Header().Set("Cache-Control", "no-store")
@@ -477,7 +480,16 @@ func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
 		}
 		if auth.StepUpNeedsSuperAdmin(err) {
 			body["required_actor"] = "super_admin"
-			guidance = "Ask a platform administrator whose own access to this organization does not rest on an identity provider. No proof of yours authorizes this change."
+			switch {
+			case errors.Is(err, auth.ErrLeavesUnprotected):
+				// The one a super-admin lifts by acting under the platform's
+				// authority.
+				body["reason"] = "leaves_unprotected"
+				guidance = "A platform administrator makes this change, with as_platform=1: members rest on this provider alone."
+			case errors.Is(err, auth.ErrWideningTaintedGrant):
+				body["reason"] = "tainted_grant"
+				guidance = "Ask a platform administrator whose own access to this organization does not rest on an identity provider. No proof of yours authorizes this change."
+			}
 		}
 		body["required_proof"] = guidance
 		s.reflectAllowedOrigin(w, r)
