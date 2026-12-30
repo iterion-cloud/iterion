@@ -943,6 +943,7 @@ func routeSchemas() map[string]routeOp {
 		"POST /api/teams/{id}/forge/connections/{conn_id}/avatar": {request: forgeAvatarReq{}, response: forgeAvatarResp{}, requestOptional: true},
 	}
 	maps.Copy(out, agoraSchemas())
+	maps.Copy(out, llmGatewaySchemas())
 	return out
 }
 

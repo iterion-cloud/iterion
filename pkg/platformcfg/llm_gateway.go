@@ -27,3 +27,8 @@ func (m LLMGatewayMark) Installed(ctx context.Context) (bool, error) {
 func (m LLMGatewayMark) Install(ctx context.Context) error {
 	return m.Store.Put(ctx, LLMGateway{Installed: true})
 }
+
+// Remove takes the mark away.
+func (m LLMGatewayMark) Remove(ctx context.Context) error {
+	return m.Store.Put(ctx, LLMGateway{})
+}

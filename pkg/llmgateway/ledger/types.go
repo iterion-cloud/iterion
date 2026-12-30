@@ -49,9 +49,13 @@ type Settings struct {
 	Limits map[Period]Micros `bson:"limits,omitempty"`
 	// Models are the public models the holder may call; empty allows all.
 	Models []string `bson:"models,omitempty"`
+	// MemberKeys lets the members of a team issue keys of their own. The ledger
+	// only keeps it.
+	MemberKeys bool `bson:"member_keys,omitempty"`
 }
 
-func (s Settings) validate() error {
+// Validate refuses limits that no holder can have.
+func (s Settings) Validate() error {
 	for p, v := range s.Limits {
 		if !slices.Contains(Periods, p) {
 			return fmt.Errorf("ledger: unknown period %q", p)

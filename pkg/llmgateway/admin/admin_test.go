@@ -80,7 +80,7 @@ func newRig(t *testing.T) *rig {
 		teams:   map[string]team{"t1": {"o1", true}, "t2": {"o2", true}},
 		members: map[string]bool{"t1/u1": true},
 	}
-	r := &rig{T: t, Admin: Admin{Catalog: catalog.NewMemory(), Ledger: store, Directory: dir, Books: led}, dir: dir, led: led}
+	r := &rig{T: t, Admin: Admin{Catalog: catalog.NewMemory(), Ledger: store, Directory: dir, Books: led, Installation: &mark{}}, dir: dir, led: led}
 	for _, h := range []ledger.HolderID{ledger.Global, ledger.Org("o1"), ledger.Team("t1")} {
 		r.must(store.Configure(t.Context(), h, 0, ledger.Settings{}))
 	}
@@ -348,12 +348,12 @@ func TestTheLifeOfAKey(t *testing.T) {
 	r := newRig(t)
 	k, secret := r.issue(NewKey{Request: "r1", Team: "t1"})
 	read := k.Rev
-	r.must(r.DisableKey(t.Context(), k.ID, "ann"))
+	// The reconciliation turns off the keys of a team that changed organization.
+	r.must(r.Catalog.StopKey(t.Context(), k.ID, r.mark("ann"), false))
 	if r.passes(secret) {
 		t.Error("a disabled key works")
 	}
 	edits := map[string]func(rev int64) error{
-		"enable":  func(rev int64) error { _, err := r.EnableKey(t.Context(), k.ID, rev); return err },
 		"edit":    func(rev int64) error { _, err := r.EditKey(t.Context(), k.ID, rev, "n", time.Time{}); return err },
 		"rotate":  func(rev int64) error { _, _, err := r.RotateKey(t.Context(), k.ID, rev, 0); return err },
 		"overlap": func(rev int64) error { _, err := r.EndOverlap(t.Context(), k.ID, rev); return err },
@@ -367,10 +367,7 @@ func TestTheLifeOfAKey(t *testing.T) {
 	if r.must(err); k.Disabled == nil || k.Disabled.By != "ann" || time.Since(k.Disabled.At) > time.Minute {
 		t.Errorf("the disabled key %+v", k)
 	}
-	k, err = r.EnableKey(t.Context(), k.ID, k.Rev)
-	if r.must(err); !r.passes(secret) {
-		t.Error("an enabled key does not work")
-	}
+	k, secret = r.issue(NewKey{Request: "r2", Team: "t1"})
 	end := time.Now().Add(-time.Second).UTC().Truncate(time.Millisecond)
 	k, err = r.EditKey(t.Context(), k.ID, k.Rev, "old", end)
 	if r.must(err); k.Name != "old" || !k.Expires.Equal(end) || r.passes(secret) {

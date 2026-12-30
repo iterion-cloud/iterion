@@ -55,13 +55,18 @@ func (s *Service) policyRead(ctx context.Context, read func(context.Context) err
 func (s *Service) roleFacts(ctx context.Context, u identity.User, a mfa.Account) (mfa.Facts, error) {
 	// Step-up arming is read once here: the gate, the floors and the
 	// replay judge a link's multi-factor proof on this one observation.
-	f := mfa.Facts{Admin: u.IsSuperAdmin, Account: a, StepUpArmed: s.StepUpArmed()}
+	// An administrator of the LLM gateway owes what the role they stand in for
+	// owes: the platform's here, an organization's below.
+	f := mfa.Facts{Admin: u.HasPlatformRole(), Account: a, StepUpArmed: s.StepUpArmed()}
 	orgs, err := s.store.ListOrgMembershipsByUser(ctx, u.ID)
 	if err != nil {
 		return f, err
 	}
 	for _, g := range orgs {
 		f.Memberships = append(f.Memberships, mfa.Membership{Scope: mfa.ScopeForOrg(g.OrgID), Role: "org:" + string(g.Role)})
+		if g.GatewayAdmin && !g.Role.AtLeast(identity.OrgRoleAdmin) {
+			f.Memberships = append(f.Memberships, mfa.Membership{Scope: mfa.ScopeForOrg(g.OrgID), Role: "org:" + string(identity.OrgRoleAdmin)})
+		}
 	}
 	teams, err := s.store.ListMembershipsByUser(ctx, u.ID)
 	if err != nil {

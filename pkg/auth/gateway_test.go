@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"reflect"
 	"slices"
@@ -261,6 +262,7 @@ func TestEveryWriteOfTheStoreIsJudgedForTheGateway(t *testing.T) {
 		"EraseUser":                       "the mark before it closed the account, and its memberships are gone",
 		"UpsertMembership":                "a role changes no access, and an access is opened by an administrator",
 		"UpsertOrgMembership":             nothing,
+		"SetOrgGatewayAdmin":              "the role administers the gateway, and gives no access to call through it",
 		"PatchOrg":                        "carries no status",
 		"WriteCredential":                 "carries no status",
 		"CreateUser":                      nothing,
@@ -539,4 +541,91 @@ func TestAnUndoGoesOnWithoutTheGateway(t *testing.T) {
 	if len(after) != len(before) {
 		t.Fatalf("%d organizations, want the %d there were", len(after), len(before))
 	}
+}
+
+// What a super-admin does to the account of an administrator of the gateway asks
+// for the fresh proof that a super-admin's own account asks for, whether or not
+// the platform asks for one anywhere else.
+func TestTheAccountOfAGatewayAdministratorIsAPrivilegedOne(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		s, u := passwordFixture(t, false)
+		ctx := t.Context()
+		actor := signInForAct(t, s, u, initialPassword)
+		now := s.now()
+		s.now = func() time.Time { return now }
+		address := "new@example.org"
+		disabled, active := identity.UserStatusDisabled, identity.UserStatusActive
+		change := func(p identity.UserPatch) func(identity.User) error {
+			return func(target identity.User) error { _, _, err := s.ChangeAccount(ctx, actor, target, p); return err }
+		}
+		for name, act := range map[string]func(identity.User) error{
+			"its address":    change(identity.UserPatch{Email: &address}),
+			"its status":     change(identity.UserPatch{Status: &active}),
+			"disabling it":   change(identity.UserPatch{Status: &disabled}),
+			"its credential": func(target identity.User) error { _, err := s.ResetAccount(ctx, actor, target); return err },
+			"its erasure": func(target identity.User) error {
+				_, err := s.beginErasure(WithIdentity(ctx, actor), target, &EraseResult{})
+				return err
+			},
+		} {
+			now = time.Now()
+			opened, err := s.Register(ctx, rand.Text()+"@example.org", replacementPassword, "target", "", "ua", "ip")
+			checkRecord(t, err)
+			target, err := s.store.PatchUser(ctx, opened.User.ID, identity.UserPatch{GatewayAdmin: &on})
+			checkRecord(t, err)
+			now = now.Add(72 * time.Hour)
+			actor.ExpiresAt = now.Add(time.Hour)
+			address = rand.Text() + "@example.org"
+			if err := act(target); errors.Is(err, ErrStepUp) != on || !on && err != nil {
+				t.Errorf("%s, an administrator of the gateway %v: %v", name, on, err)
+			}
+			if after, err := s.store.GetUser(ctx, target.ID); err != nil || on && (after.Email != target.Email || after.Status != target.Status || after.CredentialVersion != target.CredentialVersion) {
+				t.Errorf("%s was refused, and touched the account: %+v, %v", name, after, err)
+			}
+		}
+	}
+}
+
+// The role is given and taken with the fresh proof that a platform role takes,
+// whether or not the platform asks for one anywhere else.
+func TestTheGatewaysRoleIsGivenWithAFreshProof(t *testing.T) {
+	s, u := passwordFixture(t, false)
+	ctx := t.Context()
+	actor := signInForAct(t, s, u, initialPassword)
+	now := s.now()
+	s.now = func() time.Time { return now }
+	opened, err := s.Register(ctx, "target@example.org", replacementPassword, "target", "", "ua", "ip")
+	checkRecord(t, err)
+	_, err = s.store.CreateOrg(ctx, identity.Org{ID: "o", Slug: "o"})
+	checkRecord(t, err)
+	checkRecord(t, s.store.UpsertOrgMembership(ctx, identity.OrgMembership{UserID: opened.User.ID, OrgID: "o", Role: identity.OrgRoleMember, JoinedAt: now}))
+	has := func(org string) bool {
+		t.Helper()
+		target, err := s.store.GetUser(ctx, opened.User.ID)
+		checkRecord(t, err)
+		if org == "" {
+			return target.GatewayAdmin
+		}
+		m, err := s.store.GetOrgMembership(ctx, target.ID, org)
+		checkRecord(t, err)
+		return m.GatewayAdmin
+	}
+	gives := func(when string, want error) {
+		t.Helper()
+		for _, org := range []string{"", "o"} {
+			for _, on := range []bool{true, false} {
+				if _, err := s.SetGatewayAdmin(ctx, actor, opened.User, org, on); !errors.Is(err, want) || has(org) != (on == (want == nil)) {
+					t.Errorf("%s, organization %q, %v: %v, and the account has the role: %v", when, org, on, err, has(org))
+				}
+				// What the next one is to take, or to give.
+				checkRecord(t, s.store.SetOrgGatewayAdmin(ctx, opened.User.ID, "o", on))
+				_, err := s.store.PatchUser(ctx, opened.User.ID, identity.UserPatch{GatewayAdmin: &on})
+				checkRecord(t, err)
+			}
+		}
+	}
+	gives("with a fresh proof", nil)
+	now = now.Add(72 * time.Hour)
+	actor.ExpiresAt = now.Add(time.Hour)
+	gives("with an old proof", ErrStepUp)
 }

@@ -594,7 +594,7 @@ func (m *Mongo) HoldersFrom(ctx context.Context, prefix string, after HolderID, 
 }
 
 func (m *Mongo) Configure(ctx context.Context, h HolderID, rev int64, s Settings) error {
-	if err := s.validate(); err != nil {
+	if err := s.Validate(); err != nil {
 		return err
 	}
 	if rev == 0 {
@@ -610,6 +610,7 @@ func (m *Mongo) Configure(ctx context.Context, h HolderID, rev int64, s Settings
 	}
 	put("limits", s.Limits, len(s.Limits) > 0)
 	put("models", s.Models, len(s.Models) > 0)
+	put("member_keys", true, s.MemberKeys)
 	return m.edit(ctx, "configure", h, rev, set, unset)
 }
 
@@ -620,6 +621,9 @@ func (m *Mongo) create(ctx context.Context, h HolderID, s Settings) error {
 	}
 	if len(s.Models) > 0 {
 		doc["models"] = s.Models
+	}
+	if s.MemberKeys {
+		doc["member_keys"] = true
 	}
 	exists := false
 	err := m.decide(ctx, "create a holder", func(ctx context.Context, c *mongo.Collection) error {

@@ -83,7 +83,7 @@ func (s *Service) adminAuthority(ctx context.Context, actor Identity, target ide
 	if target.ID == "" {
 		return nil
 	} // Access-only PAT removal.
-	if act == mfa.AdminReset && !target.IsSuperAdmin {
+	if act == mfa.AdminReset && !target.HasPlatformRole() {
 		held, err := s.factorView().Credentials(ctx, target.ID)
 		if err != nil {
 			return err
@@ -321,9 +321,9 @@ func (s *Service) ChangeAccount(ctx context.Context, actor Identity, target iden
 		switch {
 		case patch.IsSuperAdmin != nil:
 			return mfa.WritePlatformRole
-		case u.IsSuperAdmin && patch.Status != nil:
+		case u.HasPlatformRole() && patch.Status != nil:
 			return mfa.ChangeAdminStatus
-		case u.IsSuperAdmin && patch.Email != nil:
+		case u.HasPlatformRole() && patch.Email != nil:
 			return mfa.ChangeAdminAddress
 		}
 		return ""
@@ -409,7 +409,7 @@ func (s *Service) removeAccountAccess(ctx context.Context, actor Identity, targe
 		if !disable {
 			return mfa.EndOtherSessions
 		}
-		if u.IsSuperAdmin {
+		if u.HasPlatformRole() {
 			return mfa.ChangeAdminStatus
 		}
 		return ""

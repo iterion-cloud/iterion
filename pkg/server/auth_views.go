@@ -81,6 +81,8 @@ type OrgTreeView struct {
 	OrgSlug  string `json:"org_slug"`
 	OrgRole  string `json:"org_role"`
 	Personal bool   `json:"personal,omitempty"`
+	// GatewayAdmin administers the LLM gateway for this organization.
+	GatewayAdmin bool `json:"gateway_admin,omitempty"`
 	// OnlyMember is true when the caller owns this personal organization and
 	// is known to be the one account with access to it. Absent means "others,
 	// or unknown".
@@ -98,7 +100,9 @@ type UserView struct {
 	Name            string `json:"name,omitempty"`
 	Status          string `json:"status"`
 	IsSuperAdmin    bool   `json:"is_super_admin"`
-	CreatedAt       string `json:"created_at,omitempty"`
+	// GatewayAdmin administers the LLM gateway for the whole platform.
+	GatewayAdmin bool   `json:"gateway_admin,omitempty"`
+	CreatedAt    string `json:"created_at,omitempty"`
 	// UpdatedAt and LastLoginAt answer "is this account dormant, or was it
 	// never able to sign in at all?" — the first question an operator asks
 	// about an account that reports seeing nothing, and the one the admin
@@ -191,6 +195,7 @@ func (s *Server) toUserView(u identity.User) UserView {
 		Name:         u.Name,
 		Status:       string(u.Status),
 		IsSuperAdmin: u.IsSuperAdmin,
+		GatewayAdmin: u.GatewayAdmin,
 		CreatedAt:    u.CreatedAt.Format(time.RFC3339),
 	}
 	// A zero UpdatedAt renders as year 1 rather than as "unknown" — rows
@@ -602,6 +607,8 @@ func (s *Server) buildOrgTree(ctx context.Context, userID string) ([]OrgTreeView
 			OrgRole:  string(orgRole),
 			Personal: org.Personal,
 			Teams:    tv,
+
+			GatewayAdmin: om.GatewayAdmin,
 
 			OnlyMember: s.aloneInSpace(ctx, org, teams, userID),
 		})

@@ -279,6 +279,8 @@ type orgMemberView struct {
 	Email  string `json:"email,omitempty"`
 	Name   string `json:"name,omitempty"`
 	Role   string `json:"role"`
+	// GatewayAdmin administers the LLM gateway for this organization.
+	GatewayAdmin bool `json:"gateway_admin,omitempty"`
 }
 
 func (s *Server) handleListOrgMembers(w http.ResponseWriter, r *http.Request) {
@@ -310,7 +312,7 @@ func (s *Server) handleListOrgMembers(w http.ResponseWriter, r *http.Request) {
 	out := make([]orgMemberView, 0, len(mems))
 	for _, m := range mems {
 		u := usersByID[m.UserID]
-		out = append(out, orgMemberView{UserID: m.UserID, Email: u.Email, Name: u.Name, Role: string(m.Role)})
+		out = append(out, orgMemberView{UserID: m.UserID, Email: u.Email, Name: u.Name, Role: string(m.Role), GatewayAdmin: m.GatewayAdmin})
 	}
 	writeJSON(w, struct {
 		Members []orgMemberView `json:"members"`

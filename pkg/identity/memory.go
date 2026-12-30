@@ -233,7 +233,7 @@ func (m *MemoryStore) PatchUser(ctx context.Context, id string, p UserPatch) (Us
 	if p.Provenance != nil {
 		cur.Provenance = p.Provenance.Clone()
 	}
-	if p.Status != nil || p.IsSuperAdmin != nil {
+	if p.Status != nil || p.authority() {
 		cur.StandingStamp++
 		cur.AuthorityVersion++
 	}
@@ -248,6 +248,9 @@ func (m *MemoryStore) PatchUser(ctx context.Context, id string, p UserPatch) (Us
 	}
 	if p.IsSuperAdmin != nil {
 		cur.IsSuperAdmin = *p.IsSuperAdmin
+	}
+	if p.GatewayAdmin != nil {
+		cur.GatewayAdmin = *p.GatewayAdmin
 	}
 	if p.DefaultTeamID != nil {
 		cur.DefaultTeamID = *p.DefaultTeamID
@@ -878,6 +881,7 @@ func (m *MemoryStore) upsertOrgMembershipRow(ctx context.Context, om OrgMembersh
 	}
 	defer unlock()
 	key := orgMemberKey(om.UserID, om.OrgID)
+	om.GatewayAdmin = m.orgMem[key].GatewayAdmin
 	if om.ID = m.orgMem[key].ID; om.ID == "" {
 		om.ID = uuid.NewString()
 	}
@@ -903,6 +907,26 @@ func (m *MemoryStore) GetOrgMembership(ctx context.Context, userID, orgID string
 // identifier from the start.
 func (m *MemoryStore) IdentifyOrgMembership(ctx context.Context, userID, orgID string) (OrgMembership, error) {
 	return m.GetOrgMembership(ctx, userID, orgID)
+}
+
+// SetOrgGatewayAdmin implements Store.
+func (m *MemoryStore) SetOrgGatewayAdmin(ctx context.Context, userID, orgID string, on bool) error {
+	return m.around(ctx, m.coord.Run, userID, orgID, "", func(tx context.Context) error {
+		m, unlock, err := m.view(tx)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		key := orgMemberKey(userID, orgID)
+		om, found := m.orgMem[key]
+		if !found {
+			return ErrNotFound
+		}
+		om.GatewayAdmin = on
+		m.orgMem[key] = om
+		m.bumpGrant(userID, true, orgID)
+		return nil
+	})
 }
 
 func (m *MemoryStore) DeleteOrgMembership(ctx context.Context, userID, orgID string) error {
@@ -1452,7 +1476,7 @@ func (m *MemoryStore) publish(v *MemoryStore) {
 func (u *User) preserveAuthority(cur User) {
 	u.AuthorityVersion = cur.AuthorityVersion
 	u.StandingStamp = max(u.StandingStamp, cur.StandingStamp)
-	if u.Status != cur.Status || u.IsSuperAdmin != cur.IsSuperAdmin {
+	if u.Status != cur.Status || u.IsSuperAdmin != cur.IsSuperAdmin || u.GatewayAdmin != cur.GatewayAdmin {
 		u.AuthorityVersion++
 		u.StandingStamp++
 	}

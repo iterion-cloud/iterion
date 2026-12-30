@@ -1155,9 +1155,10 @@ func (s *Service) applyGitHubGrants(ctx context.Context, userID string, gh githu
 // (row.AutoLinkOnEmail), the email's domain is VERIFIED for the org (so the
 // org's IdP has authority over that address — JWKS alone is insufficient since
 // the org controls its own signing keys), and the target is not a privileged
-// account whose takeover would escalate beyond the org: never a super-admin,
-// and never an admin/owner of a team or an org other than the linking one, but
-// for the personal space they are alone in.
+// account whose takeover would escalate beyond the org: never a super-admin nor
+// an administrator of the platform's LLM gateway, and never one who administers
+// a team, an org or its LLM gateway other than the linking one's, but for the
+// personal space they are alone in.
 //
 // (false, nil) is the POLICY's refusal, which the caller answers as
 // ErrLinkRequiresConsent — "sign in, then link". An error is a read that
@@ -1166,7 +1167,7 @@ func (s *Service) applyGitHubGrants(ctx context.Context, userID string, gh githu
 // password, so the "sign in, then link" remedy is a dead end) and the cause
 // used to disappear with nothing logged. Policy and failure answer apart.
 func (s *Service) canAutoLink(ctx context.Context, row orgsso.OrgSSOProvider, target identity.User, email string) (bool, error) {
-	if !row.AutoLinkOnEmail || s.domains == nil || target.IsSuperAdmin {
+	if !row.AutoLinkOnEmail || s.domains == nil || target.HasPlatformRole() {
 		return false, nil
 	}
 	ok, err := s.domains.IsVerifiedForTenant(ctx, row.TenantID, orgsso.EmailDomain(email))
@@ -1217,7 +1218,7 @@ func (s *Service) canAutoLink(ctx context.Context, row orgsso.OrgSSOProvider, ta
 		return false, fmt.Errorf("auth: read the orgs of account %s the auto-link would take over: %w", target.ID, err)
 	}
 	for _, m := range oms {
-		if m.OrgID != linking.OrgID && m.Role.AtLeast(identity.OrgRoleAdmin) {
+		if m.OrgID != linking.OrgID && (m.GatewayAdmin || m.Role.AtLeast(identity.OrgRoleAdmin)) {
 			spaces[m.OrgID] = true
 		}
 	}

@@ -391,6 +391,12 @@ func (s *Server) routes() {
 	// whose subjects do not name it.
 	s.registerGatewayAliveRunsRoutes()
 
+	// The LLM gateway's administration (ADR-196): its administrators at every
+	// level, judged by one function.
+	if s.authSvc != nil {
+		s.registerLLMGatewayRoutes()
+	}
+
 	// Platform forge OAuth apps (super-admin): one registration of a forge
 	// instance's application serves every team's connect flow.
 	s.registerAdminForgeRoutes()

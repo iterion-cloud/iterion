@@ -346,6 +346,8 @@ var gatedRouteChokepointCodes = map[string][]int{
 	"POST /api/orgs/{id}/sso/domains":                    {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/orgs/{id}/sso/domains/{domain_id}/verify": {http.StatusUnauthorized, http.StatusForbidden},
 	"DELETE /api/orgs/{id}/sso/domains/{domain_id}":      {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/teams/{id}/gateway/keys":                  {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/teams/{id}/gateway/keys/{key_id}/rotate":  {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/teams/{id}/webhooks":                      {http.StatusUnauthorized, http.StatusForbidden},
 	"PATCH /api/teams/{id}/webhooks/{webhook_id}":        {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/teams/{id}/webhooks/{webhook_id}/rotate":  {http.StatusUnauthorized, http.StatusForbidden},

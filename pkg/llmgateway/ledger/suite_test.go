@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -109,6 +110,7 @@ func runSuite(t *testing.T, open func(*testing.T) rig) {
 		{"a removal never takes a window in use", testPruneRacesAHold},
 		{"a top-up never ends the total", testTopUpWindow},
 		{"settings apply to the next call", testSettingsDuringABurst},
+		{"settings are kept as they were decided", testSettingsKept},
 		{"what a caller does to a holder it read changes nothing", testOwnHolder},
 		{"any stop refuses, and each is lifted alone", testStops},
 		{"a stop decided on what was read finds a conflict", testStopAt},
@@ -383,6 +385,23 @@ func testRefusal(t *testing.T, s rig) {
 	} {
 		if err := s.Configure(t.Context(), key, holder(t, s, key).Rev, bad); err == nil || errors.Is(err, ErrConflict) {
 			t.Errorf("settings %+v were accepted", bad)
+		}
+	}
+}
+
+// testSettingsKept gives a holder every setting, as it is created and as it is
+// edited, then none.
+func testSettingsKept(t *testing.T, s rig) {
+	full := Settings{Limits: map[Period]Micros{Day: 1, Total: 0}, Models: []string{"m"}, MemberKeys: true}
+	for i := range reflect.TypeFor[Settings]().NumField() {
+		if reflect.ValueOf(full).Field(i).IsZero() {
+			t.Fatalf("this test leaves %s out", reflect.TypeFor[Settings]().Field(i).Name)
+		}
+	}
+	for i, want := range []Settings{full, {}, full} {
+		configure(t, s, map[HolderID]Settings{Team("t"): want})
+		if got := holder(t, s, Team("t")).Settings; !reflect.DeepEqual(got, want) {
+			t.Errorf("write %d: %+v, want %+v", i, got, want)
 		}
 	}
 }

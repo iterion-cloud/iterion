@@ -276,7 +276,7 @@ func (s *MongoStore) PatchUser(ctx context.Context, id string, p UserPatch) (Use
 // address replaced and the new one in email_history.
 func userPatchUpdate(p UserPatch, at time.Time) bson.M {
 	update := bson.M{"$set": userPatchSet(p, at)}
-	if p.Status != nil || p.IsSuperAdmin != nil {
+	if p.Status != nil || p.authority() {
 		update["$inc"] = bson.M{"standing_stamp": int64(1), "authority_version": int64(1)}
 	}
 	if to, from, ok := p.newEmail(); ok {
@@ -341,6 +341,7 @@ func eraseUserUpdate(id string, at time.Time) bson.M {
 			"name":                     "",
 			"password_hash":            "",
 			"is_super_admin":           "",
+			"gateway_admin":            "",
 			"last_login_at":            "",
 			"failed_logins":            "",
 			"locked_until":             "",
@@ -437,6 +438,9 @@ func userPatchSet(p UserPatch, at time.Time) bson.M {
 	}
 	if p.IsSuperAdmin != nil {
 		set["is_super_admin"] = *p.IsSuperAdmin
+	}
+	if p.GatewayAdmin != nil {
+		set["gateway_admin"] = *p.GatewayAdmin
 	}
 	if p.DefaultTeamID != nil {
 		set["default_team_id"] = *p.DefaultTeamID
@@ -766,7 +770,7 @@ func (s *MongoStore) upsertOrgMembershipRow(ctx context.Context, m OrgMembership
 		return ErrInvalidRole
 	}
 	filter := bson.M{"user_id": m.UserID, "org_id": m.OrgID}
-	m.ID = ""
+	m.ID, m.GatewayAdmin = "", false // left out of the update, so the row keeps its own
 	update := bson.M{"$set": m, "$setOnInsert": bson.M{"membership_id": uuid.NewString()}}
 	_, err := s.orgMemberships.UpdateOne(ctx, filter, update, options.UpdateOne().SetUpsert(true))
 	if err != nil {
@@ -795,6 +799,24 @@ func (s *MongoStore) IdentifyOrgMembership(ctx context.Context, userID, orgID st
 		return OrgMembership{}, fmt.Errorf("identity: identify org membership: %w", err)
 	}
 	return s.GetOrgMembership(ctx, userID, orgID)
+}
+
+// SetOrgGatewayAdmin implements Store.
+func (s *MongoStore) SetOrgGatewayAdmin(ctx context.Context, userID, orgID string, on bool) error {
+	return s.around(ctx, s.grantTransaction, userID, orgID, "", func(tx context.Context) error {
+		update := bson.M{"$set": bson.M{"gateway_admin": true}}
+		if !on {
+			update = bson.M{"$unset": bson.M{"gateway_admin": ""}}
+		}
+		res, err := s.orgMemberships.UpdateOne(tx, bson.M{"user_id": userID, "org_id": orgID}, update)
+		if err != nil {
+			return fmt.Errorf("identity: set the gateway administrator of an org: %w", err)
+		}
+		if res.MatchedCount == 0 {
+			return ErrNotFound
+		}
+		return s.bumpGrant(tx, userID, true, orgID)
+	})
 }
 
 func (s *MongoStore) DeleteOrgMembership(ctx context.Context, userID, orgID string) error {
