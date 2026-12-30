@@ -13,6 +13,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/deeplink"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 const orgProvider = "/api/orgs/ox/sso/providers/p"
@@ -90,7 +91,7 @@ func TestProviderTakingRoutes(t *testing.T) {
 			w.code(w.do(w.a, w.admin.AccessToken, req.method, req.path, body, 403), "step_up_required")
 			admin := w.enrollAccount(w.admin, false)
 			refused := policyResult[map[string]any](w.T, w.do(w.a, admin.AccessToken, req.method, req.path, body, 403))
-			if refused["error_code"] != "step_up_required" || refused["required_actor"] != "super_admin" || refused["challenge"] != nil {
+			if refused["error_code"] != "step_up_required" || refused["required_actor"] != "super_admin" || refused["reason"] != "leaves_unprotected" || refused["challenge"] != nil {
 				w.Fatalf("answered %v", refused)
 			}
 			if after := w.trustRecord(w.key); after.Revision != before.Revision || !after.Stood() {
@@ -125,6 +126,23 @@ func TestProviderTakingRoutes(t *testing.T) {
 			// It names one act: the same key without the platform's authority
 			// is another.
 			w.do(w.b, admin.AccessToken, req.method, req.path, body, 422, "Idempotency-Key", act)
+		})
+		// The role came through the provider itself: neither its own authority
+		// nor the platform's changes it, and the answer names the case.
+		trustRoute(t, name+"/AdministeredThroughIt", func(w *trustRoutes) {
+			w.on()
+			anchors := mfa.Anchors{mfa.ProviderAnchor("ox", providerSlugP)}
+			if err := w.users.UpsertOrgMembership(w.Context(), identity.OrgMembership{UserID: w.admin.User.ID, OrgID: "ox", Role: identity.OrgRoleAdmin, JoinedAt: time.Now(),
+				Provenance: identity.NewGrantProvenance(string(identity.OrgRoleAdmin), time.Now(), anchors)}); err != nil {
+				w.Fatal(err)
+			}
+			before, body := w.trustRecord(w.key), req.body(w)
+			for _, query := range []string{"", "?as_platform=1"} {
+				w.code(w.do(w.a, w.admin.AccessToken, req.method, req.path+query, body, 403), "administered_through_provider")
+			}
+			if after := w.trustRecord(w.key); after.Revision != before.Revision || !after.Stood() {
+				w.Fatalf("a refused act left %+v", after)
+			}
 		})
 		trustRoute(t, name+"/Own", func(w *trustRoutes) {
 			w.sealed()

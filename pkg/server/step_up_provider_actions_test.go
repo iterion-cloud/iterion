@@ -110,7 +110,7 @@ func migratedProviderCases(t *testing.T, transport bool) {
 				if other {
 					must(err)
 				}
-				if called != other || !other && !errors.Is(err, auth.ErrNotDerivable) {
+				if called != other || !other && !errors.Is(err, auth.ErrAdminThroughProvider) {
 					f.Fatal("wrong authority at provider change")
 				}
 				return

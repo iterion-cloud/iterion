@@ -313,7 +313,7 @@ func providerTakingActs(t *testing.T, pods atomicPods, names ...string) {
 				case name == "FlagOffAndAMR":
 					w.refusesTaking(act, actor, true, ErrWideningTaintedGrant)
 				case g.name == "AdminThroughIt":
-					w.refusesTaking(act, actor, true, ErrNotDerivable)
+					w.refusesTaking(act, actor, true, ErrAdminThroughProvider)
 				default:
 					w.does(act, actor, true)
 					w.kept(mfa.ProtectionProviderAct)

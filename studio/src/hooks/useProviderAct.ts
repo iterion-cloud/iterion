@@ -1,4 +1,4 @@
-import { needsPlatformAdmin } from "@/api/providerTrust";
+import { platformLifts } from "@/api/providerTrust";
 import { useMaybeAuth } from "@/auth/AuthContext";
 import type { Confirmer } from "./useConfirm";
 
@@ -12,7 +12,7 @@ export function useProviderAct(confirm: Confirmer) {
     try {
       return await act(false);
     } catch (error) {
-      if (!superAdmin || !needsPlatformAdmin(error)) throw error;
+      if (!superAdmin || !platformLifts(error)) throw error;
     }
     if (!await confirm({
       title: "Act as platform administrator?",

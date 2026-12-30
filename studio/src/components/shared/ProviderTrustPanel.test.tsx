@@ -109,7 +109,7 @@ it("asks before it stops trusting a provider", async () => {
   expect(writes).toHaveLength(1);
 });
 
-const platformOnly = refusal(403, { error_code: "step_up_required", required_actor: "super_admin" });
+const platformOnly = refusal(403, { error_code: "step_up_required", required_actor: "super_admin", reason: "leaves_unprotected" });
 
 it("tells an administrator who must make the change", async () => {
   await open();
@@ -119,6 +119,21 @@ it("tells an administrator who must make the change", async () => {
   expect(await screen.findByText(/A platform administrator must make this change/)).toBeTruthy();
   expect(writes).toHaveLength(1);
   expect(screen.queryByText(/server words/)).toBeNull();
+});
+
+it.each([
+  ["whose own access comes from a provider", { error_code: "step_up_required", required_actor: "super_admin", reason: "tainted_grant" }, /your own access to this organization comes from an identity provider/],
+  ["who administers through this very provider", { error_code: "administered_through_provider" }, /through this very provider/],
+])("sends an administrator %s to someone else, with no offer that changes nothing", async (_, body, text) => {
+  auth.user.is_super_admin = true;
+  await open();
+  toggle();
+  answers = [refusal(403, body)];
+  save();
+  expect(await screen.findByText(text)).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByText(/server words/)).toBeNull();
+  expect(writes).toHaveLength(1);
 });
 
 it("offers a platform administrator that authority, and acts under it only once accepted", async () => {
@@ -168,6 +183,20 @@ it("lets an unarmed server take the trust away", async () => {
   trust = { ...trust, armed: false, state: "on", idp_satisfies_mfa: true };
   await open();
   expect(screen.getByRole("button", { name: "Save second factor settings" }).matches(":disabled")).toBe(false);
+});
+
+it("sends a platform administrator whose access comes from a provider to another for its signing keys", async () => {
+  auth.user.is_super_admin = true;
+  await open();
+  const section = screen.getByText("Signing keys accepted from this provider").closest("details")!;
+  section.open = true;
+  fireEvent(section, new Event("toggle"));
+  fireEvent.click(await screen.findByLabelText<HTMLInputElement>(/^RSA keys below 3072/));
+  answers = [refusal(403, { error_code: "step_up_required", required_actor: "super_admin", reason: "tainted_grant" })];
+  fireEvent.click(screen.getByRole("button", { name: "Save accepted keys" }));
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Save" }));
+  expect(await screen.findByText(/Someone else must make this change/)).toBeTruthy();
+  expect(writes).toHaveLength(1);
 });
 
 it("accepts a weaker signing key for this provider's configuration alone", async () => {

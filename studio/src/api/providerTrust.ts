@@ -21,9 +21,9 @@ export function platformQuery(asPlatform: boolean) {
   return asPlatform ? "?as_platform=1" : "";
 }
 
-/** A refusal only a platform administrator can lift. */
-export function needsPlatformAdmin(error: unknown): boolean {
-  return error instanceof ApiError && error.body?.required_actor === "super_admin";
+/** A refusal that acting under the platform's authority lifts. */
+export function platformLifts(error: unknown): boolean {
+  return error instanceof ApiError && error.body?.required_actor === "super_admin" && error.body.reason === "leaves_unprotected";
 }
 
 export function getProviderTrust(path: string, signal: AbortSignal): Promise<ProviderTrust> {

@@ -96,6 +96,7 @@ var sentinelStatus = map[string]struct {
 	"auth.ErrIdPTrustNotArmed":          {auth.ErrIdPTrustNotArmed, http.StatusForbidden},
 	"auth.ErrWideningTaintedGrant":      {auth.ErrWideningTaintedGrant, http.StatusForbidden},
 	"auth.ErrLeavesUnprotected":         {auth.ErrLeavesUnprotected, http.StatusForbidden},
+	"auth.ErrAdminThroughProvider":      {auth.ErrAdminThroughProvider, http.StatusForbidden},
 	"auth.ErrProviderChanged":           {auth.ErrProviderChanged, http.StatusConflict},
 	"auth.ErrProviderRebound":           {auth.ErrProviderRebound, http.StatusConflict},
 	"auth.ErrFlagRefusedProvider":       {auth.ErrFlagRefusedProvider, http.StatusBadRequest},

@@ -99,7 +99,7 @@ it("warns that pointing a provider elsewhere ends its trust", async () => {
 it.each([false, true])("deletes under the platform's authority only for its administrator (%s)", async (superAdmin) => {
   user.is_super_admin = superAdmin;
   vi.mocked(deleteOrgSSOProvider).mockRejectedValueOnce(
-    new ApiError(403, "server words", "step_up_required", "", { required_actor: "super_admin" })).mockResolvedValue(undefined);
+    new ApiError(403, "server words", "step_up_required", "", { required_actor: "super_admin", reason: "leaves_unprotected" })).mockResolvedValue(undefined);
   const { onChange, onError } = section();
   press("Delete");
   await answer("Delete");
