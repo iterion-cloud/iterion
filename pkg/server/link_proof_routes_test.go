@@ -161,12 +161,7 @@ func TestLinkProofRoutes(t *testing.T) {
 			m.Fatalf("audited %+v", row)
 		}
 		m.returns(m.back(start, m.member.AccessToken, "code=example"), "/login", "sso_error", ssoErrStateExpired)
-		e := policyResult[beginFactorResponse](m.T, m.do(m.a, m.member.AccessToken, "POST", stepUpBegin, "", 200))
-		body, err := json.Marshal(enrollFactorRequest{ID: e.ID, Ticket: e.Ticket, Code: mfatest.Code(m.T, e.URI, time.Now())})
-		if err != nil {
-			m.Fatal(err)
-		}
-		m.do(m.b, m.member.AccessToken, "POST", "/api/me/mfa/totp/finish", string(body), 200)
+		m.enrols(m.member.AccessToken)
 	})
 	protectedRoute(t, "Refused", func(m *protectedMember) {
 		need := m.owed()
@@ -227,4 +222,75 @@ func TestLinkProofRoutes(t *testing.T) {
 		m.do(m.a, m.member.AccessToken, "POST", linkProofs, string(body), 200)
 		m.do(m.a, m.member.AccessToken, "GET", linkProofs, "", 403)
 	})
+}
+
+// enrols adds access's first authenticator, begun on one pod and finished on
+// the other.
+func (w *trustRoutes) enrols(access string) {
+	w.Helper()
+	e := policyResult[beginFactorResponse](w.T, w.do(w.a, access, "POST", stepUpBegin, "", 200))
+	body, err := json.Marshal(enrollFactorRequest{ID: e.ID, Ticket: e.Ticket, Code: mfatest.Code(w.T, e.URI, time.Now())})
+	if err != nil {
+		w.Fatal(err)
+	}
+	w.do(w.b, access, "POST", "/api/me/mfa/totp/finish", string(body), 200)
+}
+
+// TestW705RecoveryOverHTTP: an account whose links cannot give the proofs its
+// first enrolment owes takes the administrator's reset, whose temporary
+// password proves the enrolment instead (ADR-191 §4).
+func TestW705RecoveryOverHTTP(t *testing.T) {
+	trustRoute(t, "ProviderDisabled", func(w *trustRoutes) {
+		w.sealed()
+		w.on()
+		w.connects(w.member)
+		// A disabled provider signs nobody in, and its flag still protects.
+		w.do(w.a, w.admin.AccessToken, "PATCH", orgProvider, `{"kind":"oidc","enabled":false,"issuer_url":"`+w.idp.URL+`","client_id":"app","default_role":"member"}`, 200)
+		if v := w.read(orgTrust); v.State != auth.ProviderTrustOn {
+			w.Fatalf("the disabled provider's trust reads %+v", v)
+		}
+		query := linkProofs + "?purpose=first_enrolment&target=" + w.member.User.ID
+		if got := policyResult[linkProofsResponse](w.T, w.do(w.b, w.member.AccessToken, "GET", query, "", 200)); len(got.Owed) != 1 || got.Owed[0].By != auth.LinkProofNever {
+			w.Fatalf("listed %+v", got.Owed)
+		}
+		w.code(w.do(w.a, w.member.AccessToken, "POST", stepUpBegin, "", 403), "admin_reset_required")
+		w.reset()
+	})
+	protectedRoute(t, "CarriedProofCrossed", func(m *protectedMember) {
+		// The proof that opened the session stops describing the provider
+		// once it was re-pointed and returned: the enrolment owes a new one,
+		// which the same session gives.
+		login, err := m.a.authSvc.LoginWithExternal(m.Context(), m.idp.ext, "ua", "ip")
+		if err != nil {
+			m.Fatal(err)
+		}
+		m.member = login
+		m.listed("session")
+		for _, client := range []string{"rotated", "app"} {
+			m.deploymentAs(m.trustRoutes.idp.URL, client)
+			m.put(deploymentTrust, trustBodyOf(true, "[]", "", m.trustRecord(mfa.DeploymentKey(oidc.GenericSlug)).Revision), 200)
+		}
+		m.offers(m.idp)
+		need := m.owed()
+		m.listed("")
+		m.signsIn("hwk")
+		m.returns(m.back(m.asks("", "", need), m.member.AccessToken, "code=example"), deeplink.Path("/account"), "link_proof", "done")
+		m.listed("receipt")
+		m.enrols(m.member.AccessToken)
+	})
+}
+
+// reset is the administrator's reset of the member, who signs in with the
+// temporary password, sets its own, and enrols in that session.
+func (w *trustRoutes) reset() {
+	w.Helper()
+	answer := policyResult[adminResetPasswordResponse](w.T, w.do(w.a, w.admin.AccessToken, "POST", "/api/admin/users/"+w.member.User.ID+"/reset-password", "", 200))
+	login, err := w.b.authSvc.ChangePasswordPending(w.Context(), policyMemberEmail, answer.TempPassword, "the member's own passphrase", "ua", "ip")
+	if err != nil {
+		w.Fatal(err)
+	}
+	if got := policyResult[linkProofsResponse](w.T, w.do(w.b, login.AccessToken, "GET", linkProofs+"?purpose=first_enrolment&target="+w.member.User.ID, "", 200)); got.Owed == nil || len(got.Owed) != 0 {
+		w.Fatalf("a designated password still owes %+v", got.Owed)
+	}
+	w.enrols(login.AccessToken)
 }

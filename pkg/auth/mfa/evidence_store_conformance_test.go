@@ -79,6 +79,39 @@ func runLinkEvidenceStore(t *testing.T, p evidencePods) {
 	a1 := hintRow(evidenceVariant(t1, "fido"))
 	other := func(at time.Time) LinkEvidence { return hintRow(evidenceVariant(at, "fido", "pwd")) }
 
+	t.Run("Newest", func(t *testing.T) {
+		key := OrgKey(user("newest"), "oidc-one")
+		at := func(key ProviderKey, at time.Time, amr ...string) LinkEvidence {
+			ev := evidenceVariant(at, amr...)
+			ev.TrustKey = key
+			return hintRow(ev)
+		}
+		newest := func(want LinkEvidence) {
+			t.Helper()
+			if got, err := p.b.NewestLinkEvidence(t.Context(), key); err != nil || !linkEvidenceEqual(got, want) {
+				t.Fatalf("the newest is %+v, %v, want %+v", got, err, want)
+			}
+		}
+		newest(LinkEvidence{})
+		// The first account's content is observed again after the second's
+		// was first seen: a watermark never makes content newer.
+		first, second := at(key, t1, "fido"), at(key, t2, "pwd")
+		for u, row := range map[string]LinkEvidence{"first": Observed(first, t3), "second": second} {
+			if err := recordHint(t, p, p.a, user(u), "L", nil, row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := recordHint(t, p, p.a, user("other"), "L", nil, at(OrgKey(user("newest"), "oidc-two"), t3, "hwk")); err != nil {
+			t.Fatal(err)
+		}
+		newest(second)
+		prior := readHints(t, p.b, user("first"))["L"]
+		next := at(key, t3, "hwk")
+		if err := recordHint(t, p, p.b, user("first"), "L", &prior, next); err != nil {
+			t.Fatal(err)
+		}
+		newest(next)
+	})
 	t.Run("Record", func(t *testing.T) {
 		t.Run("Insert", func(t *testing.T) {
 			u := user("insert")

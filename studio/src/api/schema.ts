@@ -9296,6 +9296,12 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AMRSeen: {
+            asserted: boolean;
+            /** Format: date-time */
+            at: string;
+            usable: boolean;
+        };
         Access: {
             accounts: components["schemas"]["AccessPlace"][];
         };
@@ -11125,6 +11131,7 @@ export interface components {
             suggested_model?: string;
         };
         ProviderTrustView: {
+            amr_seen?: components["schemas"]["AMRSeen"];
             armed: boolean;
             effective_family: string;
             epoch: number;

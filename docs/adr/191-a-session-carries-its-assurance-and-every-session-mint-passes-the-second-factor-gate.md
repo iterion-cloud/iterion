@@ -1298,6 +1298,9 @@ proof authorized took, on that identity's fresh proof (below).
     or its claim mapping, not rotating its client secret — is a step-up of the same category, under
     the same terms. It turns `idp_satisfies_mfa` off and voids `required_amr` and the classes
     reopened for the provider; turning the flag back on is the untainted-only widening.
+    Disabling a provider is not a re-point: while it is disabled no sign-in and no step-up goes
+    through it, its flag and trust settings stand, and the accounts it protects stay protected.
+    Taking the trust away is turning the flag off.
   - **Deleting** a provider (`handleDeleteOrgSSOProvider`) leaves its links in place and is judged
     as re-pointing it: it counts no proof made through the provider, and Rule 3 judges the sources
     it takes. Deleting its org (`handleAdminDeleteOrg`) is a `platform` act that only marks the org

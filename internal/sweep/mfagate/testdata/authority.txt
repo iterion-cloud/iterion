@@ -2021,6 +2021,7 @@ policy pkg/auth.Service.RememberDuration pkg/auth/mfa.PolicyStore.PolicySnapshot
 policy pkg/auth.Service.adminAct pkg/auth/mfa.PolicyStore.FencePolicy 1
 policy pkg/auth.Service.adminPrimaries pkg/auth/mfa.PolicyStore.FencePolicy 1
 policy pkg/auth.Service.afterChange pkg/auth/mfa.PolicyStore.ReadTimeline 1
+policy pkg/auth.Service.amrSeen pkg/auth/mfa.PolicyStore.PolicySnapshot 1
 policy pkg/auth.Service.beforeFactsChange pkg/auth/mfa.PolicyStore.FencePolicy 1
 policy pkg/auth.Service.beginErasure pkg/auth/mfa.PolicyStore.EraseTimeline 1
 policy pkg/auth.Service.changePolicy pkg/auth/mfa.PolicyStore.CommitPolicy 1

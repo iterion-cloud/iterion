@@ -463,6 +463,95 @@ The floor override cannot restore freshness. Use the existing
 [offline recovery procedure](cloud-cli.md#recover-platform-mfa-policy)
 only for the account or policy recovery it authorizes.
 
+#### Trust an identity provider's second factor
+
+By default a sign-in through an OpenID Connect provider is one factor. Mark a
+provider as trusted (`idp_satisfies_mfa`) and its sign-in stands for the second
+factor too, when the ID token says that one of the method sets you require was
+used ([ADR-191](adr/191-a-session-carries-its-assurance-and-every-session-mint-passes-the-second-factor-gate.md)
+§6). The flag does a second thing: it protects every account linked to the
+provider, so an account it alone protects needs a fresh sign-in there before its
+password can enroll a first factor or change a link.
+
+An organization's administrator sets it on the organization's own provider,
+under **SSO** in the team's settings. A super-admin sets it on the providers this
+deployment is configured with, under **Admin → Identity providers**. Google,
+GitHub and GitHub team gates are refused: their users add an authenticator here.
+
+**Before you turn it on**
+
+1. Apply `mfa-step-up-armed`, finish the rollout of this release on every server
+   and runner, then apply `mfa-idp-trust-armed` the same way as
+   [the action step-ups](#activate-action-step-ups). Until then the change is
+   refused with `403 idp_trust_not_armed`. The same step opens the platform's
+   [emailed codes](#emailed-codes-email-otp).
+2. Finish any rollout that changes an `ITERION_OIDC_*` setting. Two servers that
+   read different settings each void the trust the other one set.
+3. Set the provider up so that its ID token names the methods (`amr`) and the
+   time (`auth_time`) of the sign-in, as below. Without `amr`, no sign-in stands
+   for the second factor. Without `auth_time`, none answers a request for a
+   fresh proof.
+4. Sign in through the provider once the flag is on, and read the trust panel
+   again. `no_sign_in_seen` means nobody has yet. `no_usable_amr_seen` means the
+   last token named no method, or was signed with a key too weak to count.
+
+**What to require**
+
+`required_amr` is a list of alternatives. Each is one possession method, with a
+password, a PIN or a biometric beside it:
+
+| Provider (`issuer_family`) | Methods that count | Alone | Provider set-up |
+| --- | --- | --- | --- |
+| Microsoft Entra ID (`entra`, recognized by its issuer) | `fido`, `hwk`, `totp`, `hotp` | `fido`, `hwk` | App registration → Token configuration → add the optional claims `amr` and `auth_time` to the ID token. |
+| Okta (`okta`, always declared) | `phr`, `pop` | none; `pwd` is needed beside them | Nothing to add: every ID token carries both claims. |
+| Any other (`generic`) | `hwk`, `sc`, `pop` | none | The provider must emit both claims. Keycloak: give each execution of the browser flow a reference value (`pwd` on the password form, `hwk` on WebAuthn) and a maximum age above zero, then add the *Authentication Method Reference (AMR)* mapper to the client. |
+
+A set that can never count is accepted and flagged `required_amr_set_inert`. An
+emailed or texted code, a push and the bare `mfa` value never count, whatever the
+provider: it asserts them after weak methods too.
+
+The ID token's signing key decides whether its `amr` may be read. RSA keys of
+3072 bits or more, P-384, P-521 and ML-DSA count. Many providers still sign with
+RSA 2048 (`legacy`), P-256 (`classical_256`) or Ed25519 (`eddsa`): change the key
+at the provider, or have a super-admin reopen that class for this provider in the
+platform's MFA policy (`provider_classes`). Re-pointing the provider closes it
+again.
+
+**Transport**
+
+iterion requires https on every URL it fetches itself (discovery, JWKS, token,
+userinfo) and refuses any redirect from https to http on them. It also requires
+the discovery document to advertise an https authorization endpoint
+(`flag_needs_https`). It cannot see what happens after it sends the user's
+browser there: the provider's redirects, its login and MFA pages, any upstream
+identity provider. Keep that journey on TLS. Serve every provider host the
+browser visits over https only, with HSTS (`includeSubDomains`, preload where
+possible), set the provider's public (frontend) URL to https, and broker only to
+https upstreams. A plaintext hop there exposes your users' provider sign-in,
+second factor included, and iterion shows no warning.
+
+One exception: `ITERION_OIDC_GENERIC_TRUST_ALLOW_HTTP` (chart:
+`config.auth.oidc.generic.trustAllowHttp`) vouches for a deployment provider
+reached over plain http inside the cluster. It covers the plaintext URLs the
+connector fetches, never a redirect from https to http. The authorization
+endpoint is your users' browsers' path to the provider, which a service mesh
+does not protect, so keep that one on https. Withdraw the setting and the flag
+stops counting at once on every server without it (`plaintext_flag_inert`),
+while the accounts stay protected.
+
+**What ends the trust**
+
+| Change | Effect |
+| --- | --- |
+| Turning the flag off, changing the issuer or the client id, deleting the provider | A judged act. It needs a held factor, or a proof of several factors, when members rest on the provider, and a super-admin when one of them rests on nothing else (`required_actor: super_admin`). The super-admin adds `?as_platform=1`: those members are then left with their password. Ask them to enroll an authenticator first. |
+| The provider moves by itself (another JWKS location) or its settings change outside iterion | The trust is void: no sign-in counts until an administrator turns it on again. The accounts stay protected. Audited as `org_sso.trust_voided` or `sso.trust_voided`. |
+| Disabling the provider | Nobody signs in through it, but the trust stands and the accounts it protects stay protected. A member who rests on it alone and holds no factor cannot enroll one until the provider is back or an administrator resets the account. To take the trust away, turn the flag off. |
+
+An act that ends the trust reads and rewrites every account linked to the
+provider in one transaction. Its deadline grows with them, by 25 ms each. A
+sign-up through the provider in the meantime refuses it with
+`409 provider_changed`: submit it again.
+
 #### When an operator command loses its response
 
 Keep the original request id. Look up the platform audit events by that id
