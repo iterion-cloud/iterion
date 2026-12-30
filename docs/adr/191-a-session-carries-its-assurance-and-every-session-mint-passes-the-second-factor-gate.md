@@ -97,10 +97,12 @@ A remembered device feeds the risk evaluation, never a proof.
 - **Where it lives.** A session lineage carries the proofs that opened it: a list of `{factor_id,
   factor_version, method, class, level, at, anchors}`. `at` is when the gate verified the proof,
   or, for an identity provider's proof, the authentication time its ID token asserts or, when it
-  asserts none, the callback's time (§6). The list is written when the lineage is created and
-  copied as is by every refresh rotation (`writeSuccessor`), so every row of a lineage carries the
-  same proofs. A read during the rotation window (the old row retired, the successor not yet
-  written) finds them on the retired row.
+  asserts none, the callback's time (§6). An identity provider's proof also keeps what its ID token
+  asserted and the key that signed it (§6); whether it counts as several factors is decided from
+  them at each read, under the trust its provider holds then. The list is written when the lineage
+  is created and copied as is by every refresh rotation (`writeSuccessor`), so every row of a
+  lineage carries the same proofs. A read during the rotation window (the old row retired, the
+  successor not yet written) finds them on the retired row.
 - **How it is read.** `CheckStanding` reads it from the stored session and sets it on the
   request's `auth.Identity`. The access token carries `amr` and `auth_time` for display only; no
   decision reads them.
@@ -720,16 +722,17 @@ keeps the protection (§2, Rule 3), the account's first enrolment then taking th
 reset path (§4). Each account carries a protection-source version. Every act that takes a source of
 protection from it bumps it in the same transaction as its provider write, whether a flag-off, a
 re-point in one request or two, or a deletion, and reads the versions of the accounts it judges at
-its start, writing only if none moved, a moved one refusing the write; that transaction is the
-standing helper's (below, *The standing at the write*): it reads its actor's standing and role
-again and writes its actor's row, never its credential version, and so does the provider write of a
-widening below, so a request held past its checks while its actor signs out everywhere, or loses
-its role, writes nothing (W2201, W2302, W2401); the account's own removal of a source — an unlink,
-a sign-out everywhere that removes a link, a factor's, a passkey's or its recovery-code batch's
-removal, the last recovery code consumed — bumps it in its own transaction too. One that widens
-what a provider's `amr` asserts — turning `idp_satisfies_mfa` on, changing `required_amr`, setting
-or changing the issuer family, or reopening a signature class for its ID tokens — counts untainted
-proofs only.
+its start, writing only if none moved, a moved one refusing the write; an account that links to the
+provider meanwhile, or whose links change what they protect, refuses the write the same way; that
+transaction is the standing helper's (below, *The standing at the write*): it reads its actor's
+standing and role again and writes its actor's row, never its credential version, and so does the
+provider write of a widening below, so a request held past its checks while its actor signs out
+everywhere, or loses its role, writes nothing (W2201, W2302, W2401); the account's own removal of a
+source — an unlink, a sign-out everywhere that removes a link, a factor's, a passkey's or its
+recovery-code batch's removal, the last recovery code consumed — bumps it in its own transaction
+too. One that widens what a provider's `amr` asserts — turning `idp_satisfies_mfa` on, changing
+`required_amr`, setting or changing the issuer family, or reopening a signature class for its ID
+tokens — counts untainted proofs only.
 
 A role grant — an invitation accepted, a role changed, a provisioning — records the anchors of the
 proofs that authorized it (the granter's `members` step-up and, for an existing account, its
@@ -980,7 +983,8 @@ that relaxes it asks its category armed or not (§3). Its fields, each nil when 
 - at the platform level only, the classes named broken: a level below withdraws a class only as
   a rise there;
 - at the platform level only, per identity provider and per issuer, the classes reopened for its
-  ID-token signatures; re-pointing the provider voids them (§6);
+  ID-token signatures; each stands under the settings of the provider it was opened for, so
+  re-pointing the provider voids it, a return to the old settings included (§6);
 - the TOTP algorithms;
 - the enrolment grace, a field of the platform policy alone, which a level below the platform is
   refused when it sets it; the remember-device duration;
@@ -1068,18 +1072,19 @@ nothing. A raise — a level's minimum raised, a role promoted — is no rise: i
   level keeps that date; a failure at or below the minimum the cleared deadline remembered, inside
   that window, restricts the account from the date taken back until it meets that minimum again. A
   deadline the level's own lowering cleared is not taken back. The store dates the start of every
-  failure but one, the hatch's unrecorded removal (§2, Rule 4), whose failure gets the grace from
-  its first armed evaluation. A level's requirements bind an account that meets them, and one that
-  fails them once that deadline has passed or, inside a take-back window, for a failure at or below
-  the minimum the cleared deadline remembered, from the date taken back. Until then the level still
-  binds the account at the strongest requirement its credentials — held factors and multi-factor
-  proofs — meet there: what it still meets keeps binding, and only the restriction for what it
-  newly fails waits for the deadline. Inside a running grace, losing what it still meets there by
-  its own act, a class named broken or a rise's hold date restricts it at once, until it meets that
-  again; the level's deadline stays (§2, Rule 9). A removal no proof authorized gets the grace from
-  now, yet keeps binding, until that deadline, what the removed credential met there, as its ghost
-  keeps counting at the account level (§2, Rule 6): only what the account fails beyond it waits for
-  the deadline. None is set before requirements are armed (§9).
+  failure but two, the hatch's unrecorded removal (§2, Rule 4) and the withdrawal of the
+  deployment's plaintext setting (§6), whose failures get the grace from their first armed
+  evaluation. A level's requirements bind an account that meets them, and one that fails them once
+  that deadline has passed or, inside a take-back window, for a failure at or below the minimum the
+  cleared deadline remembered, from the date taken back. Until then the level still binds the
+  account at the strongest requirement its credentials — held factors and multi-factor proofs — meet
+  there: what it still meets keeps binding, and only the restriction for what it newly fails waits
+  for the deadline. Inside a running grace, losing what it still meets there by its own act, a class
+  named broken or a rise's hold date restricts it at once, until it meets that again; the level's
+  deadline stays (§2, Rule 9). A removal no proof authorized gets the grace from now, yet keeps
+  binding, until that deadline, what the removed credential met there, as its ghost keeps counting
+  at the account level (§2, Rule 6): only what the account fails beyond it waits for the deadline.
+  None is set before requirements are armed (§9).
 - No role, team or membership change within a setting level buys a grace: the level's deadline
   stands while the account fails the level, whatever role, team or scope it holds there now, and
   a raised or lowered requirement is that level's requirement in force now. Each setting level
@@ -1123,7 +1128,8 @@ proof authorized took, on that identity's fresh proof (below).
   level does not apply — and of the kind the account owes (§3): a primary credential's while the
   account is neither enrolled nor has a passwordless passkey, held or not; otherwise a held second
   factor's or passkey's, a multi-factor proof or a recovery code's. The factor records the anchors
-  of that proof's challenge (§2, Rule 4), and the first recovery-code batch is issued with it: a
+  of that proof's challenge (§2, Rule 4), those of an emailed code aside, which meets no category
+  (Rule 6) and so authorizes no enrolment, and the first recovery-code batch is issued with it: a
   recovery-code issue on an account neither enrolled nor holding a passwordless passkey is refused.
   An account flagged links protect owes, for its first enrolment, the fresh proof of every flagged
   link that protects it, no older than the category's maximum age, beside a primary credential's
@@ -1319,6 +1325,14 @@ proof authorized took, on that identity's fresh proof (below).
     connector discovers at every sign-in, the deployment-level generic connector at its first use
     and then hourly. Each voiding is audited and, as an act no proof authorized, never ends a
     protection (§2, Rule 3).
+  - **Transport.** The flag is set, and a provider's `amr` counts, only while every location the
+    connector requests — discovery, JWKS, token, userinfo — is https, no redirect it follows goes
+    from https to http, and the discovery document advertises an https authorization endpoint. One
+    setting of the deployment lets its own generic provider be reached over http, never through a
+    redirect from https to http; once it is withdrawn the flag stops counting at once, and the
+    accounts it protects stay protected. What the user's browser crosses past the authorization
+    endpoint is outside the connector: it is part of how the provider authenticates its user, which
+    the flag trusts.
 - **The proof.** The connector returns a verified proof record: issuer, subject, `auth_time`,
   `amr`, `acr`, the signature's `alg`, and the class of the key that verified it. It requests
   `auth_time` and `amr` wherever the provider can assert them: Google includes each only when the
@@ -2049,8 +2063,8 @@ proof authorized took, on that identity's fresh proof (below).
     `idp_satisfies_mfa`, which makes no proof multi-factor before it.
 
   - one step per later slice that adds a protection source, a factor kind or a primary kind —
-    `mfa-idp-trust-armed` (capability `mfa-idp-trust-v1`) for slice 6, turning a flag on and the
-    platform's allowance of email OTP;
+    `mfa-idp-trust-armed` (capability `mfa-idp-trust-v1`) for slice 6, turning a flag on,
+    reopening a provider's signature class and the platform's allowance of email OTP;
     `mfa-webauthn-armed` (`mfa-webauthn-v1`) for slice 7; `mfa-passkey-armed` (`mfa-passkey-v1`)
     for slice 8 —, each after `mfa-step-up-armed`, under the same fleet check and with the floor at
     its claim: until a pod reads its apply record, the new act is refused, and a binary reads a
