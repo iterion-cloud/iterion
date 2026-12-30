@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -30,7 +32,11 @@ const verifyReleaseImageScript = "../../scripts/ci/verify-release-image.sh"
 //     program: comparing with main answers the status GH_MAIN (default
 //     `behind`, main carries the commit), with a release/vX line GH_LINE or
 //     a 404 when it is unset; the commit has one parent and the subject
-//     GH_SUBJECT (default the release flow's `chore: release v9.9.9`); its
+//     GH_SUBJECT (default the release flow's `chore: release v9.9.9`), the
+//     last line GH_TAIL when set, the tree GH_TREE and the verification
+//     GH_VERIFIED; the commit GH_ORIGINAL names has the tree
+//     GH_ORIGINAL_TREE and the subject GH_ORIGINAL_SUBJECT, or is a 404
+//     without a tree; its
 //     pull requests are GH_PULLS (default none);
 //     package.json carries GH_VERSION (default 9.9.9, the tests' tag);
 //   - _build-image.yml answers the base64 text of GH_CONTENTS_FILE, whatever
@@ -73,8 +79,12 @@ case "$2" in
     jq -n --arg s "$GH_LINE" '{status: $s}' | jq -r "$6" ;;
   "/repos/iterion-cloud/iterion/commits/"*"/pulls?per_page=100")
     printf '%s\n' "${GH_PULLS:-[]}" | jq -r "$6" ;;
+  "/repos/iterion-cloud/iterion/commits/${GH_ORIGINAL:-none}")
+    [ -n "${GH_ORIGINAL_TREE:-}" ] || { echo "gh: No commit found for SHA (HTTP 422)" >&2; exit 1; }
+    jq -n --arg m "${GH_ORIGINAL_SUBJECT:-chore: release v9.9.9}" --arg t "$GH_ORIGINAL_TREE" '{commit: {message: ($m + "\n\n[skip ci]"), tree: {sha: $t}, verification: {verified: true}}}' | jq -r "$6" ;;
   /repos/iterion-cloud/iterion/commits/*)
-    jq -n --arg m "${GH_SUBJECT:-chore: release v9.9.9}" '{parents: [{sha: "p"}], commit: {message: ($m + "\n\n[skip ci]")}}' | jq -r "$6" ;;
+    jq -n --arg m "${GH_SUBJECT:-chore: release v9.9.9}" --arg tail "${GH_TAIL:-}" --arg t "${GH_TREE:-t1}" --argjson v "${GH_VERIFIED:-true}" \
+      '{parents: [{sha: "p"}], commit: {message: ($m + "\n\n[skip ci]" + (if $tail == "" then "" else "\n\n" + $tail + "\n" end)), tree: {sha: $t}, verification: {verified: $v}}}' | jq -r "$6" ;;
   "/repos/iterion-cloud/iterion/contents/package.json?ref="*)
     jq -n --arg v "${GH_VERSION:-9.9.9}" '{content: ({name: "iterion", version: $v} | tojson | @base64), encoding: "base64"}' | jq -r "$6" ;;
   "/repos/iterion-cloud/iterion/contents/.github/workflows/_build-image.yml?ref="*)
@@ -596,6 +606,32 @@ func TestTheReleaseImageVerifyScriptTakesATagOnlyOnItsReleaseLine(t *testing.T) 
 			}
 			if len(r.cosign) != 0 {
 				t.Errorf("cosign ran on a tag that is not a release: %q", r.cosign)
+			}
+		})
+	}
+}
+
+// TestTheReleaseImageVerifyScriptPinsTheCommitAReSignedCopyNames: as the CLI
+// verifier does (reSignedCases), for the image's certificate.
+func TestTheReleaseImageVerifyScriptPinsTheCommitAReSignedCopyNames(t *testing.T) {
+	for _, tc := range reSignedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := imageVerifyOKEnv(t)
+			env["GH_TAIL"], env["GH_TREE"], env["GH_VERIFIED"] = tc.tail, tc.tree, strconv.FormatBool(tc.verified)
+			env["GH_ORIGINAL"], env["GH_ORIGINAL_TREE"], env["GH_ORIGINAL_SUBJECT"] = reSignedOriginal, tc.original, tc.originalS
+			r := runVerifyReleaseImage(t, env, "v9.9.9", "iterion")
+			if tc.refused != "" {
+				if r.code != 1 || r.stdout != "" || len(r.cosign) != 0 || !strings.Contains(r.stderr, tc.refused) || !strings.Contains(r.stderr, "cannot tell which commit") {
+					t.Fatalf("want a refusal saying %q before cosign, got exit %d, stdout %q, cosign %q\n%s", tc.refused, r.code, r.stdout, r.cosign, r.stderr)
+				}
+				return
+			}
+			if r.code != 0 || len(r.cosign) != 1 {
+				t.Fatalf("want the image verified, got exit %d, cosign %q\n%s", r.code, r.cosign, r.stderr)
+			}
+			want := map[string]string{"copy": env["GH_COMMIT"], "original": reSignedOriginal}[tc.signed]
+			if i := slices.Index(r.cosign[0], "--certificate-github-workflow-sha"); i < 0 || r.cosign[0][i+1] != want {
+				t.Errorf("cosign pins %q, want the workflow sha %s", r.cosign[0], want)
 			}
 		})
 	}

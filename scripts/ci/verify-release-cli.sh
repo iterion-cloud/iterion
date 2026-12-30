@@ -175,6 +175,49 @@ release_tag_on_its_line() {
 	fi
 	echo "release-tag-on-line: ${tag} names ${commit}, the release commit of ${version} on ${carrier}" >&2
 }
+
+# A release signature names the commit its workflow ran on. A line's commit can
+# be a re-signed copy of that one: a history written again to carry one signer
+# on every forge keeps each commit's tree and message, and closes the message
+# with `Original-Commit: SHA` (docs/agents/workflow/release-images.md).
+#
+# signed_commit_of API REPO COMMIT, for a COMMIT release_tag_on_its_line took,
+# prints the commit the signature must name: COMMIT itself, or the original
+# its last line names, only when GitHub verifies the copy's signature and the
+# original it still serves has the same tree and the same subject. A line that
+# names no commit, or a copy that differs, prints why on stderr and returns 1.
+signed_commit_of() {
+	local api=$1 repo=$2 commit=$3 copy last original same
+	if ! copy=$("$api" "/repos/${repo}/commits/${commit}" '[(.commit.message | split("\n") | map(select(. != "")) | last), (.commit.verification.verified | tostring), .commit.tree.sha, (.commit.message | split("\n")[0])] | join("\n")'); then
+		echo "signed-commit: cannot read the commit ${commit}" >&2
+		return 1
+	fi
+	last=${copy%%$'\n'*}
+	copy=${copy#*$'\n'}
+	if [[ $last != "Original-Commit:"* ]]; then
+		printf '%s\n' "$commit"
+		return 0
+	fi
+	original=${last#Original-Commit: }
+	if [[ ! $original =~ ^[0-9a-f]{40}$ ]]; then
+		echo "signed-commit: ${commit} ends with '${last}', which names no commit" >&2
+		return 1
+	fi
+	if [[ ${copy%%$'\n'*} != true ]]; then
+		echo "signed-commit: ${commit} says it copies ${original}, and GitHub does not verify its signature (${copy%%$'\n'*})" >&2
+		return 1
+	fi
+	if ! same=$("$api" "/repos/${repo}/commits/${original}" '[.commit.tree.sha, (.commit.message | split("\n")[0])] | join("\n")'); then
+		echo "signed-commit: cannot read ${original}, which ${commit} says it copies" >&2
+		return 1
+	fi
+	if [[ $same != "${copy#*$'\n'}" ]]; then
+		echo "signed-commit: ${commit} says it copies ${original}, whose tree or subject is not its own" >&2
+		return 1
+	fi
+	echo "signed-commit: ${commit} is a re-signed copy of ${original}, the commit the release was built from" >&2
+	printf '%s\n' "$original"
+}
 # --- end of the release line rule ---
 
 # clean_exec NAME=VALUE... -- COMMAND ARG...: runs COMMAND under `env -i`
@@ -302,6 +345,7 @@ commit=${sha:-}
 # (the release line rule above says why): anything else is refused before
 # cosign runs.
 release_tag_on_its_line api "$repository" "$tag" "$commit" || die "${tag} is not a release of ${repository}: its commit ${commit} is not that version's release commit on a release line"
+signed=$(signed_commit_of api "$repository" "$commit") || die "cannot tell which commit ${tag}'s signatures name"
 
 identity="${signer}@refs/tags/${tag}"
 lines=()
@@ -318,13 +362,13 @@ for name in "$@"; do
 		--certificate-identity "$identity" \
 		--certificate-oidc-issuer "$issuer" \
 		--certificate-github-workflow-repository "$repository" \
-		--certificate-github-workflow-sha "$commit" \
+		--certificate-github-workflow-sha "$signed" \
 		--certificate-github-workflow-ref "refs/tags/${tag}" >&2 ||
-		die "${name} carries no signature of ${identity} for ${commit}"
+		die "${name} carries no signature of ${identity} for ${signed}"
 	after=$(sha256_of "$file")
 	[[ $after == "$before" ]] || die "${name} changed while cosign verified it (${before} before, ${after} after)"
 	lines+=("${before}  ${name}")
-	echo "verify-release-cli: ${name}: signed by release.yml at ${tag} (${commit}), sha256 ${before}" >&2
+	echo "verify-release-cli: ${name}: signed by release.yml at ${tag} (${signed}), sha256 ${before}" >&2
 done
 
 printf '%s\n' "${lines[@]}"

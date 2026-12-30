@@ -237,6 +237,20 @@ func (s cliVerifyStandIns) commitAnswer(t *testing.T, commit string, parents int
 	})
 }
 
+// copyAnswer makes the commits API answer commit as commitAnswer does, with
+// its tree and GitHub's reading of its signature.
+func (s cliVerifyStandIns) copyAnswer(t *testing.T, commit, tree string, verified bool, message string) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"sha": commit, "parents": []map[string]string{{"sha": strings.Repeat("a", 40)}}, "commit": map[string]any{
+		"message": message, "tree": map[string]string{"sha": tree}, "verification": map[string]any{"verified": verified}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, s.fixtures, map[string]string{
+		strings.ReplaceAll("/repos/iterion-cloud/iterion/commits/"+commit, "/", "_"): string(body) + "\n",
+	})
+}
+
 // lineAnswer makes the compare API answer status for refs/heads/line...commit,
 // the branch named in full; the same line as a bare name answers nothing.
 func (s cliVerifyStandIns) lineAnswer(t *testing.T, line, commit, status string) {
@@ -566,8 +580,9 @@ func recordLines(t *testing.T, path string) []map[string]string {
 
 // ghCallsOfALightweightTagOnMain are the API reads one verification of a
 // lightweight tag on main makes: the tag's ref, the line, the commit, its
-// pull requests and its package.json.
-const ghCallsOfALightweightTagOnMain = 5
+// pull requests, its package.json, and the commit again for the one its
+// signature names.
+const ghCallsOfALightweightTagOnMain = 6
 
 // testProxy is a proxy with credentials, which must reach gh and cosign and
 // never show on a command line.
@@ -666,7 +681,7 @@ func TestVerifyReleaseCLIRunsGhOnItsOwnEnvironment(t *testing.T) {
 			}
 			records := recordLines(t, s.ghEnv)
 			if len(records) != ghCallsOfALightweightTagOnMain {
-				t.Fatalf("gh ran %d times, want %d (the tag's ref, the line, the commit, its pull requests, its package.json): each call is held below", len(records), ghCallsOfALightweightTagOnMain)
+				t.Fatalf("gh ran %d times, want %d (the tag's ref, the line, the commit, its pull requests, its package.json, the commit its signature names): each call is held below", len(records), ghCallsOfALightweightTagOnMain)
 			}
 			for _, fields := range records {
 				for _, name := range strings.Split(strings.TrimSuffix(fields["names"], ","), ",") {
@@ -1252,6 +1267,69 @@ func TestVerifyReleaseCLITakesATagOnlyOnItsReleaseLine(t *testing.T) {
 				t.Errorf("cosign ran on a tag that is not a release: %q", calls)
 			}
 			s.checkCopiesRemoved(t)
+		})
+	}
+}
+
+// reSignedCases are the shapes of a release commit that says, or not, that it
+// is a re-signed copy of the one its signatures name. original is empty when
+// the API serves no such commit; signed is the commit cosign must pin, and
+// refused what the script says when it must not run.
+var reSignedCases = []struct {
+	name, tail                string
+	verified                  bool
+	tree, original, originalS string // the copy's tree, the original's tree and subject
+	signed                    string // "copy" or "original"
+	refused                   string
+}{
+	{"a copy", "Original-Commit: " + reSignedOriginal, true, "t1", "t1", "", "original", ""},
+	{"an ordinary commit", "Release-Run: 1", true, "t1", "", "", "copy", ""},
+	{"an ordinary commit GitHub does not verify", "Release-Run: 1", false, "t1", "", "", "copy", ""},
+	{"an original named above the last line", "Original-Commit: " + reSignedOriginal + "\nRelease-Run: 1", true, "t1", "t1", "", "copy", ""},
+	{"a copy GitHub does not verify", "Original-Commit: " + reSignedOriginal, false, "t1", "t1", "", "", "GitHub does not verify its signature (false)"},
+	{"a copy of another tree", "Original-Commit: " + reSignedOriginal, true, "t1", "t2", "", "", "whose tree or subject is not its own"},
+	{"a copy of another subject", "Original-Commit: " + reSignedOriginal, true, "t1", "t1", "chore: release v1.2.3", "", "whose tree or subject is not its own"},
+	{"a copy of nothing the API serves", "Original-Commit: " + reSignedOriginal, true, "t1", "", "", "", "cannot read " + reSignedOriginal},
+	{"a copy that names no commit", "Original-Commit: v7", true, "t1", "", "", "", "names no commit"},
+	{"a copy that names two", "Original-Commit: " + reSignedOriginal + " " + reSignedOriginal, true, "t1", "t1", "", "", "names no commit"},
+}
+
+const reSignedOriginal = "feedfacefeedfacefeedfacefeedfacefeedface"
+
+// TestVerifyReleaseCLIPinsTheCommitAReSignedCopyNames: a release commit
+// rewritten to carry another signature keeps its binaries' signatures, which
+// name the commit they were built from. The verifier pins that one, and only
+// for a true copy.
+func TestVerifyReleaseCLIPinsTheCommitAReSignedCopyNames(t *testing.T) {
+	const tag = "v7.57.2"
+	for _, tc := range reSignedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newCLIVerifyStandIns(t, t.TempDir())
+			s.lightweightTag(t, tag, releaseCLITestCommit)
+			s.releaseOf(t, tag, releaseCLITestCommit)
+			subject := "chore: release " + tag
+			s.copyAnswer(t, releaseCLITestCommit, tc.tree, tc.verified, subject+"\n\n[skip ci]\n\n"+tc.tail+"\n")
+			if tc.original != "" {
+				if tc.originalS != "" {
+					subject = tc.originalS
+				}
+				s.copyAnswer(t, reSignedOriginal, tc.original, true, subject+"\n\n[skip ci]")
+			}
+			dir := t.TempDir()
+			sum := releaseArtefact(t, dir, "iterion-linux-arm64")
+			stdout, stderr, code := runVerifyReleaseCLI(t, s.env(t), tag, dir, "iterion-linux-arm64")
+			calls := s.calls(t)
+			if tc.refused != "" {
+				if code != 1 || stdout != "" || len(calls) != 0 || !strings.Contains(stderr, tc.refused) || !strings.Contains(stderr, "cannot tell which commit") {
+					t.Fatalf("want a refusal saying %q before cosign, got exit %d, stdout %q, cosign %q\n%s", tc.refused, code, stdout, calls, stderr)
+				}
+				return
+			}
+			if code != 0 || stdout != sum+"  iterion-linux-arm64\n" || len(calls) != 1 {
+				t.Fatalf("want the release verified, got exit %d, stdout %q, cosign %q\n%s", code, stdout, calls, stderr)
+			}
+			want := map[string]string{"copy": releaseCLITestCommit, "original": reSignedOriginal}[tc.signed]
+			s.checkVerifyBlob(t, calls[0], "iterion-linux-arm64", tag, want)
 		})
 	}
 }
