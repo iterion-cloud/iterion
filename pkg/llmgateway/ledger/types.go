@@ -47,8 +47,6 @@ type Settings struct {
 	// Limits is the most the holder may spend per period. A period without an
 	// entry has no limit; zero admits only free calls.
 	Limits map[Period]Micros `bson:"limits,omitempty"`
-	// Paused refuses every call.
-	Paused bool `bson:"paused,omitempty"`
 	// Models are the public models the holder may call; empty allows all.
 	Models []string `bson:"models,omitempty"`
 }
@@ -63,6 +61,63 @@ func (s Settings) validate() error {
 		}
 	}
 	return nil
+}
+
+// Stop is why a holder admits no call. Each one is put and lifted on its own,
+// and a holder with any of them, known to this version or not, refuses.
+type Stop string
+
+const (
+	// StopPaused is an administrator's pause.
+	StopPaused Stop = "paused"
+	// StopRemoved closes a member who left the team. The member's return does
+	// not lift it.
+	StopRemoved Stop = "removed"
+	// StopAccount closes the members of a disabled or erased account.
+	StopAccount Stop = "account"
+	// StopInactive closes a team or an organization that is suspended or
+	// deleted.
+	StopInactive Stop = "inactive"
+	// StopUnset is on a holder that another stop created: nobody opened it, and
+	// lifting that stop must not. Configure lifts it.
+	StopUnset Stop = "unset"
+)
+
+// Stops are all but StopUnset, which only the store puts.
+var Stops = []Stop{StopPaused, StopRemoved, StopAccount, StopInactive}
+
+// closes reports whether s ends an access instead of suspending a budget. It
+// must outlast an election, since nobody watches for its loss.
+func (s Stop) closes() bool { return s != StopPaused && s != StopUnset }
+
+func (s Stop) validate() error {
+	if !slices.Contains(Stops, s) {
+		return fmt.Errorf("ledger: unknown stop %q", s)
+	}
+	return nil
+}
+
+// existing refuses the revision of a holder that does not exist, where only an
+// existing one can be meant.
+func existing(h HolderID, rev int64) error {
+	if rev == 0 {
+		return fmt.Errorf("%w: %s", ErrNoHolder, h)
+	}
+	return nil
+}
+
+// page refuses a limit that would read everything, or nothing.
+func page(limit int) error {
+	if limit < 1 {
+		return fmt.Errorf("ledger: a page of %d holders", limit)
+	}
+	return nil
+}
+
+// Mark is who did something, and when.
+type Mark struct {
+	At time.Time `bson:"at"`
+	By string    `bson:"by,omitempty"`
 }
 
 // Amounts are what a holder counts in one window.
@@ -83,8 +138,12 @@ type Hold struct {
 // Holder is one budget: its settings, its amounts and its holds, in one
 // document so that one conditional write judges them together.
 type Holder struct {
-	ID       HolderID `bson:"_id"`
+	ID HolderID `bson:"_id"`
+	// Rev grows with every decision on the holder, never with a call. An edit
+	// carries the one it read.
+	Rev      int64 `bson:"rev"`
 	Settings `bson:",inline"`
+	Stops    map[Stop]Mark      `bson:"stops,omitempty"`
 	Windows  map[string]Amounts `bson:"w,omitempty"`
 	Holds    map[string]Hold    `bson:"holds,omitempty"`
 	// Cutoff is the end of the latest window whose amounts were removed. No
@@ -92,16 +151,40 @@ type Holder struct {
 	Cutoff time.Time `bson:"cutoff,omitempty"`
 }
 
+// Closed reports whether the access has ended: its owner left, or is disabled,
+// suspended or deleted.
+func (h Holder) Closed() bool { return len(h.Stops) > 0 && stopped(h.Stops) == ReasonClosed }
+
+// Opened reports whether somebody opened the holder, paused or closed since. The
+// zero Holder, which a store does not have, is not.
+func (h Holder) Opened() bool {
+	_, unset := h.Stops[StopUnset]
+	return h.Rev > 0 && !unset
+}
+
+// Admits reports whether the settings let the holder call model.
+func (s Settings) Admits(model string) bool {
+	return len(s.Models) == 0 || slices.Contains(s.Models, model)
+}
+
+// Refuses names what refuses every call for model on h, whatever it costs; it
+// is empty when only the limits can.
+func (h Holder) Refuses(model string) Reason {
+	switch {
+	case len(h.Stops) > 0:
+		return stopped(h.Stops)
+	case !h.Admits(model):
+		return ReasonModel
+	}
+	return ""
+}
+
 // blocks lists what refuses a on h. The store's conditional write must refuse
 // exactly when it returns something.
 func (h Holder) blocks(a Attempt) []Block {
-	at := Block{Holder: h.ID, Required: a.Held}
+	at := Block{Holder: h.ID, Required: a.Held, Reason: h.Refuses(a.Model)}
 	switch {
-	case h.Paused:
-		at.Reason = ReasonPaused
-		return []Block{at}
-	case len(h.Models) > 0 && !slices.Contains(h.Models, a.Model):
-		at.Reason = ReasonModel
+	case at.Reason != "":
 		return []Block{at}
 	case !h.Cutoff.IsZero() && !a.firstEnd().After(h.Cutoff):
 		at.Reason = ReasonWindowGone
@@ -124,6 +207,21 @@ func (h Holder) blocks(a Attempt) []Block {
 		})
 	}
 	return out
+}
+
+// stopped names the refusal of a holder with stops. What ended the access comes
+// before what was never opened, and that before a pause.
+func stopped(stops map[Stop]Mark) Reason {
+	reason := ReasonPaused
+	for s := range stops {
+		if s.closes() {
+			return ReasonClosed
+		}
+		if s == StopUnset {
+			reason = ReasonMissing
+		}
+	}
+	return reason
 }
 
 // State is where an attempt stands.
@@ -216,10 +314,13 @@ func (a Attempt) firstEnd() time.Time {
 type Reason string
 
 const (
-	ReasonLimit   Reason = "limit"
-	ReasonPaused  Reason = "paused"
-	ReasonModel   Reason = "model"
+	ReasonLimit  Reason = "limit"
+	ReasonPaused Reason = "paused"
+	ReasonModel  Reason = "model"
+	// ReasonMissing is a holder nobody opened.
 	ReasonMissing Reason = "missing"
+	// ReasonClosed is a holder whose owner left, or is suspended or deleted.
+	ReasonClosed Reason = "closed"
 	// ReasonWindowGone refuses a window whose amounts were removed: a clock is
 	// wrong, or was.
 	ReasonWindowGone Reason = "window_gone"

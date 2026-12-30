@@ -17,9 +17,9 @@ type Move struct {
 // one read; the protocol that orders them is Ledger's.
 //
 // A write that returns an error may have been applied, now or later. Insert,
-// Hold, the Move to Sent, Configure and TopUp return nil only once the write
-// survives the loss of the member that took it, as far as the store's mode
-// promises.
+// Hold, the Move to Sent and the decisions on a holder return nil only once the
+// write survives the loss of the member that took it, as far as the store's
+// mode promises.
 type Store interface {
 	// Clock is the store's own time. It fails while that time is unknown or
 	// too far from this process's.
@@ -58,11 +58,30 @@ type Store interface {
 
 	// Holders returns the holders among ids that exist.
 	Holders(ctx context.Context, ids []HolderID) (map[HolderID]Holder, error)
-	// Configure sets h's settings, and creates it if it does not exist. Its
-	// amounts are untouched.
-	Configure(ctx context.Context, h HolderID, s Settings) error
+	// HoldersFrom returns holders whose id starts with prefix and follows after,
+	// in order, without their holds, limit at most: one or more.
+	HoldersFrom(ctx context.Context, prefix string, after HolderID, limit int) ([]Holder, error)
+
+	// The decisions on a holder. An edit carries the Rev it read and returns
+	// ErrConflict when the holder has another one; after any other error it may
+	// have been applied, and the holder is read again.
+
+	// Configure sets h's settings; rev zero creates h. Its amounts and its stops
+	// are untouched, but for StopUnset, which it lifts.
+	Configure(ctx context.Context, h HolderID, rev int64, s Settings) error
 	// TopUp sets what h may spend in w, a window of WindowsAt, on top of its
-	// limit: a total for the window, not an increment, so repeating it changes
-	// nothing.
-	TopUp(ctx context.Context, h HolderID, w Window, amount Micros) error
+	// limit: a total for the window, not an increment.
+	TopUp(ctx context.Context, h HolderID, rev int64, w Window, amount Micros) error
+	// Stop puts s on h, whatever its Rev, and moves the Rev each time: an edit
+	// or a Lift that read h before finds a conflict. It creates h if need be,
+	// with StopUnset. A stop that closes an access is acknowledged by a
+	// majority or fails, even in degraded mode.
+	Stop(ctx context.Context, h HolderID, s Stop, m Mark) error
+	// Lift removes s from h, and leaves its other stops.
+	Lift(ctx context.Context, h HolderID, rev int64, s Stop) error
+	// Drop deletes h, if it has a stop and no hold, and reports whether h is
+	// gone. The stop goes with it, so only what purges an organization calls it,
+	// long after the stop: a creation that read h before would open it again. A
+	// majority acknowledges it, or it fails.
+	Drop(ctx context.Context, h HolderID) (bool, error)
 }

@@ -247,6 +247,11 @@ func (k Key) Validate() error {
 			return fmt.Errorf("catalog: key digests: the same secret twice")
 		}
 	}
+	if k.Request != "" {
+		if err := checkShape("key request", k.Request, idShape); err != nil {
+			return err
+		}
+	}
 	if !last4Shape.MatchString(k.Last4) {
 		return fmt.Errorf("catalog: key last4: more than four characters, or not printable")
 	}
@@ -263,6 +268,9 @@ func (k Key) Validate() error {
 	}
 	if k.Member != "" && k.Bot != "" {
 		return fmt.Errorf("catalog: key bot: a key with a member has no bot")
+	}
+	if (k.Disabled != nil && k.Disabled.At.IsZero()) || (k.Revoked != nil && k.Revoked.At.IsZero()) {
+		return fmt.Errorf("catalog: key: stopped at no time")
 	}
 	if k.Created.IsZero() {
 		return fmt.Errorf("catalog: key created: missing")

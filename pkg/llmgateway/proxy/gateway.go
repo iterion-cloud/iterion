@@ -262,11 +262,11 @@ func (g *Gateway) prepare(w http.ResponseWriter, r *http.Request) (ready *plan, 
 	}
 	target, provider, prob := g.resolve(r.Context(), req.Model, key)
 	if prob != nil {
-		return nil, prob
+		return nil, g.aboutModels(r.Context(), key, req.Model, prob)
 	}
 	bound, prob := req.Bound(target)
 	if prob != nil {
-		return nil, prob
+		return nil, g.aboutModels(r.Context(), key, req.Model, prob)
 	}
 	rates, _ := target.Prices.Rates() // resolve refuses a target with an unknown price
 	hr, load, err := outgoing(r.Context(), g.opt.Sealer, provider, target, req, bound)
@@ -445,6 +445,31 @@ func (g *Gateway) read(w http.ResponseWriter, r *http.Request) (body []byte, don
 	// would look like a client that left.
 	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 	return body, done, nil
+}
+
+// aboutModels is the answer to a call refused for its model. Such a refusal says
+// what the gateway serves: a key whose access is closed or was never opened, or
+// that may not use this model, gets the answer the ledger would give, whether
+// the model exists or not.
+func (g *Gateway) aboutModels(ctx context.Context, key catalog.Key, model string, refusal *Problem) *Problem {
+	accounts, prob := g.accounts(ctx, key.Holders())
+	if prob != nil {
+		return prob
+	}
+	if allowed(model, key.Holders(), accounts) {
+		return refusal
+	}
+	r := &ledger.Refusal{}
+	for _, h := range key.Holders() {
+		why := accounts[h].Refuses(model)
+		if accounts[h].Rev == 0 { // it does not exist
+			why = ledger.ReasonMissing
+		}
+		if why != "" {
+			r.Blocks = append(r.Blocks, ledger.Block{Holder: h, Reason: why})
+		}
+	}
+	return refusedBy(r)
 }
 
 // resolve finds what serves name for key.
@@ -661,6 +686,8 @@ func refusedBy(r *ledger.Refusal) *Problem {
 		return slices.ContainsFunc(r.Blocks, func(b ledger.Block) bool { return slices.Contains(reasons, b.Reason) })
 	}
 	switch {
+	case has(ledger.ReasonClosed):
+		return accessClosed()
 	case has(ledger.ReasonMissing):
 		return &Problem{Status: http.StatusForbidden, Type: typePermission, Code: "no_access",
 			Message: "The gateway is not open to the owner of this key. An administrator opens it by giving a budget."}
@@ -692,6 +719,13 @@ func refusedBy(r *ledger.Refusal) *Problem {
 		p.Blocks = append(p.Blocks, by)
 	}
 	return p
+}
+
+// accessClosed does not say what closed it: the client may be somebody who
+// left.
+func accessClosed() *Problem {
+	return &Problem{Status: http.StatusForbidden, Type: typePermission, Code: "access_closed",
+		Message: "The access of this key's owner is closed. An administrator can open it again."}
 }
 
 func (g *Gateway) refuse(w http.ResponseWriter, p *Problem) {

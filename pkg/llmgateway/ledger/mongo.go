@@ -131,9 +131,10 @@ func NewMongo(ctx context.Context, db *mongo.Database, opt MongoOptions) (*Mongo
 		return nil, fmt.Errorf("ledger: ensure index: %w", err)
 	}
 	// It holds the holders with a hold, and changes only when one takes its
-	// first or loses its last. MongoDB wants a second field beside _id.
+	// first or loses its last, or on a decision. MongoDB wants a second field
+	// beside _id.
 	if _, err := m.holders.primary.Indexes().CreateOne(ctx, mongo.IndexModel{
-		Keys: bson.D{{Key: "_id", Value: 1}, {Key: "paused", Value: 1}},
+		Keys: bson.D{{Key: "_id", Value: 1}, {Key: "rev", Value: 1}},
 		Options: options.Index().SetName(indexHolding).
 			SetPartialFilterExpression(bson.M{"holds": bson.M{"$gt": bson.M{}}}),
 	}); err != nil {
@@ -308,6 +309,19 @@ func (m *Mongo) admit(ctx context.Context, c collection, write func(context.Cont
 	}
 }
 
+// lasting runs a write that must not be lost: only a majority can promise it.
+func (m *Mongo) lasting(ctx context.Context, c collection, write func(context.Context, *mongo.Collection) error) error {
+	release, err := m.slot(context.WithoutCancel(ctx), m.opt.AckWithin)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if m.Status().Mode != ModeMajority {
+		return errNoMajority
+	}
+	return m.acknowledged(ctx, c.majority, write)
+}
+
 // count runs a write that lets no call through. While no majority answers, the
 // primary alone acknowledges it: if it is lost, the hold it replaced is back,
 // and counts more.
@@ -394,7 +408,7 @@ func (m *Mongo) Hold(ctx context.Context, h HolderID, a Attempt) (bool, error) {
 	filter := bson.M{
 		"_id":           h,
 		"holds." + a.ID: bson.M{"$exists": false},
-		"paused":        bson.M{"$ne": true},
+		"stops":         bson.M{"$in": bson.A{nil, bson.M{}}},
 		"$and": bson.A{
 			bson.M{"$or": bson.A{bson.M{"models": bson.M{"$exists": false}}, bson.M{"models": a.Model}}},
 			bson.M{"$or": bson.A{bson.M{"cutoff": bson.M{"$exists": false}}, bson.M{"cutoff": bson.M{"$lt": a.firstEnd()}}}},
@@ -567,11 +581,26 @@ func (m *Mongo) Holders(ctx context.Context, ids []HolderID) (map[HolderID]Holde
 	return out, nil
 }
 
-func (m *Mongo) Configure(ctx context.Context, h HolderID, s Settings) error {
+func (m *Mongo) HoldersFrom(ctx context.Context, prefix string, after HolderID, limit int) ([]Holder, error) {
+	if err := page(limit); err != nil {
+		return nil, err
+	}
+	from := bson.M{"$gte": prefix, "$lt": prefix + "\U0010ffff"}
+	if string(after) >= prefix {
+		from = bson.M{"$gt": after, "$lt": prefix + "\U0010ffff"}
+	}
+	return find[Holder](ctx, m, m.holders, bson.M{"_id": from},
+		options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}).SetLimit(int64(limit)).SetProjection(bson.M{"holds": 0}))
+}
+
+func (m *Mongo) Configure(ctx context.Context, h HolderID, rev int64, s Settings) error {
 	if err := s.validate(); err != nil {
 		return err
 	}
-	set, unset := bson.M{}, bson.M{}
+	if rev == 0 {
+		return m.create(ctx, h, s)
+	}
+	set, unset := bson.M{}, bson.M{"stops." + string(StopUnset): ""}
 	put := func(field string, value any, present bool) {
 		if present {
 			set[field] = value
@@ -580,19 +609,102 @@ func (m *Mongo) Configure(ctx context.Context, h HolderID, s Settings) error {
 		}
 	}
 	put("limits", s.Limits, len(s.Limits) > 0)
-	put("paused", true, s.Paused)
 	put("models", s.Models, len(s.Models) > 0)
-	update := bson.M{"$setOnInsert": bson.M{"holds": bson.M{}}}
+	return m.edit(ctx, "configure", h, rev, set, unset)
+}
+
+func (m *Mongo) create(ctx context.Context, h HolderID, s Settings) error {
+	doc := bson.M{"_id": h, "rev": int64(1), "holds": bson.M{}}
+	if len(s.Limits) > 0 {
+		doc["limits"] = s.Limits
+	}
+	if len(s.Models) > 0 {
+		doc["models"] = s.Models
+	}
+	exists := false
+	err := m.decide(ctx, "create a holder", func(ctx context.Context, c *mongo.Collection) error {
+		_, err := c.InsertOne(ctx, doc)
+		if exists = err != nil && refusedByServer(err) && mongo.IsDuplicateKeyError(err); exists {
+			return nil
+		}
+		return err
+	})
+	if err == nil && exists {
+		return fmt.Errorf("%w: %s", ErrConflict, h)
+	}
+	return err
+}
+
+// edit changes the holder h if its revision is rev.
+func (m *Mongo) edit(ctx context.Context, doing string, h HolderID, rev int64, set, unset bson.M) error {
+	if err := existing(h, rev); err != nil {
+		return err
+	}
+	update := bson.M{"$inc": bson.M{"rev": int64(1)}}
 	if len(set) > 0 {
 		update["$set"] = set
 	}
 	if len(unset) > 0 {
 		update["$unset"] = unset
 	}
-	return m.decide(ctx, "configure", func(ctx context.Context, c *mongo.Collection) error {
-		_, err := c.UpdateOne(ctx, bson.M{"_id": h}, update, options.UpdateOne().SetUpsert(true))
+	found := false
+	err := m.decide(ctx, doing, func(ctx context.Context, c *mongo.Collection) error {
+		r, err := c.UpdateOne(ctx, bson.M{"_id": h, "rev": rev}, update)
+		found = err == nil && r.MatchedCount == 1
 		return err
 	})
+	if err == nil && !found {
+		return fmt.Errorf("%w: %s", ErrConflict, h)
+	}
+	return err
+}
+
+func (m *Mongo) Stop(ctx context.Context, h HolderID, s Stop, mark Mark) error {
+	if err := s.validate(); err != nil {
+		return err
+	}
+	write := func(ctx context.Context, c *mongo.Collection) error {
+		_, err := c.UpdateOne(ctx, bson.M{"_id": h}, bson.M{
+			"$set":         bson.M{"stops." + string(s): mark},
+			"$inc":         bson.M{"rev": int64(1)},
+			"$setOnInsert": bson.M{"holds": bson.M{}, "stops." + string(StopUnset): mark},
+		}, options.UpdateOne().SetUpsert(true))
+		return err
+	}
+	if s.closes() {
+		if err := m.lasting(ctx, m.holders, write); err != nil {
+			return unavailable("close a holder", err)
+		}
+		return nil
+	}
+	return m.decide(ctx, "stop a holder", write)
+}
+
+func (m *Mongo) Lift(ctx context.Context, h HolderID, rev int64, s Stop) error {
+	if err := s.validate(); err != nil {
+		return err
+	}
+	return m.edit(ctx, "lift a stop", h, rev, nil, bson.M{"stops." + string(s): ""})
+}
+
+func (m *Mongo) Drop(ctx context.Context, h HolderID) (bool, error) {
+	kept := false
+	// What a purge reports as gone must not come back with an election. A
+	// deletion that finds nothing waits for the majority as well, so a second try
+	// does not pass for the first one's acknowledgement.
+	err := m.lasting(ctx, m.holders, func(ctx context.Context, c *mongo.Collection) error {
+		r, err := c.DeleteOne(ctx, bson.M{"_id": h, "holds": bson.M{}, "stops": bson.M{"$gt": bson.M{}}})
+		if err != nil || r.DeletedCount == 1 {
+			return err
+		}
+		n, err := c.CountDocuments(ctx, bson.M{"_id": h})
+		kept = n > 0
+		return err
+	})
+	if err != nil {
+		return false, unavailable("drop a holder", err)
+	}
+	return !kept, nil
 }
 
 // decide runs a write of an administrator. It lets later calls through or stops
@@ -604,7 +716,7 @@ func (m *Mongo) decide(ctx context.Context, doing string, write func(context.Con
 	return nil
 }
 
-func (m *Mongo) TopUp(ctx context.Context, h HolderID, w Window, amount Micros) error {
+func (m *Mongo) TopUp(ctx context.Context, h HolderID, rev int64, w Window, amount Micros) error {
 	if amount < 0 || amount > MaxLimit {
 		return fmt.Errorf("ledger: top-up %d is outside 0..%d", amount, MaxLimit)
 	}
@@ -615,16 +727,7 @@ func (m *Mongo) TopUp(ctx context.Context, h HolderID, w Window, amount Micros) 
 	if !w.End.IsZero() {
 		set["w."+w.Key+".e"] = w.End
 	}
-	found := false
-	err := m.decide(ctx, "top up", func(ctx context.Context, c *mongo.Collection) error {
-		r, err := c.UpdateOne(ctx, bson.M{"_id": h}, bson.M{"$set": set})
-		found = err == nil && r.MatchedCount == 1
-		return err
-	})
-	if err == nil && !found {
-		return fmt.Errorf("%w: %s", ErrNoHolder, h)
-	}
-	return err
+	return m.edit(ctx, "top up", h, rev, set, nil)
 }
 
 // find reads what matches filter, on the primary.

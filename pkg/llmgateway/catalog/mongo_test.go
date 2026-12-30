@@ -15,6 +15,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
 
 	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
 )
 
 func mongoDatabase(t *testing.T) *mongo.Database {
@@ -77,7 +78,8 @@ func TestMongoWithoutAMajority(t *testing.T) {
 	if on, err := m.Suspended(ctx, first.ID); err != nil || !on {
 		t.Fatalf("suspended: %v %v", on, err)
 	}
-	wantRead(t, suspension(t, m, first.ID), nil, first)
+	all, err := m.Suspensions(ctx)
+	wantRead(t, all, err, []Suspension{first})
 	if err := m.PutKey(ctx, aKey("k1", "a")); err == nil || errors.Is(err, ErrSecretTaken) {
 		t.Fatalf("a key was issued without a majority: %v", err)
 	}
@@ -95,8 +97,10 @@ func TestMongoFailureIsNotAbsence(t *testing.T) {
 	_, model := m.Model(ctx, "m")
 	_, models := m.Models(ctx)
 	_, provider := m.Provider(ctx, "p")
+	_, id := m.Key(ctx, "k1")
+	_, keys := m.Keys(ctx, Owner{}, "", 0)
 	on, suspended := m.Suspended(ctx, digest("t"))
-	for i, err := range []error{key, model, models, provider, suspended, m.Suspend(ctx, Suspension{ID: digest("t")})} {
+	for i, err := range []error{key, id, keys, m.StopKey(ctx, "k1", ledger.Mark{At: now}, true), model, models, provider, suspended, m.Suspend(ctx, Suspension{ID: digest("t")})} {
 		if err == nil || errors.Is(err, ErrNotFound) {
 			t.Errorf("operation %d: %v", i, err)
 		}
@@ -155,7 +159,7 @@ func TestMongoOpensTwice(t *testing.T) {
 	must(t, err)
 	var indexes []bson.M
 	must(t, cur.All(t.Context(), &indexes))
-	if len(indexes) != 2 || indexes[1]["unique"] != true {
+	if len(indexes) != 5 || indexes[1]["unique"] != true {
 		t.Fatalf("%v", indexes)
 	}
 }

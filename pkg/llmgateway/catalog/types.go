@@ -13,8 +13,18 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
 )
 
-// ErrNotFound means the catalog has no such entry.
-var ErrNotFound = errors.New("catalog: not found")
+var (
+	// ErrNotFound means the catalog has no such entry.
+	ErrNotFound = errors.New("catalog: not found")
+	// ErrConflict means the entry changed since it was read, or exists already.
+	ErrConflict = errors.New("catalog: the entry changed since it was read")
+	// ErrSecretTaken refuses a key one of whose secrets another key has.
+	ErrSecretTaken = errors.New("catalog: another key has this secret")
+	// ErrRepeated refuses a second key for one request.
+	ErrRepeated = errors.New("catalog: this request created a key already")
+	// ErrRevoked refuses an edit of a revoked key.
+	ErrRevoked = errors.New("catalog: the key is revoked")
+)
 
 // ErrAlone means the primary recorded a suspension and no majority did: it
 // stops the target now, and an election can lose it.
@@ -22,7 +32,10 @@ var ErrAlone = errors.New("catalog: only the primary has the suspension")
 
 // Provider is one account at a company that serves models.
 type Provider struct {
-	ID   string `bson:"_id"`
+	ID string `bson:"_id"`
+	// Rev is the revision that was read, here and in Model and Key. A Put takes
+	// it to know that nothing changed since; zero creates.
+	Rev  int64  `bson:"rev"`
 	Name string `bson:"name"`
 	// BaseURL is where /v1/chat/completions is appended, unless it ends in /v1
 	// already. The sealed key is bound to it: moving the provider to another
@@ -44,6 +57,7 @@ type Provider struct {
 // Model is a public name and what serves it.
 type Model struct {
 	Name    string `bson:"_id"`
+	Rev     int64  `bson:"rev"`
 	Enabled bool   `bson:"enabled"`
 	// Targets are tried in order. The first version calls only the first.
 	Targets []Target `bson:"targets"`
@@ -126,7 +140,11 @@ type Usage struct {
 // the settings of its holder in the ledger.
 type Key struct {
 	ID   string `bson:"_id"`
+	Rev  int64  `bson:"rev"`
 	Name string `bson:"name,omitempty"`
+	// Request names the request that created it, once per team: the same one
+	// again creates nothing.
+	Request string `bson:"request,omitempty"`
 	// Digests are the SHA-384 of its secrets, in hexadecimal: two while a
 	// rotation leaves the former one valid for a time.
 	Digests []Digest `bson:"digests"`
@@ -140,11 +158,19 @@ type Key struct {
 	Member string `bson:"member,omitempty"`
 	Bot    string `bson:"bot,omitempty"`
 
-	Disabled bool `bson:"disabled,omitempty"`
+	// Disabled turns it off until somebody turns it on again; Revoked is for
+	// good. Whether its owner still has access is the ledger's to say.
+	Disabled *ledger.Mark `bson:"disabled,omitempty"`
+	Revoked  *ledger.Mark `bson:"revoked,omitempty"`
 	// Expires is when it stops working; zero never.
 	Expires time.Time `bson:"expires,omitempty"`
 	Created time.Time `bson:"created"`
+	By      string    `bson:"by,omitempty"`
 }
+
+// Owner selects keys. An empty field selects them all; Member and Bot are read
+// within Team.
+type Owner struct{ Org, Team, Member, Bot string }
 
 // Digest is one secret of a key. Until is when it stops working; zero never.
 type Digest struct {
@@ -181,12 +207,30 @@ type Reader interface {
 }
 
 // Store is the catalog as the administration sees it. Each Put validates its
-// entry and replaces it whole.
+// entry and replaces it whole if its revision is still the one that was read,
+// and returns ErrConflict otherwise. After any other error it may have been
+// written, and the entry is read again.
 type Store interface {
 	Reader
 	PutProvider(ctx context.Context, p Provider) error
 	PutModel(ctx context.Context, m Model) error
+	// PutKey never writes on a revoked key: ErrRevoked. A second key of the team
+	// for the same request is ErrRepeated.
 	PutKey(ctx context.Context, k Key) error
+	// StopKey disables a key, or revokes it, whatever its revision, and moves
+	// the revision: an edit in flight finds a conflict.
+	StopKey(ctx context.Context, id string, m ledger.Mark, forGood bool) error
+
+	Key(ctx context.Context, id string) (Key, error)
+	KeyByRequest(ctx context.Context, team, request string) (Key, error)
+	// Keys returns the keys of o whose id follows after, in order, limit at
+	// most, all for zero.
+	Keys(ctx context.Context, o Owner, after string, limit int) ([]Key, error)
+	// DropKeys deletes the keys of an organization that is gone.
+	DropKeys(ctx context.Context, org string) error
+	// Providers and Suspensions return them all, by id.
+	Providers(ctx context.Context) ([]Provider, error)
+	Suspensions(ctx context.Context) ([]Suspension, error)
 	// Unsuspend puts a target back in service.
 	Unsuspend(ctx context.Context, digest string) error
 }

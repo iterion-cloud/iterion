@@ -79,15 +79,16 @@ func (g *Gateway) models(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), g.listWithin)
 	defer cancel()
 	holders := key.Holders()
-	settings, _, err := g.opt.Ledger.Standings(ctx, holders...)
-	if err != nil {
-		g.refuse(w, g.unavailable("read the budgets of a key", err))
+	accounts, prob := g.accounts(ctx, holders)
+	if prob != nil {
+		g.refuse(w, prob)
 		return
 	}
 	// A read goes to its end whatever becomes of its caller: a client that comes
 	// and goes must not cost the database its connections.
 	var all []catalog.Model
-	if err = ctx.Err(); err == nil {
+	err := ctx.Err()
+	if err == nil {
 		all, err = g.opt.Catalog.Models(ctx)
 	}
 	if err != nil {
@@ -100,7 +101,7 @@ func (g *Gateway) models(w http.ResponseWriter, r *http.Request) {
 			g.refuse(w, g.unavailable("list the models", ctx.Err()))
 			return
 		}
-		if !allowed(m.Name, holders, settings) {
+		if !allowed(m.Name, holders, accounts) {
 			continue
 		}
 		t, _, prob := g.serves(ctx, m, key)
@@ -119,11 +120,25 @@ func (g *Gateway) models(w http.ResponseWriter, r *http.Request) {
 	answer(w, map[string]any{"object": "list", "data": list})
 }
 
-// allowed is whether every holder exists and admits the model.
-func allowed(model string, holders []ledger.HolderID, settings map[ledger.HolderID]ledger.Settings) bool {
+// accounts reads the holders of a key, and refuses one whose access is closed:
+// it reads nothing more of the gateway than it could call.
+func (g *Gateway) accounts(ctx context.Context, holders []ledger.HolderID) (map[ledger.HolderID]ledger.Account, *Problem) {
+	accounts, err := g.opt.Ledger.Accounts(ctx, holders...)
+	if err != nil {
+		return nil, g.unavailable("read the budgets of a key", err)
+	}
 	for _, h := range holders {
-		s, ok := settings[h]
-		if !ok || len(s.Models) > 0 && !slices.Contains(s.Models, model) {
+		if accounts[h].Closed() {
+			return nil, accessClosed()
+		}
+	}
+	return accounts, nil
+}
+
+// allowed is whether somebody opened every holder, and each admits the model.
+func allowed(model string, holders []ledger.HolderID, accounts map[ledger.HolderID]ledger.Account) bool {
+	for _, h := range holders {
+		if a := accounts[h]; !a.Opened() || !a.Admits(model) {
 			return false
 		}
 	}
@@ -154,16 +169,17 @@ func (g *Gateway) usage(w http.ResponseWriter, r *http.Request) {
 		g.refuse(w, prob)
 		return
 	}
-	own := slices.DeleteFunc(key.Holders(), func(h ledger.HolderID) bool { return scope(h) != "key" && scope(h) != "member" })
-	settings, standings, err := g.opt.Ledger.Standings(r.Context(), own...)
-	if err != nil {
-		g.refuse(w, g.unavailable("read the budgets of a key", err))
+	accounts, prob := g.accounts(r.Context(), key.Holders())
+	if prob != nil {
+		g.refuse(w, prob)
 		return
 	}
+	own := slices.DeleteFunc(key.Holders(), func(h ledger.HolderID) bool { return scope(h) != "key" && scope(h) != "member" })
 	out := []holderEntry{}
 	for _, h := range own {
-		e := holderEntry{Scope: scope(h), Paused: settings[h].Paused, Windows: []windowEntry{}}
-		for _, s := range standings[h] {
+		_, paused := accounts[h].Stops[ledger.StopPaused]
+		e := holderEntry{Scope: scope(h), Paused: paused, Windows: []windowEntry{}}
+		for _, s := range accounts[h].Windows {
 			we := windowEntry{Period: string(s.Period), Spent: euroString(s.Spent), Held: euroString(s.Held)}
 			if s.Limited {
 				limit, available := euroString(s.Limit), euroString(s.Available())

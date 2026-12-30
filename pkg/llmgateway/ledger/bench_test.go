@@ -52,7 +52,7 @@ func BenchmarkMongoReplicas(b *testing.B) {
 							all = append(all, Key(fmt.Sprint(n)))
 						}
 						for _, h := range all {
-							if err := m.Configure(b.Context(), h, Settings{Limits: map[Period]Micros{Month: 1e15}}); err != nil {
+							if err := m.Configure(b.Context(), h, 0, Settings{Limits: map[Period]Micros{Month: 1e15}}); err != nil {
 								b.Fatal(err)
 							}
 						}

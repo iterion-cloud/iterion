@@ -76,12 +76,20 @@ commercial edition holding back what is needed, and it stays simple to use.
    is outside the role ladder and gives no other right in iterion.
 
    Removing a member, or suspending or deleting a team or an organization, first
-   disables the keys in the gateway's database, then
-   writes the change; if the keys cannot be disabled, the removal fails and says
-   so. A crash between the two writes leaves a member whose keys are disabled:
-   repeating the removal completes it, and nothing re-enables a key without an
-   administrator. A periodic reconciliation covers any path that skips this
-   order.
+   closes their holder in the gateway's database, then writes the change, then
+   closes the holder again. Every call asks its holders, so one write stops all
+   the keys, and a key issued at the same moment with them. If the holder cannot
+   be closed, by a majority even in decision 6's degraded mode, the removal fails
+   and says so. A crash between the writes leaves a member whose access is
+   closed: repeating the removal completes it.
+
+   The second closing answers an administrator who opens the access again while
+   the member leaves. An opening reads the holder, then iterion, then writes at
+   the revision it read: whoever still saw the member there finds a conflict, or
+   is closed after. A member who returns stays closed until an administrator
+   opens the access. A team or an organization that is active again is opened by
+   that act, and one that never had an access gets none from it. A periodic
+   reconciliation closes what any path left open, and opens nothing.
 
 3. **One document per holder carries limits and amounts together.** The holders
    are `global`, an organization, a team, a member within a team, and a key. A
