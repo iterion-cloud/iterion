@@ -48,7 +48,12 @@ func (r ProviderTrust) State() TrustState {
 // Equal compares two projections, the amr sets as sets of sets.
 func (s TrustState) Equal(o TrustState) bool {
 	return s.Standing == o.Standing && s.Binding == o.Binding && s.Epoch == o.Epoch && s.Family == o.Family &&
-		slices.EqualFunc(canonicalAMR(s.RequiredAMR), canonicalAMR(o.RequiredAMR), slices.Equal[[]string])
+		SameRequiredAMR(s.RequiredAMR, o.RequiredAMR)
+}
+
+// SameRequiredAMR compares two required_amr as sets of sets.
+func SameRequiredAMR(a, b [][]string) bool {
+	return slices.EqualFunc(canonicalAMR(a), canonicalAMR(b), slices.Equal[[]string])
 }
 
 // canonicalAMR sorts and deduplicates each alternative set, then the sets.

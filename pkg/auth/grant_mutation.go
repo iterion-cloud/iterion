@@ -19,7 +19,13 @@ type GrantChange struct {
 	InvitationOrgRole                             identity.OrgRole
 	BindingFields                                 []string
 	OrgOnly, PlatformOnly, Accept, Remove, Demote bool
+	// Trust is the trust PUT of the kind provider_trust, and of no other.
+	Trust *TrustPut
 }
+
+// kindProviderTrust is the act of an org's trust PUT, whatever it changes:
+// the act's identity is its request, never the state it finds.
+const kindProviderTrust = "provider_trust"
 
 type grantProofKey struct{}
 
@@ -171,14 +177,25 @@ func (s *Service) grantAuthority(ctx context.Context, actor Identity, change Gra
 	if change.OrgOnly {
 		a.Grant = mfa.ManageOrg
 	}
+	if (change.Kind == kindProviderTrust) != (change.Trust != nil) {
+		return nil, ErrNotDerivable
+	}
 	switch change.Kind {
-	case "create_provider", "update_provider", "delete_provider", "create_domain", "update_domain", "delete_domain":
+	case "create_provider", "update_provider", "delete_provider", "create_domain", "update_domain", "delete_domain", kindProviderTrust:
 		a.Category = mfa.SignInConfig
 		a.Scope = mfa.ScopeForOrg(org)
 		if change.Provider != "" {
 			a.Target = change.Provider
 			if !a.ExcludeProvider(mfa.OrgKey(org, change.Provider)) {
 				return nil, ErrNotDerivable
+			}
+		}
+		if change.Trust != nil {
+			if change.Trust.Key != mfa.OrgKey(org, change.Provider) {
+				return nil, ErrNotDerivable
+			}
+			if err := s.authorizeTrustPut(&a, *change.Trust); err != nil {
+				return nil, err
 			}
 		}
 	case "patch_org":
@@ -259,9 +276,15 @@ func (s *Service) GrantMutation(ctx context.Context, actor Identity, change Gran
 	}
 	inputs := append([]string{change.OrgID, change.TeamID, change.MemberID, change.InvitationID}, change.BindingFields...)
 	targetChanged := false
-	do := func(tx context.Context) error {
+	do := permanentMiss(ErrProviderChanged, func(tx context.Context) error {
 		if targetChanged {
 			return errGrantChanged
+		}
+		if change.Trust != nil {
+			var err error
+			if tx, err = s.fenceActTrust(tx, *change.Trust.fence()); err != nil {
+				return err
+			}
 		}
 		authorized, err := s.grantAuthority(tx, actor, change)
 		if err != nil {
@@ -311,7 +334,7 @@ func (s *Service) GrantMutation(ctx context.Context, actor Identity, change Gran
 			return ErrTokenExpired
 		}
 		return s.touch(tx, actor, identity.CredentialWrite{})
-	}
+	})
 	if change.Remove || change.Demote {
 		r := accessRemoval{actor: actor.UserID, account: account, kind: change.Kind, target: target, inputs: inputs,
 			remove: func(tx context.Context, _ time.Time) error { return do(tx) }}

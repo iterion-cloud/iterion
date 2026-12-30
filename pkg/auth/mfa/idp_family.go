@@ -10,3 +10,10 @@ const (
 	FamilyOkta    Family = "okta"
 	FamilyGeneric Family = "generic"
 )
+
+// KnownFamily reports a family an allow-list describes, or none declared,
+// which the issuer defaults (DefaultFamily).
+func KnownFamily(f Family) bool {
+	_, ok := familyRules[f]
+	return ok || f == ""
+}
