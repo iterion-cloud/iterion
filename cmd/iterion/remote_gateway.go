@@ -17,7 +17,8 @@ import (
 )
 
 // remote gateway — the administration of the LLM gateway (ADR-196): what each
-// budget may still spend, its limits, its pauses and its keys. The instance judges
+// budget may still spend, its limits, its pauses and its keys. Its providers and
+// models are in remote_gateway_catalog.go. The instance judges
 // who may do what; issuing a key and naming an administrator take a session, so
 // they are the studio's.
 
@@ -195,20 +196,22 @@ func decideRemoteGateway(cmd *cobra.Command, c *cli.RemoteClient, p *cli.Printer
 func newRemoteGatewayCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "gateway",
-		Short: "Administer the LLM gateway: budgets, limits, pauses and keys (ADR-196)",
+		Short: "Administer the LLM gateway: budgets, limits, keys, providers and models (ADR-196)",
 		Long: `Administer the LLM gateway of the remote instance: what each budget may still
-spend, its limits, its pauses and its keys.
+spend, its limits, its pauses and its keys, and the providers and models it serves.
 
 Three levels decide, each on what is under it: the platform on its own budget and
 on the organizations', an organization on its teams', a team on its members' and
-its keys'. Amounts are in euros before tax.
+its keys'. The platform alone decides on the providers and the models. Amounts are
+in euros before tax.
 
 Issuing a key, changing its secret and naming an administrator of the gateway take
 a session: a personal access token, the one credential the CLI stores, issues
 nothing that would outlive it. They are the studio's.`,
 	}
 	cmd.AddCommand(newRemoteGatewayShowCmd(), newRemoteGatewayLimitsCmd(), newRemoteGatewayPauseCmd(true), newRemoteGatewayPauseCmd(false),
-		newRemoteGatewayTopUpCmd(), newRemoteGatewayReopenCmd(), newRemoteGatewayMemberKeysCmd(), newRemoteGatewayKeysCmd(), newRemoteGatewayRemoveCmd())
+		newRemoteGatewayTopUpCmd(), newRemoteGatewayReopenCmd(), newRemoteGatewayMemberKeysCmd(), newRemoteGatewayKeysCmd(), newRemoteGatewayRemoveCmd(),
+		newRemoteGatewayCatalogCmd(), newRemoteGatewayRateCmd(), newRemoteGatewayProviderCmd(), newRemoteGatewayModelCmd())
 	return cmd
 }
 
@@ -602,8 +605,8 @@ func newRemoteGatewayRemoveCmd() *cobra.Command {
 		Use:   "remove",
 		Short: "Forget that this instance has an LLM gateway (super-admin)",
 		Long: `Forget that this instance has an LLM gateway, so that members, teams and
-organizations are removed here without asking it. Pause the whole gateway first,
-run this, then take ITERION_LLM_GATEWAY_ADMIN_MONGO_URI away from the servers: a
+organizations are removed here without asking it. Turn its models off, so that
+iterion forgets their prices, and pause the whole gateway first; run this, then take ITERION_LLM_GATEWAY_ADMIN_MONGO_URI away from the servers: a
 server that still has it connects again when it restarts.
 
 --lost is for a gateway whose database is gone: nothing is checked.`,

@@ -275,7 +275,8 @@ func (a *Admin) Reconcile(ctx context.Context, seen Orphans) (Reconciled, error)
 			return done, err
 		}
 	}
-	return done, a.reconcileKeys(ctx, now, seen, &done)
+	// What iterion is told of the models waits for none of the accesses.
+	return done, errors.Join(a.reconcileKeys(ctx, now, seen, &done), a.Declare(ctx))
 }
 
 func (a *Admin) pages(ctx context.Context, prefix string, each func([]ledger.Holder) error) error {

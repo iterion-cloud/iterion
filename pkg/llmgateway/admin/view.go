@@ -230,6 +230,8 @@ type GatewayOrgView struct {
 	Above  GatewayAbove      `json:"above"`
 	Budget GatewayBudgetView `json:"budget"`
 	Teams  []GatewayTeamLine `json:"teams"`
+	// Offered are the names of the models its organization may call.
+	Offered []string `json:"offered_models"`
 }
 
 type GatewayMemberLine struct {
@@ -247,6 +249,8 @@ type GatewayTeamView struct {
 	MemberKeys bool                `json:"member_keys"`
 	Budget     GatewayBudgetView   `json:"budget"`
 	Members    []GatewayMemberLine `json:"members"`
+	// Offered are the names of the models its organization may call.
+	Offered []string `json:"offered_models"`
 }
 
 type GatewayKeysView struct {
@@ -271,6 +275,8 @@ type GatewayMyTeamView struct {
 	// with ?team_id=.
 	Keys []GatewayKeyView `json:"keys"`
 	Next string           `json:"next,omitempty"`
+	// Offered are the names of the models its organization may call.
+	Offered []string `json:"offered_models"`
 }
 
 type GatewayMyView struct {

@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -18,8 +19,8 @@ type Memory struct {
 	// AllowPrivateHTTP is MongoOptions.AllowPrivateHTTP. Set it before use.
 	AllowPrivateHTTP bool
 
-	mu                                   sync.Mutex
-	providers, models, keys, suspensions map[string][]byte
+	mu                                                         sync.Mutex
+	providers, models, keys, suspensions, rate, certifications map[string][]byte
 }
 
 var _ Store = (*Memory)(nil)
@@ -29,6 +30,7 @@ func NewMemory() *Memory {
 	return &Memory{
 		providers: map[string][]byte{}, models: map[string][]byte{},
 		keys: map[string][]byte{}, suspensions: map[string][]byte{},
+		rate: map[string][]byte{}, certifications: map[string][]byte{},
 	}
 }
 
@@ -119,21 +121,24 @@ func (m *Memory) Suspend(_ context.Context, s Suspension) error {
 	if err := checkShape("suspension id", s.ID, digestShape); err != nil {
 		return err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s.Writes = 0
+	if first, err := decode[Suspension](m.suspensions[s.ID]); err == nil {
+		s = first
+	}
+	s.Writes++
 	doc, err := bson.Marshal(s)
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.suspensions[s.ID] == nil {
-		m.suspensions[s.ID] = doc
-	}
+	m.suspensions[s.ID] = doc
 	return nil
 }
 
 func (m *Memory) PutProvider(_ context.Context, p Provider) error {
 	if err := p.validate(m.AllowPrivateHTTP); err != nil {
-		return err
+		return invalidError{err}
 	}
 	rev := p.Rev
 	p.Rev++
@@ -144,7 +149,7 @@ func (m *Memory) PutProvider(_ context.Context, p Provider) error {
 
 func (m *Memory) PutModel(_ context.Context, v Model) error {
 	if err := v.Validate(); err != nil {
-		return err
+		return invalidError{err}
 	}
 	rev := v.Rev
 	v.Rev++
@@ -176,7 +181,7 @@ func (m *Memory) put(in map[string][]byte, id string, rev int64, v any) error {
 
 func (m *Memory) PutKey(_ context.Context, k Key) error {
 	if err := k.Validate(); err != nil {
-		return err
+		return invalidError{err}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -245,9 +250,50 @@ func (m *Memory) Suspensions(context.Context) ([]Suspension, error) {
 	return list(m, m.suspensions, "", 0, func(Suspension) bool { return true })
 }
 
-func (m *Memory) Unsuspend(_ context.Context, digest string) error {
+func (m *Memory) Unsuspend(_ context.Context, s Suspension) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.suspensions, digest)
+	if now, err := decode[Suspension](m.suspensions[s.ID]); err != nil || now.Attempt != s.Attempt || now.Writes != s.Writes {
+		return fmt.Errorf("%w: the suspension of %s", ErrConflict, s.ID)
+	}
+	delete(m.suspensions, s.ID)
 	return nil
+}
+
+func (m *Memory) Rate(context.Context) (Rate, error) {
+	r, err := load[Rate](m, m.rate, rateID)
+	if errors.Is(err, ErrNotFound) {
+		return Rate{}, nil
+	}
+	return r, err
+}
+
+func (m *Memory) PutRate(_ context.Context, r Rate) error {
+	if err := r.Validate(); err != nil {
+		return invalidError{err}
+	}
+	rev := r.Rev
+	r.Rev++
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.put(m.rate, rateID, rev, r)
+}
+
+func (m *Memory) Certifications(context.Context) ([]Certification, error) {
+	return list(m, m.certifications, "", 0, func(Certification) bool { return true })
+}
+
+func (m *Memory) Certification(_ context.Context, model string) (Certification, error) {
+	return load[Certification](m, m.certifications, model)
+}
+
+func (m *Memory) PutCertification(_ context.Context, c Certification) error {
+	if err := c.Validate(); err != nil {
+		return invalidError{err}
+	}
+	rev := c.Rev
+	c.Rev++
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.put(m.certifications, c.Model, rev, c)
 }

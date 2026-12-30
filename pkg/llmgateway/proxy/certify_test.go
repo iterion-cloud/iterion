@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/internal/fakeprovider"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
 	"github.com/iterion-cloud/iterion/pkg/secure/seal"
 )
 
@@ -229,7 +231,7 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 			if c.target != nil {
 				c.target(&target)
 			}
-			got, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target)
+			got, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target, nil)
 			if c.says == "" {
 				if err != nil || !got.Serves(p.BaseURL) {
 					t.Fatalf("not certified: %v", err)
@@ -377,7 +379,7 @@ func TestCertifySendsEveryShape(t *testing.T) {
 	fake := fakeprovider.New(t, fakeprovider.Options{Key: upstreamKey, Window: testWindow, Strict: true, OutputField: "max_tokens", BytesPerToken: 1})
 	fake.Answer(func(fakeprovider.Call) fakeprovider.Reply { return fakeprovider.Text("a") })
 	sealer, p, target := certifiable(t, fake)
-	if _, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target); err != nil {
+	if _, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
@@ -420,7 +422,7 @@ func TestCertifyWaitsForItsTurn(t *testing.T) {
 	})
 	sealer, p, target := certifiable(t, fake)
 	start := time.Now()
-	if _, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target); err != nil {
+	if _, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target, nil); err != nil {
 		t.Errorf("not certified: %v", err)
 	}
 	if waited := time.Since(start); waited < 2*time.Second {
@@ -428,14 +430,129 @@ func TestCertifyWaitsForItsTurn(t *testing.T) {
 	}
 	// A call that is refused and billed is not one to send again.
 	fake.Script(fakeprovider.Reply{Status: 429, Raw: `{"error":{"message":"slow down"},"usage":{"prompt_tokens":9}}`})
-	if _, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target); err == nil || !strings.Contains(err.Error(), "answered 429") {
+	if _, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target, nil); err == nil || !strings.Contains(err.Error(), "answered 429") {
 		t.Errorf("a refusal that is billed: %v", err)
 	}
 	// It gives up on a provider that never has a place.
 	fake.Answer(func(fakeprovider.Call) fakeprovider.Reply { return fakeprovider.TooManyRequests(time.Hour) })
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := Certify(ctx, http.DefaultTransport, sealer, p, target); err == nil {
+	if _, err := Certify(ctx, http.DefaultTransport, sealer, p, target, nil); err == nil {
 		t.Error("certified without an answer")
+	}
+}
+
+// What a certification may cost is known before it starts, and what it does cost
+// while it runs.
+func TestCertifyTellsWhatItCosts(t *testing.T) {
+	fake := fakeprovider.New(t, fakeprovider.Options{Key: upstreamKey, Window: testWindow, Strict: true, OutputField: "max_tokens", BytesPerToken: 1})
+	fake.Answer(func(fakeprovider.Call) fakeprovider.Reply { return fakeprovider.Text("a") })
+	sealer, p, target := certifiable(t, fake)
+	target.Images = catalog.ImagesInWindow
+	target.Efforts = []string{"low", "high"}
+	target.Prices = catalog.Prices{Input: price(1_000_000), Cached: price(1_000_000), Output: price(3_000_000)}
+	calls, most, err := CertifyCost(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	told, spent := 0, ledger.Micros(0)
+	_, err = Certify(t.Context(), http.DefaultTransport, sealer, p, target, func(n int, now ledger.Micros) error {
+		if n != told || now < spent {
+			t.Fatalf("call %d is announced after %d calls, which cost %d, then %d", told+1, n, spent, now)
+		}
+		told, spent = n+1, now
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made := len(fake.Calls()); made != calls || told != calls+1 {
+		t.Errorf("%d calls were made and %d announced, for %d foreseen", made, told, calls)
+	}
+	if spent == 0 || spent > most {
+		t.Errorf("it spent %d, for %d at most", spent, most)
+	}
+
+	// The call past the window counts the whole of it: a larger one costs its
+	// difference more, and nothing else does.
+	wide := target
+	wide.Images, wide.Window = catalog.ImagesRefused, 200_000
+	_, before, err := CertifyCost(wide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wide.Window += 1000
+	if _, after, err := CertifyCost(wide); err != nil || after-before != 1000 {
+		t.Errorf("a window of 1000 tokens more, at a micro-euro each: %d more, %v", after-before, err)
+	}
+	dearer := target
+	dearer.Prices.Output = price(4_000_000)
+	if _, now, err := CertifyCost(dearer); err != nil || now <= most {
+		t.Errorf("a dearer output: %d after %d, %v", now, most, err)
+	}
+	for name, spoil := range map[string]func(*catalog.Target){
+		"a price is unknown":  func(t *catalog.Target) { t.Prices.Output = nil },
+		"cannot be proved":    func(t *catalog.Target) { t.Window = maxProvedWindow + 1 },
+		"window is too small": func(t *catalog.Target) { t.Window, t.MaxOutput = 200, 16 },
+	} {
+		bad := target
+		spoil(&bad)
+		if _, _, err := CertifyCost(bad); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Whoever asked for it can stop it, before the next call.
+func TestCertifyStopsWhenItIsTold(t *testing.T) {
+	enough := errors.New("enough")
+	for _, last := range []int{0, 1, 40, -5, -1} { // from the end when negative
+		fake := fakeprovider.New(t, fakeprovider.Options{Key: upstreamKey, Window: testWindow, Strict: true, OutputField: "max_tokens", BytesPerToken: 1})
+		fake.Answer(func(fakeprovider.Call) fakeprovider.Reply { return fakeprovider.Text("a") })
+		sealer, p, target := certifiable(t, fake)
+		if last < 0 {
+			n, _, err := CertifyCost(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			last += n
+		}
+		got, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target, func(n int, _ ledger.Micros) error {
+			if n == last {
+				return enough
+			}
+			return nil
+		})
+		if !errors.Is(err, enough) || strings.Count(err.Error(), "enough") != 1 || got.Certified != "" {
+			t.Errorf("stopped after %d calls: %v, certified %q", last, err, got.Certified)
+		}
+		if made := len(fake.Calls()); made != last {
+			t.Errorf("%d calls were made, want %d", made, last)
+		}
+	}
+}
+
+// What a call may have cost counts, when nobody says it.
+func TestCertifyCountsWhatItCannotRead(t *testing.T) {
+	for name, reply := range map[string]fakeprovider.Reply{
+		"a failure":            {Status: 500, Raw: `{"error":{"message":"down"}}`},
+		"an answer without it": {Status: 200, Raw: `{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"a"},"finish_reason":"stop"}]}`},
+	} {
+		fake := fakeprovider.New(t, fakeprovider.Options{Key: upstreamKey, Window: testWindow, Strict: true, OutputField: "max_tokens", BytesPerToken: 1})
+		fake.Answer(func(fakeprovider.Call) fakeprovider.Reply { return reply })
+		sealer, p, target := certifiable(t, fake)
+		var spent []ledger.Micros
+		if _, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target, func(_ int, now ledger.Micros) error {
+			spent = append(spent, now)
+			return nil
+		}); err == nil {
+			t.Errorf("%s: certified", name)
+		}
+		for i, now := range spent {
+			if now < ledger.Micros(i) || i > 0 && now <= spent[i-1] {
+				t.Errorf("%s: %v spent, call after call", name, spent)
+				break
+			}
+		}
 	}
 }

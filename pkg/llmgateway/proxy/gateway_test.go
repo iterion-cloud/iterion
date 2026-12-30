@@ -566,7 +566,7 @@ func TestATargetThatCostsMoreThanItsBoundStops(t *testing.T) {
 	if n := len(r.fake.Calls()); n != 1 {
 		t.Errorf("the provider received %d calls, want the first alone", n)
 	}
-	r.must(r.cat.Unsuspend(t.Context(), r.target.Certified))
+	r.unsuspends()
 	r.fake.Script(fakeprovider.Text("back"))
 	if got := r.post(""); got.status != 200 {
 		t.Errorf("back in service: answer %d: %s", got.status, got.body)
@@ -651,7 +651,7 @@ func TestASuspensionComesBeforeTheNextCall(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			r.must(r.g.Wait(ctx))
-			r.must(r.cat.Unsuspend(t.Context(), r.target.Certified))
+			r.unsuspends()
 			r.fake.Script(fakeprovider.Text("back"))
 			if got := r.post(""); got.status != 200 {
 				t.Errorf("back in service: answer %d: %s", got.status, got.body)
@@ -1509,6 +1509,18 @@ func TestACallLeavesOnce(t *testing.T) {
 	for _, h := range r.key.Holders() {
 		if spent, held := r.counts(h); spent < 1000 || held != 0 {
 			t.Errorf("%v: spent %d, held %d; want what was held", h, spent, held)
+		}
+	}
+}
+
+// unsuspends puts the target back in service, as an administrator who saw why.
+func (r *rig) unsuspends() {
+	r.t.Helper()
+	all, err := r.cat.Suspensions(r.t.Context())
+	r.must(err)
+	for _, s := range all {
+		if s.ID == r.target.Certified {
+			r.must(r.cat.Unsuspend(r.t.Context(), s))
 		}
 	}
 }

@@ -12,7 +12,10 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/proxy"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/pricefeed"
+	"github.com/iterion-cloud/iterion/pkg/secure/seal"
 )
 
 var (
@@ -49,10 +52,17 @@ type LinkOptions struct {
 	// process has none.
 	URI, DB string
 	// Zone is the time zone the gateway counts its budgets in.
-	Zone         string
-	Directory    Directory
-	Installation Installation
-	Log          *iterlog.Logger
+	Zone string
+	// Sealer has the gateway's own sealing keys: it opens the providers' keys that
+	// are sealed here.
+	Sealer seal.Sealer
+	// AllowPrivateProviders is the gateway's own setting: a provider at a private
+	// address.
+	AllowPrivateProviders bool
+	Directory             Directory
+	Installation          Installation
+	Feeds                 pricefeed.ConfigStore
+	Log                   *iterlog.Logger
 }
 
 // Link is what iterion's process holds of the gateway. iterion runs without it
@@ -82,6 +92,9 @@ func NewLink(o LinkOptions) (*Link, error) {
 	if o.Zone == "" {
 		return nil, errors.New("ITERION_LLM_GATEWAY_ADMIN_TIMEZONE is required, the one of the gateway, for example Europe/Paris")
 	}
+	if o.Sealer == nil {
+		return nil, errors.New("ITERION_LLM_GATEWAY_ADMIN_SECRETS_KEY is required, the gateway's own sealing key")
+	}
 	zone, err := time.LoadLocation(o.Zone)
 	if err != nil {
 		return nil, fmt.Errorf("ITERION_LLM_GATEWAY_ADMIN_TIMEZONE: %w", err)
@@ -91,13 +104,15 @@ func NewLink(o LinkOptions) (*Link, error) {
 		return nil, errors.New("ITERION_LLM_GATEWAY_ADMIN_MONGO_URI is not an address the MongoDB driver can read")
 	}
 	l.open = func(ctx context.Context) (*Admin, func(context.Context), error) {
-		a, store, err := open(ctx, client.Database(o.DB), zone, o.Log)
+		a, store, err := open(ctx, client.Database(o.DB), zone, o.AllowPrivateProviders, o.Log)
 		if err != nil {
 			return nil, nil, err
 		}
-		a.Directory, a.Installation = o.Directory, o.Installation
+		a.Directory, a.Installation, a.Feeds, a.Log = o.Directory, o.Installation, o.Feeds, o.Log
+		a.Sealer, a.Transport = o.Sealer, proxy.Transport(o.AllowPrivateProviders)
 		return a, func(ctx context.Context) {
 			store.Run(ctx)
+			a.trials.Wait() // each writes how it ended
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			_ = client.Disconnect(ctx)
@@ -108,7 +123,7 @@ func NewLink(o LinkOptions) (*Link, error) {
 
 // open opens the gateway's database for the administration. It lets no call
 // through and never sweeps: the gateway does both.
-func open(ctx context.Context, db *mongo.Database, zone *time.Location, log *iterlog.Logger) (*Admin, *ledger.Mongo, error) {
+func open(ctx context.Context, db *mongo.Database, zone *time.Location, private bool, log *iterlog.Logger) (*Admin, *ledger.Mongo, error) {
 	// Strict: what an administrator decides needs a majority anyway.
 	store, err := ledger.NewMongo(ctx, db, ledger.MongoOptions{Strict: true, Log: log})
 	if err != nil {
@@ -121,7 +136,7 @@ func open(ctx context.Context, db *mongo.Database, zone *time.Location, log *ite
 	if err != nil {
 		return nil, nil, err
 	}
-	cat, err := catalog.NewMongo(ctx, db, catalog.MongoOptions{})
+	cat, err := catalog.NewMongo(ctx, db, catalog.MongoOptions{AllowPrivateHTTP: private})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -159,8 +174,8 @@ func (l *Link) Run(ctx context.Context) {
 	}
 }
 
-func (l *Link) connect(ctx context.Context) (func(context.Context), error) {
-	ctx, cancel := context.WithTimeout(ctx, openWithin)
+func (l *Link) connect(life context.Context) (func(context.Context), error) {
+	ctx, cancel := context.WithTimeout(life, openWithin)
 	defer cancel()
 	a, keep, err := l.open(ctx)
 	if err != nil {
@@ -170,6 +185,7 @@ func (l *Link) connect(ctx context.Context) (func(context.Context), error) {
 	if err := l.installation.Install(ctx); err != nil {
 		return nil, fmt.Errorf("record it in iterion: %w", err)
 	}
+	a.life = life
 	l.admin = a
 	close(l.ready)
 	return keep, nil

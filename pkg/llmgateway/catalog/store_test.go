@@ -33,6 +33,8 @@ func runSuite(t *testing.T, open func(t *testing.T, privateHTTP bool) Store) {
 	t.Run("ModelsByName", func(t *testing.T) { testModels(t, open(t, false)) })
 	t.Run("ASecretHasOneKey", func(t *testing.T) { testSecrets(t, open(t, false)) })
 	t.Run("ConcurrentKeysNeverShareASecret", func(t *testing.T) { testSecretRace(t, open(t, false)) })
+	t.Run("TheRateIsOne", func(t *testing.T) { testRate(t, open(t, false)) })
+	t.Run("ACertificationIsTheLastOfItsModel", func(t *testing.T) { testCertifications(t, open(t, false)) })
 	t.Run("ASuspensionKeepsTheFirst", func(t *testing.T) { testSuspend(t, open(t, false)) })
 }
 
@@ -162,7 +164,7 @@ func testPutValidates(t *testing.T, strict, private Store) {
 
 func testModels(t *testing.T, s Store) {
 	ctx := t.Context()
-	for _, name := range []string{"b", "a/z", "B", "a"} {
+	for _, name := range []string{"b", "a/z", "0", "a"} {
 		m := aModel()
 		m.Name = name
 		must(t, s.PutModel(ctx, m))
@@ -173,7 +175,7 @@ func testModels(t *testing.T, s Store) {
 	for _, m := range models {
 		names = append(names, m.Name)
 	}
-	if fmt.Sprint(names) != "[B a a/z b]" {
+	if fmt.Sprint(names) != "[0 a a/z b]" {
 		t.Errorf("%v", names)
 	}
 }
@@ -230,12 +232,22 @@ func testSuspend(t *testing.T, s Store) {
 		t.Fatalf("suspended: %v %v", on, err)
 	}
 	all, err := s.Suspensions(ctx)
+	first.Writes = 2
 	wantRead(t, all, err, []Suspension{first})
 	if on, err := s.Suspended(ctx, digest("other")); err != nil || on {
 		t.Fatalf("another target: %v %v", on, err)
 	}
-	must(t, s.Unsuspend(ctx, id))
-	must(t, s.Unsuspend(ctx, id))
+	// Who saw the first call only does not lift what the second put, nor who saw
+	// another suspension.
+	for _, seen := range []Suspension{{ID: id, Attempt: "a1", Writes: 1}, {ID: id, Attempt: "a2", Writes: 2}, {ID: id}} {
+		if err := s.Unsuspend(ctx, seen); !errors.Is(err, ErrConflict) {
+			t.Errorf("lifted for %+v: %v", seen, err)
+		}
+	}
+	must(t, s.Unsuspend(ctx, first))
+	if err := s.Unsuspend(ctx, first); !errors.Is(err, ErrConflict) {
+		t.Errorf("lifted twice: %v", err)
+	}
 	if on, err := s.Suspended(ctx, id); err != nil || on {
 		t.Fatalf("back in service: %v %v", on, err)
 	}
@@ -398,5 +410,89 @@ func testKeys(t *testing.T, s Store) {
 	must(t, s.DropKeys(ctx, "o1"))
 	if got := list(Owner{}, "", 0); got != "[k5]" {
 		t.Errorf("after o1 is gone: %s", got)
+	}
+}
+
+func testRate(t *testing.T, s Store) {
+	ctx := t.Context()
+	none, err := s.Rate(ctx)
+	wantRead(t, none, err, Rate{})
+	r := Rate{USD: 1_170_000, At: now, By: "root"}
+	must(t, s.PutRate(ctx, r))
+	if err := s.PutRate(ctx, r); !errors.Is(err, ErrConflict) {
+		t.Errorf("a second first rate: %v", err)
+	}
+	got, err := s.Rate(ctx)
+	r.Rev = 1
+	wantRead(t, got, err, r)
+	r.USD = MaxRate
+	must(t, s.PutRate(ctx, r))
+	if err := s.PutRate(ctx, r); !errors.Is(err, ErrConflict) {
+		t.Errorf("an edit of the former rate: %v", err)
+	}
+	for _, bad := range []Rate{{Rev: 2, USD: MinRate - 1, At: now}, {Rev: 2, USD: MaxRate + 1, At: now}, {Rev: 2, USD: MinRate}} {
+		if err := s.PutRate(ctx, bad); err == nil || errors.Is(err, ErrConflict) {
+			t.Errorf("%+v: %v", bad, err)
+		}
+	}
+	got, err = s.Rate(ctx)
+	r.Rev = 2
+	wantRead(t, got, err, r)
+}
+
+func testCertifications(t *testing.T, s Store) {
+	ctx := t.Context()
+	if _, err := s.Certification(ctx, "m"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a model nobody certified: %v", err)
+	}
+	c := Certification{
+		Model: "m", Token: "one", Digest: digest("t"), State: CertificationRuns, Lease: now.Add(time.Minute),
+		Done: 3, Calls: 500, Spent: 7, Most: 90, Started: now, By: "root",
+	}
+	other := c
+	other.Model = "a"
+	must(t, s.PutCertification(ctx, c))
+	must(t, s.PutCertification(ctx, other))
+	if err := s.PutCertification(ctx, c); !errors.Is(err, ErrConflict) {
+		t.Errorf("two begin at once: %v", err)
+	}
+	c.Rev, other.Rev = 1, 1
+	got, err := s.Certification(ctx, "m")
+	wantRead(t, got, err, c)
+	all, err := s.Certifications(ctx)
+	wantRead(t, all, err, []Certification{other, c})
+
+	c.State, c.Why, c.Ended = CertificationFailed, "it answered 500", now.Add(time.Second)
+	must(t, s.PutCertification(ctx, c))
+	c.Rev = 2
+	got, err = s.Certification(ctx, "m")
+	wantRead(t, got, err, c)
+
+	for name, spoil := range map[string]func(*Certification){
+		"model": func(c *Certification) { c.Model = "M" }, "digest": func(c *Certification) { c.Digest = "x" }, "state": func(c *Certification) { c.State = "" },
+		"token": func(c *Certification) { c.Token = "" }, "lease": func(c *Certification) { c.Lease = time.Time{} }, "start": func(c *Certification) { c.Started = time.Time{} },
+	} {
+		bad := c
+		spoil(&bad)
+		if err := s.PutCertification(ctx, bad); err == nil || errors.Is(err, ErrConflict) {
+			t.Errorf("without its %s: %v", name, err)
+		}
+	}
+}
+
+func TestACertificationWhoseLeaseIsOverWasInterrupted(t *testing.T) {
+	runs := Certification{State: CertificationRuns, Lease: now}
+	ended := Certification{State: CertificationPassed, Lease: now}
+	for _, c := range []struct {
+		c    Certification
+		at   time.Time
+		want string
+	}{
+		{runs, now.Add(-1), CertificationRuns}, {runs, now, CertificationInterrupted},
+		{ended, now.Add(-1), CertificationPassed}, {ended, now, CertificationPassed},
+	} {
+		if got := c.c.StateAt(c.at); got != c.want {
+			t.Errorf("%s at %s: %s, want %s", c.c.State, c.at, got, c.want)
+		}
 	}
 }

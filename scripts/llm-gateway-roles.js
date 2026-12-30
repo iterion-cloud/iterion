@@ -37,6 +37,8 @@ const roles = {
     on("gateway_models", "find", "insert", "update"),
     on("gateway_keys", "find", "insert", "update", "remove", "createIndex"),
     on("gateway_suspensions", "find", "remove"),
+    on("gateway_certifications", "find", "insert", "update"),
+    on("gateway_rate", "find", "insert", "update"),
   ],
 };
 

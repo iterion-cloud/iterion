@@ -21,6 +21,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 )
 
 func database(t *testing.T, uri, prefix string) *mongo.Database {
@@ -72,7 +73,7 @@ func TestMongoAMemberWhoLeavesLosesTheirKey(t *testing.T) {
 	svc, err := auth.NewService(auth.Config{Store: users, Sessions: auth.NewMemorySessionStore(), Signer: signer, SignupMode: auth.SignupInviteOnly})
 	must(err)
 	mark := platformcfg.LLMGatewayMark{Store: platformcfg.NewMongoLLMGateway(iterion)}
-	l, err := NewLink(LinkOptions{URI: uri, DB: gateway.Name(), Zone: "Europe/Paris", Directory: Identities{Store: users}, Installation: mark, Log: iterlog.Nop()})
+	l, err := NewLink(LinkOptions{URI: uri, DB: gateway.Name(), Zone: "Europe/Paris", Sealer: aSealer(t), Directory: Identities{Store: users}, Installation: mark, Feeds: pricefeed.NewMongoConfigStore(iterion), Log: iterlog.Nop()})
 	must(err)
 	run, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})

@@ -22,6 +22,8 @@ var (
 	ErrSecretTaken = errors.New("catalog: another key has this secret")
 	// ErrRepeated refuses a second key for one request.
 	ErrRepeated = errors.New("catalog: this request created a key already")
+	// ErrInvalid means a Put refused what it was given, which says why.
+	ErrInvalid = errors.New("catalog: not a valid entry")
 	// ErrRevoked refuses an edit of a revoked key.
 	ErrRevoked = errors.New("catalog: the key is revoked")
 )
@@ -186,6 +188,60 @@ type Suspension struct {
 	Model   string    `bson:"model"`
 	Attempt string    `bson:"attempt"`
 	At      time.Time `bson:"at"`
+	// Writes counts how often it was recorded: another overrun raises it, and so
+	// does a repetition. Suspend ignores the one it is given.
+	Writes int64 `bson:"writes"`
+}
+
+// Rate is how many dollars one euro buys. The gateway counts in euros and never
+// reads it: the prices iterion is told of are in dollars (ADR-196, decision 11).
+type Rate struct {
+	Rev int64 `bson:"rev"`
+	// USD is in millionths of a dollar. Zero is a rate nobody wrote.
+	USD ledger.Micros `bson:"usd"`
+	At  time.Time     `bson:"at"`
+	By  string        `bson:"by,omitempty"`
+}
+
+// The states of a certification. One that runs past its lease was interrupted,
+// and nothing starts it again.
+const (
+	CertificationRuns        = "running"
+	CertificationPassed      = "passed"
+	CertificationFailed      = "failed"
+	CertificationInterrupted = "interrupted"
+)
+
+// Certification is the last one of a model: who asked for it, how far it is and
+// how it ended. What it proved is Target.Certified, not this.
+type Certification struct {
+	Model string `bson:"_id"`
+	Rev   int64  `bson:"rev"`
+	// Token names this run: a process that finds another one lost its lease.
+	Token string `bson:"token"`
+	// Digest is the target it runs on.
+	Digest string `bson:"digest"`
+	State  string `bson:"state"`
+	// Lease is until when a run holds, unless it says so again.
+	Lease time.Time `bson:"lease"`
+	// Done of Calls were made, and cost Spent. Most is what they may cost.
+	Done  int           `bson:"done"`
+	Calls int           `bson:"calls"`
+	Spent ledger.Micros `bson:"spent"`
+	Most  ledger.Micros `bson:"most"`
+	// Why it failed.
+	Why     string    `bson:"why,omitempty"`
+	Started time.Time `bson:"started"`
+	Ended   time.Time `bson:"ended,omitempty"`
+	By      string    `bson:"by,omitempty"`
+}
+
+// StateAt is the state of c at now.
+func (c Certification) StateAt(now time.Time) string {
+	if c.State == CertificationRuns && !now.Before(c.Lease) {
+		return CertificationInterrupted
+	}
+	return c.State
 }
 
 // Reader is what the gateway needs of the catalog. Every method reads the
@@ -231,6 +287,15 @@ type Store interface {
 	// Providers and Suspensions return them all, by id.
 	Providers(ctx context.Context) ([]Provider, error)
 	Suspensions(ctx context.Context) ([]Suspension, error)
-	// Unsuspend puts a target back in service.
-	Unsuspend(ctx context.Context, digest string) error
+	// Unsuspend puts a target back in service if its suspension is still s, as it was
+	// read. An overrun recorded since makes it ErrConflict.
+	Unsuspend(ctx context.Context, s Suspension) error
+
+	// Rate returns the exchange rate, the zero one if nobody wrote it.
+	Rate(ctx context.Context) (Rate, error)
+	PutRate(ctx context.Context, r Rate) error
+	// Certifications returns the last one of each model, by name.
+	Certifications(ctx context.Context) ([]Certification, error)
+	Certification(ctx context.Context, model string) (Certification, error)
+	PutCertification(ctx context.Context, c Certification) error
 }
