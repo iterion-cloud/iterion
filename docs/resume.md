@@ -614,12 +614,11 @@ An answer decides one visit of its gate. The next element of a `foreach`, or a
 cycle no loop's body covers, brings the run back to the same gate, and a stop
 that lands before that visit has asked leaves the question to ask: the answer
 the previous visit got is not taken for it. A gate inside a fan-out branch keeps
-the answer its resume claimed when a cancel, a drain or a deadline ends that
-resume. A failure before the gate has finished (its artifact refused, no edge
-for the answer, the budget spent on the gate itself) asks again; a failure past
-the gate does not. A `review` gate does
-not: a decision whose resume is stopped before the gate has finished is asked
-for again.
+the answer its resume claimed when a cancel, a drain, a deadline or a spent
+budget ends that resume. A failure before the gate has finished (its artifact
+refused, no edge for the answer) asks again; a failure past the gate does not.
+A `review` gate keeps nothing: a decision whose resume is stopped before the
+gate has finished is asked for again.
 
 ### The checkpoint restores outputs, not files
 

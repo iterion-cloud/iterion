@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -361,6 +362,252 @@ func TestABranchsPauseThatLandedOutlastsItsStop(t *testing.T) {
 	}
 }
 
+// gateUnasked fails, once and with an ordinary store error, a write that puts a
+// gate's question on record: the interaction, or the pause.
+type gateUnasked struct {
+	store.RunStore
+	interaction bool
+	once        atomic.Bool
+}
+
+func (s *gateUnasked) Unwrap() store.RunStore { return s.RunStore }
+
+func (s *gateUnasked) WriteInteraction(ctx context.Context, in *store.Interaction) error {
+	if s.interaction && !s.once.Swap(true) {
+		return errors.New("store: connection reset")
+	}
+	return s.RunStore.WriteInteraction(ctx, in)
+}
+
+func (s *gateUnasked) PauseRun(ctx context.Context, id string, cp *store.Checkpoint) error {
+	if !s.interaction && !s.once.Swap(true) {
+		return errors.New("store: connection reset")
+	}
+	return s.RunStore.PauseRun(ctx, id, cp)
+}
+
+const eachGateBot = `prompt p:
+  Approve?
+schema plan:
+  items: string[]
+schema decision:
+  approve: bool
+agent plan:
+  model: "m"
+  output: plan
+router fan:
+  mode: fan_out_each
+  over: "{{outputs.plan.items}}"
+human h:
+  interaction: human
+  output: decision
+  instructions: p
+agent collect:
+  model: "m"
+  await: wait_all
+workflow w:
+  entry: plan
+  worktree: none
+  sandbox: none
+  plan -> fan
+  fan -> h
+  h -> collect
+  collect -> done
+`
+
+// TestNoJoinSkipsAGateThatCouldNotAsk: the store refuses the write that puts a
+// branch's gate on record. Whatever the join tolerates, the run is recorded
+// stopped before the node after it, its resume asks the question, and no node
+// that finished runs again.
+func TestNoJoinSkipsAGateThatCouldNotAsk(t *testing.T) {
+	bg := context.Background()
+	llmBot := strings.Replace(siblingGateBot, "mode: fan_out_all", "mode: llm\n  model: \"m\"\n  multi: true", 1)
+	for name, bot := range map[string]string{"all": siblingGateBot, "each": eachGateBot, "llm": llmBot} {
+		for _, await := range []string{"wait_all", "best_effort"} {
+			for i := range 4 {
+				granted, interaction := i%2 == 1, i > 1
+				t.Run(fmt.Sprintf("%s/%s/granted=%t/interaction=%t", name, await, granted, interaction), func(t *testing.T) {
+					t.Parallel()
+					wf, s, runs := enginefixture.CompileBotText(t, strings.Replace(bot, "wait_all", await, 1)), tmpStore(t), &nodeRuns{}
+					x := grantedOver(countedStub(runs, map[string]map[string]any{"plan": {"items": []any{"a"}}, "fan": {"selected_routes": []any{"first", "before"}}},
+						"plan", "fan", "first", "second", "before", "collect"), granted)
+					err := New(wf, &gateUnasked{RunStore: s, interaction: interaction}, x).Run(bg, "run", nil)
+					if r := loadObserved(t, s, "run"); runs.of("collect") != 0 {
+						t.Fatalf("GATE_SKIPPED: collect ran, h was never answered (err=%v status=%s)", err, r.Status)
+					} else if err == nil || r.Status != store.RunStatusFailedResumable {
+						t.Fatalf("PAUSE_UNRECORDED: err=%v status=%s", err, r.Status)
+					}
+					if err := New(wf, s, x).Resume(bg, "run", nil); !errors.Is(err, ErrRunPaused) {
+						t.Fatalf("NOT_ASKED: %v", err)
+					}
+					err = New(wf, s, x).Resume(bg, "run", map[string]any{"approve": true})
+					if r := loadObserved(t, s, "run"); err != nil || r.Status != store.RunStatusFinished || runs.of("collect") != 1 || runs.of("before") > 1 {
+						t.Fatalf("NOT_ENDED: err=%v status=%s collect=%d before=%d", err, r.Status, runs.of("collect"), runs.of("before"))
+					}
+				})
+			}
+		}
+	}
+}
+
+// artifactRefused fails the run's first artifact write with an ordinary store
+// error.
+type artifactRefused struct {
+	store.RunStore
+	once atomic.Bool
+}
+
+func (s *artifactRefused) Unwrap() store.RunStore { return s.RunStore }
+
+func (s *artifactRefused) WriteArtifact(ctx context.Context, a *store.Artifact) error {
+	if !s.once.Swap(true) {
+		return errors.New("store: connection reset")
+	}
+	return s.RunStore.WriteArtifact(ctx, a)
+}
+
+// TestNoJoinGoesOnPastAnUnpassedGate: a branch stops at its gate because the
+// budget is spent at its door, or because the answer's artifact is refused. A
+// join that tolerates failed branches waits for this one, once announced, and
+// the resume comes back to the gate.
+func TestNoJoinGoesOnPastAnUnpassedGate(t *testing.T) {
+	bg := context.Background()
+	bot := strings.Replace(strings.Replace(siblingGateBot, "wait_all", "best_effort", 1), "  instructions: p\n", "  instructions: p\n  publish: verdict\n", 1)
+	approve := map[string]any{"approve": true}
+	for _, granted := range []bool{false, true} {
+		for _, spent := range []bool{false, true} {
+			if spent && granted {
+				continue // a granted run books what its accounting says, not an output's _tokens
+			}
+			t.Run(fmt.Sprintf("granted=%t/spent=%t", granted, spent), func(t *testing.T) {
+				t.Parallel()
+				wf, s, runs := enginefixture.CompileBotText(t, bot), tmpStore(t), &nodeRuns{}
+				before := map[string]any{}
+				if spent {
+					// The resume comes back to the gate, not to the node before it.
+					before["_tokens"], wf.Budget = 950, &ir.Budget{MaxTokens: 1000}
+				}
+				x := grantedOver(countedStub(runs, map[string]map[string]any{"before": before}, "first", "second", "before", "collect"), granted)
+				err := New(wf, s, x).Run(bg, "run", nil)
+				want := store.FailureBudgetExceeded
+				if !spent {
+					if !errors.Is(err, ErrRunPaused) {
+						t.Fatal(err)
+					}
+					want = store.FailureNetworkTransient
+					err = New(wf, &artifactRefused{RunStore: s}, x).Resume(bg, "run", approve)
+				}
+				r := loadObserved(t, s, "run")
+				if runs.of("collect") != 0 {
+					t.Fatalf("GATE_SKIPPED: collect ran (err=%v status=%s)", err, r.Status)
+				}
+				if failed := countNodeEvents(t, s, "run", "fan", store.EventRunFailed); err == nil || r.Status != store.RunStatusFailedResumable || r.FailureCode != want || failed != 1 {
+					t.Fatalf("STOP_UNRECORDED: err=%v status=%s code=%s run_failed=%d; want one %s", err, r.Status, r.FailureCode, failed, want)
+				}
+				wf.Budget = nil
+				if err := New(wf, s, x).Resume(bg, "run", nil); !errors.Is(err, ErrRunPaused) {
+					t.Fatalf("NOT_ASKED: %v", err)
+				}
+				err = New(wf, s, x).Resume(bg, "run", approve)
+				if r := loadObserved(t, s, "run"); err != nil || r.Status != store.RunStatusFinished || runs.of("collect") != 1 || runs.of("before") != 1 {
+					t.Fatalf("NOT_ENDED: err=%v status=%s collect=%d before=%d", err, r.Status, runs.of("collect"), runs.of("before"))
+				}
+			})
+		}
+	}
+}
+
+const passedGateBot = `prompt p:
+  Approve?
+schema decision:
+  approve: bool
+router fan:
+  mode: fan_out_all
+human h:
+  interaction: human
+  output: decision
+  instructions: p
+agent then:
+  model: "m"
+  readonly: true
+agent no:
+  model: "m"
+  readonly: true
+agent first:
+  model: "m"
+  readonly: true
+human collect:
+  interaction: human
+  output: decision
+  instructions: p
+  await: best_effort
+workflow w:
+  entry: fan
+  worktree: none
+  sandbox: none
+  fan -> h
+  fan -> first
+  h -> then when "outputs.h.approve == true"
+  h -> no
+  then -> collect
+  no -> collect
+  first -> collect
+  collect -> done
+`
+
+// TestAJoinToleratesAFailurePastTheGate: the branch passed its gate, and the
+// answer has no edge to go on by: a best_effort join goes on without it, as
+// without any failed branch. The join is a gate itself, and asks.
+func TestAJoinToleratesAFailurePastTheGate(t *testing.T) {
+	bg := context.Background()
+	wf, s, runs := enginefixture.CompileBotText(t, passedGateBot), tmpStore(t), &nodeRuns{}
+	wf.Edges = slices.DeleteFunc(wf.Edges, func(e *ir.Edge) bool { return e.To == "no" })
+	x := countedStub(runs, nil, "then", "no")
+	x.on("first", func(map[string]any) (map[string]any, error) {
+		if runs.add("first"); runs.of("first") == 1 {
+			return nil, errors.New("not yet") // the resume brings this branch to the join
+		}
+		return map[string]any{}, nil
+	})
+	if err := New(wf, s, x).Run(bg, "run", nil); !errors.Is(err, ErrRunPaused) {
+		t.Fatal(err)
+	}
+	err := New(wf, s, x).Resume(bg, "run", map[string]any{"approve": false})
+	if r := loadObserved(t, s, "run"); !errors.Is(err, ErrRunPaused) || r.Checkpoint.NodeID != "collect" || runs.of("then") != 0 {
+		t.Fatalf("JOIN_REFUSED: err=%v status=%s at %s then=%d; want the join's own question", err, r.Status, r.Checkpoint.NodeID, runs.of("then"))
+	}
+	err = New(wf, s, x).Resume(bg, "run", map[string]any{"approve": true})
+	if r := loadObserved(t, s, "run"); err != nil || r.Status != store.RunStatusFinished {
+		t.Fatalf("NOT_ENDED: err=%v status=%s", err, r.Status)
+	}
+}
+
+// TestAGateThatAskedOutranksOneThatCouldNot: one branch's gate cannot ask, and
+// the other's pauses the run. The run is paused, and its resume comes back to
+// the gate that could not ask.
+func TestAGateThatAskedOutranksOneThatCouldNot(t *testing.T) {
+	bg := context.Background()
+	for _, granted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("granted=%t", granted), func(t *testing.T) {
+			t.Parallel()
+			wf, s, runs := enginefixture.CompileBotText(t, strings.Replace(twoGatesAtOnceBot, "wait_all", "best_effort", 1)), tmpStore(t), &nodeRuns{}
+			x := grantedOver(countedStub(runs, nil, "a", "b", "collect"), granted)
+			err := New(wf, &gateUnasked{RunStore: s}, x).Run(bg, "run", nil)
+			if r := loadObserved(t, s, "run"); !errors.Is(err, ErrRunPaused) || r.Status != store.RunStatusPausedWaitingHuman {
+				t.Fatalf("PAUSE_LOST: err=%v status=%s", err, r.Status)
+			}
+			approve := map[string]any{"approve": true}
+			if err := New(wf, s, x).Resume(bg, "run", approve); !errors.Is(err, ErrRunPaused) || runs.of("collect") != 0 {
+				t.Fatalf("GATE_SKIPPED: err=%v collect=%d; want the other gate's question", err, runs.of("collect"))
+			}
+			err = New(wf, s, x).Resume(bg, "run", approve)
+			if r := loadObserved(t, s, "run"); err != nil || r.Status != store.RunStatusFinished || runs.of("collect") != 1 || runs.of("a") != 1 || runs.of("b") != 1 {
+				t.Fatalf("NOT_ENDED: err=%v status=%s a=%d b=%d collect=%d", err, r.Status, runs.of("a"), runs.of("b"), runs.of("collect"))
+			}
+		})
+	}
+}
+
 // reservesEffects is a granted executor whose agents reserve a model effect
 // before they run, as claw's do.
 type reservesEffects struct{ preparedAccountingExecutor }
@@ -482,40 +729,5 @@ func TestASlowStoreUnderAPauseIsWaitedFor(t *testing.T) {
 				t.Fatalf("WRITE_CUT: err=%v status=%s first=%d second=%d", err, r.Status, runs.of("first"), runs.of("second"))
 			}
 		})
-	}
-}
-
-// pauseRefused fails the run's first pause with an ordinary store error.
-type pauseRefused struct {
-	store.RunStore
-	once atomic.Bool
-}
-
-func (s *pauseRefused) Unwrap() store.RunStore { return s.RunStore }
-
-func (s *pauseRefused) PauseRun(ctx context.Context, id string, cp *store.Checkpoint) error {
-	if !s.once.Swap(true) {
-		return errors.New("store: connection reset")
-	}
-	return s.RunStore.PauseRun(ctx, id, cp)
-}
-
-// TestAGrantedPauseTheStoreRefusedSkipsNoGate: under a grant, the write that
-// pauses the run for a branch's gate meets an ordinary store error. A join that
-// tolerates failed branches does not go on past the gate, and the resume asks.
-func TestAGrantedPauseTheStoreRefusedSkipsNoGate(t *testing.T) {
-	bg := context.Background()
-	wf, s, runs := enginefixture.CompileBotText(t, strings.Replace(siblingGateBot, "wait_all", "best_effort", 1)), tmpStore(t), &nodeRuns{}
-	x := grantedOver(countedStub(runs, nil, "first", "second", "before", "collect"), true)
-	err := New(wf, &pauseRefused{RunStore: s}, x).Run(bg, "run", nil)
-	if r := loadObserved(t, s, "run"); err == nil || r.Status != store.RunStatusRunning || runs.of("collect") != 0 {
-		t.Fatalf("GATE_SKIPPED: err=%v status=%s collect=%d", err, r.Status, runs.of("collect"))
-	}
-	// The run is left to the orphan sweep, which makes it resumable.
-	if _, err := s.UpdateRunOutcome(bg, "run", store.RunStatusFailedResumable, "orphaned", store.RunOutcomeMeta{Code: store.FailureProcessOrphaned}, []store.RunStatus{store.RunStatusRunning}); err != nil {
-		t.Fatal(err)
-	}
-	if err := New(wf, s, x).Resume(bg, "run", nil); !errors.Is(err, ErrRunPaused) {
-		t.Fatalf("NOT_ASKED: %v", err)
 	}
 }
