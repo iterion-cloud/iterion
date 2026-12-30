@@ -359,13 +359,38 @@ func (e *Engine) runSubbotNode(ctx context.Context, rs *runState, nodeID string,
 			Code:    nodeFailureCode(err),
 			Message: fmt.Sprintf("subbot %q (source %q): %v", nodeID, sn.Source, err),
 			NodeID:  nodeID,
-			Cause:   err,
+			Cause:   &childEnd{err},
 		}
 	}
 	if output == nil {
 		output = map[string]any{}
 	}
 	return output, nil
+}
+
+// childEnd is the end of a subbot's child inside the error of its node: the
+// sentinels under it speak of the child, not of this run.
+type childEnd struct{ error }
+
+func (c *childEnd) Unwrap() error { return c.error }
+
+// ofThisRun reports whether err carries end, and not by a subbot's child: that
+// one speaks of the child's own end, and the branch that waited on it failed by
+// itself.
+func ofThisRun(err, end error) bool {
+	var child *childEnd
+	return errors.Is(err, end) && !errors.As(err, &child)
+}
+
+// spentBudget reports whether this run's budget ended a branch: no raise of this
+// run's cap answers a cap a child reached.
+func spentBudget(err error) bool { return ofThisRun(err, ErrBudgetExceeded) }
+
+// childReachedItsCap reports whether a subbot's child ended on its own budget.
+// The code says so where an end read from the child's record has no sentinel.
+func childReachedItsCap(err error) bool {
+	var child *childEnd
+	return errors.As(err, &child) && nodeFailureCode(child) == ErrCodeBudgetExceeded
 }
 
 // childStopped reports a child run's error that says the child was stopped
@@ -404,6 +429,14 @@ func (e *Engine) subbotReattachKey(nodeID string, loopCounters map[string]int, b
 		key += "#" + branchID
 	}
 	return subbotKeySanitizer.Replace(key)
+}
+
+// subbotKeyOwner returns the subbot node and the fan-out branch a re-attach key
+// names, both as the key spells them (subbotKeySanitizer).
+func subbotKeyOwner(key string) (nodeID, branchID string) {
+	nodeID, branchID, _ = strings.Cut(key, "#")
+	nodeID, _, _ = strings.Cut(nodeID, "@")
+	return nodeID, branchID
 }
 
 // subbotKeySanitizer strips the two characters Mongo forbids in a field name

@@ -205,6 +205,10 @@ type parallelExecutionState struct {
 	// before incomplete siblings resume. Completed dependencies may pass it.
 	resumeBarrier chan struct{}
 	resumePending string
+	// stands is the node each branch launched in this process stands at. Its
+	// cursor may be behind: a linear edge writes none. "" is past a node no edge
+	// left.
+	stands map[string]string
 }
 
 // errFanOutCancelledBranches is the cause the engine cancels a fan-out's
@@ -525,24 +529,59 @@ func (p *parallelExecutionState) branchBase(fallback *runState) *runState {
 	return fallback
 }
 
-func (p *parallelExecutionState) waitResumeTurn(ctx context.Context, branchID string) error {
-	if p == nil {
+// takeTurn holds the branch until it may run: once the answered sibling is past
+// its gate, and a slot is free. A branch its cursor completed runs nothing: it
+// waits for neither, and no cancellation keeps its outputs from the join.
+func (p *parallelExecutionState) takeTurn(ctx context.Context, branchID string, slot *branchSlot) error {
+	if p.completed(branchID) {
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	p.mu.Lock()
 	barrier := p.resumeBarrier
 	pending := p.resumePending
-	completed := p.cp != nil && p.cp.Branches[branchID] != nil && p.cp.Branches[branchID].Completed
 	p.mu.Unlock()
-	if barrier == nil || branchID == pending || completed {
-		return nil
+	if barrier != nil && branchID != pending {
+		select {
+		case <-barrier:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	select {
-	case <-barrier:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	return slot.acquire(ctx)
+}
+
+// standAt notes the node a branch takes up.
+func (p *parallelExecutionState) standAt(branchID, nodeID string) {
+	if p == nil {
+		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stands == nil {
+		p.stands = make(map[string]string)
+	}
+	p.stands[branchID] = nodeID
+}
+
+// standsAt is the node a branch ended at: where it stood, or, for one that never
+// started, where its cursor says it starts.
+func (p *parallelExecutionState) standsAt(branchID string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if at, ok := p.stands[branchID]; ok {
+		return at
+	}
+	return p.cp.Branches[branchID].CurrentNodeID
+}
+
+func (p *parallelExecutionState) completed(branchID string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	branch := p.cp.Branches[branchID]
+	return branch != nil && branch.Completed
 }
 
 // releaseResumeWaiters closes the resume barrier once the answered branch has
@@ -550,7 +589,7 @@ func (p *parallelExecutionState) waitResumeTurn(ctx context.Context, branchID st
 // path (this call is then a no-op); every other exit — a panic, an artifact
 // or interaction write failure, an answer that satisfies no outgoing edge, a
 // C245 guard on an edited source — would otherwise leave the siblings parked
-// in waitResumeTurn forever, because best_effort never cancels them and
+// in takeTurn forever, because best_effort never cancels them and
 // collectBranches only arms its grace timer after a cancellation. The
 // launchers call it AFTER deciding on sibling cancellation, so a parked
 // sibling observes ctx.Done() rather than starting work that is about to be

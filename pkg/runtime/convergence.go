@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
@@ -40,28 +42,12 @@ func (e *Engine) processConvergence(rs *runState, convergenceNodeID string, resu
 	// goroutines finished in.
 	ordered := byBranchID(results)
 	var failedBranches []map[string]any
-	// budgetFailures/otherFailures classify why the branches died. A budget
-	// refusal cancels its siblings (cancelOnFirstFailure), so a fan-out killed
-	// by a spent budget yields one budget error plus N cancellations — the
-	// cancellations carry no verdict of their own and must not mask it.
-	budgetFailures, otherFailures := 0, 0
-	var firstBudgetErr error
 	for _, r := range ordered {
 		if r.err != nil {
 			failedBranches = append(failedBranches, map[string]any{
 				"branch_id": r.branchID,
 				"error":     r.err.Error(),
 			})
-			switch {
-			case errors.Is(r.err, ErrBudgetExceeded):
-				budgetFailures++
-				if firstBudgetErr == nil {
-					firstBudgetErr = r.err
-				}
-			case stoppedBranch(r.err):
-			default:
-				otherFailures++
-			}
 		}
 	}
 
@@ -69,85 +55,7 @@ func (e *Engine) processConvergence(rs *runState, convergenceNodeID string, resu
 	switch strategy {
 	case ir.AwaitWaitAll:
 		if len(failedBranches) > 0 {
-			if budgetFailures > 0 && otherFailures == 0 {
-				// A branch never gets the exit grace (withinBudgetGrace), so a
-				// fan-out reached on a spent budget refuses every branch and
-				// wait_all kills the run here. That death has to keep carrying
-				// the sentinel: the cloud runner's terminal-ack carve-out
-				// matches errors.Is(err, ErrBudgetExceeded), and a naked error
-				// goes back to JetStream as retryable — a resume/refail loop
-				// re-provisioning a sandbox to re-hit the same spent budget.
-				// It is also what tells the operator to raise the cap and
-				// resume rather than hunt a branch bug.
-				hint := RemedyOf(firstBudgetErr).Hint
-				if hint == "" {
-					hint = "raise the exceeded budget dimension (--max-cost-usd / --max-tokens / --max-duration / --max-iterations) and resume; a parallel branch never receives the budget exit grace"
-				}
-				return "", &RuntimeError{
-					Code:    ErrCodeBudgetExceeded,
-					Message: fmt.Sprintf("convergence at %s (wait_all): %d of %d branch(es) refused on a spent budget: %v", convergenceNodeID, budgetFailures, len(failedBranches), firstBudgetErr),
-					NodeID:  convergenceNodeID,
-					Hint:    hint,
-					// The sentinel, not firstBudgetErr: the aggregate stays its
-					// own classification. Message quotes firstBudgetErr, which
-					// prints the sentinel, so Error() does not print it again.
-					Quotes: firstBudgetErr,
-					Cause:  ErrBudgetExceeded,
-				}
-			}
-			quoted := quotedBranchError(ordered)
-			msg := fmt.Sprintf("convergence at %s (wait_all): %d branch(es) failed: %v",
-				convergenceNodeID, len(failedBranches), quoted)
-			// An UNDECIDED remote effect outranks the agreement rule below
-			// and needs no agreement of its own: ONE branch whose mutation
-			// may already have happened is enough to make the aggregate
-			// unreplayable. Waiting for agreement could let a sibling's
-			// different failure put the call back on the auto-resume path.
-			if amb := firstAmbiguousBranchErr(ordered); amb != nil {
-				return "", &RuntimeError{
-					Code:    ErrCodeAmbiguousEffect,
-					Message: msg,
-					NodeID:  convergenceNodeID,
-					Hint:    "check the remote system before resuming: a branch's call may have taken effect, so re-running it would duplicate it",
-					// WRAPPED, because the classification asks the CHAIN
-					// (IsAmbiguousEffect) and not only the code.
-					Cause: amb,
-				}
-			}
-			// A tool-contract refusal needs no agreement either: ONE branch
-			// refused for what its recipe printed or for what its body reads
-			// (model.ToolContractViolation) is refused the same way on every
-			// replay, so a wait_all join can never pass — and the catch-all
-			// below is on the auto-resume allow-list, whose resume re-enters
-			// the router and re-runs every branch's side effects to learn
-			// that again.
-			// The aggregate quotes THAT branch — not the first that failed
-			// by id, which may be a sibling's unrelated exit status — and
-			// wraps it, so the refusal and its remedy are what the run's
-			// error says and what errors.As finds.
-			if refused := firstContractViolationBranchErr(ordered); refused != nil {
-				return "", &RuntimeError{
-					Code: ErrCodeToolFailedPermanent,
-					Message: fmt.Sprintf("convergence at %s (wait_all): %d branch(es) failed, and the tool-node contract refused one: %v",
-						convergenceNodeID, len(failedBranches), refused),
-					NodeID: convergenceNodeID,
-					Cause:  refused,
-				}
-			}
-			// A plain error would flatten the classification at the run
-			// boundary. Preserve the verdict even when it is disagreement.
-			code := commonBranchFailureCode(results)
-			if code == "" {
-				code = ErrCodeExecutionFailed
-			}
-			// Keep an agreed loop decline or deliberate refusal. Otherwise
-			// retain the first eligible cause (#1669), including provider
-			// details used by the remedy for a unanimous refusal.
-			cause := branchEndCause(results)
-			if cause == nil {
-				cause = rootCauseBranchErr(ordered, code)
-			}
-			return "", &RuntimeError{Code: code, NodeID: convergenceNodeID, Message: msg, Quotes: quoted, Cause: cause}
+			return "", failedJoin(convergenceNodeID, "wait_all", ordered)
 		}
 	case ir.AwaitBestEffort:
 		// Proceed even with failures — failed branch metadata is exposed —
@@ -162,6 +70,14 @@ func (e *Engine) processConvergence(rs *runState, convergenceNodeID string, resu
 				Hint:    "check what the branch left before resuming: its call may have taken effect, or its command may still be running",
 				Cause:   amb,
 			}
+		}
+		// Nor does what follows run without the answer of a human gate.
+		if err := e.heldAtGate(rs, convergenceNodeID, ordered); err != nil {
+			if stop := rs.ctx.Err(); stop != nil {
+				// A stop refuses the reads as well: it says nothing of a gate.
+				return "", e.wrapContextErr(stop)
+			}
+			return "", err
 		}
 	}
 
@@ -238,6 +154,298 @@ func (e *Engine) processConvergence(rs *runState, convergenceNodeID string, resu
 
 	// Return the convergence node ID — the main loop will execute it normally.
 	return convergenceNodeID, nil
+}
+
+// failedJoin is the error a join ends the run with: the verdict of the failed
+// branches among ordered. waits says why the join does not go on without them.
+func failedJoin(convergenceNodeID, waits string, ordered []*branchResult) error {
+	// budgetFailures/otherFailures classify why the branches died. A budget
+	// refusal cancels its siblings (cancelOnFirstFailure), so a fan-out killed
+	// by a spent budget yields one budget error plus N cancellations — the
+	// cancellations carry no verdict of their own and must not mask it.
+	budgetFailures, otherFailures := 0, 0
+	var firstBudgetErr error
+	failed := 0
+	for _, r := range ordered {
+		if r.err != nil {
+			failed++
+		}
+	}
+	ordered = ownEnds(ordered)
+	for _, r := range ordered {
+		switch {
+		case r.err == nil:
+		case errors.Is(r.err, ErrBudgetExceeded):
+			budgetFailures++
+			if firstBudgetErr == nil {
+				firstBudgetErr = r.err
+			}
+		case stoppedBranch(r.err):
+		default:
+			otherFailures++
+		}
+	}
+	if budgetFailures > 0 && otherFailures == 0 {
+		// A branch never gets the exit grace (withinBudgetGrace), so a
+		// fan-out reached on a spent budget refuses every branch and
+		// wait_all kills the run here. That death has to keep carrying
+		// the sentinel: the cloud runner's terminal-ack carve-out
+		// matches errors.Is(err, ErrBudgetExceeded), and a naked error
+		// goes back to JetStream as retryable — a resume/refail loop
+		// re-provisioning a sandbox to re-hit the same spent budget.
+		// It is also what tells the operator to raise the cap and
+		// resume rather than hunt a branch bug.
+		hint := RemedyOf(firstBudgetErr).Hint
+		if hint == "" {
+			hint = "raise the exceeded budget dimension (--max-cost-usd / --max-tokens / --max-duration / --max-iterations) and resume; a parallel branch never receives the budget exit grace"
+		}
+		return &RuntimeError{
+			Code:    ErrCodeBudgetExceeded,
+			Message: fmt.Sprintf("convergence at %s (%s): %d of %d branch(es) refused on a spent budget: %v", convergenceNodeID, waits, budgetFailures, failed, firstBudgetErr),
+			NodeID:  convergenceNodeID,
+			Hint:    hint,
+			// The sentinel, not firstBudgetErr: the aggregate stays its
+			// own classification. Message quotes firstBudgetErr, which
+			// prints the sentinel, so Error() does not print it again.
+			Quotes: firstBudgetErr,
+			Cause:  ErrBudgetExceeded,
+		}
+	}
+	quoted := quotedBranchError(ordered)
+	msg := fmt.Sprintf("convergence at %s (%s): %d branch(es) failed: %v",
+		convergenceNodeID, waits, failed, quoted)
+	// An UNDECIDED remote effect outranks the agreement rule below
+	// and needs no agreement of its own: ONE branch whose mutation
+	// may already have happened is enough to make the aggregate
+	// unreplayable. Waiting for agreement could let a sibling's
+	// different failure put the call back on the auto-resume path.
+	if amb := firstAmbiguousBranchErr(ordered); amb != nil {
+		return &RuntimeError{
+			Code:    ErrCodeAmbiguousEffect,
+			Message: msg,
+			NodeID:  convergenceNodeID,
+			Hint:    "check the remote system before resuming: a branch's call may have taken effect, so re-running it would duplicate it",
+			// WRAPPED, because the classification asks the CHAIN
+			// (IsAmbiguousEffect) and not only the code.
+			Cause: amb,
+		}
+	}
+	// A tool-contract refusal needs no agreement either: ONE branch
+	// refused for what its recipe printed or for what its body reads
+	// (model.ToolContractViolation) is refused the same way on every
+	// replay, so a wait_all join can never pass — and the catch-all
+	// below is on the auto-resume allow-list, whose resume re-enters
+	// the router and re-runs every branch's side effects to learn
+	// that again.
+	// The aggregate quotes THAT branch — not the first that failed
+	// by id, which may be a sibling's unrelated exit status — and
+	// wraps it, so the refusal and its remedy are what the run's
+	// error says and what errors.As finds.
+	if refused := firstContractViolationBranchErr(ordered); refused != nil {
+		return &RuntimeError{
+			Code: ErrCodeToolFailedPermanent,
+			Message: fmt.Sprintf("convergence at %s (%s): %d branch(es) failed, and the tool-node contract refused one: %v",
+				convergenceNodeID, waits, failed, refused),
+			NodeID: convergenceNodeID,
+			Cause:  refused,
+		}
+	}
+	// A plain error would flatten the classification at the run
+	// boundary. Preserve the verdict even when it is disagreement.
+	code := commonBranchFailureCode(ordered)
+	if code == "" {
+		code = ErrCodeExecutionFailed
+	}
+	// Keep an agreed loop decline or deliberate refusal. Otherwise
+	// retain the first eligible cause (#1669), including provider
+	// details used by the remedy for a unanimous refusal.
+	cause := branchEndCause(ordered)
+	if cause == nil {
+		cause = rootCauseBranchErr(ordered, code)
+	}
+	return &RuntimeError{Code: code, NodeID: convergenceNodeID, Message: msg, Quotes: quoted, Cause: cause}
+}
+
+// ownEnds is results without the items skipped behind a failed one: their error
+// is that one's, which speaks for itself.
+func ownEnds(results []*branchResult) []*branchResult {
+	return slices.DeleteFunc(slices.Clone(results), func(r *branchResult) bool { return r.skipped })
+}
+
+// heldAtGate is the error of a best_effort join that may not go on: a failed
+// branch leaves a human gate unanswered (gateHolds). It names what stopped the
+// gate, never a failure the join tolerates: the budget, which a resume must
+// raise whatever else happened, else the held branches' own failures, else the
+// panic that cut them.
+func (e *Engine) heldAtGate(rs *runState, convergenceNodeID string, ordered []*branchResult) error {
+	cut := slices.ContainsFunc(ordered, func(r *branchResult) bool {
+		return spentBudget(r.err) || ofThisRun(r.err, errBranchPanicked)
+	})
+	var unread error
+	children := sync.OnceValues(func() (map[string][]string, error) {
+		bound, err := e.boundChildren(rs)
+		unread = err
+		return bound, err
+	})
+	var held, budget, own, panicked []*branchResult
+	for _, r := range ordered {
+		if spentBudget(r.err) {
+			budget = append(budget, r)
+		} else if ofThisRun(r.err, errBranchPanicked) {
+			panicked = append(panicked, r)
+		}
+		if r.err == nil || !e.gateHolds(rs, r, convergenceNodeID, cut, children) {
+			continue
+		}
+		held = append(held, r)
+		if !r.skipped && !stoppedBranch(r.err) && !errors.Is(r.err, errBranchPauseDeferred) {
+			own = append(own, r)
+		}
+	}
+	if len(held) == 0 {
+		return nil
+	}
+	why := "best_effort, held by the human gate of " + held[0].branchID
+	if unread != nil {
+		why = fmt.Sprintf("best_effort, held: whether a subbot child waits for its human could not be read: %v", unread)
+	}
+	for _, verdict := range [][]*branchResult{budget, own, panicked, held} {
+		if len(verdict) > 0 {
+			return failedJoin(convergenceNodeID, why, verdict)
+		}
+	}
+	return nil
+}
+
+// gateHolds reports whether what follows the join would run without the answer
+// of a human gate on failed branch r's way. Where the branch ended is what the
+// fan-out noted of it (standsAt), whoever built r.
+//
+// A gate it ended at holds whatever ended it: nobody answered, or the branch did
+// not go on with the answer. So does one a subbot child of its own waits at. A
+// gate further on holds when the run cut the branch short of it — the budget
+// refused the branch, or cut says the budget or a panic ended it with its
+// siblings — not when the branch failed by itself.
+func (e *Engine) gateHolds(rs *runState, r *branchResult, joinNodeID string, cut bool, children func() (map[string][]string, error)) bool {
+	cp := rs.parallel.branch(r.branchID)
+	if cp == nil || cp.Completed {
+		return false
+	}
+	at := rs.parallel.standsAt(r.branchID)
+	if at == joinNodeID {
+		return false
+	}
+	atGate := e.asksHuman(at)
+	if atGate && !r.skipped || e.childAsks(rs, r.branchID, children) {
+		return true
+	}
+	switch {
+	case spentBudget(r.err):
+	case cut && ofThisRun(r.err, context.Canceled):
+	case r.skipped && ofThisRun(r.err, errBranchPanicked):
+	default:
+		return false
+	}
+	return atGate || e.gateAhead(at, joinNodeID)
+}
+
+// gateAhead reports whether a gate that waits for its human can be reached past
+// nodeID, short of the join. Which way the branch would have gone is not known:
+// any way counts.
+func (e *Engine) gateAhead(nodeID, joinNodeID string) bool {
+	seen := map[string]bool{joinNodeID: true}
+	for frontier := []string{nodeID}; len(frontier) > 0; frontier = frontier[1:] {
+		for _, edge := range e.workflow.Edges {
+			if edge == nil || edge.From != frontier[0] || seen[edge.To] {
+				continue
+			}
+			if e.asksHuman(edge.To) {
+				return true
+			}
+			seen[edge.To] = true
+			frontier = append(frontier, edge.To)
+		}
+	}
+	return false
+}
+
+// childAsks reports whether a subbot child the run records for branchID waits
+// for its human, or was stopped while one of its own did: the branch stopped
+// waiting, and nobody answered. The record keeps a child until its end is
+// consumed, so it counts wherever the branch ended: a branch that a resume
+// starts over can end before it is back at the child. A record that cannot be
+// read is no proof that nobody asks.
+func (e *Engine) childAsks(rs *runState, branchID string, children func() (map[string][]string, error)) bool {
+	bound, err := children()
+	if err != nil {
+		e.logger.Warn("branch %s: reading its subbot children: %v; the join is held", branchID, err)
+		return true
+	}
+	seen := map[string]bool{rs.runID: true}
+	frontier := slices.Clone(bound[subbotKeySanitizer.Replace(branchID)])
+	for len(frontier) > 0 {
+		id := frontier[0]
+		frontier = frontier[1:]
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		_, child, err := store.ObserveRunFrom(rs.ctx, e.store, id)
+		if store.RunAbsent(err) {
+			continue
+		}
+		if err != nil {
+			e.logger.Warn("branch %s: reading subbot child %s: %v; the join is held", branchID, id, err)
+			return true
+		}
+		if child.Status == store.RunStatusPausedWaitingHuman {
+			return true
+		}
+		if endedByItself(child) {
+			continue
+		}
+		for _, grandchild := range child.SubbotChildren {
+			frontier = append(frontier, grandchild)
+		}
+	}
+	return false
+}
+
+// boundChildren is the children the run's record keeps for each fan-out branch,
+// under the branch as a re-attach key spells it. A child of a node this workflow
+// no longer has is left out.
+func (e *Engine) boundChildren(rs *runState) (map[string][]string, error) {
+	subbots := make(map[string]bool)
+	for id, node := range e.workflow.Nodes {
+		if _, ok := node.(*ir.SubbotNode); ok {
+			subbots[subbotKeySanitizer.Replace(id)] = true
+		}
+	}
+	if len(subbots) == 0 {
+		return nil, nil
+	}
+	_, parent, err := store.ObserveRunFrom(rs.ctx, e.store, rs.runID)
+	if err != nil {
+		return nil, err
+	}
+	bound := make(map[string][]string)
+	for key, id := range parent.SubbotChildren {
+		if node, branch := subbotKeyOwner(key); subbots[node] {
+			bound[branch] = append(bound[branch], id)
+		}
+	}
+	return bound, nil
+}
+
+// endedByItself reports whether child finished, or failed otherwise than by a
+// stop. A resume starts a fresh one in its place, so a question a child of its
+// own still asks leads nowhere: held for it, the run would never pass its join.
+func endedByItself(child *store.Run) bool {
+	if child.Status.IsFinalSuccess() {
+		return true
+	}
+	stopped := child.Status == store.RunStatusCancelled || child.FailureCode == store.FailureCancelled || child.FailureCode == store.FailureInterrupted
+	return child.Status.IsTerminal() && !stopped
 }
 
 // clearConvergedOutputs invalidates only the forward region owned by this
@@ -399,7 +607,7 @@ func deepCopyValue(v any) any {
 // happened", and one branch saying yes settles it.
 func firstAmbiguousBranchErr(results []*branchResult) error {
 	for _, r := range results {
-		if r == nil || r.err == nil {
+		if r == nil || r.err == nil || r.skipped {
 			continue
 		}
 		if IsAmbiguousEffect(r.err) {

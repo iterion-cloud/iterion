@@ -3,12 +3,10 @@ package runtime
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -200,9 +198,6 @@ func (e *Engine) execFanOutEach(ctx context.Context, rs *runState, routerNodeID 
 	runBranch := func(i int) *branchResult {
 		item := items[i]
 		branchID := fmt.Sprintf("branch_%s_%d", routerNodeID, i)
-		if err := parallel.waitResumeTurn(branchCtx, branchID); err != nil {
-			return &branchResult{branchID: branchID, outputs: make(map[string]map[string]any), err: e.wrapContextErr(err)}
-		}
 		perBranchOutputs := copyOutputs(rs.outputs)
 		if perBranchOutputs[routerNodeID] == nil {
 			perBranchOutputs[routerNodeID] = make(map[string]any)
@@ -213,12 +208,8 @@ func (e *Engine) execFanOutEach(ctx context.Context, rs *runState, routerNodeID 
 		perBranchOutputs[routerNodeID]["count"] = len(items)
 
 		slot := &branchSlot{sem: sem}
-		if err := slot.acquire(branchCtx); err != nil {
-			return &branchResult{
-				branchID: branchID,
-				outputs:  make(map[string]map[string]any),
-				err:      e.wrapContextErr(branchCtx.Err()),
-			}
+		if err := parallel.takeTurn(branchCtx, branchID, slot); err != nil {
+			return unrunBranch(branchID, e.wrapContextErr(err))
 		}
 		defer slot.release()
 		return e.execBranch(branchCtx, rs, branchID, tmplEdge, perBranchOutputs, parentArtifacts, convergence, slot, parallel)
@@ -229,7 +220,7 @@ func (e *Engine) execFanOutEach(ctx context.Context, rs *runState, routerNodeID 
 	// it was the answered branch and it exited before its successor cursor.
 	finishBranch := func(result *branchResult) {
 		if result != nil && result.err != nil {
-			if errors.Is(result.err, errCorrectionOwnershipLost) || errors.Is(result.err, ErrRunPaused) || errors.Is(result.err, ErrBudgetExceeded) || e.siblingsCancelled(cancelOnFirstFailure) {
+			if e.cancelsSiblings(result.err, cancelOnFirstFailure) {
 				cancelBranches()
 			}
 		}
@@ -248,7 +239,7 @@ func (e *Engine) execFanOutEach(ctx context.Context, rs *runState, routerNodeID 
 					if r := recover(); r != nil {
 						parallel.releaseResumeWaiters(branchID)
 						cancelBranches()
-						resultsCh <- &branchResult{branchID: branchID, outputs: make(map[string]map[string]any), err: fmt.Errorf("panic in branch %s: %v", branchID, r)}
+						resultsCh <- unrunBranch(branchID, branchPanic(branchID, r))
 					}
 				}()
 				finishBranch(runBranch(i))
@@ -263,7 +254,9 @@ func (e *Engine) execFanOutEach(ctx context.Context, rs *runState, routerNodeID 
 		for i := range items {
 			done[i] = make(chan struct{})
 		}
-		failed := make([]int32, len(items)) // atomic flags, 1 == failed/skipped
+		// ended[i] is why item i failed or was skipped: written before done[i]
+		// closes, read after it.
+		ended := make([]error, len(items))
 
 		for i := range items {
 			go func(i int) {
@@ -274,42 +267,32 @@ func (e *Engine) execFanOutEach(ctx context.Context, rs *runState, routerNodeID 
 					if r := recover(); r != nil {
 						parallel.releaseResumeWaiters(branchID)
 						cancelBranches()
-						atomic.StoreInt32(&failed[i], 1)
+						ended[i] = branchPanic(branchID, r)
 						closeDone()
-						resultsCh <- &branchResult{branchID: branchID, outputs: make(map[string]map[string]any), err: fmt.Errorf("panic in branch %s: %v", branchID, r)}
+						resultsCh <- unrunBranch(branchID, ended[i])
 					}
 				}()
 
-				// Wait for every dependency to finish (or for cancellation).
-				for _, d := range depsIdx[i] {
-					select {
-					case <-done[d]:
-					case <-branchCtx.Done():
+				// An item runs once every one it depends on has finished, and not
+				// at all behind one that failed or was skipped: its error carries
+				// that one's, so an item behind one the budget cut was cut by it
+				// too. A cancelled fan-out waits for none (takeTurn).
+				result := func() *branchResult {
+					for _, d := range depsIdx[i] {
+						select {
+						case <-done[d]:
+						case <-branchCtx.Done():
+							return runBranch(i)
+						}
+						if ended[d] != nil {
+							skipped := unrunBranch(branchID, &skippedBehind{branchID: branchID, end: ended[d]})
+							skipped.skipped = true
+							return skipped
+						}
 					}
-				}
-
-				// Cancelled while waiting → emit a cancel result, unblock dependents.
-				if branchCtx.Err() != nil {
-					atomic.StoreInt32(&failed[i], 1)
-					closeDone()
-					finishBranch(&branchResult{branchID: branchID, outputs: make(map[string]map[string]any), err: e.wrapContextErr(branchCtx.Err())})
-					return
-				}
-
-				// A failed/skipped dependency means this item cannot run.
-				for _, d := range depsIdx[i] {
-					if atomic.LoadInt32(&failed[d]) == 1 {
-						atomic.StoreInt32(&failed[i], 1)
-						closeDone()
-						finishBranch(&branchResult{branchID: branchID, outputs: make(map[string]map[string]any), err: fmt.Errorf("branch %s skipped: a dependency failed", branchID)})
-						return
-					}
-				}
-
-				result := runBranch(i)
-				if result != nil && result.err != nil {
-					atomic.StoreInt32(&failed[i], 1)
-				}
+					return runBranch(i)
+				}()
+				ended[i] = result.err
 				closeDone() // release dependents BEFORE the (possibly blocking) send
 				finishBranch(result)
 			}(i)
@@ -522,3 +505,16 @@ func coerceToArray(val any, routerID, over string) ([]any, error) {
 		return nil, fmt.Errorf("fan_out_each router %q: 'over' %q resolved to %T, expected an array", routerID, over, val)
 	}
 }
+
+// skippedBehind is the error of an item skipped behind one that failed: the
+// chain carries that one's end, the text does not repeat it.
+type skippedBehind struct {
+	branchID string
+	end      error
+}
+
+func (s *skippedBehind) Error() string {
+	return fmt.Sprintf("branch %s skipped: a dependency failed", s.branchID)
+}
+
+func (s *skippedBehind) Unwrap() error { return s.end }

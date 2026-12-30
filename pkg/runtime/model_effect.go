@@ -134,7 +134,7 @@ func modelContinuationError(ctx context.Context, err error) error {
 	if _, _, guarded := store.ModelEffectContinuationFromContext(ctx); guarded {
 		return &RuntimeError{Code: ErrCodeAmbiguousEffect, Message: "could not confirm model continuation", Cause: errors.Join(errCorrectionOwnershipLost, err)}
 	}
-	if _, bound := store.ModelCheckpointOwner(ctx); bound && (errors.Is(err, store.ErrRunConflict) || store.ModelBranchPauseEpoch(ctx) != "") {
+	if _, bound := store.ModelCheckpointOwner(ctx); bound && errors.Is(err, store.ErrRunConflict) {
 		return errors.Join(errCorrectionOwnershipLost, err)
 	}
 	return err

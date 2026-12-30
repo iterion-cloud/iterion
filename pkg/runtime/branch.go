@@ -28,7 +28,10 @@ type branchResult struct {
 	artifactVersions  map[string]int
 	joinNodeID        string // the join node this branch converged to (empty if terminal)
 	err               error
-	eventErrors       int // count of event emission failures (best-effort events)
+	// skipped is true for an item that never started because one it depends on
+	// failed: err carries that one's end, not one of its own.
+	skipped     bool
+	eventErrors int // count of event emission failures (best-effort events)
 	// terminatedAtDone is true when the branch loop exited at an
 	// *ir.DoneNode rather than at a convergence/error/cancel. Used by
 	// best_effort fan_out to recognise the "every branch finished at
@@ -86,6 +89,13 @@ func mergeArtifactOwners(base, overlay map[string]string) map[string]string {
 // is intentionally distinct from ErrRunPaused: only the elected branch may
 // report the whole run as durably paused.
 var errBranchPauseDeferred = errors.New("runtime: branch human pause deferred to elected sibling")
+
+// asksHuman reports whether nodeID is a gate that waits for its human: not one a
+// model answers, nor any in a dry run, whose executor answers in their place.
+func (e *Engine) asksHuman(nodeID string) bool {
+	human, ok := e.workflow.Nodes[nodeID].(*ir.HumanNode)
+	return ok && human.Interaction != ir.InteractionLLM && !e.simulation.AnswerHumans
+}
 
 func (e *Engine) branchNodeIteration(nodeID string, rs *runState) (int, string) {
 	counters := branchIterationCounters(rs)
@@ -193,8 +203,10 @@ func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, 
 		// every sibling resume. This is one write per interrupted branch/pause,
 		// not one write per node. That pause moved the run to a new epoch, so a
 		// branch of a granted run reads it as an ownership loss; the epoch
-		// refuses the write of one that is.
-		if result.err != nil && (errors.Is(result.err, ErrRunCancelled) || errors.Is(result.err, context.Canceled) || errors.Is(result.err, context.DeadlineExceeded) ||
+		// refuses the write of one that is. A branch a budget stops, the run's or a
+		// subbot child's own, writes its cursor too: what it finished does not run
+		// again.
+		if result.err != nil && (errors.Is(result.err, ErrBudgetExceeded) || childReachedItsCap(result.err) || errors.Is(result.err, ErrRunCancelled) || errors.Is(result.err, context.Canceled) || errors.Is(result.err, context.DeadlineExceeded) ||
 			errors.Is(result.err, errCorrectionOwnershipLost)) {
 			if branchRS.edgesPending && resumeGate != "" {
 				// Clear the consumed interaction with the saved answer, rather
@@ -217,6 +229,7 @@ func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, 
 	}
 
 	for {
+		parallel.standAt(branchID, currentNodeID)
 		select {
 		case <-ctx.Done():
 			result.err = e.wrapContextErr(ctx.Err())
@@ -296,11 +309,12 @@ func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, 
 
 			iter, iterPath := e.branchNodeIteration(currentNodeID, branchRS)
 			var done bool
+			var spent error // the budget this node's own spend reached
 			branchHuman := false
 			// A dry run answers the human in the executor's place, whatever the
 			// interaction mode, as the trunk does: the node takes the executor
 			// path below instead of pausing the branch.
-			if human, ok := node.(*ir.HumanNode); ok && human.Interaction != ir.InteractionLLM && !e.simulation.AnswerHumans {
+			if human, ok := node.(*ir.HumanNode); ok && e.asksHuman(currentNodeID) {
 				branchHuman = true
 				if human.Interaction == ir.InteractionReview || human.Interaction == ir.InteractionLLMOrHuman {
 					e.emitBranchNodeStarted(ctx, runID, branchID, currentNodeID, node, iter, iterPath, result)
@@ -342,7 +356,10 @@ func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, 
 			branchRS.outputs[currentNodeID] = output
 
 			if e.recordBranchUsage(ctx, branchRS, runID, branchID, ledgerKey, currentNodeID, output, &result.costUSD, result) {
-				return result
+				if !errors.Is(result.err, ErrBudgetExceeded) {
+					return result
+				}
+				spent, result.err = result.err, nil
 			}
 			if parallel.isRetired() {
 				result.err = e.wrapContextErr(context.Canceled)
@@ -350,6 +367,9 @@ func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, 
 			}
 
 			if e.publishBranchArtifact(ctx, runID, branchID, currentNodeID, node, output, result, branchRS, parallel) {
+				if spent != nil {
+					result.err = fmt.Errorf("%w; %w", spent, result.err)
+				}
 				return result
 			}
 
@@ -364,6 +384,20 @@ func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, 
 			finishDone()
 			if e.onNodeFinished != nil {
 				e.onNodeFinished(ctx, runID, currentNodeID, output)
+			}
+			if spent != nil {
+				// The node finished, and the branch stops before its edges are
+				// chosen: the cursor carries its output — a gate's answer, a
+				// model's result — and once the cap is raised the resume goes on
+				// from it.
+				branchRS.edgesPending = true
+				result.err = spent
+				if branchRS.modelEffectPending() {
+					if err := e.commitModelBranch(rs, branchRS, result, currentNodeID, parallel); err != nil {
+						result.err = err
+					}
+				}
+				return result
 			}
 		}
 
@@ -385,6 +419,10 @@ func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, 
 			wasPending := branchRS.edgesPending
 			branchRS.edgesPending = contextStopped(rs.ctx, err) && !branchRS.modelEffectPending()
 			result.err = err
+			if !contextStopped(rs.ctx, err) {
+				// The node finished and no edge followed: a gate here was passed.
+				parallel.standAt(branchID, "")
+			}
 			if wasPending && !branchRS.edgesPending {
 				// A routing failure is the node's own: the cursor hands the
 				// node back, and a resume re-executes it.
