@@ -72,6 +72,19 @@ type StatsResponse struct {
 	TotalCostUSD float64         `json:"total_cost_usd"`
 	CostByDay    []CostBucket    `json:"cost_by_day"`
 	Workflows    []WorkflowStats `json:"workflows"`
+	// PartialCostRuns counts the runs whose cost scan failed while this
+	// response was built: each one's cost is summed up to where its scan
+	// stopped, so every total it feeds — the response's, a day's, a
+	// workflow's — may be short by an unknown amount (#4819). Possibly by
+	// nothing: for instance, when the store refuses the trail whole — a
+	// line beyond float64, or malformed past its tolerance — after the
+	// last cost was read. Counted per run, never per day: a scan that
+	// stops does not say where in the run's timeline it stopped. The
+	// server log names each run once per run version (warnCostScanFailed).
+	// A scan that fails with the request's context done counts for
+	// nothing: the context may be the cause, and that response never
+	// leaves.
+	PartialCostRuns int `json:"partial_cost_runs"`
 }
 
 func (s *Server) registerRunsStatsRoutes() {
@@ -129,7 +142,9 @@ func (s *Server) handleRunsStats(w http.ResponseWriter, r *http.Request) {
 // StatsResponse the studio consumes. Pulled out of the HTTP handler
 // so it can be unit-tested without spinning a server. logger receives
 // warnCostScanFailed's warning — a run's failed cost scan, said once per
-// run version; nil silences it.
+// run version; nil silences it. The response counts the runs whose scan
+// failed with the context alive (PartialCostRuns) whether the log speaks
+// or not.
 func aggregateRunStats(
 	ctx context.Context,
 	svc *runview.Service,
@@ -150,6 +165,7 @@ func aggregateRunStats(
 	wfs := map[string]*wfAcc{}
 	days := map[string]map[string]float64{} // day → workflow → cost
 	totalCost := 0.0
+	partialCostRuns := 0
 
 	for i := range runs {
 		r := &runs[i]
@@ -172,7 +188,11 @@ func aggregateRunStats(
 			acc.durations = append(acc.durations, dur)
 		}
 
-		for day, cost := range cachedRunCostByDay(ctx, svc, cache, r, logger) {
+		byDay, partial := cachedRunCostByDay(ctx, svc, cache, r, logger)
+		if partial {
+			partialCostRuns++
+		}
+		for day, cost := range byDay {
 			acc.totalCostUSD += cost
 			totalCost += cost
 			if _, ok := days[day]; !ok {
@@ -223,11 +243,12 @@ func aggregateRunStats(
 	})
 
 	return StatsResponse{
-		SinceDays:    sinceDays,
-		TotalRuns:    len(runs),
-		TotalCostUSD: totalCost,
-		CostByDay:    costByDay,
-		Workflows:    wfList,
+		SinceDays:       sinceDays,
+		TotalRuns:       len(runs),
+		TotalCostUSD:    totalCost,
+		CostByDay:       costByDay,
+		Workflows:       wfList,
+		PartialCostRuns: partialCostRuns,
 	}
 }
 
@@ -276,36 +297,43 @@ func finishedDuration(r *runview.RunSummary) float64 {
 // A failed scan is answered with what it summed before failing, and said:
 // warnCostScanFailed, once per run version; a scan that then succeeds
 // ends the episode (runStatsCache.forgetFailure), and the next failure is
-// said anew.
+// said anew. The second value says whether this scan failed on its own:
+// the response counts the run as one whose cost is partial (#4819).
 func cachedRunCostByDay(
 	ctx context.Context,
 	svc *runview.Service,
 	cache *runStatsCache,
 	r *runview.RunSummary,
 	logger *iterlog.Logger,
-) map[string]float64 {
+) (map[string]float64, bool) {
 	version := runVersion(r)
 	if cache == nil || !r.Status.IsTerminal() {
 		byDay, err := sumRunCostByDay(ctx, svc, r.ID, r.CreatedAt)
 		if err == nil {
 			cache.forgetFailure(r.ID)
-		} else {
-			warnCostScanFailed(ctx, cache, logger, r, version, err)
+			return byDay, false
 		}
-		return byDay
+		warnCostScanFailed(ctx, cache, logger, r, version, err)
+		return byDay, scanFailedLive(ctx)
 	}
 	if byDay, ok := cache.get(r.ID, version); ok {
-		return byDay
+		return byDay, false
 	}
 	byDay, err := sumRunCostByDay(ctx, svc, r.ID, r.CreatedAt)
 	if err == nil {
 		cache.put(r.ID, version, byDay)
 		cache.forgetFailure(r.ID)
-		return byDay
+		return byDay, false
 	}
 	warnCostScanFailed(ctx, cache, logger, r, version, err)
-	return byDay
+	return byDay, scanFailedLive(ctx)
 }
+
+// scanFailedLive says whether a failed scan failed on its own. With the
+// request's context done, the context may be the cause and the response
+// being built never leaves: nothing is said of it, in the log
+// (warnCostScanFailed) or in the count.
+func scanFailedLive(ctx context.Context) bool { return ctx.Err() == nil }
 
 // warnCostScanFailed says it when a run's cost could not be summed whole:
 // the dashboard answers anyway, with what the scan summed before failing,

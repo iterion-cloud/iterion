@@ -32,6 +32,12 @@ export interface StatsResponse {
   total_cost_usd: number;
   cost_by_day: CostBucket[];
   workflows: WorkflowStats[];
+  // The runs whose cost scan failed while the response was built: each is
+  // counted up to where its scan stopped, so every total it feeds may be
+  // short — possibly by nothing, when the trail was refused whole after
+  // the last cost was read (#4819). The server log names each run once
+  // per run version. Servers older than #4819 omit the field.
+  partial_cost_runs: number;
 }
 
 export function getRunsStats(sinceDays = 30): Promise<StatsResponse> {
