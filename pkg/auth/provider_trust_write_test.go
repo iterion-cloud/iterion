@@ -86,7 +86,7 @@ func (w *trustPutWorld) commit(p TrustPut) TrustPutResult {
 func (w *trustPutWorld) refuses(actor Identity, p TrustPut, want error) {
 	w.Helper()
 	before := w.record(w.slug)
-	if _, _, err := w.submit(policyRequest(w.T, w.a, actor), w.a, actor, p); !errors.Is(err, want) {
+	if _, _, err := w.submit(policyRequest(w.T, w.a, actor), w.a, actor, p); !refusedFor(err, want) {
 		w.Fatalf("answered %v, want %v", err, want)
 	}
 	if after := w.record(w.slug); after.Revision != before.Revision || after.Voids != before.Voids || after.Enabled != before.Enabled {
@@ -134,6 +134,17 @@ func trustPut(t *testing.T, pods atomicPods) {
 		before := w.record(w.slug)
 		if res := w.commit(w.put(nil)); res.After.Revision != before.Revision || w.record(w.slug).Revision != before.Revision {
 			t.Fatalf("a body that repeats the record wrote %+v", res)
+		}
+	})
+	t.Run("ReboundAlone", func(t *testing.T) {
+		// Nothing stood and nothing is asked: the binding's own write is the
+		// only one.
+		w := newTrustPutWorld(t, pods)
+		w.flag(w.slug)
+		before := w.off(w.slug)
+		w.oldBinaryEdits(w.slug, func(r *orgsso.OrgSSOProvider) { r.ClientID = "rotated" })
+		if res := w.commit(w.put(nil)); !res.Rebound || res.After.Revision != before.Revision+1 || res.After.Epoch != before.Epoch+1 || w.record(w.slug).Revision != res.After.Revision {
+			t.Fatalf("wrote %+v over %+v", res, before)
 		}
 	})
 	t.Run("Refused", func(t *testing.T) {
@@ -508,7 +519,7 @@ func (w *deploymentPutWorld) submit(ctx context.Context, s *Service, actor Ident
 func (w *deploymentPutWorld) refuses(actor Identity, p TrustPut, want error) {
 	w.Helper()
 	before := w.record("sso")
-	if _, err := w.submit(policyRequest(w.T, w.a, actor), w.a, actor, p); !errors.Is(err, want) {
+	if _, err := w.submit(policyRequest(w.T, w.a, actor), w.a, actor, p); !refusedFor(err, want) {
 		w.Fatalf("answered %v, want %v", err, want)
 	}
 	if after := w.record("sso"); after.Revision != before.Revision || after.Enabled != before.Enabled || after.Voids != before.Voids {

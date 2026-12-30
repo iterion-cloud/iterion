@@ -55,12 +55,7 @@ func (p Policy) idpUsable(t IdPTrust, ev IdPEvidence) bool {
 
 // effectiveFamily is the provider's declared family, or the one its bound
 // issuer gives.
-func effectiveFamily(t IdPTrust) Family {
-	if t.Family != "" {
-		return t.Family
-	}
-	return DefaultFamily(t.Issuer)
-}
+func effectiveFamily(t IdPTrust) Family { return FamilyOf(t.Family, t.Issuer) }
 
 // idpStands reports evidence the flagged provider's required_amr admits:
 // the flag stands on a binding reached over https, the evidence is usable

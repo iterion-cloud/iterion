@@ -49,17 +49,26 @@ func (s *Server) handleMyMFAPolicy(w http.ResponseWriter, r *http.Request) {
 	s.writeJSONFor(w, r, view)
 }
 
-// Policy changes replace a level. Reject ambiguous edits, including duplicate
-// keys nested in role and category maps and case aliases accepted by encoding/json.
-// The outer body deadline and byte limit have already been applied.
-func policyJSON(body io.Reader, change any) bool {
+// Policy changes replace a level at the revision they name.
+func policyJSON(body io.Reader, change any) bool { return strictJSON(body, change, "revision") }
+
+// strictJSON decodes a body that replaces settings. It rejects ambiguous
+// edits: a required field absent or null, an unknown field, duplicate keys at
+// any depth and the case aliases encoding/json accepts. The outer body
+// deadline and byte limit have already been applied.
+func strictJSON(body io.Reader, change any, required ...string) bool {
 	b, err := io.ReadAll(body)
 	if err != nil || !json.Valid(b) {
 		return false
 	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(b, &fields) != nil || len(fields["revision"]) == 0 || string(fields["revision"]) == "null" {
+	if json.Unmarshal(b, &fields) != nil {
 		return false
+	}
+	for _, name := range required {
+		if raw := string(fields[name]); raw == "" || raw == "null" {
+			return false
+		}
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()

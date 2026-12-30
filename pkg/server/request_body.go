@@ -74,6 +74,10 @@ func admissionPolicy(method, path string) requestPolicy {
 		}
 	case "/api/me/mfa/policy":
 		p.policyEndpoint = true
+	case "/api/orgs/{id}/sso/providers/{provider_id}/trust":
+		p.policyEndpoint, p.category, p.limit = true, mfa.SignInConfig, maxTrustBodyBytes
+	case "/api/admin/sso/providers", "/api/admin/sso/providers/{provider}/trust":
+		p.policyEndpoint, p.category, p.limit = true, mfa.Platform, maxTrustBodyBytes
 	}
 	// A public caller can consume a flow or authenticate with the
 	// request itself, including on GET (and the HEAD served by it).

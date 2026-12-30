@@ -2,7 +2,6 @@ package auth
 
 import (
 	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -60,7 +59,7 @@ func (w *reopenWorld) put(actor Identity, list ...mfa.ProviderReopen) (mfa.Polic
 func (w *reopenWorld) refuses(actor Identity, want error, list ...mfa.ProviderReopen) {
 	w.Helper()
 	before := w.policy()
-	if _, err := w.put(actor, list...); !errors.Is(err, want) {
+	if _, err := w.put(actor, list...); !refusedFor(err, want) {
 		w.Fatalf("answered %v, want %v", err, want)
 	}
 	if after := w.policy(); after.Revision != before.Revision {

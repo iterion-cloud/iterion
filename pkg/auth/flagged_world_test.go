@@ -146,10 +146,7 @@ func (w *flaggedWorld) emailChanges() {
 func (w *flaggedWorld) oldBinaryEdits(slug string, edit func(*orgsso.OrgSSOProvider)) {
 	w.Helper()
 	id, _ := orgsso.ParseOIDCSlug(slug)
-	row, err := w.rows.Get(w.Context(), id)
-	checkRecord(w.T, err)
-	edit(&row)
-	checkRecord(w.T, w.rows.Update(w.Context(), row))
+	row := w.oldBinaryRow(id, edit)
 	b, err := oidc.ConfigBinding(row.IssuerURL, row.ClientID)
 	checkRecord(w.T, err)
 	w.bindings[slug] = b

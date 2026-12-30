@@ -246,6 +246,7 @@ action pkg/server.Server.handleMarketplaceSubmit construct-pkg/auth/mfa.Action 1
 action pkg/server.Server.handleMarketplaceSubmit pkg/server.Server.doorMutation 1
 action pkg/server.Server.handleOIDCCallback pkg/auth.Service.CheckStepUpLink 1
 action pkg/server.Server.handleOIDCCallback pkg/auth.Service.FinishStepUpLink 1
+action pkg/server.Server.handleOrgProviderTrust construct-pkg/auth.GrantChange 1
 action pkg/server.Server.handlePatchConnection pkg/server.Server.commitDoor 1
 action pkg/server.Server.handlePatchConnection pkg/server.Server.prepareTeamDoor 1
 action pkg/server.Server.handlePatchForgeConnection pkg/server.Server.commitDoorWithOutcome 1
@@ -457,8 +458,8 @@ admission pkg/server.Server.registerOrgCredentialRoutes pkg/server.Server.requir
 admission pkg/server.Server.registerOrgRoutes pkg/server.Server.requireAuth 13
 admission pkg/server.Server.registerOrgSSODomainRoutes pkg/server.Server.gateDerivation 3
 admission pkg/server.Server.registerOrgSSODomainRoutes pkg/server.Server.requireAuth 4
-admission pkg/server.Server.registerOrgSSORoutes pkg/server.Server.gateDerivation 3
-admission pkg/server.Server.registerOrgSSORoutes pkg/server.Server.requireAuth 5
+admission pkg/server.Server.registerOrgSSORoutes pkg/server.Server.gateDerivation 4
+admission pkg/server.Server.registerOrgSSORoutes pkg/server.Server.requireAuth 7
 admission pkg/server.Server.registerPATRoutes pkg/server.Server.gateDerivation 5
 admission pkg/server.Server.registerPATRoutes pkg/server.Server.requireAuth 7
 admission pkg/server.Server.registerPluginSourceRoutes pkg/server.Server.requireAuth 4
@@ -1016,6 +1017,8 @@ bound pkg/server.Server.handleImportPoolEntry via pkg/server.Server.poolWrite pk
 bound pkg/server.Server.handleMarketplaceSubmit via pkg/server.Server.doorMutation pkg/marketplace.Store.Get 1
 bound pkg/server.Server.handleMarketplaceSubmit via pkg/server.Server.doorMutation pkg/marketplace.Store.UpsertGuarded 1
 bound pkg/server.Server.handleMarketplaceSubmit via pkg/server.Server.doorMutation pkg/server.Server.matchListing 1
+bound pkg/server.Server.handleOrgProviderTrust via pkg/server.Server.memberMutation pkg/auth.Service.PutProviderTrust 1
+bound pkg/server.Server.handleOrgProviderTrust via pkg/server.Server.memberMutation pkg/store.WithTenant 1
 bound pkg/server.Server.handlePatchConnection via pkg/server.Server.commitDoor pkg/connection.Store.Update 1
 bound pkg/server.Server.handlePatchForgeConnection via pkg/server.Server.commitDoorWithOutcome pkg/connection.ForgeStore.Update 1
 bound pkg/server.Server.handlePatchForgeConnection via pkg/server.Server.commitDoorWithOutcome pkg/forge.RemoveSecurityReadToken 2
@@ -1067,7 +1070,7 @@ bound pkg/server.Server.handleUpdateOrgCredentialAudience via pkg/server.Server.
 bound pkg/server.Server.handleUpdateOrgCredentialAudience via pkg/server.Server.writeStored pkg/identity.Store.ListTeamsByOrg 1
 bound pkg/server.Server.handleUpdateOrgCredentialAudience via pkg/server.Server.writeStored pkg/identity.Store.PatchOrg 1
 bound pkg/server.Server.handleUpdateOrgCredentialAudience via pkg/server.Server.writeStored pkg/secrets.StoredWrite.Context 1
-bound pkg/server.Server.handleUpdateOrgSSOProvider via pkg/server.Server.memberMutation pkg/auth/orgsso.Store.Update 1
+bound pkg/server.Server.handleUpdateOrgSSOProvider via pkg/server.Server.memberMutation pkg/auth.Service.UpdateOrgProvider 1
 bound pkg/server.Server.handleUpdateOrgSSOProvider via pkg/server.Server.memberMutation pkg/server.Server.checkSSOProofs 1
 bound pkg/server.Server.handleUpdateOrgSSOProvider via pkg/server.Server.memberMutation pkg/server.Server.matchSSO 1
 bound pkg/server.Server.handleUpdateOrgSSOProvider via pkg/server.Server.memberMutation pkg/store.WithTenant 1
@@ -1295,8 +1298,8 @@ branch pkg/server.admissionPolicy AccountSecurity 2
 branch pkg/server.admissionPolicy Credentials 6
 branch pkg/server.admissionPolicy Members 5
 branch pkg/server.admissionPolicy OrgSettings 2
-branch pkg/server.admissionPolicy Platform 8
-branch pkg/server.admissionPolicy SignInConfig 2
+branch pkg/server.admissionPolicy Platform 9
+branch pkg/server.admissionPolicy SignInConfig 3
 branch pkg/server.boardLaunchEffect LaunchRun 1
 branch pkg/server.botSourceIntent.action Credentials 1
 branch pkg/server.botSourceIntent.action Platform 1
@@ -1654,6 +1657,7 @@ landing pkg/server.Server.handleMe OrgRole 1
 landing pkg/server.Server.handleMe Role 1
 landing pkg/server.Server.handleMe TeamID 1
 landing pkg/server.Server.handleMergeIssuePull TeamID 2
+landing pkg/server.Server.handleOrgProviderTrust pkg/store.WithTenant 2
 landing pkg/server.Server.handlePatchForgeConnection pkg/store.WithTenant 3
 landing pkg/server.Server.handlePipelineBoardTaskCreate TeamID 1
 landing pkg/server.Server.handlePipelineBoardTaskLaunch TeamID 3
@@ -1898,6 +1902,7 @@ platform pkg/server.Server.handleIRCopiesAdopt pkg/server.Server.platformWrite 1
 platform pkg/server.Server.handleImportPoolEntry pkg/server.Server.poolWrite 1
 platform pkg/server.Server.handleMarketplaceModerationList pkg/server.Server.platformBranch 1
 platform pkg/server.Server.handleMarketplaceSubmit pkg/server.Server.platformBranch 1
+platform pkg/server.Server.handleOrgProviderTrust pkg/server.Server.memberMutation 1
 platform pkg/server.Server.handlePoolsSync pkg/server.Server.platformWrite 1
 platform pkg/server.Server.handlePurgePAT pkg/server.Server.mayExercisePlatform 1
 platform pkg/server.Server.handlePutMaintenance pkg/server.Server.platformWrite 1
@@ -1960,6 +1965,7 @@ platform pkg/server.Server.registerPriceFeedRoutes pkg/server.Server.requireSupe
 platform pkg/server.Server.registerQueueAdminRoutes pkg/server.Server.requireSuperAdmin 5
 platform pkg/server.Server.registerRunPolicyRoutes pkg/server.Server.requireSuperAdmin 2
 platform pkg/server.Server.registerRunnerPoolRoutes pkg/server.Server.requireSuperAdmin 2
+platform pkg/server.Server.registerSSOTrustRoutes pkg/server.Server.requireSuperAdmin 2
 platform pkg/server.Server.registerWebhookRoutes pkg/server.Server.requireSuperAdmin 1
 platform pkg/server.Server.removeMembership pkg/server.Server.memberWrite 1
 platform pkg/server.Server.requestLanding pkg/server.Server.platformAuthorityStands 1
@@ -2004,9 +2010,9 @@ policy pkg/auth/mfa.MemoryStore.CommitTrustChange pkg/auth/mfa.MemoryStore.Fence
 policy pkg/auth/mfa.MongoStore.CommitTrustChange pkg/auth/mfa.MongoStore.FencePolicy 1
 provider pkg/server.Server.handleCreateOrgSSODomain pkg/auth/orgsso.DomainStore.Create 1
 provider pkg/auth.Service.CreateOrgProvider pkg/auth/orgsso.Store.Create 1
+provider pkg/auth.Service.UpdateOrgProvider pkg/auth/orgsso.Store.Update 1
 provider pkg/server.Server.handleDeleteOrgSSODomain pkg/auth/orgsso.DomainStore.Delete 1
 provider pkg/server.Server.handleDeleteOrgSSOProvider pkg/auth/orgsso.Store.Delete 1
-provider pkg/server.Server.handleUpdateOrgSSOProvider pkg/auth/orgsso.Store.Update 1
 provider pkg/server.Server.handleVerifyOrgSSODomain pkg/auth/orgsso.DomainStore.Update 1
 receipt pkg/server.Server.pluginGuard pkg/server.Server.platformMutation 1
 resolve pkg/server.Server.admitLanding pkg/server.Server.requestLanding 1
@@ -2148,6 +2154,7 @@ resolve pkg/server.Server.handleListTeamSecrets pkg/server.Server.canViewTeam 1
 resolve pkg/server.Server.handleListWebhookDeliveries pkg/server.Server.canViewTeam 1
 resolve pkg/server.Server.handleListWebhooks pkg/server.Server.canViewTeam 1
 resolve pkg/server.Server.handleOrgAudit pkg/server.Server.canManageOrg 1
+resolve pkg/server.Server.handleOrgProviderTrust pkg/server.Server.canManageOrg 1
 resolve pkg/server.Server.handleOrgUsage pkg/server.Server.canViewOrg 1
 resolve pkg/server.Server.handlePatchConnection pkg/server.Server.canManageTeam 1
 resolve pkg/server.Server.handlePatchForgeConnection pkg/server.Server.canManageTeam 1
@@ -2366,6 +2373,7 @@ route GET /api/admin/settings/maintenance pkg/server.Server.requireSuperAdmin,pk
 route GET /api/admin/settings/platform-credentials pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleAdminGetPlatformCredentials 1
 route GET /api/admin/settings/sandbox pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleAdminGetSandboxSettings 1
 route GET /api/admin/settings/usage-caps pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleAdminGetUsageCaps 1
+route GET /api/admin/sso/providers pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleListDeploymentProviders 1
 route GET /api/admin/users pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleAdminListUsers 1
 route GET /api/admin/users/{id} pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleAdminGetUser 1
 route GET /api/admin/users/{id}/mfa/exemption pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleMFAExemption 1
@@ -2439,6 +2447,7 @@ route GET /api/orgs/{id}/run-policy pkg/server.Server.requireAuth,pkg/server.Ser
 route GET /api/orgs/{id}/settings pkg/server.Server.requireAuth,pkg/server.Server.handleGetOrgSettings 1
 route GET /api/orgs/{id}/sso/domains pkg/server.Server.requireAuth,pkg/server.Server.handleListOrgSSODomains 1
 route GET /api/orgs/{id}/sso/providers pkg/server.Server.requireAuth,pkg/server.Server.handleListOrgSSOProviders 1
+route GET /api/orgs/{id}/sso/providers/{provider_id}/trust pkg/server.Server.requireAuth,pkg/server.Server.handleOrgProviderTrust 1
 route GET /api/orgs/{id}/teams pkg/server.Server.requireAuth,pkg/server.Server.handleListOrgTeams 1
 route GET /api/orgs/{id}/usage pkg/server.Server.requireAuth,pkg/server.Server.handleOrgUsage 1
 route GET /api/pools/{id}/entries pkg/server.Server.requireAuth,pkg/server.Server.handleListPoolEntries 1
@@ -2864,6 +2873,7 @@ route PUT /api/admin/settings/maintenance pkg/server.Server.requireSuperAdmin,pk
 route PUT /api/admin/settings/platform-credentials pkg/server.Server.requireSuperAdmin,pkg/server.Server.gateDerivation,pkg/server.Server.handleAdminPutPlatformCredentials 1
 route PUT /api/admin/settings/sandbox pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleAdminPutSandboxSettings 1
 route PUT /api/admin/settings/usage-caps pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleAdminPutUsageCaps 1
+route PUT /api/admin/sso/providers/{provider}/trust pkg/server.Server.requireSuperAdmin,pkg/server.Server.handlePutDeploymentTrust 1
 route PUT /api/admin/teams/{id}/caps-override pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleAdminSetTeamCapsOverride 1
 route PUT /api/admin/teams/{id}/llm-fallback pkg/server.Server.requireSuperAdmin,pkg/server.Server.gateDerivation,pkg/server.Server.handleAdminSetTeamLLMFallback 1
 route PUT /api/admin/teams/{id}/runner-pool pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleAdminSetTeamRunnerPool 1
@@ -2882,6 +2892,7 @@ route PUT /api/orgs/{id}/pool-attachment pkg/server.Server.requireAuth,pkg/serve
 route PUT /api/orgs/{id}/price-feeds pkg/server.Server.requireAuth,pkg/server.Server.handlePutOrgPriceFeeds 1
 route PUT /api/orgs/{id}/routing-policy pkg/server.Server.requireAuth,pkg/server.Server.gateDerivation,pkg/server.Server.handlePutOrgRoutingPolicy 1
 route PUT /api/orgs/{id}/run-policy pkg/server.Server.requireAuth,pkg/server.Server.handlePutOrgRunPolicy 1
+route PUT /api/orgs/{id}/sso/providers/{provider_id}/trust pkg/server.Server.requireAuth,pkg/server.Server.gateDerivation,pkg/server.Server.handleOrgProviderTrust 1
 route PUT /api/pools/{id} pkg/server.Server.requireAuth,pkg/server.Server.handlePutPool 1
 route PUT /api/pools/{id}/entries pkg/server.Server.requireAuth,pkg/server.Server.gateDerivation,pkg/server.Server.handlePutPoolEntry 1
 route PUT /api/runs/{id}/files/content pkg/server.Server.handleSaveRunFileContent 1
@@ -3583,6 +3594,7 @@ sink pkg/server.Server.handleMarketplaceSubmit pkg/marketplace.Store.Get 3
 sink pkg/server.Server.handleMarketplaceSubmit pkg/marketplace.Store.UpsertGuarded 2
 sink pkg/server.Server.handleMarketplaceSubmit pkg/server.Server.matchListing 1
 sink pkg/server.Server.handleMarketplaceUninstall pkg/marketplace.Store.Get 1
+sink pkg/server.Server.handleOrgProviderTrust pkg/auth.Service.PutProviderTrust 1
 sink pkg/server.Server.handleOrgUsage pkg/identity.Store.GetOrg 1
 sink pkg/server.Server.handlePatchConnection pkg/connection.Store.Update 1
 sink pkg/server.Server.handlePatchForgeConnection pkg/connection.ForgeStore.Update 2
@@ -3595,6 +3607,8 @@ sink pkg/server.Server.handlePatchForgeIntegration pkg/forge.RepoIntegrationStor
 sink pkg/server.Server.handlePoolsSync pkg/usagecap.Store.Record 1
 sink pkg/server.Server.handlePurgePAT pkg/pat.Store.Get 1
 sink pkg/server.Server.handlePutBoardBinding pkg/forge.BoardBindingStore.Upsert 1
+sink pkg/server.Server.handlePutDeploymentTrust pkg/auth.Service.PutProviderTrust 1
+sink pkg/server.Server.handlePutDeploymentTrust pkg/auth.Write.Context 1
 sink pkg/server.Server.handlePutMaintenance pkg/platformcfg.Store[Tany].Put 2
 sink pkg/server.Server.handlePutMyPledge pkg/credpool.PledgeStore.Get 2
 sink pkg/server.Server.handlePutMyPledge pkg/credpool.PledgeStore.Upsert 1
@@ -3648,7 +3662,7 @@ sink pkg/server.Server.handleUpdateOrgCredentialAudience pkg/identity.Store.Patc
 sink pkg/server.Server.handleUpdateOrgCredentialAudience pkg/secrets.StoredWrite.Context 1
 sink pkg/server.Server.handleUpdateOrgMember pkg/identity.Store.GetOrgMembership 1
 sink pkg/server.Server.handleUpdateOrgMember pkg/identity.Store.UpsertOrgMembership 1
-sink pkg/server.Server.handleUpdateOrgSSOProvider pkg/auth/orgsso.Store.Update 1
+sink pkg/server.Server.handleUpdateOrgSSOProvider pkg/auth.Service.UpdateOrgProvider 1
 sink pkg/server.Server.handleUpdateOrgSSOProvider pkg/server.Server.checkSSOProofs 1
 sink pkg/server.Server.handleUpdateOrgSSOProvider pkg/server.Server.matchSSO 1
 sink pkg/server.Server.handleUpdateOrgSettings pkg/identity.Store.PatchOrg 1
@@ -3989,6 +4003,7 @@ transaction pkg/server.Server.handleApproveAgoraDevice pkg/auth.Write.Context 2
 transaction pkg/server.Server.handleDeletePool pkg/internal/credentialtx.InTransaction 1
 transaction pkg/server.Server.handleEnablePAT pkg/auth.Write.Account 1
 transaction pkg/server.Server.handleEnablePAT pkg/auth.Write.Context 2
+transaction pkg/server.Server.handlePutDeploymentTrust pkg/auth.Write.Context 1
 transaction pkg/server.Server.handlePutMyPledge pkg/internal/credentialtx.InTransaction 1
 transaction pkg/server.Server.handlePutPoolEntry pkg/internal/credentialtx.InTransaction 1
 transaction pkg/server.Server.handlePutTeamPool pkg/internal/credentialtx.InTransaction 1
