@@ -690,6 +690,36 @@ func TestAKeyRevokedDuringASlowUploadIsRefused(t *testing.T) {
 	_, _ = io.WriteString(more, text[10:])
 	more.Close()
 	r.wants(<-done, 401, "invalid_api_key")
+	r.charged(0)
+	r.idle()
+}
+
+// slowCatalog lets something happen while a model is being read.
+type slowCatalog struct {
+	*catalog.Memory
+	meanwhile func()
+}
+
+func (c slowCatalog) Model(ctx context.Context, name string) (catalog.Model, error) {
+	c.meanwhile()
+	return c.Memory.Model(ctx, name)
+}
+
+func TestAKeyRevokedWhileItsCallIsPreparedIsRefused(t *testing.T) {
+	var r *rig
+	r = newRig(t, func(o *Options, _ *catalog.Provider) {
+		o.Catalog = slowCatalog{o.Catalog.(*catalog.Memory), func() {
+			k := r.key
+			k.Disabled = true
+			r.must(r.cat.PutKey(t.Context(), k))
+		}}
+	})
+	r.g.keyFresh = 0
+	r.wants(r.post(""), 401, "invalid_api_key")
+	if n := len(r.fake.Calls()); n != 0 {
+		t.Errorf("%d calls left", n)
+	}
+	r.charged(0)
 	r.idle()
 }
 

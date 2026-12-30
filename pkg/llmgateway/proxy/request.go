@@ -429,15 +429,18 @@ var (
 
 // The checks of a plain value.
 
-// label is a name or an id. A template writes them wherever it wants, so only
-// marks that none escapes are taken; the function names of the API are narrower.
+// labelMarks are what a name or an id may hold beside letters and digits.
+const labelMarks = "_-.:"
+
+// label is a name or an id. A template writes them wherever it wants, so it has
+// only what Certify measures; the function names of the API are narrower.
 func label(r *Request, raw []byte) *Problem {
 	if p := text(r, raw); p != nil {
 		return p
 	}
 	for _, c := range []byte(unquote(raw)) {
-		if c <= ' ' || c > '~' || strings.IndexByte("\"'&<>\\", c) >= 0 {
-			return badValue("must be printable ASCII, without a space, a quote, &, <, > or a backslash")
+		if !isDigit(c) && (c|0x20 < 'a' || c|0x20 > 'z') && strings.IndexByte(labelMarks, c) < 0 {
+			return badValue("must have only letters, digits and the marks " + labelMarks)
 		}
 	}
 	return nil
@@ -720,6 +723,10 @@ func (r *Request) Body(t catalog.Target, b Bound) ([]byte, error) {
 		out = append(out, `,"`...)
 		out = append(out, f.name...) // a key of topFields, which needs no escape
 		out = append(out, `":`...)
+		if f.name == "stop" && f.raw[0] == '"' { // Certify measures the list
+			out = append(append(append(out, '['), f.raw...), ']')
+			continue
+		}
 		out = append(out, f.raw...)
 	}
 	out = append(out, `,"`...)

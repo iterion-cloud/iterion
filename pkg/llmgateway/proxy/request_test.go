@@ -181,6 +181,7 @@ func TestParseRequestRefuses(t *testing.T) {
 		{"name of the chosen tool", chat(`,"tool_choice":{"type":"function","function":{"name":"a b"}}`), "invalid_value", "tool_choice.function.name"},
 		{"name of a called tool", withMessage(`{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"&","arguments":"{}"}}]}`), "invalid_value", "messages[0].tool_calls[0].function.name"},
 		{"name of an output schema", chat(`,"response_format":{"type":"json_schema","json_schema":{"name":"\\"}}`), "invalid_value", "response_format.json_schema.name"},
+		{"a slash in a name", withMessage(`{"role":"user","name":"a/b","content":"a"}`), "invalid_value", "messages[0].name"},
 		{"id of a call", withMessage(`{"role":"assistant","tool_calls":[{"id":"'","type":"function","function":{"name":"f","arguments":"{}"}}]}`), "invalid_value", "messages[0].tool_calls[0].id"},
 		{"id of a result", withMessage(`{"role":"tool","tool_call_id":"\n","content":"a"}`), "invalid_value", "messages[0].tool_call_id"},
 		{"arguments object", withMessage(`{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":{}}}]}`), "invalid_value", "messages[0].tool_calls[0].function.arguments"},
@@ -209,6 +210,9 @@ func TestParseRequestRefuses(t *testing.T) {
 	}
 	if _, p := ParseRequest([]byte(schema(`{` + fields(10_000) + `,"a":{` + fields(10_000) + `}}`))); p == nil || !strings.Contains(p.Message, "16384 names") {
 		t.Errorf("more names than it takes: %v", p)
+	}
+	if _, p := ParseRequest([]byte(withMessage(`{"role":"user","name":"aZ09_.:-","content":"a"}`))); p != nil {
+		t.Errorf("a name of every mark it takes: %v", p)
 	}
 	for name, why := range refusedFields {
 		_, p := ParseRequest([]byte(chat(`,"` + name + `":1`)))
@@ -489,6 +493,7 @@ func TestBodyDecidesTheCapAndTheUsage(t *testing.T) {
 		{``, `,"max_tokens":8000}`},
 		{`,"max_tokens":9,"max_completion_tokens":7`, `,"max_tokens":7}`},
 		{`,"max_completion_tokens":null,"seed":null`, `,"max_tokens":8000}`},
+		{`,"stop":"END"`, `,"stop":["END"],"max_tokens":8000}`},  // one form for what has two
 		{`,"user":"someone@example.org"`, `,"max_tokens":8000}`}, // whose call it is stays here
 		{`,"stream":false,"stream_options":{"include_usage":true}`, `,"stream":false,"max_tokens":8000}`},
 		{`,"stream":true`, `,"stream":true,"max_tokens":8000,"stream_options":{"include_usage":true}}`},

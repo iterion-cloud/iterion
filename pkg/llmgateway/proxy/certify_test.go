@@ -2,11 +2,14 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/iterion-cloud/iterion/internal/fakeprovider"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
@@ -43,7 +46,7 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		// A generous allowance must not hide what grows with the content.
 		{name: "a tokenizer that takes characters apart", target: generous, counts: func(body string) int {
 			return 100 + promptBytes(body)/4 + 20*strings.Count(body, "\ufdfa")
-		}, says: "U+FDFA in a message"},
+		}, says: "U+FDFA in the content of a user message"},
 		{name: "a template that escapes what it writes again", target: generous, counts: func(body string) int {
 			n := 100 + promptBytes(body)/4
 			if strings.Contains(body, `"tools"`) {
@@ -53,7 +56,7 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		}, says: "U+1F600 in a tool:"},
 		{name: "a template that escapes marks", target: generous, counts: func(body string) int {
 			return 100 + promptBytes(body)/4 + 5*strings.Count(body, "<")
-		}, says: "U+003C in a message"},
+		}, says: "U+003C in the content of a user message"},
 		{name: "a template that escapes the arguments of a call", target: generous, counts: func(body string) int {
 			n := 100 + promptBytes(body)/4
 			if strings.Contains(body, `"tool_calls"`) {
@@ -68,20 +71,20 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 			}
 			return n
 		}, says: "U+005C in a tool:"},
-		{name: "a template that escapes a system message", target: generous, counts: escapes(`"role":"system"`), says: "U+003C in a system message"},
-		{name: "a template that escapes a developer's message", target: generous, counts: escapes(`"role":"developer"`), says: "U+003C in a developer's message"},
-		{name: "a template that escapes an answer", target: generous, counts: escapes(`"content":"<`, `"role":"assistant"`), says: "U+003C in an answer"},
-		{name: "a template that escapes a result in parts", target: generous, counts: escapes(`"type":"text"`, `"role":"tool"`), says: "U+003C in a tool's result, in parts"},
+		{name: "a template that escapes a system message", target: generous, counts: escapes(`"role":"system"`), says: "U+003C in the content of a system message"},
+		{name: "a template that escapes a developer's message", target: generous, counts: escapes(`"role":"developer"`), says: "U+003C in the content of a developer message"},
+		{name: "a template that escapes an answer", target: generous, counts: escapes(`"content":"<`, `"role":"assistant"`), says: "U+003C in the content of an assistant message"},
+		{name: "a template that escapes a result in parts", target: generous, counts: escapes(`"type":"text"`, `"role":"tool"`), says: "U+003C in the text parts of a tool message"},
 		{name: "a provider without developers", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown role"}}`}, only: `"role":"developer"`},
-		{name: "a template that escapes a part", target: generous, counts: escapes(`"type":"text"`), says: "U+003C in a text part"},
-		{name: "a template that escapes a tool's result", target: generous, counts: escapes(`"role":"tool"`), says: "U+003C in a tool's result"},
+		{name: "a template that escapes a part", target: generous, counts: escapes(`"type":"text"`), says: "U+003C in the text parts of a user message"},
+		{name: "a template that escapes a tool's result", target: generous, counts: escapes(`"role":"tool"`), says: "U+003C in the content of a tool message"},
 		{name: "a template that escapes a tool's schema", target: generous, counts: escapes(`"parameters":{"type":"object","properties":{"a":{"enum":["<`), says: "U+003C in a tool's schema"},
 		{name: "a server that escapes an output schema", target: generous, counts: escapes(`"schema":{"type":"object","properties":{"a":{"enum":["<`), says: "U+003C in an output schema"},
 		{name: "a server that escapes what an output schema says", target: generous, counts: escapes(`"response_format":{"json_schema":{"description"`), says: "U+003C in an output schema's description"},
 		{name: "a template that escapes the reasoning", target: generous, counts: escapes(`"reasoning_content"`), says: "U+003C in the reasoning"},
 		{name: "a template that escapes the reasoning vLLM names", target: generous, counts: escapes(`"reasoning":`), says: "U+003C in the reasoning, as vLLM names it"},
 		{name: "a template that escapes a refusal", target: generous, counts: escapes(`"content":"a","refusal":`), says: "U+003C in a refusal"},
-		{name: "a template that escapes the part of a refusal", target: generous, counts: escapes(`"type":"refusal"`), says: "U+003C in a refusal's part"},
+		{name: "a template that escapes the part of a refusal", target: generous, counts: escapes(`"type":"refusal"`), says: "U+003C in the refusal parts of an assistant message"},
 		{name: "a server that writes an output schema at length", target: generous, counts: func(body string) int {
 			n := 100 + promptBytes(body)/4
 			if strings.Contains(body, `"response_format"`) {
@@ -94,7 +97,7 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		{name: "a provider that bills a long reasoning it refuses", target: generous, only: `"reasoning_content"`, brief: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"},"usage":{"prompt_tokens":9}}`}, says: "in the reasoning: the provider answered 400"},
 		{name: "a provider that bills a short reasoning it refuses", target: generous, only: `"reasoning_content"`, brief: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"},"usage":{"prompt_tokens":9}}`}, reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, says: "in the reasoning: the provider answered 400"},
 		{name: "a provider that bills the reasoning it refuses", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"},"usage":{"prompt_tokens":9}}`}, only: `"reasoning_content"`, says: "in the reasoning: the provider answered 400"},
-		{name: "a provider that takes no result", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, only: `"role":"tool"`, says: "in a tool's result: the provider answered 400"},
+		{name: "a provider that takes no result", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, only: `"role":"tool"`, says: "in the content of a tool message: the provider answered 400"},
 		{name: "a server that writes the stops", target: generous, counts: escapes(`"stop"`), says: "U+003C in a stop sequence"},
 		// A text written twice costs more than its bytes only when it is one
 		// that no tokenizer makes shorter.
@@ -105,12 +108,12 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 				rare *= 2
 			}
 			return n + rare
-		}, says: "U+16A0 in a tool's result"},
+		}, says: "U+16A0 in the content of a tool message"},
 		{name: "a template that repeats a tool's name", target: generous, counts: again(`"function":{"name":"(\w+)"},"type"`), says: "letters of a tool's name"},
 		{name: "a server that repeats the chosen name", target: generous, counts: again(`"tool_choice":{"function":{"name":"(\w+)"`), says: "letters of a chosen name"},
 		{name: "a template that repeats a called name", target: generous, counts: again(`"arguments":"\{}","name":"(\w+)"`), says: "letters of a called name"},
 		{name: "a template that repeats an id", target: generous, counts: again(`"tool_call_id":"(\w+)"`), says: "letters of a call's id"},
-		{name: "a template that repeats who speaks", target: generous, counts: again(`"name":"(\w+)","role"`), says: "letters of a message's name"},
+		{name: "a template that repeats who speaks", target: generous, counts: again(`"name":"(\w+)","role"`), says: "letters of the name of a user message"},
 		{name: "a server that repeats the name of an output schema", target: generous, counts: again(`"json_schema":{"name":"(\w+)"`), says: "letters of an output schema's name"},
 		{name: "a provider that takes short names", takes: shortNames, target: generous, counts: again(`"description":"","name":"(\w+)"`), says: "tools of a long name"},
 		// What a server adds must not hide behind the bytes of a probe.
@@ -144,13 +147,20 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 				return promptBytes(body) / 4
 			}
 			return each(45, `"type":"text"`)(body)
-		}, says: "parts of a system message"},
+		}, says: "text parts of a system message"},
 		{name: "a template that is wordy for a bare call", target: generous, counts: each(150, `"arguments":""`), says: "bare calls"},
 		{name: "a template that is wordy for a bare tool", target: generous, counts: each(200, `{"function":{"name":`), says: "bare tools"},
-		{name: "a template that is wordy for each part", target: generous, counts: each(45, `"type":"text"`), says: "parts of a user message"},
+		{name: "a template that is wordy for each part", target: generous, counts: each(45, `"type":"text"`), says: "text parts of a user message"},
 		{name: "a template that is wordy for a property", target: generous, counts: each(25, `:{}`), says: "properties in a tool's schema"},
+		{name: "a template that escapes a part of a system message", target: generous, counts: escapes(`"type":"text"`, `],"role":"system"`), says: "U+003C in the text parts of a system message"},
+		{name: "a template that escapes a part of an answer", target: generous, counts: escapes(`"type":"text"`, `],"role":"assistant"`), says: "U+003C in the text parts of an assistant message"},
+		{name: "a template that escapes marks in a name", target: generous, counts: marked(`"role":"user"`), says: "marks of the name of a user message"},
+		{name: "a template that repeats the name of a tool message", target: generous, counts: again(`"name":"(\w+)","role":"tool"`), says: "letters of the name of a tool message"},
+		{name: "a template that is wordy for a name", target: generous, counts: each(60, `{"name":"a","role":"system"}`), says: "named system messages"},
+		{name: "a server with a text for a tool nobody may call", target: generous, counts: adds(6_060, `"tool_choice":"none"`), says: "a tool that is not to be called: it used"},
+		{name: "a server with a text for one call at a time", target: generous, counts: adds(6_060, `"parallel_tool_calls":false`), says: "one call at a time: it used"},
 		{name: "a provider that wants ids of nine characters", takes: nineCharacters},
-		{name: "a provider that wants them and escapes a result", takes: nineCharacters, target: generous, counts: escapes(`"role":"tool"`), says: "U+003C in a tool's result"},
+		{name: "a provider that wants them and escapes a result", takes: nineCharacters, target: generous, counts: escapes(`"role":"tool"`), says: "U+003C in the content of a tool message"},
 		{name: "a template that is wordy for each message", target: generous, counts: func(body string) int {
 			return 100 + promptBytes(body)/4 + 60*strings.Count(body, `"role"`)
 		}, says: "messages"},
@@ -283,6 +293,20 @@ func again(pattern string) func(string) int {
 	}
 }
 
+// marked writes a backslash before each mark of a name, in a body that holds
+// mark. It takes a token for each byte.
+func marked(mark string) func(string) int {
+	return func(body string) int {
+		n := promptBytes(body)
+		if strings.Contains(body, mark) {
+			for _, m := range aName.FindAllStringSubmatch(body, -1) {
+				n += strings.Count(m[1], "_") + strings.Count(m[1], ".") + strings.Count(m[1], ":") + strings.Count(m[1], "-")
+			}
+		}
+		return n
+	}
+}
+
 var aName = regexp.MustCompile(`"name":"([^"]*)"`)
 
 // shortNames is what the API of OpenAI takes.
@@ -315,3 +339,90 @@ func nineCharacters(body string) bool {
 }
 
 func generous(t *catalog.Target) { t.Allowance = catalog.Allowance{Base: 6_000, PerItem: 10} }
+
+// certifiable is a provider before fake, and a target of it that passes when
+// fake is honest.
+func certifiable(t *testing.T, fake *fakeprovider.Server) (seal.Sealer, catalog.Provider, catalog.Target) {
+	t.Helper()
+	sealer, err := seal.NewAESGCMSealer(bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := catalog.Provider{ID: "scw", BaseURL: fake.URL}
+	if err := p.Seal(sealer, upstreamKey); err != nil {
+		t.Fatal(err)
+	}
+	return sealer, p, catalog.Target{
+		Provider: "scw", Upstream: "m", Window: testWindow, MaxOutput: testOutput, Output: catalog.MaxTokens,
+		Allowance: catalog.Allowance{Base: 100}, Prices: catalog.Prices{Input: price(1), Cached: price(1), Output: price(1)},
+	}
+}
+
+// Every role, every form of a message and every value of an option goes, since a
+// server may add something to a single one of them.
+func TestCertifySendsEveryShape(t *testing.T) {
+	fake := fakeprovider.New(t, fakeprovider.Options{Key: upstreamKey, Window: testWindow, Strict: true, OutputField: "max_tokens", BytesPerToken: 1})
+	fake.Answer(func(fakeprovider.Call) fakeprovider.Reply { return fakeprovider.Text("a") })
+	sealer, p, target := certifiable(t, fake)
+	if _, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`"tool_choice":"auto"`, `"tool_choice":"none"`, `"tool_choice":"required"`, `"tool_choice":{"function":{"name":"t"}`,
+		`"parallel_tool_calls":true`, `"parallel_tool_calls":false`,
+		`"response_format":{"type":"text"}`, `"response_format":{"type":"json_object"}`, `"response_format":{"json_schema":{`,
+	}
+	for role := range messageFields {
+		who := `,"role":"` + role + `"`
+		want = append(want,
+			`{"role":"`+role+`"}`, `{"name":"a"`+who+`}`, `{"content":""`+who+`}`,
+			`"content":"<+"`+who, `"content":\[{"text":"<+","type":"text"}\]`+who, `"content":\[{"refusal":"<+","type":"refusal"}\]`+who,
+			`\[({"text":"","type":"text"},){9,}{"text":"","type":"text"}\]`+who, `\[({"refusal":"","type":"refusal"},){9,}{"refusal":"","type":"refusal"}\]`+who,
+			`"name":"[a-zA-Z0-9]{100,}"`+who, `"name":"[-_.:]{100,}"`+who)
+	}
+	var sent strings.Builder
+	for _, c := range fake.Calls() {
+		sent.Write(c.Body)
+		sent.WriteByte('\n')
+	}
+	for _, shape := range want {
+		if !regexp.MustCompile(shape).MatchString(sent.String()) {
+			t.Errorf("no call has %s", shape)
+		}
+	}
+}
+
+func TestCertifyWaitsForItsTurn(t *testing.T) {
+	fake := fakeprovider.New(t, fakeprovider.Options{Key: upstreamKey, Strict: true, OutputField: "max_tokens", BytesPerToken: 1},
+		fakeprovider.TooManyRequests(time.Second))
+	var past atomic.Bool
+	fake.Answer(func(call fakeprovider.Call) fakeprovider.Reply {
+		switch {
+		case len(call.Body) < testWindow:
+			return fakeprovider.Text("a")
+		case past.CompareAndSwap(false, true):
+			return fakeprovider.TooManyRequests(0)
+		}
+		return fakeprovider.OverflowVLLM(testWindow, len(call.Body), 16)
+	})
+	sealer, p, target := certifiable(t, fake)
+	start := time.Now()
+	if _, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target); err != nil {
+		t.Errorf("not certified: %v", err)
+	}
+	if waited := time.Since(start); waited < 2*time.Second {
+		t.Errorf("it waited %s, want a second for each refusal", waited)
+	}
+	// A call that is refused and billed is not one to send again.
+	fake.Script(fakeprovider.Reply{Status: 429, Raw: `{"error":{"message":"slow down"},"usage":{"prompt_tokens":9}}`})
+	if _, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target); err == nil || !strings.Contains(err.Error(), "answered 429") {
+		t.Errorf("a refusal that is billed: %v", err)
+	}
+	// It gives up on a provider that never has a place.
+	fake.Answer(func(fakeprovider.Call) fakeprovider.Reply { return fakeprovider.TooManyRequests(time.Hour) })
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := Certify(ctx, http.DefaultTransport, sealer, p, target); err == nil {
+		t.Error("certified without an answer")
+	}
+}

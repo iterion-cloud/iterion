@@ -125,7 +125,9 @@ commercial edition holding back what is needed, and it stays simple to use.
    text, since a template may write each in its own way; the gateway takes only
    names and ids that no template escapes. The smallest shapes the gateway takes
    go too, alone, repeated and all together: the bytes of a larger probe would
-   hide what a server adds of its own. The budget
+   hide what a server adds of its own. No certification tries every combination
+   of a place, a form and a character: a server that singles out one it did not
+   try can pass a budget once, by what that call used above its hold. The budget
    guarantee is as good as that certification and those prices: a tariff the
    provider raises without the administrator following is outside it. Usage
    above a hold, or above the bound in tokens, is settled as reported, raises an

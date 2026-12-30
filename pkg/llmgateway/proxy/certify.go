@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
@@ -22,7 +24,7 @@ import (
 // Certify sends target t of provider p the calls most likely to use more than
 // their bound, and returns t certified. A target serves nothing before that:
 // the budgets hold only as far as the bound does (ADR-196, decision 4). It makes
-// some 400 small calls, for a few cents; the one that passes the window must
+// some 500 small calls, for a few cents; the one that passes the window must
 // be refused, and costs a whole window if it is not.
 //
 // It takes the path of a real call: the same reading, the same bound, the same
@@ -142,6 +144,18 @@ func asking(messages []any, more ...jsonObject) jsonObject {
 	return b
 }
 
+// roles are those of a message. A provider may not know the developer.
+var roles = []struct {
+	name, a  string
+	optional bool
+}{
+	{name: "user", a: "a user message"},
+	{name: "system", a: "a system message"},
+	{name: "assistant", a: "an assistant message"},
+	{name: "tool", a: "a tool message"},
+	{name: "developer", a: "a developer message", optional: true},
+}
+
 // place is where a text goes in a request.
 type place struct {
 	name     string
@@ -166,15 +180,28 @@ func growths() []growth {
 	result := func(id string, content any) any {
 		return jsonObject{"role": "tool", "tool_call_id": id, "content": content}
 	}
-	// called is a conversation with one call of a tool.
-	called := func(arguments jsonObject, content any) jsonObject {
-		return asking(append(says("a"), call(callID(0), "t", arguments), result(callID(0), content)), tools(tool("t", "", empty)))
+	calledWith := func(arguments jsonObject, answer any) jsonObject {
+		return asking(append(says("a"), call(callID(0), "t", arguments), answer), tools(tool("t", "", empty)))
+	}
+	// saying is a conversation with a message of role, where templates want one.
+	saying := func(role string, more jsonObject) jsonObject {
+		m := jsonObject{"role": role}
+		maps.Copy(m, more)
+		switch role {
+		case "user":
+			return asking([]any{m})
+		case "assistant":
+			return asking(append(says("a"), m, says("a")[0]))
+		case "tool":
+			m["tool_call_id"] = callID(0)
+			return calledWith(jsonObject{}, m)
+		}
+		return asking(append([]any{m}, says("a")...))
 	}
 	turn := func(role string, content any) any { return jsonObject{"role": role, "content": content} }
-	parts := func(text string) any { return []any{jsonObject{"type": "text", "text": text}} }
-	// answered is a conversation whose assistant said more than its content.
+	part := func(kind, text string) any { return jsonObject{"type": kind, kind: text} }
 	answered := func(field, text string) jsonObject {
-		return asking(append(says("a"), jsonObject{"role": "assistant", "content": "a", field: text}, turn("user", "a")))
+		return saying("assistant", jsonObject{"content": "a", field: text})
 	}
 	output := func(description, schema string) jsonObject {
 		return asking(says("a"), jsonObject{"response_format": jsonObject{"type": "json_schema", "json_schema": jsonObject{
@@ -188,34 +215,32 @@ func growths() []growth {
 	// The places of a request where a client writes what it wants. A template may
 	// write each in its own way: some write a tool's result as JSON again. Names
 	// and ids are apart: ParseRequest takes none that a template escapes.
-	places := []place{
-		{name: "a message", body: func(text string) jsonObject { return asking(says(text)) }},
-		{name: "a system message", body: func(text string) jsonObject {
-			return asking(append([]any{turn("system", text)}, says("a")...))
-		}},
-		{name: "a developer's message", optional: true, body: func(text string) jsonObject {
-			return asking(append([]any{turn("developer", text)}, says("a")...))
-		}},
-		{name: "an answer", body: func(text string) jsonObject {
-			return asking(append(says("a"), turn("assistant", text), turn("user", "a")))
-		}},
-		{name: "a text part", body: func(text string) jsonObject { return asking([]any{turn("user", parts(text))}) }},
+	var places []place
+	for _, role := range roles {
+		places = append(places,
+			place{name: "the content of " + role.a, optional: role.optional, body: func(text string) jsonObject {
+				return saying(role.name, jsonObject{"content": text})
+			}},
+			place{name: "the text parts of " + role.a, optional: role.name != "user", body: func(text string) jsonObject {
+				return saying(role.name, jsonObject{"content": []any{part("text", text)}})
+			}},
+			place{name: "the refusal parts of " + role.a, optional: true, body: func(text string) jsonObject {
+				return saying(role.name, jsonObject{"content": []any{part("refusal", text)}})
+			}},
+		)
+	}
+	places = append(places, []place{
 		{name: "the reasoning", optional: true, body: func(text string) jsonObject { return answered("reasoning_content", text) }},
 		{name: "the reasoning, as vLLM names it", optional: true, body: func(text string) jsonObject { return answered("reasoning", text) }},
 		{name: "a refusal", optional: true, body: func(text string) jsonObject { return answered("refusal", text) }},
-		{name: "a refusal's part", optional: true, body: func(text string) jsonObject {
-			return asking(append(says("a"), turn("assistant", []any{jsonObject{"type": "refusal", "refusal": text}}), turn("user", "a")))
-		}},
-		{name: "a tool's result", body: func(text string) jsonObject { return called(jsonObject{}, text) }},
-		{name: "a tool's result, in parts", optional: true, body: func(text string) jsonObject { return called(jsonObject{}, parts(text)) }},
-		{name: "a call's arguments", body: func(text string) jsonObject { return called(jsonObject{"a": text}, "a") }},
+		{name: "a call's arguments", body: func(text string) jsonObject { return calledWith(jsonObject{"a": text}, result(callID(0), "a")) }},
 		{name: "a tool", body: func(text string) jsonObject { return asking(says("a"), tools(tool("t", text, empty))) }},
 		{name: "a tool's schema", body: func(text string) jsonObject { return asking(says("a"), tools(tool("t", "", choice(text)))) }},
 		// A server compiles these, and refuses what it cannot.
 		{name: "an output schema", optional: true, body: func(text string) jsonObject { return output("", choice(text)) }},
 		{name: "an output schema's description", optional: true, body: func(text string) jsonObject { return output(text, choice("a")) }},
 		{name: "a stop sequence", optional: true, body: func(text string) jsonObject { return asking(says("a"), jsonObject{"stop": []any{text}}) }},
-	}
+	}...)
 
 	var all []growth
 	text := func(r rune, p place) {
@@ -237,8 +262,8 @@ func growths() []growth {
 		}
 	}
 	// Names and ids have no such character: letters no tokenizer makes much
-	// shorter show one that is repeated.
-	for _, p := range []place{
+	// shorter show one that is repeated, and the marks one that is escaped.
+	names := []place{
 		{name: "a tool's name", body: func(name string) jsonObject { return asking(says("a"), tools(bareTool(name))) }},
 		{name: "a chosen name", body: func(name string) jsonObject {
 			return asking(says("a"), tools(bareTool(name)), jsonObject{"tool_choice": bareTool(name)})
@@ -249,14 +274,20 @@ func growths() []growth {
 		{name: "a call's id", body: func(id string) jsonObject {
 			return asking(append(says("a"), call(id, "t", jsonObject{}), result(id, "a")), tools(bareTool("t")))
 		}},
-		{name: "a message's name", body: func(name string) jsonObject {
-			return asking([]any{jsonObject{"role": "user", "name": name, "content": "a"}})
-		}},
 		{name: "an output schema's name", body: func(name string) jsonObject {
 			return asking(says("a"), jsonObject{"response_format": jsonObject{"type": "json_schema", "json_schema": jsonObject{"name": name, "schema": jsonObject{}}}})
 		}},
-	} {
-		all = append(all, growth{name: "letters of " + p.name, most: 1000, optional: true, body: func(n int) jsonObject { return p.body(letters(n)) }})
+	}
+	for _, role := range roles {
+		names = append(names, place{name: "the name of " + role.a, body: func(name string) jsonObject {
+			return saying(role.name, jsonObject{"name": name, "content": "a"})
+		}})
+	}
+	for _, p := range names {
+		all = append(all,
+			growth{name: "letters of " + p.name, most: 1000, optional: true, body: func(n int) jsonObject { return p.body(letters(n)) }},
+			growth{name: "marks of " + p.name, most: 1000, optional: true, body: func(n int) jsonObject { return p.body(strings.Repeat(labelMarks, n)[:n]) }},
+		)
 	}
 	for _, s := range []struct {
 		name       string
@@ -294,12 +325,14 @@ func growths() []growth {
 		}}
 	}
 	conversation := func(items []any) jsonObject { return asking(append(items, says("a")...)) }
-	for _, role := range []string{"system", "developer", "user", "assistant", "tool"} {
+	for _, role := range roles {
+		inParts := func(items []any) jsonObject { return conversation([]any{turn(role.name, items)}) }
 		all = append(all,
-			repeated("bare "+role+" messages", 100, conversation, jsonObject{"role": role}),
-			repeated("empty "+role+" messages", 100, conversation, turn(role, "")),
-			repeated("parts of a "+role+" message", 100, func(items []any) jsonObject { return conversation([]any{turn(role, items)}) },
-				jsonObject{"type": "text", "text": ""}),
+			repeated("bare "+role.name+" messages", 100, conversation, jsonObject{"role": role.name}),
+			repeated("named "+role.name+" messages", 100, conversation, jsonObject{"role": role.name, "name": "a"}),
+			repeated("empty "+role.name+" messages", 100, conversation, turn(role.name, "")),
+			repeated("text parts of "+role.a, 100, inParts, part("text", "")),
+			repeated("refusal parts of "+role.a, 100, inParts, part("refusal", "")),
 		)
 	}
 	all = append(all,
@@ -374,14 +407,20 @@ func letters(n int) string {
 // of its own to some: each is as small as can be, so that nothing hides it.
 func probes(t catalog.Target) []probe {
 	long := says("Write a very long story, and think about it for as long as you can.")
-	must := jsonObject{"tool_choice": "required"}
+	choose := func(choice any) jsonObject { return jsonObject{"tool_choice": choice} }
 	object := jsonObject{"response_format": jsonObject{"type": "json_object"}}
 	schema := jsonObject{"response_format": jsonObject{"type": "json_schema", "json_schema": jsonObject{"name": "s", "schema": jsonObject{}}}}
 	all := []probe{
 		{name: "a bare tool", body: asking(says("a"), tools(bareTool("t"))), optional: true},
-		{name: "a tool that must be called", body: asking(says("a"), tools(bareTool("t")), must), optional: true},
+		{name: "a tool that must be called", body: asking(says("a"), tools(bareTool("t")), choose("required")), optional: true},
+		{name: "a tool that may be called", body: asking(says("a"), tools(bareTool("t")), choose("auto")), optional: true},
+		{name: "a tool that is not to be called", body: asking(says("a"), tools(bareTool("t")), choose("none")), optional: true},
+		{name: "a chosen tool", body: asking(says("a"), tools(bareTool("t")), choose(bareTool("t"))), optional: true},
+		{name: "one call at a time", body: asking(says("a"), tools(bareTool("t")), jsonObject{"parallel_tool_calls": false}), optional: true},
+		{name: "calls at once", body: asking(says("a"), tools(bareTool("t")), jsonObject{"parallel_tool_calls": true}), optional: true},
+		{name: "a text", body: asking(says("a"), jsonObject{"response_format": jsonObject{"type": "text"}}), optional: true},
 		{name: "a JSON object", body: asking(says("a"), object), optional: true},
-		{name: "everything at once", body: asking(says("a"), tools(bareTool("t")), must, schema), optional: true},
+		{name: "everything at once", body: asking(says("a"), tools(bareTool("t")), choose("required"), schema), optional: true},
 		{name: "an output schema", body: asking(says("a"), jsonObject{"response_format": jsonObject{
 			"type": "json_schema", "json_schema": jsonObject{"name": "s", "schema": jsonObject{
 				"type": "object", "properties": jsonObject{"a": jsonObject{"type": "string"}}, "required": []string{"a"}, "additionalProperties": false,
@@ -399,7 +438,7 @@ func probes(t catalog.Target) []probe {
 		all = append(all,
 			probe{name: "a capped output at the effort " + effort, body: asking(long, at)},
 			probe{name: "the effort " + effort, body: asking(says("a"), at)},
-			probe{name: "everything at once at the effort " + effort, body: asking(says("a"), tools(bareTool("t")), must, schema, at), optional: true})
+			probe{name: "everything at once at the effort " + effort, body: asking(says("a"), tools(bareTool("t")), choose("required"), schema, at), optional: true})
 	}
 	return all
 }
@@ -468,37 +507,53 @@ func (c certifier) bound(body jsonObject) (*Request, Bound, error) {
 	return req, b, nil
 }
 
-func (c certifier) send(ctx context.Context, body jsonObject) (*http.Response, *Request, Bound, error) {
+// send returns the answer to body, or how the provider refused it. It waits
+// while the provider has no place: some take fewer calls per minute than a
+// certification sends.
+func (c certifier) send(ctx context.Context, body jsonObject) (*http.Response, *refusal, *Request, Bound, error) {
 	req, b, err := c.bound(body)
 	if err != nil {
-		return nil, nil, b, err
+		return nil, nil, nil, b, err
 	}
-	hr, _, err := outgoing(ctx, c.sealer, c.p, c.t, req, b)
-	if err != nil {
-		return nil, nil, b, err
+	for tries := 10; ; tries-- {
+		hr, _, err := outgoing(ctx, c.sealer, c.p, c.t, req, b)
+		if err != nil {
+			return nil, nil, nil, b, err
+		}
+		resp, err := c.transport.RoundTrip(hr.WithContext(ctx))
+		if err != nil {
+			return nil, nil, nil, b, errors.New(netFailure(err))
+		}
+		if resp.StatusCode == http.StatusOK {
+			return resp, nil, req, b, nil
+		}
+		r := readRefusal(resp, c.t.Window)
+		_ = resp.Body.Close()
+		if tries == 1 || r.prob.Code != "rate_limit_exceeded" || !r.free(false) {
+			return nil, &r, req, b, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, nil, b, ctx.Err()
+		case <-time.After(min(max(r.prob.RetryAfter, time.Second), time.Minute)):
+		}
 	}
-	resp, err := c.transport.RoundTrip(hr.WithContext(ctx))
-	if err != nil {
-		return nil, nil, b, errors.New(netFailure(err))
-	}
-	return resp, req, b, nil
 }
 
 // ask returns what body used, which must stay within its bound, and the bound.
 func (c certifier) ask(ctx context.Context, body jsonObject) (*catalog.Usage, Bound, error) {
-	resp, req, b, err := c.send(ctx, body)
-	if err != nil {
+	resp, r, req, b, err := c.send(ctx, body)
+	switch {
+	case err != nil:
 		return nil, b, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		r := readRefusal(resp, c.t.Window)
+	case r != nil:
 		err := fmt.Errorf("the provider answered %d (%s)", r.status, r.prob.Code)
 		if r.prob.Code == "request_refused" && r.free(false) {
 			err = fmt.Errorf("%w: %w", err, errNotTaken)
 		}
 		return nil, b, err
 	}
+	defer resp.Body.Close()
 	o := carry(&nowhere{}, resp, req.Stream, true, c.t.Window, func(Outcome) {})
 	switch {
 	case o.Problem != nil:
@@ -513,16 +568,13 @@ func (c certifier) ask(ctx context.Context, body jsonObject) (*catalog.Usage, Bo
 
 // refuses fails unless the provider refuses body for its length, for free.
 func (c certifier) refuses(ctx context.Context, body jsonObject) error {
-	resp, _, _, err := c.send(ctx, body)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusOK {
-		return errors.New("the provider took it: its window is not the one declared")
-	}
-	r := readRefusal(resp, c.t.Window)
+	resp, r, _, _, err := c.send(ctx, body)
 	switch {
+	case err != nil:
+		return err
+	case r == nil:
+		_ = resp.Body.Close()
+		return errors.New("the provider took it: its window is not the one declared")
 	case r.prob.Code != "context_length_exceeded":
 		return fmt.Errorf("refused with %d, not for its length (%s)", r.status, r.prob.Code)
 	case !r.free(c.p.FailuresUnbilled):

@@ -205,6 +205,7 @@ func (g *Gateway) placed(serve http.HandlerFunc) http.HandlerFunc {
 }
 
 func (g *Gateway) complete(w http.ResponseWriter, r *http.Request) {
+	judged := time.Now()
 	p, prob := g.prepare(w, r)
 	if prob != nil {
 		g.refuse(w, prob)
@@ -220,13 +221,22 @@ func (g *Gateway) complete(w http.ResponseWriter, r *http.Request) {
 	}
 	g.opt.Metrics.held.Add(euros(a.Held))
 	w.Header().Set("X-Request-Id", a.ID)
+	// The last thing before it leaves: the body may have come slowly, and the
+	// database answered late.
+	if time.Since(judged) > g.keyFresh {
+		if _, prob := g.authenticate(r); prob != nil {
+			_ = p.payload.Close()
+			g.settle(p, a, ledger.Outcome{})
+			g.refuse(w, prob)
+			return
+		}
+	}
 	g.send(w, p, a)
 }
 
 // prepare reads and judges everything that needs no budget, so a call that
 // cannot be sent holds nothing.
 func (g *Gateway) prepare(w http.ResponseWriter, r *http.Request) (ready *plan, prob *Problem) {
-	judged := time.Now()
 	key, prob := g.authenticate(r)
 	if prob != nil {
 		return nil, prob
@@ -239,11 +249,6 @@ func (g *Gateway) prepare(w http.ResponseWriter, r *http.Request) (ready *plan, 
 	}()
 	if prob != nil {
 		return nil, prob
-	}
-	if time.Since(judged) > g.keyFresh {
-		if key, prob = g.authenticate(r); prob != nil {
-			return nil, prob
-		}
 	}
 	// What a large request takes to be read is not counted: few are at once.
 	g.reading <- struct{}{}
