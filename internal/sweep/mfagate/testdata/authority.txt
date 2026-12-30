@@ -941,6 +941,7 @@ bound pkg/server.Server.handleDeletePoolEntry via pkg/server.Server.poolWrite pk
 bound pkg/server.Server.handleDeletePoolEntry via pkg/server.Server.poolWrite pkg/server.Server.checkEntry 1
 bound pkg/server.Server.handleDeleteSchedule via pkg/server.Server.commitDoor pkg/cloudsched.Store.Delete 1
 bound pkg/server.Server.handleDeleteSchedule via pkg/server.Server.commitDoor pkg/server.Server.checkScheduleRevision 1
+bound pkg/server.Server.handleDeleteTeam via pkg/server.Server.memberWrite pkg/auth.Service.EndTeam 1
 bound pkg/server.Server.handleDeleteTeam via pkg/server.Server.memberWrite pkg/auth.Service.PurgeTeamPolicy 1
 bound pkg/server.Server.handleDeleteTeam via pkg/server.Server.memberWrite pkg/identity.Store.DeleteMembership 1
 bound pkg/server.Server.handleDeleteTeam via pkg/server.Server.memberWrite pkg/identity.Store.DeleteTeam 1
@@ -2790,6 +2791,7 @@ scope pkg/auth.Service.CreateUserAndPersonalTeam pkg/identity.Store.ListMembersh
 scope pkg/auth.Service.DeleteOrgCascade pkg/identity.Store.ListMembershipsByTeam 1
 scope pkg/auth.Service.DeleteOrgCascade pkg/identity.Store.ListOrgMembershipsByOrg 1
 scope pkg/auth.Service.DeviceStanding pkg/identity.Store.GetOrgMembership 1
+scope pkg/auth.Service.EndOrgMember pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/auth.Service.EraseUser pkg/identity.Store.ListOrgMembershipsByUser 1
 scope pkg/auth.Service.RememberDuration pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/auth.Service.RememberDuration pkg/identity.Store.ListOrgMembershipsByUser 1
@@ -2830,6 +2832,7 @@ scope pkg/auth.grantGraph.load pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/auth.grantGraph.load pkg/identity.Store.ListOrgMembershipsByUser 1
 scope pkg/auth.grantGuard.UpsertMembership pkg/identity.Store.GetMembership 1
 scope pkg/auth.grantGuard.UpsertOrgMembership pkg/identity.Store.GetOrgMembership 1
+scope pkg/auth.grantGuard.everywhere pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/cli.MigrateTeamsToOrgs pkg/identity.Store.ListMembershipsByTeam 1
 scope pkg/cli.ReverseTeamsToOrgs pkg/identity.Store.ListOrgMembershipsByOrg 1
 scope pkg/identity.MemoryStore.AccessGone pkg/identity.MemoryStore.GetMembership 1
@@ -2838,6 +2841,7 @@ scope pkg/identity.MemoryStore.GrantHasRole pkg/identity.MemoryStore.GetMembersh
 scope pkg/identity.MemoryStore.GrantHasRole pkg/identity.MemoryStore.GetOrgMembership 1
 scope pkg/identity.MemoryStore.IdentifyOrgMembership pkg/identity.MemoryStore.GetOrgMembership 1
 scope pkg/identity.MongoStore.IdentifyOrgMembership pkg/identity.MongoStore.GetOrgMembership 2
+scope pkg/llmgateway/admin.Identities.Members pkg/identity.Store.ListMembershipsByTeam 1
 scope pkg/server.Server.agoraOrgFor pkg/identity.Store.IdentifyOrgMembership 1
 scope pkg/server.Server.allowCuratorRequest pkg/identity.Store.GetMembership 1
 scope pkg/server.Server.aloneInSpace pkg/identity.Store.ListMembershipsByTeam 1
@@ -2864,7 +2868,7 @@ scope pkg/server.Server.pinMembershipStands pkg/identity.Store.GetMembership 1
 scope pkg/server.Server.readOwnOrgStanding pkg/identity.Store.GetOrgMembership 1
 scope pkg/server.Server.readTeamGrantRole pkg/identity.Store.GetMembership 1
 scope pkg/server.Server.requireOrgMembershipForGrant pkg/identity.Store.GetOrgMembership 1
-scope pkg/server.Server.revokeOrgTeamAccess pkg/identity.Store.ListMembershipsByUser 1
+scope pkg/server.Server.revokeOrgTeamGrants pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/server.Server.storedAction pkg/identity.Store.GetMembership 1
 scope pkg/server.Server.writeMembership pkg/identity.Store.GetMembership 1
 scope pkg/server.Server.writeMembership pkg/identity.Store.GetOrgMembership 2
@@ -2993,6 +2997,7 @@ sink pkg/auth.Service.DeleteOrgCascade pkg/identity.Store.ListMembershipsByTeam 
 sink pkg/auth.Service.DeleteOrgCascade pkg/identity.Store.ListTeamsByOrg 1
 sink pkg/auth.Service.DeviceStanding pkg/identity.Store.GetOrg 1
 sink pkg/auth.Service.DeviceStanding pkg/identity.Store.GetOrgMembership 1
+sink pkg/auth.Service.EndOrgMember pkg/identity.Store.ListTeamsByOrg 1
 sink pkg/auth.Service.EraseUser pkg/auth.Service.MarkOrgForDeletion 1
 sink pkg/auth.Service.FollowAddressInPersonalSpace pkg/identity.Store.GetOrg 1
 sink pkg/auth.Service.FollowAddressInPersonalSpace pkg/identity.Store.PatchOrg 1
@@ -3048,8 +3053,12 @@ sink pkg/auth.Service.verifyLanding pkg/identity.Store.GetOrg 1
 sink pkg/auth.Service.writeLinkEvidence pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth.Write.Context pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth.deviceEnds.leaving pkg/internal/credentialtx.InTransaction 1
+sink pkg/auth.gatewayEnds.settled pkg/internal/credentialtx.InTransaction 1
+sink pkg/auth.grantGuard.DeleteMembership pkg/identity.Store.DeleteMembership 1
 sink pkg/auth.grantGuard.DeleteOrgMembership pkg/identity.Store.DeleteOrgMembership 1
-sink pkg/auth.grantGuard.UpsertMembership pkg/identity.Store.DeleteMembership 1
+sink pkg/auth.grantGuard.DeleteTeam pkg/identity.Store.DeleteTeam 1
+sink pkg/auth.grantGuard.PatchTeam pkg/identity.Store.PatchTeam 1
+sink pkg/auth.grantGuard.UpdateOrg pkg/identity.Store.UpdateOrg 1
 sink pkg/auth.grantGuard.UpsertMembership pkg/identity.Store.UpsertMembership 1
 sink pkg/auth.grantGuard.UpsertOrgMembership pkg/identity.Store.GetOrgMembership 1
 sink pkg/auth.grantGuard.UpsertOrgMembership pkg/identity.Store.UpsertOrgMembership 1
@@ -3173,6 +3182,8 @@ sink pkg/identity.CredentialWrite.valid pkg/internal/credentialtx.InTransaction 
 sink pkg/identity.grantTransitions.around pkg/internal/credentialtx.InTransaction 1
 sink pkg/internal/credentialtx.Memory.Run pkg/internal/credentialtx.InTransaction 1
 sink pkg/internal/credentialtx.Mongo.Run pkg/internal/credentialtx.InTransaction 1
+sink pkg/llmgateway/admin.Identities.Members pkg/identity.Store.ListMembershipsByTeam 1
+sink pkg/llmgateway/admin.Identities.Org pkg/identity.Store.GetOrg 1
 sink pkg/marketplace.JSONStore.update pkg/internal/credentialtx.InTransaction 1
 sink pkg/marketplace/marketplacetest.UpsertGuardedConformance pkg/marketplace.Store.Get 1
 sink pkg/marketplace/marketplacetest.UpsertGuardedConformance pkg/marketplace.Store.UpsertGuarded 10
@@ -3180,6 +3191,7 @@ sink pkg/pat.MemoryStore.EnableAtFloor pkg/internal/credentialtx.InTransaction 1
 sink pkg/pat.MemoryStore.Touch pkg/internal/credentialtx.InTransaction 1
 sink pkg/pat.MongoStore.EnableAtFloor pkg/internal/credentialtx.InTransaction 1
 sink pkg/pat.MongoStore.Touch pkg/internal/credentialtx.InTransaction 1
+sink pkg/platformcfg.LLMGatewayMark.Install pkg/platformcfg.Store[Tany].Put 1
 sink pkg/pluginsource.Resolver.Resolve pkg/pluginsource.Store.ClearDegraded 1
 sink pkg/pricefeed.MongoStateStore.PutIfUnchanged pkg/internal/credentialtx.InTransaction 1
 sink pkg/runner.Runner.followOAuthRecordOnce pkg/secrets.OAuthStore.GetByID 1
@@ -3382,6 +3394,7 @@ sink pkg/server.Server.handleDeletePoolEntry pkg/credpool.PledgeStore.Get 1
 sink pkg/server.Server.handleDeletePoolEntry pkg/server.Server.checkEntry 1
 sink pkg/server.Server.handleDeleteSchedule pkg/cloudsched.Store.Delete 1
 sink pkg/server.Server.handleDeleteSchedule pkg/server.Server.checkScheduleRevision 1
+sink pkg/server.Server.handleDeleteTeam pkg/auth.Service.EndTeam 1
 sink pkg/server.Server.handleDeleteTeam pkg/auth.Service.PurgeTeamPolicy 1
 sink pkg/server.Server.handleDeleteTeam pkg/identity.Store.DeleteMembership 1
 sink pkg/server.Server.handleDeleteTeam pkg/identity.Store.DeleteTeam 1
@@ -3621,8 +3634,8 @@ sink pkg/server.Server.retireForge pkg/server.Server.currentForgeTarget 2
 sink pkg/server.Server.retryCredentialPinSweep pkg/server.Server.sweepCredentialPins 1
 sink pkg/server.Server.revokeInvitationsAboveOrgStanding pkg/identity.Store.ListTeamsByOrg 1
 sink pkg/server.Server.revokeInvitationsMintedWith pkg/identity.Store.DeleteInvitation 1
-sink pkg/server.Server.revokeOrgTeamAccess pkg/identity.Store.DeleteMembership 1
-sink pkg/server.Server.revokeOrgTeamAccess pkg/identity.Store.ListTeamsByOrg 1
+sink pkg/server.Server.revokeOrgTeamGrants pkg/identity.Store.DeleteMembership 1
+sink pkg/server.Server.revokeOrgTeamGrants pkg/identity.Store.ListTeamsByOrg 1
 sink pkg/server.Server.revokeOrgTeamInvitations pkg/identity.Store.ListTeamsByOrg 1
 sink pkg/server.Server.revokePendingInvitations pkg/identity.Store.DeleteInvitation 1
 sink pkg/server.Server.revokeUnconfirmedInvitation pkg/identity.Store.DeleteInvitation 1
@@ -3766,6 +3779,7 @@ transaction pkg/auth.Service.writeStarter construct-pkg/auth.Write 1
 transaction pkg/auth.Service.writeStarter pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Write.Context pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.deviceEnds.leaving pkg/internal/credentialtx.InTransaction 1
+transaction pkg/auth.gatewayEnds.settled pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.invitationCheckContext pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.memoryHistory.change pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.memoryHistory.erase pkg/internal/credentialtx.InTransaction 1
@@ -4039,8 +4053,14 @@ write pkg/auth.accountPlan.resolvePrimaries pkg/identity.ProvenanceStore.Annotat
 write pkg/auth.grantGraph.load pkg/identity.ProvenanceStore.AnnotateMembership 1
 write pkg/auth.grantGraph.load pkg/identity.ProvenanceStore.AnnotateOrgMembership 1
 write pkg/auth.grantGuard.CreateInvitation pkg/identity.Store.CreateInvitation 1
+write pkg/auth.grantGuard.DeleteMembership pkg/identity.Store.DeleteMembership 1
+write pkg/auth.grantGuard.DeleteOrg pkg/identity.Store.DeleteOrg 1
 write pkg/auth.grantGuard.DeleteOrgMembership pkg/identity.Store.DeleteOrgMembership 1
-write pkg/auth.grantGuard.UpsertMembership pkg/identity.Store.DeleteMembership 1
+write pkg/auth.grantGuard.DeleteTeam pkg/identity.Store.DeleteTeam 1
+write pkg/auth.grantGuard.MarkUserErased pkg/identity.Store.MarkUserErased 1
+write pkg/auth.grantGuard.PatchTeam pkg/identity.Store.PatchTeam 1
+write pkg/auth.grantGuard.PatchUser pkg/identity.Store.PatchUser 1
+write pkg/auth.grantGuard.UpsertMembership pkg/auth.grantGuard.DeleteMembership 1
 write pkg/auth.grantGuard.UpsertMembership pkg/identity.Store.UpsertMembership 1
 write pkg/auth.grantGuard.UpsertOrgMembership pkg/auth.grantGuard.DeleteOrgMembership 1
 write pkg/auth.grantGuard.UpsertOrgMembership pkg/identity.Store.UpsertOrgMembership 1
@@ -4070,7 +4090,7 @@ write pkg/server.Server.patchTeam pkg/identity.Store.PatchTeam 1
 write pkg/server.Server.removeMembership pkg/identity.Store.DeleteMembership 1
 write pkg/server.Server.removeMembership pkg/identity.Store.DeleteOrgMembership 1
 write pkg/server.Server.revokeInvitationsMintedWith pkg/identity.Store.DeleteInvitation 1
-write pkg/server.Server.revokeOrgTeamAccess pkg/identity.Store.DeleteMembership 1
+write pkg/server.Server.revokeOrgTeamGrants pkg/identity.Store.DeleteMembership 1
 write pkg/server.Server.revokePendingInvitations pkg/identity.Store.DeleteInvitation 1
 write pkg/server.Server.revokeUnconfirmedInvitation pkg/identity.Store.DeleteInvitation 1
 write pkg/server.Server.revokeUndeliveredInvitation pkg/identity.Store.DeleteInvitation 1

@@ -143,7 +143,6 @@ writer pkg/auth.Service.undoRecordedLink via tx pkg/identity.Store.RestoreOIDCLi
 writer pkg/auth.Service.undoRecordedLink via tx pkg/identity.Store.WriteCredential 1
 writer pkg/auth.Service.unlink via ctx pkg/identity.Store.DeleteOIDCLink 1
 writer pkg/auth.grantGuard.CreateInvitation via ctx pkg/identity.Store.CreateInvitation 1
-writer pkg/auth.grantGuard.UpsertMembership via c pkg/identity.Store.DeleteMembership 1
 writer pkg/auth.grantGuard.UpsertMembership via ctx pkg/identity.Store.UpsertMembership 1
 writer pkg/auth.grantGuard.DeleteOrgMembership via ctx pkg/identity.Store.DeleteOrgMembership 1
 writer pkg/auth.grantGuard.UpsertOrgMembership via ctx pkg/identity.Store.UpsertOrgMembership 1
@@ -382,7 +381,7 @@ writer pkg/server.Server.saveFeedObservation via ctx pkg/pricefeed.StateStore.Pu
 writer pkg/server.Server.confirmOrgMembershipForGrant via rctx pkg/identity.Store.DeleteMembership 1
 writer pkg/server.Server.revokeAccountPATs via ctx pkg/pat.Store.RevokeAllByUser 1
 writer pkg/server.Server.revokeInvitationsMintedWith via ctx pkg/identity.Store.DeleteInvitation 1
-writer pkg/server.Server.revokeOrgTeamAccess via ctx pkg/identity.Store.DeleteMembership 1
+writer pkg/server.Server.revokeOrgTeamGrants via ctx pkg/identity.Store.DeleteMembership 1
 writer pkg/server.Server.revokePendingInvitations via ctx pkg/identity.Store.DeleteInvitation 1
 writer pkg/server.Server.revokeUnconfirmedInvitation via ctx pkg/identity.Store.DeleteInvitation 1
 writer pkg/server.Server.revokeUndeliveredInvitation via ctx pkg/identity.Store.DeleteInvitation 1
@@ -444,3 +443,16 @@ writer pkg/migrate/steps/mfaidptrust.Step.Apply via ctx pkg/auth/mfa.MongoTrustS
 
 # Link evidence replacement serializes on the user without advancing its version.
 writer pkg/auth.Service.writeLinkEvidence via tx pkg/identity.Store.WriteCredential 1
+
+# Ends of an access to the LLM gateway (ADR-196). The guard writes under its
+# caller's own context, between two calls to the gateway: it adds no authority.
+writer pkg/auth.grantGuard.DeleteMembership via ctx pkg/identity.Store.DeleteMembership 1
+writer pkg/auth.grantGuard.DeleteOrg via ctx pkg/identity.Store.DeleteOrg 1
+writer pkg/auth.grantGuard.DeleteTeam via ctx pkg/identity.Store.DeleteTeam 1
+writer pkg/auth.grantGuard.MarkUserErased via ctx pkg/identity.Store.MarkUserErased 1
+writer pkg/auth.grantGuard.PatchTeam via ctx pkg/identity.Store.PatchTeam 1
+writer pkg/auth.grantGuard.PatchUser via ctx pkg/identity.Store.PatchUser 1
+writer pkg/auth.grantGuard.UpdateOrg via ctx pkg/identity.Store.UpdateOrg 1
+
+# The mark that a server connected to its LLM gateway. No request reaches it.
+writer pkg/platformcfg.LLMGatewayMark.Install via ctx pkg/platformcfg.Store[Tany].Put 1
