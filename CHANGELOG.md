@@ -3,6 +3,91 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.67.0](https://github.com/iterion-cloud/iterion/compare/v7.66.0...v7.67.0) (2026-12-30)
+
+### Features
+
+* **acp:** relay the operator inbox to a sandboxed claw runner (P12) ([#4815](https://github.com/iterion-cloud/iterion/issues/4815)) ([25cf6f5](https://github.com/iterion-cloud/iterion/commit/25cf6f59d7191fd98508d1d5dc1310b814d05e01)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    A claw node whose LLM loop runs in `iterion __claw-runner` has no access to the run store, so an operator's message never reached it. The launcher now serves the inbox over the runner's NDJSON channel, as ADR-195 decides.
+
+    </details>
+* **auth,studio:** a personal space reads as one thing, named and told apart ([#4832](https://github.com/iterion-cloud/iterion/issues/4832)) ([de04e11](https://github.com/iterion-cloud/iterion/commit/de04e11b106fd7b478f93babb3f6ce0a6efa7347)), references [#4829](https://github.com/iterion-cloud/iterion/issues/4829)
+
+    <details><summary>why</summary>
+
+    The account nobody invited gets a personal organization wrapping one team, both called "<name>'s team", under a slug made of its address. The space now has one name, worded by the server for whoever reads it: "Personal space" to its owner, "Personal space · <name>" to anybody else, and the platform console adds the owner's address. A name somebody chose is shown as it is.
+
+    </details>
+* **auth:** identity-provider trust, first half: trust records, verified evidence, flagged-link protection (ADR-191 slice 6b-1) ([#4837](https://github.com/iterion-cloud/iterion/issues/4837)) ([af439df](https://github.com/iterion-cloud/iterion/commit/af439dfb00694d0f82943196fd36a2e9af8e19d7)), closes [#4343](https://github.com/iterion-cloud/iterion/issues/4343), references [#4334](https://github.com/iterion-cloud/iterion/issues/4334) [#4347](https://github.com/iterion-cloud/iterion/issues/4347) [#4633](https://github.com/iterion-cloud/iterion/issues/4633)
+
+    <details><summary>why</summary>
+
+    ADR-191 §6, slice 6b commit 3 (D6 and D8c's write path). Registers no step and arms nothing: no record can stand before a stepped-up flag-on, which arrives with idp-trust in commit 10, so every read is unchanged.
+
+    </details>
+* **llmgateway:** count what LLM calls cost before they leave (ADR-196, S1) ([#4828](https://github.com/iterion-cloud/iterion/issues/4828)) ([7f58017](https://github.com/iterion-cloud/iterion/commit/7f58017b5623c6fdf1a91ef94e0cd830a53d3ab9)), references [#4820](https://github.com/iterion-cloud/iterion/issues/4820)
+
+    <details><summary>why</summary>
+
+    Add pkg/llmgateway/ledger: every budget a call counts against sets aside the most it can cost before it leaves, then the hold is replaced by the real cost. One record per attempt decides and the budgets follow it, so a replica that dies, stalls or loses an answer leaves an amount too high at worst. Limits apply per day, week, month and in total. Without a majority or an agreed clock no call leaves; a primary that stays writable alone for 15 s is then trusted, with an alert, unless the store is…
+
+    </details>
+* **llmgateway:** serve LLM calls their budgets can pay (ADR-196, S2) ([#4835](https://github.com/iterion-cloud/iterion/issues/4835)) ([bca0660](https://github.com/iterion-cloud/iterion/commit/bca066064d62bd779628f6bd3f6f2887e3e619fb)), references [#4820](https://github.com/iterion-cloud/iterion/issues/4820)
+
+    <details><summary>why</summary>
+
+    Add cmd/iterion-llm-gateway: it reads a chat completion strictly, holds the most it can cost on every budget, sends it to the provider and settles what it cost before the client sees the end of the answer. It refuses a field it does not know, a target nobody certified and a price nobody wrote. A target that costs more than its bound stops until an administrator puts it back.
+
+    </details>
+
+### Bug Fixes
+
+* **auth:** refuse a provider that makes no trust binding; judge an undo on the row it puts back (ADR-191 slice 6b-1 follow-up) ([#4844](https://github.com/iterion-cloud/iterion/issues/4844)) ([361d0a3](https://github.com/iterion-cloud/iterion/commit/361d0a306fd5e461b6931e60b009b8595b99dfde)), references [#4343](https://github.com/iterion-cloud/iterion/issues/4343) [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    Left by the last review round of slice 6b-1, all medium or low.
+
+    </details>
+* **claw:** present the operator's message again when a call is retried ([#4833](https://github.com/iterion-cloud/iterion/issues/4833)) ([3f58525](https://github.com/iterion-cloud/iterion/commit/3f5852520977f435dbe3cabb63c3a0a30c6698c6)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    The inbox hands a message out once. When the model call carrying it failed, claw could retry from a history that does not hold it (a resumed or continued conversation, a branch's prompt, a capture made before the message), and the next completed call acknowledged a message the model never read.
+
+    </details>
+* **llmgateway:** log the amount that came too late, and give back a turn nobody waits for ([#4846](https://github.com/iterion-cloud/iterion/issues/4846)) ([7909c71](https://github.com/iterion-cloud/iterion/commit/7909c716eab89dc716b482f5d4cbe5b2be8d511d)), references [#4820](https://github.com/iterion-cloud/iterion/issues/4820)
+
+    <details><summary>why</summary>
+
+    Two minor points of the last review round of S2 (ADR-196).
+
+    </details>
+* **runtime:** a stopped run resumes where it stopped: no finished node runs again, no recorded answer is lost (Refs [#4760](https://github.com/iterion-cloud/iterion/issues/4760)) ([#4838](https://github.com/iterion-cloud/iterion/issues/4838)) ([a87a1a6](https://github.com/iterion-cloud/iterion/commit/a87a1a66ee5625aa4f01eb15b83ba662bc1d16b8))
+
+    <details><summary>why</summary>
+
+    A drain, the deadline or an operator's cancel that lands while a node's edges are chosen made a `when` evaluation fail with the run's context error. Selection read that failure as a false `when`: it skipped the edge and handed the crossing to a sibling, an `else` or an unconditional fallback, and the node loop then checkpointed the stop at that node, so the next resume ran a branch the expression never chose (a review gate's request-changes resume ended FAIL_NODE, its `impl` never ran).
+
+    </details>
+* **server:** a failed cost scan behind the runs stats is said, once per run version ([#4821](https://github.com/iterion-cloud/iterion/issues/4821)) ([3d7052d](https://github.com/iterion-cloud/iterion/commit/3d7052d86cab0ea561c42696545beb1607861da9)), closes [#4643](https://github.com/iterion-cloud/iterion/issues/4643), references [#4512](https://github.com/iterion-cloud/iterion/issues/4512) [#4819](https://github.com/iterion-cloud/iterion/issues/4819)
+
+    <details><summary>why</summary>
+
+    GET /api/v1/runs/stats dropped every error from a run's cost scan and answered with what the scan summed before failing: a transient open or read error, or a legacy _cost_usd beyond float64 (refused at the read since #4512), showed a partial cost with no sign of it (#4643).
+
+    </details>
+* **server:** read runs through the read door, and decide a run whose deletion began (Refs [#3952](https://github.com/iterion-cloud/iterion/issues/3952), [#4639](https://github.com/iterion-cloud/iterion/issues/4639)) ([#4843](https://github.com/iterion-cloud/iterion/issues/4843)) ([34cc44d](https://github.com/iterion-cloud/iterion/commit/34cc44d15c73cd9b0b6080d8cf3ebb9809225b9a))
+
+    <details><summary>why</summary>
+
+    The 15 bare run reads left in pkg/server go through store.ObserveRunFrom, which binds the run's identity to the context: lock-free where the reader writes nothing to the run, default where it writes it next, under the binding returned. A run whose deletion has begun reads store.ErrRunDeleted, and every site decides it: absent, moved, or an error naming it, never a store failure retried for ever.
+
+    </details>
+
 ## [7.66.0](https://github.com/iterion-cloud/iterion/compare/v7.65.0...v7.66.0) (2026-12-29)
 
 ### Features
