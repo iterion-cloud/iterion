@@ -2,7 +2,7 @@
 
 Protocol 1 (incarnation run data) is storage only in a build carrying the
 `iterion_exact` tag, which no release build carries. This page holds the lane
-qualifying that build and the matrix of what each binary reads, mutates and
+qualifying it and the matrix of what each binary reads, mutates and
 births; value formats and writer boundaries: [run value formats](run-value-formats.md).
 
 ## Qualification lane
@@ -64,7 +64,7 @@ nothing, has no test files or ran no test to a pass or a fail. A task accepts
 only the census's PASS line and refuses a `GOFLAGS` holding `-run`, `-skip`,
 `-short` or `-list`, quoted or not, and an `EXACT_RACE` other than empty or
 `-race`. Both refusals are preconditions `task --force` skips; the
-block still renders `EXACT_RACE` as the literal `-race` or nothing.
+block renders `EXACT_RACE` as the literal `-race` or nothing.
 `internal/ciguard` tests run each task's block under bash with a stub `go`: it
 exits 0 only when the tests and the census pass.
 `TestExactBuildCompiles` runs `go test -tags iterion_exact -run '^$'` on
@@ -87,10 +87,10 @@ docker publishes: run the lane from a plain shell, or `mongod` and
 `nats-server` in the same confined process tree.
 
 **Placement and status.** `.github/workflows/tests.yml` is frozen until
-2026-12-08, so the lane lives in the Taskfile. Every Exact PR owes all three
-tasks. CI's `nats-conformance` job runs `./pkg/runner/...` and
-`./pkg/queue/...` untagged; the lane runs `./pkg/runner`, `./pkg/queue` and
-`./pkg/queue/nats` tagged. A CI job runs the lane afterwards; it is **advisory** until green on main. The suites it
+2026-12-08, so the lane lives in the Taskfile. Every Exact PR owes all three.
+CI's `nats-conformance` job runs `./pkg/runner/...` and `./pkg/queue/...`
+untagged; the lane runs `./pkg/runner`, `./pkg/queue` and
+`./pkg/queue/nats` tagged. A CI job runs the lane afterwards, **advisory** until green on main. The suites it
 un-skips were qualified on v7.17; its reds are the stabilization backlog of
 #3944. A red is fixed, never skipped. The lane runs the tests `scripts/ci/test-quarantine.tsv`
 quarantines (the rows naming its packages), which CI's gating legs skip: a red
@@ -177,13 +177,15 @@ parsers, notifiers, supervisors, worktree pool, org purge, `migrate`,
 answers, launch sources, ids, export; pkg/server's forge gate, outcome router
 and spine, webhook stop, hand-off, launch-gate replaced runs, assistant
 context, missions and watches, pipeline admission, DLQ replay, retry sweeper,
-delegation, schedule gate, host-MCP grant, watch fan-out. The outcome
-builder and completion webhook stay unbound
+delegation, schedule gate, host-MCP grant, watch fan-out; pkg/dispatcher's
+card decisions, reaper, orphan probe, resume, supervisors, subbot
+parent. The outcome builder and completion webhook stay unbound
 (`TestExpectedMutationExecutionStaysUnbound`). A reader handed its context
 calls `store.ObserveRunFrom` (drops another run's binding, checks this run's),
-one building its own `store.ObserveRun`; its next accesses use the returned
-context. A legacy run whose deletion began (`.deleted` beside its record)
-reads `store.ErrRunDeleted`, which these pkg/server readers answer as absent,
-moved, or an error naming it (`readers_door_server_legacy_test.go`). Protocol-1 proofs:
-`readers_door_exact_test.go` (`pkg/cli`), `run_readers_observe_exact_test.go`,
-`readers_door_server_exact_test.go`.
+one building its own `store.ObserveRun`; next accesses use the returned
+context. A legacy run being deleted (`.deleted` beside its record) reads
+`store.ErrRunDeleted`: absent, moved, or a named error
+(`readers_door_server_legacy_test.go`); pkg/dispatcher: a live record, or a
+held lock while its file stands, denies absence
+(`readers_door_test.go`). Protocol 1: `readers_door_exact_test.go` (`pkg/cli`, `pkg/dispatcher`),
+`run_readers_observe_exact_test.go`, `readers_door_server_exact_test.go`.
