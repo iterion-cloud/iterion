@@ -252,3 +252,29 @@ func (s *Service) rebindTrust(tx context.Context, trust mfa.TrustStore, cur, nex
 	}
 	return after, nil
 }
+
+// kindPlatformProviderTrust is the act of a trust PUT on a deployment-level
+// provider, whatever it changes (kindProviderTrust).
+const kindPlatformProviderTrust = "platform_provider_trust"
+
+// deploymentTrustAction is the platform step-up of a trust PUT on a
+// deployment-level provider: no proof made through that provider counts.
+func (s *Service) deploymentTrustAction(p TrustPut) (mfa.Action, error) {
+	a := mfa.Action{Operation: kindPlatformProviderTrust, Scope: mfa.PlatformScope(), Category: mfa.Platform}
+	_, slug, deployment, ok := p.Key.Parse()
+	if !ok || !deployment {
+		return a, ErrNotDerivable
+	}
+	a.Target = slug
+	a.ExcludeProvider(p.Key)
+	return a, s.authorizeTrustPut(&a, p)
+}
+
+// DeploymentTrustWrite runs write in the act of a trust PUT on a
+// deployment-level provider, under the platform's authority. inputs is the
+// request's own content, which a retry repeats; replayed reports an act
+// already committed, write not run. The caller has checked that the server
+// holds the provider's connector.
+func (s *Service) DeploymentTrustWrite(ctx context.Context, actor Identity, p TrustPut, inputs []string, write func(Write) error) (replayed bool, err error) {
+	return s.standingAct(ctx, actor, kindPlatformProviderTrust, inputs, nil, &p, write)
+}
