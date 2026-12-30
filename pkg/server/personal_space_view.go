@@ -85,41 +85,14 @@ func membershipView(t identity.Team, role identity.Role, owners map[string]ident
 	return MembershipView{TeamID: t.ID, TeamName: name, TeamSlug: slug, Role: string(role), Personal: t.Personal}
 }
 
-// aloneInSpace reports whether userID is known to be the one account with
-// access to org, a personal organization of theirs whose teams are teams: its
-// only member, and the only holder of a grant on its teams (a config curator
-// holds one with no membership of the organization). It reads the rosters of
-// userID's own space alone; a guest is not alone, whatever they say. A read
-// that fails is logged and answers false: the view then says nothing about who
-// else is there.
+// aloneInSpace is auth.Service.AloneInSpace for a view. A read that fails is
+// logged and answers false: the view then says nothing about who else is there.
 func (s *Server) aloneInSpace(ctx context.Context, org identity.Org, teams []identity.Team, userID string) bool {
-	if !org.Personal || org.CreatedBy != userID {
-		return false
-	}
-	st := s.authStore()
-	members, err := st.ListOrgMembershipsByOrg(ctx, org.ID)
+	alone, err := s.authSvc.AloneInSpace(ctx, org, teams, userID)
 	if err != nil {
-		s.logSpaceRead("list the members of organization "+org.ID, err)
-		return false
+		s.logSpaceRead("read who is in organization "+org.ID, err)
 	}
-	for _, m := range members {
-		if m.UserID != userID {
-			return false
-		}
-	}
-	for _, t := range teams {
-		grants, err := st.ListMembershipsByTeam(ctx, t.ID)
-		if err != nil {
-			s.logSpaceRead("list the grants of team "+t.ID, err)
-			return false
-		}
-		for _, g := range grants {
-			if g.UserID != userID {
-				return false
-			}
-		}
-	}
-	return len(members) > 0
+	return alone
 }
 
 func (s *Server) logSpaceRead(what string, err error) {

@@ -58,3 +58,16 @@ a fifth condition to the four above: the target must not be admin or owner of
 any other non-personal team (a personal team is skipped), so a link cannot
 escalate beyond the linking org. The gate also fails closed when the
 membership read errors.
+
+## Status note (2026-12-30)
+
+`canAutoLink` adds a sixth condition: the target must not be admin or owner of
+any org other than the linking team's. An organization's administrators
+administer its teams without a team membership of their own, so the fifth
+condition alone let them through. A personal space is skipped, for a team and for
+an org, only while its owner is alone in it: shared, it holds what is not theirs
+alone.
+
+The conditions are read when the link is made, not at each sign-in. What a later
+promotion adds is bounded by where a proof counts: the one of an org's provider
+carries its anchor ([ADR-191](191-a-session-carries-its-assurance-and-every-session-mint-passes-the-second-factor-gate.md), rule 1).
