@@ -159,7 +159,7 @@ func TestMongoOpensTwice(t *testing.T) {
 	must(t, err)
 	var indexes []bson.M
 	must(t, cur.All(t.Context(), &indexes))
-	if len(indexes) != 4 || indexes[1]["unique"] != true {
+	if len(indexes) != 5 || indexes[1]["unique"] != true {
 		t.Fatalf("%v", indexes)
 	}
 }

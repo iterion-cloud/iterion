@@ -217,6 +217,11 @@ func testHoldersFrom(t *testing.T, s rig) {
 	}
 	l := newLedger(t, s, Options{})
 	admit(t, l, Call{Holders: []HolderID{Global, Member("t", "b")}, Model: "m", Held: 1})
+	for _, limit := range []int{0, -1} {
+		if page, err := s.HoldersFrom(t.Context(), "", "", limit); err == nil {
+			t.Errorf("a page of %d is %d holders", limit, len(page))
+		}
+	}
 	for prefix, want := range map[string][]HolderID{
 		"member:t/": all[1:4], "member:": all[1:5], "team:": all[5:], "team:t": all[5:], "org:": nil, "": all,
 	} {

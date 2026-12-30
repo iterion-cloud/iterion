@@ -123,7 +123,11 @@ second, the database's clock goes stale and the ledger stops admitting calls.
   `StopKey` pass whatever the revision, and raise it: an edit in flight finds a
   conflict instead of erasing them.
 - **A creation that is repeated gives no secret.** The first was shown once and is
-  kept nowhere, so the answer is `ErrExists`, and a rotation gives another.
+  kept nowhere, so the answer is that key and `ErrExists`, and a rotation gives
+  another secret. Each attempt draws its own key id, hence its own holder: two
+  requests never write the limits of one key.
+- **A closed access learns nothing.** A refusal that says which models exist, or
+  what they take, goes through `aboutModels` first.
 
 ## Traps of the driver
 

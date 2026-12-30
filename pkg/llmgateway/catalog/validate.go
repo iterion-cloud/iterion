@@ -247,6 +247,11 @@ func (k Key) Validate() error {
 			return fmt.Errorf("catalog: key digests: the same secret twice")
 		}
 	}
+	if k.Request != "" {
+		if err := checkShape("key request", k.Request, idShape); err != nil {
+			return err
+		}
+	}
 	if !last4Shape.MatchString(k.Last4) {
 		return fmt.Errorf("catalog: key last4: more than four characters, or not printable")
 	}

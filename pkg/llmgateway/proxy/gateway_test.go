@@ -1261,6 +1261,16 @@ func TestNothingOfACallIsKeptOrRepeated(t *testing.T) {
 // A key whose owner left reads nothing: neither what it spent nor what it could
 // have called.
 func TestAClosedAccessReadsNothing(t *testing.T) {
+	aboutModels := map[string]string{ // their refusals say what the gateway serves
+		"a model that is absent": `{"model":"other","messages":[{"role":"user","content":"x"}]}`,
+		"an effort it lacks":     body(`,"reasoning_effort":"high"`),
+	}
+	for name, body := range aboutModels {
+		r := newRig(t, nil)
+		if got := r.do(r.request("POST", "/v1/chat/completions", body)); got.status < 400 || strings.Contains(got.body, "access_closed") {
+			t.Fatalf("an open key asks for %s: %d %s", name, got.status, got.body)
+		}
+	}
 	for _, h := range []ledger.HolderID{ledger.Member("t1", "u1"), ledger.Team("t1"), ledger.Org("o1")} {
 		for _, why := range []ledger.Stop{ledger.StopRemoved, ledger.StopAccount, ledger.StopInactive} {
 			r := newRig(t, nil)
@@ -1269,6 +1279,11 @@ func TestAClosedAccessReadsNothing(t *testing.T) {
 			}
 			r.stop(h, why)
 			r.wants(r.post(""), 403, "access_closed")
+			for name, body := range aboutModels {
+				if got := r.do(r.request("POST", "/v1/chat/completions", body)); got.status != 403 || !strings.Contains(got.body, "access_closed") {
+					t.Errorf("a closed key asks for %s: %d %s", name, got.status, got.body)
+				}
+			}
 			for _, path := range []string{"/v1/models", "/v1/usage"} {
 				got := r.do(r.request("GET", path, ""))
 				if r.wants(got, 403, "access_closed"); strings.Contains(got.body, "deep") || strings.Contains(got.body, string(why)) {

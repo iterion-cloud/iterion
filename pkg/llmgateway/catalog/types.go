@@ -20,6 +20,8 @@ var (
 	ErrConflict = errors.New("catalog: the entry changed since it was read")
 	// ErrSecretTaken refuses a key one of whose secrets another key has.
 	ErrSecretTaken = errors.New("catalog: another key has this secret")
+	// ErrRepeated refuses a second key for one request.
+	ErrRepeated = errors.New("catalog: this request created a key already")
 	// ErrRevoked refuses an edit of a revoked key.
 	ErrRevoked = errors.New("catalog: the key is revoked")
 )
@@ -140,6 +142,9 @@ type Key struct {
 	ID   string `bson:"_id"`
 	Rev  int64  `bson:"rev"`
 	Name string `bson:"name,omitempty"`
+	// Request names the request that created it, once per team: the same one
+	// again creates nothing.
+	Request string `bson:"request,omitempty"`
 	// Digests are the SHA-384 of its secrets, in hexadecimal: two while a
 	// rotation leaves the former one valid for a time.
 	Digests []Digest `bson:"digests"`
@@ -209,13 +214,15 @@ type Store interface {
 	Reader
 	PutProvider(ctx context.Context, p Provider) error
 	PutModel(ctx context.Context, m Model) error
-	// PutKey never writes on a revoked key: ErrRevoked.
+	// PutKey never writes on a revoked key: ErrRevoked. A second key of the team
+	// for the same request is ErrRepeated.
 	PutKey(ctx context.Context, k Key) error
 	// StopKey disables a key, or revokes it, whatever its revision, and moves
 	// the revision: an edit in flight finds a conflict.
 	StopKey(ctx context.Context, id string, m ledger.Mark, forGood bool) error
 
 	Key(ctx context.Context, id string) (Key, error)
+	KeyByRequest(ctx context.Context, team, request string) (Key, error)
 	// Keys returns the keys of o whose id follows after, in order, limit at
 	// most, all for zero.
 	Keys(ctx context.Context, o Owner, after string, limit int) ([]Key, error)

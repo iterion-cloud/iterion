@@ -22,8 +22,9 @@ const (
 	colKeys        = "gateway_keys"
 	colSuspensions = "gateway_suspensions"
 
-	indexSecrets = "digests_sum"
-	duplicateKey = 11000 // the server's code for a unique index that refuses
+	indexSecrets  = "digests_sum"
+	indexRequests = "team_request"
+	duplicateKey  = 11000 // the server's code for a unique index that refuses
 )
 
 // MongoOptions tune the store.
@@ -75,13 +76,15 @@ func NewMongo(ctx context.Context, db *mongo.Database, opt MongoOptions) (*Mongo
 }
 
 // Prepare creates the indexes of the keys. PutKey and KeyByDigest rely on one of
-// them: no two keys share a secret. The administration calls it before its first PutKey. The gateway
+// them: no two keys share a secret, and no request creates two. The administration calls it before its first PutKey. The gateway
 // never does: its user may read the keys, not write them.
 func (m *Mongo) Prepare(ctx context.Context) error {
 	ctx, cancel := m.bound(ctx)
 	defer cancel()
 	if _, err := m.keys.Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{Keys: bson.D{{Key: "digests.sum", Value: 1}}, Options: options.Index().SetName(indexSecrets).SetUnique(true)},
+		{Keys: bson.D{{Key: "team", Value: 1}, {Key: "request", Value: 1}}, Options: options.Index().SetName(indexRequests).SetUnique(true).
+			SetPartialFilterExpression(bson.M{"request": bson.M{"$exists": true}})},
 		{Keys: bson.D{{Key: "team", Value: 1}, {Key: "_id", Value: 1}}, Options: options.Index().SetName("team_id")},
 		{Keys: bson.D{{Key: "org", Value: 1}, {Key: "_id", Value: 1}}, Options: options.Index().SetName("org_id")},
 	}); err != nil {
@@ -146,6 +149,13 @@ func (m *Mongo) Suspensions(ctx context.Context) ([]Suspension, error) {
 
 func (m *Mongo) Key(ctx context.Context, id string) (Key, error) {
 	return findOne[Key](ctx, m, m.keys, bson.M{"_id": id})
+}
+
+func (m *Mongo) KeyByRequest(ctx context.Context, team, request string) (Key, error) {
+	if request == "" {
+		return Key{}, ErrNotFound
+	}
+	return findOne[Key](ctx, m, m.keys, bson.M{"team": team, "request": request})
 }
 
 func (m *Mongo) Keys(ctx context.Context, o Owner, after string, limit int) ([]Key, error) {
@@ -235,6 +245,8 @@ func (m *Mongo) put(ctx context.Context, c *mongo.Collection, id string, rev int
 	switch {
 	case errors.As(err, &refused) && refused.HasErrorCodeWithMessage(duplicateKey, indexSecrets):
 		return ErrSecretTaken
+	case errors.As(err, &refused) && refused.HasErrorCodeWithMessage(duplicateKey, indexRequests):
+		return ErrRepeated
 	case errors.As(err, &refused) && refused.HasErrorCode(duplicateKey), err == nil && !found:
 		return fmt.Errorf("%w: %s", ErrConflict, id)
 	case err != nil:

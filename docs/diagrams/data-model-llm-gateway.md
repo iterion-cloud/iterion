@@ -73,6 +73,7 @@ erDiagram
     string _id PK
     int64 rev
     string name
+    string request "drawn by the client: one key per team and request"
     object[] digests "sum: SHA-384 of a secret, unique over all keys; until"
     string last4
     string org
@@ -111,7 +112,7 @@ erDiagram
 | `gateway_probe` | `pkg/llmgateway/ledger` | — | none — one document | none unique; no TTL | none: the memory store has no majority to ask |
 | `gateway_providers` | `pkg/llmgateway/catalog` | `Provider` | none — `orgs` names those it serves | none unique; no TTL | `memory-only` |
 | `gateway_models` | `pkg/llmgateway/catalog` | `Model` | none — the platform's | none unique; no TTL | `memory-only` |
-| `gateway_keys` | `pkg/llmgateway/catalog` | `Key` | `org`, `team` | `digests.sum` unique; no TTL (`team_id`, `org_id` list them) | `memory-only` |
+| `gateway_keys` | `pkg/llmgateway/catalog` | `Key` | `org`, `team` | `digests.sum` unique, `team` + `request` unique when there is one; no TTL (`team_id`, `org_id` list them) | `memory-only` |
 | `gateway_suspensions` | `pkg/llmgateway/catalog` | `Suspension` | none | none unique; no TTL | `memory-only` |
 
 ## Related

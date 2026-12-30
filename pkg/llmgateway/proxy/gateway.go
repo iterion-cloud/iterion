@@ -262,11 +262,11 @@ func (g *Gateway) prepare(w http.ResponseWriter, r *http.Request) (ready *plan, 
 	}
 	target, provider, prob := g.resolve(r.Context(), req.Model, key)
 	if prob != nil {
-		return nil, prob
+		return nil, g.aboutModels(r.Context(), key, prob)
 	}
 	bound, prob := req.Bound(target)
 	if prob != nil {
-		return nil, prob
+		return nil, g.aboutModels(r.Context(), key, prob)
 	}
 	rates, _ := target.Prices.Rates() // resolve refuses a target with an unknown price
 	hr, load, err := outgoing(r.Context(), g.opt.Sealer, provider, target, req, bound)
@@ -445,6 +445,16 @@ func (g *Gateway) read(w http.ResponseWriter, r *http.Request) (body []byte, don
 	// would look like a client that left.
 	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 	return body, done, nil
+}
+
+// aboutModels is the answer to a call refused for its model. Such a refusal says
+// what the gateway serves, which a key whose access is closed may not learn.
+// The ledger, which refuses the others, was not asked yet.
+func (g *Gateway) aboutModels(ctx context.Context, key catalog.Key, refusal *Problem) *Problem {
+	if _, prob := g.accounts(ctx, key.Holders()); prob != nil {
+		return prob
+	}
+	return refusal
 }
 
 // resolve finds what serves name for key.

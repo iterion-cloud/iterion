@@ -353,6 +353,12 @@ func TestMongoClosesAnAccessWithAMajorityOnly(t *testing.T) {
 			t.Errorf("%s by the primary alone: %v, put: %v", why, err, put)
 		}
 	}
+	if gone, err := m.Drop(t.Context(), key); gone || !errors.Is(err, ErrUnavailable) {
+		t.Errorf("a removal by the primary alone = %v, %v", gone, err)
+	}
 	m.mode.majority(time.Now())
 	stop(t, m, key, StopRemoved)
+	if gone, err := m.Drop(t.Context(), key); !gone || err != nil {
+		t.Errorf("a removal by a majority = %v, %v", gone, err)
+	}
 }

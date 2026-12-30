@@ -8,11 +8,15 @@
 // holder, then iterion, then write the holder at the revision that was read.
 // Whatever their interleaving, no access is left open to somebody who left: who
 // still saw them in iterion read the holder before the second stop, so either
-// that write finds a conflict or the second stop comes after it.
+// that write finds a conflict or the second stop comes after it. A departure
+// that dies before its second stop has not finished: it is made again, and the
+// reconciliation closes what it left.
 package admin
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -30,8 +34,8 @@ var (
 	// ErrClosed means the member left or was disabled, and that an administrator
 	// has not opened the access again.
 	ErrClosed = errors.New("gateway administration: the member's access is closed")
-	// ErrExists means a key with this id was issued. Its secret was shown then,
-	// and is kept nowhere: rotating the key gives another one.
+	// ErrExists means the request created a key already. Its secret was shown
+	// then, and is kept nowhere: rotating the key gives another one.
 	ErrExists = errors.New("gateway administration: this key was issued already")
 )
 
@@ -97,9 +101,9 @@ func (a *Admin) holder(ctx context.Context, id ledger.HolderID) (ledger.Holder, 
 
 // NewKey is a key to issue.
 type NewKey struct {
-	// ID is drawn by the client, which repeats it after a lost answer.
-	ID   string
-	Name string
+	// Request is drawn by the client, which sends it again after a lost answer.
+	Request string
+	Name    string
 	// Team owns it; Member or Bot, one at most, uses it.
 	Team, Member, Bot string
 	Expires           time.Time
@@ -107,11 +111,15 @@ type NewKey struct {
 }
 
 // CreateKey issues a key and returns its secret, which is kept nowhere. The
-// organization is the one iterion gives the team.
+// organization is the one iterion gives the team. A request that created a key
+// already gets that key, no secret, and ErrExists.
 func (a *Admin) CreateKey(ctx context.Context, n NewKey, by string) (catalog.Key, string, error) {
 	fail := func(err error) (catalog.Key, string, error) { return catalog.Key{}, "", err }
-	if _, err := a.Catalog.Key(ctx, n.ID); err == nil {
-		return fail(ErrExists)
+	if n.Request == "" {
+		return fail(errors.New("gateway administration: a key without a request"))
+	}
+	if k, err := a.Catalog.KeyByRequest(ctx, n.Team, n.Request); err == nil {
+		return k, "", ErrExists
 	} else if !errors.Is(err, catalog.ErrNotFound) {
 		return fail(err)
 	}
@@ -123,10 +131,10 @@ func (a *Admin) CreateKey(ctx context.Context, n NewKey, by string) (catalog.Key
 	if err != nil {
 		return fail(err)
 	}
-	// To the millisecond, as the database keeps it.
-	now = now.Truncate(time.Millisecond)
 	k := catalog.Key{
-		ID: n.ID, Name: n.Name, Org: org, Team: n.Team, Member: n.Member, Bot: n.Bot, Expires: n.Expires, Created: now, By: by,
+		ID: newID(), Name: n.Name, Request: n.Request, Org: org, Team: n.Team, Member: n.Member, Bot: n.Bot,
+		Expires: n.Expires, By: by,
+		Created: now.Truncate(time.Millisecond), // as the database keeps it
 	}
 	secret, err := draw(&k)
 	if err != nil {
@@ -150,22 +158,28 @@ func (a *Admin) CreateKey(ctx context.Context, n NewKey, by string) (catalog.Key
 			return fail(err)
 		}
 	}
-	// The holder comes first: a key without one is refused, and a holder without
-	// a key counts nothing. One is there when a former try stopped here.
-	h, err := a.holder(ctx, ledger.Key(n.ID))
-	if err != nil {
+	// The holder comes first, so the key never lives without its limits. Its id
+	// is this attempt's own: no other request writes them, and what an attempt
+	// that stopped here leaves counts nothing.
+	if err := a.Ledger.Configure(ctx, ledger.Key(k.ID), 0, n.Settings); err != nil {
 		return fail(err)
 	}
-	if err := a.Ledger.Configure(ctx, ledger.Key(n.ID), h.Rev, n.Settings); err != nil {
-		return fail(err)
-	}
-	if err := a.Catalog.PutKey(ctx, k); errors.Is(err, catalog.ErrConflict) || errors.Is(err, catalog.ErrRevoked) {
-		return fail(ErrExists)
+	if err := a.Catalog.PutKey(ctx, k); errors.Is(err, catalog.ErrRepeated) {
+		if k, err = a.Catalog.KeyByRequest(ctx, n.Team, n.Request); err != nil {
+			return fail(err)
+		}
+		return k, "", ErrExists
 	} else if err != nil {
 		return fail(err)
 	}
 	k.Rev++
 	return k, secret, nil
+}
+
+func newID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return "k" + hex.EncodeToString(b[:])
 }
 
 // draw gives k a new secret, in place of all it had.
@@ -180,7 +194,9 @@ func draw(k *catalog.Key) (string, error) {
 }
 
 // RotateKey gives a key another secret. The one it replaces works for overlap
-// more; an older one, of a rotation that was not over, stops now.
+// more; an older one, of a rotation that was not over, stops now. After an
+// error the key may have changed, and nobody has its new secret: it is read, and
+// rotated again.
 func (a *Admin) RotateKey(ctx context.Context, id string, rev int64, overlap time.Duration) (catalog.Key, string, error) {
 	if overlap < 0 {
 		return catalog.Key{}, "", fmt.Errorf("gateway administration: overlap %s is negative", overlap)

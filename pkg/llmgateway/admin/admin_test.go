@@ -117,16 +117,16 @@ func (r *rig) issue(n NewKey) (catalog.Key, string) {
 
 func TestAKeyIsIssuedOnce(t *testing.T) {
 	r := newRig(t)
-	n := NewKey{ID: "k1", Name: "laptop", Team: "t1", Member: "u1", Settings: ledger.Settings{Limits: map[ledger.Period]ledger.Micros{ledger.Day: 5}}}
+	n := NewKey{Request: "r1", Name: "laptop", Team: "t1", Member: "u1", Settings: ledger.Settings{Limits: map[ledger.Period]ledger.Micros{ledger.Day: 5}}}
 	k, secret := r.issue(n)
 	if k.Org != "o1" || k.By != "root" || k.Name != "laptop" || k.Last4 != secret[len(secret)-4:] || len(k.Digests) != 1 || k.Created.IsZero() {
 		t.Errorf("the key %+v", k)
 	}
-	stored, err := r.Catalog.Key(t.Context(), "k1")
+	stored, err := r.Catalog.Key(t.Context(), k.ID)
 	if r.must(err); !reflect.DeepEqual(stored, k) {
 		t.Errorf("answered %+v\nstored   %+v", k, stored)
 	}
-	if h := r.read(ledger.Key("k1")); h.Limits[ledger.Day] != 5 {
+	if h := r.read(ledger.Key(k.ID)); h.Limits[ledger.Day] != 5 {
 		t.Errorf("the holder %+v", h)
 	}
 	if strings.Contains(fmt.Sprintf("%+v", stored), secret) {
@@ -135,47 +135,85 @@ func TestAKeyIsIssuedOnce(t *testing.T) {
 	if !r.passes(secret) {
 		t.Error("the key does not open the gateway")
 	}
-	// The same request again, after a lost answer or by somebody else.
+	// The same request again, after a lost answer.
 	n.Name, n.Settings = "other", ledger.Settings{}
-	_, again, err := r.CreateKey(t.Context(), n, "root")
+	again, none, err := r.CreateKey(t.Context(), n, "root")
 	r.wants(err, ErrExists)
-	if again != "" {
-		t.Error("a second secret came with the refusal")
+	if none != "" || !reflect.DeepEqual(again, k) {
+		t.Errorf("repeated, the request got %+v and the secret %q", again, none)
 	}
-	if h := r.read(ledger.Key("k1")); h.Limits[ledger.Day] != 5 {
-		t.Errorf("the refused request changed the key's limits: %+v", h)
+	if h := r.read(ledger.Key(k.ID)); h.Limits[ledger.Day] != 5 || h.Rev != 1 {
+		t.Errorf("the repeated request changed the key's limits: %+v", h)
 	}
-	r.must(r.RevokeKey(t.Context(), "k1", "root"))
+	r.must(r.RevokeKey(t.Context(), k.ID, "root"))
 	_, _, err = r.CreateKey(t.Context(), n, "root")
 	r.wants(err, ErrExists)
+	if left, err := r.Ledger.HoldersFrom(t.Context(), "key:", "", 9); err != nil || len(left) != 1 {
+		t.Errorf("three times the same request left %d holders (%v)", len(left), err)
+	}
+	// Another team's request of the same name is another request, and learns
+	// nothing of this one.
+	r.dir.orgs["t3"] = "o1"
+	r.must(r.Ledger.Configure(t.Context(), ledger.Team("t3"), 0, ledger.Settings{}))
+	if other, _ := r.issue(NewKey{Request: "r1", Team: "t3"}); other.ID == k.ID || other.Team != "t3" {
+		t.Errorf("the other team got %+v", other)
+	}
 }
 
-// stops at the first write that names what.
-type failingCatalog struct {
+// putting runs before each PutKey.
+type putting struct {
 	catalog.Store
-	err error
+	before func() error
 }
 
-func (c *failingCatalog) PutKey(ctx context.Context, k catalog.Key) error {
-	if c.err != nil {
-		return c.err
+func (c *putting) PutKey(ctx context.Context, k catalog.Key) error {
+	if c.before != nil {
+		before := c.before
+		c.before = nil
+		if err := before(); err != nil {
+			return err
+		}
 	}
 	return c.Store.PutKey(ctx, k)
 }
 
-func TestACreationThatStoppedHalfwayIsFinishedByTheNext(t *testing.T) {
+func TestACreationThatStoppedHalfwayIsMadeAgain(t *testing.T) {
 	r := newRig(t)
-	c := &failingCatalog{Store: r.Catalog, err: errors.New("the pod was killed")}
-	r.Catalog = c
-	n := NewKey{ID: "k1", Team: "t1", Settings: ledger.Settings{Models: []string{"m"}}}
+	killed := errors.New("the pod was killed")
+	r.Catalog = &putting{r.Catalog, func() error { return killed }}
+	n := NewKey{Request: "r1", Team: "t1", Settings: ledger.Settings{Models: []string{"m"}}}
 	_, secret, err := r.CreateKey(t.Context(), n, "root")
-	r.wants(err, c.err)
+	r.wants(err, killed)
 	if secret != "" {
 		t.Error("a key that was not written has a secret")
 	}
-	c.err = nil
 	if _, secret = r.issue(n); !r.passes(secret) {
 		t.Error("the second try gave a key that does not work")
+	}
+}
+
+// The same request twice at once, the second with other limits: the key that
+// comes out has the limits, the name and the secret of one of them.
+func TestTwoCreationsDoNotMix(t *testing.T) {
+	r := newRig(t)
+	plain := r.Admin
+	limits := func(v ledger.Micros) ledger.Settings {
+		return ledger.Settings{Limits: map[ledger.Period]ledger.Micros{ledger.Day: v}}
+	}
+	var won catalog.Key
+	var works string
+	r.Catalog = &putting{plain.Catalog, func() (err error) {
+		won, works, err = plain.CreateKey(t.Context(), NewKey{Request: "r1", Name: "second", Team: "t1", Settings: limits(7)}, "ann")
+		return err
+	}}
+	k, secret, err := r.CreateKey(t.Context(), NewKey{Request: "r1", Name: "first", Team: "t1", Settings: limits(5)}, "root")
+	r.wants(err, ErrExists)
+	if secret != "" || k.ID != won.ID || k.Name != "second" || k.By != "ann" || r.read(ledger.Key(k.ID)).Limits[ledger.Day] != 7 || !r.passes(works) {
+		t.Errorf("the two requests gave %+v with %+v, and the secret %q", k, r.read(ledger.Key(k.ID)), secret)
+	}
+	keys, err := plain.Catalog.Keys(t.Context(), catalog.Owner{Team: "t1"}, "", 0)
+	if r.must(err); len(keys) != 1 {
+		t.Errorf("one request left %d keys", len(keys))
 	}
 }
 
@@ -203,98 +241,99 @@ func TestWhoMayHaveAKey(t *testing.T) {
 			if c.set != nil {
 				c.set(r)
 			}
-			c.key.ID = "k1"
+			c.key.Request = "r1"
 			_, secret, err := r.CreateKey(t.Context(), c.key, "root")
 			r.wants(err, c.want)
-			if _, err := r.Catalog.Key(t.Context(), "k1"); secret != "" || !errors.Is(err, catalog.ErrNotFound) {
-				t.Errorf("a refused key was written (%v)", err)
+			keys, err := r.Catalog.Keys(t.Context(), catalog.Owner{}, "", 0)
+			if r.must(err); secret != "" || len(keys) > 0 {
+				t.Errorf("a refused key was written: %+v", keys)
 			}
 		})
 	}
 	r := newRig(t)
-	for _, n := range []NewKey{{ID: "a/b", Team: "t1"}, {ID: "k1", Team: "t1", Member: "u1", Bot: "b"}, {ID: "k1", Team: "t1", Name: "a\nb"}} {
+	for _, n := range []NewKey{{Team: "t1"}, {Request: "a/b", Team: "t1"}, {Request: "r1", Team: "t1", Member: "u1", Bot: "b"}, {Request: "r1", Team: "t1", Name: "a\nb"}} {
 		if _, _, err := r.CreateKey(t.Context(), n, "root"); err == nil {
 			t.Errorf("%+v was issued", n)
 		}
-		if h := r.read(ledger.Key(n.ID)); h.Rev != 0 {
-			t.Errorf("%+v was refused and left a holder", n)
+		if left, err := r.Ledger.HoldersFrom(t.Context(), "key:", "", 1); err != nil || len(left) > 0 {
+			t.Errorf("%+v was refused and left %+v (%v)", n, left, err)
 		}
 	}
 	// A paused team prepares its keys.
 	r.stops(ledger.Team("t1"), ledger.StopPaused)
-	if _, secret := r.issue(NewKey{ID: "k1", Team: "t1"}); r.passes(secret) {
+	if _, secret := r.issue(NewKey{Request: "r1", Team: "t1"}); r.passes(secret) {
 		t.Error("the key of a paused team works")
 	}
 }
 
 func TestRotation(t *testing.T) {
 	r := newRig(t)
-	k, first := r.issue(NewKey{ID: "k1", Team: "t1"})
-	k, second, err := r.RotateKey(t.Context(), "k1", k.Rev, time.Hour)
+	k, first := r.issue(NewKey{Request: "r1", Team: "t1"})
+	k, second, err := r.RotateKey(t.Context(), k.ID, k.Rev, time.Hour)
 	r.must(err)
 	if !r.passes(first) || !r.passes(second) || k.Last4 != second[len(second)-4:] || k.Digests[1].Until.IsZero() || !k.Digests[0].Until.IsZero() {
 		t.Errorf("during the overlap: %+v", k)
 	}
 	// A rotation during an overlap leaves two secrets, not three.
-	k, third, err := r.RotateKey(t.Context(), "k1", k.Rev, time.Hour)
+	k, third, err := r.RotateKey(t.Context(), k.ID, k.Rev, time.Hour)
 	r.must(err)
 	if r.passes(first) || !r.passes(second) || !r.passes(third) {
 		t.Errorf("after two rotations: %+v", k)
 	}
-	k, err = r.EndOverlap(t.Context(), "k1", k.Rev)
+	k, err = r.EndOverlap(t.Context(), k.ID, k.Rev)
 	r.must(err)
 	if r.passes(second) || !r.passes(third) {
 		t.Errorf("after the end of the overlap: %+v", k)
 	}
-	k, fourth, err := r.RotateKey(t.Context(), "k1", k.Rev, 0)
+	k, fourth, err := r.RotateKey(t.Context(), k.ID, k.Rev, 0)
 	r.must(err)
 	if r.passes(third) || !r.passes(fourth) || len(k.Digests) != 1 {
 		t.Errorf("after a rotation without an overlap: %+v", k)
 	}
-	_, short, err := r.RotateKey(t.Context(), "k1", k.Rev, 30*time.Millisecond)
+	_, short, err := r.RotateKey(t.Context(), k.ID, k.Rev, 30*time.Millisecond)
 	r.must(err)
 	if time.Sleep(60 * time.Millisecond); r.passes(fourth) || !r.passes(short) {
 		t.Error("a secret outlived its overlap")
 	}
-	if _, secret, err := r.RotateKey(t.Context(), "k1", 99, -1); err == nil || secret != "" {
+	if _, secret, err := r.RotateKey(t.Context(), k.ID, 99, -1); err == nil || secret != "" {
 		t.Error("a negative overlap was taken")
 	}
 }
 
 func TestTheLifeOfAKey(t *testing.T) {
 	r := newRig(t)
-	k, secret := r.issue(NewKey{ID: "k1", Team: "t1"})
+	k, secret := r.issue(NewKey{Request: "r1", Team: "t1"})
 	read := k.Rev
-	r.must(r.DisableKey(t.Context(), "k1", "ann"))
+	r.must(r.DisableKey(t.Context(), k.ID, "ann"))
 	if r.passes(secret) {
 		t.Error("a disabled key works")
 	}
 	edits := map[string]func(rev int64) error{
-		"enable":  func(rev int64) error { _, err := r.EnableKey(t.Context(), "k1", rev); return err },
-		"edit":    func(rev int64) error { _, err := r.EditKey(t.Context(), "k1", rev, "n", time.Time{}); return err },
-		"rotate":  func(rev int64) error { _, _, err := r.RotateKey(t.Context(), "k1", rev, 0); return err },
-		"overlap": func(rev int64) error { _, err := r.EndOverlap(t.Context(), "k1", rev); return err },
+		"enable":  func(rev int64) error { _, err := r.EnableKey(t.Context(), k.ID, rev); return err },
+		"edit":    func(rev int64) error { _, err := r.EditKey(t.Context(), k.ID, rev, "n", time.Time{}); return err },
+		"rotate":  func(rev int64) error { _, _, err := r.RotateKey(t.Context(), k.ID, rev, 0); return err },
+		"overlap": func(rev int64) error { _, err := r.EndOverlap(t.Context(), k.ID, rev); return err },
 	}
 	for name, edit := range edits {
 		if err := edit(read); !errors.Is(err, catalog.ErrConflict) {
 			t.Errorf("%s did not see that the key was disabled: %v", name, err)
 		}
 	}
-	k, err := r.Catalog.Key(t.Context(), "k1")
+	k, err := r.Catalog.Key(t.Context(), k.ID)
 	if r.must(err); k.Disabled == nil || k.Disabled.By != "ann" || time.Since(k.Disabled.At) > time.Minute {
 		t.Errorf("the disabled key %+v", k)
 	}
-	k, err = r.EnableKey(t.Context(), "k1", k.Rev)
+	k, err = r.EnableKey(t.Context(), k.ID, k.Rev)
 	if r.must(err); !r.passes(secret) {
 		t.Error("an enabled key does not work")
 	}
 	end := time.Now().Add(-time.Second).UTC().Truncate(time.Millisecond)
-	k, err = r.EditKey(t.Context(), "k1", k.Rev, "old", end)
+	k, err = r.EditKey(t.Context(), k.ID, k.Rev, "old", end)
 	if r.must(err); k.Name != "old" || !k.Expires.Equal(end) || r.passes(secret) {
 		t.Errorf("the key that ended %+v", k)
 	}
-	r.must(r.RevokeKey(t.Context(), "k1", "ann"))
-	k, err = r.Catalog.Key(t.Context(), "k1")
+	r.must(r.RevokeKey(t.Context(), k.ID, "ann"))
+	k, err = r.Catalog.Key(t.Context(), k.ID)
 	r.must(err)
 	for name, edit := range edits {
 		if err := edit(k.Rev); !errors.Is(err, catalog.ErrRevoked) {
@@ -444,7 +483,7 @@ func TestAnOpeningThatFindsAnotherIsDone(t *testing.T) {
 func TestTheReturnOfAMember(t *testing.T) {
 	r := newRig(t)
 	member := ledger.Member("t1", "u1")
-	_, secret := r.issue(NewKey{ID: "k1", Team: "t1", Member: "u1"})
+	_, secret := r.issue(NewKey{Request: "r1", Team: "t1", Member: "u1"})
 	r.stops(member, ledger.StopRemoved)
 	delete(r.dir.members, "t1/u1")
 	r.wants(r.ReopenMember(t.Context(), "t1", "u1", r.read(member).Rev), ErrGone)
@@ -470,7 +509,7 @@ func TestConcurrentOpenings(t *testing.T) {
 	errs := make(chan error)
 	for i := range 4 {
 		go func() {
-			_, _, err := r.CreateKey(t.Context(), NewKey{ID: fmt.Sprint("k", i), Team: "t1", Member: "u1"}, "root")
+			_, _, err := r.CreateKey(t.Context(), NewKey{Request: fmt.Sprint("r", i), Team: "t1", Member: "u1"}, "root")
 			errs <- err
 		}()
 	}

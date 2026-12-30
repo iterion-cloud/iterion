@@ -26,6 +26,7 @@ func runSuite(t *testing.T, open func(t *testing.T, privateHTTP bool) Store) {
 	t.Run("AnEditOfWhatChangedSinceIsAConflict", func(t *testing.T) { testConflicts(t, open(t, false)) })
 	t.Run("AnEditNeverUndoesAStop", func(t *testing.T) { testStopRace(t, open(t, false)) })
 	t.Run("ARevokedKeyStaysRevoked", func(t *testing.T) { testRevoked(t, open(t, false)) })
+	t.Run("ARequestCreatesOneKey", func(t *testing.T) { testRequests(t, open(t, false)) })
 	t.Run("KeysByOwner", func(t *testing.T) { testKeys(t, open(t, false)) })
 	t.Run("PutReplacesWhole", func(t *testing.T) { testReplace(t, open(t, false)) })
 	t.Run("PutValidates", func(t *testing.T) { testPutValidates(t, open(t, false), open(t, true)) })
@@ -310,6 +311,49 @@ func testRevoked(t *testing.T, s Store) {
 		if err := s.PutKey(ctx, back); !errors.Is(err, ErrRevoked) {
 			t.Errorf("a revoked key was written at revision %d of %d: %v", rev, k.Rev, err)
 		}
+	}
+}
+
+func testRequests(t *testing.T, s Store) {
+	ctx := t.Context()
+	of := func(id, team, request string) Key {
+		k := aKey(id, id)
+		k.Team, k.Request = team, request
+		return k
+	}
+	first := of("k1", "t1", "r1")
+	must(t, s.PutKey(ctx, first))
+	if err := s.PutKey(ctx, of("k2", "t1", "r1")); !errors.Is(err, ErrRepeated) {
+		t.Errorf("a second key for one request: %v", err)
+	}
+	// Another team draws its own, and most keys name none.
+	must(t, s.PutKey(ctx, of("k3", "t2", "r1")))
+	must(t, s.PutKey(ctx, of("k4", "t1", "")))
+	must(t, s.PutKey(ctx, of("k5", "t1", "")))
+	first.Rev = 1
+	must(t, s.PutKey(ctx, first)) // an edit is no second key
+	for _, c := range [][3]string{{"t1", "r1", "k1"}, {"t2", "r1", "k3"}, {"t3", "r1", ""}, {"t1", "r2", ""}, {"t1", "", ""}} {
+		if k, err := s.KeyByRequest(ctx, c[0], c[1]); k.ID != c[2] || (c[2] == "") != errors.Is(err, ErrNotFound) {
+			t.Errorf("request %q of %s: %s, %v; want %q", c[1], c[0], k.ID, err, c[2])
+		}
+	}
+	// Two at once.
+	errs := make([]error, 8)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() { errs[i] = s.PutKey(ctx, of(fmt.Sprint("c", i), "t1", "at-once")) })
+	}
+	wg.Wait()
+	won := 0
+	for _, err := range errs {
+		if err == nil {
+			won++
+		} else if !errors.Is(err, ErrRepeated) {
+			t.Error(err)
+		}
+	}
+	if won != 1 {
+		t.Errorf("one request created %d keys", won)
 	}
 }
 

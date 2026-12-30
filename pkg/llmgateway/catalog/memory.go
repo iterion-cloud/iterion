@@ -54,13 +54,25 @@ func (m *Memory) KeyByDigest(_ context.Context, sum string) (Key, error) {
 }
 
 func (m *Memory) keyByDigest(sum string) (Key, error) {
+	return m.keyWhere(func(k Key) bool {
+		return slices.ContainsFunc(k.Digests, func(d Digest) bool { return d.Sum == sum })
+	})
+}
+
+func (m *Memory) KeyByRequest(_ context.Context, team, request string) (Key, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.keyByRequest(team, request)
+}
+
+func (m *Memory) keyByRequest(team, request string) (Key, error) {
+	return m.keyWhere(func(k Key) bool { return request != "" && k.Team == team && k.Request == request })
+}
+
+func (m *Memory) keyWhere(is func(Key) bool) (Key, error) {
 	for _, doc := range m.keys {
-		k, err := decode[Key](doc)
-		if err != nil {
-			return Key{}, err
-		}
-		if slices.ContainsFunc(k.Digests, func(d Digest) bool { return d.Sum == sum }) {
-			return k, nil
+		if k, err := decode[Key](doc); err != nil || is(k) {
+			return k, err
 		}
 	}
 	return Key{}, ErrNotFound
@@ -175,6 +187,9 @@ func (m *Memory) PutKey(_ context.Context, k Key) error {
 		if other, err := m.keyByDigest(d.Sum); err == nil && other.ID != k.ID {
 			return ErrSecretTaken
 		}
+	}
+	if other, err := m.keyByRequest(k.Team, k.Request); err == nil && other.ID != k.ID {
+		return ErrRepeated
 	}
 	rev := k.Rev
 	k.Rev++

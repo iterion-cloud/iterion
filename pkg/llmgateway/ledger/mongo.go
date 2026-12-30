@@ -582,6 +582,9 @@ func (m *Mongo) Holders(ctx context.Context, ids []HolderID) (map[HolderID]Holde
 }
 
 func (m *Mongo) HoldersFrom(ctx context.Context, prefix string, after HolderID, limit int) ([]Holder, error) {
+	if err := page(limit); err != nil {
+		return nil, err
+	}
 	from := bson.M{"$gte": prefix, "$lt": prefix + "\U0010ffff"}
 	if string(after) >= prefix {
 		from = bson.M{"$gt": after, "$lt": prefix + "\U0010ffff"}
@@ -686,7 +689,8 @@ func (m *Mongo) Lift(ctx context.Context, h HolderID, rev int64, s Stop) error {
 
 func (m *Mongo) Drop(ctx context.Context, h HolderID) (bool, error) {
 	kept := false
-	err := m.decide(ctx, "drop a holder", func(ctx context.Context, c *mongo.Collection) error {
+	// What a purge reports as gone must not come back with an election.
+	err := m.lasting(ctx, m.holders, func(ctx context.Context, c *mongo.Collection) error {
 		r, err := c.DeleteOne(ctx, bson.M{"_id": h, "holds": bson.M{}, "stops": bson.M{"$gt": bson.M{}}})
 		if err != nil || r.DeletedCount == 1 {
 			return err
@@ -695,7 +699,10 @@ func (m *Mongo) Drop(ctx context.Context, h HolderID) (bool, error) {
 		kept = n > 0
 		return err
 	})
-	return err == nil && !kept, err
+	if err != nil {
+		return false, unavailable("drop a holder", err)
+	}
+	return !kept, nil
 }
 
 // decide runs a write of an administrator. It lets later calls through or stops

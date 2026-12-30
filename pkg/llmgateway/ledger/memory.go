@@ -194,6 +194,9 @@ func (m *Memory) Holders(_ context.Context, ids []HolderID) (map[HolderID]Holder
 }
 
 func (m *Memory) HoldersFrom(_ context.Context, prefix string, after HolderID, limit int) ([]Holder, error) {
+	if err := page(limit); err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []Holder

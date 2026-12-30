@@ -106,6 +106,14 @@ func existing(h HolderID, rev int64) error {
 	return nil
 }
 
+// page refuses a limit that would read everything, or nothing.
+func page(limit int) error {
+	if limit < 1 {
+		return fmt.Errorf("ledger: a page of %d holders", limit)
+	}
+	return nil
+}
+
 // Mark is who did something, and when.
 type Mark struct {
 	At time.Time `bson:"at"`

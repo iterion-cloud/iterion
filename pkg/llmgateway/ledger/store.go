@@ -59,7 +59,7 @@ type Store interface {
 	// Holders returns the holders among ids that exist.
 	Holders(ctx context.Context, ids []HolderID) (map[HolderID]Holder, error)
 	// HoldersFrom returns holders whose id starts with prefix and follows after,
-	// in order, limit at most, without their holds.
+	// in order, without their holds, limit at most: one or more.
 	HoldersFrom(ctx context.Context, prefix string, after HolderID, limit int) ([]Holder, error)
 
 	// The decisions on a holder. An edit carries the Rev it read and returns
@@ -79,6 +79,9 @@ type Store interface {
 	Stop(ctx context.Context, h HolderID, s Stop, m Mark) error
 	// Lift removes s from h, and leaves its other stops.
 	Lift(ctx context.Context, h HolderID, rev int64, s Stop) error
-	// Drop deletes h, if it has a stop and no hold. It reports whether h is gone.
+	// Drop deletes h, if it has a stop and no hold, and reports whether h is
+	// gone. The stop goes with it, so only what purges an organization calls it,
+	// long after the stop: a creation that read h before would open it again. A
+	// majority acknowledges it, or it fails.
 	Drop(ctx context.Context, h HolderID) (bool, error)
 }
