@@ -40,12 +40,18 @@ for arg; do
 done
 
 work=$(mktemp -d)
-# finish — whatever command set -e stopped on, the last line says it.
+# finish — whatever stopped the script before its end, a command or a signal,
+# the last line says it.
+sent=''
 finish() {
-  local rc=$?
+  local rc=$? how='by a signal'
   rm -f -- "$work"/*
   rmdir -- "$work"
-  [ "$rc" = 0 ] || [ -n "$said" ] || { say "stopped on a command that failed (exit $rc): see above" >&2; exit 1; }
+  [ -n "$said" ] && return
+  # A signal that comes while a command runs leaves that command's status.
+  [ "$rc" = 0 ] || how="on a command that failed (exit $rc), or $how"
+  say "stopped $how${sent:+; the push was sent: run this again to learn whether the PIC holds it}" >&2
+  exit 1
 }
 trap finish EXIT
 
@@ -54,7 +60,7 @@ trap finish EXIT
 # main.
 list() {
   git ls-remote --refs "$1" "$main" 'refs/tags/*' >"$work/raw" || die "cannot list the refs of $1"
-  awk -v main="$main" '$2 == main || $2 ~ "^refs/tags/" && $2 !~ "^refs/tags/releaseflow-pending-" { print $2, $1 }' "$work/raw" | sort >"$2"
+  awk -v main="$main" '$2 == main || $2 ~ "^refs/tags/" && $2 !~ "^refs/tags/releaseflow-pending-" { print $2, $1 }' "$work/raw" | sort >"$2" || die "cannot write the refs of $1"
   grep -q "^$main " "$2" || die "$1 has no $main"
 }
 
@@ -84,6 +90,7 @@ if ! { git cat-file -e "$old^{commit}" && git merge-base --is-ancestor "$old" "$
   die "the PIC's main ($old) is not in the history of GitHub's main ($new): someone pushed to the PIC, or one of the histories was rewritten; a delivery only fast-forwards"
 fi
 if [ "$old" = "$new" ] && [ ${#objects[@]} = 0 ]; then
+  said=1
   say "nothing to deliver: the PIC's main is GitHub's ($new)${tags:+, and it holds every tag}"
   exit 0
 fi
@@ -102,7 +109,8 @@ git show "$new:$signers" | awk '/^[0-9A-F]/ { print $1 }' | sort -u >"$work/acce
 [ -s "$work/accepted" ] || die "$signers at $new lists no key"
 
 # The program git verifies signatures with.
-gpg=$(git config --get gpg.openpgp.program || git config --get gpg.program || echo gpg)
+gpg=$(git config --type=path --get-regexp '^gpg\.(openpgp\.)?program$' | sed -n '$s/^[^ ]* //p') || gpg=''
+gpg=${gpg:-gpg}
 
 # named FPR EMAIL — whether a valid user id of the key names the email, which
 # is what GitLab compares.
@@ -171,15 +179,16 @@ fi
 
 say "main $old..$new, $(wc -l <"$work/commits") commit(s) and ${#objects[@]} tag object(s) the PIC lacks"
 if [ -z "$push" ]; then
+  said=1
   say "dry run, nothing pushed (--push delivers)"
   exit 0
 fi
 
 mapfile -t specs < <(awk '{ print $2 ":" $1 }' "$work/tags")
 [ "$old" = "$new" ] || specs+=("$new:$main")
-answer=0
+answer=0 sent=1
 # No hook of the operator's: Git LFS's reads the whole history of each ref.
-git -c core.hooksPath=/dev/null push --porcelain --atomic --no-follow-tags "$target" "${specs[@]}" >"$work/push" 2>&1 || answer=$?
+git -c core.hooksPath=/dev/null push --no-verify --porcelain --atomic --no-follow-tags "$target" "${specs[@]}" >"$work/push" 2>&1 || answer=$?
 # The PIC's refs are the outcome, not git's exit code: a connection can drop
 # after the push was taken.
 (list "$target" "$work/target") ||
@@ -188,4 +197,5 @@ git -c core.hooksPath=/dev/null push --porcelain --atomic --no-follow-tags "$tar
 if [ -n "$(join -v1 "$work/want" "$work/target")" ] || join "$work/want" "$work/target" | awk '$2 != $3 { bad = 1 } END { exit !bad }'; then
   die "the PIC does not hold the delivery (git push exited $answer; the push is atomic):"$'\n'"$(tail -n 20 "$work/push")"
 fi
+said=1
 say "delivered: the PIC's main is $new"

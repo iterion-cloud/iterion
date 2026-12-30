@@ -141,7 +141,7 @@ func (f *fixture) refs(repo string) string {
 
 type result struct {
 	stdout, stderr string
-	code           int
+	code           int // -1 when a signal ended the script
 }
 
 func (f *fixture) deliver(env []string, args ...string) result {
@@ -208,7 +208,7 @@ func TestDeliversTheSameCommitsAndTags(t *testing.T) {
 
 	before := f.refs(f.pic)
 	dry := f.deliver(nil)
-	if dry.code != 0 || !strings.Contains(dry.stdout, "4 commit(s) and 3 tag object(s)") || f.refs(f.pic) != before {
+	if dry.code != 0 || strings.Contains(dry.stdout, "delivered") || !strings.Contains(dry.stdout, "4 commit(s) and 3 tag object(s)") || f.refs(f.pic) != before {
 		t.Fatalf("a dry run: exit %d, the PIC holds\n%s\nstdout: %s\nstderr: %s", dry.code, f.refs(f.pic), dry.stdout, dry.stderr)
 	}
 	f.same(f.deliver(nil, "--push"))
@@ -223,10 +223,21 @@ func TestDeliversTheSameCommitsAndTags(t *testing.T) {
 		t.Errorf("a second delivery says %q, want nothing to deliver", again.stdout)
 	}
 
-	// A tag alone, on a commit the PIC holds.
-	f.tag("v3", "-s", "-u", f.key)
+	// A tag alone, on a commit the PIC holds, which a subkey of the key signs.
+	gittest.GPG(t, f.gpg, "--quick-add-key", f.key, "rsa3072", "sign", "never")
+	v3 := f.tag("v3", "-s", "-u", f.key)
+	if raw := gittest.Run(t, f.dev, "cat-file", "tag", v3); !strings.Contains(raw, "SIGNATURE") {
+		t.Fatalf("v3 is not signed:\n%s", raw)
+	}
 	f.publish()
 	f.same(f.deliver(nil, "--push"))
+
+	// A tag only the PIC holds is said, and stays.
+	f.git(f.pic, "tag", "theirs", "main")
+	if res := f.deliver(nil, "--push"); res.code != 0 || !strings.Contains(res.stderr, "the PIC holds 1 tag(s) GitHub does not") {
+		t.Errorf("exit %d, want 0 and the PIC's own tag named\nstderr: %s", res.code, res.stderr)
+	}
+	f.git(f.pic, "rev-parse", "refs/tags/theirs")
 }
 
 func TestRefusesWhatThePICCannotVerify(t *testing.T) {
@@ -276,6 +287,18 @@ func TestRefusesWhatThePICCannotVerify(t *testing.T) {
 		{"email the key does not name", "has no valid user id for other@iterion.invalid", func(f *fixture) {
 			f.email = "other@iterion.invalid"
 			f.commit("c2", "-S"+f.key)
+		}},
+		{"email the key's user id only contains", "has no valid user id for est@iterion.invalid", func(f *fixture) {
+			f.email = "est@iterion.invalid"
+			f.commit("c2", "-S"+f.key)
+		}},
+		{"email the key does not name, read after one it names", "has no valid user id for other@iterion.invalid", func(f *fixture) {
+			// The script reads commits by ascending id.
+			good := f.commit("c2", "-S"+f.key)
+			f.email = "other@iterion.invalid"
+			for i := 0; f.commit(fmt.Sprintf("d%d", i), "-S"+f.key) < good; i++ {
+				f.git(f.dev, "reset", "-q", "--hard", good)
+			}
 		}},
 		{"unsigned commit the clone replaces by a signed one", ": not signed", func(f *fixture) {
 			signed := f.commit("c2", "-S"+f.key)
@@ -443,7 +466,7 @@ func TestReadsALongTag(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	notes := filepath.Join(t.TempDir(), "notes")
-	if err := os.WriteFile(notes, []byte(strings.Repeat("a line of the release's notes\n", 8000)), 0o600); err != nil {
+	if err := os.WriteFile(notes, []byte("notes\n\ntag v9\n"+strings.Repeat("a line of the release's notes\n", 8000)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	f.git(f.dev, "tag", "-s", "-u", f.key, "-F", notes, "v2")
@@ -549,6 +572,7 @@ func TestOperatorConfigTakesNoPart(t *testing.T) {
 	for _, kv := range [][2]string{
 		{"remote.origin.tagOpt", "--tags"}, {"log.showSignature", "true"}, {"gpg.minTrustLevel", "ultimate"},
 		{"tag.gpgSign", "true"}, {"fetch.prune", "true"}, {"log.date", "relative"}, {"format.pretty", "oneline"},
+		{"hook.mine.event", "pre-push"}, {"hook.mine.command", "echo no >&2; exit 1 #"},
 	} {
 		f.git(f.op, "config", kv[0], kv[1])
 	}
@@ -606,14 +630,16 @@ func TestTheOutcomeIsReadOnThePIC(t *testing.T) {
 		change           func(f *fixture)
 		took             bool   // the PIC holds the delivery
 		refused          string // "" when it is said delivered
+		signaled         bool
 	}{
-		{"the connection drops after the PIC took main", push, lost, commit, true, ""},
-		{"the connection drops after the PIC took a tag", push, lost, tag, true, ""},
-		{"git exits 0 and the PIC did not take main", push, nothing, commit, false, "the PIC does not hold the delivery"},
-		{"git exits 0 and the PIC did not take a tag", push, nothing, tag, false, "the PIC does not hold the delivery"},
-		{"the PIC cannot be read back", read, `[ "$(grep -c . "$bent")" != 2 ] || { echo "fatal: no route" >&2; exit 128; }`, commit, true, "whether it holds the delivery is not known"},
-		{"git does not list every commit it was given", `"log "*`, `"$git" "$@" | tail -n +2; exit 0`, commit, false, "git read 0 of 1 commits"},
-		{"a command of the script fails", `"rev-list "*`, `echo "fatal: bad object" >&2; exit 128`, commit, false, "stopped on a command that failed (exit 128)"},
+		{"the connection drops after the PIC took main", push, lost, commit, true, "", false},
+		{"the connection drops after the PIC took a tag", push, lost, tag, true, "", false},
+		{"git exits 0 and the PIC did not take main", push, nothing, commit, false, "the PIC does not hold the delivery", false},
+		{"git exits 0 and the PIC did not take a tag", push, nothing, tag, false, "the PIC does not hold the delivery", false},
+		{"the PIC cannot be read back", read, `[ "$(grep -c . "$bent")" != 2 ] || { echo "fatal: no route" >&2; exit 128; }`, commit, true, "whether it holds the delivery is not known", false},
+		{"git does not list every commit it was given", `"log "*`, `"$git" "$@" | tail -n +2; exit 0`, commit, false, "git read 0 of 1 commits", false},
+		{"the operator stops it while the PIC answers", push, `"$git" "$@"; kill -TERM $PPID; exit 0`, commit, true, "stopped by a signal; the push was sent", true},
+		{"a command of the script fails", `"rev-list "*`, `echo "fatal: bad object" >&2; exit 128`, commit, false, "stopped on a command that failed (exit 128)", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -631,10 +657,14 @@ func TestTheOutcomeIsReadOnThePIC(t *testing.T) {
 			if tc.took != (f.refs(f.pic) == f.refs(f.src)) || !tc.took && f.refs(f.pic) != before {
 				t.Fatalf("took=%v, and the PIC holds\n%s", tc.took, f.refs(f.pic))
 			}
+			want := 1
+			if tc.signaled {
+				want = -1
+			}
 			if tc.refused == "" {
 				f.same(res)
-			} else if res.code != 1 || !strings.Contains(res.stderr, tc.refused) || strings.Contains(res.stdout, "delivered") {
-				t.Errorf("exit %d, want 1 and %q\nstdout: %s\nstderr: %s", res.code, tc.refused, res.stdout, res.stderr)
+			} else if res.code != want || !strings.Contains(res.stderr, tc.refused) || strings.Contains(res.stdout, "delivered") {
+				t.Errorf("exit %d, want %d and %q\nstdout: %s\nstderr: %s", res.code, want, tc.refused, res.stdout, res.stderr)
 			}
 		})
 	}
@@ -652,4 +682,19 @@ func TestRefusesAnUnknownArgument(t *testing.T) {
 	if res := f.deliver(nil, "--force"); res.code != 2 || !strings.Contains(res.stderr, "unknown argument --force") {
 		t.Errorf("exit %d, want 2: %s", res.code, res.stderr)
 	}
+}
+
+// The program git verifies with is the one that knows the keys.
+func TestReadsUserIDsWithGitsOwnProgram(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.commit("c2", "-S"+f.key)
+	f.publish()
+	home := t.TempDir()
+	testfs.WriteExecutable(t, filepath.Join(home, "g"), []byte("#!/bin/sh\nGNUPGHOME="+f.gpg+" exec gpg \"$@\"\n"))
+	// Under either name, git runs the last one its configuration gives.
+	f.git(f.op, "config", "gpg.openpgp.program", filepath.Join(home, "none"))
+	f.git(f.op, "config", "gpg.program", filepath.Join(home, "g"))
+	res := f.deliver([]string{"GNUPGHOME=" + gittest.GPGHome(t)}, "--push")
+	f.same(res)
 }
