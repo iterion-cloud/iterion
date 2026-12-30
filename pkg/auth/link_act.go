@@ -360,7 +360,7 @@ func (s *Service) undoRecordedLink(ctx context.Context, w LinkWrite) error {
 				return ErrCredentialConflict
 			}
 			loss := mfa.ProtectionLoss{Cause: mfa.ProtectionUndo}
-			if !returnsProtection(w.priorEntry, p.LinkEntry(l.Provider, l.ProviderUserID)) {
+			if !returnsProtection(w.prior, l) {
 				loss.Taken = []string{identity.LinkCredentialID(l.Provider, l.ProviderUserID)}
 			}
 			p.RemoveLink(l.Provider, l.ProviderUserID, false, s.now())
@@ -396,11 +396,17 @@ func (s *Service) undoRecordedLink(ctx context.Context, w LinkWrite) error {
 	})
 }
 
-// returnsProtection reports whether a link put back as prior protects the
-// account wherever written, the entry it replaces, did: the same provider's
-// flag answers for both, and a link that carries mail protects nothing.
-func returnsProtection(prior, written *identity.LinkEntry) bool {
-	return prior != nil && written != nil && !prior.Mail && prior.Anchor == written.Anchor
+// returnsProtection reports whether prior, the row put back, protects the
+// account wherever written, the row it replaces, did: the same provider's flag
+// answers for both, and a link that carries mail protects nothing. The rows
+// are judged, not their manifest entries: an older binary rewrites a row and
+// leaves its entry.
+func returnsProtection(prior *identity.OIDCLink, written identity.OIDCLink) bool {
+	if prior == nil || prior.Provenance == nil || written.Provenance == nil {
+		return false
+	}
+	back, gone := prior.Provenance.Credential, written.Provenance.Credential
+	return !back.Anchors.Contains(mfa.Mail) && back.ProviderAnchor == gone.ProviderAnchor
 }
 
 // restrictedRelink reports the one link a restricted session may write:

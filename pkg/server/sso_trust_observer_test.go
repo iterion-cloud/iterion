@@ -33,8 +33,13 @@ import (
 // standTrustOn writes key's record standing on b, as a flag-on would.
 func (f *policyFixture) standTrustOn(key mfa.ProviderKey, b idpbind.Binding) {
 	f.Helper()
-	err := credentialtx.SharedMemory().Run(f.Context(), func(tx context.Context) error {
-		store := f.evidence.Trust()
+	standTrustRecord(f, f.evidence.Trust(), key, b)
+}
+
+// standTrustRecord makes key's record in store stand on b.
+func standTrustRecord(t testing.TB, store mfa.TrustStore, key mfa.ProviderKey, b idpbind.Binding) {
+	t.Helper()
+	err := credentialtx.SharedMemory().Run(t.Context(), func(tx context.Context) error {
 		rec, err := store.EnsureOff(tx, key, time.Now().UTC())
 		if err != nil {
 			return err
@@ -45,7 +50,7 @@ func (f *policyFixture) standTrustOn(key mfa.ProviderKey, b idpbind.Binding) {
 		return err
 	})
 	if err != nil {
-		f.Fatalf("stand trust record %s: %v", key, err)
+		t.Fatalf("stand trust record %s: %v", key, err)
 	}
 }
 

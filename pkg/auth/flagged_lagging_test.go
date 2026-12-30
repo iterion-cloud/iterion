@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -139,4 +141,52 @@ func armingFoldsTheAdminsVoid(t *testing.T, pods atomicPods) {
 		t.Fatalf("the restarted pod left armed %v, marked %v", w.b.records.Armed(), p.Marked)
 	}
 	w.absorbed("sso", 1, 1)
+}
+
+// TestArmingReportsTheAdminsGoneLink: the declared administrator's flagged
+// link vanished with no act, and the pod that arms its records is the first
+// to meet it. The protection it keeps is reported once, as by any act, and
+// only when its write commits.
+func TestArmingReportsTheAdminsGoneLink(t *testing.T) {
+	armingReportsTheAdminsGoneLink(t, memoryActPods)
+}
+func TestMongoArmingReportsTheAdminsGoneLink(t *testing.T) {
+	armingReportsTheAdminsGoneLink(t, mongoActPods)
+}
+
+// refusedPatch refuses every write of an account.
+type refusedPatch struct {
+	identity.Store
+	err error
+}
+
+func (s refusedPatch) PatchUser(context.Context, string, identity.UserPatch) (identity.User, error) {
+	return identity.User{}, s.err
+}
+
+func armingReportsTheAdminsGoneLink(t *testing.T, pods atomicPods) {
+	w, _, _ := flaggedMember(t, pods)
+	w.oldBinaryRemoves("sso")
+	report := w.b.records.report
+	w.b.records = unobservedRecords(w.b.records)
+	w.b.records.ObserveRecords(report)
+	w.b.bootstrapAdminEmail, w.b.bootstrapAdminPassword = w.u.Email, challengeFixturePassword
+	store := w.b.store
+	refused := errors.New("the account's write is refused")
+	w.b.store = refusedPatch{store, refused}
+	if err := w.b.ArmRecords(t.Context(), w.now.Add(-time.Hour), map[string]bool{}); !errors.Is(err, refused) {
+		t.Fatalf("armed on a refused write: %v", err)
+	}
+	if n := w.reported("mfa.protection_kept"); n != 0 || w.stored().Sticky {
+		t.Fatalf("a refused write left %d mfa.protection_kept rows, sticky %t", n, w.stored().Sticky)
+	}
+	w.b.store = store
+	checkRecord(t, w.b.ArmRecords(t.Context(), w.now.Add(-time.Hour), map[string]bool{}))
+	if p := w.stored(); !p.Sticky {
+		t.Fatalf("the vanished link's protection was not kept: %+v", p)
+	}
+	w.folds(w.a)
+	if n := w.reported("mfa.protection_kept"); n != 1 {
+		t.Errorf("%d mfa.protection_kept rows, want one", n)
+	}
 }

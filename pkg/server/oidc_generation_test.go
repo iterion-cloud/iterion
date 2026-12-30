@@ -18,6 +18,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/desktopsso"
+	"github.com/iterion-cloud/iterion/pkg/auth/idpbind"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
@@ -49,9 +50,9 @@ func TestOIDCCallbackEvidenceGeneration(t *testing.T) {
 }
 
 // TestProviderOfATeamWithoutOrg: a team may hold a provider and no
-// organisation. Its members sign in and nothing of it is observed. As soon as
-// the team has an organisation, the provider's trust record is read and the
-// provider's discovery is fetched again, to be compared with it.
+// organisation. Its members sign in and nothing of it is observed. Once the
+// team has an organisation, the next discovery is compared with the
+// provider's trust record; one under way while it got it is not a failure.
 func TestProviderOfATeamWithoutOrg(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 3072)
 	if err != nil {
@@ -65,6 +66,7 @@ func TestProviderOfATeamWithoutOrg(t *testing.T) {
 		return m
 	}})
 	a.orgSSO, a.cfg.Metrics = rows, metrics.New()
+	a.authSvc.SetTrustAudit(auth.NoTrustAudit)
 	ctx := t.Context()
 	team := identity.Team{ID: "legacy", Slug: "legacy", Name: "legacy", CreatedAt: time.Now()}
 	if team, err = a.authStore().CreateTeam(ctx, team); err != nil {
@@ -93,42 +95,72 @@ func TestProviderOfATeamWithoutOrg(t *testing.T) {
 			t.Fatalf("sign-in: %v", err)
 		}
 	}
-	signIn("")
-	var m dto.Metric
-	for _, step := range []TrustObserverStep{TrustObserverFence, TrustObserverObserve} {
-		if err := a.cfg.Metrics.IdPTrustObservationFailuresTotal.WithLabelValues(string(step)).Write(&m); err != nil || m.GetCounter().GetValue() != 0 {
-			t.Errorf("%s failures counted %v (%v), want none", step, m.GetCounter().GetValue(), err)
+	noFailure := func(after string, writes int) {
+		t.Helper()
+		for _, step := range []TrustObserverStep{TrustObserverFence, TrustObserverObserve} {
+			var m dto.Metric
+			if err := a.cfg.Metrics.IdPTrustObservationFailuresTotal.WithLabelValues(string(step)).Write(&m); err != nil || m.GetCounter().GetValue() != 0 {
+				t.Errorf("%s: %s failures counted %v (%v), want none", after, step, m.GetCounter().GetValue(), err)
+			}
+		}
+		if len(wrote) != writes {
+			t.Errorf("%s: %d writes %+v, want %d", after, len(wrote), wrote, writes)
 		}
 	}
-	if len(wrote) != 0 {
-		t.Errorf("observed %+v, want nothing", wrote)
-	}
+	signIn("")
+	noFailure("without an org", 0)
 
+	// The record the provider will have stands on a former JWKS location. The
+	// team gets its org while a discovery is under way.
 	org, err := a.authStore().CreateOrg(ctx, identity.Org{ID: "adopted", Slug: "adopted", Name: "adopted", CreatedAt: time.Now()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	team.OrgID = org.ID
-	if err := a.authStore().UpdateTeam(ctx, team); err != nil {
+	trust := mfa.OrgKey(org.ID, row.OIDCSlug())
+	former, err := oidc.ConfigBinding(row.IssuerURL, row.ClientID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		signIn(string(mfa.OrgKey(org.ID, row.OIDCSlug())))
+	former.JWKS, former.JWKSObserved = idpbind.Canonical(idp.URL+"/former-jwks"), true
+	standTrustRecord(t, evidence.TrustRecords, trust, former)
+	discoveries.next = func() {
+		team.OrgID = org.ID
+		if err := a.authStore().UpdateTeam(ctx, team); err != nil {
+			t.Error(err)
+		}
 	}
-	if n := discoveries.Load(); n != 2 {
-		t.Errorf("%d discoveries: want one without a record, and one more, then cached, under it", n)
+	signIn("")
+	noFailure("while the team gets its org", 0)
+
+	signIn(string(trust))
+	if len(wrote) != 1 || wrote[0].Outcome.Kind != mfa.OutcomeVoid {
+		t.Fatalf("the first discovery under the record wrote %+v, want its void", wrote)
+	}
+	if rec, err := evidence.TrustRecords.Get(ctx, trust); err != nil || rec.Stood() {
+		t.Fatalf("the record stands on a JWKS location the provider left: %+v, %v", rec, err)
+	}
+	signIn(string(trust))
+	noFailure("under the record", 1)
+	if n := discoveries.Load(); n != 3 {
+		t.Errorf("%d discoveries: want two without a record, then one under it, cached", n)
 	}
 }
 
-// discoveryCounter counts the discovery documents fetched through it.
+// discoveryCounter counts the discovery documents fetched through it; next,
+// when set, runs once before the next one answers.
 type discoveryCounter struct {
 	http.RoundTripper
 	atomic.Int32
+	next func()
 }
 
 func (c *discoveryCounter) RoundTrip(r *http.Request) (*http.Response, error) {
 	if strings.HasSuffix(r.URL.Path, "/.well-known/openid-configuration") {
 		c.Add(1)
+		if run := c.next; run != nil {
+			c.next = nil
+			run()
+		}
 	}
 	return c.RoundTripper.RoundTrip(r)
 }

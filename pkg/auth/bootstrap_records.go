@@ -50,8 +50,12 @@ func (s *Service) armAdmin(ctx context.Context, id string, claim time.Time, held
 		return err
 	}
 	defer release()
+	// The deployment's bindings are not set yet: providers are judged on their
+	// records alone. This read may be the first to meet a vanished link.
+	b := r.backfill
+	b.trust.kept = s.reportKept
 	_, err = r.acts.run(bounded, func(read context.Context) (actBinding, prepareAct, error) {
-		user, _, err := r.backfill.LoadProvenance(read, s.store, id, claim, held)
+		user, _, err := b.LoadProvenance(read, s.store, id, claim, held)
 		if err != nil {
 			return actBinding{}, nil, err
 		}
@@ -68,7 +72,7 @@ func (s *Service) armAdmin(ctx context.Context, id string, claim time.Time, held
 				// Read again in the act: it commits the loss state the
 				// admission folded without writing it, which the
 				// compare-and-set below then meets.
-				_, a, err := r.backfill.LoadProvenance(tx, s.store, id, claim, held)
+				_, a, err := b.LoadProvenance(tx, s.store, id, claim, held)
 				if err != nil {
 					return err
 				}
