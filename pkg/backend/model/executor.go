@@ -220,6 +220,7 @@ type ClawExecutor struct {
 	sharedStateDir string
 	botID          string // stable bot/workflow id used for bot-scoped memory
 	storeDir       string // dispatcher store root (empty = backend default)
+	hostBoard      bool   // the run's board is the host's, not a file store
 	runStoreDir    string // run store root for non-sandboxed runs.read stdio
 	// artifactFilesDir is the run's tool-output scratch area
 	// (runs/<id>/artifact_files), exported to HOST tool-node subprocesses as
@@ -898,6 +899,11 @@ func WithArtifactFilesDir(dir string) ClawExecutorOption {
 
 func WithStoreDir(dir string) ClawExecutorOption {
 	return func(e *ClawExecutor) { e.storeDir = dir }
+}
+
+// WithHostBoard says the board of the run is the host's (delegate.Task.HostBoard).
+func WithHostBoard(on bool) ClawExecutorOption {
+	return func(e *ClawExecutor) { e.hostBoard = on }
 }
 
 func WithRunStoreDir(dir string) ClawExecutorOption {

@@ -153,3 +153,19 @@ func TestEffectiveToolNames_ReadsTheSameResolver(t *testing.T) {
 		}
 	}
 }
+
+// TestBuildTaskSaysTheBoardIsTheHosts carries to every backend that the run's
+// board is not the file store its own transport would open.
+func TestBuildTaskSaysTheBoardIsTheHosts(t *testing.T) {
+	t.Parallel()
+	for _, host := range []bool{false, true} {
+		e := &ClawExecutor{logger: iterlog.Nop()}
+		WithHostBoard(host)(e)
+		node := &ir.AgentNode{}
+		node.ID = "n"
+		task, err := e.buildTask(context.Background(), node, backendFields{id: "n"}, map[string]any{}, delegate.BackendClaudeCode, &nodeBuildSession{})
+		if err != nil || task.HostBoard != host {
+			t.Errorf("host board %v: the task says %v (%v)", host, task.HostBoard, err)
+		}
+	}
+}

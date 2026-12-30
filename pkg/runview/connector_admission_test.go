@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -285,5 +286,81 @@ func TestBuildExecutorServesABoardActionFromTheLocalStore(t *testing.T) {
 	items, _ := out["data"].([]any)
 	if len(items) != 1 {
 		t.Fatalf("got %d issues, want the one the instance board holds", len(items))
+	}
+}
+
+// TestBuildExecutorOpensNoLocalBoardForTheHosts refuses a board action when the
+// host says it resolves the run's board and gives none: the file store under
+// StoreDir is not that board, and none is made.
+func TestBuildExecutorOpensNoLocalBoardForTheHosts(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := &ir.ToolNode{Action: "board.issue.list", Capabilities: []string{"board.read"}}
+	node.ID = "plan"
+	for name, nodes := range map[string]map[string]ir.Node{"a board action": {"plan": node}, "no board action": {}} {
+		storeDir := t.TempDir()
+		exec, err := BuildExecutor(preparedExecutorFixture(t, ExecutorSpec{
+			Ctx: context.Background(), Store: st, RunID: "run-" + strings.ReplaceAll(name, " ", "-"), StoreDir: storeDir, HostBoard: true,
+			Workflow: &ir.Workflow{Name: "canary", Nodes: nodes},
+		}))
+		if err == nil {
+			defer exec.Close()
+		}
+		if (err != nil) != (len(nodes) > 0) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, err := os.Stat(filepath.Join(storeDir, "dispatcher")); !os.IsNotExist(err) {
+			t.Errorf("%s: a local board is made: %v", name, err)
+		}
+	}
+}
+
+// TestAnUnsandboxedCLINodeGetsNoServerForTheHostsBoard reads the MCP servers
+// claude_code is started with: its stdio board server opens a file store, so it
+// is there for a local board and not for the host's.
+func TestAnUnsandboxedCLINodeGetsNoServerForTheHostsBoard(t *testing.T) {
+	bin := t.TempDir()
+	servers := filepath.Join(bin, "servers")
+	for name, body := range map[string]string{"claude": "#!/bin/sh\necho started >> \"$WITNESS_SERVERS\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = --mcp-config ] && cat \"$2\" >> \"$WITNESS_SERVERS\"; shift; done\nread -r _\nexit 1\n", "iterion": "#!/bin/sh\n"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("ITERION_BIN", filepath.Join(bin, "iterion"))
+	t.Setenv("WITNESS_SERVERS", servers)
+	// The route is claude_code's own, whatever provider the machine names.
+	for _, name := range []string{"ZAI_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []bool{false, true} {
+		node := &ir.AgentNode{LLMFields: ir.LLMFields{Backend: "claude_code", Model: "claude-opus-5-5", UserPrompt: "usr"}, Capabilities: []string{"board.read"}}
+		node.ID = "work"
+		exec, err := BuildExecutor(preparedExecutorFixture(t, ExecutorSpec{
+			Ctx: context.Background(), Store: st, RunID: fmt.Sprintf("run-host-%v", host), StoreDir: t.TempDir(), WorkDir: t.TempDir(), HostBoard: host,
+			Workflow: &ir.Workflow{Name: "canary", Nodes: map[string]ir.Node{"work": node}, Prompts: map[string]*ir.Prompt{"usr": {Name: "usr", Body: "Work."}}},
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, execErr := exec.Execute(context.Background(), node, nil)
+		exec.Close()
+		started, err := os.ReadFile(servers)
+		if err != nil || !strings.Contains(string(started), "started") {
+			t.Fatalf("host board %v: claude_code is not started: %v (%v)", host, err, execErr)
+		}
+		if got := strings.Contains(string(started), "__mcp-board"); got == host {
+			t.Errorf("host board %v: claude_code gets the stdio board server: %v\n%s", host, got, started)
+		}
+		if err := os.Truncate(servers, 0); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

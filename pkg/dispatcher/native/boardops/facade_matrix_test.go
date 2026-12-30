@@ -2,6 +2,7 @@ package boardops
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/boardcaps"
 	"github.com/iterion-cloud/iterion/pkg/connector/spec"
 	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
 )
 
 // The facade's genericity is a TWO-WAY matrix (docs/adr/151 §4): every
@@ -394,8 +396,12 @@ func typedOp(e *UndecidedWriteError) string {
 	return e.Op
 }
 
-// seededCard stands for the id of the card a refusal row runs beside.
-const seededCard = "<seeded card>"
+// seededCard stands for the id of the card a refusal row runs beside, and
+// closedCard for the one in a terminal state.
+const (
+	seededCard = "<seeded card>"
+	closedCard = "<closed card>"
+)
 
 // The other half of the line: a refusal raised BEFORE any store write is
 // decided — nothing was written — so it is NOT typed undecided, and keeps
@@ -409,6 +415,9 @@ func TestARefusalBeforeTheWriteIsDecided(t *testing.T) {
 		caps   []string
 	}{
 		{"an argument the operation refuses", "board.issue.create", map[string]any{"title": "  "}, []string{CapBoardCreate}},
+		{"a card in a state the board lacks", "board.issue.create", map[string]any{"title": "never", "state": "nowhere"}, []string{CapBoardCreate}},
+		{"a move to a state the board lacks", "board.issue.transition", map[string]any{"id": seededCard, "to": "nowhere"}, []string{CapBoardMove}},
+		{"a move out of a terminal state", "board.issue.transition", map[string]any{"id": closedCard, "to": "backlog"}, []string{CapBoardMove}},
 		{"a capability the grant lacks", "board.issue.create", map[string]any{"title": "never"}, []string{CapBoardRead}},
 		{"an id Resolve cannot find", "board.issue.transition", map[string]any{"id": "native:absent", "to": "done"}, []string{CapBoardMove}},
 		{"a comment without board.comment", "board.issue.comment", map[string]any{"id": seededCard, "body": "never"}, []string{CapBoardRead}},
@@ -424,10 +433,17 @@ func TestARefusalBeforeTheWriteIsDecided(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Create: %v", err)
 			}
+			closed, err := base.Create(native.Issue{Title: "finished", State: native.StateDone})
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
 			params := map[string]any{}
 			for k, v := range tc.params {
-				if v == seededCard {
+				switch v {
+				case seededCard:
 					v = card.ID
+				case closedCard:
+					v = closed.ID
 				}
 				params[k] = v
 			}
@@ -439,6 +455,9 @@ func TestARefusalBeforeTheWriteIsDecided(t *testing.T) {
 			}
 			if undecidedEffect(err) {
 				t.Fatalf("a refusal before any write is reported undecided (%v) — it would park a run that may retry", err)
+			}
+			if strings.HasPrefix(tc.name, "a move ") && !errors.Is(err, tracker.ErrTransitionRejected) && !errors.Is(err, tracker.ErrTerminalStateExit) {
+				t.Fatalf("a refused move is not typed as the stores type it: %v", err)
 			}
 			if got := boardSnapshot(t, base); got != before {
 				t.Fatalf("a refused call left an effect: %s → %s", before, got)
@@ -548,5 +567,13 @@ func TestFacadeCommentIsGatedByBoardComment(t *testing.T) {
 	_, err = transport.Call(ctx, op, map[string]any{"id": iss.ID, "body": "x", "author": "operator"}, []string{CapBoardComment})
 	if err == nil || !strings.Contains(err.Error(), `"author"`) {
 		t.Fatalf("comment with an author: err = %v, want the undeclared parameter refused by name", err)
+	}
+}
+
+// The fields of a card are an argument of the agents' tool alone.
+func TestAFieldTheBoardRefusesIsDecided(t *testing.T) {
+	_, err := Call(newStore(t), Capabilities{CapBoardCreate: true}, "create_issue", json.RawMessage(`{"title":"never","fields":{"nowhere":"x"}}`))
+	if err == nil || !strings.Contains(err.Error(), "nowhere") || undecidedEffect(err) {
+		t.Fatalf("a card with a field the board lacks: %v (undecided: %v)", err, undecidedEffect(err))
 	}
 }

@@ -625,9 +625,10 @@ func piMCPServers(task Task, logger *iterlog.Logger) []piMCPServerSpec {
 	// Board transport, mirroring claude_code's wireBoardMCP: the runtime only
 	// populates BoardHTTPEndpoint/BoardRunToken for SANDBOXED runs, so keying
 	// the board solely on those left every non-sandboxed pi node (plain
-	// `sandbox: none`, ITERION_SANDBOX_DEFAULT=none, cloud runner pods, any
-	// host without a container runtime) with no board server at all — the bot
-	// looked healthy and simply never wrote. stdio is that case's transport.
+	// `sandbox: none`, ITERION_SANDBOX_DEFAULT=none, any host without a
+	// container runtime) with no board server at all — the bot looked healthy
+	// and simply never wrote. stdio is that case's transport, except where the
+	// board is the host's (Task.HostBoard), a cloud runner.
 	if HasBoardCapability(task.Capabilities) {
 		switch {
 		case task.BoardHTTPEndpoint != "" && task.BoardRunToken != "":
@@ -637,6 +638,9 @@ func piMCPServers(task Task, logger *iterlog.Logger) []piMCPServerSpec {
 				URL:       task.BoardHTTPEndpoint,
 				Headers:   map[string]string{"X-Iterion-Run": task.BoardRunToken},
 			})
+		case task.HostBoard:
+			warn("[%s#%d/%s] board capabilities granted, but the run's board is the host's and BoardHTTPEndpoint/BoardRunToken are not configured; board disabled for this node",
+				task.NodeID, task.Iteration, BackendPi)
 		case task.Hostless():
 			if selfPath := proc.LocateIterionBinary(); selfPath == "" {
 				warn("[%s#%d/%s] board capabilities granted but the iterion CLI binary could not be resolved; board disabled for this node",

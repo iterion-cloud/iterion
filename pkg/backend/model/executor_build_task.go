@@ -1596,6 +1596,7 @@ func (e *ClawExecutor) buildTask(ctx context.Context, node ir.Node, f backendFie
 		Images:                resolvedImages,
 		Capabilities:          effectiveCaps,
 		StoreDir:              e.storeDir,
+		HostBoard:             e.hostBoard,
 		RunStoreDir:           e.runStoreDir,
 		OutputSchema:          outputSchema,
 		Model:                 resolvedModel,

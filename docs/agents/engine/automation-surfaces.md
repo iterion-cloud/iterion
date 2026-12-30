@@ -164,6 +164,13 @@ opens the matching tools transparently based on the backend:
 - **claw** — registers the operations as in-process tools under
   `mcp.iterion_board.*` via `pkg/backend/tool/claw_board_tools.go`.
 
+A local run works on the file store of its store directory. On a cloud runner
+the board is the team's (`Config.BoardFor`), for claw and for a sandboxed
+claude_code or pi node. An unsandboxed one gets no board server on a cloud
+runner, because the stdio one opens a file store; its log says so. When the
+runner has no board for the team, a claw node with a `board.*` grant and a
+`tools:` list is refused.
+
 All three paths route through the same
 [pkg/dispatcher/native/boardops](../../../pkg/dispatcher/native/boardops/ops.go)
 package, so validation and event semantics are identical. Capability
