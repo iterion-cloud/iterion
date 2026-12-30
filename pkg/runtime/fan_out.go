@@ -264,17 +264,9 @@ func (e *Engine) launchBranches(branchCtx context.Context, cancelBranches contex
 				if r := recover(); r != nil {
 					parallel.releaseResumeWaiters(branchID)
 					cancelBranches()
-					resultsCh <- &branchResult{
-						branchID: branchID,
-						outputs:  make(map[string]map[string]any),
-						err:      fmt.Errorf("panic in branch %s: %v", branchID, r),
-					}
+					resultsCh <- unrunBranch(branchID, branchPanic(branchID, r))
 				}
 			}()
-			if err := parallel.waitResumeTurn(branchCtx, branchID); err != nil {
-				resultsCh <- &branchResult{branchID: branchID, outputs: make(map[string]map[string]any), err: e.wrapContextErr(err)}
-				return
-			}
 			// Acquire a slot, but bail if the fan-out is already cancelled
 			// (budget trip, sibling failure with wait_all, or parent cancel)
 			// — otherwise a branch queued behind maxParallel would block on a
@@ -284,12 +276,8 @@ func (e *Engine) launchBranches(branchCtx context.Context, cancelBranches contex
 			// The slot is a *branchSlot so a parked wait can release+reacquire
 			// it mid-branch; the defer releases whatever the branch still holds.
 			slot := &branchSlot{sem: sem}
-			if err := slot.acquire(branchCtx); err != nil {
-				resultsCh <- &branchResult{
-					branchID: branchID,
-					outputs:  make(map[string]map[string]any),
-					err:      e.wrapContextErr(branchCtx.Err()),
-				}
+			if err := parallel.takeTurn(branchCtx, branchID, slot); err != nil {
+				resultsCh <- unrunBranch(branchID, e.wrapContextErr(err))
 				return
 			}
 			defer slot.release()
@@ -301,7 +289,7 @@ func (e *Engine) launchBranches(branchCtx context.Context, cancelBranches contex
 			// failed for any reason under wait_all (their results would be
 			// discarded anyway, so paying for them is pure waste).
 			if result != nil && result.err != nil {
-				if errors.Is(result.err, errCorrectionOwnershipLost) || errors.Is(result.err, ErrRunPaused) || errors.Is(result.err, ErrBudgetExceeded) || e.siblingsCancelled(plan.cancelOnFirstFailure) {
+				if e.cancelsSiblings(result.err, plan.cancelOnFirstFailure) {
 					cancelBranches()
 				}
 			}
@@ -313,6 +301,20 @@ func (e *Engine) launchBranches(branchCtx context.Context, cancelBranches contex
 		}(edge, branchID)
 	}
 	return resultsCh
+}
+
+// unrunBranch is the result of a branch the launcher ends itself: err, and no
+// output. Where the branch stands is on record in its cursor.
+func unrunBranch(branchID string, err error) *branchResult {
+	return &branchResult{branchID: branchID, outputs: make(map[string]map[string]any), err: err}
+}
+
+// errBranchPanicked marks a branch a panic ended. The launcher cancels every
+// sibling with it, whatever the join tolerates.
+var errBranchPanicked = errors.New("panic")
+
+func branchPanic(branchID string, recovered any) error {
+	return fmt.Errorf("%w in branch %s: %v", errBranchPanicked, branchID, recovered)
 }
 
 func pausedBranchError(results []*branchResult) error {
@@ -547,10 +549,15 @@ func allTerminatedAtDone(results []*branchResult) bool {
 	return true
 }
 
-// siblingsCancelled says whether a branch that failed cancels its siblings
-// under the fan-out's policy (wait_all cancels, best_effort keeps every
-// branch) — never under a simulation asked to see every branch's own end.
-// The policy itself is untouched: it is also what says best_effort.
-func (e *Engine) siblingsCancelled(policy bool) bool {
-	return policy && !e.simulation.BranchesRunToTheirEnd
+// cancelsSiblings says whether a branch that ended on err cancels the others: a
+// lost grant, a pause and a spent budget always do, any other failure under the
+// fan-out's policy (wait_all cancels, best_effort keeps every branch) — never
+// under a simulation asked to see every branch's own end. A gate that defers to
+// the elected one cancels nothing: that one is still to ask, and its pause
+// cancels them.
+func (e *Engine) cancelsSiblings(err error, policy bool) bool {
+	if errors.Is(err, errCorrectionOwnershipLost) || errors.Is(err, ErrRunPaused) || spentBudget(err) {
+		return true
+	}
+	return policy && !e.simulation.BranchesRunToTheirEnd && !errors.Is(err, errBranchPauseDeferred)
 }

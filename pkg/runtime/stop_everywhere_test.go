@@ -146,15 +146,17 @@ const (
 )
 
 // stopWriteGrace replaces, in a walk, the five seconds a stop leaves its own
-// writes: a walk's stops share one disk, which takes that long under load.
+// writes and the branches it cancels: a walk's stops share one disk, which takes
+// that long under load.
 const stopWriteGrace = time.Minute
 
-// outlastTheDisk gives the writes that outlast a stop stopWriteGrace until t
-// ends. t runs beside no other test: the budget is the package's.
+// outlastTheDisk gives the writes that outlast a stop, and the cancelled
+// branches, stopWriteGrace until t ends. t runs beside no other test: both
+// budgets are the package's.
 func outlastTheDisk(t *testing.T) {
-	prev := resumeParkWriteBudget
-	resumeParkWriteBudget = stopWriteGrace
-	t.Cleanup(func() { resumeParkWriteBudget = prev })
+	writes, branches := resumeParkWriteBudget, branchCancelGracePeriod
+	resumeParkWriteBudget, branchCancelGracePeriod = stopWriteGrace, stopWriteGrace
+	t.Cleanup(func() { resumeParkWriteBudget, branchCancelGracePeriod = writes, branches })
 }
 
 // stopEverywhere starts copies of p, stops each at the first or at the last
