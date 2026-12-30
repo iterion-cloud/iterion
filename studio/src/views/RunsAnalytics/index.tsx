@@ -115,6 +115,8 @@ function RunsAnalyticsViewInner() {
         percentiles, and tail latency (P95) to spot bots that crawl.
       </p>
 
+      {stats && <PartialCostNote count={stats.partial_cost_runs} />}
+
       {error && (
         <div className="text-danger-fg text-micro" role="alert">
           {error}
@@ -214,6 +216,23 @@ function Panel({
       </header>
       {children}
     </section>
+  );
+}
+
+// PartialCostNote says when runs' cost could not be summed whole: the
+// server counts them in partial_cost_runs (#4819), and every total here
+// may be short by what their scans did not reach — possibly by nothing,
+// when a trail was refused whole after its last cost was read. Real text,
+// not a tooltip — what a figure means must be readable (RGAA 1.6, #2503).
+// A server that does not count yet sends nothing: the note stays out.
+export function PartialCostNote({ count }: { count?: number }) {
+  if (!count || count <= 0) return null;
+  return (
+    <p className="text-micro text-warning-fg" role="note">
+      Partial cost: {count} run{count === 1 ? "" : "s"} could not be summed
+      whole — each is counted up to where its cost scan stopped, so the
+      totals may be short. The server log says which, once per run.
+    </p>
   );
 }
 
