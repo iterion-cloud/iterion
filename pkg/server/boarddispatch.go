@@ -121,6 +121,10 @@ var errCardContinuable = errors.New("board dispatcher: run continuable")
 //     awaiting-input column.
 //   - errCardContinuable — the run ended failed_resumable / cancelled → the
 //     card stays where it is; the retry machinery or the operator continues.
+//   - cardRunGone — the run was deleted while the card waited on it →
+//     `blocked` under the machine ReasonWatchdog with a give-up stamp naming
+//     the run, as the watchdog files a card whose recorded run is gone
+//     (dispatcher.StuckGiveUp): no downstream chain fires as if a run failed.
 //   - a cancelled parent context — this replica is draining → the card
 //     stays where it is, the claim is released.
 //   - anything else — the run was launched and ended in a terminal failure
@@ -153,6 +157,18 @@ func (e *launchRefusal) Error() string {
 }
 func (e *launchRefusal) Is(target error) bool { return target == errCardLaunchRefused }
 func (e *launchRefusal) Unwrap() error        { return e.cause }
+
+// cardRunGone is processBoardCard's answer for a run deleted while the card
+// waited on it: no verdict of the run is left to read. See the taxonomy above.
+type cardRunGone struct {
+	runID string
+	cause error
+}
+
+func (e *cardRunGone) Error() string {
+	return fmt.Sprintf("run %s was deleted before its end was read: %v", e.runID, e.cause)
+}
+func (e *cardRunGone) Unwrap() error { return e.cause }
 
 // launchRefusalReason is the refusal's own text — what the card's ledger and
 // the give-up stamp record — falling back to the whole error for a refusal
@@ -404,6 +420,7 @@ func (d *boardDispatcher) processCard(ctx context.Context, c boardmongo.Candidat
 	finalReason := ""
 	var ledger *native.LaunchRefusal
 	var giveUp *native.GiveUp
+	var gone *cardRunGone
 	switch {
 	case runErr != nil && errors.Is(runErr, errCardUnlaunchable):
 		// Nothing ran (the taxonomy on errCardUnlaunchable): no verdict
@@ -452,6 +469,12 @@ func (d *boardDispatcher) processCard(ctx context.Context, c boardmongo.Candidat
 		// A pause is not a failure: route the card to the awaiting-input
 		// column so the operator answers it there, not to blocked.
 		final = d.awaitingState
+	case errors.As(runErr, &gone):
+		// Nobody can tell any more whether the run's work was delivered: the
+		// card is given up as the watchdog gives it up (the taxonomy above).
+		final, finalReason = d.blockedState, tracker.ReasonWatchdog
+		giveUp = &native.GiveUp{RunID: gone.runID, State: d.blockedState, Reason: gone.Error()}
+		d.warn("card %s/%s given up: %v", c.Tenant, c.Issue.ID, runErr)
 	case runErr != nil && errors.Is(runErr, errCardContinuable):
 		// The run is continuable (failed_resumable / cancelled): the retry
 		// machinery or the operator picks it back up. Leave the card in
@@ -475,7 +498,7 @@ func (d *boardDispatcher) processCard(ctx context.Context, c boardmongo.Candidat
 		final = d.blockedState
 		d.warn("card %s/%s run failed: %v", c.Tenant, c.Issue.ID, runErr)
 	}
-	if finalReason == "" {
+	if finalReason == "" || gone != nil {
 		// The card ran (or is running): whatever kept it from launching
 		// before is over, and a later refusal must be said again.
 		d.clearUnlaunchable(c.Tenant, c.Issue.ID)
@@ -509,7 +532,7 @@ func (d *boardDispatcher) processCard(ctx context.Context, c boardmongo.Candidat
 		// After the filing: the stamp only lands on a card sitting in the
 		// state it names (GiveUpToRecord), which is the write just above.
 		if err := d.coord.SetGaveUpOwned(finCtx, c.Tenant, c.Issue.ID, giveUp, tok); err != nil {
-			d.warn("card %s/%s launch give-up stamp: %v", c.Tenant, c.Issue.ID, err)
+			d.warn("card %s/%s give-up stamp: %v", c.Tenant, c.Issue.ID, err)
 		}
 	}
 	// Announce the release BEFORE it lands (the local twin's rule, see
@@ -2187,6 +2210,11 @@ func (s *Server) processBoardCard(ctx context.Context, tenant string, iss native
 				s.setCardAwaitingInput(tenant, iss.ID, true)
 				return fmt.Errorf("run %s paused (%s): %w", runID, st, errCardPaused)
 			}
+		} else if errors.Is(lerr, store.ErrRunDeleted) {
+			// Deleted between two polls: no terminal status will ever be
+			// read. Any other error, a run not found included, is polled
+			// again.
+			return &cardRunGone{runID: runID, cause: lerr}
 		}
 		select {
 		case <-ctx.Done():

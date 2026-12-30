@@ -1935,7 +1935,7 @@ func (s *Server) stopHealRunForRequeuedPR(ctx context.Context, cfg webhooks.Conf
 		// Unconditional (the zero instant): the cause is the run's own
 		// future — the pull request was re-queued — so whatever instant the
 		// row holds, there is nothing left to wake.
-		if _, aerr := retries.AbandonRunRetry(ctx, d.RunID, prRequeuedRunReason.Message(), time.Time{}); aerr != nil && s.logger != nil {
+		if aerr := s.disarmStoppedRetry(ctx, retries, d.RunID, prRequeuedRunReason); aerr != nil && s.logger != nil {
 			s.logger.Debug("webhooks: could not disarm the retry of heal run %s on a re-queued PR: %v", d.RunID, aerr)
 		}
 	}
@@ -2039,7 +2039,7 @@ func (s *Server) stopRunsForDeadPR(ctx context.Context, cfg webhooks.Config, met
 		if retries != nil {
 			// Unconditional, for the re-queue path's reason: a closed pull
 			// request leaves nothing for any instant to wake.
-			if _, aerr := retries.AbandonRunRetry(ctx, d.RunID, prClosedRunReason.Message(), time.Time{}); aerr != nil && s.logger != nil {
+			if aerr := s.disarmStoppedRetry(ctx, retries, d.RunID, prClosedRunReason); aerr != nil && s.logger != nil {
 				s.logger.Debug("webhooks: could not disarm the retry of run %s on a closed PR: %v", d.RunID, aerr)
 			}
 		}
@@ -2060,6 +2060,16 @@ func (s *Server) stopRunsForDeadPR(ctx context.Context, cfg webhooks.Config, met
 	return stopped
 }
 
+// disarmStoppedRetry disarms the retry of a run its pull request stopped,
+// whatever instant the row holds (the zero instant), under the binding a run
+// born Exact × Incarnation requires (writeRetryBound).
+func (s *Server) disarmStoppedRetry(ctx context.Context, retries store.RunRetryStore, runID string, reason store.RunEndReason) error {
+	_, _, err := s.writeRetryBound(ctx, runID, func(ctx context.Context) (bool, error) {
+		return retries.AbandonRunRetry(ctx, runID, reason.Message(), time.Time{})
+	})
+	return err
+}
+
 // runIsStoppable reports whether a run is still live enough for the
 // closed-PR stop to touch it: running/queued/paused (cancel it) or parked
 // with an armed retry (disarm the promise). A settled run is left alone —
@@ -2068,7 +2078,8 @@ func (s *Server) stopRunsForDeadPR(ctx context.Context, cfg webhooks.Config, met
 //
 // Fails OPEN (true) when the run cannot be read: a store blip must not
 // strand a live run on a dead pull request, and both actions are no-ops
-// on a settled run anyway.
+// on a settled run anyway. A deleted run, or one whose deletion began, is no
+// blip: there is nothing left to stop.
 //
 // The run is read through the read door (store.ObserveRunFrom), without its
 // write lock: the judgment writes nothing to the run, and the stop that
@@ -2078,6 +2089,9 @@ func (s *Server) runIsStoppable(ctx context.Context, runID string) bool {
 		return true
 	}
 	_, run, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), s.cfg.Store, runID, store.LockFreeObservation())
+	if errors.Is(err, store.ErrRunDeleted) {
+		return false
+	}
 	if err != nil || run == nil {
 		return true
 	}

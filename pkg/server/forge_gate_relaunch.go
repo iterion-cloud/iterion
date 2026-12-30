@@ -585,6 +585,9 @@ func (s *Server) relaunchStillRunning(ctx context.Context, runID string) (bool, 
 		return false, "no run named"
 	}
 	_, run, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), s.cfg.Store, runID, store.LockFreeObservation())
+	if store.RunAbsent(err) {
+		return false, "run missing or deleted"
+	}
 	if err != nil || run == nil {
 		return false, "run unreadable"
 	}

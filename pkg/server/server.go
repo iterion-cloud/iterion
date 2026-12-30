@@ -861,7 +861,9 @@ func (s *Server) boardMCPServiceOption(logger *iterlog.Logger, runStore store.Ru
 				// the tenant that every later token call is pinned back to.
 				lookupCtx = store.WithoutTenantFilter(lookupCtx)
 			}
-			run, err := runStore.LoadRun(lookupCtx, runID)
+			// The read door, without the run's write lock: the grant is
+			// minted from the run and nothing is written to it.
+			_, run, err := store.ObserveRun(lookupCtx, runStore, runID, store.LockFreeObservation())
 			if err != nil {
 				if strings.EqualFold(s.cfg.Mode, "cloud") {
 					if logger != nil {

@@ -159,7 +159,18 @@ func (s *Server) resumeDueRetry(ctx context.Context, retryStore store.RunRetrySt
 	// cannot answer it leaves the run's trust unknown: the gate refuses an
 	// unknown trust as transient, so the retry re-arms instead of resuming
 	// on the retry row alone.
-	run, lerr := s.cfg.Store.LoadRun(runCtx, ref.ID)
+	//
+	// It goes through the read door (store.ObserveRunFrom), with its default
+	// observation: the pass writes the run. runCtx carries the run's own
+	// binding when the claim needed one (claimRunRetry), and is what the rest
+	// of the pass keeps.
+	_, run, lerr := store.ObserveRunFrom(runCtx, s.cfg.Store, ref.ID)
+	if errors.Is(lerr, store.ErrRunDeleted) {
+		// Deleted since the scan listed it: there is no retry left to
+		// resume, re-arm or abandon.
+		s.infof("retry sweeper: run %s was deleted since the scan — its retry ends with it", ref.ID)
+		return
+	}
 	if lerr != nil {
 		s.warnf("retry sweeper: run %s: cannot read the run doc before resuming its retry (%v) — its trust is unknown, so admission defers it to a later pass", ref.ID, lerr)
 	} else if run != nil && len(run.PendingModelEffects) != 0 {
@@ -339,7 +350,14 @@ func (s *Server) resumeDueRetry(ctx context.Context, retryStore store.RunRetrySt
 		// to a paused state by another writer). The SubmitResume CAS is the
 		// authoritative close, but this pre-check spares the queue publish + a
 		// rollback on the common case.
-		if r, lerr := s.cfg.Store.LoadRun(runCtx, ref.ID); lerr == nil && r != nil && !r.Status.CanAutoResume() {
+		// A run deleted since the first read has nothing left to resume.
+		_, r, lerr := store.ObserveRunFrom(runCtx, s.cfg.Store, ref.ID)
+		if errors.Is(lerr, store.ErrRunDeleted) {
+			adm.rollback(s.logger)
+			s.infof("retry sweeper: run %s was deleted during its retry pass — its retry ends with it", ref.ID)
+			return
+		}
+		if lerr == nil && r != nil && !r.Status.CanAutoResume() {
 			adm.rollback(s.logger)
 			s.abandonRetry(runCtx, retryStore, ref,
 				fmt.Sprintf("auto-retry abandoned: run is %s (%s)", r.Status, strings.TrimSpace(r.Error)))
@@ -466,23 +484,31 @@ func (s *Server) resumeDueRetry(ctx context.Context, retryStore store.RunRetrySt
 }
 
 // claimRunRetry claims ref's due retry (store.RunRetryStore.ClaimRunRetry)
-// and returns the context the pass goes on under. A run born Exact ×
-// Incarnation refuses a claim made without its binding
-// (store.ErrRunDataBindingRequired), and the refused claim wrote nothing: the
-// run is read through the door (store.ObserveRun) and claimed again under the
-// binding the door returns, which the rest of the pass keeps for its reads of
-// the run, its writes to it and the resume it hands it to. A protocol-0 run is
-// claimed and handled under ctx, unbound, as it always was.
+// and returns the context the pass goes on under (writeRetryBound): the rest
+// of the pass keeps it for its reads of the run, its writes to it and the
+// resume it hands it to.
 func (s *Server) claimRunRetry(ctx context.Context, retryStore store.RunRetryStore, ref mongostore.RetryDueRef) (context.Context, bool, error) {
-	won, err := retryStore.ClaimRunRetry(ctx, ref.ID, ref.RetryAfter())
+	return s.writeRetryBound(ctx, ref.ID, func(ctx context.Context) (bool, error) {
+		return retryStore.ClaimRunRetry(ctx, ref.ID, ref.RetryAfter())
+	})
+}
+
+// writeRetryBound makes one write of the retry of run id and returns the
+// context it was made under. A run born Exact × Incarnation refuses a write
+// made without its binding (store.ErrRunDataBindingRequired), and the refused
+// write wrote nothing: the run is read through the door (store.ObserveRun) and
+// the write made again under the binding the door returns. A protocol-0 run is
+// written under ctx, unbound.
+func (s *Server) writeRetryBound(ctx context.Context, id string, write func(context.Context) (bool, error)) (context.Context, bool, error) {
+	won, err := write(ctx)
 	if !errors.Is(err, store.ErrRunDataBindingRequired) {
 		return ctx, won, err
 	}
-	bound, _, observeErr := store.ObserveRun(ctx, s.cfg.Store, ref.ID)
+	bound, _, observeErr := store.ObserveRun(ctx, s.cfg.Store, id)
 	if observeErr != nil {
 		return ctx, false, fmt.Errorf("%w, and the run could not be read through its binding: %w", err, observeErr)
 	}
-	won, err = retryStore.ClaimRunRetry(bound, ref.ID, ref.RetryAfter())
+	won, err = write(bound)
 	return bound, won, err
 }
 
@@ -851,9 +877,11 @@ func (s *Server) backOffReleasedRetry(ctx context.Context, retryStore store.RunR
 
 // retryMaxAttempts reads the run's launch-time attempt budget. Falls back
 // to the package default when the run predates the snapshot, so a re-arm is
-// still bounded.
+// still bounded. The run is read through the read door
+// (store.ObserveRunFrom), without its write lock: the budget is read, and the
+// caller makes its own write.
 func (s *Server) retryMaxAttempts(ctx context.Context, runID string) int {
-	r, err := s.cfg.Store.LoadRun(ctx, runID)
+	_, r, err := store.ObserveRunFrom(ctx, s.cfg.Store, runID, store.LockFreeObservation())
 	if err != nil || r == nil || r.RetryPolicy == nil || r.RetryPolicy.MaxAttempts <= 0 {
 		return retrypolicy.DefaultMaxAttempts
 	}

@@ -292,7 +292,9 @@ func (s *Server) releaseCredentialWindow(ctx context.Context, retryStore store.R
 		}
 		runCtx := store.WithIdentity(ctx, wait.TenantID, "retry-sweeper")
 		announced := wait.RetryAfter()
-		ok, err := retryStore.ReleaseRunRetry(runCtx, wait.ID, announced, now, answeredBy)
+		_, ok, err := s.writeRetryBound(runCtx, wait.ID, func(ctx context.Context) (bool, error) {
+			return retryStore.ReleaseRunRetry(ctx, wait.ID, announced, now, answeredBy)
+		})
 		if err != nil {
 			s.warnf("retry sweeper: release %s: %v", wait.ID, err)
 			continue
@@ -353,7 +355,8 @@ func (s *Server) probeCredentialWindow(ctx context.Context, retryStore store.Run
 		return false
 	}
 	canary := slices.MinFunc(candidates, canaryOrder)
-	return s.probeRetry(ctx, retryStore, canary, bounds, now, w.key)
+	pulled, _ := s.probeRetry(ctx, retryStore, canary, bounds, now, w.key)
+	return pulled
 }
 
 // usageWindowProbeCadence is what the pull-request notice says about a parked
