@@ -35,6 +35,10 @@ var (
 	ErrBusy = errors.New("ledger: busy")
 	// ErrNoHolder means no holder has this id.
 	ErrNoHolder = errors.New("ledger: no such holder")
+	// ErrConflict means the holder changed since it was read.
+	ErrConflict = errors.New("ledger: the holder changed since it was read")
+	// ErrWindowOver means the window ended since it was read.
+	ErrWindowOver = errors.New("ledger: the window is over")
 )
 
 // Options are the ledger's durations and its budget time zone. A zero
@@ -319,17 +323,23 @@ func (l *Ledger) Settle(ctx context.Context, a Attempt, o Outcome) error {
 	return ErrClosed
 }
 
-// TopUp sets what h may spend on top of its limit in the current window of p:
-// a total for that window, not an increment.
-func (l *Ledger) TopUp(ctx context.Context, h HolderID, p Period, amount Micros) error {
+// TopUp sets what h may spend on top of its limit in the window of p whose key
+// is window: a total for that window, not an increment. A window that is over
+// is ErrWindowOver, so what an administrator meant for one month never lands in
+// the next.
+func (l *Ledger) TopUp(ctx context.Context, h HolderID, rev int64, p Period, window string, amount Micros) error {
 	now, err := l.store.Clock()
 	if err != nil {
 		return unavailable("clock", err)
 	}
 	for _, w := range WindowsAt(now, l.opt.Location) {
-		if w.Period == p {
-			return l.store.TopUp(ctx, h, w, amount)
+		if w.Period != p {
+			continue
 		}
+		if w.Key != window {
+			return fmt.Errorf("%w: %s, now %s", ErrWindowOver, window, w.Key)
+		}
+		return l.store.TopUp(ctx, h, rev, w, amount)
 	}
 	return fmt.Errorf("ledger: unknown period %q", p)
 }
@@ -337,11 +347,13 @@ func (l *Ledger) TopUp(ctx context.Context, h HolderID, p Period, amount Micros)
 // Standing is what a holder may still spend in one window, now.
 type Standing struct {
 	Period Period
-	// Limited is false when the period has no limit: Limit, top-up included, is
-	// then meaningless.
-	Limited     bool
-	Limit       Micros
-	Spent, Held Micros
+	// Window is the key TopUp takes.
+	Window string
+	// Limited is false when the period has no limit: Limit is then meaningless.
+	// Limit includes TopUp.
+	Limited      bool
+	Limit, TopUp Micros
+	Spent, Held  Micros
 	// ResetsAt is when the window ends; zero for the total.
 	ResetsAt time.Time
 }
@@ -349,29 +361,39 @@ type Standing struct {
 // Available is what the window still admits, never below zero.
 func (s Standing) Available() Micros { return max(0, s.Limit-s.Spent-s.Held) }
 
-// Standings returns, for each holder that exists, its settings and what it
-// counts in the windows of now. It is a read: only Admit decides.
-func (l *Ledger) Standings(ctx context.Context, ids ...HolderID) (map[HolderID]Settings, map[HolderID][]Standing, error) {
+// Account is a holder as it stands: what an administrator decided, what stops
+// it, and what it counts in the windows of now.
+type Account struct {
+	Holder
+	// Windows replaces the holder's amounts.
+	Windows []Standing
+}
+
+// Accounts returns the holders among ids that exist. It is a read: only Admit
+// decides.
+func (l *Ledger) Accounts(ctx context.Context, ids ...HolderID) (map[HolderID]Account, error) {
 	now, err := l.store.Clock()
 	if err != nil {
-		return nil, nil, unavailable("clock", err)
+		return nil, unavailable("clock", err)
 	}
 	found, err := l.store.Holders(ctx, ids)
 	if err != nil {
-		return nil, nil, unavailable("read the holders", err)
+		return nil, unavailable("read the holders", err)
 	}
-	settings, standings := map[HolderID]Settings{}, map[HolderID][]Standing{}
+	out := map[HolderID]Account{}
 	for id, h := range found {
-		settings[id] = h.Settings
+		a := Account{Holder: h}
 		for _, w := range WindowsAt(now, l.opt.Location) {
 			n := h.Windows[w.Key]
 			limit, limited := h.Limits[w.Period]
-			standings[id] = append(standings[id], Standing{
-				Period: w.Period, Limited: limited, Limit: limit + n.TopUp, Spent: n.Spent, Held: n.Held, ResetsAt: w.End,
+			a.Windows = append(a.Windows, Standing{
+				Period: w.Period, Window: w.Key, Limited: limited, Limit: limit + n.TopUp, TopUp: n.TopUp,
+				Spent: n.Spent, Held: n.Held, ResetsAt: w.End,
 			})
 		}
+		out[id] = a
 	}
-	return settings, standings, nil
+	return out, nil
 }
 
 // close closes a at its outcome, then settles its holders. It reports whether this

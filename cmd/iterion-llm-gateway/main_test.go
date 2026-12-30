@@ -146,7 +146,7 @@ func deploy(t testing.TB, providerURL, providerKey string) deployment {
 	must(cat.PutKey(t.Context(), d.key))
 	must(cat.PutModel(t.Context(), catalog.Model{Name: "deep", Enabled: true, Targets: []catalog.Target{target}}))
 	for _, h := range d.key.Holders() {
-		must(d.store.Configure(t.Context(), h, ledger.Settings{}))
+		must(d.store.Configure(t.Context(), h, 0, ledger.Settings{}))
 	}
 	return d
 }

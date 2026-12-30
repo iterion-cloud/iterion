@@ -26,8 +26,9 @@ erDiagram
   }
   gateway_holders {
     string _id PK "global | org:<org> | team:<team> | member:<team>/<user> | key:<key>"
+    int64 rev "raised by each decision, never by a call; an edit names the one it read"
     object limits "micro-euros per day | week | month | total, absent = no limit"
-    bool paused
+    object stops "paused | removed | account | inactive | unset: at, by; any of them refuses every call"
     string[] models "public names allowed, absent = all"
     object w "per window key: s spent, h held, t top-up, e end"
     object holds "per attempt id: a amount, w window keys"
@@ -42,6 +43,7 @@ erDiagram
 
 - The database is the gateway's own. It shares nothing with the database the other pages draw, and `<org>`, `<team>` and `<user>` are ids of that other one: no field here can be joined to it.
 - `gateway_attempts` is the authority. A holder's `holds` and `w` follow it, and the sweep repairs them from it.
+- `stops.unset` is on a holder that another stop created: nobody opened it, and only an administrator's settings lift it.
 - A holder counts all four windows of a call, limited or not: a limit set in the middle of a month applies to what the month already spent.
 - `gateway_holders.w` keeps a window's amounts for a week after its end, then drops them and raises `cutoff` in the same write.
 - `gateway_attempts.due` is no expiry index: a record goes 90 days after its call, and only once no holder has a hold for it.
@@ -52,6 +54,7 @@ erDiagram
 erDiagram
   gateway_providers {
     string _id PK
+    int64 rev "of the entry, here and below: an edit names the one it read"
     string name
     string base_url
     bytes sealed "the provider's key, bound to _id and base_url"
@@ -62,21 +65,26 @@ erDiagram
   }
   gateway_models {
     string _id PK "public name"
+    int64 rev
     bool enabled
     object[] targets "provider, upstream, window, max_output, output_field, efforts, images, allowance, prices, certified"
   }
   gateway_keys {
     string _id PK
+    int64 rev
     string name
+    string request "drawn by the client: one key per team and request"
     object[] digests "sum: SHA-384 of a secret, unique over all keys; until"
     string last4
     string org
     string team
     string member "or bot, one at most"
     string bot
-    bool disabled
+    object disabled "at, by; absent = on"
+    object revoked "at, by; for good"
     datetime expires
     datetime created
+    string by
   }
   gateway_suspensions {
     string _id PK "digest of the target"
@@ -104,7 +112,7 @@ erDiagram
 | `gateway_probe` | `pkg/llmgateway/ledger` | — | none — one document | none unique; no TTL | none: the memory store has no majority to ask |
 | `gateway_providers` | `pkg/llmgateway/catalog` | `Provider` | none — `orgs` names those it serves | none unique; no TTL | `memory-only` |
 | `gateway_models` | `pkg/llmgateway/catalog` | `Model` | none — the platform's | none unique; no TTL | `memory-only` |
-| `gateway_keys` | `pkg/llmgateway/catalog` | `Key` | `org`, `team` | `digests.sum` unique; no TTL | `memory-only` |
+| `gateway_keys` | `pkg/llmgateway/catalog` | `Key` | `org`, `team` | `digests.sum` unique, `team` + `request` unique when there is one; no TTL (`team_id`, `org_id` list them) | `memory-only` |
 | `gateway_suspensions` | `pkg/llmgateway/catalog` | `Suspension` | none | none unique; no TTL | `memory-only` |
 
 ## Related

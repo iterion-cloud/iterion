@@ -347,7 +347,15 @@ func TestRefuses(t *testing.T) {
 			t.Errorf("%s after %s: %q, want %q", c.secret, c.after, got, c.want)
 		}
 	}
-	k.Disabled = true
+	for _, stop := range []func(k *Key){
+		func(k *Key) { k.Disabled = &ledger.Mark{At: now} }, func(k *Key) { k.Revoked = &ledger.Mark{At: now} },
+	} {
+		k := k
+		if stop(&k); k.Refuses(digest("new"), now) != KeyDisabled {
+			t.Errorf("a stopped key passes: %+v", k)
+		}
+	}
+	k.Disabled = &ledger.Mark{At: now}
 	if got := k.Refuses(digest("new"), now); got != KeyDisabled {
 		t.Errorf("disabled: %q", got)
 	}
