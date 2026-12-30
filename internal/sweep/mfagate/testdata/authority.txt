@@ -139,6 +139,7 @@ action pkg/server.Server.consumeProvisionApproval pkg/server.Server.commitDoor 1
 action pkg/server.Server.createBotSource pkg/server.Server.publishBotSource 1
 action pkg/server.Server.createForgeOAuthApp pkg/auth.Service.WriteStarter 1
 action pkg/server.Server.decideGateway pkg/server.Server.gatewayWrite 1
+action pkg/server.Server.decideGatewayCatalog pkg/server.Server.gatewayWrite 1
 action pkg/server.Server.deleteBotSourceFileFor pkg/server.Server.beginBotSource 1
 action pkg/server.Server.deleteBotSourceFor pkg/server.Server.beginBotSource 1
 action pkg/server.Server.deleteBotSourceFor pkg/server.Server.publishBotSource 1
@@ -439,6 +440,7 @@ admission pkg/server.Server.registerForgeProvisioningRoutes pkg/server.Server.re
 admission pkg/server.Server.registerForgeRoutes pkg/server.Server.requireAuth 11
 admission pkg/server.Server.registerForgeRoutingRoutes pkg/server.Server.requireAuth 2
 admission pkg/server.Server.registerGenericSecretRoutes pkg/server.Server.requireAuth 8
+admission pkg/server.Server.registerLLMGatewayCatalogRoutes pkg/server.Server.requireAuth 7
 admission pkg/server.Server.registerLLMGatewayRoutes pkg/server.Server.gateDerivation 2
 admission pkg/server.Server.registerLLMGatewayRoutes pkg/server.Server.requireAuth 27
 admission pkg/server.Server.registerMFAPolicyRoutes pkg/server.Server.requireAuth 5
@@ -1237,6 +1239,7 @@ branch pkg/server.Server.authError AccountSecurity 1
 branch pkg/server.Server.authError Platform 1
 branch pkg/server.Server.connectForgePAT ConnectAvatar 1
 branch pkg/server.Server.connectForgePAT Credentials 1
+branch pkg/server.Server.decideGatewayCatalog ManageGateway 1
 branch pkg/server.Server.enterGateway ManageGateway 1
 branch pkg/server.Server.gatewayKey ManageGateway 1
 branch pkg/server.Server.gatewayMember ManageGateway 1
@@ -2025,6 +2028,7 @@ resolve pkg/server.Server.confirmTeamGrantAfterMint pkg/server.Server.readOwnOrg
 resolve pkg/server.Server.confirmTeamGrantAfterMint pkg/server.Server.readTeamGrantRole 1
 resolve pkg/server.Server.credentialDescriptorsFor pkg/server.Server.canManageOrg 1
 resolve pkg/server.Server.credentialDescriptorsFor pkg/server.Server.canManageTeam 1
+resolve pkg/server.Server.decideGatewayCatalog pkg/server.Server.enterGateway 1
 resolve pkg/server.Server.editorialLaunchAllowed pkg/server.Server.canEditConfigShares 1
 resolve pkg/server.Server.editsScopedTeamBots pkg/server.Server.canEditBots 1
 resolve pkg/server.Server.enterGateway pkg/server.Server.gatewayRight 1
@@ -2094,6 +2098,7 @@ resolve pkg/server.Server.handleGetBotPoolAttachment pkg/server.Server.canViewTe
 resolve pkg/server.Server.handleGetBotRunPolicy pkg/server.Server.canViewTeam 1
 resolve pkg/server.Server.handleGetConnection pkg/server.Server.canViewTeam 1
 resolve pkg/server.Server.handleGetGateway pkg/server.Server.enterGateway 1
+resolve pkg/server.Server.handleGetGatewayCatalog pkg/server.Server.enterGateway 1
 resolve pkg/server.Server.handleGetOrg pkg/server.Server.canViewOrg 1
 resolve pkg/server.Server.handleGetOrgGateway pkg/server.Server.enterGateway 1
 resolve pkg/server.Server.handleGetOrgPoolAttachment pkg/server.Server.canViewOrg 1
@@ -2383,6 +2388,7 @@ route GET /api/forge/github/app-manifest/callback pkg/server.Server.handleGitHub
 route GET /api/forge/github/app/callback pkg/server.Server.handleForgeGitHubAppCallback 1
 route GET /api/forge/github/orgs/start pkg/server.Server.requireAuth,pkg/server.Server.handleStartGitHubOrgs 1
 route GET /api/forge/oauth/callback pkg/server.Server.handleForgeOAuthCallback 1
+route GET /api/gateway/catalog pkg/server.Server.requireAuth,pkg/server.Server.handleGetGatewayCatalog 1
 route GET /api/legal/{slug} pkg/server.Server.handleLegalDocument 1
 route GET /api/local/secrets pkg/server.Server.handleListLocalSecrets 1
 route GET /api/local/skills pkg/server.Server.handleListLocalSkills 1
@@ -2647,6 +2653,8 @@ route POST /api/auth/register pkg/server.Server.handleRegister 1
 route POST /api/files/dependency pkg/server.Server.handleFileDependency 1
 route POST /api/files/open pkg/server.Server.handleOpenFile 1
 route POST /api/files/save pkg/server.Server.handleSaveFile 1
+route POST /api/gateway/models/certify pkg/server.Server.requireAuth,pkg/server.Server.handleCertifyGatewayModel 1
+route POST /api/gateway/models/unsuspend pkg/server.Server.requireAuth,pkg/server.Server.handleUnsuspendGatewayModel 1
 route POST /api/local/secrets pkg/server.Server.handleCreateLocalSecret 1
 route POST /api/local/skills pkg/server.Server.handleCreateLocalSkill 1
 route POST /api/me/agora/devices pkg/server.Server.requireAuth,pkg/server.Server.gateDerivation,pkg/server.Server.handleApproveAgoraDevice 1
@@ -2830,10 +2838,14 @@ route POST /api/ws/ticket pkg/server.Server.handleWSTicket 1
 route PUT /api/admin/bots/{slug} pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleAdminPutPlatformBot 1
 route PUT /api/admin/bots/{slug}/files/{path...} pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleAdminPutPlatformBotFile 1
 route PUT /api/gateway/limits pkg/server.Server.requireAuth,pkg/server.Server.handleGatewayLimits,pkg/server.Server.gatewayPlatform 1
+route PUT /api/gateway/models pkg/server.Server.requireAuth,pkg/server.Server.handlePutGatewayModel 1
+route PUT /api/gateway/models/enabled pkg/server.Server.requireAuth,pkg/server.Server.handleSwitchGatewayModel 1
 route PUT /api/gateway/orgs/{id}/limits pkg/server.Server.requireAuth,pkg/server.Server.handleGatewayLimits,pkg/server.Server.gatewayOrg 1
 route PUT /api/gateway/orgs/{id}/pause pkg/server.Server.requireAuth,pkg/server.Server.handleGatewayPause,pkg/server.Server.gatewayOrg 1
 route PUT /api/gateway/orgs/{id}/top-up pkg/server.Server.requireAuth,pkg/server.Server.handleGatewayTopUp,pkg/server.Server.gatewayOrg 1
 route PUT /api/gateway/pause pkg/server.Server.requireAuth,pkg/server.Server.handleGatewayPause,pkg/server.Server.gatewayPlatform 1
+route PUT /api/gateway/providers pkg/server.Server.requireAuth,pkg/server.Server.handlePutGatewayProvider 1
+route PUT /api/gateway/rate pkg/server.Server.requireAuth,pkg/server.Server.handlePutGatewayRate 1
 route PUT /api/gateway/top-up pkg/server.Server.requireAuth,pkg/server.Server.handleGatewayTopUp,pkg/server.Server.gatewayPlatform 1
 route PUT /api/admin/llm/pool-attachment pkg/server.Server.requireSuperAdmin,pkg/server.Server.gateDerivation,pkg/server.Server.handlePutPlatformPoolAttachment 1
 route PUT /api/admin/mfa/policy pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleMFAPolicy 1
@@ -3300,6 +3312,7 @@ sink pkg/identity.CredentialWrite.valid pkg/internal/credentialtx.InTransaction 
 sink pkg/identity.grantTransitions.around pkg/internal/credentialtx.InTransaction 1
 sink pkg/internal/credentialtx.Memory.Run pkg/internal/credentialtx.InTransaction 1
 sink pkg/internal/credentialtx.Mongo.Run pkg/internal/credentialtx.InTransaction 1
+sink pkg/llmgateway/admin.Admin.declare pkg/pricefeed.ConfigStore.PutIfUnchanged 1
 sink pkg/llmgateway/admin.Identities.Members pkg/identity.Store.ListMembershipsByTeam 1
 sink pkg/llmgateway/admin.Identities.Org pkg/identity.Store.GetOrg 1
 sink pkg/marketplace.JSONStore.update pkg/internal/credentialtx.InTransaction 1

@@ -1,21 +1,24 @@
 # The administration of the LLM gateway
 
 **Read it when** you change who has an access to iterion's LLM gateway
-(`pkg/llmgateway/admin`), or anything in iterion that ends one: a membership, an
-account, a team, an organization. The decision is
-[ADR-196](../../adr/196-the-llm-gateway-reserves-the-most-a-call-can-cost-before-it-leaves.md),
-decision 2; the service and its ledger are in [llm-gateway.md](llm-gateway.md).
+(`pkg/llmgateway/admin`), the providers and models it serves, or anything in iterion
+that ends an access: a membership, an account, a team, an organization. The decision
+is [ADR-196](../../adr/196-the-llm-gateway-reserves-the-most-a-call-can-cost-before-it-leaves.md),
+decisions 2, 4 and 11; the service and its ledger are in [llm-gateway.md](llm-gateway.md).
 
 | Where | What it holds |
 |---|---|
 | `pkg/llmgateway/admin/admin.go` | Opening an access, the life of a key |
 | `budgets.go` | What an administrator decides on a budget, and forgetting the gateway |
-| `view.go` | What the routes answer and take, for the server and `iterion remote gateway` |
+| `models.go` | The providers, the public models, the exchange rate |
+| `certify.go` | A certification, from its request to its record |
+| `feed.go` | What iterion is told of the models that are on |
+| `view.go`, `catalog_view.go` | What the routes answer and take, for the server and `iterion remote gateway` |
 | `settle.go` | `Ending`, `Settle`, the reconciliation, the purge of an organization |
 | `link.go` | The server's connection, and the mark that there is a gateway |
 | `pkg/auth/gateway.go` | The writes of iterion that end an access, each between `Ending` and `Settle` |
 | `pkg/auth/gateway_right.go` | `GatewayRight`, the one judge, and who gives the role |
-| `pkg/server/llm_gateway_routes.go` | The routes |
+| `pkg/server/llm_gateway_routes.go`, `llm_gateway_catalog_routes.go` | The routes: budgets and keys, providers and models |
 | `pkg/server/llm_gateway.go` | The reconciliation, every five minutes on one replica |
 | `scripts/llm-gateway-roles.js` | The rights of the two MongoDB users |
 
@@ -98,6 +101,28 @@ decision 2; the service and its ledger are in [llm-gateway.md](llm-gateway.md).
   that died before it makes it when it connects again.
 - **A write whose end nobody knows is audited too** (`unclear`): the gateway's
   database is not the one of the audit.
+
+## What must stay true of a model
+
+- **What a certification covers does not change under a model that is on**
+  (`ErrModelOn`). `Target.Digest` says what it covers. The gateway compares it on
+  every call, so a change that got through would stop the model, not the budgets.
+- **A model that is on has its entry in the price feed `llm-gateway`**, the first of
+  the platform's. `SwitchModel` declares, writes the model, then declares again.
+  `declare` reads the feeds, *then* the models, and writes at the revision it read:
+  whoever read older models loses. The reconciliation puts back what an edit of the
+  platform's feeds took away.
+- **A free price is declared as a millionth of a dollar.** A feed reads zero as a
+  price nobody knows, and iterion refuses a cap on what it cannot count.
+- **A certification runs on the server that took the request, under a lease**, and
+  nothing starts it again: it costs money. Its calls stop before the lease can be
+  another server's. What it proved is written if the model still has the same
+  digest, whatever else changed.
+- **A provider's key is bound to its address** by its seal, and no view, audit row or
+  error holds it. `proxy.Transport` never dials the link, whatever name leads there: a
+  cloud serves its metadata on it.
+- **`Unsuspend` names the overrun its administrator saw**: another that came since
+  stays.
 
 ## What must stay true of a key
 

@@ -58,16 +58,25 @@ func IsPublicUnicast(ip net.IP) bool {
 	if v4, ok := embeddedIPv4(ip); ok && !IsPublicUnicast(v4) {
 		return false
 	}
-	// Cloud metadata services sit on top of the link-local range and the
-	// shared address space (already covered above); belt-and-suspenders
-	// string check for readability and to cover the IPv6 metadata aliases.
-	// Azure's WireServer is the exception in public space: 168.63.129.16 is
-	// reached only from inside Azure, as its metadata and agent endpoint.
+	return !IsMetadata(ip)
+}
+
+// IsMetadata reports whether ip is on the link, or where a cloud serves its
+// metadata: whoever asks there gets the machine's credentials, and a caller that
+// may reach private hosts still has none to reach there. Azure's WireServer is
+// the exception in public space: 168.63.129.16 is reached only from inside Azure,
+// as its metadata and agent endpoint.
+func IsMetadata(ip net.IP) bool {
 	switch ip.String() {
-	case "169.254.169.254", "100.100.100.200", "fd00:ec2::254", "fe80::a9fe:a9fe", "168.63.129.16":
-		return false
+	case "169.254.169.254", "fe80::a9fe:a9fe", "100.100.100.200", "192.0.0.192", "168.63.129.16",
+		// In the private space of IPv6: AWS and its EKS, Google, Oracle, Scaleway, Akamai.
+		"fd00:ec2::254", "fd00:ec2::23", "fd20:ce::254", "fd00:c1::a9fe:a9fe", "fd00:42::42", "fd00:a9fe:a9fe::1":
+		return true
 	}
-	return true
+	if v4, ok := embeddedIPv4(ip); ok && IsMetadata(v4) {
+		return true
+	}
+	return ip.IsLinkLocalUnicast()
 }
 
 // nonPublicPrefixes are refused whole, literal or answer, beside net.IP's own

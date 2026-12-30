@@ -17,7 +17,10 @@ import (
 	gatewayadmin "github.com/iterion-cloud/iterion/pkg/llmgateway/admin"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/pricefeed"
+	"github.com/iterion-cloud/iterion/pkg/secure/seal"
 )
 
 // gatewayFixture is an iterion with an LLM gateway, open to the organizations ox
@@ -81,7 +84,10 @@ func newGatewayFixture(p *policyFixture) *gatewayFixture {
 		mark: platformcfg.LLMGatewayMark{Store: platformcfg.NewMemoryStore[platformcfg.LLMGateway]()}}
 	books, err := ledger.New(f.books, ledger.Options{Location: time.UTC})
 	f.ok(err)
-	f.gateway = &gatewayadmin.Admin{Ledger: f.books, Books: books, Directory: gatewayadmin.Identities{Store: p.a.authStore()}}
+	sealer, err := seal.NewAESGCMSealer(bytes.Repeat([]byte{7}, 32))
+	f.ok(err)
+	f.gateway = &gatewayadmin.Admin{Ledger: f.books, Books: books, Directory: gatewayadmin.Identities{Store: p.a.authStore()},
+		Sealer: sealer, Transport: nobodyAnswers{}, Log: iterlog.Nop()}
 	link := gatewayadmin.LinkForTest(f.gateway, f.mark)
 	for _, s := range []*Server{p.a, p.b} {
 		s.cfg.LLMGateway = link
@@ -115,13 +121,51 @@ func (f *gatewayFixture) fresh() {
 	f.Helper()
 	ctx := f.Context()
 	f.ok(f.mark.Install(ctx))
-	f.books.Store, f.gateway.Catalog = ledger.NewMemory(), catalog.NewMemory()
+	f.settled()
+	f.books.Store, f.gateway.Catalog, f.gateway.Feeds = ledger.NewMemory(), catalog.NewMemory(), pricefeed.NewMemoryConfigStore()
 	for _, h := range []ledger.HolderID{
 		ledger.Global, ledger.Org("ox"), ledger.Org("oy"), ledger.Team("tx"), ledger.Team("ty"), ledger.Team("tz"),
 		ledger.Member("tx", f.ids["member"]), ledger.Member("ty", f.ids["stranger"]),
 	} {
 		f.ok(f.books.Configure(ctx, h, 0, ledger.Settings{Limits: map[ledger.Period]ledger.Micros{ledger.Month: 1e6}}))
 	}
+	// One provider and one model, which is off and passed its certification: both
+	// are at the revision one.
+	price := ledger.Micros(400_000)
+	p := catalog.Provider{ID: "scw", BaseURL: "https://api.example.org", Enabled: true}
+	f.ok(p.Seal(f.gateway.Sealer, "scw-secret-0042"))
+	f.ok(f.gateway.Catalog.PutProvider(ctx, p))
+	m := catalog.Model{Name: "mistral/deep:v4", Targets: []catalog.Target{{Provider: "scw", Upstream: "deep-v4", Window: 4000, MaxOutput: 1000, Output: catalog.MaxTokens,
+		Efforts: []string{"low"}, Allowance: catalog.Allowance{Base: 100}, Prices: catalog.Prices{Input: &price, Cached: &price, Output: &price}}}}
+	m.Targets[0].Certified, m.Targets[0].CertifiedAt = m.Targets[0].Digest(p.BaseURL), time.Now().UTC().Truncate(time.Millisecond)
+	f.ok(f.gateway.Catalog.PutModel(ctx, m))
+	f.ok(f.gateway.Catalog.PutRate(ctx, catalog.Rate{USD: 1_170_000, At: time.Now()}))
+}
+
+// settled waits for the certifications that a request started: they go on once it
+// is answered, and read the stores until their record says how they ended.
+func (f *gatewayFixture) settled() {
+	f.Helper()
+	if f.gateway.Catalog == nil {
+		return // the first database
+	}
+	for limit := time.Now().Add(30 * time.Second); ; time.Sleep(time.Millisecond) {
+		all, err := f.gateway.Catalog.Certifications(f.Context())
+		f.ok(err)
+		if !slices.ContainsFunc(all, func(c catalog.Certification) bool { return c.State == catalog.CertificationRuns }) {
+			return
+		}
+		if time.Now().After(limit) {
+			f.Fatalf("a certification does not end: %+v", all)
+		}
+	}
+}
+
+// nobodyAnswers is a network without a provider.
+type nobodyAnswers struct{}
+
+func (nobodyAnswers) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("no route to host")
 }
 
 func (f *gatewayFixture) ok(err error) {
@@ -159,7 +203,17 @@ func (f *gatewayFixture) everything() any {
 	f.ok(err)
 	installed, err := f.mark.Installed(f.Context())
 	f.ok(err)
-	return []any{all, keys, installed}
+	providers, err := f.gateway.Catalog.Providers(f.Context())
+	f.ok(err)
+	models, err := f.gateway.Catalog.Models(f.Context())
+	f.ok(err)
+	certifications, err := f.gateway.Catalog.Certifications(f.Context())
+	f.ok(err)
+	rate, err := f.gateway.Catalog.Rate(f.Context())
+	f.ok(err)
+	feeds, err := f.gateway.Feeds.List(f.Context())
+	f.ok(err)
+	return []any{all, keys, installed, providers, models, certifications, rate, feeds}
 }
 
 // gatewayRoute is one route, and who decides there.
@@ -177,6 +231,13 @@ var gatewayRoutes = map[string]gatewayRoute{
 	"PUT /api/gateway/pause":                                 {level: "platform", body: `{"paused":true}`},
 	"PUT /api/gateway/top-up":                                {level: "platform", body: `{"rev":1,"period":"month","window":"@","amount":5}`},
 	"DELETE /api/gateway":                                    {level: "super"},
+	"GET /api/gateway/catalog":                               {level: "platform"},
+	"PUT /api/gateway/rate":                                  {level: "platform", body: `{"rev":1,"usd":1100000}`},
+	"PUT /api/gateway/providers":                             {level: "platform", body: `{"id":"scw","rev":1,"base_url":"https://api.example.org","all_orgs":true}`},
+	"PUT /api/gateway/models":                                {level: "platform", body: `{"name":"m","rev":0,"provider":"scw","upstream":"u","window":4000,"max_output":100,"output_field":"max_tokens"}`},
+	"PUT /api/gateway/models/enabled":                        {level: "platform", body: `{"name":"mistral/deep:v4","rev":1,"enabled":true}`},
+	"POST /api/gateway/models/certify":                       {level: "platform", body: `{"name":"mistral/deep:v4","rev":1,"most":1000000}`},
+	"POST /api/gateway/models/unsuspend":                     {level: "platform", body: `{"name":"mistral/deep:v4","rev":1}`},
 	"PUT /api/gateway/orgs/{id}/limits":                      {level: "platform", body: `{"rev":1,"limits":{"day":5}}`},
 	"PUT /api/gateway/orgs/{id}/pause":                       {level: "platform", body: `{"paused":true}`},
 	"PUT /api/gateway/orgs/{id}/top-up":                      {level: "platform", body: `{"rev":1,"period":"month","window":"@","amount":5}`},

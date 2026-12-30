@@ -549,7 +549,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	trustBindings := deploymentTrustBindings(cfg, logger)
 	authStack.authSvc.SetTrustAudit(server.TrustAuditWriter(stores.audit, logger.Warn))
 	authStack.authSvc.SetDeploymentBindings(trustBindings)
-	llmGateway, stopLLMGateway, err := startLLMGateway(rootCtx, cfg.LLMGateway, st.DB(), authStack, logger)
+	llmGateway, stopLLMGateway, err := startLLMGateway(rootCtx, cfg.LLMGateway, st.DB(), stores.priceFeedConfigs, authStack, logger)
 	if err != nil {
 		return err
 	}

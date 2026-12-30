@@ -58,17 +58,29 @@ func (s *Server) registerLLMGatewayRoutes() {
 	s.mux.Handle("PUT /api/teams/{id}/gateway/keys/{key_id}/top-up", s.requireAuth(s.handleGatewayTopUp(s.gatewayKeyBudget)))
 
 	s.mux.Handle("GET /api/me/gateway", s.requireAuth(http.HandlerFunc(s.handleGetMyGateway)))
+	s.registerLLMGatewayCatalogRoutes()
 }
 
 // gatewayBudget is one budget and who decides on it.
 type gatewayBudget struct {
 	holder ledger.HolderID
+	// entry is what a gesture is on when it is not a budget, and kind what the audit
+	// calls it.
+	entry, kind string
 	// by is the scope whose administrators decide. grant is what they need there:
 	// mfa.ManageGateway, or mfa.Participate for the key of one's own.
 	by    mfa.Scope
 	grant string
 	// org and team it belongs to, for the audit.
 	org, team string
+}
+
+// target is what a gesture is on, for the second factor and the audit.
+func (b gatewayBudget) target() (kind, id string) {
+	if b.entry != "" {
+		return b.kind, b.entry
+	}
+	return "llm_gateway_budget", string(b.holder)
 }
 
 // gatewayFinder names the budget of a request once the caller may administer it,
@@ -221,7 +233,7 @@ func (s *Server) gatewayKey(w http.ResponseWriter, r *http.Request, own bool) (*
 func (s *Server) gatewayError(w http.ResponseWriter, r *http.Request, err error) {
 	conflict := func(code, why string) { s.httpErrorCode(w, r, http.StatusConflict, code, "%s", why) }
 	switch {
-	case errors.Is(err, gatewayadmin.ErrInvalid):
+	case errors.Is(err, gatewayadmin.ErrInvalid), errors.Is(err, catalog.ErrInvalid):
 		s.httpErrorCode(w, r, http.StatusBadRequest, "gateway_invalid", "%s", err.Error())
 	case errors.Is(err, ledger.ErrConflict), errors.Is(err, catalog.ErrConflict):
 		conflict("gateway_conflict", "it changed since you read it: read it again")
@@ -239,6 +251,16 @@ func (s *Server) gatewayError(w http.ResponseWriter, r *http.Request, err error)
 		conflict("gateway_key_exists", err.Error())
 	case errors.Is(err, gatewayadmin.ErrOpen):
 		conflict("gateway_open", "pause the whole gateway first: a call can still leave through it")
+	case errors.Is(err, gatewayadmin.ErrModelOn):
+		conflict("gateway_model_on", err.Error())
+	case errors.Is(err, gatewayadmin.ErrNarrower):
+		conflict("gateway_model_narrower", err.Error())
+	case errors.Is(err, gatewayadmin.ErrNotReady):
+		conflict("gateway_model_not_ready", err.Error())
+	case errors.Is(err, gatewayadmin.ErrCertifying):
+		conflict("gateway_certifying", err.Error())
+	case errors.Is(err, gatewayadmin.ErrDearer):
+		conflict("gateway_certification_dearer", err.Error())
 	case errors.Is(err, catalog.ErrRevoked):
 		conflict("gateway_key_revoked", "this key is revoked")
 	case errors.Is(err, catalog.ErrNotFound), errors.Is(err, ledger.ErrNoHolder), errors.Is(err, identity.ErrNotFound):
@@ -256,11 +278,12 @@ func (s *Server) gatewayError(w http.ResponseWriter, r *http.Request, err error)
 func (s *Server) gatewayWrite(w http.ResponseWriter, r *http.Request, gesture string, b gatewayBudget, before, asked map[string]any, write func(ctx context.Context, by string) error) bool {
 	ctx := r.Context()
 	id, _ := auth.FromContext(ctx)
+	kind, target := b.target()
 	may := func() error { return s.authSvc.GatewayRight(ctx, id, b.by, b.grant) }
 	if s.authSvc.RecordsEnabled() && id.Credential != auth.CredentialDevMode {
 		category := map[mfa.ScopeKind]mfa.Category{mfa.ScopePlatform: mfa.Platform, mfa.ScopeOrg: mfa.OrgSettings, mfa.ScopeTeam: mfa.Credentials}[b.by.Kind]
 		may = func() error {
-			_, err := s.authSvc.PlanAction(ctx, id, mfa.Action{Operation: "llm-gateway-" + gesture, Target: string(b.holder), Scope: b.by, Grant: b.grant, Category: category})
+			_, err := s.authSvc.PlanAction(ctx, id, mfa.Action{Operation: "llm-gateway-" + gesture, Target: target, Scope: b.by, Grant: b.grant, Category: category})
 			return err
 		}
 	}
@@ -277,14 +300,14 @@ func (s *Server) gatewayWrite(w http.ResponseWriter, r *http.Request, gesture st
 	if err != nil {
 		meta["unclear"] = true // it may have been made
 	}
-	action, kind := "llm_gateway."+strings.ReplaceAll(gesture, "-", "_"), "llm_gateway_budget"
+	action := "llm_gateway." + strings.ReplaceAll(gesture, "-", "_")
 	switch b.by.Kind {
 	case mfa.ScopePlatform:
-		s.auditPlatform(r, b.org, action, kind, string(b.holder), meta)
+		s.auditPlatform(r, b.org, action, kind, target, meta)
 	case mfa.ScopeOrg:
-		s.auditOrg(r, b.org, action, kind, string(b.holder), meta)
+		s.auditOrg(r, b.org, action, kind, target, meta)
 	default:
-		s.auditTenant(r, b.team, action, kind, string(b.holder), meta)
+		s.auditTenant(r, b.team, action, kind, target, meta)
 	}
 	if err != nil {
 		s.gatewayError(w, r, err)
@@ -297,6 +320,7 @@ func (s *Server) gatewayWrite(w http.ResponseWriter, r *http.Request, gesture st
 func gatewayUnclear(err error) bool {
 	for _, refused := range []error{
 		gatewayadmin.ErrInvalid, gatewayadmin.ErrGone, gatewayadmin.ErrNoAccess, gatewayadmin.ErrClosed, gatewayadmin.ErrMemberKeys, gatewayadmin.ErrExists, gatewayadmin.ErrOpen,
+		gatewayadmin.ErrModelOn, gatewayadmin.ErrNarrower, gatewayadmin.ErrNotReady, gatewayadmin.ErrCertifying, gatewayadmin.ErrDearer, catalog.ErrInvalid,
 		ledger.ErrConflict, ledger.ErrWindowOver, ledger.ErrNoHolder, catalog.ErrConflict, catalog.ErrRevoked, catalog.ErrNotFound,
 	} {
 		if errors.Is(err, refused) {
@@ -529,12 +553,16 @@ func (s *Server) handleGetOrgGateway(w http.ResponseWriter, r *http.Request) {
 		ids = append(ids, ledger.Team(t.ID))
 	}
 	accounts, err := a.Books.Accounts(ctx, ids...)
+	var offer gatewayadmin.Offer
+	if err == nil {
+		offer, err = a.Offer(ctx)
+	}
 	if err != nil {
 		s.gatewayError(w, r, err)
 		return
 	}
 	id, _ := auth.FromContext(ctx)
-	v := gatewayadmin.GatewayOrgView{OrgID: org, Above: gatewayadmin.GatewayAbove{Platform: gatewayadmin.StateOf(accounts[ledger.Global].Holder)}, Budget: gatewayadmin.BudgetOf(accounts[ledger.Org(org)]), Teams: []gatewayadmin.GatewayTeamLine{}}
+	v := gatewayadmin.GatewayOrgView{OrgID: org, Offered: offer.To(org), Above: gatewayadmin.GatewayAbove{Platform: gatewayadmin.StateOf(accounts[ledger.Global].Holder)}, Budget: gatewayadmin.BudgetOf(accounts[ledger.Org(org)]), Teams: []gatewayadmin.GatewayTeamLine{}}
 	for _, t := range teams {
 		if id.PinRefusesTeam(t.ID) {
 			continue
@@ -566,13 +594,17 @@ func (s *Server) handleGetTeamGateway(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	accounts, err := a.Books.Accounts(ctx, ids...)
+	var offer gatewayadmin.Offer
+	if err == nil {
+		offer, err = a.Offer(ctx)
+	}
 	if err != nil {
 		s.gatewayError(w, r, err)
 		return
 	}
 	h := accounts[ledger.Team(t.ID)]
 	v := gatewayadmin.GatewayTeamView{
-		TeamID: t.ID, OrgID: t.OrgID, MemberKeys: h.MemberKeys, Budget: gatewayadmin.BudgetOf(h), Members: []gatewayadmin.GatewayMemberLine{},
+		TeamID: t.ID, OrgID: t.OrgID, Offered: offer.To(t.OrgID), MemberKeys: h.MemberKeys, Budget: gatewayadmin.BudgetOf(h), Members: []gatewayadmin.GatewayMemberLine{},
 		Above: gatewayadmin.GatewayAbove{Platform: gatewayadmin.StateOf(accounts[ledger.Global].Holder), Org: gatewayadmin.StateOf(accounts[ledger.Org(t.OrgID)].Holder)},
 	}
 	for _, user := range users {
@@ -807,6 +839,10 @@ func (s *Server) handleGetMyGateway(w http.ResponseWriter, r *http.Request) {
 		ids = append(ids, ledger.Org(t.OrgID), ledger.Team(t.ID), ledger.Member(t.ID, id.UserID))
 	}
 	accounts, err := a.Books.Accounts(ctx, ids...)
+	var offer gatewayadmin.Offer
+	if err == nil {
+		offer, err = a.Offer(ctx)
+	}
 	if err != nil {
 		s.gatewayError(w, r, err)
 		return
@@ -828,7 +864,7 @@ func (s *Server) handleGetMyGateway(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		line := gatewayadmin.GatewayMyTeamView{
-			TeamID: team, Name: t.Name, OrgID: t.OrgID, MemberKeys: h.MemberKeys, Budget: gatewayadmin.BudgetOf(accounts[ledger.Member(team, id.UserID)]), Keys: views,
+			TeamID: team, Name: t.Name, OrgID: t.OrgID, Offered: offer.To(t.OrgID), MemberKeys: h.MemberKeys, Budget: gatewayadmin.BudgetOf(accounts[ledger.Member(team, id.UserID)]), Keys: views,
 			Above: gatewayadmin.GatewayAbove{Platform: gatewayadmin.StateOf(accounts[ledger.Global].Holder), Org: gatewayadmin.StateOf(accounts[ledger.Org(t.OrgID)].Holder), Team: gatewayadmin.StateOf(h.Holder)},
 		}
 		if len(keys) == gatewayPage {

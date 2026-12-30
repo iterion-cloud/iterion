@@ -12,6 +12,8 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 )
 
 // directory is an iterion.
@@ -80,11 +82,18 @@ func newRig(t *testing.T) *rig {
 		teams:   map[string]team{"t1": {"o1", true}, "t2": {"o2", true}},
 		members: map[string]bool{"t1/u1": true},
 	}
-	r := &rig{T: t, Admin: Admin{Catalog: catalog.NewMemory(), Ledger: store, Directory: dir, Books: led, Installation: &mark{}}, dir: dir, led: led}
+	r := &rig{T: t, Admin: Admin{Catalog: catalog.NewMemory(), Ledger: store, Directory: dir, Books: led, Installation: &mark{},
+		Feeds: pricefeed.NewMemoryConfigStore(), Sealer: aSealer(t), Transport: &company{}, Log: iterlog.Nop()}, dir: dir, led: led}
 	for _, h := range []ledger.HolderID{ledger.Global, ledger.Org("o1"), ledger.Team("t1")} {
 		r.must(store.Configure(t.Context(), h, 0, ledger.Settings{}))
 	}
 	return r
+}
+
+// twin is the same gateway seen by another request, whose stores a test replaces.
+func (r *rig) twin() *rig {
+	return &rig{T: r.T, dir: r.dir, led: r.led, Admin: Admin{
+		Catalog: r.Catalog, Ledger: r.Ledger, Directory: r.Directory, Books: r.Books, Installation: r.Installation, Feeds: r.Feeds}}
 }
 
 func (r *rig) must(err error) {
@@ -235,7 +244,7 @@ func TestACreationThatStoppedHalfwayIsMadeAgain(t *testing.T) {
 // comes out has the limits, the name and the secret of one of them.
 func TestTwoCreationsDoNotMix(t *testing.T) {
 	r := newRig(t)
-	plain := r.Admin
+	plain := r.twin()
 	limits := func(v ledger.Micros) ledger.Settings {
 		return ledger.Settings{Limits: map[ledger.Period]ledger.Micros{ledger.Day: v}}
 	}
@@ -446,12 +455,12 @@ func interleave(t *testing.T, before func(*rig), open func(r *rig, ctx context.C
 		}
 		plain, dir := r.Ledger, r.Directory
 		// The departure writes the plain stores: only the opening has steps.
-		o := *r
+		o := r.twin()
 		s := steps{Store: plain, Directory: dir, next: next}
 		o.Ledger, o.Directory = s, s
 		found, err := s.Holders(t.Context(), []ledger.HolderID{member})
 		r.must(err)
-		if err := open(&o, t.Context(), found[member].Rev); err == nil {
+		if err := open(o, t.Context(), found[member].Rev); err == nil {
 			passed++
 		}
 		slot = slots

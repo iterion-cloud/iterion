@@ -387,6 +387,7 @@ GET /api/admin/dlq/{seq}
 GET /api/admin/fleet
 GET /api/admin/forge/oauth-apps
 GET /api/gateway
+GET /api/gateway/catalog
 GET /api/admin/llm/api-keys
 GET /api/admin/llm/gateway-alive-runs
 GET /api/admin/llm/oauth/connections
@@ -434,6 +435,8 @@ POST /api/admin/price-feeds/sync
 POST /api/admin/users/{id}/erase
 POST /api/admin/users/{id}/reset-password
 POST /api/admin/users/{id}/sessions/revoke-all
+POST /api/gateway/models/certify
+POST /api/gateway/models/unsuspend
 POST /api/v1/plugins/install
 POST /api/v1/plugins/{name}/disable
 POST /api/v1/plugins/{name}/enable
@@ -442,10 +445,14 @@ POST /api/webhooks/deliveries/{id}/retry
 PUT /api/admin/bots/{slug}
 PUT /api/admin/bots/{slug}/files/{path...}
 PUT /api/gateway/limits
+PUT /api/gateway/models
+PUT /api/gateway/models/enabled
 PUT /api/gateway/orgs/{id}/limits
 PUT /api/gateway/orgs/{id}/pause
 PUT /api/gateway/orgs/{id}/top-up
 PUT /api/gateway/pause
+PUT /api/gateway/providers
+PUT /api/gateway/rate
 PUT /api/gateway/top-up
 PUT /api/admin/llm/pool-attachment
 PUT /api/admin/mfa/policy

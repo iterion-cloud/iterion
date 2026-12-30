@@ -99,7 +99,13 @@ func TestLive_LLMGateway_CertifiesAndServesAClawRun(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
-	target.Target, err = proxy.Certify(ctx, httpdial.SafeTransport(true), sealer, p, target.Target)
+	var calls int
+	var cost ledger.Micros
+	target.Target, err = proxy.Certify(ctx, httpdial.SafeTransport(true), sealer, p, target.Target, func(n int, spent ledger.Micros) error {
+		calls, cost = n, spent
+		return nil
+	})
+	t.Logf("the certification made %d calls, for %d micro-euros", calls, cost)
 	if err != nil {
 		t.Fatal(err)
 	}

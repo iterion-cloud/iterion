@@ -261,18 +261,3 @@ func TestAnUnreadableAddressIsNotRepeated(t *testing.T) {
 		}
 	}
 }
-
-// What a provider can make this process keep is bounded where the driver of the
-// protocol keeps it.
-func TestTheTransportKeepsLittle(t *testing.T) {
-	tr := providerTransport(config{})
-	if tr.MaxResponseHeaderBytes == 0 || tr.MaxResponseHeaderBytes > 1<<20 {
-		t.Errorf("the headers of an answer may take %d bytes", tr.MaxResponseHeaderBytes)
-	}
-	if tr.HTTP2 == nil || tr.HTTP2.MaxReceiveBufferPerStream == 0 || tr.HTTP2.MaxReceiveBufferPerStream > 1<<20 {
-		t.Errorf("an unread stream may take %+v", tr.HTTP2)
-	}
-	if tr.Proxy != nil || !tr.DisableCompression || tr.ResponseHeaderTimeout != 0 {
-		t.Error("the transport follows a proxy, compresses, or gives up on a model that thinks")
-	}
-}

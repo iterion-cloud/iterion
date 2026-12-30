@@ -29,14 +29,20 @@ import (
 //
 // It takes the path of a real call: the same reading, the same bound, the same
 // bytes sent and the same reading of the answer.
-func Certify(ctx context.Context, transport http.RoundTripper, sealer seal.Sealer, p catalog.Provider, t catalog.Target) (catalog.Target, error) {
-	if _, ok := t.Prices.Rates(); !ok {
-		return t, errors.New("proxy: certify: a price is unknown")
+//
+// told, when not nil, is asked before each call with how many were made and what
+// they cost so far, and stops the certification with the error it returns. It is
+// told once more at the end.
+func Certify(ctx context.Context, transport http.RoundTripper, sealer seal.Sealer, p catalog.Provider, t catalog.Target, told func(calls int, spent ledger.Micros) error) (catalog.Target, error) {
+	rates, err := provable(t)
+	if err != nil {
+		return t, fmt.Errorf("proxy: certify %s at %s: %w", t.Upstream, p.ID, err)
 	}
-	if t.Window > maxProvedWindow {
-		return t, fmt.Errorf("proxy: certify %s at %s: a window of %d tokens cannot be proved: no request passes it (%d at most)", t.Upstream, p.ID, t.Window, maxProvedWindow)
+	if told == nil {
+		told = func(int, ledger.Micros) error { return nil }
 	}
-	c := certifier{transport: transport, sealer: sealer, p: p, t: t}
+	c := &certifier{transport: transport, sealer: sealer, p: p, t: t, rates: rates, told: told}
+	defer func() { _ = told(c.calls, c.spent) }()
 	var errs []error
 	check := func(name string, err error) {
 		if err != nil {
@@ -44,12 +50,15 @@ func Certify(ctx context.Context, transport http.RoundTripper, sealer seal.Seale
 		}
 	}
 	// A model that takes no ordinary tool takes none from a client either.
-	_, _, err := c.ask(ctx, asking(says("a"), tools(ordinaryTool("t", "", emptySchema))))
+	_, _, err = c.ask(ctx, anOrdinaryTool())
 	if c.withoutTools = errors.Is(err, errNotTaken); !c.withoutTools {
 		check("an ordinary tool", err)
 	}
 	for _, g := range growths() {
 		check(g.name, c.grows(ctx, g))
+		if c.stopped != nil {
+			return t, fmt.Errorf("proxy: certify %s at %s: stopped: %w", t.Upstream, p.ID, c.stopped)
+		}
 		if len(errs) == 5 { // a wrong key fails them all
 			return t, fmt.Errorf("proxy: certify %s at %s: stopped after five failures: %w", t.Upstream, p.ID, errors.Join(errs...))
 		}
@@ -60,9 +69,12 @@ func Certify(ctx context.Context, transport http.RoundTripper, sealer seal.Seale
 			check(q.name, err)
 		}
 	}
-	check("a call past the window", c.refuses(ctx, asking(says(words(bytesPerToken*t.Window)))))
+	check("a call past the window", c.refuses(ctx, pastTheWindow(t)))
 	if t.Images == catalog.ImagesInWindow {
 		check("an image", c.countsImages(ctx))
+	}
+	if c.stopped != nil {
+		return t, fmt.Errorf("proxy: certify %s at %s: stopped: %w", t.Upstream, p.ID, c.stopped)
 	}
 	if err := errors.Join(errs...); err != nil {
 		return t, fmt.Errorf("proxy: certify %s at %s: %w", t.Upstream, p.ID, err)
@@ -74,18 +86,80 @@ func Certify(ctx context.Context, transport http.RoundTripper, sealer seal.Seale
 const (
 	// bytesPerToken is more than any text of words needs.
 	bytesPerToken = 8
+	// probeOutput is the output cap of every call.
+	probeOutput = 16
 	// maxProvedWindow is the largest window a request of the default MaxBody
 	// can pass.
 	maxProvedWindow = 32 << 20 / bytesPerToken
 )
+
+// provable returns the prices of t, or why it cannot be certified as it is.
+func provable(t catalog.Target) (catalog.Rates, error) {
+	rates, ok := t.Prices.Rates()
+	if !ok {
+		return rates, errors.New("a price is unknown")
+	}
+	if t.Window > maxProvedWindow {
+		return rates, fmt.Errorf("a window of %d tokens cannot be proved: no request passes it (%d at most)", t.Window, maxProvedWindow)
+	}
+	return rates, nil
+}
+
+// CertifyCost is how many calls Certify makes at most, waits aside, and the most
+// they can cost if the target keeps its bound. It includes the call past the
+// window, which costs nothing if the provider refuses it.
+func CertifyCost(t catalog.Target) (calls int, most ledger.Micros, err error) {
+	rates, err := provable(t)
+	if err != nil {
+		return 0, 0, err
+	}
+	c := certifier{t: t}
+	all := []jsonObject{anOrdinaryTool()}
+	for _, g := range growths() {
+		n, err := c.size(g)
+		if err != nil {
+			return 0, 0, fmt.Errorf("%s: %w", g.name, err)
+		}
+		if n > 0 {
+			all = append(all, g.body(n/5), g.body(n))
+		}
+	}
+	for _, q := range probes(t) {
+		all = append(all, q.body)
+	}
+	if t.Images == catalog.ImagesInWindow {
+		without, with, err := pictures()
+		if err != nil {
+			return 0, 0, err
+		}
+		all = append(all, without, with)
+	}
+	for _, body := range all {
+		_, b, err := c.bound(body)
+		if err != nil {
+			return 0, 0, err
+		}
+		most += rates.Cost(catalog.Usage{Input: b.Input, Output: b.Output})
+	}
+	// The one past the window holds the whole of it, and is long to write.
+	most += rates.Cost(catalog.Usage{Input: t.Window, Output: probeOutput})
+	return len(all) + 1, most, nil
+}
 
 type certifier struct {
 	transport http.RoundTripper
 	sealer    seal.Sealer
 	p         catalog.Provider
 	t         catalog.Target
+	rates     catalog.Rates
 	// withoutTools means the provider refuses a call with a tool, for free.
 	withoutTools bool
+
+	told  func(calls int, spent ledger.Micros) error
+	calls int
+	spent ledger.Micros
+	// stopped is why told ended it.
+	stopped error
 }
 
 // growth is a request made of n times the same thing.
@@ -103,22 +177,10 @@ var errNotTaken = errors.New("it takes no such request")
 // grows sends g in two sizes. What it uses more must stay within what is held
 // more: one size alone would pass on the target's allowance, which is fixed,
 // while a client can send any size.
-func (c certifier) grows(ctx context.Context, g growth) error {
-	if _, b, err := c.bound(g.body(1)); err != nil {
+func (c *certifier) grows(ctx context.Context, g growth) error {
+	n, err := c.size(g)
+	if err != nil || n == 0 {
 		return err
-	} else if b.Input == c.t.Window {
-		return nil // every call holds the whole window, which the provider keeps
-	}
-	n := g.most
-	for ; ; n /= 2 {
-		if n < 10 {
-			return errors.New("the window is too small to measure it")
-		}
-		if _, b, err := c.bound(g.body(n)); err != nil {
-			return err
-		} else if b.Input < c.t.Window-b.Output {
-			break
-		}
 	}
 	small := g.body(n / 5)
 	less, held, err := c.ask(ctx, small)
@@ -142,13 +204,40 @@ func (c certifier) grows(ctx context.Context, g growth) error {
 	return nil
 }
 
+// size is how many times the larger request of g has its thing, a size the window
+// has room for. It is zero where every call holds the whole window, which the
+// provider keeps: there is nothing to measure.
+func (c *certifier) size(g growth) (int, error) {
+	if _, b, err := c.bound(g.body(1)); err != nil || b.Input == c.t.Window {
+		return 0, err
+	}
+	for n := g.most; ; n /= 2 {
+		if n < 10 {
+			return 0, errors.New("the window is too small to measure it")
+		}
+		if _, b, err := c.bound(g.body(n)); err != nil {
+			return 0, err
+		} else if b.Input < c.t.Window-b.Output {
+			return n, nil
+		}
+	}
+}
+
+func anOrdinaryTool() jsonObject {
+	return asking(says("a"), tools(ordinaryTool("t", "", emptySchema)))
+}
+
+func pastTheWindow(t catalog.Target) jsonObject {
+	return asking(says(words(bytesPerToken * t.Window)))
+}
+
 type jsonObject = map[string]any
 
 func says(text string) []any { return []any{jsonObject{"role": "user", "content": text}} }
 
 // asking is a request with these messages, and more fields.
 func asking(messages []any, more ...jsonObject) jsonObject {
-	b := jsonObject{"model": "probe", "messages": messages, "max_tokens": 16}
+	b := jsonObject{"model": "probe", "messages": messages, "max_tokens": probeOutput}
 	for _, m := range more {
 		for k, v := range m {
 			b[k] = v
@@ -475,18 +564,16 @@ func words(n int) string {
 // That the window is held is proved with text alone; a provider that counts the
 // tokens of images and does not refuse them past its window is stopped at its
 // first overrun.
-func (c certifier) countsImages(ctx context.Context) error {
-	var picture bytes.Buffer
-	if err := png.Encode(&picture, image.NewGray(image.Rect(0, 0, 256, 256))); err != nil {
+func (c *certifier) countsImages(ctx context.Context) error {
+	text, drawn, err := pictures()
+	if err != nil {
 		return err
 	}
-	text := jsonObject{"type": "text", "text": "What is this?"}
-	drawn := jsonObject{"type": "image_url", "image_url": jsonObject{"url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(picture.Bytes())}}
-	without, _, err := c.ask(ctx, asking([]any{jsonObject{"role": "user", "content": []any{text}}}))
+	without, _, err := c.ask(ctx, text)
 	if err != nil {
 		return fmt.Errorf("the call without it: %w", err)
 	}
-	with, _, err := c.ask(ctx, asking([]any{jsonObject{"role": "user", "content": []any{text, drawn}}}))
+	with, _, err := c.ask(ctx, drawn)
 	if err != nil {
 		return err
 	}
@@ -494,6 +581,17 @@ func (c certifier) countsImages(ctx context.Context) error {
 		return fmt.Errorf("the provider reports %d tokens in with it and %d without: it is billed elsewhere, or not seen", with.Input, without.Input)
 	}
 	return nil
+}
+
+// pictures are the same request without and with an image.
+func pictures() (without, with jsonObject, err error) {
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewGray(image.Rect(0, 0, 256, 256))); err != nil {
+		return nil, nil, err
+	}
+	text := jsonObject{"type": "text", "text": "What is this?"}
+	drawn := jsonObject{"type": "image_url", "image_url": jsonObject{"url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(picture.Bytes())}}
+	return asking([]any{jsonObject{"role": "user", "content": []any{text}}}), asking([]any{jsonObject{"role": "user", "content": []any{text, drawn}}}), nil
 }
 
 // asAClientWrites is v in JSON without the escapes Go adds to some marks: they
@@ -507,7 +605,7 @@ func asAClientWrites(v any) ([]byte, error) {
 }
 
 // bound reads body as a client's, and bounds it.
-func (c certifier) bound(body jsonObject) (*Request, Bound, error) {
+func (c *certifier) bound(body jsonObject) (*Request, Bound, error) {
 	raw, err := asAClientWrites(body)
 	if err != nil {
 		return nil, Bound{}, err
@@ -527,7 +625,14 @@ func (c certifier) bound(body jsonObject) (*Request, Bound, error) {
 // send returns the answer to body, or how the provider refused it. It waits
 // while the provider has no place: some take fewer calls per minute than a
 // certification sends.
-func (c certifier) send(ctx context.Context, body jsonObject) (*http.Response, *refusal, *Request, Bound, error) {
+func (c *certifier) send(ctx context.Context, body jsonObject) (*http.Response, *refusal, *Request, Bound, error) {
+	if c.stopped == nil {
+		c.stopped = c.told(c.calls, c.spent)
+	}
+	if c.stopped != nil {
+		return nil, nil, nil, Bound{}, c.stopped
+	}
+	c.calls++
 	req, b, err := c.bound(body)
 	if err != nil {
 		return nil, nil, nil, b, err
@@ -557,13 +662,21 @@ func (c certifier) send(ctx context.Context, body jsonObject) (*http.Response, *
 	}
 }
 
+// mayCost counts a call nobody said the usage of at the most it can cost.
+func (c *certifier) mayCost(b Bound) {
+	c.spent += c.rates.Cost(catalog.Usage{Input: b.Input, Output: b.Output})
+}
+
 // ask returns what body used, which must stay within its bound, and the bound.
-func (c certifier) ask(ctx context.Context, body jsonObject) (*catalog.Usage, Bound, error) {
+func (c *certifier) ask(ctx context.Context, body jsonObject) (*catalog.Usage, Bound, error) {
 	resp, r, req, b, err := c.send(ctx, body)
 	switch {
 	case err != nil:
 		return nil, b, err
 	case r != nil:
+		if !r.free(c.p.FailuresUnbilled) {
+			c.mayCost(b)
+		}
 		err := fmt.Errorf("the provider answered %d (%s)", r.status, r.prob.Code)
 		if r.prob.Code == "request_refused" && r.free(false) {
 			err = fmt.Errorf("%w: %w", err, errNotTaken)
@@ -572,6 +685,11 @@ func (c certifier) ask(ctx context.Context, body jsonObject) (*catalog.Usage, Bo
 	}
 	defer resp.Body.Close()
 	o := carry(&nowhere{}, resp, req.Stream, true, c.t.Window, func(Outcome) {})
+	if o.Usage != nil {
+		c.spent += c.rates.Cost(*o.Usage)
+	} else {
+		c.mayCost(b)
+	}
 	switch {
 	case o.Problem != nil:
 		return nil, b, fmt.Errorf("its answer failed (%s)", o.Problem.Code)
@@ -584,8 +702,11 @@ func (c certifier) ask(ctx context.Context, body jsonObject) (*catalog.Usage, Bo
 }
 
 // refuses fails unless the provider refuses body for its length, for free.
-func (c certifier) refuses(ctx context.Context, body jsonObject) error {
-	resp, r, _, _, err := c.send(ctx, body)
+func (c *certifier) refuses(ctx context.Context, body jsonObject) error {
+	resp, r, _, b, err := c.send(ctx, body)
+	if err == nil && (r == nil || !r.free(c.p.FailuresUnbilled)) {
+		c.mayCost(b)
+	}
 	switch {
 	case err != nil:
 		return err

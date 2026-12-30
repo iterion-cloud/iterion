@@ -24,7 +24,6 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/proxy"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
-	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 )
 
 // notice is how long the gateway still takes calls after it said it is
@@ -40,21 +39,6 @@ func main() {
 		log.Error("gateway: %v", err)
 		os.Exit(1)
 	}
-}
-
-// providerTransport reaches the providers. Its bounds are on what it keeps of
-// one answer before the gateway reads it: a provider can send faster than a
-// client reads.
-func providerTransport(c config) *http.Transport {
-	t := httpdial.SafeTransport(!c.allowPrivate)
-	// A model may think for minutes before its first byte; the call's own time
-	// bounds it. A compressed stream would arrive in blocks.
-	t.ResponseHeaderTimeout = 0
-	t.DisableCompression = true
-	t.MaxIdleConnsPerHost = 64
-	t.MaxResponseHeaderBytes = 64 << 10
-	t.HTTP2 = &http.HTTP2Config{MaxReceiveBufferPerStream: 256 << 10}
-	return t
 }
 
 // run serves until ctx ends, then lets every call finish. ready, when not nil,
@@ -106,7 +90,7 @@ func run(ctx context.Context, getenv func(string) string, log *iterlog.Logger, n
 	metrics := proxy.NewMetrics()
 	metrics.WatchLedger(store.Status)
 	g, err := proxy.New(proxy.Options{
-		Catalog: cat, Ledger: led, Sealer: c.sealer, Transport: providerTransport(c),
+		Catalog: cat, Ledger: led, Sealer: c.sealer, Transport: proxy.Transport(c.allowPrivate),
 		CallFor: c.callFor, MaxCalls: c.maxCalls, Metrics: metrics, Log: log,
 	})
 	if err != nil {

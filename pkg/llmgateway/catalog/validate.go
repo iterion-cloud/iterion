@@ -27,8 +27,9 @@ var (
 	// An id becomes a part of a ledger.HolderID, where ':' and '/' separate:
 	// without them no two owners share a holder.
 	idShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
-	// A public name may carry a family ("mistral/small") and a tag (":free").
-	modelShape    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
+	// A public name may carry a family ("mistral/small") and a tag (":free"). It
+	// has no capital: iterion's price feeds make no difference between two cases.
+	modelShape    = regexp.MustCompile(`^[a-z0-9][a-z0-9._:/-]{0,127}$`)
 	upstreamShape = regexp.MustCompile(`^[!-~]{1,256}$`)
 	effortShape   = regexp.MustCompile(`^[a-z]{1,32}$`)
 	digestShape   = regexp.MustCompile(`^[0-9a-f]{96}$`)
@@ -36,6 +37,12 @@ var (
 	pathShape     = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)*$`)
 	last4Shape    = regexp.MustCompile(`^[!-~]{0,4}$`)
 )
+
+// invalidError is an ErrInvalid that says what Validate did.
+type invalidError struct{ error }
+
+func (invalidError) Is(target error) bool { return target == ErrInvalid }
+func (e invalidError) Unwrap() error      { return e.error }
 
 func checkShape(field, value string, shape *regexp.Regexp) error {
 	if !shape.MatchString(value) {
@@ -223,6 +230,41 @@ func (t Target) validate(at string) error {
 	}
 	if t.Certified != "" {
 		return checkShape(at+"certified", t.Certified, digestShape)
+	}
+	return nil
+}
+
+// The bounds of a rate, in millionths of a dollar for one euro: far enough for any
+// year, near enough to refuse a rate written the other way round or in dollars.
+const (
+	MinRate ledger.Micros = 500_000
+	MaxRate ledger.Micros = 2_000_000
+)
+
+// Validate names the first field that is wrong.
+func (r Rate) Validate() error {
+	if r.USD < MinRate || r.USD > MaxRate {
+		return fmt.Errorf("catalog: rate usd %d is outside %d..%d, in millionths of a dollar for one euro", r.USD, MinRate, MaxRate)
+	}
+	if r.At.IsZero() {
+		return fmt.Errorf("catalog: rate at: missing")
+	}
+	return nil
+}
+
+// Validate names the first field that is wrong.
+func (c Certification) Validate() error {
+	if err := checkShape("certification model", c.Model, modelShape); err != nil {
+		return err
+	}
+	if err := checkShape("certification digest", c.Digest, digestShape); err != nil {
+		return err
+	}
+	if c.Token == "" || c.Lease.IsZero() || c.Started.IsZero() {
+		return fmt.Errorf("catalog: certification: without a token, a lease or a start")
+	}
+	if !slices.Contains([]string{CertificationRuns, CertificationPassed, CertificationFailed, CertificationInterrupted}, c.State) {
+		return fmt.Errorf("catalog: certification state %q", c.State)
 	}
 	return nil
 }
