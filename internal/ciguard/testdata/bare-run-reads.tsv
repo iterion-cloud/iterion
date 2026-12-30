@@ -44,21 +44,8 @@ pkg/cli/run.go	subbotRunnerForCLI	LoadRunWithValueFormat	1	P5e: an API or backgr
 pkg/cli/run.go	subbotRunnerForCLI	PrepareInvocation	1	P5e: an API or background reader, through (*SubbotLease).PrepareInvocation (pkg/runview/subbot_invocation.go)
 pkg/cli/run_outcome.go	runInteractiveResumeLoop	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/cli/runs_prune.go	RunPrune	LoadRun	2	P5e: an API or background reader
-pkg/dispatcher/engine_runner.go	(*EngineRunner).Dispatch	PrepareRunInvocation	1	P5e: an API or background reader, through PrepareRunInvocation (pkg/store/run_invocation.go)
-pkg/dispatcher/engine_runner.go	(*EngineRunner).spawnSupervisors	LoadRun	1	P5e: an API or background reader
-pkg/dispatcher/loop.go	(*Dispatcher).lastRunHoldBeforeClaim	LoadRun	1	P5e: an API or background reader
-pkg/dispatcher/loop.go	(*Dispatcher).lastRunHoldBeforeClaim	loadRunForDecision	1	P5e: an API or background reader, through (*Dispatcher).loadRunForDecision (pkg/dispatcher/parked.go)
-pkg/dispatcher/parked.go	(*Dispatcher).loadRunForDecision	LoadRun	1	P5e: an API or background reader
-pkg/dispatcher/parked.go	(*Dispatcher).reconcileStrandedPaused	LoadRun	1	P5e: an API or background reader
-pkg/dispatcher/parked.go	(*Dispatcher).reparkClaimedIfLastRunWaiting	loadRunForDecision	1	P5e: an API or background reader, through (*Dispatcher).loadRunForDecision (pkg/dispatcher/parked.go)
-pkg/dispatcher/parked.go	(*Dispatcher).runStatusFrom	loadRunForDecision	1	P5e: an API or background reader, through (*Dispatcher).loadRunForDecision (pkg/dispatcher/parked.go)
-pkg/dispatcher/parked.go	(*Dispatcher).runStatusOnDisk	loadRunForDecision	1	P5e: an API or background reader, through (*Dispatcher).loadRunForDecision (pkg/dispatcher/parked.go)
-pkg/dispatcher/reaper.go	(*Dispatcher).loadRunForReap	LoadRun	2	P5e: an API or background reader
-pkg/dispatcher/reaper.go	(*Dispatcher).reapOne	loadRunForReap	1	P5e: an API or background reader, through (*Dispatcher).loadRunForReap (pkg/dispatcher/reaper.go)
-pkg/dispatcher/retry.go	(*Dispatcher).promoteIfOrphaned	LoadRun	1	P5e: an API or background reader
-pkg/dispatcher/retry.go	(*Dispatcher).resumableRunID	loadRunForDecision	1	P5e: an API or background reader, through (*Dispatcher).loadRunForDecision (pkg/dispatcher/parked.go)
-pkg/dispatcher/subbot.go	subbotRunnerForDispatch	LoadRunWithValueFormat	1	P5e: an API or background reader
-pkg/dispatcher/subbot.go	subbotRunnerForDispatch	PrepareInvocation	1	P5e: an API or background reader, through (*SubbotLease).PrepareInvocation (pkg/runview/subbot_invocation.go)
+pkg/dispatcher/engine_runner.go	(*EngineRunner).Dispatch	PrepareRunInvocation	1	P5e: kept: a birth through the invocation port (LaunchBirthInvocation, the launch preimage of the engine it runs); PrepareRunInvocation is a relay for its existing-run arm alone, whose read is the port's own line, and this caller takes the birth arm: its resume reads the run through the door
+pkg/dispatcher/subbot.go	subbotRunnerForDispatch	PrepareInvocation	1	P5e: kept: a child's birth through the invocation port (LaunchBirthInvocation under the lease's reservation, the one arm (*SubbotLease).PrepareInvocation takes); it is a relay through PrepareRunInvocation's existing-run arm, never taken here
 pkg/dryrun/run.go	runPass	PrepareRunInvocation	1	P5e: kept: a birth through the invocation port (NewLegacyRunInvocation); PrepareRunInvocation is a relay for its existing-run arm alone, whose read is the port's own line, and this caller takes the birth arm
 pkg/notify/completion.go	(*Notifier).FireForRun	LoadRun	1	P5e: kept: runview makes this read from its launch after the spawn took the run lock, and TestExpectedMutationExecutionStaysUnbound (pkg/runview, a later P5e group; action-origin W9) holds every store access of a launch after its spawn unbound: a read through the door binds, so this reader migrates in that group, with its witness
 pkg/runner/loop.go	(*Runner).executeRun	PrepareRunInvocation	1	P5e: an API or background reader, through PrepareRunInvocation (pkg/store/run_invocation.go)

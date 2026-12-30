@@ -2,6 +2,7 @@ package dispatcher
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -306,12 +307,24 @@ func (r *EngineRunner) Dispatch(ctx context.Context, spec DispatchSpec) (retErr 
 	// The options the birth does not decide: a fresh dispatch's preimage is
 	// built from them, and so is the engine that executes the run.
 	launchOpts := r.dispatchEngineOptions(spec, runHash)
-	var preparation store.RunInvocationPreparation
+	var invocation store.PreparedRunInvocation
 	if spec.ResumeFromRunID != "" {
 		if spec.ResumeFromRunID != spec.RunID {
 			return fmt.Errorf("%w: resume and dispatch run IDs differ", store.ErrValueFormatChanged)
 		}
-		preparation = store.ExistingRunInvocation{ID: spec.RunID}
+		// The prior run is read through the read door, with its default
+		// observation: the resume writes it next, under the binding returned.
+		// A run whose deletion has begun ends the dispatch here, before any
+		// lock, log or executor: the retry finds it absent (resumableRunID)
+		// and never resumes it again.
+		bound, prior, err := store.ObserveRunFrom(ctx, baseStore, spec.RunID)
+		if err != nil {
+			return fmt.Errorf("engine runner: read run %s to resume it: %w", spec.RunID, err)
+		}
+		if ctx, err = runExecutionContext(ctx, bound, prior); err != nil {
+			return err
+		}
+		invocation = store.PreparedRunInvocation{Context: ctx, Run: prior}
 	} else {
 		// A fresh dispatch births its run through the launch preimage of the
 		// engine it builds below (ADR-181 D3): the launch states the run ID
@@ -320,14 +333,13 @@ func (r *EngineRunner) Dispatch(ctx context.Context, spec DispatchSpec) (retErr 
 		if err != nil {
 			return fmt.Errorf("engine runner: launch preimage of run %s: %w", spec.RunID, err)
 		}
-		preparation = store.LaunchBirthInvocation{Preimage: preimage}
-	}
-	invocation, err := store.PrepareRunInvocation(ctx, baseStore, preparation)
-	if invocation.Context != nil {
-		ctx = invocation.Context
-	}
-	if err != nil {
-		return runtime.AbortPreparedRun(ctx, baseStore, invocation, err)
+		invocation, err = store.PrepareRunInvocation(ctx, baseStore, store.LaunchBirthInvocation{Preimage: preimage})
+		if invocation.Context != nil {
+			ctx = invocation.Context
+		}
+		if err != nil {
+			return runtime.AbortPreparedRun(ctx, baseStore, invocation, err)
+		}
 	}
 	engineHandoff := false
 	defer func() {
@@ -599,16 +611,46 @@ func (r *EngineRunner) dispatchEngineOptions(spec DispatchSpec, runHash string) 
 	return opts
 }
 
+// runExecutionContext returns the context a run read through the door goes on
+// to execute under, from the bound context the door returned and ctx, the
+// context the read was made from. A run under the incarnation data protocol
+// keeps the binding: it refuses every unbound write. A protocol-0 run carries
+// its value format alone, as a run born legacy does
+// (store.LaunchBirthInvocation): the engine reads other runs under the same
+// context, and a data binding would refuse them.
+func runExecutionContext(ctx, bound context.Context, run *store.Run) (context.Context, error) {
+	if run.DataProtocol != store.HistoricalRunData {
+		return bound, nil
+	}
+	return store.BindRunValueFormat(ctx, run)
+}
+
 // spawnSupervisors starts the workflow's declared supervisors beside the
 // run, resolving their model pins against the run's OWN inputs — the
 // stored ones when the row already carries them (a re-dispatch: what
 // eng.Resume replays), the launch ones before it exists — so a pin reads
 // the same values its watched nodes resolve. Returns the spawn's stop
 // func, or nil when the workflow declares no supervisor.
+//
+// The row is read through the read door with its default observation, and the
+// supervisors run under the context it returns: their messages and cursors are
+// written to this run. A run whose deletion has begun takes no more writes and
+// gets no supervisor; any other failed read leaves the launch vars.
 func (r *EngineRunner) spawnSupervisors(ctx context.Context, hub *supervise.EventHub, runID string, launchVars map[string]any, overrides model.ModelOverrides, runLogger *iterlog.Logger, eng *runtime.Engine, st store.RunStore) func() {
 	vars := launchVars
-	if run, err := st.LoadRun(ctx, runID); err == nil && run.Inputs != nil {
-		vars = run.Inputs
+	bound, run, err := store.ObserveRunFrom(ctx, st, runID)
+	switch {
+	case err == nil:
+		if ctx, err = runExecutionContext(ctx, bound, run); err != nil {
+			runLogger.Warn("engine runner: run %s: %v — its declared supervisors are not started", runID, err)
+			return nil
+		}
+		if run.Inputs != nil {
+			vars = run.Inputs
+		}
+	case errors.Is(err, store.ErrRunDeleted):
+		runLogger.Warn("engine runner: %v — its declared supervisors are not started", err)
+		return nil
 	}
 	return supervise.StartDeclared(ctx, hub, &supervise.StoreInjector{Store: st},
 		runID, supervise.SpecsFromWorkflow(r.workflow, eng.ResolveVars(vars), overrides, runLogger), runLogger)
