@@ -73,7 +73,7 @@ const (
 func (k Key) Refuses(sum string, now time.Time) string {
 	over := func(end time.Time) bool { return !end.IsZero() && !now.Before(end) }
 	switch {
-	case k.Disabled:
+	case k.Disabled != nil || k.Revoked != nil:
 		return KeyDisabled
 	case over(k.Expires):
 		return KeyExpired
@@ -165,4 +165,10 @@ func (p Provider) Open(s seal.Sealer) (string, error) {
 		return "", fmt.Errorf("catalog: open the key of provider %s: %w", p.ID, err)
 	}
 	return string(key), nil
+}
+
+// has reports whether o selects k.
+func (o Owner) has(k Key) bool {
+	is := func(want, have string) bool { return want == "" || want == have }
+	return is(o.Org, k.Org) && is(o.Team, k.Team) && is(o.Member, k.Member) && is(o.Bot, k.Bot)
 }

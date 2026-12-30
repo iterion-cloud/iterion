@@ -69,7 +69,7 @@ func startLLMGateway(t *testing.T, target gatewayTarget) *llmGateway {
 	must(cat.PutModel(t.Context(), catalog.Model{Name: gatewayModel, Enabled: true, Targets: []catalog.Target{target.Target}}))
 	must(cat.PutKey(t.Context(), key))
 	for _, h := range key.Holders() {
-		must(g.store.Configure(t.Context(), h, ledger.Settings{}))
+		must(g.store.Configure(t.Context(), h, 0, ledger.Settings{}))
 	}
 
 	service, err := proxy.New(proxy.Options{Catalog: cat, Ledger: g.ledger, Sealer: sealer, Transport: httpdial.SafeTransport(false)})
@@ -88,7 +88,12 @@ func (g *llmGateway) limitTeam(limit ledger.Micros, limited bool) {
 	if limited {
 		s.Limits = map[ledger.Period]ledger.Micros{ledger.Month: limit}
 	}
-	if err := g.store.Configure(context.Background(), ledger.Team("team"), s); err != nil {
+	team := ledger.Team("team")
+	found, err := g.store.Holders(context.Background(), []ledger.HolderID{team})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	if err := g.store.Configure(context.Background(), team, found[team].Rev, s); err != nil {
 		g.t.Fatal(err)
 	}
 }
@@ -113,12 +118,12 @@ func (g *llmGateway) requireSpent(provider *fakeprovider.Server, right func(spen
 		bill += g.rates.Cost(catalog.Usage(b.Used))
 	}
 	holders := []ledger.HolderID{ledger.Global, ledger.Org("org"), ledger.Team("team"), ledger.Key("k1")}
-	_, standings, err := g.ledger.Standings(context.Background(), holders...)
+	accounts, err := g.ledger.Accounts(context.Background(), holders...)
 	if err != nil {
 		g.t.Fatal(err)
 	}
 	for _, h := range holders {
-		for _, s := range standings[h] {
+		for _, s := range accounts[h].Windows {
 			if !right(s.Spent, bill) || s.Held != 0 || bill == 0 {
 				g.t.Errorf("%s counts %d spent and %d held (%s), the provider billed %d", h, s.Spent, s.Held, s.Period, bill)
 			}

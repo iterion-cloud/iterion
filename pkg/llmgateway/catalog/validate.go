@@ -264,6 +264,9 @@ func (k Key) Validate() error {
 	if k.Member != "" && k.Bot != "" {
 		return fmt.Errorf("catalog: key bot: a key with a member has no bot")
 	}
+	if (k.Disabled != nil && k.Disabled.At.IsZero()) || (k.Revoked != nil && k.Revoked.At.IsZero()) {
+		return fmt.Errorf("catalog: key: stopped at no time")
+	}
 	if k.Created.IsZero() {
 		return fmt.Errorf("catalog: key created: missing")
 	}

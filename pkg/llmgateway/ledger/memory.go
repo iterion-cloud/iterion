@@ -3,9 +3,11 @@ package ledger
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -184,14 +186,59 @@ func (m *Memory) Holders(_ context.Context, ids []HolderID) (map[HolderID]Holder
 	out := map[HolderID]Holder{}
 	for _, id := range ids {
 		if h, ok := m.holders[id]; ok {
-			h.Windows, h.Holds = maps.Clone(h.Windows), maps.Clone(h.Holds)
+			h.Windows, h.Stops, h.Holds = maps.Clone(h.Windows), maps.Clone(h.Stops), maps.Clone(h.Holds)
 			out[id] = h
 		}
 	}
 	return out, nil
 }
 
-func (m *Memory) Configure(_ context.Context, id HolderID, s Settings) error {
+func (m *Memory) HoldersFrom(_ context.Context, prefix string, after HolderID, limit int) ([]Holder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Holder
+	for id, h := range m.holders {
+		if id > after && strings.HasPrefix(string(id), prefix) {
+			h.Windows, h.Stops, h.Holds = maps.Clone(h.Windows), maps.Clone(h.Stops), nil
+			out = append(out, h)
+		}
+	}
+	slices.SortFunc(out, func(a, b Holder) int { return cmp.Compare(a.ID, b.ID) })
+	return out[:min(limit, len(out))], nil
+}
+
+func newHolder(id HolderID) Holder {
+	return Holder{ID: id, Windows: map[string]Amounts{}, Holds: map[string]Hold{}, Stops: map[Stop]Mark{}}
+}
+
+// edit runs change on the holder id if its revision is rev.
+func (m *Memory) edit(id HolderID, rev int64, change func(h *Holder)) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h, ok := m.holders[id]
+	if h.Rev != rev { // zero for a holder that does not exist
+		return fmt.Errorf("%w: %s", ErrConflict, id)
+	}
+	if !ok {
+		h = newHolder(id)
+	}
+	change(&h)
+	h.Rev++
+	m.holders[id] = h
+	return nil
+}
+
+func (m *Memory) Configure(_ context.Context, id HolderID, rev int64, s Settings) error {
+	if err := s.validate(); err != nil {
+		return err
+	}
+	return m.edit(id, rev, func(h *Holder) {
+		h.Settings = Settings{Limits: maps.Clone(s.Limits), Models: slices.Clone(s.Models)}
+		delete(h.Stops, StopUnset)
+	})
+}
+
+func (m *Memory) Stop(_ context.Context, id HolderID, s Stop, mark Mark) error {
 	if err := s.validate(); err != nil {
 		return err
 	}
@@ -199,30 +246,44 @@ func (m *Memory) Configure(_ context.Context, id HolderID, s Settings) error {
 	defer m.mu.Unlock()
 	h, ok := m.holders[id]
 	if !ok {
-		h = Holder{ID: id, Windows: map[string]Amounts{}, Holds: map[string]Hold{}}
+		h = newHolder(id)
+		h.Stops[StopUnset] = mark
 	}
-	h.Settings = Settings{Limits: maps.Clone(s.Limits), Paused: s.Paused, Models: slices.Clone(s.Models)}
+	h.Stops[s] = mark
+	h.Rev++
 	m.holders[id] = h
 	return nil
 }
 
-func (m *Memory) TopUp(_ context.Context, id HolderID, w Window, amount Micros) error {
+func (m *Memory) Lift(_ context.Context, id HolderID, rev int64, s Stop) error {
+	if err := errors.Join(s.validate(), existing(id, rev)); err != nil {
+		return err
+	}
+	return m.edit(id, rev, func(h *Holder) { delete(h.Stops, s) })
+}
+
+func (m *Memory) Drop(_ context.Context, id HolderID) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if h, ok := m.holders[id]; ok && (len(h.Stops) == 0 || len(h.Holds) > 0) {
+		return false, nil
+	}
+	delete(m.holders, id)
+	return true, nil
+}
+
+func (m *Memory) TopUp(_ context.Context, id HolderID, rev int64, w Window, amount Micros) error {
 	if amount < 0 || amount > MaxLimit {
 		return fmt.Errorf("ledger: top-up %d is outside 0..%d", amount, MaxLimit)
 	}
-	if err := w.validate(); err != nil {
+	if err := errors.Join(w.validate(), existing(id, rev)); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	h, ok := m.holders[id]
-	if !ok {
-		return fmt.Errorf("%w: %s", ErrNoHolder, id)
-	}
-	n := h.Windows[w.Key]
-	n.End, n.TopUp = w.End, amount
-	h.Windows[w.Key] = n
-	return nil
+	return m.edit(id, rev, func(h *Holder) {
+		n := h.Windows[w.Key]
+		n.End, n.TopUp = w.End, amount
+		h.Windows[w.Key] = n
+	})
 }
 
 // prunable returns h's windows that ended by before and hold nothing, and the

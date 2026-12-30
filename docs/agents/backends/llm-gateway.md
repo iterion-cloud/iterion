@@ -5,14 +5,16 @@ and `pkg/llmgateway`, or what holds its budgets. The decision is
 [ADR-196](../../adr/196-the-llm-gateway-reserves-the-most-a-call-can-cost-before-it-leaves.md);
 the documents are drawn in
 [data-model-llm-gateway.md](../../diagrams/data-model-llm-gateway.md). The
-service exists, with one provider per model. Its administration, its studio pages
-and its place in the chart do not yet: only code writes the catalog.
+service exists, with one provider per model. Its administration has its core
+(`admin`) and no route yet; its studio pages and its place in the chart do not
+exist.
 
 | Package | What it holds |
 |---|---|
 | `ledger` | What each call may cost, then what it did: budgets, windows, sweep |
 | `catalog` | Providers, public models, keys, suspensions; read on every call, never cached |
 | `proxy` | The path of a call: `request.go` reads it and bounds it, `gateway.go` admits, sends and settles it, `answer.go` carries the answer, `certify.go` proves a target's bound |
+| `admin` | Who has an access, and the life of a key; judges no right |
 | `cmd/iterion-llm-gateway` | `ITERION_LLM_GATEWAY_*`, two ports, the drain |
 
 ## What must stay true of a call
@@ -75,7 +77,8 @@ second, the database's clock goes stale and the ledger stops admitting calls.
   its place in `testChaos`.
 - **An administrator's change needs what a call needs.** A pause or a top-up that
   an isolated primary took would vanish with it, so while the ledger refuses
-  calls it refuses these too.
+  calls it refuses these too. A stop that closes an access needs more, a
+  majority even in degraded mode: nobody would see it vanish.
 - **An unclear answer is a refusal.** A write that returned an error may have
   been applied, now or later. The call does not leave, and nothing is reissued.
 - **An amount can end too high, never too low.** While no majority answers,
@@ -103,6 +106,24 @@ second, the database's clock goes stale and the ledger stops admitting calls.
 - **A holder's running calls live in its document.** Past some 140,000 at once it
   reaches MongoDB's 16 MB: its own calls then get `ErrUnavailable` until others
   end.
+
+## What must stay true of the administration
+
+- **An access ends on its holder, not on its keys.** Every call of a member asks
+  `member:<team>/<user>`, so one stop there refuses all of their keys, those
+  issued a moment later included. A stop this version does not know refuses too.
+- **A departure stops twice, around its write in iterion.** What lifts a stop
+  reads the holder, then iterion, then writes at the revision it read.
+  `TestADepartureWinsOverEveryOpening` plays every interleaving, and its control
+  shows the access that one stop leaves open.
+- **A stop creates a holder, and never opens one.** Its `unset` goes with settings
+  only. Without it, an organization without a budget that is suspended, then
+  active again, would have one without a limit.
+- **An edit names the revision it read; an emergency does not.** `Stop` and
+  `StopKey` pass whatever the revision, and raise it: an edit in flight finds a
+  conflict instead of erasing them.
+- **A creation that is repeated gives no secret.** The first was shown once and is
+  kept nowhere, so the answer is `ErrExists`, and a rotation gives another.
 
 ## Traps of the driver
 

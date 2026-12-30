@@ -12,6 +12,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/readconcern"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
+
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
 )
 
 const (
@@ -23,9 +25,6 @@ const (
 	indexSecrets = "digests_sum"
 	duplicateKey = 11000 // the server's code for a unique index that refuses
 )
-
-// ErrSecretTaken refuses a key one of whose secrets another key has.
-var ErrSecretTaken = errors.New("catalog: another key has this secret")
 
 // MongoOptions tune the store.
 type MongoOptions struct {
@@ -75,15 +74,16 @@ func NewMongo(ctx context.Context, db *mongo.Database, opt MongoOptions) (*Mongo
 	return m, nil
 }
 
-// Prepare creates the index PutKey and KeyByDigest rely on: no two keys share a
-// secret. The administration calls it before its first PutKey. The gateway
+// Prepare creates the indexes of the keys. PutKey and KeyByDigest rely on one of
+// them: no two keys share a secret. The administration calls it before its first PutKey. The gateway
 // never does: its user may read the keys, not write them.
 func (m *Mongo) Prepare(ctx context.Context) error {
 	ctx, cancel := m.bound(ctx)
 	defer cancel()
-	if _, err := m.keys.Indexes().CreateOne(ctx, mongo.IndexModel{
-		Keys:    bson.D{{Key: "digests.sum", Value: 1}},
-		Options: options.Index().SetName(indexSecrets).SetUnique(true),
+	if _, err := m.keys.Indexes().CreateMany(ctx, []mongo.IndexModel{
+		{Keys: bson.D{{Key: "digests.sum", Value: 1}}, Options: options.Index().SetName(indexSecrets).SetUnique(true)},
+		{Keys: bson.D{{Key: "team", Value: 1}, {Key: "_id", Value: 1}}, Options: options.Index().SetName("team_id")},
+		{Keys: bson.D{{Key: "org", Value: 1}, {Key: "_id", Value: 1}}, Options: options.Index().SetName("org_id")},
 	}); err != nil {
 		return fmt.Errorf("catalog: ensure index: %w", err)
 	}
@@ -133,10 +133,37 @@ func (m *Mongo) Suspended(ctx context.Context, digest string) (bool, error) {
 }
 
 func (m *Mongo) Models(ctx context.Context) ([]Model, error) {
-	fail := func(err error) ([]Model, error) { return nil, fmt.Errorf("catalog: read %s: %w", colModels, err) }
+	return findAll[Model](ctx, m, m.models, bson.M{}, 0)
+}
+
+func (m *Mongo) Providers(ctx context.Context) ([]Provider, error) {
+	return findAll[Provider](ctx, m, m.providers, bson.M{}, 0)
+}
+
+func (m *Mongo) Suspensions(ctx context.Context) ([]Suspension, error) {
+	return findAll[Suspension](ctx, m, m.suspensions, bson.M{}, 0)
+}
+
+func (m *Mongo) Key(ctx context.Context, id string) (Key, error) {
+	return findOne[Key](ctx, m, m.keys, bson.M{"_id": id})
+}
+
+func (m *Mongo) Keys(ctx context.Context, o Owner, after string, limit int) ([]Key, error) {
+	filter := bson.M{"_id": bson.M{"$gt": after}}
+	for field, id := range map[string]string{"org": o.Org, "team": o.Team, "member": o.Member, "bot": o.Bot} {
+		if id != "" {
+			filter[field] = id
+		}
+	}
+	return findAll[Key](ctx, m, m.keys, filter, limit)
+}
+
+// findAll returns what matches filter by id, limit at most, or all for zero.
+func findAll[T any](ctx context.Context, m *Mongo, c *mongo.Collection, filter bson.M, limit int) ([]T, error) {
+	fail := func(err error) ([]T, error) { return nil, fmt.Errorf("catalog: read %s: %w", c.Name(), err) }
 	fctx, cancel := m.bound(ctx)
 	defer cancel()
-	cur, err := m.models.Find(fctx, bson.M{}, options.Find().SetSort(bson.M{"_id": 1}))
+	cur, err := c.Find(fctx, filter, options.Find().SetSort(bson.M{"_id": 1}).SetLimit(int64(limit)))
 	if err != nil {
 		return fail(err)
 	}
@@ -147,9 +174,9 @@ func (m *Mongo) Models(ctx context.Context) ([]Model, error) {
 		defer cancel()
 		_ = cur.Close(ctx)
 	}()
-	var out []Model
+	var out []T
 	for cur.Next(fctx) {
-		var v Model
+		var v T
 		if err := cur.Decode(&v); err != nil {
 			return fail(err)
 		}
@@ -190,11 +217,27 @@ func (m *Mongo) Suspend(ctx context.Context, s Suspension) error {
 	return ErrAlone
 }
 
-func (m *Mongo) put(ctx context.Context, c *mongo.Collection, id string, v any) error {
+// put replaces the entry id if its revision is rev; zero creates it.
+func (m *Mongo) put(ctx context.Context, c *mongo.Collection, id string, rev int64, v any) error {
 	ctx, cancel := m.bound(ctx)
 	defer cancel()
-	_, err := c.ReplaceOne(ctx, bson.M{"_id": id}, v, options.Replace().SetUpsert(true))
-	if err != nil {
+	found := true
+	var err error
+	if rev == 0 {
+		_, err = c.InsertOne(ctx, v)
+	} else {
+		var r *mongo.UpdateResult
+		if r, err = c.ReplaceOne(ctx, bson.M{"_id": id, "rev": rev, "revoked": bson.M{"$exists": false}}, v); err == nil {
+			found = r.MatchedCount == 1
+		}
+	}
+	var refused mongo.ServerError
+	switch {
+	case errors.As(err, &refused) && refused.HasErrorCodeWithMessage(duplicateKey, indexSecrets):
+		return ErrSecretTaken
+	case errors.As(err, &refused) && refused.HasErrorCode(duplicateKey), err == nil && !found:
+		return fmt.Errorf("%w: %s", ErrConflict, id)
+	case err != nil:
 		return fmt.Errorf("catalog: write %s %s: %w", c.Name(), id, err)
 	}
 	return nil
@@ -204,26 +247,64 @@ func (m *Mongo) PutProvider(ctx context.Context, p Provider) error {
 	if err := p.validate(m.opt.AllowPrivateHTTP); err != nil {
 		return err
 	}
-	return m.put(ctx, m.providers, p.ID, p)
+	rev := p.Rev
+	p.Rev++
+	return m.put(ctx, m.providers, p.ID, rev, p)
 }
 
 func (m *Mongo) PutModel(ctx context.Context, v Model) error {
 	if err := v.Validate(); err != nil {
 		return err
 	}
-	return m.put(ctx, m.models, v.Name, v)
+	rev := v.Rev
+	v.Rev++
+	return m.put(ctx, m.models, v.Name, rev, v)
 }
 
 func (m *Mongo) PutKey(ctx context.Context, k Key) error {
 	if err := k.Validate(); err != nil {
 		return err
 	}
-	err := m.put(ctx, m.keys, k.ID, k)
-	var refused mongo.ServerError
-	if errors.As(err, &refused) && refused.HasErrorCodeWithMessage(duplicateKey, indexSecrets) {
-		return ErrSecretTaken
+	rev := k.Rev
+	k.Rev++
+	err := m.put(ctx, m.keys, k.ID, rev, k)
+	if errors.Is(err, ErrConflict) {
+		// Which of the two it is only matters to whoever reads the answer: the
+		// write was refused.
+		if now, rerr := m.Key(ctx, k.ID); rerr == nil && now.Revoked != nil {
+			return ErrRevoked
+		}
 	}
 	return err
+}
+
+func (m *Mongo) StopKey(ctx context.Context, id string, mark ledger.Mark, forGood bool) error {
+	field := "disabled"
+	if forGood {
+		field = "revoked"
+	}
+	wctx, cancel := m.bound(ctx)
+	defer cancel()
+	r, err := m.keys.UpdateOne(wctx, bson.M{"_id": id}, bson.M{"$set": bson.M{field: mark}, "$inc": bson.M{"rev": int64(1)}})
+	if err != nil {
+		return fmt.Errorf("catalog: write %s %s: %w", colKeys, id, err)
+	}
+	if r.MatchedCount == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (m *Mongo) DropKeys(ctx context.Context, org string) error {
+	if err := checkShape("key org", org, idShape); err != nil {
+		return err
+	}
+	ctx, cancel := m.bound(ctx)
+	defer cancel()
+	if _, err := m.keys.DeleteMany(ctx, bson.M{"org": org}); err != nil {
+		return fmt.Errorf("catalog: write %s: %w", colKeys, err)
+	}
+	return nil
 }
 
 func (m *Mongo) Unsuspend(ctx context.Context, digest string) error {

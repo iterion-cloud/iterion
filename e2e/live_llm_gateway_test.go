@@ -129,11 +129,11 @@ func TestLive_LLMGateway_CertifiesAndServesAClawRun(t *testing.T) {
 			t.Errorf("call %s: %+v held %d, counted %d, estimated %v", a.ID, a.Usage, a.Held, a.Amount, a.Estimated)
 		}
 	}
-	_, standings, err := r.gateway.ledger.Standings(context.Background(), ledger.Team("team"))
+	accounts, err := r.gateway.ledger.Accounts(context.Background(), ledger.Team("team"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range standings[ledger.Team("team")] {
+	for _, s := range accounts[ledger.Team("team")].Windows {
 		if s.Spent != spent || s.Held != 0 || spent == 0 {
 			t.Errorf("the team counts %d spent and %d held (%s), its calls %d", s.Spent, s.Held, s.Period, spent)
 		}

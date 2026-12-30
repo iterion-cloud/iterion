@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -99,11 +100,11 @@ func newRig(t *testing.T, change func(*Options, *catalog.Provider)) *rig {
 	}
 	r.target.Certified = r.target.Digest(r.prov.BaseURL)
 	r.putModel()
-	r.must(r.cat.PutProvider(t.Context(), r.prov))
+	r.putProvider()
 	r.secret = catalog.NewSecret()
 	sum, _ := catalog.SecretDigest(r.secret)
 	r.key = catalog.Key{ID: "k1", Digests: []catalog.Digest{{Sum: sum}}, Org: "o1", Team: "t1", Member: "u1", Created: time.Now()}
-	r.must(r.cat.PutKey(t.Context(), r.key))
+	r.putKey(r.key)
 	for _, h := range r.key.Holders() {
 		r.limit(h, ledger.Settings{})
 	}
@@ -125,20 +126,47 @@ func (r *rig) must(err error) {
 
 func (r *rig) putModel() {
 	r.t.Helper()
-	r.must(r.cat.PutModel(r.t.Context(), catalog.Model{Name: "deep", Enabled: true, Targets: []catalog.Target{r.target}}))
+	m := catalog.Model{Name: "deep", Enabled: true, Targets: []catalog.Target{r.target}}
+	if old, err := r.cat.Model(r.t.Context(), m.Name); err == nil {
+		m.Rev = old.Rev
+	}
+	r.must(r.cat.PutModel(r.t.Context(), m))
 }
 
 func (r *rig) limit(h ledger.HolderID, s ledger.Settings) {
 	r.t.Helper()
-	r.must(r.store.Configure(context.Background(), h, s))
+	found, err := r.store.Holders(context.Background(), []ledger.HolderID{h})
+	r.must(err)
+	r.must(r.store.Configure(context.Background(), h, found[h].Rev, s))
+}
+
+func (r *rig) stop(h ledger.HolderID, why ledger.Stop) {
+	r.t.Helper()
+	r.must(r.store.Stop(context.Background(), h, why, ledger.Mark{At: time.Now()}))
+}
+
+func (r *rig) putKey(k catalog.Key) {
+	r.t.Helper()
+	if old, err := r.cat.Key(context.Background(), k.ID); err == nil {
+		k.Rev = old.Rev
+	}
+	r.must(r.cat.PutKey(context.Background(), k))
+}
+
+func (r *rig) putProvider() {
+	r.t.Helper()
+	if old, err := r.cat.Provider(context.Background(), r.prov.ID); err == nil {
+		r.prov.Rev = old.Rev
+	}
+	r.must(r.cat.PutProvider(context.Background(), r.prov))
 }
 
 // counts is what holder h spent and holds, in total.
 func (r *rig) counts(h ledger.HolderID) (spent, held ledger.Micros) {
 	r.t.Helper()
-	_, all, err := r.led.Standings(context.Background(), h)
+	all, err := r.led.Accounts(context.Background(), h)
 	r.must(err)
-	for _, s := range all[h] {
+	for _, s := range all[h].Windows {
 		if s.Period == ledger.Total {
 			return s.Spent, s.Held
 		}
@@ -295,19 +323,24 @@ func TestNoCallLeavesWithoutAHold(t *testing.T) {
 	}{
 		{name: "a limit", set: func(r *rig) { r.limit(ledger.Team("t1"), month(500)) }, status: 402, code: "budget_exceeded", says: "team's budget has 0.0005 € left (month)"},
 		{name: "the platform's limit", set: func(r *rig) { r.limit(ledger.Global, month(0)) }, status: 402, code: "budget_exceeded", says: `"scope":"global"`},
-		{name: "a pause", set: func(r *rig) { r.limit(ledger.Org("o1"), ledger.Settings{Paused: true}) }, status: 402, code: "budget_exceeded", says: "organization's budget is paused"},
+		{name: "a pause", set: func(r *rig) { r.stop(ledger.Org("o1"), ledger.StopPaused) }, status: 402, code: "budget_exceeded", says: "organization's budget is paused"},
+		{name: "a team that is suspended", set: func(r *rig) { r.stop(ledger.Team("t1"), ledger.StopInactive) }, status: 403, code: "access_closed"},
+		{name: "an organization that is suspended, over its budget", set: func(r *rig) {
+			r.stop(ledger.Org("o1"), ledger.StopInactive)
+			r.limit(ledger.Global, month(0))
+		}, status: 403, code: "access_closed"},
 		{name: "an organization nobody opened", set: func(r *rig) {
 			r.key.Org = "o2"
-			r.must(r.cat.PutKey(t.Context(), r.key))
+			r.putKey(r.key)
 		}, status: 403, code: "no_access"},
 		{name: "a model the key may not use", set: func(r *rig) { r.limit(ledger.Key("k1"), ledger.Settings{Models: []string{"other"}}) }, status: 403, code: "model_not_allowed"},
 		{name: "a provider closed to the organization", set: func(r *rig) {
 			r.prov.Orgs = []string{"o9"}
-			r.must(r.cat.PutProvider(t.Context(), r.prov))
+			r.putProvider()
 		}, status: 404, code: "model_not_found"},
 		{name: "a disabled provider", set: func(r *rig) {
 			r.prov.Enabled = false
-			r.must(r.cat.PutProvider(t.Context(), r.prov))
+			r.putProvider()
 		}, status: 503, code: "model_unavailable"},
 		{name: "a target changed since its certification", set: func(r *rig) { r.target.Window++; r.putModel() }, status: 503, code: "model_unavailable"},
 		{name: "an unknown price", set: func(r *rig) { r.target.Prices.Cached = nil; r.putModel() }, status: 503, code: "model_unavailable"},
@@ -318,12 +351,12 @@ func TestNoCallLeavesWithoutAHold(t *testing.T) {
 			return r.request("POST", "/v1/chat/completions", `{"model":"other","messages":[{"role":"user","content":"x"}]}`)
 		}, status: 404, code: "model_not_found"},
 		{name: "a disabled key", set: func(r *rig) {
-			r.key.Disabled = true
-			r.must(r.cat.PutKey(t.Context(), r.key))
+			r.key.Disabled = &ledger.Mark{At: time.Now()}
+			r.putKey(r.key)
 		}, status: 401, code: "invalid_api_key"},
 		{name: "an expired key", set: func(r *rig) {
 			r.key.Expires = time.Now().Add(-time.Second)
-			r.must(r.cat.PutKey(t.Context(), r.key))
+			r.putKey(r.key)
 		}, status: 401, code: "invalid_api_key"},
 		{name: "another key", set: func(r *rig) { r.secret = catalog.NewSecret() }, status: 401, code: "invalid_api_key"},
 		{name: "no key", q: func(r *rig) *http.Request {
@@ -685,8 +718,8 @@ func TestAKeyRevokedDuringASlowUploadIsRefused(t *testing.T) {
 		}
 	}
 	k := r.key
-	k.Disabled = true
-	r.must(r.cat.PutKey(t.Context(), k))
+	k.Disabled = &ledger.Mark{At: time.Now()}
+	r.putKey(k)
 	_, _ = io.WriteString(more, text[10:])
 	more.Close()
 	r.wants(<-done, 401, "invalid_api_key")
@@ -710,8 +743,8 @@ func TestAKeyRevokedWhileItsCallIsPreparedIsRefused(t *testing.T) {
 	r = newRig(t, func(o *Options, _ *catalog.Provider) {
 		o.Catalog = slowCatalog{o.Catalog.(*catalog.Memory), func() {
 			k := r.key
-			k.Disabled = true
-			r.must(r.cat.PutKey(t.Context(), k))
+			k.Disabled = &ledger.Mark{At: time.Now()}
+			r.putKey(k)
 		}}
 	})
 	r.g.keyFresh = 0
@@ -896,8 +929,8 @@ func TestARevokedKeyStopsAtOnce(t *testing.T) {
 	}
 	time.Sleep(20 * time.Millisecond)
 	k := r.key
-	k.Disabled = true
-	r.must(r.cat.PutKey(t.Context(), k))
+	k.Disabled = &ledger.Mark{At: time.Now()}
+	r.putKey(k)
 	revoked.Store(true)
 	wg.Wait()
 }
@@ -1172,7 +1205,7 @@ func TestAKeyExpiresByTheDatabasesClock(t *testing.T) {
 	r.must(err)
 	r.g.opt.Ledger = l
 	r.key.Expires = time.Now().Add(20 * time.Second)
-	r.must(r.cat.PutKey(t.Context(), r.key))
+	r.putKey(r.key)
 	r.wants(r.post(""), 401, "invalid_api_key")
 }
 
@@ -1223,6 +1256,46 @@ func TestNothingOfACallIsKeptOrRepeated(t *testing.T) {
 		}
 	}
 	r.idle()
+}
+
+// A key whose owner left reads nothing: neither what it spent nor what it could
+// have called.
+func TestAClosedAccessReadsNothing(t *testing.T) {
+	for _, h := range []ledger.HolderID{ledger.Member("t1", "u1"), ledger.Team("t1"), ledger.Org("o1")} {
+		for _, why := range []ledger.Stop{ledger.StopRemoved, ledger.StopAccount, ledger.StopInactive} {
+			r := newRig(t, nil)
+			if !slices.Contains(r.key.Holders(), h) {
+				t.Fatalf("the key does not count against %s", h)
+			}
+			r.stop(h, why)
+			r.wants(r.post(""), 403, "access_closed")
+			for _, path := range []string{"/v1/models", "/v1/usage"} {
+				got := r.do(r.request("GET", path, ""))
+				if r.wants(got, 403, "access_closed"); strings.Contains(got.body, "deep") || strings.Contains(got.body, string(why)) {
+					t.Errorf("%s of a key whose %s is %s: %s", path, h, why, got.body)
+				}
+			}
+		}
+	}
+	// A pause leaves both to read, and says so.
+	r := newRig(t, nil)
+	r.stop(ledger.Key("k1"), ledger.StopPaused)
+	if got := r.do(r.request("GET", "/v1/usage", "")); got.status != 200 || !strings.Contains(got.body, `"scope":"key","paused":true`) || !strings.Contains(got.body, `"scope":"member","paused":false`) {
+		t.Errorf("the usage of a paused key: %d %s", got.status, got.body)
+	}
+	if got := r.do(r.request("GET", "/v1/models", "")); got.status != 200 || !strings.Contains(got.body, "deep") {
+		t.Errorf("the models of a paused key: %d %s", got.status, got.body)
+	}
+	// A holder that only a stop created lists no model.
+	r.key.Team = "t9"
+	r.putKey(r.key)
+	r.stop(ledger.Team("t9"), ledger.StopInactive)
+	r.must(r.store.Lift(t.Context(), ledger.Team("t9"), 1, ledger.StopInactive))
+	r.limit(ledger.Member("t9", "u1"), ledger.Settings{})
+	if got := r.do(r.request("GET", "/v1/models", "")); got.status != 200 || strings.Contains(got.body, "deep") {
+		t.Errorf("the models of a team nobody opened: %d %s", got.status, got.body)
+	}
+	r.wants(r.post(""), 403, "no_access")
 }
 
 func TestModelsAndUsageOfAKey(t *testing.T) {

@@ -661,6 +661,8 @@ func refusedBy(r *ledger.Refusal) *Problem {
 		return slices.ContainsFunc(r.Blocks, func(b ledger.Block) bool { return slices.Contains(reasons, b.Reason) })
 	}
 	switch {
+	case has(ledger.ReasonClosed):
+		return accessClosed()
 	case has(ledger.ReasonMissing):
 		return &Problem{Status: http.StatusForbidden, Type: typePermission, Code: "no_access",
 			Message: "The gateway is not open to the owner of this key. An administrator opens it by giving a budget."}
@@ -692,6 +694,13 @@ func refusedBy(r *ledger.Refusal) *Problem {
 		p.Blocks = append(p.Blocks, by)
 	}
 	return p
+}
+
+// accessClosed does not say what closed it: the client may be somebody who
+// left.
+func accessClosed() *Problem {
+	return &Problem{Status: http.StatusForbidden, Type: typePermission, Code: "access_closed",
+		Message: "The access of this key's owner is closed. An administrator can open it again."}
 }
 
 func (g *Gateway) refuse(w http.ResponseWriter, p *Problem) {

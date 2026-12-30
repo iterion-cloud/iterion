@@ -165,7 +165,7 @@ func TestMongoHoldsExactlyWhatTheExplanationAdmits(t *testing.T) {
 			seen[blocks[0].Reason]++
 		}
 	}
-	for _, r := range []Reason{"held", ReasonLimit, ReasonPaused, ReasonModel, ReasonWindowGone} {
+	for _, r := range []Reason{"held", ReasonLimit, ReasonPaused, ReasonClosed, ReasonMissing, ReasonModel, ReasonWindowGone} {
 		if seen[r] < 20 {
 			t.Errorf("only %d holders were %s: %v", seen[r], r, seen)
 		}
@@ -176,7 +176,16 @@ func TestMongoHoldsExactlyWhatTheExplanationAdmits(t *testing.T) {
 func anyHolder(id HolderID, a Attempt) Holder {
 	h := Holder{ID: id, Holds: map[string]Hold{}, Windows: map[string]Amounts{}}
 	h.Limits = map[Period]Micros{}
-	h.Paused = mrand.IntN(8) == 0
+	switch mrand.IntN(8) {
+	case 0:
+		h.Stops = map[Stop]Mark{StopPaused: {}}
+	case 1:
+		h.Stops = map[Stop]Mark{"from a later version": {}}
+	case 2:
+		h.Stops = map[Stop]Mark{StopUnset: {}, StopPaused: {}}
+	case 3:
+		h.Stops = map[Stop]Mark{} // what the last Lift leaves
+	}
 	if mrand.IntN(4) == 0 {
 		h.Models = [][]string{{"m"}, {"x", "m"}, {"x"}}[mrand.IntN(3)]
 	}
@@ -205,13 +214,20 @@ func TestMongoRefusesASettingNoMajorityKeeps(t *testing.T) {
 	l := newLedger(t, m, Options{})
 	running := admit(t, l, Call{Holders: []HolderID{Global}, Held: 5})
 	m.mode.failed(time.Now())
-	if err := m.Configure(t.Context(), Global, Settings{Paused: true}); !errors.Is(err, ErrUnavailable) {
-		t.Errorf("a pause without a majority = %v, want ErrUnavailable", err)
+	day := running.Windows[0]
+	for name, decide := range map[string]func() error{
+		"a pause":     func() error { return m.Stop(t.Context(), Global, StopPaused, Mark{}) },
+		"a departure": func() error { return m.Stop(t.Context(), Global, StopRemoved, Mark{}) },
+		"a limit":     func() error { return m.Configure(t.Context(), Global, 1, Settings{Models: []string{"x"}}) },
+		"a creation":  func() error { return m.Configure(t.Context(), Team("new"), 0, Settings{}) },
+		"a top-up":    func() error { return l.TopUp(t.Context(), Global, 1, day.Period, day.Key, 5) },
+		"a removal":   func() error { _, err := m.Drop(t.Context(), Global); return err },
+	} {
+		if err := decide(); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("%s without a majority = %v, want ErrUnavailable", name, err)
+		}
 	}
-	if err := l.TopUp(t.Context(), Global, Day, 5); !errors.Is(err, ErrUnavailable) {
-		t.Errorf("a top-up without a majority = %v, want ErrUnavailable", err)
-	}
-	if h := holder(t, m, Global); h.Paused || h.Windows[running.Windows[0].Key].TopUp != 0 {
+	if h := holder(t, m, Global); h.Rev != 1 || len(h.Stops) > 0 || len(h.Models) > 0 || h.Windows[day.Key].TopUp != 0 {
 		t.Errorf("a refused setting was written: %+v", h)
 	}
 	// A settlement goes on: losing it only brings the hold back.
@@ -321,4 +337,22 @@ func TestMongoRefusesWithoutTheDatabasesClock(t *testing.T) {
 	if h := holder(t, m, Global); !h.Cutoff.IsZero() {
 		t.Error("the sweep removed windows by a clock eight days ahead")
 	}
+}
+
+// A primary trusted alone can pause a budget, since somebody watches it. It
+// cannot close an access: an election would open it again, and nobody would know.
+func TestMongoClosesAnAccessWithAMajorityOnly(t *testing.T) {
+	m := openMongo(t, mongoDatabase(t, mongoURI(t)), unhurried)
+	key := Key("k")
+	configure(t, m, map[HolderID]Settings{key: {}})
+	m.mode.set(ModeDegraded, time.Now())
+	for _, why := range Stops {
+		err := m.Stop(t.Context(), key, why, Mark{At: time.Now()})
+		_, put := holder(t, m, key).Stops[why]
+		if alone := why == StopPaused; alone != (err == nil) || alone != put || err != nil && !errors.Is(err, ErrUnavailable) {
+			t.Errorf("%s by the primary alone: %v, put: %v", why, err, put)
+		}
+	}
+	m.mode.majority(time.Now())
+	stop(t, m, key, StopRemoved)
 }

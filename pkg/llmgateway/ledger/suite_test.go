@@ -109,6 +109,12 @@ func runSuite(t *testing.T, open func(*testing.T) rig) {
 		{"a removal never takes a window in use", testPruneRacesAHold},
 		{"a top-up never ends the total", testTopUpWindow},
 		{"settings apply to the next call", testSettingsDuringABurst},
+		{"any stop refuses, and each is lifted alone", testStops},
+		{"a holder a stop created stays closed until somebody opens it", testStopCreates},
+		{"an edit of what changed since is a conflict", testConflicts},
+		{"concurrent edits all count or conflict", testConcurrentEdits},
+		{"only a stopped holder without a hold is dropped", testDrop},
+		{"holders are listed by prefix, page by page", testHoldersFrom},
 		{"concurrent calls never exceed a limit", testConcurrency},
 		{"dead and slow pods lose nothing", testChaos},
 	} {
@@ -130,10 +136,28 @@ func newLedger(t *testing.T, s Store, opt Options) *Ledger {
 
 func configure(t *testing.T, s Store, all map[HolderID]Settings) {
 	t.Helper()
+	found, err := s.Holders(t.Context(), slices.Collect(maps.Keys(all)))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for id, v := range all {
-		if err := s.Configure(t.Context(), id, v); err != nil {
+		if err := s.Configure(t.Context(), id, found[id].Rev, v); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func stop(t *testing.T, s Store, id HolderID, why Stop) {
+	t.Helper()
+	if err := s.Stop(t.Context(), id, why, Mark{At: time.Now(), By: "root"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func topUp(t *testing.T, s Store, id HolderID, w Window, amount Micros) {
+	t.Helper()
+	if err := s.TopUp(t.Context(), id, holder(t, s, id).Rev, w, amount); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -322,9 +346,7 @@ func testRefusal(t *testing.T, s rig) {
 
 	// A top-up opens its own window only, and saying it twice adds nothing.
 	for range 2 {
-		if err := s.TopUp(t.Context(), key, first.Windows[3], 5); err != nil {
-			t.Fatal(err)
-		}
+		topUp(t, s, key, first.Windows[3], 5)
 	}
 	if b := refusal(t, l, call(6)); len(b) != 1 || b[0].Limit != 45 || b[0].Available() != 5 {
 		t.Errorf("blocks after a top-up = %+v", b)
@@ -332,7 +354,7 @@ func testRefusal(t *testing.T, s rig) {
 	if err := l.Settle(t.Context(), admit(t, l, call(5)), Outcome{Amount: 5}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.TopUp(t.Context(), Key("nobody"), first.Windows[3], 5); !errors.Is(err, ErrNoHolder) {
+	if err := s.TopUp(t.Context(), Key("nobody"), 0, first.Windows[3], 5); !errors.Is(err, ErrNoHolder) {
 		t.Errorf("a top-up of nobody = %v", err)
 	}
 
@@ -341,7 +363,6 @@ func testRefusal(t *testing.T, s rig) {
 		set  Settings
 		want Reason
 	}{
-		{"paused", Settings{Paused: true}, ReasonPaused},
 		{"another model", Settings{Models: []string{"x", "y"}}, ReasonModel},
 		{"no money", Settings{Limits: map[Period]Micros{Week: 0}}, ReasonLimit},
 	} {
@@ -358,7 +379,7 @@ func testRefusal(t *testing.T, s rig) {
 	for _, bad := range []Settings{
 		{Limits: map[Period]Micros{"year": 1}}, {Limits: map[Period]Micros{Day: -1}}, {Limits: map[Period]Micros{Day: MaxLimit + 1}},
 	} {
-		if err := s.Configure(t.Context(), key, bad); err == nil {
+		if err := s.Configure(t.Context(), key, holder(t, s, key).Rev, bad); err == nil || errors.Is(err, ErrConflict) {
 			t.Errorf("settings %+v were accepted", bad)
 		}
 	}
@@ -464,18 +485,18 @@ func testStandings(t *testing.T, s rig) {
 		t.Fatal(err)
 	}
 	admit(t, l, call)
-	if err := l.TopUp(t.Context(), Key("k"), Day, 10); err != nil {
-		t.Fatal(err)
-	}
-	settings, standings, err := l.Standings(t.Context(), Key("k"), Key("unknown"))
+	windows := WindowsAt(time.Now(), time.UTC)
+	topUp(t, s, Key("k"), windows[0], 10)
+	accounts, err := l.Accounts(t.Context(), Key("k"), Key("unknown"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := standings[Key("unknown")]; ok || len(standings[Key("k")]) != len(WindowsAt(time.Now(), time.UTC)) || !slices.Equal(settings[Key("k")].Models, []string{"m"}) {
-		t.Fatalf("settings %+v, standings %+v", settings, standings)
+	k := accounts[Key("k")]
+	if _, ok := accounts[Key("unknown")]; ok || len(k.Windows) != len(windows) || !slices.Equal(k.Models, []string{"m"}) || k.Rev != 2 || !k.Opened() || k.Closed() {
+		t.Fatalf("accounts %+v", accounts)
 	}
-	for _, w := range standings[Key("k")] {
-		if w.Spent != 25 || w.Held != 40 || w.Limited != (w.Period == Day) || w.Limited && (w.Limit != 110 || w.Available() != 45) {
+	for i, w := range k.Windows {
+		if w.Spent != 25 || w.Held != 40 || w.Limited != (w.Period == Day) || w.Limited && (w.Limit != 110 || w.TopUp != 10 || w.Available() != 45) || w.Window != windows[i].Key {
 			t.Errorf("standing %+v", w)
 		}
 		if w.ResetsAt.IsZero() != (w.Period == Total) {
@@ -502,7 +523,8 @@ func (s stuckInsert) Insert(ctx context.Context, a Attempt) error {
 }
 
 func testBusy(t *testing.T, s rig) {
-	configure(t, s, map[HolderID]Settings{Global: {}, Team("off"): {Paused: true}})
+	configure(t, s, map[HolderID]Settings{Global: {}, Team("off"): {}})
+	stop(t, s, Team("off"), StopPaused)
 	stuck := stuckInsert{s, make(chan struct{}), make(chan struct{})}
 	l := newLedger(t, stuck, Options{MaxAdmitting: 2})
 	call := Call{Holders: []HolderID{Global}, Held: 1}
@@ -677,7 +699,7 @@ func testManyHolders(t *testing.T, s rig) {
 			t.Fatal(err)
 		}
 	}
-	each(func(h HolderID) error { return s.Configure(t.Context(), h, Settings{}) })
+	each(func(h HolderID) error { return s.Configure(t.Context(), h, 0, Settings{}) })
 	each(func(h HolderID) error {
 		if ok, err := s.Hold(t.Context(), h, a); err != nil || !ok {
 			return fmt.Errorf("hold on %s = %v, %w", h, ok, err)
@@ -800,7 +822,7 @@ func testTopUpWindow(t *testing.T, s rig) {
 		{Period: Total, Key: "t", End: old}, {Period: Day, Key: "t", End: old}, {Period: Month, Key: "m202612"},
 		{Period: Total, Key: "m202612"}, {Period: "year", Key: "y2026", End: old}, {},
 	} {
-		if err := s.TopUp(t.Context(), key, w, 0); err == nil {
+		if err := s.TopUp(t.Context(), key, holder(t, s, key).Rev, w, 0); err == nil || errors.Is(err, ErrConflict) {
 			t.Errorf("a top-up of %+v was taken", w)
 		}
 	}
@@ -809,16 +831,24 @@ func testTopUpWindow(t *testing.T, s rig) {
 		t.Error("the total and the month no longer both refuse")
 	}
 	for _, p := range []Period{Total, Month} {
-		if err := l.TopUp(t.Context(), key, p, 30); err != nil {
-			t.Fatal(err)
+		for _, w := range WindowsAt(time.Now(), time.UTC) {
+			if w.Period != p {
+				continue
+			}
+			if err := l.TopUp(t.Context(), key, holder(t, s, key).Rev, p, w.Key+"0", 30); !errors.Is(err, ErrWindowOver) {
+				t.Errorf("a top-up of another %s = %v", p, err)
+			}
+			if err := l.TopUp(t.Context(), key, holder(t, s, key).Rev, p, w.Key, 30); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	admit(t, l, call(30))
 	refusal(t, l, call(1))
-	if err := l.TopUp(t.Context(), key, "year", 1); err == nil {
+	if err := l.TopUp(t.Context(), key, holder(t, s, key).Rev, "year", "y2026", 1); err == nil {
 		t.Error("a top-up of an unknown period was taken")
 	}
-	if err := l.TopUp(t.Context(), Key("unknown"), Day, 1); !errors.Is(err, ErrNoHolder) {
+	if err := l.TopUp(t.Context(), Key("unknown"), 0, Total, "t", 1); !errors.Is(err, ErrNoHolder) {
 		t.Errorf("a top-up of an unknown holder = %v", err)
 	}
 }
@@ -865,9 +895,7 @@ func raceARemoval(t *testing.T, s rig, name string, remove func(HolderID) error)
 	for round := range 200 {
 		id := Key(fmt.Sprintf("%s%d", name, round))
 		configure(t, s, map[HolderID]Settings{id: {}})
-		if err := s.TopUp(t.Context(), id, a.Windows[0], 1); err != nil {
-			t.Fatal(err)
-		}
+		topUp(t, s, id, a.Windows[0], 1)
 		a.ID = fmt.Sprintf("%s%d", name, round)
 		var held bool
 		var holdErr, removeErr error
@@ -907,11 +935,17 @@ func testSettingsDuringABurst(t *testing.T, s rig) {
 	hs := []HolderID{Global, key}
 	configure(t, s, map[HolderID]Settings{Global: {}, key: {}})
 	l := newLedger(t, s, Options{})
-	for name, set := range map[string]Settings{
-		"a pause":         {Paused: true},
-		"a lowered limit": {Limits: map[Period]Micros{Total: 1}},
+	for name, decide := range map[string]func(){
+		"a pause":         func() { stop(t, s, key, StopPaused) },
+		"a departure":     func() { stop(t, s, key, StopRemoved) },
+		"a lowered limit": func() { configure(t, s, map[HolderID]Settings{key: {Limits: map[Period]Micros{Total: 1}}}) },
 	} {
 		configure(t, s, map[HolderID]Settings{key: {}})
+		for why := range holder(t, s, key).Stops {
+			if err := s.Lift(t.Context(), key, holder(t, s, key).Rev, why); err != nil {
+				t.Fatal(err)
+			}
+		}
 		var applied atomic.Bool
 		var late, before atomic.Int64
 		var wg sync.WaitGroup
@@ -941,7 +975,7 @@ func testSettingsDuringABurst(t *testing.T, s rig) {
 		for before.Load() < 20 {
 			time.Sleep(time.Millisecond)
 		}
-		configure(t, s, map[HolderID]Settings{key: set})
+		decide()
 		applied.Store(true)
 		time.Sleep(100 * time.Millisecond)
 		close(stop)
