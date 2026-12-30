@@ -256,6 +256,7 @@ func TestStepUpCategory(t *testing.T) {
 			func(a *Action) { a.Use = Check }, func(a *Action) { a.Category = OrgSettings }, func(a *Action) { a.Act = AdminReset },
 			func(a *Action) { a.TeamVersion++ }, func(a *Action) { a.OrgVersion++ }, func(a *Action) { a.AuthorityVersion++ },
 			func(a *Action) { a.ExcludeProviders[0] = "different" },
+			func(a *Action) { a.Untainted = true }, func(a *Action) { a.TakesOthers = true },
 		} {
 			a := r.Action.Clone()
 			move(&a)

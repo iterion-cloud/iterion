@@ -61,6 +61,9 @@ type Request struct {
 	TargetEnrolled   bool
 	ExcludeProviders []string
 	ExcludeAnchors   Anchors
+	// Untainted and TakesOthers are the action's (Action).
+	Untainted   bool
+	TakesOthers bool
 
 	// projection marks a trial of the offer searches: its verified proofs
 	// may carry projected evidence (evaluation.projected), which every
@@ -708,7 +711,13 @@ func (e evaluation) riskDebt(proofs []Proof) bool {
 	return skipped
 }
 
+// excluded reports a proof the request's action never counts. It is the one
+// predicate the authority, the step-up offers and the interactive offers
+// read, so an answer is never asked that would not count.
 func (e evaluation) excluded(p Proof) bool {
+	if e.Untainted && len(p.Anchors) > 0 {
+		return true
+	}
 	if p.Provider != "" && slices.Contains(e.ExcludeProviders, p.Provider) {
 		return true
 	}
@@ -721,7 +730,7 @@ func (e evaluation) excluded(p Proof) bool {
 }
 
 func (e evaluation) owed(p Proof) bool {
-	if !e.enrolled() {
+	if !e.enrolled() && !e.TakesOthers {
 		return p.Method.primary() && p.Method != KindStandIn
 	}
 	if p.Method == KindRecovery {

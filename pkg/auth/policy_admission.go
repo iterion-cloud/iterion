@@ -16,6 +16,10 @@ var (
 	ErrPolicyConflict = errors.New("auth: MFA policy revision changed")
 	ErrPolicyNotMet   = errors.New("auth: MFA policy cannot be met")
 	ErrPATPolicy      = errors.New("auth: this personal access token does not meet the MFA policy")
+	// ErrWideningTaintedGrant refuses to widen what a provider asserts to an
+	// actor whose grant in the provider's org, or the grant it acts under,
+	// carries an anchor (ADR-191 §3).
+	ErrWideningTaintedGrant = errors.New("auth: a grant that rests on an identity provider widens no provider's trust")
 	// ErrEmailOTPNotArmed refuses a platform policy write that allows the
 	// email OTP before this pod reads the apply record of the step that
 	// proves every pod of the fleet counts it (ADR-191 §9).
