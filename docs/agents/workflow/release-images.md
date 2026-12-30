@@ -88,8 +88,8 @@ the only identity verifiers accept from the first release under this flow.
   tag's commit) and workflow ref (`refs/tags/<tag>`), and prints that
   digest. A release commit whose message ends with `Original-Commit: SHA` is
   a re-signed copy: its signatures name that original, which both verifiers
-  follow only when GitHub verifies the copy and both commits have one tree
-  and one subject. Which identity a tag carries is structural, and the script reads
+  follow only when GitHub verifies the copy, both commits have one tree and
+  one subject, and no merged pull request brought the original. Which identity a tag carries is structural, and the script reads
   it: if `_build-image.yml` at the tag has a `uses:` line calling
   `_sign-image.yml`, only the signer's identity is valid; if it exists and
   does not (v7.56.3, for example), the `_build-image.yml` identity with the

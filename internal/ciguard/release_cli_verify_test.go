@@ -1,6 +1,7 @@
 package ciguard
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -238,11 +239,11 @@ func (s cliVerifyStandIns) commitAnswer(t *testing.T, commit string, parents int
 }
 
 // copyAnswer makes the commits API answer commit as commitAnswer does, with
-// its tree and GitHub's reading of its signature.
-func (s cliVerifyStandIns) copyAnswer(t *testing.T, commit, tree string, verified bool, message string) {
+// its tree and its verification, the JSON GitHub reads its signature as.
+func (s cliVerifyStandIns) copyAnswer(t *testing.T, commit, tree, verification, message string) {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"sha": commit, "parents": []map[string]string{{"sha": strings.Repeat("a", 40)}}, "commit": map[string]any{
-		"message": message, "tree": map[string]string{"sha": tree}, "verification": map[string]any{"verified": verified}}})
+		"message": message, "tree": map[string]string{"sha": tree}, "verification": json.RawMessage(verification)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1272,29 +1273,53 @@ func TestVerifyReleaseCLITakesATagOnlyOnItsReleaseLine(t *testing.T) {
 }
 
 // reSignedCases are the shapes of a release commit that says, or not, that it
-// is a re-signed copy of the one its signatures name. original is empty when
-// the API serves no such commit; signed is the commit cosign must pin, and
-// refused what the script says when it must not run.
+// is a re-signed copy of the one its signatures name. signed is the commit
+// cosign must pin, and refused what the script says when it must not run.
 var reSignedCases = []struct {
-	name, tail                string
-	verified                  bool
-	tree, original, originalS string // the copy's tree, the original's tree and subject
-	signed                    string // "copy" or "original"
-	refused                   string
+	name, tail   string
+	verification string // the copy's, verifiedCommit when empty
+	original     string // the original's tree, "" when the API serves no such commit; the copy's is t1
+	subject      string // the original's, the release's when empty
+	pulls        string // the original's pull requests, none when empty
+	signed       string // "copy" or "original"
+	refused      string
 }{
-	{"a copy", "Original-Commit: " + reSignedOriginal, true, "t1", "t1", "", "original", ""},
-	{"an ordinary commit", "Release-Run: 1", true, "t1", "", "", "copy", ""},
-	{"an ordinary commit GitHub does not verify", "Release-Run: 1", false, "t1", "", "", "copy", ""},
-	{"an original named above the last line", "Original-Commit: " + reSignedOriginal + "\nRelease-Run: 1", true, "t1", "t1", "", "copy", ""},
-	{"a copy GitHub does not verify", "Original-Commit: " + reSignedOriginal, false, "t1", "t1", "", "", "GitHub does not verify its signature (false)"},
-	{"a copy of another tree", "Original-Commit: " + reSignedOriginal, true, "t1", "t2", "", "", "whose tree or subject is not its own"},
-	{"a copy of another subject", "Original-Commit: " + reSignedOriginal, true, "t1", "t1", "chore: release v1.2.3", "", "whose tree or subject is not its own"},
-	{"a copy of nothing the API serves", "Original-Commit: " + reSignedOriginal, true, "t1", "", "", "", "cannot read " + reSignedOriginal},
-	{"a copy that names no commit", "Original-Commit: v7", true, "t1", "", "", "", "names no commit"},
-	{"a copy that names two", "Original-Commit: " + reSignedOriginal + " " + reSignedOriginal, true, "t1", "t1", "", "", "names no commit"},
+	{name: "a copy", tail: copyOf, original: "t1", signed: "original"},
+	{name: "an ordinary commit", tail: "Release-Run: 1", signed: "copy"},
+	{name: "an ordinary commit GitHub does not verify", tail: "Release-Run: 1", verification: `{"verified":false}`, signed: "copy"},
+	{name: "an original named above the last line", tail: copyOf + "\nRelease-Run: 1", original: "t1", signed: "copy"},
+	{name: "a copy GitHub does not verify", tail: copyOf, verification: `{"verified":false}`, original: "t1", refused: "GitHub does not verify its signature (false)"},
+	{name: "a copy GitHub has not judged", tail: copyOf, verification: `{}`, original: "t1", refused: "GitHub does not verify its signature (null)"},
+	{name: "a copy whose verification does not read", tail: copyOf, verification: `"soon"`, original: "t1", refused: "signed-commit: cannot read the commit "},
+	{name: "a copy of another tree", tail: copyOf, original: "t2", refused: "whose tree or subject is not its own"},
+	{name: "a copy of another subject", tail: copyOf, original: "t1", subject: "chore: release v1.2.3", refused: "whose tree or subject is not its own"},
+	{name: "a copy of nothing the API serves", tail: copyOf, refused: "cannot read " + reSignedOriginal},
+	{name: "a copy that names no commit", tail: "Original-Commit: v7", refused: "names no commit"},
+	{name: "a copy that names two", tail: copyOf + " " + reSignedOriginal, original: "t1", refused: "names no commit"},
+	{name: "a copy named without the space", tail: "Original-Commit:" + reSignedOriginal, original: "t1", refused: "names no commit"},
+	{name: "a copy of what a pull request brought to main", tail: copyOf, original: "t1", pulls: pullInto("main", "2026-12-16T21:30:00Z"), refused: "which a merged pull request brought (1)"},
+	{name: "a copy of what a pull request brought to a release line", tail: copyOf, original: "t1", pulls: pullInto("release/v7", "2026-12-16T21:30:00Z"), refused: "which a merged pull request brought (1)"},
+	{name: "a copy whose original an open pull request holds", tail: copyOf, original: "t1", pulls: pullInto("main", ""), signed: "original"},
+	{name: "a copy whose original was merged under a release line's name", tail: copyOf, original: "t1", pulls: pullInto("release/v7/attic", "2026-12-16T21:30:00Z"), signed: "original"},
+	{name: "a copy whose original was merged into somebody's branch", tail: copyOf, original: "t1", pulls: pullInto("feat/mine", "2026-12-16T21:30:00Z"), signed: "original"},
+	{name: "a copy whose original's pull requests do not read", tail: copyOf, original: "t1", pulls: `{"message":"Server Error"}`, refused: "cannot read the pull requests of " + reSignedOriginal},
 }
 
-const reSignedOriginal = "feedfacefeedfacefeedfacefeedfacefeedface"
+const (
+	reSignedOriginal = "feedfacefeedfacefeedfacefeedfacefeedface"
+	copyOf           = "Original-Commit: " + reSignedOriginal
+	verifiedCommit   = `{"verified":true}`
+)
+
+// pullInto lists one pull request into base, as the API does, merged at
+// merged or still open.
+func pullInto(base, merged string) string {
+	at := "null"
+	if merged != "" {
+		at = `"` + merged + `"`
+	}
+	return `[{"number":4440,"merged_at":` + at + `,"base":{"ref":"` + base + `"}}]`
+}
 
 // TestVerifyReleaseCLIPinsTheCommitAReSignedCopyNames: a release commit
 // rewritten to carry another signature keeps its binaries' signatures, which
@@ -1308,12 +1333,10 @@ func TestVerifyReleaseCLIPinsTheCommitAReSignedCopyNames(t *testing.T) {
 			s.lightweightTag(t, tag, releaseCLITestCommit)
 			s.releaseOf(t, tag, releaseCLITestCommit)
 			subject := "chore: release " + tag
-			s.copyAnswer(t, releaseCLITestCommit, tc.tree, tc.verified, subject+"\n\n[skip ci]\n\n"+tc.tail+"\n")
+			s.copyAnswer(t, releaseCLITestCommit, "t1", cmp.Or(tc.verification, verifiedCommit), subject+"\n\n[skip ci]\n\n"+tc.tail+"\n")
 			if tc.original != "" {
-				if tc.originalS != "" {
-					subject = tc.originalS
-				}
-				s.copyAnswer(t, reSignedOriginal, tc.original, true, subject+"\n\n[skip ci]")
+				s.copyAnswer(t, reSignedOriginal, tc.original, verifiedCommit, cmp.Or(tc.subject, subject)+"\n\n[skip ci]")
+				s.pullsAnswer(t, reSignedOriginal, cmp.Or(tc.pulls, "[]"))
 			}
 			dir := t.TempDir()
 			sum := releaseArtefact(t, dir, "iterion-linux-arm64")
