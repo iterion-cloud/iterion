@@ -602,10 +602,16 @@ func (s *Service) writeStarter(ctx context.Context, b Starter, inputs []string, 
 
 // authorizeAction uses the caller's primary snapshot in a transaction.
 func (s *Service) authorizeAction(ctx context.Context, id Identity, a mfa.Action) (identity.User, mfa.Verdict, error) {
+	u, _, v, err := s.authorizeRequest(ctx, id, a)
+	return u, v, err
+}
+
+// authorizeRequest is authorizeAction with the request it evaluated.
+func (s *Service) authorizeRequest(ctx context.Context, id Identity, a mfa.Action) (identity.User, mfa.Request, mfa.Verdict, error) {
 	var u identity.User
+	var r mfa.Request
 	var v mfa.Verdict
 	err := s.policyRead(ctx, func(tx context.Context) error {
-		var r mfa.Request
 		var err error
 		u, r, _, _, err = s.actionRequest(tx, id, a)
 		if err != nil {
@@ -615,9 +621,9 @@ func (s *Service) authorizeAction(ctx context.Context, id Identity, a mfa.Action
 		return err
 	})
 	if err != nil {
-		return identity.User{}, mfa.Verdict{}, err
+		return identity.User{}, mfa.Request{}, mfa.Verdict{}, err
 	}
-	return u, v, nil
+	return u, r, v, nil
 }
 
 func (s *Service) platformAction(ctx context.Context, id Identity, kind, target string) (identity.User, mfa.Verdict, error) {

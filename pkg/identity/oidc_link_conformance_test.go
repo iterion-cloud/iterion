@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"os"
 	"sort"
 	"testing"
@@ -14,6 +15,40 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
 )
+
+// deleteSessionLinks deletes user's session links on s, and checks that the
+// links gone are those SessionLinksRemoved names beforehand.
+func deleteSessionLinks(t *testing.T, s Store, user, lineage string) (int64, error) {
+	t.Helper()
+	ctx := context.Background()
+	list := func() []OIDCLink {
+		links, err := s.ListOIDCLinksByUser(ctx, user)
+		if err != nil {
+			t.Fatalf("list %s: %v", user, err)
+		}
+		return links
+	}
+	u, err := s.GetUser(ctx, user)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		t.Fatalf("get %s: %v", user, err)
+	}
+	named := map[string]bool{}
+	before := list()
+	for _, l := range SessionLinksRemoved(before, lineage, err != nil || u.PasswordHash != "") {
+		named[l.ProviderUserID] = true
+	}
+	n, err := s.DeleteSessionOIDCLinks(ctx, user, lineage)
+	left := map[string]bool{}
+	for _, l := range list() {
+		left[l.ProviderUserID] = true
+	}
+	for _, l := range before {
+		if named[l.ProviderUserID] == left[l.ProviderUserID] {
+			t.Fatalf("link %s of %s: named removed %v, still there %v", l.ProviderUserID, user, named[l.ProviderUserID], left[l.ProviderUserID])
+		}
+	}
+	return n, err
+}
 
 // runOIDCLinkSuite pins what DeleteSessionOIDCLinks selects, on both twins:
 // the links a signed-in session wrote (SessionLineage set) — every one, or
@@ -50,14 +85,14 @@ func runOIDCLinkSuite(t *testing.T, s Store) {
 	if got, err := s.GetOIDCLink(ctx, "p", "from-l1"); err != nil || got.SessionLineage != "l1" {
 		t.Fatalf("a session's link reads %+v (%v), want its lineage l1", got, err)
 	}
-	n, err := s.DeleteSessionOIDCLinks(ctx, "u1", "l1")
+	n, err := deleteSessionLinks(t, s, "u1", "l1")
 	if err != nil || n != 2 {
 		t.Fatalf("deleting lineage l1's links of u1: %d (%v), want 2", n, err)
 	}
 	if got := subjects("u1"); len(got) != 2 || got[0] != "from-l2" || got[1] != "signup" {
 		t.Fatalf("after lineage l1's links went u1 links %v, want [from-l2 signup]", got)
 	}
-	n, err = s.DeleteSessionOIDCLinks(ctx, "u1", "")
+	n, err = deleteSessionLinks(t, s, "u1", "")
 	if err != nil || n != 1 {
 		t.Fatalf("deleting every session link of u1: %d (%v), want 1", n, err)
 	}
@@ -110,7 +145,7 @@ func runOIDCLinkKeepOneSuite(t *testing.T, s Store) {
 	put("old", "u-ssonly", now.Add(-2*time.Hour), "lin-a")
 	put("mid", "u-ssonly", now.Add(-1*time.Hour), "lin-b")
 	put("new", "u-ssonly", now, "lin-c")
-	n, err := s.DeleteSessionOIDCLinks(ctx, "u-ssonly", "")
+	n, err := deleteSessionLinks(t, s, "u-ssonly", "")
 	if err != nil || n != 2 {
 		t.Fatalf("deleting every session link of a password-less account: %d (%v), want 2 removed and 1 kept", n, err)
 	}
@@ -121,7 +156,7 @@ func runOIDCLinkKeepOneSuite(t *testing.T, s Store) {
 	user("u-pw", "pw@example.com", "hash")
 	put("old2", "u-pw", now.Add(-2*time.Hour), "lin-a")
 	put("new2", "u-pw", now, "lin-b")
-	n, err = s.DeleteSessionOIDCLinks(ctx, "u-pw", "")
+	n, err = deleteSessionLinks(t, s, "u-pw", "")
 	if err != nil || n != 2 {
 		t.Fatalf("deleting every session link of an account with a password: %d (%v), want 2", n, err)
 	}
@@ -136,7 +171,7 @@ func runOIDCLinkKeepOneSuite(t *testing.T, s Store) {
 	put("signup", "u-scope", now.Add(-3*time.Hour), "")
 	put("l1-old", "u-scope", now.Add(-2*time.Hour), "l1")
 	put("l1-new", "u-scope", now, "l1")
-	n, err = s.DeleteSessionOIDCLinks(ctx, "u-scope", "l1")
+	n, err = deleteSessionLinks(t, s, "u-scope", "l1")
 	if err != nil || n != 2 {
 		t.Fatalf("deleting lineage l1 of a password-less account with a sign-up link: %d (%v), want 2", n, err)
 	}
@@ -148,7 +183,7 @@ func runOIDCLinkKeepOneSuite(t *testing.T, s Store) {
 	user("u-tie", "tie@example.com", "")
 	put("b-sub", "u-tie", now, "l9")
 	put("a-sub", "u-tie", now, "l9")
-	n, err = s.DeleteSessionOIDCLinks(ctx, "u-tie", "")
+	n, err = deleteSessionLinks(t, s, "u-tie", "")
 	if err != nil || n != 1 {
 		t.Fatalf("deleting the tied links: %d (%v), want 1 removed and 1 kept", n, err)
 	}
@@ -170,7 +205,7 @@ func runOIDCLinkKeepOneSuite(t *testing.T, s Store) {
 	if err := s.UpsertOIDCLink(ctx, OIDCLink{Provider: "p", ProviderUserID: "a-second", UserID: "u-zero", SessionLineage: "lz"}); err != nil {
 		t.Fatalf("upsert the second zero-time link: %v", err)
 	}
-	n, err = s.DeleteSessionOIDCLinks(ctx, "u-zero", "")
+	n, err = deleteSessionLinks(t, s, "u-zero", "")
 	if err != nil || n != 1 {
 		t.Fatalf("deleting the zero-time links: %d (%v), want 1 removed and 1 kept", n, err)
 	}
@@ -194,7 +229,7 @@ func runOIDCLinkKeepOneSuite(t *testing.T, s Store) {
 	put("signup-side", "u-signup-side", now.Add(-3*time.Hour), "")
 	put("sess-old", "u-signup-side", now.Add(-2*time.Hour), "lin-1")
 	put("sess-new", "u-signup-side", now, "lin-2")
-	n, err = s.DeleteSessionOIDCLinks(ctx, "u-signup-side", "")
+	n, err = deleteSessionLinks(t, s, "u-signup-side", "")
 	if err != nil || n != 2 {
 		t.Fatalf("sign-out-everywhere beside a sign-up link: %d (%v), want 2 session links removed", n, err)
 	}

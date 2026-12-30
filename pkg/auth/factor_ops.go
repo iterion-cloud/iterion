@@ -24,6 +24,7 @@ type factorAdmission struct {
 	account mfa.Account
 	binding mfa.Binding
 	verdict mfa.Verdict
+	request mfa.Request
 }
 
 // FactorInventory returns aggregate counts for the platform administrator.
@@ -83,7 +84,7 @@ func (s *Service) factorAuthority(ctx context.Context, id Identity, act mfa.Act,
 		if err != nil {
 			return err
 		}
-		f = factorAdmission{policy: r.Policy, user: u, account: r.Account, verdict: v, binding: mfa.Binding{UserID: u.ID, Root: r.Root, Generation: r.Generation, Primary: r.Carried.Proofs[0], Scope: r.Scope, Use: r.Use, Category: r.Category, Act: r.Act}}
+		f = factorAdmission{request: r, policy: r.Policy, user: u, account: r.Account, verdict: v, binding: mfa.Binding{UserID: u.ID, Root: r.Root, Generation: r.Generation, Primary: r.Carried.Proofs[0], Scope: r.Scope, Use: r.Use, Category: r.Category, Act: r.Act}}
 		return nil
 	})
 	return f, err
@@ -198,6 +199,10 @@ func (s *Service) BeginTOTP(ctx context.Context, actor Identity, transport mfa.T
 				return err
 			}
 			if err := s.enrolmentRoom(tx, actor, f); err != nil {
+				return err
+			}
+			// Advice, before a secret is shown: FinishTOTP judges again.
+			if _, err := s.requireLinkProofs(tx, f.request, firstEnrolmentProof(actor), ""); err != nil {
 				return err
 			}
 			if !f.policy.TOTPAllowed(mfa.SHA512, transport) && !f.policy.TOTPAllowed(mfa.SHA1, transport) {
@@ -322,6 +327,9 @@ func (s *Service) FinishTOTP(ctx context.Context, id Identity, pendingID, ticket
 			return nil, mfa.ErrExpiredChallenge
 		}
 		first := !f.account.Enrolled()
+		if _, err := s.requireLinkProofs(pre, f.request, firstEnrolmentProof(id), ""); err != nil {
+			return nil, err
+		}
 		p, err := s.records.factors.PrepareEnroll(pre, ticket, code, mfa.ProofAnchors(f.verdict.Authority().Proofs), transport, first)
 		if err != nil {
 			return nil, err
@@ -335,6 +343,9 @@ func (s *Service) FinishTOTP(ctx context.Context, id Identity, pendingID, ticket
 			}
 			if !live.policy.CanEnrol(p.Proof()) || (first && !live.policy.CanEnrol(recoveryProfile(transport))) {
 				return FactorResult{}, ErrPolicyNotMet
+			}
+			if err := s.consumeLinkProofs(tx, live.request, firstEnrolmentProof(id), ""); err != nil {
+				return FactorResult{}, err
 			}
 			if err := p.Commit(tx, live.binding, live.verdict); err != nil {
 				return FactorResult{}, err
@@ -364,6 +375,12 @@ func (s *Service) FinishTOTP(ctx context.Context, id Identity, pendingID, ticket
 			return result, nil
 		}, nil
 	}})
+}
+
+// firstEnrolmentProof is what a flagged link's proof serves at id's first
+// enrolment.
+func firstEnrolmentProof(id Identity) mfa.LinkProofFor {
+	return mfa.LinkProofFor{Purpose: mfa.ForFirstEnrolment, Target: id.UserID}
 }
 
 func recoveryProfile(transport mfa.Transport) mfa.Proof {

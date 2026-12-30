@@ -452,6 +452,9 @@ writer pkg/migrate/steps/mfaidptrust.Step.Apply via ctx pkg/auth/mfa.MongoTrustS
 
 # Link evidence replacement serializes on the user without advancing its version.
 writer pkg/auth.Service.writeLinkEvidence via tx pkg/identity.Store.WriteCredential 1
+writer pkg/auth/mfa.PreparedVerification.Receipt via ctx pkg/auth/mfa.Store.verifyFlow 1
+writer pkg/auth/mfa.Service.MoveLinkReceipts via ctx pkg/auth/mfa.Store.moveReceipts 1
+writer pkg/auth/mfa.Service.SpendLinkReceipt via ctx pkg/auth/mfa.Store.consumeFlow 1
 
 # Ends of an access to the LLM gateway (ADR-196). The guard writes under its
 # caller's own context, between two calls to the gateway: it adds no authority.

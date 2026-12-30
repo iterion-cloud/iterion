@@ -28,6 +28,16 @@ type Store interface {
 	// consumeFlow deletes the flow under its binding and expiry; mailed
 	// also requires the mailed code's revision the caller read.
 	consumeFlow(ctx context.Context, f flow, now time.Time, mailed bool) error
+	// verifyFlow stores the receipt of a link proof in f, once, and sets
+	// its expiry. It reads and writes no attempt: a reservation made since f
+	// was read stays counted.
+	verifyFlow(ctx context.Context, f flow, receipt Proof, expires, now time.Time) error
+	// listReceipts lists the live flows of one session root that hold a
+	// receipt, by ID, whatever their attempts.
+	listReceipts(ctx context.Context, userID, root string, generation int64, now time.Time) ([]flow, error)
+	// moveReceipts gives a root's receipts to the root that replaces it at
+	// the same generation. A ceremony still open stays behind.
+	moveReceipts(ctx context.Context, userID, from, to string, generation int64) error
 	// putMailed replaces the flow's mailed code under the revision the
 	// caller read and sets its expiry; a superseded read is a conflict.
 	putMailed(ctx context.Context, f flow, next mailedCode, expires, now time.Time) error
@@ -155,6 +165,8 @@ type flow struct {
 	Pending     *Factor   `bson:"pending,omitempty"`
 	// Mailed is the email OTP the flow last mailed (absent before any send).
 	Mailed *mailedCode `bson:"mailed,omitempty"`
+	// Receipt is the verified proof of a ProveLink flow (absent before).
+	Receipt *Proof `bson:"receipt,omitempty"`
 }
 
 func (f flow) clone() flow {
@@ -167,6 +179,10 @@ func (f flow) clone() flow {
 	if f.Mailed != nil {
 		mailed := f.Mailed.clone()
 		f.Mailed = &mailed
+	}
+	if f.Receipt != nil {
+		receipt := storedProof(*f.Receipt)
+		f.Receipt = &receipt
 	}
 	return f
 }

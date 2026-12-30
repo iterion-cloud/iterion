@@ -25,6 +25,7 @@ func TestAuthErrorSlice6Codes(t *testing.T) {
 		code   string
 	}{
 		{"ResetPathRequired", auth.ErrResetPathRequired, http.StatusForbidden, "admin_reset_required"},
+		{"LinkProofRequired", auth.ErrLinkProofRequired, http.StatusForbidden, "link_proof_required"},
 		{"IdPTrustNotArmed", auth.ErrIdPTrustNotArmed, http.StatusForbidden, "idp_trust_not_armed"},
 		{"ProviderChanged", auth.ErrProviderChanged, http.StatusConflict, "provider_changed"},
 		{"ProviderRebound", auth.ErrProviderRebound, http.StatusConflict, "provider_rebound"},
@@ -67,6 +68,7 @@ func TestAuthErrorSlice6Codes(t *testing.T) {
 		code string
 	}{
 		{"ResetPathRequired", auth.ErrResetPathRequired, "admin_reset_required"},
+		{"LinkProofRequired", auth.ErrLinkProofRequired, "link_proof_required"},
 	} {
 		t.Run("LinkCallback/"+tc.name, func(t *testing.T) {
 			for _, err := range []error{tc.err, fmt.Errorf("auth: link: %w", tc.err)} {

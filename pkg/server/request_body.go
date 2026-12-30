@@ -46,7 +46,7 @@ func admissionPolicy(method, path string) requestPolicy {
 	case "POST /api/me/sessions/revoke-all", "DELETE /api/me/tokens/{token_id}", "POST /api/me/tokens/{token_id}/disable", "POST /api/me/tokens/{token_id}/purge",
 		"DELETE /api/me/agora/devices/{device_id}":
 		p.operation = mfa.RevokeAccess
-	case "POST /api/me/mfa/totp/begin", "POST /api/me/mfa/totp/finish":
+	case "POST /api/me/mfa/totp/begin", "POST /api/me/mfa/totp/finish", "GET /api/me/mfa/link-proofs", "POST /api/me/mfa/link-proofs":
 		p.operation = mfa.EnrollFactor
 	case "POST /api/me/mfa/step-up/verify", "POST /api/auth/mfa/verify", "GET /api/me/sso/{provider}/link/start",
 		"POST /api/me/mfa/step-up/email-otp", "POST /api/auth/mfa/email-otp":

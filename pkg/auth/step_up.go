@@ -139,7 +139,7 @@ func (s *Service) VerifyStepUp(ctx context.Context, id Identity, ticket string, 
 func (s *Service) stepSnapshot(ctx context.Context, actor Identity, b mfa.Binding) (identity.User, mfa.Request, error) {
 	if b.Step == nil || actor.Credential != CredentialAccessToken || actor.UserID != b.UserID ||
 		actor.SessionLineage != b.Root || actor.SessionGeneration != b.Generation ||
-		(b.Use != mfa.StepUp && b.Use != mfa.Enroll) || !s.now().Before(b.Step.AccessExpires) {
+		(b.Use != mfa.StepUp && b.Use != mfa.Enroll && b.Use != mfa.ProveLink) || !s.now().Before(b.Step.AccessExpires) {
 		return identity.User{}, mfa.Request{}, mfa.ErrExpiredChallenge
 	}
 	var u identity.User
@@ -150,7 +150,11 @@ func (s *Service) stepSnapshot(ctx context.Context, actor Identity, b mfa.Bindin
 		if err != nil {
 			return err
 		}
-		if !r.Action.Equal(b.Step.Action) || r.StepUpAge() != b.Step.MaximumAge {
+		age := r.StepUpAge()
+		if b.Use == mfa.ProveLink {
+			age = linkProofAge(r)
+		}
+		if !r.Action.Equal(b.Step.Action) || age != b.Step.MaximumAge {
 			return mfa.ErrExpiredChallenge
 		}
 		return nil
@@ -234,6 +238,9 @@ func (s *Service) replaceProvingSession(tx context.Context, b mfa.Binding, u ide
 		return LoginResult{}, err
 	}
 	if err := s.moveLinks(tx, id, root, false); err != nil {
+		return LoginResult{}, err
+	}
+	if err := s.records.factors.MoveLinkReceipts(tx, id.UserID, id.SessionLineage, root.ID, root.Generation); err != nil {
 		return LoginResult{}, err
 	}
 	u, account, err := s.facts(tx, u)

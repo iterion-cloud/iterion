@@ -127,48 +127,51 @@ func (s *Service) linkAct(ctx context.Context, actor Identity, l identity.OIDCLi
 		kind = "sso-auto-link"
 	}
 	b := actBinding{actor: id, target: id, kind: kind, inputs: []string{l.Provider, l.ProviderUserID, l.SessionLineage}}
-	check := func(ctx context.Context) (identity.User, mfa.Verdict, error) {
+	// The request is zero, and owes no link proof, for the two writes no
+	// step-up authorizes: an auto-link and a restricted relink.
+	check := func(ctx context.Context) (identity.User, mfa.Request, mfa.Verdict, error) {
+		var none mfa.Request
 		if auto {
 			u, err := s.store.GetUser(ctx, id)
 			if err != nil {
-				return identity.User{}, mfa.Verdict{}, err
+				return identity.User{}, none, mfa.Verdict{}, err
 			}
 			if u.Email != l.Email {
-				return identity.User{}, mfa.Verdict{}, ErrLinkRequiresConsent
+				return identity.User{}, none, mfa.Verdict{}, ErrLinkRequiresConsent
 			}
-			return u, mfa.Verdict{}, ssoRefusal(u)
+			return u, none, mfa.Verdict{}, ssoRefusal(u)
 		}
 		u, v, err := s.presentation(ctx, actor, mfa.AccountScope(), mfa.Check)
 		if err != nil {
-			return identity.User{}, v, err
+			return identity.User{}, none, v, err
 		}
 		start, started := ctx.Value(linkStartKey{}).(resumedLink)
 		if !unlink && !started && s.StepUpArmed() {
-			return identity.User{}, v, ErrNotDerivable
+			return identity.User{}, none, v, ErrNotDerivable
 		}
 		if started && u.StandingStamp != start.StandingStamp {
-			return identity.User{}, v, ErrSessionRevoked
+			return identity.User{}, none, v, ErrSessionRevoked
 		}
 		if v.Restricted() && (unlink || !restrictedRelink(u, v, l)) {
-			return identity.User{}, v, ErrRestricted
+			return identity.User{}, none, v, ErrRestricted
 		}
 		if !v.Restricted() {
 			action := accountAction(kind, l.Provider)
 			if unlink {
 				_, a, err := s.facts(ctx, u)
 				if err != nil {
-					return identity.User{}, mfa.Verdict{}, err
+					return identity.User{}, none, mfa.Verdict{}, err
 				}
 				excludeLink(&action, a, l.Provider)
 			}
-			return s.authorizeAction(ctx, actor, action)
+			return s.authorizeRequest(ctx, actor, action)
 		}
-		return u, v, nil
+		return u, none, v, nil
 	}
 	initial, has := ctx.Value(admissionKey{}).(admission)
 	changed := false
 	replay, err := s.records.acts.run(ctx, func(attempt context.Context) (actBinding, prepareAct, error) {
-		u, _, err := check(attempt)
+		u, _, _, err := check(attempt)
 		if err != nil {
 			return b, nil, err
 		}
@@ -183,7 +186,7 @@ func (s *Service) linkAct(ctx context.Context, actor Identity, l identity.OIDCLi
 		return b, func(context.Context) (func(context.Context) error, error) {
 			return func(tx context.Context) error {
 				changed = false
-				live, v, err := check(tx)
+				live, r, v, err := check(tx)
 				if err != nil {
 					return err
 				}
@@ -200,16 +203,20 @@ func (s *Service) linkAct(ctx context.Context, actor Identity, l identity.OIDCLi
 				}
 				p := live.Provenance.Clone()
 				if unlink {
+					taken := identity.LinkCredentialID(l.Provider, l.ProviderUserID)
+					if err = s.consumeLinkProofs(tx, r, mfa.LinkProofFor{Purpose: mfa.ForUnlink, Target: l.Provider}, taken); err != nil {
+						return err
+					}
 					if err = s.unlink(tx, id, l.Provider, l.ProviderUserID); err != nil {
 						return err
 					}
 					p.RemoveLink(l.Provider, l.ProviderUserID, v.Authority().Met, s.now())
-					out := a.AfterProtectionLoss(mfa.ProtectionLoss{Taken: []string{identity.LinkCredentialID(l.Provider, l.ProviderUserID)}, Authority: v.Authority(), Cause: mfa.ProtectionUnlink}, s.now())
+					out := a.AfterProtectionLoss(mfa.ProtectionLoss{Taken: []string{taken}, Authority: v.Authority(), Cause: mfa.ProtectionUnlink}, s.now())
 					if err = s.writeProtectionLoss(tx, id, a, p, out); err != nil {
 						return err
 					}
 				} else {
-					changed, err = s.recordLink(tx, live, a, p, l, v, auto, flow)
+					changed, err = s.recordLink(tx, live, r, a, p, l, v, auto, flow)
 					if err != nil || !changed {
 						return err
 					}
@@ -250,7 +257,7 @@ func (s *Service) linkAct(ctx context.Context, actor Identity, l identity.OIDCLi
 	return !replay && err == nil && changed, err
 }
 
-func (s *Service) recordLink(ctx context.Context, u identity.User, a mfa.Account, p *identity.AccountProvenance, l identity.OIDCLink, v mfa.Verdict, auto bool, flow *LinkWrite) (bool, error) {
+func (s *Service) recordLink(ctx context.Context, u identity.User, r mfa.Request, a mfa.Account, p *identity.AccountProvenance, l identity.OIDCLink, v mfa.Verdict, auto bool, flow *LinkWrite) (bool, error) {
 	if flow != nil {
 		flow.prior, flow.priorEntry = nil, nil
 	}
@@ -289,6 +296,9 @@ func (s *Service) recordLink(ctx context.Context, u identity.User, a mfa.Account
 			// holds back. The relink restores an identity a removal took.
 			return false, ErrResetPathRequired
 		}
+	}
+	if err := s.consumeLinkProofs(ctx, r, mfa.LinkProofFor{Purpose: mfa.ForLinkWrite, Target: l.Provider}, ""); err != nil {
+		return false, err
 	}
 	anchor, rec, err := s.linkAnchor(ctx, u, l.Provider)
 	if err != nil {
@@ -462,8 +472,16 @@ func (s *Service) StartLink(ctx context.Context, id Identity, provider string) (
 			if !s.MayProveRemovedLink(tx, id, provider) {
 				return ErrRestricted
 			}
-		} else if _, _, err = s.authorizeAction(tx, id, accountAction("sso-link", provider)); err != nil {
-			return err
+		} else {
+			_, r, _, err := s.authorizeRequest(tx, id, accountAction("sso-link", provider))
+			if err != nil {
+				return err
+			}
+			// Advice, before the browser leaves for the provider: the
+			// callback's write judges again.
+			if _, err = s.requireLinkProofs(tx, r, mfa.LinkProofFor{Purpose: mfa.ForLinkWrite, Target: provider}, ""); err != nil {
+				return err
+			}
 		}
 		start = oidc.LinkStart{Version: 1, StandingStamp: u.StandingStamp, AccessExpires: id.ExpiresAt}
 		return nil

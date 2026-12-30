@@ -1335,40 +1335,18 @@ func (m *MemoryStore) DeleteSessionOIDCLinks(ctx context.Context, userID, lineag
 		return 0, err
 	}
 	defer unlock()
-	var candidates []OIDCLink
+	var links []OIDCLink
 	for k := range m.oidcByUser[userID] {
-		link := m.oidc[k]
-		if link.SessionLineage == "" || (lineageID != "" && link.SessionLineage != lineageID) {
-			continue
-		}
-		candidates = append(candidates, link)
+		links = append(links, m.oidc[k])
 	}
-	if len(candidates) == 0 {
-		return 0, nil
-	}
-	var n int64
-	for _, link := range candidates {
+	u, ok := m.users[userID]
+	removed := SessionLinksRemoved(links, lineageID, !ok || u.PasswordHash != "")
+	for _, link := range removed {
 		k := oidcKey(link.Provider, link.ProviderUserID)
 		delete(m.oidc, k)
 		delete(m.oidcByUser[userID], k)
-		n++
 	}
-	if u, ok := m.users[userID]; ok && u.PasswordHash == "" && len(m.oidcByUser[userID]) == 0 {
-		oldest := candidates[0]
-		for _, c := range candidates[1:] {
-			if c.CreatedAt.Before(oldest.CreatedAt) ||
-				(c.CreatedAt.Equal(oldest.CreatedAt) && oidcKey(c.Provider, c.ProviderUserID) < oidcKey(oldest.Provider, oldest.ProviderUserID)) {
-				oldest = c
-			}
-		}
-		k := oidcKey(oldest.Provider, oldest.ProviderUserID)
-		m.oidc[k] = oldest.snapshot()
-		if m.oidcByUser[userID] == nil {
-			m.oidcByUser[userID] = make(map[string]bool)
-		}
-		m.oidcByUser[userID][k] = true
-		n--
-	}
+	n := int64(len(removed))
 	if len(m.oidcByUser[userID]) == 0 {
 		delete(m.oidcByUser, userID)
 	}

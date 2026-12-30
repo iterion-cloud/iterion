@@ -409,6 +409,11 @@ func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, auth.ErrResetPathRequired):
 		s.credentialError(w, r, http.StatusForbidden, "admin_reset_required", auth.ErrResetPathRequired.Error())
 		return
+	case errors.Is(err, auth.ErrLinkProofRequired):
+		s.reflectAllowedOrigin(w, r)
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSONStatus(w, http.StatusForbidden, linkProofRequired{ErrorCode: "link_proof_required", Error: auth.ErrLinkProofRequired.Error(), Missing: auth.LinkProofsMissing(err)})
+		return
 	case errors.Is(err, auth.ErrPATPolicy):
 		if id, ok := auth.FromContext(r.Context()); ok && id.Credential == auth.CredentialPAT {
 			s.auditPlatform(r, "", "mfa.pat_refused", "pat", id.CredentialID, map[string]any{"owner_id": id.UserID})
@@ -669,7 +674,7 @@ func mapAuthErrorStatus(err error) int {
 		return http.StatusServiceUnavailable
 	case errors.Is(err, auth.ErrPATPolicy), errors.Is(err, auth.ErrPolicyNotMet), errors.Is(err, auth.ErrEmailOTPNotArmed),
 		errors.Is(err, auth.ErrRestricted), errors.Is(err, auth.ErrStepUp), errors.Is(err, auth.ErrSecondFactor),
-		errors.Is(err, auth.ErrResetPathRequired), errors.Is(err, auth.ErrIdPTrustNotArmed), errors.Is(err, auth.ErrWideningTaintedGrant):
+		errors.Is(err, auth.ErrResetPathRequired), errors.Is(err, auth.ErrLinkProofRequired), errors.Is(err, auth.ErrIdPTrustNotArmed), errors.Is(err, auth.ErrWideningTaintedGrant):
 		return http.StatusForbidden
 	case errors.Is(err, auth.ErrPolicyInvalid), errors.Is(err, mfa.ErrReopenRefusedProvider), errors.Is(err, auth.ErrFlagRefusedProvider),
 		errors.Is(err, auth.ErrInvalidIssuerFamily), errors.Is(err, auth.ErrFlagNeedsDiscovery), errors.Is(err, auth.ErrFlagNeedsJWKS), errors.Is(err, auth.ErrFlagNeedsHTTPS):

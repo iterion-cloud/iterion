@@ -36,7 +36,7 @@ func (s *Service) policyRead(ctx context.Context, read func(context.Context) err
 		return b.Transactions.Run(attempt, func(tx context.Context) error {
 			var dirty bool
 			err := read(context.WithValue(tx, policyDirtyKey{}, &dirty))
-			if errors.Is(err, ErrStepUp) || errors.Is(err, ErrRestricted) || errors.Is(err, ErrPATPolicy) || errors.Is(err, ErrResetPathRequired) {
+			if errors.Is(err, ErrStepUp) || errors.Is(err, ErrRestricted) || errors.Is(err, ErrPATPolicy) || errors.Is(err, ErrResetPathRequired) || errors.Is(err, ErrLinkProofRequired) {
 				refusal = err
 				err = nil
 			}

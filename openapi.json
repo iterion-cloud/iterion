@@ -5187,6 +5187,37 @@
         ],
         "type": "object"
       },
+      "OwedLinkProof": {
+        "properties": {
+          "by": {
+            "type": "string"
+          },
+          "link_id": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "satisfied_by": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "purpose",
+          "target",
+          "link_id",
+          "provider",
+          "by",
+          "satisfied_by"
+        ],
+        "type": "object"
+      },
       "Page": {
         "properties": {
           "entries": {
@@ -11200,6 +11231,42 @@
         },
         "required": [
           "authorize_url"
+        ],
+        "type": "object"
+      },
+      "linkProofRequest": {
+        "properties": {
+          "link_id": {
+            "type": "string"
+          },
+          "next": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "purpose",
+          "target",
+          "link_id"
+        ],
+        "type": "object"
+      },
+      "linkProofsResponse": {
+        "properties": {
+          "owed": {
+            "items": {
+              "$ref": "#/components/schemas/OwedLinkProof"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "owed"
         ],
         "type": "object"
       },
@@ -19619,6 +19686,102 @@
         }
       ]
     },
+    "/api/me/mfa/link-proofs": {
+      "get": {
+        "description": "List the trusted identity providers' links that protect this account and whose own fresh sign-in the act owes beside its step-up. satisfied_by is session or receipt once the session meets one, empty until then. by is what gives it: ask (POST this route), sign_in (the provider asserts no sign-in time: sign out, then in through it, then enrol or connect), or none (an administrator resets the account).",
+        "operationId": "getMeMfaLinkProofs",
+        "parameters": [
+          {
+            "description": "The act the proof serves: first_enrolment, link_write, unlink or sign_out_everywhere",
+            "in": "query",
+            "name": "purpose",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The caller's user id for first_enrolment and sign_out_everywhere, the provider's slug for link_write and unlink",
+            "in": "query",
+            "name": "target",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/linkProofsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient permissions, a link the act does not owe, step_up_required (the stepUpResponse shape), restricted_session, mfa_pat_refused, or link_proof_required when the provider cannot be asked"
+          },
+          "409": {
+            "description": "session_changed"
+          },
+          "503": {
+            "description": "mfa_state_unknown"
+          }
+        },
+        "summary": "GET /api/me/mfa/link-proofs",
+        "tags": [
+          "me"
+        ]
+      },
+      "post": {
+        "description": "Start the fresh sign-in one owed link needs, from an entry of missing or owed. The answer is the provider's authorization URL. Its callback keeps the proof beside the session for that one act, single use, and returns to next with link_proof=done, or link_proof_error (proof_rejected when the provider's answer names no second factor or no sign-in time). The act is then submitted again.",
+        "operationId": "postMeMfaLinkProofs",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/linkProofRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/linkAuthorization"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient permissions, a link the act does not owe, step_up_required (the stepUpResponse shape), restricted_session, mfa_pat_refused, or link_proof_required when the provider cannot be asked"
+          },
+          "409": {
+            "description": "session_changed"
+          },
+          "503": {
+            "description": "mfa_state_unknown"
+          }
+        },
+        "summary": "POST /api/me/mfa/link-proofs",
+        "tags": [
+          "me"
+        ]
+      }
+    },
     "/api/me/mfa/policy": {
       "get": {
         "description": "Read personal MFA requirements, registration options and deadlines, including on a restricted session.",
@@ -19910,7 +20073,7 @@
             "description": "Authentication required or mfa_invalid"
           },
           "403": {
-            "description": "mfa_not_armed, step_up_required (the stepUpResponse shape) or restricted_session"
+            "description": "mfa_not_armed; step_up_required (the stepUpResponse shape); restricted_session; link_proof_required: the first enrolment owes the fresh sign-in of each link of missing (POST /api/me/mfa/link-proofs), or admin_reset_required: those links cannot all give it, or a protection they gave was kept"
           },
           "409": {
             "description": "mfa_ambiguous_code, credential_limit_reached: the account already holds its cap of second factors and SSO links together (ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS, 14 by default); remove one before adding another, or credential_change_busy"
@@ -19984,7 +20147,7 @@
             "description": "Authentication required or mfa_invalid"
           },
           "403": {
-            "description": "mfa_not_armed, step_up_required (the stepUpResponse shape) or restricted_session"
+            "description": "mfa_not_armed; step_up_required (the stepUpResponse shape); restricted_session; link_proof_required: the first enrolment owes the fresh sign-in of each link of missing (POST /api/me/mfa/link-proofs), or admin_reset_required: those links cannot all give it, or a protection they gave was kept"
           },
           "409": {
             "description": "mfa_ambiguous_code, credential_limit_reached: the account already holds its cap of second factors and SSO links together (ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS, 14 by default); remove one before adding another, or credential_change_busy"

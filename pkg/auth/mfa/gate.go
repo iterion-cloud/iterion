@@ -770,7 +770,7 @@ func (e evaluation) authorize(a Assurance) (Authority, bool) {
 			(e.Use != Enroll && e.level(p).rank() < e.Policy.Minimum.rank()) || !e.countsOnPath(p, true) {
 			continue
 		}
-		if age > 0 && (p.At.IsZero() || p.At.After(e.Now) || e.Now.Sub(p.At) > age) {
+		if age > 0 && !p.Within(age, e.Now) {
 			continue
 		}
 		if age > 0 && p.Method == KindLink && !p.AssertedTime &&
