@@ -1,26 +1,23 @@
 import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
-import { beginSSOLink, listProviders } from "@/api/auth";
-import { disableMyToken, purgeMyToken, revokeMyToken } from "@/api/pats";
 import { useAuth } from "@/auth/AuthContext";
 import { Button } from "@/components/ui/Button";
 import { InlineBanner } from "@/components/ui/InlineBanner";
-import { Input } from "@/components/ui/Input";
-import { useConfirm } from "@/hooks/useConfirm";
+import { errorMessage } from "@/lib/errorHints";
 import { linkProofRefusal } from "@/lib/linkProofText";
 import { consumeQueryParams } from "@/lib/queryFlash";
-import { isScopedPane, STUDIO_BASE, studioRoute } from "@/lib/scope";
+import { STUDIO_BASE, studioRoute } from "@/lib/scope";
 import { LegalLinks } from "@/views/Legal/LegalLinks";
 import SecurityPanel from "./SecurityPanel";
 import SignOutEverywhereSection from "./SignOutEverywhereSection";
 import RecognisedDevices from "./RecognisedDevices";
+import RestrictedAccountTools from "./RestrictedAccountTools";
 
 // Mounted outside the normal account tabs. A limited role may still have
 // full access to its own account. A restricted session cannot list factors,
 // connected identities, or personal access tokens, even for an administrator.
 export default function SecurityPage({ restricted = false }: { restricted?: boolean }) {
-  const { user, signOut, mfaRestricted, sessionLineage } = useAuth();
+  const { user, signOut, mfaRestricted, accountRestricted } = useAuth();
   const [path, navigate] = useLocation();
   const [callback] = useState<{ tone: "success" | "danger"; text: string } | undefined>(() => {
     if (path !== "/account" && path !== STUDIO_BASE + "/account") return;
@@ -33,6 +30,7 @@ export default function SecurityPage({ restricted = false }: { restricted?: bool
     if (callback) consumeQueryParams(["sso_linked", "sso_link_error"]);
   }, [callback]);
   const limited = restricted || mfaRestricted;
+  const accountClosed = limited || accountRestricted;
   return (
     <main className="h-screen overflow-auto bg-surface-0 text-fg-default">
       <div className="mx-auto max-w-2xl space-y-6 p-4 sm:p-8">
@@ -57,113 +55,50 @@ export default function SecurityPage({ restricted = false }: { restricted?: bool
           <InlineBanner layout="inline" tone={callback.tone}>{callback.text}</InlineBanner>
         )}
         <SecurityPanel restricted={limited} />
-        {limited && (
-          <div className="space-y-4" key={JSON.stringify([user?.id, sessionLineage])}>
-            {!isScopedPane() && <RestoreIdentity />}
-            <EndAccess />
-          </div>
-        )}
-        <SignOutEverywhereSection restricted={limited} />
-        {!limited && <RecognisedDevices />}
+        {limited && <OpenTeams />}
+        {accountClosed && <RestrictedAccountTools />}
+        <SignOutEverywhereSection restricted={accountClosed} />
+        {!accountClosed && <RecognisedDevices />}
         <LegalLinks />
       </div>
     </main>
   );
 }
 
-function RestoreIdentity() {
-  const { user } = useAuth();
-  const [open, setOpen] = useState(false);
+// OpenTeams offers the teams a session restricted where it signed in can still
+// work in. The server lists no other.
+function OpenTeams() {
+  const { orgs, selectOrg, selectTeam } = useAuth();
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const providers = useQuery({
-    queryKey: ["recoverable-providers", user?.id],
-    queryFn: () => listProviders({ email: user?.email }),
-    enabled: open,
-    retry: false,
-    gcTime: 0,
-  });
+  const [error, setError] = useState<string>();
+  if (!orgs.length) return null;
 
-  async function restore(provider: string) {
-    setFailed(false);
+  async function open(move: Promise<void>) {
     setBusy(true);
+    setError(undefined);
     try {
-      await beginSSOLink(provider);
-    } catch {
-      setBusy(false);
-      setFailed(true);
-    }
-  }
-
-  return (
-    <details className="space-y-3 rounded border border-border-subtle bg-surface-1 p-4 text-sm" onToggle={event => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer font-medium">Restore a disconnected sign-in identity</summary>
-      <p>Only eligible identities previously connected to your account can be restored. Your provider will ask you to prove ownership.</p>
-      {(providers.isError || failed) && <InlineBanner tone="warning" layout="inline">Could not restore this identity. Contact an administrator if you need help.</InlineBanner>}
-      <div className="flex flex-wrap gap-2">
-        {providers.data?.providers.map(provider => (
-          <Button key={provider.name} disabled={busy} onClick={() => void restore(provider.name)}>Restore {provider.display}</Button>
-        ))}
-        {providers.data?.providers.length === 0 && <p>No providers available.</p>}
-      </div>
-    </details>
-  );
-}
-
-const removals = {
-  Disable: disableMyToken,
-  Revoke: revokeMyToken,
-  "Purge revoked": purgeMyToken,
-};
-
-function EndAccess() {
-  const [id, setID] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string>();
-  const { confirm, dialog } = useConfirm();
-  // Only accept the UUID assigned by mintPATRow. Never send a pasted
-  // credential as a path segment.
-  const valid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
-
-  async function end(action: keyof typeof removals) {
-    if (!valid || busy || !await confirm({
-      title: action + " personal access token?",
-      message: <>This affects access granted by <code className="break-all">{id}</code> and may interrupt automated work.</>,
-      confirmVariant: "danger",
-      confirmLabel: action,
-    })) return;
-    setBusy(true);
-    setNotice(undefined);
-    try {
-      const result = await removals[action](id);
-      if ("invitations_error" in result && result.invitations_error) {
-        setNotice("Some invitations could not be revoked. Repeat the action to complete the cleanup.");
-        return;
-      }
-      setID("");
-      setNotice("durable" in result && result.durable === false
-        ? "Removal applied locally. Check it again after failover."
-        : "Access removal request completed.");
-    } catch {
-      setNotice("Could not confirm access removal. Check the ID and the selected action.");
+      await move;
+    } catch (e) {
+      setError(errorMessage(e));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <details className="space-y-3 rounded border border-border-subtle bg-surface-1 p-4 text-sm">
-      {dialog}
-      <summary className="cursor-pointer font-medium">Remove access by token ID</summary>
-      <label className="block" htmlFor="access-id">Personal access token ID (UUID)</label>
-      <p id="access-hint" className="text-xs text-fg-muted">Enter the ID only. Never paste the credential itself.</p>
-      <Input id="access-id" aria-describedby="access-hint" autoComplete="off" disabled={busy} value={id} onChange={event => setID(event.target.value.trim())} />
+    <section className="space-y-3 rounded border border-border-subtle bg-surface-1 p-4 text-sm">
+      <h2 className="font-medium">Work in another team</h2>
+      <p>These teams accept the way you signed in.</p>
+      {error && <InlineBanner tone="danger" layout="inline">{error}</InlineBanner>}
       <div className="flex flex-wrap gap-2">
-        {(Object.keys(removals) as (keyof typeof removals)[]).map(action => (
-          <Button key={action} disabled={busy || !valid} onClick={() => void end(action)}>{action}</Button>
-        ))}
+        {orgs.map(org => org.teams.length
+          ? org.teams.map(team => (
+            <Button key={team.team_id} disabled={busy} onClick={() => void open(selectTeam(team.team_id))}>
+              Open {org.personal ? team.team_name : `${org.org_name} / ${team.team_name}`}
+            </Button>
+          ))
+          : <Button key={org.org_id} disabled={busy} onClick={() => void open(selectOrg(org.org_id))}>Open {org.org_name}</Button>)}
       </div>
-      {notice && <p role="status">{notice}</p>}
-    </details>
+    </section>
   );
 }

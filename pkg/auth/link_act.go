@@ -153,7 +153,7 @@ func (s *Service) linkAct(ctx context.Context, actor Identity, l identity.OIDCLi
 			return identity.User{}, none, v, ErrSessionRevoked
 		}
 		if v.Restricted() && (unlink || !restrictedRelink(u, v, l)) {
-			return identity.User{}, none, v, ErrRestricted
+			return identity.User{}, none, v, errAccountRestricted
 		}
 		if !v.Restricted() {
 			action := accountAction(kind, l.Provider)
@@ -470,7 +470,7 @@ func (s *Service) StartLink(ctx context.Context, id Identity, provider string) (
 		}
 		if v.Restricted() {
 			if !s.MayProveRemovedLink(tx, id, provider) {
-				return ErrRestricted
+				return errAccountRestricted
 			}
 		} else {
 			_, r, _, err := s.authorizeRequest(tx, id, accountAction("sso-link", provider))

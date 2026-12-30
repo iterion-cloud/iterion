@@ -318,9 +318,12 @@ func TestStudioAuthenticationServer(t *testing.T) {
 			states.orgNext.Store(&row)
 			value = row.TenantID
 		case "emailOTP":
-			// Arm the email OTP's allowance, allow it at the platform with
-			// no enrolment grace and require aal1 of the member's team.
+			// Arm the email OTP's allowance through its predecessors, allow
+			// it at the platform with no enrolment grace and require aal1 of
+			// the member's team.
 			at := now()
+			enforced.CompareAndSwap(nil, &at)
+			step.CompareAndSwap(nil, &at)
 			idpTrust.Store(&at)
 			session, err := svc.Login(ctx, owner.Email, adminPassword, "browser", "127.0.0.1")
 			must(err)

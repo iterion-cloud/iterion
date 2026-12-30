@@ -70,7 +70,13 @@ export interface OrgTreeView {
 // AuthIdentity is GET /api/auth/me: the account, its org→teams tree and the
 // active context. /api/auth/me is the one route that answers the tree.
 export interface AuthIdentity {
+  // The session is restricted where it works, as the answer that minted it
+  // said: it carries no active context, and orgs lists only the teams it can
+  // still switch to.
   restricted?: boolean;
+  // Acts on the account itself wait for a second factor, whatever the session
+  // may do in its team.
+  account_restricted?: boolean;
   mfa_records_armed?: boolean;
   user: UserView;
   orgs: OrgTreeView[];

@@ -552,6 +552,7 @@ admit pkg/auth.Service.MyMFAPolicy pkg/auth.Service.resolvePolicy 1
 admit pkg/auth.Service.PATWrite pkg/auth.Service.policyRead 1
 admit pkg/auth.Service.PATWrite pkg/auth.Service.touch 1
 admit pkg/auth.Service.PlanAction pkg/auth.Service.policyRead 1
+admit pkg/auth.Service.ProfileLanding pkg/auth.Service.verifyLanding 2
 admit pkg/auth.Service.PutMFAExemption pkg/auth.Service.GetMFAExemption 1
 admit pkg/auth.Service.PutMFAExemption pkg/auth.Service.policyAct 1
 admit pkg/auth.Service.PutMFAExemption pkg/auth.Service.policyAuthority 1
@@ -563,6 +564,7 @@ admit pkg/auth.Service.RemovePAT pkg/auth.Service.StandingFor 1
 admit pkg/auth.Service.RemovePAT pkg/auth.Service.adminAuthority 1
 admit pkg/auth.Service.RemovePAT pkg/auth.Service.touch 1
 admit pkg/auth.Service.ReplayRemoval pkg/auth.Service.CheckStanding 1
+admit pkg/auth.Service.SessionReach pkg/auth.Service.policyRead 1
 admit pkg/auth.Service.SetGatewayAdmin pkg/auth.Service.adminAct 1
 admit pkg/auth.Service.StandingAt pkg/auth.Service.presentOperation 1
 admit pkg/auth.Service.StandingFor pkg/auth.Service.StandingAt 1
@@ -644,6 +646,7 @@ admit pkg/auth.Service.presentOperation pkg/auth.Service.policyRead 1
 admit pkg/auth.Service.presentOperation pkg/auth.Service.presentationRequest 1
 admit pkg/auth.Service.presentation pkg/auth.Service.presentOperation 1
 admit pkg/auth.Service.presentationRequest pkg/auth.Service.MFAAvailable 1
+admit pkg/auth.Service.previewSession pkg/auth.Service.presentationRequest 1
 admit pkg/auth.Service.putEmailAct pkg/auth.Service.touch 1
 admit pkg/auth.Service.removeAccountAccess pkg/auth.Service.adminAuthority 2
 admit pkg/auth.Service.removeAccountAccess pkg/auth.Service.touch 1
@@ -1419,6 +1422,7 @@ factor pkg/auth.evaluateAction pkg/auth/mfa.Verdict.ValidGeneration 1
 factor pkg/auth.loginContext.result pkg/auth/mfa.Verdict.Restricted 1
 factor pkg/auth.resolveActionTarget pkg/auth/mfa.Scope.Valid 1
 factor pkg/auth.restrictedRelink pkg/auth/mfa.Verdict.Restricted 1
+factor pkg/auth.sessionPreview.at pkg/auth/mfa.Evaluate 1
 factor pkg/auth.sessionVerdictForTest pkg/auth/mfa.Evaluate 1
 factor pkg/auth/mfa.Account.trusts pkg/auth/mfa.Scope.Valid 1
 factor pkg/auth/mfa.Binding.authorized pkg/auth/mfa.Verdict.Authority 1

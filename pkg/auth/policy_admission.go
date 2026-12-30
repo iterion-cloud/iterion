@@ -217,7 +217,7 @@ func (s *Service) StandingAt(ctx context.Context, id Identity, scope mfa.Scope, 
 		return identity.User{}, mfa.Verdict{}, err
 	}
 	if !v.Allows(op) {
-		return identity.User{}, mfa.Verdict{}, ErrRestricted
+		return identity.User{}, mfa.Verdict{}, restrictedAt{scope}
 	}
 	return u, v, nil
 }

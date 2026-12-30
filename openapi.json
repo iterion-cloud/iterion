@@ -224,6 +224,9 @@
       },
       "AuthMeResponse": {
         "properties": {
+          "account_restricted": {
+            "type": "boolean"
+          },
           "active_org_id": {
             "type": "string"
           },

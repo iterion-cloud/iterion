@@ -300,6 +300,11 @@ that carries mail (a password set through a mailed reset, for instance).
 Only the platform can allow it, by adding `email_otp` to the platform's
 second methods; an organization or a team can only refuse it again.
 
+A member who signs in with an emailed code works in the teams that accept it.
+Their own account stays closed where a requirement binds it: Studio keeps their
+workspace, says so, and asks for an authenticator before they change a
+password, a token, a connection or a linked identity.
+
 The method is dormant in this release. A platform policy that starts
 allowing `email_otp` answers `403 email_otp_not_armed` until the migration
 step `mfa-idp-trust-armed` is read armed, and that step ships with the

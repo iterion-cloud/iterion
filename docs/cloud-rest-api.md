@@ -134,7 +134,7 @@ JWT layer.
 | `GET` | `/api/auth/oidc/{provider}/callback` | public | OIDC redirect target |
 | `GET` | `/api/auth/invitations/lookup` | public | Resolve invitation token → email, team role, team, and the `org_role` accepting writes (none for a team with no org), plus `org_name` and `invited_by` (the inviter's address) — what the invitation's email shows, and what an inviter sharing the link themselves hands over with it; display only, each left out when that org or account cannot be read (the lookup never fails on them). **409** once accepted, **410** once expired, or when the personal access token that emailed it does not stand (revoked, disabled or expired, or its owner's account is not active — ADR-174); the 410 does not say which |
 | `POST` | `/api/auth/invitations/accept` | session JWT (never a PAT) | Accept an invitation while logged in. The path is public to the middleware, so the handler verifies the cookie or `Bearer` JWT itself — an `iap_…` PAT never resolves here. An invitation already accepted answers **409**; when the caller is the account that accepted it and still holds the grant, the body adds `error_code: "invitation_accepted_by_you"` and the `team_id` it joined, so the client lands there — any other caller reads the plain 409 |
-| `GET` | `/api/auth/me` | authenticated (no role) | Current user, org→teams tree and active context, and `session_lineage` — the session the access token belongs to (absent for a PAT) — with `expires_at`, that session's own bound (a pending sign-out's record expires at it; absent when the session is gone). `/api/auth/*` is tenant-free, so an account with no team at all reads it |
+| `GET` | `/api/auth/me` | authenticated (no role) | Current user, org→teams tree and active context, and `restricted` and `account_restricted` (below), and `session_lineage` — the session the access token belongs to (absent for a PAT) — with `expires_at`, that session's own bound (a pending sign-out's record expires at it; absent when the session is gone). `/api/auth/*` is tenant-free, so an account with no team at all reads it |
 | `POST` | `/api/auth/me/team/{team_id}` | member, session access token (a PAT answers `403`) | Switch active team |
 | `POST` | `/api/auth/me/org/{org_id}` | member, session access token (a PAT answers `403`) | Switch active org (re-issues the JWT; validates org then team) |
 | `GET` | `/api/me/mfa` | authenticated | List factor identifiers, methods, algorithms and unusable records |
@@ -185,9 +185,24 @@ The profile and administrator detail responses include `user.recovery_pending`
 when the service can evaluate account evidence. It is true while the account
 is protected and a primary sign-in method still relies on the mailbox.
 
-Keep tickets, provisioning URIs and answers out of logs. A session with
-`restricted: true` has limited access, including enrollment. Its identity
-response omits the organization tree and returns `orgs: []`.
+Keep tickets, provisioning URIs and answers out of logs.
+
+A session can be restricted at two places, and `GET /api/auth/me` names each:
+
+- `restricted: true` — where the session works: its active team, else its
+  organization, else the account. It is the `restricted` of the answer that
+  minted the session. The session has limited access, enrollment included.
+  The profile carries no active context, and its `orgs` lists only the teams
+  the session can still switch to, none when every one is closed.
+- `account_restricted: true` — on the account itself: the `/api/me/…` routes
+  that act on it wait for a factor that counts there. Alone, it closes nothing
+  else: the session keeps its team. A member who signs in with an emailed code,
+  or through an identity provider only their organization trusts, holds such a
+  session.
+
+A `403 restricted_session` carries `scope: "account"` when the account level
+gave it. `GET /api/me/mfa/policy` explains in `reason` the first of the two
+restrictions that holds.
 
 The server records the transport separately for the TOTP seed, the first
 recovery batch and each replacement batch. A direct TLS handshake supplies
