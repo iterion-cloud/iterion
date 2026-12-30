@@ -43,6 +43,20 @@ func (w *trustPutWorld) reload() {
 	w.u = u
 }
 
+// token is a personal access token of owner, an owner of the org, pinned to
+// its team.
+func (w *trustPutWorld) token(owner Identity) Identity {
+	w.Helper()
+	const team = "team-of-corp"
+	checkRecord(w.T, w.b.store.UpsertMembership(w.Context(), identity.Membership{UserID: owner.UserID, TeamID: team, Role: identity.RoleOwner, JoinedAt: w.b.now()}))
+	assurance := mfa.LegacyAssurance(mfa.Anchors{})
+	pat := &partialPAT{row: PATSnapshot{ID: "token", UserID: owner.UserID, TeamID: team, Usable: true, Assurance: &assurance, Stamp: identity.StampProvenance(*w.now, "pat", owner.UserID, "token")}}
+	for _, s := range []*Service{w.a, w.b} {
+		s.SetPATReader(func(context.Context, string, time.Time) (PATSnapshot, error) { return pat.row, nil }, pat)
+	}
+	return Identity{UserID: owner.UserID, Credential: CredentialPAT, CredentialID: "token", TeamID: team, TeamPin: team, OrgID: "org-of-corp", OrgPin: "org-of-corp"}
+}
+
 // put is a trust PUT of the provider as a handler reads it now: the record,
 // and a discovery naming the JWKS location beside its issuer.
 func (w *trustPutWorld) put(edit func(*TrustPut)) TrustPut {
@@ -186,11 +200,6 @@ func trustPut(t *testing.T, pods atomicPods) {
 			}
 			w.refuses(w.owner, w.put(flagOn), ErrIdPTrustNotArmed)
 		})
-		t.Run("FlagOffUnjudged", func(t *testing.T) {
-			w := newTrustPutWorld(t, pods)
-			w.on()
-			w.refuses(w.owner, w.put(func(p *TrustPut) { p.Body.Flag = false }), ErrNotDerivable)
-		})
 	})
 	t.Run("KindAndBodyTogether", func(t *testing.T) {
 		w := newTrustPutWorld(t, pods)
@@ -239,16 +248,7 @@ func trustPutCeremony(t *testing.T, pods atomicPods) {
 	})
 	t.Run("AccessToken", func(t *testing.T) {
 		w := newTrustPutWorld(t, pods)
-		const team = "team-of-corp"
-		checkRecord(t, w.b.store.UpsertMembership(t.Context(), identity.Membership{UserID: w.u.ID, TeamID: team, Role: identity.RoleOwner, JoinedAt: w.b.now()}))
-		assurance := mfa.LegacyAssurance(mfa.Anchors{})
-		for _, s := range []*Service{w.a, w.b} {
-			s.SetPATReader(func(_ context.Context, id string, _ time.Time) (PATSnapshot, error) {
-				return PATSnapshot{ID: id, UserID: w.u.ID, TeamID: team, Usable: true, Assurance: &assurance, Stamp: identity.StampProvenance(*w.now, "pat", w.u.ID, id)}, nil
-			}, nil)
-		}
-		token := Identity{UserID: w.u.ID, Credential: CredentialPAT, CredentialID: "token", TeamID: team, TeamPin: team, OrgID: "org-of-corp", OrgPin: "org-of-corp"}
-		w.refuses(token, w.put(flagOn), ErrPATPolicy)
+		w.refuses(w.token(w.owner), w.put(flagOn), ErrPATPolicy)
 	})
 }
 
@@ -383,12 +383,15 @@ func TestTrustPutAction(t *testing.T) {
 		}
 	}
 	w.on()
-	for name, off := range map[string]func(*TrustPut){
-		"Takes":          func(p *TrustPut) { p.Body.Flag = false },
-		"TakesAndWidens": func(p *TrustPut) { p.Body.Flag, p.Body.RequiredAMR = false, nil },
+	for name, tc := range map[string]struct {
+		off  func(*TrustPut)
+		want mfa.Action
+	}{
+		"Takes":          {func(p *TrustPut) { p.Body.Flag = false }, base},
+		"TakesAndWidens": {func(p *TrustPut) { p.Body.Flag, p.Body.RequiredAMR = false, nil }, widening},
 	} {
-		if _, err := asked(w.put(off)); !errors.Is(err, ErrNotDerivable) {
-			t.Fatalf("%s, unjudged: %v", name, err)
+		if got, err := asked(w.put(tc.off)); err != nil || !got.Equal(tc.want) {
+			t.Fatalf("%s: %+v, %v", name, got, err)
 		}
 	}
 }
@@ -589,21 +592,19 @@ func deploymentTrustPut(t *testing.T, pods atomicPods) {
 			t.Fatalf("restated over a void: %+v", rec)
 		}
 	})
-	t.Run("FlagOffUnjudged", func(t *testing.T) {
-		w := newDeploymentPutWorld(t, pods)
-		_, err := w.submit(policyRequest(t, w.a, w.actor), w.a, w.actor, w.put(flagOn))
-		checkRecord(t, err)
-		w.refuses(w.actor, w.put(func(p *TrustPut) { p.Body.Flag = false }), ErrNotDerivable)
-	})
 	t.Run("Asks", func(t *testing.T) {
 		w := newDeploymentPutWorld(t, pods)
 		want := mfa.Action{Operation: kindPlatformProviderTrust, Target: "sso", Scope: mfa.PlatformScope(), Category: mfa.Platform, ExcludeProviders: []string{"sso"}}
-		if got, err := w.a.deploymentTrustAction(w.put(nil)); err != nil || !got.Equal(want) {
+		if got, err := w.a.deploymentTrustAction(w.put(nil), false); err != nil || !got.Equal(want) {
 			t.Fatalf("a body that changes nothing asks %+v, %v", got, err)
 		}
 		want.Always, want.Untainted = true, true
-		if got, err := w.a.deploymentTrustAction(w.put(flagOn)); err != nil || !got.Equal(want) {
+		if got, err := w.a.deploymentTrustAction(w.put(flagOn), false); err != nil || !got.Equal(want) {
 			t.Fatalf("a widening asks %+v, %v", got, err)
+		}
+		want.TakesOthers = true
+		if got, err := w.a.deploymentTrustAction(w.put(flagOn), true); err != nil || !got.Equal(want) {
+			t.Fatalf("a widening that takes others' protection asks %+v, %v", got, err)
 		}
 	})
 	t.Run("OrgKey", func(t *testing.T) {

@@ -1304,6 +1304,23 @@ func (m *MemoryStore) ListOIDCLinksByUser(ctx context.Context, userID string) ([
 	return out, nil
 }
 
+// LinkedAccounts implements Store.
+func (m *MemoryStore) LinkedAccounts(ctx context.Context, provider string) ([]string, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	var ids []string
+	for _, l := range m.oidc {
+		if l.Provider == provider {
+			ids = append(ids, l.UserID)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids), nil
+}
+
 // RestoreOIDCLink implements Store.
 func (m *MemoryStore) RestoreOIDCLink(ctx context.Context, prior OIDCLink, ifLineage string) (bool, error) {
 	m, unlock, err := m.view(ctx)

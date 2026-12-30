@@ -44,6 +44,21 @@ func (s *Server) trustBody(w http.ResponseWriter, r *http.Request) (auth.TrustBo
 	return auth.TrustBody{Flag: req.IdPSatisfiesMFA, RequiredAMR: req.RequiredAMR, Family: req.IssuerFamily, IfRevision: req.IfRevision}, true
 }
 
+// asPlatform reads whether a super-admin acts on an org's provider under the
+// platform's authority rather than its own role in the org: the one that may
+// take an account's last source of protection away (step_up_required with
+// required_actor).
+func asPlatform(r *http.Request) bool { return r.URL.Query().Get("as_platform") == "1" }
+
+// platformInput tells an act under the platform's authority from the same
+// request without it.
+func platformInput(platform bool, inputs []string) []string {
+	if platform {
+		return append(inputs, "as_platform")
+	}
+	return inputs
+}
+
 // trustInputs identifies a trust PUT by its request alone, never by the
 // state it found: a retry whose answer was lost repeats the same act.
 func trustInputs(provider string, p auth.TrustPut) []string {
@@ -110,8 +125,10 @@ func (s *Server) handleOrgProviderTrust(w http.ResponseWriter, r *http.Request) 
 		s.authError(w, r, err)
 		return
 	}
+	platform := asPlatform(r)
 	var res auth.TrustPutResult
-	replayed, err := s.memberMutation(r.Context(), auth.GrantChange{Kind: "provider_trust", Provider: row.OIDCSlug(), OrgID: orgID, OrgOnly: true, TeamID: teamID, BindingFields: trustInputs(providerID, put), Trust: &put}, func(tx context.Context) (err error) {
+	replayed, err := s.memberMutation(r.Context(), auth.GrantChange{Kind: "provider_trust", PlatformOnly: platform, Provider: row.OIDCSlug(), OrgID: orgID, OrgOnly: true, TeamID: teamID,
+		BindingFields: platformInput(platform, trustInputs(providerID, put)), Trust: &put}, func(tx context.Context) (err error) {
 		res, err = s.authSvc.PutProviderTrust(store.WithTenant(tx, teamID), put)
 		return err
 	})
@@ -119,9 +136,17 @@ func (s *Server) handleOrgProviderTrust(w http.ResponseWriter, r *http.Request) 
 		s.orgSSOActError(w, r, err)
 		return
 	}
-	s.trustChanged(w, r, replayed, res, func(meta map[string]any) {
+	if !replayed {
+		s.auditOrgTrust(r, orgID, providerID, res)
+	}
+	s.trustChanged(w, r, replayed, res)
+}
+
+// auditOrgTrust audits what an act wrote of an org provider's trust.
+func (s *Server) auditOrgTrust(r *http.Request, orgID, providerID string, res auth.TrustPutResult) {
+	if meta := trustChange(r, res); meta != nil {
 		s.auditOrg(r, orgID, "org_sso.trust_changed", "org_sso_provider", providerID, meta)
-	})
+	}
 }
 
 type deploymentProvidersResponse struct {
@@ -189,26 +214,32 @@ func (s *Server) handlePutDeploymentTrust(w http.ResponseWriter, r *http.Request
 		s.authError(w, r, err)
 		return
 	}
-	s.trustChanged(w, r, replayed, res, func(meta map[string]any) {
+	if meta := trustChange(r, res); meta != nil && !replayed {
 		s.auditPlatform(r, "", "sso.trust_changed", "sso_provider", slug, meta)
-	})
+	}
+	s.trustChanged(w, r, replayed, res)
 }
 
-// trustChanged answers a committed trust PUT and audits what it wrote. A
-// replay was audited by the act it repeats, a body that changed nothing
-// wrote nothing, and a void or a rebind beside it has its own row
-// (TrustAuditEvent).
-func (s *Server) trustChanged(w http.ResponseWriter, r *http.Request, replayed bool, res auth.TrustPutResult, audit func(map[string]any)) {
+// trustChange is what an audit row says of an act's write of a provider's
+// trust; nil for an act that wrote none. A void or a rebind beside it has its
+// own row (TrustAuditEvent).
+func trustChange(r *http.Request, res auth.TrustPutResult) map[string]any {
+	if res.After.Revision == res.Before.Revision {
+		return nil
+	}
+	meta := map[string]any{"before": trustSettingsState(res.Before), "after": trustSettingsState(res.After), "revision": res.After.Revision, "act_id": auth.ActID(r.Context())}
+	if res.After.Enabled && !mfa.BindingHTTPS(res.After.Binding) {
+		meta["plaintext_binding"] = true
+	}
+	return meta
+}
+
+// trustChanged answers a committed trust PUT. A replay was audited by the
+// act it repeats.
+func (s *Server) trustChanged(w http.ResponseWriter, r *http.Request, replayed bool, res auth.TrustPutResult) {
 	if replayed {
 		actDone(w, r)
 		return
-	}
-	if res.After.Revision != res.Before.Revision {
-		meta := map[string]any{"before": trustSettingsState(res.Before), "after": trustSettingsState(res.After), "revision": res.After.Revision, "act_id": auth.ActID(r.Context())}
-		if res.After.Enabled && !mfa.BindingHTTPS(res.After.Binding) {
-			meta["plaintext_binding"] = true
-		}
-		audit(meta)
 	}
 	view, err := s.authSvc.ViewTrustPut(res)
 	if err != nil {

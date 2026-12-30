@@ -356,13 +356,13 @@ func (w *flaggedWorld) identityOf(linkID string) oidc.ExternalUser {
 func (w *flaggedWorld) proves(s *Service, id Identity, purpose mfa.LinkPurpose, target string) {
 	w.Helper()
 	f := mfa.LinkProofFor{Purpose: purpose, Target: target}
-	owed, err := s.LinkProofs(w.Context(), id, f)
+	owed, err := s.LinkProofs(w.Context(), id, LinkProofAsk{For: f})
 	checkRecord(w.T, err)
 	for _, o := range owed {
 		if o.SatisfiedBy != "" {
 			continue
 		}
-		pending, err := s.BeginLinkProof(w.Context(), id, f, o.LinkID)
+		pending, err := s.BeginLinkProof(w.Context(), id, LinkProofAsk{For: f}, o.LinkID)
 		checkRecord(w.T, err)
 		checkRecord(w.T, s.FinishLinkProof(w.Context(), pending, w.verified(w.identityOf(o.LinkID), "hwk")))
 	}

@@ -119,8 +119,13 @@ type TrustPut struct {
 
 func (p TrustPut) effect() trustEffect { return classifyTrustPut(p.Prev, p.Live, p.Body) }
 
-func (p TrustPut) fence() *actTrustFence {
+// fence is that of the act that makes p; taking is its judgement when p
+// takes the flag away.
+func (p TrustPut) fence(taking *providerTaking) *actTrustFence {
 	f := &actTrustFence{Key: p.Key, Revision: p.Body.IfRevision}
+	if taking != nil {
+		f.LinkSeq = taking.fence().LinkSeq
+	}
 	if p.Live.Full {
 		live := p.Live
 		f.Observed = &live
@@ -160,10 +165,6 @@ func (s *Service) admitWidening(p TrustPut, live mfa.Live, eff trustEffect) erro
 // widening (ADR-191 §3).
 func (s *Service) authorizeTrustPut(a *mfa.Action, p TrustPut) error {
 	eff := p.effect()
-	if eff.Takes {
-		// No judgement of the accounts it protects exists for this act.
-		return ErrNotDerivable
-	}
 	if !eff.Widens {
 		return nil
 	}
@@ -199,6 +200,9 @@ func (s *Service) PutProviderTrust(tx context.Context, p TrustPut) (TrustPutResu
 		if err := s.admitWidening(p, at.Live, eff); err != nil {
 			return TrustPutResult{}, err
 		}
+	}
+	if at.Cur.Stood() && !p.Body.Flag && !sourcesTaken(tx, p.Key) {
+		return TrustPutResult{}, errTakingUnjudged
 	}
 	trust, err := s.trustRecords()
 	if err != nil {
@@ -265,8 +269,9 @@ const kindPlatformProviderTrust = "platform_provider_trust"
 
 // deploymentTrustAction is the platform step-up of a trust PUT on a
 // deployment-level provider: no proof made through that provider counts.
-func (s *Service) deploymentTrustAction(p TrustPut) (mfa.Action, error) {
-	a := mfa.Action{Operation: kindPlatformProviderTrust, Scope: mfa.PlatformScope(), Category: mfa.Platform}
+// others says that it takes a source of protection from another account.
+func (s *Service) deploymentTrustAction(p TrustPut, others bool) (mfa.Action, error) {
+	a := mfa.Action{Operation: kindPlatformProviderTrust, Scope: mfa.PlatformScope(), Category: mfa.Platform, TakesOthers: others}
 	_, slug, deployment, ok := p.Key.Parse()
 	if !ok || !deployment {
 		return a, ErrNotDerivable

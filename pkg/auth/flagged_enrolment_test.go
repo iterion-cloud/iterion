@@ -363,7 +363,7 @@ func linkProofScenarios(t *testing.T, pods atomicPods, member func(*testing.T) *
 		thief := w.signIn(w.a, challengeFixturePassword)
 		f := mfa.LinkProofFor{Purpose: mfa.ForFirstEnrolment, Target: w.u.ID}
 		w.owes(w.enrolIn(w.a, thief), f, "sso", "sso2")
-		pending, err := w.a.BeginLinkProof(t.Context(), thief, f, linkID(w.external("sso2")))
+		pending, err := w.a.BeginLinkProof(t.Context(), thief, LinkProofAsk{For: f}, linkID(w.external("sso2")))
 		checkRecord(t, err)
 		checkRecord(t, w.a.FinishLinkProof(t.Context(), pending, w.verified(w.external("sso2"), "hwk")))
 		w.owes(w.enrolIn(w.a, thief), f, "sso")
@@ -392,7 +392,7 @@ func linkProofScenarios(t *testing.T, pods atomicPods, member func(*testing.T) *
 				id = w.opensThrough("sso", true, "hwk")
 			} else {
 				f := mfa.LinkProofFor{Purpose: mfa.ForFirstEnrolment, Target: w.u.ID}
-				pending, err := w.a.BeginLinkProof(t.Context(), id, f, linkID(w.external("sso")))
+				pending, err := w.a.BeginLinkProof(t.Context(), id, LinkProofAsk{For: f}, linkID(w.external("sso")))
 				checkRecord(t, err)
 				checkRecord(t, w.a.FinishLinkProof(t.Context(), pending, w.verified(w.external("sso"), "hwk")))
 			}
@@ -411,7 +411,7 @@ func linkProofScenarios(t *testing.T, pods atomicPods, member func(*testing.T) *
 				if target == "" {
 					f.Target = w.u.ID
 				}
-				pending, err := w.a.BeginLinkProof(t.Context(), thief, f, linkID(w.external("sso")))
+				pending, err := w.a.BeginLinkProof(t.Context(), thief, LinkProofAsk{For: f}, linkID(w.external("sso")))
 				checkRecord(t, err)
 				if err := w.a.FinishLinkProof(t.Context(), pending, w.verified(w.external("sso"), amr...)); !errors.Is(err, mfa.ErrBadCode) {
 					t.Fatalf("%s: a password at the provider gave a proof: %v", purpose, err)
@@ -426,7 +426,7 @@ func linkProofScenarios(t *testing.T, pods atomicPods, member func(*testing.T) *
 		w := member(t)
 		id := w.signIn(w.a, challengeFixturePassword)
 		f := mfa.LinkProofFor{Purpose: mfa.ForFirstEnrolment, Target: w.u.ID}
-		pending, err := w.a.BeginLinkProof(t.Context(), id, f, linkID(w.external("sso")))
+		pending, err := w.a.BeginLinkProof(t.Context(), id, LinkProofAsk{For: f}, linkID(w.external("sso")))
 		checkRecord(t, err)
 		ext := w.verified(w.external("sso"), "pwd")
 		ext.Proof.Key = oidc.VerifiedKey{Alg: "RS256", RSABits: 2048, KeyID: "k", Use: "sig", JWKSURL: ext.Proof.Key.JWKSURL}
@@ -476,7 +476,7 @@ func linkProofScenarios(t *testing.T, pods atomicPods, member func(*testing.T) *
 		w := member(t)
 		id := w.signIn(w.a, challengeFixturePassword)
 		f := mfa.LinkProofFor{Purpose: mfa.ForFirstEnrolment, Target: w.u.ID}
-		pending, err := w.a.BeginLinkProof(t.Context(), id, f, linkID(w.external("sso")))
+		pending, err := w.a.BeginLinkProof(t.Context(), id, LinkProofAsk{For: f}, linkID(w.external("sso")))
 		checkRecord(t, err)
 		ext := w.verified(w.external("sso"), "hwk")
 		ext.AuthTime = time.Time{}
@@ -500,7 +500,7 @@ func linkProofScenarios(t *testing.T, pods atomicPods, member func(*testing.T) *
 		w.proves(w.a, id, mfa.ForLinkWrite, "sso")
 		linkFixture(t, w.a, id, second)
 		f := mfa.LinkProofFor{Purpose: mfa.ForUnlink, Target: "sso"}
-		pending, err := w.a.BeginLinkProof(t.Context(), id, f, linkID(second))
+		pending, err := w.a.BeginLinkProof(t.Context(), id, LinkProofAsk{For: f}, linkID(second))
 		checkRecord(t, err)
 		checkRecord(t, w.a.FinishLinkProof(t.Context(), pending, w.verified(second, "hwk")))
 		ctx := WithIdentity(t.Context(), id)
@@ -542,7 +542,7 @@ func linkProofScenarios(t *testing.T, pods atomicPods, member func(*testing.T) *
 		_, err := w.a.store.PatchUser(t.Context(), w.u.ID, identity.UserPatch{PasswordHash: &none})
 		checkRecord(t, err)
 		id := w.opensThrough("sso", false, "hwk")
-		owed, err := w.a.LinkProofs(t.Context(), id, mfa.LinkProofFor{Purpose: mfa.ForSignOutEverywhere, Target: w.u.ID})
+		owed, err := w.a.LinkProofs(t.Context(), id, LinkProofAsk{For: mfa.LinkProofFor{Purpose: mfa.ForSignOutEverywhere, Target: w.u.ID}})
 		if err != nil || len(owed) != 0 {
 			t.Fatalf("a sign-out that takes no link owes %+v, %v", owed, err)
 		}
@@ -591,7 +591,7 @@ func linkProofScenarios(t *testing.T, pods atomicPods, member func(*testing.T) *
 		putPolicySpec(t, w.a, w.administrator(), mfa.PlatformScope(), mfa.PolicySpec{Categories: map[mfa.Category]mfa.CategoryRule{mfa.AccountSecurity: {MaxAgeSeconds: seconds(0)}}})
 		id := w.signIn(w.a, challengeFixturePassword)
 		f := mfa.LinkProofFor{Purpose: mfa.ForFirstEnrolment, Target: w.u.ID}
-		pending, err := w.a.BeginLinkProof(t.Context(), id, f, linkID(w.external("sso")))
+		pending, err := w.a.BeginLinkProof(t.Context(), id, LinkProofAsk{For: f}, linkID(w.external("sso")))
 		checkRecord(t, err)
 		if pending.MaximumAge != 15*time.Minute {
 			t.Fatalf("the provider is asked for a sign-in no older than %s", pending.MaximumAge)
@@ -682,7 +682,7 @@ func linkProofScenarios(t *testing.T, pods atomicPods, member func(*testing.T) *
 		w.link("sso")
 		w.flag("sso")
 		id := w.signIn(w.a, challengeFixturePassword)
-		owed, err := w.a.LinkProofs(t.Context(), id, mfa.LinkProofFor{Purpose: mfa.ForSignOutEverywhere, Target: w.u.ID})
+		owed, err := w.a.LinkProofs(t.Context(), id, LinkProofAsk{For: mfa.LinkProofFor{Purpose: mfa.ForSignOutEverywhere, Target: w.u.ID}})
 		if err != nil || len(owed) != 0 {
 			t.Fatalf("%+v owed before the step-ups are armed, %v", owed, err)
 		}
@@ -728,7 +728,7 @@ func TestLinkProofIdentity(t *testing.T) {
 				if source == "Receipt" {
 					id = w.signIn(w.a, challengeFixturePassword)
 					var pending oidc.LinkAnswer
-					pending, err = w.a.BeginLinkProof(w.Context(), id, act.serves(w), linkID(w.external("sso")))
+					pending, err = w.a.BeginLinkProof(w.Context(), id, LinkProofAsk{For: act.serves(w)}, linkID(w.external("sso")))
 					checkRecord(w.T, err)
 					err = w.a.FinishLinkProof(w.Context(), pending, w.verified(w.external("sso"), amr))
 				} else {
@@ -780,7 +780,7 @@ func TestLinkProofIdentity(t *testing.T) {
 				moved.JWKS = "https://keys.example/moved"
 				ext.Proof.Binding, ext.Proof.Key.JWKSURL = moved, moved.JWKS
 				if source == "Receipt" {
-					pending, err := w.a.BeginLinkProof(t.Context(), id, act.serves(w), linkID(ext))
+					pending, err := w.a.BeginLinkProof(t.Context(), id, LinkProofAsk{For: act.serves(w)}, linkID(ext))
 					checkRecord(t, err)
 					if err := w.a.FinishLinkProof(t.Context(), pending, ext); !errors.Is(err, mfa.ErrBadCode) {
 						t.Fatalf("the callback answered %v", err)
@@ -835,7 +835,7 @@ func linkProofIsolation(t *testing.T, member func(*testing.T) *flaggedWorld) {
 	})
 	refused := func(w *flaggedWorld, id Identity, f mfa.LinkProofFor, link string, want error) {
 		w.Helper()
-		if pending, err := w.a.BeginLinkProof(w.Context(), id, f, link); !errors.Is(err, want) || pending != (oidc.LinkAnswer{}) {
+		if pending, err := w.a.BeginLinkProof(w.Context(), id, LinkProofAsk{For: f}, link); !errors.Is(err, want) || pending != (oidc.LinkAnswer{}) {
 			w.Fatalf("%+v answered %+v, %v, want %v", f, pending, err, want)
 		}
 	}
@@ -868,7 +868,7 @@ func linkProofIsolation(t *testing.T, member func(*testing.T) *flaggedWorld) {
 		token.Credential, token.CredentialID = CredentialPAT, "grant"
 		f := mfa.LinkProofFor{Purpose: mfa.ForUnlink, Target: "sso"}
 		refused(w, token, f, linkID(w.external("sso")), ErrNotDerivable)
-		if _, err := w.a.LinkProofs(t.Context(), token, f); !errors.Is(err, ErrNotDerivable) {
+		if _, err := w.a.LinkProofs(t.Context(), token, LinkProofAsk{For: f}); !errors.Is(err, ErrNotDerivable) {
 			t.Fatalf("a token listed the proofs an account owes: %v", err)
 		}
 	})
@@ -886,14 +886,14 @@ func linkProofIsolation(t *testing.T, member func(*testing.T) *flaggedWorld) {
 		checkRecord(t, err)
 		ctx, own := accountLanding(t.Context()), linkID(w.external("sso"))
 		for _, f := range []mfa.LinkProofFor{{Purpose: mfa.ForLinkWrite, Target: "sso2"}, {Purpose: mfa.ForUnlink, Target: "sso"}, {Purpose: mfa.ForSignOutEverywhere, Target: w.u.ID}} {
-			if _, err := w.a.BeginLinkProof(ctx, id, f, own); !errors.Is(err, ErrRestricted) {
+			if _, err := w.a.BeginLinkProof(ctx, id, LinkProofAsk{For: f}, own); !errors.Is(err, ErrRestricted) {
 				t.Fatalf("%s from a restricted session answered %v", f.Purpose, err)
 			}
 		}
 		if _, err := w.a.EndSessionsAndWhatTheyMinted(WithIdentity(ctx, id), w.u.ID, nil); err == nil || errors.Is(err, ErrLinkProofRequired) {
 			t.Fatalf("a restricted session's sign-out everywhere, which may take no link, answered %v", err)
 		}
-		pending, err := w.a.BeginLinkProof(ctx, id, mfa.LinkProofFor{Purpose: mfa.ForFirstEnrolment, Target: w.u.ID}, own)
+		pending, err := w.a.BeginLinkProof(ctx, id, LinkProofAsk{For: mfa.LinkProofFor{Purpose: mfa.ForFirstEnrolment, Target: w.u.ID}}, own)
 		checkRecord(t, err)
 		checkRecord(t, w.a.FinishLinkProof(ctx, pending, w.verified(w.external("sso"), "hwk")))
 		e, err := w.a.BeginTOTP(ctx, id, mfa.TransportPQ)
@@ -907,9 +907,9 @@ func linkProofIsolation(t *testing.T, member func(*testing.T) *flaggedWorld) {
 		f := mfa.LinkProofFor{Purpose: mfa.ForFirstEnrolment, Target: w.u.ID}
 		check := func(id Identity, f mfa.LinkProofFor, by string) {
 			t.Helper()
-			owed, err := w.b.LinkProofs(t.Context(), id, f)
+			owed, err := w.b.LinkProofs(t.Context(), id, LinkProofAsk{For: f})
 			checkRecord(t, err)
-			want := OwedLinkProof{LinkProofNeed{f.Purpose, f.Target, linkID(w.external("sso")), "sso", LinkProofAsked}, by}
+			want := OwedLinkProof{LinkProofNeed{f.Purpose, f.Target, linkID(w.external("sso")), "sso", LinkProofAsked, false}, by}
 			if len(owed) != 1 || owed[0] != want {
 				t.Fatalf("listed %+v, want %+v", owed, want)
 			}
@@ -920,7 +920,7 @@ func linkProofIsolation(t *testing.T, member func(*testing.T) *flaggedWorld) {
 		opened := w.opensThrough("sso", false, "hwk")
 		check(opened, f, "session")
 		check(opened, mfa.LinkProofFor{Purpose: mfa.ForUnlink, Target: "sso"}, "")
-		if owed, err := w.b.LinkProofs(t.Context(), id, mfa.LinkProofFor{Purpose: mfa.ForUnlink, Target: "sso2"}); err != nil || owed == nil || len(owed) != 0 {
+		if owed, err := w.b.LinkProofs(t.Context(), id, LinkProofAsk{For: mfa.LinkProofFor{Purpose: mfa.ForUnlink, Target: "sso2"}}); err != nil || owed == nil || len(owed) != 0 {
 			t.Fatalf("an unlink that owes nothing listed %#v, %v", owed, err)
 		}
 	})
@@ -967,10 +967,10 @@ func linkProofResetPath(t *testing.T, pods atomicPods) {
 			}
 			w.adminReset()
 			reset := w.signIn(w.a, replacementPassword)
-			if owed, err := w.a.LinkProofs(t.Context(), reset, enrolment(w)); err != nil || owed == nil || len(owed) != 0 {
+			if owed, err := w.a.LinkProofs(t.Context(), reset, LinkProofAsk{For: enrolment(w)}); err != nil || owed == nil || len(owed) != 0 {
 				t.Fatalf("a marked account owes %+v, %v", owed, err)
 			}
-			if _, err := w.a.BeginLinkProof(t.Context(), reset, enrolment(w), linkID(w.external("sso"))); !errors.Is(err, ErrNotDerivable) {
+			if _, err := w.a.BeginLinkProof(t.Context(), reset, LinkProofAsk{For: enrolment(w)}, linkID(w.external("sso"))); !errors.Is(err, ErrNotDerivable) {
 				t.Fatalf("a marked account started a link proof: %v", err)
 			}
 			checkRecord(t, w.enrolIn(w.a, reset))
@@ -1012,7 +1012,7 @@ func linkProofResetPath(t *testing.T, pods atomicPods) {
 		w.offers([]string{"sso"}, nil)
 		id := w.signIn(w.a, challengeFixturePassword)
 		by(w, w.enrolIn(w.a, id), LinkProofOpening)
-		_, err := w.a.BeginLinkProof(t.Context(), id, enrolment(w), linkID(w.external("sso")))
+		_, err := w.a.BeginLinkProof(t.Context(), id, LinkProofAsk{For: enrolment(w)}, linkID(w.external("sso")))
 		by(w, err, LinkProofOpening)
 	})
 	t.Run("ProviderNotOffered", func(t *testing.T) {
@@ -1071,7 +1071,7 @@ func linkProofCallback(t *testing.T, pods atomicPods) {
 		w.limitAttempts(1)
 		c := &ceremony{flaggedWorld: w, id: w.signIn(w.a, challengeFixturePassword), f: mfa.LinkProofFor{Purpose: mfa.ForFirstEnrolment, Target: w.u.ID}}
 		var err error
-		c.pending, err = w.a.BeginLinkProof(t.Context(), c.id, c.f, linkID(w.external("sso")))
+		c.pending, err = w.a.BeginLinkProof(t.Context(), c.id, LinkProofAsk{For: c.f}, linkID(w.external("sso")))
 		checkRecord(t, err)
 		if p := c.pending; !p.Receipt || p.Provider != "sso" || p.MaximumAge != 15*time.Minute || !p.StartedAt.Equal(*w.now) {
 			t.Fatalf("the ceremony asks %+v", p)

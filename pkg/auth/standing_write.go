@@ -230,36 +230,53 @@ func (s *Service) standingWrite(ctx context.Context, actor Identity, kind string
 // standingAct is a write under the platform's authority. put, when there is
 // one, is the trust PUT it makes: its effect decides what the step-up asks,
 // the same at admission and in the transaction, whose first statement is
-// its fence.
+// its fence. One that takes the flag away judges the accounts linked to the
+// provider once, before the act.
 func (s *Service) standingAct(ctx context.Context, actor Identity, kind string, inputs []string, dispatch *dispatchRecord, put *TrustPut, fn func(Write) error) (bool, error) {
 	if s.records == nil {
 		return false, errors.New("auth: records required for standing write")
 	}
-	authorize := func(ctx context.Context) (identity.User, mfa.Verdict, error) {
-		if put == nil {
-			return s.platformAction(ctx, actor, kind, actor.UserID)
+	var taking *providerTaking
+	if put != nil && put.effect().Takes {
+		var err error
+		if taking, err = s.judgeTaking(ctx, put.Key, put.Prev); err != nil {
+			return false, err
 		}
-		a, err := s.deploymentTrustAction(*put)
-		if err != nil {
-			return identity.User{}, mfa.Verdict{}, err
+	}
+	authorize := func(ctx context.Context) (identity.User, mfa.Request, mfa.Verdict, error) {
+		a := platformActionOf(kind, actor.UserID)
+		if put != nil {
+			var err error
+			if a, err = s.deploymentTrustAction(*put, taking.takesOthers(actor.UserID)); err != nil {
+				return identity.User{}, mfa.Request{}, mfa.Verdict{}, err
+			}
 		}
-		return s.authorizeAction(ctx, actor, a)
+		return s.authorizeRequest(ctx, actor, a)
 	}
 	write := permanentMiss(ErrProviderChanged, func(tx context.Context) error {
 		if put != nil {
 			var err error
-			if tx, err = s.fenceActTrust(tx, *put.fence()); err != nil {
+			if tx, err = s.fenceActTrust(tx, *put.fence(taking)); err != nil {
 				return err
 			}
 		}
-		u, v, err := authorize(tx)
+		u, r, v, err := authorize(tx)
 		if err != nil {
 			return err
 		}
 		if !u.IsSuperAdmin || v.Restricted() {
 			return ErrNotDerivable
 		}
+		var losses []accountLoss
+		if taking != nil {
+			if tx, losses, err = s.takeSources(tx, taking, takingVerdict{request: r, authority: v.Authority()}); err != nil {
+				return err
+			}
+		}
 		if err = fn(Write{ctx: withGrantProofs(tx, mfa.ProofAnchors(v.Authority().Proofs)), actor: u, verdict: v}); err != nil {
+			return err
+		}
+		if err = s.settleLosses(tx, losses); err != nil {
 			return err
 		}
 		if !actor.ExpiresAt.IsZero() && !s.now().Before(actor.ExpiresAt) {
@@ -267,17 +284,22 @@ func (s *Service) standingAct(ctx context.Context, actor Identity, kind string, 
 		}
 		return s.touch(tx, actor, identity.CredentialWrite{})
 	})
-	return s.records.acts.run(ctx, func(attempt context.Context) (actBinding, prepareAct, error) {
+	return s.records.acts.forTaking(taking).run(ctx, func(attempt context.Context) (actBinding, prepareAct, error) {
 		b := actBinding{dispatch: dispatch, actor: actor.UserID, target: actor.UserID, kind: kind, inputs: inputs}
 		if !actor.IsSuperAdmin {
 			return b, nil, ErrNotDerivable
 		}
-		u, v, err := authorize(attempt)
+		u, r, v, err := authorize(attempt)
 		if err != nil {
 			return b, nil, err
 		}
 		if !u.IsSuperAdmin || v.Restricted() {
 			return b, nil, ErrNotDerivable
+		}
+		if taking != nil {
+			if err := s.admitTaking(attempt, taking, takingVerdict{request: r, authority: v.Authority()}); err != nil {
+				return b, nil, err
+			}
 		}
 		return b, func(context.Context) (func(context.Context) error, error) { return write, nil }, nil
 	})

@@ -39,6 +39,16 @@ type LinkProofNeed struct {
 	LinkID   string          `json:"link_id"`
 	Provider string          `json:"provider"`
 	By       LinkProofBy     `json:"by"`
+	// AsPlatform is set on a provider act made under the platform's
+	// authority, whose proofs age by the platform's policy.
+	AsPlatform bool `json:"as_platform,omitempty"`
+}
+
+// LinkProofAsk names the act a link's proof is asked for. AsPlatform is
+// LinkProofNeed's.
+type LinkProofAsk struct {
+	For        mfa.LinkProofFor
+	AsPlatform bool
 }
 
 // OwedLinkProof is a need and whether the session meets it already: by a
@@ -79,20 +89,33 @@ func linkProofAge(r mfa.Request) time.Duration {
 }
 
 // linkProofAction is the action a link's proof is asked under. It is made of
-// the purpose and the target alone, so what else the act carries never
-// decides whether a proof already given still serves it.
-func linkProofAction(f mfa.LinkProofFor) (mfa.Action, error) {
+// the purpose, the target and the authority alone, so what else the act
+// carries never decides whether a proof already given still serves it.
+func linkProofAction(ask LinkProofAsk) (mfa.Action, error) {
+	f := ask.For
+	a := accountAction("prove-link:"+string(f.Purpose), f.Target)
 	switch f.Purpose {
-	case mfa.ForFirstEnrolment, mfa.ForLinkWrite, mfa.ForUnlink, mfa.ForSignOutEverywhere:
+	case mfa.ForFirstEnrolment:
+		a.Use = mfa.Enroll
+	case mfa.ForLinkWrite, mfa.ForUnlink, mfa.ForSignOutEverywhere:
+	case mfa.ForProviderAct:
+		org, _, deployment, ok := mfa.ProviderKey(f.Target).Parse()
+		if !ok || deployment && ask.AsPlatform {
+			return mfa.Action{}, ErrNotDerivable
+		}
+		a.Scope, a.Category = mfa.PlatformScope(), mfa.Platform
+		if !deployment {
+			a.Scope, a.Category, a.Grant = mfa.ScopeForOrg(org), mfa.SignInConfig, mfa.ManageOrg
+		}
+		if ask.AsPlatform {
+			a.Grant = mfa.RequirePlatform
+		}
+		return a, nil
 	default:
 		return mfa.Action{}, ErrNotDerivable
 	}
-	if f.Target == "" {
+	if ask.AsPlatform {
 		return mfa.Action{}, ErrNotDerivable
-	}
-	a := accountAction("prove-link:"+string(f.Purpose), f.Target)
-	if f.Purpose == mfa.ForFirstEnrolment {
-		a.Use = mfa.Enroll
 	}
 	return a, nil
 }
@@ -126,6 +149,8 @@ func (s *Service) owedLinkProofs(ctx context.Context, r mfa.Request, f mfa.LinkP
 			taken = append(taken, identity.LinkCredentialID(l.Provider, l.ProviderUserID))
 		}
 		owes = func(c mfa.Credential) bool { return slices.Contains(taken, c.ID) }
+	case mfa.ForProviderAct:
+		sources = r.Account.FlaggedThrough(mfa.ProviderKey(f.Target))
 	default:
 		return nil, ErrNotDerivable
 	}
@@ -204,7 +229,8 @@ func (s *Service) linkProofNeeds(ctx context.Context, r mfa.Request, f mfa.LinkP
 		if err != nil {
 			return nil, err
 		}
-		out[i] = OwedLinkProof{LinkProofNeed{Purpose: f.Purpose, Target: f.Target, LinkID: o.link.ID, Provider: o.link.Provider, By: by}, o.by}
+		out[i] = OwedLinkProof{LinkProofNeed{Purpose: f.Purpose, Target: f.Target, LinkID: o.link.ID, Provider: o.link.Provider, By: by,
+			AsPlatform: r.Action.Grant == mfa.RequirePlatform}, o.by}
 	}
 	return out, nil
 }
@@ -295,14 +321,15 @@ func (s *Service) consumeLinkProofs(tx context.Context, r mfa.Request, f mfa.Lin
 
 // linkProofRequest is the session's standing for a link's proof: a session
 // that may only enrol proves the links of its first enrolment alone.
-func (s *Service) linkProofRequest(ctx context.Context, id Identity, f mfa.LinkProofFor) (mfa.Request, error) {
+func (s *Service) linkProofRequest(ctx context.Context, id Identity, ask LinkProofAsk) (mfa.Request, error) {
+	f := ask.For
 	if s.records == nil || id.Credential != CredentialAccessToken || id.SessionLineage == "" || id.ExpiresAt.IsZero() {
 		return mfa.Request{}, ErrNotDerivable
 	}
 	if (f.Purpose == mfa.ForFirstEnrolment || f.Purpose == mfa.ForSignOutEverywhere) && f.Target != id.UserID {
 		return mfa.Request{}, ErrNotDerivable
 	}
-	action, err := linkProofAction(f)
+	action, err := linkProofAction(ask)
 	if err != nil {
 		return mfa.Request{}, err
 	}
@@ -320,10 +347,11 @@ func (s *Service) linkProofRequest(ctx context.Context, id Identity, f mfa.LinkP
 // LinkProofs lists the flagged links whose own proof the act f names owes,
 // and which of them the session meets already. It is advice: the act judges
 // them again.
-func (s *Service) LinkProofs(ctx context.Context, id Identity, f mfa.LinkProofFor) ([]OwedLinkProof, error) {
+func (s *Service) LinkProofs(ctx context.Context, id Identity, ask LinkProofAsk) ([]OwedLinkProof, error) {
+	f := ask.For
 	var out []OwedLinkProof
 	err := s.policyRead(ctx, func(tx context.Context) error {
-		r, err := s.linkProofRequest(tx, id, f)
+		r, err := s.linkProofRequest(tx, id, ask)
 		if err != nil {
 			return err
 		}
@@ -344,14 +372,15 @@ func (s *Service) LinkProofs(ctx context.Context, id Identity, f mfa.LinkProofFo
 // BeginLinkProof starts the ceremony that proves the owed link linkID for
 // the act f names, and answers what its OIDC state retains. A link the act
 // does not owe is refused before any flow is written.
-func (s *Service) BeginLinkProof(ctx context.Context, id Identity, f mfa.LinkProofFor, linkID string) (oidc.LinkAnswer, error) {
+func (s *Service) BeginLinkProof(ctx context.Context, id Identity, ask LinkProofAsk, linkID string) (oidc.LinkAnswer, error) {
 	if s.records == nil {
 		return oidc.LinkAnswer{}, ErrNotDerivable
 	}
+	f := ask.For
 	var out oidc.LinkAnswer
 	err := credentialtx.Retry(ctx, s.records.acts.timeout, func(attempt context.Context) error {
 		return s.records.acts.runner.Run(attempt, func(tx context.Context) error {
-			r, err := s.linkProofRequest(tx, id, f)
+			r, err := s.linkProofRequest(tx, id, ask)
 			if err != nil {
 				return err
 			}

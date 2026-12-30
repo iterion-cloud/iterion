@@ -627,7 +627,11 @@ func (s *Service) authorizeRequest(ctx context.Context, id Identity, a mfa.Actio
 }
 
 func (s *Service) platformAction(ctx context.Context, id Identity, kind, target string) (identity.User, mfa.Verdict, error) {
-	return s.authorizeAction(ctx, id, mfa.Action{Operation: kind, Target: target, Scope: mfa.PlatformScope(), Category: mfa.Platform})
+	return s.authorizeAction(ctx, id, platformActionOf(kind, target))
+}
+
+func platformActionOf(kind, target string) mfa.Action {
+	return mfa.Action{Operation: kind, Target: target, Scope: mfa.PlatformScope(), Category: mfa.Platform}
 }
 
 func accountAction(kind, target string) mfa.Action {

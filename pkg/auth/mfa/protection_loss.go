@@ -75,6 +75,11 @@ type ProtectionLoss struct {
 	Cause ProtectionCause
 }
 
+// Ends reports a loss that ends the protections it takes: untainted proofs
+// authorize it, and no anchor sits on the actor's grant. Any other act keeps
+// what it takes.
+func (l ProtectionLoss) Ends() bool { return l.Authority.Untainted() && len(l.Grant) == 0 && !l.Void }
+
 // ProtectionOutcome is the account an act leaves. Kept reports a protection
 // that outlives what gave it; Ended, one the act ended.
 type ProtectionOutcome struct {
@@ -97,6 +102,19 @@ func (a Account) FlaggedSources() []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// FlaggedThrough are the FlaggedSources that key's flag gives.
+func (a Account) FlaggedThrough(key ProviderKey) []string {
+	return slices.DeleteFunc(a.FlaggedSources(), func(id string) bool { return a.IdPTrust[id].Key != key })
+}
+
+// BareWithout reports an account that would be left with no source of
+// protection, nor one an act kept, were the flag its links links stand on
+// taken away.
+func (a Account) BareWithout(links []string) bool {
+	out, _ := a.without(ProtectionLoss{Taken: links, Cause: ProtectionProviderAct})
+	return !out.Protected()
 }
 
 func (a Account) baseProtected() bool {
@@ -134,7 +152,7 @@ func (a Account) AfterProtectionLoss(l ProtectionLoss, now time.Time) Protection
 	if !protected || !lost && !tookFlag {
 		return ProtectionOutcome{Account: out}
 	}
-	if l.Authority.Untainted() && len(l.Grant) == 0 && !l.Void {
+	if l.Ends() {
 		out.FlagKept = out.FlagKept.released(l.Taken, sources)
 		return ProtectionOutcome{Account: out, Kept: !out.baseProtected() && out.Sticky, Ended: !out.baseProtected() && !out.Sticky}
 	}

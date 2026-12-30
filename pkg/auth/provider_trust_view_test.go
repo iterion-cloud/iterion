@@ -151,10 +151,13 @@ func updateOrgProvider(t *testing.T, pods atomicPods) {
 		w.Helper()
 		row, err := w.rows.Get(w.Context(), "corp")
 		checkRecord(w.T, err)
+		before := row
 		change(&row)
-		return w.a.records.acts.runner.Run(w.Context(), func(tx context.Context) error {
-			return w.a.UpdateOrgProvider(tx, w.rows, "org-of-corp", row)
+		_, err = w.a.GrantMutation(policyRequest(w.T, w.a, w.owner), w.owner, w.edits(before, row), func(tx context.Context) error {
+			_, err := w.a.UpdateOrgProvider(tx, w.rows, "org-of-corp", row)
+			return err
 		})
+		return err
 	}
 	rename := func(r *orgsso.OrgSSOProvider) { r.DisplayName = "Renamed" }
 	for name, change := range map[string]func(*orgsso.OrgSSOProvider){
@@ -181,18 +184,6 @@ func updateOrgProvider(t *testing.T, pods atomicPods) {
 		checkRecord(t, edit(w, func(r *orgsso.OrgSSOProvider) { rename(r); r.SealedSecret = []byte("rotated") }))
 		if rec := w.record(w.slug); rec.Revision != before.Revision {
 			t.Fatalf("a renamed provider wrote %+v over %+v", rec, before)
-		}
-	})
-	t.Run("Standing", func(t *testing.T) {
-		// The flag's own void is another act's to commit and to judge.
-		w := world(t)
-		on := w.on().After
-		checkRecord(t, edit(w, func(r *orgsso.OrgSSOProvider) { r.ClientID = "rotated" }))
-		if rec := w.record(w.slug); rec.Revision != on.Revision || !rec.Stood() {
-			t.Fatalf("wrote %+v over %+v", rec, on)
-		}
-		if v, err := w.b.GetProviderTrust(t.Context(), w.key(w.slug)); err != nil || v.State != ProviderTrustVoidPending {
-			t.Fatalf("reads %+v, %v", v, err)
 		}
 	})
 	t.Run("OneTransaction", func(t *testing.T) {
@@ -232,10 +223,10 @@ func updateOrgProvider(t *testing.T, pods atomicPods) {
 		b := w.a.records.backfill
 		b.configure()
 		w.a.records.backfill.Evidence = noTrustEvidence{b.Evidence}
-		if err := edit(w, rename); err == nil {
-			t.Fatal("an OIDC provider was edited without its trust store")
+		if err := edit(w, func(r *orgsso.OrgSSOProvider) { r.ClientID = "rotated" }); err == nil {
+			t.Fatal("an OIDC provider was re-pointed without its trust store")
 		}
-		if row, err := w.rows.Get(t.Context(), "corp"); err != nil || row.DisplayName != "" {
+		if row, err := w.rows.Get(t.Context(), "corp"); err != nil || row.ClientID != observeClient {
 			t.Fatalf("a refused edit left %+v, %v", row, err)
 		}
 	})
