@@ -233,7 +233,9 @@ func resolveAssistantCard(ctx context.Context, out assistantResolvedReference, i
 	}
 	run, err := loadAssistantRun(ctx, issue.LastRunID, runStore)
 	if err != nil {
-		if errors.Is(err, store.ErrRunNotFound) || errors.Is(err, store.ErrRunDeleted) {
+		if store.RunAbsent(err) || errors.Is(err, store.ErrRunDataIdentityChanged) {
+			// The card stands without its last run: gone, or replaced by
+			// another born under its ID while it was being read.
 			return out, nil
 		}
 		return out, err
@@ -272,8 +274,10 @@ func resolveAssistantRun(ctx context.Context, out assistantResolvedReference, id
 		case errors.As(err, &lost):
 			out.Reason = referenceRunOriginLost
 			return out, nil
-		case errors.Is(err, store.ErrRunDeleted):
-			// A deleted run the sender expected by birth is lost to it.
+		case errors.Is(err, store.ErrRunDeleted), errors.Is(err, store.ErrRunDataIdentityChanged):
+			// The run is deleted, or another was born under its ID while it
+			// was being read: a run the sender expected by birth is lost to
+			// it, and the request's other references still resolve.
 			out.Reason = "not_found"
 			if birth != "" && !runBirthCheckOff() {
 				out.Reason = referenceRunOriginLost
@@ -300,8 +304,12 @@ func loadAssistantRun(ctx context.Context, id string, runStore store.RunStore) (
 // loadAssistantRunExpecting is loadAssistantRun comparing birth, the raw
 // expectation a reference carried (checkCarriedBirth; "" is unchecked),
 // right after the run's load.
+//
+// The run is read through the read door (store.ObserveRunFrom), without its
+// write lock: this writes nothing to it. Its events are scanned under the
+// context the door bound to it.
 func loadAssistantRunExpecting(ctx context.Context, id, birth string, runStore store.RunStore) (*assistantResolvedRun, error) {
-	run, err := runStore.LoadRun(ctx, id)
+	ctx, run, err := store.ObserveRunFrom(ctx, runStore, id, store.LockFreeObservation())
 	if err != nil {
 		return nil, err
 	}

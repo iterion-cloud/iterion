@@ -175,11 +175,15 @@ its last delivery, never terminated.
 parsers, notifiers, supervisors, worktree pool, org purge, `migrate`,
 `scan-shards`; runview's `LoadRunCtx`, snapshot, control, merge, async
 answers, launch sources, ids, export; pkg/server's forge gate, outcome router
-and spine, webhook stop, hand-off, launch-gate replaced runs. The outcome
+and spine, webhook stop, hand-off, launch-gate replaced runs, assistant
+context, missions and watches, pipeline admission, DLQ replay, retry sweeper,
+delegation, schedule gate, host-MCP grant, watch fan-out. The outcome
 builder and completion webhook stay unbound
 (`TestExpectedMutationExecutionStaysUnbound`). A reader handed its context
 calls `store.ObserveRunFrom` (drops another run's binding, checks this run's),
 one building its own `store.ObserveRun`; its next accesses use the returned
-context. Protocol-1 proofs: `readers_door_exact_test.go`
-(`pkg/cli`), `run_readers_observe_exact_test.go`,
+context. A legacy run whose deletion began (`.deleted` beside its record)
+reads `store.ErrRunDeleted`, which these pkg/server readers answer as absent,
+moved, or an error naming it (`readers_door_server_legacy_test.go`). Protocol-1 proofs:
+`readers_door_exact_test.go` (`pkg/cli`), `run_readers_observe_exact_test.go`,
 `readers_door_server_exact_test.go`.

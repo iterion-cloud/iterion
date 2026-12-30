@@ -2158,7 +2158,12 @@ func (c *assistantWatchCoordinator) reconcileArmedWatches(ctx context.Context) {
 					continue
 				}
 				seen[[2]string{watcher.TenantID, targetID}] = struct{}{}
-				target, err := rs.LoadRun(rctx, targetID)
+				// Read through the read door (store.ObserveRunFrom), without
+				// its write lock: the sweep writes nothing to the target.
+				// Each target is read from the watcher's own context, never
+				// one bound to the previous target, and what follows (watch
+				// rows, reads of other runs) keeps that context.
+				_, target, err := store.ObserveRunFrom(rctx, rs, targetID, store.LockFreeObservation())
 				if err != nil || target == nil || target.TenantID != watcher.TenantID || !target.Status.IsTerminal() {
 					continue
 				}

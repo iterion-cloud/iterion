@@ -6,21 +6,24 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/iterion-cloud/iterion/internal/gittest"
 	"github.com/iterion-cloud/iterion/pkg/bundle"
 	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
 	"github.com/iterion-cloud/iterion/pkg/forge"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 	"github.com/iterion-cloud/iterion/pkg/webhooks"
@@ -30,8 +33,10 @@ import (
 // (store.ObserveRunFrom, or store.ObserveRun from a context without the
 // caller's binding): the merge-gate reconcile, the auto-fix lane, the relaunch
 // escalation's two reads, the grant expiry, the outcome router and spine, the
-// closed-PR stop, the hand-off walk and the launch gate's replaced-run credit.
-// Each is asked about a run born Exact × Incarnation, which a bare LoadRun
+// closed-PR stop, the hand-off walk and the launch gate's replaced-run credit;
+// then the assistant's context, missions and watches, the pipelines' admission,
+// the DLQ replay, the retry sweeper, the delegated launch, the schedules'
+// overlap gate, the host-MCP grant and the watch fan-out. Each is asked about a run born Exact × Incarnation, which a bare LoadRun
 // refuses with ErrRunDataBindingRequired: put back on a bare read, the reader
 // fails here. The tests hold the process-wide exact-births grant
 // (storetest.GrantExactBirths): none calls t.Parallel.
@@ -387,37 +392,6 @@ func TestOutcomeRouterMergesAFinishedExactRun(t *testing.T) {
 	}
 }
 
-// deletionAfterClaimStore begins the deletion of the run it claims a routing
-// decision for, right after the claim: the run's deletion marker sits beside
-// its record, as an interrupted DeleteRun leaves it.
-type deletionAfterClaimStore struct {
-	*store.FilesystemRunStore
-	root string
-}
-
-func (d deletionAfterClaimStore) ClaimRouteDecision(ctx context.Context, rd store.RouteDecision, staleBefore time.Time) (bool, *store.RouteDecision, error) {
-	claimed, existing, err := d.FilesystemRunStore.ClaimRouteDecision(ctx, rd, staleBefore)
-	if err == nil && claimed {
-		if werr := os.WriteFile(filepath.Join(d.root, "runs", rd.RunID, store.FSRunDeletionMarker), []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"), 0o644); werr != nil {
-			return false, nil, werr
-		}
-	}
-	return claimed, existing, err
-}
-
-// mergeAttemptStore counts the run observations of the merge service's store:
-// the merge (runview.PerformMergeCtx) observes its run before anything else,
-// so zero is a merge never attempted.
-type mergeAttemptStore struct {
-	*store.FilesystemRunStore
-	observed atomic.Int32
-}
-
-func (m *mergeAttemptStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
-	m.observed.Add(1)
-	return m.FilesystemRunStore.ObserveRunDataHeader(ctx, id)
-}
-
 // TestOutcomeRouterReadsADeletionBegunUnderTheClaimAsMoved: the re-read under
 // the claim goes through the door, which answers a run whose deletion began
 // since the decision with ErrRunDeleted (where a load still reads it): the run
@@ -688,5 +662,229 @@ func TestWebhookRunLiveJudgesALiveExactRunLive(t *testing.T) {
 
 	if !s.webhookRunLive(ctx, "run-live") {
 		t.Fatal("webhookRunLive of a running Exact run = false, want true: a re-request would relaunch a live review")
+	}
+}
+
+// TestAssistantContextReadsAnExactRun: the context an assistant is handed for
+// an Exact run names its failure and the node its events say failed, read under
+// the binding the door returns, whatever run the caller's context is bound to.
+func TestAssistantContextReadsAnExactRun(t *testing.T) {
+	ctx := context.Background()
+	rs := newExactFSStore(t)
+	other, _ := exactRunAs(t, ctx, rs, store.Run{ID: "run-assistant", WorkflowName: "chatbot"}, nil)
+	bound, _ := exactRunAs(t, ctx, rs, store.Run{ID: "run-target", WorkflowName: "wf"}, func(r *store.Run) { r.Status, r.Error = store.RunStatusFailed, "boom" })
+	if _, err := rs.AppendEvent(bound, "run-target", store.Event{Type: store.EventRunFailed, NodeID: "build", Data: map[string]any{"code": "EXIT"}}); err != nil {
+		t.Fatal(err)
+	}
+	for name, from := range map[string]context.Context{"unbound": ctx, "bound to another run": other} {
+		got, err := loadAssistantRun(from, "run-target", rs)
+		if err != nil || got.Error != "boom" || got.FailingNode != "build" || got.ErrorCode != "EXIT" {
+			t.Fatalf("%s: the assistant's context of a failed Exact run = %+v, %v; want boom at build (EXIT)", name, got, err)
+		}
+	}
+}
+
+// TestMissionRewindResolvesTheSourceOfAnExactRun: a mission's rewind reads its
+// Exact target: a baked bot's run resolves no stored source, and no error.
+func TestMissionRewindResolvesTheSourceOfAnExactRun(t *testing.T) {
+	rs := newExactFSStore(t)
+	exactRunAs(t, context.Background(), rs, store.Run{ID: "run-target", WorkflowName: "wf"}, armedRetry)
+	c := &assistantMissionCoordinator{server: &Server{}, runs: newTestRunviewService(t, "", runview.WithStore(rs))}
+
+	_, _, _, release, err := c.rewindCurrentSourceAt(context.Background(), "run-target", 0, "")
+	defer release()
+	if err != nil {
+		t.Fatalf("the source of a rewind of an Exact run: %v", err)
+	}
+}
+
+// TestReconcileArmedWatchesArmsOnAnExactTarget: the sweep arms the watch a
+// dropped outcome event left out on each Exact target of a card
+// (TestReconcileArmedWatches_RecoversADroppedOutcomeEvent).
+func TestReconcileArmedWatchesArmsOnAnExactTarget(t *testing.T) {
+	ctx := context.Background()
+	f := newArmFixture(t, true)
+	const issueID = "native:card"
+	assistant := f.assistant(t, "run-assistant", issueID)
+	exactLedger(t, f.rs)
+	targets := []string{"run-target-1", "run-target-2"}
+	for _, id := range targets {
+		exactRunAs(t, ctx, f.rs, store.Run{ID: id, WorkflowName: "worker", Source: &store.RunSource{Kind: store.RunSourceKindDispatcher, IssueID: issueID}},
+			func(r *store.Run) {
+				r.Status, r.CreatedAt = store.RunStatusFailed, assistant.CreatedAt.Add(time.Minute)
+			})
+	}
+
+	f.coord.reconcileArmedWatches(ctx)
+
+	for _, id := range targets {
+		watches, err := f.ws.ListActiveByTarget(ctx, "", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(watches) != 1 {
+			t.Fatalf("the sweep armed %d watch(es) on Exact target %s, want 1", len(watches), id)
+		}
+	}
+}
+
+// TestPipelineAdmissionReadsAnExactLastRun: a ready ticket whose last run is a
+// failed Exact one is launchable, and a ticket in progress whose Exact run
+// finished is filed as done.
+func TestPipelineAdmissionReadsAnExactLastRun(t *testing.T) {
+	ctx := context.Background()
+	rs := newExactFSStore(t)
+	exactRunAs(t, ctx, rs, store.Run{ID: "run-failed", WorkflowName: "wf"}, func(r *store.Run) { r.Status = store.RunStatusFailed })
+	exactRunAs(t, ctx, rs, store.Run{ID: "run-finished", WorkflowName: "wf"}, func(r *store.Run) { r.Status = store.RunStatusFinished })
+
+	if !pipelineTicketLaunchable(ctx, rs, &native.Issue{ID: "card", State: native.StateReady, Bot: "feature-dev", LastRunID: "run-failed"}) {
+		t.Fatal("a ticket whose last run is a failed Exact one is refused, want it launchable")
+	}
+	board, err := native.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = board.Close() })
+	iss, err := board.Create(native.Issue{Title: "card", State: native.StateInProgress, Bot: "feature-dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := board.SetLastRun(iss.ID, "run-finished", ""); err != nil {
+		t.Fatal(err)
+	}
+	issues, err := board.List(native.ListFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newSweepTestServer().reconcileFinishedTickets(ctx, board, rs, issues)
+	if got, err := board.Get(iss.ID); err != nil || got.State != native.StateDone {
+		t.Fatalf("a ticket whose Exact run finished = %+v, %v; want it filed as done", got, err)
+	}
+}
+
+// TestDLQReplayReadsAnExactRunAtBothReads: the replay of a queued Exact run is
+// admitted on the handler's read and on the dispatch's recheck, made in the
+// credential transaction, and the message is republished once.
+func TestDLQReplayReadsAnExactRunAtBothReads(t *testing.T) {
+	a, _, id, _ := platformReplicas(t)
+	rs := newExactFSStore(t)
+	exactRunAs(t, context.Background(), rs, store.Run{ID: "run-parked", WorkflowName: "wf"}, func(r *store.Run) { r.Status = store.RunStatusQueued })
+	q := &parkedQueue{fakeDLQQueue: newFakeDLQQueue()}
+	a.cfg.Store, a.queue = rs, q
+	q.park(7, "run-parked", "failure")
+
+	r := httptest.NewRequestWithContext(dispatchContext(t, id), http.MethodPost, "/api/admin/dlq/7", nil)
+	r.SetPathValue("seq", "7")
+	rec := httptest.NewRecorder()
+	a.handleDLQReplay(rec, r)
+	if rec.Code != http.StatusOK || len(q.republished) != 1 {
+		t.Fatalf("the replay of a queued Exact run = %d %s, republished %v; want 200, republished once", rec.Code, rec.Body, q.republished)
+	}
+}
+
+// TestRetrySweeperReadsAnExactRunItIsNotBoundTo: the stand-down of a probe puts
+// the announced instant back on an Exact run, under the binding its read
+// returned, and the attempt budget is the one the Exact run was launched with.
+func TestRetrySweeperReadsAnExactRunItIsNotBoundTo(t *testing.T) {
+	ctx := context.Background()
+	rs := newExactFSStore(t)
+	now := time.Now().UTC()
+	exactRunAs(t, ctx, rs, store.Run{ID: "run-probed", WorkflowName: "wf", RetryPolicy: &store.RunRetryPolicy{MaxAttempts: 9}}, func(r *store.Run) {
+		r.Status = store.RunStatusFailedResumable
+		r.RetryState = probedRun("run-probed", now, now.Add(4*24*time.Hour)).RetryState
+	})
+	fence := &incarnationFence{RunStore: rs, runID: "run-probed"}
+	s := newRetrySweeperServer(t, fence, nil)
+
+	if !s.standDownProbedRetry(ctx, fence, "team-1", "run-probed", "admission deferred") || len(fence.writes) != 1 || fence.writes[0] != "RearmProbedRunRetry" {
+		t.Fatalf("the stand-down of a probed Exact run wrote %v, want its announced instant restored", fence.writes)
+	}
+	if n := s.retryMaxAttempts(ctx, "run-probed"); n != 9 {
+		t.Fatalf("the attempt budget of an Exact run = %d, want the 9 it was launched with", n)
+	}
+}
+
+// TestDelegationCountsAnExactWorker: a delegated launch counts the Exact
+// workers of its failure episode: an ended one takes attempt 1, a live one
+// refuses another.
+func TestDelegationCountsAnExactWorker(t *testing.T) {
+	ctx := context.Background()
+	rs := newExactFSStore(t)
+	s := &Server{runs: newTestRunviewService(t, "", runview.WithStore(rs))}
+	exactRunAs(t, ctx, rs, store.Run{ID: "run-source", WorkflowName: "wf"}, func(r *store.Run) {
+		r.Status, r.Error = store.RunStatusFailed, "boom"
+		r.BotOrigin = &store.BotOrigin{Kind: "git", RepoURL: "https://forge.example/acme/widgets", Commit: "abc123", ConnectionID: "c1"}
+	})
+	_, _, _, first, err := s.prepareRunDelegation(ctx, "run-source", "", "repair", nil)
+	if err != nil || first.Attempt != 1 {
+		t.Fatalf("fixture: the first delegation = %+v, %v; want attempt 1", first, err)
+	}
+	exactRunAs(t, ctx, rs, store.Run{ID: "run-worker-1", WorkflowName: "worker", Delegation: first}, func(r *store.Run) { r.Status = store.RunStatusFailed })
+	_, _, _, second, err := s.prepareRunDelegation(ctx, "run-source", "", "repair", nil)
+	if err != nil || second.Attempt != 2 {
+		t.Fatalf("the delegation after an ended Exact worker = %+v, %v; want attempt 2", second, err)
+	}
+	exactRunAs(t, ctx, rs, store.Run{ID: "run-worker-2", WorkflowName: "worker", Delegation: second}, func(r *store.Run) { r.Status = store.RunStatusRunning })
+	if _, _, _, third, err := s.prepareRunDelegation(ctx, "run-source", "", "repair", nil); err == nil || !strings.Contains(err.Error(), "run-worker-2") {
+		t.Fatalf("the delegation beside a live Exact worker = %+v, %v; want it refused naming run-worker-2", third, err)
+	}
+}
+
+// TestScheduleGateCountsALiveExactRun: the overlap gate counts a live Exact run
+// of the schedule, through the lister the cloud gate hands it.
+func TestScheduleGateCountsALiveExactRun(t *testing.T) {
+	ctx := context.Background()
+	rs := newExactFSStore(t)
+	exactRunAs(t, store.WithTenant(ctx, "t1"), rs, store.Run{
+		ID: "run-sched", WorkflowName: "wf", TenantID: "t1", Source: &store.RunSource{Kind: store.RunSourceKindSchedule, ScheduleID: "sched-1"},
+	}, func(r *store.Run) { r.Status = store.RunStatusRunning })
+
+	live := schedgate.LiveRunsForSchedule(ctx, tenantRunLister{s: rs, tenantID: "t1", actor: "a"}, "sched-1", iterlog.Nop())
+	if len(live) != 1 || live[0] != "run-sched" {
+		t.Fatalf("the live runs of a schedule whose Exact run is running = %v, want run-sched: a second one would overlap it", live)
+	}
+}
+
+// TestBoardMCPGrantIsMintedFromAnExactRun: a node of an Exact run is granted
+// its tenant, its trust and its workspace, in cloud mode and in local mode.
+func TestBoardMCPGrantIsMintedFromAnExactRun(t *testing.T) {
+	rs := newExactFSStore(t)
+	exactRunAs(t, store.WithTenant(context.Background(), "t1"), rs, store.Run{ID: "run-node", WorkflowName: "wf", TenantID: "t1", Trust: store.RunTrustDefault},
+		func(r *store.Run) { r.Status, r.WorkDir = store.RunStatusRunning, "/work/issue-1" })
+	for _, mode := range []string{"cloud", ""} {
+		s := &Server{cfg: Config{Mode: mode}, boardMCPTokens: NewBoardMCPTokenRegistry(), logger: iterlog.Nop()}
+		g, ok := s.boardMCPTokens.Lookup(mintBoardMCPToken(t, s, rs, "run-node"))
+		if !ok || g.TenantID != "t1" || !g.TrustStated || g.WorkDir != "/work/issue-1" {
+			t.Fatalf("mode %q: the grant of a node of an Exact run = %+v (%v), want its tenant, trust and workspace", mode, g, ok)
+		}
+	}
+}
+
+// TestWatchFanOutReachesEveryExactWatcher: each Exact run watching an issue is
+// notified of its transition: the second is not read under the first's binding.
+func TestWatchFanOutReachesEveryExactWatcher(t *testing.T) {
+	ctx := context.Background()
+	rs := newExactFSStore(t)
+	const issue = "native:card-1"
+	bounds := map[string]context.Context{}
+	for _, id := range []string{"run-watcher-1", "run-watcher-2"} {
+		bounds[id], _ = exactRunAs(t, ctx, rs, store.Run{ID: id, WorkflowName: "wf"}, func(r *store.Run) {
+			r.Status, r.WatchedIssueIDs = store.RunStatusRunning, []string{issue}
+		})
+	}
+	ns, err := native.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ns.Close() })
+	wc := &watchCoordinator{runs: newTestRunviewService(t, "", runview.WithStore(rs)), native: ns, logger: iterlog.Nop()}
+
+	wc.fanOut(native.Event{Type: native.EvtIssueState, IssueID: issue, Payload: map[string]any{"from": "todo", "to": "doing"}})
+
+	for id, bound := range bounds {
+		msgs, err := rs.ListQueuedMessages(bound, id)
+		if err != nil || len(msgs) != 1 || !strings.Contains(msgs[0].Text, issue) {
+			t.Fatalf("Exact watcher %s got %+v, %v; want one notification naming %s", id, msgs, err, issue)
+		}
 	}
 }

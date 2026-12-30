@@ -48,6 +48,14 @@ const (
 	probeSequenceProbeBudget = 3
 )
 
+// probeRowStore serves the read door (store.ObserveRun) over the modelled row:
+// the header observed is the one of the document the row belongs to.
+type probeRowStore struct{ *retryprobetest.Store }
+
+func (s probeRowStore) ObserveRunDataHeader(_ context.Context, id string) (store.RunDataHeader, error) {
+	return heldRunHeader(id, s.Doc())
+}
+
 // modelRetryLister is the scan over the modelled row: the same two filters
 // the Mongo store applies, so a row the real scan would not list is not
 // handed to the pass here either.
@@ -224,7 +232,7 @@ func newProbeSequenceWorld(t *testing.T, notice *Server, comments *stubCommenter
 		},
 	}
 	st := retryprobetest.New(run)
-	s, counter := newProbeSequenceServer(t, st)
+	s, counter := newProbeSequenceServer(t, probeRowStore{st})
 	comments.bodies = nil
 	return &probeSequenceWorld{
 		st: st, s: s, lister: &modelRetryLister{st: st}, resumer: &fakeResumer{},

@@ -155,6 +155,10 @@ func (f *credFleet) ListRunsForCredentialProbe(_ context.Context, since time.Tim
 	return out, nil
 }
 
+func (f *credFleet) ObserveRunDataHeader(_ context.Context, id string) (store.RunDataHeader, error) {
+	return heldRunHeader(id, f.twin(id).Doc())
+}
+
 func (f *credFleet) LoadRun(ctx context.Context, id string) (*store.Run, error) {
 	return f.twin(id).LoadRun(ctx, id)
 }

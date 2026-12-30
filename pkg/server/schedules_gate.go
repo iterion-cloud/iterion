@@ -82,8 +82,12 @@ func (t tenantRunLister) ListRunsBySchedule(ctx context.Context, scheduleID stri
 	return t.s.ListRunsBySchedule(store.WithIdentity(ctx, t.tenantID, t.actor), scheduleID)
 }
 
+// LoadRun reads the run through the read door (store.ObserveRunFrom), without
+// its write lock: the overlap gate judges the run and writes nothing to it.
+// The name is schedgate.ScheduleRunLister's.
 func (t tenantRunLister) LoadRun(ctx context.Context, runID string) (*store.Run, error) {
-	return t.s.LoadRun(store.WithIdentity(ctx, t.tenantID, t.actor), runID)
+	_, run, err := store.ObserveRunFrom(store.WithIdentity(ctx, t.tenantID, t.actor), t.s, runID, store.LockFreeObservation())
+	return run, err
 }
 
 // cloudScheduleAudit lands every tick decision on the tenant audit

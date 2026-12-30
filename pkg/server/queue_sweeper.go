@@ -584,7 +584,12 @@ func (s *Server) handleDLQReplay(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, "dlq replay: %v", err)
 		return
 	}
-	run, err := s.cfg.Store.LoadRun(store.WithoutTenantFilter(r.Context()), view.RunID)
+	// The run is read through the read door (store.ObserveRunFrom), without
+	// its write lock: a replay publishes a message and writes nothing to it.
+	// It is read team-blind (store.TeamBlind): the queue holds every team's
+	// messages, and the active team of the super-admin's session would make
+	// another team's live run read as missing.
+	_, run, err := store.ObserveRunFrom(store.TeamBlind(r.Context()), s.cfg.Store, view.RunID, store.LockFreeObservation())
 	switch {
 	case store.RunAbsent(err):
 		// Never existed, or deleted and tombstoned: nothing is alive behind
@@ -610,7 +615,10 @@ func (s *Server) handleDLQReplay(w http.ResponseWriter, r *http.Request) {
 		op := auth.DLQDispatch(pool, seq, true, view.ParkedAt)
 		work := auth.DispatchWork{
 			Check: func(tx context.Context) error {
-				current, e := s.cfg.Store.LoadRun(store.WithoutTenantFilter(tx), view.RunID)
+				// The door's header observation and its load both run under
+				// tx, so they read the transaction's view of the run,
+				// team-blind like the read above.
+				_, current, e := store.ObserveRunFrom(store.TeamBlind(tx), s.cfg.Store, view.RunID, store.LockFreeObservation())
 				if e != nil || !queue.Admit(&msg, current).Proceeds() {
 					return errPlatformCAS
 				}

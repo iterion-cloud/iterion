@@ -399,7 +399,10 @@ func (c *assistantMissionCoordinator) attempt(ctx context.Context, id string) {
 // certified, never whatever is current by the time the second pass runs.
 func (c *assistantMissionCoordinator) rewindCurrentSourceAt(ctx context.Context, runID string, pinnedVersion int, pinnedRowID string) (string, int, string, func(), error) {
 	release := func() {}
-	target, err := c.runs.RunStore().LoadRun(ctx, runID)
+	// The run is read through the read door (store.ObserveRunFrom), without
+	// its write lock: resolving a source writes nothing to the run, and the
+	// bot's rows are read under the caller's context.
+	_, target, err := store.ObserveRunFrom(ctx, c.runs.RunStore(), runID, store.LockFreeObservation())
 	if err != nil {
 		return "", 0, "", release, fmt.Errorf("load the run to rewind: %w", err)
 	}
