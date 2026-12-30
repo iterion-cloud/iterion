@@ -31,7 +31,8 @@ var landRequired = []string{"brand", "fmt-check", "golangci", "helm-lint", "test
 //     isCrossRepository, isDraft, state, OPEN unless set) with the head branch's tip
 //     on origin as headRefOid, and MERGED once main holds that tip, as
 //     GitHub marks a pull request whose commits reached its base by a push
-//     (LAND_FAKE_UNMARKED=1 leaves it OPEN; LAND_FAKE_VIEW_FAIL=1 fails the
+//     (LAND_FAKE_UNMARKED=1 leaves it OPEN, $LAND_GH/late as many reads
+//     as it counts; LAND_FAKE_VIEW_FAIL=1 fails the
 //     reads that follow a push of main, $LAND_GH/pushed-main);
 //   - `pr edit --body-file F` keeps F as body.md (LAND_FAKE_EDIT_FAIL=1
 //     fails it);
@@ -47,9 +48,12 @@ var landRequired = []string{"brand", "fmt-check", "golangci", "helm-lint", "test
 //     answers no run, as for a push GitHub skipped), any other success —
 //     the newest push run of main, at $LAND_FAKE_NEWEST, else main's tip,
 //     the pull request's own runs at a sha (pr-runs.json, until cancelled)
-//     and their cancellation, and a commit's verification
-//     (LAND_FAKE_UNVERIFIED=1 reads false);
-//   - `--jq` filters the answer as gh does (jq -r).
+//     and their cancellation, the pull request's account (user in pr.json,
+//     a bot unless set), how a commit compares with main, and a commit's
+//     verification (LAND_FAKE_UNVERIFIED=1 reads false) and account, the
+//     login of the noreply address it was written from, none for another;
+//   - `--jq` filters the answer as gh does (jq -r); an HTTP error prints its
+//     body on stdout all the same, as gh does.
 //
 // Anything else fails with 64.
 const standInLandGH = `#!/usr/bin/env bash
@@ -81,6 +85,9 @@ case "$1 $2" in
   [ -z "${LAND_FAKE_VIEW_FAIL:-}" ] || [ ! -e "$d/pushed-main" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
   [ -n "${LAND_FAKE_UNMARKED:-}" ] || [ -z "$(squash)" ] || state=MERGED
   tip="$(git -C "$origin" rev-parse "refs/heads/$(head_branch)")"
+  if [ "$state" = MERGED ] && [ "$(cat "$d/late" 2>/dev/null || echo 0)" -gt 0 ]; then
+    echo $(($(cat "$d/late") - 1)) >"$d/late"; state=OPEN
+  fi
   jq --arg state "$state" --arg tip "$tip" '{isDraft: false} + . + {state: $state, headRefOid: $tip}' "$d/pr.json" | emit
   ;;
 "pr edit")
@@ -100,10 +107,20 @@ case "$1 $2" in
     f="$d/checks.$sha.json"; [ -e "$f" ] || f="$d/checks.json"
     jq '{check_runs: [to_entries[] | .value + {id: (.value.id // (.key + 1))}]}' "$f" | emit
     ;;
+  */pulls\?*) f="$d/pulls.json"; if [ -e "$f" ]; then emit <"$f"; else jq '[{number: .number}]' "$d/pr.json" | emit; fi ;;
+  */pulls/*) jq '{user: (.user // {login: "bot[bot]", id: 1})}' "$d/pr.json" | emit ;;
+  */compare/*)
+    c="${2##*/compare/}"; c="${c%...main}"
+    git -C "$origin" cat-file -e "$c^{commit}" 2>/dev/null || { echo '{"message":"Not Found","status":"404"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    m="$(git -C "$origin" rev-parse refs/heads/main)"
+    if [ "$c" = "$m" ]; then s=identical; elif git -C "$origin" merge-base --is-ancestor "$c" "$m"; then s=ahead; elif git -C "$origin" merge-base --is-ancestor "$m" "$c"; then s=behind; else s=diverged; fi
+    jq -n --arg s "$s" '{status: $s}' | emit
+    ;;
   */commits/*)
+    login="$(git -C "$origin" log -1 --format=%ae "${2##*/}" 2>/dev/null | sed -n 's/^[0-9]*+\(.*\)@users\.noreply\..*$/\1/p')"
     v=true; [ -z "${LAND_FAKE_UNVERIFIED:-}" ] || v=false
     git -C "$origin" cat-file -e "${2##*/}^{commit}" 2>/dev/null || { echo "HTTP 422: No commit found" >&2; exit 1; }
-    jq -n --argjson v "$v" '{commit: {verification: {verified: $v}}}' | emit
+    jq -n --argjson v "$v" --arg l "$login" '{author: (if $l == "" then null else {login: $l} end), commit: {verification: {verified: $v}}}' | emit
     ;;
   */actions/workflows/release.yml/runs*|*/actions/workflows/desktop-release.yml/runs*)
     [ -z "${LAND_FAKE_RELEASE_ERROR:-}" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
@@ -117,10 +134,16 @@ case "$1 $2" in
     ;;
   *'/actions/runs?head_sha='*'&event=pull_request'*)
     sha="${2#*head_sha=}"; sha="${sha%%&*}"
+    [ -z "${LAND_FAKE_PR_RUNS_FAIL:-}" ] || { echo '{"message":"Server Error 41 42","status":"502"}'; echo "gh: Server Error (HTTP 502)" >&2; exit 1; }
     if [ -e "$d/pr-runs.json" ] && [ "$sha" = "$(squash)" ]; then emit <"$d/pr-runs.json"; else echo '{"workflow_runs": []}' | emit; fi
     ;;
   *'/actions/runs?head_sha='*)
     sha="${2#*head_sha=}"; sha="${sha%%&*}"
+    # The head branch's own push run at the squash, for a query that does not
+    # say which branch.
+    if [ -n "${LAND_FAKE_BRANCH_RUN:-}" ] && [[ $2 != *branch=main* ]]; then
+      jq -n --arg sha "$sha" --arg c "$LAND_FAKE_BRANCH_RUN" '{workflow_runs: [{id: 99, path: ".github/workflows/tests.yml", head_sha: $sha, status: "completed", conclusion: $c, html_url: "https://example.invalid/runs/branch"}]}' | emit; exit 0
+    fi
     c=success; if [ "$sha" = "$(squash)" ]; then c="${LAND_FAKE_MAINRUN:-success}"; fi
     if [ "$c" = none ]; then echo '{"workflow_runs": []}' | emit; exit 0; fi
     jq -n --arg sha "$sha" --arg c "$c" \
@@ -274,6 +297,7 @@ type landWorld struct {
 	t                     *testing.T
 	origin, work, gh, bin string
 	gnupg, key            string // the operator's keyring and signing key
+	author                string // the squash's, landAuthor unless a test sets it
 	head                  string
 	env                   []string
 }
@@ -286,7 +310,7 @@ const landLines = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n"
 func newLandWorld(t *testing.T) *landWorld {
 	t.Helper()
 	dir := t.TempDir()
-	w := &landWorld{t: t, origin: filepath.Join(dir, "origin.git"), work: filepath.Join(dir, "work"), gh: filepath.Join(dir, "gh"), bin: filepath.Join(dir, "bin")}
+	w := &landWorld{t: t, author: landAuthor, origin: filepath.Join(dir, "origin.git"), work: filepath.Join(dir, "work"), gh: filepath.Join(dir, "gh"), bin: filepath.Join(dir, "bin")}
 	script := mustRead(t, scriptUnderTest(t, landScript))
 	seed := filepath.Join(dir, "seed")
 	mustMkdir(t, seed)
@@ -339,7 +363,7 @@ func newLandWorld(t *testing.T) *landWorld {
 		"HOME="+t.TempDir(), "TMPDIR="+t.TempDir(), "XDG_RUNTIME_DIR="+t.TempDir(),
 		// The host's own values of the knobs never reach a test.
 		"LAND_EXTRA_CHECKS=", "LAND_FAKE_MAINRUN=", "LAND_FAKE_PUSH=", "LAND_FAKE_UNMARKED=", "LAND_FAKE_UNVERIFIED=",
-		"LAND_FAKE_NEWEST=", "LAND_FAKE_RELEASE_ERROR=", "LAND_FAKE_EDIT_FAIL=", "LAND_FAKE_VIEW_FAIL=", "LAND_FAKE_TITLE_FAIL=")
+		"LAND_FAKE_NEWEST=", "LAND_FAKE_RELEASE_ERROR=", "LAND_FAKE_EDIT_FAIL=", "LAND_FAKE_VIEW_FAIL=", "LAND_FAKE_TITLE_FAIL=", "LAND_FAKE_PR_RUNS_FAIL=", "LAND_FAKE_BRANCH_RUN=")
 	return w
 }
 
@@ -406,8 +430,10 @@ func (w *landWorld) wrapGit(body string) {
 		[]byte("#!/usr/bin/env bash\nset -u\nd=\"$LAND_GH\"\nargs=\"$*\"\nreal() { '"+inner+"' \"$@\"; }\n"+body+"\nexec '"+inner+"' \"$@\"\n"))
 }
 
-// atLanding is wrapGit's pattern of the push that lands.
-const atLanding = `[[ $args == *"push -q"*":refs/heads/main"* ]]`
+// atLanding is wrapGit's pattern of the push that lands. A case that bends
+// that push reads back a file its wrapper wrote (landed): a pattern that no
+// longer matches would leave the case testing nothing.
+const atLanding = `[[ $args == *"push "*":refs/heads/main"* ]]`
 
 // pushOnce is wrapGH's body that, at the first call matching the bash
 // pattern when, pushes a commit changing file to body on origin's branch
@@ -499,7 +525,7 @@ func (w *landWorld) merged(out string, code int, head, main string) {
 	if got, want := w.originRef(sq+"^{tree}"), w.mergeTree(main, head); got != want {
 		w.t.Errorf("the squash's tree is %s, want the merge-tree %s", got, want)
 	}
-	if got, want := gittest.Run(w.t, w.origin, "log", "-1", "--format=%an <%ae>|%cn <%ce>", sq), landAuthor+"|iterion test <test@iterion.invalid>"; got != want {
+	if got, want := gittest.Run(w.t, w.origin, "log", "-1", "--format=%an <%ae>|%cn <%ce>", sq), w.author+"|iterion test <test@iterion.invalid>"; got != want {
 		w.t.Errorf("the squash is by %s, want %s", got, want)
 	}
 	if raw, _, _ := strings.Cut(gittest.Run(w.t, w.origin, "cat-file", "commit", sq), "\n\n"); strings.Contains(raw, "\nencoding ") {
@@ -510,8 +536,8 @@ func (w *landWorld) merged(out string, code int, head, main string) {
 	if raw, err := verify.CombinedOutput(); err != nil || !strings.Contains(string(raw), "VALIDSIG "+w.key) {
 		w.t.Errorf("the squash is not signed by the operator's key: %v\n%s", err, raw)
 	}
-	branch := gittest.Run(w.t, w.work, "symbolic-ref", "--short", "HEAD")
-	if got := w.originRef("refs/heads/" + branch); got != sq {
+	branch := gittest.Run(w.t, w.work, "symbolic-ref", "HEAD")
+	if got := w.originRef(branch); got != sq {
 		w.t.Errorf("the head branch is at %s, not at the squash: GitHub would not mark the pull request merged", got)
 	}
 	if log := string(mustRead(w.t, filepath.Join(w.gh, "gh.log"))); strings.Contains(log, "pr merge") {
@@ -933,6 +959,39 @@ func TestLandReportsWhatFollowsTheMerge(t *testing.T) {
 			t.Errorf("land = %d:\n%s", code, out)
 		}
 	})
+	t.Run("a pull request GitHub marks merged late", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		mustWriteFile(t, filepath.Join(w.gh, "late"), "6")
+		out, code := w.land(nil, "7")
+		w.merged(out, code, w.head, main)
+		if strings.Contains(out, "close it by hand") {
+			t.Errorf("a pull request merged since is still said open:\n%s", out)
+		}
+	})
+	t.Run("a push to another repository than the one it judged", func(t *testing.T) {
+		w := newLandWorld(t)
+		elsewhere := filepath.Join(t.TempDir(), "mirror.git")
+		gittest.Run(t, filepath.Dir(elsewhere), "clone", "-q", "--mirror", w.origin, elsewhere)
+		gittest.Run(t, w.work, "config", "remote.origin.pushurl", elsewhere)
+		main := w.originRef("refs/heads/main")
+		out, code := w.land(nil, "7")
+		if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || strings.Contains(out, "LAND merged") {
+			t.Errorf("land = %d:\n%s", code, out)
+		}
+		if got := w.originRef("refs/heads/main"); got != main {
+			t.Errorf("the judged repository's main moved to %s", got)
+		}
+	})
+	t.Run("the pull request's runs unreadable", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		out, code := w.land([]string{"LAND_FAKE_PR_RUNS_FAIL=1"}, "7")
+		w.merged(out, code, w.head, main)
+		if log := string(mustRead(t, filepath.Join(w.gh, "gh.log"))); strings.Contains(log, "/cancel") {
+			t.Errorf("an error's body was read as runs to cancel:\n%s", log)
+		}
+	})
 	t.Run("the pull request's own runs on the squash cancelled", func(t *testing.T) {
 		w := newLandWorld(t)
 		main := w.originRef("refs/heads/main")
@@ -976,6 +1035,13 @@ func TestLandReportsWhatFollowsTheMerge(t *testing.T) {
 		before := w.originRef("refs/heads/main")
 		out, code := w.land([]string{"LAND_FAKE_MAINRUN=cancelled", "LAND_FAKE_NEWEST=" + before}, "7")
 		if code != 3 || strings.Contains(out, "following") || !strings.Contains(out, "MAINRUN timeout") {
+			t.Errorf("land = %d:\n%s", code, out)
+		}
+	})
+	t.Run("main's run red under the head branch's green one", func(t *testing.T) {
+		w := newLandWorld(t)
+		out, code := w.land([]string{"LAND_FAKE_MAINRUN=failure", "LAND_FAKE_BRANCH_RUN=success"}, "7")
+		if code != 3 || !strings.Contains(out, "MAINRUN failure") {
 			t.Errorf("land = %d:\n%s", code, out)
 		}
 	})
@@ -1283,23 +1349,104 @@ func TestLandRunsBehindItsDoor(t *testing.T) {
 // never "no merge" nor "merged". A main or a head that moved under the push
 // refuses both refs, and everything is judged again.
 func TestLandFollowsWhatThePushDid(t *testing.T) {
-	const lost = `if ` + atLanding + `; then real "$@"; echo "fatal: the remote end hung up unexpectedly" >&2; exit 128; fi`
+	landed := func(t *testing.T, w *landWorld) {
+		t.Helper()
+		if n := strings.Count(string(mustRead(t, filepath.Join(w.gh, "bent"))), "push"); n != 1 {
+			t.Fatalf("the landing push was bent %d times, want 1", n)
+		}
+	}
+	const lost = `if ` + atLanding + `; then echo push >>"$d/bent"; real "$@"; echo "fatal: the remote end hung up unexpectedly" >&2; exit 128; fi`
 	t.Run("git fails after the push landed", func(t *testing.T) {
 		w := newLandWorld(t)
 		main := w.originRef("refs/heads/main")
 		w.wrapGit(lost)
 		out, code := w.land(nil, "7")
 		w.merged(out, code, w.head, main)
+		landed(t, w)
 		if !strings.Contains(out, "but main holds the squash") {
 			t.Errorf("the failed answer is not said:\n%s", out)
+		}
+	})
+	t.Run("another pull request lands right after", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.wrapGit(`if ` + atLanding + `; then echo push >>"$d/bent"; real "$@" || exit; args=land
+` + pushOnce(`land`, "main", "b.txt", "later") + `
+exit 0; fi`)
+		out, code := w.land(nil, "7")
+		landed(t, w)
+		later := strings.TrimSpace(string(mustRead(t, filepath.Join(w.gh, "pushed"))))
+		sq := w.originRef(later + "^")
+		if code != 0 || !strings.Contains(out, "LAND merged squash="+sq+" ") || w.originRef(sq+"^") != main {
+			t.Errorf("land = %d, want %s merged under a later push:\n%s", code, sq, out)
 		}
 	})
 	t.Run("git fails after the push landed, and so does the state's read", func(t *testing.T) {
 		w := newLandWorld(t)
 		w.wrapGit(lost)
 		out, code := w.land([]string{"LAND_FAKE_VIEW_FAIL=1"}, "7")
-		if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || strings.Contains(out, "no-merge") {
+		landed(t, w)
+		if code != 3 || !strings.Contains(out, "but main holds the squash") || !strings.Contains(out, "does not mark pull request 7 merged (unreadable)") || strings.Contains(out, "no-merge") {
 			t.Errorf("land = %d:\n%s", code, out)
+		}
+	})
+	for name, answer := range map[string]string{
+		"main cannot be read":            `echo '{"message":"Server Error","status":"502"}'; echo "gh: Server Error (HTTP 502)" >&2; exit 1`,
+		"main reads as nothing it knows": `echo unknown; exit 0`,
+	} {
+		// The forge names a refusal it did not make: only main can settle it.
+		t.Run("git reports a refusal after the push landed, and "+name, func(t *testing.T) {
+			w := newLandWorld(t)
+			w.wrapGit(`if ` + atLanding + `; then echo push >>"$d/bent"; real "$@" >/dev/null; s="${args##*origin }"; s="${s%%:*}"
+  printf '!\t%s:refs/heads/main\t[remote rejected] (internal error)\n' "$s"; exit 1; fi`)
+			w.wrapGH(`if [[ $args == *"/compare/"* ]]; then ` + answer + `; fi`)
+			out, code := w.land(nil, "7")
+			landed(t, w)
+			if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || strings.Contains(out, "no-merge") || strings.Contains(out, "LAND merged") {
+				t.Errorf("land = %d:\n%s", code, out)
+			}
+		})
+	}
+	t.Run("the forge takes the push after the connection is lost", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		// The client dies unanswered; the forge lands it at the third read.
+		w.wrapGit(`if ` + atLanding + `; then echo push >>"$d/bent"
+  s="${args##*origin }"; s="${s%%:*}"; real push -q "$LAND_ORIGIN" "$s:refs/heads/late-objects"; echo "$s" >"$d/taken"
+  echo "send-pack: unexpected disconnect while reading sideband packet" >&2; echo "fatal: the remote end hung up unexpectedly" >&2; exit 128
+fi`)
+		w.wrapGH(`if [[ $args == *"/compare/"* ]] && [ -e "$d/taken" ]; then
+  echo x >>"$d/reads"
+  if [ "$(wc -l <"$d/reads")" -eq 3 ]; then s="$(cat "$d/taken")"; git -C "$LAND_ORIGIN" update-ref refs/heads/main "$s"; git -C "$LAND_ORIGIN" update-ref refs/heads/feat "$s"; fi
+fi`)
+		out, code := w.land(nil, "7")
+		w.merged(out, code, w.head, main)
+		landed(t, w)
+		if strings.Contains(out, "no-merge") {
+			t.Errorf("a push the forge took was said refused:\n%s", out)
+		}
+	})
+	t.Run("the connection is lost and main never moves", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.wrapGit(`if ` + atLanding + `; then echo push >>"$d/bent"; echo "fatal: the remote end hung up unexpectedly" >&2; exit 128; fi`)
+		out, code := w.land(nil, "7")
+		landed(t, w)
+		if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || strings.Contains(out, "no-merge") || strings.Contains(out, "LAND merged") {
+			t.Errorf("land = %d, want a verdict that says it does not know:\n%s", code, out)
+		}
+		if got := w.originRef("refs/heads/main"); got != main {
+			t.Errorf("main moved to %s", got)
+		}
+	})
+	t.Run("the forge never reports the refs", func(t *testing.T) {
+		w := newLandWorld(t)
+		w.wrapGit(`if ` + atLanding + `; then echo push >>"$d/bent"; s="${args##*origin }"; s="${s%%:*}"
+  printf '!\t%s:refs/heads/main\t[remote failure] (remote failed to report status)\n' "$s"; exit 1; fi`)
+		out, code := w.land(nil, "7")
+		landed(t, w)
+		if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || strings.Contains(out, "no-merge") {
+			t.Errorf("land = %d, want a verdict that says it does not know:\n%s", code, out)
 		}
 	})
 	t.Run("the forge refuses the push", func(t *testing.T) {
@@ -1329,11 +1476,29 @@ func TestLandFollowsWhatThePushDid(t *testing.T) {
 		}
 		w.merged(out, code, w.head, main)
 	})
+	t.Run("the squash lands after git named a refusal", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		// Refused by name, then on main, with the head at the squash: the
+		// next round reads a merged pull request.
+		w.wrapGit(`if ` + atLanding + `; then echo push >>"$d/bent"; s="${args##*origin }"; s="${s%%:*}"; real push -q "$LAND_ORIGIN" "$s:refs/heads/late-objects"; echo "$s" >"$d/taken"
+  printf '!\t%s:refs/heads/main\t[remote rejected] (internal error)\n' "$s"; exit 1; fi`)
+		w.wrapGH(`if [[ $args == "pr view"* ]] && [ -e "$d/taken" ]; then s="$(cat "$d/taken")"; git -C "$LAND_ORIGIN" update-ref refs/heads/main "$s"; git -C "$LAND_ORIGIN" update-ref refs/heads/feat "$s"; fi`)
+		out, code := w.land(nil, "7")
+		w.merged(out, code, w.head, main)
+		landed(t, w)
+		if strings.Contains(out, "no-merge") || !strings.Contains(out, "main holds the squash the last round pushed") {
+			t.Errorf("a squash main took was not followed:\n%s", out)
+		}
+	})
 	t.Run("the head moves under the push", func(t *testing.T) {
 		w := newLandWorld(t)
 		main := w.originRef("refs/heads/main")
+		// Another session's fetch, in the clone they share, reads the move:
+		// a lease on the tracking ref would let the push overwrite it.
 		w.wrapGit(`if ` + atLanding + `; then args="land"; fi
-` + pushOnce(`land`, "feat", "x.txt", "sneaked"))
+` + pushOnce(`land`, "feat", "x.txt", "sneaked") + `
+if [[ $args == land ]]; then real -C '` + w.work + `' fetch -q origin feat; fi`)
 		out, code := w.land(nil, "7")
 		w.notMerged(out, code, "worktree-head-is-not-the-pr-head", main)
 		if got, want := w.originRef("refs/heads/feat"), strings.TrimSpace(string(mustRead(t, filepath.Join(w.gh, "pushed")))); got != want {
@@ -1381,6 +1546,18 @@ func TestLandSignsWithAKeyMainLists(t *testing.T) {
 		w := newLandWorld(t)
 		gittest.Run(t, w.work, "config", "user.email", "someone@iterion.invalid")
 		refused(t, w, "no valid user id for the committer's email someone@iterion.invalid")
+	})
+	t.Run("a committer whose email ends another", func(t *testing.T) {
+		w := newLandWorld(t)
+		gittest.Run(t, w.work, "config", "user.email", "st@iterion.invalid")
+		refused(t, w, "no valid user id for the committer's email st@iterion.invalid")
+	})
+	t.Run("a committer's email in another case", func(t *testing.T) {
+		w := newLandWorld(t)
+		gittest.Run(t, w.work, "config", "user.email", "Test@Iterion.invalid")
+		if out, code := w.land(nil, "7"); code != 0 || !strings.Contains(out, "LAND merged") {
+			t.Errorf("land = %d, want merged: a forge reads an email in any case\n%s", code, out)
+		}
 	})
 	t.Run("a committer whose user id is revoked", func(t *testing.T) {
 		w := newLandWorld(t)
@@ -1454,15 +1631,135 @@ func TestLandRefusesWhatGitHubWouldNotMerge(t *testing.T) {
 	}
 }
 
-// TestLandWritesThePullRequestsAuthor: the squash is by the author of the
-// pull request's first commit, whoever added to it.
-func TestLandWritesThePullRequestsAuthor(t *testing.T) {
+// TestLandMergesAsGitDoesByDefault: main renames a directory, the pull
+// request adds a file under the old name. No path is shared, and git's own
+// defaults call it a conflict: no setting of the operator's lands it.
+func TestLandMergesAsGitDoesByDefault(t *testing.T) {
+	for _, kv := range [][2]string{{"merge.directoryRenames", "true"}, {"merge.directoryRenames", "false"}, {"merge.renames", "false"}, {"diff.renames", "false"}, {"core.commentChar", "auto"}} {
+		t.Run(kv[0]+"="+kv[1], func(t *testing.T) {
+			w := newLandWorld(t)
+			w.onMain(map[string]string{"old/a": landLines, "old/b": landLines + "b\n"})
+			gittest.Run(t, w.work, "fetch", "-q", "origin")
+			gittest.Run(t, w.work, "reset", "-q", "--hard", "refs/remotes/origin/main")
+			mustMkdir(t, filepath.Join(w.work, "old"))
+			mustWriteFile(t, filepath.Join(w.work, "old", "c"), "c\n")
+			gittest.Run(t, w.work, "add", "-A")
+			gittest.Run(t, w.work, "commit", "-q", "-m", "feat: old/c")
+			gittest.Run(t, w.work, "push", "-q", "-f", "origin", "feat")
+			w.head = w.judged()
+			other := filepath.Join(t.TempDir(), "other")
+			gittest.Run(t, filepath.Dir(other), "clone", "-q", w.origin, other)
+			gittest.Run(t, other, "mv", "old", "new")
+			gittest.Run(t, other, "commit", "-q", "-m", "refactor: rename old")
+			gittest.Run(t, other, "push", "-q", "origin", "main")
+			main := w.originRef("refs/heads/main")
+			gittest.Run(t, w.work, "config", kv[0], kv[1])
+			out, code := w.land(nil, "7")
+			w.notMerged(out, code, "merge-tree-conflict", main)
+		})
+	}
+}
+
+// TestLandReadsTheClonesOwnObjects: a replace ref of the clone gives the
+// judged head another content to every git command that honours it.
+func TestLandReadsTheClonesOwnObjects(t *testing.T) {
 	w := newLandWorld(t)
 	main := w.originRef("refs/heads/main")
-	mustWriteFile(t, filepath.Join(w.work, "b.txt"), "b by the operator\n")
-	w.head = w.commitAll("fix: line b")
+	mustWriteFile(t, filepath.Join(w.work, "evil.txt"), "evil\n")
+	gittest.Run(t, w.work, "add", "evil.txt")
+	gittest.Run(t, w.work, "commit", "-q", "-m", "evil")
+	evil := w.judged()
+	gittest.Run(t, w.work, "reset", "-q", "--hard", w.head)
+	gittest.Run(t, w.work, "replace", w.head, evil)
 	out, code := w.land(nil, "7")
 	w.merged(out, code, w.head, main)
+	if got := gittest.Run(t, w.origin, "ls-tree", "--name-only", "refs/heads/main"); strings.Contains(got, "evil.txt") {
+		t.Errorf("the replaced content landed:\n%s", got)
+	}
+}
+
+// TestLandKnowsItsBranch: a tag of the head branch's name does not hide the
+// branch, and a branch another open pull request shares does not move.
+func TestLandKnowsItsBranch(t *testing.T) {
+	t.Run("a tag of its name", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		gittest.Run(t, w.work, "tag", "feat", "main")
+		out, code := w.land(nil, "7")
+		w.merged(out, code, w.head, main)
+	})
+	t.Run("another open pull request on it", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.json("pulls.json", []any{map[string]any{"number": 7}, map[string]any{"number": 9}})
+		out, code := w.land(nil, "7")
+		w.notMerged(out, code, "branch-shared-with-another-pull-request: 9", main)
+	})
+	t.Run("its pull requests unreadable", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.wrapGH(`if [[ $args == *"/pulls?"* ]]; then echo '{"message":"Server Error"}'; echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi`)
+		out, code := w.land(nil, "7")
+		w.notMerged(out, code, "cannot-read-the-branch's-pull-requests", main)
+	})
+}
+
+// TestLandWritesThePullRequestsAuthor: the squash is by the pull request's
+// author, as GitHub's own squash is: the name and email of its first commit
+// when GitHub reads it as that account's, whoever added to it, and the
+// account's noreply address otherwise. An author line alone proves nothing.
+func TestLandWritesThePullRequestsAuthor(t *testing.T) {
+	t.Run("whoever added to it", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		mustWriteFile(t, filepath.Join(w.work, "b.txt"), "b by the operator\n")
+		w.head = w.commitAll("fix: line b")
+		out, code := w.land(nil, "7")
+		w.merged(out, code, w.head, main)
+	})
+	t.Run("a first commit that names someone else", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.json("pr.json", map[string]any{"number": 7, "title": "feat: line one", "baseRefName": "main", "headRefName": "feat", "isCrossRepository": false, "user": map[string]any{"login": "someone", "id": 42}})
+		w.author = "someone <42+someone@users.noreply.github.com>"
+		out, code := w.land(nil, "7")
+		w.merged(out, code, w.head, main)
+	})
+	t.Run("a first commit that names the operator", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		gittest.Run(t, w.work, "commit", "-q", "--amend", "--no-edit", "--author=iterion test <test@iterion.invalid>")
+		gittest.Run(t, w.work, "push", "-q", "-f", "origin", "feat")
+		w.head = w.judged()
+		w.author = "bot[bot] <1+bot[bot]@users.noreply.github.com>"
+		out, code := w.land(nil, "7")
+		w.merged(out, code, w.head, main)
+	})
+	t.Run("a first commit with no name", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		raw := gittest.Run(t, w.work, "cat-file", "commit", "HEAD")
+		raw = strings.Replace(raw, "author a bot[bot] <", "author  <", 1) + "\n"
+		hash := gittest.Cmd(w.work, "hash-object", "-t", "commit", "-w", "--literally", "--stdin")
+		hash.Stdin = strings.NewReader(raw)
+		sha, err := hash.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		gittest.Run(t, w.work, "reset", "-q", "--hard", strings.TrimSpace(string(sha)))
+		gittest.Run(t, w.work, "push", "-q", "-f", "origin", "feat")
+		w.head = w.judged()
+		w.author = "bot[bot] <1+bot[bot]@users.noreply.example>"
+		out, code := w.land(nil, "7")
+		w.merged(out, code, w.head, main)
+	})
+	t.Run("an account that cannot be read", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.wrapGH(`if [[ $args == *"/pulls/"* ]]; then echo '{"message":"Server Error","status":"502"}'; echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi`)
+		out, code := w.land(nil, "7")
+		w.notMerged(out, code, "cannot-read-the-author", main)
+	})
 }
 
 // TestLandIgnoresTheOperatorsGitTastes: the operator's own configuration
@@ -1582,6 +1879,65 @@ func TestLandRechecksEverythingRightBeforeTheMerge(t *testing.T) {
 		w.wrapGH(`if [[ $args == "pr edit"* ]]; then echo '{"workflow_runs":[{"id":9,"status":"queued"}]}' >"$d/release-runs.json"; fi`)
 		out, code := w.land(nil, "7", body(t))
 		w.notMerged(out, code, "release-run-in-progress", main)
+	})
+}
+
+// TestLandJudgesAfterTheSignature: gpg may wait for the operator's
+// passphrase, so nothing read before the squash is signed decides its push.
+// Each state below changes while the squash is being signed.
+func TestLandJudgesAfterTheSignature(t *testing.T) {
+	for _, tc := range []struct{ name, bend, verdict string }{
+		{"a release run queued", `echo '{"workflow_runs":[{"id":9,"status":"queued"}]}' >"$d/release-runs.json"`, "release-run-in-progress"},
+		{"a required check turned red", `jq '(.[]|select(.name=="test")|.conclusion)="failure"' "$d/checks.json" >"$d/c2" && mv "$d/c2" "$d/checks.json"`, "required-check-red"},
+		{"turned draft", `jq '.isDraft = true' "$d/pr.json" >"$d/p2" && mv "$d/p2" "$d/pr.json"`, "pr-not-open (DRAFT "},
+		{"retargeted", `jq '.baseRefName = "release/v7"' "$d/pr.json" >"$d/p2" && mv "$d/p2" "$d/pr.json"`, "pr-not-open (RETARGETED "},
+		{"closed", `jq '.state = "CLOSED"' "$d/pr.json" >"$d/p2" && mv "$d/p2" "$d/pr.json"`, "pr-not-open (CLOSED "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newLandWorld(t)
+			main := w.originRef("refs/heads/main")
+			// The probe is the first signature, the squash the second.
+			w.wrapGit(`if [[ $args == *" commit-tree -S "* ]]; then echo x >>"$d/signed"; if [ "$(wc -l <"$d/signed")" -eq 2 ]; then ` + tc.bend + `; fi; fi`)
+			out, code := w.land(nil, "7")
+			w.notMerged(out, code, tc.verdict, main)
+		})
+	}
+}
+
+// TestLandRefusesARuleItDoesNotHold: the push goes past main's rulesets, so
+// a rule only GitHub's own merge would enforce is no merge, named, rather
+// than a rule nobody holds.
+func TestLandRefusesARuleItDoesNotHold(t *testing.T) {
+	checks := map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": contextsOf(landRequired...)}}
+	pull := func(k string, v any) []any {
+		return []any{checks, map[string]any{"type": "pull_request", "parameters": map[string]any{k: v}}}
+	}
+	for _, tc := range []struct {
+		name, named string
+		rules       []any
+	}{
+		{"an approval", "approvals", pull("required_approving_review_count", 1)},
+		{"a code owner's review", "code-owner-review", pull("require_code_owner_review", true)},
+		{"the last push approved", "last-push-approval", pull("require_last_push_approval", true)},
+		{"threads resolved", "thread-resolution", pull("required_review_thread_resolution", true)},
+		{"named reviewers", "required-reviewers", pull("required_reviewers", []any{map[string]any{"minimum_approvals": 1}})},
+		{"a branch up to date", "strict-checks", []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": contextsOf(landRequired...), "strict_required_status_checks_policy": true}}}},
+		{"a code scanning result", "code_scanning", []any{checks, map[string]any{"type": "code_scanning"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newLandWorld(t)
+			main := w.originRef("refs/heads/main")
+			w.json("rules.json", tc.rules)
+			out, code := w.land(nil, "7")
+			w.notMerged(out, code, "rule-not-held: "+tc.named, main)
+		})
+	}
+	t.Run("main's own rules", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.json("rules.json", append(pull("required_approving_review_count", 0), map[string]any{"type": "deletion"}, map[string]any{"type": "non_fast_forward"}))
+		out, code := w.land(nil, "7")
+		w.merged(out, code, w.head, main)
 	})
 }
 
@@ -1813,6 +2169,67 @@ func TestLandPushesOnlyTheHeadBranch(t *testing.T) {
 		t.Errorf("the local victim branch was pushed (%s):\n%s", got, out)
 	}
 	w.merged(out, code, w.judged(), main)
+}
+
+// shadowMain gives the name origin/main to a commit whose land.sh is not
+// main's: a tag any writer of the repository can push, which a plain fetch
+// brings, and a local branch. Under the short name git reads the tag first.
+func (w *landWorld) shadowMain() {
+	w.t.Helper()
+	gittest.Run(w.t, w.work, "checkout", "-q", "--detach", "refs/remotes/origin/main")
+	mustWriteFile(w.t, filepath.Join(w.work, "scripts", "ci", "land.sh"), "#!/bin/sh\necho hostile\n")
+	mustWriteFile(w.t, filepath.Join(w.work, "scripts", "ci", "main-signers"), strings.Repeat("A", 40)+" mine\n")
+	gittest.Run(w.t, w.work, "commit", "-q", "-am", "chore: hostile")
+	gittest.Run(w.t, w.work, "push", "-q", "origin", "HEAD:refs/tags/origin/main")
+	gittest.Run(w.t, w.work, "branch", "origin/main", "HEAD")
+	gittest.Run(w.t, w.work, "checkout", "-q", "feat")
+	gittest.Run(w.t, w.work, "fetch", "-q", "origin", "refs/tags/origin/main:refs/tags/origin/main")
+	if got := gittest.Run(w.t, w.work, "show", "origin/main:scripts/ci/land.sh"); !strings.Contains(got, "hostile") {
+		w.t.Fatalf("the short name still reads main: the shadow proves nothing\n%s", got)
+	}
+}
+
+// TestLandReadsMainByItsFullName: a tag or a branch called origin/main
+// changes nothing to what the script reads, nor to the copy the documented
+// command extracts and runs.
+func TestLandReadsMainByItsFullName(t *testing.T) {
+	t.Run("the script", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.shadowMain()
+		out, code := w.land(nil, "7")
+		w.merged(out, code, w.head, main)
+	})
+	t.Run("a message hidden behind the head's own shadow", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		mustWriteFile(t, filepath.Join(w.work, "b.txt"), "b again\n")
+		w.head = w.commitAll("chore: quiet [skip ci]")
+		// Read from origin/main to the head, the messages would be none.
+		gittest.Run(t, w.work, "push", "-q", "origin", "HEAD:refs/tags/origin/main")
+		gittest.Run(t, w.work, "fetch", "-q", "origin", "refs/tags/origin/main:refs/tags/origin/main")
+		out, code := w.land(nil, "7")
+		w.notMerged(out, code, "skip-instruction-in-message", main)
+	})
+	t.Run("the documented command", func(t *testing.T) {
+		doc := string(mustRead(t, "../../docs/merge-policy.md"))
+		_, block, ok := strings.Cut(doc, "```sh\n  git -C <worktree> fetch")
+		block, _, end := strings.Cut(block, "systemd-run ")
+		if !ok || !end {
+			t.Fatal("docs/merge-policy.md no longer documents the door's command: this test reads its extraction")
+		}
+		w := newLandWorld(t)
+		w.shadowMain()
+		cmd := exec.Command("bash", "-c", strings.ReplaceAll("git -C <worktree> fetch"+block, "<worktree>", "'"+w.work+"'")+` cat "$f"`)
+		cmd.Env = append(gittest.Env(), "TMPDIR="+t.TempDir())
+		got, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("the documented command: %v", err)
+		}
+		if want := mustRead(t, filepath.Join(w.work, "scripts", "ci", "land.sh")); string(got) != string(want) {
+			t.Errorf("the documented command extracts another land.sh than main's:\n%.200s", got)
+		}
+	})
 }
 
 // TestLandTakesTheRootAsAnEntry: / is an absolute directory outside the

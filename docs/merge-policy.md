@@ -60,8 +60,8 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   path (`/bin/bash -p`), with that worktree's top as working directory:
 
   ```sh
-  git -C <worktree> fetch -q origin main && f=$(mktemp --suffix=-land.sh) &&
-    git -C <worktree> show origin/main:scripts/ci/land.sh >"$f" &&
+  git -C <worktree> fetch -q --no-tags origin +refs/heads/main:refs/remotes/origin/main && f=$(mktemp --suffix=-land.sh) &&
+    git -C <worktree> show refs/remotes/origin/main:scripts/ci/land.sh >"$f" &&
     systemd-run --user --unit=land-<pr> --collect --working-directory=<worktree> \
       -p StandardOutput=append:<log> -p StandardError=append:<log> \
       /usr/bin/env -i HOME="$HOME" PATH=<absolute directories outside the worktree> \
@@ -69,6 +69,8 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
         /bin/bash -p "$f" <pr> [<body-file>]
   ```
 
+  `main` goes by its full name: a tag or a branch called `origin/main`, which
+  any writer of the repository can push, comes before it under the short one.
   A copy the pull request carries, or a command its Taskfile defines, would
   be the pull request's own gate; an environment that ran code before the
   script's first line (a `BASH_ENV` file, an imported function, a
@@ -104,17 +106,25 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
     is no merge;
   - no Release or Desktop Release run queued or running.
 
-  Only then, under a lock per user and repository that it must take, does it
-  write the squash and push it: `main`'s tip as only parent, the merge-tree
-  it checked, the author of the pull request's first commit, the operator as
-  committer, [signed](#every-commit-of-main-is-signed-by-the-operator). One
+  It then writes the squash: `main`'s tip as only parent, the merge-tree
+  it checked, the pull request's author, the operator as
+  committer, [signed](#every-commit-of-main-is-signed-by-the-operator). It
+  holds what GitHub's merge would have held: an open pull request, no draft,
+  still into `main`, and no rule of `main`'s rulesets it cannot answer for (an
+  approval, a resolved thread, a code scan), which it names and refuses. A
+  branch another open pull request shares is refused too: moving it would
+  carry `main` into that one.
+  Under a lock per user and repository that it must take, it reads the
+  state again, after the signature, and pushes: one
   `git push --atomic` moves the pull request's branch and `main` to that
   commit, each leased on the sha it was judged at. A head or a `main` that
   moved meanwhile refuses both refs, and everything is judged again. Since
   the branch's tip is then on `main`, GitHub marks the pull request merged,
-  closes the issues it names and deletes the branch. A push git reports as
-  failed is judged on `main`: holding the squash, it is followed; unmoved, it
-  is no merge, said with the forge's reason; unreadable, it exits 3. It
+  closes the issues it names and deletes the branch. A push that fails is
+  judged on `main`: holding the squash, it is followed; refused by name, it
+  is no merge, said with the forge's reason; lost without an answer, the
+  forge may still take it, and it exits 3 (`merge-unaccounted`) unless `main`
+  shows the squash within a few minutes. It
   refuses a
   pull request whose title or commit messages hold one of GitHub's skip
   instructions (the bracketed `[skip ci]`, `[ci skip]`, `[no ci]`,
@@ -128,8 +138,8 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   head (the Windows lane included), which the session repeats when it asks
   for the go. After the push it reads back that GitHub verifies the squash
   and marks the pull request merged, cancels the pull request's own runs on
-  the squash (moving its branch starts its CI again, which `main`'s run
-  already judges), and follows `main`'s push run to
+  the squash (moving its branch starts its workflows again; they ran on the
+  judged head, whose sha stays in the pull request's timeline), and follows `main`'s push run to
   its end — cancelled by a later push, or skipped, the newest push run of
   `main` that holds the squash; any of them wrong exits 3. Its verdict lines are `LAND …`, then `MAINRUN …`.
   `internal/ciguard`'s `TestLand*` tests drive it against a stand-in forge.
@@ -936,7 +946,7 @@ refactor reckless, since nothing rebuilds it on `main` before it lands.
 There is **no automatic fast lane, by decision**: a label-driven merge would
 skip the checks this list exists for. An admin merge (`--admin`) stays the
 hatch the [parked gate](#a-parked-gate-decided-2026-11-10) opens, and a
-[direct push](#direct-pushes-admin-bypass) the hotfix one. After any admin
+[admin bypass](#direct-pushes-admin-bypass) the hotfix one. After any admin
 merge, **verify what actually landed**: no check ran on the merged tree.
 
 ```sh
