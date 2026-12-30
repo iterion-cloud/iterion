@@ -325,9 +325,9 @@ func TestPartialW231CredentialWriter(t *testing.T) {
 	}
 }
 
-// Slice 6 adds a second required writer capability. Slice 1 must already
-// reject both kinds of factor without the records capability, while a
-// writer stamped before the later claim is tested against its own epoch.
+// A binary that lacks slice 6's step enrols a factor after its claim: the
+// factor and its codes are never held. One it enrolled before the claim is,
+// and none is without the records capability.
 func TestPartialW234FactorWriter(t *testing.T) {
 	s, _, _, u := memoryActPods(t)
 	enrollChallengeFixture(t, s, u)
@@ -342,8 +342,12 @@ func TestPartialW234FactorWriter(t *testing.T) {
 	}
 	factor := factors[0]
 	for _, stamp := range []mfa.FactorStamp{factor.Stamp, batch.Stamp} {
-		claims := map[string]time.Time{identity.RecordsStep: stamp.WrittenAt, "mfa-idp-trust-armed": stamp.WrittenAt.Add(time.Minute)}
-		if !mfa.WriterKnown(stamp.WrittenAt, stamp.Steps, claims, 0) || mfa.WriterKnown(stamp.WrittenAt, stamp.Steps, claims, 5*time.Minute) {
+		claims := map[string]time.Time{identity.RecordsStep: stamp.WrittenAt, mfa.IdPTrustStep: stamp.WrittenAt.Add(time.Minute)}
+		older := slices.DeleteFunc(slices.Clone(stamp.Steps), func(step string) bool { return step == mfa.IdPTrustStep })
+		if len(older) == len(stamp.Steps) || !mfa.WriterKnown(stamp.WrittenAt, stamp.Steps, claims, 5*time.Minute) {
+			t.Fatal("this binary's own factor is refused")
+		}
+		if !mfa.WriterKnown(stamp.WrittenAt, older, claims, 0) || mfa.WriterKnown(stamp.WrittenAt, older, claims, 5*time.Minute) {
 			t.Fatal("wrong capability decision across skew boundary")
 		}
 	}

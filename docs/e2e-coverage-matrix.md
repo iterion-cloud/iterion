@@ -87,10 +87,9 @@ Emailed codes (ADR-191 slice 6a): a send with no challenge is refused first
 a session, which only that route's handler answers), then the platform's allowance is
 refused in Studio while `mfa-idp-trust-armed` is not armed. The fixture's
 `emailOTP` operation reads that step armed through the service's observer
-seam (the step itself ships with slice 6b) and `otp` returns the captured
-code. The full sign-in row lands in the team that accepts the code, finds the
-account's own acts waiting for a factor (`account_restricted`, ADR-191 W01),
-and enrols one from there.
+seam and `otp` returns the captured code. The full sign-in row lands in the
+team that accepts the code, finds the account's own acts waiting for a factor
+(`account_restricted`, ADR-191 W01), and enrols one from there.
 
 Keep credentials and page content out of assertions and reports. The
 status-only reporter rejects attachments. Keep screenshots, video, traces,

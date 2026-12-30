@@ -9,13 +9,12 @@ const (
 	RecordsStep     = "mfa-records-armed"
 	EnforcementStep = "mfa-enforcement-armed"
 	StepUpStep      = "mfa-step-up-armed"
-	// IdPTrustStep arms turning a provider's flag on and the platform's
-	// allowance of the email OTP. Slice 6's writer stamps add it once the
-	// step is registered.
+	// IdPTrustStep arms turning a provider's flag on, reopening a class of
+	// its signing keys, and the platform's allowance of the email OTP.
 	IdPTrustStep = "mfa-idp-trust-armed"
 )
 
-func WriterSteps() []string { return []string{RecordsStep, EnforcementStep, StepUpStep} }
+func WriterSteps() []string { return []string{RecordsStep, EnforcementStep, StepUpStep, IdPTrustStep} }
 
 // PolicySpec is the editable level. Null inherits. An explicitly empty
 // list allows nothing, so list fields must survive JSON and BSON round trips.

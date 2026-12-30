@@ -102,6 +102,7 @@ func TestStepUpObserver(t *testing.T) {
 			}
 		}
 		status(http.StatusServiceUnavailable)
+		poll(t, arms[3], dormant, true)
 		poll(t, arms[0], ledger, true)
 		poll(t, arms[1], ledger, true)
 		poll(t, arms[2], failed, true)
@@ -129,8 +130,9 @@ func TestStepUpObserver(t *testing.T) {
 			t.Fatal("service without cloud observers denied")
 		}
 		arms := stepUpObservers(svc)
-		if len(arms) != 3 || arms[2].stepID != epoch.StepUpStepID || arms[2].capability != epoch.StepUpCapability {
-			t.Fatal("step-up missing from shared observer list")
+		if len(arms) != 4 || arms[2].stepID != epoch.StepUpStepID || arms[2].capability != epoch.StepUpCapability ||
+			arms[3].stepID != epoch.IdPTrustStepID || arms[3].capability != epoch.IdPTrustCapability {
+			t.Fatal("step-up or provider trust missing from shared observer list")
 		}
 		now := at
 		for _, arm := range arms {
@@ -147,6 +149,8 @@ func TestStepUpObserver(t *testing.T) {
 		poll(t, arms[1], dormant, true)
 		check(false, false)
 		poll(t, arms[2], dormant, true)
+		check(false, false)
+		poll(t, arms[3], dormant, true)
 		check(false, true)
 		poll(t, arms[1], ledger, false)
 		check(false, true)
@@ -178,9 +182,11 @@ func TestStepUpObserver(t *testing.T) {
 		check(true, false)
 		poll(t, arms[2], splitLedger{local: &ledger.entries[2]}, false)
 		check(true, false)
-		// The records arm owes its own committed read to restore service.
+		// Every arm owes its own committed read to restore service.
 		poll(t, arms[0], ledger, false)
 		poll(t, arms[2], dormant, false)
+		check(true, false)
+		poll(t, arms[3], dormant, false)
 		check(true, true)
 		var log bytes.Buffer
 		for i := 0; i < 2; i++ {
@@ -200,6 +206,7 @@ func TestStepUpObserver(t *testing.T) {
 			poll(t, ordered[0], ledger, true)
 			poll(t, ordered[1], dormant, true)
 			poll(t, ordered[2], ledger, true)
+			poll(t, ordered[3], dormant, true)
 			if !pod.StepUpArmed() || pod.MFAAvailable() {
 				t.Fatal("served step-up without enforcement")
 			}
@@ -306,12 +313,13 @@ func TestStepUpObserver(t *testing.T) {
 		poll(t, arms[0], ledger, true)
 		poll(t, arms[1], ledger, true)
 		poll(t, arms[2], dormant, true)
+		poll(t, arms[3], dormant, true)
 		const email, password = "writer@example.test", "synthetic fixture only"
 		if _, err := svc.Register(ctx, email, password, "Fixture", "", "test", "ip"); err != nil {
 			t.Fatal("registration failed")
 		}
 		u, err := users.GetUserByEmail(ctx, email)
-		if err != nil || u.Provenance == nil || u.Provenance.PasswordStamp == nil || !slices.Equal(u.Provenance.PasswordStamp.Steps, []string{epoch.RecordsStepID, epoch.EnforcementStepID, epoch.StepUpStepID}) {
+		if err != nil || u.Provenance == nil || u.Provenance.PasswordStamp == nil || !slices.Equal(u.Provenance.PasswordStamp.Steps, []string{epoch.RecordsStepID, epoch.EnforcementStepID, epoch.StepUpStepID, epoch.IdPTrustStepID}) {
 			t.Fatal("dormant writer omitted or reordered a step")
 		}
 		previous := []string{epoch.RecordsStepID, epoch.EnforcementStepID}
@@ -405,7 +413,7 @@ func TestStepUpObserver(t *testing.T) {
 }
 
 // The normal boot and the offline command share the real stores. A second
-// process reading all three arms must preserve the recovery it just issued.
+// process reading every arm must preserve the recovery it just issued.
 func testStepUpBootstrap(t *testing.T) {
 	ctx := t.Context()
 	var cfg iterconfig.Config

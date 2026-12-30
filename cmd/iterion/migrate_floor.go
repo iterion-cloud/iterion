@@ -533,9 +533,7 @@ func stepUpArm(fleet migrate.FleetReader, period time.Duration) (migrationArm, f
 }
 
 // idpTrustArm observes mfa-idp-trust-armed as stepUpArm observes step-up:
-// the arm is its first apply claim, fixed once armed. It is not installed
-// until the step is registered, with every protection it arms, by the
-// slice's last commit; until then a pod reads the step unarmed.
+// the arm is its first apply claim, fixed once armed.
 func idpTrustArm(fleet migrate.FleetReader, period time.Duration) (migrationArm, func() (time.Time, time.Time, bool)) {
 	s := newSealingArming(period)
 	arm := migrationArm{
@@ -569,7 +567,9 @@ func mfaObservers(svc *auth.Service, records migrationArm, period time.Duration,
 	svc.SetEnforcementObserver(observe)
 	stepUp, observeStepUp := stepUpArm(records.fleet, period)
 	svc.SetStepUpObserver(observeStepUp)
-	return []migrationArm{records, enforcement, stepUp}
+	idpTrust, observeIdPTrust := idpTrustArm(records.fleet, period)
+	svc.SetIdPTrustObserver(observeIdPTrust)
+	return []migrationArm{records, enforcement, stepUp, idpTrust}
 }
 
 // startPasswordSealingArming keeps the sealing API while observing all

@@ -25,6 +25,7 @@ type resetPolicy struct {
 	records           migrate.Entry
 	claim, activation time.Time
 	stepUpClaim       time.Time
+	idpTrustClaim     time.Time
 	assumed           bool
 }
 
@@ -80,7 +81,7 @@ func checkResetPolicy(ctx context.Context, ledger resetLedger, fleet migrate.Fle
 		applied[e.StepID] = true
 	}
 	var policy resetPolicy
-	for _, id := range []string{passwordseal.StepID, identity.RecordsStep, mfa.EnforcementStep, mfa.StepUpStep} {
+	for _, id := range []string{passwordseal.StepID, identity.RecordsStep, mfa.EnforcementStep, mfa.StepUpStep, mfa.IdPTrustStep} {
 		observation, err := readMigration(ctx, ledger, id, func(string, ...any) {})
 		if err != nil {
 			return resetPolicy{}, errUnreadableResetLedger
@@ -102,6 +103,13 @@ func checkResetPolicy(ctx context.Context, ledger resetLedger, fleet migrate.Fle
 			policy.stepUpClaim = observation.entry.FirstApplyAt()
 			if policy.activation.IsZero() || policy.stepUpClaim.IsZero() {
 				return resetPolicy{}, errors.New("incomplete MFA step-up claim")
+			}
+			continue
+		}
+		if id == mfa.IdPTrustStep {
+			policy.idpTrustClaim = observation.entry.FirstApplyAt()
+			if policy.stepUpClaim.IsZero() || policy.idpTrustClaim.IsZero() {
+				return resetPolicy{}, errors.New("incomplete MFA identity-provider trust claim")
 			}
 			continue
 		}
@@ -137,6 +145,7 @@ func (p resetPolicy) bindObservers(svc *auth.Service) {
 	if !p.assumed {
 		svc.SetEnforcementObserver(func() (time.Time, time.Time, bool) { return p.claim, p.activation, true })
 		svc.SetStepUpObserver(func() (time.Time, time.Time, bool) { return p.stepUpClaim, p.stepUpClaim, true })
+		svc.SetIdPTrustObserver(func() (time.Time, time.Time, bool) { return p.idpTrustClaim, p.idpTrustClaim, true })
 	}
 }
 
@@ -149,7 +158,7 @@ func (p resetPolicy) recheck(ctx context.Context, ledger resetLedger, fleet migr
 	}
 	if p.seal != latest.seal || p.records.ClaimSnapshot != latest.records.ClaimSnapshot ||
 		!p.records.FirstApplyAt().Equal(latest.records.FirstApplyAt()) || !p.claim.Equal(latest.claim) || !p.activation.Equal(latest.activation) ||
-		!p.stepUpClaim.Equal(latest.stepUpClaim) {
+		!p.stepUpClaim.Equal(latest.stepUpClaim) || !p.idpTrustClaim.Equal(latest.idpTrustClaim) {
 		return errors.New("migration state changed while preparing offline recovery, retry the operation")
 	}
 	return nil

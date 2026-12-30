@@ -171,8 +171,8 @@ func TestStudioAuthenticationServer(t *testing.T) {
 	svc.SetPATReader(nil, pats)
 	var enforced, step, idpTrust atomic.Pointer[time.Time]
 	var unknown atomic.Bool
-	// The step mfa-idp-trust-armed ships with slice 6b; the fixture reads
-	// it armed through the service's observer seam, as the route tests do.
+	// The fixture reads mfa-idp-trust-armed through the service's observer
+	// seam, as the route tests do.
 	svc.SetIdPTrustObserver(func() (time.Time, time.Time, bool) {
 		if at := idpTrust.Load(); at != nil {
 			return *at, *at, !unknown.Load()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -550,17 +551,23 @@ func partialBootstrap(t *testing.T) {
 			t.Fatal("unknown method treated as available or absent")
 		}
 	})
-	t.Run("W228/Rollout/Slice1", func(t *testing.T) {
-		// Only test the actual writer boundary and the known password.
-		// There is no later migration or provider flag in this binary.
+	t.Run("W228/Rollout/Slice6", func(t *testing.T) {
+		// A binary of slices 1 to 5 registers the account; slice 6's step is
+		// claimed after it.
 		s, result, id := removalFixture(t)
 		original, _ := partialRead(t, s, result.User.ID)
 		stamp := original.Provenance.PasswordStamp
-		future := map[string]time.Time{"mfa-idp-trust-armed": stamp.At.Add(time.Hour)}
+		stamp.Steps = slices.DeleteFunc(stamp.Steps, func(step string) bool { return step == mfa.IdPTrustStep })
+		_, err := s.store.PatchUser(t.Context(), id.UserID, identity.UserPatch{Provenance: original.Provenance})
+		checkRecord(t, err)
+		future := map[string]time.Time{mfa.IdPTrustStep: stamp.At.Add(time.Hour)}
 		if !mfa.WriterKnown(stamp.At, stamp.Steps, future, 5*time.Minute) || mfa.WriterKnown(stamp.At.Add(time.Hour), stamp.Steps, future, 5*time.Minute) {
 			t.Fatal("wrong capability cutoff")
 		}
 		checkRecord(t, s.ArmRecords(t.Context(), stamp.At.Add(time.Second), map[string]bool{}))
+		armProofs(stamp.At.Add(time.Second), s)
+		claim := stamp.At.Add(time.Hour)
+		s.SetIdPTrustObserver(func() (time.Time, time.Time, bool) { return claim, claim, true })
 		current, _ := partialRead(t, s, id.UserID)
 		if len(current.Provenance.Password.Anchors) != 0 || !reflect.DeepEqual(stamp, current.Provenance.PasswordStamp) {
 			t.Fatal("registration provenance lost")

@@ -169,7 +169,7 @@ func TestStepUpOrder(t *testing.T) {
 		if store.ExactQualificationBuild() && ids[len(ids)-1] == "exact-births" {
 			ids = ids[:len(ids)-1]
 		}
-		if id != "mfa-step-up-armed" || epoch.StepUpCapability != "mfa-step-up-v1" || !slices.Equal(ids[3:], []string{epoch.RecordsStepID, epoch.EnforcementStepID, id}) {
+		if id != "mfa-step-up-armed" || epoch.StepUpCapability != "mfa-step-up-v1" || !slices.Equal(ids[3:], []string{epoch.RecordsStepID, epoch.EnforcementStepID, id, epoch.IdPTrustStepID}) {
 			t.Fatal("wrong step identity or later activation registered")
 		}
 		s, ok := reg.Lookup(id)

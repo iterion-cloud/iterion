@@ -25,7 +25,7 @@ func TestPolicyWriterStamp(t *testing.T) {
 		if err != nil {
 			t.Fatal("missing batch")
 		}
-		want := []string{RecordsStep, EnforcementStep, StepUpStep}
+		want := []string{RecordsStep, EnforcementStep, StepUpStep, IdPTrustStep}
 		if !slices.Equal(f.Stamp.Steps, want) || !slices.Equal(batch.Stamp.Steps, want) {
 			t.Fatal("wrong activation capabilities")
 		}
@@ -37,6 +37,7 @@ func TestPolicyWriterStamp(t *testing.T) {
 			{EnforcementStep, []string{RecordsStep}},
 			{StepUpStep, []string{RecordsStep, EnforcementStep}},
 			{StepUpStep, []string{RecordsStep, EnforcementStep, "another-step"}},
+			{IdPTrustStep, []string{RecordsStep, EnforcementStep, StepUpStep}},
 		} {
 			view := c.service.WithWriterCheck(func(at time.Time, steps []string) bool {
 				return WriterKnown(at, steps, map[string]time.Time{tc.step: claim}, 5*time.Minute)
