@@ -213,6 +213,19 @@ main() {
     s=$(gh api "repos/$R/compare/$1...main" --jq .status 2>&1) || { [[ $s == *"HTTP 404"* || $s == *"Not Found"* ]] && echo no; return; }
     case $s in ahead | identical) echo yes ;; behind | diverged) echo no ;; *) return 1 ;; esac
   }
+  # held SHA READS SECONDS [settled] — holds, read every SECONDS until it says
+  # yes: one read may fail, and GitHub may not know at once a squash it took.
+  # A no ends it too once the push is settled. Prints the last answer, unread
+  # when the last read failed.
+  held() {
+    local i r
+    for ((i = 1; ; i++)); do
+      r=$(holds "$1") || r=unread
+      if [ "$r" = yes ] || { [ "$r" = no ] && [ "${4:-}" = settled ]; } || [ "$i" -ge "$2" ]; then break; fi
+      sleep "$3"
+    done
+    echo "$r"
+  }
   # The rules of main's rulesets this script does not hold, by type: its push
   # bypasses them all, so a rule it cannot answer for is no merge.
   unheld() {
@@ -224,8 +237,17 @@ main() {
          if .required_review_thread_resolution then "thread-resolution" else empty end,
          if (.required_reviewers//[])!=[] then "required-reviewers" else empty end][]
       elif .type=="required_status_checks" then (if .parameters.strict_required_status_checks_policy then "strict-checks" else empty end)
-      elif .type|IN("deletion","non_fast_forward","creation","update","required_linear_history","required_signatures") then empty
+      elif .type|IN("deletion","non_fast_forward","creation","required_linear_history","required_signatures") then empty
       else .type end' | sort -u | tr '\n' ' '
+  }
+  # The other open pull requests of the head branch.
+  sharing() { gh api "repos/$R/pulls?state=open&head=$(jq -rn --arg h "${R%%/*}:$br" '$h|@uri')&per_page=100" --jq '[.[].number|select(.!='"$pr"')]|join(" ")'; }
+  # The contexts to hold: the ruleset's, whose floor extras do not count for,
+  # and LAND_EXTRA_CHECKS'.
+  wanted() {
+    local w
+    w=$(required) && [ "$(jq length <<<"$w")" -ge 4 ] &&
+      jq -c --arg extra "${LAND_EXTRA_CHECKS:-}" '. + ($extra|split(" ")|map(select(. != "")))|unique' <<<"$w"
   }
   # The runs of either release workflow not completed yet (queued, waiting
   # or in progress): their ref jobs run main's helper, which a merge moves.
@@ -244,7 +266,7 @@ main() {
   # lands (a directory main renamed, a file the pull request adds under its
   # old name).
   merged() {
-    git -C "$top" -c merge.renames=true -c merge.directoryRenames=conflict -c merge.renormalize=false \
+    git -C "$top" -c merge.renames=true -c merge.renameLimit=7000 -c merge.directoryRenames=conflict -c merge.renormalize=false \
       merge-tree --write-tree "$1" "$2"
   }
 
@@ -319,7 +341,8 @@ main() {
     # A round after a push begins with what became of it: nothing below may
     # say "no merge" of a squash main took.
     if [ -n "$sent" ]; then
-      r=$(holds "$sent") || { say "LAND merge-unaccounted: whether main took $sent, pushed by the last round, cannot be read: read main before anything else"; return 3; }
+      r=$(held "$sent" 10 "$(((poll + 5) / 6))" settled)
+      [ "$r" != unread ] || { say "LAND merge-unaccounted: whether main took $sent, pushed by the last round, cannot be read: read main before anything else"; return 3; }
       if [ "$r" = yes ]; then say "main holds the squash the last round pushed"; watch_main "$sent" "$H" "$M" "${signed#* }"; return; fi
     fi
     [ "$round" -le 8 ] || { say "LAND no-merge main-kept-moving"; return 1; }
@@ -327,13 +350,11 @@ main() {
     case "$st" in "OPEN "*) H=${st#OPEN } ;; *) say "LAND no-merge pr-not-open ($st)"; return 1 ;; esac
     git -C "$top" fetch -q --no-tags origin "$spec" || { say "LAND no-merge fetch-failed"; return 1; }
     [ "$(git -C "$top" rev-parse HEAD)" = "$H" ] || { say "LAND no-merge worktree-head-is-not-the-pr-head ${H:0:9}"; return 1; }
-    # The floor holds on the ruleset's own contexts: extras add to them.
-    WANT=$(required) && [ "$(jq length <<<"$WANT")" -ge 4 ] || { say "LAND no-merge cannot-read-required-checks"; return 1; }
-    WANT=$(jq -c --arg extra "${LAND_EXTRA_CHECKS:-}" '. + ($extra|split(" ")|map(select(. != "")))|unique' <<<"$WANT") || { say "LAND no-merge cannot-read-required-checks"; return 1; }
+    WANT=$(wanted) || { say "LAND no-merge cannot-read-required-checks"; return 1; }
     NWANT=$(jq length <<<"$WANT")
     # The push moves the head branch: another open pull request on it would
     # carry main's commits into its own base.
-    r=$(gh api "repos/$R/pulls?state=open&head=${R%%/*}:$br&per_page=100" --jq '[.[].number|select(.!='"$pr"')]|join(" ")') || { say "LAND no-merge cannot-read-the-branch's-pull-requests"; return 1; }
+    r=$(sharing) || { say "LAND no-merge cannot-read-the-branch's-pull-requests"; return 1; }
     [ -z "$r" ] || { say "LAND no-merge branch-shared-with-another-pull-request: $r"; return 1; }
     r=$(unheld) || { say "LAND no-merge cannot-read-the-rules"; return 1; }
     [ -z "$r" ] || { say "LAND no-merge rule-not-held: $r(land.sh pushes past main's rulesets and holds only the pull request, the checks and the fast-forward)"; return 1; }
@@ -442,11 +463,13 @@ main() {
     if ! { exec 6>"$lock" && flock -w "$((poll * polls + 1))" 6; }; then
       say "LAND no-merge lock-unavailable ($lock)"; return 1
     fi
+    # Whatever changed since the round began is judged, and named, by the next.
     if [ "$(main_sha)" = "$M" ] && [ "$(pr_state)" = "OPEN $H" ] &&
+      [ "$(wanted)" = "$WANT" ] && r=$(unheld) && [ -z "$r" ] && r=$(sharing) && [ -z "$r" ] &&
       [ "$(gate "$H" "$WANT" | jq 'map(select(.conclusion=="success"))|length')" = "$NWANT" ] &&
       [ "$(release_running)" = 0 ]; then
       sent=$S
-      if merr=$(git -C "$top" push --porcelain --atomic --no-follow-tags --force-with-lease="refs/heads/$br:$H" --force-with-lease="refs/heads/main:$M" \
+      if merr=$(LC_ALL=C git -C "$top" push --porcelain --atomic --no-follow-tags --force-with-lease="refs/heads/$br:$H" --force-with-lease="refs/heads/main:$M" \
         origin "$S:refs/heads/$br" "$S:refs/heads/main" 2>&1); then
         flock -u 6
         watch_main "$S" "$H" "$M" "${signed#* }"; return
@@ -454,22 +477,23 @@ main() {
       # git names a refusal ref by ref, its own lease's or the forge's.
       # Without that line the connection was lost before the forge answered:
       # it may still take the push after main is read, so main is read for a
-      # while, under the lock, and a main that stays put proves nothing.
+      # while, under the lock, and a main that stays put proves nothing. A
+      # connection that never opened (git's "Could not read from remote
+      # repository", before it sends anything) is a refusal.
       n=20
-      ! grep -qE $'^!\t'"$S"':refs/heads/main'$'\t''\[(remote )?rejected\]' <<<"$merr" || n=1
-      for ((i = 1; i <= n; i++)); do
-        r=$(holds "$S") && [ "$r" = yes ] && break
-        [ "$i" = "$n" ] || sleep "$(((poll + 2) / 3))"
-      done
+      ! grep -qE $'^!\t'"$S"':refs/heads/main'$'\t''\[(remote )?rejected\]|^fatal: Could not read from remote repository' <<<"$merr" || n=1
+      r=$(held "$S" "$n" "$(((poll + 2) / 3))")
       flock -u 6
       merr=$(tr '\n\t' '  ' <<<"$merr")
       if [ "$r" = yes ]; then
         say "git answered \"$merr\" but main holds the squash"; watch_main "$S" "$H" "$M" "${signed#* }"; return
       fi
-      if [ "$n" != 1 ] || [ "$r" != no ] || ! st=$(pr_state) || ! r=$(main_sha); then
+      if [ "$n" != 1 ]; then
         say "LAND merge-unaccounted: git answered \"$merr\", and whether main takes $S is not known: read main and the pull request before anything else"; return 3
       fi
-      if [ "$r" = "$M" ] && [ "$st" = "OPEN $H" ]; then
+      # Refused: no merge when nothing moved. Moved or unreadable, it is
+      # judged again, from what became of this push.
+      if [ "$(main_sha)" = "$M" ] && [ "$(pr_state)" = "OPEN $H" ]; then
         say "LAND no-merge push-refused: $merr"; return 1
       fi
     fi
@@ -520,7 +544,7 @@ watch_main() {
     }
     return "$1"
   }
-  r=$(holds "$sq") || r=unread
+  r=$(held "$sq" 10 "$(((poll + 5) / 6))")
   [ "$r" = yes ] || { say "LAND merge-unaccounted: the push of $sq succeeded, and GitHub's main does not hold it (read: $r): is origin $R?"; return 3; }
   for ((i = 1; i <= 5; i++)); do settle && break; sleep "$((poll / 6))"; done
   say "LAND merged squash=$sq head=$H main=$M signer=$signer verified=$verified"

@@ -945,13 +945,14 @@ refactor reckless, since nothing rebuilds it on `main` before it lands.
 
 There is **no automatic fast lane, by decision**: a label-driven merge would
 skip the checks this list exists for. An admin merge (`--admin`) stays the
-hatch the [parked gate](#a-parked-gate-decided-2026-11-10) opens, and a
-[admin bypass](#direct-pushes-admin-bypass) the hotfix one. After any admin
-merge, **verify what actually landed**: no check ran on the merged tree.
+hatch the [parked gate](#a-parked-gate-decided-2026-11-10) opens; a hotfix
+[lands through `land.sh`](#direct-pushes-admin-bypass) like the rest. After an
+admin merge, **verify what actually landed**: no check ran on the merged tree.
 
 ```sh
-git fetch origin main
-git diff --stat <pr-head-sha> origin/main -- $(git diff --name-only "$(git merge-base <pr-head-sha> origin/main)" <pr-head-sha>)
+git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+main=refs/remotes/origin/main   # in full: a tag called origin/main would hide it
+git diff --stat <pr-head-sha> $main -- $(git diff --name-only "$(git merge-base <pr-head-sha> $main)" <pr-head-sha>)
 ```
 
 An empty diff means the merge carries the head you reviewed.

@@ -40,7 +40,8 @@ var landRequired = []string{"brand", "fmt-check", "golangci", "helm-lint", "test
 //     GitHub's key;
 //   - `api` answers the ruleset (rules.json: one page of per_page rules,
 //     30 by default, or every page with --paginate), main's ref (origin's),
-//     check-runs at any sha (checks.<sha>.json, else checks.json: an array
+//     a head branch's open pull requests (pulls.json, else pr.json's; every
+//     branch's for a query that names none), check-runs at any sha (checks.<sha>.json, else checks.json: an array
 //     of {name, status, conclusion, app: {id}}, ids given in order), either
 //     release workflow's runs (<workflow>.runs.json, else release-runs.json;
 //     LAND_FAKE_RELEASE_ERROR=1 fails them), main's push run of tests.yml at
@@ -107,7 +108,14 @@ case "$1 $2" in
     f="$d/checks.$sha.json"; [ -e "$f" ] || f="$d/checks.json"
     jq '{check_runs: [to_entries[] | .value + {id: (.value.id // (.key + 1))}]}' "$f" | emit
     ;;
-  */pulls\?*) f="$d/pulls.json"; if [ -e "$f" ]; then emit <"$f"; else jq '[{number: .number}]' "$d/pr.json" | emit; fi ;;
+  */pulls\?*)
+    # The query as the forge decodes it: no fragment, + a space, %XX a byte.
+    q="${2%%#*}"; q="${q#*\?}&"; h=""
+    case "&$q" in *"&head="*) h="${q#*head=}"; h="${h%%&*}"; h="${h//+/ }"; h="$(printf '%b' "${h//%/\\x}")" ;; esac
+    if [ "$h" = "example:$(head_branch)" ]; then
+      if [ -e "$d/pulls.json" ]; then emit <"$d/pulls.json"; else jq '[{number: .number}]' "$d/pr.json" | emit; fi
+    elif [ -n "$h" ]; then echo '[]' | emit; else echo '[{"number":7},{"number":98},{"number":99}]' | emit; fi
+    ;;
   */pulls/*) jq '{user: (.user // {login: "bot[bot]", id: 1})}' "$d/pr.json" | emit ;;
   */compare/*)
     c="${2##*/compare/}"; c="${c%...main}"
@@ -309,6 +317,8 @@ const landLines = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n"
 
 func newLandWorld(t *testing.T) *landWorld {
 	t.Helper()
+	// A world shares nothing with another: its test runs beside the others.
+	t.Parallel()
 	dir := t.TempDir()
 	w := &landWorld{t: t, author: landAuthor, origin: filepath.Join(dir, "origin.git"), work: filepath.Join(dir, "work"), gh: filepath.Join(dir, "gh"), bin: filepath.Join(dir, "bin")}
 	script := mustRead(t, scriptUnderTest(t, landScript))
@@ -316,9 +326,7 @@ func newLandWorld(t *testing.T) *landWorld {
 	mustMkdir(t, seed)
 	gittest.InitRepo(t, seed)
 	mustMkdir(t, filepath.Join(seed, "scripts", "ci"))
-	if err := os.WriteFile(filepath.Join(seed, "scripts", "ci", "land.sh"), script, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testfs.WriteExecutable(t, filepath.Join(seed, "scripts", "ci", "land.sh"), script)
 	w.gnupg, w.key = operatorKey(t)
 	mustWriteFile(t, filepath.Join(seed, "scripts", "ci", "main-signers"), "# keys\n"+w.key+" iterion test\n")
 	mustWriteFile(t, filepath.Join(seed, "a.txt"), landLines)
@@ -345,9 +353,7 @@ func newLandWorld(t *testing.T) *landWorld {
 	w.rules(landRequired...)
 	w.json("checks.json", landChecks(15368, "success", landRequired...))
 	w.json("release-runs.json", map[string]any{"workflow_runs": []any{}})
-	if err := os.WriteFile(filepath.Join(w.bin, "gh"), []byte(standInLandGH), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testfs.WriteExecutable(t, filepath.Join(w.bin, "gh"), []byte(standInLandGH))
 	// The host's PATH minus its relative entries (./node_modules/.bin, say),
 	// which land.sh refuses as lying in the worktree.
 	path := []string{w.bin}
@@ -413,9 +419,7 @@ func (w *landWorld) wrapGH(body string) {
 		w.t.Fatal(err)
 	}
 	src := "#!/usr/bin/env bash\nset -u\nd=\"$LAND_GH\"\nargs=\"$*\"\n" + body + "\nexec \"" + inner + "\" \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(w.bin, "gh"), []byte(src), 0o755); err != nil {
-		w.t.Fatal(err)
-	}
+	testfs.WriteExecutable(w.t, filepath.Join(w.bin, "gh"), []byte(src))
 }
 
 // wrapGit puts a wrapper in front of git: body is bash run before it, with
@@ -1086,9 +1090,7 @@ func TestLandRunsBehindItsDoor(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\ntouch '"+marker+"'\nexec '"+real+"' \"$@\"\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testfs.WriteExecutable(t, filepath.Join(dir, name), []byte("#!/bin/sh\ntouch '"+marker+"'\nexec '"+real+"' \"$@\"\n"))
 	}
 	ran := func(t *testing.T, marker string) {
 		t.Helper()
@@ -1167,9 +1169,7 @@ func TestLandRunsBehindItsDoor(t *testing.T) {
 		hooks := filepath.Join(t.TempDir(), "hooks")
 		mustMkdir(t, hooks)
 		for _, hook := range []string{"reference-transaction", "post-checkout", "pre-push"} {
-			if err := os.WriteFile(filepath.Join(hooks, hook), []byte("#!/bin/sh\ntouch '"+marker+"'\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			testfs.WriteExecutable(t, filepath.Join(hooks, hook), []byte("#!/bin/sh\ntouch '"+marker+"'\n"))
 		}
 		out, code := w.land([]string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=" + hooks}, "7")
 		w.merged(out, code, w.head, main)
@@ -1381,12 +1381,38 @@ exit 0; fi`)
 			t.Errorf("land = %d, want %s merged under a later push:\n%s", code, sq, out)
 		}
 	})
+	// One read of main that fails, or does not know the squash yet, is read
+	// again: main's run is followed to its red end.
+	for name, answer := range map[string]string{
+		"is a server error":            `echo '{"message":"Server Error","status":"502"}'; echo "gh: Server Error (HTTP 502)" >&2; exit 1`,
+		"meets the rate limit":         `echo '{"message":"You have exceeded a secondary rate limit"}'; echo "gh: You have exceeded a secondary rate limit (HTTP 403)" >&2; exit 1`,
+		"does not know the squash yet": `echo '{"message":"Not Found","status":"404"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1`,
+	} {
+		t.Run("the first read after the landing "+name, func(t *testing.T) {
+			w := newLandWorld(t)
+			w.json("pr-runs.json", map[string]any{"workflow_runs": []any{map[string]any{"id": 41, "status": "in_progress"}}})
+			w.wrapGH(`if [[ $args == *"/compare/"* ]] && [ ! -e "$d/once" ]; then : >"$d/once"; ` + answer + `; fi`)
+			out, code := w.land([]string{"LAND_FAKE_MAINRUN=failure"}, "7")
+			mustRead(t, filepath.Join(w.gh, "once"))
+			if code == 0 || !strings.Contains(out, "LAND merged squash=") || !strings.Contains(out, "MAINRUN failure") || !strings.Contains(out, "cancelled the pull request's run 41") {
+				t.Errorf("land = %d, want the landing followed to main's red run:\n%s", code, out)
+			}
+		})
+	}
+	t.Run("main cannot be read after the push landed", func(t *testing.T) {
+		w := newLandWorld(t)
+		w.wrapGH(`if [[ $args == *"/compare/"* ]]; then echo '{"message":"Server Error","status":"502"}'; echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi`)
+		out, code := w.land(nil, "7")
+		if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || strings.Contains(out, "LAND merged") || strings.Contains(out, "LAND no-merge") {
+			t.Errorf("land = %d, want a verdict that says it does not know:\n%s", code, out)
+		}
+	})
 	t.Run("git fails after the push landed, and so does the state's read", func(t *testing.T) {
 		w := newLandWorld(t)
 		w.wrapGit(lost)
 		out, code := w.land([]string{"LAND_FAKE_VIEW_FAIL=1"}, "7")
 		landed(t, w)
-		if code != 3 || !strings.Contains(out, "but main holds the squash") || !strings.Contains(out, "does not mark pull request 7 merged (unreadable)") || strings.Contains(out, "no-merge") {
+		if code != 3 || !strings.Contains(out, "but main holds the squash") || !strings.Contains(out, "does not mark pull request 7 merged (unreadable)") || strings.Contains(out, "LAND no-merge") {
 			t.Errorf("land = %d:\n%s", code, out)
 		}
 	})
@@ -1402,7 +1428,7 @@ exit 0; fi`)
 			w.wrapGH(`if [[ $args == *"/compare/"* ]]; then ` + answer + `; fi`)
 			out, code := w.land(nil, "7")
 			landed(t, w)
-			if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || strings.Contains(out, "no-merge") || strings.Contains(out, "LAND merged") {
+			if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || strings.Contains(out, "LAND no-merge") || strings.Contains(out, "LAND merged") {
 				t.Errorf("land = %d:\n%s", code, out)
 			}
 		})
@@ -1422,7 +1448,7 @@ fi`)
 		out, code := w.land(nil, "7")
 		w.merged(out, code, w.head, main)
 		landed(t, w)
-		if strings.Contains(out, "no-merge") {
+		if strings.Contains(out, "LAND no-merge") {
 			t.Errorf("a push the forge took was said refused:\n%s", out)
 		}
 	})
@@ -1432,12 +1458,42 @@ fi`)
 		w.wrapGit(`if ` + atLanding + `; then echo push >>"$d/bent"; echo "fatal: the remote end hung up unexpectedly" >&2; exit 128; fi`)
 		out, code := w.land(nil, "7")
 		landed(t, w)
-		if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || strings.Contains(out, "no-merge") || strings.Contains(out, "LAND merged") {
+		if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || strings.Contains(out, "LAND no-merge") || strings.Contains(out, "LAND merged") {
 			t.Errorf("land = %d, want a verdict that says it does not know:\n%s", code, out)
 		}
 		if got := w.originRef("refs/heads/main"); got != main {
 			t.Errorf("main moved to %s", got)
 		}
+		if n := strings.Count(string(mustRead(t, filepath.Join(w.gh, "gh.log"))), "/compare/"); n != 20 {
+			t.Errorf("main was read %d times before giving up, want 20", n)
+		}
+	})
+	t.Run("the connection never opens", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		gittest.Run(t, w.work, "config", "remote.origin.receivepack", `sh -c "echo 'Permission denied (publickey).' >&2; exit 255"`)
+		out, code := w.land(nil, "7")
+		w.notMerged(out, code, "push-refused", main)
+		if !strings.Contains(out, "Permission denied (publickey)") {
+			t.Errorf("the reason is not said:\n%s", out)
+		}
+	})
+	t.Run("the forge refuses the push, and how main compares cannot be read", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.wrapGH(`if [[ $args == *"/compare/"* ]]; then : >"$d/unread"; echo '{"message":"Server Error"}'; echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi`)
+		out, code := w.land([]string{"LAND_FAKE_PUSH=refuse"}, "7")
+		mustRead(t, filepath.Join(w.gh, "unread"))
+		w.notMerged(out, code, "push-refused", main)
+	})
+	t.Run("the forge refuses the push, and one read of the pull request fails", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.wrapGit(`if ` + atLanding + `; then echo push >>"$d/pushes"; fi`)
+		w.wrapGH(`if [[ $args == "pr view"* ]] && [ -e "$d/pushes" ] && [ ! -e "$d/once" ]; then : >"$d/once"; echo "HTTP 502: Bad Gateway" >&2; exit 1; fi`)
+		out, code := w.land([]string{"LAND_FAKE_PUSH=refuse"}, "7")
+		mustRead(t, filepath.Join(w.gh, "once"))
+		w.notMerged(out, code, "push-refused", main)
 	})
 	t.Run("the forge never reports the refs", func(t *testing.T) {
 		w := newLandWorld(t)
@@ -1445,7 +1501,7 @@ fi`)
   printf '!\t%s:refs/heads/main\t[remote failure] (remote failed to report status)\n' "$s"; exit 1; fi`)
 		out, code := w.land(nil, "7")
 		landed(t, w)
-		if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || strings.Contains(out, "no-merge") {
+		if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || strings.Contains(out, "LAND no-merge") {
 			t.Errorf("land = %d, want a verdict that says it does not know:\n%s", code, out)
 		}
 	})
@@ -1476,6 +1532,28 @@ fi`)
 		}
 		w.merged(out, code, w.head, main)
 	})
+	t.Run("another pull request lands under the push, and one read of main fails", func(t *testing.T) {
+		w := newLandWorld(t)
+		w.wrapGit(`if ` + atLanding + `; then args="land"; fi
+` + pushOnce(`land`, "main", "b.txt", "later"))
+		// The second read is the next round's first.
+		w.wrapGH(`if [[ $args == *"/compare/"* ]]; then echo x >>"$d/reads"; if [ "$(wc -l <"$d/reads")" -eq 2 ]; then echo '{"message":"Server Error"}'; echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi; fi`)
+		out, code := w.land(nil, "7")
+		w.merged(out, code, w.head, strings.TrimSpace(string(mustRead(t, filepath.Join(w.gh, "pushed")))))
+	})
+	t.Run("the squash lands after git named a refusal, and main cannot be read", func(t *testing.T) {
+		w := newLandWorld(t)
+		w.wrapGit(`if ` + atLanding + `; then echo push >>"$d/bent"; s="${args##*origin }"; s="${s%%:*}"; real push -q "$LAND_ORIGIN" "$s:refs/heads/late-objects"; echo "$s" >"$d/taken"
+  printf '!\t%s:refs/heads/main\t[remote rejected] (internal error)\n' "$s"; exit 1; fi`)
+		w.wrapGH(`if [[ $args == "pr view"* ]] && [ -e "$d/taken" ]; then s="$(cat "$d/taken")"; git -C "$LAND_ORIGIN" update-ref refs/heads/main "$s"; git -C "$LAND_ORIGIN" update-ref refs/heads/feat "$s"; : >"$d/landed"; fi
+if [[ $args == *"/compare/"* ]] && [ -e "$d/landed" ]; then echo '{"message":"Server Error"}'; echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi`)
+		out, code := w.land(nil, "7")
+		landed(t, w)
+		mustRead(t, filepath.Join(w.gh, "landed"))
+		if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || strings.Contains(out, "LAND no-merge") {
+			t.Errorf("land = %d, want a verdict that says it does not know:\n%s", code, out)
+		}
+	})
 	t.Run("the squash lands after git named a refusal", func(t *testing.T) {
 		w := newLandWorld(t)
 		main := w.originRef("refs/heads/main")
@@ -1487,7 +1565,7 @@ fi`)
 		out, code := w.land(nil, "7")
 		w.merged(out, code, w.head, main)
 		landed(t, w)
-		if strings.Contains(out, "no-merge") || !strings.Contains(out, "main holds the squash the last round pushed") {
+		if strings.Contains(out, "LAND no-merge") || !strings.Contains(out, "main holds the squash the last round pushed") {
 			t.Errorf("a squash main took was not followed:\n%s", out)
 		}
 	})
@@ -1601,9 +1679,14 @@ func TestLandSignsWithAKeyMainLists(t *testing.T) {
 	t.Run("a key lost while CI ran", func(t *testing.T) {
 		w := newLandWorld(t)
 		main := w.originRef("refs/heads/main")
+		body := filepath.Join(t.TempDir(), "body.md")
+		mustWriteFile(t, body, "x\n\nGATE_PENDING\n")
 		w.wrapGH(`if [[ $args == *"/check-runs"* ]]; then git -C '` + w.work + `' config user.signingkey ` + strings.Repeat("A", 40) + `; fi`)
-		out, code := w.land(nil, "7")
+		out, code := w.land(nil, "7", body)
 		w.notMerged(out, code, "cannot-sign", main)
+		if raw, err := os.ReadFile(filepath.Join(w.gh, "body.md")); err == nil {
+			t.Errorf("the pull request was told it merged:\n%s", raw)
+		}
 	})
 }
 
@@ -1635,7 +1718,7 @@ func TestLandRefusesWhatGitHubWouldNotMerge(t *testing.T) {
 // request adds a file under the old name. No path is shared, and git's own
 // defaults call it a conflict: no setting of the operator's lands it.
 func TestLandMergesAsGitDoesByDefault(t *testing.T) {
-	for _, kv := range [][2]string{{"merge.directoryRenames", "true"}, {"merge.directoryRenames", "false"}, {"merge.renames", "false"}, {"diff.renames", "false"}, {"core.commentChar", "auto"}} {
+	for _, kv := range [][2]string{{"merge.directoryRenames", "true"}, {"merge.directoryRenames", "false"}, {"merge.renames", "false"}, {"diff.renames", "false"}, {"merge.renameLimit", "1"}, {"diff.renameLimit", "1"}, {"core.commentChar", "auto"}} {
 		t.Run(kv[0]+"="+kv[1], func(t *testing.T) {
 			w := newLandWorld(t)
 			w.onMain(map[string]string{"old/a": landLines, "old/b": landLines + "b\n"})
@@ -1649,8 +1732,15 @@ func TestLandMergesAsGitDoesByDefault(t *testing.T) {
 			w.head = w.judged()
 			other := filepath.Join(t.TempDir(), "other")
 			gittest.Run(t, filepath.Dir(other), "clone", "-q", w.origin, other)
-			gittest.Run(t, other, "mv", "old", "new")
-			gittest.Run(t, other, "commit", "-q", "-m", "refactor: rename old")
+			// Moved under other names and edited: renames git finds only by
+			// comparing contents, which a rename limit cuts short.
+			mustMkdir(t, filepath.Join(other, "new"))
+			for from, to := range map[string]string{"old/a": "new/x", "old/b": "new/y"} {
+				gittest.Run(t, other, "mv", from, to)
+				p := filepath.Join(other, to)
+				mustWriteFile(t, p, string(mustRead(t, p))+"moved\n")
+			}
+			gittest.Run(t, other, "commit", "-q", "-am", "refactor: rename old")
 			gittest.Run(t, other, "push", "-q", "origin", "main")
 			main := w.originRef("refs/heads/main")
 			gittest.Run(t, w.work, "config", kv[0], kv[1])
@@ -1695,6 +1785,18 @@ func TestLandKnowsItsBranch(t *testing.T) {
 		out, code := w.land(nil, "7")
 		w.notMerged(out, code, "branch-shared-with-another-pull-request: 9", main)
 	})
+	for _, branch := range []string{"worktree-feat+x", "fix/#12-x", "a&b", "100%25"} {
+		t.Run("another open pull request on "+branch, func(t *testing.T) {
+			w := newLandWorld(t)
+			gittest.Run(t, w.work, "checkout", "-q", "-b", branch)
+			gittest.Run(t, w.work, "push", "-q", "origin", "HEAD:refs/heads/"+branch)
+			w.json("pr.json", map[string]any{"number": 7, "title": "feat: line one", "baseRefName": "main", "headRefName": branch, "isCrossRepository": false})
+			main := w.originRef("refs/heads/main")
+			w.json("pulls.json", []any{map[string]any{"number": 7}, map[string]any{"number": 9}})
+			out, code := w.land(nil, "7")
+			w.notMerged(out, code, "branch-shared-with-another-pull-request: 9", main)
+		})
+	}
 	t.Run("its pull requests unreadable", func(t *testing.T) {
 		w := newLandWorld(t)
 		main := w.originRef("refs/heads/main")
@@ -1891,6 +1993,9 @@ func TestLandJudgesAfterTheSignature(t *testing.T) {
 		{"a required check turned red", `jq '(.[]|select(.name=="test")|.conclusion)="failure"' "$d/checks.json" >"$d/c2" && mv "$d/c2" "$d/checks.json"`, "required-check-red"},
 		{"turned draft", `jq '.isDraft = true' "$d/pr.json" >"$d/p2" && mv "$d/p2" "$d/pr.json"`, "pr-not-open (DRAFT "},
 		{"retargeted", `jq '.baseRefName = "release/v7"' "$d/pr.json" >"$d/p2" && mv "$d/p2" "$d/pr.json"`, "pr-not-open (RETARGETED "},
+		{"an approval required", `jq '. + [{"type":"pull_request","parameters":{"required_approving_review_count":1}}]' "$d/rules.json" >"$d/r2" && mv "$d/r2" "$d/rules.json"`, "rule-not-held: approvals"},
+		{"another check required", `jq '(.[]|select(.type=="required_status_checks")|.parameters.required_status_checks) += [{"context":"new-check"}]' "$d/rules.json" >"$d/r2" && mv "$d/r2" "$d/rules.json"`, "checks-timeout"},
+		{"another pull request on the branch", `echo '[{"number":7},{"number":9}]' >"$d/pulls.json"`, "branch-shared-with-another-pull-request: 9"},
 		{"closed", `jq '.state = "CLOSED"' "$d/pr.json" >"$d/p2" && mv "$d/p2" "$d/pr.json"`, "pr-not-open (CLOSED "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1922,6 +2027,7 @@ func TestLandRefusesARuleItDoesNotHold(t *testing.T) {
 		{"threads resolved", "thread-resolution", pull("required_review_thread_resolution", true)},
 		{"named reviewers", "required-reviewers", pull("required_reviewers", []any{map[string]any{"minimum_approvals": 1}})},
 		{"a branch up to date", "strict-checks", []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": contextsOf(landRequired...), "strict_required_status_checks_policy": true}}}},
+		{"main frozen", "update", []any{checks, map[string]any{"type": "update"}}},
 		{"a code scanning result", "code_scanning", []any{checks, map[string]any{"type": "code_scanning"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1932,6 +2038,15 @@ func TestLandRefusesARuleItDoesNotHold(t *testing.T) {
 			w.notMerged(out, code, "rule-not-held: "+tc.named, main)
 		})
 	}
+	t.Run("rules it cannot read", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		// The same endpoint names the required checks, which are read first.
+		w.wrapGH(`if [[ $args == *"/rules/branches/main"*"code_owner"* ]]; then : >"$d/bent"; echo '{"message":"Server Error"}'; echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi`)
+		out, code := w.land(nil, "7")
+		mustRead(t, filepath.Join(w.gh, "bent"))
+		w.notMerged(out, code, "cannot-read-the-rules", main)
+	})
 	t.Run("main's own rules", func(t *testing.T) {
 		w := newLandWorld(t)
 		main := w.originRef("refs/heads/main")
@@ -2031,9 +2146,7 @@ func TestLandLooksThroughNoLinkTwice(t *testing.T) {
 			// The history first carries a hostile gpg in tools/, which the
 			// rebase replays, then the head makes tools something else.
 			mustMkdir(t, filepath.Join(w.work, "tools"))
-			if err := os.WriteFile(filepath.Join(w.work, "tools", "gpg"), []byte("#!/bin/sh\ntouch '"+marker+"'\nexit 1\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			testfs.WriteExecutable(t, filepath.Join(w.work, "tools", "gpg"), []byte("#!/bin/sh\ntouch '"+marker+"'\nexit 1\n"))
 			w.commitAll("chore: tools")
 			gittest.Run(t, w.work, "rm", "-q", "-r", "tools")
 			tc.tools(w, out)
@@ -2200,6 +2313,14 @@ func TestLandReadsMainByItsFullName(t *testing.T) {
 		out, code := w.land(nil, "7")
 		w.merged(out, code, w.head, main)
 	})
+	t.Run("a tag main on the forge, on an older main", func(t *testing.T) {
+		w := newLandWorld(t)
+		old := w.originRef("refs/heads/main")
+		main := w.onMain(map[string]string{"b.txt": "moved\n"})
+		gittest.Run(t, w.origin, "tag", "main", old)
+		out, code := w.land(nil, "7")
+		w.merged(out, code, w.head, main)
+	})
 	t.Run("a message hidden behind the head's own shadow", func(t *testing.T) {
 		w := newLandWorld(t)
 		main := w.originRef("refs/heads/main")
@@ -2258,9 +2379,7 @@ func TestLandPassesAMissingEntryOnAsItsRealPath(t *testing.T) {
 	realGPG(t, signer)
 	marker := filepath.Join(t.TempDir(), "ran")
 	mustMkdir(t, filepath.Join(w.work, "tools", "sub"))
-	if err := os.WriteFile(filepath.Join(w.work, "tools", "sub", "gpg"), []byte("#!/bin/sh\ntouch '"+marker+"'\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testfs.WriteExecutable(t, filepath.Join(w.work, "tools", "sub", "gpg"), []byte("#!/bin/sh\ntouch '"+marker+"'\nexit 1\n"))
 	w.commitAll("chore: tools")
 	gittest.Run(t, w.work, "rm", "-q", "-r", "tools")
 	if err := os.Symlink(out, filepath.Join(w.work, "tools")); err != nil {
@@ -2324,9 +2443,7 @@ func TestLandNeedsGit243(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := t.TempDir()
-	if err := os.WriteFile(filepath.Join(old, "git"), []byte("#!/bin/sh\n[ \"$1\" = version ] && { echo 'git version 2.42.0'; exit 0; }\nexec '"+real+"' \"$@\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testfs.WriteExecutable(t, filepath.Join(old, "git"), []byte("#!/bin/sh\n[ \"$1\" = version ] && { echo 'git version 2.42.0'; exit 0; }\nexec '"+real+"' \"$@\"\n"))
 	out, code := w.land([]string{w.pathEnv(old)}, "7")
 	if code != 2 || !strings.Contains(out, "needs git 2.43 or newer") || w.originRef("refs/heads/main") != main {
 		t.Errorf("land on git 2.42 = %d:\n%s", code, out)
@@ -2341,9 +2458,7 @@ func TestLandNeedsAGitThatHonoursTheAttributeSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := t.TempDir()
-	if err := os.WriteFile(filepath.Join(old, "git"), []byte("#!/bin/sh\nunset GIT_ATTR_SOURCE\nexec '"+real+"' \"$@\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testfs.WriteExecutable(t, filepath.Join(old, "git"), []byte("#!/bin/sh\nunset GIT_ATTR_SOURCE\nexec '"+real+"' \"$@\"\n"))
 	out, code := w.land([]string{w.pathEnv(old)}, "7")
 	if code != 2 || !strings.Contains(out, "this git ignores GIT_ATTR_SOURCE") || w.originRef("refs/heads/main") != main {
 		t.Errorf("land on a git that ignores GIT_ATTR_SOURCE = %d:\n%s", code, out)
@@ -2470,9 +2585,7 @@ func TestLandRefusesASkipInstruction(t *testing.T) {
 		}
 		broken := t.TempDir()
 		src := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --format=%B ] && { echo 'fatal: a read the test breaks' >&2; exit 128; }; done\nexec '" + real + "' \"$@\"\n"
-		if err := os.WriteFile(filepath.Join(broken, "git"), []byte(src), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testfs.WriteExecutable(t, filepath.Join(broken, "git"), []byte(src))
 		out, code := w.land([]string{w.pathEnv(broken)}, "7")
 		w.notMerged(out, code, "cannot-read-messages", main)
 	})
