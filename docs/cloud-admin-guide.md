@@ -558,6 +558,11 @@ provider in one transaction. Its deadline grows with them, by 25 ms each. A
 sign-up through the provider in the meantime refuses it with
 `409 provider_changed`: submit it again.
 
+MongoDB ends any transaction after 60 seconds by default. At that pace it is
+about 2,400 linked accounts. For a larger provider, raise the server parameter
+`transactionLifetimeLimitSeconds` on every member of the replica set before the
+act, and put it back after.
+
 #### When an operator command loses its response
 
 Keep the original request id. Look up the platform audit events by that id

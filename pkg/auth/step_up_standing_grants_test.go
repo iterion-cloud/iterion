@@ -166,6 +166,18 @@ func (r *standingRoster) providerOwner() Identity {
 // An invitation that upgrades only a team grant must update the member
 // mirror just as a provider login does. Higher org grants stand on their own.
 func standingInvitationMirror(t *testing.T, pods atomicPods) {
+	// The sponsor's team grant is clean and its org grant is not: an
+	// invitation that also gives an org role rests on both.
+	t.Run("W139/InvitationMirror/OrgGrantOfTheSponsor", func(t *testing.T) {
+		r := newStandingRoster(t, pods)
+		sponsor, member := r.register("lead"), r.register("joined")
+		checkRecord(t, r.b.store.UpsertMembership(r.Context(), identity.Membership{UserID: sponsor.UserID, TeamID: r.team, Role: identity.RoleOwner, JoinedAt: r.b.now()}))
+		checkRecord(t, r.b.store.UpsertOrgMembership(withGrantProofs(r.Context(), r.anchor("p")), identity.OrgMembership{UserID: sponsor.UserID, OrgID: r.org, Role: identity.OrgRoleAdmin, JoinedAt: r.b.now()}))
+		r.verifyTeam(sponsor.UserID, identity.RoleOwner, mfa.Anchors{})
+		sponsor = signInForAct(t, r.a, standingAccount(t, r.a, sponsor.UserID), challengeFixturePassword)
+		r.invite(sponsor, member, identity.RoleAdmin, r.anchor("p"))
+		r.verify(member.UserID, identity.OrgRoleAdmin, r.anchor("p"))
+	})
 	for _, path := range []string{"First", "Promotion", "PriorTeamOrigin", "IndependentAdmin"} {
 		t.Run("W139/InvitationMirror/"+path, func(t *testing.T) {
 			r := newStandingRoster(t, pods)

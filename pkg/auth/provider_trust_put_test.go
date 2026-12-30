@@ -90,6 +90,33 @@ func TestClassifyTrustPut(t *testing.T) {
 	}
 }
 
+// TestTrustBodyOver: only a flag-off passes over a configuration nothing
+// binds, on the record as it stands.
+func TestTrustBodyOver(t *testing.T) {
+	prev, live := putRecord(t, "https://idp.example", true, "", []string{"fido", "pin"})
+	moved := live
+	moved.Binding.ClientID = "rotated"
+	unbindable := mfa.Live{Row: mfa.RowPresent}
+	for name, tc := range map[string]struct {
+		live mfa.Live
+		flag bool
+		want mfa.OutcomeKind
+	}{
+		"Same":           {live, false, mfa.OutcomeUnchanged},
+		"MovedOff":       {moved, false, mfa.OutcomeVoid},
+		"UnbindableOff":  {unbindable, false, mfa.OutcomeUnchanged},
+		"UnbindableOn":   {unbindable, true, mfa.OutcomeVoid},
+		"UnbindableMove": {mfa.Live{Binding: moved.Binding, Row: mfa.RowPresent}, false, mfa.OutcomeUnchanged},
+	} {
+		t.Run(name, func(t *testing.T) {
+			next, out := TrustBody{Flag: tc.flag}.over(prev, tc.live, time.Now())
+			if out.Kind != tc.want || next.Stood() != (tc.want == mfa.OutcomeUnchanged) || (len(next.RequiredAMR) == 1) != next.Stood() {
+				t.Fatalf("answered %+v over %+v", out, next)
+			}
+		})
+	}
+}
+
 func refusedBinding(r *mfa.ProviderTrust, l *mfa.Live) {
 	r.Binding.Issuer = "https://accounts.google.com"
 	l.Binding = r.Binding
