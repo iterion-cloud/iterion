@@ -674,7 +674,7 @@ func mapAuthErrorStatus(err error) int {
 		return http.StatusServiceUnavailable
 	case errors.Is(err, auth.ErrPATPolicy), errors.Is(err, auth.ErrPolicyNotMet), errors.Is(err, auth.ErrEmailOTPNotArmed),
 		errors.Is(err, auth.ErrRestricted), errors.Is(err, auth.ErrStepUp), errors.Is(err, auth.ErrSecondFactor),
-		errors.Is(err, auth.ErrResetPathRequired), errors.Is(err, auth.ErrLinkProofRequired), errors.Is(err, auth.ErrIdPTrustNotArmed), errors.Is(err, auth.ErrWideningTaintedGrant):
+		errors.Is(err, auth.ErrResetPathRequired), errors.Is(err, auth.ErrLinkProofRequired), errors.Is(err, auth.ErrIdPTrustNotArmed), errors.Is(err, auth.ErrWideningTaintedGrant), errors.Is(err, auth.ErrLeavesUnprotected):
 		return http.StatusForbidden
 	case errors.Is(err, auth.ErrPolicyInvalid), errors.Is(err, mfa.ErrReopenRefusedProvider), errors.Is(err, auth.ErrFlagRefusedProvider),
 		errors.Is(err, auth.ErrInvalidIssuerFamily), errors.Is(err, auth.ErrFlagNeedsDiscovery), errors.Is(err, auth.ErrFlagNeedsJWKS), errors.Is(err, auth.ErrFlagNeedsHTTPS):

@@ -15,10 +15,13 @@ import (
 var ErrProviderChanged = errors.New("auth: the identity provider changed since it was read")
 
 // actTrustFence is what an act read of a provider's trust before its
-// transaction: the record's revision, and the discovery it observed, if any.
+// transaction: the record's revision, the discovery it observed, if any, and
+// the link sequence its linked accounts were read under, when it judged them
+// (providerTaking).
 type actTrustFence struct {
 	Key      mfa.ProviderKey
 	Revision int64
+	LinkSeq  *int64
 	Observed *mfa.Live
 }
 
@@ -64,7 +67,7 @@ func (s *Service) fenceActTrust(tx context.Context, f actTrustFence) (context.Co
 	if err != nil {
 		return nil, fmt.Errorf("auth: read the trust record of %s: %w", f.Key, err)
 	}
-	if pre.Revision != f.Revision {
+	if pre.Revision != f.Revision || f.LinkSeq != nil && pre.LinkSeq != *f.LinkSeq {
 		return nil, ErrProviderChanged
 	}
 	live, err := s.liveConfig(tx, f.Key)

@@ -14,13 +14,14 @@ import (
 var orgProviderWriters = map[string]string{
 	"Create": "(*" + module + "pkg/auth.Service).CreateOrgProvider",
 	"Update": "(*" + module + "pkg/auth.Service).UpdateOrgProvider",
+	"Delete": "(*" + module + "pkg/auth.Service).DeleteOrgProvider",
 }
 
 // TestProviderRowCreators: no production code outside CreateOrgProvider
-// creates an org provider row, and none outside UpdateOrgProvider edits
-// one, through the orgsso.Store interface or any concrete store that
-// implements it: no provider exists without its trust record, and none
-// moves under it.
+// creates an org provider row, none outside UpdateOrgProvider edits one and
+// none outside DeleteOrgProvider deletes one, through the orgsso.Store
+// interface or any concrete store that implements it: no provider exists
+// without its trust record, and none moves or goes under it.
 func TestProviderRowCreators(t *testing.T) {
 	for method, writer := range orgProviderWriters {
 		t.Run(method, func(t *testing.T) { oneRowWriter(t, method, writer) })

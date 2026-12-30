@@ -215,7 +215,11 @@ func (s *Server) handleUpdateOrgSSOProvider(w http.ResponseWriter, r *http.Reque
 		s.authError(w, r, err)
 		return
 	}
-	replayed, err := s.memberMutation(r.Context(), auth.GrantChange{Kind: "update_provider", PlatformOnly: override, Provider: providerSlug(row), OrgID: orgID, OrgOnly: true, TeamID: teamID, BindingFields: req.publicInputs(providerID)}, func(tx context.Context) error {
+	platform := asPlatform(r)
+	var taken auth.TrustPutResult
+	change := auth.GrantChange{Kind: "update_provider", PlatformOnly: override || platform, Provider: providerSlug(row), OrgID: orgID, OrgOnly: true, TeamID: teamID,
+		BindingFields: platformInput(platform, req.publicInputs(providerID)), Repoint: auth.RepointsProvider(before, row)}
+	replayed, err := s.memberMutation(r.Context(), change, func(tx context.Context) (err error) {
 		tx = store.WithTenant(tx, teamID)
 		if err := s.matchSSO(tx, before); err != nil {
 			return err
@@ -223,7 +227,8 @@ func (s *Server) handleUpdateOrgSSOProvider(w http.ResponseWriter, r *http.Reque
 		if err := s.checkSSOProofs(tx, teamID, proofs); err != nil {
 			return err
 		}
-		return s.authSvc.UpdateOrgProvider(tx, s.orgSSO, orgID, row)
+		taken, err = s.authSvc.UpdateOrgProvider(tx, s.orgSSO, orgID, row)
+		return err
 	})
 	if replayed && err == nil {
 		actDone(w, r)
@@ -233,6 +238,7 @@ func (s *Server) handleUpdateOrgSSOProvider(w http.ResponseWriter, r *http.Reque
 		s.orgSSOActError(w, r, err)
 		return
 	}
+	s.auditOrgTrust(r, orgID, row.ID, taken)
 	s.auditOrg(r, orgID, "org_sso.updated", "org_sso_provider", row.ID, map[string]any{
 		"kind": string(row.Kind), "enabled": row.Enabled,
 	})
@@ -250,18 +256,30 @@ func (s *Server) handleDeleteOrgSSOProvider(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	providerID := r.PathValue("provider_id")
-	ctx := store.WithTenant(r.Context(), teamID)
-	row, ok := s.loadTenantOrgSSORow(ctx, w, teamID, providerID)
-	if !ok {
+	providerID, platform := r.PathValue("provider_id"), asPlatform(r)
+	change := auth.GrantChange{Kind: "delete_provider", PlatformOnly: platform, OrgID: orgID, OrgOnly: true, TeamID: teamID, BindingFields: platformInput(platform, []string{providerID})}
+	row, err := s.orgSSO.Get(store.WithTenant(r.Context(), teamID), providerID)
+	if err != nil || row.TenantID != teamID {
+		// The retry of a deletion whose answer was lost finds no row.
+		switch done, err := s.authSvc.GrantReplay(r.Context(), id, change); {
+		case err != nil:
+			s.orgSSOActError(w, r, err)
+		case done:
+			actDone(w, r)
+		default:
+			httpError(w, http.StatusNotFound, "provider not found")
+		}
 		return
 	}
-	replayed, err := s.memberMutation(r.Context(), auth.GrantChange{Kind: "delete_provider", Provider: providerSlug(row), OrgID: orgID, OrgOnly: true, TeamID: teamID, BindingFields: []string{providerID}}, func(tx context.Context) error {
+	change.Provider = providerSlug(row)
+	var taken auth.TrustPutResult
+	replayed, err := s.memberMutation(r.Context(), change, func(tx context.Context) (err error) {
 		tx = store.WithTenant(tx, teamID)
 		if err := s.matchSSO(tx, row); err != nil {
 			return err
 		}
-		return s.orgSSO.Delete(tx, providerID)
+		taken, err = s.authSvc.DeleteOrgProvider(tx, s.orgSSO, orgID, row)
+		return err
 	})
 	if replayed && err == nil {
 		actDone(w, r)
@@ -271,6 +289,7 @@ func (s *Server) handleDeleteOrgSSOProvider(w http.ResponseWriter, r *http.Reque
 		s.orgSSOActError(w, r, err)
 		return
 	}
+	s.auditOrgTrust(r, orgID, providerID, taken)
 	s.auditOrg(r, orgID, "org_sso.deleted", "org_sso_provider", providerID, map[string]any{"kind": string(row.Kind)})
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -258,6 +258,23 @@ func (a *CredentialActs) run(ctx context.Context, admit admitAct) (replayed bool
 	return replayed, err
 }
 
+// takingAccountBudget is added to an act's deadline for each linked account
+// it judges and writes (takeSources): the deadline is sized for one account.
+const takingAccountBudget = 25 * time.Millisecond
+
+// forTaking is a with the deadline t's accounts take.
+func (a *CredentialActs) forTaking(t *providerTaking) *CredentialActs {
+	if a == nil || t == nil || len(t.accounts) == 0 {
+		return a
+	}
+	out := *a
+	if out.timeout <= 0 {
+		out.timeout = DefaultActTimeout
+	}
+	out.timeout += time.Duration(len(t.accounts)) * takingAccountBudget
+	return &out
+}
+
 // Limit the full admission or receipt probe outside a transaction.
 // Its bound does not cover detached cleanup or any external dispatch.
 func (a *CredentialActs) bounded(ctx context.Context) (context.Context, context.CancelFunc) {

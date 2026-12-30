@@ -17,6 +17,9 @@ type linkProofRequest struct {
 	Purpose mfa.LinkPurpose `json:"purpose"`
 	Target  string          `json:"target"`
 	LinkID  string          `json:"link_id"`
+	// AsPlatform repeats the entry's: a provider act under the platform's
+	// authority.
+	AsPlatform bool `json:"as_platform,omitempty"`
 	// Next is the path of this app the browser returns to.
 	Next string `json:"next,omitempty"`
 }
@@ -37,7 +40,7 @@ func (s *Server) handleListLinkProofs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	actor, _ := auth.FromContext(r.Context())
 	q := r.URL.Query()
-	owed, err := s.authSvc.LinkProofs(r.Context(), actor, mfa.LinkProofFor{Purpose: mfa.LinkPurpose(q.Get("purpose")), Target: q.Get("target")})
+	owed, err := s.authSvc.LinkProofs(r.Context(), actor, auth.LinkProofAsk{For: mfa.LinkProofFor{Purpose: mfa.LinkPurpose(q.Get("purpose")), Target: q.Get("target")}, AsPlatform: asPlatform(r)})
 	if err != nil {
 		s.factorFailure(w, r, err)
 		return
@@ -55,7 +58,8 @@ func (s *Server) handleBeginLinkProof(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor, _ := auth.FromContext(r.Context())
-	pending, err := s.authSvc.BeginLinkProof(r.Context(), actor, mfa.LinkProofFor{Purpose: form.Purpose, Target: form.Target}, form.LinkID)
+	ask := auth.LinkProofAsk{For: mfa.LinkProofFor{Purpose: form.Purpose, Target: form.Target}, AsPlatform: form.AsPlatform}
+	pending, err := s.authSvc.BeginLinkProof(r.Context(), actor, ask, form.LinkID)
 	if err != nil {
 		s.factorFailure(w, r, err)
 		return

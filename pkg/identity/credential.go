@@ -18,7 +18,10 @@ import (
 // a plain touch has to conflict with a concurrent standing change. A raise
 // has no version predicate. A credential act must supply its admission.
 type CredentialWrite struct {
-	IfVersion                                                  *int64
+	IfVersion *int64
+	// IfProtection is the protection version an act judged the account at
+	// before its transaction; a moved one is ErrProtectionMoved.
+	IfProtection                                               *int64
 	Advance, Standing, Protection, DisableTokens, RevokeTokens bool
 }
 
@@ -27,6 +30,11 @@ func (w CredentialWrite) valid(ctx context.Context) bool {
 }
 
 var ErrCredentialWrite = errors.New("identity: credential write outside its transaction or without admission")
+
+// ErrProtectionMoved is a CredentialWrite whose IfProtection the account no
+// longer holds. It was read outside the attempt, so a retry in place would
+// miss again: it is permanent for the act, never credentialtx.ErrConflict.
+var ErrProtectionMoved = errors.New("identity: the account's sources of protection changed since they were read")
 
 func (m *MemoryStore) WriteCredential(ctx context.Context, id string, w CredentialWrite) (User, error) {
 	if !w.valid(ctx) {
@@ -46,6 +54,9 @@ func (m *MemoryStore) WriteCredential(ctx context.Context, id string, w Credenti
 	}
 	if w.IfVersion != nil && u.CredentialVersion != *w.IfVersion {
 		return User{}, credentialtx.ErrConflict
+	}
+	if w.IfProtection != nil && u.ProtectionVersion != *w.IfProtection {
+		return User{}, ErrProtectionMoved
 	}
 	u.Touch++
 	if w.Advance {
@@ -79,6 +90,13 @@ func (s *MongoStore) WriteCredential(ctx context.Context, id string, w Credentia
 			filter["credential_version"] = *w.IfVersion
 		}
 	}
+	if w.IfProtection != nil {
+		if *w.IfProtection == 0 {
+			filter["protection_version"] = bson.M{"$in": bson.A{nil, int64(0)}}
+		} else {
+			filter["protection_version"] = *w.IfProtection
+		}
+	}
 	inc := bson.M{"touch": int64(1)}
 	if w.Advance {
 		inc["credential_version"] = int64(1)
@@ -104,6 +122,9 @@ func (s *MongoStore) WriteCredential(ctx context.Context, id string, w Credentia
 		}
 		if cur.Status == UserStatusErased {
 			return User{}, ErrUserStatusChanged
+		}
+		if w.IfProtection != nil && (w.IfVersion == nil || cur.CredentialVersion == *w.IfVersion) {
+			return User{}, ErrProtectionMoved
 		}
 		return User{}, credentialtx.ErrConflict
 	}

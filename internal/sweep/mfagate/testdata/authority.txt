@@ -67,6 +67,7 @@ action pkg/auth.Service.WriteStarter pkg/auth.Service.writeStarter 1
 action pkg/auth.Service.actionRequest pkg/auth.Service.bindAction 1
 action pkg/auth.Service.adminAuthority construct-pkg/auth/mfa.Action 1
 action pkg/auth.Service.adminAuthority pkg/auth.Service.authorizeAction 1
+action pkg/auth.Service.admitTaking pkg/auth.Service.requireLinkProofs 1
 action pkg/auth.Service.authorizeAction pkg/auth.Service.authorizeRequest 1
 action pkg/auth.Service.authorizePolicyWrite construct-pkg/auth/mfa.Action 1
 action pkg/auth.Service.authorizePolicyWrite pkg/auth.Service.authorizeAction 1
@@ -101,7 +102,6 @@ action pkg/auth.Service.linkAct pkg/auth.Service.consumeLinkProofs 1
 action pkg/auth.Service.linkProofRequest pkg/auth.Service.actionRequest 1
 action pkg/auth.Service.offeredLink pkg/auth.Service.stepSnapshot 1
 action pkg/auth.Service.mailOffer pkg/auth.Service.stepSnapshot 1
-action pkg/auth.Service.platformAction construct-pkg/auth/mfa.Action 1
 action pkg/auth.Service.platformAction pkg/auth.Service.authorizeAction 1
 action pkg/auth.Service.policyAct pkg/auth.Service.authorizePolicyWrite 2
 action pkg/auth.Service.policyAuthority pkg/auth.Service.authorizePolicyWrite 1
@@ -114,14 +114,15 @@ action pkg/auth.Service.recordLink pkg/auth.Service.consumeLinkProofs 1
 action pkg/auth.Service.redeemLinkAnswer pkg/auth.Service.redeemStepUpLink 1
 action pkg/auth.Service.removeSessionLinks pkg/auth.evaluateAction 1
 action pkg/auth.Service.roleFacts pkg/auth.Service.StepUpArmed 1
-action pkg/auth.Service.standingAct pkg/auth.Service.authorizeAction 1
-action pkg/auth.Service.standingAct pkg/auth.Service.platformAction 1
 action pkg/auth.Service.stepRequest pkg/auth.Service.actionRequest 1
 action pkg/auth.Service.consumeLinkProofs pkg/auth.Service.requireLinkProofs 1
+action pkg/auth.Service.standingAct pkg/auth.Service.authorizeRequest 1
+action pkg/auth.Service.takeSources pkg/auth.Service.consumeLinkProofs 1
 action pkg/auth.Service.writeStarter pkg/auth.Service.CheckStarter 1
 action pkg/auth.Service.writeStarter pkg/auth.Service.readStarter 1
 action pkg/auth.accountAction construct-pkg/auth/mfa.Action 1
 action pkg/auth.evaluateAction construct-pkg/auth/mfa.Action 1
+action pkg/auth.platformActionOf construct-pkg/auth/mfa.Action 1
 action pkg/server.Server.admitForgeApp pkg/server.Server.prepareTeamDoor 1
 action pkg/server.Server.answerTriggerUpdateReplay construct-pkg/auth/mfa.Action 1
 action pkg/server.Server.answerTriggerUpdateReplay pkg/auth.Service.PlanAction 1
@@ -540,6 +541,7 @@ admit pkg/auth.Service.GetMFAPolicy pkg/auth.Service.policyAuthority 1
 admit pkg/auth.Service.GetMFAPolicy pkg/auth.Service.policyRead 1
 admit pkg/auth.Service.GrantMutation pkg/auth.Service.touch 1
 admit pkg/auth.Service.GrantOfOwnAcceptedInvitation pkg/auth.Service.StandingAt 1
+admit pkg/auth.Service.GrantReplay pkg/auth.Service.CheckStanding 1
 admit pkg/auth.Service.IssueStepUp pkg/auth.Service.touch 1
 admit pkg/auth.Service.LinkProofs pkg/auth.Service.policyRead 1
 admit pkg/auth.Service.Login pkg/auth.Service.opening 1
@@ -999,7 +1001,7 @@ bound pkg/server.Server.handleDeleteGenericSecret via pkg/server.Server.deleteSt
 bound pkg/server.Server.handleDeleteGenericSecret via pkg/server.Server.deleteStored pkg/server.Server.refuseManagedSecretGesture 1
 bound pkg/server.Server.handleDeleteOrgSSODomain via pkg/server.Server.memberMutation pkg/auth/orgsso.DomainStore.Delete 1
 bound pkg/server.Server.handleDeleteOrgSSODomain via pkg/server.Server.memberMutation pkg/store.WithTenant 1
-bound pkg/server.Server.handleDeleteOrgSSOProvider via pkg/server.Server.memberMutation pkg/auth/orgsso.Store.Delete 1
+bound pkg/server.Server.handleDeleteOrgSSOProvider via pkg/server.Server.memberMutation pkg/auth.Service.DeleteOrgProvider 1
 bound pkg/server.Server.handleDeleteOrgSSOProvider via pkg/server.Server.memberMutation pkg/server.Server.matchSSO 1
 bound pkg/server.Server.handleDeleteOrgSSOProvider via pkg/server.Server.memberMutation pkg/store.WithTenant 1
 bound pkg/server.Server.handleDeletePluginSource via pkg/server.Server.teamDoor pkg/pluginsource.Store.Delete 1
@@ -1243,7 +1245,7 @@ branch pkg/auth.Service.grantAuthority OrgSettings 1
 branch pkg/auth.Service.grantAuthority Platform 1
 branch pkg/auth.Service.grantAuthority RequirePlatform 1
 branch pkg/auth.Service.grantAuthority SignInConfig 1
-branch pkg/auth.Service.platformAction Platform 1
+branch pkg/auth.Service.linkProofNeeds RequirePlatform 1
 branch pkg/auth.Service.policyAuthority Platform 1
 branch pkg/auth.Service.policyAuthority SignInConfig 1
 branch pkg/auth.Service.rescope ExercisePlatformAuthority 1
@@ -1251,8 +1253,12 @@ branch pkg/auth.Service.rosterAuthority RequirePlatform 4
 branch pkg/auth.Service.selectAuthority ManageGateway 3
 branch pkg/auth.Service.selectAuthority RequirePlatform 1
 branch pkg/auth.accountAction AccountSecurity 1
+branch pkg/auth.linkProofAction Platform 1
+branch pkg/auth.linkProofAction RequirePlatform 1
+branch pkg/auth.linkProofAction SignInConfig 1
 branch pkg/auth.oauthReservation.matches Credentials 1
 branch pkg/auth.oauthReservation.matches Platform 1
+branch pkg/auth.platformActionOf Platform 1
 branch pkg/auth.platformAuthority ManageGateway 1
 branch pkg/auth.resolveActionTarget AccountSecurity 1
 branch pkg/auth.resolveActionTarget Credentials 1
@@ -1397,7 +1403,7 @@ factor pkg/auth.Service.risk pkg/auth/mfa.Evaluate 1
 factor pkg/auth.Service.selectAuthority pkg/auth/mfa.Scope.Valid 1
 factor pkg/auth.Service.signLogin pkg/auth/mfa.Verdict.ValidFor 1
 factor pkg/auth.Service.signLogin pkg/auth/mfa.Verdict.ValidGeneration 1
-factor pkg/auth.Service.standingAct pkg/auth/mfa.Verdict.Authority 1
+factor pkg/auth.Service.standingAct pkg/auth/mfa.Verdict.Authority 3
 factor pkg/auth.Service.standingAct pkg/auth/mfa.Verdict.Restricted 2
 factor pkg/auth.Service.verifyLanding pkg/auth/mfa.Scope.Valid 1
 factor pkg/auth.Service.writeBootstrap pkg/auth/mfa.Store.DeleteByUser 1
@@ -2036,9 +2042,9 @@ policy pkg/auth/mfa.MemoryStore.CommitTrustChange pkg/auth/mfa.MemoryStore.Fence
 policy pkg/auth/mfa.MongoStore.CommitTrustChange pkg/auth/mfa.MongoStore.FencePolicy 1
 provider pkg/server.Server.handleCreateOrgSSODomain pkg/auth/orgsso.DomainStore.Create 1
 provider pkg/auth.Service.CreateOrgProvider pkg/auth/orgsso.Store.Create 1
+provider pkg/auth.Service.DeleteOrgProvider pkg/auth/orgsso.Store.Delete 1
 provider pkg/auth.Service.UpdateOrgProvider pkg/auth/orgsso.Store.Update 1
 provider pkg/server.Server.handleDeleteOrgSSODomain pkg/auth/orgsso.DomainStore.Delete 1
-provider pkg/server.Server.handleDeleteOrgSSOProvider pkg/auth/orgsso.Store.Delete 1
 provider pkg/server.Server.handleVerifyOrgSSODomain pkg/auth/orgsso.DomainStore.Update 1
 receipt pkg/server.Server.pluginGuard pkg/server.Server.platformMutation 1
 resolve pkg/server.Server.admitLanding pkg/server.Server.requestLanding 1
@@ -3560,7 +3566,7 @@ sink pkg/server.Server.handleDeleteGenericSecret pkg/secrets.StoredWrite.Context
 sink pkg/server.Server.handleDeleteGenericSecret pkg/secrets.StoredWrite.DeleteGeneric 1
 sink pkg/server.Server.handleDeleteGenericSecret pkg/server.Server.refuseManagedSecretGesture 2
 sink pkg/server.Server.handleDeleteOrgSSODomain pkg/auth/orgsso.DomainStore.Delete 1
-sink pkg/server.Server.handleDeleteOrgSSOProvider pkg/auth/orgsso.Store.Delete 1
+sink pkg/server.Server.handleDeleteOrgSSOProvider pkg/auth.Service.DeleteOrgProvider 1
 sink pkg/server.Server.handleDeleteOrgSSOProvider pkg/server.Server.matchSSO 1
 sink pkg/server.Server.handleDeletePluginSource pkg/pluginsource.Store.Delete 1
 sink pkg/server.Server.handleDeletePluginSource pkg/pluginsource.Store.Get 1
@@ -4111,17 +4117,21 @@ transition pkg/auth.Service.writeBootstrap set-pkg/identity.CredentialWrite.Prot
 transition pkg/auth.Service.writeBootstrap set-pkg/identity.CredentialWrite.RevokeTokens 1
 transition pkg/auth.Service.writeBootstrap set-pkg/identity.CredentialWrite.Standing 1
 transition pkg/auth.Service.sendMailedCode set-pkg/identity.CredentialWrite.IfVersion 1
+transition pkg/auth.Service.takeSources set-pkg/identity.CredentialWrite.IfProtection 1
+transition pkg/auth.Service.takeSources set-pkg/identity.CredentialWrite.Protection 1
 transition pkg/identity.CredentialWrite.valid pkg/identity.CredentialWrite.Advance 1
 transition pkg/identity.CredentialWrite.valid pkg/identity.CredentialWrite.IfVersion 1
 transition pkg/identity.MemoryStore.WriteCredential pkg/identity.CredentialWrite.Advance 1
 transition pkg/identity.MemoryStore.WriteCredential pkg/identity.CredentialWrite.DisableTokens 1
+transition pkg/identity.MemoryStore.WriteCredential pkg/identity.CredentialWrite.IfProtection 2
 transition pkg/identity.MemoryStore.WriteCredential pkg/identity.CredentialWrite.IfVersion 2
 transition pkg/identity.MemoryStore.WriteCredential pkg/identity.CredentialWrite.Protection 1
 transition pkg/identity.MemoryStore.WriteCredential pkg/identity.CredentialWrite.RevokeTokens 1
 transition pkg/identity.MemoryStore.WriteCredential pkg/identity.CredentialWrite.Standing 1
 transition pkg/identity.MongoStore.WriteCredential pkg/identity.CredentialWrite.Advance 1
 transition pkg/identity.MongoStore.WriteCredential pkg/identity.CredentialWrite.DisableTokens 1
-transition pkg/identity.MongoStore.WriteCredential pkg/identity.CredentialWrite.IfVersion 3
+transition pkg/identity.MongoStore.WriteCredential pkg/identity.CredentialWrite.IfProtection 4
+transition pkg/identity.MongoStore.WriteCredential pkg/identity.CredentialWrite.IfVersion 5
 transition pkg/identity.MongoStore.WriteCredential pkg/identity.CredentialWrite.Protection 1
 transition pkg/identity.MongoStore.WriteCredential pkg/identity.CredentialWrite.RevokeTokens 1
 transition pkg/identity.MongoStore.WriteCredential pkg/identity.CredentialWrite.Standing 1
@@ -4225,12 +4235,14 @@ write pkg/auth.Service.removeSessionLinks pkg/identity.Store.WriteCredential 1
 write pkg/auth.Service.reset pkg/identity.Store.PatchUser 1
 write pkg/auth.Service.restoreOwnerships pkg/identity.Store.UpsertOrgMembership 1
 write pkg/auth.Service.savePolicyState pkg/identity.Store.WriteCredential 1
+write pkg/auth.Service.settleLosses pkg/identity.Store.PatchUser 1
 write pkg/auth.Service.stampLogin pkg/identity.Store.PatchUser 1
 write pkg/auth.Service.sweepAccountGrants pkg/identity.Store.DeleteInvitationsByEmail 1
 write pkg/auth.Service.sweepAccountGrants pkg/identity.Store.DeleteInvitationsByInviter 1
 write pkg/auth.Service.sweepAccountGrants pkg/identity.Store.DeleteMembership 1
 write pkg/auth.Service.sweepAccountGrants pkg/identity.Store.DeleteOIDCLink 1
 write pkg/auth.Service.sweepAccountGrants pkg/identity.Store.DeleteOrgMembership 1
+write pkg/auth.Service.takeSources pkg/identity.Store.WriteCredential 1
 write pkg/auth.Service.touch pkg/identity.Store.WriteCredential 1
 write pkg/auth.Service.undoRecordedLink pkg/identity.Store.DeleteOIDCLink 1
 write pkg/auth.Service.undoRecordedLink pkg/identity.Store.PatchUser 1

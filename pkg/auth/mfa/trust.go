@@ -173,6 +173,15 @@ func bumpEpoch(r *ProviderTrust) {
 	r.Enabled = false
 }
 
+// Retired is r, whose flag stands, once its provider is deleted: off, in an
+// epoch where nothing stands.
+func (r ProviderTrust) Retired(at time.Time) ProviderTrust {
+	next := r.clone()
+	next.LastDisabled = at
+	bumpEpoch(&next)
+	return next
+}
+
 // AssessState is the single trust predicate's answer.
 type AssessState uint8
 

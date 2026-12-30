@@ -95,6 +95,7 @@ var sentinelStatus = map[string]struct {
 	// refused with (authError adds each one's code).
 	"auth.ErrIdPTrustNotArmed":          {auth.ErrIdPTrustNotArmed, http.StatusForbidden},
 	"auth.ErrWideningTaintedGrant":      {auth.ErrWideningTaintedGrant, http.StatusForbidden},
+	"auth.ErrLeavesUnprotected":         {auth.ErrLeavesUnprotected, http.StatusForbidden},
 	"auth.ErrProviderChanged":           {auth.ErrProviderChanged, http.StatusConflict},
 	"auth.ErrProviderRebound":           {auth.ErrProviderRebound, http.StatusConflict},
 	"auth.ErrFlagRefusedProvider":       {auth.ErrFlagRefusedProvider, http.StatusBadRequest},
@@ -171,6 +172,7 @@ var sentinelAnsweredElsewhere = map[string]struct {
 	"auth/mfa.ErrGenerationInTransaction":    {mfa.ErrGenerationInTransaction, "the trust stores' Generation, read by the connectors' trust fence outside any transaction: a refused read the fence turns into exchange_failed, never an HTTP answer of its own"},
 	"auth/mfa.ErrObserveInTransaction":       {mfa.ErrObserveInTransaction, "the evidence stores' ObserveLinkEvidence, whose one caller (recordCallbackEvidence) runs it outside any transaction: a misuse, never a request's fault"},
 	"auth/mfa.ErrNotAnObserve":               {mfa.ErrNotAnObserve, "the evidence stores' ObserveLinkEvidence, handed the stored row with its watermark alone moved: a misuse, never a request's fault"},
+	"identity.ErrProtectionMoved":            {identity.ErrProtectionMoved, "a CredentialWrite's IfProtection: takeSources turns it into auth.ErrProviderChanged"},
 	"auth/mfa.ErrTrustMoved":                 {mfa.ErrTrustMoved, "the trust stores' Put and MaterializeBinding: the acts on a provider turn it into auth.ErrProviderChanged or a retried conflict, the observers into a stale observation"},
 	"auth.ErrEmailOTPUnavailable":            {auth.ErrEmailOTPUnavailable, "emailOTPFailure: 503 email_otp_unavailable"},
 	"identity.ErrProvenanceChanged":          {identity.ErrProvenanceChanged, "a failed compare-and-set while migrating or arming, retried as a credential conflict"},
