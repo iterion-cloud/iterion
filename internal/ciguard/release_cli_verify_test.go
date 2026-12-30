@@ -1302,6 +1302,8 @@ var reSignedCases = []struct {
 	{name: "a copy whose original an open pull request holds", tail: copyOf, original: "t1", pulls: pullInto("main", ""), signed: "original"},
 	{name: "a copy whose original was merged under a release line's name", tail: copyOf, original: "t1", pulls: pullInto("release/v7/attic", "2026-12-16T21:30:00Z"), signed: "original"},
 	{name: "a copy whose original was merged into somebody's branch", tail: copyOf, original: "t1", pulls: pullInto("feat/mine", "2026-12-16T21:30:00Z"), signed: "original"},
+	{name: "a copy whose original has a full page of pull requests", tail: copyOf, original: "t1", pulls: "[" + strings.Repeat(`{"number":1,"merged_at":null,"base":{"ref":"main"}},`, 99) + `{"number":1,"merged_at":null,"base":{"ref":"main"}}]`, refused: "cannot read the pull requests of " + reSignedOriginal},
+	{name: "a copy whose original a merged pull request brought, listed after an open one", tail: copyOf, original: "t1", pulls: `[{"number":1,"merged_at":null,"base":{"ref":"main"}},{"number":2,"merged_at":"2026-12-16T21:30:00Z","base":{"ref":"main"}}]`, refused: "which a merged pull request brought (1)"},
 	{name: "a copy whose original's pull requests do not read", tail: copyOf, original: "t1", pulls: `{"message":"Server Error"}`, refused: "cannot read the pull requests of " + reSignedOriginal},
 }
 
