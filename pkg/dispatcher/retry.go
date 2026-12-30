@@ -204,14 +204,13 @@ func (c *Dispatcher) resumableRunID(runID string) string {
 	if err != nil {
 		return ""
 	}
-	ctx := context.Background()
-	r, err := c.loadRunForDecision(s, runID, "resume check")
+	bound, r, err := c.loadRunForDecision(s, runID, "resume check")
 	if err != nil {
 		return ""
 	}
 	status := r.Status
 	if status == store.RunStatusRunning {
-		status = c.promoteIfOrphaned(ctx, s, r)
+		status = c.promoteIfOrphaned(bound, s, r)
 	}
 	switch status {
 	case store.RunStatusFailedResumable,
@@ -239,6 +238,16 @@ func (c *Dispatcher) resumableRunID(runID string) string {
 // (live owner), a store without cross-process lock authority, or any
 // error leaves the status untouched — the ticket is held, never
 // clobbered.
+//
+// ctx carries the binding r was read under: a run born again under the same
+// ID since is refused, never promoted in r's place. The re-read under the lock
+// goes through the read door without the run's write lock: this runs on the
+// actor, and the promotion takes that lock itself, reads the record again there
+// and compares it with the binding the re-read returned. A run whose deletion
+// has begun by then keeps its status while its record reads as live
+// (liveBesideItsMarker): the lock just taken may be a new file beside the one
+// its engine holds. Otherwise nobody will bring it back, and it answers "", no
+// status, as a run that is absent does.
 func (c *Dispatcher) promoteIfOrphaned(ctx context.Context, s *store.FilesystemRunStore, r *store.Run) store.RunStatus {
 	status := r.Status
 	if !s.Capabilities().CrossProcessLock {
@@ -254,7 +263,10 @@ func (c *Dispatcher) promoteIfOrphaned(ctx context.Context, s *store.FilesystemR
 	defer func() { _ = lock.Unlock() }()
 	// Re-load under the lock — the owner may have released between the
 	// first read and now after persisting a terminal status.
-	cur, err := s.LoadRun(ctx, r.ID)
+	bound, cur, err := store.ObserveRunFrom(ctx, s, r.ID, store.LockFreeObservation())
+	if store.RunAbsent(err) && !c.liveBesideItsMarker(r.ID) {
+		return ""
+	}
 	if err != nil {
 		return status
 	}
@@ -268,7 +280,7 @@ func (c *Dispatcher) promoteIfOrphaned(ctx context.Context, s *store.FilesystemR
 	if cur.Checkpoint != nil {
 		newStatus = store.RunStatusFailedResumable
 	}
-	if err := s.UpdateRunStatusCoded(ctx, cur.ID, newStatus, "process orphaned: dispatcher found run '"+string(cur.Status)+"' with no live owner", store.FailureProcessOrphaned); err != nil {
+	if err := s.UpdateRunStatusCoded(bound, cur.ID, newStatus, "process orphaned: dispatcher found run '"+string(cur.Status)+"' with no live owner", store.FailureProcessOrphaned); err != nil {
 		// Decision-changing: the dead run keeps reading `running` and holds
 		// its ticket until this write lands — worth a Warn, not a Debug.
 		c.logger.Warn("dispatcher: orphan promotion of run %s → %s failed: %v — the ticket stays held until the status write succeeds", cur.ID, newStatus, err)
@@ -286,7 +298,7 @@ func (c *Dispatcher) promoteIfOrphaned(ctx context.Context, s *store.FilesystemR
 	if newStatus == store.RunStatusFailedResumable {
 		data["resumable"] = true
 	}
-	if _, aerr := s.AppendEvent(ctx, cur.ID, store.Event{Type: store.EventRunFailed, RunID: cur.ID, Data: data}); aerr != nil {
+	if _, aerr := s.AppendEvent(bound, cur.ID, store.Event{Type: store.EventRunFailed, RunID: cur.ID, Data: data}); aerr != nil {
 		c.logger.Warn("dispatcher: orphan promotion of run %s: append run_failed: %v", cur.ID, aerr)
 	}
 	c.logger.Info("dispatcher: last run %s was %s with no live owner — promoted to %s", cur.ID, cur.Status, newStatus)

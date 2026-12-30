@@ -113,9 +113,20 @@ func subbotRunnerForDispatch(parentPath, storeDir, workDir string, s store.RunSt
 		if err != nil {
 			return nil, err
 		}
-		if parentCtx, _, err := store.LoadRunWithValueFormat(ctx, s, req.ParentRunID); err == nil {
-			ctx = parentCtx
-		} else if !errors.Is(err, store.ErrRunNotFound) {
+		// The parent is read once more before its child is born, through the
+		// read door with its default observation: the launch writes the parent
+		// next (its child record). A parent whose deletion has begun is an
+		// error, not an absence: its engine is still running this node, and a
+		// child born now would outlive it.
+		parentCtx, parent, err := store.ObserveRunFrom(ctx, s, req.ParentRunID)
+		switch {
+		case err == nil:
+			if ctx, err = runExecutionContext(ctx, parentCtx, parent); err != nil {
+				return nil, err
+			}
+		case errors.Is(err, store.ErrRunDeleted):
+			return nil, fmt.Errorf("subbot %s: parent run %s is being deleted, no child is launched: %w", req.Source, req.ParentRunID, err)
+		case !errors.Is(err, store.ErrRunNotFound):
 			return nil, err
 		}
 
