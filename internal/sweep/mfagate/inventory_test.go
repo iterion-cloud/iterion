@@ -155,11 +155,18 @@ func TestWriteMustUseItsOwnContext(t *testing.T) {
 		{"deferred", "defer store(tx); return nil", false},
 		{"detached", "go store(tx); return nil", false},
 		{"dummy", "return nil", false},
+		{"end of a team", `return end.EndTeam(tx,"t",func(in context.Context)error{return store(in)})`, true},
+		{"end of a team, detached", `return end.EndTeam(tx,"t",func(in context.Context)error{return store(outer)})`, false},
+		{"end of a team, from outside", `return end.EndTeam(outer,"t",func(in context.Context)error{return store(in)})`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := fixture(t, m, `package server
-import "context"
+import(
+ "context"
+ "github.com/iterion-cloud/iterion/pkg/auth"
+)
 type Server struct{}
+var end *auth.Service
 func(*Server) platformWrite(f func(context.Context)error){}
 func store(context.Context)error{return nil}
 func(s *Server) test(outer context.Context){

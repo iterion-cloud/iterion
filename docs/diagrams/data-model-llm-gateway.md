@@ -1,6 +1,6 @@
 # Data model — the LLM gateway's ledger
 
-Seven collections in a database of their own: what the gateway serves and to whom, and what each call may cost, then what it did.
+Eight collections in a database of their own: what the gateway serves and to whom, and what each call may cost, then what it did.
 
 > Drawn from the code of the change that adds the service ([#4820](https://github.com/iterion-cloud/iterion/issues/4820)), on main at `7f58017b5`; how this page is kept true: [README](README.md).
 
@@ -28,7 +28,7 @@ erDiagram
     string _id PK "global | org:<org> | team:<team> | member:<team>/<user> | key:<key>"
     int64 rev "raised by each decision, never by a call; an edit names the one it read"
     object limits "micro-euros per day | week | month | total, absent = no limit"
-    object stops "paused | removed | account | inactive | unset: at, by; any of them refuses every call"
+    object stops "paused | ending-<end> | removed | account | inactive | unset: at, by; any of them refuses every call"
     string[] models "public names allowed, absent = all"
     object w "per window key: s spent, h held, t top-up, e end"
     object holds "per attempt id: a amount, w window keys"
@@ -38,12 +38,20 @@ erDiagram
     string _id PK "'probe'"
     int64 n "raised to ask whether a majority acknowledges writes"
   }
+  gateway_settings {
+    string _id PK "'ledger'"
+    string zone "where the budgets' days start, written once"
+    int64 n "raised by each process that asked a majority to keep it"
+    bool lasting "a majority had the zone: a later start only reads"
+  }
   gateway_attempts }o--|{ gateway_holders : "holders[] - each holds, then counts, the call"
 ```
 
 - The database is the gateway's own. It shares nothing with the database the other pages draw, and `<org>`, `<team>` and `<user>` are ids of that other one: no field here can be joined to it.
+- iterion keeps one word of it on its side: the `llm_gateway` family of `platform_settings`, written when a gateway is connected for the first time.
 - `gateway_attempts` is the authority. A holder's `holds` and `w` follow it, and the sweep repairs them from it.
 - `stops.unset` is on a holder that another stop created: nobody opened it, and only an administrator's settings lift it.
+- `stops.ending-<end>` is on a holder while iterion ends the access, one per end: it is replaced by the reason, or lifted.
 - A holder counts all four windows of a call, limited or not: a limit set in the middle of a month applies to what the month already spent.
 - `gateway_holders.w` keeps a window's amounts for a week after its end, then drops them and raises `cutoff` in the same write.
 - `gateway_attempts.due` is no expiry index: a record goes 90 days after its call, and only once no holder has a hold for it.
@@ -110,6 +118,7 @@ erDiagram
 | `gateway_attempts` | `pkg/llmgateway/ledger` | `Attempt` | none — `holders` names the org and the team | none unique; no TTL (`state_due` paces the sweep) | `memory-only` |
 | `gateway_holders` | `pkg/llmgateway/ledger` | `Holder` | none — `_id` names the org or the team | none unique; no TTL (`holding`, partial, lists those with a hold) | `memory-only` |
 | `gateway_probe` | `pkg/llmgateway/ledger` | — | none — one document | none unique; no TTL | none: the memory store has no majority to ask |
+| `gateway_settings` | `pkg/llmgateway/ledger` | — | none — one document | none unique; no TTL | none: one process of memory has one time zone |
 | `gateway_providers` | `pkg/llmgateway/catalog` | `Provider` | none — `orgs` names those it serves | none unique; no TTL | `memory-only` |
 | `gateway_models` | `pkg/llmgateway/catalog` | `Model` | none — the platform's | none unique; no TTL | `memory-only` |
 | `gateway_keys` | `pkg/llmgateway/catalog` | `Key` | `org`, `team` | `digests.sum` unique, `team` + `request` unique when there is one; no TTL (`team_id`, `org_id` list them) | `memory-only` |
@@ -118,8 +127,8 @@ erDiagram
 ## Related
 
 - [ADR-196](../adr/196-the-llm-gateway-reserves-the-most-a-call-can-cost-before-it-leaves.md) — why a call holds its bound, and the order of the writes.
-- [llm-gateway.md](../agents/backends/llm-gateway.md) — what must stay true when this code changes, and how to prove it.
+- [llm-gateway.md](../agents/backends/llm-gateway.md) — what must stay true when this code changes, and how to prove it; [its administration](../agents/backends/llm-gateway-administration.md).
 
 ## Sources
 
-- [ledger.go](../../pkg/llmgateway/ledger/ledger.go) · [types.go](../../pkg/llmgateway/ledger/types.go) · [windows.go](../../pkg/llmgateway/ledger/windows.go) · [sweep.go](../../pkg/llmgateway/ledger/sweep.go) · [mongo.go](../../pkg/llmgateway/ledger/mongo.go)
+- [ledger.go](../../pkg/llmgateway/ledger/ledger.go) · [types.go](../../pkg/llmgateway/ledger/types.go) · [windows.go](../../pkg/llmgateway/ledger/windows.go) · [sweep.go](../../pkg/llmgateway/ledger/sweep.go) · [mongo.go](../../pkg/llmgateway/ledger/mongo.go) · [zone.go](../../pkg/llmgateway/ledger/zone.go)

@@ -260,12 +260,25 @@ func (m *Memory) Configure(_ context.Context, id HolderID, rev int64, s Settings
 }
 
 func (m *Memory) Stop(_ context.Context, id HolderID, s Stop, mark Mark) error {
+	return m.stop(id, -1, s, mark)
+}
+
+func (m *Memory) StopAt(_ context.Context, id HolderID, rev int64, s Stop, mark Mark) error {
+	return m.stop(id, rev, s, mark)
+}
+
+// stop puts s on the holder id if its revision is rev, or whatever it is when rev
+// is negative.
+func (m *Memory) stop(id HolderID, rev int64, s Stop, mark Mark) error {
 	if err := s.validate(); err != nil {
 		return err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	h, ok := m.holders[id]
+	if rev >= 0 && h.Rev != rev {
+		return fmt.Errorf("%w: %s", ErrConflict, id)
+	}
 	if !ok {
 		h = newHolder(id)
 		h.Stops[StopUnset] = mark

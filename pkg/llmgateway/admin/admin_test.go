@@ -14,26 +14,50 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
 )
 
-// directory is an iterion of active teams and their members.
+// directory is an iterion.
 type directory struct {
-	orgs    map[string]string
-	members map[string]bool // team/user
+	orgs    map[string]bool // active
+	teams   map[string]team
+	members map[string]bool // team/user: the account is active
 	err     error
 }
 
-func (d *directory) Team(_ context.Context, team string) (string, error) {
-	if org, ok := d.orgs[team]; ok || d.err != nil {
-		return org, d.err
-	}
-	return "", ErrGone
+type team struct {
+	org    string
+	active bool
 }
 
-func (d *directory) Member(_ context.Context, team, user string) error {
-	if d.members[team+"/"+user] || d.err != nil {
-		return d.err
+func standing(active, there bool) Status {
+	switch {
+	case !there:
+		return Gone
+	case !active:
+		return Inactive
 	}
-	return ErrGone
+	return Active
 }
+
+func (d *directory) Org(_ context.Context, org string) (Status, error) {
+	active, there := d.orgs[org]
+	return standing(active, there), d.err
+}
+
+func (d *directory) Team(_ context.Context, id string) (string, Status, error) {
+	t, there := d.teams[id]
+	return t.org, standing(t.active, there), d.err
+}
+
+func (d *directory) Members(_ context.Context, team string, users []string) (map[string]bool, error) {
+	in := map[string]bool{}
+	for _, u := range users {
+		if active, there := d.members[team+"/"+u]; there {
+			in[u] = active
+		}
+	}
+	return in, d.err
+}
+
+func one(h ledger.HolderID) []ledger.HolderID { return []ledger.HolderID{h} }
 
 type rig struct {
 	*testing.T
@@ -51,8 +75,12 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := &directory{orgs: map[string]string{"t1": "o1", "t2": "o2"}, members: map[string]bool{"t1/u1": true}}
-	r := &rig{T: t, Admin: Admin{Catalog: catalog.NewMemory(), Ledger: store, Directory: dir}, dir: dir, led: led}
+	dir := &directory{
+		orgs:    map[string]bool{"o1": true, "o2": true},
+		teams:   map[string]team{"t1": {"o1", true}, "t2": {"o2", true}},
+		members: map[string]bool{"t1/u1": true},
+	}
+	r := &rig{T: t, Admin: Admin{Catalog: catalog.NewMemory(), Ledger: store, Directory: dir, Books: led}, dir: dir, led: led}
 	for _, h := range []ledger.HolderID{ledger.Global, ledger.Org("o1"), ledger.Team("t1")} {
 		r.must(store.Configure(t.Context(), h, 0, ledger.Settings{}))
 	}
@@ -164,7 +192,7 @@ func TestAKeyIsIssuedOnce(t *testing.T) {
 	}
 	// Another team's request of the same name is another request, and learns
 	// nothing of this one.
-	r.dir.orgs["t3"] = "o1"
+	r.dir.teams["t3"] = team{"o1", true}
 	r.must(r.Ledger.Configure(t.Context(), ledger.Team("t3"), 0, ledger.Settings{}))
 	if other, _ := r.issue(NewKey{Request: "r1", Team: "t3"}); other.ID == k.ID || other.Team != "t3" {
 		t.Errorf("the other team got %+v", other)
@@ -239,8 +267,11 @@ func TestWhoMayHaveAKey(t *testing.T) {
 	}{
 		"a team iterion does not have":   {key: NewKey{Team: "t9"}, want: ErrGone},
 		"somebody of another team":       {key: NewKey{Team: "t1", Member: "u2"}, want: ErrGone},
+		"a team that iterion suspended":  {set: func(r *rig) { r.dir.teams["t1"] = team{"o1", false} }, key: NewKey{Team: "t1"}, want: ErrGone},
+		"an organization it suspended":   {set: func(r *rig) { r.dir.orgs["o1"] = false }, key: NewKey{Team: "t1"}, want: ErrGone},
+		"a disabled account":             {set: func(r *rig) { r.dir.members["t1/u1"] = false }, key: NewKey{Team: "t1", Member: "u1"}, want: ErrGone},
 		"a team without access":          {key: NewKey{Team: "t2"}, want: ErrNoAccess},
-		"an organization without access": {set: func(r *rig) { r.dir.orgs["t1"] = "o2" }, key: NewKey{Team: "t1"}, want: ErrNoAccess},
+		"an organization without access": {set: func(r *rig) { r.dir.teams["t1"] = team{"o2", true} }, key: NewKey{Team: "t1"}, want: ErrNoAccess},
 		"a team that is suspended":       {set: func(r *rig) { r.stops(ledger.Team("t1"), ledger.StopInactive) }, key: NewKey{Team: "t1"}, want: ErrNoAccess},
 		"a team only a stop created": {set: func(r *rig) {
 			r.must(r.Ledger.Configure(r.Context(), ledger.Org("o2"), 0, ledger.Settings{}))
@@ -373,14 +404,19 @@ func (s steps) Configure(ctx context.Context, h ledger.HolderID, rev int64, v le
 	return s.Store.Configure(ctx, h, rev, v)
 }
 
+func (s steps) StopAt(ctx context.Context, h ledger.HolderID, rev int64, why ledger.Stop, m ledger.Mark) error {
+	s.next()
+	return s.Store.StopAt(ctx, h, rev, why, m)
+}
+
 func (s steps) Lift(ctx context.Context, h ledger.HolderID, rev int64, why ledger.Stop) error {
 	s.next()
 	return s.Store.Lift(ctx, h, rev, why)
 }
 
-func (s steps) Member(ctx context.Context, team, user string) error {
+func (s steps) Members(ctx context.Context, team string, users []string) (map[string]bool, error) {
 	s.next()
-	return s.Directory.Member(ctx, team, user)
+	return s.Directory.Members(ctx, team, users)
 }
 
 // interleave plays a departure between the operations of an opening, in every
@@ -435,10 +471,12 @@ func interleave(t *testing.T, before func(*rig), open func(r *rig, ctx context.C
 
 func TestADepartureWinsOverEveryOpening(t *testing.T) {
 	member := ledger.Member("t1", "u1")
-	stop := func(r *rig) { r.stops(member, ledger.StopRemoved) }
+	ending := func(r *rig) { r.must(r.Ending(r.Context(), "e1", one(member), "root")) }
 	leave := func(r *rig) { delete(r.dir.members, "t1/u1") }
+	disable := func(r *rig) { r.dir.members["t1/u1"] = false }
+	settle := func(r *rig) { r.must(r.Settle(r.Context(), "e1", one(member))) }
 	opened := func(r *rig) { r.must(r.OpenMember(r.Context(), "t1", "u1")) }
-	back := func(r *rig) { opened(r); stop(r) }
+	back := func(r *rig) { opened(r); r.stops(member, ledger.StopRemoved) }
 	open := func(r *rig, ctx context.Context, _ int64) error { return r.OpenMember(ctx, "t1", "u1") }
 	reopen := func(r *rig, ctx context.Context, rev int64) error { return r.ReopenMember(ctx, "t1", "u1", rev) }
 	for name, c := range map[string]struct {
@@ -449,17 +487,25 @@ func TestADepartureWinsOverEveryOpening(t *testing.T) {
 		"another key":            {opened, open},
 		"the return of a member": {back, reopen},
 	} {
-		played, passed, left := interleave(t, c.before, c.open, stop, leave, stop)
-		if left > 0 {
-			t.Errorf("%s: %d of %d departures left the access open", name, left, played)
-		}
-		if passed == 0 || passed == played {
-			t.Errorf("%s: %d of %d openings passed, so one order never happened", name, passed, played)
+		for how, departure := range map[string][]func(*rig){
+			"leaves":                             {ending, leave, settle},
+			"is disabled":                        {ending, disable, settle},
+			"leaves, and the process dies there": {ending, leave},
+			"leaves while others settle":         {ending, settle, ending, leave, settle},
+		} {
+			played, passed, left := interleave(t, c.before, c.open, departure...)
+			if left > 0 {
+				t.Errorf("%s, a member %s: %d of %d departures left the access open", name, how, left, played)
+			}
+			if passed == 0 || passed == played {
+				t.Errorf("%s, a member %s: %d of %d openings passed, so one order never happened", name, how, passed, played)
+			}
 		}
 	}
-	// The controls forget one stop each.
-	if _, _, left := interleave(t, back, reopen, stop, leave); left == 0 {
-		t.Error("without the second stop, no departure left the access open: the race is not exercised")
+	// The controls forget one step each.
+	remove := func(r *rig) { r.stops(member, ledger.StopRemoved) }
+	if _, _, left := interleave(t, back, reopen, remove, leave); left == 0 {
+		t.Error("with one plain stop, no departure left the access open: the race is not exercised")
 	}
 	if _, _, left := interleave(t, opened, open, leave); left == 0 {
 		t.Error("without a stop, no departure left the access open")

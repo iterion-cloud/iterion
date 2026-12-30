@@ -42,10 +42,11 @@ func (m *Memory) Run(ctx context.Context, fn func(context.Context) error) error 
 	if err := m.lock(ctx); err != nil {
 		return err
 	}
-	var reports, committed effects
+	var reports, committed, ends effects
+	defer func() { ends.deliver() }()
 	defer func() { committed.deliver() }()
 	defer m.unlock()
-	ctx = context.WithValue(ctx, effectsKey{}, &reports)
+	ctx = context.WithValue(context.WithValue(ctx, effectsKey{}, &reports), endsKey{}, &ends)
 	s := &staging{owner: m, views: make(map[any]any)}
 	defer func() { s.owner = nil }()
 	if err := fn(context.WithValue(ctx, transactionKey{}, s)); err != nil {

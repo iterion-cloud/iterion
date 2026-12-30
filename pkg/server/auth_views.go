@@ -353,6 +353,9 @@ func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, auth.ErrMFAUnknown):
 		s.credentialError(w, r, http.StatusServiceUnavailable, "mfa_state_unknown", auth.ErrMFAUnknown.Error())
 		return
+	case errors.Is(err, auth.ErrGatewayAccess):
+		s.credentialError(w, r, http.StatusServiceUnavailable, "llm_gateway_unavailable", auth.ErrGatewayAccess.Error())
+		return
 	case errors.Is(err, auth.ErrPolicyInvalid):
 		s.credentialError(w, r, http.StatusBadRequest, "mfa_policy_invalid", auth.ErrPolicyInvalid.Error())
 		return
@@ -620,7 +623,7 @@ func (s *Server) authStore() identity.Store {
 
 func mapAuthErrorStatus(err error) int {
 	switch {
-	case errors.Is(err, auth.ErrMFAUnknown):
+	case errors.Is(err, auth.ErrMFAUnknown), errors.Is(err, auth.ErrGatewayAccess):
 		return http.StatusServiceUnavailable
 	case errors.Is(err, auth.ErrPATPolicy), errors.Is(err, auth.ErrPolicyNotMet), errors.Is(err, auth.ErrEmailOTPNotArmed),
 		errors.Is(err, auth.ErrRestricted), errors.Is(err, auth.ErrStepUp), errors.Is(err, auth.ErrSecondFactor),

@@ -58,6 +58,7 @@ func testOwnHolder(t *testing.T, s rig) {
 }
 
 func testStops(t *testing.T, s rig) {
+	every := append(slices.Clone(Stops), Ending("e1"), Ending("e2"))
 	key := Key("k")
 	configure(t, s, map[HolderID]Settings{Global: {}, key: {Limits: map[Period]Micros{Total: 100}}})
 	l := newLedger(t, s, Options{})
@@ -68,7 +69,7 @@ func testStops(t *testing.T, s rig) {
 			t.Errorf("with %v, blocks = %+v, want %s", slices.Sorted(maps.Keys(holder(t, s, key).Stops)), b, want)
 		}
 	}
-	for _, why := range Stops {
+	for _, why := range every {
 		stop(t, s, key, why)
 		want := ReasonClosed
 		if why == StopPaused {
@@ -82,23 +83,23 @@ func testStops(t *testing.T, s rig) {
 		admit(t, l, call)
 	}
 	// Two events do not hide each other, and lifting one leaves the other.
-	for _, why := range Stops {
+	for _, why := range every {
 		stop(t, s, key, why)
 	}
-	for i, why := range Stops {
-		if refuses(ReasonClosed); i == len(Stops)-1 {
+	for i, why := range every {
+		if refuses(ReasonClosed); i == len(every)-1 {
 			break
 		}
 		lift(t, s, key, why)
 	}
 	// What a stop leaves alone: the settings and the amounts.
-	if h := holder(t, s, key); h.Limits[Total] != 100 || h.Windows["t"].Held != Micros(len(Stops)) {
+	if h := holder(t, s, key); h.Limits[Total] != 100 || h.Windows["t"].Held != Micros(len(every)) {
 		t.Errorf("the holder after its stops: %+v", h)
 	}
 	// Settings do not lift a stop.
 	configure(t, s, map[HolderID]Settings{key: {}})
 	refuses(ReasonClosed)
-	for _, bad := range []Stop{"", "holiday", StopUnset} {
+	for _, bad := range []Stop{"", "holiday", StopUnset, "ending", Ending(""), Ending("a.b"), Ending("$a"), Ending("A")} {
 		if err := s.Stop(t.Context(), key, bad, Mark{}); err == nil {
 			t.Errorf("the stop %q was put", bad)
 		}
@@ -285,5 +286,42 @@ func testHoldersFrom(t *testing.T, s rig) {
 				t.Errorf("%q by %d = %v, want %v", prefix, size, got, want)
 			}
 		}
+	}
+}
+
+func testStopAt(t *testing.T, s rig) {
+	ctx, key := t.Context(), Key("k")
+	mark := Mark{At: time.Now().UTC().Truncate(time.Millisecond), By: "root"}
+	conflict := func(rev int64) {
+		t.Helper()
+		before := holder(t, s, key)
+		if err := s.StopAt(ctx, key, rev, StopRemoved, mark); !errors.Is(err, ErrConflict) {
+			t.Errorf("at %d of %d: %v", rev, before.Rev, err)
+		}
+		if after := holder(t, s, key); !reflect.DeepEqual(after, before) {
+			t.Errorf("at %d it changed %+v into %+v", rev, before, after)
+		}
+	}
+	if err := s.StopAt(ctx, key, 3, StopRemoved, mark); !errors.Is(err, ErrConflict) {
+		t.Errorf("a holder that does not exist: %v", err)
+	}
+	if err := s.StopAt(ctx, key, 0, StopRemoved, mark); err != nil {
+		t.Fatal(err)
+	}
+	if h := holder(t, s, key); h.Rev != 1 || h.Stops[StopRemoved] != mark || len(h.Stops) != 2 || h.Opened() {
+		t.Errorf("created %+v", h)
+	}
+	conflict(0)
+	conflict(2)
+	for i, why := range []Stop{StopRemoved, StopPaused, Ending("e1")} { // the first again
+		if err := s.StopAt(ctx, key, int64(i+1), why, mark); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if h := holder(t, s, key); h.Rev != 4 || len(h.Stops) != 4 {
+		t.Errorf("after three more: %+v", h)
+	}
+	if err := s.StopAt(ctx, key, 4, "holiday", mark); err == nil || errors.Is(err, ErrConflict) {
+		t.Errorf("an unknown stop: %v", err)
 	}
 }

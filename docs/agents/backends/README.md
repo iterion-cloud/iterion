@@ -1,22 +1,20 @@
 # Backends and execution — the domain
 
-Execution contracts:
-
 | Leaf | Read it when |
 |---|---|
 | [backend-selection.md](backend-selection.md) | Wrong backend; leaving a bridge. |
-| [ACP](../../acp-turns.md) | v2 through claw, launcher relay, Claude and Codex proofs, checkpoint handoff and crash recovery. |
+| [ACP](../../acp-turns.md) | v2 through claw, launcher relay, Claude and Codex proofs, checkpoint handoff, crash recovery. |
 | [Capabilities](../../backend-capability-registry.md) | Facts, proofs and registry guards. |
-| [gateway.md](gateway.md) | `openai_compatible/…`, catalog, feed scopes, declarations, effort diagnostics, refusals, [images](image-acceptance.md), [own one](llm-gateway.md). |
+| [gateway.md](gateway.md) | `openai_compatible/…`, catalog, feed scopes, declarations, effort diagnostics, refusals, [images](image-acceptance.md), [own one](llm-gateway.md), [its keys](llm-gateway-administration.md). |
 | [key-pools.md](key-pools.md) | Named credential pools attached per scope, the fallback strategy, an entry that never serves, debugging the margins (ADR-164). |
 | [fallbacks-and-parity.md](fallbacks-and-parity.md) | `fallbacks:`, resumed inputs, route pins, mounts, C136/C173/C176, harness parity, forfait degradation. |
 | [facade-substitution.md](facade-substitution.md) | GLM/Kimi served under a claude/gpt label, or a base URL the substitution verdict ignores. |
 | [metering.md](metering.md) | Delegate output ownership, trusted counters, reserved metadata, interaction and retry costs. |
 | [plugins-compression.md](plugins-compression.md) | Output compression (rtk), secret substitution, or a plugin changing what a node sees. |
 | [codemode.md](codemode.md) | Script dispatch, context ownership and kernel confinement (ADR-165). |
-| [codemode-discovery.md](codemode-discovery.md) | How a model learns a program's callable tools: the byte-stable index in the description, `call.describe`/`call.search`, the catalogue bounds (CM-3). |
+| [codemode-discovery.md](codemode-discovery.md) | How a model learns a program's tools: the byte-stable index in the description, `call.describe`/`call.search`, the catalogue bounds (CM-3). |
 | [Batches](codemode-concurrency.md) / [run state](codemode-state.md) / [events](codemode-events.md) | Parallel calls, JSON bank, program events. |
-| [codemode-confinement.md](codemode-confinement.md) | The script host's ten bounds, the kernel mechanism behind each, the witness seen failing without it, the three statements measurement refuted. |
+| [codemode-confinement.md](codemode-confinement.md) | The script host's ten bounds, the kernel mechanism behind each, its witness seen failing, three statements measurement refuted. |
 | [clawfold.md](clawfold.md) | Folding claw-code-go into `pkg/claw`: the computed membership, the per-file blob and inverse proofs, the slices and their floor, the switch and its residuals. |
 | [sandbox.md](sandbox.md) | `SANDBOX_*` and `ATTACHMENT*` failures, host binds dropped or carried, changing what a node may execute. |
 | [exec-environment.md](exec-environment.md) | Kubernetes per-call environment transport, native image pair, operator controls and qualification. |

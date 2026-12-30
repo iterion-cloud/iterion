@@ -52,6 +52,10 @@ func loadEnv(cfg *Config) error {
 		return err
 	}
 
+	lookupString("ITERION_LLM_GATEWAY_ADMIN_MONGO_URI", &cfg.LLMGateway.URI)
+	lookupString("ITERION_LLM_GATEWAY_ADMIN_MONGO_DB", &cfg.LLMGateway.DB)
+	lookupString("ITERION_LLM_GATEWAY_ADMIN_TIMEZONE", &cfg.LLMGateway.Timezone)
+
 	// Redis/Valkey — distributed ephemeral state (Sentinel HA or single node).
 	lookupString("ITERION_REDIS_URL", &cfg.Redis.URL)
 	if v, ok := lookup("ITERION_REDIS_SENTINEL_ADDRS"); ok {

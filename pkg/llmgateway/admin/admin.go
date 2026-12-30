@@ -2,15 +2,15 @@
 // and the keys (ADR-196, decision 2). It writes two databases' worth of truth
 // into one of them, the gateway's, and judges no right: its caller does.
 //
-// An access ends by a stop on its holder, which every call asks. The departure
-// of somebody is three steps, in this order: put the stop, write the departure
-// in iterion, put the stop again. What lifts a stop is three others: read the
-// holder, then iterion, then write the holder at the revision that was read.
-// Whatever their interleaving, no access is left open to somebody who left: who
-// still saw them in iterion read the holder before the second stop, so either
-// that write finds a conflict or the second stop comes after it. A departure
-// that dies before its second stop has not finished: it is made again, and the
-// reconciliation closes what it left.
+// An access ends by a stop on its holder, which every call asks. What ends in
+// iterion is three steps, in this order: Ending puts a stop of its own, iterion
+// writes, Settle makes the stops say what iterion says now, whether the write was
+// made, refused or lost. What lifts a stop is three others: read the holder, then
+// iterion, then write the holder at the revision that was read. Whatever their
+// interleaving, no access is left open to somebody who left: who still saw them
+// in iterion read the holder before the stop that Settle puts, so either that
+// write finds a conflict or the stop comes after it. A process that dies on the
+// way leaves its stop, which the reconciliation settles once it is old.
 package admin
 
 import (
@@ -39,14 +39,26 @@ var (
 	ErrExists = errors.New("gateway administration: this key was issued already")
 )
 
+// Status is what iterion says of a team or of an organization.
+type Status int
+
+const (
+	// Gone is one that iterion does not have, or no more.
+	Gone Status = iota
+	Inactive
+	Active
+)
+
 // Directory is what iterion says of who uses the gateway. It reads iterion's
-// primary when it is asked, and never answers from a cache. ErrGone is an
-// answer; any other error is none.
+// primary when it is asked, never a cache. An absence is an answer; an error is
+// none.
 type Directory interface {
-	// Team returns the organization of a team, both of them active.
-	Team(ctx context.Context, team string) (org string, err error)
-	// Member returns nil if the account is active and in the team.
-	Member(ctx context.Context, team, user string) error
+	Org(ctx context.Context, org string) (Status, error)
+	// Team returns the organization of a team too, whatever that one's status.
+	Team(ctx context.Context, team string) (org string, s Status, err error)
+	// Members returns those of users who are in the team, and whether their
+	// account is active.
+	Members(ctx context.Context, team string, users []string) (map[string]bool, error)
 }
 
 // Admin writes the gateway's database.
@@ -54,6 +66,17 @@ type Admin struct {
 	Catalog   catalog.Store
 	Ledger    ledger.Store
 	Directory Directory
+	// Books is the ledger over Ledger, for what needs its protocol.
+	Books *ledger.Ledger
+}
+
+// member returns nil if the account is active and in the team.
+func (a *Admin) member(ctx context.Context, team, user string) error {
+	in, err := a.Directory.Members(ctx, team, []string{user})
+	if err == nil && !in[user] {
+		err = ErrGone
+	}
+	return err
 }
 
 // OpenMember gives a member of a team a holder, without a limit of its own. A
@@ -65,7 +88,7 @@ func (a *Admin) OpenMember(ctx context.Context, team, user string) error {
 		if err != nil {
 			return err
 		}
-		if err := a.Directory.Member(ctx, team, user); err != nil {
+		if err := a.member(ctx, team, user); err != nil {
 			return err
 		}
 		switch {
@@ -85,7 +108,7 @@ func (a *Admin) OpenMember(ctx context.Context, team, user string) error {
 // the revision of the holder the administrator saw, never one read here: that
 // would be after iterion was asked, or a departure the administrator did not see.
 func (a *Admin) ReopenMember(ctx context.Context, team, user string, rev int64) error {
-	if err := a.Directory.Member(ctx, team, user); err != nil {
+	if err := a.member(ctx, team, user); err != nil {
 		return err
 	}
 	return a.Ledger.Lift(ctx, ledger.Member(team, user), rev, ledger.StopRemoved)
@@ -96,7 +119,9 @@ func (a *Admin) holder(ctx context.Context, id ledger.HolderID) (ledger.Holder, 
 	if err != nil {
 		return ledger.Holder{}, fmt.Errorf("gateway administration: read %s: %w", id, err)
 	}
-	return found[id], nil
+	h := found[id]
+	h.ID = id
+	return h, nil
 }
 
 // NewKey is a key to issue.
@@ -128,9 +153,15 @@ func (a *Admin) CreateKey(ctx context.Context, n NewKey, by string) (catalog.Key
 	if err != nil {
 		return fail(err)
 	}
-	org, err := a.Directory.Team(ctx, n.Team)
+	org, s, err := a.Directory.Team(ctx, n.Team)
+	if err == nil && s == Active {
+		s, err = a.Directory.Org(ctx, org)
+	}
 	if err != nil {
 		return fail(err)
+	}
+	if s != Active {
+		return fail(ErrGone)
 	}
 	k := catalog.Key{
 		ID: newID(), Name: n.Name, Request: n.Request, Org: org, Team: n.Team, Member: n.Member, Bot: n.Bot,
@@ -279,10 +310,5 @@ func (a *Admin) DisableKey(ctx context.Context, id, by string) error {
 func (a *Admin) RevokeKey(ctx context.Context, id, by string) error { return a.stop(ctx, id, by, true) }
 
 func (a *Admin) stop(ctx context.Context, id, by string, forGood bool) error {
-	now, err := a.Ledger.Clock()
-	if err != nil {
-		// A stop does not wait for a clock.
-		now = time.Now()
-	}
-	return a.Catalog.StopKey(ctx, id, ledger.Mark{At: now.Truncate(time.Millisecond), By: by}, forGood)
+	return a.Catalog.StopKey(ctx, id, a.mark(by), forGood)
 }

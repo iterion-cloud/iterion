@@ -14,8 +14,21 @@ type Runner interface {
 	Run(context.Context, func(context.Context) error) error
 }
 
-type effectsKey struct{}
-type effects []func()
+type (
+	effectsKey struct{}
+	endsKey    struct{}
+	effects    []func()
+)
+
+// Finally schedules a report for the end of this attempt, committed, aborted or
+// ambiguous: it is told nothing of how it ended, and reads that for itself. The
+// callback runs synchronously outside the transaction and must not capture its
+// context.
+func Finally(tx context.Context, report func()) {
+	if e, ok := tx.Value(endsKey{}).(*effects); ok {
+		*e = append(*e, report)
+	}
+}
 
 // AfterCommit schedules a best-effort report for this attempt only.
 // The callback runs synchronously outside the transaction and must not

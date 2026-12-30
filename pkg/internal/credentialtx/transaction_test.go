@@ -3,6 +3,7 @@ package credentialtx
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -186,4 +187,29 @@ func TestReadOnlyAbortRetainsReceiptBudget(t *testing.T) {
 			t.Fatal("aborting a read snapshot starved the receipt lookup")
 		}
 	})
+}
+
+func TestFinallyRunsOnceTheAttemptIsOver(t *testing.T) {
+	m := NewMemory()
+	c := &counter{m: m}
+	var order []string
+	run := func(end error) error {
+		return m.Run(t.Context(), func(tx context.Context) error {
+			c.add(tx, 1)
+			Finally(tx, func() {
+				// It takes the lock that the transaction held.
+				order = append(order, "end")
+				c.add(t.Context(), 0)
+			})
+			AfterCommit(tx, func() { order = append(order, "committed") })
+			return end
+		})
+	}
+	if err := run(nil); err != nil || !slices.Equal(order, []string{"committed", "end"}) {
+		t.Fatalf("a commit told %v, %v", order, err)
+	}
+	order = nil
+	if err := run(ErrConflict); !errors.Is(err, ErrConflict) || !slices.Equal(order, []string{"end"}) {
+		t.Fatalf("an abort told %v, %v", order, err)
+	}
 }

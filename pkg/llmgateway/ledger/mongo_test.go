@@ -7,10 +7,12 @@ import (
 	"errors"
 	mrand "math/rand/v2"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	_ "time/tzdata"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -346,7 +348,7 @@ func TestMongoClosesAnAccessWithAMajorityOnly(t *testing.T) {
 	key := Key("k")
 	configure(t, m, map[HolderID]Settings{key: {}})
 	m.mode.set(ModeDegraded, time.Now())
-	for _, why := range Stops {
+	for _, why := range append(slices.Clone(Stops), Ending("e1")) {
 		err := m.Stop(t.Context(), key, why, Mark{At: time.Now()})
 		_, put := holder(t, m, key).Stops[why]
 		if alone := why == StopPaused; alone != (err == nil) || alone != put || err != nil && !errors.Is(err, ErrUnavailable) {
@@ -360,5 +362,60 @@ func TestMongoClosesAnAccessWithAMajorityOnly(t *testing.T) {
 	stop(t, m, key, StopRemoved)
 	if gone, err := m.Drop(t.Context(), key); !gone || err != nil {
 		t.Errorf("a removal by a majority = %v, %v", gone, err)
+	}
+}
+
+// Two processes in two zones would each keep a day of their own.
+func TestMongoKeepsOneTimeZone(t *testing.T) {
+	db := mongoDatabase(t, mongoURI(t))
+	paris, err := time.LoadLocation("Europe/Paris")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := openMongo(t, db, unhurried)
+	var first sync.WaitGroup
+	results := make([]error, 8)
+	for i := range results {
+		first.Go(func() {
+			results[i] = m.KeepZone(t.Context(), []*time.Location{paris, time.UTC}[i%2])
+		})
+	}
+	first.Wait()
+	kept := 0
+	if results[0] != nil {
+		kept = 1
+	}
+	for i, err := range results {
+		if i%2 == kept && err != nil || i%2 != kept && !errors.Is(err, ErrZone) {
+			t.Errorf("process %d was answered %v; the zone kept is %d's", i, err, kept)
+		}
+	}
+	// Once a majority has it, a start writes nothing: it needs no majority.
+	count := func() (doc struct {
+		N       int64 `bson:"n"`
+		Lasting bool  `bson:"lasting"`
+	}) {
+		if err := db.Collection(colSettings).FindOne(t.Context(), bson.M{"_id": "ledger"}).Decode(&doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	before := count()
+	if err := m.KeepZone(t.Context(), []*time.Location{paris, time.UTC}[kept]); err != nil {
+		t.Error(err)
+	}
+	if after := count(); !before.Lasting || after != before {
+		t.Errorf("a later start wrote: %+v, then %+v", before, after)
+	}
+	// A zone that somebody put, and that an election may still take back, is not
+	// trusted before a majority acknowledged a write of ours.
+	if _, err := db.Collection(colSettings).UpdateOne(t.Context(), bson.M{"_id": "ledger"}, bson.M{"$set": bson.M{"lasting": false}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.KeepZone(t.Context(), []*time.Location{paris, time.UTC}[kept]); err != nil {
+		t.Error(err)
+	}
+	if again := count(); again.N != before.N+1 || !again.Lasting {
+		t.Errorf("a zone that may be lost was trusted: %+v, then %+v", before, again)
 	}
 }
