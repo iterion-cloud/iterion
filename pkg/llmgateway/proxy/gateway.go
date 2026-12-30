@@ -624,7 +624,8 @@ func (g *Gateway) persist(a ledger.Attempt, doing string, do func(context.Contex
 			return
 		}
 		if errors.Is(err, ledger.ErrClosed) {
-			g.opt.Log.Warn("gateway: call %s: a sweep closed it first, at what was held; its cost is kept beside", a.ID)
+			// The amount, too: a sweep may remove the record that keeps it.
+			g.opt.Log.Warn("gateway: call %s: too late to %s: a sweep closed it at what was held, which stands; this amount is kept beside", a.ID, doing)
 			return
 		}
 		if over {

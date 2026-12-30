@@ -792,7 +792,7 @@ func TestAnAmountLearnedTooLateIsKept(t *testing.T) {
 	if a := all[id]; a.Reported == nil || *a.Reported != want || !a.Estimated {
 		t.Errorf("record %+v, want %d reported beside an estimate", a, want)
 	}
-	if log := r.log.String(); strings.Contains(log, "could not settle") || !strings.Contains(log, id+": a sweep closed it first") {
+	if log := r.log.String(); strings.Contains(log, "could not settle") || !strings.Contains(log, "call "+id+": too late to settle it at "+euroString(want)+" €: a sweep closed it at what was held, which stands") {
 		t.Errorf("an amount that is kept is told as lost, or not told:\n%s", log)
 	}
 }
