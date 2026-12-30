@@ -27,6 +27,10 @@ var (
 	// ErrFlagNeedsHTTPS refuses to bind the flag to a provider one of whose
 	// locations, or a redirect on the way to them, is not https.
 	ErrFlagNeedsHTTPS = errors.New("auth: the identity provider is not reached over https end to end")
+	// ErrProviderRebound refuses to reopen a class for a provider whose
+	// trust record does not hold the binding the reopen names, or no longer
+	// holds the provider's own: a trust PUT binds it first.
+	ErrProviderRebound = errors.New("auth: the identity provider's trust record is not bound as the reopening says")
 	// ErrInvalidIssuerFamily refuses a family no allow-list describes.
 	ErrInvalidIssuerFamily = errors.New("auth: unknown issuer family")
 	// errTrustFenceLeftVoid is a void an act's fence did not commit: a

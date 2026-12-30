@@ -133,6 +133,9 @@ func (s *Service) policyView(tx context.Context, scope mfa.Scope) (mfa.PolicyVie
 	if snap.Current[scope.PolicyKey()].Relaxation {
 		view.Warnings = append(view.Warnings, "policy_relaxed")
 	}
+	if len(view.Policy.ProviderClasses) > 0 {
+		view.Warnings = append(view.Warnings, "provider_classes_reopened")
+	}
 	if !view.Effective.AdminFeasible() && scope.Kind == mfa.ScopePlatform {
 		view.Warnings = append(view.Warnings, "offline_recovery_required")
 	}
@@ -264,10 +267,20 @@ func (s *Service) changePolicy(ctx context.Context, id Identity, scope mfa.Scope
 			_, needsProof := mfa.CompareAt(snap, next, child.Scope, now)
 			r.Relaxation = r.Relaxation || needsProof
 		}
-		if r.Relaxation {
-			if err = s.policyAuthority(tx, id, scope, true); err != nil {
-				return err
-			}
+		widened := mfa.ReopenWidens(before.Policy.ProviderClasses, change.Policy.ProviderClasses)
+		if err = s.admitReopens(tx, widened); err != nil {
+			return err
+		}
+		switch {
+		case len(widened) > 0:
+			// It asks all a relaxation does, and more of the proofs.
+			r.Relaxation = true
+			err = s.authorizePolicyWrite(tx, id, scope, "policy-relaxation", key, true, widened...)
+		case r.Relaxation:
+			err = s.policyAuthority(tx, id, scope, true)
+		}
+		if err != nil {
+			return err
 		}
 		if err = s.records.store.CommitPolicy(tx, r); err != nil {
 			return err
@@ -423,7 +436,10 @@ func (s *Service) PutMFAExemption(ctx context.Context, id Identity, target strin
 	return v, err
 }
 
-func (s *Service) authorizePolicyWrite(ctx context.Context, id Identity, scope mfa.Scope, kind, target string, mandatory bool) error {
+// authorizePolicyWrite is the step-up of a policy write. One that reopens
+// classes for the providers widened counts untainted proofs only, none made
+// through one of them (ADR-191 §3).
+func (s *Service) authorizePolicyWrite(ctx context.Context, id Identity, scope mfa.Scope, kind, target string, mandatory bool, widened ...mfa.ProviderReopen) error {
 	if !mandatory || s.offline {
 		// Retain the policy endpoint's admitted credential version and exact
 		// parent check even for ordinary edits. A receipt can predate a new
@@ -436,6 +452,12 @@ func (s *Service) authorizePolicyWrite(ctx context.Context, id Identity, scope m
 	if scope == mfa.PlatformScope() {
 		action.Category = mfa.Platform
 		action.Grant = ""
+	}
+	action.Untainted = len(widened) > 0
+	for _, r := range widened {
+		if !action.ExcludeProvider(r.Key) {
+			return ErrNotDerivable
+		}
 	}
 	_, _, err := s.authorizeAction(ctx, id, action)
 	return err
