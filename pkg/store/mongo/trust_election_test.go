@@ -163,7 +163,7 @@ func electionOpening(t *testing.T, rec mfa.ProviderTrust, p mfa.Proof, counts bo
 	t.Helper()
 	link := mfa.Credential{ID: p.FactorID, Version: p.FactorVersion, Method: p.Method, Provider: p.Provider, ProviderAnchor: p.ProviderAnchor, Level: p.Level, Anchors: p.Anchors}
 	held := mfa.Credential{ID: "held", Version: 1, Method: mfa.KindTOTP, Level: mfa.AAL2, Class: mfa.Symmetric, Algorithm: mfa.SHA512, Transport: mfa.TransportPQ}
-	trust := mfa.IdPTrust{Key: rec.Key, Issuer: rec.Binding.Issuer, Binding: rec.Binding.Digest(), Epoch: rec.Epoch, Flagged: rec.Stood(), Family: rec.Family, RequiredAMR: rec.RequiredAMR}
+	trust := mfa.IdPTrust{Key: rec.Key, Issuer: rec.Binding.Issuer, Binding: rec.Binding.Digest(), Epoch: rec.Epoch, Flagged: rec.Stood(), Family: rec.Family, RequiredAMR: rec.RequiredAMR, TransportOK: mfa.BindingHTTPS(rec.Binding)}
 	account := mfa.Account{Credentials: []mfa.Credential{link, held}, IdPTrust: map[string]mfa.IdPTrust{link.ID: trust}}
 	d := mfa.Evaluate(mfa.Request{AccountID: "user", Root: "opening", Use: mfa.Open, Scope: mfa.AccountScope(), Now: time.Now().UTC(), RecordsArmed: true, StepUpArmed: true, Account: account, Verified: []mfa.Proof{p}})
 	want := mfa.ChallengeRequired
