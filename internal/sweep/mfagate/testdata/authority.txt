@@ -2786,6 +2786,7 @@ route PUT /api/v1/notifications/prefs pkg/server.Server.requireAuth,pkg/server.S
 route PUT /api/v1/plugins/{name}/config pkg/server.Server.requireSuperAdmin,pkg/server.Server.handlePluginConfig 1
 route PUT /api/v1/preferences/model pkg/server.Server.requireAuth,pkg/server.Server.handlePutModelPref 1
 route PUT /api/v1/triggers/{id} pkg/server.Server.triggerWriteAuth,pkg/server.Server.handleUpdateTrigger 1
+scope pkg/auth.Service.AloneInSpace pkg/identity.Store.ListOrgMembershipsByOrg 1
 scope pkg/auth.Service.CreateTeamFor pkg/identity.Store.GetOrgMembership 1
 scope pkg/auth.Service.CreateUserAndPersonalTeam pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/auth.Service.DeleteOrgCascade pkg/identity.Store.ListMembershipsByTeam 1
@@ -2800,8 +2801,10 @@ scope pkg/auth.Service.FollowAddressInPersonalSpace pkg/identity.Store.ListOrgMe
 scope pkg/auth.Service.GrantOfOwnAcceptedInvitation pkg/identity.Store.GetMembership 1
 scope pkg/auth.Service.SwitchOrg pkg/identity.Store.GetOrgMembership 1
 scope pkg/auth.Service.acceptInvitation pkg/identity.Store.GetMembership 1
+scope pkg/auth.Service.aloneInTeam pkg/identity.Store.ListMembershipsByTeam 1
 scope pkg/auth.Service.beginErasure pkg/identity.Store.ListOrgMembershipsByUser 1
 scope pkg/auth.Service.canAutoLink pkg/identity.Store.ListMembershipsByUser 1
+scope pkg/auth.Service.canAutoLink pkg/identity.Store.ListOrgMembershipsByUser 1
 scope pkg/auth.Service.effectiveMembership pkg/identity.Store.GetMembership 1
 scope pkg/auth.Service.grantMembership pkg/identity.Store.GetMembership 1
 scope pkg/auth.Service.orgAdminOf pkg/identity.Store.GetOrgMembership 1
@@ -2844,8 +2847,6 @@ scope pkg/identity.MongoStore.IdentifyOrgMembership pkg/identity.MongoStore.GetO
 scope pkg/llmgateway/admin.Identities.Members pkg/identity.Store.ListMembershipsByTeam 1
 scope pkg/server.Server.agoraOrgFor pkg/identity.Store.IdentifyOrgMembership 1
 scope pkg/server.Server.allowCuratorRequest pkg/identity.Store.GetMembership 1
-scope pkg/server.Server.aloneInSpace pkg/identity.Store.ListMembershipsByTeam 1
-scope pkg/server.Server.aloneInSpace pkg/identity.Store.ListOrgMembershipsByOrg 1
 scope pkg/server.Server.buildAdminUserDetail pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/server.Server.buildAdminUserDetail pkg/identity.Store.ListOrgMembershipsByUser 1
 scope pkg/server.Server.buildOrgTree pkg/identity.Store.ListMembershipsByUser 1
@@ -3010,6 +3011,9 @@ sink pkg/auth.Service.RestoreOrg pkg/identity.Store.UpdateOrg 1
 sink pkg/auth.Service.SwitchOrg pkg/identity.Store.GetOrg 1
 sink pkg/auth.Service.SwitchOrg pkg/identity.Store.GetOrgMembership 1
 sink pkg/auth.Service.acceptInvitation pkg/identity.Store.UpsertMembership 1
+sink pkg/auth.Service.aloneInOrg pkg/identity.Store.GetOrg 1
+sink pkg/auth.Service.aloneInOrg pkg/identity.Store.ListTeamsByOrg 1
+sink pkg/auth.Service.aloneInTeam pkg/identity.Store.ListMembershipsByTeam 1
 sink pkg/auth.Service.applyNewAccountGrants pkg/identity.Store.UpsertMembership 1
 sink pkg/auth.Service.applyOrgGrant pkg/identity.Store.UpsertOrgMembership 1
 sink pkg/auth.Service.beginErasure pkg/identity.Store.DeleteOrgMembership 1
@@ -3225,7 +3229,6 @@ sink pkg/secrets.StoredWrite.checkKey pkg/secrets.ApiKeyStore.Get 1
 sink pkg/secrets.StoredWrite.checkKey pkg/secrets.StoredWrite.Context 1
 sink pkg/server.Server.admitPledges pkg/credpool.PoolStore.Get 1
 sink pkg/server.Server.agoraOrgFor pkg/identity.Store.GetOrg 1
-sink pkg/server.Server.aloneInSpace pkg/identity.Store.ListMembershipsByTeam 1
 sink pkg/server.Server.answerPATRow pkg/pat.Store.Get 1
 sink pkg/server.Server.applyBotAvatarEffect pkg/auth.Write.Context 2
 sink pkg/server.Server.applyBotAvatarEffect pkg/connection.ForgeStore.Get 1

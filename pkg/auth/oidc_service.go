@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -1155,7 +1156,8 @@ func (s *Service) applyGitHubGrants(ctx context.Context, userID string, gh githu
 // org's IdP has authority over that address — JWKS alone is insufficient since
 // the org controls its own signing keys), and the target is not a privileged
 // account whose takeover would escalate beyond the org: never a super-admin,
-// and never an admin/owner of a non-personal org other than the linking one.
+// and never an admin/owner of a team or an org other than the linking one, but
+// for the personal space they are alone in.
 //
 // (false, nil) is the POLICY's refusal, which the caller answers as
 // ErrLinkRequiresConsent — "sign in, then link". An error is a read that
@@ -1179,12 +1181,11 @@ func (s *Service) canAutoLink(ctx context.Context, row orgsso.OrgSSOProvider, ta
 	if err != nil {
 		return false, fmt.Errorf("auth: read the grants of account %s the auto-link would take over: %w", target.ID, err)
 	}
+	spaces := map[string]bool{}
 	for _, m := range ms {
 		if m.TeamID == row.TenantID || !m.Role.AtLeast(identity.RoleAdmin) {
 			continue
 		}
-		// admin/owner of another team — allowed only if it's a personal team
-		// (every user owns theirs; that confers no cross-tenant power).
 		t, terr := s.store.GetTeam(ctx, m.TeamID)
 		if terr != nil {
 			// The team that decides whether this grant is privileged cannot
@@ -1192,12 +1193,95 @@ func (s *Service) canAutoLink(ctx context.Context, row orgsso.OrgSSOProvider, ta
 			// why instead of claiming the policy refused.
 			return false, fmt.Errorf("auth: read team %s to decide whether the grant of account %s is privileged: %w", m.TeamID, target.ID, terr)
 		}
-		if t.Personal {
+		if !t.Personal || t.CreatedBy != target.ID {
+			return false, nil
+		}
+		if t.OrgID != "" {
+			spaces[t.OrgID] = true
 			continue
 		}
-		return false, nil
+		alone, err := s.aloneInTeam(ctx, t.ID, target.ID)
+		if err != nil {
+			return false, fmt.Errorf("auth: decide whether account %s is privileged: %w", target.ID, err)
+		}
+		if !alone {
+			return false, nil
+		}
+	}
+	linking, err := s.store.GetTeam(ctx, row.TenantID)
+	if err != nil {
+		return false, fmt.Errorf("auth: read team %s, whose org links account %s: %w", row.TenantID, target.ID, err)
+	}
+	oms, err := s.store.ListOrgMembershipsByUser(ctx, target.ID)
+	if err != nil {
+		return false, fmt.Errorf("auth: read the orgs of account %s the auto-link would take over: %w", target.ID, err)
+	}
+	for _, m := range oms {
+		if m.OrgID != linking.OrgID && m.Role.AtLeast(identity.OrgRoleAdmin) {
+			spaces[m.OrgID] = true
+		}
+	}
+	for org := range spaces {
+		alone, err := s.aloneInOrg(ctx, org, target.ID)
+		if err != nil {
+			return false, fmt.Errorf("auth: read org %s to decide whether account %s is privileged there: %w", org, target.ID, err)
+		}
+		if !alone {
+			return false, nil
+		}
 	}
 	return true, nil
+}
+
+// aloneInOrg is AloneInSpace for an org by its id. A membership whose org row is
+// gone administers nothing.
+func (s *Service) aloneInOrg(ctx context.Context, orgID, userID string) (bool, error) {
+	o, err := s.store.GetOrg(ctx, orgID)
+	if errors.Is(err, identity.ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	teams, err := s.store.ListTeamsByOrg(ctx, orgID)
+	if err != nil {
+		return false, err
+	}
+	return s.AloneInSpace(ctx, o, teams, userID)
+}
+
+// AloneInSpace reports whether userID is the one account with access to org, a
+// personal organization of theirs whose teams are teams: its only member, and the
+// only holder of a grant on its teams (a config curator holds one with no
+// membership of the organization). A guest is not alone, whatever the rosters say.
+func (s *Service) AloneInSpace(ctx context.Context, org identity.Org, teams []identity.Team, userID string) (bool, error) {
+	if !org.Personal || org.CreatedBy != userID {
+		return false, nil
+	}
+	members, err := s.store.ListOrgMembershipsByOrg(ctx, org.ID)
+	if err != nil {
+		return false, fmt.Errorf("list the members of organization %s: %w", org.ID, err)
+	}
+	for _, m := range members {
+		if m.UserID != userID {
+			return false, nil
+		}
+	}
+	for _, t := range teams {
+		if alone, err := s.aloneInTeam(ctx, t.ID, userID); err != nil || !alone {
+			return false, err
+		}
+	}
+	return len(members) > 0, nil
+}
+
+// aloneInTeam reports whether nobody but userID holds a grant on the team.
+func (s *Service) aloneInTeam(ctx context.Context, teamID, userID string) (bool, error) {
+	grants, err := s.store.ListMembershipsByTeam(ctx, teamID)
+	if err != nil {
+		return false, fmt.Errorf("list the grants of team %s: %w", teamID, err)
+	}
+	return !slices.ContainsFunc(grants, func(g identity.Membership) bool { return g.UserID != userID }), nil
 }
 
 // ssoRefusal is the answer of an SSO sign-in for an account no session may be
