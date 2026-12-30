@@ -69,8 +69,8 @@ A `.sha256` sidecar is not signed: whoever can replace a release asset
 replaces the binary and its sidecar together. A consumer of a CLI binary
 outside `release.yml` authenticates it through
 `scripts/ci/verify-release-cli.sh TAG DIR BINARY...` (T0.2): `cosign
-verify-blob` under `release.yml@refs/tags/<tag>` exactly, the issuer, the
-repository, the tag's commit and ref pinned, on a private copy it hashes;
+verify-blob` under `release.yml@refs/tags/<tag>` exactly, issuer, repository,
+the tag's commit ([or its original](release-images.md)) and ref pinned, on a private copy it hashes;
 gh and cosign run under `env -i`, each with a HOME of its own; a `COSIGN_*`,
 `SIGSTORE_*` or `TUF_*` variable stops it. It prints the sha256 of the bytes it
 verified, and nothing until every binary verified. Signatures stay P-256

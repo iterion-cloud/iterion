@@ -879,7 +879,8 @@ vX.Y.Z`, `package.json` at that version, brought by no merged pull request:
 whoever creates a `v*` tag chooses the commit whose workflow signs, #4427),
 reads `_build-image.yml` at that
 commit, and runs one `cosign verify` of that digest. Every verify pins the issuer, the certificate's repository
-(`iterion-cloud/iterion`), workflow SHA (the tag's commit) and workflow ref
+(`iterion-cloud/iterion`), workflow SHA (the tag's commit, or the original a
+re-signed copy names, [release images](agents/workflow/release-images.md)) and workflow ref
 (`refs/tags/<tag>`): a public reusable workflow can be called from another
 repository, and the identity alone does not name the caller. Every read
 that fails (gh unauthenticated, an API error or rate limit, a content
