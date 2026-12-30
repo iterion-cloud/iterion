@@ -34,7 +34,8 @@ func queuedBirthService(t *testing.T) (*Service, string, string, string) {
 }
 
 // startParkedRoot frees the holder's slot, starts the parked root and waits
-// until it reads a terminal status through observe.
+// until its engine returned and it reads a terminal status through observe. The
+// status alone is not the end: the engine appends the run's last event after it.
 func startParkedRoot(t *testing.T, svc *Service, id string, observe func() *store.Run) *store.Run {
 	t.Helper()
 	svc.pipelineQueue.slotFreed("holder")
@@ -45,12 +46,13 @@ func startParkedRoot(t *testing.T, svc *Service, id string, observe func() *stor
 	svc.startQueuedRun(ready[0])
 	deadline := time.Now().Add(30 * time.Second)
 	for {
+		active := svc.Active(id)
 		run := observe()
-		if run.Status.IsTerminal() {
+		if !active && run.Status.IsTerminal() {
 			return run
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the parked root %s reads %s after 30s, want a terminal status", id, run.Status)
+			t.Fatalf("the parked root %s reads %s after 30s (engine running: %t), want a terminal status and its engine returned", id, run.Status, active)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
