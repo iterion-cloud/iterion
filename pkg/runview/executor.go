@@ -151,6 +151,12 @@ type ExecutorSpec struct {
 	// Nil builds a fresh stderr logger, whose slot is its own by construction.
 	Logger   *iterlog.Logger
 	StoreDir string
+	// HostBoard says the host resolved the board of this run, BoardStore: a
+	// cloud runner, whose board is the team's. A nil BoardStore is then a run
+	// without a board, and its nodes get no board tool. False leaves the
+	// local default, the file store under StoreDir.
+	HostBoard  bool
+	BoardStore native.BoardStore
 	// WorkDir is the effective workspace of this run. It is the root used by
 	// Claw's relative file tools. Empty preserves the historical os.Getwd()
 	// fallback for callers that execute in their intended workspace.
@@ -577,7 +583,7 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	// is opened. An explicit ActionTransports entry — the cloud runner's
 	// Mongo board (#2465) — always wins over the fs default.
 	admitTransports := spec.ActionTransports
-	boardDefaultApplies := spec.StoreDir != "" && WorkflowHasNativeBoardAction(spec.Workflow) &&
+	boardDefaultApplies := spec.StoreDir != "" && !spec.HostBoard && WorkflowHasNativeBoardAction(spec.Workflow) &&
 		!actionTransportsOwn(spec.ActionTransports, boardops.ConnectorID)
 	if boardDefaultApplies {
 		admitTransports = append(admitTransports, boardops.NewActionTransport(nil, boardops.CallEnv{}))
@@ -899,6 +905,7 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 		model.WithLogger(spec.Logger),
 		model.WithLifecycleHooks(lifecycle),
 		model.WithStoreDir(dispatcherStoreDir),
+		model.WithHostBoard(spec.HostBoard),
 		model.WithRunStoreDir(spec.StoreDir),
 		model.WithProjectDir(spec.ProjectDir),
 		model.WithSecretGuard(guard),
@@ -1007,7 +1014,21 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	// family that serves it. Iterion's own servers answer to that grant and
 	// not to the node's `mcp:` scope, which bounds the servers the host may
 	// START and can never name an in-process family.
-	if dispatcherStoreDir != "" {
+	registerBoard := func(board native.BoardStore) {
+		boardCfg := &tool.BoardConfig{
+			Store:        board,
+			Capabilities: boardops.AllCapabilities(),
+			// The owning ticket travels with the tools so board.create
+			// auto-stamps parent_id / spawned_from on spawned children.
+			SourceIssueID: SourceIssueIDOf(spec),
+		}
+		if err := tool.RegisterClawBoardTools(toolReg, boardCfg); err != nil {
+			spec.Logger.Warn("runview: RegisterClawBoardTools: %v", err)
+		}
+	}
+	if spec.HostBoard {
+		registerBoard(spec.BoardStore)
+	} else if dispatcherStoreDir != "" {
 		ns, err := native.NewStore(dispatcherStoreDir)
 		if err != nil {
 			spec.Logger.Warn("runview: open native board store at %s: %v — board MCP tools disabled", dispatcherStoreDir, err)
@@ -1017,16 +1038,7 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 			// BuildExecutor call leaks one — acute under parallel subbot
 			// fan-out (one executor per child).
 			opts = append(opts, model.WithExtraClosers(ns))
-			boardCfg := &tool.BoardConfig{
-				Store:        ns,
-				Capabilities: boardops.AllCapabilities(),
-				// The owning ticket travels with the tools so board.create
-				// auto-stamps parent_id / spawned_from on spawned children.
-				SourceIssueID: SourceIssueIDOf(spec),
-			}
-			if err := tool.RegisterClawBoardTools(toolReg, boardCfg); err != nil {
-				spec.Logger.Warn("runview: RegisterClawBoardTools: %v", err)
-			}
+			registerBoard(ns)
 			// The board's NATIVE action transport (ADR-151): same store the
 			// claw tools just got, so a `tool … action: board.*` node and an
 			// agent's board MCP call read ONE board. An explicit

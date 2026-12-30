@@ -19,12 +19,12 @@ import "github.com/iterion-cloud/iterion/pkg/dispatcher/native"
 // already be filed — the guarantee the HTTP connector path gives a mutation
 // through exec.Error. Errors raised BEFORE any store write — an argument an
 // operation refuses, a capability the grant lacks, an id Resolve cannot
-// find — are decided (nothing was written) and stay untyped, so they keep
+// find, a state the board does not have — are decided (nothing was written) and stay untyped, so they keep
 // their ordinary recovery.
 //
 // The classification over-approximates on one side, deliberately: a store
-// that refuses BEFORE it writes (an unknown state name, a duplicate id)
-// reports through the same error return, and the store does not tell the
+// that refuses BEFORE it writes (a state removed since the operation read the
+// board, a duplicate id) reports through the same error return, and the store does not tell the
 // two apart. Parking a deterministic refusal costs a resume; retrying a
 // committed write files a duplicate card.
 

@@ -1774,15 +1774,16 @@ type Config struct {
 	// launchers stay in-process and do not change sandbox placement.
 	ACPProvidersFor func(tenantID, runID string) ([]acp.TurnProvider, error)
 
-	// BoardFor, when non-nil, resolves the tenant-scoped board store a
-	// sandboxed node's board MCP calls dispatch to (C082 on the cloud path,
+	// BoardFor, when non-nil, resolves the tenant-scoped board store: the one
+	// claw's in-process board tools and native board actions work on, and the
+	// one a sandboxed node's board MCP calls dispatch to (C082 on the cloud path,
 	// #2632): the runner mints a per-node token against an in-process
 	// registry, and the engine's per-run gateway listener serves the
 	// grant-scoped routes (/api/v1/mcp/board + /api/v1/mcp/runs) to the
 	// sibling sandbox pod, which reaches them at the runner pod IP — the
 	// same path the egress proxy advertises. The tenant a token may touch
 	// is pinned at mint time from the run MESSAGE, never from the request.
-	// nil → sandboxed board-emit stays disabled, the pre-#2632 behaviour.
+	// nil → the runs of this runner have no board.
 	BoardFor func(tenantID string) native.BoardStore
 }
 
@@ -4414,6 +4415,13 @@ func (r *Runner) executorSpec(ctx context.Context, msg *queue.RunMessage, wf *ir
 		Inbox:    &model.StoreInboxBinder{Store: r.cfg.Store},
 		AsyncAsk: &model.StoreAsyncAskBinder{Store: r.cfg.Store},
 	}
+	// The board of a run is its team's, for the tools of an agent and for the
+	// native actions below: resolved once, from the message's tenant. Without
+	// one the agents get no board tool.
+	spec.HostBoard = true
+	if r.cfg.BoardFor != nil && msg.TenantID != "" {
+		spec.BoardStore = r.cfg.BoardFor(msg.TenantID)
+	}
 	// The board's NATIVE action transport (ADR-151, #2834): on the runner
 	// the instance's board is the TENANT's Mongo store (#2465), resolved
 	// through the same Config.BoardFor the sandboxed host-MCP transport
@@ -4435,8 +4443,7 @@ func (r *Runner) executorSpec(ctx context.Context, msg *queue.RunMessage, wf *ir
 		// is the refusal's case exactly: resolve ONCE, here, and refuse
 		// rather than let the fs default in BuildExecutor read a pod-local
 		// board that is not the instance's.
-		board := r.cfg.BoardFor(msg.TenantID)
-		if board == nil {
+		if spec.BoardStore == nil {
 			return zero, nil, fmt.Errorf("runner: workflow declares a native board action (board.*) but the board resolver answered nil for tenant %q — the grant names a board this process does not serve; refusing rather than reading a pod-local board that is not the instance's",
 				msg.TenantID)
 		}
@@ -4446,7 +4453,7 @@ func (r *Runner) executorSpec(ctx context.Context, msg *queue.RunMessage, wf *ir
 		// the spec, so BuildExecutor's own reading answers the same id
 		// without a second record load.
 		spec.SourceIssueID = runview.SourceIssueIDOf(spec)
-		spec.ActionTransports = append(spec.ActionTransports, runview.NativeBoardTransport(board, spec.SourceIssueID))
+		spec.ActionTransports = append(spec.ActionTransports, runview.NativeBoardTransport(spec.BoardStore, spec.SourceIssueID))
 	}
 	// The sandboxed host-MCP transport (C082, #2632): mint a per-node token
 	// scoped to the node's capabilities and pinned to the run's tenant — the
