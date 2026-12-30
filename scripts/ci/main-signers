@@ -1,0 +1,4 @@
+# The OpenPGP keys whose signature makes a commit of main (docs/merge-policy.md).
+# One primary key fingerprint a line, then whose it is. land.sh reads main's
+# copy: adding or rotating a key lands under a key already listed here.
+0B4C49420419D84373EF43ECBFE1B25854CFE82F devthejo <devthejo@protonmail.com>, RSA 4096

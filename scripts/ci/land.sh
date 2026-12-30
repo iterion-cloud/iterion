@@ -44,30 +44,37 @@
 #     content), pushes with a lease on the head it read, and waits for CI
 #     again; a conflict is no merge;
 #   - D4: no Release or Desktop Release run is queued or running (their ref
-#     jobs run main's helper, which a merge moves), the head is pinned
-#     by --match-head-commit, and one merge runs at a time per user and
-#     repository (a lock under XDG_RUNTIME_DIR, which it must take), which
-#     narrows, without closing, the window in which main moves between the
-#     last read and the merge (GitHub's merge pins no base; the tree check
-#     below reports it).
+#     jobs run main's helper, which a merge moves), and one merge runs at a
+#     time per user and repository (a lock under XDG_RUNTIME_DIR, which it
+#     must take).
+# It writes the squash itself (GitHub's merge button would sign it with
+# GitHub's key, which no other forge can verify): main's tip as only parent,
+# the merge tree above, the author of the pull request's first commit, and the
+# operator as committer, signed with the operator's OpenPGP key. That key must
+# be one main's scripts/ci/main-signers lists and carry the committer's email,
+# what GitHub and GitLab both ask of a Verified commit; it signs a probe before
+# the first wait. One atomic push then moves the pull request's branch and main
+# to that commit, each leased on the sha it was judged at: a head or a main that
+# moved since refuses both, and GitHub marks the pull request merged.
 # It names the red advisory checks at the head. With a body file, the file's
 # GATE_PENDING line becomes the gate line, written to the pull request before
 # the merge (the file keeps its template beside it, <body-file>.tmpl). It
 # refuses a pull request whose title or commit messages hold a skip
-# instruction, which the squash message would carry onto main, and merges
-# with the subject and body it judged. A
-# merge gh reports as failed is judged on the pull request's state: merged
-# at the head it judged, it is followed like any other; open or closed, it
-# is no merge, said once; merged at another head, or unreadable, exit 3.
-# After the merge, the squash
-# commit's tree must be the merge-tree it predicted, and it follows main's
-# push run of tests.yml that holds the squash to its end.
+# instruction, which the squash message would carry onto main, and writes
+# the subject and body it judged. A push git reports as failed is judged on
+# main: holding the squash, it is followed like any other; unmoved under an
+# unmoved head, it is no merge, said once; moved without it, everything is
+# judged again; unreadable, exit 3.
+# After the merge, GitHub must read the squash as verified and the pull request
+# as merged. It cancels the pull request's own runs on the squash, which only
+# repeat main's, and follows main's push run of tests.yml that holds the squash
+# to its end.
 #
 # Output: timestamped lines on stdout. The verdict is `LAND <verdict> ...`,
 # then `MAINRUN <conclusion> <url>`. Exit status: 0 merged and main's run
 # green; 1 no merge; 2 usage or environment; 3 merged, but main's run is not
-# green or the squash tree is not the predicted one, or a merge it cannot
-# account for (main is fixed first).
+# green, or GitHub reads the squash as unverified or the pull request as not
+# merged, or a merge it cannot account for (main is fixed first).
 #
 # Knobs: LAND_REPO (iterion-cloud/iterion), LAND_POLL (seconds between two
 # reads, 30), LAND_POLLS (reads per wait, 240), LAND_EXTRA_CHECKS (contexts
@@ -164,9 +171,9 @@ main() {
   door || return 2
   [[ ${LAND_DOOR:-} == "$$" ]] || { reenter "$@"; return 2; }
   local R=${LAND_REPO:-iterion-cloud/iterion} poll=${LAND_POLL:-30} polls=${LAND_POLLS:-240}
-  local actions=15368 self=scripts/ci/land.sh
+  local actions=15368 self=scripts/ci/land.sh signers=scripts/ci/main-signers
   local tool
-  for tool in gh git jq flock; do
+  for tool in gh git jq flock gpg; do
     command -v "$tool" >/dev/null || { echo "land: $tool is not on PATH" >&2; return 2; }
   done
   unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
@@ -183,7 +190,9 @@ main() {
   checkruns() { gh api --paginate "repos/$R/commits/$1/check-runs?per_page=100" | jq -s '[.[].check_runs[]]|group_by([.app.id,.name])|map(max_by(.id))'; }
   gate() { checkruns "$1" | jq --argjson want "$2" --argjson app "$actions" '[.[]|select(.app.id==$app)|select(.name as $n|$want|index($n))]'; }
   main_sha() { gh api "repos/$R/git/ref/heads/main" --jq .object.sha; }
-  pr_state() { gh pr view "$pr" -R "$R" --json state,headRefOid --jq '.state+" "+.headRefOid'; }
+  # OPEN only when GitHub would merge it into main: a push asks GitHub
+  # neither whether the pull request is a draft nor which base it has now.
+  pr_state() { gh pr view "$pr" -R "$R" --json state,isDraft,baseRefName,headRefOid --jq '(if .state != "OPEN" then .state elif .isDraft then "DRAFT" elif .baseRefName != "main" then "RETARGETED" else "OPEN" end)+" "+.headRefOid'; }
   # The runs of either release workflow not completed yet (queued, waiting
   # or in progress): their ref jobs run main's helper, which a merge moves.
   release_running() {
@@ -194,6 +203,26 @@ main() {
       total=$((total + n))
     done
     echo "$total"
+  }
+
+  # sign TREE PARENT AUTHOR EMAIL — writes the commit of the message on
+  # stdin and prints "<sha> <primary fingerprint>"; fails with a reason on
+  # stderr unless both forges can verify it. The accepted keys are read at
+  # PARENT, main's tip, never in the worktree.
+  sign() {
+    local s g fpr ce
+    g=$(git -C "$top" config gpg.format) || g=openpgp
+    [ "$g" = openpgp ] || { echo "gpg.format is $g, and main's signers are OpenPGP keys" >&2; return 1; }
+    s=$(GIT_AUTHOR_NAME=$3 GIT_AUTHOR_EMAIL=$4 git -C "$top" -c i18n.commitEncoding=UTF-8 commit-tree -S "$1" -p "$2") || return 1
+    read -r g fpr ce < <(git -C "$top" log -1 --no-show-signature --format='%G? %GP %ce' "$s")
+    # U is a good signature by a key of unknown ownertrust: the list below
+    # decides which key is accepted, not the keyring's trust.
+    [[ $g == [GU] ]] || { echo "the signature of $s does not verify here (git reads it as $g)" >&2; return 1; }
+    git -C "$top" show "$2:$signers" | grep -qE "^$fpr([[:space:]]|\$)" || { echo "main's $signers does not list the key $fpr" >&2; return 1; }
+    gpg --batch --with-colons --list-keys "$fpr" 2>/dev/null | awk -F: -v e="$ce" '
+      $1 == "uid" && $2 !~ /^[re]$/ && (tolower($10) == tolower(e) || index(tolower($10), "<" tolower(e) ">")) { ok = 1 }
+      END { exit !ok }' || { echo "the key $fpr has no valid user id for the committer's email $ce" >&2; return 1; }
+    echo "$s $fpr"
   }
 
   local top gd br facts me
@@ -230,11 +259,16 @@ main() {
     { echo "land: cannot read pull request $pr" >&2; return 2; }
   [ "$facts" = "main $br false" ] || { echo "land: pull request $pr is \"$facts\" (base, head, cross-repository), not \"main $br false\"" >&2; return 2; }
 
-  say "armed (ADR-189) pr=$pr repo=$R worktree=$top branch=$br"
+  # A key that cannot sign is known now, not after the wait for CI.
+  local signed
+  signed=$(sign "$(git -C "$top" rev-parse 'origin/main^{tree}')" "$(git -C "$top" rev-parse origin/main)" land probe@land.invalid <<<"land.sh: signing probe, on no branch") ||
+    { echo "land: cannot sign main's squash with the operator's key" >&2; return 2; }
+
+  say "armed (ADR-189) pr=$pr repo=$R worktree=$top branch=$br signer=${signed#* }"
   local tmpl=""
   if [ -n "$body" ]; then tmpl="$body.tmpl"; cp -- "$body" "$tmpl" || return 2; fi
 
-  local note="" round st H WANT NWANT r c ok done_n i M B shared rd T n gline adv merr rerr verdict msg log subject sbody
+  local note="" round st H WANT NWANT r c ok done_n i M B S first shared rd T n gline adv merr rerr verdict msg log subject sbody
   local lock="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/iterion-land-${R//\//-}.lock"
   for round in 1 2 3 4 5 6 7 8 9; do
     [ "$round" -le 8 ] || { say "LAND no-merge main-kept-moving"; return 1; }
@@ -268,7 +302,7 @@ main() {
     # holds a skip instruction: main's witness run would never come. Judged
     # each round, before anything is rebased or pushed.
     msg=$(gh pr view "$pr" -R "$R" --json title --jq .title) || { say "LAND no-merge cannot-read-messages"; return 1; }
-    log=$(git -C "$top" log --format=%B "origin/main..$H") || { say "LAND no-merge cannot-read-messages"; return 1; }
+    log=$(git -C "$top" log --no-show-signature --format=%B "origin/main..$H") || { say "LAND no-merge cannot-read-messages"; return 1; }
     if skips <<<"$msg"$'\n'"$log"; then
       say "LAND no-merge skip-instruction-in-message"; return 1
     fi
@@ -311,12 +345,14 @@ main() {
     fi
     T=$(git -C "$top" merge-tree --write-tree "$M" "$H") || { say "LAND no-merge merge-tree-conflict"; return 1; }
     T=$(head -1 <<<"$T")
-    # The merge sends its own subject and body, from the title and the
-    # commit messages judged this round: GitHub then composes nothing (no
-    # Co-authored-by trailer, whose name a commit's author picks, and no
-    # title edited since).
+    # The squash's subject and body are the title and the commit messages
+    # judged this round (no Co-authored-by trailer, whose name a commit's
+    # author picks, and no title edited since).
     subject="$msg (#$pr)"
-    sbody=$(git -C "$top" log --reverse --format='* %B' "$B..$H") || { say "LAND no-merge cannot-read-messages"; return 1; }
+    sbody=$(git -C "$top" log --no-show-signature --reverse --format='* %B' "$B..$H") || { say "LAND no-merge cannot-read-messages"; return 1; }
+    # Its author is the pull request's: its first commit's.
+    first=$(git -C "$top" rev-list --topo-order --no-merges "$B..$H" | tail -1)
+    [ -n "$first" ] || { say "LAND no-merge no-commit-to-land"; return 1; }
     for ((n = 0; ; n++)); do
       [ "$(release_running)" = 0 ] && break
       [ "$n" -lt "$polls" ] || { say "LAND no-merge release-run-in-progress"; return 1; }
@@ -334,20 +370,29 @@ main() {
     if [ "$(main_sha)" = "$M" ] && [ "$(pr_state)" = "OPEN $H" ] &&
       [ "$(gate "$H" "$WANT" | jq 'map(select(.conclusion=="success"))|length')" = "$NWANT" ] &&
       [ "$(release_running)" = 0 ]; then
-      if merr=$(gh pr merge "$pr" -R "$R" --squash --match-head-commit "$H" --subject "$subject" --body "$sbody" 2>&1); then
+      if ! signed=$(sign "$T" "$M" "$(git -C "$top" log -1 --no-show-signature --format=%an "$first")" "$(git -C "$top" log -1 --no-show-signature --format=%ae "$first")" <<<"$subject"$'\n\n'"$sbody"); then
         flock -u 6
-        watch_main "$H" "$M" "$T"; return
+        say "LAND no-merge cannot-sign"; return 1
+      fi
+      S=${signed% *}
+      if merr=$(git -C "$top" push -q --atomic --no-follow-tags --force-with-lease="refs/heads/$br:$H" --force-with-lease="refs/heads/main:$M" \
+        origin "$S:refs/heads/$br" "$S:refs/heads/main" 2>&1); then
+        flock -u 6
+        watch_main "$S" "$H" "$M" "${signed#* }"; return
       fi
       flock -u 6
-      # gh can fail after GitHub merged (a timeout, a 502): the state says,
-      # and only a merge of the head it judged is followed as its own.
+      # A push can fail after the forge took it (a dropped connection), and
+      # its leases refuse a main or a head that moved: main says which.
       merr=$(tr '\n' ' ' <<<"$merr")
-      st=$(gh pr view "$pr" -R "$R" --json state,headRefOid --jq '.state+" "+.headRefOid') || st="unreadable"
-      case "$st" in
-      "MERGED $H") say "gh answered \"$merr\" but the pull request is merged"; watch_main "$H" "$M" "$T"; return ;;
-      "OPEN "* | "CLOSED "*) say "LAND no-merge merge-refused: $merr"; return 1 ;;
-      *) say "LAND merge-unaccounted: gh answered \"$merr\", the pull request is $st: read it and main before anything else"; return 3 ;;
-      esac
+      if ! git -C "$top" fetch -q origin main || ! st=$(pr_state); then
+        say "LAND merge-unaccounted: git answered \"$merr\", main or the pull request is unreadable: read them before anything else"; return 3
+      fi
+      if git -C "$top" merge-base --is-ancestor "$S" origin/main; then
+        say "git answered \"$merr\" but main holds the squash"; watch_main "$S" "$H" "$M" "${signed#* }"; return
+      fi
+      if [ "$(git -C "$top" rev-parse origin/main)" = "$M" ] && [ "$st" = "OPEN $H" ]; then
+        say "LAND no-merge push-refused: $merr"; return 1
+      fi
     fi
     flock -u 6
     say "main=$(main_sha) pr=$(pr_state): a condition failed before the merge, again"
@@ -372,20 +417,29 @@ fill() {
   printf '%s' "$out" >"$2"
 }
 
-# watch_main HEAD MAIN TREE — after the merge: the squash tree against the
-# predicted merge-tree, then main's push run of tests.yml on the squash or,
-# when a later push cancelled it (main's runs share a concurrency group), on
-# the newest push of main that holds the squash.
+# watch_main SQUASH HEAD MAIN SIGNER — after the push: GitHub's reading of the
+# squash and of the pull request, then main's push run of tests.yml on the
+# squash or, when a later push cancelled it (main's runs share a concurrency
+# group), on the newest push of main that holds the squash.
 watch_main() {
-  local H=$1 M=$2 T=$3 sq tv w run nw i status=0
-  sq=$(gh pr view "$pr" -R "$R" --json mergeCommit --jq .mergeCommit.oid)
+  local sq=$1 H=$2 M=$3 signer=$4 w run nw i id verified="" marked="" status=0
   git --git-dir="$gd" fetch -q origin main
-  if [ "$(git --git-dir="$gd" rev-parse -q --verify "$sq^{tree}")" = "$T" ]; then tv="tree=merge-tree"; else
-    tv="TREE-DIFFERS squash=$(git --git-dir="$gd" rev-parse -q --verify "$sq^{tree}") predicted=$T"; status=3
-  fi
-  say "LAND merged squash=$sq head=$H main=$M $tv"
+  for ((i = 1; i <= 5; i++)); do
+    verified=$(gh api "repos/$R/commits/$sq" --jq .commit.verification.verified) || verified=unread
+    [[ $(pr_state) == "MERGED "* ]] && marked=1
+    [ "$verified" != unread ] && [ -n "$marked" ] && break
+    sleep "$((poll / 6))"
+  done
+  say "LAND merged squash=$sq head=$H main=$M signer=$signer verified=$verified"
+  [ "$verified" = true ] || { say "GitHub reads the squash as verified=$verified"; status=3; }
+  [ -n "$marked" ] || { say "GitHub does not mark pull request $pr merged ($(pr_state)): close it by hand"; status=3; }
   w=$sq
   for ((i = 1; i <= polls; i++)); do
+    # The push moved the pull request's head as well: its CI starts again on
+    # the squash, which main's own run already judges.
+    for id in $(gh api "repos/$R/actions/runs?head_sha=$sq&event=pull_request&per_page=50" --jq '.workflow_runs[]|select(.status!="completed")|.id'); do
+      gh api -X POST "repos/$R/actions/runs/$id/cancel" >/dev/null && say "cancelled the pull request's run $id on the squash"
+    done
     run=$(gh api "repos/$R/actions/runs?head_sha=$w&event=push&per_page=20" \
       --jq '[.workflow_runs[]|select(.path==".github/workflows/tests.yml")]|max_by(.id)|"\(.status) \(.conclusion) \(.html_url)"')
     case "$run" in

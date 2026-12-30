@@ -8,10 +8,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/testfs"
 )
 
 // landScript is the guarded merge (ADR-189 D2 and D4,
@@ -26,20 +28,15 @@ var landRequired = []string{"brand", "fmt-check", "golangci", "helm-lint", "test
 // $LAND_GH/gh.log.
 // A `pr` command names pr.json's number, or fails as gh does for another:
 //   - `pr view` answers pr.json (number, baseRefName, headRefName,
-//     isCrossRepository, state, OPEN unless set) with the head branch's tip
-//     on origin as headRefOid, MERGED and its mergeCommit once `pr merge`
-//     ran;
+//     isCrossRepository, isDraft, state, OPEN unless set) with the head branch's tip
+//     on origin as headRefOid, and MERGED once main holds that tip, as
+//     GitHub marks a pull request whose commits reached its base by a push
+//     (LAND_FAKE_UNMARKED=1 leaves it OPEN; LAND_FAKE_VIEW_FAIL=1 fails the
+//     reads that follow a push of main, $LAND_GH/pushed-main);
 //   - `pr edit --body-file F` keeps F as body.md (LAND_FAKE_EDIT_FAIL=1
 //     fails it);
-//   - `pr merge --squash --match-head-commit H` refuses a head branch not at
-//     H, and a merge-tree of main and H in conflict, then writes on origin's
-//     main a commit of that merge-tree (LAND_FAKE_TREE=main writes main's
-//     own tree instead);
-//     LAND_FAKE_MERGE=refuse refuses as GitHub refuses a blocked pull
-//     request, =refuse-closed closes it and refuses, =fail-after merges
-//     then fails as a gateway error after the mutation does, =other lets
-//     another actor push to the head and merge it first;
-//     LAND_FAKE_VIEW_FAIL_AFTER_MERGE=1 fails `pr view` once merged;
+//   - `pr merge` does not exist: GitHub's merge would sign the squash with
+//     GitHub's key;
 //   - `api` answers the ruleset (rules.json: one page of per_page rules,
 //     30 by default, or every page with --paginate), main's ref (origin's),
 //     check-runs at any sha (checks.<sha>.json, else checks.json: an array
@@ -48,8 +45,10 @@ var landRequired = []string{"brand", "fmt-check", "golangci", "helm-lint", "test
 //     LAND_FAKE_RELEASE_ERROR=1 fails them), main's push run of tests.yml at
 //     a sha — the squash's concluded $LAND_FAKE_MAINRUN (success; none
 //     answers no run, as for a push GitHub skipped), any other success —
-//     and the newest push run of main, at $LAND_FAKE_NEWEST, else main's
-//     tip;
+//     the newest push run of main, at $LAND_FAKE_NEWEST, else main's tip,
+//     the pull request's own runs at a sha (pr-runs.json, until cancelled)
+//     and their cancellation, and a commit's verification
+//     (LAND_FAKE_UNVERIFIED=1 reads false);
 //   - `--jq` filters the answer as gh does (jq -r).
 //
 // Anything else fails with 64.
@@ -58,72 +57,35 @@ set -eu
 d="$LAND_GH"
 origin="$LAND_ORIGIN"
 echo "$*" >>"$d/gh.log"
-jqexpr=""; args=(); paginate=""
+jqexpr=""; args=(); paginate=""; method=GET
 while [ $# -gt 0 ]; do
   case "$1" in
   --jq) jqexpr="$2"; shift 2 ;;
   --paginate) paginate=1; shift ;;
+  -X) method="$2"; shift 2 ;;
   *) args+=("$1"); shift ;;
   esac
 done
 set -- "${args[@]}"
 emit() { if [ -n "$jqexpr" ]; then jq -r "$jqexpr"; else cat; fi; }
 head_branch() { jq -r .headRefName "$d/pr.json"; }
+# squash prints the head branch's tip once main holds it.
+squash() { local t; t="$(git -C "$origin" rev-parse "refs/heads/$(head_branch)")" && git -C "$origin" merge-base --is-ancestor "$t" refs/heads/main && echo "$t"; }
 case "$1" in
 pr) [ "${3:-}" = "$(jq -r .number "$d/pr.json")" ] || { echo "GraphQL: Could not resolve to a PullRequest with the number of ${3:-}." >&2; exit 1; } ;;
 esac
 case "$1 $2" in
 "pr view")
   case "$*" in *"--json title"*) [ -z "${LAND_FAKE_TITLE_FAIL:-}" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; } ;; esac
-  state="$(jq -r '.state // "OPEN"' "$d/pr.json")"; merge=""
-  if [ -e "$d/merged" ]; then
-    [ -z "${LAND_FAKE_VIEW_FAIL_AFTER_MERGE:-}" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
-    state=MERGED; merge="$(cat "$d/merged")"
-  fi
+  state="$(jq -r '.state // "OPEN"' "$d/pr.json")"
+  [ -z "${LAND_FAKE_VIEW_FAIL:-}" ] || [ ! -e "$d/pushed-main" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+  [ -n "${LAND_FAKE_UNMARKED:-}" ] || [ -z "$(squash)" ] || state=MERGED
   tip="$(git -C "$origin" rev-parse "refs/heads/$(head_branch)")"
-  jq --arg state "$state" --arg tip "$tip" --arg merge "$merge" \
-    '. + {state: $state, headRefOid: $tip, mergeCommit: (if $merge == "" then null else {oid: $merge} end)}' "$d/pr.json" | emit
+  jq --arg state "$state" --arg tip "$tip" '{isDraft: false} + . + {state: $state, headRefOid: $tip}' "$d/pr.json" | emit
   ;;
 "pr edit")
   [ -z "${LAND_FAKE_EDIT_FAIL:-}" ] || { echo "HTTP 422: Validation Failed" >&2; exit 1; }
   while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cp -- "$2" "$d/body.md"; shift; done
-  ;;
-"pr merge")
-  h=""; squash=""
-  while [ $# -gt 0 ]; do
-    case "$1" in
-    --match-head-commit) h="$2"; shift ;;
-    --squash) squash=1 ;;
-    --subject) printf '%s' "$2" >"$d/subject"; shift ;;
-    --body) printf '%s' "$2" >"$d/body"; shift ;;
-    esac
-    shift
-  done
-  [ -n "$squash" ] && [ -n "$h" ] || { echo "stand-in gh merges only --squash --match-head-commit" >&2; exit 64; }
-  [ ! -e "$d/merged" ] || { echo "Pull request is already merged" >&2; exit 1; }
-  tip="$(git -C "$origin" rev-parse "refs/heads/$(head_branch)")"
-  [ "$tip" = "$h" ] || { echo "Head branch was modified. Review and try the merge again." >&2; exit 1; }
-  [ "${LAND_FAKE_MERGE:-}" != refuse ] || { echo "Pull request #7 is not mergeable: the base branch policy prohibits the merge." >&2; exit 1; }
-  if [ "${LAND_FAKE_MERGE:-}" = refuse-closed ]; then
-    jq '.state = "CLOSED"' "$d/pr.json" >"$d/pr.next" && mv "$d/pr.next" "$d/pr.json"
-    echo "Pull request #7 is closed" >&2; exit 1
-  fi
-  if [ "${LAND_FAKE_MERGE:-}" = other ]; then
-    # Another actor pushes a commit to the head and merges it first.
-    h="$(GIT_AUTHOR_NAME=other GIT_AUTHOR_EMAIL=other@example.invalid GIT_COMMITTER_NAME=other GIT_COMMITTER_EMAIL=other@example.invalid \
-      git -c commit.gpgsign=false -C "$origin" commit-tree "$tip^{tree}" -p "$tip" -m another)"
-    git -C "$origin" update-ref "refs/heads/$(head_branch)" "$h" "$tip"
-  fi
-  main="$(git -C "$origin" rev-parse refs/heads/main)"
-  tree="$(git -C "$origin" merge-tree --write-tree "$main" "$h")" || { echo "Pull request #7 is not mergeable: merge conflict." >&2; exit 1; }
-  tree="$(head -1 <<<"$tree")"
-  [ "${LAND_FAKE_TREE:-}" != main ] || tree="$(git -C "$origin" rev-parse "$main^{tree}")"
-  sq="$(GIT_AUTHOR_NAME=GitHub GIT_AUTHOR_EMAIL=noreply@github.com GIT_COMMITTER_NAME=GitHub GIT_COMMITTER_EMAIL=noreply@github.com \
-    git -c commit.gpgsign=false -C "$origin" commit-tree "$tree" -p "$main" -m squash)"
-  git -C "$origin" update-ref refs/heads/main "$sq" "$main"
-  echo "$sq" >"$d/merged"
-  [ "${LAND_FAKE_MERGE:-}" != fail-after ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
-  [ "${LAND_FAKE_MERGE:-}" != other ] || { echo "Pull request #7 was already merged" >&2; exit 1; }
   ;;
 "api "*)
   case "$2" in
@@ -138,14 +100,28 @@ case "$1 $2" in
     f="$d/checks.$sha.json"; [ -e "$f" ] || f="$d/checks.json"
     jq '{check_runs: [to_entries[] | .value + {id: (.value.id // (.key + 1))}]}' "$f" | emit
     ;;
+  */commits/*)
+    v=true; [ -z "${LAND_FAKE_UNVERIFIED:-}" ] || v=false
+    git -C "$origin" cat-file -e "${2##*/}^{commit}" 2>/dev/null || { echo "HTTP 422: No commit found" >&2; exit 1; }
+    jq -n --argjson v "$v" '{commit: {verification: {verified: $v}}}' | emit
+    ;;
   */actions/workflows/release.yml/runs*|*/actions/workflows/desktop-release.yml/runs*)
     [ -z "${LAND_FAKE_RELEASE_ERROR:-}" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
     f="$d/$(basename "${2%/runs*}").runs.json"; [ -e "$f" ] || f="$d/release-runs.json"
     emit <"$f"
     ;;
+  */actions/runs/*/cancel)
+    [ "$method" = POST ] || { echo "HTTP 404: Not Found" >&2; exit 1; }
+    id="${2%/cancel}"; id="${id##*/}"
+    jq --argjson id "$id" '(.workflow_runs[]|select(.id==$id)) += {status: "completed", conclusion: "cancelled"}' "$d/pr-runs.json" >"$d/pr-runs.next" && mv "$d/pr-runs.next" "$d/pr-runs.json"
+    ;;
+  *'/actions/runs?head_sha='*'&event=pull_request'*)
+    sha="${2#*head_sha=}"; sha="${sha%%&*}"
+    if [ -e "$d/pr-runs.json" ] && [ "$sha" = "$(squash)" ]; then emit <"$d/pr-runs.json"; else echo '{"workflow_runs": []}' | emit; fi
+    ;;
   *'/actions/runs?head_sha='*)
     sha="${2#*head_sha=}"; sha="${sha%%&*}"
-    c=success; if [ -e "$d/merged" ] && [ "$sha" = "$(cat "$d/merged")" ]; then c="${LAND_FAKE_MAINRUN:-success}"; fi
+    c=success; if [ "$sha" = "$(squash)" ]; then c="${LAND_FAKE_MAINRUN:-success}"; fi
     if [ "$c" = none ]; then echo '{"workflow_runs": []}' | emit; exit 0; fi
     jq -n --arg sha "$sha" --arg c "$c" \
       '{workflow_runs: [{id: 1, path: ".github/workflows/tests.yml", head_sha: $sha, status: "completed", conclusion: $c, html_url: ("https://example.invalid/runs/" + $sha)}]}' | emit
@@ -160,6 +136,113 @@ case "$1 $2" in
 *) echo "stand-in gh: unexpected $*" >&2; exit 64 ;;
 esac
 `
+
+// landPreReceive is the forge's ruleset on a push: LAND_FAKE_PUSH=refuse
+// refuses any update of main, as GitHub does a pusher who bypasses nothing.
+// A push the script makes (LAND_GH is in its environment) leaves a marker.
+const landPreReceive = `#!/bin/sh
+while read -r _ _ ref; do
+  [ "$ref" = refs/heads/main ] || continue
+  if [ "${LAND_FAKE_PUSH:-}" = refuse ]; then
+    echo "GH013: Repository rule violations found for refs/heads/main." >&2
+    exit 1
+  fi
+  [ -z "${LAND_GH:-}" ] || : >"$LAND_GH/pushed-main"
+done
+`
+
+// landKeyring is a GNUPGHOME holding one key made for this test binary, the
+// operator's: its files by relative path, and its fingerprint.
+var landKeyring struct {
+	once  sync.Once
+	files map[string][]byte
+	fpr   string
+}
+
+// gpgHome returns a new empty GNUPGHOME whose agent stops, and which is
+// removed, with the test. Its path stays short: gpg-agent's sockets are
+// capped at 108 bytes, which t.TempDir's names exceed.
+func gpgHome(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "lk") //nolint:usetesting // t.TempDir's path is too long for gpg-agent's sockets
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cmd := exec.Command("gpgconf", "--kill", "gpg-agent")
+		cmd.Env = append(os.Environ(), "GNUPGHOME="+dir)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("stop the test's gpg-agent: %v\n%s", err, out)
+		}
+		testfs.RemoveAll(t, os.TempDir(), dir)
+	})
+	return dir
+}
+
+func gpgRun(t *testing.T, home string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("gpg", append([]string{"--batch", "--pinentry-mode", "loopback", "--passphrase", ""}, args...)...)
+	cmd.Env = append(os.Environ(), "GNUPGHOME="+home)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("gpg %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return string(out)
+}
+
+// newKey makes a signing key for uid in home and returns its fingerprint.
+func newKey(t *testing.T, home, uid string) string {
+	t.Helper()
+	gpgRun(t, home, "--quick-gen-key", uid, "rsa3072", "sign", "never")
+	for _, line := range strings.Split(gpgRun(t, home, "--with-colons", "--list-secret-keys", uid), "\n") {
+		if f := strings.Split(line, ":"); f[0] == "fpr" && len(f) > 9 {
+			return f[9]
+		}
+	}
+	t.Fatalf("no fingerprint for %s", uid)
+	return ""
+}
+
+// operatorKey returns a GNUPGHOME of this test's own holding the operator's
+// key, and the key's fingerprint.
+func operatorKey(t *testing.T) (string, string) {
+	t.Helper()
+	k := &landKeyring
+	k.once.Do(func() {
+		home := gpgHome(t)
+		fpr := newKey(t, home, "iterion test <test@iterion.invalid>")
+		files := map[string][]byte{}
+		err := filepath.WalkDir(home, func(p string, e os.DirEntry, err error) error {
+			if err != nil || !e.Type().IsRegular() || strings.HasSuffix(p, ".lock") {
+				return err
+			}
+			rel, err := filepath.Rel(home, p)
+			if err != nil {
+				return err
+			}
+			files[rel], err = os.ReadFile(p)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		k.files, k.fpr = files, fpr
+	})
+	if k.fpr == "" {
+		t.Fatal("the operator's test key was not made")
+	}
+	home := gpgHome(t)
+	for rel, raw := range k.files {
+		p := filepath.Join(home, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return home, k.fpr
+}
 
 // landCheck is one check-run of the stand-in.
 type landCheck struct {
@@ -190,9 +273,13 @@ func landChecks(app int, conclusion string, names ...string) []landCheck {
 type landWorld struct {
 	t                     *testing.T
 	origin, work, gh, bin string
+	gnupg, key            string // the operator's keyring and signing key
 	head                  string
 	env                   []string
 }
+
+// landAuthor wrote the pull request; the operator lands it.
+const landAuthor = "a bot[bot] <1+bot[bot]@users.noreply.example>"
 
 const landLines = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n"
 
@@ -208,19 +295,23 @@ func newLandWorld(t *testing.T) *landWorld {
 	if err := os.WriteFile(filepath.Join(seed, "scripts", "ci", "land.sh"), script, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	w.gnupg, w.key = operatorKey(t)
+	mustWriteFile(t, filepath.Join(seed, "scripts", "ci", "main-signers"), "# keys\n"+w.key+" iterion test\n")
 	mustWriteFile(t, filepath.Join(seed, "a.txt"), landLines)
 	mustWriteFile(t, filepath.Join(seed, "b.txt"), "b\n")
 	gittest.Run(t, seed, "add", "-A")
 	gittest.Run(t, seed, "commit", "-q", "-m", "seed")
 	gittest.Run(t, dir, "init", "-q", "--bare", w.origin)
+	mustMkdir(t, filepath.Join(w.origin, "hooks"))
+	testfs.WriteExecutable(t, filepath.Join(w.origin, "hooks", "pre-receive"), []byte(landPreReceive))
 	gittest.Run(t, seed, "push", "-q", w.origin, "main:main")
 	gittest.Run(t, dir, "clone", "-q", w.origin, w.work)
-	for _, kv := range [][2]string{{"user.name", "iterion test"}, {"user.email", "test@iterion.invalid"}, {"commit.gpgsign", "false"}} {
+	for _, kv := range [][2]string{{"user.name", "iterion test"}, {"user.email", "test@iterion.invalid"}, {"commit.gpgsign", "false"}, {"user.signingkey", w.key}} {
 		gittest.Run(t, w.work, "config", kv[0], kv[1])
 	}
 	gittest.Run(t, w.work, "checkout", "-q", "-b", "feat")
 	mustWriteFile(t, filepath.Join(w.work, "a.txt"), strings.Replace(landLines, "one\n", "ONE\n", 1))
-	gittest.Run(t, w.work, "commit", "-q", "-am", "feat: line one")
+	gittest.Run(t, w.work, "commit", "-q", "--author="+landAuthor, "-am", "feat: line one")
 	gittest.Run(t, w.work, "push", "-q", "origin", "feat")
 	w.head = gittest.Run(t, w.work, "rev-parse", "HEAD")
 
@@ -244,11 +335,11 @@ func newLandWorld(t *testing.T) *landWorld {
 	w.env = append(gittest.Env(),
 		"PATH="+strings.Join(path, string(os.PathListSeparator)),
 		"LAND_GH="+w.gh, "LAND_ORIGIN="+w.origin, "LAND_REPO=example/repo",
-		"LAND_POLL=0", "LAND_POLLS=3",
+		"LAND_POLL=0", "LAND_POLLS=3", "GNUPGHOME="+w.gnupg,
 		"HOME="+t.TempDir(), "TMPDIR="+t.TempDir(), "XDG_RUNTIME_DIR="+t.TempDir(),
 		// The host's own values of the knobs never reach a test.
-		"LAND_EXTRA_CHECKS=", "LAND_FAKE_MAINRUN=", "LAND_FAKE_TREE=", "LAND_FAKE_MERGE=",
-		"LAND_FAKE_NEWEST=", "LAND_FAKE_RELEASE_ERROR=", "LAND_FAKE_EDIT_FAIL=", "LAND_FAKE_VIEW_FAIL_AFTER_MERGE=", "LAND_FAKE_TITLE_FAIL=")
+		"LAND_EXTRA_CHECKS=", "LAND_FAKE_MAINRUN=", "LAND_FAKE_PUSH=", "LAND_FAKE_UNMARKED=", "LAND_FAKE_UNVERIFIED=",
+		"LAND_FAKE_NEWEST=", "LAND_FAKE_RELEASE_ERROR=", "LAND_FAKE_EDIT_FAIL=", "LAND_FAKE_VIEW_FAIL=", "LAND_FAKE_TITLE_FAIL=")
 	return w
 }
 
@@ -303,6 +394,21 @@ func (w *landWorld) wrapGH(body string) {
 	}
 }
 
+// wrapGit puts a wrapper in front of git: body is bash run before it, with
+// $args the call's arguments, $d the state directory and real the real git.
+func (w *landWorld) wrapGit(body string) {
+	w.t.Helper()
+	inner, err := exec.LookPath("git")
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	testfs.WriteExecutable(w.t, filepath.Join(w.bin, "git"),
+		[]byte("#!/usr/bin/env bash\nset -u\nd=\"$LAND_GH\"\nargs=\"$*\"\nreal() { '"+inner+"' \"$@\"; }\n"+body+"\nexec '"+inner+"' \"$@\"\n"))
+}
+
+// atLanding is wrapGit's pattern of the push that lands.
+const atLanding = `[[ $args == *"push -q"*":refs/heads/main"* ]]`
+
 // pushOnce is wrapGH's body that, at the first call matching the bash
 // pattern when, pushes a commit changing file to body on origin's branch
 // from another clone, and keeps its sha in $d/pushed.
@@ -355,24 +461,61 @@ func (w *landWorld) originRef(ref string) string {
 	return out
 }
 
+// judged is the head the run judged last: the worktree's, which the landing
+// leaves where it was while the head branch moves to the squash.
+func (w *landWorld) judged() string {
+	w.t.Helper()
+	return gittest.Run(w.t, w.work, "rev-parse", "HEAD")
+}
+
+// realGPG writes in dir a gpg that is the host's.
+func realGPG(t *testing.T, dir string) {
+	t.Helper()
+	gpg, err := exec.LookPath("gpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testfs.WriteExecutable(t, filepath.Join(dir, "gpg"), []byte("#!/bin/sh\nexec '"+gpg+"' \"$@\"\n"))
+}
+
 func (w *landWorld) mergeTree(main, head string) string {
 	w.t.Helper()
 	return strings.SplitN(gittest.Run(w.t, w.origin, "merge-tree", "--write-tree", main, head), "\n", 2)[0]
 }
 
 // merged asserts the pull request landed as one squash of head over main,
-// whose tree is their merge-tree.
+// whose tree is their merge-tree, written by the pull request's author,
+// committed and signed by the operator, on main and on the head branch, and
+// that nothing asked GitHub to merge.
 func (w *landWorld) merged(out string, code int, head, main string) {
 	w.t.Helper()
 	sq := w.originRef("refs/heads/main")
-	if code != 0 || !strings.Contains(out, "LAND merged squash="+sq) || !strings.Contains(out, "tree=merge-tree") || !strings.Contains(out, "MAINRUN success") {
+	if code != 0 || !strings.Contains(out, "LAND merged squash="+sq+" head="+head+" main="+main+" signer="+w.key+" verified=true") || !strings.Contains(out, "MAINRUN success") {
 		w.t.Fatalf("land = %d, want merged and main's run green:\n%s", code, out)
 	}
-	if parent := w.originRef(sq + "^"); parent != main {
-		w.t.Errorf("the squash's parent is %s, want main %s", parent, main)
+	if parents := gittest.Run(w.t, w.origin, "log", "-1", "--format=%P", sq); parents != main {
+		w.t.Errorf("the squash's parents are %s, want main %s", parents, main)
 	}
 	if got, want := w.originRef(sq+"^{tree}"), w.mergeTree(main, head); got != want {
 		w.t.Errorf("the squash's tree is %s, want the merge-tree %s", got, want)
+	}
+	if got, want := gittest.Run(w.t, w.origin, "log", "-1", "--format=%an <%ae>|%cn <%ce>", sq), landAuthor+"|iterion test <test@iterion.invalid>"; got != want {
+		w.t.Errorf("the squash is by %s, want %s", got, want)
+	}
+	if raw, _, _ := strings.Cut(gittest.Run(w.t, w.origin, "cat-file", "commit", sq), "\n\n"); strings.Contains(raw, "\nencoding ") {
+		w.t.Errorf("the squash names an encoding:\n%s", raw)
+	}
+	verify := gittest.Cmd(w.origin, "verify-commit", "--raw", sq)
+	verify.Env = append(verify.Env, "GNUPGHOME="+w.gnupg)
+	if raw, err := verify.CombinedOutput(); err != nil || !strings.Contains(string(raw), "VALIDSIG "+w.key) {
+		w.t.Errorf("the squash is not signed by the operator's key: %v\n%s", err, raw)
+	}
+	branch := gittest.Run(w.t, w.work, "symbolic-ref", "--short", "HEAD")
+	if got := w.originRef("refs/heads/" + branch); got != sq {
+		w.t.Errorf("the head branch is at %s, not at the squash: GitHub would not mark the pull request merged", got)
+	}
+	if log := string(mustRead(w.t, filepath.Join(w.gh, "gh.log"))); strings.Contains(log, "pr merge") {
+		w.t.Errorf("GitHub was asked to merge, which it signs with its own key:\n%s", log)
 	}
 }
 
@@ -384,9 +527,6 @@ func (w *landWorld) notMerged(out string, code int, verdict, main string) {
 	}
 	if got := w.originRef("refs/heads/main"); got != main {
 		w.t.Errorf("main moved to %s on a refusal", got)
-	}
-	if _, err := os.Stat(filepath.Join(w.gh, "merged")); err == nil {
-		w.t.Errorf("the stand-in merged the pull request on a refusal")
 	}
 }
 
@@ -418,7 +558,7 @@ func TestLandMergesAGreenHeadAsItStands(t *testing.T) {
 		main := w.onMain(map[string]string{"b.txt": "b moved\n"})
 		out, code := w.land(nil, "7")
 		w.merged(out, code, w.head, main)
-		if got := w.originRef("refs/heads/feat"); got != w.head {
+		if got := w.judged(); got != w.head {
 			t.Errorf("the head moved to %s: a disjoint move of main is merged as it stands", got)
 		}
 	})
@@ -455,7 +595,7 @@ func TestLandRebasesOnASharedPathAsAPureReplay(t *testing.T) {
 		if got := gittest.Run(t, w.work, "rev-parse", "stack"); got != w.head {
 			t.Errorf("the rebase moved the stacked branch to %s", got)
 		}
-		rebased := w.originRef("refs/heads/feat")
+		rebased := w.judged()
 		if rebased == w.head || w.originRef(rebased+"^") != main {
 			t.Fatalf("the head was not rebased onto main %s (feat %s):\n%s", main, rebased, out)
 		}
@@ -504,7 +644,7 @@ func TestLandRebasesOnASharedPathAsAPureReplay(t *testing.T) {
 		w.onMain(map[string]string{"a.txt": strings.Replace(landLines, "ten\n", "TEN\n", 1)})
 		main := w.onMain(map[string]string{"b.txt": "b moved\n"})
 		out, code := w.land(nil, "7")
-		rebased := w.originRef("refs/heads/feat")
+		rebased := w.judged()
 		if !strings.Contains(out, "shares paths with the PR: a.txt") || rebased == w.head {
 			t.Fatalf("main's earlier commit on a shared path was not seen:\n%s", out)
 		}
@@ -519,7 +659,7 @@ func TestLandRebasesOnASharedPathAsAPureReplay(t *testing.T) {
 		w.head = gittest.Run(t, w.work, "rev-parse", "HEAD")
 		main := w.onMain(map[string]string{"a.txt": strings.Replace(landLines, "ten\n", "TEN\n", 1)})
 		out, code := w.land(nil, "7")
-		rebased := w.originRef("refs/heads/feat")
+		rebased := w.judged()
 		if !strings.Contains(out, "shares paths with the PR: a.txt") || rebased == w.head {
 			t.Fatalf("the pull request's second path was not seen:\n%s", out)
 		}
@@ -556,19 +696,14 @@ func TestLandRebasesOnASharedPathAsAPureReplay(t *testing.T) {
 	t.Run("a rebase that fails without a conflict", func(t *testing.T) {
 		w := newLandWorld(t)
 		main := w.onMain(map[string]string{"a.txt": strings.Replace(landLines, "ten\n", "TEN\n", 1)})
-		no, err := exec.LookPath("false")
-		if err != nil {
-			t.Fatal(err)
-		}
-		gittest.Run(t, w.work, "config", "commit.gpgsign", "true")
-		gittest.Run(t, w.work, "config", "gpg.program", no)
+		testfs.WriteExecutable(t, filepath.Join(w.work, ".git", "hooks", "pre-rebase"), []byte("#!/bin/sh\necho 'a hook the test breaks' >&2\nexit 1\n"))
 		out, code := w.land(nil, "7")
 		w.notMerged(out, code, "rebase-failed: ", main)
-		if !strings.Contains(out, "rebase-failed: error: gpg failed to sign") {
+		if !strings.Contains(out, "rebase-failed: a hook the test breaks") {
 			t.Errorf("git's own line is not in the verdict:\n%s", out)
 		}
 		if strings.Contains(out, "rebase-conflict") {
-			t.Errorf("a failed signature read as a conflict:\n%s", out)
+			t.Errorf("a refused rebase read as a conflict:\n%s", out)
 		}
 		if got := gittest.Run(t, w.work, "rev-parse", "HEAD"); got != w.head {
 			t.Errorf("the worktree is at %s, not the head it read", got)
@@ -784,11 +919,31 @@ func TestLandRefusesWhatItCannotPin(t *testing.T) {
 // green; a cancelled run read as green; the follow dropped; its ancestry
 // check dropped; a push with no run not followed.
 func TestLandReportsWhatFollowsTheMerge(t *testing.T) {
-	t.Run("a squash tree that is not the merge-tree", func(t *testing.T) {
+	t.Run("a squash GitHub does not verify", func(t *testing.T) {
 		w := newLandWorld(t)
-		out, code := w.land([]string{"LAND_FAKE_TREE=main"}, "7")
-		if code != 3 || !strings.Contains(out, "TREE-DIFFERS") {
+		out, code := w.land([]string{"LAND_FAKE_UNVERIFIED=1"}, "7")
+		if code != 3 || !strings.Contains(out, "GitHub reads the squash as verified=false") || !strings.Contains(out, "MAINRUN success") {
 			t.Errorf("land = %d:\n%s", code, out)
+		}
+	})
+	t.Run("a pull request GitHub does not mark merged", func(t *testing.T) {
+		w := newLandWorld(t)
+		out, code := w.land([]string{"LAND_FAKE_UNMARKED=1"}, "7")
+		if code != 3 || !strings.Contains(out, "does not mark pull request 7 merged") || !strings.Contains(out, "MAINRUN success") {
+			t.Errorf("land = %d:\n%s", code, out)
+		}
+	})
+	t.Run("the pull request's own runs on the squash cancelled", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.json("pr-runs.json", map[string]any{"workflow_runs": []any{map[string]any{"id": 41, "status": "in_progress"}, map[string]any{"id": 42, "status": "completed", "conclusion": "success"}, map[string]any{"id": 43, "status": "queued"}}})
+		out, code := w.land(nil, "7")
+		w.merged(out, code, w.head, main)
+		log := string(mustRead(t, filepath.Join(w.gh, "gh.log")))
+		for id, want := range map[string]int{"41": 1, "42": 0, "43": 1} {
+			if n := strings.Count(log, "actions/runs/"+id+"/cancel"); n != want {
+				t.Errorf("run %s cancelled %d times, want %d", id, n, want)
+			}
 		}
 	})
 	t.Run("main's run cancelled, a later push's followed", func(t *testing.T) {
@@ -827,7 +982,7 @@ func TestLandReportsWhatFollowsTheMerge(t *testing.T) {
 	t.Run("main's run red", func(t *testing.T) {
 		w := newLandWorld(t)
 		out, code := w.land([]string{"LAND_FAKE_MAINRUN=failure"}, "7")
-		if code != 3 || !strings.Contains(out, "tree=merge-tree") || !strings.Contains(out, "MAINRUN failure") {
+		if code != 3 || !strings.Contains(out, "verified=true") || !strings.Contains(out, "MAINRUN failure") {
 			t.Errorf("land = %d:\n%s", code, out)
 		}
 	})
@@ -1122,60 +1277,237 @@ func TestLandRunsBehindItsDoor(t *testing.T) {
 	})
 }
 
-// TestLandFollowsWhatGitHubDidWithTheMerge: gh can fail after GitHub merged
-// (a gateway error after the mutation): the merged pull request is then
-// followed like any other — tree and main's run. A merge GitHub refuses is
-// no merge, said once with gh's reason, not retried.
-//
-// A merge it cannot account for — the state unreadable, or merged at a head
-// it did not judge — is exit 3, never "no merge" nor "merged".
-//
-// Mutations seen red: the state not read after a failed merge (exit 1 on a
-// merged pull request); the refusal retried; any MERGED followed whatever
-// its head; an unreadable state read as a refusal; a closed pull request
-// read as unaccounted.
-func TestLandFollowsWhatGitHubDidWithTheMerge(t *testing.T) {
-	t.Run("gh fails after the merge", func(t *testing.T) {
+// TestLandFollowsWhatThePushDid: a push git reports as failed is judged on
+// main — holding the squash, it landed; unmoved under an unmoved head, it is
+// no merge, said once with the forge's reason; anything unreadable is exit 3,
+// never "no merge" nor "merged". A main or a head that moved under the push
+// refuses both refs, and everything is judged again.
+func TestLandFollowsWhatThePushDid(t *testing.T) {
+	const lost = `if ` + atLanding + `; then real "$@"; echo "fatal: the remote end hung up unexpectedly" >&2; exit 128; fi`
+	t.Run("git fails after the push landed", func(t *testing.T) {
 		w := newLandWorld(t)
 		main := w.originRef("refs/heads/main")
-		out, code := w.land([]string{"LAND_FAKE_MERGE=fail-after"}, "7")
+		w.wrapGit(lost)
+		out, code := w.land(nil, "7")
 		w.merged(out, code, w.head, main)
-		if !strings.Contains(out, "but the pull request is merged") {
+		if !strings.Contains(out, "but main holds the squash") {
 			t.Errorf("the failed answer is not said:\n%s", out)
 		}
 	})
-	t.Run("gh fails after the merge, and so does the state's read", func(t *testing.T) {
+	t.Run("git fails after the push landed, and so does the state's read", func(t *testing.T) {
 		w := newLandWorld(t)
-		out, code := w.land([]string{"LAND_FAKE_MERGE=fail-after", "LAND_FAKE_VIEW_FAIL_AFTER_MERGE=1"}, "7")
-		if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || !strings.Contains(out, "unreadable") || strings.Contains(out, "no-merge") {
+		w.wrapGit(lost)
+		out, code := w.land([]string{"LAND_FAKE_VIEW_FAIL=1"}, "7")
+		if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || strings.Contains(out, "no-merge") {
 			t.Errorf("land = %d:\n%s", code, out)
 		}
 	})
-	t.Run("another actor merged another head", func(t *testing.T) {
-		w := newLandWorld(t)
-		out, code := w.land([]string{"LAND_FAKE_MERGE=other"}, "7")
-		if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || strings.Contains(out, "LAND merged") {
-			t.Errorf("land = %d:\n%s", code, out)
-		}
-	})
-	t.Run("GitHub closes it instead", func(t *testing.T) {
+	t.Run("the forge refuses the push", func(t *testing.T) {
 		w := newLandWorld(t)
 		main := w.originRef("refs/heads/main")
-		out, code := w.land([]string{"LAND_FAKE_MERGE=refuse-closed"}, "7")
-		w.notMerged(out, code, "merge-refused", main)
+		w.wrapGit(`if ` + atLanding + `; then echo push >>"$d/pushes"; fi`)
+		out, code := w.land([]string{"LAND_FAKE_PUSH=refuse"}, "7")
+		w.notMerged(out, code, "push-refused", main)
+		if !strings.Contains(out, "Repository rule violations found") {
+			t.Errorf("the forge's reason is not said:\n%s", out)
+		}
+		if n := strings.Count(string(mustRead(t, filepath.Join(w.gh, "pushes"))), "push"); n != 1 {
+			t.Errorf("the refused push was tried %d times", n)
+		}
+		if got := w.originRef("refs/heads/feat"); got != w.head {
+			t.Errorf("the head branch moved to %s on a refused push", got)
+		}
 	})
-	t.Run("GitHub refuses the merge", func(t *testing.T) {
+	t.Run("another pull request lands under the push", func(t *testing.T) {
+		w := newLandWorld(t)
+		w.wrapGit(`if ` + atLanding + `; then args="land"; fi
+` + pushOnce(`land`, "main", "b.txt", "later"))
+		out, code := w.land(nil, "7")
+		main := strings.TrimSpace(string(mustRead(t, filepath.Join(w.gh, "pushed"))))
+		if !strings.Contains(out, "a condition failed before the merge, again") {
+			t.Errorf("the move of main under the push was not judged again:\n%s", out)
+		}
+		w.merged(out, code, w.head, main)
+	})
+	t.Run("the head moves under the push", func(t *testing.T) {
 		w := newLandWorld(t)
 		main := w.originRef("refs/heads/main")
-		out, code := w.land([]string{"LAND_FAKE_MERGE=refuse"}, "7")
-		w.notMerged(out, code, "merge-refused", main)
-		if !strings.Contains(out, "the base branch policy prohibits the merge") {
-			t.Errorf("gh's reason is not said:\n%s", out)
-		}
-		if n := strings.Count(string(mustRead(t, filepath.Join(w.gh, "gh.log"))), "pr merge "); n != 1 {
-			t.Errorf("the refused merge was tried %d times", n)
+		w.wrapGit(`if ` + atLanding + `; then args="land"; fi
+` + pushOnce(`land`, "feat", "x.txt", "sneaked"))
+		out, code := w.land(nil, "7")
+		w.notMerged(out, code, "worktree-head-is-not-the-pr-head", main)
+		if got, want := w.originRef("refs/heads/feat"), strings.TrimSpace(string(mustRead(t, filepath.Join(w.gh, "pushed")))); got != want {
+			t.Errorf("the head branch is at %s, want the commit pushed to it %s", got, want)
 		}
 	})
+}
+
+// TestLandSignsWithAKeyMainLists: both forges read a commit as verified when
+// its signature is good, its key is the committer's and carries the
+// committer's email. The script holds the three, and that main lists the key,
+// before it waits for anything: a wrong key is known at once.
+func TestLandSignsWithAKeyMainLists(t *testing.T) {
+	refused := func(t *testing.T, w *landWorld, reason string, env ...string) {
+		t.Helper()
+		main := w.originRef("refs/heads/main")
+		out, code := w.land(env, "7")
+		if code != 2 || !strings.Contains(out, "cannot sign main's squash") || !strings.Contains(out, reason) || strings.Contains(out, "armed") {
+			t.Errorf("land = %d, want a refusal to start saying %q:\n%s", code, reason, out)
+		}
+		if got := w.originRef("refs/heads/main"); got != main {
+			t.Errorf("main moved to %s on a refusal", got)
+		}
+	}
+	t.Run("a key main does not list", func(t *testing.T) {
+		w := newLandWorld(t)
+		other := newKey(t, w.gnupg, "iterion test two <test@iterion.invalid>")
+		gittest.Run(t, w.work, "config", "user.signingkey", other)
+		refused(t, w, "does not list the key "+other)
+	})
+	t.Run("a key the pull request lists", func(t *testing.T) {
+		w := newLandWorld(t)
+		other := newKey(t, w.gnupg, "iterion test two <test@iterion.invalid>")
+		gittest.Run(t, w.work, "config", "user.signingkey", other)
+		mustWriteFile(t, filepath.Join(w.work, "scripts", "ci", "main-signers"), other+" mine\n")
+		w.commitAll("chore: list my key")
+		refused(t, w, "does not list the key "+other)
+	})
+	t.Run("a key only named in a comment", func(t *testing.T) {
+		w := newLandWorld(t)
+		w.onMain(map[string]string{"scripts/ci/main-signers": "# " + w.key + " retired\n" + strings.Repeat("A", 40) + " another\n"})
+		refused(t, w, "does not list the key "+w.key)
+	})
+	t.Run("a committer the key does not name", func(t *testing.T) {
+		w := newLandWorld(t)
+		gittest.Run(t, w.work, "config", "user.email", "someone@iterion.invalid")
+		refused(t, w, "no valid user id for the committer's email someone@iterion.invalid")
+	})
+	t.Run("a committer whose user id is revoked", func(t *testing.T) {
+		w := newLandWorld(t)
+		gpgRun(t, w.gnupg, "--quick-add-uid", w.key, "iterion test <old@iterion.invalid>")
+		gpgRun(t, w.gnupg, "--quick-revoke-uid", w.key, "iterion test <old@iterion.invalid>")
+		gittest.Run(t, w.work, "config", "user.email", "old@iterion.invalid")
+		refused(t, w, "no valid user id for the committer's email old@iterion.invalid")
+	})
+	t.Run("no secret key", func(t *testing.T) {
+		w := newLandWorld(t)
+		refused(t, w, "", "GNUPGHOME="+gpgHome(t))
+	})
+	t.Run("a signature of something else", func(t *testing.T) {
+		w := newLandWorld(t)
+		gpg, err := exec.LookPath("gpg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		testfs.WriteExecutable(t, filepath.Join(w.bin, "gpg"),
+			[]byte("#!/bin/sh\ncase \"$*\" in *-bsau*) echo other | '"+gpg+"' \"$@\"; exit ;; esac\nexec '"+gpg+"' \"$@\"\n"))
+		refused(t, w, "does not verify here (git reads it as B)")
+	})
+	t.Run("a key of unknown ownertrust", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		if err := os.Truncate(filepath.Join(w.gnupg, "trustdb.gpg"), 0); err != nil {
+			t.Fatal(err)
+		}
+		gpgRun(t, w.gnupg, "--check-trustdb")
+		if got := gittest.Run(t, w.work, "log", "-1", "--format=%G?"); got != "N" {
+			t.Fatalf("the seed is signed (%s): the probe below reads another commit", got)
+		}
+		out, code := w.land(nil, "7")
+		w.merged(out, code, w.head, main)
+	})
+	t.Run("a signature format main does not list", func(t *testing.T) {
+		w := newLandWorld(t)
+		gittest.Run(t, w.work, "config", "gpg.format", "ssh")
+		refused(t, w, "gpg.format is ssh")
+	})
+	t.Run("a key lost while CI ran", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.wrapGH(`if [[ $args == *"/check-runs"* ]]; then git -C '` + w.work + `' config user.signingkey ` + strings.Repeat("A", 40) + `; fi`)
+		out, code := w.land(nil, "7")
+		w.notMerged(out, code, "cannot-sign", main)
+	})
+}
+
+// TestLandRefusesWhatGitHubWouldNotMerge: the push asks GitHub nothing, so
+// the script holds what the merge button held: a draft, or a pull request
+// whose base changed since the run began, does not land on main.
+func TestLandRefusesWhatGitHubWouldNotMerge(t *testing.T) {
+	bend := func(jq, when string) string {
+		return `if [[ $args == ` + when + ` ]]; then jq '` + jq + `' "$d/pr.json" >"$d/pr.next" && mv "$d/pr.next" "$d/pr.json"; fi`
+	}
+	for _, tc := range []struct{ name, jq, when, verdict string }{
+		{"a draft", ".isDraft = true", `"pr view"*`, "pr-not-open (DRAFT "},
+		{"a draft since its checks were read", ".isDraft = true", `"pr edit"*`, "pr-not-open (DRAFT "},
+		{"another base since its checks were read", `.baseRefName = "release/v7"`, `"pr edit"*`, "pr-not-open (RETARGETED "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newLandWorld(t)
+			main := w.originRef("refs/heads/main")
+			w.wrapGH(bend(tc.jq, tc.when))
+			body := filepath.Join(t.TempDir(), "body.md")
+			mustWriteFile(t, body, "x\n\nGATE_PENDING\n")
+			out, code := w.land(nil, "7", body)
+			w.notMerged(out, code, tc.verdict, main)
+		})
+	}
+}
+
+// TestLandWritesThePullRequestsAuthor: the squash is by the author of the
+// pull request's first commit, whoever added to it.
+func TestLandWritesThePullRequestsAuthor(t *testing.T) {
+	w := newLandWorld(t)
+	main := w.originRef("refs/heads/main")
+	mustWriteFile(t, filepath.Join(w.work, "b.txt"), "b by the operator\n")
+	w.head = w.commitAll("fix: line b")
+	out, code := w.land(nil, "7")
+	w.merged(out, code, w.head, main)
+}
+
+// TestLandIgnoresTheOperatorsGitTastes: the operator's own configuration
+// neither enters the squash nor sends a tag along with it.
+func TestLandIgnoresTheOperatorsGitTastes(t *testing.T) {
+	w := newLandWorld(t)
+	main := w.originRef("refs/heads/main")
+	gittest.Run(t, w.work, "-c", "user.signingkey="+w.key, "tag", "-a", "-m", "local", "v99.0.0", main)
+	sign := gittest.Cmd(w.work, "commit", "-q", "--amend", "--no-edit", "-S")
+	sign.Env = append(sign.Env, "GNUPGHOME="+w.gnupg)
+	if out, err := sign.CombinedOutput(); err != nil {
+		t.Fatalf("sign the head: %v\n%s", err, out)
+	}
+	gittest.Run(t, w.work, "push", "-q", "-f", "origin", "feat")
+	w.head = w.judged()
+	for _, kv := range [][2]string{{"push.followTags", "true"}, {"log.showSignature", "true"}, {"i18n.commitEncoding", "ISO-8859-1"}} {
+		gittest.Run(t, w.work, "config", kv[0], kv[1])
+	}
+	out, code := w.land(nil, "7")
+	w.merged(out, code, w.head, main)
+	if got := w.originRef("refs/tags/v99.0.0"); got != "" {
+		t.Errorf("the operator's local tag was pushed (%s)", got)
+	}
+	if got, want := gittest.Run(t, w.origin, "log", "-1", "--format=%B", "refs/heads/main"), "feat: line one (#7)\n\n* feat: line one"; got != want {
+		t.Errorf("the squash's message is %q, want %q", got, want)
+	}
+}
+
+// TestMainSignersListsWholeFingerprints: a short key id, or a line the script
+// would never match, lists nothing.
+func TestMainSignersListsWholeFingerprints(t *testing.T) {
+	line := regexp.MustCompile(`^[0-9A-F]{40}( .+)?$`)
+	n := 0
+	for _, l := range strings.Split(strings.TrimSuffix(string(mustRead(t, "../../scripts/ci/main-signers")), "\n"), "\n") {
+		if strings.HasPrefix(l, "#") {
+			continue
+		}
+		if !line.MatchString(l) {
+			t.Errorf("scripts/ci/main-signers: %q is not a 40-digit fingerprint and a name", l)
+		}
+		n++
+	}
+	if n == 0 {
+		t.Error("scripts/ci/main-signers lists no key: nothing can land")
+	}
 }
 
 // TestLandReadsTheNewestRunOfEachCheck: a rerun that turned a red check
@@ -1210,7 +1542,7 @@ func TestLandReadsTheNewestRunOfEachCheck(t *testing.T) {
 
 // TestLandRechecksEverythingRightBeforeTheMerge: between its reads and the
 // merge, the forge can move — main, the head, a check, a release run. Right
-// before `gh pr merge`, under the lock, it reads them all again, and judges
+// before the push, under the lock, it reads them all again, and judges
 // anew on any change (ADR-189 D4).
 //
 // Mutations seen red: each of the four re-checks dropped.
@@ -1228,7 +1560,7 @@ func TestLandRechecksEverythingRightBeforeTheMerge(t *testing.T) {
 		if !strings.Contains(out, "a condition failed before the merge, again") || !strings.Contains(out, "shares paths with the PR: a.txt") {
 			t.Fatalf("the move of main at the merge was not judged:\n%s", out)
 		}
-		w.merged(out, code, w.originRef("refs/heads/feat"), main)
+		w.merged(out, code, w.judged(), main)
 	})
 	t.Run("the head moved", func(t *testing.T) {
 		w := newLandWorld(t)
@@ -1305,7 +1637,7 @@ func TestLandReadsMainsAttributes(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatalf("the pull request's attributes ran a merge driver:\n%s", out)
 	}
-	w.merged(out, code, w.originRef("refs/heads/feat"), main)
+	w.merged(out, code, w.judged(), main)
 }
 
 // TestLandLooksThroughNoLinkTwice: a PATH entry outside the worktree that
@@ -1321,10 +1653,7 @@ func TestLandLooksThroughNoLinkTwice(t *testing.T) {
 	// the first commit, up to the one that puts tools/ back.
 	signer := func(t *testing.T) string {
 		out := t.TempDir()
-		gpg := "#!/bin/sh\ncat >/dev/null\nprintf -- '-----BEGIN PGP SIGNATURE-----\\nstand-in\\n-----END PGP SIGNATURE-----\\n'\nprintf '\\n[GNUPG:] SIG_CREATED D 1 8 00 0 0\\n' >&2\n"
-		if err := os.WriteFile(filepath.Join(out, "gpg"), []byte(gpg), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		realGPG(t, out)
 		return out
 	}
 	for _, tc := range []struct {
@@ -1371,7 +1700,7 @@ func TestLandLooksThroughNoLinkTwice(t *testing.T) {
 			}
 			// Signed by out's gpg through the canonical PATH, the rebase
 			// lands.
-			w.merged(res, code, w.originRef("refs/heads/feat"), main)
+			w.merged(res, code, w.judged(), main)
 		})
 	}
 }
@@ -1411,7 +1740,7 @@ func TestLandRunsAgainOnItsOwnEnvironment(t *testing.T) {
 			}
 			return l
 		}
-		gnupg, agent, config, ghconfig, home, tmp := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+		gnupg, agent, config, ghconfig, home, tmp := w.gnupg, t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 		// Bash can supply TERM=dumb itself when it inherits no TERM.
 		given := []string{"GH_TOKEN=token", "GH_HOST=github.example", "GPG_TTY=/dev/null", "LANG=C", "TZ=UTC", "TERM=land-test-terminal", "USER=someone", "LOGNAME=someone", "LC_ALL=C",
 			"XDG_CONFIG_HOME=" + config, "GH_CONFIG_DIR=" + ghconfig, "GNUPGHOME=" + link(gnupg), "SSH_AUTH_SOCK=" + filepath.Join(link(agent), "agent.sock"),
@@ -1483,7 +1812,7 @@ func TestLandPushesOnlyTheHeadBranch(t *testing.T) {
 	if got := w.originRef("refs/heads/victim"); got != "" {
 		t.Errorf("the local victim branch was pushed (%s):\n%s", got, out)
 	}
-	w.merged(out, code, w.originRef("refs/heads/+victim"), main)
+	w.merged(out, code, w.judged(), main)
 }
 
 // TestLandTakesTheRootAsAnEntry: / is an absolute directory outside the
@@ -1509,10 +1838,7 @@ func TestLandTakesTheRootAsAnEntry(t *testing.T) {
 func TestLandPassesAMissingEntryOnAsItsRealPath(t *testing.T) {
 	w := newLandWorld(t)
 	out, signer := t.TempDir(), t.TempDir()
-	gpg := "#!/bin/sh\ncat >/dev/null\nprintf -- '-----BEGIN PGP SIGNATURE-----\\nstand-in\\n-----END PGP SIGNATURE-----\\n'\nprintf '\\n[GNUPG:] SIG_CREATED D 1 8 00 0 0\\n' >&2\n"
-	if err := os.WriteFile(filepath.Join(signer, "gpg"), []byte(gpg), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	realGPG(t, signer)
 	marker := filepath.Join(t.TempDir(), "ran")
 	mustMkdir(t, filepath.Join(w.work, "tools", "sub"))
 	if err := os.WriteFile(filepath.Join(w.work, "tools", "sub", "gpg"), []byte("#!/bin/sh\ntouch '"+marker+"'\nexit 1\n"), 0o755); err != nil {
@@ -1534,7 +1860,7 @@ func TestLandPassesAMissingEntryOnAsItsRealPath(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatalf("the pull request's gpg ran through a missing entry:\n%s", res)
 	}
-	w.merged(res, code, w.originRef("refs/heads/feat"), main)
+	w.merged(res, code, w.judged(), main)
 }
 
 // TestLandReadsMainsAttributesFromItsFirstStatus: git status, the first
@@ -1563,7 +1889,7 @@ func TestLandReadsMainsAttributesFromItsFirstStatus(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatalf("the pull request's attributes ran a clean filter:\n%s", out)
 	}
-	w.merged(out, code, w.originRef("refs/heads/feat"), main)
+	w.merged(out, code, w.judged(), main)
 }
 
 // TestLandNeedsAGitThatHonoursTheAttributeSource: a git older than 2.41
@@ -1681,12 +2007,10 @@ func TestLandRefusesASkipInstruction(t *testing.T) {
 				return
 			}
 			w.merged(out, code, w.head, main)
-			// The merge sent the subject and body it judged.
-			if got := string(mustRead(t, filepath.Join(w.gh, "subject"))); got != tc.title+" (#7)" {
-				t.Errorf("subject sent = %q", got)
-			}
-			if got := string(mustRead(t, filepath.Join(w.gh, "body"))); !strings.Contains(got, "* feat: line one") || !strings.Contains(got, "* "+tc.message) {
-				t.Errorf("body sent = %q", got)
+			// The squash carries the subject and body it judged.
+			got := gittest.Run(t, w.origin, "log", "-1", "--format=%B", "refs/heads/main")
+			if !strings.HasPrefix(got, tc.title+" (#7)\n\n") || !strings.Contains(got, "* feat: line one") || !strings.Contains(got, "* "+tc.message) {
+				t.Errorf("the squash's message is %q", got)
 			}
 		})
 	}
