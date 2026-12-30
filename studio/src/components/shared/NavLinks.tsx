@@ -185,6 +185,11 @@ export default function NavLinks({ collapsed }: Props) {
   if (activeTeam && info?.mode === "cloud") {
     manage.push({ section: "integrations", href: "/integrations", label: "Integrations", icon: Link2Icon });
   }
+  // The LLM gateway for who administers all of it and is no super-admin: those
+  // have it in their console.
+  if (user?.gateway_admin && !user.is_super_admin && info?.llm_gateway_enabled) {
+    manage.push({ section: "gateway", href: "/gateway", label: "LLM gateway", icon: RocketIcon });
+  }
   // Admin: super-admins only, cloud mode only (/admin/orgs is a cloud-only
   // console whose API isn't registered in local/desktop mode).
   if (user?.is_super_admin && info?.mode === "cloud") {

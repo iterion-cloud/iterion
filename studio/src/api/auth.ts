@@ -30,6 +30,8 @@ export interface UserView {
   name?: string;
   status: UserStatus;
   is_super_admin: boolean;
+  // The role that administers the LLM gateway over the whole platform (ADR-196).
+  gateway_admin?: boolean;
   created_at?: string;
   updated_at?: string;
   // Absent when the account has never completed a sign-in — which is a
@@ -56,6 +58,8 @@ export interface OrgTreeView {
   org_name: string;
   org_slug: string;
   org_role: OrgRole | "";
+  // The role that administers the LLM gateway over this organization.
+  gateway_admin?: boolean;
   personal?: boolean;
   /** True when the caller is known to be alone in a personal space. */
   only_member?: boolean;

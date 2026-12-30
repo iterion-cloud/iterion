@@ -19,7 +19,7 @@ import (
 // for after the last request: one may still be ending an access.
 func startLLMGateway(ctx context.Context, cfg iterconfig.LLMGatewayConfig, db *mongo.Database, feeds pricefeed.ConfigStore, auth *authStack, logger *iterlog.Logger) (link *gatewayadmin.Link, stop func(), err error) {
 	o := gatewayadmin.LinkOptions{
-		URI: cfg.URI, DB: cfg.DB, Zone: cfg.Timezone, AllowPrivateProviders: cfg.AllowPrivateProviders,
+		URI: cfg.URI, DB: cfg.DB, Zone: cfg.Timezone, AllowPrivateProviders: cfg.AllowPrivateProviders, PublicURL: cfg.PublicURL,
 		Directory:    gatewayadmin.Identities{Store: auth.identityStore},
 		Installation: platformcfg.LLMGatewayMark{Store: platformcfg.NewMongoLLMGateway(db)},
 		Feeds:        feeds,

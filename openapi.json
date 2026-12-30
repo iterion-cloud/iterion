@@ -3111,6 +3111,9 @@
           "calls": {
             "type": "integer"
           },
+          "current": {
+            "type": "boolean"
+          },
           "done": {
             "type": "integer"
           },
@@ -3137,6 +3140,7 @@
         },
         "required": [
           "state",
+          "current",
           "done",
           "calls",
           "spent",
@@ -3519,6 +3523,9 @@
           "suspended_times": {
             "type": "integer"
           },
+          "uncertifiable": {
+            "type": "string"
+          },
           "upstream": {
             "type": "string"
           },
@@ -3592,6 +3599,9 @@
       },
       "GatewayMyView": {
         "properties": {
+          "base_url": {
+            "type": "string"
+          },
           "teams": {
             "items": {
               "$ref": "#/components/schemas/GatewayMyTeamView"
@@ -3886,6 +3896,9 @@
         "properties": {
           "above": {
             "$ref": "#/components/schemas/GatewayAbove"
+          },
+          "base_url": {
+            "type": "string"
           },
           "budget": {
             "$ref": "#/components/schemas/GatewayBudgetView"
@@ -17953,7 +17966,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -18002,7 +18015,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -18042,7 +18055,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -18092,7 +18105,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -18142,7 +18155,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -18192,7 +18205,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -18242,7 +18255,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -18292,7 +18305,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -18352,7 +18365,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -18412,7 +18425,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -18472,7 +18485,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -18522,7 +18535,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -18572,7 +18585,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -18622,7 +18635,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -18672,7 +18685,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -19125,6 +19138,26 @@
       "get": {
         "description": "What the caller may still spend in each of their teams the gateway is open to, or in ?team_id= alone, and their own keys, a page at a time. Amounts are whole micro-euros before tax.",
         "operationId": "getMeGateway",
+        "parameters": [
+          {
+            "description": "This team alone; the one of after, for its next page.",
+            "in": "query",
+            "name": "team_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The next of the page before; absent for the first.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -19149,7 +19182,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -21111,7 +21144,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -21189,7 +21222,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -21257,7 +21290,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -21325,7 +21358,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -27616,7 +27649,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -27677,7 +27710,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -27735,7 +27768,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -27775,7 +27808,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -27841,7 +27874,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -27909,7 +27942,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -27977,7 +28010,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -28045,7 +28078,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -28113,7 +28146,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -28181,7 +28214,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -28241,7 +28274,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -28309,7 +28342,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -28377,7 +28410,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -28445,7 +28478,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
@@ -28513,7 +28546,7 @@
             "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
           },
           "409": {
-            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
           },
           "503": {
             "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"

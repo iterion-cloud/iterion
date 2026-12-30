@@ -56,6 +56,7 @@ export const ROUTE_TITLES: readonly RouteTitle[] = [
   { pattern: "/integrations/bind", title: "Add a bot to repositories" },
   { pattern: "/integrations/connect", title: "Connect a repository" },
   { pattern: "/account", title: "Account" },
+  { pattern: "/gateway", title: "LLM gateway" },
   { pattern: "/orgs/:id", title: "Organization" },
   { pattern: "/teams/:id", title: "Team" },
   { pattern: "/repos/:key", title: "Repository" },

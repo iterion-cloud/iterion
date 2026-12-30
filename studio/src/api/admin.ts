@@ -35,6 +35,8 @@ export interface AdminUserOrgView {
   status?: string;
   purge_after?: string;
   role: OrgRole;
+  // Administers the LLM gateway over this organization.
+  gateway_admin?: boolean;
   personal?: boolean;
   joined_at?: string;
 }

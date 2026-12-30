@@ -53,6 +53,8 @@ import { listOrgTeamSummaries } from "@/api/orgGovernance";
 import { createOrgTeam } from "@/api/orgs";
 import { fmtBytes, fmtUSD, getOrgUsage } from "@/api/usage";
 import GovernanceTab from "@/views/orgs/GovernanceTab";
+import OrgGatewayTab from "@/views/orgs/OrgGatewayTab";
+import { useServerInfoStore } from "@/store/serverInfo";
 import { UsageReadErrors } from "@/views/orgs/UsageReadErrors";
 import PoolSection from "@/views/orgs/PoolSection";
 import SSOTab from "@/views/teams/tabs/SSOTab";
@@ -74,11 +76,12 @@ function invitationOrgRoleLabel(role: string, orgRole: string | undefined): stri
   return orgRole || "member";
 }
 
-type Tab = "members" | "teams" | "sso" | "usage" | "audit" | "billing" | "governance" | "pool";
+type Tab = "members" | "teams" | "gateway" | "sso" | "usage" | "audit" | "billing" | "governance" | "pool";
 
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: "members", label: "Members + invitations" },
   { id: "teams", label: "Teams" },
+  { id: "gateway", label: "LLM gateway" },
   { id: "sso", label: "SSO" },
   { id: "usage", label: "Usage" },
   { id: "audit", label: "Audit log" },
@@ -90,7 +93,7 @@ const TABS: Array<{ id: Tab; label: string }> = [
 export default function OrgPage() {
   const params = useParams<{ id: string }>();
   const orgID = params.id;
-  const { user } = useAuth();
+  const { user, orgs } = useAuth();
   // Resolved through the shared subject hook rather than out of the
   // caller's own tree: a super-admin who is not a member still gets the
   // page, since every API behind it would answer for them.
@@ -123,6 +126,8 @@ export default function OrgPage() {
   // reached by URL it would name a different tenant's role.
   const orgRole = (org?.role ?? null) as OrgRole | null;
   const canManage = !!user?.is_super_admin || hasOrgRole(orgRole, "admin");
+  const gatewayServed = useServerInfoStore((s) => s.info?.llm_gateway_enabled === true);
+  const canManageGateway = canManage || !!user?.gateway_admin || !!orgs.find((o) => o.org_id === orgID)?.gateway_admin;
 
   useHeaderSlot({
     left: org ? (
@@ -178,7 +183,7 @@ export default function OrgPage() {
           variant="pill"
           value={tab}
           onValueChange={(v) => selectTab(v as Tab)}
-          items={TABS.map((t) => ({ value: t.id, label: t.label }))}
+          items={TABS.filter((t) => t.id !== "gateway" || (gatewayServed && canManageGateway)).map((t) => ({ value: t.id, label: t.label }))}
           listClassName="flex sm:flex-col gap-1 flex-wrap"
           triggerClassName="sm:w-full sm:text-left"
         />
@@ -187,6 +192,11 @@ export default function OrgPage() {
           {tab === "members" && (
             <OrgMembers orgID={org.orgID} rankExempt={!!user?.is_super_admin} />
           )}
+          {tab === "gateway" && (gatewayServed && canManageGateway
+            ? <OrgGatewayTab orgID={org.orgID} />
+            : <p className="text-sm text-fg-muted">{gatewayServed
+              ? "Only the administrators of the organization see its LLM gateway. Your own keys are in your account."
+              : "This iterion has no LLM gateway."}</p>)}
           {tab === "teams" && <OrgTeams orgID={org.orgID} canManage={canManage} />}
           {tab === "sso" && <SSOTab teamID={org.orgID} canManage={canManage} />}
           {tab === "usage" && <UsageTab orgID={org.orgID} />}

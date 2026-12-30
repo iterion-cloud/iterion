@@ -129,17 +129,21 @@ func (f *gatewayFixture) fresh() {
 	} {
 		f.ok(f.books.Configure(ctx, h, 0, ledger.Settings{Limits: map[ledger.Period]ledger.Micros{ledger.Month: 1e6}}))
 	}
-	// One provider and one model, which is off and passed its certification: both
-	// are at the revision one.
+	f.ok(stockGateway(ctx, f.gateway, false))
+}
+
+// stockGateway gives a gateway one provider and one model, which passed its
+// certification: both are at the revision one.
+func stockGateway(ctx context.Context, a *gatewayadmin.Admin, on bool) error {
 	price := ledger.Micros(400_000)
 	p := catalog.Provider{ID: "scw", BaseURL: "https://api.example.org", Enabled: true}
-	f.ok(p.Seal(f.gateway.Sealer, "scw-secret-0042"))
-	f.ok(f.gateway.Catalog.PutProvider(ctx, p))
-	m := catalog.Model{Name: "mistral/deep:v4", Targets: []catalog.Target{{Provider: "scw", Upstream: "deep-v4", Window: 4000, MaxOutput: 1000, Output: catalog.MaxTokens,
+	m := catalog.Model{Name: "mistral/deep:v4", Enabled: on, Targets: []catalog.Target{{Provider: "scw", Upstream: "deep-v4", Window: 4000, MaxOutput: 1000, Output: catalog.MaxTokens,
 		Efforts: []string{"low"}, Allowance: catalog.Allowance{Base: 100}, Prices: catalog.Prices{Input: &price, Cached: &price, Output: &price}}}}
 	m.Targets[0].Certified, m.Targets[0].CertifiedAt = m.Targets[0].Digest(p.BaseURL), time.Now().UTC().Truncate(time.Millisecond)
-	f.ok(f.gateway.Catalog.PutModel(ctx, m))
-	f.ok(f.gateway.Catalog.PutRate(ctx, catalog.Rate{USD: 1_170_000, At: time.Now()}))
+	if err := p.Seal(a.Sealer, "scw-secret-0042"); err != nil {
+		return err
+	}
+	return errors.Join(a.Catalog.PutProvider(ctx, p), a.Catalog.PutModel(ctx, m), a.Catalog.PutRate(ctx, catalog.Rate{USD: 1_170_000, At: time.Now()}))
 }
 
 // settled waits for the certifications that a request started: they go on once it

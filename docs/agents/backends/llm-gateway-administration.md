@@ -21,6 +21,8 @@ decisions 2, 4 and 11; the service and its ledger are in [llm-gateway.md](llm-ga
 | `pkg/server/llm_gateway_routes.go`, `llm_gateway_catalog_routes.go` | The routes: budgets and keys, providers and models |
 | `pkg/server/llm_gateway.go` | The reconciliation, every five minutes on one replica |
 | `scripts/llm-gateway-roles.js` | The rights of the two MongoDB users |
+| `studio/src/components/Gateway/`, `studio/src/api/llmGateway*.ts` | What every page of the studio shows of a budget, a key, a provider and a model |
+| `studio/src/views/` | The pages: `gateway/` for the platform, at `/admin/gateway` and, for who has the role alone, `/gateway`; `orgs/OrgGatewayTab.tsx`; `teams/tabs/GatewayTab.tsx`; `account/GatewayPanel.tsx`; `admin/users/GatewayRole.tsx` gives the role |
 
 ## What must stay true of an end
 
@@ -135,6 +137,22 @@ decisions 2, 4 and 11; the service and its ledger are in [llm-gateway.md](llm-ga
   nobody opened and a model that is not allowed answer the same whether the
   model exists or not.
 
+## What must stay true of a page
+
+- **What is on the screen is what a write carries.** A form keeps the revision it
+  opened with. When the page reads another, the form shows it and asks before it
+  saves over it. Every write reads the gateway again, refused ones included.
+- **A lost answer is never a failure.** `gatewayFailure` says that it may have been
+  done. A creation keeps its `request` until the server says that it made a key.
+- **A secret lives in the state of its dialog**, which only its button closes: no
+  query cache, no address, no storage, and not the example to copy either.
+- **An empty list of models allows them all.** `readLimits` refuses a choice of none.
+- **What costs money or stops runs asks first**, with the amount or the effect: a
+  certification, a model or a provider that is turned off, a suspension that is
+  lifted, a key that is revoked. A pause does not: one click undoes it.
+- **A page exists where `llm_gateway_enabled` says so**, and the address it shows is
+  `ITERION_LLM_GATEWAY_ADMIN_PUBLIC_URL`.
+
 ## Prove a change
 
 | What | How |
@@ -142,5 +160,6 @@ decisions 2, 4 and 11; the service and its ledger are in [llm-gateway.md](llm-ga
 | The administration, in memory | `go test ./pkg/llmgateway/admin/` |
 | A departure in a transaction of iterion, on two databases | the same, with `ITERION_TEST_MONGO_URI`; CI's `mongo-conformance` job runs it |
 | Who decides where, the views, the audit | `go test -run 'Gateway' ./pkg/server/` |
+| The pages | `pnpm exec vitest run Gateway` in `studio/`, and `e2e/auth/gateway.spec.ts` in a browser (`task test:e2e:auth`) |
 | Every end is told, alone, in a transaction and in one that fails | `go test -run Gateway ./pkg/auth/` |
 | Each MongoDB user has the rights it needs, and no other | `task test:mongo:roles:llm-gateway`; needs docker, no CI job runs it. A new collection or operation goes in `scripts/llm-gateway-roles.js` |

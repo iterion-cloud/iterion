@@ -5,9 +5,9 @@ and `pkg/llmgateway`, or what holds its budgets. The decision is
 [ADR-196](../../adr/196-the-llm-gateway-reserves-the-most-a-call-can-cost-before-it-leaves.md);
 the documents are drawn in
 [data-model-llm-gateway.md](../../diagrams/data-model-llm-gateway.md). The
-service exists, with one provider per model. Its administration has its core
-(`admin`) and what ends an access in iterion, and no route yet; its studio pages
-and its place in the chart do not exist.
+service exists, with one provider per model, and iterion administers it: routes,
+`iterion remote gateway`, and the studio's pages. Its place in the chart does not
+exist.
 
 | Package | What it holds |
 |---|---|

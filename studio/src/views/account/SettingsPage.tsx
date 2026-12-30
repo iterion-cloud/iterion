@@ -17,6 +17,7 @@ import SignOutEverywhereSection from "./SignOutEverywhereSection";
 import AgoraDevicesPanel from "./AgoraDevicesPanel";
 import ApiKeysPanel from "./ApiKeys";
 import ChangeEmailSection from "./ChangeEmailSection";
+import GatewayPanel from "./GatewayPanel";
 import NotificationsPanel from "./NotificationsPanel";
 import OAuthConnections from "./OAuthConnections";
 import SharedQuota from "./SharedQuota";
@@ -37,7 +38,7 @@ import { useAuth } from "@/auth/AuthContext";
 import { useServerInfoStore } from "@/store/serverInfo";
 import { useHeaderSlot } from "@/components/shared/useHeaderSlot";
 
-type Tab = "api-keys" | "oauth" | "shared-quota" | "tokens" | "notifications" | "security" | "profile";
+type Tab = "api-keys" | "gateway" | "oauth" | "shared-quota" | "tokens" | "notifications" | "security" | "profile";
 
 export default function SettingsPage() {
   const { user } = useAuth();
@@ -49,12 +50,15 @@ export default function SettingsPage() {
   const [selection, setSelection] = useState<Tab>(() =>
     query.has("sso_linked") || query.has("sso_link_error") ? "profile" : "api-keys");
   const securityAvailable = serverInfo?.auth_required === true;
+  const gatewayServed = serverInfo?.llm_gateway_enabled === true;
   const tab = query.has("sso_linked") || query.has("sso_link_error") || query.get("tab") === "profile"
-    ? "profile" : query.get("tab") === "security" && securityAvailable ? "security" : selection;
+    ? "profile" : query.get("tab") === "security" && securityAvailable ? "security"
+    : query.get("tab") === "gateway" && gatewayServed ? "gateway" : selection;
   const chooseTab = (next: Tab) => {
     setSelection(next);
-    if (next === "security" || query.has("tab")) {
-      navigate(next === "security" ? "/account?tab=security" : "/account", { replace: true });
+    const linked = next === "security" || next === "gateway";
+    if (linked || query.has("tab")) {
+      navigate(linked ? `/account?tab=${next}` : "/account", { replace: true });
     }
   };
 
@@ -75,6 +79,7 @@ export default function SettingsPage() {
   // next to the connections and only where an auth stack exists.
   if (showAuthTabs) tabs.push({ id: "shared-quota", label: "Share my quota" });
   if (showAuthTabs) tabs.push({ id: "tokens", label: "Access tokens" });
+  if (gatewayServed) tabs.push({ id: "gateway", label: "LLM gateway" });
   if (serverInfo?.web_push_enabled) tabs.push({ id: "notifications", label: "Notifications" });
   if (securityAvailable) tabs.push({ id: "security", label: "Security" });
   tabs.push({ id: "profile", label: "Profile" });
@@ -101,6 +106,7 @@ export default function SettingsPage() {
               {serverInfo?.agora_enabled && <AgoraDevicesPanel />}
             </div>
           )}
+          {tab === "gateway" && gatewayServed && <GatewayPanel />}
           {tab === "notifications" && serverInfo?.web_push_enabled && <NotificationsPanel />}
           {tab === "security" && securityAvailable && <SecurityPanel />}
           {tab === "profile" && (
