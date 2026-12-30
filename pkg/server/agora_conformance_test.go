@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -37,6 +39,8 @@ func TestAgoraConformance(t *testing.T) {
 	backends := map[string]func(*testing.T) agoraBackend{"memory": func(*testing.T) agoraBackend { return agoraMemory(false) }}
 	if os.Getenv("ITERION_TEST_MONGO_URI") != "" {
 		backends["mongo"] = agoraMongo
+	} else {
+		t.Log("MongoDB conformance omitted (ITERION_TEST_MONGO_URI unset)")
 	}
 	for name, backend := range backends {
 		t.Run(name, func(t *testing.T) {
@@ -66,9 +70,26 @@ func TestAgoraConformance(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "relay.json")
 			agoraCheck(t, os.WriteFile(path, relay, 0o600))
 			began := time.Now()
-			report, err := exec.CommandContext(t.Context(), program, path).CombinedOutput()
-			t.Logf("%s, in %s:\n%s", program, time.Since(began).Round(time.Second), report)
-			agoraCheck(t, err)
+			// The checker only needs the synthetic file. Never forward diagnostics
+			// or relay responses to the test log, even on failure.
+			cmd := exec.CommandContext(t.Context(), program, path)
+			cmd.Env = []string{}
+			report, err := cmd.Output()
+			if err != nil {
+				if cmd.ProcessState == nil {
+					t.Fatal("could not start agora-conformance")
+				}
+				t.Fatalf("agora-conformance exited with status %d", cmd.ProcessState.ExitCode())
+			}
+
+			// The baseline has 31 checks. A successful process with no report
+			// (or a partial run) is not evidence that the relay passed.
+			passed := bytes.Count(report, []byte("ok      "))
+			summary := fmt.Sprintf("\n%d of %d checks pass", passed, passed)
+			if passed < 31 || !bytes.HasSuffix(bytes.TrimSpace(report), []byte(summary)) {
+				t.Fatal("agora-conformance did not report a complete run")
+			}
+			t.Logf("agora.relay/0: %d checks passed on %s in %s", passed, name, time.Since(began).Round(time.Second))
 		})
 	}
 }

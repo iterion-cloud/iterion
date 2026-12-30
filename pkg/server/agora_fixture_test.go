@@ -374,7 +374,7 @@ func agoraErrorCode(w *httptest.ResponseRecorder) string {
 func (f *agoraFixture) want(w *httptest.ResponseRecorder, status int, code string) {
 	f.Helper()
 	if w.Code != status || agoraErrorCode(w) != code {
-		f.Fatalf("answered %d %q (%s), want %d %q", w.Code, agoraErrorCode(w), w.Body, status, code)
+		f.Fatalf("answered %d %q, want %d %q", w.Code, agoraErrorCode(w), status, code)
 	}
 }
 
@@ -382,7 +382,7 @@ func agoraDecode[T any](t *testing.T, w *httptest.ResponseRecorder, status int) 
 	t.Helper()
 	var v T
 	if w.Code != status {
-		t.Fatalf("answered %d: %s", w.Code, w.Body)
+		t.Fatalf("answered %d, want %d for %T", w.Code, status, v)
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
 		t.Fatal(err)
@@ -440,7 +440,7 @@ func (f *agoraFixture) grantTo(who auth.LoginResult) agoraExchangeView {
 func (f *agoraFixture) alive(token string) {
 	f.Helper()
 	if w := f.call(token, "GET", agoraVersions, ""); w.Code != http.StatusOK {
-		f.Fatalf("a live device token answers %d: %s", w.Code, w.Body)
+		f.Fatalf("a live device token answers %d, want 200", w.Code)
 	}
 }
 
