@@ -177,8 +177,9 @@ func (s *Service) grantAuthority(ctx context.Context, actor Identity, change Gra
 		a.Scope = mfa.ScopeForOrg(org)
 		if change.Provider != "" {
 			a.Target = change.Provider
-			a.ExcludeProviders = []string{change.Provider}
-			a.ExcludeAnchors = mfa.Anchors{mfa.ProviderAnchor(org, change.Provider)}
+			if !a.ExcludeProvider(mfa.OrgKey(org, change.Provider)) {
+				return nil, ErrNotDerivable
+			}
 		}
 	case "patch_org":
 		a.Category = mfa.OrgSettings

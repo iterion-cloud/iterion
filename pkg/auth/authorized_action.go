@@ -248,6 +248,11 @@ func (s *Service) bindAction(ctx context.Context, id Identity, u identity.User, 
 	if a.Category == mfa.SignInConfig && slices.ContainsFunc(a.ExcludeAnchors, anchors.Contains) {
 		return a, nil, ErrNotDerivable
 	}
+	if a.Untainted {
+		if err := s.untaintedGrant(ctx, u, a, anchors); err != nil {
+			return a, nil, err
+		}
+	}
 	resolved := a.Clone()
 	resolved.Scope = dest
 	resolved.Destination = dest
@@ -269,6 +274,36 @@ func (s *Service) bindAction(ctx context.Context, id Identity, u identity.User, 
 		return a, nil, ErrNotDerivable
 	}
 	return resolved, anchors, nil
+}
+
+// untaintedGrant refuses a widening to an actor whose grant carries an
+// anchor: the selected grant, or the actor's own in the org of an excluded
+// provider, which the platform's authority does not show (ADR-191 §3).
+func (s *Service) untaintedGrant(ctx context.Context, u identity.User, a mfa.Action, selected mfa.Anchors) error {
+	if len(selected) > 0 {
+		return ErrWideningTaintedGrant
+	}
+	writers, err := s.writerEpoch()
+	if err != nil {
+		return err
+	}
+	for _, anchor := range a.ExcludeAnchors {
+		org, _, deployment, ok := mfa.ProviderKey(anchor).Parse()
+		if !ok || deployment {
+			return ErrNotDerivable
+		}
+		g, err := s.store.GetOrgMembership(ctx, u.ID, org)
+		if errors.Is(err, identity.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if len(writers.grant(g.Provenance).Resolve(string(g.Role), nil)) > 0 {
+			return ErrWideningTaintedGrant
+		}
+	}
+	return nil
 }
 
 // actionRequest rechecks standing and resolves the effective category
@@ -303,6 +338,7 @@ func (s *Service) actionRequest(ctx context.Context, id Identity, a mfa.Action) 
 	}
 	r.Scope, r.Use, r.Category, r.Act = a.Scope, a.Use, a.Category, a.Act
 	r.ExcludeProviders, r.ExcludeAnchors = a.ExcludeProviders, a.ExcludeAnchors
+	r.Untainted, r.TakesOthers = a.Untainted, a.TakesOthers
 	if a.Use != mfa.StepUp && a.Use != mfa.Enroll && !scopedCheck(a) {
 		return u, empty, a, nil, ErrNotDerivable
 	}
@@ -595,14 +631,12 @@ func accountAction(kind, target string) mfa.Action {
 // Removing a link excludes both direct use of the provider and every
 // other proof relying on the provider's anchor.
 func excludeLink(a *mfa.Action, account mfa.Account, provider string) {
-	a.ExcludeProviders = append(a.ExcludeProviders, provider)
+	a.Exclude(provider, "")
 	for _, c := range account.Credentials {
-		if c.Provider == provider && c.ProviderAnchor != "" {
-			a.ExcludeAnchors = mfa.Union(a.ExcludeAnchors, mfa.Anchors{c.ProviderAnchor})
+		if c.Provider == provider {
+			a.Exclude(provider, c.ProviderAnchor)
 		}
 	}
-	slices.Sort(a.ExcludeProviders)
-	a.ExcludeProviders = slices.Compact(a.ExcludeProviders)
 }
 
 // CheckStarterTarget reads both the authority and the selected resource
