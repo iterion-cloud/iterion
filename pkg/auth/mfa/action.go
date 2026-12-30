@@ -41,6 +41,9 @@ const (
 	EditBots         = "edit_bots"
 	AcceptInvitation = "accept_invitation"
 	RequirePlatform  = "require_platform"
+	// ManageGateway administers the LLM gateway at the action's scope: what
+	// Manage takes there, or the gateway's own role (ADR-196).
+	ManageGateway = "manage_gateway"
 )
 
 func (a Action) Clone() Action {

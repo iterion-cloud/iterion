@@ -211,7 +211,8 @@ func (m *Memory) HoldersFrom(_ context.Context, prefix string, after HolderID, l
 }
 
 func (s Settings) copy() Settings {
-	return Settings{Limits: maps.Clone(s.Limits), Models: slices.Clone(s.Models)}
+	s.Limits, s.Models = maps.Clone(s.Limits), slices.Clone(s.Models)
+	return s
 }
 
 // copy is a holder its reader may change.
@@ -250,7 +251,7 @@ func (m *Memory) edit(id HolderID, rev int64, change func(h *Holder)) error {
 }
 
 func (m *Memory) Configure(_ context.Context, id HolderID, rev int64, s Settings) error {
-	if err := s.validate(); err != nil {
+	if err := s.Validate(); err != nil {
 		return err
 	}
 	return m.edit(id, rev, func(h *Holder) {

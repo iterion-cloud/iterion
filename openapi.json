@@ -3019,6 +3019,561 @@
         ],
         "type": "object"
       },
+      "GatewayAbove": {
+        "properties": {
+          "org": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "team": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "platform"
+        ],
+        "type": "object"
+      },
+      "GatewayBudgetView": {
+        "properties": {
+          "limits": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rev": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          },
+          "stops": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayStopView"
+            },
+            "type": "array"
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayWindowView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rev",
+          "state",
+          "limits",
+          "models",
+          "windows"
+        ],
+        "type": "object"
+      },
+      "GatewayCreateKeyRequest": {
+        "properties": {
+          "bot": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "limits": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "member": {
+            "type": "string"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "request": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "request",
+          "name"
+        ],
+        "type": "object"
+      },
+      "GatewayEditKeyRequest": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "rev": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rev",
+          "name"
+        ],
+        "type": "object"
+      },
+      "GatewayIssuedView": {
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/GatewayKeyView"
+          },
+          "secret": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "secret"
+        ],
+        "type": "object"
+      },
+      "GatewayKeyView": {
+        "properties": {
+          "bot": {
+            "type": "string"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/GatewayBudgetView"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "former_secret_until": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last4": {
+            "type": "string"
+          },
+          "member": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "rev": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "rev",
+          "last4",
+          "state",
+          "created_at",
+          "budget"
+        ],
+        "type": "object"
+      },
+      "GatewayKeysView": {
+        "properties": {
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayKeyView"
+            },
+            "type": "array"
+          },
+          "next": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "keys"
+        ],
+        "type": "object"
+      },
+      "GatewayLimitsRequest": {
+        "properties": {
+          "limits": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rev": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rev",
+          "limits",
+          "models"
+        ],
+        "type": "object"
+      },
+      "GatewayMemberKeysRequest": {
+        "properties": {
+          "member_keys": {
+            "type": "boolean"
+          },
+          "rev": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rev",
+          "member_keys"
+        ],
+        "type": "object"
+      },
+      "GatewayMemberLine": {
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/GatewayBudgetView"
+          },
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "budget"
+        ],
+        "type": "object"
+      },
+      "GatewayMyTeamView": {
+        "properties": {
+          "above": {
+            "$ref": "#/components/schemas/GatewayAbove"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/GatewayBudgetView"
+          },
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayKeyView"
+            },
+            "type": "array"
+          },
+          "member_keys": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "team_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "team_id",
+          "org_id",
+          "above",
+          "member_keys",
+          "budget",
+          "keys"
+        ],
+        "type": "object"
+      },
+      "GatewayMyView": {
+        "properties": {
+          "teams": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayMyTeamView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "teams"
+        ],
+        "type": "object"
+      },
+      "GatewayOrgLine": {
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/GatewayBudgetView"
+          },
+          "name": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "org_id",
+          "budget"
+        ],
+        "type": "object"
+      },
+      "GatewayOrgView": {
+        "properties": {
+          "above": {
+            "$ref": "#/components/schemas/GatewayAbove"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/GatewayBudgetView"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "teams": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayTeamLine"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "org_id",
+          "above",
+          "budget",
+          "teams"
+        ],
+        "type": "object"
+      },
+      "GatewayPauseRequest": {
+        "properties": {
+          "paused": {
+            "type": "boolean"
+          },
+          "rev": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "paused",
+          "rev"
+        ],
+        "type": "object"
+      },
+      "GatewayPlatformView": {
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/GatewayBudgetView"
+          },
+          "next": {
+            "type": "string"
+          },
+          "orgs": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayOrgLine"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "budget",
+          "orgs"
+        ],
+        "type": "object"
+      },
+      "GatewayRevRequest": {
+        "properties": {
+          "rev": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rev"
+        ],
+        "type": "object"
+      },
+      "GatewayRotateKeyRequest": {
+        "properties": {
+          "overlap_seconds": {
+            "type": "integer"
+          },
+          "rev": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rev",
+          "overlap_seconds"
+        ],
+        "type": "object"
+      },
+      "GatewayStopView": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "by": {
+            "type": "string"
+          },
+          "stop": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stop",
+          "at"
+        ],
+        "type": "object"
+      },
+      "GatewayTeamLine": {
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/GatewayBudgetView"
+          },
+          "member_keys": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "team_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "team_id",
+          "member_keys",
+          "budget"
+        ],
+        "type": "object"
+      },
+      "GatewayTeamView": {
+        "properties": {
+          "above": {
+            "$ref": "#/components/schemas/GatewayAbove"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/GatewayBudgetView"
+          },
+          "member_keys": {
+            "type": "boolean"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayMemberLine"
+            },
+            "type": "array"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "team_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "team_id",
+          "org_id",
+          "above",
+          "member_keys",
+          "budget",
+          "members"
+        ],
+        "type": "object"
+      },
+      "GatewayTopUpRequest": {
+        "properties": {
+          "amount": {
+            "type": "integer"
+          },
+          "period": {
+            "type": "string"
+          },
+          "rev": {
+            "type": "integer"
+          },
+          "window": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rev",
+          "period",
+          "window",
+          "amount"
+        ],
+        "type": "object"
+      },
+      "GatewayWindowView": {
+        "properties": {
+          "available": {
+            "type": "integer"
+          },
+          "held": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "period": {
+            "type": "string"
+          },
+          "resets_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "spent": {
+            "type": "integer"
+          },
+          "top_up": {
+            "type": "integer"
+          },
+          "window": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "period",
+          "window",
+          "top_up",
+          "spent",
+          "held"
+        ],
+        "type": "object"
+      },
       "GiveUp": {
         "properties": {
           "at": {
@@ -3943,6 +4498,9 @@
       },
       "OrgTreeView": {
         "properties": {
+          "gateway_admin": {
+            "type": "boolean"
+          },
           "only_member": {
             "type": "boolean"
           },
@@ -7277,6 +7835,9 @@
           "email": {
             "type": "string"
           },
+          "gateway_admin": {
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -7976,6 +8537,9 @@
           "email": {
             "type": "string"
           },
+          "gateway_admin": {
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -8044,6 +8608,9 @@
       },
       "adminUserOrgView": {
         "properties": {
+          "gateway_admin": {
+            "type": "boolean"
+          },
           "joined_at": {
             "type": "string"
           },
@@ -14789,6 +15356,146 @@
         ]
       }
     },
+    "/api/admin/users/{id}/gateway-admin": {
+      "delete": {
+        "description": "Super-admin only, from a session. Gives or takes the role that administers the LLM gateway, and nothing else: over the organization ?org_id=, which the account must be a member of, or over the whole platform.",
+        "operationId": "deleteAdminUsersByIdGatewayAdmin",
+        "parameters": [
+          {
+            "description": "The organization the role is for; absent for the whole platform.",
+            "in": "query",
+            "name": "org_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Lineage",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "description": "The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
+          },
+          "403": {
+            "description": "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind."
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
+          }
+        },
+        "summary": "DELETE /api/admin/users/{id}/gateway-admin",
+        "tags": [
+          "admin"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "Super-admin only, from a session. Gives or takes the role that administers the LLM gateway, and nothing else: over the organization ?org_id=, which the account must be a member of, or over the whole platform.",
+        "operationId": "putAdminUsersByIdGatewayAdmin",
+        "parameters": [
+          {
+            "description": "The organization the role is for; absent for the whole platform.",
+            "in": "query",
+            "name": "org_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Lineage",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "description": "The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
+          },
+          "403": {
+            "description": "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind."
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
+          }
+        },
+        "summary": "PUT /api/admin/users/{id}/gateway-admin",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/admin/users/{id}/mfa/exemption": {
       "delete": {
         "description": "Revoke a different user's exemption.",
@@ -16782,6 +17489,429 @@
         ]
       }
     },
+    "/api/gateway": {
+      "delete": {
+        "description": "Super-admin only. Forgets that this iterion has a gateway, so that accesses end without it; no server may be told where it is any more. 409 gateway_open unless the whole gateway is paused. ?lost=true says that its database is gone, and checks nothing.",
+        "operationId": "deleteGateway",
+        "parameters": [
+          {
+            "description": "true when the gateway's database is gone: nothing is checked.",
+            "in": "query",
+            "name": "lost",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "DELETE /api/gateway",
+        "tags": [
+          "gateway"
+        ]
+      },
+      "get": {
+        "description": "A super-admin, or an administrator of the LLM gateway for the whole platform. The budget of the whole platform, and the organizations that have one, a page at a time. Amounts are whole micro-euros before tax.",
+        "operationId": "getGateway",
+        "parameters": [
+          {
+            "description": "The next of the page before; absent for the first.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayPlatformView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "GET /api/gateway",
+        "tags": [
+          "gateway"
+        ]
+      }
+    },
+    "/api/gateway/limits": {
+      "put": {
+        "description": "A super-admin, or an administrator of the LLM gateway for the whole platform. Replaces the limits and the models of the budget, and opens it if nobody did. Amounts are whole micro-euros before tax.",
+        "operationId": "putGatewayLimits",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayLimitsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBudgetView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "PUT /api/gateway/limits",
+        "tags": [
+          "gateway"
+        ]
+      }
+    },
+    "/api/gateway/orgs/{id}/limits": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "A super-admin, or an administrator of the LLM gateway for the whole platform. Replaces the limits and the models of the budget, and opens it if nobody did. Amounts are whole micro-euros before tax.",
+        "operationId": "putGatewayOrgsByIdLimits",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayLimitsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBudgetView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "PUT /api/gateway/orgs/{id}/limits",
+        "tags": [
+          "gateway"
+        ]
+      }
+    },
+    "/api/gateway/orgs/{id}/pause": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "A super-admin, or an administrator of the LLM gateway for the whole platform. Refuses every call of the budget, or lets them leave again.",
+        "operationId": "putGatewayOrgsByIdPause",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayPauseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBudgetView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "PUT /api/gateway/orgs/{id}/pause",
+        "tags": [
+          "gateway"
+        ]
+      }
+    },
+    "/api/gateway/orgs/{id}/top-up": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "A super-admin, or an administrator of the LLM gateway for the whole platform. Sets what the budget may spend on top of its limit in one window, the one the caller saw. Amounts are whole micro-euros before tax.",
+        "operationId": "putGatewayOrgsByIdTopUp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayTopUpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBudgetView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "PUT /api/gateway/orgs/{id}/top-up",
+        "tags": [
+          "gateway"
+        ]
+      }
+    },
+    "/api/gateway/pause": {
+      "put": {
+        "description": "A super-admin, or an administrator of the LLM gateway for the whole platform. Refuses every call of the budget, or lets them leave again.",
+        "operationId": "putGatewayPause",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayPauseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBudgetView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "PUT /api/gateway/pause",
+        "tags": [
+          "gateway"
+        ]
+      }
+    },
+    "/api/gateway/top-up": {
+      "put": {
+        "description": "A super-admin, or an administrator of the LLM gateway for the whole platform. Sets what the budget may spend on top of its limit in one window, the one the caller saw. Amounts are whole micro-euros before tax.",
+        "operationId": "putGatewayTopUp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayTopUpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBudgetView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "PUT /api/gateway/top-up",
+        "tags": [
+          "gateway"
+        ]
+      }
+    },
     "/api/legal/{slug}": {
       "get": {
         "description": "Public. One of the operator's legal documents (mentions-legales, confidentialite, cgu, accessibilite) as markdown, with the contact address and the accessibility declaration. 404 for a slug that names no document or one this deployment did not configure; /api/server/info lists the configured ones.",
@@ -17214,6 +18344,46 @@
           }
         },
         "summary": "POST /api/me/email",
+        "tags": [
+          "me"
+        ]
+      }
+    },
+    "/api/me/gateway": {
+      "get": {
+        "description": "What the caller may still spend in each of their teams the gateway is open to, or in ?team_id= alone, and their own keys, a page at a time. Amounts are whole micro-euros before tax.",
+        "operationId": "getMeGateway",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayMyView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "GET /api/me/gateway",
         "tags": [
           "me"
         ]
@@ -19136,6 +20306,260 @@
           }
         },
         "summary": "PATCH /api/orgs/{id}/credential-audience",
+        "tags": [
+          "orgs"
+        ]
+      }
+    },
+    "/api/orgs/{id}/gateway": {
+      "get": {
+        "description": "An administrator of the organization, or of the LLM gateway for it. What the organization and each of its teams may still spend. Amounts are whole micro-euros before tax.",
+        "operationId": "getOrgsByIdGateway",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayOrgView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "GET /api/orgs/{id}/gateway",
+        "tags": [
+          "orgs"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "/api/orgs/{id}/gateway/teams/{team_id}/limits": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "team_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "An administrator of the organization, or of the LLM gateway for it. Replaces the limits and the models of the budget, and opens it if nobody did. Amounts are whole micro-euros before tax.",
+        "operationId": "putOrgsByIdGatewayTeamsByTeamIdLimits",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayLimitsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBudgetView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "PUT /api/orgs/{id}/gateway/teams/{team_id}/limits",
+        "tags": [
+          "orgs"
+        ]
+      }
+    },
+    "/api/orgs/{id}/gateway/teams/{team_id}/pause": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "team_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "An administrator of the organization, or of the LLM gateway for it. Refuses every call of the budget, or lets them leave again.",
+        "operationId": "putOrgsByIdGatewayTeamsByTeamIdPause",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayPauseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBudgetView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "PUT /api/orgs/{id}/gateway/teams/{team_id}/pause",
+        "tags": [
+          "orgs"
+        ]
+      }
+    },
+    "/api/orgs/{id}/gateway/teams/{team_id}/top-up": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "team_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "An administrator of the organization, or of the LLM gateway for it. Sets what the budget may spend on top of its limit in one window, the one the caller saw. Amounts are whole micro-euros before tax.",
+        "operationId": "putOrgsByIdGatewayTeamsByTeamIdTopUp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayTopUpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBudgetView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "PUT /api/orgs/{id}/gateway/teams/{team_id}/top-up",
         "tags": [
           "orgs"
         ]
@@ -25387,6 +26811,943 @@
           }
         },
         "summary": "POST /api/teams/{id}/forge/repos",
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/api/teams/{id}/gateway": {
+      "get": {
+        "description": "An administrator of the team or of its organization, or of the LLM gateway for it. What the team and each of its members may still spend. Amounts are whole micro-euros before tax.",
+        "operationId": "getTeamsByIdGateway",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayTeamView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "GET /api/teams/{id}/gateway",
+        "tags": [
+          "teams"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "/api/teams/{id}/gateway/keys": {
+      "get": {
+        "description": "An administrator of the team or of its organization, or of the LLM gateway for it. The team's keys, a page at a time, never their secrets.",
+        "operationId": "getTeamsByIdGatewayKeys",
+        "parameters": [
+          {
+            "description": "The next of the page before; absent for the first.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayKeysView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "GET /api/teams/{id}/gateway/keys",
+        "tags": [
+          "teams"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "description": "An administrator of the team or of its organization, or of the LLM gateway for it. A member issues one for themselves if the team lets them. The secret is in this answer alone. From a session only: a personal access token issues no key.",
+        "operationId": "postTeamsByIdGatewayKeys",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayCreateKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayIssuedView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required. The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed. The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind."
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "POST /api/teams/{id}/gateway/keys",
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/api/teams/{id}/gateway/keys/{key_id}": {
+      "delete": {
+        "description": "An administrator of the team or of its organization, or of the LLM gateway for it. Or the member the key was issued to. Revokes it for good.",
+        "operationId": "deleteTeamsByIdGatewayKeysByKeyId",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayKeyView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "DELETE /api/teams/{id}/gateway/keys/{key_id}",
+        "tags": [
+          "teams"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "key_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "patch": {
+        "description": "An administrator of the team or of its organization, or of the LLM gateway for it. Names a key and says when it ends.",
+        "operationId": "patchTeamsByIdGatewayKeysByKeyId",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayEditKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayKeyView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "PATCH /api/teams/{id}/gateway/keys/{key_id}",
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/api/teams/{id}/gateway/keys/{key_id}/end-overlap": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "key_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "description": "An administrator of the team or of its organization, or of the LLM gateway for it. Or the member the key was issued to. Stops the secret that a rotation replaced.",
+        "operationId": "postTeamsByIdGatewayKeysByKeyIdEndOverlap",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayRevRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayKeyView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "POST /api/teams/{id}/gateway/keys/{key_id}/end-overlap",
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/api/teams/{id}/gateway/keys/{key_id}/limits": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "key_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "An administrator of the team or of its organization, or of the LLM gateway for it. Replaces the limits and the models of the budget, and opens it if nobody did. Amounts are whole micro-euros before tax.",
+        "operationId": "putTeamsByIdGatewayKeysByKeyIdLimits",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayLimitsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBudgetView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "PUT /api/teams/{id}/gateway/keys/{key_id}/limits",
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/api/teams/{id}/gateway/keys/{key_id}/pause": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "key_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "An administrator of the team or of its organization, or of the LLM gateway for it. Refuses every call of the budget, or lets them leave again.",
+        "operationId": "putTeamsByIdGatewayKeysByKeyIdPause",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayPauseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBudgetView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "PUT /api/teams/{id}/gateway/keys/{key_id}/pause",
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/api/teams/{id}/gateway/keys/{key_id}/rotate": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "key_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "description": "An administrator of the team or of its organization, or of the LLM gateway for it. Or the member the key was issued to. Gives it another secret, in this answer alone. From a session only.",
+        "operationId": "postTeamsByIdGatewayKeysByKeyIdRotate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayRotateKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayIssuedView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required. The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed. The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind."
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "POST /api/teams/{id}/gateway/keys/{key_id}/rotate",
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/api/teams/{id}/gateway/keys/{key_id}/top-up": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "key_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "An administrator of the team or of its organization, or of the LLM gateway for it. Sets what the budget may spend on top of its limit in one window, the one the caller saw. Amounts are whole micro-euros before tax.",
+        "operationId": "putTeamsByIdGatewayKeysByKeyIdTopUp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayTopUpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBudgetView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "PUT /api/teams/{id}/gateway/keys/{key_id}/top-up",
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/api/teams/{id}/gateway/member-keys": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "An administrator of the team or of its organization, or of the LLM gateway for it. Whether the members may issue keys of their own.",
+        "operationId": "putTeamsByIdGatewayMemberKeys",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayMemberKeysRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBudgetView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "PUT /api/teams/{id}/gateway/member-keys",
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/api/teams/{id}/gateway/members/{user_id}/limits": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "user_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "An administrator of the team or of its organization, or of the LLM gateway for it. Replaces the limits and the models of the budget, and opens it if nobody did. Amounts are whole micro-euros before tax.",
+        "operationId": "putTeamsByIdGatewayMembersByUserIdLimits",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayLimitsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBudgetView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "PUT /api/teams/{id}/gateway/members/{user_id}/limits",
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/api/teams/{id}/gateway/members/{user_id}/pause": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "user_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "An administrator of the team or of its organization, or of the LLM gateway for it. Refuses every call of the budget, or lets them leave again.",
+        "operationId": "putTeamsByIdGatewayMembersByUserIdPause",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayPauseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBudgetView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "PUT /api/teams/{id}/gateway/members/{user_id}/pause",
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/api/teams/{id}/gateway/members/{user_id}/reopen": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "user_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "description": "An administrator of the team or of its organization, or of the LLM gateway for it. Opens again the access of a member who left the team and came back.",
+        "operationId": "postTeamsByIdGatewayMembersByUserIdReopen",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayRevRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBudgetView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "POST /api/teams/{id}/gateway/members/{user_id}/reopen",
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/api/teams/{id}/gateway/members/{user_id}/top-up": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "user_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "An administrator of the team or of its organization, or of the LLM gateway for it. Sets what the budget may spend on top of its limit in one window, the one the caller saw. Amounts are whole micro-euros before tax.",
+        "operationId": "putTeamsByIdGatewayMembersByUserIdTopUp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayTopUpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBudgetView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "PUT /api/teams/{id}/gateway/members/{user_id}/top-up",
         "tags": [
           "teams"
         ]

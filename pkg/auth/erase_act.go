@@ -33,7 +33,7 @@ func (s *Service) beginErasure(ctx context.Context, u identity.User, res *EraseR
 	} else {
 		p := adminPlan{kind: "erase-account", write: identity.CredentialWrite{Advance: true, Standing: true, Protection: true, RevokeTokens: true},
 			operation: func(live identity.User) mfa.Act {
-				if live.IsSuperAdmin {
+				if live.HasPlatformRole() {
 					return mfa.EraseAdmin
 				}
 				return ""

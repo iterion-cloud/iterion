@@ -454,5 +454,12 @@ writer pkg/auth.grantGuard.PatchTeam via ctx pkg/identity.Store.PatchTeam 1
 writer pkg/auth.grantGuard.PatchUser via ctx pkg/identity.Store.PatchUser 1
 writer pkg/auth.grantGuard.UpdateOrg via ctx pkg/identity.Store.UpdateOrg 1
 
-# The mark that a server connected to its LLM gateway. No request reaches it.
+# The mark that this iterion has an LLM gateway. A server writes it when it
+# connects or opens the whole gateway; a super-admin takes it away.
 writer pkg/platformcfg.LLMGatewayMark.Install via ctx pkg/platformcfg.Store[Tany].Put 1
+writer pkg/platformcfg.LLMGatewayMark.Remove via ctx pkg/platformcfg.Store[Tany].Put 1
+
+# The role that administers the LLM gateway: under adminAct's transaction, with
+# the platform role's own act, or in a deployment without records.
+writer pkg/auth.Service.SetGatewayAdmin via ctx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.SetGatewayAdmin via ctx pkg/identity.Store.SetOrgGatewayAdmin 1

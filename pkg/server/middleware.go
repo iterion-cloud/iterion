@@ -285,11 +285,13 @@ func ghostTeamMutatingRefusal(w http.ResponseWriter, r *http.Request) {
 //     irrelevant there by design
 //   - /api/admin/ : super-admin surfaces (WithoutTenantFilter by design;
 //     non-admins are 403'd by requireSuperAdmin)
+//   - /api/gateway/ : the platform's administration of the LLM gateway
+//     (auth.Service.GatewayRight judges)
 //
 // Prefixes end with "/" and are matched segment-exactly below —
 // "/api/me/" must NOT admit "/api/memory/..." (tenant-scoped workspace
 // memory), which a bare HasPrefix("/api/me") would.
-var tenantFreePrefixes = []string{"/api/auth/", "/api/me/", "/api/orgs/", "/api/teams/", "/api/admin/"}
+var tenantFreePrefixes = []string{"/api/auth/", "/api/me/", "/api/orgs/", "/api/teams/", "/api/admin/", "/api/gateway/"}
 
 func tenantFreePath(p string) bool {
 	return tenantFreePathMethod("", p)

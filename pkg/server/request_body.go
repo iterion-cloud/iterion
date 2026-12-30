@@ -61,6 +61,8 @@ func admissionPolicy(method, path string) requestPolicy {
 		p.landing = mfa.ScopeOrg
 	case strings.HasPrefix(path, "/api/me/"):
 		p.landing = mfa.ScopeAccount
+	case path == "/api/gateway" || strings.HasPrefix(path, "/api/gateway/"):
+		p.landing = mfa.ScopePlatform // its administrators are not all super-admins
 	}
 	switch path {
 	case "/api/teams/{id}/mfa/policy", "/api/orgs/{id}/mfa/policy":
@@ -220,7 +222,13 @@ func admissionPolicy(method, path string) requestPolicy {
 	case path == "/api/v1/marketplace/submit" || path == "/api/v1/marketplace/moderation/{slug}/approve" || path == "/api/v1/marketplace/moderation/{slug}/reject":
 		// The listing determines whether a platform override is needed.
 		p.category = mfa.Platform
-	case path == "/api/admin/users/{id}" || path == "/api/admin/users/{id}/reset-password" || path == "/api/admin/users/{id}/erase" || path == "/api/admin/users/{id}/sessions/revoke-all":
+	case path == "/api/gateway" || strings.HasPrefix(path, "/api/gateway/"):
+		p.category = mfa.Platform
+	case strings.HasPrefix(path, "/api/orgs/{id}/gateway/"):
+		p.category = mfa.OrgSettings
+	case strings.HasPrefix(path, "/api/teams/{id}/gateway/"):
+		p.category = mfa.Credentials
+	case path == "/api/admin/users/{id}" || path == "/api/admin/users/{id}/gateway-admin" || path == "/api/admin/users/{id}/reset-password" || path == "/api/admin/users/{id}/erase" || path == "/api/admin/users/{id}/sessions/revoke-all":
 		p.landing, p.category = mfa.ScopePlatform, mfa.Platform
 		p.target = "id"
 	case path == "/api/teams/{id}/members/{user_id}" || path == "/api/orgs/{id}/members/{user_id}":

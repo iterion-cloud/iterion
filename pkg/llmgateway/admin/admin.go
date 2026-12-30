@@ -37,6 +37,8 @@ var (
 	// ErrExists means the request created a key already. Its secret was shown
 	// then, and is kept nowhere: rotating the key gives another one.
 	ErrExists = errors.New("gateway administration: this key was issued already")
+	// ErrMemberKeys means the team does not let its members issue keys.
+	ErrMemberKeys = errors.New("gateway administration: this team does not let its members issue keys")
 )
 
 // Status is what iterion says of a team or of an organization.
@@ -68,6 +70,8 @@ type Admin struct {
 	Directory Directory
 	// Books is the ledger over Ledger, for what needs its protocol.
 	Books *ledger.Ledger
+	// Installation is iterion's, told each time the whole gateway opens.
+	Installation Installation
 }
 
 // member returns nil if the account is active and in the team.
@@ -133,6 +137,8 @@ type NewKey struct {
 	Team, Member, Bot string
 	Expires           time.Time
 	Settings          ledger.Settings
+	// Own is a key that Member asks for, which the team has to let them do.
+	Own bool
 }
 
 // CreateKey issues a key and returns its secret, which is kept nowhere. The
@@ -142,7 +148,7 @@ type NewKey struct {
 func (a *Admin) CreateKey(ctx context.Context, n NewKey, by string) (catalog.Key, string, error) {
 	fail := func(err error) (catalog.Key, string, error) { return catalog.Key{}, "", err }
 	if n.Request == "" {
-		return fail(errors.New("gateway administration: a key without a request"))
+		return fail(invalid("a key without a request"))
 	}
 	if k, err := a.Catalog.KeyByRequest(ctx, n.Team, n.Request); err == nil {
 		return n.repeated(k, by), "", ErrExists
@@ -172,8 +178,8 @@ func (a *Admin) CreateKey(ctx context.Context, n NewKey, by string) (catalog.Key
 	if err != nil {
 		return fail(err)
 	}
-	if err := k.Validate(); err != nil {
-		return fail(err)
+	if err := errors.Join(k.Validate(), n.Settings.Validate()); err != nil {
+		return fail(invalid("%w", err))
 	}
 	above := []ledger.HolderID{ledger.Org(org), ledger.Team(n.Team)}
 	found, err := a.Ledger.Holders(ctx, above)
@@ -184,6 +190,9 @@ func (a *Admin) CreateKey(ctx context.Context, n NewKey, by string) (catalog.Key
 		if h := found[id]; !h.Opened() || h.Closed() {
 			return fail(fmt.Errorf("%w: %s", ErrNoAccess, id))
 		}
+	}
+	if n.Own && !found[ledger.Team(n.Team)].MemberKeys {
+		return fail(ErrMemberKeys)
 	}
 	if n.Member != "" {
 		if err := a.OpenMember(ctx, n.Team, n.Member); err != nil {
@@ -245,7 +254,7 @@ func draw(k *catalog.Key) (string, error) {
 // rotated again.
 func (a *Admin) RotateKey(ctx context.Context, id string, rev int64, overlap time.Duration) (catalog.Key, string, error) {
 	if overlap < 0 {
-		return catalog.Key{}, "", fmt.Errorf("gateway administration: overlap %s is negative", overlap)
+		return catalog.Key{}, "", invalid("overlap %s is negative", overlap)
 	}
 	now, err := a.Ledger.Clock()
 	if err != nil {
@@ -276,12 +285,6 @@ func (a *Admin) EditKey(ctx context.Context, id string, rev int64, name string, 
 	return a.edit(ctx, id, rev, func(k *catalog.Key) error { k.Name, k.Expires = name, expires; return nil })
 }
 
-// EnableKey turns on a key that was disabled. Whether its owner still has an
-// access is the holders' to say, at each call.
-func (a *Admin) EnableKey(ctx context.Context, id string, rev int64) (catalog.Key, error) {
-	return a.edit(ctx, id, rev, func(k *catalog.Key) error { k.Disabled = nil; return nil })
-}
-
 // edit changes a key at the revision the administrator saw.
 func (a *Admin) edit(ctx context.Context, id string, rev int64, change func(*catalog.Key) error) (catalog.Key, error) {
 	k, err := a.Catalog.Key(ctx, id)
@@ -294,6 +297,9 @@ func (a *Admin) edit(ctx context.Context, id string, rev int64, change func(*cat
 	if err := change(&k); err != nil {
 		return catalog.Key{}, err
 	}
+	if err := k.Validate(); err != nil {
+		return catalog.Key{}, invalid("%w", err)
+	}
 	if err := a.Catalog.PutKey(ctx, k); err != nil {
 		return catalog.Key{}, err
 	}
@@ -301,14 +307,8 @@ func (a *Admin) edit(ctx context.Context, id string, rev int64, change func(*cat
 	return k, nil
 }
 
-// DisableKey turns a key off, whatever others do to it meanwhile.
-func (a *Admin) DisableKey(ctx context.Context, id, by string) error {
-	return a.stop(ctx, id, by, false)
-}
-
-// RevokeKey turns a key off for good.
-func (a *Admin) RevokeKey(ctx context.Context, id, by string) error { return a.stop(ctx, id, by, true) }
-
-func (a *Admin) stop(ctx context.Context, id, by string, forGood bool) error {
-	return a.Catalog.StopKey(ctx, id, a.mark(by), forGood)
+// RevokeKey turns a key off for good, whatever others do to it meanwhile. Pause
+// holds one back for a time.
+func (a *Admin) RevokeKey(ctx context.Context, id, by string) error {
+	return a.Catalog.StopKey(ctx, id, a.mark(by), true)
 }

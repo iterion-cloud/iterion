@@ -83,11 +83,8 @@ func (s *Service) selectAuthority(ctx context.Context, id Identity, u identity.U
 	if dest == mfa.AccountScope() && grant == "" {
 		return "account", nil, nil
 	}
-	if grant == mfa.RequirePlatform || dest == mfa.PlatformScope() && grant == "" {
-		if id.IsSuperAdmin && u.IsSuperAdmin {
-			return "platform", nil, nil
-		}
-		return "", nil, ErrNotDerivable
+	if grant == mfa.RequirePlatform || dest == mfa.PlatformScope() && (grant == "" || grant == mfa.ManageGateway) {
+		return platformAuthority(id, u, grant)
 	}
 	if dest.Kind != mfa.ScopeTeam && dest.Kind != mfa.ScopeOrg {
 		return "", nil, ErrNotDerivable
@@ -98,7 +95,7 @@ func (s *Service) selectAuthority(ctx context.Context, id Identity, u identity.U
 			return "", nil, ErrNotDerivable
 		}
 		return "invitation", nil, nil
-	case mfa.Manage, mfa.ManageOrg, mfa.View, mfa.Participate, mfa.Own:
+	case mfa.Manage, mfa.ManageOrg, mfa.View, mfa.Participate, mfa.Own, mfa.ManageGateway:
 	case mfa.EditConfig, mfa.EditBots, mfa.PinnedMember:
 		if dest.TeamID == "" {
 			return "", nil, ErrNotDerivable
@@ -144,12 +141,25 @@ func (s *Service) selectAuthority(ctx context.Context, id Identity, u identity.U
 		if dest.TeamID == "" && (grant == mfa.View || grant == mfa.Participate) {
 			role = identity.OrgRoleMember
 		}
-		if err == nil && g.Role.AtLeast(role) {
+		if err == nil && (g.Role.AtLeast(role) || grant == mfa.ManageGateway && g.GatewayAdmin) {
 			return "org", writers.grant(g.Provenance).Resolve(string(g.Role), nil), nil
 		}
 	}
-	if u.IsSuperAdmin && id.IsSuperAdmin {
+	return platformAuthority(id, u, grant)
+}
+
+// gatewayAuthority is the platform's authority over the LLM gateway, and over
+// nothing else.
+const gatewayAuthority = "gateway"
+
+// platformAuthority is what an account has over the whole platform for grant. A
+// token bound to a team has none of the gateway's.
+func platformAuthority(id Identity, u identity.User, grant string) (string, mfa.Anchors, error) {
+	switch {
+	case id.IsSuperAdmin && u.IsSuperAdmin:
 		return "platform", nil, nil
+	case grant == mfa.ManageGateway && u.GatewayAdmin && id.TeamPin == "":
+		return gatewayAuthority, nil, nil
 	}
 	return "", nil, ErrNotDerivable
 }
@@ -245,7 +255,7 @@ func (s *Service) bindAction(ctx context.Context, id Identity, u identity.User, 
 	resolved.TeamVersion = versions.Team
 	resolved.OrgVersion = versions.Org
 	resolved.AuthorityVersion = u.AuthorityVersion
-	if authority == "platform" {
+	if authority == "platform" || authority == gatewayAuthority {
 		resolved.Scope = mfa.PlatformScope()
 		resolved.Category = mfa.Platform
 		if scopedCheck(a) {
@@ -273,7 +283,9 @@ func (s *Service) actionRequest(ctx context.Context, id Identity, a mfa.Action) 
 		return u, empty, a, nil, err
 	}
 	if a.Operation == mfa.MeetBinding {
-		if a.Authority != "use" || a.Use != mfa.StepUp || a.Category != "" || a.Act != "" || a.Destination != a.Scope || a.Target != u.ID || a.AuthorityVersion != u.AuthorityVersion || a.Scope == mfa.PlatformScope() && (!id.IsSuperAdmin || !u.IsSuperAdmin) {
+		// The gateway's platform routes land there as a super-admin's do.
+		_, _, platform := platformAuthority(id, u, mfa.ManageGateway)
+		if a.Authority != "use" || a.Use != mfa.StepUp || a.Category != "" || a.Act != "" || a.Destination != a.Scope || a.Target != u.ID || a.AuthorityVersion != u.AuthorityVersion || a.Scope == mfa.PlatformScope() && platform != nil {
 			return u, empty, a, nil, ErrNotDerivable
 		}
 		versions := u.Grants(a.Scope.OrgID, a.Scope.TeamID)
@@ -299,7 +311,7 @@ func (s *Service) actionRequest(ctx context.Context, id Identity, a mfa.Action) 
 		if err != nil {
 			return u, empty, a, nil, err
 		}
-		r.TargetAdmin = s.effectiveTarget(target).IsSuperAdmin
+		r.TargetAdmin = s.effectiveTarget(target).HasPlatformRole()
 		factors, err := s.factorView().Credentials(ctx, a.Target)
 		if err != nil {
 			return u, empty, a, nil, err

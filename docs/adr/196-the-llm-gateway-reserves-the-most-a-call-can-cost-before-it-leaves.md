@@ -73,7 +73,23 @@ commercial edition holding back what is needed, and it stays simple to use.
    admins of a team manage its keys. One role is added for someone who holds none
    of these: `gateway_admin`, over the whole platform or over one organization.
    Only the super-admin grants or withdraws it. Like `config_editor` (ADR-078) it
-   is outside the role ladder and gives no other right in iterion.
+   is outside the role ladder and gives no other right in iterion. Over the
+   platform, it is a field of the account, which owes the second factor a
+   super-admin owes. Over an organization, it is a field of the membership, which
+   owes what an admin of the organization owes: it ends with it, and a member who
+   returns has to be given it again.
+
+   One function judges every request, on what iterion says at that moment. It is
+   asked again right before the gateway's database is written. That is another
+   database than iterion's, so a request admitted in the very instant its author
+   loses the right can still be made; the audit log has it. What belongs to another
+   organization or team answers 404.
+
+   A member issues keys of their own only if their team lets its members, which it
+   does not by default. A key outlives the session that issues it, so issuing one
+   or changing its secret takes a session: a personal access token does neither, as
+   for a webhook's token, and the command line, which stores nothing else, leaves
+   both to the studio.
 
    Removing a member, disabling an account, or suspending or deleting a team or an
    organization takes three steps. A stop of its own closes their holder in the
@@ -109,7 +125,10 @@ commercial edition holding back what is needed, and it stays simple to use.
    iterion remembers in its own database that a gateway was connected. From then
    on, a server that does not know the gateway's address, or cannot reach it,
    refuses these removals instead of leaving keys behind. Before, nothing changes
-   in iterion.
+   in iterion. A super-admin can make it forget the gateway, once the whole
+   gateway is paused; an opening writes the mark again, so no interleaving of the
+   two leaves a gateway that lets calls leave and that iterion does not know. When
+   the gateway's database is lost, their word replaces the check.
 
 3. **One document per holder carries limits and amounts together.** The holders
    are `global`, an organization, a team, a member within a team, and a key. A

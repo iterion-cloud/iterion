@@ -33,11 +33,26 @@ func (m *mark) fails(err error) {
 	m.err = err
 }
 
-func (m *mark) Install(context.Context) error {
+func (m *mark) Install(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if m.err == nil {
 		m.there = true
+	}
+	return m.err
+}
+
+func (m *mark) Remove(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if m.err == nil {
+		m.there = false
 	}
 	return m.err
 }

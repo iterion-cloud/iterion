@@ -48,8 +48,10 @@ type adminUserOrgView struct {
 	// disappears tomorrow is not an admin grant.
 	PurgeAfter string `json:"purge_after,omitempty"`
 	Role       string `json:"role"`
-	Personal   bool   `json:"personal,omitempty"`
-	JoinedAt   string `json:"joined_at,omitempty"`
+	// GatewayAdmin administers the LLM gateway for this organization.
+	GatewayAdmin bool   `json:"gateway_admin,omitempty"`
+	Personal     bool   `json:"personal,omitempty"`
+	JoinedAt     string `json:"joined_at,omitempty"`
 }
 
 type adminUserTeamView struct {
@@ -196,7 +198,7 @@ func (s *Server) buildAdminUserDetail(ctx context.Context, u identity.User) (adm
 
 	orgs := make([]adminUserOrgView, 0, len(orgMems))
 	for _, om := range orgMems {
-		v := adminUserOrgView{OrgID: om.OrgID, Role: string(om.Role)}
+		v := adminUserOrgView{OrgID: om.OrgID, Role: string(om.Role), GatewayAdmin: om.GatewayAdmin}
 		if !om.JoinedAt.IsZero() {
 			v.JoinedAt = om.JoinedAt.Format(time.RFC3339)
 		}
