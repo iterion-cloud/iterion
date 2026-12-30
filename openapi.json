@@ -1,6 +1,26 @@
 {
   "components": {
     "schemas": {
+      "AMRSeen": {
+        "properties": {
+          "asserted": {
+            "type": "boolean"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "usable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "at",
+          "asserted",
+          "usable"
+        ],
+        "type": "object"
+      },
       "Access": {
         "properties": {
           "accounts": {
@@ -6138,6 +6158,9 @@
       },
       "ProviderTrustView": {
         "properties": {
+          "amr_seen": {
+            "$ref": "#/components/schemas/AMRSeen"
+          },
           "armed": {
             "type": "boolean"
           },

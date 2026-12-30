@@ -509,6 +509,8 @@ emails/IPs — and `PUT …/members/{user_id}` takes the platform super-admin fl
 | `PATCH` | `/api/orgs/{id}/sso/providers/{provider_id}` | org admin | Update a provider |
 | `DELETE` | `/api/orgs/{id}/sso/providers/{provider_id}` | org admin | Remove a provider |
 | `POST` | `/api/orgs/{id}/sso/providers/{provider_id}/test` | org admin | Test a provider's config |
+| `GET` | `/api/orgs/{id}/sso/providers/{provider_id}/trust` | org admin | Read whether its sign-ins stand for the second factor |
+| `PUT` | `/api/orgs/{id}/sso/providers/{provider_id}/trust` | org admin | Change that trust ([guide](cloud-admin-guide.md#trust-an-identity-providers-second-factor)) |
 | `GET` | `/api/orgs/{id}/sso/domains` | org member | List claimed SSO domains |
 | `POST` | `/api/orgs/{id}/sso/domains` | org admin | Claim a domain |
 | `POST` | `/api/orgs/{id}/sso/domains/{domain_id}/verify` | org admin | Verify a claimed domain |

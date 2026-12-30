@@ -45,7 +45,22 @@ type ProviderTrustView struct {
 	JWKSURI     string     `json:"jwks_uri"`
 	LastEnabled *time.Time `json:"last_enabled,omitempty"`
 	LastVoided  *time.Time `json:"last_voided,omitempty"`
-	Warnings    []string   `json:"warnings"`
+	// AMRSeen is what the newest sign-in through the provider, as it is
+	// configured now, asserted; absent before one. No proof is judged by it.
+	AMRSeen  *AMRSeen `json:"amr_seen,omitempty"`
+	Warnings []string `json:"warnings"`
+}
+
+// AMRSeen describes the methods an identity provider last asserted, without
+// naming them or the account.
+type AMRSeen struct {
+	// At is when a sign-in first asserted them.
+	At time.Time `json:"at"`
+	// Asserted holds when the provider named the methods of the sign-in.
+	Asserted bool `json:"asserted"`
+	// Usable holds when they may count: asserted, on a signing key of a
+	// class the platform accepts.
+	Usable bool `json:"usable"`
 }
 
 // Warnings of a ProviderTrustView, beside mfa.RequiredAMRWarnings'.
@@ -62,6 +77,13 @@ const (
 	// TrustWarnRebound: the act first cleared settings made for another
 	// configuration.
 	TrustWarnRebound = "binding_rebound"
+	// TrustWarnNoSignIn: the flag is on, and nobody signed in through the
+	// provider as it is configured now, so nothing shows that its sign-ins
+	// name their methods.
+	TrustWarnNoSignIn = "no_sign_in_seen"
+	// TrustWarnNoUsableAMR: the flag is on, and the newest sign-in named no
+	// method that may count, so it stood for one factor.
+	TrustWarnNoUsableAMR = "no_usable_amr_seen"
 )
 
 // GetProviderTrust reads key's trust and its live configuration. A
@@ -71,7 +93,29 @@ func (s *Service) GetProviderTrust(ctx context.Context, key mfa.ProviderKey) (Pr
 	if err != nil {
 		return ProviderTrustView{}, err
 	}
-	return s.viewProviderTrust(key, rec, live)
+	return s.viewProviderTrust(ctx, key, rec, live)
+}
+
+// amrSeen reads what the newest sign-in through key's provider asserted
+// under rec; nil without one.
+func (s *Service) amrSeen(ctx context.Context, key mfa.ProviderKey, rec mfa.ProviderTrust) (*AMRSeen, error) {
+	store, ok := s.records.store.(mfa.EvidenceStore)
+	if !ok {
+		return nil, errHintsMissing
+	}
+	row, err := store.NewestLinkEvidence(ctx, key)
+	if err != nil {
+		return nil, fmt.Errorf("auth: read the newest sign-in through %s: %w", key, err)
+	}
+	t := mfa.IdPTrust{Key: key, Issuer: rec.Binding.Issuer, Binding: rec.Binding.Digest(), Epoch: rec.Epoch, PlaintextAllowed: s.plaintextAllowed(key)}
+	if !mfa.EvidenceDescribes(t, row.Evidence) {
+		return nil, nil
+	}
+	snap, err := s.records.store.PolicySnapshot(ctx, []string{mfa.PlatformScope().PolicyKey()}, -1)
+	if err != nil {
+		return nil, fmt.Errorf("auth: read the platform policy: %w", err)
+	}
+	return &AMRSeen{At: row.FirstSeen, Asserted: len(row.Evidence.AMR) > 0, Usable: snap.EvidenceUsable(t, row.Evidence)}, nil
 }
 
 func (s *Service) readProviderTrust(ctx context.Context, key mfa.ProviderKey) (mfa.ProviderTrust, mfa.Live, error) {
@@ -87,7 +131,7 @@ func (s *Service) readProviderTrust(ctx context.Context, key mfa.ProviderKey) (m
 	return rec, live, err
 }
 
-func (s *Service) viewProviderTrust(key mfa.ProviderKey, rec mfa.ProviderTrust, live mfa.Live) (ProviderTrustView, error) {
+func (s *Service) viewProviderTrust(ctx context.Context, key mfa.ProviderKey, rec mfa.ProviderTrust, live mfa.Live) (ProviderTrustView, error) {
 	armed := true
 	if err := s.idpTrustGate(ErrIdPTrustNotArmed); errors.Is(err, ErrIdPTrustNotArmed) {
 		armed = false
@@ -130,6 +174,16 @@ func (s *Service) viewProviderTrust(key mfa.ProviderKey, rec mfa.ProviderTrust, 
 			v.Warnings = append(v.Warnings, TrustWarnPlaintextInert)
 		}
 	}
+	if v.AMRSeen, err = s.amrSeen(ctx, key, rec); err != nil {
+		return ProviderTrustView{}, err
+	}
+	if v.State == ProviderTrustOn {
+		if v.AMRSeen == nil {
+			v.Warnings = append(v.Warnings, TrustWarnNoSignIn)
+		} else if !v.AMRSeen.Usable {
+			v.Warnings = append(v.Warnings, TrustWarnNoUsableAMR)
+		}
+	}
 	return v, nil
 }
 
@@ -168,8 +222,8 @@ func (s *Service) PrepareTrustPut(ctx context.Context, key mfa.ProviderKey, body
 
 // ViewTrustPut is the provider's trust as its PUT left it, with what the
 // PUT did beside its body.
-func (s *Service) ViewTrustPut(res TrustPutResult) (ProviderTrustView, error) {
-	v, err := s.viewProviderTrust(res.After.Key, res.After, res.Live)
+func (s *Service) ViewTrustPut(ctx context.Context, res TrustPutResult) (ProviderTrustView, error) {
+	v, err := s.viewProviderTrust(ctx, res.After.Key, res.After, res.Live)
 	if err != nil {
 		return ProviderTrustView{}, err
 	}

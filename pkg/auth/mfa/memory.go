@@ -109,6 +109,22 @@ func (m *MemoryStore) LinkEvidence(ctx context.Context, user string) (map[string
 	defer unlock()
 	return linkEvidenceOf(view.hints, user), nil
 }
+
+func (m *MemoryStore) NewestLinkEvidence(ctx context.Context, key ProviderKey) (LinkEvidence, error) {
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return LinkEvidence{}, err
+	}
+	defer unlock()
+	var newest linkEvidenceRow
+	for _, r := range view.hints {
+		if r.TrustKey == key && (newest.ID == "" || r.FirstSeen.After(newest.FirstSeen) || r.FirstSeen.Equal(newest.FirstSeen) && r.ID < newest.ID) {
+			newest = r
+		}
+	}
+	return newest.linkEvidence(), nil
+}
+
 func (m *MemoryStore) view(ctx context.Context) (*MemoryStore, func(), error) {
 	return credentialtx.ViewContext(ctx, m.coord, m, m.clone, m.publish)
 }

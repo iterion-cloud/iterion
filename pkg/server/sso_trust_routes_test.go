@@ -186,7 +186,7 @@ func TestOrgProviderTrustRoute(t *testing.T) {
 			got.EffectiveFamily != mfa.FamilyGeneric || got.IssuerFamily != "" || got.LastEnabled == nil || fmt.Sprint(got.RequiredAMR) != "[[hwk pin]]" {
 			w.Fatalf("answered %+v", got)
 		}
-		w.warned(got)
+		w.warned(got, auth.TrustWarnNoSignIn)
 		if other := w.read(orgTrust); other.State != auth.ProviderTrustOn || other.Revision != got.Revision {
 			w.Fatalf("the other pod reads %+v", other)
 		}
@@ -230,16 +230,16 @@ func TestOrgProviderTrustRoute(t *testing.T) {
 	})
 	trustRoute(t, "InertSet", func(w *trustRoutes) {
 		got := policyResult[auth.ProviderTrustView](w.T, w.put(orgTrust, trustBodyOf(true, `[["mfa"],["pin","hwk"]]`, "", 0), 200))
-		w.warned(got, "required_amr_set_inert:1")
+		w.warned(got, "required_amr_set_inert:1", auth.TrustWarnNoSignIn)
 		if fmt.Sprint(got.RequiredAMR) != "[[hwk pin] [mfa]]" {
 			w.Fatalf("the warning's index names no set of %v", got.RequiredAMR)
 		}
-		w.warned(w.read(orgTrust), "required_amr_set_inert:1")
+		w.warned(w.read(orgTrust), "required_amr_set_inert:1", auth.TrustWarnNoSignIn)
 	})
 	trustRoute(t, "DeclaredFamily", func(w *trustRoutes) {
 		// fido stands alone at Entra ID, never at a generic issuer.
 		got := policyResult[auth.ProviderTrustView](w.T, w.put(orgTrust, trustBodyOf(true, `[["fido"]]`, "entra", 0), 200))
-		w.warned(got)
+		w.warned(got, auth.TrustWarnNoSignIn)
 		if got.IssuerFamily != mfa.FamilyEntra || got.EffectiveFamily != mfa.FamilyEntra {
 			w.Fatalf("answered %+v", got)
 		}
@@ -251,7 +251,7 @@ func TestOrgProviderTrustRoute(t *testing.T) {
 			w.Fatalf("a flag on another configuration reads %+v", got)
 		}
 		got := policyResult[auth.ProviderTrustView](w.T, w.put(orgTrust, trustBodyOf(true, pinnedKey, "", on.Revision), 200))
-		w.warned(got, auth.TrustWarnVoided)
+		w.warned(got, auth.TrustWarnNoSignIn, auth.TrustWarnVoided)
 		if got.State != auth.ProviderTrustOn || got.Epoch != on.Epoch+1 || got.LastVoided == nil {
 			w.Fatalf("restated over a void: %+v", got)
 		}
@@ -262,7 +262,7 @@ func TestOrgProviderTrustRoute(t *testing.T) {
 		w.warned(off)
 		w.reconfigure(func(row *orgsso.OrgSSOProvider) { row.ClientID = "rotated" })
 		got := policyResult[auth.ProviderTrustView](w.T, w.put(orgTrust, trustBodyOf(true, pinnedKey, "", off.Revision), 200))
-		w.warned(got, auth.TrustWarnRebound)
+		w.warned(got, auth.TrustWarnNoSignIn, auth.TrustWarnRebound)
 		if got.State != auth.ProviderTrustOn || got.Epoch != off.Epoch+1 || got.LastVoided != nil {
 			w.Fatalf("set over a rebind: %+v", got)
 		}
@@ -457,13 +457,18 @@ const deploymentTrust = "/api/admin/sso/providers/sso/trust"
 // deployment configures both pods with Google and the generic connector.
 func (w *trustRoutes) deployment(issuer string) {
 	w.Helper()
-	b, err := oidc.ConfigBinding(issuer, "app")
+	w.deploymentAs(issuer, "app")
+}
+
+func (w *trustRoutes) deploymentAs(issuer, client string) {
+	w.Helper()
+	b, err := oidc.ConfigBinding(issuer, client)
 	if err != nil {
 		w.Fatal(err)
 	}
 	for _, s := range []*Server{w.a, w.b} {
 		s.oidcRegistry = oidc.NewRegistry()
-		s.oidcRegistry.Register(oidc.NewGenericConnectorWithSlug(oidc.GenericSlug, issuer, "app", "secret", "Corp", nil, w.idp.Client(), false, oidc.NoDiscoveryObserver))
+		s.oidcRegistry.Register(oidc.NewGenericConnectorWithSlug(oidc.GenericSlug, issuer, client, "secret", "Corp", nil, w.idp.Client(), false, oidc.NoDiscoveryObserver))
 		s.oidcRegistry.Register(oidc.NewGoogleConnector("app", "secret", "Google"))
 		s.authSvc.SetDeploymentBindings(map[string]idpbind.Binding{oidc.GenericSlug: b})
 	}
@@ -494,7 +499,7 @@ func TestDeploymentProviderTrustRoute(t *testing.T) {
 		const act = "6a1d6e522ad74f8c9a1e0a4f6f0b7a12"
 		body := trustBodyOf(true, pinnedKey, "", list[1].Trust.Revision)
 		got := policyResult[auth.ProviderTrustView](w.T, w.put(deploymentTrust, body, 200, "Idempotency-Key", act))
-		w.warned(got)
+		w.warned(got, auth.TrustWarnNoSignIn)
 		if got.State != auth.ProviderTrustOn || got.Key != mfa.DeploymentKey("sso") || w.deployments()[1].Trust.State != auth.ProviderTrustOn {
 			w.Fatalf("answered %+v", got)
 		}
@@ -533,12 +538,12 @@ func TestDeploymentProviderTrustRoute(t *testing.T) {
 		on := trustBodyOf(true, pinnedKey, "", 0)
 		w.code(w.put(deploymentTrust, on, 400), "flag_needs_https")
 		w.a.authSvc.AllowPlaintextTrust(true)
-		w.warned(policyResult[auth.ProviderTrustView](w.T, w.put(deploymentTrust, on, 200)), auth.TrustWarnNotHTTPS)
+		w.warned(policyResult[auth.ProviderTrustView](w.T, w.put(deploymentTrust, on, 200)), auth.TrustWarnNotHTTPS, auth.TrustWarnNoSignIn)
 		if row := w.audited("", "sso.trust_changed", 1); row.Meta["plaintext_binding"] != true {
 			w.Fatalf("audited %+v", row)
 		}
 		// Pod b does not vouch for the path: the flag stands and counts for nothing there.
-		w.warned(w.deployments()[1].Trust, auth.TrustWarnPlaintextInert)
+		w.warned(w.deployments()[1].Trust, auth.TrustWarnPlaintextInert, auth.TrustWarnNoSignIn)
 	})
 }
 

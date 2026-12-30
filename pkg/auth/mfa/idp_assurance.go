@@ -2,6 +2,7 @@ package mfa
 
 import (
 	"slices"
+	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth/idpbind"
 )
@@ -64,6 +65,14 @@ func effectiveFamily(t IdPTrust) Family { return FamilyOf(t.Family, t.Issuer) }
 // methods.
 func (p Policy) idpStands(t IdPTrust, ev IdPEvidence) bool {
 	return t.Flagged && t.TransportOK && exchangeAdmitted(t, ev) && p.idpUsable(t, ev) && amrAdmitted(t, ev)
+}
+
+// EvidenceUsable reports evidence whose amr may count at the provider under
+// the platform's policy: asserted, exchanged over an admitted path and
+// usable (idpUsable), whatever sets required_amr asks for. It tells an
+// administrator what the provider sends; no proof is judged by it.
+func (s Snapshot) EvidenceUsable(t IdPTrust, ev IdPEvidence) bool {
+	return len(ev.AMR) > 0 && exchangeAdmitted(t, ev) && s.at(Facts{}, Timeline{}, time.Time{}).idpUsable(t, ev)
 }
 
 // exchangeAdmitted reports evidence exchanged over https, or over the

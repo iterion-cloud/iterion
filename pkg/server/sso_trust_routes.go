@@ -241,7 +241,7 @@ func (s *Server) trustChanged(w http.ResponseWriter, r *http.Request, replayed b
 		actDone(w, r)
 		return
 	}
-	view, err := s.authSvc.ViewTrustPut(res)
+	view, err := s.authSvc.ViewTrustPut(r.Context(), res)
 	if err != nil {
 		// The act is committed, whatever this server knows of it now.
 		s.logger.Warn("idp trust: read back the trust of %s: %v", res.After.Key, err)

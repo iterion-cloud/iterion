@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -131,6 +132,74 @@ func TestProviderTrustView(t *testing.T) {
 		if _, err := w.a.GetProviderTrust(t.Context(), w.key(w.slug)); !errors.Is(err, ErrMFAUnknown) {
 			t.Fatalf("answered %v", err)
 		}
+	})
+}
+
+func TestTrustViewAMRSeen(t *testing.T)      { trustViewAMRSeen(t, memoryActPods) }
+func TestMongoTrustViewAMRSeen(t *testing.T) { trustViewAMRSeen(t, mongoActPods) }
+
+// trustViewAMRSeen: a flagged provider's view says whether the newest
+// sign-in through it asserted methods that may count.
+func trustViewAMRSeen(t *testing.T, pods atomicPods) {
+	world := func(t *testing.T) *trustPutWorld {
+		t.Helper()
+		w := newTrustPutWorld(t, pods)
+		w.on()
+		w.link(w.slug)
+		return w
+	}
+	signsIn := func(w *trustPutWorld, edit func(*oidc.IDProof), amr ...string) time.Time {
+		w.Helper()
+		*w.now = w.now.Add(time.Minute)
+		ext := w.verified(w.external(w.slug), amr...)
+		if edit != nil {
+			edit(ext.Proof)
+		}
+		_, err := w.a.LoginWithExternal(w.Context(), ext, "ua", "ip")
+		checkRecord(w.T, err)
+		return *w.now
+	}
+	sees := func(w *trustPutWorld, want *AMRSeen, warnings ...string) {
+		w.Helper()
+		v, err := w.b.GetProviderTrust(w.Context(), w.key(w.slug))
+		checkRecord(w.T, err)
+		if (v.AMRSeen == nil) != (want == nil) || want != nil && (!v.AMRSeen.At.Equal(want.At) || v.AMRSeen.Asserted != want.Asserted || v.AMRSeen.Usable != want.Usable) || !slices.Equal(v.Warnings, warnings) {
+			w.Fatalf("sees %+v and warns %q, want %+v and %q", v.AMRSeen, v.Warnings, want, warnings)
+		}
+	}
+	t.Run("Usable", func(t *testing.T) {
+		w := world(t)
+		sees(w, nil, TrustWarnNoSignIn)
+		first := signsIn(w, nil, "hwk", "pin")
+		sees(w, &AMRSeen{At: first, Asserted: true, Usable: true})
+		// Another sign-in by the same methods dates nothing.
+		signsIn(w, nil, "hwk", "pin")
+		sees(w, &AMRSeen{At: first, Asserted: true, Usable: true})
+		// Methods required_amr does not admit are the person's choice.
+		sees(w, &AMRSeen{At: signsIn(w, nil, "pwd"), Asserted: true, Usable: true})
+		sees(w, &AMRSeen{At: signsIn(w, nil)}, TrustWarnNoUsableAMR)
+	})
+	t.Run("UnusableClass", func(t *testing.T) {
+		w := world(t)
+		at := signsIn(w, func(p *oidc.IDProof) { p.Key.Alg, p.Key.RSABits = "RS256", 2048 }, "hwk", "pin")
+		sees(w, &AMRSeen{At: at, Asserted: true}, TrustWarnNoUsableAMR)
+	})
+	t.Run("PlaintextExchange", func(t *testing.T) {
+		w := world(t)
+		at := signsIn(w, func(p *oidc.IDProof) { p.ExchangeHTTPS = false }, "hwk", "pin")
+		sees(w, &AMRSeen{At: at, Asserted: true}, TrustWarnNoUsableAMR)
+	})
+	t.Run("FormerConfiguration", func(t *testing.T) {
+		w := world(t)
+		signsIn(w, nil, "hwk", "pin")
+		w.write(w.slug, mfa.TrustCauseDelete, func(r *mfa.ProviderTrust) { *r = r.Retired(*w.now) })
+		sees(w, nil)
+	})
+	t.Run("Off", func(t *testing.T) {
+		w := world(t)
+		at := signsIn(w, nil)
+		w.off(w.slug)
+		sees(w, &AMRSeen{At: at})
 	})
 }
 

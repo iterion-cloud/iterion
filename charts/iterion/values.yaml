@@ -744,9 +744,12 @@ config:
         clientId: ""
         displayName: "SSO"
         scopes: "openid,email,profile"
-        # Vouches for a plaintext http path to this provider (inside a
-        # service mesh, say), so its second factor may be trusted. Without
-        # it, that trust needs https end to end.
+        # Lets this provider's second factor be trusted over plain http.
+        # It vouches for the plaintext URLs the server fetches (discovery,
+        # JWKS, token, userinfo), inside a service mesh for instance, and
+        # for an advertised http authorization endpoint. That endpoint is
+        # your users' browsers' path to the provider, which a mesh does not
+        # cover: keep it https. It never covers an https to http redirect.
         trustAllowHttp: false
     # OAuth-forfait (Phase D) — public client ids the server uses to run
     # the browser connect flow (Anthropic) and to refresh user-supplied

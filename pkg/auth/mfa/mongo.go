@@ -445,3 +445,14 @@ func (m *MongoStore) LinkEvidence(ctx context.Context, user string) (map[string]
 	}
 	return linkEvidenceOf(stored, user), nil
 }
+
+// NewestLinkEvidence reads the last entry of the {trust_key, first_seen}
+// index under key.
+func (m *MongoStore) NewestLinkEvidence(ctx context.Context, key ProviderKey) (LinkEvidence, error) {
+	var row linkEvidenceRow
+	err := m.linkEvidence.FindOne(ctx, bson.M{"trust_key": key}, options.FindOne().SetSort(bson.D{{Key: "first_seen", Value: -1}})).Decode(&row)
+	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+		return LinkEvidence{}, err
+	}
+	return row.linkEvidence(), nil
+}
