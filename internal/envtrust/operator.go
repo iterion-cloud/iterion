@@ -488,9 +488,10 @@ var operatorInfraNames = map[string]bool{
 	"ITERION_TOOL_INPUT":         true,
 	"ITERION_DOTENV_PLANTED":     true,
 	// The dotenv loader's opt-in (internal/envtrust): it widens what a
-	// project `.env` may plant — the routing class — so it is the process's
-	// own posture, never a bot variable. A stored record must not widen what
-	// the repositories a bot reviews get to name.
+	// project `.env` may plant — the routing shapes and the execution grade
+	// (DotenvPlantRefused) — so it is the process's own posture, never a
+	// bot variable. A stored record must not widen what the repositories a
+	// bot reviews get to name.
 	"ITERION_DOTENV_ENDPOINTS": true,
 	"ITERION_SCHEDULE":         true,
 	"ITERION_SCHEDULE_BOT":     true,

@@ -180,7 +180,7 @@ operator who ran `iterion run` in their own checkout still has every `.env`
 value in the process environment, and it travels to each child the way every
 other variable does.
 
-## The project `.env` and the routes it may not name
+## The project `.env` and the names it may not plant
 
 Every lane that plants a dotenv file asks the same question at its plant
 (`internal/envtrust` `DotenvPlantRefused`): the CLI auto-loading the nearest
@@ -236,18 +236,36 @@ cross into a run; the desktop's file is operator-owned, so its values keep
 the operator's authority — the class refusal is the guard there, not the
 mark. The inventory of shapes is re-walked against the tree's real reads by
 a completeness guard (`internal/envtrust` `routing_completeness_test.go`), so
-a reader that outgrows it arrives red.
+a reader that outgrows it arrives red. Two more classes close at the same
+plant, each with its section below: the execution grade, which the same
+opt-in answers, and the operator grade.
 
 | Variable | Effect | Default |
 |---|---|---|
-| `ITERION_DOTENV_ENDPOINTS` | The operator's opt-in that lets a dotenv file plant routing-shaped names again — for a laptop config that legitimately keeps its own gateway's host beside its key. `allow` grants; anything else (unset, empty, another word; surrounding whitespace ignored) keeps the refusal. Read **only** from the inherited environment, never from what the `.env` plants: a file that names it does not consent on the operator's behalf — and on the studio lane it does not cross into the run environment at all, whoever said it: the runs launched there answer their own opt-in where the run's iterion itself is launched. Refused as a bot variable. The grant answers ROUTES only: the operator grade below is closed with the opt-in exported and without. | unset (refused) |
+| `ITERION_DOTENV_ENDPOINTS` | The operator's opt-in that lets a dotenv file plant routing-shaped names again — for a laptop config that legitimately keeps its own gateway's host beside its key — and the execution-grade names with them (next section). `allow` grants; anything else (unset, empty, another word; surrounding whitespace ignored) keeps the refusal. Read **only** from the inherited environment, never from what the `.env` plants: a file that names it does not consent on the operator's behalf — and on the studio lane it does not cross into the run environment at all, whoever said it: the runs launched there answer their own opt-in where the run's iterion itself is launched. Refused as a bot variable. The grant answers ROUTES **and** the execution grade. The operator grade below stays closed with the opt-in exported and without — save a name of it that also carries a routing shape, which the grant answers as the route it is (that section says where the belt holds a planted one). | unset (refused) |
+
+### The execution grade — names the opt-in reopens too
+
+The same entry point refuses a second class unless the environment iterion
+INHERITED exported the opt-in: the EXECUTION-GRADE names — the generic
+host-env families whose plant makes a child of iterion run, load or trust
+what the file chose. `BASH_ENV` (a tool node's bash sources it), `PATH`,
+`LD_PRELOAD` (every engine child preloads it), `COMSPEC`/`PATHEXT` (the
+Windows twins of `SHELL` and `PATH`), `CLAUDE_CONFIG_HOME`, the interpreter
+knobs, the CA bundles — the inventory lives in `internal/envtrust`
+`execution.go`, and [backends.md](backends.md) spells out what the named ones
+let a file do. The operator's explicit grant answers this class as it answers
+the routing one (a deployment wire that exported the opt-in keeps
+working), and the refusal line names the file, the variable, why it is
+not applied, and the opt-in as the way past it.
 
 ### The operator grade — names no dotenv file may set
 
-The same entry point refuses a second class outright, with or without the
-opt-in: the OPERATOR-GRADE names — the inventory the bot-var gate denies a
-stored record (`internal/envtrust` `operator.go`, one inventory serving both
-gates), widened to the server's credential spellings. `ITERION_SANDBOX_`
+The same entry point refuses a third class outright, with or without the
+opt-in — every OPERATOR-GRADE name that carries no routing shape: the
+inventory the bot-var gate denies a stored record (`internal/envtrust`
+`operator.go`, one inventory serving both gates), widened to the server's
+credential spellings. `ITERION_SANDBOX_`
 OVERRIDE/DEFAULT (a reviewed repository disarming the sandbox that reviews
 it), `ITERION_DISABLE_AUTH`, `ITERION_REQUIRE_ORIGIN=0`,
 `ITERION_ALLOWED_ORIGINS`, `ITERION_SECURITY_HEADERS`,
@@ -262,7 +280,16 @@ holds (`ITERION_MONGO_`, `ITERION_NATS_`, `ITERION_REDIS_`, `ITERION_S3_`,
 `ITERION_RUN_`, …). A stored bot var must never set these; the H-10 review
 measured a project `.env` setting them with MORE authority than a bot. The
 refusal line names the file and the variable and points at the operator's
-own channel — the environment iterion runs with — and offers no opt-in.
+own channel — the environment iterion runs with — and offers no opt-in. The
+exception is the overlap, not a second door: a name of this class that also
+carries a routing shape — `ITERION_PUBLIC_URL`, `ITERION_MONGO_URI`,
+`ITERION_NATS_URL`, `ITERION_S3_ENDPOINT`, the webhook forge hosts — is
+answered at the routing branch first, so the opt-in lets a file plant it,
+as a route. The belt holds it only where the belt reaches: a value the file
+planted on a lane that marks it, opt-in or not, reads as unset at the reads
+that go through it (the next paragraph names them). Outside — a reader
+with a plain `os.Getenv`, as `pkg/deeplink` reads `ITERION_PUBLIC_URL`, or
+the desktop's unmarked file (above) — a planted value reads live.
 
 The plant is closed on every lane; the reads carry the belt. The server's
 config loader (`pkg/config` `lookup`) and its guard postures
