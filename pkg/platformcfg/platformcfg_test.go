@@ -406,3 +406,31 @@ func TestFacadePolicy_TierIsEverywhereAValue(t *testing.T) {
 		t.Error("a record with an unknown facade value was accepted")
 	}
 }
+
+// Each server that connects writes the mark: what it reads may be another's, not
+// acknowledged yet.
+func TestLLMGatewayMarkIsWrittenAtEachConnection(t *testing.T) {
+	st := &countingPuts{MemoryStore: NewMemoryStore[LLMGateway]()}
+	m := LLMGatewayMark{Store: st}
+	if there, err := m.Installed(t.Context()); err != nil || there {
+		t.Fatalf("before any gateway: %v, %v", there, err)
+	}
+	for range 2 {
+		if err := m.Install(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if there, err := m.Installed(t.Context()); err != nil || !there || st.puts != 2 {
+		t.Fatalf("after two connections: %v, %v, %d writes", there, err, st.puts)
+	}
+}
+
+type countingPuts struct {
+	*MemoryStore[LLMGateway]
+	puts int
+}
+
+func (c *countingPuts) Put(ctx context.Context, rec LLMGateway) error {
+	c.puts++
+	return c.MemoryStore.Put(ctx, rec)
+}

@@ -75,21 +75,41 @@ commercial edition holding back what is needed, and it stays simple to use.
    Only the super-admin grants or withdraws it. Like `config_editor` (ADR-078) it
    is outside the role ladder and gives no other right in iterion.
 
-   Removing a member, or suspending or deleting a team or an organization, first
-   closes their holder in the gateway's database, then writes the change, then
-   closes the holder again. Every call asks its holders, so one write stops all
-   the keys, and a key issued at the same moment with them. If the holder cannot
-   be closed, by a majority even in decision 6's degraded mode, the removal fails
-   and says so. A crash between the writes leaves a member whose access is
-   closed: repeating the removal completes it.
+   Removing a member, disabling an account, or suspending or deleting a team or an
+   organization takes three steps. A stop of its own closes their holder in the
+   gateway's database; iterion writes the change; the holder is then *settled*:
+   iterion is read again, and the stop is replaced by the one its answer asks for,
+   or lifted if the change was not made. Every call asks its holders, so one write
+   stops all the keys, and a key issued at the same moment with them. An end with
+   several holders closes them all before the first change: an account in each of
+   its teams, a member in each team of the organization they leave. If a holder
+   cannot be closed, by a majority even in decision 6's degraded mode, the removal
+   fails, says so, and changes nothing.
 
-   The second closing answers an administrator who opens the access again while
-   the member leaves. An opening reads the holder, then iterion, then writes at
-   the revision it read: whoever still saw the member there finds a conflict, or
-   is closed after. A member who returns stays closed until an administrator
-   opens the access. A team or an organization that is active again is opened by
-   that act, and one that never had an access gets none from it. A periodic
-   reconciliation closes what any path left open, and opens nothing.
+   Settling answers an administrator who opens the access again while the member
+   leaves. An opening reads the holder, then iterion, then writes at the revision
+   it read: whoever still saw the member there finds a conflict, or is closed
+   after. A member who returns stays closed until an administrator opens the
+   access. A team, an organization or an account that is active again is opened by
+   that act, and a holder that never had an access gets none from it.
+
+   Two ends of one access at the same time have a stop each, so the first to settle
+   does not open what the other is closing. A process that dies between the steps
+   leaves its stop: the access is closed, whatever iterion holds. A periodic reconciliation, on one replica,
+   settles every holder. It closes what any path left open, lifts only what
+   iterion's own state had put, and removes the holders of a team or an
+   organization that is no more.
+
+   Three ends do not wait for the gateway: the erasure of an account, which is a
+   legal duty, taking back a grant that was just made, and the rest of a removal
+   that has begun. They close what they can at once, go on, and the reconciliation
+   does the rest. An organization that is purged leaves the gateway first, while
+   its teams can still be named.
+
+   iterion remembers in its own database that a gateway was connected. From then
+   on, a server that does not know the gateway's address, or cannot reach it,
+   refuses these removals instead of leaving keys behind. Before, nothing changes
+   in iterion.
 
 3. **One document per holder carries limits and amounts together.** The holders
    are `global`, an organization, a team, a member within a team, and a key. A
@@ -179,11 +199,17 @@ commercial edition holding back what is needed, and it stays simple to use.
    key ring. Its MongoDB user reads configuration and keys, and writes only
    holders, call records and suspensions: it can take a target out of service,
    and only the administration puts it back. The index that keeps two keys from
-   sharing a secret is created by the administration too. The gateway writes a
+   sharing a secret is created by the administration too, which has a user of its
+   own ([`scripts/llm-gateway-roles.js`](../../scripts/llm-gateway-roles.js)
+   holds the rights of both). The gateway writes a
    suspension of no target when it starts, and does not start if it may not: a
    missing right would otherwise show on the day a target overruns. It cannot read any other iterion data. A
    compromised gateway holds the provider key, so no internal quota stops it:
    the second line is a budget set at the provider, on a dedicated project.
+
+   The database remembers the time zone its days are cut in. A process
+   configured with another one does not start: it would open a second window
+   beside the one that holds what was spent.
 
 10. **Accounting is in euros before tax**, in integer micro-euros, at the price
     of the target actually called. Every amount, held or settled, is rounded up.
@@ -320,8 +346,11 @@ whole platform.
 | Administration | An organization's admins, or its `gateway_admin`, set the limits of its teams, members and keys, and pause them. The platform sets the organization's own budget and allowed models |
 | Providers, prices, public models | The platform, which chooses the organizations each provider serves |
 
-A team that moves to another organization counts there from its next call. What
-it spent before stays with the organization it left.
+A key keeps the organization its team had when it was issued. Nothing in iterion
+moves a team to another one, but the migration that created the organizations,
+which refuses to run once a gateway was connected. Were a team moved all the same,
+the reconciliation turns its keys off, and new ones count where it is; what it
+spent before stays with the organization it left.
 
 Set aside:
 
@@ -374,7 +403,8 @@ Each guarantee ships with its witness, seen red on the defect it guards.
 | No call leaves without a hold | A counting fake provider, with the ledger down |
 | The bound holds | The certification of decision 4, run against each target |
 | Windows are right | Midnight, month end, both clock changes, a skewed pod clock, a primary whose clock is more than a week ahead, then behind |
-| A revoked, expired or orphaned key is refused | Revocation during a burst; member removal with a crash between the two writes |
+| A revoked, expired or orphaned key is refused | Revocation during a burst; every interleaving of a departure, with a death after each of its steps, and an opening; the same departure in a transaction of iterion, given up then made, on a real MongoDB |
+| No end of an access forgets the gateway | A list of every write of iterion's identity store: each is heard by the gateway, or says why not |
 | A team or an organization never reads, uses or changes what belongs to another | Isolation suite over every administration route |
 | An organization's admin or `gateway_admin` reaches no other organization, never raises the budget of their own and never grants the role | The same suite, with each role on every route |
 | An overload is not taken for a lost database | Writes that wait for their turn; more callers than the database serves, with 1 to 8 replicas |

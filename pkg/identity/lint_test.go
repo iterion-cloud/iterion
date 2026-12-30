@@ -19,7 +19,11 @@ import (
 // otherwise read, since it cannot honour a .gitignore. No tracked Go file
 // lives under a dot-directory, so nothing project-owned escapes the lint.
 func lintProductionCallers(root, method string, allowed map[string]string) ([]string, error) {
-	needle := "." + method + "("
+	return lintProductionText(root, "."+method+"(", allowed)
+}
+
+// lintProductionText returns the non-test .go files that contain needle.
+func lintProductionText(root, needle string, allowed map[string]string) ([]string, error) {
 	prefix := filepath.ToSlash(root) + "/"
 	var hits []string
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {

@@ -510,7 +510,7 @@ func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
 	// The retired forge tombstones go before the first revoke: a failed
 	// purge answers with the team and its grants untouched, and the retry
 	// finds what is left.
-	if !s.memberWrite(w, r, auth.GrantChange{Kind: "delete_team", OrgID: t.OrgID, TeamID: teamID, OrgOnly: true}, func(tx context.Context) error {
+	remove := func(tx context.Context) error {
 		if err := s.purgeRetiredHookTombstones(tx, teamID, tombstones); err != nil {
 			return fmt.Errorf("purge retired integration tombstones: %w", err)
 		}
@@ -544,6 +544,9 @@ func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
 			return s.authSvc.PurgeTeamPolicy(tx, teamID)
 		}
 		return nil
+	}
+	if !s.memberWrite(w, r, auth.GrantChange{Kind: "delete_team", OrgID: t.OrgID, TeamID: teamID, OrgOnly: true}, func(tx context.Context) error {
+		return s.authSvc.EndTeam(tx, teamID, remove)
 	}) {
 		return
 	}
@@ -827,7 +830,7 @@ func (s *Server) confirmOrgMembershipForGrant(w http.ResponseWriter, r *http.Req
 		reasonCode = "grant_unwound_org_member_removed"
 		next = "add them to the organization again before placing them in the team"
 	}
-	rctx, rcancel := context.WithTimeout(context.WithoutCancel(r.Context()), grantCompensationTimeout)
+	rctx, rcancel := context.WithTimeout(auth.WithoutGateway(context.WithoutCancel(r.Context())), grantCompensationTimeout)
 	defer rcancel()
 	derr := s.authStore().DeleteMembership(rctx, memberID, teamID)
 	// The subject is resolved AFTER the repair, on a budget of its own: the

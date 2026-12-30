@@ -497,6 +497,11 @@ func (s *Server) ListenAndServe() error {
 	if s.agoraRetentionStarts() {
 		s.goUntilShutdown("server.agoraRetention", s.runElectedAgoraRetention)
 	}
+	// LLM gateway: its accesses say what iterion says of their holders, on the
+	// ONE replica holding its lease (ADR-196).
+	if s.llmGatewayStarts() {
+		s.goUntilShutdown("server.llmGateway", s.runElectedLLMGateway)
+	}
 	// Cloud board dispatcher: claim + run eligible cards across all tenants.
 	// Multi-replica-safe via the per-card Claim CAS (no leader election).
 	if s.cfg.CloudBoardCoordinator != nil {

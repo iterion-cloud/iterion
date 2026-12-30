@@ -549,6 +549,11 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	trustBindings := deploymentTrustBindings(cfg, logger)
 	authStack.authSvc.SetTrustAudit(server.TrustAuditWriter(stores.audit, logger.Warn))
 	authStack.authSvc.SetDeploymentBindings(trustBindings)
+	llmGateway, stopLLMGateway, err := startLLMGateway(rootCtx, cfg.LLMGateway, st.DB(), authStack, logger)
+	if err != nil {
+		return err
+	}
+	defer stopLLMGateway()
 	// Password hashes are written sealed once the password-hash-sealing
 	// migration is applied: armed now when the ledger already says so,
 	// else by a poll of the ledger (startPasswordSealingArming). Before the
@@ -886,6 +891,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 				Logger:     logger,
 				Runs:       st,
 				RunBatch:   runBatch,
+				Gateway:    llmGateway.PurgeOrg,
 				ForceSweep: forceSweep,
 			},
 			HourUTC: 2,
@@ -957,6 +963,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		TriggerStore:          trigger.NewMongoSubscriptionStore(st.DB()),
 		ScheduledBots:         cloudsched.NewMongoStore(st.DB()),
 		OrgPurgeSweeper:       orgPurgeSweeper,
+		LLMGateway:            llmGateway,
 		IRCopyQueueWindow:     natsConfig(cfg, logger).QueueWindow(),
 		Alerts:                alertSettings,
 		LaunchPublisher:       pub,

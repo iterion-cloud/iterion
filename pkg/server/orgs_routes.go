@@ -448,7 +448,10 @@ func (s *Server) handleRemoveOrgMember(w http.ResponseWriter, r *http.Request) {
 	// both. Both passes and both deletes are idempotent, and the cascade
 	// acts on the id the path names whether or not an account answers to
 	// it, so re-issuing the removal finishes whichever one stopped.
-	if err := s.revokeOrgTeamAccess(r.Context(), r, orgID, memberID); err != nil {
+	if err := s.revokeOrgTeamAccess(r.Context(), r, orgID, memberID); errors.Is(err, auth.ErrGatewayAccess) {
+		s.authError(w, r, err)
+		return
+	} else if err != nil {
 		// Said where it survives the caller, as the detached tail's two
 		// failures are: this exit and the next run on the REQUEST's context,
 		// so a client that went away is the ordinary way they are reached —
@@ -502,8 +505,9 @@ func (s *Server) handleRemoveOrgMember(w http.ResponseWriter, r *http.Request) {
 	//
 	// It runs on a context detached from the request: the member row is
 	// already gone, so a client that goes away here would otherwise leave
-	// exactly the access this pass exists to revoke.
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), grantCompensationTimeout)
+	// exactly the access this pass exists to revoke. The LLM gateway does not
+	// hold it up either, for the same reason.
+	cctx, cancel := context.WithTimeout(auth.WithoutGateway(context.WithoutCancel(r.Context())), grantCompensationTimeout)
 	defer cancel()
 	sweepErr := s.revokeOrgTeamAccess(cctx, r, orgID, memberID)
 	if sweepErr != nil && s.logger != nil {
@@ -701,7 +705,16 @@ func andThen(clause string) string {
 //
 // The store work runs on ctx, which the caller chooses: a sweep that must
 // outlive the request passes one detached from it. r names the audit actor.
+//
+// Nothing is revoked before the LLM gateway closed every access of the member in
+// the org: an auth.ErrGatewayAccess left everything as it was.
 func (s *Server) revokeOrgTeamAccess(ctx context.Context, r *http.Request, orgID, userID string) error {
+	return s.authSvc.EndOrgMember(ctx, orgID, userID, func(ctx context.Context) error {
+		return s.revokeOrgTeamGrants(ctx, r, orgID, userID)
+	})
+}
+
+func (s *Server) revokeOrgTeamGrants(ctx context.Context, r *http.Request, orgID, userID string) error {
 	if err := s.revokeOrgTeamInvitations(ctx, r, orgID, userID); err != nil {
 		return err
 	}

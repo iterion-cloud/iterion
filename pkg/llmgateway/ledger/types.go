@@ -83,18 +83,31 @@ const (
 	StopUnset Stop = "unset"
 )
 
-// Stops are all but StopUnset, which only the store puts.
+// Stops are those with a name of their own, but StopUnset, which only the store
+// puts.
 var Stops = []Stop{StopPaused, StopRemoved, StopAccount, StopInactive}
+
+const ending = "ending-"
+
+// Ending closes what iterion is about to end, until somebody read there how it
+// went. Each end has an id of lower-case letters and digits that no other has:
+// two at the same time do not lift each other's stop.
+func Ending(end string) Stop { return Stop(ending + end) }
+
+// IsEnding reports whether s is the Ending of an end.
+func (s Stop) IsEnding() bool { return strings.HasPrefix(string(s), ending) }
 
 // closes reports whether s ends an access instead of suspending a budget. It
 // must outlast an election, since nobody watches for its loss.
 func (s Stop) closes() bool { return s != StopPaused && s != StopUnset }
 
 func (s Stop) validate() error {
-	if !slices.Contains(Stops, s) {
-		return fmt.Errorf("ledger: unknown stop %q", s)
+	// An end's id names a field of the document.
+	end, is := strings.CutPrefix(string(s), ending)
+	if is && end != "" && strings.Trim(end, "abcdefghijklmnopqrstuvwxyz0123456789") == "" || slices.Contains(Stops, s) {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("ledger: unknown stop %q", s)
 }
 
 // existing refuses the revision of a holder that does not exist, where only an

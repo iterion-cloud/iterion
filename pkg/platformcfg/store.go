@@ -11,6 +11,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
+	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
 
 	"github.com/iterion-cloud/iterion/pkg/budgetfloor"
 )
@@ -44,6 +46,8 @@ const (
 	// the credential walk both consult, so they belong beside the type
 	// rather than in a settings package. Only the storage is generic here.
 	FamilyBudgetFloor = "budget_floor"
+	// FamilyLLMGateway records that an LLM gateway was connected.
+	FamilyLLMGateway = "llm_gateway"
 )
 
 // MongoStore is the cloud Store for one family: the single document every
@@ -92,6 +96,14 @@ func NewMongoBudgetFloor(db *mongo.Database) *MongoStore[budgetfloor.Policy] {
 	return &MongoStore[budgetfloor.Policy]{col: db.Collection(colPlatformSettings), docID: FamilyBudgetFloor}
 }
 
+// NewMongoLLMGateway binds the LLM gateway's mark to a database, whatever the
+// client's own concerns: a mark that an election took back would leave keys that
+// iterion does not know of.
+func NewMongoLLMGateway(db *mongo.Database) *MongoStore[LLMGateway] {
+	return &MongoStore[LLMGateway]{docID: FamilyLLMGateway, col: db.Collection(colPlatformSettings,
+		options.Collection().SetWriteConcern(writeconcern.Majority()).SetReadPreference(readpref.Primary()))}
+}
+
 func (s *MongoStore[T]) Get(ctx context.Context) (*T, error) {
 	var out T
 	if err := s.col.FindOne(ctx, bson.M{"_id": s.docID}).Decode(&out); err != nil {
@@ -136,6 +148,8 @@ func updatedAtOf[T any](rec *T) time.Time {
 	case *BotVars:
 		return v.UpdatedAt
 	case *RunnerPools:
+		return v.UpdatedAt
+	case *LLMGateway:
 		return v.UpdatedAt
 	case *RoutingPolicyRecord:
 		return v.UpdatedAt
@@ -342,6 +356,8 @@ func stampUpdatedAt[T any](rec *T) {
 	case *BotVars:
 		v.UpdatedAt = time.Now().UTC()
 	case *RunnerPools:
+		v.UpdatedAt = time.Now().UTC()
+	case *LLMGateway:
 		v.UpdatedAt = time.Now().UTC()
 	case *RoutingPolicyRecord:
 		v.UpdatedAt = time.Now().UTC()

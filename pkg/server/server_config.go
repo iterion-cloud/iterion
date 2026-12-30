@@ -35,6 +35,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/knowledge"
 	"github.com/iterion-cloud/iterion/pkg/lease"
 	"github.com/iterion-cloud/iterion/pkg/legal"
+	gatewayadmin "github.com/iterion-cloud/iterion/pkg/llmgateway/admin"
 	"github.com/iterion-cloud/iterion/pkg/marketplace"
 	"github.com/iterion-cloud/iterion/pkg/modelprefs"
 	"github.com/iterion-cloud/iterion/pkg/orgusage"
@@ -707,6 +708,9 @@ type Config struct {
 	// hard-purges orgs whose soft-delete grace has elapsed, on the one replica
 	// holding its lease (runElectedOrgPurge). nil disables it.
 	OrgPurgeSweeper *orgsweep.Sweeper
+	// LLMGateway, in cloud mode, administers the LLM gateway if there is one
+	// (ADR-196).
+	LLMGateway *gatewayadmin.Link
 
 	// IRCopyQueueWindow is how long a queue message can still be delivered
 	// after it starts a life: the run stream's MaxAge plus the DLQ's MaxAge,

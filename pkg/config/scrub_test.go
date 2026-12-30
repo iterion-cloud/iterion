@@ -7,8 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/iterion-cloud/iterion/pkg/envspec"
 )
 
 const scrubHelperEnv = "ITERION_SCRUB_TEST_HELPER"
@@ -105,5 +108,25 @@ func TestPlatformSecretEnvCarriesTheNamesProdSets(t *testing.T) {
 		if !have[name] {
 			t.Errorf("%s is not scrubbed: it carries %s", name, what)
 		}
+	}
+}
+
+// The LLM gateway's credentials reach no child, whichever process holds them.
+func TestTheGatewaysCredentialsAreScrubbed(t *testing.T) {
+	seen := 0
+	for _, v := range envspec.All() {
+		if !strings.HasPrefix(v.Name, "ITERION_LLM_GATEWAY_") {
+			continue
+		}
+		holds := strings.HasSuffix(v.Name, "_URI") || strings.Contains(v.Name, "_SECRETS_KEY")
+		if holds {
+			seen++
+		}
+		if holds != slices.Contains(PlatformSecretEnv, v.Name) {
+			t.Errorf("%s: scrubbed %v, holds a credential %v", v.Name, !holds, holds)
+		}
+	}
+	if seen < 5 {
+		t.Errorf("%d credentials of the gateway in the registry", seen)
 	}
 }

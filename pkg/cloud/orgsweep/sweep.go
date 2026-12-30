@@ -215,14 +215,14 @@ var notPurged = map[string]string{
 	"schema_migration_aborts":       "the platform-wide record of each aborted data-migration step, one row per abort (pkg/migrate), carries no tenant",
 	"secrets_key_checks":            "the live servers' key-ring check values, one row per server process, TTL-reaped; carries no tenant (pkg/secrets/keyagreement)",
 	"secrets_key_pins":              "the key id pins, one row per secrets key id, never deleted; carries no tenant (pkg/secrets/keyagreement)",
-	// The LLM gateway's own database, which this sweep has no handle on and no
-	// service fills yet (ADR-196). Its administration removes an org's budgets
-	// and disables its keys when the org goes; the calls' records leave by
-	// themselves.
+	// The LLM gateway's own database (ADR-196), which this sweep has no handle
+	// on: Purger.Gateway removes the org's budgets and keys; the calls' records
+	// leave by themselves.
 	"gateway_attempts":    "the LLM gateway's call records, in its own database: no content, removed by its sweep 90 days after the call",
-	"gateway_holders":     "the LLM gateway's budgets, in its own database: removing an org's belongs to the gateway's administration (ADR-196, S3)",
+	"gateway_holders":     "the LLM gateway's budgets, in its own database: Purger.Gateway removes the org's, its teams', their members' and their keys'",
 	"gateway_probe":       "the LLM gateway's write probe, one document, in its own database; carries no tenant",
-	"gateway_keys":        "the LLM gateway's keys, in its own database: a removed org's are disabled by the gateway's administration before the org goes (ADR-196, S3)",
+	"gateway_keys":        "the LLM gateway's keys, in its own database: Purger.Gateway removes the org's",
+	"gateway_settings":    "the LLM gateway's time zone, one document, in its own database; carries no tenant",
 	"gateway_models":      "the LLM gateway's public models, in its own database: the platform's, no tenant's",
 	"gateway_providers":   "the LLM gateway's provider accounts, in its own database: the platform's; one may name the orgs it serves, which the gateway's administration edits",
 	"gateway_suspensions": "the LLM gateway's targets taken out of service, in its own database; carries no tenant",
@@ -326,6 +326,10 @@ type Purger struct {
 	// escape hatch for an org a run withholds for good. Set from
 	// ForceSweepEnv by the server.
 	ForceSweep map[string]bool
+	// Gateway removes the keys and the budgets of the org and of its teams from
+	// the LLM gateway (ADR-196), before the identities that name them. Nil when
+	// the deployment has none.
+	Gateway func(ctx context.Context, orgID string, teams []string) error
 }
 
 // RunBatchFromEnv reads RunBatchEnv: unset or empty is 0 (no bound); a value
@@ -563,6 +567,15 @@ func (p *Purger) PurgeOrg(ctx context.Context, orgID string) (int64, error) {
 	}
 	if err := ctx.Err(); err != nil {
 		return deleted, err
+	}
+	if p.Gateway != nil {
+		ids := make([]string, 0, len(teams))
+		for _, t := range teams {
+			ids = append(ids, t.ID)
+		}
+		if err := p.Gateway(ctx, orgID, ids); err != nil {
+			return deleted, fmt.Errorf("orgsweep: purge org %s from the LLM gateway: %w", orgID, err)
+		}
 	}
 	// Identity records last — this removes the teams + the org row itself.
 	if err := p.Cascade(ctx, orgID); err != nil {

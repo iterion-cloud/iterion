@@ -111,6 +111,7 @@ func runSuite(t *testing.T, open func(*testing.T) rig) {
 		{"settings apply to the next call", testSettingsDuringABurst},
 		{"what a caller does to a holder it read changes nothing", testOwnHolder},
 		{"any stop refuses, and each is lifted alone", testStops},
+		{"a stop decided on what was read finds a conflict", testStopAt},
 		{"a holder a stop created stays closed until somebody opens it", testStopCreates},
 		{"an edit of what changed since is a conflict", testConflicts},
 		{"concurrent edits all count or conflict", testConcurrentEdits},
