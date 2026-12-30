@@ -37,8 +37,7 @@ type PolicySpec struct {
 	RequirePQTransport     *bool                     `json:"require_pq_transport,omitempty" bson:"require_pq_transport,omitempty"`
 	Categories             map[Category]CategoryRule `json:"categories,omitempty" bson:"categories,omitempty"`
 	// ProviderClasses reopens refused signature classes per provider, at
-	// the platform level only (ProviderReopen); an edit naming one is
-	// refused until the reopen write path ships.
+	// the platform level only (ProviderReopen).
 	ProviderClasses []ProviderReopen `json:"provider_classes,omitempty" bson:"provider_classes,omitempty"`
 }
 type RoleRule struct {

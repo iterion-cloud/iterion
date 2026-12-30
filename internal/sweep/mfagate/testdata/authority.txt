@@ -64,6 +64,7 @@ action pkg/auth.Service.authorizeAction pkg/auth.evaluateAction 1
 action pkg/auth.Service.authorizePolicyWrite construct-pkg/auth/mfa.Action 1
 action pkg/auth.Service.authorizePolicyWrite pkg/auth.Service.authorizeAction 1
 action pkg/auth.Service.bindAction pkg/auth.Service.selectAuthority 1
+action pkg/auth.Service.changePolicy pkg/auth.Service.authorizePolicyWrite 1
 action pkg/auth.Service.checkDispatch pkg/auth.Service.CheckStarter 1
 action pkg/auth.Service.checkStarter pkg/auth.Service.readStarter 1
 action pkg/auth.Service.commitAnswer pkg/auth.Service.commitStep 1
@@ -1994,6 +1995,7 @@ policy pkg/auth.Service.loadPolicy pkg/auth/mfa.PolicyStore.PolicySnapshot 1
 policy pkg/auth.Service.loadPolicy pkg/auth/mfa.PolicyStore.ReadTimeline 1
 policy pkg/auth.Service.policyAct pkg/auth/mfa.PolicyStore.FencePolicy 1
 policy pkg/auth.Service.policyView pkg/auth/mfa.PolicyStore.PolicySnapshot 1
+policy pkg/auth.Service.reopenBinds pkg/auth/mfa.PolicyStore.PolicySnapshot 1
 policy pkg/auth.Service.savePolicyState pkg/auth/mfa.PolicyStore.FencePolicy 1
 policy pkg/auth.Service.savePolicyState pkg/auth/mfa.PolicyStore.SaveTimeline 1
 policy pkg/auth.Service.writeBootstrap pkg/auth/mfa.PolicyStore.FencePolicy 1
