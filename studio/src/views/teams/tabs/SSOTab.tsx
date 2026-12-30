@@ -35,6 +35,8 @@ export default function SSOTab({ teamID, canManage }: { teamID: string; canManag
   const reload = () => {
     setActionErr(null);
     void queryClient.invalidateQueries({ queryKey: ["org-sso-providers", teamID] });
+    // An edit of a provider moves its trust with it.
+    void queryClient.invalidateQueries({ queryKey: ["provider-trust"] });
   };
 
   const oidc = providers.filter((p) => p.kind === "oidc");

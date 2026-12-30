@@ -21,6 +21,7 @@ import { useConfirm } from "@/hooks/useConfirm";
 import { currentHeldIdentity } from "@/api/signOutMachine";
 import { studioRoute } from "@/lib/scope";
 import { needsSeparateSignIn, openSignInTab } from "@/auth/freshProof";
+import { linkProofRefusal } from "@/lib/linkProofText";
 import { FactorDelivery, type FactorChange } from "./factorDeliveryContext";
 
 type Notice = { tone: "success" | "warning" | "danger"; text: string };
@@ -32,6 +33,8 @@ function expired(enrollment: Enrollment): boolean {
 
 function describeFailure(error: unknown): string {
   const code = error instanceof ApiError ? error.errorCode : errorCodeOf(error);
+  const owed = linkProofRefusal(code);
+  if (owed) return owed;
   switch (code) {
     case "mfa_policy_not_met": return "This method or connection cannot meet your policy. Check the enrollment requirements or contact an administrator.";
     case "mfa_state_unknown": return "MFA status is unavailable. Try again when the server can check your sign-in requirements.";

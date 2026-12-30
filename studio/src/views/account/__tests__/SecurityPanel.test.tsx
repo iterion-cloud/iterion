@@ -385,12 +385,15 @@ it("drops a pending batch when navigation precedes identity confirmation", async
   expect(hasCodes()).toBe(false);
 });
 
-it("consumes the outer restricted callback before mounting a workspace router", () => {
+it.each([
+  ["failed", "Could not restore this sign-in identity."],
+  ["admin_reset_required", /Only a sign-in provider protects this account/],
+])("consumes the outer restricted callback (%s) before mounting a workspace router", (code, text) => {
   auth.mfaRestricted = true;
-  history.replaceState(null, "", "/studio/account?sso_link_error=failed");
+  history.replaceState(null, "", "/studio/account?sso_link_error=" + code);
   try {
     render(<QueryClientProvider client={new QueryClient()}><SecurityPage restricted /></QueryClientProvider>);
-    expect(!!screen.queryByText("Could not restore this sign-in identity.")).toBe(true);
+    expect(!!screen.queryByText(text)).toBe(true);
     expect(location.search).toBe("");
   } finally {
     history.replaceState(null, "", "/");

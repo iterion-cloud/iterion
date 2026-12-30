@@ -11,10 +11,14 @@ import {
 } from "@/api/actNotices";
 import MFAProofForm from "./MFAProofForm";
 import { useAuth } from "@/auth/AuthContext";
+import type { LinkProofNeed } from "@/api/linkProofNeed";
+import { openLinkProof } from "@/api/linkProofs";
 import { needsSeparateSignIn, openSignInTab } from "@/auth/freshProof";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
-import { scopePrefix, studioBase } from "@/lib/scope";
+import { linkProofFailure } from "@/lib/linkProofText";
+import { consumeQueryParams } from "@/lib/queryFlash";
+import { isScopedPane, scopePrefix, studioBase } from "@/lib/scope";
 
 const LOST = "iterion.auth.interruptedWrite:" + studioBase();
 
@@ -36,6 +40,56 @@ function checkInterrupted() {
       detail: "Leaving the page discarded the exact request. It cannot be retried safely. Check its status with the operator.",
     });
   } catch { /* No persistent storage. */ }
+}
+
+// A provider sends the browser back here once it was asked to confirm the
+// person. The act that asked for it was never run. sso_provider belongs to the
+// sign-in page's own banner when no proof is reported.
+function reportLinkProof() {
+  const params = new URLSearchParams(window.location.search);
+  if (!params.has("link_proof") && !params.has("link_proof_error")) return;
+  const flash = consumeQueryParams(["link_proof", "link_proof_error", "sso_provider"]);
+  if (flash.link_proof_error) {
+    showNotice({ kind: "warning", title: "Sign-in not confirmed",
+      detail: linkProofFailure(flash.link_proof_error, flash.sso_provider || "The provider") });
+  } else if (flash.link_proof === "done") {
+    showNotice({ kind: "warning", title: "Sign-in confirmed",
+      detail: "Now repeat the action you started. It has not been done yet." });
+  }
+}
+
+// The one way to give each missing proof: sign in at the provider from here,
+// open the session through it, or neither.
+function LinkProofs({ missing }: { missing: LinkProofNeed[] }) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const start = async (need: LinkProofNeed) => {
+    setBusy(true);
+    setFailed(false);
+    try {
+      await openLinkProof(need, returnPath());
+    } catch {
+      setFailed(true);
+      setBusy(false);
+    }
+  };
+  return (
+    <ul className="mb-3 space-y-2 text-sm">
+      {missing.map((need) => (
+        <li key={need.link_id}>
+          {need.by === "ask" && !isScopedPane()
+            ? <Button variant="primary" disabled={busy} onClick={() => void start(need)}>Sign in with {need.provider}</Button>
+            : need.by === "ask"
+              ? <p>Open Studio in a browser to sign in with {need.provider}.</p>
+              : need.by === "sign_in"
+                ? <p>{need.provider} does not say when you signed in. Sign out, sign in through {need.provider}, then repeat this action.</p>
+                : <p>{need.provider} cannot confirm this now. If your organization turned it off, ask its administrator to turn it
+                  back on. Otherwise, ask an administrator to reset your account.</p>}
+        </li>
+      ))}
+      {failed && <li role="alert">Could not reach the provider. Try again.</li>}
+    </ul>
+  );
 }
 
 function returnPath() {
@@ -87,6 +141,7 @@ export default function ActNotices() {
   }, [path, search]);
   useEffect(() => {
     checkInterrupted();
+    reportLinkProof();
     window.addEventListener("pagehide", pageLeft);
     window.addEventListener("pageshow", checkInterrupted);
     return () => {
@@ -132,6 +187,7 @@ export default function ActNotices() {
     >
       {notice.kind === "proof" && <MFAProofForm key={notice.actID} factors={notice.factors} onCancel={close}
         onAnswer={(choice, code) => answerProof(notice, choice, code, adoptStepUp)} />}
+      {notice.kind === "link-proof" && <LinkProofs missing={notice.missing} />}
       {notice.kind === "retry" && notice.reauthenticate && (
         <p className="mb-3 text-sm">
           If your previous session ended,{" "}

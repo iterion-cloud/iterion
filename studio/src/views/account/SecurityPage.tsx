@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/Button";
 import { InlineBanner } from "@/components/ui/InlineBanner";
 import { Input } from "@/components/ui/Input";
 import { useConfirm } from "@/hooks/useConfirm";
+import { linkProofRefusal } from "@/lib/linkProofText";
 import { consumeQueryParams } from "@/lib/queryFlash";
 import { isScopedPane, STUDIO_BASE, studioRoute } from "@/lib/scope";
 import { LegalLinks } from "@/views/Legal/LegalLinks";
@@ -21,11 +22,12 @@ import RecognisedDevices from "./RecognisedDevices";
 export default function SecurityPage({ restricted = false }: { restricted?: boolean }) {
   const { user, signOut, mfaRestricted, sessionLineage } = useAuth();
   const [path, navigate] = useLocation();
-  const [callback] = useState<"success" | "danger" | undefined>(() => {
+  const [callback] = useState<{ tone: "success" | "danger"; text: string } | undefined>(() => {
     if (path !== "/account" && path !== STUDIO_BASE + "/account") return;
     const params = new URLSearchParams(window.location.search);
-    if (params.get("sso_linked")) return "success";
-    if (params.get("sso_link_error")) return "danger";
+    if (params.get("sso_linked")) return { tone: "success", text: "Sign-in identity restored." };
+    const error = params.get("sso_link_error");
+    if (error) return { tone: "danger", text: linkProofRefusal(error) ?? "Could not restore this sign-in identity." };
   });
   useEffect(() => {
     if (callback) consumeQueryParams(["sso_linked", "sso_link_error"]);
@@ -52,9 +54,7 @@ export default function SecurityPage({ restricted = false }: { restricted?: bool
           </InlineBanner>
         )}
         {callback && (
-          <InlineBanner layout="inline" tone={callback}>
-            {callback === "success" ? "Sign-in identity restored." : "Could not restore this sign-in identity."}
-          </InlineBanner>
+          <InlineBanner layout="inline" tone={callback.tone}>{callback.text}</InlineBanner>
         )}
         <SecurityPanel restricted={limited} />
         {limited && (

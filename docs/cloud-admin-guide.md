@@ -474,7 +474,7 @@ provider, so an account it alone protects needs a fresh sign-in there before its
 password can enroll a first factor or change a link.
 
 An organization's administrator sets it on the organization's own provider,
-under **SSO** in the team's settings. A super-admin sets it on the providers this
+under **Organization → SSO → Second factor**. A super-admin sets it on the providers this
 deployment is configured with, under **Admin → Identity providers**. Google,
 GitHub and GitHub team gates are refused: their users add an authenticator here.
 
