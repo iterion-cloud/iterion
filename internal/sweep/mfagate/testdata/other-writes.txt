@@ -431,14 +431,18 @@ writer pkg/server.Server.handleExchangeAgoraCode via net/http.Request.Context pk
 
 # Provider trust records (ADR-191 §6): created off with the provider in the
 # act transaction, ensured off by a link's own transaction and by the
-# backfill's staged plan; a trust change fences its key and is appended by
+# backfill's staged plan; written by a trust PUT over the record its act's
+# fence admitted; a trust change fences its key and is appended by
 # the trust store's one writer. The idp-trust step's apply inserts the
 # missing records off under an acknowledged claim (unregistered until the
 # slice's last commit).
 writer pkg/auth.Service.CreateOrgProvider via tx pkg/auth/mfa.TrustStore.EnsureOff 1
 writer pkg/auth.Service.CreateOrgProvider via tx pkg/auth/orgsso.Store.Create 1
 writer pkg/auth.Service.EnsureTrustRecord via tx pkg/auth/mfa.TrustStore.EnsureOff 1
+writer pkg/auth.Service.PutProviderTrust via tx pkg/auth/mfa.TrustStore.EnsureOff 1
+writer pkg/auth.Service.PutProviderTrust via tx pkg/auth/mfa.TrustStore.Put 1
 writer pkg/auth.Service.observeRecord via tx pkg/auth/mfa.TrustStore.MaterializeBinding 1
+writer pkg/auth.Service.rebindTrust via tx pkg/auth/mfa.TrustStore.Put 1
 writer pkg/auth.accountPlan.resolvePrimaries via tx pkg/auth/mfa.TrustStore.EnsureOff 1
 writer pkg/auth/mfa.MemoryStore.CommitTrustChange via ctx pkg/auth/mfa.MemoryStore.FencePolicy 1
 writer pkg/auth/mfa.MongoStore.CommitTrustChange via ctx pkg/auth/mfa.MongoStore.FencePolicy 1

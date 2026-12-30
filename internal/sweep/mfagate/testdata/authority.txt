@@ -3156,6 +3156,7 @@ sink pkg/auth.Service.createTeamIn pkg/identity.Store.DeleteTeam 1
 sink pkg/auth.Service.createTeamIn pkg/identity.Store.UpsertMembership 1
 sink pkg/auth.Service.dispatch pkg/auth.Write.Context 2
 sink pkg/auth.Service.ensureTrustCurrent pkg/internal/credentialtx.InTransaction 1
+sink pkg/auth.Service.fenceActTrust pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth.Service.finishOAuthReservation pkg/secrets.OAuthStore.GetByID 1
 sink pkg/auth.Service.grantMembership pkg/identity.Store.UpsertMembership 2
 sink pkg/auth.Service.grantMembership pkg/internal/credentialtx.InTransaction 1
@@ -3879,6 +3880,7 @@ transaction pkg/auth.Service.adminAct pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Service.armAdmin pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Service.challenge pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.Service.challenge pkg/internal/credentialtx.Runner.Run 1
+transaction pkg/auth.Service.fenceActTrust pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.Service.recordCallbackEvidence pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.Service.recordCallbackEvidence pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.Service.sendMailedCode pkg/internal/credentialtx.Runner.Run 1

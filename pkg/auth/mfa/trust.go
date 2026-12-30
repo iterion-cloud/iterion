@@ -429,6 +429,12 @@ func normalize(prev ProviderTrust, live Live, now time.Time) (ProviderTrust, Bin
 	return applyOutcome(prev, live, out, now), out
 }
 
+// Normalize is the binding decision a trust write applies before its own
+// change, and the record it leaves.
+func Normalize(prev ProviderTrust, live Live, now time.Time) (ProviderTrust, BindingOutcome) {
+	return normalize(prev, live, now)
+}
+
 // observe is decideObserve applied: the observers' binding decision.
 func observe(prev ProviderTrust, live Live, reopened bool, now time.Time) (ProviderTrust, BindingOutcome) {
 	out := decideObserve(prev, live, reopened)
