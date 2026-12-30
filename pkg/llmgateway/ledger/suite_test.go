@@ -589,6 +589,13 @@ func testLateSettlement(t *testing.T, s rig) {
 	if r.Amount != 60 || !r.Estimated || r.Reported == nil || *r.Reported != 25 {
 		t.Errorf("record = %+v, want 60 estimated with 25 reported beside", r)
 	}
+	// With no record left, nothing is kept, and trying again would not help.
+	if err := s.Remove(t.Context(), a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Settle(t.Context(), a, Outcome{Amount: 25}); err == nil || errors.Is(err, ErrClosed) || errors.Is(err, ErrUnavailable) {
+		t.Errorf("a settlement without a record = %v", err)
+	}
 }
 
 func testSweep(t *testing.T, s rig) {

@@ -309,8 +309,12 @@ func (l *Ledger) Settle(ctx context.Context, a Attempt, o Outcome) error {
 	if ok {
 		return nil
 	}
-	if err := l.store.Report(ctx, a.ID, o.Amount); err != nil {
+	kept, err := l.store.Report(ctx, a.ID, o.Amount)
+	switch {
+	case err != nil:
 		return unavailable("keep an amount learned too late", err)
+	case !kept:
+		return errors.New("ledger: the attempt was closed before its settlement, and its record is gone")
 	}
 	return ErrClosed
 }

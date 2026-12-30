@@ -271,8 +271,9 @@ func (m *Mongo) bound(ctx context.Context) (context.Context, context.CancelFunc)
 // turn. A cost that is not written is counted later at the most it could be.
 const patience = 10
 
-// slot waits for the turn of one operation, whose own time starts after it.
-func (m *Mongo) slot(wait time.Duration) (release func(), err error) {
+// slot waits for the turn of one operation, whose own time starts after it. A
+// caller that must not be abandoned gives a context that does not end.
+func (m *Mongo) slot(ctx context.Context, wait time.Duration) (release func(), err error) {
 	t := time.NewTimer(wait)
 	defer t.Stop()
 	select {
@@ -280,13 +281,15 @@ func (m *Mongo) slot(wait time.Duration) (release func(), err error) {
 		return func() { <-m.slots }, nil
 	case <-t.C:
 		return nil, ErrBusy
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 
 // admit runs a write that lets a call through: it needs the acknowledgement of
 // the current mode.
 func (m *Mongo) admit(ctx context.Context, c collection, write func(context.Context, *mongo.Collection) error) error {
-	release, err := m.slot(m.opt.AckWithin)
+	release, err := m.slot(context.WithoutCancel(ctx), m.opt.AckWithin)
 	if err != nil {
 		return err
 	}
@@ -305,7 +308,7 @@ func (m *Mongo) admit(ctx context.Context, c collection, write func(context.Cont
 // primary alone acknowledges it: if it is lost, the hold it replaced is back,
 // and counts more.
 func (m *Mongo) count(ctx context.Context, c collection, write func(context.Context, *mongo.Collection) error) error {
-	release, err := m.slot(patience * m.opt.AckWithin)
+	release, err := m.slot(context.WithoutCancel(ctx), patience*m.opt.AckWithin)
 	if err != nil {
 		return err
 	}
@@ -452,11 +455,14 @@ func (m *Mongo) Settle(ctx context.Context, h HolderID, id string, hold Hold, am
 	return settled, err
 }
 
-func (m *Mongo) Report(ctx context.Context, id string, amount Micros) error {
-	return m.count(ctx, m.attempts, func(ctx context.Context, c *mongo.Collection) error {
-		_, err := c.UpdateOne(ctx, bson.M{"_id": id, "state": Closed}, bson.M{"$set": bson.M{"reported": amount}})
+func (m *Mongo) Report(ctx context.Context, id string, amount Micros) (bool, error) {
+	kept := false
+	err := m.count(ctx, m.attempts, func(ctx context.Context, c *mongo.Collection) error {
+		r, err := c.UpdateOne(ctx, bson.M{"_id": id, "state": Closed}, bson.M{"$set": bson.M{"reported": amount}})
+		kept = err == nil && r.MatchedCount == 1
 		return err
 	})
+	return kept, err
 }
 
 func (m *Mongo) Due(ctx context.Context, state State, now time.Time, limit int) ([]Attempt, error) {
@@ -619,7 +625,7 @@ func (m *Mongo) TopUp(ctx context.Context, h HolderID, w Window, amount Micros) 
 
 // find reads what matches filter, on the primary.
 func find[T any](ctx context.Context, m *Mongo, c collection, filter bson.M, opt ...options.Lister[options.FindOptions]) ([]T, error) {
-	release, err := m.slot(m.opt.AckWithin)
+	release, err := m.slot(ctx, m.opt.AckWithin)
 	if err != nil {
 		return nil, err
 	}

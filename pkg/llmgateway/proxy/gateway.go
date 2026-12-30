@@ -578,7 +578,7 @@ func (g *Gateway) settle(p *plan, a ledger.Attempt, o ledger.Outcome) {
 		if o.Amount > a.Held || p.bound.passed(o.Usage) {
 			g.suspend(a, o)
 		}
-		g.persist(a, "settle", func(ctx context.Context) (bool, error) {
+		g.persist(a, "settle it at "+euroString(o.Amount)+" €", func(ctx context.Context) (bool, error) {
 			err := g.opt.Ledger.Settle(ctx, a, o)
 			return !errors.Is(err, ledger.ErrUnavailable), err
 		})

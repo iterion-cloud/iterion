@@ -79,7 +79,7 @@ func (g *Gateway) models(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), g.listWithin)
 	defer cancel()
 	holders := key.Holders()
-	settings, _, err := g.opt.Ledger.Standings(r.Context(), holders...)
+	settings, _, err := g.opt.Ledger.Standings(ctx, holders...)
 	if err != nil {
 		g.refuse(w, g.unavailable("read the budgets of a key", err))
 		return

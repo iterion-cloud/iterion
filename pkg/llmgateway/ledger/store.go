@@ -37,8 +37,9 @@ type Store interface {
 	// Settle replaces the hold of attempt id on h by amount, and reports
 	// whether h still had it.
 	Settle(ctx context.Context, h HolderID, id string, hold Hold, amount Micros) (bool, error)
-	// Report keeps beside a closed attempt a usage learned too late.
-	Report(ctx context.Context, id string, amount Micros) error
+	// Report keeps beside a closed attempt an amount learned too late, and
+	// reports whether the attempt still has its record.
+	Report(ctx context.Context, id string, amount Micros) (bool, error)
 
 	// Due returns attempts in state whose Due is at or before now, the oldest
 	// first, limit at most.

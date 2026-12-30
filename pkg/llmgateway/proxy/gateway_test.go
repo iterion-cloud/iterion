@@ -736,9 +736,9 @@ func (s *stubborn) Move(ctx context.Context, id string, m ledger.Move, from ...l
 	return s.Store.Move(ctx, id, m, from...)
 }
 
-func (s *stubborn) Report(ctx context.Context, id string, amount ledger.Micros) error {
+func (s *stubborn) Report(ctx context.Context, id string, amount ledger.Micros) (bool, error) {
 	if s.reports.Add(-1) >= 0 {
-		return errors.New("no primary")
+		return false, errors.New("no primary")
 	}
 	return s.Store.Report(ctx, id, amount)
 }
@@ -794,6 +794,24 @@ func TestAnAmountLearnedTooLateIsKept(t *testing.T) {
 	}
 	if log := r.log.String(); strings.Contains(log, "could not settle") || !strings.Contains(log, id+": a sweep closed it first") {
 		t.Errorf("an amount that is kept is told as lost, or not told:\n%s", log)
+	}
+}
+
+func TestAnAmountWithoutARecordIsTold(t *testing.T) {
+	r, _ := stubbornRig(t)
+	r.fake.Answer(func(fakeprovider.Call) fakeprovider.Reply {
+		sent, _ := r.store.Due(context.Background(), ledger.Sent, time.Now().Add(time.Hour), 10)
+		for _, a := range sent {
+			_, _ = r.store.Move(context.Background(), a.ID, ledger.Move{To: ledger.Closed, Outcome: ledger.Outcome{Amount: a.Held, Estimated: true}}, ledger.Sent)
+			r.must(r.store.Remove(context.Background(), a.ID))
+		}
+		return fakeprovider.Text("x")
+	})
+	got := r.post("")
+	r.must(r.g.Wait(t.Context()))
+	want := fmt.Sprintf("call %s: could not settle it at %s €", got.header.Get("X-Request-Id"), euroString(r.cost(r.fake.WaitBills(1)[0].Used)))
+	if log := r.log.String(); !strings.Contains(log, want) {
+		t.Errorf("the log does not say %q:\n%s", want, log)
 	}
 }
 
