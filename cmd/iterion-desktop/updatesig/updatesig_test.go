@@ -787,3 +787,20 @@ func TestDownloadReturnsOnlyTheBytesTheManifestNames(t *testing.T) {
 		}
 	}
 }
+
+// The excerpt of a misformed manifest is cut on a rune boundary (#4466): a
+// multi-byte character at the cut used to leave half of itself in it, which
+// the updater's %q showed as an escaped byte in a message the user reads.
+func TestManifestExcerptIsCutOnARuneBoundary(t *testing.T) {
+	// 7 ASCII bytes then 300 × "é": byte 200 is the second byte of the 97th é.
+	body := []byte(`{"ab":"` + strings.Repeat("é", 300))
+	if got, want := ManifestExcerpt(body), `{"ab":"`+strings.Repeat("é", 96)+"…"; got != want {
+		t.Errorf("ManifestExcerpt = %q (%d bytes), want the 199 bytes before the straddling é, then the marker", got, len(got))
+	}
+	if got, want := ManifestExcerpt([]byte(strings.Repeat("y", 500))), strings.Repeat("y", 200)+"…"; got != want {
+		t.Errorf("ManifestExcerpt of 500 ASCII bytes = %q, want the 200 of the bound, then the marker", got)
+	}
+	if got := ManifestExcerpt([]byte(`{"v":1}`)); got != `{"v":1}` {
+		t.Errorf("ManifestExcerpt of a short manifest = %q", got)
+	}
+}

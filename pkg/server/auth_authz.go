@@ -11,6 +11,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // ---- Authorization helpers ----
@@ -1986,13 +1987,11 @@ func (s *Server) warnHopsUnreachable(r *http.Request, ours, hops int) {
 // a log line: the caller's %q turns the CRLF a header can carry into an
 // escape, and the cut keeps a megabyte of header out of the line. A
 // header value is diagnosed by its shape — a hostname, a scheme, an
-// RFC 7239 element — which the first bytes carry.
+// RFC 7239 element — which the first bytes carry. The cut falls on a
+// rune boundary: the caller's %q would otherwise spell the half of a
+// multi-byte character as an escape (#4466).
 func logSample(v string) string {
-	const max = 64
-	if len(v) > max {
-		return v[:max] + "..."
-	}
-	return v
+	return textclip.Clip(v, 64, "...")
 }
 
 // anyForwardedHeader answers whether the request carries a forwarded

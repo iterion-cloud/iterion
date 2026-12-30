@@ -16,6 +16,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/internal/proc"
 	"github.com/iterion-cloud/iterion/pkg/scripthost/toolindex"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // MaxStderrBytes caps what the parent keeps of a dead child's stderr. A Go
@@ -688,12 +689,11 @@ func firstLines(s string, n int) string {
 }
 
 // clip bounds a blob in BYTES. firstLines alone does not: 4096 newline-free
-// bytes are one line, and they travelled whole into a refusal message.
+// bytes are one line, and they travelled whole into a refusal message. The
+// bound is cut on a rune boundary (#4466): a character straddling it used to
+// leave half of itself in the refusal.
 func clip(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max] + "…"
+	return textclip.Clip(s, max, "…")
 }
 
 // boundedWriter keeps the first limit bytes, records that it cut, and drops
