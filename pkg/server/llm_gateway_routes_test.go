@@ -187,6 +187,10 @@ func TestAGatewayKeyIsShownOnce(t *testing.T) {
 		if got := policyResult[gatewayadmin.GatewayKeysView](t, list).Keys; len(got) != 1 || got[0].ID != issued.Key.ID || got[0].Name != "nightly" {
 			t.Errorf("listed %+v", got)
 		}
+		f.ok(f.gateway.Catalog.StopKey(f.Context(), issued.Key.ID, ledger.Mark{By: "ann", At: time.Now()}, false))
+		disabled, err := f.gateway.Catalog.Key(f.Context(), issued.Key.ID)
+		f.ok(err)
+		f.wants(409, "gateway_key_disabled", "teamadmin", "POST", one+"/rotate", fmt.Sprintf(`{"rev":%d}`, disabled.Rev))
 		revoked := policyResult[gatewayadmin.GatewayKeyView](t, f.wants(200, "", "teamadmin", "DELETE", one, ""))
 		if revoked.State != gatewayadmin.KeyRevoked {
 			t.Errorf("revoked %+v", revoked)
@@ -754,6 +758,36 @@ func TestTheGatewayIsRemovedOnceNothingLeavesThroughIt(t *testing.T) {
 		f.wants(200, "", "root", "PUT", "/api/gateway/pause", fmt.Sprintf(`{"paused":false,"rev":%d}`, f.holder(ledger.Global).Rev))
 		if there, err := f.mark.Installed(f.Context()); err != nil || !there {
 			t.Errorf("the gateway is open and iterion forgot it: %v, %v", there, err)
+		}
+	})
+}
+
+// The studio has its pages only where there is a gateway, and whoever gets a key
+// reads where to use it.
+func TestTheStudioIsToldOfTheGateway(t *testing.T) {
+	info := func(s *Server) bool {
+		w := httptest.NewRecorder()
+		s.handleServerInfo(w, httptest.NewRequestWithContext(t.Context(), "GET", "/api/server/info", nil))
+		return policyResult[serverInfoResponse](t, w).LLMGatewayEnabled
+	}
+	gatewayScenario(t, func(f *gatewayFixture) {
+		if !info(f.a) {
+			t.Error("the studio does not know of the gateway")
+		}
+		const base = "https://llm.example.org/v1"
+		if v := policyResult[gatewayadmin.GatewayMyView](t, f.wants(200, "", "member", "GET", "/api/me/gateway", "")); v.BaseURL != base {
+			t.Errorf("a member reads %q", v.BaseURL)
+		}
+		if v := policyResult[gatewayadmin.GatewayTeamView](t, f.wants(200, "", "teamadmin", "GET", "/api/teams/tx/gateway", "")); v.BaseURL != base {
+			t.Errorf("an administrator reads %q", v.BaseURL)
+		}
+		elsewhere, err := gatewayadmin.NewLink(gatewayadmin.LinkOptions{Installation: f.mark, Log: iterlog.Nop()})
+		f.ok(err)
+		for _, link := range []*gatewayadmin.Link{nil, elsewhere} {
+			f.a.cfg.LLMGateway = link
+			if info(f.a) {
+				t.Error("the studio has pages for a gateway this server does not know")
+			}
 		}
 	})
 }

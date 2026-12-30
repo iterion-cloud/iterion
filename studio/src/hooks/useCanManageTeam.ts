@@ -1,5 +1,5 @@
 import { useAuth } from "@/auth/AuthContext";
-import { managesTeam } from "@/hooks/useTenantSubject";
+import { findTeamGrant, managesTeam } from "@/hooks/useTenantSubject";
 
 // useCanManageTeam centralises the "can administer this team's resources" rule
 // so the team-scoped settings pages share one definition instead of
@@ -33,4 +33,16 @@ import { managesTeam } from "@/hooks/useTenantSubject";
 export function useCanManageTeam(teamID: string): boolean {
   const { orgs, user } = useAuth();
   return managesTeam(orgs, !!user?.is_super_admin, teamID);
+}
+
+// useCanManageTeamGateway is who decides on the LLM gateway of a team, as the
+// server's GatewayRight does: whoever manages the team, and whoever has the
+// gateway's role over the platform or over the team's organization.
+export function useCanManageTeamGateway(teamID: string): boolean {
+  const { orgs, user } = useAuth();
+  return (
+    managesTeam(orgs, !!user?.is_super_admin, teamID) ||
+    !!user?.gateway_admin ||
+    !!findTeamGrant(orgs, teamID)?.org.gateway_admin
+  );
 }

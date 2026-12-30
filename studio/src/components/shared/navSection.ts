@@ -22,6 +22,7 @@ export type Section =
   | "org"
   | "team"
   | "integrations"
+  | "gateway"
   | "admin";
 
 // deriveSection maps the current path to the highlighted nav entry by
@@ -46,6 +47,7 @@ const SEGMENT_TO_SECTION: Record<string, Section> = {
   orgs: "org",
   teams: "team",
   integrations: "integrations",
+  gateway: "gateway",
   // The console's segment comes from the console's own base, so moving it
   // takes this highlight along instead of silently losing it.
   [ADMIN_BASE.slice(1)]: "admin",

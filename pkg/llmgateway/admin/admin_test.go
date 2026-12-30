@@ -376,6 +376,15 @@ func TestTheLifeOfAKey(t *testing.T) {
 	if r.must(err); k.Disabled == nil || k.Disabled.By != "ann" || time.Since(k.Disabled.At) > time.Minute {
 		t.Errorf("the disabled key %+v", k)
 	}
+	if _, secret, err := r.RotateKey(t.Context(), k.ID, k.Rev, 0); !errors.Is(err, ErrDisabled) || secret != "" {
+		t.Errorf("a disabled key got a secret that opens nothing: %v", err)
+	}
+	r.must(r.RevokeKey(t.Context(), k.ID, "ann"))
+	if gone, err := r.Catalog.Key(t.Context(), k.ID); err != nil || gone.Revoked == nil {
+		t.Errorf("revoked %+v, %v", gone, err)
+	} else if _, _, err := r.RotateKey(t.Context(), k.ID, gone.Rev, 0); !errors.Is(err, catalog.ErrRevoked) {
+		t.Errorf("a key both disabled and revoked: %v", err)
+	}
 	k, secret = r.issue(NewKey{Request: "r2", Team: "t1"})
 	end := time.Now().Add(-time.Second).UTC().Truncate(time.Millisecond)
 	k, err = r.EditKey(t.Context(), k.ID, k.Rev, "old", end)

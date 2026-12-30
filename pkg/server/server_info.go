@@ -68,6 +68,9 @@ type serverInfoResponse struct {
 	// AgoraEnabled is true when this server runs the Agora relay. The SPA
 	// has its approval page and its device list only then.
 	AgoraEnabled bool `json:"agora_enabled"`
+	// LLMGatewayEnabled is true when this server administers an LLM gateway. The
+	// SPA has its pages only then.
+	LLMGatewayEnabled bool `json:"llm_gateway_enabled"`
 	// TriggersEnabled is true when the event-driven trigger store is wired
 	// (Config.TriggerStore). The SPA conditionally exposes the Triggers /
 	// Automations view that manages board (and future) subscriptions.
@@ -198,6 +201,7 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		EmailEnabled:             s.authSvc != nil && s.authSvc.EmailEnabled(),
 		MarketplaceEnabled:       s.marketplace != nil,
 		AgoraEnabled:             s.agoraOn(),
+		LLMGatewayEnabled:        s.cfg.LLMGateway != nil && s.cfg.LLMGateway.Configured(),
 		TriggersEnabled:          s.cfg.TriggerStore != nil,
 		ConfigSharesEnabled:      s.configShares != nil && s.genericSecrets != nil && s.sealer != nil && s.authSvc != nil,
 		ForgeGitHubAppConfigured: s.forgeGitHubApp.Configured(),

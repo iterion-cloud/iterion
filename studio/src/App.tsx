@@ -50,6 +50,7 @@ const ProjectSwitcher = lazy(() => import("@/views/ProjectSwitcher"));
 const CloudReloginModal = lazy(() => import("@/components/shared/CloudReloginModal"));
 const SitemapPage = lazy(() => import("@/views/Sitemap"));
 const SettingsPage = lazy(() => import("@/views/account/SettingsPage"));
+const GatewayPage = lazy(() => import("@/views/gateway/GatewayPage"));
 const TeamPage = lazy(() => import("@/views/teams/TeamPage"));
 const IntegrationsPage = lazy(() => import("@/views/integrations/IntegrationsPage"));
 const ConnectRepoWizardView = lazy(() => import("@/views/integrations/ConnectRepoWizard"));
@@ -824,6 +825,7 @@ function AuthedApp() {
             </ErrorBoundary>
           </Route>
           <Route path="/account" component={SettingsPage} />
+          <Route path="/gateway" component={GatewayPage} />
           <Route path="/orgs/:id" component={OrgPage} />
           <Route path="/teams/:id" component={TeamPage} />
           <Route path="/integrations/connect" component={ConnectRepoWizardView} />

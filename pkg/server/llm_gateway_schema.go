@@ -19,7 +19,7 @@ func llmGatewaySchemas() map[string]routeOp {
 		401: "Authentication required",
 		403: "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed",
 		404: "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller",
-		409: "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code",
+		409: "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code",
 		503: "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made",
 	}
 	after := []queryParam{{name: "after", description: "The next of the page before; absent for the first.", schemaType: "string"}}
@@ -48,7 +48,7 @@ func llmGatewaySchemas() map[string]routeOp {
 			description: team + " Or the member the key was issued to. Gives it another secret, in this answer alone. From a session only."},
 		"POST /api/teams/{id}/gateway/keys/{key_id}/end-overlap": {request: gatewayadmin.GatewayRevRequest{}, response: gatewayadmin.GatewayKeyView{}, errors: errors,
 			description: team + " Or the member the key was issued to. Stops the secret that a rotation replaced."},
-		"GET /api/me/gateway": {response: gatewayadmin.GatewayMyView{}, errors: errors,
+		"GET /api/me/gateway": {response: gatewayadmin.GatewayMyView{}, errors: errors, query: append([]queryParam{{name: "team_id", description: "This team alone; the one of after, for its next page.", schemaType: "string"}}, after...),
 			description: "What the caller may still spend in each of their teams the gateway is open to, or in ?team_id= alone, and their own keys, a page at a time." + amounts},
 	}
 	const (

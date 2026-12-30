@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -59,10 +62,13 @@ type LinkOptions struct {
 	// AllowPrivateProviders is the gateway's own setting: a provider at a private
 	// address.
 	AllowPrivateProviders bool
-	Directory             Directory
-	Installation          Installation
-	Feeds                 pricefeed.ConfigStore
-	Log                   *iterlog.Logger
+	// PublicURL is where the clients reach the gateway, without /v1. It is told with
+	// the keys, and empty when nobody set it.
+	PublicURL    string
+	Directory    Directory
+	Installation Installation
+	Feeds        pricefeed.ConfigStore
+	Log          *iterlog.Logger
 }
 
 // Link is what iterion's process holds of the gateway. iterion runs without it
@@ -70,6 +76,7 @@ type LinkOptions struct {
 type Link struct {
 	installation Installation
 	log          *iterlog.Logger
+	baseURL      string
 	// open connects once; keep then runs until its context ends. It is nil when
 	// no gateway is configured.
 	open func(ctx context.Context) (a *Admin, keep func(context.Context), err error)
@@ -95,6 +102,11 @@ func NewLink(o LinkOptions) (*Link, error) {
 	if o.Sealer == nil {
 		return nil, errors.New("ITERION_LLM_GATEWAY_ADMIN_SECRETS_KEY is required, the gateway's own sealing key")
 	}
+	base, err := clientBaseURL(o.PublicURL)
+	if err != nil {
+		return nil, fmt.Errorf("ITERION_LLM_GATEWAY_ADMIN_PUBLIC_URL %w", err)
+	}
+	l.baseURL = base
 	zone, err := time.LoadLocation(o.Zone)
 	if err != nil {
 		return nil, fmt.Errorf("ITERION_LLM_GATEWAY_ADMIN_TIMEZONE: %w", err)
@@ -120,6 +132,30 @@ func NewLink(o LinkOptions) (*Link, error) {
 	}
 	return l, nil
 }
+
+// clientBaseURL is what a client of the gateway takes as its base URL, for the
+// address the gateway is published at. The clients send their keys there, so it is
+// in clear on this machine only.
+func clientBaseURL(public string) (string, error) {
+	if public == "" {
+		return "", nil
+	}
+	u, err := url.Parse(public)
+	if err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(public, "?#") {
+		return "", errors.New("is not the address of the gateway, for example https://llm.example.org")
+	}
+	if ip, _ := netip.ParseAddr(u.Hostname()); u.Scheme == "http" && u.Hostname() != "localhost" && !ip.IsLoopback() {
+		return "", errors.New("must be https: the clients send their keys there")
+	}
+	return strings.TrimRight(strings.TrimSuffix(strings.TrimRight(public, "/"), "/v1"), "/") + "/v1", nil
+}
+
+// Configured reports whether this process knows where the gateway is.
+func (l *Link) Configured() bool { return l.open != nil }
+
+// BaseURL is what a client of the gateway takes as its base URL, empty when
+// nobody told this process.
+func (l *Link) BaseURL() string { return l.baseURL }
 
 // open opens the gateway's database for the administration. It lets no call
 // through and never sweeps: the gateway does both.
@@ -256,9 +292,10 @@ func (l *Link) Reconcile(ctx context.Context) (Reconciled, error) {
 	return a.Reconcile(ctx, l.seen)
 }
 
-// LinkForTest is a Link to the gateway a, connected.
+// LinkForTest is a Link to the gateway a, connected, at https://llm.example.org.
 func LinkForTest(a *Admin, i Installation) *Link {
-	l := &Link{installation: i, log: iterlog.Nop(), ready: make(chan struct{}), seen: Orphans{}, admin: a}
+	l := &Link{installation: i, log: iterlog.Nop(), baseURL: "https://llm.example.org/v1", ready: make(chan struct{}), seen: Orphans{}, admin: a}
+	l.open = func(context.Context) (*Admin, func(context.Context), error) { return a, func(context.Context) {}, nil }
 	a.Installation = i
 	close(l.ready)
 	return l

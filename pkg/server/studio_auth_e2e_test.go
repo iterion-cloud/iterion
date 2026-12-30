@@ -28,9 +28,14 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	"github.com/iterion-cloud/iterion/pkg/internal/mfatest"
+	gatewayadmin "github.com/iterion-cloud/iterion/pkg/llmgateway/admin"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/mail"
 	"github.com/iterion-cloud/iterion/pkg/pat"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
@@ -201,8 +206,13 @@ func TestStudioAuthenticationServer(t *testing.T) {
 	states := &studioStates{MemoryStateStore: oidc.NewMemoryStateStore(time.Minute)}
 	registry := oidc.NewRegistry()
 	registry.Register(studioConnector{stubSSO{ext: ext}})
+	gateway := &gatewayadmin.Admin{Ledger: ledger.NewMemory(), Catalog: catalog.NewMemory(), Feeds: pricefeed.NewMemoryConfigStore(),
+		Directory: gatewayadmin.Identities{Store: users}, Sealer: ring, Transport: nobodyAnswers{}, Log: iterlog.Nop()}
+	gateway.Books, err = ledger.New(gateway.Ledger, ledger.Options{Location: time.UTC})
+	must(err)
 	s := New(Config{
 		WorkDir: t.TempDir(), Bind: "127.0.0.1", SkipProjectRegistration: true, Mode: "cloud",
+		LLMGateway:  gatewayadmin.LinkForTest(gateway, platformcfg.LLMGatewayMark{Store: platformcfg.NewMemoryStore[platformcfg.LLMGateway]()}),
 		DisableAuth: false, AuthService: svc, AuthSigner: signer, PATs: pats, PublicURL: origin,
 		OIDCRegistry: registry, OIDCStates: states,
 		AgoraEnabled: true, AgoraDevices: devicetoken.NewMemoryStore(), AgoraStore: agora.NewMemoryStore(), AgoraLimits: agoraTestLimits,
@@ -337,6 +347,17 @@ func TestStudioAuthenticationServer(t *testing.T) {
 			value = origin + "/invitations/accept?token=" + url.QueryEscape(invite)
 		case "revoke":
 			must(svc.RevokeUserSessions(ctx, member.User.ID))
+		case "gateway":
+			// Open to the member's team, with one model, and a month that has begun.
+			team := []ledger.HolderID{ledger.Global, ledger.Org(member.ActiveOrgID), ledger.Team(member.ActiveTeamID)}
+			for _, h := range team {
+				must(gateway.Ledger.Configure(ctx, h, 0, ledger.Settings{Limits: map[ledger.Period]ledger.Micros{ledger.Month: 100e6}}))
+			}
+			must(stockGateway(ctx, gateway, true))
+			call, err := gateway.Books.Admit(ctx, ledger.Call{Holders: team, Held: 20e6})
+			must(err)
+			must(gateway.Books.Settle(ctx, call, ledger.Outcome{Amount: 12_500_000}))
+			value = member.ActiveTeamID
 		case "sameTeam":
 			must(users.UpsertOrgMembership(ctx, identity.OrgMembership{UserID: owner.ID, OrgID: member.ActiveOrgID, Role: identity.OrgRoleMember, JoinedAt: now()}))
 			must(users.UpsertMembership(ctx, identity.Membership{UserID: owner.ID, TeamID: member.ActiveTeamID, Role: identity.RoleMember, JoinedAt: now()}))

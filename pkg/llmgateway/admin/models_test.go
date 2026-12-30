@@ -246,6 +246,9 @@ func TestAModelIsTurnedOnOnceItServes(t *testing.T) {
 	q := aModel(0)
 	q.CachedPrice = nil
 	r.must(r.PutModel(t.Context(), q))
+	if v, err := r.Shelf(t.Context()); err != nil || v.Models[0].Uncertifiable != "a price is unknown" || v.Models[0].CertificationCost != nil {
+		t.Errorf("without a price: %+v, %v", v.Models, err)
+	}
 	lacks := func(want ...string) {
 		t.Helper()
 		m := r.model("deep")
@@ -705,6 +708,9 @@ func TestACertificationThatProvesNothingSaysWhy(t *testing.T) {
 				v := r.certification()
 				if v.State != catalog.CertificationFailed || !strings.Contains(v.Why, c.why) || v.EndedAt == nil {
 					t.Errorf("%+v, want %q", v, c.why)
+				}
+				if changed := c.why == errReplaced.Error(); v.Current == changed {
+					t.Errorf("current: %v, though the target changed: %v", v.Current, changed)
 				}
 				if r.model("deep").Targets[0].Certified != "" {
 					t.Error("certified")

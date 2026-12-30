@@ -261,6 +261,8 @@ func (s *Server) gatewayError(w http.ResponseWriter, r *http.Request, err error)
 		conflict("gateway_certifying", err.Error())
 	case errors.Is(err, gatewayadmin.ErrDearer):
 		conflict("gateway_certification_dearer", err.Error())
+	case errors.Is(err, gatewayadmin.ErrDisabled):
+		conflict("gateway_key_disabled", "this key is disabled since its team changed organization: create another one")
 	case errors.Is(err, catalog.ErrRevoked):
 		conflict("gateway_key_revoked", "this key is revoked")
 	case errors.Is(err, catalog.ErrNotFound), errors.Is(err, ledger.ErrNoHolder), errors.Is(err, identity.ErrNotFound):
@@ -604,7 +606,7 @@ func (s *Server) handleGetTeamGateway(w http.ResponseWriter, r *http.Request) {
 	}
 	h := accounts[ledger.Team(t.ID)]
 	v := gatewayadmin.GatewayTeamView{
-		TeamID: t.ID, OrgID: t.OrgID, Offered: offer.To(t.OrgID), MemberKeys: h.MemberKeys, Budget: gatewayadmin.BudgetOf(h), Members: []gatewayadmin.GatewayMemberLine{},
+		TeamID: t.ID, OrgID: t.OrgID, BaseURL: s.cfg.LLMGateway.BaseURL(), Offered: offer.To(t.OrgID), MemberKeys: h.MemberKeys, Budget: gatewayadmin.BudgetOf(h), Members: []gatewayadmin.GatewayMemberLine{},
 		Above: gatewayadmin.GatewayAbove{Platform: gatewayadmin.StateOf(accounts[ledger.Global].Holder), Org: gatewayadmin.StateOf(accounts[ledger.Org(t.OrgID)].Holder)},
 	}
 	for _, user := range users {
@@ -847,7 +849,7 @@ func (s *Server) handleGetMyGateway(w http.ResponseWriter, r *http.Request) {
 		s.gatewayError(w, r, err)
 		return
 	}
-	v := gatewayadmin.GatewayMyView{Teams: []gatewayadmin.GatewayMyTeamView{}}
+	v := gatewayadmin.GatewayMyView{BaseURL: s.cfg.LLMGateway.BaseURL(), Teams: []gatewayadmin.GatewayMyTeamView{}}
 	for _, team := range teams {
 		t, there := rows[team]
 		h := accounts[ledger.Team(team)]
