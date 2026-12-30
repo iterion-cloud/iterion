@@ -140,6 +140,12 @@ func TestAutoMemorySpaceRef_KeyedOnRepoNotWorktree(t *testing.T) {
 		t.Errorf("two worktrees of the same repo resolved to different spaces:\n%s\n%s", a.ID(), b.ID())
 	}
 
+	project := t.TempDir()
+	c := e.autoMemorySpaceRef(context.Background(), delegate.Task{WorkDir: t.TempDir(), ProjectDir: project})
+	d := e.autoMemorySpaceRef(context.Background(), delegate.Task{WorkDir: t.TempDir(), ProjectDir: project})
+	if c.ID() != d.ID() || c.ID() == a.ID() {
+		t.Errorf("two workspaces of one project without a repository address %q and %q", c.ID(), d.ID())
+	}
 	other := e.autoMemorySpaceRef(context.Background(), delegate.Task{WorkDir: t.TempDir(), RepoRoot: t.TempDir()})
 	if other.ID() == a.ID() {
 		t.Error("different repos must not share a memory space")

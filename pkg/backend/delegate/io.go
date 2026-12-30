@@ -102,6 +102,7 @@ type IOTask struct {
 	InjectedHooks map[string][]any `json:"injected_hooks,omitempty"`
 	BaseDir       string           `json:"base_dir,omitempty"`
 	RepoRoot      string           `json:"repo_root,omitempty"`
+	ProjectDir    string           `json:"project_dir,omitempty"`
 	// ScratchDir is the run's scratch read root as the RUNNER sees it —
 	// the fixed container path on a sandbox crossing, where the host path
 	// would not exist. The runner's read tools (read_file, glob, grep)
@@ -477,6 +478,7 @@ func ToIOTask(t Task) IOTask {
 		InjectedHooks:          t.InjectedHooks,
 		BaseDir:                t.BaseDir,
 		RepoRoot:               t.RepoRoot,
+		ProjectDir:             t.ProjectDir,
 		ScratchReadRoots:       t.ScratchReadRoots,
 		ScratchAnchor:          t.ScratchAnchor,
 		ReasoningEffort:        t.ReasoningEffort,
@@ -552,6 +554,7 @@ func FromIOTask(t IOTask) Task {
 		InjectedHooks:          t.InjectedHooks,
 		BaseDir:                t.BaseDir,
 		RepoRoot:               t.RepoRoot,
+		ProjectDir:             t.ProjectDir,
 		ScratchReadRoots:       t.ScratchReadRoots,
 		ScratchAnchor:          t.ScratchAnchor,
 		ReasoningEffort:        t.ReasoningEffort,

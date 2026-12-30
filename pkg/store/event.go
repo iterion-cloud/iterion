@@ -167,11 +167,12 @@ const (
 	//   - stopped: whether THIS run was ended by the cap
 	//   - resets_at: RFC3339 instant the window reopens, when known
 	EventUsageCap EventType = "usage_cap"
-	// EventRunWorkspaceReset marks a repo-backed run RE-EXECUTING from a
-	// FRESH clone. The runner deletes the per-run repo dir when a run
-	// returns and re-clones on every claim, so a second attempt never
-	// inherits the first one's working tree: whatever an earlier node edited
-	// but did not commit is gone. The checkpoint restores node OUTPUTS, so a
+	// EventRunWorkspaceReset marks a run RE-EXECUTING in a FRESH workspace:
+	// a new clone, or an empty directory for a run without a repository. The
+	// runner deletes the per-run dir when a run returns and makes it again on
+	// every claim, so a second attempt never inherits the first one's working
+	// tree: whatever an earlier node wrote but did not commit is gone. The
+	// checkpoint restores node OUTPUTS, so a
 	// downstream node still reads "the alignment was applied" while the
 	// files that carried it no longer exist — a divergence that is otherwise
 	// completely silent.
@@ -184,7 +185,8 @@ const (
 	// engine also emits per attempt. Data:
 	//   - reason: which fact made this a re-execution — "resume" (an explicit
 	//     resume publish) or "redelivery" (a checkpoint with no resume spec)
-	//   - repo_url / repo_sha: what the clone was re-anchored on
+	//   - repo_url / repo_sha: what the clone was re-anchored on; absent for a
+	//     run without a repository
 	EventRunWorkspaceReset EventType = "run_workspace_reset"
 	// EventGitGatewayRefused records a push the run's git gateway refused
 	// (pkg/gitgateway): the forge received nothing of it. Data:

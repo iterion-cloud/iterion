@@ -39,3 +39,21 @@ func TestPrepareWorkflowTakesTheProjectAndTheWorkspaceApart(t *testing.T) {
 		t.Fatalf("codeindex --repo = %q, want the RUN workspace %q — {{workspace}} expanded against the project dir", got, workspace)
 	}
 }
+
+// TestPrepareWorkflowWithoutAProject reads no .mcp.json when no project is
+// named, not the one of the directory the process runs in.
+func TestPrepareWorkflowWithoutAProject(t *testing.T) {
+	t.Setenv(EnvAutoLoad, "true")
+	cwd := t.TempDir()
+	writeProjectMCPFile(t, cwd, `{"mcpServers":{"project-sentinel":{"type":"http","url":"https://project-sentinel.invalid/mcp"}}}`)
+	t.Chdir(cwd)
+	for projectDir, want := range map[string]bool{"": false, ".": true} {
+		wf := &ir.Workflow{}
+		if err := PrepareWorkflow(wf, projectDir, t.TempDir(), store.RunTrustDefault); err != nil {
+			t.Fatal(err)
+		}
+		if _, got := wf.ResolvedMCPServers["project-sentinel"]; got != want {
+			t.Errorf("project %q: the server of the working directory is resolved: %v, want %v", projectDir, got, want)
+		}
+	}
+}

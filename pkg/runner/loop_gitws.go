@@ -157,8 +157,8 @@ func (r *Runner) reExecutionReason(ctx context.Context, msg *queue.RunMessage) s
 	return ""
 }
 
-// recordWorkspaceReset puts the fresh-clone fact on a re-executing run's
-// timeline.
+// recordWorkspaceReset puts the fresh-workspace fact on a re-executing run's
+// timeline: a new clone, or an empty directory for a run without a repository.
 //
 // It is observational, so a store that refuses the append must not sink the
 // run — but it is NOT decorative: it is the only trace that a node's
@@ -168,16 +168,15 @@ func (r *Runner) reExecutionReason(ctx context.Context, msg *queue.RunMessage) s
 // it too, and carries it FIRST: the append is precisely what fails when the
 // timeline is going to be missing the fact.
 func (r *Runner) recordWorkspaceReset(ctx context.Context, msg *queue.RunMessage, reason string) {
-	r.cfg.Logger.Warn("runner: run %s re-executing (%s) on a FRESH clone of %s — any file an earlier node edited but did not commit is gone (node outputs are restored from the checkpoint, the working tree is not)",
-		msg.RunID, reason, strutil.FirstNonBlank(msg.RepoSHA, msg.RepoURL))
-	if _, err := r.cfg.Store.AppendEvent(ctx, msg.RunID, store.Event{
-		Type: store.EventRunWorkspaceReset,
-		Data: map[string]any{
-			"reason":   reason,
-			"repo_url": msg.RepoURL,
-			"repo_sha": msg.RepoSHA,
-		},
-	}); err != nil {
+	data := map[string]any{"reason": reason}
+	workspace := "in an EMPTY workspace — any file an earlier node wrote there is gone"
+	if msg.RepoURL != "" {
+		source := strutil.FirstNonBlank(msg.RepoSHA, msg.RepoURL)
+		data["repo_url"], data["repo_sha"] = msg.RepoURL, msg.RepoSHA
+		workspace = "on a FRESH clone of " + source + " — any file an earlier node edited but did not commit is gone"
+	}
+	r.cfg.Logger.Warn("runner: run %s re-executing (%s) %s (node outputs are restored from the checkpoint, the working tree is not)", msg.RunID, reason, workspace)
+	if _, err := r.cfg.Store.AppendEvent(ctx, msg.RunID, store.Event{Type: store.EventRunWorkspaceReset, Data: data}); err != nil {
 		r.cfg.Logger.Warn("runner: run %s: could not emit run_workspace_reset: %v", msg.RunID, err)
 	}
 }

@@ -1292,14 +1292,11 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 	} else if m := task.Memory; m != nil {
 		// Resolve the memory base path: project_root re-roots the scope
 		// under the run's RepoRoot so dispatcher worktrees + Nexie share
-		// the same tree; falls back to WorkDir when RepoRoot is empty
-		// (legacy / non-worktree runs). LegacyBotRef encodes that base
+		// the same tree; without a repository, the base is the run's
+		// project (Task.ProjectBase). LegacyBotRef encodes that base
 		// into a bot-visibility SpaceRef pointing at the identical
 		// on-disk path the pre-knowledge layout used.
-		memBase := task.WorkDir
-		if (m.ProjectRoot || m.Visibility != "") && task.RepoRoot != "" {
-			memBase = task.RepoRoot
-		}
+		memBase := task.ProjectBase(m.ProjectRoot || m.Visibility != "")
 		var ref knowledge.SpaceRef
 		if m.Visibility != "" {
 			// Structured space: resolve the sharing axis against the run's

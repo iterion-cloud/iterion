@@ -55,7 +55,7 @@ const gateInterruptedDescription = "review ended without a verdict — push agai
 // cosmetic — the full error stays on the run the status links to.
 var gateReasonWrappers = []*regexp.Regexp{
 	regexp.MustCompile(`^max deliveries exhausted: `),
-	regexp.MustCompile(`^runner: prepare repo workspace for [^:]*: `),
+	regexp.MustCompile(`^runner: prepare (?:repo|run) workspace for [^:]*: `),
 	regexp.MustCompile(`^runner: `),
 	regexp.MustCompile(`^git: `),
 }

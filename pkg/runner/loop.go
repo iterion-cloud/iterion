@@ -1862,6 +1862,9 @@ type Runner struct {
 	// per-clone warn that trains operators to ignore warns. See prepareRepoWorkspace.
 	ssrfPinUnavailableOnce sync.Once
 
+	// runWorkspaceSeam, when set, sees the workspace of a run without a
+	// repository once it is ready, then before it is removed (test seam).
+	runWorkspaceSeam func(dir string, ready bool)
 	// subbotMemoryKeyMoves holds the moved subbot-child memory keys this
 	// runner has warned about, each the SHA-384 digest of a (tenant, key
 	// before v5.23.0, key now) triple, so that each is said once per process
@@ -3251,8 +3254,9 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// Workspace: an inbound webhook/repo-bound run carries RepoURL/RepoSHA —
 	// clone it into a per-run dir (authed with the bound forge token for a
 	// private repo) and point the engine there so ${PROJECT_DIR} is the repo
-	// under review. Otherwise use the runner's base WorkDir.
-	workDir := r.cfg.WorkDir
+	// under review. A subbot resumed on its own goes back to its parent's
+	// directory (workspaceKindOf). Any other run gets an empty one of its own.
+	hasRepo := strings.TrimSpace(msg.RepoURL) != ""
 	// gitBase is the clone's HEAD before the workflow runs — or, when a
 	// re-execution restored the chain an earlier attempt banked, the base that
 	// chain forked from — the baseline the per-run commit/file view and the
@@ -3266,31 +3270,30 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// run in the pod's own workdir while its run document advertises an
 	// admitted commit. Refused here, at the branch that decides there is no
 	// repo workspace, because that is the only place the shape is visible.
-	if strings.TrimSpace(msg.RepoSHAExpected) != "" && strings.TrimSpace(msg.RepoURL) == "" {
+	if strings.TrimSpace(msg.RepoSHAExpected) != "" && !hasRepo {
 		return r.refuseBeforeEngine(ctx, msg, "repository_pin", fmt.Errorf("runner: run %s: admitted for commit %s but carries no repository to clone — refusing rather than running with the pin unenforced", msg.RunID, msg.RepoSHAExpected))
 	}
 	gitBase := ""
-	if strings.TrimSpace(msg.RepoURL) != "" {
-		cloneStart := time.Now()
-		repoDir, baseline, derr := r.prepareRepoWorkspace(ctx, msg)
-		// Observed on BOTH outcomes (a clone that limps 10 minutes into an
-		// auth failure is exactly what the histogram exists to show), with
-		// the same nil guard every other Metrics site carries.
-		if r.cfg.Metrics != nil {
-			r.cfg.Metrics.WorkspaceCloneDuration.Observe(time.Since(cloneStart).Seconds())
+	kind := r.workspaceKindOf(msg, invocation.Run)
+	workDir, baseline, derr := r.prepareWorkspace(ctx, msg, invocation.Run, kind)
+	if derr != nil {
+		// The forge gate strips this prefix from the reason it shows
+		// (pkg/server gateReasonWrappers).
+		what := "run"
+		if hasRepo {
+			what = "repo"
 		}
-		if derr != nil {
-			return r.refuseBeforeEngine(ctx, msg, "workspace", fmt.Errorf("runner: prepare repo workspace for %s: %w", msg.RunID, derr))
-		}
-		workDir = repoDir
-		if baseline != "" {
-			gitBase = baseline
-		} else if head, herr := gitlib.RevParseHead(repoDir); herr == nil {
+		return r.refuseBeforeEngine(ctx, msg, "workspace", fmt.Errorf("runner: prepare %s workspace for %s: %w", what, msg.RunID, derr))
+	}
+	defer r.removeWorkspace(msg.RunID, workDir, kind)
+	if baseline != "" {
+		gitBase = baseline
+	} else if hasRepo {
+		if head, herr := gitlib.RevParseHead(workDir); herr == nil {
 			gitBase = head
 		} else {
 			r.cfg.Logger.Warn("runner: run %s: capture git baseline: %v", msg.RunID, herr)
 		}
-		defer func() { _ = os.RemoveAll(repoDir) }()
 	}
 
 	// Resolve the MCP catalog (project .mcp.json + enabled-plugin servers)
@@ -3303,10 +3306,15 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// wildcard resolves to zero tools (the firecrawl/repo-falcon plugins were
 	// silently inert in cloud runs). The clone IS the project, so workDir is
 	// both the project dir (.mcp.json) and the run workspace ({{workspace}})
-	// — stated, never derived (#1800). Fail loudly on a malformed catalog
-	// rather than run a bot missing the tools it declared. Resolved for the
-	// run's own trust, the one its engine is launched with.
-	if err := mcp.PrepareWorkflow(wf, workDir, workDir, msg.Trust, r.cfg.Logger); err != nil {
+	// — stated, never derived (#1800). Not for a subbot, whose project is the
+	// directory of its bot, as when its parent launched it. Fail loudly on a
+	// malformed catalog rather than run a bot missing the tools it declared.
+	// Resolved for the run's own trust, the one its engine is launched with.
+	mcpProjectDir := workDir
+	if kind == parentWorkspace {
+		mcpProjectDir = subbotProjectDir(invocation.Run, parentBundleDir)
+	}
+	if err := mcp.PrepareWorkflow(wf, mcpProjectDir, workDir, msg.Trust, r.cfg.Logger); err != nil {
 		if errors.Is(err, mcp.ErrWithdrawnMCPServer) {
 			r.recordTrustRefusal(ctx, msg, "mcp_servers", err)
 		}
@@ -3512,6 +3520,9 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	//     replays the operator's latest choice;
 	//   - the execution context.
 	engineOpts := runtime.QueuedLaunchOptions(msg)
+	if kind == ownWorkspace {
+		engineOpts = append(engineOpts, runtime.WithAttemptWorkspace())
+	}
 	engineOpts = append(engineOpts,
 		runtime.WithLogger(runLogger),
 		runtime.WithWorkDir(workDir),
@@ -3805,7 +3816,7 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 		// outcome on the document that replaced its initial snapshot.
 		return runErr
 	}
-	if workDir != r.cfg.WorkDir {
+	if hasRepo {
 		// On an export-based sandbox (kubernetes) the clone at workDir is a
 		// COPY streamed back from the pod — hold it against the pod-side
 		// HEAD the engine captured, so a lost export can never read as a
@@ -4190,8 +4201,8 @@ func (r *Runner) buildExecutor(ctx context.Context, msg *queue.RunMessage, wf *i
 	}
 	// runview.BuildExecutor stats this directory to root Claw's file tools,
 	// while the engine only creates a missing workspace lazily on its first
-	// write — a run with no repository to clone keeps the pod's base
-	// WorkDir, which nothing else materializes before this point.
+	// write. executeRun prepares the one it passes; a subbot runner passes
+	// the one its parent's engine names.
 	if workDir != "" {
 		if err := os.MkdirAll(workDir, 0o755); err != nil {
 			return nil, nil, fmt.Errorf("runner: create run workspace %s: %w", workDir, err)
@@ -4281,10 +4292,12 @@ func (r *Runner) executorSpec(ctx context.Context, msg *queue.RunMessage, wf *ir
 	// the one input the engine's own re-resolution cannot bring to a tool
 	// process: the guard serves the bearer from the executor's vars. Replayed
 	// from the run's own record, under whatever the message itself carries.
+	var resumed *store.Run
 	if msg.Resume != nil {
 		run, rerr := readRun(ctx, r.cfg.Store, msg.RunID)
 		switch {
 		case rerr == nil:
+			resumed = run
 			vars = store.ReplayMintedLaunchVars(vars, run)
 		case errors.Is(rerr, store.ErrRunNotFound):
 			// A sub-bot child's executor is built before its document exists.
@@ -4317,10 +4330,12 @@ func (r *Runner) executorSpec(ctx context.Context, msg *queue.RunMessage, wf *ir
 		Logger:   logger,
 		StoreDir: r.cfg.WorkDir,
 		// The directory the ENGINE is rooted at (its runtime.WithWorkDir):
-		// the per-run clone for a repo-bound run, the pod's base workspace
-		// otherwise — never r.cfg.WorkDir alone. Claw's relative file tools
-		// and the fallback screen's sandbox probe both follow that run tree.
+		// the per-run clone for a repo-bound run, its parent's directory for
+		// a subbot, the run's own directory otherwise — never r.cfg.WorkDir.
+		// Claw's relative file tools and the fallback screen's sandbox probe
+		// both follow that run tree.
 		WorkDir:             workDir,
+		ProjectDir:          r.projectDir(msg, resumed, workDir),
 		SandboxProbeWorkDir: workDir,
 		BotID:               msg.BotID,
 		// The wire-carried tier (queue v28): the fallback screen's sandbox
