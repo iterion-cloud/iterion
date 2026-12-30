@@ -563,6 +563,11 @@ func NewFromRecipe(r *recipe.RecipeSpec, wf *ir.Workflow, s store.RunStore, exec
 //     collector returns. TestFanOutAbandonedBranchDoesNotRaceRunState
 //     exercises that window under -race.
 type runState struct {
+	edgesPending bool
+	// gateVisit is the gate the run is resumed on and the interaction that
+	// visit asked with; it ends as an edge leaves the gate, unless the edge
+	// leads to the resumable fail node that hands the run back to it.
+	gateVisit            gateVisit
 	modelEffect          *modelEffect
 	correctionAccounts   *correctionAccounts
 	correctionInvocation *correctionInvocation

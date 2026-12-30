@@ -123,7 +123,10 @@ func (e *Engine) acquireEntryExecution(ctx context.Context, r *store.Run, intent
 	}
 	// Re-read metadata only after retaining the exact claim response. A newer
 	// epoch cannot replace that grant, even if status has returned to running.
-	_, fresh, err := store.LoadRunWithValueFormat(ctx, e.store, r.ID)
+	// A stop does not undo the acquisition: the entry reads what it took.
+	readCtx, readDone := outlastStop(ctx)
+	defer readDone()
+	_, fresh, err := store.LoadRunWithValueFormat(readCtx, e.store, r.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +154,9 @@ func (e *Engine) acquireResumeEntry(ctx context.Context, id string, allowed []st
 	if err != nil {
 		return false, err
 	}
-	if err = e.prepareCorrectionAccounting(ctx, claimed); err != nil {
+	prepareCtx, prepareDone := outlastStop(ctx)
+	defer prepareDone()
+	if err = e.prepareCorrectionAccounting(prepareCtx, claimed); err != nil {
 		return false, err
 	}
 	c.mu.Lock()

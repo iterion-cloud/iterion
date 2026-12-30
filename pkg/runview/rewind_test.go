@@ -214,6 +214,7 @@ func keysOf(m map[string]map[string]any) []string {
 func TestRewind_LinearDropsDownstream(t *testing.T) {
 	cp := &store.Checkpoint{
 		NodeID:           "verify",
+		EdgesPending:     true,
 		Outputs:          outputsOf("survey", "plan", "implement", "verify"),
 		Vars:             map[string]any{"workflow_var": "v"},
 		ArtifactVersions: map[string]int{"implement": 2},
@@ -277,6 +278,9 @@ func TestRewind_LinearDropsDownstream(t *testing.T) {
 	got := run.Checkpoint
 	if got == nil {
 		t.Fatal("checkpoint must survive the rewind")
+	}
+	if got.EdgesPending {
+		t.Fatal("rewind retained pending edges instead of restarting the pivot")
 	}
 	if got.NodeID != "implement" {
 		t.Errorf("checkpoint.NodeID = %q, want implement", got.NodeID)
@@ -761,6 +765,7 @@ func TestRewind_ClearsPendingInteractionAndBackendState(t *testing.T) {
 		NodeID:                  "verify",
 		Outputs:                 outputsOf("survey", "plan", "implement"),
 		InteractionID:           "int-42",
+		VisitInteractionID:      "int-41",
 		InteractionQuestions:    map[string]any{"approved": "Ship it?"},
 		BackendName:             "claw",
 		BackendSessionID:        "sess-1",
@@ -781,6 +786,9 @@ func TestRewind_ClearsPendingInteractionAndBackendState(t *testing.T) {
 	if got.InteractionID != "" || got.InteractionQuestions != nil {
 		t.Errorf("pending interaction survived (%q / %v); the rewound run never asked it",
 			got.InteractionID, got.InteractionQuestions)
+	}
+	if got.VisitInteractionID != "" {
+		t.Errorf("the visit's interaction survived (%q); a pivot on that gate would be crossed with its old answer", got.VisitInteractionID)
 	}
 	if got.BackendName != "" || got.BackendSessionID != "" || got.BackendConversation != nil || got.BackendPendingToolUseID != "" {
 		t.Error("backend rehydration survived; the pivot must replay against the edited prompt, not the old conversation")

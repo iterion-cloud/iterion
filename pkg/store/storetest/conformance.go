@@ -435,9 +435,11 @@ func testParallelCheckpointRoundTrip(t *testing.T, s store.RunStore) {
 	// the resume's cause reads it back (ADR-184).
 	pendingPausedAt := time.Date(2026, 12, 3, 18, 40, 7, 21_000_000, time.FixedZone("CET", 3600))
 	cp := &store.Checkpoint{
-		NodeID:        "dispatch",
-		InteractionID: "interaction-1",
-		FiredEvents:   map[string]map[string]any{"ready": {"value": "ok"}},
+		NodeID:             "dispatch",
+		EdgesPending:       true,
+		InteractionID:      "interaction-1",
+		VisitInteractionID: "interaction-0",
+		FiredEvents:        map[string]map[string]any{"ready": {"value": "ok"}},
 		// The sized_by work-signal samples ride the checkpoint beside the
 		// marks (#2677): a store that drops them resumes the loop pricing
 		// unscaled.
@@ -477,6 +479,7 @@ func testParallelCheckpointRoundTrip(t *testing.T, s store.RunStore) {
 					BranchID:           "branch_dispatch_0",
 					StartNodeID:        "work",
 					CurrentNodeID:      "gate",
+					EdgesPending:       true,
 					Outputs:            map[string]map[string]any{"work": {"result": "ok"}},
 					Artifacts:          map[string]map[string]any{"report": {"path": "report.md"}},
 					ArtifactOwners:     map[string]string{"report": "work"},
@@ -506,6 +509,12 @@ func testParallelCheckpointRoundTrip(t *testing.T, s store.RunStore) {
 	}
 	if r.Checkpoint == nil || r.Checkpoint.Parallel == nil {
 		t.Fatalf("parallel checkpoint missing after round-trip: %+v", r.Checkpoint)
+	}
+	if !r.Checkpoint.EdgesPending || !r.Checkpoint.Parallel.Branches["branch_dispatch_0"].EdgesPending {
+		t.Fatalf("pending edges lost by the round-trip: a resume would run the finished node again")
+	}
+	if r.Checkpoint.VisitInteractionID != "interaction-0" {
+		t.Fatalf("the gate visit's interaction = %q after round-trip: a resume would ask an answered gate again", r.Checkpoint.VisitInteractionID)
 	}
 	if r.Checkpoint.FiredEvents["ready"]["value"] != "ok" {
 		t.Fatalf("fired events after round-trip = %#v", r.Checkpoint.FiredEvents)

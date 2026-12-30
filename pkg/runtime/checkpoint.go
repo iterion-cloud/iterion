@@ -29,6 +29,7 @@ func buildCheckpointWithoutParallel(rs *runState, nodeID string) *store.Checkpoi
 	tokens, cost, iterations, elapsed, unpricedTokens, unpricedNodes, unreportedCalls := rs.budget.Snapshot()
 	artifactValues, artifactOwners, artifactRevisions := snapshotArtifactState(rs.artifacts, rs.artifactOwners, rs.artifactRevisions, rs.outputs)
 	cp := &store.Checkpoint{
+		EdgesPending:           rs.edgesPending,
 		NodeID:                 nodeID,
 		Outputs:                rs.outputs,
 		LoopCounters:           rs.loopCounters,
@@ -63,6 +64,9 @@ func buildCheckpointWithoutParallel(rs *runState, nodeID string) *store.Checkpoi
 		NodeSessions:           cloneNodeSessions(rs.nodeSessions),
 		SessionLedger:          snapshotSessionLedger(rs.sessionLedger),
 		BackendSessionStateRef: rs.pauseSessionRef,
+	}
+	if visit := rs.gateVisit; visit.nodeID == nodeID {
+		cp.VisitInteractionID = visit.interactionID
 	}
 	if pin := rs.restartBackend; pin.nodeID == nodeID {
 		cp.BackendSessionID = pin.sessionID

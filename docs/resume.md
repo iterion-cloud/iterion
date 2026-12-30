@@ -10,7 +10,7 @@ checkpoint, not `events.jsonl`, is the authoritative execution state.
 | Status | Meaning | Public resume behavior |
 |---|---|---|
 | `paused_waiting_human` | A human node, a mid-agent interaction, or a [recovery pause](#recovery-pauses-re-execute-the-node) on a failed node is waiting for answers. | CLI and `POST /api/runs/{id}/resume`; answers are required. |
-| `failed_resumable` | Execution failed after resumable state was captured. | CLI and HTTP resume; the restart node is re-executed. |
+| `failed_resumable` | Execution failed after resumable state was captured. | CLI and HTTP resume; the restart node is re-executed, unless it [finished with its edges left to choose](#a-stop-between-a-node-and-its-edge). |
 | `cancelled` | The operator interrupted an active run and the checkpoint was preserved. | CLI and HTTP resume; no answers are required. |
 | `paused_operator` | A Studio soft pause, a daily-spend-cap pause, or a declared budget cap whose `on_exceeded:` policy is `pause`. | CLI and HTTP resume through the failure-style path; no answers are required. |
 | `running` | Execution should still have an owner. | `--force-stale` can promote a provably stale local run after 60 seconds without an event flush. Server startup also reconciles orphans. |
@@ -584,6 +584,42 @@ the workflow entry.
 Treat restartable node effects as at-least-once: a node may run again. Tool
 commands should be idempotent or detect already-completed work, and coding
 agents should inspect the durable Git history before repeating an item.
+
+### A stop between a node and its edge
+
+A cancel, a drain or the deadline can land once a node has finished and before
+its outgoing edge is chosen. The checkpoint then stands on that node with
+`edges_pending`: a resume chooses the edge from the recorded output, without
+running the node, its child run or its human gate again, and without charging
+it twice. An answered gate reaches that state as soon as its answer is recorded
+and its resume claimed — unless that resume restates the codemode quotas — so a
+sandbox that does not start leaves only its edge to choose. A stop that lands
+earlier, while the finish itself is still being recorded, leaves the node to run
+again; one that lands later, on the next node or as the run ends, is recorded
+there. Three cases take the node up again instead:
+
+- the resumed selection fails on its own — an exhausted loop, no edge that
+  matches: the failure is the node's, and the next resume re-executes it;
+- the node is a gate its human answered and the resume carries an `--answer`:
+  the correction replaces the recorded answer, and the edge is chosen from it —
+  by a later resume too, if this one is stopped once it claimed the run. The
+  answer already recorded, given again, corrects nothing: the gate is not
+  finished a second time. A `review` gate, a gate the model answered and a gate
+  inside a fan-out branch, once finished, keep the answer they recorded: the
+  `--answer` is not read;
+- the source changed under `--force` and the id now names a router that chooses
+  its own edges. Inside a fan-out branch, the recorded output still decides.
+
+An answer decides one visit of its gate. The next element of a `foreach`, or a
+cycle no loop's body covers, brings the run back to the same gate, and a stop
+that lands before that visit has asked leaves the question to ask: the answer
+the previous visit got is not taken for it. A gate inside a fan-out branch keeps
+the answer its resume claimed when a cancel, a drain or a deadline ends that
+resume. A failure before the gate has finished (its artifact refused, no edge
+for the answer, the budget spent on the gate itself) asks again; a failure past
+the gate does not. A `review` gate does
+not: a decision whose resume is stopped before the gate has finished is asked
+for again.
 
 ### The checkpoint restores outputs, not files
 

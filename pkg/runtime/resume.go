@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -84,12 +85,19 @@ func ValidateResumeWorkflowHash(runID, persistedHash, currentHash string, force 
 // CheckApprovalReplay refuses to resume an invocation whose approved tool
 // may have acted but has no durable continuation. The operator's way past
 // it is an explicit force resume, which re-runs the node from its
-// checkpoint and asks the permission again under a fresh interaction.
+// checkpoint and asks the permission again under a fresh interaction — or,
+// when the node finished and only its edges are pending, chooses them.
 func CheckApprovalReplay(r *store.Run) error {
-	if r.UnresolvedToolApproval != "" {
-		return &RuntimeError{Code: ErrCodeAmbiguousEffect, Message: "approved tool may have run without a durable continuation; refusing to replay — resume with --force to acknowledge and re-run the node"}
+	if r.UnresolvedToolApproval == "" {
+		return nil
 	}
-	return nil
+	way := "re-run the node"
+	if r.Checkpoint != nil && r.Checkpoint.EdgesPending {
+		way = "go on from the output the node recorded, without running it again"
+	}
+	return &RuntimeError{Code: ErrCodeAmbiguousEffect,
+		Message: "approved tool may have run without a durable continuation; refusing to replay — resume with --force to acknowledge and " + way,
+		Hint:    "reconcile the tool's effect, then resume with --force to " + way}
 }
 
 // Resume records answers for a paused run or restarts a failed-resumable run
@@ -1342,7 +1350,40 @@ func (e *Engine) resumeFromPauseWithHostInputs(ctx context.Context, r *store.Run
 		}
 		return e.markResumed(ctx, r.ID, nil, cause)
 	}
+	// recordAnswers resolves the operator's files and records the answers on
+	// the interaction, which become the ones the resume goes on with: a resume
+	// that ships none continues on those a previous attempt recorded (Rcc9dd7).
+	//
+	// The HTTP layer promoted an upload's bytes to a run attachment and left a
+	// descriptor without a `path` — deliberately, because only the engine knows
+	// whether the nodes about to read it run on the host or inside a container.
+	// It is resolved BEFORE recordHumanAnswers so the persisted interaction, the
+	// published artifact and rs.outputs all carry the same resolved descriptor.
+	//
+	// e.repoRoot is normally set by restoreRunEnv, which runs later inside
+	// resumeRebuildState — and the sandbox forecast reads it. Left empty,
+	// the DEFAULT `sandbox: auto` resolves to "not applicable (outside a
+	// git repository)" and every descriptor gets a host path, moments
+	// before startSandbox is handed r.RepoRoot and containerises the run:
+	// the path is then real on the host and absent in the container.
+	recordAnswers := func(ctx context.Context) error {
+		e.seedRepoRootForResume(r)
+		e.resolveFileAnswers(ctx, runID, answers)
+		recorded, err := e.recordHumanAnswers(ctx, r, cp, answers)
+		if err != nil {
+			return err
+		}
+		answers = recorded
+		return nil
+	}
 	claimFirst := e.claimsFirst(r) || len(cp.BackendPermissionInput) != 0
+	// A gate's answer is recorded for the run its claim took, whatever stops the
+	// resume from then on: the claim retired the crossing an older answer left.
+	recordCtx, recordDone := ctx, func() {}
+	if claimFirst && cp.BackendName == "" {
+		recordCtx, recordDone = outlastStop(ctx)
+	}
+	defer recordDone()
 	if claimFirst {
 		if len(awaitRefs) > 0 {
 			if err := e.refuseUnansweredAwait(ctx, runID, humanNodeID, awaitRefs, answers); err != nil {
@@ -1356,6 +1397,11 @@ func (e *Engine) resumeFromPauseWithHostInputs(ctx context.Context, r *store.Run
 			return err
 		}
 		if err := claimResume(); err != nil {
+			if e.resumeClaimLanded && cp.BackendName == "" && contextStopped(ctx, err) {
+				if rerr := recordAnswers(recordCtx); rerr != nil && e.logger != nil {
+					e.logger.Warn("runtime: run %q stopped as it was claimed, and the answer given to %q could not be recorded — give it again: %v", runID, humanNodeID, rerr)
+				}
+			}
 			return err
 		}
 	}
@@ -1373,30 +1419,7 @@ func (e *Engine) resumeFromPauseWithHostInputs(ctx context.Context, r *store.Run
 		}
 	}
 
-	// Resolve operator-uploaded files to an openable path. The HTTP layer
-	// promoted the bytes to a run attachment and left a descriptor without
-	// a `path` — deliberately, because only the engine knows whether the
-	// nodes about to read it run on the host or inside a container. Done
-	// BEFORE recordHumanAnswers so the persisted interaction, the
-	// published artifact and rs.outputs all carry the same resolved
-	// descriptor.
-	//
-	// e.repoRoot is normally set by restoreRunEnv, which runs later inside
-	// resumeRebuildState — and the sandbox forecast reads it. Left empty,
-	// the DEFAULT `sandbox: auto` resolves to "not applicable (outside a
-	// git repository)" and every descriptor gets a host path, moments
-	// before startSandbox is handed r.RepoRoot and containerises the run:
-	// the path is then real on the host and absent in the container.
-	e.seedRepoRootForResume(r)
-	e.resolveFileAnswers(ctx, runID, answers)
-
-	// Record answers on the interaction (LoadInteraction + WriteInteraction
-	// + emit human_answers_recorded). Fall back to the checkpoint's embedded
-	// questions if the interaction file has been deleted. The effective
-	// answers replace the caller's map: a resume that ships none continues
-	// on the answers a previous attempt already recorded (Rcc9dd7).
-	answers, err := e.recordHumanAnswers(ctx, r, cp, answers)
-	if err != nil {
+	if err := recordAnswers(recordCtx); err != nil {
 		return err
 	}
 	// Stored answers resolved their file descriptors on the engine that
@@ -1433,6 +1456,7 @@ func (e *Engine) resumeFromPauseWithHostInputs(ctx context.Context, r *store.Run
 	artifactOwners := artifactState.owners
 	// A tool approval is not the node output; only the resumed result publishes.
 	if exactClaim == nil {
+		var err error
 		artifactVersions, err = e.materializeHumanArtifact(ctx, runID, humanNodeID, answers, artifactVersions, outputs, artifacts, artifactRevisions, cp)
 		if err != nil {
 			return err
@@ -1463,6 +1487,11 @@ func (e *Engine) resumeFromPauseWithHostInputs(ctx context.Context, r *store.Run
 	// monotonically-growing pivot the failure path restamps to avoid.
 	if err := e.restampWorkflowSource(ctx, r); err != nil {
 		return err
+	}
+	if exactClaim == nil && cp.BackendName == "" && r.ResumePauseHandoff == nil {
+		if err := e.saveAnsweredGate(ctx, r, outputs, artifactVersions, artifactRevisions, artifactOwners, artifacts); err != nil {
+			return err
+		}
 	}
 	rs, sandboxCleanup, rbErr := e.resumeRebuildState(ctx, r, cp, outputs, artifactVersions, artifactRevisions, artifactOwners, artifacts)
 	if rbErr != nil {
@@ -1587,11 +1616,17 @@ func (e *Engine) resumeFromPauseWithHostInputs(ctx context.Context, r *store.Run
 	// Select edge from the human node to find the next node.
 	nextNodeID, err := e.selectEdgeRS(rs, humanNodeID, nodeOutput)
 	if err != nil {
+		if herr := e.finishHandoffOnPendingEdges(rs, r, humanNodeID); herr != nil {
+			return herr
+		}
 		return e.failRunErrWithCheckpoint(rs, humanNodeID, err)
 	}
 
 	if r.ResumePauseHandoff != nil {
-		if err := e.finishResumePauseHandoff(ctx, r, buildCheckpoint(rs, nextNodeID)); err != nil {
+		finishCtx, finishDone := outlastStop(ctx)
+		err := e.finishResumePauseHandoff(finishCtx, r, buildCheckpoint(rs, nextNodeID))
+		finishDone()
+		if err != nil {
 			return err
 		}
 	}
@@ -1719,6 +1754,13 @@ func (e *Engine) resumeParallelPause(ctx context.Context, r *store.Run, cp *stor
 	// A delivery's resume claims before it writes (claimsFirst), its
 	// refusals read first — the branch's included, on a copy.
 	claimFirst := e.claimsFirst(r)
+	// The branch's answer is recorded for the run its claim took, on the
+	// interaction and on the branch's cursor, whatever stops the resume.
+	recordCtx, recordDone := ctx, func() {}
+	if claimFirst {
+		recordCtx, recordDone = outlastStop(ctx)
+	}
+	defer recordDone()
 	if claimFirst {
 		if _, err := e.loadPauseInteraction(ctx, r, &answerCP); err != nil {
 			return err
@@ -1727,46 +1769,25 @@ func (e *Engine) resumeParallelPause(ctx context.Context, r *store.Run, cp *stor
 			return err
 		}
 		if err := e.claimPause(ctx, r, cp, nil); err != nil {
+			if !e.resumeClaimLanded || !contextStopped(ctx, err) {
+				return err
+			}
+			// Stopped once the claim had taken the run: the answer is recorded
+			// all the same, then the stop is the claim's.
+			if _, rerr := e.recordBranchAnswer(recordCtx, r, cp, &answerCP, answers, true); terminationRefusal(rerr) {
+				return rerr
+			} else if rerr != nil && e.logger != nil {
+				e.logger.Warn("runtime: run %q stopped as it was claimed, and the answer given to %q could not be recorded — give it again: %v", runID, humanNodeID, rerr)
+			}
 			return err
 		}
 	}
-	// The effective answers feed the branch: a resume that ships none
-	// continues on the answers a previous attempt recorded (Rcc9dd7).
-	answers, err := e.recordHumanAnswers(ctx, r, &answerCP, answers)
+	persisted, err := e.recordBranchAnswer(recordCtx, r, cp, &answerCP, answers, claimFirst)
 	if err != nil {
 		return err
 	}
-	// Re-resolve stored file descriptors on THIS engine — same rationale
-	// as the single-pause path above.
-	e.resolveFileAnswers(ctx, runID, answers)
-
-	parallel := newParallelExecutionState(cp.Parallel)
-	if err := parallel.setResumeAnswers(branchID, answers); err != nil {
-		return err
-	}
-	persisted := *cp
-	persisted.Parallel = parallel.snapshot()
-	if r.ResumePauseHandoff != nil {
-		persisted.InteractionID = ""
-		persisted.InteractionQuestions = nil
-		if err := e.finishResumePauseHandoff(ctx, r, &persisted); err != nil {
-			return err
-		}
-	} else if claimFirst {
-		// The run is this engine's since the claim: the consumed answer goes
-		// on its checkpoint, never in a pause — which would put back a status
-		// a newer attempt may hold by now.
-		if err := e.saveClaimedCheckpoint(ctx, r, &persisted, "could not persist the branch's consumed answer — a crash before the branch's next boundary asks its question again"); err != nil {
-			return err
-		}
-	} else {
-		// Persist the consumed answer while the run is still paused. If the
-		// process dies immediately after the subsequent claim, orphan recovery
-		// still resumes the exact branch instead of asking the question again.
-		if err := e.store.PauseRun(ctx, runID, &persisted); err != nil {
-			return fmt.Errorf("runtime: persist parallel resume answer: %w", err)
-		}
-		if err := e.claimPause(ctx, r, &persisted, nil); err != nil {
+	if !claimFirst {
+		if err := e.claimPause(ctx, r, persisted, nil); err != nil {
 			return err
 		}
 	}
@@ -1784,7 +1805,7 @@ func (e *Engine) resumeParallelPause(ctx context.Context, r *store.Run, cp *stor
 	}
 	artifactState = cloneResumeArtifactState(artifactState)
 	artifactRevisions := artifactState.revisions
-	rs, sandboxCleanup, err := e.resumeRebuildState(ctx, r, &persisted, outputs, artifactVersions, artifactRevisions, artifactState.owners, artifactState.artifacts)
+	rs, sandboxCleanup, err := e.resumeRebuildState(ctx, r, persisted, outputs, artifactVersions, artifactRevisions, artifactState.owners, artifactState.artifacts)
 	if err != nil {
 		return err
 	}
@@ -1798,6 +1819,49 @@ func (e *Engine) resumeParallelPause(ctx context.Context, r *store.Run, cp *stor
 		e.finalizeOnExit(ctx, runID, wtCtx, nil, loopErr)
 	}
 	return loopErr
+}
+
+// recordBranchAnswer records the answer a fan-out branch's gate received — the
+// caller's, or with none the one a previous attempt recorded (Rcc9dd7) — on its
+// interaction and on the branch's cursor, and returns the checkpoint that
+// carries it.
+func (e *Engine) recordBranchAnswer(ctx context.Context, r *store.Run, cp, answerCP *store.Checkpoint, answers map[string]any, claimed bool) (*store.Checkpoint, error) {
+	answers, err := e.recordHumanAnswers(ctx, r, answerCP, answers)
+	if err != nil {
+		return nil, err
+	}
+	// Re-resolve stored file descriptors on THIS engine — same rationale
+	// as the single-pause path.
+	e.resolveFileAnswers(ctx, r.ID, answers)
+
+	parallel := newParallelExecutionState(cp.Parallel)
+	if err := parallel.setResumeAnswers(cp.Parallel.PendingBranchID, answers); err != nil {
+		return nil, err
+	}
+	persisted := *cp
+	persisted.Parallel = parallel.snapshot()
+	switch {
+	case r.ResumePauseHandoff != nil:
+		persisted.InteractionID = ""
+		persisted.InteractionQuestions = nil
+		err = e.finishResumePauseHandoff(ctx, r, &persisted)
+	case claimed:
+		// The run is this engine's since the claim: the consumed answer goes
+		// on its checkpoint, never in a pause — which would put back a status
+		// a newer attempt may hold by now.
+		err = e.saveClaimedCheckpoint(ctx, r, &persisted, "could not persist the branch's consumed answer — a crash before the branch's next boundary asks its question again")
+	default:
+		// Persist the consumed answer while the run is still paused. If the
+		// process dies immediately after the subsequent claim, orphan recovery
+		// still resumes the exact branch instead of asking the question again.
+		if err = e.store.PauseRun(ctx, r.ID, &persisted); err != nil {
+			err = fmt.Errorf("runtime: persist parallel resume answer: %w", err)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &persisted, nil
 }
 
 func cloneResumeInputs(src map[string]any) map[string]any {
@@ -1969,10 +2033,13 @@ func (e *Engine) materializeHumanArtifact(ctx context.Context, runID, humanNodeI
 // holds the run, and the run never passes back through paused_waiting_human,
 // where a plain resume would queue a newer attempt under those writes. A
 // correction entry, a durable handoff or a quota restatement also needs the
-// claim before any answer is recorded. Other in-process resumes keep the
-// path's order: their writes, then their claim.
+// claim before any answer is recorded, and so does the correction of a gate
+// that finished with its edges pending: the claim retires that crossing
+// (claimForResume), so none of the older answer outlives the one recorded over
+// it. Other in-process resumes keep the path's order: their writes, then their
+// claim.
 func (e *Engine) claimsFirst(r *store.Run) bool {
-	return e.correctionProtocolCapable() || r.ResumePauseHandoff != nil || r.Status == store.RunStatusQueued ||
+	return e.correctionProtocolCapable() || (r.Checkpoint != nil && r.Checkpoint.EdgesPending) || r.ResumePauseHandoff != nil || r.Status == store.RunStatusQueued ||
 		!e.queuedAttempt.IsZero() || !e.resumeCodemodeQueuedAt.IsZero() || e.resumeCodemodeQuota != (store.CodemodeScratchLimits{}) ||
 		// A claim guard judges the status the run is read in: a path that
 		// wrote first would move it (failed_resumable to
@@ -1989,6 +2056,31 @@ func (e *Engine) claimPause(ctx context.Context, r *store.Run, cp *store.Checkpo
 		return e.claimForResume(ctx, r, cp, data, r.Status)
 	}
 	return e.claimForResume(ctx, r, cp, data, store.RunStatusPausedWaitingHuman)
+}
+
+// saveAnsweredGate records the claimed run's gate as finished, with the answer
+// that is its output and the artifact it published: from here on a stop, a
+// sandbox that does not start or a crash leaves only its edges to choose. A
+// write the store refuses is said and the resume goes on — the gate then
+// replays its recorded answer — unless the run is no longer this engine's.
+func (e *Engine) saveAnsweredGate(ctx context.Context, r *store.Run, outputs map[string]map[string]any, versions map[string]int, revisions map[string]store.ArtifactRevisionRef, owners map[string]string, artifacts map[string]map[string]any) error {
+	answered := *r.Checkpoint
+	answered.EdgesPending = true
+	answered.Outputs, answered.ArtifactVersions = copyOutputs(outputs), cloneMap(versions)
+	answered.Artifacts, answered.ArtifactOwners, answered.ArtifactRevisions = snapshotArtifactState(artifacts, owners, revisions, outputs)
+	answered.ArtifactsKnown, answered.ArtifactRevisionsKnown = true, true
+	saveCtx, saveDone := outlastStop(ctx)
+	defer saveDone()
+	err := e.saveOwnedCheckpoint(saveCtx, r.ID, &answered)
+	if terminationRefusal(err) {
+		return err
+	}
+	if err != nil && e.logger != nil {
+		e.logger.Warn("runtime: run %q: checkpoint the answered gate %q: %v — a stop before its edge is chosen replays its answer", r.ID, answered.NodeID, err)
+	}
+	// The setup's own park writes back r's checkpoint.
+	r.Checkpoint = &answered
+	return nil
 }
 
 // claimForResume atomically claims a run for resume via a compare-and-set
@@ -2024,6 +2116,9 @@ func (e *Engine) claimForResume(ctx context.Context, r *store.Run, cp *store.Che
 	if !claimed {
 		return e.lostQueuedMove(ctx, r.ID, fmt.Errorf("runtime: run %q is already being executed (status no longer paused); refusing duplicate resume", r.ID))
 	}
+	// The answer this claim takes up decides the edges: a stop before they are
+	// chosen leaves the gate to replay it, never the crossing left pending.
+	cp.EdgesPending = false
 	// The cause is read before the claim consumes the pause it closes.
 	cause := answerCause(cp)
 	if from, _ := data["resumed_from"].(string); from == "recovery_pause" {
@@ -2166,7 +2261,11 @@ func (e *Engine) casSpecializedResumeClaim(ctx context.Context, run *store.Run, 
 	if err := entry.acquired(&correctionExecution{runs: e.store, ledger: ledger, authority: a}); err != nil {
 		return false, err
 	}
-	bound, fresh, err := store.ObserveRun(ctx, e.store, run.ID)
+	// A stop does not undo the claim: what it took is read, so that the claim
+	// ends whole and the stop is the claimed attempt's.
+	readCtx, readDone := outlastStop(ctx)
+	defer readDone()
+	bound, fresh, err := store.ObserveRun(readCtx, e.store, run.ID)
 	if err != nil {
 		return false, err
 	}
@@ -2309,13 +2408,21 @@ func pauseKind(kind store.AttemptCauseKind) bool {
 // pause to the next attempt's cause, durably. The caller's cp loses it too,
 // so a park that writes cp back cannot restore it.
 func (e *Engine) consumePauseTime(ctx context.Context, r *store.Run, cp *store.Checkpoint) error {
-	if !carriesPauseTime(cp) {
+	if cp == nil {
+		return nil
+	}
+	// A pause an older engine wrote names no visit: the claim names it.
+	visit := gateInteraction(cp)
+	if !carriesPauseTime(cp) && visit == cp.VisitInteractionID {
 		return nil
 	}
 	consumed := withoutPauseTime(*cp)
-	err := e.saveOwnedCheckpoint(ctx, r.ID, &consumed)
+	consumed.VisitInteractionID = visit
+	saveCtx, saveDone := outlastStop(ctx)
+	defer saveDone()
+	err := e.saveOwnedCheckpoint(saveCtx, r.ID, &consumed)
 	if err != nil && !errors.Is(err, errCorrectionOwnershipLost) {
-		err = e.saveOwnedCheckpoint(ctx, r.ID, &consumed)
+		err = e.saveOwnedCheckpoint(saveCtx, r.ID, &consumed)
 	}
 	if errors.Is(err, errCorrectionOwnershipLost) {
 		return err
@@ -2382,13 +2489,16 @@ func (e *Engine) consumePausePointer(ctx context.Context, r *store.Run, cp *stor
 // (failure): aborting here would wedge a run already claimed running.
 func (e *Engine) saveClaimedCheckpoint(ctx context.Context, r *store.Run, cp *store.Checkpoint, failure string) error {
 	consumed := withoutPauseTime(*cp)
+	consumed.VisitInteractionID = gateInteraction(cp)
 	consumed.InteractionID = ""
 	consumed.InteractionQuestions = nil
 	consumed.RecoveryPause = false
 	consumed.RecoveryCode = ""
-	err := e.saveOwnedCheckpoint(ctx, r.ID, &consumed)
+	saveCtx, saveDone := outlastStop(ctx)
+	defer saveDone()
+	err := e.saveOwnedCheckpoint(saveCtx, r.ID, &consumed)
 	if err != nil && !errors.Is(err, errCorrectionOwnershipLost) {
-		err = e.saveOwnedCheckpoint(ctx, r.ID, &consumed)
+		err = e.saveOwnedCheckpoint(saveCtx, r.ID, &consumed)
 	}
 	if errors.Is(err, errCorrectionOwnershipLost) {
 		return err
@@ -2532,6 +2642,7 @@ func (e *Engine) resumeRebuildState(ctx context.Context, r *store.Run, cp *store
 		return nil, nil, resumeStep("read the run's vars", err)
 	}
 	rs.codemodeState = e.bindCodemodeState(ctx, r)
+	rs.gateVisit = gateVisit{nodeID: cp.NodeID, interactionID: gateInteraction(cp)}
 	// Attachments are otherwise loaded only by runInitState, on the LAUNCH
 	// path — leaving {{attachments.<name>}} unresolvable for every node a
 	// resumed run executes. That is fatal for a gate upload, which by
@@ -2848,8 +2959,11 @@ func (e *Engine) recordResumeStop(ctx context.Context, runID string, err error) 
 	if err == nil || ctx.Err() == nil || !claimed {
 		return err
 	}
-	if errors.Is(err, errCorrectionOwnershipLost) || errors.Is(err, ErrResumeSuperseded) || store.IsValueFormatRefusal(err) {
+	if store.IsValueFormatRefusal(err) {
 		return err
+	}
+	if errors.Is(err, errCorrectionOwnershipLost) || errors.Is(err, ErrResumeSuperseded) {
+		return e.cancelBehindRefusal(ctx, runID, err)
 	}
 	phase := "resume"
 	var step *resumeStepError
@@ -2876,6 +2990,23 @@ func (e *Engine) recordResumeStop(ctx context.Context, runID string, err error) 
 		e.logger.Warn("runtime: resume: could not record the stop of run %s during %s after 3 attempts: %v (cause: %v) — the run stays running until the orphan reconcile catches it", runID, phase, werr, err)
 	}
 	return fmt.Errorf("runtime: persist resume stop for run %s: %w", runID, werr)
+}
+
+// cancelBehindRefusal is the refusal a write past a stop of ctx met, unless
+// that stop is a cancel and the run reads cancelled: the publisher recorded the
+// operator's cancel before it reached the engine, and the resume hands it back,
+// as a stop that declined does (stopOutcomeOf).
+func (e *Engine) cancelBehindRefusal(ctx context.Context, runID string, refusal error) error {
+	if code, _ := claimedStop(ctx, ""); code != store.FailureCancelled {
+		return refusal
+	}
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), resumeParkWriteBudget)
+	defer cancel()
+	cur, err := e.readOwnRun(readCtx, runID)
+	if err != nil || cur == nil || cur.Status != store.RunStatusCancelled {
+		return refusal
+	}
+	return stopOutcomeOf(readCtx, cur, errors.New(refusal.Error()))
 }
 
 // writeResumeStop is one try of recordResumeStop's write, on its own
@@ -3235,6 +3366,8 @@ func (e *Engine) restoreCheckpointState(rs *runState, cp *store.Checkpoint, arti
 	// retroactively mutate r.Checkpoint (which any HTTP read still
 	// holding the run pointer could iterate concurrently). Same
 	// sibling-isolation discipline as fan_out.go's copyOutputs.
+	rs.edgesPending = cp.EdgesPending
+	rs.gateVisit = gateVisit{nodeID: cp.NodeID, interactionID: gateInteraction(cp)}
 	rs.outputs = copyOutputs(cp.Outputs)
 	if rs.outputs == nil {
 		rs.outputs = make(map[string]map[string]any)
@@ -4424,7 +4557,9 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 		// sessions, not one. Booked before failRunWithCheckpoint, which
 		// writes the checkpoint a resume reads its budget carry from.
 		e.recordFailedNodeSpend(rs, nodeID, output)
-		if ctxErr := ctx.Err(); claim == nil && pending && ctxErr != nil && !IsAmbiguousEffect(err) {
+		if ctxErr := ctx.Err(); claim == nil && ctxErr != nil && (pending || errors.Is(err, ctxErr)) && !IsAmbiguousEffect(err) {
+			// The run's own deadline too: classified as the call's, it would
+			// read as a transient network failure and be retried.
 			return e.handleContextDoneWithCheckpoint(rs, nodeID, ctxErr)
 		}
 		return fail(wrapNodeFailure(nodeID,
@@ -4530,6 +4665,9 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 
 	nextNodeID, err := e.selectEdgeRS(rs, nodeID, output)
 	if err != nil {
+		if herr := e.finishHandoffOnPendingEdges(rs, run, nodeID); herr != nil {
+			return herr
+		}
 		return fail(err)
 	}
 	if !pending && claim == nil {
@@ -4537,6 +4675,9 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 			return err
 		}
 	}
+	// The node finished: a stop does not keep its successor off the record.
+	commitCtx, commitDone := outlastStop(ctx)
+	defer commitDone()
 	if pending {
 		// Keep the original delegate checkpoint until the successor is durable.
 		// In particular, do not delete its session blob before the atomic write.
@@ -4546,7 +4687,7 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 		}
 		original := rs.delegateHandoffCheckpoint
 		rs.delegateHandoffCheckpoint = nil
-		continuationCtx := rs.modelContinuation(ctx)
+		continuationCtx := rs.modelContinuation(commitCtx)
 		if err := e.finishResumePauseHandoff(continuationCtx, run, buildCheckpoint(rs, nextNodeID)); err != nil {
 			rs.delegateHandoffCheckpoint = original
 			return err
@@ -4559,7 +4700,7 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 			cleanupSlot()
 		}
 		if clearPauseRef {
-			e.deleteSessionBlob(ctx, rs.runID, ref)
+			e.deleteSessionBlob(commitCtx, rs.runID, ref)
 		}
 		if rs.budget != nil {
 			e.drainOverrides(rs)
@@ -4573,7 +4714,7 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 
 	if claim != nil {
 		spender := store.AsToolApprovalSpender(e.store)
-		continuationCtx := rs.modelContinuation(ctx)
+		continuationCtx := rs.modelContinuation(commitCtx)
 		won, err := spender.CommitToolApprovalContinuation(continuationCtx, rs.runID, *claim, buildCheckpoint(rs, nextNodeID))
 		if err != nil {
 			return fmt.Errorf("runtime: commit approval continuation: %w", err)
@@ -4615,22 +4756,92 @@ func (e *Engine) failClaimedApproval(rs *runState, nodeID string, claim store.To
 	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(rs.ctx), resumeParkWriteBudget)
 	defer cancel()
-	code, err := store.AsToolApprovalSpender(e.store).FailOwnedToolApproval(writeCtx, rs.runID, claim,
-		buildCheckpoint(rs, nodeID), e.recordedFailureText(rtErr.Message), recordedCode(rtErr, cause))
+	want, stop := recordedCode(rtErr, cause), error(nil)
+	if rs.edgesPending && contextStopped(rs.ctx, cause) {
+		// The node finished and the run stopped while its edges were chosen:
+		// the record is the stop's, unless the approved call was dispatched.
+		want, stop = claimedStop(rs.ctx, nodeID)
+	}
+	cp := buildCheckpoint(rs, nodeID)
+	var code store.FailureCode
+	var err error
+	refused := false
+	// Over pending edges a refused write is tried once more, as
+	// recordContextStopPark: the cursor it leaves runs the finished node again.
+	for range 2 {
+		code, err = store.AsToolApprovalSpender(e.store).FailOwnedToolApproval(writeCtx, rs.runID, claim,
+			cp, e.recordedFailureText(rtErr.Message), want)
+		if err == nil || !rs.edgesPending || terminationRefusal(err) {
+			break
+		}
+		refused = true
+	}
+	if refused && err == nil && code == "" {
+		if cur := e.runAtPendingEdges(writeCtx, rs.runID, nodeID); cur != nil && cur.Status == store.RunStatusFailedResumable && cur.FailureCode == want {
+			code = want
+		}
+	}
 	if err != nil {
 		return &terminationSettledError{cause: errors.Join(cause, fmt.Errorf("runtime: persist owned approval failure: %w", err)), owner: rs}
 	}
-	if code == "" {
-		return fmt.Errorf("%w: approval failure lost its resume claim", ErrResumeSuperseded)
+	cancelled := code == store.FailureCancelled
+	if cancelled {
+		markCancelled := func() (bool, error) {
+			return e.recordFailureStatusIf(writeCtx, rs.runID, store.RunStatusCancelled, "run cancelled", store.FailureCancelled, []store.RunStatus{store.RunStatusFailedResumable})
+		}
+		if cancelled, err = markCancelled(); err != nil && !terminationRefusal(err) {
+			// Tried once more: the status a refused write leaves is a failure
+			// nobody announced.
+			cancelled, err = markCancelled()
+		}
+		if err != nil {
+			return &terminationSettledError{cause: errors.Join(stop, fmt.Errorf("runtime: persist cancellation: %w", err)), owner: rs}
+		}
+	}
+	if !cancelled && (code == "" || code == store.FailureCancelled) {
+		// Another writer moved the run first. The publisher's cancel does, before
+		// it reaches this engine; any other holds the run now.
+		if errors.Is(stop, ErrRunCancelled) {
+			cur, lerr := e.readOwnRun(writeCtx, rs.runID)
+			cancelled = lerr == nil && cur != nil && cur.Status == store.RunStatusCancelled
+		}
+		if !cancelled {
+			return fmt.Errorf("%w: approval failure lost its resume claim", ErrResumeSuperseded)
+		}
+	}
+	if cancelled {
+		e.announceLandedOutcome(rs.runID, e.outcomeEvent(writeCtx, rs.runID, store.EventRunCancelled, nodeID, map[string]any{"reason": "context cancelled"}))
+		return &terminationSettledError{cause: stop, owner: rs}
+	}
+	if stop != nil && code == want {
+		e.announceLandedOutcome(rs.runID,
+			e.outcomeEvent(writeCtx, rs.runID, store.EventRunFailed, nodeID, stopEventData(cp, map[string]any{
+				"error": e.recordedFailureText(rtErr.Message), "code": string(code), "resumable": true, "interrupted": code == store.FailureInterrupted,
+			})),
+			e.outcomeParkHook(writeCtx, code, stop, store.EventRunFailed),
+		)
+		return &terminationSettledError{cause: stop, owner: rs}
 	}
 	rtErr.Code = code
 	e.announceLandedOutcome(rs.runID,
-		e.outcomeEvent(writeCtx, rs.runID, store.EventRunFailed, nodeID, map[string]any{
+		e.outcomeEvent(writeCtx, rs.runID, store.EventRunFailed, nodeID, stopEventData(cp, map[string]any{
 			"error": e.recordedFailureText(rtErr.Message), "code": string(code), "resumable": code != store.FailureAmbiguousEffect,
-		}),
+		})),
 		e.outcomeParkHook(writeCtx, code, rtErr, store.EventRunFailed),
 	)
 	return &terminationSettledError{cause: rtErr, owner: rs}
+}
+
+// claimedStop is the outcome of ctx's stop, as handleContextDoneWithDetail
+// records it: the code, and the error the engine returns for it.
+func claimedStop(ctx context.Context, nodeID string) (store.FailureCode, error) {
+	switch {
+	case !errors.Is(ctx.Err(), context.Canceled):
+		return ErrCodeTimeout, &RuntimeError{Code: ErrCodeTimeout, Message: fmt.Sprintf("timeout: %s", ctx.Err()), NodeID: nodeID}
+	case errors.Is(context.Cause(ctx), ErrRunInterrupted):
+		return store.FailureInterrupted, fmt.Errorf("%w: at node %s", ErrRunInterrupted, nodeID)
+	}
+	return store.FailureCancelled, fmt.Errorf("%w: interrupted at node %s", ErrRunCancelled, nodeID)
 }
 
 // interactionFields extracts InteractionFields from a node that supports them.
@@ -4940,6 +5151,11 @@ func (e *Engine) doPause(rs *runState, nodeID string, questions map[string]any, 
 	pausedAt := time.Now().UTC().Truncate(time.Millisecond)
 	cp.PausedAt = &pausedAt
 	cp.InteractionID = interactionID
+	// Named from the pause on: a cancel of the paused run drops InteractionID.
+	cp.VisitInteractionID = ""
+	if info.BackendName == "" {
+		cp.VisitInteractionID = interactionID
+	}
 	cp.InteractionQuestions = questions
 	cp.BackendSessionID = info.BackendSessionID
 	cp.BackendSessionFingerprint = info.BackendSessionFingerprint
@@ -5182,6 +5398,11 @@ func (e *Engine) answeredHumanGateReplay(ctx context.Context, r *store.Run, call
 	if e == nil || r == nil || r.Checkpoint == nil {
 		return nil, false
 	}
+	// The answer and its artifact are already durable: only selection remains,
+	// unless the caller corrects the answer.
+	if r.Checkpoint.EdgesPending && len(callerAnswers) == 0 {
+		return nil, false
+	}
 	restartNodeID := r.Checkpoint.NodeID
 	if restartNodeID == "" {
 		return nil, false
@@ -5195,10 +5416,11 @@ func (e *Engine) answeredHumanGateReplay(ctx context.Context, r *store.Run, call
 		return nil, false
 	}
 	// Only the default blocking-pause interaction is safe to replay.
-	// Review / LLM / auto interactions carry additional protocol state
-	// (turns, agent verdicts) that a stored answers map cannot
-	// represent; their own resume paths handle them.
-	if hn.Interaction != ir.InteractionHuman && hn.Interaction != ir.InteractionNone {
+	// Review / LLM interactions carry additional protocol state (turns, agent
+	// verdicts) that a stored answers map cannot represent; their own resume
+	// paths handle them. An llm_or_human gate its human answered is past its
+	// model half: that answer is the node's output, as a plain gate's is.
+	if hn.Interaction != ir.InteractionHuman && hn.Interaction != ir.InteractionNone && hn.Interaction != ir.InteractionLLMOrHuman {
 		return nil, false
 	}
 	expectedID := e.interactionIDForPause(r.ID, restartNodeID, r.Checkpoint.LoopCounters)
@@ -5213,6 +5435,17 @@ func (e *Engine) answeredHumanGateReplay(ctx context.Context, r *store.Run, call
 		return nil, false
 	}
 	if len(in.Answers) == 0 {
+		return nil, false
+	}
+	// A gate the run came back to — the next element of a foreach, a cycle no
+	// loop's body covers — finds the interaction of an earlier visit under the
+	// same ID: that answer decided another crossing, and this one is asked.
+	if gateInteraction(r.Checkpoint) != expectedID {
+		return nil, false
+	}
+	// A delivery carries its answers again when it is made again: the gate they
+	// finished is not finished a second time.
+	if r.Checkpoint.EdgesPending && e.repeatsAnswers(ctx, r.ID, restartNodeID, callerAnswers, in.Answers) {
 		return nil, false
 	}
 	// Freshness: an interaction answered at or before the last rewind
@@ -5253,6 +5486,48 @@ func (e *Engine) answeredHumanGateReplay(ctx context.Context, r *store.Run, call
 		return cloneResumeInputs(callerAnswers), true
 	}
 	return cloneResumeInputs(in.Answers), true
+}
+
+// gateVisit names a gate and the interaction its current visit asked with.
+type gateVisit struct{ nodeID, interactionID string }
+
+// gateInteraction is the interaction the visit cp stands on asked its human
+// with: pending on cp or, once a resume took the pause up, kept beside the
+// consumed pointer. Empty when that visit asked nothing yet, or when the pause
+// was an agent's own question, whose answer is no gate's output.
+func gateInteraction(cp *store.Checkpoint) string {
+	if cp.InteractionID != "" && cp.BackendName == "" {
+		return cp.InteractionID
+	}
+	return cp.VisitInteractionID
+}
+
+// repeatsAnswers reports whether given, read as the gate's schema reads an
+// answer, is the answer the gate recorded.
+func (e *Engine) repeatsAnswers(ctx context.Context, runID, gate string, given, recorded map[string]any) bool {
+	read, err := e.coerceAnswersToSchema(ctx, runID, gate, cloneResumeInputs(given))
+	if err != nil {
+		return false
+	}
+	a, aerr := comparableAnswers(read)
+	b, berr := comparableAnswers(recorded)
+	return aerr == nil && berr == nil && bytes.Equal(a, b)
+}
+
+// comparableAnswers is answers in the JSON an interaction reads them back from
+// — a stored number or string does not come back as it was given — without the
+// path the recording engine gave each uploaded file, which no delivery carries.
+func comparableAnswers(answers map[string]any) ([]byte, error) {
+	data, err := json.Marshal(answers)
+	if err != nil {
+		return nil, err
+	}
+	var stored map[string]any
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return nil, err
+	}
+	forEachAnswerFile(stored, func(file map[string]any) { delete(file, "path") })
+	return json.Marshal(stored)
 }
 
 // gateReplayAllowed reports whether the caller's resume contract permits

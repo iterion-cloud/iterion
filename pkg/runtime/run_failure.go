@@ -283,6 +283,9 @@ func (e *Engine) failRunDeliberate(rs *runState, nodeID string, outcome failNode
 		}
 	}
 	cp := buildCheckpoint(rs, anchor)
+	if rs.gateVisit.nodeID == nodeID {
+		cp.VisitInteractionID = rs.gateVisit.interactionID
+	}
 	var declined, storeErr error
 	if outcome.resumable {
 		declined, storeErr = e.recordFailureResumable(rs.ctx, rs.runID, cp, outcome.reason, outcome.code, returned)
@@ -457,6 +460,7 @@ func (e *Engine) publishFailureErrWithCheckpoint(writeCtx context.Context, rs *r
 			data["duration_refunded_ms"] = refunded.Milliseconds()
 		}
 		remedy.Record(data)
+		stopEventData(cp, data)
 		e.announceLandedOutcome(rs.runID,
 			outcomeAnnouncement{typ: store.EventRunFailed, kind: "event", send: func() error {
 				return writes.Do(func(c context.Context) error { return e.emit(c, rs.runID, store.EventRunFailed, nodeID, data) })
@@ -544,17 +548,31 @@ func (e *Engine) handleContextDoneWithDetail(rs *runState, nodeID string, ctxErr
 			e.announceLandedOutcome(rs.runID,
 				outcomeAnnouncement{typ: store.EventRunFailed, kind: "event", send: func() error {
 					return writes.Do(func(c context.Context) error {
-						return e.emit(c, rs.runID, store.EventRunFailed, nodeID, map[string]any{"error": reason, "code": string(store.FailureInterrupted), "resumable": true, "interrupted": true})
+						return e.emit(c, rs.runID, store.EventRunFailed, nodeID, stopEventData(cp, map[string]any{"error": reason, "code": string(store.FailureInterrupted), "resumable": true, "interrupted": true}))
 					})
 				}},
 				e.outcomeParkHook(writes.ctx, store.FailureInterrupted, returned, store.EventRunFailed),
 			)
 			return writes.Result(returned)
 		}
-		// A missing checkpoint remains best-effort for operator cancellation, but
-		// an authority refusal prevents every subsequent callback in this sequence.
-		if err := writes.Do(func(c context.Context) error { return e.saveOwnedCheckpoint(c, rs.runID, cp) }); err != nil {
-			e.logger.Error("failed to save checkpoint on cancellation: %v", err)
+		// A stale cursor would replay a completed node. Retry the same checkpoint
+		// once within the termination budget, never after loss of authority.
+		save := func(c context.Context) error { return e.saveOwnedCheckpoint(c, rs.runID, cp) }
+		if err := writes.Do(save); err != nil {
+			if terminationRefusal(err) {
+				return writes.Result(err)
+			}
+			if pendingSelection(cp) {
+				if retryErr := writes.Do(save); retryErr != nil {
+					if terminationRefusal(retryErr) {
+						return writes.Result(retryErr)
+					}
+					reason := fmt.Sprintf("cannot save pending transitions at %s on cancellation: %v; retry: %v", nodeID, err, retryErr)
+					return writes.Result(writes.Do(func(c context.Context) error { return e.failRun(c, rs.runID, nodeID, reason) }))
+				}
+			} else {
+				e.logger.Error("failed to save checkpoint on cancellation: %v", err)
+			}
 		}
 		// The cancel is the operator's decision on the run, whatever execution
 		// holds it: a cancel reaches an engine only from the operator's subject
@@ -615,7 +633,7 @@ func (e *Engine) handleContextDoneWithDetail(rs *runState, nodeID string, ctxErr
 	e.announceLandedOutcome(rs.runID,
 		outcomeAnnouncement{typ: store.EventRunFailed, kind: "event", send: func() error {
 			return writes.Do(func(c context.Context) error {
-				return e.emit(c, rs.runID, store.EventRunFailed, nodeID, map[string]any{"error": reason, "code": string(ErrCodeTimeout), "resumable": true})
+				return e.emit(c, rs.runID, store.EventRunFailed, nodeID, stopEventData(cp, map[string]any{"error": reason, "code": string(ErrCodeTimeout), "resumable": true}))
 			})
 		}},
 		e.outcomeParkHook(writes.ctx, ErrCodeTimeout, returned, store.EventRunFailed),
@@ -737,4 +755,27 @@ func nodeFailureCode(err error) ErrorCode { return ClassifyError(err) }
 
 func wrapNodeFailure(nodeID, message string, err error) *RuntimeError {
 	return &RuntimeError{Code: nodeFailureCode(err), NodeID: nodeID, Message: message, Cause: err}
+}
+
+// stopEventData marks the run_failed event of a stop that left only the edges
+// of the node it names to choose: that node finished, it did not fail.
+func stopEventData(cp *store.Checkpoint, data map[string]any) map[string]any {
+	if cp.EdgesPending {
+		data["edges_pending"] = true
+	}
+	return data
+}
+
+func pendingSelection(cp *store.Checkpoint) bool {
+	if cp.EdgesPending {
+		return true
+	}
+	if cp.Parallel != nil {
+		for _, branch := range cp.Parallel.Branches {
+			if branch != nil && branch.EdgesPending {
+				return true
+			}
+		}
+	}
+	return false
 }

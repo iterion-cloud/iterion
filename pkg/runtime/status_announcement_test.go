@@ -376,7 +376,7 @@ func TestBudgetTerminalFallbackKeepsClassAfterAnnouncementFailure(t *testing.T) 
 			f := newStatusWriterFixture(t)
 			f.e.store = failedOutcomeEventStore{RunStore: f.s, fail: failed}
 			want := &RuntimeError{Code: ErrCodeBudgetExceeded, Message: "budget exceeded", Cause: ErrBudgetExceeded}
-			err := f.e.failSpentBudgetTerminal(f.rs.ctx, statusWriterRun, "step", want, Remedy{}, map[string]any{"dimension": "cost_usd"})
+			err := f.e.failSpentBudgetTerminal(f.rs.ctx, statusWriterRun, &store.Checkpoint{NodeID: "step"}, want, Remedy{}, map[string]any{"dimension": "cost_usd"})
 			run, loadErr := f.fs.LoadRun(context.Background(), statusWriterRun)
 			if loadErr != nil {
 				t.Fatal(loadErr)
