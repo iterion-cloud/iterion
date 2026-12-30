@@ -19,6 +19,10 @@ function entries(policy: PolicySpec) {
       for (const [key, settings] of Object.entries(value ?? {})) {
         values.set(field + "." + key, display(settings));
       }
+    } else if (field === "provider_classes") {
+      for (const reopen of policy.provider_classes ?? []) {
+        values.set(field + "." + reopen.key, display(reopen.classes));
+      }
     } else {
       values.set(field, display(value));
     }
@@ -33,8 +37,9 @@ export function describeChanges(view: PolicyView, draft: PolicySpec) {
   const after = entries(draft);
   const effective = entries(view.effective);
   return [...new Set([...before.keys(), ...after.keys()])].flatMap((key) => {
-    const from = before.get(key) ?? "inherit";
-    const to = after.get(key) ?? "inherit";
+    const unset = key.startsWith("provider_classes.") ? "none" : "inherit";
+    const from = before.get(key) ?? unset;
+    const to = after.get(key) ?? unset;
     return from === to ? [] : [{ key, from, to, current: effective.get(key) }];
   });
 }

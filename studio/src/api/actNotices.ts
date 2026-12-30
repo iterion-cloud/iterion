@@ -1,3 +1,5 @@
+import type { LinkProofNeed } from "./linkProofNeed";
+
 // The notice carries presentation data only. The request and its exact body
 // stay on the suspended sender's stack until the user decides or it expires.
 type Message = {
@@ -9,6 +11,7 @@ export type ActNotice = Message & (
   | { kind: "warning" | "step-up" }
   | { kind: "proof"; factors: { id: string; kind: string }[] }
   | { kind: "resume" }
+  | { kind: "link-proof"; missing: LinkProofNeed[] }
   | { kind: "retry"; reauthenticate: boolean; retryAt: number }
 );
 

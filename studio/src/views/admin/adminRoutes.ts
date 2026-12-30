@@ -46,6 +46,7 @@ export const ADMIN_SECTIONS = [
       { path: "/settings/sandbox", label: "Sandbox" },
       { path: "/settings/run-policy", label: "Run policy" },
       { path: "/settings/mfa-policy", label: "MFA policy" },
+      { path: "/identity-providers", label: "Identity providers" },
       { path: "/settings/bot-vars", label: "Bot vars" },
       { path: "/settings/platform-credentials", label: "Platform creds" },
       { path: "/bots", label: "Bot overrides" },

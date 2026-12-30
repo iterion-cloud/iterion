@@ -25,6 +25,7 @@ import TokensPanel from "./TokensPanel";
 import {
   ApiError,
   changeMyPassword,
+  errorCodeOf,
   listProviders,
   listSSOLinks,
   passwordChangedSignIn,
@@ -33,6 +34,7 @@ import {
   type ProvidersResponse,
   type SSOLink,
 } from "@/api/auth";
+import { linkProofRefusal } from "@/lib/linkProofText";
 import { consumeQueryParams } from "@/lib/queryFlash";
 import { useAuth } from "@/auth/AuthContext";
 import { useServerInfoStore } from "@/store/serverInfo";
@@ -198,7 +200,7 @@ function ConnectedSSOSection({ userEmail }: { userEmail?: string }) {
         ? "That SSO identity is already connected to a different account."
         : error === "credential_limit"
           ? "This account already holds as many authenticators and connected SSO identities as it may. Remove one before connecting another."
-          : "Couldn't connect that SSO identity. Please try again.",
+          : linkProofRefusal(error) ?? "Couldn't connect that SSO identity. Please try again.",
     };
   });
   const { confirm, dialog } = useConfirm();
@@ -223,7 +225,7 @@ function ConnectedSSOSection({ userEmail }: { userEmail?: string }) {
       // providers are domain-derived; only the link list changed
       void queryClient.invalidateQueries({ queryKey: ["sso-links"] });
     } catch (e) {
-      setMutErr(errorMessage(e));
+      setMutErr(linkProofRefusal(errorCodeOf(e)) ?? errorMessage(e));
     }
   };
 

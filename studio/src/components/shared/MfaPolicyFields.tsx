@@ -1,5 +1,6 @@
 import { display } from "./mfaPolicyValues";
 import type { Assurance, PolicyLevel, PolicySpec, PolicyView } from "@/api/mfaPolicy";
+import { Button } from "@/components/ui/Button";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
@@ -230,6 +231,21 @@ export function MfaPolicyFields(props: Props) {
         </div>;
       })}
     </details>
+    {platform && !!draft.provider_classes?.length && <details open>
+      <summary className={summaryClass}>Weaker signing keys accepted from identity providers</summary>
+      <p className={hint}>Add one in the provider's own second factor settings.</p>
+      <ul>
+        {draft.provider_classes.map((reopen) => (
+          <li key={reopen.key + reopen.issuer + reopen.epoch} className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle py-2">
+            <span className="break-all">{reopen.key} · {reopen.issuer} · {reopen.classes.join(", ")}</span>
+            <Button size="sm" type="button" aria-label={"Stop accepting weaker keys from " + reopen.key} onClick={() => {
+              const rest = draft.provider_classes!.filter((other) => other !== reopen);
+              update({ ...draft, provider_classes: rest.length ? rest : undefined });
+            }}>Remove</Button>
+          </li>
+        ))}
+      </ul>
+    </details>}
     {platform && <details>
       <summary className={summaryClass}>Emergency class withdrawal</summary>
       <p className={hint}>

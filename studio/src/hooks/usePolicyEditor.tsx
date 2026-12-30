@@ -17,6 +17,10 @@ function explain(error: unknown, write: boolean) {
       case "mfa_policy_not_met": return "This change would leave an account without a required sign-in option. Keep a usable primary and a method that meets the super-admin minimum.";
       case "mfa_policy_invalid": return "Change refused. Check inherited limits, allowed methods and expiry. Preserve a usable sign-in path for every super-admin.";
       case "email_otp_not_armed": return "Emailed codes cannot be allowed yet. The server allows them once the migration step mfa-idp-trust-armed is armed.";
+      case "idp_trust_not_armed": return "This server does not accept this change yet. An operator first applies the migration step mfa-idp-trust-armed.";
+      case "provider_rebound": return "The identity provider changed, or was never trusted. Save its second factor settings first.";
+      case "reopen_refused_provider": return "Sign-ins through Google and GitHub never stand for the second factor.";
+      case "flag_needs_https": return "Every address of the identity provider must be https.";
       case "mfa_policy_conflict": return "Another change landed. Reload the latest values, review and submit again.";
       case "credential_change_busy": return "Another change is in progress. Reload when it finishes.";
       case "restricted_session": return "This action needs full access. Check your sign-in method first.";

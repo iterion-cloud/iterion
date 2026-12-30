@@ -23,6 +23,7 @@ export interface PolicySpec {
   floor_seconds?: number;
   require_pq_transport?: boolean;
   categories?: Record<string, { minimum?: Assurance; max_age_seconds?: number }>;
+  provider_classes?: components["schemas"]["ProviderReopen"][];
 }
 
 export interface PolicyView {

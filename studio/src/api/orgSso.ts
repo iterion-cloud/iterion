@@ -1,4 +1,5 @@
 import { guard404, request } from "./client";
+import { platformQuery } from "./providerTrust";
 
 // Per-tenant SSO providers — a team's own Keycloak (kind "oidc") and the
 // GitHub team allow-list (kind "github"). Mirrors pkg/auth/orgsso +
@@ -117,15 +118,16 @@ export async function updateOrgSSOProvider(
   teamID: string,
   providerID: string,
   input: OrgSSOProviderInput,
+  asPlatform = false,
 ): Promise<OrgSSOProvider> {
-  return request(`/orgs/${teamID}/sso/providers/${providerID}`, {
+  return request(`/orgs/${teamID}/sso/providers/${providerID}${platformQuery(asPlatform)}`, {
     method: "PATCH",
     body: JSON.stringify(input),
   });
 }
 
-export async function deleteOrgSSOProvider(teamID: string, providerID: string): Promise<void> {
-  await request<void>(`/orgs/${teamID}/sso/providers/${providerID}`, { method: "DELETE" });
+export async function deleteOrgSSOProvider(teamID: string, providerID: string, asPlatform = false): Promise<void> {
+  await request<void>(`/orgs/${teamID}/sso/providers/${providerID}${platformQuery(asPlatform)}`, { method: "DELETE" });
 }
 
 export async function testOrgSSOProvider(

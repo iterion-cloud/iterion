@@ -73,6 +73,7 @@ function warningText(code: string) {
   switch (code) {
     case "policy_relaxed": return "This revision reduced a restriction. Check effective settings for dependent scopes.";
     case "offline_recovery_required": return "The required super-admin proof is unavailable. Use offline recovery to reopen a class or lower the requirement.";
+    case "provider_classes_reopened": return "The platform accepts a weaker signing key from some identity providers. They are listed below.";
     default: return code;
   }
 }

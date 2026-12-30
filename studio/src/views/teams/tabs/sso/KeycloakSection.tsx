@@ -1,14 +1,18 @@
 import { errorMessage } from "@/lib/errorHints";
+import { providerActError } from "@/lib/providerTrustText";
 import { useState } from "react";
 
 import {
   type OrgSSOProvider,
+  type OrgSSOProviderInput,
   type Role,
   createOrgSSOProvider,
   deleteOrgSSOProvider,
   testOrgSSOProvider,
   updateOrgSSOProvider,
 } from "@/api/orgSso";
+import { orgTrustPath } from "@/api/providerTrust";
+import ProviderTrustPanel from "@/components/shared/ProviderTrustPanel";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Checkbox } from "@/components/ui/Checkbox";
@@ -18,6 +22,14 @@ import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
 import { useConfirm } from "@/hooks/useConfirm";
+import { useProviderAct } from "@/hooks/useProviderAct";
+
+// Disabling a provider leaves its trust standing: the members it alone
+// protects stay protected, and cannot give the sign-in that protects them.
+const DISABLE_WARNING =
+  "Nobody can sign in through it until you enable it again. If it is trusted for the second factor, that trust stays: " +
+  "the members it protects stay protected, and those with no authenticator cannot add one meanwhile. " +
+  "To take the trust away, turn it off under Second factor first.";
 
 // OIDC default-role offers up to admin (owner is never grantable via SSO).
 const OIDC_ROLES: Role[] = ["viewer", "member", "admin"];
@@ -78,6 +90,8 @@ export function KeycloakSection({
   onError: (m: string) => void;
 }) {
   const { confirm, dialog } = useConfirm();
+  const act = useProviderAct(confirm);
+  const [trustOpen, setTrustOpen] = useState<string | null>(null);
   const [draft, setDraft] = useState(EMPTY_OIDC_DRAFT);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<OIDCDraft>(EMPTY_OIDC_DRAFT);
@@ -113,22 +127,39 @@ export function KeycloakSection({
     });
   };
 
+  // Every edit goes through here: what it takes away is said before it is
+  // sent, and the platform's authority is offered when only that one may.
+  const update = async (row: OrgSSOProvider, input: OrgSSOProviderInput) => {
+    const repointed = input.issuer_url !== row.issuer_url || input.client_id !== row.client_id;
+    const disabled = row.enabled && !input.enabled;
+    if ((repointed || disabled) && !await confirm({
+      title: repointed ? "Point this provider elsewhere?" : "Disable this provider?",
+      message: [
+        repointed && "Its second factor settings are cleared. If it was trusted, members it alone protects lose that protection: ask them to add an authenticator first.",
+        disabled && DISABLE_WARNING,
+      ].filter(Boolean).join(" "),
+      confirmLabel: repointed ? "Save" : "Disable",
+      confirmVariant: "danger",
+    })) return false;
+    return !!await act((asPlatform) => updateOrgSSOProvider(teamID, row.id, input, asPlatform));
+  };
+
   const saveEdit = (row: OrgSSOProvider) =>
     run(async () => {
       try {
         // client_secret is dropped when blank → the stored secret is kept.
-        await updateOrgSSOProvider(teamID, row.id, draftToPayload(editDraft));
+        if (!await update(row, draftToPayload(editDraft))) return;
         setEditingId(null);
         onChange();
       } catch (e) {
-        onError(errorMessage(e));
+        onError(providerActError(e));
       }
     });
 
   const toggle = (row: OrgSSOProvider) =>
     run(async () => {
       try {
-        await updateOrgSSOProvider(teamID, row.id, {
+        const saved = await update(row, {
           kind: "oidc",
           display_name: row.display_name,
           issuer_url: row.issuer_url,
@@ -138,9 +169,9 @@ export function KeycloakSection({
           auto_link_on_email: row.auto_link_on_email,
           enabled: !row.enabled,
         });
-        onChange();
+        if (saved) onChange();
       } catch (e) {
-        onError(errorMessage(e));
+        onError(providerActError(e));
       }
     });
 
@@ -162,17 +193,20 @@ export function KeycloakSection({
   const remove = async (row: OrgSSOProvider) => {
     const ok = await confirm({
       title: "Delete SSO provider?",
-      message: `Remove "${row.display_name || row.issuer_url}"? Members who sign in via it will lose that path.`,
+      message: `Remove "${row.display_name || row.issuer_url}"? Members who sign in via it will lose that path. If it is trusted for the second factor, members it alone protects lose that protection too.`,
       confirmLabel: "Delete",
       confirmVariant: "danger",
     });
     if (!ok) return;
     await run(async () => {
       try {
-        await deleteOrgSSOProvider(teamID, row.id);
-        onChange();
+        const done = await act(async (asPlatform) => {
+          await deleteOrgSSOProvider(teamID, row.id, asPlatform);
+          return true;
+        });
+        if (done) onChange();
       } catch (e) {
-        onError(errorMessage(e));
+        onError(providerActError(e));
       }
     });
   };
@@ -265,6 +299,11 @@ export function KeycloakSection({
                       <Button variant="secondary" size="sm" onClick={() => startEdit(row)}>
                         Edit
                       </Button>
+                      <Button variant="secondary" size="sm" aria-expanded={trustOpen === row.id}
+                        aria-label={"Second factor of " + (row.display_name || row.issuer_url)}
+                        onClick={() => setTrustOpen(trustOpen === row.id ? null : row.id)}>
+                        Second factor
+                      </Button>
                       <Button variant="ghost" size="sm" onClick={() => void toggle(row)}>
                         {row.enabled ? "Disable" : "Enable"}
                       </Button>
@@ -274,6 +313,9 @@ export function KeycloakSection({
                     </>
                   )}
                 </div>
+              )}
+              {canManage && trustOpen === row.id && editingId !== row.id && (
+                <ProviderTrustPanel path={orgTrustPath(teamID, row.id)} name={row.display_name || "SSO"} />
               )}
             </li>
             );
