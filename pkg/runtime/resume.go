@@ -519,9 +519,7 @@ func (e *Engine) judgeForkSuppliedInputs(ctx context.Context, r *store.Run) erro
 	// Judge with the run's OWN workdir/repo root — the values resume with
 	// exactly the reading restoreRunEnv will give them, not this engine's
 	// pre-resume state.
-	if r.WorkDir != "" {
-		e.workDir = r.WorkDir
-	}
+	e.adoptRunWorkDir(r)
 	e.seedRepoRootForResume(r)
 	if err := e.validateVarConstraints(delta); err != nil {
 		return fmt.Errorf("%w (recorded at fork time, judged at the child's first resume): %v", ErrForkInputsViolated, err)
@@ -3501,7 +3499,8 @@ func decodeCommandNarrowing(raw json.RawMessage) *delegate.CommandNarrowingState
 // The persisted r.WorkDir was added by Run() after worktree creation, so
 // it always carries the right absolute path even when the worktree on
 // disk was removed (in which case the failing tool will produce a clear
-// error rather than silently ending up somewhere else).
+// error rather than silently ending up somewhere else). A workspace made for
+// this attempt wins over it (WithAttemptWorkspace).
 //
 // restoreRunEnv also settles the run-family root ${RUN_SCRATCH_DIR} keys
 // on (#2869): the resume arms resolve vars right after this, and the
@@ -3509,9 +3508,7 @@ func decodeCommandNarrowing(raw json.RawMessage) *delegate.CommandNarrowingState
 // root.
 func (e *Engine) restoreRunEnv(ctx context.Context, r *store.Run) {
 	e.runScratchOwner = e.resolveRunScratchOwner(ctx, r.ID, r.ParentRunID)
-	if r.WorkDir != "" {
-		e.workDir = r.WorkDir
-	} else {
+	if !e.adoptRunWorkDir(r) {
 		e.defaultWorkDir()
 	}
 	// Mirror the run's repo root onto the engine so resolveVars's
@@ -3534,6 +3531,19 @@ func (e *Engine) restoreRunEnv(ctx context.Context, r *store.Run) {
 	if s, ok := e.executor.(repoRootSetter); ok {
 		s.SetRepoRoot(r.RepoRoot)
 	}
+}
+
+// adoptRunWorkDir settles the workspace of a resume between the engine's and
+// the document's, on both. It reports whether there is one.
+func (e *Engine) adoptRunWorkDir(r *store.Run) bool {
+	if e.attemptWorkspace && e.workDir != "" && !r.Worktree {
+		r.WorkDir = e.workDir
+	}
+	if r.WorkDir == "" {
+		return false
+	}
+	e.workDir = r.WorkDir
+	return true
 }
 
 // pushExecutorVars refreshes the executor's run-level state: the resolved

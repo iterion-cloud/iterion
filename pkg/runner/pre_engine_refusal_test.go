@@ -3,8 +3,6 @@ package runner
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -71,9 +69,7 @@ func TestEveryPreEngineRefusalRecordsItsVerdict(t *testing.T) {
 				msg.RepoSHAExpected = "0123456789abcdef"
 				want = "no repository to clone"
 			case "mcp":
-				if e := os.WriteFile(filepath.Join(work, ".mcp.json"), []byte("invalid json"), 0600); e != nil {
-					t.Fatal(e)
-				}
+				r.runWorkspaceSeam = seedWorkspace(t, ".mcp.json", "invalid json")
 				want = "resolve MCP servers"
 			case "workspace":
 				// The clone credential's host lock does not cover the

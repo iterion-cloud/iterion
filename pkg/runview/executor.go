@@ -155,6 +155,9 @@ type ExecutorSpec struct {
 	// Claw's relative file tools. Empty preserves the historical os.Getwd()
 	// fallback for callers that execute in their intended workspace.
 	WorkDir string
+	// ProjectDir names the project of a run without a repository whose
+	// WorkDir is its own (model.WithProjectDir). Empty keeps WorkDir.
+	ProjectDir string
 	// SandboxProbeWorkDir is the directory the ENGINE will root this run at
 	// — the value the surface passes to runtime.WithWorkDir. The fallback
 	// screen's sandbox probe derives its repository root from it
@@ -897,6 +900,7 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 		model.WithLifecycleHooks(lifecycle),
 		model.WithStoreDir(dispatcherStoreDir),
 		model.WithRunStoreDir(spec.StoreDir),
+		model.WithProjectDir(spec.ProjectDir),
 		model.WithSecretGuard(guard),
 		model.WithCompressOverride(spec.Compress),
 		model.WithAutoMemoryOverride(spec.AutoMemory),

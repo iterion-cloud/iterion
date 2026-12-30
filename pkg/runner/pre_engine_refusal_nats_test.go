@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -67,10 +65,7 @@ func TestPreEngineRefusalKeepsAnsweredResumeOnRedelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	broken := filepath.Join(work, ".mcp.json")
-	if err = os.WriteFile(broken, []byte("invalid json"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	r.runWorkspaceSeam = seedWorkspace(t, ".mcp.json", "invalid json")
 	d1, err := consumer.Fetch(ctx, 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -93,9 +88,7 @@ func TestPreEngineRefusalKeepsAnsweredResumeOnRedelivery(t *testing.T) {
 	if err = d1.Nak(); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.Remove(broken); err != nil {
-		t.Fatal(err)
-	}
+	r.runWorkspaceSeam = nil
 	d2, err := consumer.Fetch(ctx, 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -131,9 +124,7 @@ func TestPreEngineRefusalDLQPreservesLatestReason(t *testing.T) {
 	conn, r, st := windowConn(t)
 	msg := windowAttempt(t, conn, st)
 	ctx := store.WithIdentity(context.Background(), "team-1", "u1")
-	if e := os.WriteFile(filepath.Join(r.cfg.WorkDir, ".mcp.json"), []byte("invalid json"), 0600); e != nil {
-		t.Fatal(e)
-	}
+	r.runWorkspaceSeam = seedWorkspace(t, ".mcp.json", "invalid json")
 	cons, e := conn.NewConsumer(ctx)
 	if e != nil {
 		t.Fatal(e)

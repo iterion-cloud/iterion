@@ -138,7 +138,7 @@ Query params resolve the space:
 | `name` | always | space name (single segment, no `/`, no `..`) |
 | `visibility` | optional (default `project`) | one of the values above |
 | `bot` | `visibility=bot` | bot id |
-| `project` | `visibility ∈ {bot, project}` | encoded project key (`store.EncodeWorkDirKey` of the workspace root) |
+| `project` | `visibility ∈ {bot, project}` | encoded project key (`store.EncodeWorkDirKey` of the workspace root; for a cloud run without a repository, of the runner's work directory) |
 
 Tenant + user are taken from the identity on the request — never a
 query param — so a member can't read another org's memory by editing

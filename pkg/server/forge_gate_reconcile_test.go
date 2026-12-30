@@ -347,6 +347,17 @@ func TestGateReconcile_ReasonStripsMechanicalWrappers(t *testing.T) {
 	}
 }
 
+// The runner names the workspace it prepares, a repository's or a run's own:
+// neither wording reaches the description.
+func TestGateReconcile_ReasonStripsBothWorkspaceWordings(t *testing.T) {
+	for _, what := range []string{"repo", "run"} {
+		got := gateInterruptedDescriptionFor(&store.Run{Error: "runner: prepare " + what + " workspace for 01a0321a-7945-7dfe-a886-0cb56054caa4: disk full"})
+		if !strings.Contains(got, "disk full") || strings.Contains(got, "workspace for") {
+			t.Errorf("%s workspace: %q", what, got)
+		}
+	}
+}
+
 // The synthetic marker must be recognized in every shape the reconciler
 // writes and must never swallow a real verdict.
 func TestGateReconcile_SyntheticMarker(t *testing.T) {

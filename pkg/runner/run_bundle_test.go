@@ -120,14 +120,19 @@ func TestExecuteRun_AttachesTheResolvedBundleToTheEngine(t *testing.T) {
 	r := &Runner{cfg: Config{Store: requirementRun(t, "run-attach"), WorkDir: workDir, Logger: iterlog.Nop()}}
 	msg := &queue.RunMessage{RunID: "run-attach", WorkflowName: "main", BotID: "skilled", IRCompiled: irBody,
 		BotBundle: &queue.BotBundleRef{TenantID: botsource.PlatformTenantID, Slug: "skilled", Version: 1, Snapshot: body, SnapshotDigest: digest}}
-	execErr := r.executeRun(context.Background(), msg, nil, nil)
 	var mirrored []string
-	_ = filepath.WalkDir(workDir, func(path string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && filepath.Base(path) == "SKILL.md" && filepath.Base(filepath.Dir(path)) == "attach-witness" {
-			mirrored = append(mirrored, path)
+	r.runWorkspaceSeam = func(dir string, ready bool) {
+		if ready {
+			return
 		}
-		return nil
-	})
+		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() && filepath.Base(path) == "SKILL.md" && filepath.Base(filepath.Dir(path)) == "attach-witness" {
+				mirrored = append(mirrored, path)
+			}
+			return nil
+		})
+	}
+	execErr := r.executeRun(context.Background(), msg, nil, nil)
 	if len(mirrored) == 0 {
 		t.Fatalf("the bundle's skill never reached the run's workspace under %s (executeRun err = %v): the engine ran without the resolved bundle", workDir, execErr)
 	}

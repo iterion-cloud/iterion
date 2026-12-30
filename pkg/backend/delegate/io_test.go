@@ -33,6 +33,7 @@ func TestIOTaskRoundTrip(t *testing.T) {
 		WorkDir:                "/workspace",
 		BaseDir:                "/workspace",
 		RepoRoot:               "/repo",
+		ProjectDir:             "/project",
 		ReasoningEffort:        "high",
 		Ultracode:              true,
 		SecretsHygiene:         true,
@@ -91,6 +92,9 @@ func TestIOTaskRoundTrip(t *testing.T) {
 	}
 	if got.RepoRoot != original.RepoRoot {
 		t.Errorf("RepoRoot = %q, want %q", got.RepoRoot, original.RepoRoot)
+	}
+	if got.ProjectDir != original.ProjectDir {
+		t.Errorf("ProjectDir = %q, want %q", got.ProjectDir, original.ProjectDir)
 	}
 	if got.WorkDir != original.WorkDir {
 		t.Errorf("WorkDir = %q, want %q", got.WorkDir, original.WorkDir)

@@ -198,21 +198,17 @@ func (e *ClawExecutor) autoMemoryLocation(ctx context.Context, task delegate.Tas
 //
 // `bot` visibility is what makes the memory useful and safe at once — every
 // run of this bot on this project shares it, and no other bot sees it. The
-// project key comes from RepoRoot when there is one, so a `worktree: auto`
+// project key comes from the repository when there is one (Task.ProjectBase), so a `worktree: auto`
 // run and a plain run of the same bot on the same repository land in the same
 // space instead of one per worktree — the very failure that makes each
 // backend's own workDir-derived directory useless here.
 func (e *ClawExecutor) autoMemorySpaceRef(ctx context.Context, task delegate.Task) knowledge.SpaceRef {
-	base := task.WorkDir
-	if task.RepoRoot != "" {
-		base = task.RepoRoot
-	}
 	tenant, _ := store.TenantFromContext(ctx)
 	owner, _ := store.OwnerFromContext(ctx)
 	return memory.ResolveSpaceRef(knowledge.VisibilityBot, automemory.SpaceName, e.botID, "", memory.SpaceRefInputs{
 		TenantID:  tenant,
 		UserID:    owner,
-		ProjectID: memory.ProjectKey(base),
+		ProjectID: memory.ProjectKey(task.ProjectBase(true)),
 		BotID:     e.botID,
 	})
 }
