@@ -24,7 +24,23 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
+
+// ManifestExcerptMax bounds the excerpt of a misformed manifest the updater's
+// error message carries: enough to debug a stray byte, not a whole file.
+const ManifestExcerptMax = 200
+
+// ManifestExcerpt is the head of a misformed manifest, for the updater's
+// error message: at most ManifestExcerptMax bytes, cut on a rune boundary so
+// the excerpt stays readable (#4466). A character straddling the bound used to
+// leave half of itself, which the message's %q showed as an escaped byte; the
+// cut now stops before it, so the excerpt can be a few bytes shorter than
+// the bound.
+func ManifestExcerpt(manifest []byte) string {
+	return textclip.Clip(string(manifest), ManifestExcerptMax, "…")
+}
 
 // PublicKeyPEM is the updater's verification key, a P-384 public key in
 // PKIX form. Its private half was generated offline with

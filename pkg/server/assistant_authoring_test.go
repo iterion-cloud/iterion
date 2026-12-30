@@ -1050,3 +1050,38 @@ func TestAuthoringCompilesWorkspaceBotChanges(t *testing.T) {
 		t.Fatalf("broken workspace bot: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// The parser's diagnostic is cut on a rune boundary (#4466): a multi-byte
+// character at the cut used to leave half of itself in the refusal. A real
+// python writes almost only ASCII sentences, so the interpreter here is a
+// stand-in that writes the sentence the cut must respect.
+func TestAuthoringPythonDiagnosticIsCutOnARuneBoundary(t *testing.T) {
+	tests := []struct {
+		name   string
+		stderr string // what the stand-in interpreter writes
+		want   string // the diagnostic the refusal must hold
+	}{
+		// "1:2:a" then 300 × "é": byte 512 is the second byte of the 254th é.
+		{name: "a multi-byte character straddles the cut", stderr: "1:2:a" + strings.Repeat("é", 300), want: "1:2:a" + strings.Repeat("é", 253) + "..."},
+		{name: "the bound holds on ASCII", stderr: "1:2:a" + strings.Repeat("y", 600), want: "1:2:a" + strings.Repeat("y", 507) + "..."},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			python := filepath.Join(t.TempDir(), "stand-in-python")
+			script := "#!/bin/sh\ncat >/dev/null\nprintf '%s' '" + tc.stderr + "' >&2\nexit 1\n"
+			if err := os.WriteFile(python, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("ITERION_ASSISTANT_PYTHON", python)
+
+			err := validateAuthoringPythonSyntax(context.Background(), "x.py", "return (")
+			failure, ok := err.(authoringValidationFailure)
+			if !ok || failure.Code != "python_syntax_failed" {
+				t.Fatalf("err = %#v, want a python_syntax_failed refusal", err)
+			}
+			if !strings.Contains(failure.Message, tc.want) {
+				t.Fatalf("the refusal's diagnostic = %q, want it to hold %q", failure.Message, tc.want)
+			}
+		})
+	}
+}
