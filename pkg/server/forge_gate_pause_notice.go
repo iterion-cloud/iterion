@@ -11,6 +11,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/forge"
 	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // A review that parks on a provider quota is NOT dead: the runner armed a
@@ -325,6 +326,8 @@ func instantOrUnknown(t time.Time) string {
 // gatePauseCause extracts the provider's own sentence from the run error —
 // the part that tells a reader WHICH wall was hit. Bounded: the run error
 // can carry wrappers and a stack of context, and a comment is not a log.
+// The bound is cut on a rune boundary (#4466): a character straddling it
+// used to leave half of itself in the comment.
 func gatePauseCause(run *store.Run) string {
 	msg := strings.TrimSpace(store.WithoutCredentialIdentities(run.Error))
 	if msg == "" {
@@ -335,7 +338,7 @@ func gatePauseCause(run *store.Run) string {
 	}
 	const maxCause = 300
 	if len(msg) > maxCause {
-		msg = strings.TrimSpace(msg[:maxCause]) + "…"
+		msg = strings.TrimSpace(textclip.Clip(msg, maxCause, "")) + "…"
 	}
 	return msg
 }
