@@ -135,6 +135,40 @@ const (
 	Closed State = "closed" // counted, for good
 )
 
+// Terms are what one call agreed to before it left: where it goes and what a
+// token costs there, in micro-euros per million. A change of price or provider
+// reaches the calls admitted after it.
+type Terms struct {
+	Provider string `bson:"provider,omitempty"`
+	Upstream string `bson:"upstream,omitempty"`
+	// Target is the digest of what was certified.
+	Target string `bson:"target,omitempty"`
+	Input  Micros `bson:"input"`
+	Cached Micros `bson:"cached"`
+	Output Micros `bson:"output"`
+	// FailuresUnbilled is whether a failure of the provider costs nothing.
+	FailuresUnbilled bool `bson:"failures_unbilled,omitempty"`
+}
+
+// Usage is what the provider says a call used, in tokens: Input includes
+// Cached.
+type Usage struct {
+	Input  int `bson:"input"`
+	Cached int `bson:"cached"`
+	Output int `bson:"output"`
+}
+
+// Outcome is how a call ended.
+type Outcome struct {
+	Amount Micros
+	// Estimated marks an amount nobody reported.
+	Estimated bool
+	// Usage is nil when nobody reported it.
+	Usage *Usage
+	// Status is the provider's HTTP status, 0 when it never answered.
+	Status int
+}
+
 // Attempt is one call to one target: the durable record that decides whether
 // the call may leave and what it counts.
 type Attempt struct {
@@ -153,6 +187,10 @@ type Attempt struct {
 	Estimated bool `bson:"estimated,omitempty"`
 	// Reported is a usage learned after the closing. The holders ignore it.
 	Reported *Micros `bson:"reported,omitempty"`
+
+	Terms  Terms  `bson:"terms"`
+	Usage  *Usage `bson:"usage,omitempty"`
+	Status int    `bson:"status,omitempty"`
 }
 
 func (a Attempt) hold() Hold {

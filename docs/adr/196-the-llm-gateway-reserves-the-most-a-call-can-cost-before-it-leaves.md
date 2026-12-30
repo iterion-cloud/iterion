@@ -1,6 +1,6 @@
 # ADR-196 — The LLM gateway reserves the most a call can cost before it leaves
 
-- **Status**: Accepted — the operator approved the design on 2026-12-29, and the same day added the separation of organizations, the `gateway_admin` role and autoscaling. Built: S1, the ledger ([`pkg/llmgateway/ledger`](../../pkg/llmgateway/ledger/ledger.go)).
+- **Status**: Accepted — the operator approved the design on 2026-12-29, and the same day added the separation of organizations, the `gateway_admin` role and autoscaling. Built: S1, the ledger ([`pkg/llmgateway/ledger`](../../pkg/llmgateway/ledger/ledger.go)), and S2, the service ([`cmd/iterion-llm-gateway`](../../cmd/iterion-llm-gateway/main.go)).
 - **Date**: 2026-12-29
 - **Deciders**: jo (the need, the constraints, the approval), Claude (the design), codex gpt-6-astra (the interface), codex gpt-6-sol (the adversarial reviews of the plan and of this record)
 - **Relates to**: [ADR-078](078-config-editor-role-sso-team-scoped-access.md) (a role outside the ladder) · [ADR-131](131-tenant-gateway-credential.md) (the tenant gateway key) · [ADR-139](139-language-stays-go-sidecars-for-the-rest.md) (iterion stays Go) · [ADR-155](155-reserved-capacity-is-a-durable-allocation.md) and [ADR-167](167-a-shared-gateway-bounds-its-alive-runs-through-the-run-admission-ledger.md) (reserved capacity, run admission) · [ADR-163](163-the-gateway-price-feed-syncs-into-the-database-and-rides-the-ipc.md) and [ADR-166](166-model-capabilities-ride-the-price-feed.md) (the price feed) · [ADR-175](175-the-org-is-the-envelope-of-budget-and-capacity.md) (the org's caps)
@@ -55,8 +55,10 @@ commercial edition holding back what is needed, and it stays simple to use.
 ## Decision
 
 1. **A separate process.** `cmd/iterion-llm-gateway`, its own image without a
-   shell, two replicas or more. It imports neither `pkg/server`, `pkg/runtime`
-   nor `os/exec`; a test on its import graph holds that. It serves
+   shell, two replicas or more. A test holds the list of the packages of this
+   repository it links: neither `pkg/server` nor `pkg/runtime`, and none that
+   imports `os/exec` (the MongoDB driver does, for a feature the gateway does not
+   use). It serves
    `POST /v1/chat/completions`, `GET /v1/models`, `GET /v1/usage` (a key reads
    its own usage) and `/healthz`, with `/metrics` on an internal port. It has
    no administration route.
@@ -96,20 +98,40 @@ commercial edition holding back what is needed, and it stays simple to use.
 4. **A hold is an upper bound the target enforces, not an estimate.** A
    provider refuses a call whose input and output together exceed the model's
    window. So:
-   - input holds one token per received byte plus an allowance declared for the
-     target (chat template, tools, output schema), and never more than the
-     window; a call with an image holds the whole window, and is refused on a
-     target that bills images outside it;
+   - input holds one token per byte of the messages, the tools, the tool choice
+     and the output format, plus an allowance declared for the target (what its
+     template and its server add), plus what a template can add by
+     writing the request again in its own way: spaces around the brackets and
+     commas of a schema, a number such as `1e15` written in full, characters that
+     normalize into several, the name of a function beside each result. It never
+     holds more than the window; a call with an image holds the whole window, and
+     is refused on a target that bills images outside it;
    - output holds the cap the gateway writes in the field the target reads
      (`max_tokens` or `max_completion_tokens`), reasoning included; `n` above 1
-     is refused.
+     is refused. Without a cap from the client it is the model's largest output;
+     a cap above that is refused, never reduced in silence.
+
+   The two parties must also read the same request. The gateway refuses a key that
+   appears twice, at any depth, and every field it does not know: some multiply
+   the bill (`best_of`), and some servers guess what a part of a message is when
+   its type is missing.
 
    A target serves only once every meter its provider bills has a price, and
-   after a certification that sends it hostile inputs and a capped call at its
-   highest effort, and compares the reported usage with the hold. The budget
+   after a certification that sends it hostile inputs, a capped call at each
+   effort and one call past its window, and compares the reported usage with the
+   hold. Each hostile text goes in two sizes: what the second uses more must stay
+   within what is held more, since a fixed allowance would hide a tokenizer that
+   takes some characters apart. It goes in each place where a client writes a
+   text, since a template may write each in its own way; the gateway takes only
+   names and ids that no template escapes. The smallest shapes the gateway takes
+   go too, alone, repeated and all together: the bytes of a larger probe would
+   hide what a server adds of its own. No certification tries every combination
+   of a place, a form and a character: a server that singles out one it did not
+   try can pass a budget once, by what that call used above its hold. The budget
    guarantee is as good as that certification and those prices: a tariff the
    provider raises without the administrator following is outside it. Usage
-   above a hold is settled as reported, raises an alert and takes the target out
+   above a hold, or above the bound in tokens, is settled as reported, raises an
+   alert and takes the target out
    of service. The attempt freezes the target, its prices, the exchange rate and
    whether failed calls are billed; settlement uses those.
 
@@ -147,7 +169,11 @@ commercial edition holding back what is needed, and it stays simple to use.
 
 9. **Separated storage.** The service has its own database and its own sealing
    key ring. Its MongoDB user reads configuration and keys, and writes only
-   holders and call records. It cannot read any other iterion data. A
+   holders, call records and suspensions: it can take a target out of service,
+   and only the administration puts it back. The index that keeps two keys from
+   sharing a secret is created by the administration too. The gateway writes a
+   suspension of no target when it starts, and does not start if it may not: a
+   missing right would otherwise show on the day a target overruns. It cannot read any other iterion data. A
    compromised gateway holds the provider key, so no internal quota stops it:
    the second line is a budget set at the provider, on a dedicated project.
 
@@ -171,7 +197,9 @@ commercial edition holding back what is needed, and it stays simple to use.
 
 12. **A public HTTPS address.** ADR-131 accepts nothing else for a tenant key,
     and members call from outside the cluster. The ingress must not buffer, and
-    its timeouts must exceed the longest call.
+    its timeouts must exceed the longest call. The gateway bounds how many
+    connections and calls it carries; how many one client may open is the
+    ingress's to bound.
 
 13. **Replicas follow the load.** Any replica serves any call, since all state is
     in the database. What fills a replica is its open streams, which wait more
@@ -188,6 +216,14 @@ commercial edition holding back what is needed, and it stays simple to use.
     operations at once, and an operation that waits for its turn is not taken for
     a database that does not answer
     ([Measurements](#measurements)).
+
+14. **An option of the iterion chart**, off by default and deployed with iterion.
+    The gateway keeps its own image digest, service account, secrets, network
+    policy and database user, and no right on the cluster's API. A release of
+    iterion restarts it only when its digest changes. The server and the gateway
+    then roll together in no given order, so each accepts what the version before
+    it wrote, and a new stored state is activated only once every replica can
+    read it.
 
 ### The path of a call
 
@@ -223,6 +259,10 @@ that insists writes nothing on the documents every call shares.
 5. On each holder, replace the hold by the closed amount, in one write that
    matches only while the hold is there.
 
+Steps 4 and 5 come before the client reads the end of its answer. An agent sends
+its next call at that moment, and a budget that still showed the held amount would
+refuse it. The end waits five seconds at most, then the settlement goes on alone.
+
 There is no separate release path: a refused or abandoned attempt closes at
 zero. Every replica sweeps, and each write above is conditional, so two sweeps
 or a sweep and a slow pod produce one result. The sweep closes a record left
@@ -244,8 +284,10 @@ A call lasts 30 minutes at most by default. What each outcome closes at:
 | The provider reports the usage, whatever the status | That usage, at the frozen prices |
 | The client leaves during the stream | The same: the gateway reads to the end, within the call's limit |
 | A holder refuses, or the provider refuses the call (4xx) without usage | Zero |
+| The provider refuses the call with an answer that may hold a usage nobody can read | The held amount, marked estimated |
 | The provider fails (5xx) | The held amount, marked estimated, unless the attempt's frozen terms say failed calls are not billed |
-| The connection drops after sending, or usage is missing | The held amount, marked estimated; no usage is invented in the answer, because claw would compact on it |
+| No connection to the provider could be opened | Zero |
+| The connection drops after that, or usage is missing | The held amount, marked estimated; no usage is invented in the answer, because claw would compact on it |
 | The pod dies, or cannot write before the sweep | The held amount, marked estimated |
 
 An estimate is never corrected in the holders, so it counts too much rather than
@@ -406,6 +448,12 @@ that the database could have served. Of about
 1,100 holds a second on 256 documents, 700 remain on a single one, and sending
 them in groups of up to 256 did not go past 1,150: the cost is the write itself.
 
+**The whole service.** Streamed calls of a fifth of a second through one or four
+gateways, on the same kind of set and workstation: with 8 calls at once the first
+word comes 66 ms later than from the provider (p50), and with 64 on four replicas
+157 ms later. The ceiling is the same as the ledger's: 119 calls a second for 64
+callers on four replicas, 142 for 512.
+
 Not measured yet: the delay and the ceiling on a production database, which the
 pilot must accept.
 
@@ -449,13 +497,11 @@ provider accounts per organization. Embeddings are the likely first extension.
 | Slice | Content |
 |---|---|
 | S1 | Attempt records, holders, limits, windows, sweep, degraded mode |
-| S2 | The service with one provider, its drain and its load metrics; a full claw run in a sandbox, through a public HTTPS address |
+| S2 | The service with one provider, its drain and its load metrics; full claw runs against a scripted provider, then against the real one |
 | S3 | Administration API, the `gateway_admin` role, CLI, price-feed declaration, keys of removed members, budgets of deleted organizations |
 | S4 | Studio, with the pages of the platform, the organization, the team and the account |
-| S5 | Image, chart, ingress, autoscaling (KEDA or HorizontalPodAutoscaler), metrics, alerts, rehearsed restore; a one-week pilot on one team, reconciled with the invoice |
+| S5 | Image, the chart's option, ingress and a claw run through its public HTTPS address, autoscaling (KEDA or HorizontalPodAutoscaler), metrics, alerts, rehearsed restore; a one-week pilot on one team, reconciled with the invoice |
 | S6 | Several targets per model, ordered fallback |
 | S7 | Migration of the teams, removal of direct provider keys |
 
-Nothing changes in production before S5. The gateway deploys first, the server
-second, the studio last; a new stored state is activated only once every replica
-can read it.
+Nothing changes in production before S5.

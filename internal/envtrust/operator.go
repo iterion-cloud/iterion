@@ -34,6 +34,8 @@ var operatorInfraPrefixes = []string{
 	// Bot variables and project dotenv files must not forge transport frames.
 	"ITERION_EXECENV_WIRE_",
 	"ITERION_MONGO_", "ITERION_NATS_", "ITERION_QUEUE_", "ITERION_REDIS_",
+	// The LLM gateway is a process of its own; none of its names binds a run.
+	"ITERION_LLM_GATEWAY_",
 	"ITERION_JWT_", "ITERION_SECRETS_", "ITERION_S3_",
 	"ITERION_OIDC_", "ITERION_OAUTH_", "ITERION_AUTH_",
 	"ITERION_ACCESS_", "ITERION_PAT_", "ITERION_COOKIE_",

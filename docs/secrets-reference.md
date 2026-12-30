@@ -260,7 +260,7 @@ way: `2160h` unset, `none` for no limit, checked at every use.
 
 Everything that lives at rest as "sealed" goes through
 `secrets.Sealer` — an AES-256-GCM AEAD wired from `ITERION_SECRETS_KEY`
-at boot ([pkg/secrets/sealer.go](../pkg/secrets/sealer.go)).
+at boot ([pkg/secure/seal/sealer.go](../pkg/secure/seal/sealer.go)).
 
 Wire format (single-byte versioned for forward compatibility):
 

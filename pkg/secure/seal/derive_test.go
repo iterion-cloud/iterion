@@ -1,15 +1,17 @@
-package secrets
+package seal_test
 
 import (
 	"bytes"
 	"crypto/hkdf"
 	"crypto/sha512"
 	"testing"
+
+	"github.com/iterion-cloud/iterion/pkg/secure/seal"
 )
 
 func TestDeriveKey(t *testing.T) {
 	key := bytes.Repeat([]byte{1}, 32)
-	ring, err := NewKeyRingSealer(map[string][]byte{"first": key, "current": bytes.Repeat([]byte{2}, 32)}, "current")
+	ring, err := seal.NewKeyRingSealer(map[string][]byte{"first": key, "current": bytes.Repeat([]byte{2}, 32)}, "current")
 	if err != nil {
 		t.Fatal(err)
 	}

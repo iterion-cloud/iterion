@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/secure/seal/sealtest"
 )
 
 func sealedRec(t *testing.T, sealer Sealer, name, value string, hosts ...string) GenericSecret {
@@ -29,7 +31,7 @@ func sealedRec(t *testing.T, sealer Sealer, name, value string, hosts ...string)
 }
 
 func TestFileStore_RoundTripSealedAndResolve(t *testing.T) {
-	sealer := newTestSealer(t)
+	sealer := sealtest.New(t)
 	path := filepath.Join(t.TempDir(), "secrets.json")
 	st, err := NewFileGenericSecretStore(path)
 	if err != nil {
@@ -73,7 +75,7 @@ func TestFileStore_RoundTripSealedAndResolve(t *testing.T) {
 // A permission proof and its sealed token must survive a fresh file-store
 // instance, and rotating the token must never retain the old proof.
 func TestFileStore_TokenPermissionProofSurvivesRestartAndRotation(t *testing.T) {
-	sealer := newTestSealer(t)
+	sealer := sealtest.New(t)
 	path := filepath.Join(t.TempDir(), "secrets.json")
 	st, err := NewFileGenericSecretStore(path)
 	if err != nil {
@@ -129,7 +131,7 @@ func TestFileStore_TokenPermissionProofSurvivesRestartAndRotation(t *testing.T) 
 }
 
 func TestLayered_ProjectOverridesGlobal(t *testing.T) {
-	sealer := newTestSealer(t)
+	sealer := sealtest.New(t)
 	dir := t.TempDir()
 	global, _ := NewFileGenericSecretStore(filepath.Join(dir, "global.json"))
 	project, _ := NewFileGenericSecretStore(filepath.Join(dir, "project.json"))
@@ -199,7 +201,7 @@ func TestFileStore_MetadataEditPreservesLastUse(t *testing.T) {
 }
 
 func TestFileStore_GetByNameAndDelete(t *testing.T) {
-	sealer := newTestSealer(t)
+	sealer := sealtest.New(t)
 	st, _ := NewFileGenericSecretStore(filepath.Join(t.TempDir(), "s.json"))
 	ctx := context.Background()
 	rec := sealedRec(t, sealer, "TOKEN", "value_abcd_1234")
@@ -218,7 +220,7 @@ func TestFileStore_GetByNameAndDelete(t *testing.T) {
 }
 
 func TestResolveLocalCredentials(t *testing.T) {
-	sealer := newTestSealer(t)
+	sealer := sealtest.New(t)
 	st, _ := NewFileGenericSecretStore(filepath.Join(t.TempDir(), "s.json"))
 	ctx := context.Background()
 	_ = st.Create(ctx, sealedRec(t, sealer, "API_KEY", "sk_live_abcd1234", "api.example.com"))
@@ -239,7 +241,7 @@ func TestResolveLocalCredentials(t *testing.T) {
 }
 
 func TestFileStore_UpsertByName(t *testing.T) {
-	sealer := newTestSealer(t)
+	sealer := sealtest.New(t)
 	st, _ := NewFileGenericSecretStore(filepath.Join(t.TempDir(), "s.json"))
 
 	// Create.

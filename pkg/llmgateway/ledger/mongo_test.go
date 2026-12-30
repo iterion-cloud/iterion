@@ -215,7 +215,7 @@ func TestMongoRefusesASettingNoMajorityKeeps(t *testing.T) {
 		t.Errorf("a refused setting was written: %+v", h)
 	}
 	// A settlement goes on: losing it only brings the hold back.
-	if err := l.Settle(t.Context(), running, 3, false); err != nil {
+	if err := l.Settle(t.Context(), running, Outcome{Amount: 3}); err != nil {
 		t.Error(err)
 	}
 }
@@ -286,7 +286,7 @@ func TestMongoFullHolderRefusesOnlyItsCalls(t *testing.T) {
 		t.Errorf("a full holder changed the store's mode to %s", s.Mode)
 	}
 	admit(t, l, Call{Holders: []HolderID{Global, Key("k")}, Held: 1})
-	if err := l.Settle(t.Context(), running, 2, false); err != nil {
+	if err := l.Settle(t.Context(), running, Outcome{Amount: 2}); err != nil {
 		t.Errorf("a call on a full holder does not settle: %v", err)
 	}
 	if spent, _ := amounts(t, m, full); spent != 2 {
@@ -312,7 +312,7 @@ func TestMongoRefusesWithoutTheDatabasesClock(t *testing.T) {
 		t.Errorf("Admit with a clock eight days ahead = %v", err)
 	}
 	// A settlement needs no clock, and the sweep then only settles.
-	if err := l.Settle(t.Context(), a, 1, false); err != nil {
+	if err := l.Settle(t.Context(), a, Outcome{Amount: 1}); err != nil {
 		t.Error(err)
 	}
 	if s, err := l.Sweep(t.Context()); err == nil || s != (Swept{}) {

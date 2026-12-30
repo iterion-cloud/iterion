@@ -93,7 +93,7 @@ func startTraffic(t *testing.T, m *Mongo) *traffic {
 				f.mu.Lock()
 				f.cost[a.ID], f.last = cost, time.Now()
 				f.mu.Unlock()
-				_ = l.Settle(context.Background(), a, cost, false)
+				_ = l.Settle(context.Background(), a, Outcome{Amount: cost})
 			}
 		})
 	}

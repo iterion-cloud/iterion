@@ -1,14 +1,63 @@
-# The LLM gateway's ledger
+# The LLM gateway
 
-**Read it when** you change how iterion's own LLM gateway counts money:
-`pkg/llmgateway/ledger`, its MongoDB documents, or the caller that admits a
-call. The decision is
+**Read it when** you change iterion's own LLM gateway: `cmd/iterion-llm-gateway`
+and `pkg/llmgateway`, or what holds its budgets. The decision is
 [ADR-196](../../adr/196-the-llm-gateway-reserves-the-most-a-call-can-cost-before-it-leaves.md);
 the documents are drawn in
-[data-model-llm-gateway.md](../../diagrams/data-model-llm-gateway.md). Only the
-ledger exists so far: no service, no key, no price.
+[data-model-llm-gateway.md](../../diagrams/data-model-llm-gateway.md). The
+service exists, with one provider per model. Its administration, its studio pages
+and its place in the chart do not yet: only code writes the catalog.
 
-## What a caller does
+| Package | What it holds |
+|---|---|
+| `ledger` | What each call may cost, then what it did: budgets, windows, sweep |
+| `catalog` | Providers, public models, keys, suspensions; read on every call, never cached |
+| `proxy` | The path of a call: `request.go` reads it and bounds it, `gateway.go` admits, sends and settles it, `answer.go` carries the answer, `certify.go` proves a target's bound |
+| `cmd/iterion-llm-gateway` | `ITERION_LLM_GATEWAY_*`, two ports, the drain |
+
+## What must stay true of a call
+
+- **The provider reads the request the gateway judged.** A new request field goes
+  in the list of `request.go` only once you know what it can add to the bill, and
+  under which name each server reads it.
+- **The bound grows when a template can.** Anything a chat template may write
+  again in more tokens than it has bytes belongs in the bound and in a probe of
+  `Certify`. Changing what a certification proves changes `Target.Digest`.
+- **Settled before the end.** `CopyStream` and `CopyWhole` call `settle` before
+  the client can see the end of its answer. An agent's next call leaves at that
+  instant; a budget that still showed the hold would answer 402, and the run would
+  park for an hour.
+- **No word of a provider goes out.** An error is classified, then written in the
+  gateway's words; claw reads some of them (`context_length_exceeded`,
+  `image_url is only supported by certain models`), and `answer_test.go` checks
+  them against claw's own client.
+- **A bound is proved by growth, not by size.** A probe of one size passes on the
+  target's allowance; `growths` sends two and compares what each adds. A new
+  field that takes a text is one more of its `places`; a name or an id is a
+  `label`, whose marks Certify measures. A new shape goes in its smallest form,
+  and in `TestCertifySendsEveryShape`.
+- **Only what a model reads is held.** `promptFields` lists it. A field outside it
+  must not reach the prompt, which `Certify` checks for `stop`; `user` is accepted
+  and not sent.
+- **Only what was certified is served.** Certify sends every effort a target
+  declares, and an image when it takes them; an effort it does not declare is
+  refused.
+- **A call outlives its client.** Its cost is known only at its end.
+- **A call leaves once.** Its request has no `GetBody`: with one, Go sends again a
+  call that an HTTP/2 server reset after it read it, and one hold gets two bills.
+- **In doubt, what was held is counted.** Only a failure to open a connection, a
+  4xx and a failure declared free count zero, and the last two only when their
+  answer surely holds no usage. `readRefusal` and `refusal.free` decide it for a
+  call and for a certification alike.
+- **An account is believed when it is the only one.** Go's decoder keeps the last
+  of two fields of the same name, whatever their case. `answerChunk.read` and
+  `soleAccount` look at the text, where nothing is lost.
+
+A request without an output cap gets the model's largest one. A server that
+refuses input plus cap above its window then refuses a long prompt it would have
+taken without a cap: the client sees `context_length_exceeded`, and claw compacts.
+
+## What a caller of the ledger does
 
 `Ledger.Admit` holds the most a call can cost on every holder and returns an
 attempt. The caller lists the holders, the global one included: `Global`, `Org`,
@@ -19,7 +68,7 @@ process already admits `Options.MaxAdmitting` calls; `ErrClosed` means a sweep c
 the call first. Every replica runs `Ledger.Run` and `Mongo.Run`: without the
 second, the database's clock goes stale and the ledger stops admitting calls.
 
-## What must stay true
+## What must stay true of the ledger
 
 - **The attempt record decides, the holders follow.** Insert open, hold, move to
   sent, close once, settle each hold. A write added between two of these needs
@@ -75,9 +124,14 @@ second, the database's clock goes stale and the ledger stops admitting calls.
 
 | What | How |
 |---|---|
-| The protocol, in memory | `go test ./pkg/llmgateway/ledger/` |
+| The ledger's protocol, in memory | `go test ./pkg/llmgateway/ledger/` |
 | The same suite on MongoDB | with `ITERION_TEST_MONGO_URI`, a replica set; CI's `mongo-conformance` job runs it |
-| Calls per second with 1, 4 and 8 replicas | `go test -run '^$' -bench MongoReplicas -benchtime 2000x ./pkg/llmgateway/ledger`, with the same variable |
+| The path of a call, in memory, against `internal/fakeprovider` | `go test ./pkg/llmgateway/proxy/` |
+| The program on MongoDB, drain included | `go test ./cmd/iterion-llm-gateway/`, with `ITERION_TEST_MONGO_URI` |
+| What the gateway adds to a call, with 1 and 4 replicas | `go test -run '^$' -bench Gateway -benchtime 1000x ./cmd/iterion-llm-gateway`, with the same variable |
+| Real claw runs behind it | `go test -run "^TestGateway" ./e2e/` |
+| A real provider: its target certified, then a claw run | `task test:live:llm-gateway`; it costs a few cents, and its key stays in a file |
+| The ledger's calls per second with 1, 4 and 8 replicas | `go test -run '^$' -bench MongoReplicas -benchtime 2000x ./pkg/llmgateway/ledger`, with the same variable |
 | Secondary lost, primary killed, primary restarted while trusted alone, primary isolated | `task test:mongo:psa:llm-gateway`; needs docker, no CI job runs it |
 
 Each guard has a control that breaks without it: `readThenWrite`, `noFence`,

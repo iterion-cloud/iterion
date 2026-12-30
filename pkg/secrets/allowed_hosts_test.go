@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+
+	"github.com/iterion-cloud/iterion/pkg/secure/seal/sealtest"
 )
 
 // A bot-secret binding whose allowed_hosts carries an entry that is no host
@@ -30,7 +32,7 @@ func TestBotSecretBindingValidateRefusesAnInvalidAllowedHost(t *testing.T) {
 // `iterion secret set --hosts` reaches the store with no route in front —
 // and keeps what it held.
 func TestFileStoreRefusesAnInvalidAllowedHost(t *testing.T) {
-	sealer := newTestSealer(t)
+	sealer := sealtest.New(t)
 	st, err := NewFileGenericSecretStore(filepath.Join(t.TempDir(), "secrets.json"))
 	if err != nil {
 		t.Fatalf("NewFileGenericSecretStore: %v", err)

@@ -187,3 +187,22 @@ func TestTheClockIsTheDatabasesOrNone(t *testing.T) {
 		}
 	}
 }
+
+// Waiting for a turn costs the database nothing, so a read stops waiting with
+// its client.
+func TestAReadWaitsNoLongerThanItsClient(t *testing.T) {
+	m := &Mongo{opt: MongoOptions{AckWithin: time.Minute}, slots: make(chan struct{}, 1), kick: make(chan struct{}, 1)}
+	m.slots <- struct{}{}
+	ctx, leave := context.WithCancel(t.Context())
+	leave()
+	done := make(chan error, 1)
+	go func() { _, err := m.Holders(ctx, []HolderID{Global}); done <- err }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("error %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("it still waits for its turn")
+	}
+}

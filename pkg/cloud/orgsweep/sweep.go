@@ -217,10 +217,15 @@ var notPurged = map[string]string{
 	"secrets_key_pins":              "the key id pins, one row per secrets key id, never deleted; carries no tenant (pkg/secrets/keyagreement)",
 	// The LLM gateway's own database, which this sweep has no handle on and no
 	// service fills yet (ADR-196). Its administration removes an org's budgets
-	// when the org goes; the calls' records leave by themselves.
-	"gateway_attempts": "the LLM gateway's call records, in its own database: no content, removed by its sweep 90 days after the call",
-	"gateway_holders":  "the LLM gateway's budgets, in its own database: removing an org's belongs to the gateway's administration (ADR-196, S3)",
-	"gateway_probe":    "the LLM gateway's write probe, one document, in its own database; carries no tenant",
+	// and disables its keys when the org goes; the calls' records leave by
+	// themselves.
+	"gateway_attempts":    "the LLM gateway's call records, in its own database: no content, removed by its sweep 90 days after the call",
+	"gateway_holders":     "the LLM gateway's budgets, in its own database: removing an org's belongs to the gateway's administration (ADR-196, S3)",
+	"gateway_probe":       "the LLM gateway's write probe, one document, in its own database; carries no tenant",
+	"gateway_keys":        "the LLM gateway's keys, in its own database: a removed org's are disabled by the gateway's administration before the org goes (ADR-196, S3)",
+	"gateway_models":      "the LLM gateway's public models, in its own database: the platform's, no tenant's",
+	"gateway_providers":   "the LLM gateway's provider accounts, in its own database: the platform's; one may name the orgs it serves, which the gateway's administration edits",
+	"gateway_suspensions": "the LLM gateway's targets taken out of service, in its own database; carries no tenant",
 	// Uploads a launch form staged and no run claimed yet: the staging sweep
 	// of every replica removes the bytes THEN the record within the TTL. A
 	// tenant-filtered purge of the records would orphan the bytes under

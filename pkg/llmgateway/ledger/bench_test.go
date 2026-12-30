@@ -94,7 +94,7 @@ func BenchmarkMongoReplicas(b *testing.B) {
 								return
 							}
 							waits[c] = append(waits[c], time.Since(start))
-							if err := l.Settle(b.Context(), a, 40, false); err != nil {
+							if err := l.Settle(b.Context(), a, Outcome{Amount: 40}); err != nil {
 								b.Error(err)
 								return
 							}
