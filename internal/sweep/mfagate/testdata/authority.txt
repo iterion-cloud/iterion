@@ -71,6 +71,7 @@ action pkg/auth.Service.commitEmailAct pkg/auth.Service.authorizeAction 1
 action pkg/auth.Service.commitPasswordAct pkg/auth.Service.authorizeAction 1
 action pkg/auth.Service.commitStep pkg/auth.Service.replaceProvingSession 1
 action pkg/auth.Service.connect pkg/auth.Service.StepUpArmed 1
+action pkg/auth.Service.deploymentTrustAction construct-pkg/auth/mfa.Action 1
 action pkg/auth.Service.dispatch pkg/auth.Service.checkStarter 1
 action pkg/auth.Service.dispatch pkg/auth.Service.writeStarter 1
 action pkg/auth.Service.endAccountAccess pkg/auth.Service.StepUpArmed 2
@@ -99,7 +100,8 @@ action pkg/auth.Service.readStarter pkg/auth.evaluateAction 1
 action pkg/auth.Service.redeemLinkAnswer pkg/auth.Service.redeemStepUpLink 1
 action pkg/auth.Service.removeSessionLinks pkg/auth.evaluateAction 1
 action pkg/auth.Service.roleFacts pkg/auth.Service.StepUpArmed 1
-action pkg/auth.Service.standingWrite pkg/auth.Service.platformAction 2
+action pkg/auth.Service.standingAct pkg/auth.Service.authorizeAction 1
+action pkg/auth.Service.standingAct pkg/auth.Service.platformAction 1
 action pkg/auth.Service.stepRequest pkg/auth.Service.actionRequest 1
 action pkg/auth.Service.writeStarter pkg/auth.Service.CheckStarter 1
 action pkg/auth.Service.writeStarter pkg/auth.Service.readStarter 1
@@ -638,7 +640,7 @@ admit pkg/auth.Service.reviewPATDeadline pkg/auth.Service.resolvePolicy 1
 admit pkg/auth.Service.selectAuthority pkg/auth.Service.verifyLanding 1
 admit pkg/auth.Service.sendWarnings pkg/auth.Service.MFAAvailable 1
 admit pkg/auth.Service.signLogin pkg/auth.Service.MFAAvailable 1
-admit pkg/auth.Service.standingWrite pkg/auth.Service.touch 1
+admit pkg/auth.Service.standingAct pkg/auth.Service.touch 1
 admit pkg/auth.Service.stepSnapshot pkg/auth.Service.policyRead 1
 admit pkg/auth.Service.touch pkg/auth.Service.MFAAvailable 1
 admit pkg/auth.Service.writeStarter pkg/auth.Service.touch 1
@@ -749,8 +751,8 @@ authority pkg/auth.Service.roleFacts pkg/identity.User.HasPlatformRole 1
 authority pkg/auth.Service.selectAuthority pkg/identity.OrgMembership.GatewayAdmin 1
 authority pkg/auth.Service.signLogin pkg/identity.User.IsSuperAdmin 1
 authority pkg/auth.Service.signLogin set-pkg/auth.Identity.IsSuperAdmin 1
-authority pkg/auth.Service.standingWrite pkg/auth.Identity.IsSuperAdmin 1
-authority pkg/auth.Service.standingWrite pkg/identity.User.IsSuperAdmin 2
+authority pkg/auth.Service.standingAct pkg/auth.Identity.IsSuperAdmin 1
+authority pkg/auth.Service.standingAct pkg/identity.User.IsSuperAdmin 2
 authority pkg/auth.Starter.actor set-pkg/auth.Identity.IsSuperAdmin 1
 authority pkg/auth.admitted pkg/identity.User.IsSuperAdmin 1
 authority pkg/auth.devModeDerivation pkg/auth.Identity.IsSuperAdmin 1
@@ -1208,6 +1210,7 @@ branch pkg/auth.Service.authorizePolicyWrite Platform 1
 branch pkg/auth.Service.authorizePolicyWrite SignInConfig 1
 branch pkg/auth.Service.bindAction Platform 1
 branch pkg/auth.Service.bindAction SignInConfig 1
+branch pkg/auth.Service.deploymentTrustAction Platform 1
 branch pkg/auth.Service.factorAuthority AccountSecurity 1
 branch pkg/auth.Service.grantAuthority Members 1
 branch pkg/auth.Service.grantAuthority OrgSettings 1
@@ -1368,8 +1371,8 @@ factor pkg/auth.Service.risk pkg/auth/mfa.Evaluate 1
 factor pkg/auth.Service.selectAuthority pkg/auth/mfa.Scope.Valid 1
 factor pkg/auth.Service.signLogin pkg/auth/mfa.Verdict.ValidFor 1
 factor pkg/auth.Service.signLogin pkg/auth/mfa.Verdict.ValidGeneration 1
-factor pkg/auth.Service.standingWrite pkg/auth/mfa.Verdict.Authority 1
-factor pkg/auth.Service.standingWrite pkg/auth/mfa.Verdict.Restricted 2
+factor pkg/auth.Service.standingAct pkg/auth/mfa.Verdict.Authority 1
+factor pkg/auth.Service.standingAct pkg/auth/mfa.Verdict.Restricted 2
 factor pkg/auth.Service.verifyLanding pkg/auth/mfa.Scope.Valid 1
 factor pkg/auth.Service.writeBootstrap pkg/auth/mfa.Store.DeleteByUser 1
 factor pkg/auth.Service.writeStarter pkg/auth/mfa.Verdict.Authority 1
@@ -3908,8 +3911,8 @@ transaction pkg/auth.Service.putEmailAct pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.Service.raiseInTransaction pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.Service.removeAccess pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Service.runPasswordAct pkg/auth.CredentialActs.run 1
-transaction pkg/auth.Service.standingWrite construct-pkg/auth.Write 1
-transaction pkg/auth.Service.standingWrite pkg/auth.CredentialActs.run 1
+transaction pkg/auth.Service.standingAct construct-pkg/auth.Write 1
+transaction pkg/auth.Service.standingAct pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Service.undoRecordedLink pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.Service.writeLinkEvidence pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.Service.writeStarter construct-pkg/auth.Write 1

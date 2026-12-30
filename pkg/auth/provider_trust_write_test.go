@@ -467,3 +467,138 @@ func TestPlaintextTrustWithdrawn(t *testing.T) {
 	}
 	w.protected(true, "on both pods")
 }
+
+// deploymentPutWorld is the deployment's generic connector with its record
+// off, and the super-admin.
+type deploymentPutWorld struct {
+	*flaggedWorld
+	actor  Identity
+	writes int
+}
+
+func newDeploymentPutWorld(t *testing.T, pods atomicPods) *deploymentPutWorld {
+	t.Helper()
+	w := &deploymentPutWorld{flaggedWorld: newFlaggedWorld(t, pods)}
+	w.arm()
+	w.off("sso")
+	w.actor = w.administrator()
+	return w
+}
+
+func (w *deploymentPutWorld) put(edit func(*TrustPut)) TrustPut {
+	w.Helper()
+	rec, b := w.record("sso"), w.bindings["sso"]
+	b.JWKS, b.JWKSObserved = idpbind.Canonical(b.Issuer+"/jwks"), true
+	p := TrustPut{Key: mfa.DeploymentKey("sso"), Prev: rec, Live: mfa.Live{Binding: b, Full: true, Row: mfa.RowPresent, Authoritative: true}, EndpointsHTTPS: true,
+		Body: TrustBody{Flag: rec.Enabled, RequiredAMR: rec.RequiredAMR, Family: rec.Family, IfRevision: rec.Revision}}
+	if edit != nil {
+		edit(&p)
+	}
+	return p
+}
+
+func (w *deploymentPutWorld) submit(ctx context.Context, s *Service, actor Identity, p TrustPut) (replayed bool, err error) {
+	return s.DeploymentTrustWrite(ctx, actor, p, []string{"trust"}, func(act Write) error {
+		w.writes++
+		_, err := s.PutProviderTrust(act.Context(), p)
+		return err
+	})
+}
+
+func (w *deploymentPutWorld) refuses(actor Identity, p TrustPut, want error) {
+	w.Helper()
+	before := w.record("sso")
+	if _, err := w.submit(policyRequest(w.T, w.a, actor), w.a, actor, p); !errors.Is(err, want) {
+		w.Fatalf("answered %v, want %v", err, want)
+	}
+	if after := w.record("sso"); after.Revision != before.Revision || after.Enabled != before.Enabled || after.Voids != before.Voids {
+		w.Fatalf("a refused act wrote %+v over %+v", after, before)
+	}
+}
+
+func TestDeploymentTrustPut(t *testing.T)      { deploymentTrustPut(t, memoryActPods) }
+func TestMongoDeploymentTrustPut(t *testing.T) { deploymentTrustPut(t, mongoActPods) }
+
+func deploymentTrustPut(t *testing.T, pods atomicPods) {
+	t.Run("FirstFlagOn", func(t *testing.T) {
+		w := newDeploymentPutWorld(t, pods)
+		p := w.put(flagOn)
+		replayed, err := w.submit(policyRequest(t, w.a, w.actor), w.a, w.actor, p)
+		checkRecord(t, err)
+		if rec := w.record("sso"); replayed || !rec.Stood() || rec.Binding != p.Live.Binding || rec.Revision != p.Prev.Revision+1 {
+			t.Fatalf("stored %+v, replayed %v", rec, replayed)
+		}
+		w.link("sso")
+		w.protected(true, "with a link to the provider just flagged")
+	})
+	t.Run("NotASuperAdmin", func(t *testing.T) {
+		w := newDeploymentPutWorld(t, pods)
+		w.refuses(w.signIn(w.a, challengeFixturePassword), w.put(flagOn), ErrNotDerivable)
+	})
+	t.Run("ProofThroughTheProvider", func(t *testing.T) {
+		// The super-admin signs in through the provider it would widen.
+		w := newDeploymentPutWorld(t, pods)
+		ext := oidc.ExternalUser{Provider: "sso", Subject: "the-admin", Email: "admin-at-sso@example.test"}
+		linkFixture(t, w.a, w.actor, ext)
+		through := verifiedLinkLogin(t, w.a, ext)
+		w.refuses(through, w.put(flagOn), ErrStepUp)
+	})
+	t.Run("AgedProof", func(t *testing.T) {
+		w := newDeploymentPutWorld(t, pods)
+		*w.now = w.now.Add(11 * time.Minute)
+		w.refuses(w.actor, w.put(flagOn), ErrStepUp)
+	})
+	t.Run("RecordMoved", func(t *testing.T) {
+		w := newDeploymentPutWorld(t, pods)
+		p := w.put(flagOn)
+		w.write("sso", mfa.TrustCauseFamily, func(r *mfa.ProviderTrust) { r.Family = mfa.FamilyOkta })
+		w.refuses(w.actor, p, ErrProviderChanged)
+	})
+	t.Run("TwinCommitsInBetween", func(t *testing.T) {
+		w := newDeploymentPutWorld(t, pods)
+		p, ctx := w.put(flagOn), policyRequest(t, w.a, w.actor)
+		between := sync.OnceFunc(func() {
+			_, err := w.submit(ctx, w.b, w.actor, p)
+			checkRecord(t, err)
+		})
+		w.a.records.acts.runner = &countingRunner{Runner: w.a.records.acts.runner, before: between}
+		if replayed, err := w.submit(ctx, w.a, w.actor, p); err != nil || !replayed || w.writes != 1 {
+			t.Fatalf("replayed %v after %d writes: %v", replayed, w.writes, err)
+		}
+	})
+	t.Run("VoidRestatedByALinkedActor", func(t *testing.T) {
+		w := newDeploymentPutWorld(t, pods)
+		_, err := w.submit(policyRequest(t, w.a, w.actor), w.a, w.actor, w.put(flagOn))
+		checkRecord(t, err)
+		linkFixture(t, w.a, w.actor, oidc.ExternalUser{Provider: "sso", Subject: "the-admin", Email: "admin-at-sso@example.test"})
+		w.move("sso", observeIssuer, "rotated")
+		_, err = w.submit(policyRequest(t, w.a, w.actor), w.a, w.actor, w.put(nil))
+		checkRecord(t, err)
+		if rec := w.record("sso"); rec.Voids != 1 || !rec.Stood() || rec.Binding.ClientID != "rotated" {
+			t.Fatalf("restated over a void: %+v", rec)
+		}
+	})
+	t.Run("FlagOffUnjudged", func(t *testing.T) {
+		w := newDeploymentPutWorld(t, pods)
+		_, err := w.submit(policyRequest(t, w.a, w.actor), w.a, w.actor, w.put(flagOn))
+		checkRecord(t, err)
+		w.refuses(w.actor, w.put(func(p *TrustPut) { p.Body.Flag = false }), ErrNotDerivable)
+	})
+	t.Run("Asks", func(t *testing.T) {
+		w := newDeploymentPutWorld(t, pods)
+		want := mfa.Action{Operation: kindPlatformProviderTrust, Target: "sso", Scope: mfa.PlatformScope(), Category: mfa.Platform, ExcludeProviders: []string{"sso"}}
+		if got, err := w.a.deploymentTrustAction(w.put(nil)); err != nil || !got.Equal(want) {
+			t.Fatalf("a body that changes nothing asks %+v, %v", got, err)
+		}
+		want.Always, want.Untainted = true, true
+		if got, err := w.a.deploymentTrustAction(w.put(flagOn)); err != nil || !got.Equal(want) {
+			t.Fatalf("a widening asks %+v, %v", got, err)
+		}
+	})
+	t.Run("OrgKey", func(t *testing.T) {
+		w := newDeploymentPutWorld(t, pods)
+		p := w.put(flagOn)
+		p.Key = mfa.OrgKey("org", "oidc-1")
+		w.refuses(w.actor, p, ErrNotDerivable)
+	})
+}
