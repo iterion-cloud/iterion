@@ -1213,10 +1213,8 @@ func TestAgoraSecretsStayOutOfErrorsLogsAndAudit(t *testing.T) {
 	}
 	for place, text := range map[string]string{"an answer": bodies.String(), "the log": f.log.String(), "the audit": string(trail)} {
 		for i, secret := range secrets {
-			_, random, _ := strings.Cut(secret, "_")
-			if random == "" || i%3 == 2 {
-				random = secret
-			}
+			// What is random may hold a "_" itself: only a known prefix goes.
+			random := strings.TrimPrefix(strings.TrimPrefix(secret, devicetoken.TokenPrefix), devicetoken.CodePrefix)
 			if strings.Contains(text, random) {
 				t.Errorf("%s holds secret %d", place, i)
 			}
