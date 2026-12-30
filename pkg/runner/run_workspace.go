@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -177,4 +178,42 @@ func subbotProjectDir(run *store.Run, bundleDir string) string {
 		return dir
 	}
 	return bundleDir
+}
+
+// runStateDir is where a run keeps, on this pod, what is neither its workspace
+// nor in the store: the vault of its privacy tools, the state of its CLI
+// agents and of plan mode, the tokens and tool schemas of its MCP servers. No
+// other run uses it.
+func (r *Runner) runStateDir(runID string) string {
+	return filepath.Join(r.cfg.WorkDir, "state", runID)
+}
+
+// removeRunState removes the state of a run that is over, and what its subbots
+// left here before they ended on another pod. One that a resume or a rewind can
+// continue keeps it: when it comes back to this pod, its privacy tools still
+// restore what they masked before.
+func (r *Runner) removeRunState(ctx context.Context, runID string) {
+	dir := r.runStateDir(runID)
+	if !isDir(dir) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	run, err := readRun(ctx, r.cfg.Store, runID)
+	if err == nil && !run.Status.IsFinalSuccess() && (!run.Status.IsFinalFailure() || runview.IsRewindableRun(run)) {
+		return
+	}
+	var subbots []string
+	if err == nil {
+		subbots, err = r.cfg.Store.ListChildRuns(ctx, runID)
+	}
+	if err == nil {
+		err = removeRunTree(dir)
+	}
+	if err != nil {
+		r.cfg.Logger.Warn("runner: run %s: its state %s stays on this pod: %v", runID, dir, err)
+	}
+	for _, id := range subbots {
+		r.removeRunState(ctx, id)
+	}
 }

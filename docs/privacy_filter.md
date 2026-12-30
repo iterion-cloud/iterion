@@ -79,7 +79,10 @@ The `rule` field identifies the matching rule (e.g. `aws_access_key`,
 The vault holding the placeholder → value mapping lives at
 `<store-dir>/runs/<run_id>/pii_vault.json` with mode `0600`. It is
 created on the first redact call of the run and persisted across
-resumes. The tool reads it via the run context — no `vault_path`
+resumes. On a cloud runner the store directory is the run's own,
+`<runner workdir>/state/<run_id>`. It goes when the run finishes on
+that pod, or fails there with no checkpoint to rewind to. A run resumed on
+another pod does not have it. The tool reads it via the run context — no `vault_path`
 parameter needed.
 
 ## Persistence guarantees

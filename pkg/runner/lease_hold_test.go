@@ -39,20 +39,6 @@ func parkingRunMessage(t *testing.T, runID string) *queue.RunMessage {
 	return &queue.RunMessage{RunID: runID, WorkflowName: "main", IRCompiled: body}
 }
 
-// synctestWorkDir is a runner work dir an engine can run in inside a synctest
-// bubble. The executor opens its board store under <workdir>/dispatcher, and
-// that store's fsnotify watcher waits on a file descriptor — a wait synctest
-// cannot see past, so the bubble's clock would never move. A file where that
-// directory goes keeps the store, and its watcher, closed.
-func synctestWorkDir(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "dispatcher"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
 // stuckUploader is a store whose artifact upload does not return on its own:
 // it says when it was entered, then holds until released, whatever its ctx.
 type stuckUploader struct {
@@ -91,7 +77,7 @@ func TestLeaseHold_aParkReleasesItsLeaseWithinTheCeiling(t *testing.T) {
 		}
 		up := &stuckUploader{RunStore: st, entered: make(chan struct{}), release: make(chan struct{})}
 		lease := &countingLease{}
-		r := &Runner{cfg: Config{Store: up, WorkDir: synctestWorkDir(t), HeartbeatInterval: 20 * time.Second, Logger: iterlog.Nop()}}
+		r := &Runner{cfg: Config{Store: up, WorkDir: t.TempDir(), HeartbeatInterval: 20 * time.Second, Logger: iterlog.Nop()}}
 		runCtx, runCancel := context.WithCancelCause(context.Background())
 		defer runCancel(nil)
 		done := make(chan error, 1)

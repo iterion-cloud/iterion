@@ -20,7 +20,9 @@ type SchemaChange struct {
 	IsNew               bool
 }
 
-// FingerprintStore persists and compares schema fingerprints across runs.
+// FingerprintStore persists and compares schema fingerprints across the runs
+// that share its directory: those of a store locally, the attempts of one run
+// on a cloud runner.
 type FingerprintStore struct {
 	mu   sync.Mutex
 	dir  string

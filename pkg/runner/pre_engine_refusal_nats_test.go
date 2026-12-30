@@ -26,7 +26,7 @@ func TestPreEngineRefusalKeepsAnsweredResumeOnRedelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	work := synctestWorkDir(t)
+	work := t.TempDir()
 	r := &Runner{cfg: Config{Store: st, WorkDir: work, Logger: iterlog.Nop()}}
 	const id = "pre-engine-redelivery"
 	msg := parkingRunMessage(t, id)

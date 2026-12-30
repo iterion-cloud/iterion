@@ -318,8 +318,9 @@ func TestBuildExecutorOpensNoLocalBoardForTheHosts(t *testing.T) {
 }
 
 // TestAnUnsandboxedCLINodeGetsNoServerForTheHostsBoard reads the MCP servers
-// claude_code is started with: its stdio board server opens a file store, so it
-// is there for a local board and not for the host's.
+// claude_code is started with: its stdio servers of the board and of the runs
+// open file stores, so they are there for a local run and not for one whose
+// stores are the host's.
 func TestAnUnsandboxedCLINodeGetsNoServerForTheHostsBoard(t *testing.T) {
 	bin := t.TempDir()
 	servers := filepath.Join(bin, "servers")
@@ -341,7 +342,7 @@ func TestAnUnsandboxedCLINodeGetsNoServerForTheHostsBoard(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, host := range []bool{false, true} {
-		node := &ir.AgentNode{LLMFields: ir.LLMFields{Backend: "claude_code", Model: "claude-opus-5-5", UserPrompt: "usr"}, Capabilities: []string{"board.read"}}
+		node := &ir.AgentNode{LLMFields: ir.LLMFields{Backend: "claude_code", Model: "claude-opus-5-5", UserPrompt: "usr"}, Capabilities: []string{"board.read", "runs.read"}}
 		node.ID = "work"
 		exec, err := BuildExecutor(preparedExecutorFixture(t, ExecutorSpec{
 			Ctx: context.Background(), Store: st, RunID: fmt.Sprintf("run-host-%v", host), StoreDir: t.TempDir(), WorkDir: t.TempDir(), HostBoard: host,
@@ -356,8 +357,10 @@ func TestAnUnsandboxedCLINodeGetsNoServerForTheHostsBoard(t *testing.T) {
 		if err != nil || !strings.Contains(string(started), "started") {
 			t.Fatalf("host board %v: claude_code is not started: %v (%v)", host, err, execErr)
 		}
-		if got := strings.Contains(string(started), "__mcp-board"); got == host {
-			t.Errorf("host board %v: claude_code gets the stdio board server: %v\n%s", host, got, started)
+		for _, server := range []string{"__mcp-board", "__mcp-runs"} {
+			if got := strings.Contains(string(started), server); got == host {
+				t.Errorf("host board %v: claude_code gets the stdio server %s: %v\n%s", host, server, got, started)
+			}
 		}
 		if err := os.Truncate(servers, 0); err != nil {
 			t.Fatal(err)

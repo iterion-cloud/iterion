@@ -153,8 +153,9 @@ type ExecutorSpec struct {
 	StoreDir string
 	// HostBoard says the host resolved the board of this run, BoardStore: a
 	// cloud runner, whose board is the team's. A nil BoardStore is then a run
-	// without a board, and its nodes get no board tool. False leaves the
-	// local default, the file store under StoreDir.
+	// without a board, and its nodes get no board tool. The run store is the
+	// host's too: StoreDir holds neither. False leaves the local default, the
+	// file stores under StoreDir.
 	HostBoard  bool
 	BoardStore native.BoardStore
 	// WorkDir is the effective workspace of this run. It is the root used by
@@ -889,6 +890,10 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	if spec.StoreDir != "" {
 		dispatcherStoreDir = filepath.Join(spec.StoreDir, "dispatcher")
 	}
+	runStoreDir := spec.StoreDir
+	if spec.HostBoard {
+		runStoreDir = ""
+	}
 
 	opts := []model.ClawExecutorOption{
 		model.WithBackendRegistry(backendReg),
@@ -906,7 +911,7 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 		model.WithLifecycleHooks(lifecycle),
 		model.WithStoreDir(dispatcherStoreDir),
 		model.WithHostBoard(spec.HostBoard),
-		model.WithRunStoreDir(spec.StoreDir),
+		model.WithRunStoreDir(runStoreDir),
 		model.WithProjectDir(spec.ProjectDir),
 		model.WithSecretGuard(guard),
 		model.WithCompressOverride(spec.Compress),
