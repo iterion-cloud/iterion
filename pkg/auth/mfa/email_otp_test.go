@@ -177,9 +177,10 @@ func TestW36EmailOTPPairingBanAndPlatform(t *testing.T) {
 		}
 	})
 
-	// Rule 6 bans the pair beside any proof that carries mail, a factor's
-	// included: a TOTP enrolled in a lineage the email OTP opened records
-	// mail (Rule 4), and a later step-up carries it beside the mailbox.
+	// The mailbox's code authorizes no enrolment: a TOTP enrolled in a
+	// lineage the email OTP opened records what the password carries, and that
+	// lineage goes on. Rule 6 bans the pair beside any proof that carries
+	// mail, a factor's included.
 	t.Run("W36/Gate/Slice6/MailFactorBesideTheMailbox", func(t *testing.T) {
 		f0 := w.member(w.password, w.mailbox)
 		opened := w.open(f0, w.y, w.password, w.mailbox)
@@ -189,18 +190,43 @@ func TestW36EmailOTPPairingBanAndPlatform(t *testing.T) {
 		enrol.Use, enrol.Carried, enrol.StepUpArmed = Enroll, d.Verdict.Assurance(), true
 		de := Evaluate(enrol)
 		anchors := ProofAnchors(de.Verdict.Authority().Proofs)
-		if !de.Verdict.Authority().Met || !anchors.Contains(Mail) {
-			t.Fatalf("the first enrolment of that lineage did not record mail: met=%v anchors=%v", de.Verdict.Authority().Met, anchors)
+		if !de.Verdict.Authority().Met || len(anchors) != 0 {
+			t.Fatalf("the first enrolment of that lineage: met=%v anchors=%v, want the password's none", de.Verdict.Authority().Met, anchors)
 		}
-		totp := w.totp
-		totp.Anchors = anchors
-		f := w.member(w.password, w.mailbox, totp)
-		carried := d.Verdict.Assurance()
-		next := totp.Proof(w.now.Add(time.Minute))
-		next.Challenge = carried.lastChallenge() + 1
-		carried.Proofs = append(carried.Proofs, next)
-		use := Request{AccountID: "A", Root: "lineage", Use: Check, Scope: w.y, Account: f.Account, Policy: w.policy(f, w.y), Carried: carried, RecordsArmed: true, StepUpArmed: true, Now: w.now.Add(2 * time.Minute)}
-		expectGate(t, use, StepUpRequired)
+		if proofs := de.Verdict.Assurance().Proofs; !slices.ContainsFunc(proofs, func(p Proof) bool { return p.Method == KindEmailOTP }) {
+			t.Fatal("the lineage lost its proof of the mailbox")
+		}
+		// An act on the org records the whole challenge that opened the
+		// lineage, and an enrolment keeps the mark of any other proof.
+		act := w.open(f0, w.y)
+		act.Use, act.Category, act.Carried, act.StepUpArmed = StepUp, Members, d.Verdict.Assurance(), true
+		if da := Evaluate(act); !da.Verdict.Authority().Met || !ProofAnchors(da.Verdict.Authority().Proofs).Contains(Mail) {
+			t.Fatalf("an act of that lineage on org Y: %s, authority %+v, want the mailbox's mark", da.Outcome, da.Verdict.Authority())
+		}
+		beside := w.open(w.member(mailed, w.mailbox, google), AccountScope())
+		beside.Use, beside.StepUpArmed, beside.Carried = Enroll, true, Assurance{Version: AssuranceVersion}
+		for _, c := range []Credential{google, mailed} {
+			proof := c.Proof(w.now)
+			proof.Challenge, proof.AssertedTime = 1, true
+			beside.Carried.Proofs = append(beside.Carried.Proofs, proof)
+		}
+		if db := Evaluate(beside); !db.Verdict.Authority().Met || !ProofAnchors(db.Verdict.Authority().Proofs).Contains(Mail) {
+			t.Fatalf("an enrolment beside a mailed password: %s, authority %+v, want its mark", db.Outcome, db.Verdict.Authority())
+		}
+		for _, c := range []struct {
+			anchors Anchors
+			want    Outcome
+		}{{anchors, Full}, {Anchors{Mail}, StepUpRequired}} {
+			totp := w.totp
+			totp.Anchors = c.anchors
+			f := w.member(w.password, w.mailbox, totp)
+			carried := d.Verdict.Assurance()
+			next := totp.Proof(w.now.Add(time.Minute))
+			next.Challenge = carried.lastChallenge() + 1
+			carried.Proofs = append(carried.Proofs, next)
+			use := Request{AccountID: "A", Root: "lineage", Use: Check, Scope: w.y, Account: f.Account, Policy: w.policy(f, w.y), Carried: carried, RecordsArmed: true, StepUpArmed: true, Now: w.now.Add(2 * time.Minute)}
+			expectGate(t, use, c.want)
+		}
 	})
 
 	// Rule 6: "never in a session another proof of which carries mail". A

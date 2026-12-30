@@ -788,5 +788,12 @@ func (e evaluation) authorize(a Assurance) (Authority, bool) {
 	if e.PAT {
 		return Authority{Met: true, Proofs: a.Proofs}, true
 	}
-	return Authority{Met: true, Proofs: challengeProofs(proofs, challenge)}, true
+	group := challengeProofs(proofs, challenge)
+	if e.Use == Enroll {
+		// The mailbox's code meets no category (ADR-191 §2, Rule 6), so it
+		// authorizes no enrolment: the factor records what the proofs that do
+		// carry, as the same password alone would leave it.
+		group = slices.DeleteFunc(group, func(p Proof) bool { return e.gate.mailAnchored(p.Method) })
+	}
+	return Authority{Met: true, Proofs: group}, true
 }
