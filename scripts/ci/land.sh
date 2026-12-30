@@ -61,9 +61,11 @@
 # OpenPGP key, before the last reads: gpg may wait for a passphrase. That key must
 # be one main's scripts/ci/main-signers lists and carry the committer's email,
 # what GitHub and GitLab both ask of a Verified commit; it signs a probe before
-# the first wait. One atomic push then moves the pull request's branch and main
-# to that commit, each leased on the sha it was judged at: a head or a main that
-# moved since refuses both, and GitHub marks the pull request merged.
+# the first wait. Two pushes then move the pull request's branch, and main once
+# GitHub shows that commit as the pull request's head, each leased on the sha it
+# was judged at. In that order GitHub marks the pull request merged; moved by one
+# push, it closes it unmerged, for good. When main does not follow, the branch
+# goes back to the head that was judged.
 # It names the red advisory checks at the head. With a body file, the file's
 # GATE_PENDING line becomes the gate line, written to the pull request before
 # the merge (the file keeps its template beside it, <body-file>.tmpl). It
@@ -226,6 +228,39 @@ main() {
     done
     echo "$r"
   }
+  # present SQUASH HEAD — moves the pull request's branch from HEAD to SQUASH and
+  # waits until GitHub shows it as the open pull request's head: main reaching it
+  # is then a merge. perr says why it fails; the branch may have moved all the
+  # same. Interrupted from here to main's push, the script puts the branch back.
+  present() {
+    local i
+    back="$1 $2"
+    trap 'withdraw' EXIT
+    if ! perr=$(LC_ALL=C git -C "$top" push --porcelain --no-follow-tags --force-with-lease="refs/heads/$br:$2" origin "$1:refs/heads/$br" 2>&1); then
+      perr=$(tr '\n\t' '  ' <<<"$perr"); return 1
+    fi
+    for ((i = 1; i <= 30; i++)); do
+      [ "$(pr_state)" != "OPEN $1" ] || return 0
+      sleep "$(((poll + 14) / 15))"
+    done
+    perr="GitHub does not show $1 as the head of open pull request $pr"; return 1
+  }
+  # withdraw — puts the branch present moved back on the head it judged, and
+  # waits until GitHub shows it. A branch somebody else moved since is left.
+  withdraw() {
+    local s=${back% *} h=${back#* } i at
+    trap - EXIT
+    LC_ALL=C git -C "$top" push -q --no-follow-tags --force-with-lease="refs/heads/$br:$s" origin "$h:refs/heads/$br" >/dev/null 2>&1
+    at=$(git -C "$top" ls-remote origin "refs/heads/$br" | cut -f1) || at=""
+    if [ -z "$at" ] || [ "$at" = "$s" ]; then
+      say "pull request $pr's branch may still stand on the squash $s: put it back with git push --force-with-lease=refs/heads/$br:$s origin $h:refs/heads/$br"
+      return 1
+    fi
+    for ((i = 1; i <= 30; i++)); do
+      [ "$(pr_state)" != "OPEN $s" ] || { sleep "$(((poll + 14) / 15))"; continue; }
+      return 0
+    done
+  }
   # The rules of main's rulesets this script does not hold, by type: its push
   # bypasses them all, so a rule it cannot answer for is no merge.
   unheld() {
@@ -335,7 +370,7 @@ main() {
   local tmpl=""
   if [ -n "$body" ]; then tmpl="$body.tmpl"; cp -- "$body" "$tmpl" || return 2; fi
 
-  local note="" round st H WANT NWANT r c ok done_n i M B S sent="" first login id wrote an ae shared rd T n gline adv merr rerr verdict msg log subject sbody
+  local note="" round st H WANT NWANT r c ok done_n i M B S sent="" first login id wrote an ae shared rd T n gline adv merr rerr verdict msg log subject sbody back="" perr=""
   local lock="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/iterion-land-${R//\//-}.lock"
   for round in 1 2 3 4 5 6 7 8 9; do
     # A round after a push begins with what became of it: nothing below may
@@ -468,9 +503,23 @@ main() {
       [ "$(wanted)" = "$WANT" ] && r=$(unheld) && [ -z "$r" ] && r=$(sharing) && [ -z "$r" ] &&
       [ "$(gate "$H" "$WANT" | jq 'map(select(.conclusion=="success"))|length')" = "$NWANT" ] &&
       [ "$(release_running)" = 0 ]; then
+      if ! present "$S" "$H"; then
+        withdraw
+        flock -u 6
+        if [ "$(main_sha)" = "$M" ] && [ "$(pr_state)" = "OPEN $H" ]; then
+          say "LAND no-merge branch-push-failed: $perr"; return 1
+        fi
+        say "main=$(main_sha) pr=$(pr_state): the branch did not take the squash, again"; continue
+      fi
+      # What may have changed while GitHub read the branch.
+      if [ "$(main_sha)" != "$M" ] || [ "$(release_running)" != 0 ]; then
+        withdraw
+        flock -u 6
+        say "main moved or a release run started while the branch took the squash, again"; continue
+      fi
       sent=$S
-      if merr=$(LC_ALL=C git -C "$top" push --porcelain --atomic --no-follow-tags --force-with-lease="refs/heads/$br:$H" --force-with-lease="refs/heads/main:$M" \
-        origin "$S:refs/heads/$br" "$S:refs/heads/main" 2>&1); then
+      trap - EXIT
+      if merr=$(LC_ALL=C git -C "$top" push --porcelain --no-follow-tags --force-with-lease="refs/heads/main:$M" origin "$S:refs/heads/main" 2>&1); then
         flock -u 6
         watch_main "$S" "$H" "$M" "${signed#* }"; return
       fi
@@ -489,8 +538,9 @@ main() {
         say "git answered \"$merr\" but main holds the squash"; watch_main "$S" "$H" "$M" "${signed#* }"; return
       fi
       if [ "$n" != 1 ]; then
-        say "LAND merge-unaccounted: git answered \"$merr\", and whether main takes $S is not known: read main and the pull request before anything else"; return 3
+        say "LAND merge-unaccounted: git answered \"$merr\", and whether main takes $S is not known: read main and the pull request before anything else. Its branch waits on the squash; if main never takes it, put it back with git push --force-with-lease=refs/heads/$br:$S origin $H:refs/heads/$br"; return 3
       fi
+      withdraw
       # Refused: no merge when nothing moved. Moved or unreadable, it is
       # judged again, from what became of this push.
       if [ "$(main_sha)" = "$M" ] && [ "$(pr_state)" = "OPEN $H" ]; then

@@ -30,8 +30,9 @@ var landRequired = []string{"brand", "fmt-check", "golangci", "helm-lint", "test
 //   - `pr view` answers pr.json (number, baseRefName, headRefName,
 //     isCrossRepository, isDraft, state, OPEN unless set) with the head branch's tip
 //     on origin as headRefOid, and MERGED once main holds that tip, as
-//     GitHub marks a pull request whose commits reached its base by a push
-//     (LAND_FAKE_UNMARKED=1 leaves it OPEN, $LAND_GH/late as many reads
+//     GitHub marks a pull request whose head its base reaches by a push, or
+//     CLOSED for good when the head reached main's tip with it or after it
+//     (landPreReceive's closed; LAND_FAKE_UNMARKED=1 leaves it OPEN, $LAND_GH/late as many reads
 //     as it counts; LAND_FAKE_VIEW_FAIL=1 fails the
 //     reads that follow a push of main, $LAND_GH/pushed-main);
 //   - `pr edit --body-file F` keeps F as body.md (LAND_FAKE_EDIT_FAIL=1
@@ -85,6 +86,7 @@ case "$1 $2" in
   state="$(jq -r '.state // "OPEN"' "$d/pr.json")"
   [ -z "${LAND_FAKE_VIEW_FAIL:-}" ] || [ ! -e "$d/pushed-main" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
   [ -n "${LAND_FAKE_UNMARKED:-}" ] || [ -z "$(squash)" ] || state=MERGED
+  [ ! -e "$origin/closed" ] || state=CLOSED
   tip="$(git -C "$origin" rev-parse "refs/heads/$(head_branch)")"
   if [ "$state" = MERGED ] && [ "$(cat "$d/late" 2>/dev/null || echo 0)" -gt 0 ]; then
     echo $(($(cat "$d/late") - 1)) >"$d/late"; state=OPEN
@@ -171,8 +173,14 @@ esac
 // landPreReceive is the forge's ruleset on a push: LAND_FAKE_PUSH=refuse
 // refuses any update of main, as GitHub does a pusher who bypasses nothing.
 // A push the script makes (LAND_GH is in its environment) leaves a marker.
+// A branch that comes to main's tip has nothing left to merge: GitHub closes
+// its pull request unmerged, one push of both refs included.
 const landPreReceive = `#!/bin/sh
-while read -r _ _ ref; do
+refs="$(cat)"
+tip="$(printf '%s\n' "$refs" | awk '$3 == "refs/heads/main" { print $2 }')"
+[ -n "$tip" ] || tip="$(git rev-parse -q --verify refs/heads/main)"
+printf '%s\n' "$refs" | awk -v tip="$tip" '$3 != "refs/heads/main" && $2 == tip { found = 1 } END { exit !found }' && : >closed
+printf '%s\n' "$refs" | while read -r _ _ ref; do
   [ "$ref" = refs/heads/main ] || continue
   if [ "${LAND_FAKE_PUSH:-}" = refuse ]; then
     echo "GH013: Repository rule violations found for refs/heads/main." >&2
@@ -438,6 +446,20 @@ func (w *landWorld) wrapGit(body string) {
 // that push reads back a file its wrapper wrote (landed): a pattern that no
 // longer matches would leave the case testing nothing.
 const atLanding = `[[ $args == *"push "*":refs/heads/main"* ]]`
+
+// atPresenting is wrapGit's pattern of the push before it, which moves the
+// pull request's branch to the squash, and atWithdrawing's of the one that
+// moves it back; shown is wrapGH's, true while the branch stands on the squash.
+const (
+	atPresenting  = `[[ $args == *"push --porcelain "*":refs/heads/feat" ]]`
+	atWithdrawing = `[[ $args == *"push -q --no-follow-tags "*":refs/heads/feat" ]]`
+	shown         = `[ "$(git -C "$LAND_ORIGIN" log -1 --format=%cn refs/heads/feat)|$(git -C "$LAND_ORIGIN" log -1 --format=%an refs/heads/feat)" = "iterion test|a bot[bot]" ] && [ "$(git -C "$LAND_ORIGIN" log -1 --format=%s refs/heads/feat)" = "feat: line one (#7)" ]`
+	// stopLand stops the script from a wrapper it called: the topmost shell of
+	// its command line, which its subshells carry too.
+	stopLand = `p=$PPID; line() { tr '\0' ' ' <"/proc/$1/cmdline"; }
+  while q=$(awk '{print $4}' "/proc/$p/stat") && [ "$(line "$q")" = "$(line "$p")" ]; do p=$q; done
+  kill -TERM "$p"`
+)
 
 // pushOnce is wrapGH's body that, at the first call matching the bash
 // pattern when, pushes a commit changing file to body on origin's branch
@@ -980,11 +1002,9 @@ func TestLandReportsWhatFollowsTheMerge(t *testing.T) {
 		gittest.Run(t, w.work, "config", "remote.origin.pushurl", elsewhere)
 		main := w.originRef("refs/heads/main")
 		out, code := w.land(nil, "7")
-		if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || strings.Contains(out, "LAND merged") {
-			t.Errorf("land = %d:\n%s", code, out)
-		}
-		if got := w.originRef("refs/heads/main"); got != main {
-			t.Errorf("the judged repository's main moved to %s", got)
+		w.notMerged(out, code, "branch-push-failed: GitHub does not show", main)
+		if got := gittest.Run(t, elsewhere, "rev-parse", "refs/heads/main"); got != main {
+			t.Errorf("the other repository's main moved to %s", got)
 		}
 	})
 	t.Run("the pull request's runs unreadable", func(t *testing.T) {
@@ -1473,9 +1493,20 @@ fi`)
 		main := w.originRef("refs/heads/main")
 		gittest.Run(t, w.work, "config", "remote.origin.receivepack", `sh -c "echo 'Permission denied (publickey).' >&2; exit 255"`)
 		out, code := w.land(nil, "7")
-		w.notMerged(out, code, "push-refused", main)
+		w.notMerged(out, code, "branch-push-failed", main)
 		if !strings.Contains(out, "Permission denied (publickey)") {
 			t.Errorf("the reason is not said:\n%s", out)
+		}
+	})
+	t.Run("the connection of main's push never opens", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.wrapGit(`if ` + atLanding + `; then echo push >>"$d/bent"; real -c remote.origin.receivepack="sh -c 'echo Permission denied >&2; exit 255'" "$@"; exit; fi`)
+		out, code := w.land(nil, "7")
+		landed(t, w)
+		w.notMerged(out, code, "push-refused", main)
+		if !strings.Contains(out, "Permission denied") || w.originRef("refs/heads/feat") != w.head {
+			t.Errorf("the reason is not said, or the branch is not back on %s:\n%s", w.head, out)
 		}
 	})
 	t.Run("the forge refuses the push, and how main compares cannot be read", func(t *testing.T) {
@@ -1574,7 +1605,7 @@ if [[ $args == *"/compare/"* ]] && [ -e "$d/landed" ]; then echo '{"message":"Se
 		main := w.originRef("refs/heads/main")
 		// Another session's fetch, in the clone they share, reads the move:
 		// a lease on the tracking ref would let the push overwrite it.
-		w.wrapGit(`if ` + atLanding + `; then args="land"; fi
+		w.wrapGit(`if ` + atPresenting + `; then args="land"; fi
 ` + pushOnce(`land`, "feat", "x.txt", "sneaked") + `
 if [[ $args == land ]]; then real -C '` + w.work + `' fetch -q origin feat; fi`)
 		out, code := w.land(nil, "7")
@@ -1582,6 +1613,139 @@ if [[ $args == land ]]; then real -C '` + w.work + `' fetch -q origin feat; fi`)
 		if got, want := w.originRef("refs/heads/feat"), strings.TrimSpace(string(mustRead(t, filepath.Join(w.gh, "pushed")))); got != want {
 			t.Errorf("the head branch is at %s, want the commit pushed to it %s", got, want)
 		}
+	})
+}
+
+// TestLandMovesTheBranchBeforeMain: GitHub marks a pull request merged when
+// main reaches the commit it already shows as its head, and closes it unmerged
+// when its branch comes to main's tip. So the branch takes the squash first,
+// main follows once GitHub shows it, and whatever stops the landing in between
+// leaves main alone and the branch back on the head that was judged.
+func TestLandMovesTheBranchBeforeMain(t *testing.T) {
+	back := func(t *testing.T, w *landWorld, out string) {
+		t.Helper()
+		if got := w.originRef("refs/heads/feat"); got != w.head {
+			t.Errorf("the branch is at %s, not back on %s:\n%s", got, w.head, out)
+		}
+	}
+	t.Run("GitHub is slow to show the branch", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.wrapGit(`if ` + atLanding + `; then wc -l <"$d/slow" >"$d/waited"; fi`)
+		w.wrapGH(`if [[ $args == "pr view"*headRefOid* ]] && ` + shown + ` && [ "$(cat "$d/slow" 2>/dev/null | wc -l)" -lt 4 ]; then echo x >>"$d/slow"; echo "OPEN ` + w.head + `"; exit 0; fi`)
+		out, code := w.land(nil, "7")
+		w.merged(out, code, w.head, main)
+		if n := strings.TrimSpace(string(mustRead(t, filepath.Join(w.gh, "waited")))); n != "4" {
+			t.Errorf("main was pushed after %s reads, before GitHub showed the branch", n)
+		}
+	})
+	t.Run("GitHub never shows the branch", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.wrapGH(`if [[ $args == "pr view"*headRefOid* ]] && ` + shown + `; then echo "OPEN ` + w.head + `"; exit 0; fi`)
+		out, code := w.land(nil, "7")
+		w.notMerged(out, code, "branch-push-failed: GitHub does not show", main)
+		back(t, w, out)
+	})
+	t.Run("the pull request is closed while its branch moves", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.wrapGH(`if [[ $args == "pr view"*headRefOid* ]] && ` + shown + `; then jq '.state="CLOSED"' "$d/pr.json" >"$d/pr.next" && mv "$d/pr.next" "$d/pr.json"; fi`)
+		out, code := w.land(nil, "7")
+		w.notMerged(out, code, "pr-not-open (CLOSED", main)
+		back(t, w, out)
+	})
+	t.Run("the answer to the branch's push is lost", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.wrapGit(`if ` + atPresenting + `; then real "$@" >/dev/null; echo "fatal: the remote end hung up unexpectedly" >&2; exit 128; fi`)
+		out, code := w.land(nil, "7")
+		w.notMerged(out, code, "branch-push-failed: fatal: the remote end hung up", main)
+		back(t, w, out)
+	})
+	t.Run("main moves while the branch waits", func(t *testing.T) {
+		w := newLandWorld(t)
+		w.wrapGit(`if ` + atLanding + `; then echo push >>"$d/pushes"; fi`)
+		w.wrapGH(`if [[ $args == "pr view"*headRefOid* ]] && ` + shown + `; then args=land; fi
+` + pushOnce(`land`, "main", "b.txt", "later"))
+		out, code := w.land(nil, "7")
+		w.merged(out, code, w.head, strings.TrimSpace(string(mustRead(t, filepath.Join(w.gh, "pushed")))))
+		if n := strings.Count(string(mustRead(t, filepath.Join(w.gh, "pushes"))), "push"); n != 1 {
+			t.Errorf("main was pushed %d times, want once, on the new main:\n%s", n, out)
+		}
+	})
+	t.Run("a release run starts while the branch waits", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.wrapGit(`if ` + atLanding + `; then [ ! -e "$d/release-runs" ] || : >"$d/beside"; fi`)
+		w.wrapGH(`if [[ $args == "pr view"*headRefOid* ]]; then
+  if ` + shown + `; then [ -e "$d/started" ] || : >"$d/release-runs"; : >"$d/started"; else rm -f "$d/release-runs"; fi
+fi
+if [[ $args == *"/release.yml/runs"* ]] && [ -e "$d/release-runs" ]; then echo '{"workflow_runs":[{"id":1,"status":"queued"}]}' | jq -r "${@: -1}"; exit 0; fi`)
+		out, code := w.land(nil, "7")
+		mustRead(t, filepath.Join(w.gh, "started"))
+		w.merged(out, code, w.head, main)
+		if _, err := os.Stat(filepath.Join(w.gh, "beside")); err == nil || !strings.Contains(out, "a release run started while the branch took the squash") {
+			t.Errorf("main was pushed beside a release run (%v):\n%s", err, out)
+		}
+	})
+	t.Run("the script is stopped while the branch waits", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.wrapGH(`if [[ $args == "pr view"*headRefOid* ]] && ` + shown + ` && [ ! -e "$d/stopped" ]; then
+  : >"$d/stopped"; ` + stopLand + `
+fi`)
+		out, code := w.land(nil, "7")
+		mustRead(t, filepath.Join(w.gh, "stopped"))
+		if code == 0 || w.originRef("refs/heads/main") != main || strings.Contains(out, "LAND merged") {
+			t.Errorf("land = %d, main at %s:\n%s", code, w.originRef("refs/heads/main"), out)
+		}
+		back(t, w, out)
+	})
+	t.Run("the script is stopped while main takes the squash", func(t *testing.T) {
+		w := newLandWorld(t)
+		w.wrapGit(`if ` + atLanding + `; then : >"$d/stopped"; real "$@"; ` + stopLand + `; exit 0; fi`)
+		out, code := w.land(nil, "7")
+		mustRead(t, filepath.Join(w.gh, "stopped"))
+		if sq := w.originRef("refs/heads/main"); code == 0 || w.originRef("refs/heads/feat") != sq || sq == w.head {
+			t.Errorf("land = %d, main at %s and the branch at %s, want both on the squash:\n%s", code, sq, w.originRef("refs/heads/feat"), out)
+		}
+	})
+	t.Run("GitHub is slow to show the branch back", func(t *testing.T) {
+		w := newLandWorld(t)
+		w.wrapGH(`if [[ $args == "pr view"*headRefOid* ]]; then
+  if ` + shown + `; then git -C "$LAND_ORIGIN" rev-parse refs/heads/feat >"$d/squash"; [ -e "$d/pushed" ] || args=land
+  elif [ -e "$d/squash" ] && [ "$(cat "$d/slow" 2>/dev/null | wc -l)" -lt 3 ]; then echo x >>"$d/slow"; echo "OPEN $(cat "$d/squash")"; exit 0; fi
+fi
+` + pushOnce(`land`, "main", "b.txt", "later"))
+		out, code := w.land(nil, "7")
+		w.merged(out, code, w.head, strings.TrimSpace(string(mustRead(t, filepath.Join(w.gh, "pushed")))))
+		if n := strings.Count(string(mustRead(t, filepath.Join(w.gh, "slow"))), "x"); n != 3 {
+			t.Errorf("the branch was read %d times before the next round, want 3", n)
+		}
+	})
+	t.Run("somebody pushes to the branch, and main is refused", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.wrapGit(`if ` + atLanding + `; then args="land"; fi
+` + pushOnce(`land`, "feat", "x.txt", "sneaked"))
+		out, code := w.land([]string{"LAND_FAKE_PUSH=refuse"}, "7")
+		w.notMerged(out, code, "worktree-head-is-not-the-pr-head", main)
+		if got, want := w.originRef("refs/heads/feat"), strings.TrimSpace(string(mustRead(t, filepath.Join(w.gh, "pushed")))); got != want {
+			t.Errorf("the branch is at %s, and somebody's commit %s is lost", got, want)
+		}
+	})
+	t.Run("the branch cannot be put back", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.wrapGit(`if ` + atWithdrawing + `; then : >"$d/kept"; exit 1; fi`)
+		out, code := w.land([]string{"LAND_FAKE_PUSH=refuse"}, "7")
+		mustRead(t, filepath.Join(w.gh, "kept"))
+		sq := w.originRef("refs/heads/feat")
+		if want := "git push --force-with-lease=refs/heads/feat:" + sq + " origin " + w.head + ":refs/heads/feat"; sq == w.head || !strings.Contains(out, want) {
+			t.Errorf("the way back, %q, is not said:\n%s", want, out)
+		}
+		w.notMerged(out, code, "worktree-head-is-not-the-pr-head", main)
 	})
 }
 
