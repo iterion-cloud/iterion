@@ -2342,3 +2342,27 @@ func TestChartRenderAgoraLimits(t *testing.T) {
 		t.Errorf("the limits render %v, want %d keys", got, len(want))
 	}
 }
+
+// The generic SSO provider's plaintext trust is a deliberate setting: absent
+// from the server's environment unless the operator asks for it.
+func TestChartRenderGenericTrustAllowHTTP(t *testing.T) {
+	const key = "ITERION_OIDC_GENERIC_TRUST_ALLOW_HTTP"
+	for _, tc := range []struct {
+		args []string
+		want any
+	}{
+		{nil, nil},
+		{[]string{"--set", "config.auth.oidc.generic.trustAllowHttp=true"}, "true"},
+	} {
+		args := append([]string{"-f", "values-prod.yaml", "--set", "secrets.auth.oidc.generic.enabled=true"}, tc.args...)
+		var got any
+		for _, doc := range manifests(t, mustRender(t, args...)) {
+			if v := dig(doc, "data", key); v != nil {
+				got = v
+			}
+		}
+		if got != tc.want {
+			t.Errorf("%v renders %s=%v, want %v", tc.args, key, got, tc.want)
+		}
+	}
+}

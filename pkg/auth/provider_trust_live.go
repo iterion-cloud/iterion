@@ -22,6 +22,15 @@ func (s *Service) SetDeploymentBindings(bindings map[string]idpbind.Binding) {
 	s.deploymentBindings.Store(&m)
 }
 
+// AllowPlaintextTrust records whether the operator vouches for a plaintext
+// path to the deployment's generic connector, the one provider that may be
+// reached without https (ADR-191 §6).
+func (s *Service) AllowPlaintextTrust(allowed bool) { s.plaintextTrust.Store(allowed) }
+
+func (s *Service) plaintextAllowed(key mfa.ProviderKey) bool {
+	return s.plaintextTrust.Load() && key == mfa.DeploymentKey(oidc.GenericSlug)
+}
+
 // liveConfig is a provider's live configuration, read now and never a
 // discovery (the row ID in the key's slug names the row; its team's org is
 // the key's): an org provider's row (present with its configured binding,

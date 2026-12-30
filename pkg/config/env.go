@@ -256,6 +256,9 @@ func loadEnv(cfg *Config) error {
 	if v, ok := lookup("ITERION_OIDC_GENERIC_SCOPES"); ok {
 		cfg.Auth.OIDC.Generic.Scopes = splitCSV(v)
 	}
+	if err := lookupBool("ITERION_OIDC_GENERIC_TRUST_ALLOW_HTTP", &cfg.Auth.OIDC.GenericTrustAllowHTTP); err != nil {
+		return err
+	}
 
 	lookupString("ITERION_OAUTH_FORFAIT_ANTHROPIC_CLIENT_ID", &cfg.Auth.OAuthForfait.AnthropicClientID)
 	lookupString("ITERION_OAUTH_FORFAIT_CODEX_CLIENT_ID", &cfg.Auth.OAuthForfait.CodexClientID)

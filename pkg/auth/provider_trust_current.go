@@ -76,7 +76,7 @@ func (s *Service) birthTrust(tx context.Context, trust mfa.TrustStore, key mfa.P
 
 // trustView is what this service assesses provider trust with.
 func (s *Service) trustView() trustView {
-	return trustView{live: s.liveConfig, armed: s.records.Armed(), latch: s.IdPTrustArmed(), materialize: s.ensureTrustCurrent, kept: s.reportKept}
+	return trustView{live: s.liveConfig, armed: s.records.Armed(), latch: s.IdPTrustArmed(), plaintext: s.plaintextAllowed, materialize: s.ensureTrustCurrent, kept: s.reportKept}
 }
 
 // trustInEffect is trustView.inEffect for an act of this service.

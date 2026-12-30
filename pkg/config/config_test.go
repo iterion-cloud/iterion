@@ -148,6 +148,24 @@ func TestLoad_SandboxDefaultEnv(t *testing.T) {
 	}
 }
 
+func TestLoad_GenericTrustAllowHTTPEnv(t *testing.T) {
+	for value, want := range map[string]struct{ on, refused bool }{"": {}, "true": {on: true}, "false": {}, "sometimes": {refused: true}} {
+		t.Run(value, func(t *testing.T) {
+			clearITERION(t)
+			if value != "" {
+				t.Setenv("ITERION_OIDC_GENERIC_TRUST_ALLOW_HTTP", value)
+			}
+			cfg, err := Load(LoadOptions{})
+			if (err != nil) != want.refused {
+				t.Fatalf("Load() err = %v, want refused %t", err, want.refused)
+			}
+			if err == nil && cfg.Auth.OIDC.GenericTrustAllowHTTP != want.on {
+				t.Fatalf("plaintext trust %t, want %t", cfg.Auth.OIDC.GenericTrustAllowHTTP, want.on)
+			}
+		})
+	}
+}
+
 // The server's lame-duck window is what keeps a rolling deploy from
 // refusing connections that are still being routed to the terminating
 // pod, so it must be on by default — and an operator must be able to
