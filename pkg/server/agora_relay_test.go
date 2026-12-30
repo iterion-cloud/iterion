@@ -253,10 +253,15 @@ func TestAgoraRelayBoundsABody(t *testing.T) {
 func TestAgoraRelayRates(t *testing.T) {
 	refused := func(t *testing.T, w *httptest.ResponseRecorder, setting string) {
 		t.Helper()
-		refusal := agoraDecode[agora.Refusal](t, w, http.StatusTooManyRequests)
+		// Read the wire fields independently of the relay's own JSON tags.
+		var refusal map[string]string
+		err := json.Unmarshal(w.Body.Bytes(), &refusal)
+		if w.Code != http.StatusTooManyRequests || err != nil || refusal["error_code"] != "rate_exceeded" || refusal["setting"] != setting || refusal["error"] == "" {
+			t.Fatalf("HTTP %d, want 429 rate_exceeded with an explanation and setting %q", w.Code, setting)
+		}
 		after, err := strconv.Atoi(w.Header().Get("Retry-After"))
-		if refusal.Code != agora.CodeRateExceeded || refusal.Setting != setting || err != nil || after < 1 || after > 60 {
-			t.Fatalf("answered %s, to ask again after %q", w.Body, w.Header().Get("Retry-After"))
+		if err != nil || after < 1 || after > 60 {
+			t.Fatal("Retry-After must be an integer from 1 through 60 seconds")
 		}
 	}
 	t.Run("requests", func(t *testing.T) {
@@ -265,7 +270,7 @@ func TestAgoraRelayRates(t *testing.T) {
 		for range 3 { // the grant made one
 			got[agora.Hello](t, one.ask("GET", "/relay", ""))
 		}
-		refused(t, one.ask("GET", "/relay", ""), agora.SettingRequestsPerMinute)
+		refused(t, one.ask("GET", "/relay", ""), "requests_per_minute")
 		got[agora.Hello](t, two.ask("GET", "/relay", ""))
 	})
 	t.Run("volume", func(t *testing.T) {
@@ -289,9 +294,9 @@ func TestAgoraRelayRates(t *testing.T) {
 			got[agora.Taken](t, take(two, one))
 		}
 		got[agora.Taken](t, take(three, one))
-		refused(t, take(three, one), agora.SettingTakesPerMinute) // of one, by anyone
+		refused(t, take(three, one), "takes_per_minute") // of one, by anyone
 		got[agora.Taken](t, take(two, other))
-		refused(t, take(two, other), agora.SettingTakesPerMinute) // by two, of anyone
+		refused(t, take(two, other), "takes_per_minute") // by two, of anyone
 	})
 }
 

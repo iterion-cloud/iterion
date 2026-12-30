@@ -145,6 +145,59 @@ Whoever operates the relay sees the left column too. iterion also knows the name
 - **An emptied entry still costs a row** for the life of its channel.
 - **Growth.** A welcome weighs about 110 kB for 10 devices and 500 kB for 50. Beyond that, the entry limit has to be raised or the tree sent apart.
 
+## Update 2026-12-30 — Share the relay with Agora
+
+[Agora #39](https://github.com/iterion-cloud/agora/issues/39) starts moving the Go
+relay into `github.com/iterion-cloud/agora/relay`. Iterion will pin a released
+version in [#4865](https://github.com/iterion-cloud/iterion/issues/4865).
+Until then the embedded implementation serves every request. There is still
+one HTTP server and the feature stays off by default, both globally and per
+organisation.
+
+The module owns the log, access lists, directory, waits, packages and storage
+rules. Iterion owns browser sign-in, organisations, memberships, device tokens
+and revocation, audit, limits and operational policy. The host authenticates
+each caller, supplies current membership and device status, and runs deferred
+cleanup only when the identity transaction commits.
+
+### Before switching versions
+
+Use [#4864](https://github.com/iterion-cloud/iterion/issues/4864) to track changes
+since [the embedded source revision](https://github.com/iterion-cloud/iterion/tree/24b8175ea7adf71ad52f410e5497ecfb9a75774c).
+Reconcile changes in routing, body limits and identity handling from #4160
+and #4857 before pinning the module. Repeat the host checks on the candidate
+and run the storage suite in the Agora module after the switch.
+
+- From the Iterion checkout containing the #4864 tests, before switching
+  dependencies, run the storage and host tests with a disposable replica
+  set configured in `ITERION_TEST_MONGO_URI`.
+
+  ```sh
+  devbox run -- go test -mod=vendor -count=1 ./pkg/agora
+  devbox run -- go test -mod=vendor -count=1 -run '^Test(Agora|DeviceToken|RequireAuthRefusesADevice|PurgeOrg_Mongo_TakesTheAgoraRowsOfOneOrgOutOfTwo)' ./pkg/server ./pkg/cloud/orgsweep
+  ```
+
+  Check all 14 routes against OpenAPI, including disabled routes, request
+  limits, structured refusals and retry headers.
+- Build `agora-conformance` with `cargo build --locked -p agora-conformance`
+  in Agora. From Iterion, run
+  `devbox run -- env ITERION_TEST_AGORA_CONFORMANCE=/absolute/path/to/agora-conformance go test -mod=vendor -count=1 -v -run '^TestAgoraConformance$' ./pkg/server`.
+  Record the checker revision and the checks passed per backend. Run with
+  a disposable replica set in `ITERION_TEST_MONGO_URI` for MongoDB coverage.
+  An omitted backend or a skipped test gives no evidence for that backend.
+- Exercise account departure, rejoining with a fresh membership, identity
+  rollback, revoking a device during a wait and purging one organisation
+  while another remains. Check retention with the feature disabled and
+  verify that a backup restore excludes all Agora state.
+
+No data migration is planned. Rehearse the [file handoff and rollback](../../pkg/agora/testdata/README.md#file-journal-handoff-and-rollback)
+with one writer at a time. For MongoDB, seed synthetic data on an isolated
+replica set, start the candidate against the same database, retry an append
+across the two versions and verify the next position and access list. Drain
+the candidate and restart the previous build on those same rows. Stop the
+rollout on any difference. Keep the previous binary and its configuration
+available until the old reader has verified the candidate's writes.
+
 ## Verification
 
 | Promise | Evidence owed by #4729 |
