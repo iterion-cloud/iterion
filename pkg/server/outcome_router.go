@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -192,6 +193,11 @@ func (s *Server) routeOutcomeOfferBefore(ctx context.Context, runID string, upda
 	// the re-read under the claim and the merge refuse a successor born
 	// under the ID since.
 	bound, run, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), s.cfg.Store, runID)
+	if errors.Is(err, store.ErrRunDeleted) {
+		// Deleted, or its deletion begun: there is no run left to land, and
+		// the store answered.
+		return
+	}
 	if err != nil {
 		// The only silent exit that would hide a STORE failure, not a
 		// non-candidate — every other refusal below is a judgment on a

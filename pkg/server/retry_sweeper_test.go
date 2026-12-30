@@ -250,6 +250,24 @@ func (f *fakeRetryStore) RecordRetrySuccess(_ context.Context, _ string, _ time.
 	return nil
 }
 
+// heldRunHeader is the header a store observes for the run a fake holds in
+// memory (the read door, store.ObserveRun, observes it before it loads): the
+// run's own identity, absent when the fake holds none.
+func heldRunHeader(id string, held *store.Run) (store.RunDataHeader, error) {
+	if held == nil {
+		return store.RunDataHeader{}, fmt.Errorf("store: observe run %s: %w", id, store.ErrRunNotFound)
+	}
+	return store.RunDataHeader{RunID: id, Format: store.ValueFormat(held.FormatVersion), Protocol: held.DataProtocol, BirthID: held.BirthID}, nil
+}
+
+func (f *fakeRetryStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	r, err := f.LoadRun(ctx, id)
+	if err != nil {
+		return store.RunDataHeader{}, err
+	}
+	return heldRunHeader(id, r)
+}
+
 func (f *fakeRetryStore) LoadRun(_ context.Context, id string) (*store.Run, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

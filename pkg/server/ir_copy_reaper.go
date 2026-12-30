@@ -244,8 +244,10 @@ func (s *Server) referenceIRCopy(ctx context.Context, ledger store.IRCopyLedger,
 	}
 	// A record does not prove its object: an earlier replay refused on a
 	// missing object leaves one, and a run's deletion removes the objects
-	// and leaves the records. The replay reads the object every time.
-	if _, err := blobs.GetIRBlob(store.WithoutTenantFilter(ctx), storageKey); err != nil {
+	// and leaves the records. The replay reads the object every time,
+	// team-blind (store.TeamBlind): the store answers a copy of a run outside
+	// the context's team as missing, and a super-admin replays every team's.
+	if _, err := blobs.GetIRBlob(store.TeamBlind(ctx), storageKey); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "unknown", errIRCopyReclaimed
 		}

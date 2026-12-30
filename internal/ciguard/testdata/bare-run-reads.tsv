@@ -185,25 +185,12 @@ pkg/runview/subbot_invocation.go	PrepareSubbotInvocation	PrepareRunInvocation	1	
 pkg/runview/workspace_checkpoint.go	LoadWorkspaceCheckpoint	LoadRun	1	P5e: an API or background reader
 pkg/schedgate/live_runs.go	LiveAndStaleRunsForSchedule	LoadRun	1	P5e: kept: the overlap gate reads through ScheduleRunLister, whose production adapter (pkg/server/schedules_gate.go, a later P5e group) stamps the tenant on each call and observes no header; the door needs that interface widened in both packages at once
 pkg/trigger/runoutcome.go	BuildRunOutcome	LoadRun	1	P5e: kept: runview makes this read from its launch after the spawn took the run lock, and TestExpectedMutationExecutionStaysUnbound (pkg/runview, a later P5e group; action-origin W9) holds every store access of a launch after its spawn unbound: a read through the door binds, so this reader migrates in that group, with its witness
-pkg/server/assistant_context.go	loadAssistantRunExpecting	LoadRun	1	P5e: an API or background reader
-pkg/server/assistant_mission.go	(*assistantMissionCoordinator).rewindCurrentSourceAt	LoadRun	1	P5e: an API or background reader
-pkg/server/assistant_run_watch.go	(*assistantWatchCoordinator).reconcileArmedWatches	LoadRun	1	P5e: an API or background reader
 pkg/server/cloudpublisher/capacity_subjects.go	(*Publisher).lostCapacityStampRefusal	LoadRun	1	P5e: an API or background reader
 pkg/server/cloudpublisher/publisher.go	(*Publisher).CancelRunWithReason	LoadRun	2	P5e: an API or background reader
 pkg/server/cloudpublisher/publisher.go	(*Publisher).SubmitLaunch	priorSubmission	1	P5e: an API or background reader, through (*Publisher).priorSubmission (pkg/server/cloudpublisher/publisher.go)
 pkg/server/cloudpublisher/publisher.go	(*Publisher).SubmitResume	LoadRun	2	P5e: an API or background reader
 pkg/server/cloudpublisher/publisher.go	(*Publisher).priorSubmission	LoadRun	1	P5e: an API or background reader
 pkg/server/cloudpublisher/steer.go	(*Publisher).SteerRun	LoadRun	1	P5e: an API or background reader
-pkg/server/pipeline_admission.go	(*Server).reconcileFinishedTickets	LoadRun	1	P5e: an API or background reader
-pkg/server/pipeline_admission.go	pipelineTicketLaunchable	LoadRun	1	P5e: an API or background reader
-pkg/server/queue_sweeper.go	(*Server).handleDLQReplay	LoadRun	2	P5e: admission and transactional replay recheck by platform staff
-pkg/server/retry_probe.go	(*Server).standDownProbedRetry	LoadRun	1	P5e: an API or background reader
-pkg/server/retry_sweeper.go	(*Server).resumeDueRetry	LoadRun	2	P5e: an API or background reader
-pkg/server/retry_sweeper.go	(*Server).retryMaxAttempts	LoadRun	1	P5e: an API or background reader
-pkg/server/run_delegation.go	(*Server).prepareRunDelegation	LoadRun	1	P5e: an API or background reader
-pkg/server/schedules_gate.go	tenantRunLister.LoadRun	LoadRun	1	P5e: an API or background reader
-pkg/server/server.go	(*Server).boardMCPServiceOption	LoadRun	1	P5e: an API or background reader
-pkg/server/watch_coordinator.go	(*watchCoordinator).fanOut	LoadRun	1	P5e: an API or background reader
 pkg/store/attempt.go	(*FilesystemRunStore).LoadAttempt	LoadRun	1	store: a store method's own read below the door, under its caller's context
 pkg/store/birth_policy.go	(*LaunchResolution).Verify	ResolveBirth	1	birth: the parent a child birth inherits from, read under the birth's context (ADR-181 D4), re-read inside a sealed birth's insert (ADR-181 D3), through ResolveBirth (pkg/store/birth_policy.go)
 pkg/store/birth_policy.go	ResolveBirth	loadBirthParent	1	birth: the parent a child birth inherits from, read under the birth's context (ADR-181 D4), through loadBirthParent (pkg/store/birth_policy.go)

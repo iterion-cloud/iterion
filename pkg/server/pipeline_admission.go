@@ -189,10 +189,12 @@ func pipelineTicketLaunchable(ctx context.Context, rs store.RunStore, iss *nativ
 	if iss.LastRunID == "" {
 		return true
 	}
-	r, err := rs.LoadRun(ctx, iss.LastRunID)
+	// Read through the read door (store.ObserveRunFrom), without its write
+	// lock: the judgment writes nothing to the run.
+	_, r, err := store.ObserveRunFrom(ctx, rs, iss.LastRunID, store.LockFreeObservation())
 	if err != nil {
 		if store.RunAbsent(err) {
-			// Pruned, or deleted behind a durable tombstone: both are
+			// Pruned, or deleted (a tombstone, or a deletion begun): both are
 			// PROOF of absence, not lack of information — refusing them
 			// bricked a ticket whose operator deleted its run, with no
 			// studio exit (delete does not clear the card's LastRunID).
@@ -238,7 +240,7 @@ func (s *Server) reconcileFinishedTickets(ctx context.Context, board native.Boar
 	}
 	// First pass: file tickets whose pointer run finished, and collect
 	// the stuck ones (in_progress with a TERMINAL-but-not-finished
-	// pointer) for fork adoption. One LoadRun per ticket — the
+	// pointer) for fork adoption. One run read per ticket — the
 	// pre-existing per-tick cost, NOT a store scan.
 	var stuck []*native.Issue
 	pointers := map[string]*store.Run{}
@@ -246,7 +248,10 @@ func (s *Server) reconcileFinishedTickets(ctx context.Context, board native.Boar
 		if iss == nil || iss.State != native.StateInProgress || iss.LastRunID == "" {
 			continue
 		}
-		r, err := rs.LoadRun(ctx, iss.LastRunID)
+		// Read through the read door (store.ObserveRunFrom), without its
+		// write lock: the sweep writes the ticket, never the run. A deleted
+		// run is left alone like a missing one.
+		_, r, err := store.ObserveRunFrom(ctx, rs, iss.LastRunID, store.LockFreeObservation())
 		if err != nil || r == nil {
 			continue
 		}

@@ -175,16 +175,17 @@ func (s *Server) prepareRunDelegation(ctx context.Context, sourceRunID, sourceRu
 	if err != nil {
 		return nil, delegationLaunchTarget{}, "", nil, fmt.Errorf("source run not found")
 	}
-	// The run whose failure the worker repairs is the run this load read:
-	// the expectation is compared here, on the load the envelope is built
-	// from.
+	// A source the request did not expect is refused before anything is said
+	// of its status.
 	if err := checkCarriedBirth("source_run_birth", sourceRunBirth, sourceRun); err != nil {
 		return nil, delegationLaunchTarget{}, "", nil, err
 	}
 	if sourceRun.Status != store.RunStatusFailed && sourceRun.Status != store.RunStatusFailedResumable {
 		return nil, delegationLaunchTarget{}, "", nil, fmt.Errorf("source run must be failed, got %s", sourceRun.Status)
 	}
-	resolved, err := loadAssistantRun(ctx, sourceRun.ID, s.runs.RunStore())
+	// The envelope describes the run this load reads: the expectation is
+	// compared again on it, for a source replaced since the load above.
+	resolved, err := loadAssistantRunExpecting(ctx, sourceRun.ID, sourceRunBirth, s.runs.RunStore())
 	if err != nil {
 		return nil, delegationLaunchTarget{}, "", nil, err
 	}
@@ -195,7 +196,10 @@ func (s *Server) prepareRunDelegation(ctx context.Context, sourceRunID, sourceRu
 	}
 	attempt := 1
 	for _, id := range ids {
-		r, loadErr := s.runs.RunStore().LoadRun(ctx, id)
+		// Read through the read door (store.ObserveRunFrom), without its
+		// write lock: the count writes nothing to the runs it walks. Each is
+		// read from the launch's context, never one bound to another run.
+		_, r, loadErr := store.ObserveRunFrom(ctx, s.runs.RunStore(), id, store.LockFreeObservation())
 		if loadErr != nil || r.Delegation == nil || r.Delegation.SourceRunID != sourceRun.ID || r.Delegation.EpisodeFingerprint != fingerprint {
 			continue
 		}

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -165,27 +166,45 @@ func (s *Server) sweepRetryProbes(ctx context.Context, lister retryDueLister, no
 				continue
 			}
 		}
-		probed++
-		s.probeRetry(ctx, retryStore, ref, bounds, now, "")
+		// A pull refused on the run's own record wrote nothing: it leaves the
+		// batch to the waits behind it. Any other error may follow a pull
+		// that landed, and a pull another replica won would have each replica
+		// pull a batch of its own: both spend it.
+		if _, err := s.probeRetry(ctx, retryStore, ref, bounds, now, ""); !retryWriteRefused(err) {
+			probed++
+		}
 	}
 }
 
-// probeRetry pulls one row forward and reports whether the pull landed. It
-// does NOT resume: the due pass owns that, and routing the probe through it
-// keeps one resume path with one set of failure branches. `window` names the
-// credential window the row is probed for, empty for a row probed on its own.
-func (s *Server) probeRetry(ctx context.Context, retryStore store.RunRetryStore, ref mongostore.RetryDueRef, bounds retryProbeBounds, now time.Time, window string) bool {
+// retryWriteRefused reports a retry write refused on the run's own record,
+// which proves that nothing was written.
+func retryWriteRefused(err error) bool {
+	return store.RunAbsent(err) ||
+		errors.Is(err, store.ErrRunDataBindingRequired) ||
+		errors.Is(err, store.ErrRunDataIdentityChanged) ||
+		errors.Is(err, store.ErrRunDataCapability) ||
+		errors.Is(err, store.ErrRunMetadataUndecodable)
+}
+
+// probeRetry pulls one row forward and reports whether the pull landed, or the
+// error of a pull that failed. It does NOT resume: the due pass owns
+// that, and routing the probe through it keeps one resume path with one set of
+// failure branches. `window` names the credential window the row is probed
+// for, empty for a row probed on its own.
+func (s *Server) probeRetry(ctx context.Context, retryStore store.RunRetryStore, ref mongostore.RetryDueRef, bounds retryProbeBounds, now time.Time, window string) (bool, error) {
 	runCtx := store.WithIdentity(ctx, ref.TenantID, "retry-sweeper")
 	announced := ref.RetryAfter()
-	pulled, err := retryStore.PullRunRetry(runCtx, ref.ID, announced, now)
+	_, pulled, err := s.writeRetryBound(runCtx, ref.ID, func(ctx context.Context) (bool, error) {
+		return retryStore.PullRunRetry(ctx, ref.ID, announced, now)
+	})
 	if err != nil {
 		s.warnf("retry sweeper: probe pull %s: %v", ref.ID, err)
-		return false
+		return false, err
 	}
 	if !pulled {
 		// Another replica pulled it, or the row moved under the scan. Both
 		// are ordinary outcomes of a CAS, not failures.
-		return false
+		return false, nil
 	}
 	s.countRetryProbe(metrics.RetryProbePulled)
 	probe := retryProbeCount(ref) + 1
@@ -204,11 +223,11 @@ func (s *Server) probeRetry(ctx context.Context, retryStore store.RunRetryStore,
 	if window != "" {
 		s.infof("retry sweeper: run %s (tenant %s) pulled forward as the probe of its credential window (probe %d/%d) — its provider reset is announced for %s; the runs parked on the same credentials wait for its answer",
 			ref.ID, ref.TenantID, probe, bounds.budget, announced.Format(time.RFC3339))
-		return true
+		return true, nil
 	}
 	s.infof("retry sweeper: run %s (tenant %s) pulled forward for usage-window probe %d/%d — its provider reset is announced for %s, the runner's preflight answers now",
 		ref.ID, ref.TenantID, probe, bounds.budget, announced.Format(time.RFC3339))
-	return true
+	return true, nil
 }
 
 // standDownProbedRetry puts the provider's announced instant back on a
@@ -226,7 +245,15 @@ func (s *Server) probeRetry(ctx context.Context, retryStore store.RunRetryStore,
 // the wait that was already arranged, and the due pass makes the real decision
 // there.
 func (s *Server) standDownProbedRetry(ctx context.Context, retryStore store.RunRetryStore, tenantID, runID, cause string) bool {
-	run, err := s.cfg.Store.LoadRun(ctx, runID)
+	// The run is read through the read door (store.ObserveRunFrom), with its
+	// default observation: the restore below writes this run, under the
+	// binding the door returns.
+	bound, run, err := store.ObserveRunFrom(ctx, s.cfg.Store, runID)
+	if store.RunAbsent(err) {
+		// No document, or a deleted run: nobody's probe, and no later pass
+		// reads it differently. The caller's settlement matches no row.
+		return false
+	}
 	if err != nil {
 		// Whether this row is a probe's is exactly what cannot be read, and
 		// the two wrong answers are not symmetric: settling a probed row
@@ -253,7 +280,7 @@ func (s *Server) standDownProbedRetry(ctx context.Context, retryStore store.RunR
 	// No wall: the stand-down observed nothing about the provider's window, so
 	// the row keeps the wall it is on — and with it the probe ledger that
 	// bounds and paces that wall's probes.
-	rearmed, err := retryStore.RearmProbedRunRetry(ctx, runID, announced, time.Time{})
+	rearmed, err := retryStore.RearmProbedRunRetry(bound, runID, announced, time.Time{})
 	if err != nil {
 		s.warnf("retry sweeper: run %s: cannot restore the provider's announced instant %s after a probe (%v) — deferring the decision to the next pass",
 			runID, announced.Format(time.RFC3339), err)
