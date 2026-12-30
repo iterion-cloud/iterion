@@ -175,6 +175,9 @@ type Service struct {
 	removalCounter func(string)
 	store          identity.Store
 	sessions       SessionStore
+	// linkOffers answers what a flagged link's proof can be asked of
+	// (SetLinkOffers).
+	linkOffers LinkCapabilities
 	// patState reads a personal access token's row for CheckDerivation and
 	// CheckStanding (SetPATState).
 	patState   PATState

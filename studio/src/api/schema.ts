@@ -2583,6 +2583,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/mfa/link-proofs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/me/mfa/link-proofs
+         * @description List the trusted identity providers' links that protect this account and whose own fresh sign-in the act owes beside its step-up. satisfied_by is session or receipt once the session meets one, empty until then. by is what gives it: ask (POST this route), sign_in (the provider asserts no sign-in time: sign out, then in through it, then enrol or connect), or none (an administrator resets the account).
+         */
+        get: operations["getMeMfaLinkProofs"];
+        put?: never;
+        /**
+         * POST /api/me/mfa/link-proofs
+         * @description Start the fresh sign-in one owed link needs, from an entry of missing or owed. The answer is the provider's authorization URL. Its callback keeps the proof beside the session for that one act, single use, and returns to next with link_proof=done, or link_proof_error (proof_rejected when the provider's answer names no second factor or no sign-in time). The act is then submitted again.
+         */
+        post: operations["postMeMfaLinkProofs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me/mfa/policy": {
         parameters: {
             query?: never;
@@ -10831,6 +10855,14 @@ export interface components {
             provider?: string;
             selector: string;
         };
+        OwedLinkProof: {
+            by: string;
+            link_id: string;
+            provider: string;
+            purpose: string;
+            satisfied_by: string;
+            target: string;
+        };
         Page: {
             entries: components["schemas"]["EntryView"][];
             last: number;
@@ -12569,6 +12601,15 @@ export interface components {
         };
         linkAuthorization: {
             authorize_url: string;
+        };
+        linkProofRequest: {
+            link_id: string;
+            next?: string;
+            purpose: string;
+            target: string;
+        };
+        linkProofsResponse: {
+            owed: components["schemas"]["OwedLinkProof"][];
         };
         loginReq: {
             email: string;
@@ -20042,6 +20083,111 @@ export interface operations {
             };
         };
     };
+    getMeMfaLinkProofs: {
+        parameters: {
+            query?: {
+                /** @description The act the proof serves: first_enrolment, link_write, unlink or sign_out_everywhere */
+                purpose?: string;
+                /** @description The caller's user id for first_enrolment and sign_out_everywhere, the provider's slug for link_write and unlink */
+                target?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["linkProofsResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Insufficient permissions, a link the act does not owe, step_up_required (the stepUpResponse shape), restricted_session, mfa_pat_refused, or link_proof_required when the provider cannot be asked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description session_changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description mfa_state_unknown */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postMeMfaLinkProofs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["linkProofRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["linkAuthorization"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Insufficient permissions, a link the act does not owe, step_up_required (the stepUpResponse shape), restricted_session, mfa_pat_refused, or link_proof_required when the provider cannot be asked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description session_changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description mfa_state_unknown */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     getMeMfaPolicy: {
         parameters: {
             query?: never;
@@ -20374,7 +20520,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description mfa_not_armed, step_up_required (the stepUpResponse shape) or restricted_session */
+            /** @description mfa_not_armed; step_up_required (the stepUpResponse shape); restricted_session; link_proof_required: the first enrolment owes the fresh sign-in of each link of missing (POST /api/me/mfa/link-proofs), or admin_reset_required: those links cannot all give it, or a protection they gave was kept */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20433,7 +20579,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description mfa_not_armed, step_up_required (the stepUpResponse shape) or restricted_session */
+            /** @description mfa_not_armed; step_up_required (the stepUpResponse shape); restricted_session; link_proof_required: the first enrolment owes the fresh sign-in of each link of missing (POST /api/me/mfa/link-proofs), or admin_reset_required: those links cannot all give it, or a protection they gave was kept */
             403: {
                 headers: {
                     [name: string]: unknown;

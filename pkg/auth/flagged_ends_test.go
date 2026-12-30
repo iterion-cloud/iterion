@@ -20,9 +20,11 @@ func TestMongoFlaggedProtectionEnds(t *testing.T) { flaggedProtectionEnds(t, mon
 func flaggedProtectionEnds(t *testing.T, pods atomicPods) {
 	for name, act := range map[string]func(w *flaggedWorld, id Identity, link LinkWrite) error{
 		"Unlink": func(w *flaggedWorld, id Identity, link LinkWrite) error {
+			w.proves(w.a, id, mfa.ForUnlink, link.ext.Provider)
 			return w.a.UnlinkExternal(WithIdentity(w.Context(), id), id.UserID, link.ext.Provider, link.ext.Subject)
 		},
 		"SignOutEverywhere": func(w *flaggedWorld, id Identity, _ LinkWrite) error {
+			w.proves(w.a, id, mfa.ForSignOutEverywhere, id.UserID)
 			_, err := w.a.EndSessionsAndWhatTheyMinted(WithIdentity(w.Context(), id), id.UserID, nil)
 			return err
 		},
@@ -85,7 +87,9 @@ func flaggedLossInputs(t *testing.T, pods atomicPods) {
 	t.Run("VoidTakesEveryLinkOfTheProvider", func(t *testing.T) {
 		w, _, link := flaggedMember(t, pods)
 		second := oidc.ExternalUser{Provider: "sso", Subject: "second", Email: w.u.Email}
-		linkFixture(t, w.a, w.signIn(w.a, challengeFixturePassword), second)
+		id := w.signIn(w.a, challengeFixturePassword)
+		w.proves(w.a, id, mfa.ForLinkWrite, second.Provider)
+		linkFixture(t, w.a, id, second)
 		w.voided(w.rotate("sso", "rotated", w.b))
 		w.commits(w.a, challengeFixturePassword)
 		w.kept(mfa.ProtectionVoid, linkID(link.ext), linkID(second))

@@ -109,6 +109,9 @@ func routeSchemas() map[string]routeOp {
 		strconv.Itoa(auth.DefaultMaxAccountCredentials) + " by default); remove one before adding another"
 	enrolErrors := maps.Clone(factorErrors)
 	enrolErrors[409] = "mfa_ambiguous_code, " + credentialLimit + ", or credential_change_busy"
+	enrolErrors[403] = "mfa_not_armed; step_up_required (the stepUpResponse shape); restricted_session; link_proof_required: the first enrolment owes the fresh sign-in of each link of missing (POST /api/me/mfa/link-proofs), " +
+		"or admin_reset_required: those links cannot all give it, or a protection they gave was kept"
+	linkProofErrors := map[int]string{401: "Authentication required", 403: "Insufficient permissions, a link the act does not owe, step_up_required (the stepUpResponse shape), restricted_session, mfa_pat_refused, or link_proof_required when the provider cannot be asked", 409: "session_changed", 503: "mfa_state_unknown"}
 	emailOTPErrors := map[int]string{
 		400: "ticket required or a malformed body",
 		403: "email_otp_not_offered: the challenge does not offer the mailbox (none does while the platform policy does not allow email_otp, which waits for the migration step mfa-idp-trust-armed); or a refused origin",
@@ -190,6 +193,18 @@ func routeSchemas() map[string]routeOp {
 		"GET /api/admin/mfa/inventory": {
 			response: factorInventoryResponse{}, description: "Super-admin only. Count enrolled factors and active recovery batches by method, algorithm and class.",
 			errors: map[int]string{401: "Authentication required", 403: "Super-admin required"},
+		},
+		"GET /api/me/mfa/link-proofs": {
+			response: linkProofsResponse{}, errors: linkProofErrors,
+			query: []queryParam{
+				{name: "purpose", description: "The act the proof serves: first_enrolment, link_write, unlink or sign_out_everywhere", schemaType: "string"},
+				{name: "target", description: "The caller's user id for first_enrolment and sign_out_everywhere, the provider's slug for link_write and unlink", schemaType: "string"},
+			},
+			description: "List the trusted identity providers' links that protect this account and whose own fresh sign-in the act owes beside its step-up. satisfied_by is session or receipt once the session meets one, empty until then. by is what gives it: ask (POST this route), sign_in (the provider asserts no sign-in time: sign out, then in through it, then enrol or connect), or none (an administrator resets the account).",
+		},
+		"POST /api/me/mfa/link-proofs": {
+			request: linkProofRequest{}, response: linkAuthorization{}, errors: linkProofErrors,
+			description: "Start the fresh sign-in one owed link needs, from an entry of missing or owed. The answer is the provider's authorization URL. Its callback keeps the proof beside the session for that one act, single use, and returns to next with link_proof=done, or link_proof_error (proof_rejected when the provider's answer names no second factor or no sign-in time). The act is then submitted again.",
 		},
 		"GET /api/me/mfa": {response: factorListResponse{}, description: "List enrolled factors and unusable records. A readable recovery batch protected by an earlier key requests regeneration. No seeds, key identifiers or codes are returned."},
 		"POST /api/me/mfa/totp/begin": {

@@ -219,6 +219,8 @@ func TestRequestBodyRestrictedOperationsAreExact(t *testing.T) {
 		"POST /api/me/mfa/step-up/email-otp":     mfa.ProveHeldFactor,
 		"POST /api/me/mfa/totp/begin":            mfa.EnrollFactor,
 		"POST /api/me/mfa/totp/finish":           mfa.EnrollFactor,
+		"GET /api/me/mfa/link-proofs":            mfa.EnrollFactor,
+		"POST /api/me/mfa/link-proofs":           mfa.EnrollFactor,
 		"POST /api/me/tokens/{token_id}/disable": mfa.RevokeAccess,
 		"POST /api/me/tokens/{token_id}/purge":   mfa.RevokeAccess,
 		"DELETE /api/me/tokens/{token_id}":       mfa.RevokeAccess,

@@ -398,6 +398,7 @@ func TestMemoryFactorStore(t *testing.T) {
 	tx := credentialtx.NewMemory()
 	store := NewMemoryStore(tx)
 	runFactorStore(t, store, store, tx)
+	t.Run("Receipts", func(t *testing.T) { runLinkReceipts(t, store, store, tx) })
 }
 func TestMongoFactorStore(t *testing.T) {
 	uri := os.Getenv("ITERION_TEST_MONGO_URI")
@@ -428,4 +429,5 @@ func TestMongoFactorStore(t *testing.T) {
 		}
 	}
 	runFactorStore(t, store, NewMongoStore(db), credentialtx.NewMongo(db))
+	t.Run("Receipts", func(t *testing.T) { runLinkReceipts(t, store, NewMongoStore(db), credentialtx.NewMongo(db)) })
 }

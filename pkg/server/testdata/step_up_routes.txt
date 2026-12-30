@@ -21,6 +21,7 @@ DELETE /api/me/mfa/factors/{id}
 DELETE /api/me/sso/links/{provider}/{subject}
 GET /api/me/sso/{provider}/link/start
 POST /api/me/email
+POST /api/me/mfa/link-proofs
 POST /api/me/mfa/recovery
 POST /api/me/mfa/totp/begin
 POST /api/me/mfa/totp/finish
@@ -515,6 +516,7 @@ GET /api/me/gateway
 GET /api/me/github-orgs
 GET /api/me/maintenance
 GET /api/me/mfa
+GET /api/me/mfa/link-proofs
 GET /api/me/mfa/policy
 GET /api/me/oauth/connections
 GET /api/me/pool

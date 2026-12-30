@@ -331,6 +331,13 @@ func (s *Service) endAccountAccess(ctx context.Context, id string, pats PATRevok
 				return err
 			}
 			request = &r
+			// Before the raise, which ends every receipt of the account. A
+			// restricted session removes no link: its refusal comes below.
+			if !v.Restricted() {
+				if err := s.consumeLinkProofs(tx, r, mfa.LinkProofFor{Purpose: mfa.ForSignOutEverywhere, Target: id}, ""); err != nil {
+					return err
+				}
+			}
 		} else if actor.UserID != id {
 			if _, _, err = s.platformAction(tx, actor, "end-account-access", id); err != nil {
 				return err

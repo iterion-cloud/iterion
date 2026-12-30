@@ -133,6 +133,9 @@ type LinkAnswer struct {
 	// deliberately unable to consume a challenge with this binding.
 	StartedAt  time.Time
 	MaximumAge time.Duration
+	// Receipt marks a flagged link's own proof, kept beside the session. A
+	// binary that does not read it finds no step-up under Challenge.
+	Receipt bool
 }
 
 // PendingAuth captures the per-flow state held server-side between

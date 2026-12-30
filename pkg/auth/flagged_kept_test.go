@@ -43,7 +43,7 @@ func enrolledFlagged(t *testing.T, pods atomicPods) (*flaggedWorld, Identity, st
 	id, _ := w.link("sso")
 	w.flag("sso")
 	*w.now = w.now.Add(time.Minute)
-	owner, _, uri := enrollForRemoval(t, w.a, id)
+	owner, uri := w.enrolsFirst(id)
 	return w, owner, uri
 }
 
@@ -390,6 +390,7 @@ func keptAcrossVoids(t *testing.T, pods atomicPods) {
 		"RefusedEnrolmentBetween": func(w *flaggedWorld) {
 			w.Helper()
 			id := w.signIn(w.a, challengeFixturePassword)
+			w.proves(w.a, id, mfa.ForFirstEnrolment, id.UserID)
 			e, err := w.a.BeginTOTP(w.Context(), id, mfa.TransportPQ)
 			checkRecord(w.T, err)
 			code := authenticatorCode(w.T, e.URI, w.now.Add(-24*time.Hour))
@@ -461,7 +462,9 @@ func keptOnFullInventory(t *testing.T, pods atomicPods) {
 			w.Fatalf("an enrolled account's loss left sticky %v, obligation %+v", p.Sticky, p.FlagKept)
 		}
 		w.ownerRemovesFactors(w.signInHeld(w.a, uri), uri)
-		if err := w.enrol(w.b, challengeFixturePassword); err != nil {
+		id := w.signIn(w.b, challengeFixturePassword)
+		w.proves(w.b, id, mfa.ForFirstEnrolment, id.UserID)
+		if err := w.enrolIn(w.b, id); err != nil {
 			w.Fatalf("the owner's next enrolment: %v", err)
 		}
 	}

@@ -94,6 +94,12 @@ func (c Credential) Proof(at time.Time) Proof {
 	}
 }
 
+// Within reports a proof dated no later than now and no older than age. An
+// undated one is older than any age.
+func (p Proof) Within(age time.Duration, now time.Time) bool {
+	return !p.At.After(now) && now.Sub(p.At) <= age
+}
+
 func (p Proof) Clone() Proof {
 	p.Anchors = slices.Clone(p.Anchors)
 	p.IdP = p.IdP.Clone()

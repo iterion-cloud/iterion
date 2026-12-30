@@ -81,9 +81,11 @@ func laggingPodLoss(t *testing.T, pods atomicPods) {
 	}
 	for name, run := range map[string]loss{
 		"Unlink": func(w *flaggedWorld, id Identity, link LinkWrite) {
+			w.proves(w.b, id, mfa.ForUnlink, link.ext.Provider)
 			checkRecord(w.T, w.b.UnlinkExternal(WithIdentity(w.Context(), id), id.UserID, link.ext.Provider, link.ext.Subject))
 		},
 		"SignOutEverywhere": func(w *flaggedWorld, id Identity, _ LinkWrite) {
+			w.proves(w.b, id, mfa.ForSignOutEverywhere, id.UserID)
 			_, err := w.b.EndSessionsAndWhatTheyMinted(WithIdentity(w.Context(), id), id.UserID, nil)
 			checkRecord(w.T, err)
 		},
@@ -113,7 +115,7 @@ func laggingPodLoss(t *testing.T, pods atomicPods) {
 			id, _ := w.link("sso")
 			w.flag("sso")
 			*w.now = w.now.Add(time.Minute)
-			owner, _, uri := enrollForRemoval(t, w.a, id)
+			owner, uri := w.enrolsFirst(id)
 			w.off("sso")
 			run(w, owner, uri)
 			ended(w)

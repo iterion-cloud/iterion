@@ -324,10 +324,63 @@ func (w *flaggedWorld) signIn(s *Service, password string) Identity {
 	return signInForAct(w.T, s, w.u, password)
 }
 
+// verified is ext's identity, signed in at its provider now with the methods
+// amr, under the binding and the generation its trust record holds.
+func (w *flaggedWorld) verified(ext oidc.ExternalUser, amr ...string) oidc.ExternalUser {
+	w.Helper()
+	rec := w.record(ext.Provider)
+	ext.AuthTime = *w.now
+	ext.Proof = &oidc.IDProof{Subject: ext.Subject, Issuer: rec.Binding.Issuer, Binding: rec.Binding, AMR: amr, ExchangeHTTPS: true,
+		Key:        oidc.VerifiedKey{Alg: "PS384", RSABits: 3072, KeyID: "k", Use: "sig", JWKSURL: rec.Binding.JWKS},
+		Generation: oidc.TrustGeneration{Key: string(w.key(ext.Provider)), Epoch: rec.Epoch}}
+	return ext
+}
+
+// identityOf is the member's identity the link credential linkID holds.
+func (w *flaggedWorld) identityOf(linkID string) oidc.ExternalUser {
+	w.Helper()
+	links, err := w.a.store.ListOIDCLinksByUser(w.Context(), w.u.ID)
+	checkRecord(w.T, err)
+	for _, l := range links {
+		if identity.LinkCredentialID(l.Provider, l.ProviderUserID) == linkID {
+			return oidc.ExternalUser{Provider: l.Provider, Subject: l.ProviderUserID, Email: w.u.Email}
+		}
+	}
+	w.Fatalf("no link %s", linkID)
+	return oidc.ExternalUser{}
+}
+
+// proves gives, in session id, every flagged link's own proof the act of
+// purpose on target still owes: its owner signs in at each provider again,
+// with a hardware key.
+func (w *flaggedWorld) proves(s *Service, id Identity, purpose mfa.LinkPurpose, target string) {
+	w.Helper()
+	f := mfa.LinkProofFor{Purpose: purpose, Target: target}
+	owed, err := s.LinkProofs(w.Context(), id, f)
+	checkRecord(w.T, err)
+	for _, o := range owed {
+		if o.SatisfiedBy != "" {
+			continue
+		}
+		pending, err := s.BeginLinkProof(w.Context(), id, f, o.LinkID)
+		checkRecord(w.T, err)
+		checkRecord(w.T, s.FinishLinkProof(w.Context(), pending, w.verified(w.identityOf(o.LinkID), "hwk")))
+	}
+}
+
+// enrolsFirst is the owner's first enrolment in session id.
+func (w *flaggedWorld) enrolsFirst(id Identity) (Identity, string) {
+	w.Helper()
+	w.proves(w.a, id, mfa.ForFirstEnrolment, id.UserID)
+	owner, _, uri := enrollForRemoval(w.T, w.a, id)
+	return owner, uri
+}
+
 // link signs the member in and links slug's identity in that session.
 func (w *flaggedWorld) link(slug string) (Identity, LinkWrite) {
 	w.Helper()
 	id := w.signIn(w.a, challengeFixturePassword)
+	w.proves(w.a, id, mfa.ForLinkWrite, slug)
 	return id, linkFixture(w.T, w.a, id, w.external(slug))
 }
 
@@ -667,8 +720,11 @@ func (w *flaggedWorld) connect(s *Service, id Identity, slug string) (LinkWrite,
 	w.Helper()
 	ctx := w.Context()
 	if s.StepUpArmed() {
-		var err error
-		ctx, err = s.ResumeLink(ctx, pendingAccountLink(w.T, s, id, slug))
+		start, err := s.StartLink(ctx, id, slug)
+		if err != nil {
+			return LinkWrite{}, err
+		}
+		ctx, err = s.ResumeLink(ctx, oidc.PendingAuth{LinkStart: start, Provider: slug, LinkUserID: id.UserID, LinkSessionLineage: id.SessionLineage, LinkSessionGeneration: id.SessionGeneration})
 		if err != nil {
 			return LinkWrite{}, err
 		}
@@ -681,6 +737,7 @@ func (w *flaggedWorld) unlinks(slug string) {
 	w.Helper()
 	ext := w.external(slug)
 	id := w.stepUp(w.a, w.signIn(w.a, challengeFixturePassword), challengeFixturePassword)
+	w.proves(w.a, id, mfa.ForUnlink, slug)
 	checkRecord(w.T, w.a.UnlinkExternal(WithIdentity(w.Context(), id), w.u.ID, ext.Provider, ext.Subject))
 	w.unlinked(slug, "after its unlink")
 }

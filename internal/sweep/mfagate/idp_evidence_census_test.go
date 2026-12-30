@@ -479,6 +479,107 @@ func trust(c mfa.Choice) bool { return c.Alone }
 	})
 }
 
+// besideProofCallers names, for each function that judges a flagged link's
+// own proof, its only callers: the class split and the methods of a first
+// enrolment are read in one predicate, whose identity check comes first, and
+// the callback and the two satisfactions alone ask it (ADR-191 §4).
+var besideProofCallers = map[string][]string{
+	"pkg/auth/mfa.FirstEnrolmentSecond":    {"mfa.Policy.BesideProofMeets"},
+	"pkg/auth/mfa.Policy.amrUsableByClass": {"mfa.Policy.BesideProofMeets", "mfa.Policy.idpUsable"},
+	"pkg/auth/mfa.Policy.BesideProofMeets": {"auth.Service.FinishLinkProof", "auth.carriedSatisfies", "auth.receiptSatisfies"},
+}
+
+// besideProofViolations lists another caller of the predicate or of its two
+// terms, and a satisfaction that judges a record its caller did not pass.
+func besideProofViolations(p *modtypes.Package) []string {
+	var out []string
+	walkDecls(p, func(file, name string, n ast.Node, written map[ast.Expr]bool) bool {
+		report := func(what string) { out = append(out, fmt.Sprintf("%s: %s %s", file, name, what)) }
+		satisfies := name == "auth.carriedSatisfies" || name == "auth.receiptSatisfies"
+		if e, ok := n.(ast.Expr); ok && satisfies && written[e] {
+			root := ast.Unparen(e)
+			for sel, ok := root.(*ast.SelectorExpr); ok; sel, ok = root.(*ast.SelectorExpr) {
+				root = ast.Unparen(sel.X)
+			}
+			if id, ok := root.(*ast.Ident); ok && id.Name == "rec" {
+				report("writes the record it judges")
+			}
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		fn := callee(p.Info, call.Fun)
+		if fn == nil {
+			return true
+		}
+		callers, known := besideProofCallers[symbol(fn)]
+		if !known {
+			return true
+		}
+		if !slices.Contains(callers, name) {
+			report("calls " + fn.Name())
+		}
+		if id, ok := ast.Unparen(call.Args[0]).(*ast.Ident); satisfies && (!ok || id.Name != "rec") {
+			report("judges another record than its caller's")
+		}
+		return true
+	})
+	return out
+}
+
+// TestBesideProofSingleSplit: no act judges a flagged link's own proof by a
+// split of its own.
+func TestBesideProofSingleSplit(t *testing.T) {
+	m := load(t)
+	seen := map[string]bool{}
+	for _, p := range m.Packages {
+		for _, v := range besideProofViolations(p) {
+			t.Error(v)
+		}
+		walkDecls(p, func(_, name string, n ast.Node, _ map[ast.Expr]bool) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if fn := callee(p.Info, call.Fun); fn != nil && besideProofCallers[symbol(fn)] != nil {
+					seen[symbol(fn)+" "+name] = true
+				}
+			}
+			return true
+		})
+	}
+	for fn, callers := range besideProofCallers {
+		for _, name := range callers {
+			if !seen[fn+" "+name] {
+				t.Errorf("%s no longer calls %s: the census would guard nothing there", name, fn)
+			}
+		}
+	}
+	t.Run("SelfCheck", func(t *testing.T) {
+		fixture, err := m.CheckSource(authPackage, "fixture.go", `package auth
+import "github.com/iterion-cloud/iterion/pkg/auth/mfa"
+func ownSplit(ev mfa.IdPEvidence, usable bool) bool { return !usable || mfa.FirstEnrolmentSecond(mfa.FamilyEntra, ev.AMR) }
+func third(p mfa.Policy, t mfa.IdPTrust, ev *mfa.IdPEvidence) bool { return p.BesideProofMeets(t, ev) }
+func carriedSatisfies(p mfa.Policy, rec mfa.IdPTrust, ev *mfa.IdPEvidence) bool {
+	rec.Epoch = ev.Epoch
+	return p.BesideProofMeets(rec, ev)
+}
+func receiptSatisfies(p mfa.Policy, rec, live mfa.IdPTrust, ev *mfa.IdPEvidence) bool { return p.BesideProofMeets(live, ev) }
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(besideProofViolations(fixture), "\n")
+		want := strings.Join([]string{
+			"fixture.go: auth.ownSplit calls FirstEnrolmentSecond",
+			"fixture.go: auth.third calls BesideProofMeets",
+			"fixture.go: auth.carriedSatisfies writes the record it judges",
+			"fixture.go: auth.receiptSatisfies judges another record than its caller's",
+		}, "\n")
+		if got != want {
+			t.Fatalf("census answered:\n%s\nwant:\n%s", got, want)
+		}
+	})
+}
+
 // levelRankReaders judge a proof's stored level: the stored assurance's
 // shape and a held factor's level in meets, never a link proof's, whose
 // level is evaluation.level's alone (I1).

@@ -33,12 +33,19 @@
 action pkg/auth.MemorySessionStore.LineageStanding pkg/auth.MemorySessionStore.StandingSession 1
 action pkg/auth.MongoSessionStore.LineageStanding pkg/auth.MongoSessionStore.StandingSession 1
 action pkg/auth.Service.AcceptInvitationForExistingUser construct-pkg/auth.GrantChange 1
+action pkg/auth.Service.BeginLinkProof pkg/auth.Service.linkProofRequest 1
+action pkg/auth.Service.BeginTOTP pkg/auth.Service.requireLinkProofs 1
+action pkg/auth.Service.CheckLinkProof pkg/auth.Service.stepSnapshot 1
 action pkg/auth.Service.CheckPlatformDispatch pkg/auth.Service.platformAction 1
 action pkg/auth.Service.CheckStarter pkg/auth.Service.checkStarter 1
 action pkg/auth.Service.CheckStarterTarget pkg/auth.Service.checkStarter 1
 action pkg/auth.Service.DeferLinkAnswer pkg/auth.Service.deferStepUpLink 1
+action pkg/auth.Service.FinishLinkProof pkg/auth.Service.stepSnapshot 1
+action pkg/auth.Service.FinishTOTP pkg/auth.Service.consumeLinkProofs 1
+action pkg/auth.Service.FinishTOTP pkg/auth.Service.requireLinkProofs 1
 action pkg/auth.Service.GatewayRight pkg/auth.Service.selectAuthority 1
 action pkg/auth.Service.GrantMutation pkg/auth.Service.grantAuthority 2
+action pkg/auth.Service.LinkProofs pkg/auth.Service.linkProofRequest 1
 action pkg/auth.Service.OAuthRefreshReplay pkg/auth.Service.CheckStarter 1
 action pkg/auth.Service.PATWrite construct-pkg/auth/mfa.Action 1
 action pkg/auth.Service.PATWrite pkg/auth.Service.PlanAction 1
@@ -53,16 +60,18 @@ action pkg/auth.Service.RevokeRememberedDevices pkg/auth.Service.authorizeAction
 action pkg/auth.Service.ReserveOAuthRefresh pkg/auth.Service.OAuthRefreshReplay 1
 action pkg/auth.Service.ReserveOAuthRefresh pkg/auth.Service.writeStarter 1
 action pkg/auth.Service.ResumeLink pkg/auth.Service.StepUpArmed 1
-action pkg/auth.Service.StartLink pkg/auth.Service.authorizeAction 1
+action pkg/auth.Service.StartLink pkg/auth.Service.authorizeRequest 1
+action pkg/auth.Service.StartLink pkg/auth.Service.requireLinkProofs 1
 action pkg/auth.Service.StarterReplay pkg/auth.Service.CheckStarter 1
 action pkg/auth.Service.WriteStarter pkg/auth.Service.writeStarter 1
 action pkg/auth.Service.actionRequest pkg/auth.Service.bindAction 1
 action pkg/auth.Service.adminAuthority construct-pkg/auth/mfa.Action 1
 action pkg/auth.Service.adminAuthority pkg/auth.Service.authorizeAction 1
-action pkg/auth.Service.authorizeAction pkg/auth.Service.actionRequest 1
-action pkg/auth.Service.authorizeAction pkg/auth.evaluateAction 1
+action pkg/auth.Service.authorizeAction pkg/auth.Service.authorizeRequest 1
 action pkg/auth.Service.authorizePolicyWrite construct-pkg/auth/mfa.Action 1
 action pkg/auth.Service.authorizePolicyWrite pkg/auth.Service.authorizeAction 1
+action pkg/auth.Service.authorizeRequest pkg/auth.Service.actionRequest 1
+action pkg/auth.Service.authorizeRequest pkg/auth.evaluateAction 1
 action pkg/auth.Service.bindAction pkg/auth.Service.selectAuthority 1
 action pkg/auth.Service.changePolicy pkg/auth.Service.authorizePolicyWrite 1
 action pkg/auth.Service.checkDispatch pkg/auth.Service.CheckStarter 1
@@ -78,6 +87,7 @@ action pkg/auth.Service.dispatch pkg/auth.Service.writeStarter 1
 action pkg/auth.Service.endAccountAccess pkg/auth.Service.StepUpArmed 2
 action pkg/auth.Service.endAccountAccess pkg/auth.Service.actionRequest 1
 action pkg/auth.Service.endAccountAccess pkg/auth.Service.platformAction 1
+action pkg/auth.Service.endAccountAccess pkg/auth.Service.consumeLinkProofs 1
 action pkg/auth.Service.evaluatePresentation construct-pkg/auth/mfa.Action 1
 action pkg/auth.Service.factorAuthority construct-pkg/auth/mfa.Action 1
 action pkg/auth.Service.factorAuthority pkg/auth.Service.actionRequest 1
@@ -86,7 +96,9 @@ action pkg/auth.Service.grantAuthority construct-pkg/auth/mfa.Action 1
 action pkg/auth.Service.grantAuthority pkg/auth.Service.actionRequest 1
 action pkg/auth.Service.grantAuthority pkg/auth.evaluateAction 1
 action pkg/auth.Service.linkAct pkg/auth.Service.StepUpArmed 1
-action pkg/auth.Service.linkAct pkg/auth.Service.authorizeAction 1
+action pkg/auth.Service.linkAct pkg/auth.Service.authorizeRequest 1
+action pkg/auth.Service.linkAct pkg/auth.Service.consumeLinkProofs 1
+action pkg/auth.Service.linkProofRequest pkg/auth.Service.actionRequest 1
 action pkg/auth.Service.offeredLink pkg/auth.Service.stepSnapshot 1
 action pkg/auth.Service.mailOffer pkg/auth.Service.stepSnapshot 1
 action pkg/auth.Service.platformAction construct-pkg/auth/mfa.Action 1
@@ -98,12 +110,14 @@ action pkg/auth.Service.putEmailAct pkg/auth.Service.authorizeAction 1
 action pkg/auth.Service.readAnswer pkg/auth.Service.stepSnapshot 1
 action pkg/auth.Service.readStarter pkg/auth.Service.actionRequest 1
 action pkg/auth.Service.readStarter pkg/auth.evaluateAction 1
+action pkg/auth.Service.recordLink pkg/auth.Service.consumeLinkProofs 1
 action pkg/auth.Service.redeemLinkAnswer pkg/auth.Service.redeemStepUpLink 1
 action pkg/auth.Service.removeSessionLinks pkg/auth.evaluateAction 1
 action pkg/auth.Service.roleFacts pkg/auth.Service.StepUpArmed 1
 action pkg/auth.Service.standingAct pkg/auth.Service.authorizeAction 1
 action pkg/auth.Service.standingAct pkg/auth.Service.platformAction 1
 action pkg/auth.Service.stepRequest pkg/auth.Service.actionRequest 1
+action pkg/auth.Service.consumeLinkProofs pkg/auth.Service.requireLinkProofs 1
 action pkg/auth.Service.writeStarter pkg/auth.Service.CheckStarter 1
 action pkg/auth.Service.writeStarter pkg/auth.Service.readStarter 1
 action pkg/auth.accountAction construct-pkg/auth/mfa.Action 1
@@ -151,6 +165,7 @@ action pkg/server.Server.deleteStored pkg/server.Server.writeStored 1
 action pkg/server.Server.doorMutation pkg/auth.Service.PlanAction 1
 action pkg/server.Server.doorMutation pkg/server.Server.commitDoor 1
 action pkg/server.Server.finishForgeApp pkg/auth.Service.CheckStarter 1
+action pkg/server.Server.finishLinkProof pkg/auth.Service.FinishLinkProof 1
 action pkg/server.Server.forgeFlowCommitted pkg/auth.Service.CheckStarter 1
 action pkg/server.Server.forkBotSourceFor pkg/server.Server.beginBotSource 1
 action pkg/server.Server.gatewayKey pkg/auth.Service.GatewayRight 1
@@ -169,6 +184,7 @@ action pkg/server.Server.handleApproveAgoraDevice pkg/auth.Service.WriteStarter 
 action pkg/server.Server.handleApproveProvision pkg/server.Server.applyProvision 1
 action pkg/server.Server.handleApproveProvision pkg/server.Server.prepareTeamDoor 1
 action pkg/server.Server.handleAuthoringChange pkg/server.Server.beginBotSource 1
+action pkg/server.Server.handleBeginLinkProof pkg/auth.Service.BeginLinkProof 1
 action pkg/server.Server.handleBotCreateCloud pkg/server.Server.beginBotSource 1
 action pkg/server.Server.handleConfigEditorPatch pkg/server.Server.prepareConfigEdit 1
 action pkg/server.Server.handleConfigEditorPatchSchedule construct-pkg/auth/mfa.Action 1
@@ -244,6 +260,7 @@ action pkg/server.Server.handleLaunchRun pkg/server.Server.privilegedLaunch 3
 action pkg/server.Server.handleLaunchRun pkg/server.dispatchIntent 3
 action pkg/server.Server.handleMarketplaceSubmit construct-pkg/auth/mfa.Action 1
 action pkg/server.Server.handleMarketplaceSubmit pkg/server.Server.doorMutation 1
+action pkg/server.Server.handleOIDCCallback pkg/auth.Service.CheckLinkProof 1
 action pkg/server.Server.handleOIDCCallback pkg/auth.Service.CheckStepUpLink 1
 action pkg/server.Server.handleOIDCCallback pkg/auth.Service.FinishStepUpLink 1
 action pkg/server.Server.handleOrgProviderTrust construct-pkg/auth.GrantChange 1
@@ -417,7 +434,7 @@ admission pkg/server.Server.registerAgoraRoutes pkg/server.Server.gateDerivation
 admission pkg/server.Server.registerAgoraRoutes pkg/server.Server.requireAuth 3
 admission pkg/server.Server.registerAuditRoutes pkg/server.Server.requireAuth 2
 admission pkg/server.Server.registerAuthRoutes pkg/server.Server.gateDerivation 4
-admission pkg/server.Server.registerAuthRoutes pkg/server.Server.requireAuth 25
+admission pkg/server.Server.registerAuthRoutes pkg/server.Server.requireAuth 27
 admission pkg/server.Server.registerBYOKRoutes pkg/server.Server.requireAuth 8
 admission pkg/server.Server.registerBoardBindingRoutes pkg/server.Server.gateDerivation 1
 admission pkg/server.Server.registerBoardBindingRoutes pkg/server.Server.requireAuth 3
@@ -504,6 +521,7 @@ admission pkg/server.runConn.watchStanding pkg/server.Server.runSocketAdmission 
 admission pkg/server.tenantFreePathMethod pkg/server.isPublicMarketplaceRead 1
 admit pkg/auth.Service.AcceptInvitationForExistingUser pkg/auth.Service.GrantMutation 1
 admit pkg/auth.Service.AdmissionStanding pkg/auth.Service.MFAAvailable 1
+admit pkg/auth.Service.BeginLinkProof pkg/auth.Service.touch 1
 admit pkg/auth.Service.BeginTOTP pkg/auth.Service.factorAuthority 1
 admit pkg/auth.Service.BeginTOTP pkg/auth.Service.touch 1
 admit pkg/auth.Service.ChangeAccount pkg/auth.Service.adminAct 1
@@ -514,6 +532,7 @@ admit pkg/auth.Service.CheckStarterTarget pkg/auth.Service.policyRead 1
 admit pkg/auth.Service.DeviceStanding pkg/auth.Service.MFAAvailable 1
 admit pkg/auth.Service.DeviceStanding pkg/auth.Service.policyRead 1
 admit pkg/auth.Service.FactorDisplay pkg/auth.Service.StandingFor 1
+admit pkg/auth.Service.FinishLinkProof pkg/auth.Service.touch 1
 admit pkg/auth.Service.FinishTOTP pkg/auth.Service.replaceSession 1
 admit pkg/auth.Service.GetMFAExemption pkg/auth.Service.policyAuthority 1
 admit pkg/auth.Service.GetMFAExemption pkg/auth.Service.policyRead 1
@@ -522,6 +541,7 @@ admit pkg/auth.Service.GetMFAPolicy pkg/auth.Service.policyRead 1
 admit pkg/auth.Service.GrantMutation pkg/auth.Service.touch 1
 admit pkg/auth.Service.GrantOfOwnAcceptedInvitation pkg/auth.Service.StandingAt 1
 admit pkg/auth.Service.IssueStepUp pkg/auth.Service.touch 1
+admit pkg/auth.Service.LinkProofs pkg/auth.Service.policyRead 1
 admit pkg/auth.Service.Login pkg/auth.Service.opening 1
 admit pkg/auth.Service.MayProveRemovedLink pkg/auth.Service.StandingFor 1
 admit pkg/auth.Service.MyMFAPolicy pkg/auth.Service.StandingAt 1
@@ -559,8 +579,8 @@ admit pkg/auth.Service.adminAct pkg/auth.Service.touch 1
 admit pkg/auth.Service.adminAuthority pkg/auth.Service.presentation 1
 admit pkg/auth.Service.admitSwitch pkg/auth.Service.AdmissionStanding 1
 admit pkg/auth.Service.admitSwitch pkg/auth.Service.CheckDerivation 1
-admit pkg/auth.Service.authorizeAction pkg/auth.Service.policyRead 1
 admit pkg/auth.Service.authorizePolicyWrite pkg/auth.Service.policyAuthority 1
+admit pkg/auth.Service.authorizeRequest pkg/auth.Service.policyRead 1
 admit pkg/auth.Service.beginErasure pkg/auth.Service.adminAct 1
 admit pkg/auth.Service.beginErasure pkg/auth.Service.adminAuthority 1
 admit pkg/auth.Service.beginErasure pkg/auth.Service.raiseInTransaction 1
@@ -607,6 +627,7 @@ admit pkg/auth.Service.finishExternalLogin pkg/auth.Service.opening 1
 admit pkg/auth.Service.grantAuthority pkg/auth.Service.policyRead 1
 admit pkg/auth.Service.linkAct pkg/auth.Service.presentation 1
 admit pkg/auth.Service.linkAct pkg/auth.Service.touch 1
+admit pkg/auth.Service.linkProofRequest pkg/auth.Service.StandingFor 1
 admit pkg/auth.Service.mintingCredentialStands pkg/auth.Service.StandingAt 1
 admit pkg/auth.Service.openPassword pkg/auth.Service.opening 1
 admit pkg/auth.Service.opening pkg/auth.Service.policyDecision 1
@@ -699,6 +720,7 @@ authority pkg/auth.Identity.PinRefusesOrg pkg/auth.Identity.IsSuperAdmin 1
 authority pkg/auth.Identity.PinRefusesTeam pkg/auth.Identity.IsSuperAdmin 1
 authority pkg/auth.JWTSigner.IssueAccessFor pkg/auth.Identity.IsSuperAdmin 1
 authority pkg/auth.JWTSigner.Verify set-pkg/auth.Identity.IsSuperAdmin 1
+authority pkg/auth.Service.BeginLinkProof pkg/auth.Identity.IsSuperAdmin 1
 authority pkg/auth.Service.ChangeAccount pkg/identity.User.HasPlatformRole 2
 authority pkg/auth.Service.ChangeAccount pkg/identity.UserPatch.IsSuperAdmin 7
 authority pkg/auth.Service.ChangeAccount set-pkg/identity.UserPatch.IsSuperAdmin 1
@@ -1353,7 +1375,7 @@ factor pkg/auth.Service.commitPasswordAct pkg/auth/mfa.Verdict.Authority 1
 factor pkg/auth.Service.commitStep pkg/auth/mfa.Evaluate 1
 factor pkg/auth.Service.commitStep pkg/auth/mfa.Verdict.Restricted 1
 factor pkg/auth.Service.commitStep pkg/auth/mfa.Verdict.ValidAction 1
-factor pkg/auth.Service.endAccountAccess pkg/auth/mfa.Verdict.Restricted 2
+factor pkg/auth.Service.endAccountAccess pkg/auth/mfa.Verdict.Restricted 3
 factor pkg/auth.Service.enrolmentRoom pkg/auth/mfa.Verdict.Restricted 1
 factor pkg/auth.Service.evaluatePresentation pkg/auth/mfa.Verdict.ValidFor 1
 factor pkg/auth.Service.evaluatePresentation pkg/auth/mfa.Verdict.ValidGeneration 1
@@ -1407,12 +1429,14 @@ factor pkg/auth/mfa.PreparedEnrollment.Commit pkg/auth/mfa.Store.consumeFlow 1
 factor pkg/auth/mfa.PreparedEnrollment.Commit pkg/auth/mfa.Store.putFactor 1
 factor pkg/auth/mfa.PreparedEnrollment.Commit pkg/auth/mfa.Store.putRecovery 1
 factor pkg/auth/mfa.PreparedRecovery.Commit pkg/auth/mfa.Store.putRecovery 1
+factor pkg/auth/mfa.PreparedVerification.Receipt pkg/auth/mfa.Store.verifyFlow 1
 factor pkg/auth/mfa.PreparedVerification.consumeCode pkg/auth/mfa.Store.RemoveRecovery 1
 factor pkg/auth/mfa.PreparedVerification.consumeCode pkg/auth/mfa.Store.putRecovery 1
 factor pkg/auth/mfa.PreparedVerification.spend pkg/auth/mfa.Store.consumeFlow 1
 factor pkg/auth/mfa.PreparedVerification.spend pkg/auth/mfa.Store.putFactor 1
 factor pkg/auth/mfa.Service.BeginEnroll pkg/auth/mfa.Method.Enroll 1
 factor pkg/auth/mfa.Service.BeginEnroll pkg/auth/mfa.Verdict.Authority 1
+factor pkg/auth/mfa.Service.MoveLinkReceipts pkg/auth/mfa.Store.moveReceipts 1
 factor pkg/auth/mfa.Service.PrepareEnroll pkg/auth/mfa.Method.Enroll 1
 factor pkg/auth/mfa.Service.PrepareEnroll pkg/auth/mfa.Method.Verify 1
 factor pkg/auth/mfa.Service.PrepareRecovery pkg/auth/mfa.Method.Enroll 1
@@ -1421,6 +1445,7 @@ factor pkg/auth/mfa.Service.PrepareMailedCode pkg/auth/mfa.Method.Verify 1
 factor pkg/auth/mfa.Service.Reanchor pkg/auth/mfa.Store.putFactor 1
 factor pkg/auth/mfa.Service.Reanchor pkg/auth/mfa.Store.putRecovery 1
 factor pkg/auth/mfa.Service.Reseal pkg/auth/mfa.Store.putFactor 1
+factor pkg/auth/mfa.Service.SpendLinkReceipt pkg/auth/mfa.Store.consumeFlow 1
 factor pkg/auth/mfa.completes pkg/auth/mfa.Verdict.Authority 1
 factor pkg/auth/mfa.evaluation.grant construct-verdict 1
 factor pkg/auth/mfa.evaluation.prepare pkg/auth/mfa.Scope.Valid 2
@@ -1826,6 +1851,7 @@ password pkg/auth.Service.judgeDeclaration pkg/identity.User.PasswordHash 4
 password pkg/auth.Service.judgeDeclaration pkg/identity.UserPatch.PasswordHash 2
 password pkg/auth.Service.keptSignInMethod pkg/identity.User.PasswordHash 1
 password pkg/auth.Service.markBootstrap pkg/identity.User.PasswordHash 3
+password pkg/auth.Service.owedLinkProofs pkg/identity.User.PasswordHash 1
 password pkg/auth.Service.planBootstrap pkg/identity.UserPatch.PasswordHash 1
 password pkg/auth.Service.primaryFacts pkg/identity.User.PasswordHash 2
 password pkg/auth.Service.provePassword pkg/identity.User.PasswordHash 1
@@ -2413,6 +2439,7 @@ route GET /api/me/gateway pkg/server.Server.requireAuth,pkg/server.Server.handle
 route GET /api/me/github-orgs pkg/server.Server.requireAuth,pkg/server.Server.handleListMyGitHubOrgs 1
 route GET /api/me/maintenance pkg/server.Server.requireAuth,pkg/server.Server.handleGetMaintenanceNotice 1
 route GET /api/me/mfa pkg/server.Server.requireAuth,pkg/server.Server.handleListFactors 1
+route GET /api/me/mfa/link-proofs pkg/server.Server.requireAuth,pkg/server.Server.handleListLinkProofs 1
 route GET /api/me/mfa/policy pkg/server.Server.requireAuth,pkg/server.Server.handleMyMFAPolicy 1
 route GET /api/me/oauth/connections pkg/server.Server.requireAuth,pkg/server.Server.handleListOAuthConnections 1
 route GET /api/me/pool pkg/server.Server.requireAuth,pkg/server.Server.handleGetMyPledges 1
@@ -2674,6 +2701,7 @@ route POST /api/local/skills pkg/server.Server.handleCreateLocalSkill 1
 route POST /api/me/agora/devices pkg/server.Server.requireAuth,pkg/server.Server.gateDerivation,pkg/server.Server.handleApproveAgoraDevice 1
 route POST /api/me/api-keys pkg/server.Server.requireAuth,pkg/server.Server.handleCreateMyApiKey 1
 route POST /api/me/email pkg/server.Server.requireAuth,pkg/server.Server.gateDerivation,pkg/server.refusePATProof,pkg/server.Server.handleRequestMyEmailChange 1
+route POST /api/me/mfa/link-proofs pkg/server.Server.requireAuth,pkg/server.Server.handleBeginLinkProof 1
 route POST /api/me/mfa/recovery pkg/server.Server.requireAuth,pkg/server.Server.handleRegenerateRecovery 1
 route POST /api/me/mfa/step-up/verify pkg/server.Server.requireAuth,pkg/server.Server.handleVerifyStepUp 1
 route POST /api/me/mfa/step-up/email-otp pkg/server.Server.requireAuth,pkg/server.Server.handleSendStepUpEmailOTP 1
@@ -3042,6 +3070,7 @@ served GET /api/me/gateway account 1
 served GET /api/me/github-orgs account 1
 served GET /api/me/maintenance account 1
 served GET /api/me/mfa account 1
+served GET /api/me/mfa/link-proofs account 1
 served GET /api/me/mfa/policy account 1
 served GET /api/me/oauth/connections account 1
 served GET /api/me/pool pledge-org 1
@@ -3069,6 +3098,7 @@ served PATCH /api/v1/native/issues/{id} dispatcher 1
 served POST /api/me/agora/devices requested-org 1
 served POST /api/me/api-keys selected-team 1
 served POST /api/me/email account 1
+served POST /api/me/mfa/link-proofs account 1
 served POST /api/me/mfa/recovery account 1
 served POST /api/me/mfa/step-up/verify starter 1
 served POST /api/me/mfa/step-up/email-otp starter 1
@@ -3885,8 +3915,10 @@ transaction pkg/auth.Backfill.apply pkg/internal/credentialtx.InTransaction 2
 transaction pkg/auth.Backfill.apply pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.CredentialActs.run pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.IssueSession pkg/internal/credentialtx.InTransaction 1
+transaction pkg/auth.Service.BeginLinkProof pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.Service.BeginTOTP pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.Service.EnsureTrustRecord pkg/internal/credentialtx.Runner.Run 1
+transaction pkg/auth.Service.FinishLinkProof pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.Service.GrantMutation pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Service.IssueStepUp pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.Service.PATWrite construct-pkg/auth.Write 1
