@@ -100,6 +100,9 @@ type EraseOptions struct {
 // naming a pseudonym. On an error, the result answers how far the erasure
 // went (Marked and the counts so far).
 func (s *Service) EraseUser(ctx context.Context, userID string, opts EraseOptions) (EraseResult, error) {
+	// MarkUserErased closes the account at the gateway, in a mode of its own, and
+	// the membership rows add nothing to it. The personal organizations do.
+	ctx = withGateway(ctx, gatewayDone)
 	if userID == "" {
 		return EraseResult{}, fmt.Errorf("auth: erase user: user id required")
 	}
@@ -180,7 +183,7 @@ func (s *Service) EraseUser(ctx context.Context, userID string, opts EraseOption
 		if o.Status == identity.TeamStatusPendingDeletion {
 			continue
 		}
-		if _, err := s.MarkOrgForDeletion(ctx, o.ID, opts.PersonalOrgGrace); err != nil {
+		if _, err := s.MarkOrgForDeletion(withGateway(ctx, gatewayTried), o.ID, opts.PersonalOrgGrace); err != nil {
 			return res, fmt.Errorf("auth: erase user %s: mark its personal org %s for deletion: %w", userID, o.ID, err)
 		}
 		res.PersonalOrgsMarkedGone = append(res.PersonalOrgsMarkedGone, o.ID)

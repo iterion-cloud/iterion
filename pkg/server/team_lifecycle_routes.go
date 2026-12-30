@@ -511,39 +511,41 @@ func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
 	// purge answers with the team and its grants untouched, and the retry
 	// finds what is left.
 	if !s.memberWrite(w, r, auth.GrantChange{Kind: "delete_team", OrgID: t.OrgID, TeamID: teamID, OrgOnly: true}, func(tx context.Context) error {
-		if err := s.purgeRetiredHookTombstones(tx, teamID, tombstones); err != nil {
-			return fmt.Errorf("purge retired integration tombstones: %w", err)
-		}
-		if s.authSvc.RecordsEnabled() {
-			current, err := s.authStore().ListMembershipsByTeam(tx, teamID)
-			if err != nil {
-				return err
+		return s.authSvc.EndTeam(tx, teamID, func(tx context.Context) error {
+			if err := s.purgeRetiredHookTombstones(tx, teamID, tombstones); err != nil {
+				return fmt.Errorf("purge retired integration tombstones: %w", err)
 			}
-			if len(current) != len(members) {
-				return auth.ErrCredentialConflict
-			}
-			roles := make(map[string]identity.Role, len(members))
-			for _, m := range members {
-				roles[m.UserID] = m.Role
-			}
-			for _, m := range current {
-				if roles[m.UserID] != m.Role {
+			if s.authSvc.RecordsEnabled() {
+				current, err := s.authStore().ListMembershipsByTeam(tx, teamID)
+				if err != nil {
+					return err
+				}
+				if len(current) != len(members) {
 					return auth.ErrCredentialConflict
 				}
+				roles := make(map[string]identity.Role, len(members))
+				for _, m := range members {
+					roles[m.UserID] = m.Role
+				}
+				for _, m := range current {
+					if roles[m.UserID] != m.Role {
+						return auth.ErrCredentialConflict
+					}
+				}
 			}
-		}
-		for _, m := range members {
-			if err := s.authStore().DeleteMembership(tx, m.UserID, teamID); err != nil {
-				return fmt.Errorf("revoke membership %s: %w", m.UserID, err)
+			for _, m := range members {
+				if err := s.authStore().DeleteMembership(tx, m.UserID, teamID); err != nil {
+					return fmt.Errorf("revoke membership %s: %w", m.UserID, err)
+				}
 			}
-		}
-		if err := s.authStore().DeleteTeam(tx, teamID); err != nil {
-			return err
-		}
-		if s.authSvc.RecordsEnabled() && !s.cfg.DisableAuth {
-			return s.authSvc.PurgeTeamPolicy(tx, teamID)
-		}
-		return nil
+			if err := s.authStore().DeleteTeam(tx, teamID); err != nil {
+				return err
+			}
+			if s.authSvc.RecordsEnabled() && !s.cfg.DisableAuth {
+				return s.authSvc.PurgeTeamPolicy(tx, teamID)
+			}
+			return nil
+		})
 	}) {
 		return
 	}
@@ -827,7 +829,7 @@ func (s *Server) confirmOrgMembershipForGrant(w http.ResponseWriter, r *http.Req
 		reasonCode = "grant_unwound_org_member_removed"
 		next = "add them to the organization again before placing them in the team"
 	}
-	rctx, rcancel := context.WithTimeout(context.WithoutCancel(r.Context()), grantCompensationTimeout)
+	rctx, rcancel := context.WithTimeout(auth.WithoutGateway(context.WithoutCancel(r.Context())), grantCompensationTimeout)
 	defer rcancel()
 	derr := s.authStore().DeleteMembership(rctx, memberID, teamID)
 	// The subject is resolved AFTER the repair, on a budget of its own: the

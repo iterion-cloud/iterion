@@ -84,6 +84,9 @@ func run(ctx context.Context, getenv func(string) string, log *iterlog.Logger, n
 	if err != nil {
 		return err
 	}
+	if err := store.KeepZone(ctx, c.location); err != nil {
+		return err
+	}
 	led, err := ledger.New(store, ledger.Options{Location: c.location, CallFor: c.callFor + time.Minute, Log: log})
 	if err != nil {
 		return err

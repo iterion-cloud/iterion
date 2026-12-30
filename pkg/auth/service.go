@@ -155,6 +155,7 @@ type Service struct {
 	readPAT                PATReader
 	listPAT                PATLister
 	devices                *deviceEnds
+	gateway                *gatewayEnds
 	writePAT               PATWriter
 	bootstrapAdminPassword string
 	records                *Records
@@ -414,9 +415,10 @@ func NewService(cfg Config) (*Service, error) {
 		return nil, err
 	}
 	devices := &deviceEnds{logger: cfg.Logger}
+	gateway := &gatewayEnds{logger: cfg.Logger}
 	service := &Service{
-		records: cfg.Records, passwords: passwords, devices: devices,
-		store:                    grantGuard{Store: cfg.Store, records: cfg.Records != nil, devices: devices},
+		records: cfg.Records, passwords: passwords, devices: devices, gateway: gateway,
+		store:                    grantGuard{Store: cfg.Store, records: cfg.Records != nil, devices: devices, gateway: gateway},
 		sessions:                 cfg.Sessions,
 		signer:                   cfg.Signer,
 		signupMode:               cfg.SignupMode,
@@ -2974,7 +2976,7 @@ func (p *provisionUndo) compensate(ctx context.Context, cause error) error {
 	if len(p.steps) == 0 {
 		return cause
 	}
-	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), provisionUndoTimeout)
+	uctx, cancel := context.WithTimeout(withGateway(context.WithoutCancel(ctx), gatewayTried), provisionUndoTimeout)
 	defer cancel()
 	var left []string
 	for i := len(p.steps) - 1; i >= 0; i-- {
@@ -3174,8 +3176,10 @@ func (s *Service) CreateOrgFor(ctx context.Context, userID, name, slug string) (
 // stores (runs, board, forge connections, SSO providers, secrets) — those
 // become orphaned and unreachable rather than deleted. Intended for
 // super-admin cleanup of empty / migrated orgs; the caller (admin route)
-// gates on super-admin and refuses to delete the caller's active org.
+// gates on super-admin and refuses to delete the caller's active org. What the
+// organization had at the LLM gateway is purged before.
 func (s *Service) DeleteOrgCascade(ctx context.Context, orgID string) error {
+	ctx = withGateway(ctx, gatewayDone)
 	if orgID == "" {
 		return fmt.Errorf("auth: org id required")
 	}

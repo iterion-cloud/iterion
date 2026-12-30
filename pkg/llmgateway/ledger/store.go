@@ -77,6 +77,9 @@ type Store interface {
 	// with StopUnset. A stop that closes an access is acknowledged by a
 	// majority or fails, even in degraded mode.
 	Stop(ctx context.Context, h HolderID, s Stop, m Mark) error
+	// StopAt is Stop for who decided on what they read: ErrConflict when h is not
+	// at rev any more, zero for a holder that did not exist.
+	StopAt(ctx context.Context, h HolderID, rev int64, s Stop, m Mark) error
 	// Lift removes s from h, and leaves its other stops.
 	Lift(ctx context.Context, h HolderID, rev int64, s Stop) error
 	// Drop deletes h, if it has a stop and no hold, and reports whether h is

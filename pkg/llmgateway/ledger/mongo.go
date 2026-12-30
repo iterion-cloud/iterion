@@ -660,24 +660,48 @@ func (m *Mongo) edit(ctx context.Context, doing string, h HolderID, rev int64, s
 }
 
 func (m *Mongo) Stop(ctx context.Context, h HolderID, s Stop, mark Mark) error {
+	return m.stop(ctx, bson.M{"_id": h}, true, s, mark)
+}
+
+func (m *Mongo) StopAt(ctx context.Context, h HolderID, rev int64, s Stop, mark Mark) error {
+	if rev == 0 {
+		// The insertion of one that exists meets its id.
+		return m.stop(ctx, bson.M{"_id": h, "rev": bson.M{"$exists": false}}, true, s, mark)
+	}
+	return m.stop(ctx, bson.M{"_id": h, "rev": rev}, false, s, mark)
+}
+
+// stop puts s on the holder that matches filter, or creates one.
+func (m *Mongo) stop(ctx context.Context, filter bson.M, create bool, s Stop, mark Mark) error {
 	if err := s.validate(); err != nil {
 		return err
 	}
+	conflict := false
 	write := func(ctx context.Context, c *mongo.Collection) error {
-		_, err := c.UpdateOne(ctx, bson.M{"_id": h}, bson.M{
+		r, err := c.UpdateOne(ctx, filter, bson.M{
 			"$set":         bson.M{"stops." + string(s): mark},
 			"$inc":         bson.M{"rev": int64(1)},
 			"$setOnInsert": bson.M{"holds": bson.M{}, "stops." + string(StopUnset): mark},
-		}, options.UpdateOne().SetUpsert(true))
+		}, options.UpdateOne().SetUpsert(create))
+		if err != nil && refusedByServer(err) && mongo.IsDuplicateKeyError(err) {
+			conflict = true
+			return nil
+		}
+		conflict = err == nil && r.MatchedCount+r.UpsertedCount == 0
 		return err
 	}
+	var err error
 	if s.closes() {
-		if err := m.lasting(ctx, m.holders, write); err != nil {
-			return unavailable("close a holder", err)
+		if err = m.lasting(ctx, m.holders, write); err != nil {
+			err = unavailable("close a holder", err)
 		}
-		return nil
+	} else {
+		err = m.decide(ctx, "stop a holder", write)
 	}
-	return m.decide(ctx, "stop a holder", write)
+	if err == nil && conflict {
+		return fmt.Errorf("%w: %s", ErrConflict, filter["_id"])
+	}
+	return err
 }
 
 func (m *Mongo) Lift(ctx context.Context, h HolderID, rev int64, s Stop) error {

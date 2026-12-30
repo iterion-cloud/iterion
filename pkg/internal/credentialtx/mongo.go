@@ -32,12 +32,13 @@ func (m *Mongo) Run(ctx context.Context, fn func(context.Context) error) error {
 	if err != nil {
 		return err
 	}
+	var reports, ends effects
+	defer func() { ends.deliver() }()
 	defer session.EndSession(ctx)
 	if err = session.StartTransaction(options.Transaction().SetReadPreference(readpref.Primary()).SetReadConcern(readconcern.Local()).SetWriteConcern(writeconcern.Majority())); err != nil {
 		return err
 	}
-	var reports effects
-	tx := mongo.NewSessionContext(context.WithValue(ctx, effectsKey{}, &reports), session)
+	tx := mongo.NewSessionContext(context.WithValue(context.WithValue(ctx, effectsKey{}, &reports), endsKey{}, &ends), session)
 	err = fn(tx)
 	if err == nil {
 		err = ctx.Err()

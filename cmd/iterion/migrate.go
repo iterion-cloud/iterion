@@ -17,6 +17,7 @@ import (
 	iterconfig "github.com/iterion-cloud/iterion/pkg/config"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -165,6 +166,15 @@ func runMigrateOrgs(cmd *cobra.Command, _ []string) error {
 	idStore := identity.NewMongoStore(ms.DB())
 	if err := idStore.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("migrate orgs: ensure schema: %w", err)
+	}
+
+	// The gateway's keys and budgets carry the organization of their team.
+	connected, err := platformcfg.LLMGatewayMark{Store: platformcfg.NewMongoLLMGateway(ms.DB())}.Installed(ctx)
+	if err != nil {
+		return fmt.Errorf("migrate orgs: read whether an LLM gateway was connected: %w", err)
+	}
+	if connected && !migrateOrgsOpts.dryRun {
+		return errors.New("migrate orgs: an LLM gateway is connected to this iterion: its keys and budgets are those of the organizations as they are, and this command changes the organization of a team")
 	}
 
 	var res cli.MigrateOrgsResult

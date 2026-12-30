@@ -31,6 +31,7 @@ type grantGuard struct {
 	identity.Store
 	records bool
 	devices *deviceEnds
+	gateway *gatewayEnds
 }
 
 // DeleteOrgMembership removes the membership and the Agora devices the
@@ -140,7 +141,7 @@ func (g grantGuard) takeBackIfErased(ctx context.Context, userID, what string, d
 	if err != nil {
 		cause = fmt.Errorf("auth: re-read user %s after granting %s, so the grant is taken back: %w", userID, what, err)
 	}
-	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grantTakeBackTimeout)
+	dctx, cancel := context.WithTimeout(withGateway(context.WithoutCancel(ctx), gatewayTried), grantTakeBackTimeout)
 	defer cancel()
 	if derr := del(dctx); derr != nil && !errors.Is(derr, identity.ErrNotFound) {
 		return errors.Join(cause, fmt.Errorf("auth: take back %s of user %s: %w", what, userID, derr))

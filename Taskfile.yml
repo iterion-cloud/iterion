@@ -1106,6 +1106,11 @@ tasks:
     cmds:
       - bash scripts/tests/llm-gateway-psa.sh
 
+  test:mongo:roles:llm-gateway:
+    desc: "The two MongoDB users of the LLM gateway on a set that asks for a password: each does its work with the rights of scripts/llm-gateway-roles.js, and is refused the other's (ADR-196 decision 9). Under a minute. No CI job runs it: it needs docker. docs/agents/backends/llm-gateway.md"
+    cmds:
+      - bash scripts/tests/llm-gateway-roles.sh
+
   ci:mongo-conformance:
     desc: "The local member of CI's held `mongo-conformance` job (heavy layer: push, nightly, dispatch, ci:full) — a real one-member mongo:8.0 replica set (change streams + transactions), then every `go test` invocation read from the job. Needs Docker and ITERION_TEST_NATS_URI (JetStream) for the combined tests. `ITERION_CI_GATE_EVIDENCE=<dir>` keeps the per-invocation logs and the exit-code matrix"
     cmds:

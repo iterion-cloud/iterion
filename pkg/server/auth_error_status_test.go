@@ -49,6 +49,7 @@ var sentinelStatus = map[string]struct {
 	"auth.ErrCredentialNotDurable":     {auth.ErrCredentialNotDurable, http.StatusServiceUnavailable},
 	"auth.ErrIdempotencyKeyMismatch":   {auth.ErrIdempotencyKeyMismatch, http.StatusUnprocessableEntity},
 	"auth.ErrMFAUnknown":               {auth.ErrMFAUnknown, http.StatusServiceUnavailable},
+	"auth.ErrGatewayAccess":            {auth.ErrGatewayAccess, http.StatusServiceUnavailable},
 	"auth.ErrPolicyInvalid":            {auth.ErrPolicyInvalid, http.StatusBadRequest},
 	"auth.ErrPolicyConflict":           {auth.ErrPolicyConflict, http.StatusConflict},
 	"auth.ErrPolicyNotMet":             {auth.ErrPolicyNotMet, http.StatusForbidden},

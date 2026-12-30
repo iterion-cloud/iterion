@@ -64,7 +64,9 @@ type Config struct {
 	Alerts  AlertsConfig  `yaml:"alerts"`
 	WebPush WebPushConfig `yaml:"webpush"`
 	Legal   LegalConfig   `yaml:"legal"`
-	Agora   AgoraConfig   `yaml:"agora"`
+
+	LLMGateway LLMGatewayConfig `yaml:"llm_gateway"`
+	Agora      AgoraConfig      `yaml:"agora"`
 }
 
 // AgoraConfig bounds the Agora relay (ADR-194, §7). A refusal of the relay
@@ -579,6 +581,15 @@ type MongoConfig struct {
 	EventsTTLDays int    `yaml:"events_ttl_days"`
 }
 
+// LLMGatewayConfig is where iterion administers its LLM gateway (ADR-196): the
+// gateway's own database, under a user of iterion's.
+type LLMGatewayConfig struct {
+	URI string `yaml:"uri"`
+	DB  string `yaml:"db"`
+	// Timezone is where a day of the gateway's budgets starts, the gateway's own.
+	Timezone string `yaml:"timezone"`
+}
+
 // S3Config holds the S3/MinIO connection settings.
 type S3Config struct {
 	Endpoint        string `yaml:"endpoint"`
@@ -687,6 +698,7 @@ func Defaults() Config {
 			DB:            "iterion",
 			EventsTTLDays: 90,
 		},
+		LLMGateway: LLMGatewayConfig{DB: "iterion_llm_gateway"},
 		S3: S3Config{
 			Region:       "us-east-1",
 			Bucket:       "iterion-artifacts",

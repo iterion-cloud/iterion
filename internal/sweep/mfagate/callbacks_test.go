@@ -287,6 +287,17 @@ func (c *callbacks) checkBody(info *types.Info, from, to string, lit *ast.FuncLi
 			if f != nil {
 				name = symbol(f)
 			}
+			// EndTeam runs its last argument under the context of its first, so
+			// what a literal does there is inspected as the rest of this body.
+			if name == service+"EndTeam" && len(n.Args) == 3 && bound(n.Args[0]) {
+				if inner, ok := ast.Unparen(n.Args[2]).(*ast.FuncLit); ok {
+					for _, field := range inner.Type.Params.List {
+						for _, param := range field.Names {
+							handles[info.Defs[param]] = true
+						}
+					}
+				}
+			}
 			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && transactionHandle(typeName(info.TypeOf(sel.X))) {
 				if !bound(sel.X) {
 					c.violations = append(c.violations, from+" -> "+name+" unbound store view")

@@ -1,0 +1,239 @@
+package admin
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+)
+
+var (
+	// ErrNotConfigured means a gateway was connected to this iterion once, and
+	// that this process does not know where it is.
+	ErrNotConfigured = errors.New("this iterion has an LLM gateway, and ITERION_LLM_GATEWAY_ADMIN_MONGO_URI is not set here")
+	// ErrUnreachable means the gateway's database could not be opened yet.
+	ErrUnreachable = errors.New("the LLM gateway's database could not be opened")
+)
+
+const (
+	// openWithin bounds one attempt to open the gateway's database, and
+	// reachWithin what a caller waits for one that succeeds.
+	openWithin  = 20 * time.Second
+	reachWithin = 5 * time.Second
+	// retryMost is the longest wait between two attempts.
+	retryMost = 30 * time.Second
+)
+
+// Installation remembers in iterion's database that an LLM gateway was connected
+// to it. From then on nothing that has an access ends in iterion without the
+// gateway, whatever becomes of the configuration.
+type Installation interface {
+	Installed(ctx context.Context) (bool, error)
+	// Install returns once the mark can no more be lost.
+	Install(ctx context.Context) error
+}
+
+// LinkOptions say where the gateway is.
+type LinkOptions struct {
+	// URI is the gateway's database under iterion's own user, empty when this
+	// process has none.
+	URI, DB string
+	// Zone is the time zone the gateway counts its budgets in.
+	Zone         string
+	Directory    Directory
+	Installation Installation
+	Log          *iterlog.Logger
+}
+
+// Link is what iterion's process holds of the gateway. iterion runs without it
+// until one is connected for the first time.
+type Link struct {
+	installation Installation
+	log          *iterlog.Logger
+	// open connects once; keep then runs until its context ends. It is nil when
+	// no gateway is configured.
+	open func(ctx context.Context) (a *Admin, keep func(context.Context), err error)
+
+	ready chan struct{} // closed once admin is set
+	admin *Admin
+
+	mu  sync.Mutex
+	why error // the last attempt's failure
+
+	seen Orphans // one reconciliation at a time
+}
+
+// NewLink reads the options, and connects nothing: Run does.
+func NewLink(o LinkOptions) (*Link, error) {
+	l := &Link{installation: o.Installation, log: o.Log, ready: make(chan struct{}), seen: Orphans{}, why: errors.New("no attempt ended yet")}
+	if o.URI == "" {
+		return l, nil
+	}
+	if o.Zone == "" {
+		return nil, errors.New("ITERION_LLM_GATEWAY_ADMIN_TIMEZONE is required, the one of the gateway, for example Europe/Paris")
+	}
+	zone, err := time.LoadLocation(o.Zone)
+	if err != nil {
+		return nil, fmt.Errorf("ITERION_LLM_GATEWAY_ADMIN_TIMEZONE: %w", err)
+	}
+	client, err := mongo.Connect(options.Client().ApplyURI(o.URI).SetAppName("iterion-llm-gateway-admin"))
+	if err != nil { // the driver quotes the address, which holds a password
+		return nil, errors.New("ITERION_LLM_GATEWAY_ADMIN_MONGO_URI is not an address the MongoDB driver can read")
+	}
+	l.open = func(ctx context.Context) (*Admin, func(context.Context), error) {
+		a, store, err := open(ctx, client.Database(o.DB), zone, o.Log)
+		if err != nil {
+			return nil, nil, err
+		}
+		a.Directory = o.Directory
+		return a, func(ctx context.Context) {
+			store.Run(ctx)
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = client.Disconnect(ctx)
+		}, nil
+	}
+	return l, nil
+}
+
+// open opens the gateway's database for the administration. It lets no call
+// through and never sweeps: the gateway does both.
+func open(ctx context.Context, db *mongo.Database, zone *time.Location, log *iterlog.Logger) (*Admin, *ledger.Mongo, error) {
+	// Strict: what an administrator decides needs a majority anyway.
+	store, err := ledger.NewMongo(ctx, db, ledger.MongoOptions{Strict: true, Log: log})
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := store.KeepZone(ctx, zone); err != nil {
+		return nil, nil, err
+	}
+	books, err := ledger.New(store, ledger.Options{Location: zone, Log: log})
+	if err != nil {
+		return nil, nil, err
+	}
+	cat, err := catalog.NewMongo(ctx, db, catalog.MongoOptions{})
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := cat.Prepare(ctx); err != nil {
+		return nil, nil, err
+	}
+	return &Admin{Catalog: cat, Ledger: store, Books: books}, store, nil
+}
+
+// Run connects to the gateway, as many times as it takes, and keeps what the
+// administration needs of it until ctx ends.
+func (l *Link) Run(ctx context.Context) {
+	if l.open == nil {
+		return
+	}
+	for wait := time.Second; ; wait = min(2*wait, retryMost) {
+		keep, err := l.connect(ctx)
+		if err == nil {
+			l.log.Info("LLM gateway: iterion administers it")
+			keep(ctx)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		l.mu.Lock()
+		l.why = err
+		l.mu.Unlock()
+		l.log.Error("LLM gateway: %v: %v; once a gateway was connected, no access ends in iterion until it is again", ErrUnreachable, err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+func (l *Link) connect(ctx context.Context) (func(context.Context), error) {
+	ctx, cancel := context.WithTimeout(ctx, openWithin)
+	defer cancel()
+	a, keep, err := l.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Before anybody can open an access from here.
+	if err := l.installation.Install(ctx); err != nil {
+		return nil, fmt.Errorf("record it in iterion: %w", err)
+	}
+	l.admin = a
+	close(l.ready)
+	return keep, nil
+}
+
+// reach returns the administration, nil when no gateway was ever connected.
+func (l *Link) reach(ctx context.Context) (*Admin, error) {
+	select {
+	case <-l.ready:
+		return l.admin, nil
+	default:
+	}
+	ctx, cancel := context.WithTimeout(outside{ctx}, reachWithin)
+	defer cancel()
+	installed, err := l.installation.Installed(ctx)
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("read whether this iterion has an LLM gateway: %w", err)
+	case !installed:
+		return nil, nil
+	case l.open == nil:
+		return nil, ErrNotConfigured
+	}
+	select {
+	case <-l.ready:
+		return l.admin, nil
+	case <-ctx.Done():
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return nil, fmt.Errorf("%w: %w", ErrUnreachable, l.why)
+	}
+}
+
+// Ending is Admin.Ending. It does nothing while no gateway was ever connected.
+func (l *Link) Ending(ctx context.Context, end string, holders []ledger.HolderID, by string) error {
+	a, err := l.reach(ctx)
+	if a == nil {
+		return err
+	}
+	return a.Ending(ctx, end, holders, by)
+}
+
+// Settle is Admin.Settle. It does nothing while no gateway was ever connected.
+func (l *Link) Settle(ctx context.Context, end string, holders []ledger.HolderID) error {
+	a, err := l.reach(ctx)
+	if a == nil {
+		return err
+	}
+	return a.Settle(ctx, end, holders)
+}
+
+// PurgeOrg is Admin.PurgeOrg. It does nothing while no gateway was ever
+// connected.
+func (l *Link) PurgeOrg(ctx context.Context, org string, teams []string) error {
+	a, err := l.reach(ctx)
+	if a == nil {
+		return err
+	}
+	return a.PurgeOrg(ctx, org, teams)
+}
+
+// Reconcile is Admin.Reconcile, one at a time.
+func (l *Link) Reconcile(ctx context.Context) (Reconciled, error) {
+	a, err := l.reach(ctx)
+	if a == nil {
+		return Reconciled{}, err
+	}
+	return a.Reconcile(ctx, l.seen)
+}
