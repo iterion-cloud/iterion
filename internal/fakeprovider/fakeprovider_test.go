@@ -125,6 +125,21 @@ func TestAnAnswerIsTheSameStreamedOrNot(t *testing.T) {
 	}
 }
 
+// The name of a called tool is generated too.
+func TestANameIsBilledAndCapped(t *testing.T) {
+	call := Reply{Tools: []Tool{{ID: "c1", Name: "read_file", Arguments: "{}"}}}
+	for _, body := range []string{whole, streamed} {
+		s := New(t, Options{Strict: true, BytesPerToken: 1, OutputField: "max_tokens"}, call, call)
+		if a := post(t, t.Context(), s, body); a.tool != "read_file" || s.Bills()[0].Used.Output != len("read_file{}") {
+			t.Errorf("%+v, billed %+v", a, s.Bills())
+		}
+		short := strings.Replace(body, `"model":"m"`, `"model":"m","max_tokens":5`, 1)
+		if a := post(t, t.Context(), s, short); a.tool != "" || a.finish != "length" || s.Bills()[1].Used.Output > 5 {
+			t.Errorf("past its cap: %+v, billed %+v", a, s.Bills()[1])
+		}
+	}
+}
+
 func TestAStreamReportsItsUsageOnlyWhenAsked(t *testing.T) {
 	s := New(t, Options{}, Text("a"), Reply{Text: "a", NoUsage: true}, Reply{Text: strings.Repeat("a", 40), RunningUsage: true})
 	silent := strings.Replace(streamed, `"include_usage":true`, `"include_usage":false`, 1)

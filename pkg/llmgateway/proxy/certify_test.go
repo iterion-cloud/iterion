@@ -121,7 +121,7 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		{name: "a template with a text before the tools", target: generous, counts: adds(6_045, `"tools"`), says: "a bare tool: it used"},
 		{name: "a server with a text for a JSON object", target: generous, counts: adds(6_050, `"json_object"`), says: "a JSON object: it used"},
 		{name: "a server with a text for a tool that must be called", target: generous, counts: adds(6_060, `"tool_choice"`), says: "a tool that must be called: it used"},
-		{name: "a server with a text for an effort", takes: withoutChoice, target: generous, counts: func(body string) int {
+		{name: "a server with a text for an effort", takes: without(`"tool_choice"`), target: generous, counts: func(body string) int {
 			n := promptBytes(body) / 4
 			if strings.Contains(body, `"reasoning_effort":"high"`) {
 				n += 6_050 // less than the bound of a longer prompt
@@ -134,7 +134,7 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		{name: "a server with a text for the tools and one for an effort", target: generous, counts: func(body string) int {
 			return adds(3_100, `"tools"`)(body) + adds(3_100, `"reasoning_effort":"low"`)(body) - promptBytes(body)
 		}, says: "everything at once at the effort low: it used"},
-		{name: "a provider without a tool that must be called", takes: withoutChoice},
+		{name: "a provider without a tool that must be called", takes: without(`"tool_choice"`)},
 		{name: "a template that is wordy for a bare user", target: generous, counts: each(60, `{"role":"user"}`), says: "bare user messages"},
 		{name: "a template that is wordy for a bare answer", target: generous, counts: each(60, `{"role":"assistant"}`), says: "bare assistant messages"},
 		{name: "a template that is wordy for a bare system message", target: generous, counts: each(60, `{"role":"system"}`), says: "bare system messages"},
@@ -159,6 +159,12 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		{name: "a template that is wordy for a name", target: generous, counts: each(60, `{"name":"a","role":"system"}`), says: "named system messages"},
 		{name: "a server with a text for a tool nobody may call", target: generous, counts: adds(6_060, `"tool_choice":"none"`), says: "a tool that is not to be called: it used"},
 		{name: "a server with a text for one call at a time", target: generous, counts: adds(6_060, `"parallel_tool_calls":false`), says: "one call at a time: it used"},
+		// What a model does not do is refused to a client too, for free.
+		{name: "a model without tools", takes: without(`"tools"`)},
+		{name: "a model without a system message", takes: without(`"role":"system"`)},
+		{name: "a model that takes only plain messages", takes: without(`"content":[`)},
+		{name: "a model without output schemas", takes: without(`"response_format"`)},
+		{name: "a provider that takes nothing", takes: without(`"messages"`), says: "in the content of a user message: the provider answered 400"},
 		{name: "a provider that wants ids of nine characters", takes: nineCharacters},
 		{name: "a provider that wants them and escapes a result", takes: nineCharacters, target: generous, counts: escapes(`"role":"tool"`), says: "U+003C in the content of a tool message"},
 		{name: "a template that is wordy for each message", target: generous, counts: func(body string) int {
@@ -324,7 +330,9 @@ var sameTwice = regexp.MustCompile(`"role":"user"},{[^{}]*"role":"user"|"role":"
 // inTurn is a template that wants the user and the assistant in turn.
 func inTurn(body string) bool { return !sameTwice.MatchString(body) }
 
-func withoutChoice(body string) bool { return !strings.Contains(body, `"tool_choice"`) }
+func without(mark string) func(string) bool {
+	return func(body string) bool { return !strings.Contains(body, mark) }
+}
 
 var anID = regexp.MustCompile(`"(?:tool_call_)?id":"([^"]*)"`)
 

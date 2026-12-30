@@ -723,6 +723,121 @@ func TestAKeyRevokedWhileItsCallIsPreparedIsRefused(t *testing.T) {
 	r.idle()
 }
 
+// stubborn is a store whose next writes of a kind fail.
+type stubborn struct {
+	ledger.Store
+	closings, reports atomic.Int64
+}
+
+func (s *stubborn) Move(ctx context.Context, id string, m ledger.Move, from ...ledger.State) (bool, error) {
+	if m.To == ledger.Closed && s.closings.Add(-1) >= 0 {
+		return false, errors.New("no primary")
+	}
+	return s.Store.Move(ctx, id, m, from...)
+}
+
+func (s *stubborn) Report(ctx context.Context, id string, amount ledger.Micros) error {
+	if s.reports.Add(-1) >= 0 {
+		return errors.New("no primary")
+	}
+	return s.Store.Report(ctx, id, amount)
+}
+
+// stubbornRig is a rig whose ledger writes through a stubborn store, and whose
+// calls are due at once: New asks for a minute more than a call may last.
+func stubbornRig(t *testing.T) (*rig, *stubborn) {
+	r := newRig(t, nil)
+	s := &stubborn{Store: r.store}
+	led, err := ledger.New(s, ledger.Options{Location: time.UTC, CallFor: 100 * time.Millisecond})
+	r.must(err)
+	r.g.opt.Ledger = led
+	return r, s
+}
+
+// The amount is known here alone: no clock tells the process to forget it
+// before the ledger has it.
+func TestASettlementIsTriedUntilItIsWritten(t *testing.T) {
+	r, s := stubbornRig(t)
+	s.closings.Store(2) // past the time of the call, which a second try passes
+	r.fake.Script(fakeprovider.Text("x"))
+	if got := r.post(""); got.status != 200 {
+		t.Fatalf("answer %d: %s", got.status, got.body)
+	}
+	r.must(r.g.Wait(t.Context()))
+	r.charged(r.cost(r.fake.WaitBills(1)[0].Used))
+}
+
+// A sweep that closes the call first counts what was held. What it cost is
+// still kept beside, whatever the first write becomes.
+func TestAnAmountLearnedTooLateIsKept(t *testing.T) {
+	r, s := stubbornRig(t)
+	s.reports.Store(2)
+	r.fake.Answer(func(fakeprovider.Call) fakeprovider.Reply {
+		sent, err := r.store.Due(context.Background(), ledger.Sent, time.Now().Add(time.Hour), 10)
+		if err != nil || len(sent) != 1 {
+			t.Errorf("%d calls are out (%v), want this one", len(sent), err)
+			return fakeprovider.Text("x")
+		}
+		if ok, err := r.store.Move(context.Background(), sent[0].ID, ledger.Move{To: ledger.Closed, Outcome: ledger.Outcome{Amount: sent[0].Held, Estimated: true}}, ledger.Sent); !ok || err != nil {
+			t.Errorf("the sweep closed nothing (%v)", err)
+		}
+		return fakeprovider.Text("x")
+	})
+	got := r.post("")
+	r.must(r.g.Wait(t.Context()))
+	id := got.header.Get("X-Request-Id")
+	all, err := r.store.Attempts(t.Context(), []string{id})
+	r.must(err)
+	want := r.cost(r.fake.WaitBills(1)[0].Used)
+	if a := all[id]; a.Reported == nil || *a.Reported != want || !a.Estimated {
+		t.Errorf("record %+v, want %d reported beside an estimate", a, want)
+	}
+}
+
+// slowProviders is a catalog that takes its time to read a provider.
+type slowProviders struct {
+	*catalog.Memory
+	reads atomic.Int64
+	each  func()
+}
+
+func (c *slowProviders) Provider(ctx context.Context, id string) (catalog.Provider, error) {
+	c.reads.Add(1)
+	c.each()
+	time.Sleep(20 * time.Millisecond)
+	return c.Memory.Provider(ctx, id)
+}
+
+func TestTheListOfModelsEndsWithItsClientAndItsTime(t *testing.T) {
+	list := func(t *testing.T, within time.Duration, each func()) (*rig, *slowProviders) {
+		r := newRig(t, nil)
+		for i := range 50 {
+			r.must(r.cat.PutModel(t.Context(), catalog.Model{Name: fmt.Sprintf("deep-%d", i), Enabled: true, Targets: []catalog.Target{r.target}}))
+		}
+		c := &slowProviders{Memory: r.cat, each: each}
+		r.g.opt.Catalog, r.g.listWithin = c, within
+		return r, c
+	}
+	t.Run("the client leaves", func(t *testing.T) {
+		ctx, leave := context.WithCancel(t.Context())
+		r, c := list(t, time.Minute, leave)
+		if resp, err := http.DefaultClient.Do(r.request("GET", "/v1/models", "").WithContext(ctx)); err == nil {
+			resp.Body.Close()
+		}
+		r.idle()
+		if n := c.reads.Load(); n > 10 {
+			t.Errorf("%d providers were read for nobody", n)
+		}
+	})
+	t.Run("the database is slow", func(t *testing.T) {
+		r, c := list(t, 100*time.Millisecond, func() {})
+		r.wants(r.do(r.request("GET", "/v1/models", "")), 503, "gateway_unavailable")
+		if n := c.reads.Load(); n > 10 {
+			t.Errorf("%d providers were read in a time for five", n)
+		}
+	})
+}
+
 func TestACallThatLastsTooLongIsCut(t *testing.T) {
 	r := newRig(t, func(o *Options, _ *catalog.Provider) { o.CallFor = 150 * time.Millisecond })
 	r.fake.Script(fakeprovider.Reply{Text: "late", Every: 2 * time.Second})

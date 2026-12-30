@@ -43,6 +43,11 @@ func Certify(ctx context.Context, transport http.RoundTripper, sealer seal.Seale
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 		}
 	}
+	// A model that takes no ordinary tool takes none from a client either.
+	_, _, err := c.ask(ctx, asking(says("a"), tools(ordinaryTool("t", "", emptySchema))))
+	if c.withoutTools = errors.Is(err, errNotTaken); !c.withoutTools {
+		check("an ordinary tool", err)
+	}
 	for _, g := range growths() {
 		check(g.name, c.grows(ctx, g))
 		if len(errs) == 5 { // a wrong key fails them all
@@ -79,6 +84,8 @@ type certifier struct {
 	sealer    seal.Sealer
 	p         catalog.Provider
 	t         catalog.Target
+	// withoutTools means the provider refuses a call with a tool, for free.
+	withoutTools bool
 }
 
 // growth is a request made of n times the same thing.
@@ -108,8 +115,9 @@ func (c certifier) grows(ctx context.Context, g growth) error {
 			break
 		}
 	}
-	less, held, err := c.ask(ctx, g.body(n/5))
-	refused := g.optional && errors.Is(err, errNotTaken)
+	small := g.body(n / 5)
+	less, held, err := c.ask(ctx, small)
+	refused := (g.optional || c.withoutTools && small["tools"] != nil) && errors.Is(err, errNotTaken)
 	if err != nil && !refused {
 		return err
 	}
@@ -144,13 +152,14 @@ func asking(messages []any, more ...jsonObject) jsonObject {
 	return b
 }
 
-// roles are those of a message. A provider may not know the developer.
+// roles are those of a message. A provider may not know the developer, and some
+// templates have no system message.
 var roles = []struct {
 	name, a  string
 	optional bool
 }{
 	{name: "user", a: "a user message"},
-	{name: "system", a: "a system message"},
+	{name: "system", a: "a system message", optional: true},
 	{name: "assistant", a: "an assistant message"},
 	{name: "tool", a: "a tool message"},
 	{name: "developer", a: "a developer message", optional: true},
@@ -166,10 +175,7 @@ type place struct {
 // growths are what a tokenizer or a chat template can make longer than it was
 // received.
 func growths() []growth {
-	tool := func(name, description, parameters string) any {
-		return jsonObject{"type": "function", "function": jsonObject{"name": name, "description": description, "parameters": json.RawMessage(parameters)}}
-	}
-	const empty = `{"type":"object","properties":{}}`
+	tool, empty := ordinaryTool, emptySchema
 	// Some templates refuse an id that has not nine letters and digits.
 	callID := func(i int) string { return fmt.Sprintf("call%05d", i) }
 	call := func(id, name string, arguments jsonObject) any {
@@ -221,7 +227,7 @@ func growths() []growth {
 			place{name: "the content of " + role.a, optional: role.optional, body: func(text string) jsonObject {
 				return saying(role.name, jsonObject{"content": text})
 			}},
-			place{name: "the text parts of " + role.a, optional: role.name != "user", body: func(text string) jsonObject {
+			place{name: "the text parts of " + role.a, optional: true, body: func(text string) jsonObject {
 				return saying(role.name, jsonObject{"content": []any{part("text", text)}})
 			}},
 			place{name: "the refusal parts of " + role.a, optional: true, body: func(text string) jsonObject {
@@ -387,6 +393,12 @@ type probe struct {
 
 func tools(all ...any) jsonObject { return jsonObject{"tools": all} }
 
+const emptySchema = `{"type":"object","properties":{}}`
+
+func ordinaryTool(name, description, parameters string) any {
+	return jsonObject{"type": "function", "function": jsonObject{"name": name, "description": description, "parameters": json.RawMessage(parameters)}}
+}
+
 // bareTool is the smallest tool ParseRequest takes, and how a call chooses one.
 func bareTool(name string) any {
 	return jsonObject{"type": "function", "function": jsonObject{"name": name}}
@@ -421,7 +433,7 @@ func probes(t catalog.Target) []probe {
 		{name: "a text", body: asking(says("a"), jsonObject{"response_format": jsonObject{"type": "text"}}), optional: true},
 		{name: "a JSON object", body: asking(says("a"), object), optional: true},
 		{name: "everything at once", body: asking(says("a"), tools(bareTool("t")), choose("required"), schema), optional: true},
-		{name: "an output schema", body: asking(says("a"), jsonObject{"response_format": jsonObject{
+		{name: "an output schema", optional: true, body: asking(says("a"), jsonObject{"response_format": jsonObject{
 			"type": "json_schema", "json_schema": jsonObject{"name": "s", "schema": jsonObject{
 				"type": "object", "properties": jsonObject{"a": jsonObject{"type": "string"}}, "required": []string{"a"}, "additionalProperties": false,
 			}},

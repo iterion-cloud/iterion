@@ -33,7 +33,7 @@ func (s *Server) complete(w http.ResponseWriter, r *http.Request, call Call, inp
 	var tools []map[string]any
 	size := 0
 	for _, p := range pieces {
-		size += len(p.bytes)
+		size += p.size
 		switch {
 		case p.tool < 0:
 			text += p.bytes
@@ -95,7 +95,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, call Call, reply
 		if reply.Break != nil && i >= reply.Break.After {
 			break
 		}
-		size += len(p.bytes)
+		size += p.size
 		bill.Used.Output = s.tokens(size)
 		delta := map[string]any{"content": p.bytes}
 		if p.tool >= 0 {
@@ -148,11 +148,13 @@ func (b *Bill) report(reply Reply) map[string]any {
 }
 
 // piece is what one chunk carries: text when tool is -1, else a part of the
-// arguments of that tool, with its id and name when first.
+// arguments of that tool, with its id and name when first. size is what the
+// model generated of it: the id is the server's.
 type piece struct {
 	tool  int
 	first bool
 	bytes string
+	size  int
 }
 
 // split cuts an answer into chunks, tokens at most when it is not negative,
@@ -182,7 +184,7 @@ func split(reply Reply, tokens, bytesPerToken int) (pieces []piece, whole bool) 
 					_, n = utf8.DecodeRuneInString(s)
 				}
 			}
-			pieces = append(pieces, piece{tool: tool, first: first, bytes: s[:n]})
+			pieces = append(pieces, piece{tool: tool, first: first, bytes: s[:n], size: n})
 			s = s[n:]
 		}
 	}
@@ -193,7 +195,16 @@ func split(reply Reply, tokens, bytesPerToken int) (pieces []piece, whole bool) 
 		if !whole {
 			break
 		}
+		// A cap that comes inside the name leaves no call.
+		if left >= 0 && len(tool.Name) > left {
+			return pieces, false
+		}
+		if left >= 0 {
+			left -= len(tool.Name)
+		}
+		start := len(pieces)
 		add(i, tool.Arguments)
+		pieces[start].size += len(tool.Name)
 	}
 	return pieces, whole
 }

@@ -64,6 +64,9 @@ const (
 	// keyFresh is how old the judgement of a key may be when its call is
 	// admitted: a request may take readWithin to arrive.
 	keyFresh = time.Second
+	// listWithin is how long the models are listed: it takes two reads for each,
+	// and a place all the while.
+	listWithin = 10 * time.Second
 	// settleWithin is how long the end of an answer waits for its settlement.
 	// Past it the client gets its answer and the settlement goes on.
 	settleWithin = 5 * time.Second
@@ -83,8 +86,8 @@ type Gateway struct {
 	reading  chan struct{} // a place to read a request, one for each processor
 	buffered atomic.Int64
 	draining atomic.Bool
-	// readWithin and keyFresh are the constants, shorter in a test.
-	readWithin, keyFresh time.Duration
+	// These are the constants, shorter in a test.
+	readWithin, keyFresh, listWithin time.Duration
 	// settling counts the settlements that outlived their answer.
 	settling sync.WaitGroup
 	// overran are the targets this replica stops using before the database
@@ -124,7 +127,7 @@ func New(opt Options) (*Gateway, error) {
 	if opt.Log == nil {
 		opt.Log = iterlog.Nop()
 	}
-	return &Gateway{opt: opt, calls: make(chan struct{}, opt.MaxCalls), reading: make(chan struct{}, runtime.GOMAXPROCS(0)), readWithin: readWithin, keyFresh: keyFresh}, nil
+	return &Gateway{opt: opt, calls: make(chan struct{}, opt.MaxCalls), reading: make(chan struct{}, runtime.GOMAXPROCS(0)), readWithin: readWithin, keyFresh: keyFresh, listWithin: listWithin}, nil
 }
 
 // Handler serves the public routes.
@@ -444,21 +447,24 @@ func (g *Gateway) read(w http.ResponseWriter, r *http.Request) (body []byte, don
 	return body, done, nil
 }
 
-// resolve finds what serves name for key. A model the organization may not
-// reach does not exist for it.
+// resolve finds what serves name for key.
 func (g *Gateway) resolve(ctx context.Context, name string, key catalog.Key) (catalog.Target, catalog.Provider, *Problem) {
+	m, err := g.opt.Catalog.Model(ctx, name)
+	if err != nil && !errors.Is(err, catalog.ErrNotFound) {
+		return catalog.Target{}, catalog.Provider{}, g.unavailable("read a model", err)
+	}
+	return g.serves(ctx, m, key)
+}
+
+// serves finds what serves m for key. A model the organization may not reach
+// does not exist for it, nor does one that is not found.
+func (g *Gateway) serves(ctx context.Context, m catalog.Model, key catalog.Key) (catalog.Target, catalog.Provider, *Problem) {
 	unknown := &Problem{Status: http.StatusNotFound, Type: typeInvalidRequest, Code: "model_not_found", Param: "model",
 		Message: "This model does not exist here, or this key may not use it. GET /v1/models lists those it may."}
 	fail := func(p *Problem) (catalog.Target, catalog.Provider, *Problem) {
 		return catalog.Target{}, catalog.Provider{}, p
 	}
-	m, err := g.opt.Catalog.Model(ctx, name)
-	switch {
-	case errors.Is(err, catalog.ErrNotFound):
-		return fail(unknown)
-	case err != nil:
-		return fail(g.unavailable("read a model", err))
-	case !m.Enabled || len(m.Targets) == 0:
+	if !m.Enabled || len(m.Targets) == 0 {
 		return fail(unknown)
 	}
 	t := m.Targets[0]
@@ -572,7 +578,10 @@ func (g *Gateway) settle(p *plan, a ledger.Attempt, o ledger.Outcome) {
 		if o.Amount > a.Held || p.bound.passed(o.Usage) {
 			g.suspend(a, o)
 		}
-		g.persist(a, "settle", a.Due, func(ctx context.Context) error { return g.opt.Ledger.Settle(ctx, a, o) })
+		g.persist(a, "settle", func(ctx context.Context) (bool, error) {
+			err := g.opt.Ledger.Settle(ctx, a, o)
+			return !errors.Is(err, ledger.ErrUnavailable), err
+		})
 	})
 	t := time.NewTimer(settleWithin)
 	defer t.Stop()
@@ -591,30 +600,30 @@ func (g *Gateway) suspend(a ledger.Attempt, o ledger.Outcome) {
 		a.ID, a.Model, a.Terms.Provider, o.Usage.Input, o.Usage.Output, euroString(o.Amount), euroString(a.Held))
 	s := catalog.Suspension{ID: a.Terms.Target, Model: a.Model, Attempt: a.ID, At: time.Now().UTC().Truncate(time.Millisecond)}
 	g.overran.Store(s.ID, true)
-	record := func(ctx context.Context) error {
+	record := func(ctx context.Context) (bool, error) {
 		err := g.opt.Catalog.Suspend(ctx, s)
 		if err == nil {
 			g.overran.Delete(s.ID)
 		}
-		return err
+		return err == nil, err
 	}
-	// Before the settlement, hence before the client's next call. No sweep
-	// repeats it, so it is tried for as long as the process lives.
-	if record(context.Background()) != nil {
-		g.settling.Go(func() { g.persist(a, "suspend its target", time.Time{}, record) })
+	// Before the settlement, hence before the client's next call.
+	if over, _ := record(context.Background()); !over {
+		g.settling.Go(func() { g.persist(a, "suspend its target", record) })
 	}
 }
 
-// persist repeats do until it succeeds or until comes, when a sweep will have
-// closed a; a zero until never comes. The database may be away for the time of
-// an election.
-func (g *Gateway) persist(a ledger.Attempt, doing string, until time.Time, do func(context.Context) error) {
+// persist repeats do until it is over, for as long as the process lives: what it
+// writes is known here alone, and no other replica would write it. The database
+// may be away for the time of an election.
+func (g *Gateway) persist(a ledger.Attempt, doing string, do func(context.Context) (over bool, err error)) {
 	var err error
 	for wait := 250 * time.Millisecond; ; wait = min(2*wait, 10*time.Second) {
-		if err = do(context.Background()); err == nil {
+		var over bool
+		if over, err = do(context.Background()); err == nil {
 			return
 		}
-		if errors.Is(err, ledger.ErrClosed) || !until.IsZero() && time.Now().Add(wait).After(until) {
+		if over {
 			break
 		}
 		time.Sleep(wait)

@@ -295,8 +295,9 @@ func (l *Ledger) explain(ctx context.Context, a Attempt, holders []HolderID) err
 	return r
 }
 
-// Settle closes a, sent, as its call ended. ErrClosed means a sweep closed it first; any other
-// error leaves the attempt to the sweep, which counts what was held.
+// Settle closes a, sent, as its call ended. ErrClosed means a sweep closed it
+// first at what was held, and that the amount is kept beside. After an
+// ErrUnavailable, trying again is safe and loses nothing.
 func (l *Ledger) Settle(ctx context.Context, a Attempt, o Outcome) error {
 	if o.Amount < 0 || o.Amount > MaxHeld {
 		return fmt.Errorf("ledger: settled amount %d is outside 0..%d", o.Amount, MaxHeld)
@@ -309,7 +310,7 @@ func (l *Ledger) Settle(ctx context.Context, a Attempt, o Outcome) error {
 		return nil
 	}
 	if err := l.store.Report(ctx, a.ID, o.Amount); err != nil {
-		return errors.Join(ErrClosed, err)
+		return unavailable("keep an amount learned too late", err)
 	}
 	return ErrClosed
 }

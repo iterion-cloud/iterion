@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -86,12 +87,19 @@ func (g *Gateway) models(w http.ResponseWriter, r *http.Request) {
 		g.refuse(w, g.unavailable("list the models", err))
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), g.listWithin)
+	defer cancel()
 	list := []modelEntry{}
 	for _, m := range all {
+		// A read goes to its end whatever becomes of its caller.
+		if ctx.Err() != nil {
+			g.refuse(w, g.unavailable("list the models", ctx.Err()))
+			return
+		}
 		if !allowed(m.Name, holders, settings) {
 			continue
 		}
-		t, _, prob := g.resolve(r.Context(), m.Name, key)
+		t, _, prob := g.serves(ctx, m, key)
 		if prob != nil {
 			if prob.Code == "gateway_unavailable" {
 				g.refuse(w, prob)
