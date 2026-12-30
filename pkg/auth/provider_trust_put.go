@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 )
 
 var (
@@ -23,6 +24,9 @@ var (
 	// ErrFlagNeedsJWKS refuses to bind the flag to a provider whose
 	// discovery names no key location.
 	ErrFlagNeedsJWKS = errors.New("auth: the identity provider's discovery document names no jwks_uri")
+	// ErrFlagNeedsHTTPS refuses to bind the flag to a provider one of whose
+	// locations, or a redirect on the way to them, is not https.
+	ErrFlagNeedsHTTPS = errors.New("auth: the identity provider is not reached over https end to end")
 	// ErrInvalidIssuerFamily refuses a family no allow-list describes.
 	ErrInvalidIssuerFamily = errors.New("auth: unknown issuer family")
 	// errTrustFenceLeftVoid is a void an act's fence did not commit: a
@@ -98,12 +102,15 @@ func classifyTrustPut(prev mfa.ProviderTrust, live mfa.Live, b TrustBody) trustE
 
 // TrustPut is one trust PUT: the record and the live configuration its
 // handler read, and what it asks. Live carries the discovery the handler
-// made, never fetched again by a retry.
+// made, never fetched again by a retry; EndpointsHTTPS says whether it
+// advertises https endpoints, and ObserveErr why there is none.
 type TrustPut struct {
-	Key  mfa.ProviderKey
-	Prev mfa.ProviderTrust
-	Live mfa.Live
-	Body TrustBody
+	Key            mfa.ProviderKey
+	Prev           mfa.ProviderTrust
+	Live           mfa.Live
+	EndpointsHTTPS bool
+	ObserveErr     error
+	Body           TrustBody
 }
 
 func (p TrustPut) effect() trustEffect { return classifyTrustPut(p.Prev, p.Live, p.Body) }
@@ -128,10 +135,18 @@ func (s *Service) admitWidening(p TrustPut, live mfa.Live, eff trustEffect) erro
 		return fmt.Errorf("%w: %q", ErrInvalidIssuerFamily, p.Body.Family)
 	case mfa.FlagRefused(p.Key, live.Row, live.Binding):
 		return ErrFlagRefusedProvider
+	case errors.Is(p.ObserveErr, oidc.ErrRedirectDowngrade):
+		// Vouched for or not: https was asked and plaintext answered.
+		return fmt.Errorf("%w: %w", ErrFlagNeedsHTTPS, p.ObserveErr)
 	case !live.Full || !live.Binding.JWKSObserved:
+		if p.ObserveErr != nil {
+			return fmt.Errorf("%w: %w", ErrFlagNeedsDiscovery, p.ObserveErr)
+		}
 		return ErrFlagNeedsDiscovery
 	case eff.Binds && live.Binding.JWKS == "":
 		return ErrFlagNeedsJWKS
+	case eff.Binds && !s.plaintextAllowed(p.Key) && !(p.EndpointsHTTPS && mfa.BindingHTTPS(live.Binding)):
+		return ErrFlagNeedsHTTPS
 	}
 	return nil
 }

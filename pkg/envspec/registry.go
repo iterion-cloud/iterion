@@ -332,6 +332,7 @@ var registryRows = []Var{
 	{Name: "ITERION_OIDC_GENERIC_ENABLED", Class: Process, Type: Bool},
 	{Name: "ITERION_OIDC_GENERIC_ISSUER_URL", Class: Process, Type: URL},
 	{Name: "ITERION_OIDC_GENERIC_SCOPES", Class: Process, Type: CSV},
+	{Name: "ITERION_OIDC_GENERIC_TRUST_ALLOW_HTTP", Class: Process, Type: Bool},
 	{Name: "ITERION_OIDC_GITHUB_CLIENT_ID", Class: Process, Type: String},
 	{Name: "ITERION_OIDC_GITHUB_CLIENT_SECRET", Class: Credential, Type: String},
 	{Name: "ITERION_OIDC_GITHUB_ENABLED", Class: Process, Type: Bool},

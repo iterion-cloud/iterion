@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+
+	"github.com/iterion-cloud/iterion/pkg/auth/idpbind"
 )
 
 // IdPEvidence is what an identity provider's verified ID token said of a
@@ -133,6 +136,20 @@ type IdPTrust struct {
 	OnHistory   bool
 	Family      Family
 	RequiredAMR [][]string
+	// TransportOK holds when every location of the binding is https, or
+	// PlaintextAllowed. Only what the provider's proofs count for reads it:
+	// the flag protects its accounts whatever the transport.
+	TransportOK bool
+	// PlaintextAllowed holds when the operator vouches for the plaintext
+	// path to this provider. It is read from the deployment's setting at
+	// every evaluation, never stored, so withdrawing it acts at once.
+	PlaintextAllowed bool
+}
+
+// BindingHTTPS reports a binding whose issuer, discovery and observed JWKS
+// locations are all https. A location never observed is not.
+func BindingHTTPS(b idpbind.Binding) bool {
+	return b.JWKSObserved && !slices.ContainsFunc([]string{b.Issuer, b.Discovery, b.JWKS}, func(u string) bool { return !strings.HasPrefix(u, "https://") })
 }
 
 // clone is a deep copy of the trust's RequiredAMR.

@@ -744,6 +744,10 @@ config:
         clientId: ""
         displayName: "SSO"
         scopes: "openid,email,profile"
+        # Vouches for a plaintext http path to this provider (inside a
+        # service mesh, say), so its second factor may be trusted. Without
+        # it, that trust needs https end to end.
+        trustAllowHttp: false
     # OAuth-forfait (Phase D) — public client ids the server uses to run
     # the browser connect flow (Anthropic) and to refresh user-supplied
     # Claude Code / Codex subscription tokens. Both are optional

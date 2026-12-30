@@ -36,7 +36,7 @@ func testEvidence() IdPEvidence {
 // testTrust is a flagged provider trust the test evidence describes.
 func testTrust() IdPTrust {
 	return IdPTrust{Key: idpKey(), Issuer: idpIssuer, Binding: idpBinding, Epoch: idpEpoch,
-		Flagged: true, Assessable: true, Family: FamilyEntra, RequiredAMR: [][]string{{"fido"}}}
+		Flagged: true, Assessable: true, Family: FamilyEntra, RequiredAMR: [][]string{{"fido"}}, TransportOK: true}
 }
 
 func TestIdPEvidenceStructural(t *testing.T) {

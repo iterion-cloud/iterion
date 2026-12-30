@@ -549,6 +549,10 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	trustBindings := deploymentTrustBindings(cfg, logger)
 	authStack.authSvc.SetTrustAudit(server.TrustAuditWriter(stores.audit, logger.Warn))
 	authStack.authSvc.SetDeploymentBindings(trustBindings)
+	if cfg.Auth.OIDC.Generic.Enabled && cfg.Auth.OIDC.GenericTrustAllowHTTP {
+		logger.Warn("auth: ITERION_OIDC_GENERIC_TRUST_ALLOW_HTTP is on: the second factor of the generic SSO provider may be trusted over plaintext http")
+		authStack.authSvc.AllowPlaintextTrust(true)
+	}
 	llmGateway, stopLLMGateway, err := startLLMGateway(rootCtx, cfg.LLMGateway, st.DB(), stores.priceFeedConfigs, authStack, logger)
 	if err != nil {
 		return err

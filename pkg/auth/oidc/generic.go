@@ -94,7 +94,7 @@ const maxOIDCBodyBytes = 1 << 20 // 1 MiB
 // operator-configured generic provider). Per-org Keycloak rows use
 // NewGenericConnectorWithSlug with an SSRF-guarded client.
 func NewGenericConnector(issuerURL, clientID, clientSecret, display string, scopes []string, observer DiscoveryObserver) *GenericConnector {
-	return NewGenericConnectorWithSlug("sso", issuerURL, clientID, clientSecret, display, scopes, nil, false, observer)
+	return NewGenericConnectorWithSlug(GenericSlug, issuerURL, clientID, clientSecret, display, scopes, nil, false, observer)
 }
 
 // NewGenericConnectorWithSlug returns a discovery-based connector under the

@@ -10,6 +10,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/auth/idpbind"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 )
@@ -48,7 +49,7 @@ func (w *trustPutWorld) put(edit func(*TrustPut)) TrustPut {
 	w.Helper()
 	rec, b := w.record(w.slug), w.bindings[w.slug]
 	b.JWKS, b.JWKSObserved = idpbind.Canonical(b.Issuer+"/jwks"), true
-	p := TrustPut{Key: w.key(w.slug), Prev: rec, Live: mfa.Live{Binding: b, Full: true, Row: mfa.RowPresent, Authoritative: true},
+	p := TrustPut{Key: w.key(w.slug), Prev: rec, Live: mfa.Live{Binding: b, Full: true, Row: mfa.RowPresent, Authoritative: true}, EndpointsHTTPS: true,
 		Body: TrustBody{Flag: rec.Enabled, RequiredAMR: rec.RequiredAMR, Family: rec.Family, IfRevision: rec.Revision}}
 	if edit != nil {
 		edit(&p)
@@ -147,6 +148,16 @@ func trustPut(t *testing.T, pods atomicPods) {
 				w.oldBinaryRepoints(w.slug, "https://accounts.google.com")
 				*p = w.put(flagOn)
 			}, ErrFlagRefusedProvider},
+			"HTTPEndpoints": {func(_ *trustPutWorld, p *TrustPut) { p.EndpointsHTTPS = false }, ErrFlagNeedsHTTPS},
+			"HTTPIssuer": {func(w *trustPutWorld, p *TrustPut) {
+				w.oldBinaryRepoints(w.slug, "http://corp.internal")
+				*p = w.put(flagOn)
+			}, ErrFlagNeedsHTTPS},
+			"HTTPJWKS": {func(_ *trustPutWorld, p *TrustPut) { p.Live.Binding.JWKS = "http://corp.example/jwks" }, ErrFlagNeedsHTTPS},
+			"VouchedForAnotherProvider": {func(w *trustPutWorld, p *TrustPut) {
+				w.a.AllowPlaintextTrust(true)
+				p.EndpointsHTTPS = false
+			}, ErrFlagNeedsHTTPS},
 			"RevisionPassed": {func(_ *trustPutWorld, p *TrustPut) { p.Body.IfRevision-- }, ErrProviderChanged},
 			"OtherProvider":  {func(_ *trustPutWorld, p *TrustPut) { p.Key = mfa.OrgKey("org-of-corp", "oidc-other") }, ErrNotDerivable},
 		} {
@@ -291,7 +302,9 @@ func trustPutFence(t *testing.T, pods atomicPods) {
 		id, _ := orgsso.ParseOIDCSlug(w.slug)
 		checkRecord(t, w.rows.Delete(t.Context(), id))
 		w.refuses(w.owner, p, ErrProviderChanged)
+		// An observation that names no configuration matches a missing row's.
 		p.Live.Binding = idpbind.Binding{JWKS: "https://corp.example/jwks", JWKSObserved: true}
+		p.Body.Flag, p.Body.RequiredAMR = false, [][]string{{"hwk"}}
 		w.refuses(w.owner, p, ErrProviderChanged)
 	})
 }
@@ -380,4 +393,77 @@ func TestPermanentMiss(t *testing.T) {
 	if want := []error{nil, other, ErrCredentialConflict, refusal, refusal}; !slices.Equal(got, want) || ran != 3 {
 		t.Fatalf("answered %v after %d runs, want %v after 3", got, ran, want)
 	}
+}
+
+// TestTrustTransport: what a widening of the deployment's generic connector
+// asks of its transport, with and without the operator's word on it.
+func TestTrustTransport(t *testing.T) {
+	down := errors.New("connection refused")
+	for name, tc := range map[string]struct {
+		slug    string
+		vouched bool
+		edit    func(*TrustPut)
+		want    error
+	}{
+		"HTTPS":               {slug: "sso"},
+		"HTTP":                {slug: "sso", edit: plaintextPut, want: ErrFlagNeedsHTTPS},
+		"HTTPVouched":         {slug: "sso", vouched: true, edit: plaintextPut},
+		"HTTPVouchedOther":    {slug: "other", vouched: true, edit: plaintextPut, want: ErrFlagNeedsHTTPS},
+		"OffRecordHTTP":       {slug: "sso", edit: func(p *TrustPut) { plaintextPut(p); p.Body.Flag = false }},
+		"Downgrade":           {slug: "sso", edit: failedPut(oidc.ErrRedirectDowngrade), want: ErrFlagNeedsHTTPS},
+		"DowngradeVouched":    {slug: "sso", vouched: true, edit: failedPut(oidc.ErrRedirectDowngrade), want: ErrFlagNeedsHTTPS},
+		"DiscoveryDown":       {slug: "sso", edit: failedPut(down), want: ErrFlagNeedsDiscovery},
+		"DiscoveryDownReason": {slug: "sso", edit: failedPut(down), want: down},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newFlaggedWorld(t, memoryActPods)
+			w.arm()
+			w.a.AllowPlaintextTrust(tc.vouched)
+			b := configBinding(t, observeIssuer)
+			b.JWKS, b.JWKSObserved = observeIssuer+"/jwks", true
+			p := TrustPut{Key: mfa.DeploymentKey(tc.slug), Prev: mfa.ProviderTrust{Key: mfa.DeploymentKey(tc.slug)}, EndpointsHTTPS: true,
+				Live: mfa.Live{Binding: b, Full: true, Row: mfa.RowPresent}, Body: TrustBody{Flag: true, RequiredAMR: [][]string{{"hwk", "pin"}}}}
+			if tc.edit != nil {
+				tc.edit(&p)
+			}
+			if err := w.a.admitWidening(p, p.Live, p.effect()); !errors.Is(err, tc.want) {
+				t.Fatalf("answered %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func plaintextPut(p *TrustPut) {
+	p.EndpointsHTTPS = false
+	p.Live.Binding.Issuer, p.Live.Binding.Discovery, p.Live.Binding.JWKS = "http://keycloak.svc", "http://keycloak.svc/discovery", "http://keycloak.svc/jwks"
+}
+
+func failedPut(err error) func(*TrustPut) {
+	return func(p *TrustPut) {
+		p.ObserveErr, p.EndpointsHTTPS = err, false
+		p.Live.Full, p.Live.Binding = false, p.Live.Binding.Config()
+	}
+}
+
+// TestPlaintextTrustWithdrawn: a pod the operator no longer lets reach the
+// provider in plaintext stops counting its proofs at once, and still
+// protects its accounts.
+func TestPlaintextTrustWithdrawn(t *testing.T) {
+	w := newFlaggedWorld(t, memoryActPods)
+	w.arm()
+	w.bind("sso", "http://keycloak.svc")
+	_, link := w.link("sso")
+	w.flag("sso")
+	w.a.AllowPlaintextTrust(true)
+	for name, pod := range map[string]struct {
+		s    *Service
+		want bool
+	}{"Vouched": {w.a, true}, "Withdrawn": {w.b, false}} {
+		_, a := w.facts(pod.s)
+		got := a.IdPTrust[linkID(link.ext)]
+		if !got.Flagged || got.TransportOK != pod.want || got.PlaintextAllowed != pod.want {
+			t.Fatalf("%s: %+v", name, got)
+		}
+	}
+	w.protected(true, "on both pods")
 }

@@ -172,7 +172,7 @@ func credentialProfile(r Request, c Credential, primary string, awards []Award) 
 	fmt.Fprintf(&b, "|%t|%t|%t", c.ID == "password", c.ID == MailboxID, c.ID == primary)
 	if c.Method == KindLink {
 		t, trusted := r.Account.IdPTrust[c.ID]
-		fmt.Fprintf(&b, "|%t:%q|%q|%q|%d|%t|%q|%q|%s", trusted, t.Key, t.Issuer, t.Binding, t.Epoch, t.Flagged, t.Family, t.RequiredAMR,
+		fmt.Fprintf(&b, "|%t:%q|%q|%q|%d|%t|%q|%q|%t|%t|%s", trusted, t.Key, t.Issuer, t.Binding, t.Epoch, t.Flagged, t.Family, t.RequiredAMR, t.TransportOK, t.PlaintextAllowed,
 			evidenceContent(evaluation{Request: r}.projected(c).IdP))
 	}
 	var held []string

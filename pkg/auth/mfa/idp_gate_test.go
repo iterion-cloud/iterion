@@ -555,11 +555,13 @@ func TestCredentialProfileReadsWhatDecides(t *testing.T) {
 		}
 	}
 	apart := map[string]func(*Account){
-		"Content": func(a *Account) { h := a.IdPEvidence["L"]; h.Evidence.AMR = []string{"hwk"}; a.IdPEvidence["L"] = h },
-		"Flag":    func(a *Account) { lt := a.IdPTrust["L"]; lt.Flagged = false; a.IdPTrust["L"] = lt },
-		"Epoch":   func(a *Account) { lt := a.IdPTrust["L"]; lt.Epoch++; a.IdPTrust["L"] = lt },
-		"NoHint":  func(a *Account) { a.IdPEvidence = nil },
-		"Shape":   func(a *Account) { h := a.IdPEvidence["L"]; h.Evidence.AMRMalformed = true; a.IdPEvidence["L"] = h },
+		"Content":   func(a *Account) { h := a.IdPEvidence["L"]; h.Evidence.AMR = []string{"hwk"}; a.IdPEvidence["L"] = h },
+		"Flag":      func(a *Account) { lt := a.IdPTrust["L"]; lt.Flagged = false; a.IdPTrust["L"] = lt },
+		"Epoch":     func(a *Account) { lt := a.IdPTrust["L"]; lt.Epoch++; a.IdPTrust["L"] = lt },
+		"NoHint":    func(a *Account) { a.IdPEvidence = nil },
+		"Transport": func(a *Account) { lt := a.IdPTrust["L"]; lt.TransportOK = false; a.IdPTrust["L"] = lt },
+		"Vouched":   func(a *Account) { lt := a.IdPTrust["L"]; lt.PlaintextAllowed = true; a.IdPTrust["L"] = lt },
+		"Shape":     func(a *Account) { h := a.IdPEvidence["L"]; h.Evidence.AMRMalformed = true; a.IdPEvidence["L"] = h },
 	}
 	for name, f := range apart {
 		if got := edit(f); got == base {

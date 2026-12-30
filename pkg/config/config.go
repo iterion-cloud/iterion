@@ -493,6 +493,12 @@ type OIDCConfig struct {
 	// reject) or "submitter" (admit teamless → marketplace-submit only).
 	// Maps to ITERION_OIDC_GITHUB_UNGRANTED_POLICY.
 	GitHubUngrantedPolicy string `yaml:"github_ungranted_policy"`
+	// GenericTrustAllowHTTP vouches for a plaintext path between the
+	// server and the generic provider (a service mesh, say), so its
+	// super-admins may trust that provider's second factor. Off by default:
+	// that trust needs https end to end. Maps to
+	// ITERION_OIDC_GENERIC_TRUST_ALLOW_HTTP.
+	GenericTrustAllowHTTP bool `yaml:"generic_trust_allow_http"`
 }
 
 // OIDCProviderConfig is the per-provider config block. For Google the

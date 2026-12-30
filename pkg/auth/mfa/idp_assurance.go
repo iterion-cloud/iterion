@@ -63,11 +63,18 @@ func effectiveFamily(t IdPTrust) Family {
 }
 
 // idpStands reports evidence the flagged provider's required_amr admits:
-// the flag stands, the evidence is usable and was exchanged over https, and
-// an admitted set of the provider's required_amr is among the asserted
+// the flag stands on a binding reached over https, the evidence is usable
+// and was exchanged over https, both unless the operator vouches for the
+// plaintext path, and an admitted set of the provider's required_amr is among the asserted
 // methods.
 func (p Policy) idpStands(t IdPTrust, ev IdPEvidence) bool {
-	return t.Flagged && ev.ExchangeHTTPS && p.idpUsable(t, ev) && amrAdmitted(t, ev)
+	return t.Flagged && t.TransportOK && exchangeAdmitted(t, ev) && p.idpUsable(t, ev) && amrAdmitted(t, ev)
+}
+
+// exchangeAdmitted reports evidence exchanged over https, or over the
+// plaintext path the operator vouches for.
+func exchangeAdmitted(t IdPTrust, ev IdPEvidence) bool {
+	return ev.ExchangeHTTPS || t.PlaintextAllowed
 }
 
 // amrAdmitted reports evidence whose asserted methods meet the provider's
@@ -79,12 +86,12 @@ func amrAdmitted(t IdPTrust, ev IdPEvidence) bool {
 // EvidenceLoss is the cause of what an account loses when ev replaces its
 // link's evidence. Whoever answers at the provider chooses what to present
 // there, and whoever holds a plaintext leg what it delivers, so an amr short
-// of required_amr or a plaintext exchange takes away only as a removal no
+// of required_amr or an exchange no one vouches for takes away only as a removal no
 // proof authorized does: what the link met keeps binding until the deadline
 // (ADR-191 §4). Otherwise the loss is the provider's own, a signing key whose
 // class the policy refuses: like any trust change, it gets the grace.
 func EvidenceLoss(t IdPTrust, ev IdPEvidence) Loss {
-	if ev.ExchangeHTTPS && amrAdmitted(t, ev) {
+	if exchangeAdmitted(t, ev) && amrAdmitted(t, ev) {
 		return EligibilityLoss
 	}
 	return UnprovedRemoval

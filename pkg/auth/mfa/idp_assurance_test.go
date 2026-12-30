@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/auth/idpbind"
 )
 
 // mfWorld is an evaluation whose link L to the flagged provider p carries
@@ -67,6 +69,7 @@ func TestIdPEvidenceDerivedAtRead(t *testing.T) {
 			p.IdP.TrustKey = DeploymentKey("github")
 		}},
 		{"PlaintextExchange", func(_ *evaluation, p *Proof) { p.IdP.ExchangeHTTPS = false }},
+		{"PlaintextBinding", func(e *evaluation, _ *Proof) { setTrust(e, func(lt *IdPTrust) { lt.TransportOK = false }) }},
 		{"NotASigningKey", func(_ *evaluation, p *Proof) { p.IdP.KeyUse = "enc" }},
 		{"KeyUseAbsent", func(_ *evaluation, p *Proof) { p.IdP.KeyUse = "" }},
 		{"NoKeyClass", func(_ *evaluation, p *Proof) { p.IdP.KeyClasses = []Class{} }},
@@ -200,4 +203,46 @@ func TestProviderReopen(t *testing.T) {
 			t.Fatalf("the policy reopens %+v, want the platform's only", p.reopened)
 		}
 	})
+}
+
+// TestPlaintextVouchedFor: under the operator's word on the provider's
+// plaintext path its proofs count, and what one of them lacks is lost as
+// over https (ADR-191 §6).
+func TestPlaintextVouchedFor(t *testing.T) {
+	e, p := mfWorld()
+	p.IdP.ExchangeHTTPS = false
+	setTrust(&e, func(lt *IdPTrust) { lt.PlaintextAllowed = true })
+	if !e.multiFactor(p) {
+		t.Fatal("a plaintext exchange the operator vouches for does not count")
+	}
+	lt := e.Account.IdPTrust["L"]
+	if got := EvidenceLoss(lt, *p.IdP); got != EligibilityLoss {
+		t.Fatalf("a vouched exchange is lost as %v", got)
+	}
+	lt.PlaintextAllowed = false
+	if got := EvidenceLoss(lt, *p.IdP); got != UnprovedRemoval {
+		t.Fatalf("a plaintext exchange is lost as %v", got)
+	}
+}
+
+func TestBindingHTTPS(t *testing.T) {
+	for name, tc := range map[string]struct {
+		edit func(*idpbind.Binding)
+		want bool
+	}{
+		"HTTPS":            {func(*idpbind.Binding) {}, true},
+		"HTTPIssuer":       {func(b *idpbind.Binding) { b.Issuer = "http://idp.example" }, false},
+		"SchemelessIssuer": {func(b *idpbind.Binding) { b.Issuer = "idp.example" }, false},
+		"HTTPDiscovery":    {func(b *idpbind.Binding) { b.Discovery = "http://idp.example/discovery" }, false},
+		"HTTPJWKS":         {func(b *idpbind.Binding) { b.JWKS = "http://idp.example/jwks" }, false},
+		"NoJWKS":           {func(b *idpbind.Binding) { b.JWKS = "" }, false},
+		"JWKSNotObserved":  {func(b *idpbind.Binding) { b.JWKSObserved = false }, false},
+		"Unbound":          {func(b *idpbind.Binding) { *b = idpbind.Binding{} }, false},
+	} {
+		b := replayBinding()
+		tc.edit(&b)
+		if got := BindingHTTPS(b); got != tc.want {
+			t.Errorf("%s: %t", name, got)
+		}
+	}
 }

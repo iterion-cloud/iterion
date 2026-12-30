@@ -16,7 +16,7 @@ func replayDay(n int) time.Time { return replayDay0.Add(time.Duration(n) * 24 * 
 // replayBinding is p's stored binding, whose digest the hint's evidence
 // names.
 func replayBinding() idpbind.Binding {
-	return idpbind.Binding{Issuer: idpIssuer, ClientID: "client", JWKS: idpJWKSURL, JWKSObserved: true}
+	return idpbind.Binding{Issuer: idpIssuer, Discovery: idpIssuer + "/.well-known/openid-configuration", ClientID: "client", JWKS: idpJWKSURL, JWKSObserved: true}
 }
 
 func replayState(standing bool) TrustState {
@@ -66,7 +66,7 @@ func (w replayWorld) facts(at time.Time, initial bool) Facts {
 		}
 	}
 	b := replayBinding()
-	lt := IdPTrust{Key: idpKey(), Issuer: b.Issuer, Binding: b.Digest(), Epoch: idpEpoch, ChangeSeq: seq,
+	lt := IdPTrust{Key: idpKey(), Issuer: b.Issuer, Binding: b.Digest(), Epoch: idpEpoch, ChangeSeq: seq, TransportOK: true,
 		Flagged: standing, Assessable: true, Family: FamilyEntra, RequiredAMR: [][]string{{"fido"}}}
 	ev := testEvidence()
 	ev.Binding = b.Digest()
@@ -310,7 +310,7 @@ func TestTrustReplay(t *testing.T) {
 // TestOverlayTrust: a replayed state is built from scratch, flagged only
 // where the current read's terms held, sharing no required_amr.
 func TestOverlayTrust(t *testing.T) {
-	lt := IdPTrust{Key: idpKey(), ChangeSeq: 7, From: 2, OnHistory: true, Assessable: true, Flagged: false, Epoch: 1}
+	lt := IdPTrust{Key: idpKey(), ChangeSeq: 7, From: 2, OnHistory: true, Assessable: true, Flagged: false, Epoch: 1, TransportOK: true}
 	st := replayState(true)
 	got := overlayTrust(lt, st)
 	b := replayBinding()
@@ -321,6 +321,19 @@ func TestOverlayTrust(t *testing.T) {
 	got.RequiredAMR[0][0] = "x"
 	if st.RequiredAMR[0][0] != "fido" {
 		t.Fatal("the overlay shares the state's required_amr")
+	}
+	if !got.TransportOK || got.PlaintextAllowed {
+		t.Fatalf("a state over https is replayed with transport %t, vouched %t", got.TransportOK, got.PlaintextAllowed)
+	}
+	plain := replayState(true)
+	plain.Binding.Issuer = "http://idp.example"
+	if overlayTrust(lt, plain).TransportOK {
+		t.Fatal("a state over plaintext is replayed with the current record's transport")
+	}
+	vouched := lt
+	vouched.PlaintextAllowed = true
+	if got := overlayTrust(vouched, plain); !got.TransportOK || !got.PlaintextAllowed {
+		t.Fatalf("the operator's word is not replayed: %+v", got)
 	}
 	lt.Assessable = false
 	if overlayTrust(lt, st).Flagged {
@@ -385,7 +398,7 @@ func twoProviderFacts(w replayWorld) (Facts, []TrustChange) {
 	f.Account.Providers = append(f.Account.Providers, ProviderAnchor(idpOrg, "q"))
 	lt1 := f.Account.IdPTrust["L"]
 	lt1.Flagged, lt1.ChangeSeq = true, 0
-	lt2 := IdPTrust{Key: q, Issuer: b.Issuer, Binding: b.Digest(), Epoch: idpEpoch + 4, ChangeSeq: 1, Flagged: false, Assessable: true,
+	lt2 := IdPTrust{Key: q, Issuer: b.Issuer, Binding: b.Digest(), Epoch: idpEpoch + 4, ChangeSeq: 1, Flagged: false, Assessable: true, TransportOK: true,
 		Family: FamilyEntra, RequiredAMR: [][]string{{"fido"}}}
 	f.Account.IdPTrust = map[string]IdPTrust{"L": lt1, "L2": lt2}
 	ev2 := testEvidence()

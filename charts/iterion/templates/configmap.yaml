@@ -248,6 +248,9 @@ data:
   ITERION_OIDC_GENERIC_CLIENT_ID: {{ .Values.config.auth.oidc.generic.clientId | quote }}
   ITERION_OIDC_GENERIC_DISPLAY_NAME: {{ .Values.config.auth.oidc.generic.displayName | quote }}
   ITERION_OIDC_GENERIC_SCOPES: {{ .Values.config.auth.oidc.generic.scopes | quote }}
+  {{- if .Values.config.auth.oidc.generic.trustAllowHttp }}
+  ITERION_OIDC_GENERIC_TRUST_ALLOW_HTTP: "true"
+  {{- end }}
   {{- end }}
   {{- with .Values.config.auth.oauthForfait.anthropicClientId }}
   ITERION_OAUTH_FORFAIT_ANTHROPIC_CLIENT_ID: {{ . | quote }}
