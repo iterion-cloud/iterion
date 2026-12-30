@@ -1,0 +1,49 @@
+{{- if (.Values.llmGateway).enabled -}}
+{{- $g := .Values.llmGateway -}}
+{{- if $g.ingress.enabled -}}
+{{- $host := (urlParse $g.publicURL).host | splitList ":" | first -}}
+{{- /* Longer than the longest call: past it, the client would lose an answer that is
+     paid. Nothing is buffered, so an answer arrives word by word and a prompt is
+     never written on the controller's disk. The size is the gateway's own bound.
+     Each controller reads its own annotations and ignores the other's. */ -}}
+{{- $timeout := add (int $g.callTimeoutSeconds) 60 -}}
+{{- $defaults := dict
+      "nginx.ingress.kubernetes.io/proxy-read-timeout" (printf "%d" $timeout)
+      "nginx.ingress.kubernetes.io/proxy-send-timeout" (printf "%d" $timeout)
+      "nginx.ingress.kubernetes.io/proxy-buffering" "off"
+      "nginx.ingress.kubernetes.io/proxy-request-buffering" "off"
+      "nginx.ingress.kubernetes.io/proxy-body-size" "32m"
+      "haproxy-ingress.github.io/timeout-server" (printf "%ds" $timeout)
+      "haproxy-ingress.github.io/proxy-body-size" "32m" -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "iterion.llmGateway.name" . }}
+  labels:
+    {{- include "iterion.labels" . | nindent 4 }}
+    app.kubernetes.io/component: llm-gateway
+  annotations:
+    {{- toYaml (mergeOverwrite $defaults (deepCopy ($g.ingress.annotations | default dict))) | nindent 4 }}
+spec:
+  {{- with $g.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  tls:
+    - hosts:
+        - {{ $host | quote }}
+      {{- with $g.ingress.tlsSecretName }}
+      secretName: {{ . }}
+      {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "iterion.llmGateway.name" . }}
+                port:
+                  name: http
+{{- end }}
+{{- end }}

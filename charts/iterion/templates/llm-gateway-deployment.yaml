@@ -1,0 +1,165 @@
+{{- if (.Values.llmGateway).enabled -}}
+{{- include "iterion.llmGateway.check" . -}}
+{{- $g := .Values.llmGateway -}}
+{{- $name := include "iterion.llmGateway.name" . -}}
+# The LLM gateway (ADR-196): its own image, account, secret and network policy.
+# Nothing of a release of iterion is in the pod template, so the pods restart
+# when the gateway's own image or settings change, and only then.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "iterion.labels" . | nindent 4 }}
+    app.kubernetes.io/component: llm-gateway
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "iterion.labels" . | nindent 4 }}
+    app.kubernetes.io/component: llm-gateway
+spec:
+  type: ClusterIP
+  # The calls alone. The metrics are read on each pod.
+  ports:
+    - port: 80
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "iterion.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: llm-gateway
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "iterion.labels" . | nindent 4 }}
+    app.kubernetes.io/component: llm-gateway
+spec:
+  {{- if eq $g.autoscaling.kind "none" }}
+  replicas: {{ $g.replicas }}
+  {{- end }}
+  # A pod that leaves carries its calls to their end, for as long as the longest
+  # one: its replacement serves before it starts to.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "iterion.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: llm-gateway
+  template:
+    metadata:
+      labels:
+        {{- include "iterion.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: llm-gateway
+      {{- with $g.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $g.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.securityContext | nindent 8 }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # The gateway leaves in the 5 s it still takes calls, the longest call, and
+      # 3 min for the last one to arrive, to be admitted and to be settled.
+      terminationGracePeriodSeconds: {{ add (int $g.callTimeoutSeconds) 240 }}
+      containers:
+        - name: llm-gateway
+          image: {{ include "iterion.llmGateway.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: metrics
+              containerPort: 9090
+              protocol: TCP
+          env:
+            - name: ITERION_LLM_GATEWAY_MONGO_URI
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $g.existingSecret }}
+                  key: ITERION_LLM_GATEWAY_MONGO_URI
+            {{- range list "SECRETS_KEY" "SECRETS_KEYS" "SECRETS_KEY_ID" }}
+            - name: ITERION_LLM_GATEWAY_{{ . }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $g.existingSecret }}
+                  key: ITERION_LLM_GATEWAY_{{ . }}
+                  optional: true
+            {{- end }}
+            - name: ITERION_LLM_GATEWAY_MONGO_DB
+              value: {{ $g.database | quote }}
+            - name: ITERION_LLM_GATEWAY_TIMEZONE
+              value: {{ $g.timezone | quote }}
+            - name: ITERION_LLM_GATEWAY_STRICT
+              value: {{ $g.strict | quote }}
+            - name: ITERION_LLM_GATEWAY_ALLOW_PRIVATE_PROVIDERS
+              value: {{ $g.allowPrivateProviders | quote }}
+            - name: ITERION_LLM_GATEWAY_MAX_CALLS
+              value: {{ int $g.maxCalls | quote }}
+            - name: ITERION_LLM_GATEWAY_CALL_TIMEOUT
+              value: {{ printf "%ds" (int $g.callTimeoutSeconds) | quote }}
+          # It connects to its database before it listens.
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: metrics
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 30
+          # /healthz fails once the pod leaves, or while its ledger refuses every
+          # call. Half a minute of refusal is longer than the election of another
+          # primary: only a replica that cannot count at all is taken out. /livez
+          # answers until the last call is settled, so neither is ever restarted.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: metrics
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          resources:
+            {{- toYaml $g.resources | nindent 12 }}
+      {{- with $g.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $g.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with (include "iterion.scheduling" (dict "root" $ "component" "llm-gateway" "scheduling" $g.scheduling "affinity" $g.affinity)) }}
+      {{- . | trim | nindent 6 }}
+      {{- end }}
+{{- end }}

@@ -1,0 +1,97 @@
+{{- if (.Values.llmGateway).enabled -}}
+{{- $np := .Values.llmGateway.networkPolicy -}}
+{{- if $np.enabled -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "iterion.llmGateway.name" . }}
+  labels:
+    {{- include "iterion.labels" . | nindent 4 }}
+    app.kubernetes.io/component: llm-gateway
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "iterion.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: llm-gateway
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # The calls come through the ingress, iterion's own included: they use the
+    # public address (ADR-131).
+    - from:
+        {{- range $np.controllerNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+        {{- with $np.extraIngress }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: 8080
+          protocol: TCP
+    {{- if .Values.metrics.enabled }}
+    - {{- with $np.metricsFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      ports:
+        - port: 9090
+          protocol: TCP
+    {{- end }}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # Its database.
+    - to:
+        {{- if ((.Values.devStack).mongodb).enabled }}
+        - podSelector:
+            matchLabels:
+              {{- include "iterion.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: dev-mongodb
+        {{- end }}
+        {{- with $np.database }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: {{ $np.databasePort }}
+          protocol: TCP
+    {{- with $np.providerPorts }}
+    # Its providers: public addresses only. The gateway refuses the others itself;
+    # this holds should it be fooled.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.0.0.0/24
+              - 192.168.0.0/16
+        - ipBlock:
+            cidr: ::/0
+            except:
+              - ::1/128
+              - fc00::/7
+              - fe80::/10
+      ports:
+        {{- range . }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+    {{- end }}
+    {{- with $np.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}

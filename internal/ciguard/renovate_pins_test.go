@@ -25,6 +25,7 @@ var versionPin = regexp.MustCompile(`^\s*(?:ARG|ENV)\s+([A-Z0-9_]*VERSION)=(\S*)
 // a stale exception would silently cover the next pin of that name.
 var unmanagedPins = map[string]string{
 	"Dockerfile:VERSION":                         "release build argument the image workflow stamps, not a pin",
+	"Dockerfile.llm-gateway:VERSION":             "release build argument the image workflows stamp, not a pin",
 	"Dockerfile:ITERION_VERSION":                 "derived from the VERSION build argument",
 	"sandbox/sec/Dockerfile:GOSEC_VERSION":       "`latest` by design: every sec image build installs the current scanner",
 	"sandbox/sec/Dockerfile:GOVULNCHECK_VERSION": "`latest` by design: every sec image build installs the current scanner",

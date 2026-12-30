@@ -1433,20 +1433,21 @@ func TestTheFastPathRefusesAReleaseShapedTag(t *testing.T) {
 
 // imageBuildCallers are the workflows that publish images through
 // _build-image.yml (directly or through _finalize.yml).
-var imageBuildCallers = []string{"_finalize.yml", "image.yml", "release-images.yml", "runner-image.yml", "sandbox-images.yml"}
+var imageBuildCallers = []string{"_finalize.yml", "image.yml", "llm-gateway-image.yml", "release-images.yml", "runner-image.yml", "sandbox-images.yml"}
 
 // imageBuildMultiarch is the `multiarch` input of every job that calls
 // _build-image.yml or _finalize.yml, by workflow and job: true goes through
 // the signer, false takes the unsigned fast path (branch and `:edge` tags).
-// The server is multiarch on a tag, the release runner and finalizes and
-// the sandbox bases always; the main runner and the nightly finalizes are
-// `:edge`.
+// The server is multiarch on a tag, the release runner, finalizes and LLM
+// gateway and the sandbox bases always; the main runner, the main LLM gateway
+// and the nightly finalizes are `:edge`.
 var imageBuildMultiarch = map[string]map[string]string{
-	"_finalize.yml":      {"finalize": "${{ inputs.multiarch }}"},
-	"image.yml":          {"build": "${{ startsWith(github.ref, 'refs/tags/v') }}"},
-	"release-images.yml": {"build-runner-devbox": "true", "finalize": "true"},
-	"runner-image.yml":   {"build-runner-devbox": "false"},
-	"sandbox-images.yml": {"base-slim": "true", "base-full": "true", "base-sec": "true", "base-browser": "true", "base-rgaa": "true", "finalize": "false"},
+	"_finalize.yml":         {"finalize": "${{ inputs.multiarch }}"},
+	"image.yml":             {"build": "${{ startsWith(github.ref, 'refs/tags/v') }}"},
+	"llm-gateway-image.yml": {"build-llm-gateway": "false"},
+	"release-images.yml":    {"build-runner-devbox": "true", "build-llm-gateway": "true", "finalize": "true"},
+	"runner-image.yml":      {"build-runner-devbox": "false"},
+	"sandbox-images.yml":    {"base-slim": "true", "base-full": "true", "base-sec": "true", "base-browser": "true", "base-rgaa": "true", "finalize": "false"},
 }
 
 // releasePackageWriters are the steps that may write to a release package,
@@ -1464,8 +1465,8 @@ var (
 	// imageWriteActions write to a registry.
 	imageWriteActions = []string{"docker/build-push-action@", "docker/bake-action@", "iterion-cloud/buildkit-operator@", "redhat-actions/push-to-registry@"}
 	// releasePackageWord is a word that names a package: a release
-	// package when it is iterion, iterion-runner-devbox, iterion-sandbox-*
-	// or a name an expansion completes (`iterion-${VARIANT}`).
+	// package when it is iterion, iterion-runner-devbox,
+	// iterion-llm-gateway, iterion-sandbox-* or a name an expansion completes (`iterion-${VARIANT}`).
 	releasePackageWord = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.-])(iterion[A-Za-z0-9_.-]*)(\$?)`)
 	// repositoryAsPackage is the repository's name in a registry path,
 	// which names the iterion package.
@@ -1482,7 +1483,7 @@ func releasePackagesNamed(text string) []string {
 	var named []string
 	for _, m := range releasePackageWord.FindAllStringSubmatch(text, -1) {
 		word := strings.ToLower(strings.TrimRight(m[1], "."))
-		if word == "iterion" || word == "iterion-runner-devbox" || strings.HasPrefix(word, "iterion-sandbox-") || (strings.HasSuffix(word, "-") && m[2] == "$") {
+		if word == "iterion" || word == "iterion-runner-devbox" || word == "iterion-llm-gateway" || strings.HasPrefix(word, "iterion-sandbox-") || (strings.HasSuffix(word, "-") && m[2] == "$") {
 			named = append(named, word)
 		}
 	}
@@ -1500,7 +1501,8 @@ func releasePackagesNamed(text string) []string {
 // TestAMultiarchBuildPublishesOnlyThroughTheSigner holds. Across every
 // workflow, classified or not, a step that writes to a registry in a
 // workflow whose code names a release package (iterion,
-// iterion-runner-devbox, iterion-sandbox-*, or the repository as a
+// iterion-runner-devbox, iterion-llm-gateway, iterion-sandbox-*, or the
+// repository as a
 // registry path) is one of releasePackageWriters; a reusable workflow
 // other than these that writes to a registry takes its package from its
 // caller, so it is refused too, the qualification's scratch leg aside

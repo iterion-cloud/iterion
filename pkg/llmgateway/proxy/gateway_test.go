@@ -1427,6 +1427,22 @@ func (d *deadlines) Write(b []byte) (int, error) {
 	return d.ResponseRecorder.Write(b)
 }
 
+// Only a replica that refuses every call says that it is not ready: one that
+// counts on the primary alone still serves.
+func TestHealthFollowsTheLedger(t *testing.T) {
+	var mode atomic.Value
+	r := newRig(t, func(o *Options, _ *catalog.Provider) {
+		o.Status = func() ledger.Status { return ledger.Status{Mode: mode.Load().(ledger.Mode)} }
+	})
+	for m, want := range map[ledger.Mode]int{ledger.ModeMajority: 200, ledger.ModeDegraded: 200, ledger.ModeRefusing: 503} {
+		mode.Store(m)
+		w := httptest.NewRecorder()
+		if r.g.Handler().ServeHTTP(w, r.request("GET", "/healthz", "")); w.Code != want {
+			t.Errorf("%s: %d, want %d", m, w.Code, want)
+		}
+	}
+}
+
 func TestEveryAnswerHasAWriteDeadline(t *testing.T) {
 	r := newRig(t, nil)
 	r.fake.Script(fakeprovider.Text("x"))
