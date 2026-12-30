@@ -1299,18 +1299,35 @@ func TestAClosedAccessReadsNothing(t *testing.T) {
 		set        func(r *rig)
 	}{
 		{"may use another model only", "model_not_allowed", func(r *rig) { r.limit(ledger.Team("t1"), ledger.Settings{Models: []string{"mine"}}) }},
+		{"may use another model only, and is paused", "budget_exceeded", func(r *rig) {
+			r.limit(ledger.Team("t1"), ledger.Settings{Models: []string{"mine"}})
+			r.stop(ledger.Team("t1"), ledger.StopPaused)
+		}},
 		{"has a team nobody opened", "no_access", func(r *rig) {
 			r.key.Team = "t9"
 			r.putKey(r.key)
 			r.limit(ledger.Member("t9", "u1"), ledger.Settings{})
 		}},
 	} {
+		r := newRig(t, nil)
+		c.set(r)
+		want := r.post("") // the ledger's own answer, for a model that exists
+		if want.status < 400 || !strings.Contains(want.body, c.code) {
+			t.Errorf("a key that %s: %d %s, want %s", c.name, want.status, want.body, c.code)
+		}
 		for name, body := range aboutModels {
-			r := newRig(t, nil)
-			c.set(r)
-			if got := r.do(r.request("POST", "/v1/chat/completions", body)); got.status != 403 || !strings.Contains(got.body, c.code) {
-				t.Errorf("a key that %s asks for %s: %d %s", c.name, name, got.status, got.body)
+			if got := r.do(r.request("POST", "/v1/chat/completions", body)); got.status != want.status || got.body != want.body {
+				t.Errorf("a key that %s asks for %s: %d %s\nwant %d %s", c.name, name, got.status, got.body, want.status, want.body)
 			}
+		}
+	}
+	// A key that may use every model is told what is wrong with its request, paused
+	// or not.
+	for name, body := range aboutModels {
+		r := newRig(t, nil)
+		r.stop(ledger.Key("k1"), ledger.StopPaused)
+		if got := r.do(r.request("POST", "/v1/chat/completions", body)); got.status == 402 || got.status == 403 {
+			t.Errorf("a paused key asks for %s: %d %s", name, got.status, got.body)
 		}
 	}
 	// A pause leaves both to read, and says so.

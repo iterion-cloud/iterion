@@ -143,7 +143,7 @@ func (m *Memory) Holding(_ context.Context, after HolderID, limit int) ([]Holder
 	var out []Holder
 	for id, h := range m.holders {
 		if id > after && len(h.Holds) > 0 {
-			out = append(out, Holder{ID: id, Holds: maps.Clone(h.Holds)})
+			out = append(out, Holder{ID: id, Holds: copyHolds(h.Holds)})
 		}
 	}
 	slices.SortFunc(out, func(a, b Holder) int { return cmp.Compare(a.ID, b.ID) })
@@ -216,8 +216,16 @@ func (s Settings) copy() Settings {
 
 // copy is a holder its reader may change.
 func (h Holder) copy() Holder {
-	h.Settings, h.Windows, h.Stops, h.Holds = h.Settings.copy(), maps.Clone(h.Windows), maps.Clone(h.Stops), maps.Clone(h.Holds)
+	h.Settings, h.Windows, h.Stops, h.Holds = h.Settings.copy(), maps.Clone(h.Windows), maps.Clone(h.Stops), copyHolds(h.Holds)
 	return h
+}
+
+func copyHolds(holds map[string]Hold) map[string]Hold {
+	out := maps.Clone(holds)
+	for id, h := range out {
+		out[id] = Hold{Amount: h.Amount, Windows: slices.Clone(h.Windows)}
+	}
+	return out
 }
 
 func newHolder(id HolderID) Holder {

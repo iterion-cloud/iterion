@@ -456,18 +456,20 @@ func (g *Gateway) aboutModels(ctx context.Context, key catalog.Key, model string
 	if prob != nil {
 		return prob
 	}
+	if allowed(model, key.Holders(), accounts) {
+		return refusal
+	}
 	r := &ledger.Refusal{}
 	for _, h := range key.Holders() {
-		if a := accounts[h]; !a.Opened() {
-			r.Blocks = append(r.Blocks, ledger.Block{Holder: h, Reason: ledger.ReasonMissing})
-		} else if !a.Admits(model) {
-			r.Blocks = append(r.Blocks, ledger.Block{Holder: h, Reason: ledger.ReasonModel})
+		why := accounts[h].Refuses(model)
+		if accounts[h].Rev == 0 { // it does not exist
+			why = ledger.ReasonMissing
+		}
+		if why != "" {
+			r.Blocks = append(r.Blocks, ledger.Block{Holder: h, Reason: why})
 		}
 	}
-	if len(r.Blocks) > 0 {
-		return refusedBy(r)
-	}
-	return refusal
+	return refusedBy(r)
 }
 
 // resolve finds what serves name for key.

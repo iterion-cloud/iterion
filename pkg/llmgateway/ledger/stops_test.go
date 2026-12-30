@@ -24,7 +24,7 @@ func testOwnHolder(t *testing.T, s rig) {
 	set := Settings{Limits: map[Period]Micros{Total: 100}, Models: []string{"m"}}
 	configure(t, s, map[HolderID]Settings{Global: {}, key: set})
 	l := newLedger(t, s, Options{})
-	admit(t, l, Call{Holders: []HolderID{Global, key}, Model: "m", Held: 1})
+	a := admit(t, l, Call{Holders: []HolderID{Global, key}, Model: "m", Held: 1})
 	stop(t, s, key, StopPaused)
 	want := holder(t, s, key)
 	want.Settings = Settings{Limits: map[Period]Micros{Total: 100}, Models: []string{"m"}} // shared with nobody
@@ -32,6 +32,9 @@ func testOwnHolder(t *testing.T, s rig) {
 		h.Limits[Total], h.Models[0] = 0, "x"
 		clear(h.Windows)
 		clear(h.Stops)
+		for _, hold := range h.Holds {
+			hold.Windows[0] = "wrong"
+		}
 		clear(h.Holds)
 	}
 	set.Limits[Total], set.Models[0] = 0, "x"
@@ -41,6 +44,14 @@ func testOwnHolder(t *testing.T, s rig) {
 		t.Fatalf("%+v, %v", page, err)
 	}
 	spoil(page[0])
+	holding, err := s.Holding(t.Context(), Global, 1)
+	if err != nil || len(holding) != 1 || holding[0].ID != key {
+		t.Fatalf("%+v, %v", holding, err)
+	}
+	holding[0].Holds[a.ID].Windows[0] = "wrong"
+	if holding, err = s.Holding(t.Context(), Global, 1); err != nil || !reflect.DeepEqual(holding[0].Holds, map[string]Hold{a.ID: a.hold()}) {
+		t.Errorf("its holds are now %+v (%v)", holding, err)
+	}
 	if got := holder(t, s, key); !reflect.DeepEqual(got, want) {
 		t.Errorf("the holder is now %+v\nwant %+v", got, want)
 	}

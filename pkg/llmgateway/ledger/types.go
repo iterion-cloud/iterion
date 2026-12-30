@@ -167,16 +167,24 @@ func (s Settings) Admits(model string) bool {
 	return len(s.Models) == 0 || slices.Contains(s.Models, model)
 }
 
+// Refuses names what refuses every call for model on h, whatever it costs; it
+// is empty when only the limits can.
+func (h Holder) Refuses(model string) Reason {
+	switch {
+	case len(h.Stops) > 0:
+		return stopped(h.Stops)
+	case !h.Admits(model):
+		return ReasonModel
+	}
+	return ""
+}
+
 // blocks lists what refuses a on h. The store's conditional write must refuse
 // exactly when it returns something.
 func (h Holder) blocks(a Attempt) []Block {
-	at := Block{Holder: h.ID, Required: a.Held}
+	at := Block{Holder: h.ID, Required: a.Held, Reason: h.Refuses(a.Model)}
 	switch {
-	case len(h.Stops) > 0:
-		at.Reason = stopped(h.Stops)
-		return []Block{at}
-	case !h.Admits(a.Model):
-		at.Reason = ReasonModel
+	case at.Reason != "":
 		return []Block{at}
 	case !h.Cutoff.IsZero() && !a.firstEnd().After(h.Cutoff):
 		at.Reason = ReasonWindowGone
