@@ -48,6 +48,28 @@ type TrustBody struct {
 	IfRevision  int64
 }
 
+// over is the record b applies to: what the writer's binding decision makes
+// of prev under live. A configuration this process cannot bind voids nothing
+// (liveConfig) and never keeps a flag on either: a body that turns it off
+// applies to prev as it stands.
+func (b TrustBody) over(prev mfa.ProviderTrust, live mfa.Live, now time.Time) (mfa.ProviderTrust, mfa.BindingOutcome) {
+	next, out := mfa.Normalize(prev, live, now)
+	if out.Kind == mfa.OutcomeVoid && !live.Authoritative && !b.Flag {
+		return prev, mfa.BindingOutcome{}
+	}
+	return next, out
+}
+
+// settled is b over left, what the writer's binding decision made of prev: a
+// body that turns the flag off and repeats the settings it read asks nothing
+// of them, and a void's clearing of them stays. A settings change is b's own.
+func (b TrustBody) settled(prev, left mfa.ProviderTrust) TrustBody {
+	if !b.Flag && prev.Stood() && mfa.SameRequiredAMR(b.RequiredAMR, prev.RequiredAMR) && b.Family == prev.Family {
+		b.RequiredAMR, b.Family = left.RequiredAMR, left.Family
+	}
+	return b
+}
+
 // ApplyTo is r with the body's settings, dated at.
 func (b TrustBody) ApplyTo(r mfa.ProviderTrust, at time.Time) mfa.ProviderTrust {
 	switch stood := r.Stood(); {
@@ -99,7 +121,8 @@ func classifyTrustPut(prev mfa.ProviderTrust, live mfa.Live, b TrustBody) trustE
 	if prev.Revision != b.IfRevision {
 		return trustEffect{Stale: true}
 	}
-	eff, _ := mfa.Normalize(prev, live, time.Time{})
+	eff, _ := b.over(prev, live, time.Time{})
+	b = b.settled(prev, eff)
 	widens := !eff.Stood() && b.Flag || !mfa.SameRequiredAMR(eff.RequiredAMR, b.RequiredAMR) || eff.Family != b.Family
 	return trustEffect{Widens: widens, Takes: prev.Stood() && !b.Flag, Binds: widens && b.Flag}
 }
@@ -219,7 +242,7 @@ func (s *Service) PutProviderTrust(tx context.Context, p TrustPut) (TrustPutResu
 			return TrustPutResult{}, err
 		}
 	}
-	next, out := mfa.Normalize(cur, at.Live, now)
+	next, out := p.Body.over(cur, at.Live, now)
 	switch out.Kind {
 	case mfa.OutcomeVoid:
 		return TrustPutResult{}, fmt.Errorf("%w: %s at revision %d, %s", errTrustFenceLeftVoid, p.Key, cur.Revision, out.Cause)
@@ -235,7 +258,8 @@ func (s *Service) PutProviderTrust(tx context.Context, p TrustPut) (TrustPutResu
 		res.After = cur
 		return res, nil
 	}
-	res.After, err = trust.Put(tx, p.Body.ApplyTo(next, now), cur.Revision, cur.LinkSeq, p.Body.cause(next), now)
+	body := p.Body.settled(at.Pre, next)
+	res.After, err = trust.Put(tx, body.ApplyTo(next, now), cur.Revision, cur.LinkSeq, body.cause(next), now)
 	if errors.Is(err, mfa.ErrTrustMoved) {
 		return TrustPutResult{}, ErrProviderChanged
 	}

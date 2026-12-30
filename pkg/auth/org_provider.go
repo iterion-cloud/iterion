@@ -86,8 +86,21 @@ func (s *Service) repointTrust(tx context.Context, key mfa.ProviderKey, row orgs
 	next, out := mfa.Normalize(at.Cur, live, now)
 	if out.Kind == mfa.OutcomeRebind {
 		_, err = s.rebindTrust(tx, trust, at.Cur, next, out, now)
+	} else {
+		err = fenceFlagOn(tx, trust, key, now)
 	}
 	return TrustPutResult{}, err
+}
+
+// fenceFlagOn makes a write of the provider's row conflict with an act that
+// turns its flag on meanwhile. That act reads the row and writes the record
+// alone, so without it both would commit, and a flag stand on a configuration
+// already gone.
+func fenceFlagOn(tx context.Context, trust mfa.TrustStore, key mfa.ProviderKey, now time.Time) error {
+	if _, err := trust.AdvanceLinkSeq(tx, key, now); err != nil {
+		return fmt.Errorf("auth: fence the trust of %s: %w", key, err)
+	}
+	return nil
 }
 
 // DeleteOrgProvider deletes an org provider row. The flag of an OIDC

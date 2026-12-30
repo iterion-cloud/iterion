@@ -425,9 +425,11 @@ type LinkProofStart struct {
 	For    mfa.LinkProofFor
 }
 
-// CheckLinkProof refuses a lost starter before the provider exchange. A
-// browser flow also requires the same session in the returning browser.
-func (s *Service) CheckLinkProof(ctx context.Context, pending oidc.LinkAnswer, browser *Identity) (LinkProofStart, error) {
+// CheckLinkProof refuses a lost starter before the provider exchange.
+// browser is the session of the browser that comes back, which must be the
+// one that asked: the receipt is kept in that session, so a proof brought
+// back by anybody else would serve whoever asked for it.
+func (s *Service) CheckLinkProof(ctx context.Context, pending oidc.LinkAnswer, browser Identity) (LinkProofStart, error) {
 	if s.records == nil || pending.StartedAt.IsZero() || pending.StartedAt.After(s.now()) {
 		return LinkProofStart{}, mfa.ErrExpiredChallenge
 	}
@@ -435,11 +437,7 @@ func (s *Service) CheckLinkProof(ctx context.Context, pending oidc.LinkAnswer, b
 	if err != nil {
 		return LinkProofStart{}, err
 	}
-	actor := stepStarter(b)
-	if browser != nil {
-		actor = *browser
-	}
-	_, r, err := s.stepSnapshot(ctx, actor, b)
+	_, r, err := s.stepSnapshot(ctx, browser, b)
 	if err != nil {
 		return LinkProofStart{}, err
 	}

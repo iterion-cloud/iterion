@@ -2994,6 +2994,7 @@ scope pkg/auth.Service.policyAuthority pkg/identity.Store.GetOrgMembership 1
 scope pkg/auth.Service.prepareLogin pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/auth.Service.prepareLogin pkg/identity.Store.ListOrgMembershipsByUser 1
 scope pkg/auth.Service.presentationRequest pkg/identity.Store.GetMembership 1
+scope pkg/auth.Service.providerGrants pkg/identity.Store.GetOrgMembership 1
 scope pkg/auth.Service.reconcileGitHubGrants pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/auth.Service.resolveOrgForTeam pkg/identity.Store.GetOrgMembership 1
 scope pkg/auth.Service.risk pkg/identity.Store.GetMembership 1
@@ -3009,7 +3010,6 @@ scope pkg/auth.Service.stepLogin pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/auth.Service.stepLogin pkg/identity.Store.ListOrgMembershipsByUser 1
 scope pkg/auth.Service.sweepAccountGrants pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/auth.Service.sweepAccountGrants pkg/identity.Store.ListOrgMembershipsByUser 1
-scope pkg/auth.Service.untaintedGrant pkg/identity.Store.GetOrgMembership 1
 scope pkg/auth.grantGraph.load pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/auth.grantGraph.load pkg/identity.Store.ListOrgMembershipsByUser 1
 scope pkg/auth.grantGuard.UpsertMembership pkg/identity.Store.GetMembership 1
@@ -3225,6 +3225,7 @@ sink pkg/auth.Service.planOrgGrantForTeam pkg/identity.Store.GetOrgMembership 1
 sink pkg/auth.Service.policyAuthority pkg/identity.Store.GetOrg 1
 sink pkg/auth.Service.policyAuthority pkg/identity.Store.GetOrgMembership 1
 sink pkg/auth.Service.policyRead pkg/internal/credentialtx.InTransaction 1
+sink pkg/auth.Service.providerGrants pkg/identity.Store.GetOrgMembership 1
 sink pkg/auth.Service.raiseInTransaction pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth.Service.reconcileGitHubGrants pkg/identity.Store.DeleteMembership 1
 sink pkg/auth.Service.recordCallbackEvidence pkg/internal/credentialtx.InTransaction 1
@@ -3238,7 +3239,6 @@ sink pkg/auth.Service.rosterAuthority pkg/identity.Store.ListMembershipsByTeam 1
 sink pkg/auth.Service.selectAuthority pkg/identity.Store.GetOrgMembership 1
 sink pkg/auth.Service.sweepAccountGrants pkg/identity.Store.DeleteMembership 1
 sink pkg/auth.Service.sweepAccountGrants pkg/identity.Store.DeleteOrgMembership 1
-sink pkg/auth.Service.untaintedGrant pkg/identity.Store.GetOrgMembership 1
 sink pkg/auth.Service.verifyLanding pkg/identity.Store.GetOrg 1
 sink pkg/auth.Service.writeLinkEvidence pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth.Write.Context pkg/internal/credentialtx.InTransaction 1

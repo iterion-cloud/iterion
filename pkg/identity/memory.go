@@ -1304,8 +1304,8 @@ func (m *MemoryStore) ListOIDCLinksByUser(ctx context.Context, userID string) ([
 	return out, nil
 }
 
-// LinkedAccounts implements Store.
-func (m *MemoryStore) LinkedAccounts(ctx context.Context, provider string) ([]string, error) {
+// ListLinkedAccounts implements Store.
+func (m *MemoryStore) ListLinkedAccounts(ctx context.Context, provider string) ([]string, error) {
 	m, unlock, err := m.view(ctx)
 	if err != nil {
 		return nil, err

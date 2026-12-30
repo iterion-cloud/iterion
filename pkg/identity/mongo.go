@@ -1011,8 +1011,8 @@ func (s *MongoStore) ListOIDCLinksByUser(ctx context.Context, userID string) ([]
 		"identity: list oidc links", "identity: decode oidc links")
 }
 
-// LinkedAccounts implements Store on the unique index's provider prefix.
-func (s *MongoStore) LinkedAccounts(ctx context.Context, provider string) ([]string, error) {
+// ListLinkedAccounts implements Store on the unique index's provider prefix.
+func (s *MongoStore) ListLinkedAccounts(ctx context.Context, provider string) ([]string, error) {
 	var ids []string
 	if err := s.oidcLinks.Distinct(ctx, "user_id", bson.M{"provider": provider}).Decode(&ids); err != nil {
 		return nil, fmt.Errorf("identity: list the accounts linked to %s: %w", provider, err)

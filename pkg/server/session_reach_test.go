@@ -130,7 +130,7 @@ func TestProfileOfASessionRestrictedInItsTeam(t *testing.T) {
 		f.arm()
 		login := f.signIn("ty", "", "", true)
 		me := f.me(login.AccessToken)
-		if !me.Restricted || !me.AccountRestricted || me.ActiveTeam != "" || me.ActiveOrg != "" || me.ActiveRole != "" || me.SessionLineage == "" || me.teams() != "own,tx" {
+		if !me.Restricted || !me.AccountRestricted || me.ActiveTeam != "" || me.ActiveOrg != "" || me.ActiveRole != "" || me.SessionLineage == "" || me.ExpiresAt == "" || me.teams() != "own,tx" {
 			f.Fatalf("the profile reads %+v, tree %q", me, me.teams())
 		}
 		refusal := policyResult[restrictedSessionResponse](f.T, f.do(f.a, login.AccessToken, "GET", policyReadY, "", 403))

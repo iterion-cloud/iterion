@@ -596,7 +596,7 @@ func linkProofScenarios(t *testing.T, pods atomicPods, member func(*testing.T) *
 		if pending.MaximumAge != 15*time.Minute {
 			t.Fatalf("the provider is asked for a sign-in no older than %s", pending.MaximumAge)
 		}
-		_, err = w.a.CheckLinkProof(t.Context(), pending, &id)
+		_, err = w.a.CheckLinkProof(t.Context(), pending, id)
 		checkRecord(t, err)
 		checkRecord(t, w.a.FinishLinkProof(t.Context(), pending, w.verified(w.external("sso"), "hwk")))
 		checkRecord(t, w.enrolIn(w.a, id))
@@ -1167,20 +1167,20 @@ func linkProofCallback(t *testing.T, pods atomicPods) {
 		}
 		t.Run("CheckedBeforeTheExchange/"+name, func(t *testing.T) {
 			c := begun(t)
-			started, err := c.a.CheckLinkProof(t.Context(), c.pending, &c.id)
+			started, err := c.a.CheckLinkProof(t.Context(), c.pending, c.id)
 			checkRecord(t, err)
 			if started != (LinkProofStart{c.u.ID, c.f}) {
 				t.Fatalf("the ceremony names %+v", started)
 			}
 			tc.moves(c)
-			_, err = c.a.CheckLinkProof(t.Context(), c.pending, nil)
+			_, err = c.a.CheckLinkProof(t.Context(), c.pending, c.id)
 			refused(c, err, tc.want)
 		})
 	}
 	t.Run("CheckedBeforeTheExchange/AnotherSession", func(t *testing.T) {
 		c := begun(t)
 		other := c.signIn(c.a, challengeFixturePassword)
-		_, err := c.a.CheckLinkProof(t.Context(), c.pending, &other)
+		_, err := c.a.CheckLinkProof(t.Context(), c.pending, other)
 		refused(c, err, mfa.ErrExpiredChallenge)
 	})
 	for name, edit := range map[string]func(*oidc.LinkAnswer){
@@ -1194,7 +1194,7 @@ func linkProofCallback(t *testing.T, pods atomicPods) {
 		t.Run("PendingMoved/"+name, func(t *testing.T) {
 			c := begun(t)
 			edit(&c.pending)
-			if _, err := c.a.CheckLinkProof(t.Context(), c.pending, nil); err == nil {
+			if _, err := c.a.CheckLinkProof(t.Context(), c.pending, c.id); err == nil {
 				t.Fatal("a pending answer that names another ceremony was admitted")
 			}
 			if err := finish(c, "hwk"); err == nil || len(c.receipts(c.id)) != 0 {

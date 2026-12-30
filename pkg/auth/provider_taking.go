@@ -57,7 +57,7 @@ func (s *Service) judgeTaking(ctx context.Context, key mfa.ProviderKey, rec mfa.
 	if !ok {
 		return nil, ErrNotDerivable
 	}
-	ids, err := s.store.LinkedAccounts(ctx, slug)
+	ids, err := s.store.ListLinkedAccounts(ctx, slug)
 	if err != nil {
 		return nil, err
 	}
@@ -174,6 +174,11 @@ func (s *Service) takeSources(tx context.Context, t *providerTaking, v takingVer
 	if err := s.consumeLinkProofs(tx, v.request, t.linkProof(), ""); err != nil {
 		return nil, nil, err
 	}
+	// The act's own discovery can be the first to see that the configuration
+	// moved: the void its fence then committed took these links itself, and
+	// keeps what they protected. The act takes nothing more from them.
+	at, _ := admittedTrustFrom(tx)
+	voided := at.voided()
 	now := s.now()
 	var losses []accountLoss
 	for _, before := range t.accounts {
@@ -189,7 +194,7 @@ func (s *Service) takeSources(tx context.Context, t *providerTaking, v takingVer
 			return nil, nil, err
 		}
 		live := judgeLinked(t.key, u, a)
-		if !slices.Equal(live.through, before.through) || live.bare != before.bare {
+		if !voided && (!slices.Equal(live.through, before.through) || live.bare != before.bare) {
 			return nil, nil, ErrProviderChanged
 		}
 		if len(live.through) > 0 {
@@ -217,16 +222,14 @@ func (s *Service) settleLosses(tx context.Context, losses []accountLoss) error {
 // takeFlag writes, under cause, what becomes of key's record once an act that
 // judged the accounts its flag protects (takeSources) takes the flag away:
 // to answers it from the record the act's fence admitted. A flag that does
-// not stand is left as it is, and the result is then zero.
+// not stand is left as it is, fenced against an act that turns it on, and
+// the result is then zero.
 func (s *Service) takeFlag(tx context.Context, key mfa.ProviderKey, cause mfa.TrustCause, to func(rec mfa.ProviderTrust, now time.Time) mfa.ProviderTrust) (TrustPutResult, error) {
 	at, ok := admittedTrustFrom(tx)
 	if !ok || at.Pre.Exists() && at.Pre.Key != key {
 		return TrustPutResult{}, errTakingUnjudged
 	}
-	if !at.Cur.Stood() {
-		return TrustPutResult{}, nil
-	}
-	if !sourcesTaken(tx, key) {
+	if at.Cur.Stood() && !sourcesTaken(tx, key) {
 		return TrustPutResult{}, errTakingUnjudged
 	}
 	trust, err := s.trustRecords()
@@ -236,6 +239,9 @@ func (s *Service) takeFlag(tx context.Context, key mfa.ProviderKey, cause mfa.Tr
 	now, err := s.sessions.Now(tx)
 	if err != nil {
 		return TrustPutResult{}, err
+	}
+	if !at.Cur.Stood() {
+		return TrustPutResult{}, fenceFlagOn(tx, trust, key, now)
 	}
 	after, err := trust.Put(tx, to(at.Cur, now), at.Cur.Revision, at.Cur.LinkSeq, cause, now)
 	if err != nil {

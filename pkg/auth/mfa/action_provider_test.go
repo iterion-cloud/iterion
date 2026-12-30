@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 func TestActionExcludeProvider(t *testing.T) {
@@ -94,6 +96,30 @@ func TestUntaintedAction(t *testing.T) {
 
 // An act that takes a source of protection from another account owes a held
 // or a multi-factor proof, whatever its actor holds (ADR-191 §3).
+// A flow is spent by an exact match of its stored binding: an action that
+// sets neither term is stored as a binary without them stores it.
+func TestActionTermsStoredWhenSet(t *testing.T) {
+	keys := func(a Action) (untainted, takes bool) {
+		t.Helper()
+		b, err := bson.Marshal(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back Action
+		if err := bson.Unmarshal(b, &back); err != nil || !back.Equal(a) {
+			t.Fatalf("stored as %+v, %v", back, err)
+		}
+		_, uerr := bson.Raw(b).LookupErr("untainted")
+		_, terr := bson.Raw(b).LookupErr("takesothers")
+		return uerr == nil, terr == nil
+	}
+	for _, a := range []Action{{Target: "x"}, {Target: "x", Untainted: true}, {Target: "x", TakesOthers: true}} {
+		if untainted, takes := keys(a); untainted != a.Untainted || takes != a.TakesOthers {
+			t.Fatalf("%+v is stored with untainted %t, takesothers %t", a, untainted, takes)
+		}
+	}
+}
+
 func TestOwedTakesOthers(t *testing.T) {
 	f := gateFixture()
 	takes := func(a *Action) { a.TakesOthers = true }

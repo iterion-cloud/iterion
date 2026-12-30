@@ -49,16 +49,6 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp.AccountRestricted = reach.AccountRestricted
-	// A restricted session sees its own profile and the teams it can leave
-	// for, no active role or selected tenant.
-	if resp.Restricted {
-		resp.Orgs = openTree(orgs, reach)
-		writeJSON(w, resp)
-		return
-	}
-	resp.Orgs = orgs
-	resp.ActiveOrg, resp.ActiveOrgRole = id.OrgID, string(id.OrgRole)
-	resp.ActiveTeam, resp.ActiveRole = id.TeamID, string(id.Role)
 	// A credential that names a session answers that session's bound: the
 	// store read it, not the access token's exp. A read that failed is
 	// answered as the failure it is — a bound nobody could read is not a
@@ -73,6 +63,16 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 			resp.ExpiresAt = bound.Format(time.RFC3339)
 		}
 	}
+	// A restricted session sees its own profile and the teams it can leave
+	// for, no active role or selected tenant.
+	if resp.Restricted {
+		resp.Orgs = openTree(orgs, reach)
+		writeJSON(w, resp)
+		return
+	}
+	resp.Orgs = orgs
+	resp.ActiveOrg, resp.ActiveOrgRole = id.OrgID, string(id.OrgRole)
+	resp.ActiveTeam, resp.ActiveRole = id.TeamID, string(id.Role)
 	writeJSON(w, resp)
 }
 

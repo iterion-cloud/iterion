@@ -248,10 +248,18 @@ func (s *Service) bindAction(ctx context.Context, id Identity, u identity.User, 
 	if a.Category == mfa.SignInConfig && slices.ContainsFunc(a.ExcludeAnchors, anchors.Contains) {
 		return a, nil, ErrNotDerivable
 	}
-	if a.Untainted {
-		if err := s.untaintedGrant(ctx, u, a, anchors); err != nil {
+	if authority == "platform" || a.Untainted {
+		own, err := s.providerGrants(ctx, u, a.ExcludeAnchors)
+		if err != nil {
 			return a, nil, err
 		}
+		if own.changes && !a.Untainted {
+			return a, nil, ErrNotDerivable
+		}
+		anchors = mfa.Union(anchors, own.anchors)
+	}
+	if a.Untainted && len(anchors) > 0 {
+		return a, nil, superAdminRefusal{a.Category, ErrWideningTaintedGrant}
 	}
 	resolved := a.Clone()
 	resolved.Scope = dest
@@ -276,34 +284,45 @@ func (s *Service) bindAction(ctx context.Context, id Identity, u identity.User, 
 	return resolved, anchors, nil
 }
 
-// untaintedGrant refuses a widening to an actor whose grant carries an
-// anchor: the selected grant, or the actor's own in the org of an excluded
-// provider, which the platform's authority does not show (ADR-191 §3).
-func (s *Service) untaintedGrant(ctx context.Context, u identity.User, a mfa.Action, selected mfa.Anchors) error {
-	if len(selected) > 0 {
-		return superAdminRefusal{a.Category, ErrWideningTaintedGrant}
+// providerGrant is what an actor's own grant in an org makes of its act on
+// the org's provider, whichever authority selects the act: the platform's
+// shows no grant.
+type providerGrant struct {
+	// anchors taint the act: it widens nothing and ends no protection
+	// (ADR-191 §2 Rule 3, §3).
+	anchors mfa.Anchors
+	// changes: the grant administers the org and carries the provider's own
+	// anchor, so it never changes that provider (ADR-191 §3).
+	changes bool
+}
+
+// providerGrants reads u's grants in the orgs of the providers excluded names.
+func (s *Service) providerGrants(ctx context.Context, u identity.User, excluded mfa.Anchors) (providerGrant, error) {
+	var out providerGrant
+	if len(excluded) == 0 {
+		return out, nil
 	}
 	writers, err := s.writerEpoch()
 	if err != nil {
-		return err
+		return out, err
 	}
-	for _, anchor := range a.ExcludeAnchors {
+	for _, anchor := range excluded {
 		org, _, deployment, ok := mfa.ProviderKey(anchor).Parse()
 		if !ok || deployment {
-			return ErrNotDerivable
+			return out, ErrNotDerivable
 		}
 		g, err := s.store.GetOrgMembership(ctx, u.ID, org)
 		if errors.Is(err, identity.ErrNotFound) {
 			continue
 		}
 		if err != nil {
-			return err
+			return out, err
 		}
-		if len(writers.grant(g.Provenance).Resolve(string(g.Role), nil)) > 0 {
-			return superAdminRefusal{a.Category, ErrWideningTaintedGrant}
-		}
+		own := writers.grant(g.Provenance).Resolve(string(g.Role), nil)
+		out.anchors = mfa.Union(out.anchors, own)
+		out.changes = out.changes || g.Role.AtLeast(identity.OrgRoleAdmin) && own.Contains(anchor)
 	}
-	return nil
+	return out, nil
 }
 
 // actionRequest rechecks standing and resolves the effective category

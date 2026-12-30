@@ -145,8 +145,8 @@ func (m *protectedMember) returns(loc, path string, want ...string) {
 }
 
 // TestLinkProofRoutes: a refused enrolment names the link's proof it owes,
-// the provider gives it in the same browser or the desktop's loopback, and
-// the enrolment then goes through.
+// the provider gives it in the browser that asked, and the enrolment then
+// goes through.
 func TestLinkProofRoutes(t *testing.T) {
 	protectedRoute(t, "Browser", func(m *protectedMember) {
 		need := m.owed()
@@ -172,6 +172,7 @@ func TestLinkProofRoutes(t *testing.T) {
 		m.signsIn("hwk")
 		before := m.idp.exchanges
 		m.returns(m.back(m.asks("", "", need), m.admin.AccessToken, "code=example"), deeplink.Path("/account"), "link_proof_error", ssoErrStateExpired)
+		m.returns(m.back(m.asks("", "", need), "", "code=example"), "/login", "sso_error", ssoErrAgentBinding)
 		if m.idp.exchanges != before {
 			m.Fatal("the provider's code was exchanged for another session")
 		}
@@ -179,15 +180,39 @@ func TestLinkProofRoutes(t *testing.T) {
 		m.owed()
 		m.audited("", "mfa.link_proof_given", 0)
 	})
+	// A native client's return would let whoever signs in at the provider
+	// prove for the session that asked. The start refuses it, and so does
+	// the callback of a flow that some other start wrote.
 	protectedRoute(t, "Desktop", func(m *protectedMember) {
 		const loopback = "http://127.0.0.1:41234/callback"
 		need := m.owed()
-		query := "?desktop=1&next=" + url.QueryEscape(loopback)
-		m.signsIn("pwd")
-		m.returns(m.back(m.asks(query, "", need), "", "code=example"), loopback, "sso_error", ssoErrProofRejected)
+		body, err := json.Marshal(linkProofRequest{Purpose: need.Purpose, Target: need.Target, LinkID: need.LinkID})
+		if err != nil {
+			m.Fatal(err)
+		}
+		for _, next := range []string{loopback, "https://unrelated.example/"} {
+			m.do(m.a, m.member.AccessToken, "POST", linkProofs+"?desktop=1&next="+url.QueryEscape(next), string(body), 400)
+		}
 		m.signsIn("hwk")
-		m.returns(m.back(m.asks(query, "", need), "", "code=example"), loopback, "link_proof", "done")
-		m.listed("receipt")
+		start := m.asks("", "", need)
+		uri, err := url.Parse(policyResult[linkAuthorization](m.T, start).URL)
+		if err != nil {
+			m.Fatal(err)
+		}
+		pending, err := m.a.oidcStates.Take(m.Context(), uri.Query().Get("state"))
+		if err != nil {
+			m.Fatal(err)
+		}
+		pending.Desktop, pending.DesktopRedirect, pending.AgentBinding = true, loopback, ""
+		if err := m.a.oidcStates.Put(m.Context(), pending); err != nil {
+			m.Fatal(err)
+		}
+		before := m.idp.exchanges
+		m.returns(m.back(start, "", "code=example"), loopback, "sso_error", ssoErrStateExpired)
+		if m.idp.exchanges != before {
+			m.Fatal("the provider was asked for the identity of a refused return")
+		}
+		m.listed("")
 	})
 	protectedRoute(t, "ProviderNotOffered", func(m *protectedMember) {
 		need := m.owed()
