@@ -8,7 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"go.mongodb.org/mongo-driver/v2/bson"
+
 	"github.com/iterion-cloud/iterion/internal/retryprobetest"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -93,12 +96,22 @@ var conformScripts = map[string][]retryOp{
 // sequences of 30 operations, plus the directed scripts, through both
 // implementations.
 func TestRunRetryProbeModel_AnswersWhatTheStoreAnswers(t *testing.T) {
+	// The sequences run serially in a private database. Keep its indexes,
+	// but remove each sequence's run before the next unscoped scan.
+	real := retryTestStore(t)
+	t.Cleanup(func() {
+		ctx, cancel := mongotest.TeardownCtx()
+		defer cancel()
+		if err := real.db.Drop(ctx); err != nil {
+			t.Errorf("drop retry test database: %v", err)
+		}
+	})
 	seen := map[string]int{}
 	for seed := uint64(1); seed <= 30; seed++ {
-		conformSequence(t, seed, nil, seen)
+		conformSequence(t, real, seed, nil, seen)
 	}
 	for name, script := range conformScripts {
-		conformSequence(t, 1000+uint64(len(name)), script, seen)
+		conformSequence(t, real, 1000+uint64(len(name)), script, seen)
 	}
 	for _, w := range conformWantedStates() {
 		if seen[w] == 0 {
@@ -146,10 +159,9 @@ func conformWantedStates() []string {
 // nil script means the ops are drawn at random; a script fixes them, and its
 // arguments are then chosen to LAND (the live CAS instant, a far arming, a
 // scan at limit 0) so the state it is written for is reached every run.
-func conformSequence(t *testing.T, seed uint64, script []retryOp, seen map[string]int) {
+func conformSequence(t *testing.T, real *Store, seed uint64, script []retryOp, seen map[string]int) {
 	t.Helper()
 	runID := fmt.Sprintf("run-conform-%d", seed)
-	real := retryTestStore(t)
 	ctx := retryCtx()
 	seedFailedResumable(t, real, runID)
 	// Sealed credentials, so the paid arming's copy of them into the wait's
@@ -173,14 +185,13 @@ func conformSequence(t *testing.T, seed uint64, script []retryOp, seen map[strin
 		RetryState:        seeded.RetryState,
 	})
 
+	// Copy the seeded state before the model can mutate it. After each
+	// operation the checked Mongo row is already the next step's input.
+	before := model.Row()
 	gen := newConformGen(seed, script)
 	var history []string
 	for step := 0; step < gen.steps; step++ {
-		rowBefore, berr := real.LoadRun(ctx, runID)
-		if berr != nil {
-			t.Fatalf("seed %d step %d: LoadRun: %v", seed, step, berr)
-		}
-		op, args := gen.next(step, rowBefore.RetryState)
+		op, args := gen.next(step, before)
 		gotReal, errReal := applyRetryOp(ctx, real, model, runID, op, args, true)
 		gotModel, errModel := applyRetryOp(ctx, real, model, runID, op, args, false)
 		history = append(history, fmt.Sprintf("%s(at=%s expected=%s wall=%s limit=%d reason=%s)",
@@ -189,7 +200,7 @@ func conformSequence(t *testing.T, seed uint64, script []retryOp, seen map[strin
 		if errReal != nil || errModel != nil {
 			t.Fatalf("seed %d step %d %s: store err=%v model err=%v\nhistory: %s", seed, step, op, errReal, errModel, strings.Join(history, " → "))
 		}
-		noteConformance(seen, op, gotReal, rowBefore.RetryState, args)
+		noteConformance(seen, op, gotReal, before, args)
 		if gotReal != gotModel {
 			t.Fatalf("seed %d step %d: %s returned %q from the store and %q from the model\nhistory: %s",
 				seed, step, op, gotReal, gotModel, strings.Join(history, " → "))
@@ -202,6 +213,17 @@ func conformSequence(t *testing.T, seed uint64, script []retryOp, seen map[strin
 			t.Fatalf("seed %d step %d: the row diverged after %s\n  store: %s\n  model: %s\nhistory: %s",
 				seed, step, op, a, b, strings.Join(history, " → "))
 		}
+		before = realRow.RetryState
+	}
+
+	// Scans cover all runs and some directed scripts reuse a seed. A
+	// tombstone would still occupy the run ID.
+	res, err := real.runs.DeleteOne(ctx, withTenantFilter(ctx, bson.M{"_id": runID}))
+	if err != nil {
+		t.Fatalf("seed %d: remove fixture: %v", seed, err)
+	}
+	if res.DeletedCount != 1 {
+		t.Fatalf("seed %d: removed %d fixture runs, want 1", seed, res.DeletedCount)
 	}
 }
 
