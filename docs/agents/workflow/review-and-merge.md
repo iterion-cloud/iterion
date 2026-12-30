@@ -105,7 +105,8 @@ request is not auto-merged: it lands on the owner's direct go, through
 `scripts/ci/land.sh`, the guarded merge of
 [the CI is the gate](../../merge-policy.md#the-ci-is-the-gate) — the head
 pinned, the required check-runs read back, `main`'s move since the base
-checked for overlap — then `gh pr merge --squash --match-head-commit`.
+checked for overlap — then one squash it signs and pushes, never GitHub's
+merge ([why](../../merge-policy.md#every-commit-of-main-is-signed-by-the-operator)).
 Required (ruleset 29414654, pinned to GitHub Actions): `test`,
 `vendor-check`, `golangci`, `brand`, `fmt-check`, `helm-lint`; `race` and
 `mongo-conformance` are held out by ADR-173 (`test` aggregates its legs).

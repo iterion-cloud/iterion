@@ -1,8 +1,11 @@
 # Merge policy — how a change reaches main
 
-`main` is guarded by ruleset 29414654 ("main"), enforcement `active`: no
-deletion, no force push, changes through a pull request merged by **squash**
-only, and six required checks ([the CI is the gate](#the-ci-is-the-gate)).
+`main` is guarded by two active rulesets: 30896841 refuses its deletion and
+any force push, to everyone; 29414654 ("main") takes changes through a pull
+request landed as one **squash**, with six required checks
+([the CI is the gate](#the-ci-is-the-gate)). That squash is written and signed
+by the operator, not by GitHub
+([one signer](#every-commit-of-main-is-signed-by-the-operator)).
 The former ruleset 18857412, "main protected — merge queue", is disabled; its
 merge queue was removed on 2026-12-01 (#3757), and a pull request merges as
 soon as **its own** required checks are green on its head. The
@@ -57,8 +60,8 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   path (`/bin/bash -p`), with that worktree's top as working directory:
 
   ```sh
-  git -C <worktree> fetch -q origin main && f=$(mktemp --suffix=-land.sh) &&
-    git -C <worktree> show origin/main:scripts/ci/land.sh >"$f" &&
+  git -C <worktree> fetch -q --no-tags origin +refs/heads/main:refs/remotes/origin/main && f=$(mktemp --suffix=-land.sh) &&
+    git -C <worktree> show refs/remotes/origin/main:scripts/ci/land.sh >"$f" &&
     systemd-run --user --unit=land-<pr> --collect --working-directory=<worktree> \
       -p StandardOutput=append:<log> -p StandardError=append:<log> \
       /usr/bin/env -i HOME="$HOME" PATH=<absolute directories outside the worktree> \
@@ -66,6 +69,8 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
         /bin/bash -p "$f" <pr> [<body-file>]
   ```
 
+  `main` goes by its full name: a tag or a branch called `origin/main`, which
+  any writer of the repository can push, comes before it under the short one.
   A copy the pull request carries, or a command its Taskfile defines, would
   be the pull request's own gate; an environment that ran code before the
   script's first line (a `BASH_ENV` file, an imported function, a
@@ -101,26 +106,70 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
     is no merge;
   - no Release or Desktop Release run queued or running.
 
-  Only then does it run `gh pr merge --squash --match-head-commit`, under a
-  lock per user and repository that it must take. A merge gh reports as
-  failed is judged on the pull request's state: merged at the head it
-  judged, it is followed; open or closed, it is no merge, said with gh's
-  reason; merged at another head, or unreadable, it exits 3. It refuses a
+  It then writes the squash: `main`'s tip as only parent, the merge-tree
+  it checked, the pull request's author, the operator as
+  committer, [signed](#every-commit-of-main-is-signed-by-the-operator). It
+  holds what GitHub's merge would have held: an open pull request, no draft,
+  still into `main`, and no rule of `main`'s rulesets it cannot answer for (an
+  approval, a resolved thread, a code scan), which it names and refuses. A
+  branch another open pull request shares is refused too: moving it would
+  carry `main` into that one.
+  Under a lock per user and repository that it must take, it reads the
+  state again, after the signature, and pushes: one
+  `git push --atomic` moves the pull request's branch and `main` to that
+  commit, each leased on the sha it was judged at. A head or a `main` that
+  moved meanwhile refuses both refs, and everything is judged again. Since
+  the branch's tip is then on `main`, GitHub marks the pull request merged,
+  closes the issues it names and deletes the branch. A push that fails is
+  judged on `main`: holding the squash, it is followed; refused by name, it
+  is no merge, said with the forge's reason; lost without an answer, the
+  forge may still take it, and it exits 3 (`merge-unaccounted`) unless `main`
+  shows the squash within a few minutes. It
+  refuses a
   pull request whose title or commit messages hold one of GitHub's skip
   instructions (the bracketed `[skip ci]`, `[ci skip]`, `[no ci]`,
   `[skip actions]` and `[actions skip]`, matched regardless of case, which
   GitHub does not document, or a `skip-checks: true` trailer), judged each
   round before anything is rebased or pushed: the squash message would
-  carry it onto `main`, where GitHub would run no push workflow. It merges
-  with its own subject and body, made of the title and commit messages it
-  judged, so GitHub composes nothing (no `Co-authored-by` trailer, whose
-  name a commit's author picks). It names the red advisory checks at the
+  carry it onto `main`, where GitHub would run no push workflow. The
+  squash's subject and body are the title and the commit messages it
+  judged (no `Co-authored-by` trailer, whose name a commit's author
+  picks). It names the red advisory checks at the
   head (the Windows lane included), which the session repeats when it asks
-  for the go. After the merge it checks the squash's
-  tree against the merge-tree it predicted and follows `main`'s push run to
+  for the go. After the push it reads back that GitHub verifies the squash
+  and marks the pull request merged, cancels the pull request's own runs on
+  the squash (moving its branch starts its workflows again; they ran on the
+  judged head, whose sha stays in the pull request's timeline), and follows `main`'s push run to
   its end — cancelled by a later push, or skipped, the newest push run of
-  `main` that holds the squash; either one wrong exits 3. Its verdict lines are `LAND …`, then `MAINRUN …`.
+  `main` that holds the squash; any of them wrong exits 3. Its verdict lines are `LAND …`, then `MAINRUN …`.
   `internal/ciguard`'s `TestLand*` tests drive it against a stand-in forge.
+
+## Every commit of main is signed by the operator
+
+Decided 2026-12-30 (#4860). `main` is the same history, commit ids included,
+on GitHub and on the PIC GitLab, and every commit must read as verified on
+both. A forge verifies a commit when its signature is good, its key belongs to
+an account of that forge, and the committer's email is verified there and
+named by the key. GitHub's merge button writes the squash as
+`GitHub <noreply@github.com>`, signed with GitHub's own key: verified on
+GitHub, never on another forge. So the squash is written here instead.
+
+- **Who may sign.** [`scripts/ci/main-signers`](../scripts/ci/main-signers)
+  lists the accepted keys, one primary fingerprint a line. `land.sh` reads
+  `main`'s copy, never the pull request's, and signs a probe before it waits
+  for anything: a key that is absent, unlisted, or does not name the
+  committer's email stops it at once, exit 2.
+- **Rotating a key.** Add the new fingerprint in a pull request landed under
+  the old key, register the new key and its email on both forges, then change
+  `user.signingkey`. Keep the old line: it names who signed the older commits.
+- **What GitHub still enforces.** The squash is a new commit, so it carries
+  none of the six checks: the push passes ruleset 29414654 on the admin
+  role's bypass, and `land.sh` is what holds the checks. Ruleset 30896841 has
+  no bypass: no push rewrites or deletes `main`.
+- **Doors not converted yet.** GitHub's own merges — the button, `--auto`,
+  `--admin`, the train's `land`, main-watch's armed revert — and the release
+  commit still leave a commit only GitHub's key signs. #4860 tracks them;
+  until then, land through `land.sh`.
 
 ## How it works
 
@@ -141,10 +190,11 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   requests, and `test`, `vendor-check`, `golangci`, `brand`, `fmt-check` and
   `helm-lint` required (the last two since 2026-12-15, ADR-189 D1), each
   pinned to GitHub Actions (integration 15368), so a status posted by
-  hand through the statuses API does not count. Two bypass actors: the
+  hand through the statuses API does not count. Two actors bypass it: the
   release app `iterion-cloud-release`, for the release commit, and the admin
-  role in `pull_request` mode — an admin still merges a pull request
-  `--admin` (a parked gate, the train), but nothing pushes `main` directly.
+  role, for the squash `land.sh` signs and pushes (since 2026-12-30, #4860;
+  before, in `pull_request` mode only). Nobody bypasses ruleset 30896841,
+  which refuses a force push and a deletion.
 - **The queue machinery is removed** (#3757 step 9): `merge-queue-gate.yml`,
   `merge-queue-churn.yml`, the `merge_group` branches of `tests.yml` and the
   queue tests of `internal/ciguard`. `tests.yml` no longer triggers on
@@ -755,12 +805,13 @@ moved past that tag.
 
 ## Direct pushes (admin bypass)
 
-Repository **admins bypass the ruleset in pull-request mode**
-(`bypass_mode: pull_request`, ruleset 29414654): a pull request can be merged
-with `--admin` before its required checks are green, and nothing is pushed
-straight to `main`, an admin's push included (a hotfix goes through a pull
-request). Use it
-sparingly; a pull request with its checks green is the default path.
+Repository **admins bypass ruleset 29414654** (`bypass_mode: always`), so that
+`land.sh` can push the squash it signed. GitHub would therefore take any other
+fast-forward an admin pushes, without a check or a pull request: a session
+never pushes `main` itself, a hotfix included, and lands through `land.sh`.
+A force push or a deletion is refused to everyone (ruleset 30896841).
+A merge before the required checks are green stays an exception;
+a pull request with its checks green is the default path.
 Non-admins go through a pull request.
 For reviewed chantier work, the [operator direct-landing lane](#the-operator-direct-landing-lane-decided-2026-10-22) generalises this bypass — and owes it what a hotfix does not: the train, the locally reproduced gate and the greppable trailers.
 
@@ -874,8 +925,8 @@ lend it a credential, never to quietly lower what it guards.
 ### The fast lane for an incident fix, and its exact procedure
 
 Without a queue an incident fix waits behind nothing: once its required
-checks are green, `gh pr merge <n> --squash` merges it at once (`--auto`
-arms it to merge the moment they turn green). Under the queue, measured on
+checks are green, `land.sh` lands it at once (started before, it waits for
+them). Under the queue, measured on
 2026-09-06, a fix that closed a production incident class waited **4 h 42**
 behind the pull requests enqueued before it — the reason this lane existed;
 its procedure, a dequeue then `--admin`, is gone with the queue.
@@ -894,13 +945,14 @@ refactor reckless, since nothing rebuilds it on `main` before it lands.
 
 There is **no automatic fast lane, by decision**: a label-driven merge would
 skip the checks this list exists for. An admin merge (`--admin`) stays the
-hatch the [parked gate](#a-parked-gate-decided-2026-11-10) opens, and a
-[direct push](#direct-pushes-admin-bypass) the hotfix one. After any admin
-merge, **verify what actually landed**: no check ran on the merged tree.
+hatch the [parked gate](#a-parked-gate-decided-2026-11-10) opens; a hotfix
+[lands through `land.sh`](#direct-pushes-admin-bypass) like the rest. After an
+admin merge, **verify what actually landed**: no check ran on the merged tree.
 
 ```sh
-git fetch origin main
-git diff --stat <pr-head-sha> origin/main -- $(git diff --name-only "$(git merge-base <pr-head-sha> origin/main)" <pr-head-sha>)
+git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+main=refs/remotes/origin/main   # in full: a tag called origin/main would hide it
+git diff --stat <pr-head-sha> $main -- $(git diff --name-only "$(git merge-base <pr-head-sha> $main)" <pr-head-sha>)
 ```
 
 An empty diff means the merge carries the head you reviewed.
@@ -1299,9 +1351,8 @@ representative concurrent CI runs demonstrate the result.
 
 Operator-led chantiers may land without a pull request's review gate: a **train**
 (the branch rebased onto `origin/main`, the full required-check set reproduced
-locally ON THE INTEGRATED TREE), then an admin merge of its pull request:
-since 2026-12-14 `main`'s ruleset admits no direct push, not even an admin's
-(below). The lane's
+locally ON THE INTEGRATED TREE), then an admin merge of its pull request,
+never a bare push of `main` ([direct pushes](#direct-pushes-admin-bypass)). The lane's
 contract — the exhaustive local gate (`task ci:gate`), the converged adversarial loop, the
 `Adversarial-Rounds:` / `Adversarial-Model:` / `Landing-Train:` trailers, the
 post-hoc CI witness, the red-`main` priority and the duty to warn sessions
