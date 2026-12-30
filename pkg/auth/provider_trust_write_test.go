@@ -333,7 +333,7 @@ func trustPutMoved(t *testing.T, pods atomicPods) {
 		w.oldBinaryRepoints(w.slug, "https://elsewhere.example")
 		before := w.record(w.slug)
 		res := w.commit(w.put(nil))
-		if !res.Voided || res.Rebound || res.After.Voids != before.Voids+1 || !res.After.Stood() || res.After.Epoch != before.Epoch+1 {
+		if !res.Voided || res.Rebound || res.After.Voids != before.Voids+1 || !res.After.Stood() || res.After.Epoch != before.Epoch+1 || !mfa.SameRequiredAMR(res.After.RequiredAMR, before.RequiredAMR) || len(before.RequiredAMR) != 1 {
 			t.Fatalf("restated over a void: %+v", res)
 		}
 		w.audited(mfa.OutcomeVoid)
@@ -578,6 +578,24 @@ func deploymentTrustPut(t *testing.T, pods atomicPods) {
 		w.a.records.acts.runner = &countingRunner{Runner: w.a.records.acts.runner, before: between}
 		if replayed, err := w.submit(ctx, w.a, w.actor, p); err != nil || !replayed || w.writes != 1 {
 			t.Fatalf("replayed %v after %d writes: %v", replayed, w.writes, err)
+		}
+	})
+	// The environment names an issuer no binding is built on: the connector
+	// is left out, and the flag still goes off.
+	t.Run("FlagOffWithoutABinding", func(t *testing.T) {
+		w := newDeploymentPutWorld(t, pods)
+		_, err := w.submit(policyRequest(t, w.a, w.actor), w.a, w.actor, w.put(flagOn))
+		checkRecord(t, err)
+		before := w.record("sso")
+		for _, s := range []*Service{w.a, w.b} {
+			s.SetDeploymentBindings(map[string]idpbind.Binding{})
+		}
+		off, err := w.a.PrepareTrustPut(t.Context(), mfa.DeploymentKey("sso"), TrustBody{IfRevision: before.Revision, RequiredAMR: before.RequiredAMR}, noDiscovery)
+		checkRecord(t, err)
+		_, err = w.submit(policyRequest(t, w.a, w.actor), w.a, w.actor, off)
+		checkRecord(t, err)
+		if rec := w.record("sso"); rec.Enabled || rec.Binding != before.Binding || rec.Voids != before.Voids {
+			t.Fatalf("the flag-off left %+v over %+v", rec, before)
 		}
 	})
 	t.Run("VoidRestatedByALinkedActor", func(t *testing.T) {

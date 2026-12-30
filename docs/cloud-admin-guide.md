@@ -549,7 +549,7 @@ while the accounts stay protected.
 
 | Change | Effect |
 | --- | --- |
-| Turning the flag off, changing the issuer or the client id, deleting the provider | A judged act. It needs a held factor, or a proof of several factors, when members rest on the provider, and a super-admin when one of them rests on nothing else (`required_actor: super_admin`). The super-admin adds `?as_platform=1`: those members are then left with their password. Ask them to enroll an authenticator first. |
+| Turning the flag off, changing the issuer or the client id, deleting the provider | A judged act. It needs a held factor, or a proof of several factors, when members rest on the provider, and a super-admin when one of them rests on nothing else (`required_actor: super_admin`). The super-admin adds `?as_platform=1`: those members are then left with their password. Ask them to enroll an authenticator first. A super-admin whose own role in the organization came through a provider ends nobody's protection there, and one who administers it through this very provider is refused: ask another super-admin. |
 | The provider moves by itself (another JWKS location) or its settings change outside iterion | The trust is void: no sign-in counts until an administrator turns it on again. The accounts stay protected. Audited as `org_sso.trust_voided` or `sso.trust_voided`. |
 | Disabling the provider | Nobody signs in through it, but the trust stands and the accounts it protects stay protected. A member who rests on it alone and holds no factor cannot enroll one until the provider is back or an administrator resets the account. To take the trust away, turn the flag off. |
 

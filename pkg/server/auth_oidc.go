@@ -305,6 +305,10 @@ func (s *Server) beginOIDCFlow(w http.ResponseWriter, r *http.Request, name stri
 	desktopRedirect := ""
 	if linkUserID == "" {
 		if r.URL.Query().Get("desktop") == "1" {
+			if answer != nil && answer.Receipt {
+				httpError(w, http.StatusBadRequest, "a link proof is given in the browser of the session that asks for it")
+				return
+			}
 			desktopRedirect = safeDesktopRedirect(r.URL.Query().Get("next"))
 			if desktopRedirect == "" {
 				httpError(w, http.StatusBadRequest, "desktop flow requires a loopback next= URL")
@@ -531,10 +535,13 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	// A linked identity answering a challenge uses the same return channel
 	// as sign-in. The browser has a binding cookie, native clients a loopback.
+	// A link proof is kept beside the session that asked for it, with no
+	// ticket for a loopback to redeem: only that session's browser brings one
+	// back, or whoever signs in at the provider would prove for the asker.
 	if pending.Answer != nil {
 		browser := !pending.Desktop && pending.AgentBinding != ""
 		native := pending.Desktop && pending.AgentBinding == "" && safeDesktopRedirect(pending.DesktopRedirect) != ""
-		if (!browser && !native) || pending.LinkUserID != "" || pending.Answer.Provider != name || pending.TenantID != tenant || pending.OrgProviderID != provider {
+		if (!browser && !native) || pending.Answer.Receipt && !browser || pending.LinkUserID != "" || pending.Answer.Provider != name || pending.TenantID != tenant || pending.OrgProviderID != provider {
 			redirectCallbackError(w, r, pending, ssoErrStateExpired, provQ)
 			return
 		}
@@ -592,7 +599,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 			proving = &actor
 		}
 		if pending.Answer.Receipt {
-			proven, err = s.authSvc.CheckLinkProof(r.Context(), *pending.Answer, proving)
+			proven, err = s.authSvc.CheckLinkProof(r.Context(), *pending.Answer, *proving)
 		} else {
 			err = s.authSvc.CheckStepUpLink(r.Context(), *pending.Answer, proving)
 		}

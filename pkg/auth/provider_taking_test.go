@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/auth/idpbind"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
@@ -107,6 +108,13 @@ func (w *takingWorld) taints(actor Identity) {
 	row, err := w.b.store.GetOrgMembership(w.Context(), actor.UserID, "org-of-corp")
 	checkRecord(w.T, err)
 	checkRecord(w.T, w.b.store.UpsertOrgMembership(withGrantProofs(w.Context(), mfa.Anchors{mfa.ProviderAnchor("org-of-corp", "oidc-other")}), row))
+}
+
+// joins gives actor role in the org by a grant provider rests on.
+func (w *takingWorld) joins(actor Identity, role identity.OrgRole, provider string) {
+	w.Helper()
+	row := identity.OrgMembership{UserID: actor.UserID, OrgID: "org-of-corp", Role: role, JoinedAt: w.b.now()}
+	checkRecord(w.T, w.b.store.UpsertOrgMembership(withGrantProofs(w.Context(), mfa.Anchors{mfa.ProviderAnchor("org-of-corp", provider)}), row))
 }
 
 // takingAct is an act that takes the provider's flag away.
@@ -286,6 +294,43 @@ func providerTakingActs(t *testing.T, pods atomicPods, names ...string) {
 			}
 			w.keepsMail("after a tainted act")
 		})
+		// The platform's authority shows no grant. A super-admin's own in the
+		// org still taints its act, and one that administers the org by the
+		// provider itself never changes that provider.
+		for _, g := range []struct {
+			name     string
+			role     identity.OrgRole
+			provider string
+		}{{"MemberThroughIt", identity.OrgRoleMember, "oidc-org-corp"}, {"AdminThroughAnother", identity.OrgRoleAdmin, "oidc-other"}, {"AdminThroughIt", identity.OrgRoleAdmin, "oidc-org-corp"}} {
+			t.Run(name+"/W89/SuperAdmin"+g.name, func(t *testing.T) {
+				w := newTakingWorld(t, pods)
+				if w.slug != "oidc-org-corp" {
+					t.Fatalf("the provider's slug is %s", w.slug)
+				}
+				w.joins(w.platform, g.role, g.provider)
+				actor := w.enrolled(w.platform)
+				switch {
+				case name == "FlagOffAndAMR":
+					w.refusesTaking(act, actor, true, ErrWideningTaintedGrant)
+				case g.name == "AdminThroughIt":
+					w.refusesTaking(act, actor, true, ErrNotDerivable)
+				default:
+					w.does(act, actor, true)
+					w.kept(mfa.ProtectionProviderAct)
+					if kept, ended := w.reported("mfa.protection_kept"), w.reported("mfa.protection_ended"); kept != 1 || ended != 0 {
+						t.Fatalf("%d protections reported kept, %d ended", kept, ended)
+					}
+				}
+			})
+		}
+		// A provider nobody signs in through still has its flag (§6).
+		t.Run(name+"/DisabledProvider", func(t *testing.T) {
+			w := newTakingWorld(t, pods)
+			w.oldBinaryRow("corp", func(r *orgsso.OrgSSOProvider) { r.Enabled = false })
+			w.protected(true, "by a disabled provider's flag")
+			w.does(act, w.enrolled(w.platform), true)
+			w.protected(false, "once a super-admin took its only source")
+		})
 		t.Run(name+"/W110/Unarmed", func(t *testing.T) {
 			// Before the step-ups are armed an owner's token acts, on no
 			// proof: the act keeps what it takes.
@@ -402,15 +447,51 @@ func providerTakingActs(t *testing.T, pods atomicPods, names ...string) {
 			t.Fatalf("wrote %+v", res)
 		}
 	})
-	t.Run("NotFlagged", func(t *testing.T) {
-		// Nothing is taken: the record outlives its provider as it stood.
-		w := &takingWorld{trustPutWorld: newTrustPutWorld(t, pods)}
-		w.trustPutWorld.link(w.slug)
+	for _, name := range []string{"Delete", "Repoint"} {
+		t.Run("NotFlagged/"+name, func(t *testing.T) {
+			// Nothing is taken: the record stays as it stood, but for the
+			// sequence an act that turns the flag on compares.
+			w := &takingWorld{trustPutWorld: newTrustPutWorld(t, pods)}
+			w.trustPutWorld.link(w.slug)
+			want := w.record(w.slug)
+			want.LinkSeq++
+			res, err := acts[name].run(w, policyRequest(t, w.a, w.owner), w.a, w.owner, false)
+			checkRecord(t, err)
+			if got := w.record(w.slug); !reflect.DeepEqual(got, want) || !reflect.DeepEqual(res, TrustPutResult{}) {
+				t.Fatalf("the act answered %+v and left %+v, want %+v", res, got, want)
+			}
+			if row, err := w.rows.Get(t.Context(), "corp"); (name == "Delete") != errors.Is(err, orgsso.ErrNotFound) || name == "Repoint" && row.IssuerURL != "https://elsewhere.example" {
+				t.Fatalf("the row is %+v, %v", row, err)
+			}
+		})
+	}
+	// A configuration no binding is built on, which an older binary or the
+	// environment wrote under the flag, never keeps the flag on.
+	t.Run("Unbindable", func(t *testing.T) {
+		w := newTakingWorld(t, pods)
+		w.oldBinaryRow("corp", unbindable)
 		before := w.record(w.slug)
-		res, err := acts["Delete"].run(w, policyRequest(t, w.a, w.owner), w.a, w.owner, false)
+		off, err := w.a.PrepareTrustPut(t.Context(), w.key(w.slug), TrustBody{IfRevision: before.Revision, RequiredAMR: before.RequiredAMR, Family: before.Family}, noDiscovery)
 		checkRecord(t, err)
-		if _, err := w.rows.Get(t.Context(), "corp"); !errors.Is(err, orgsso.ErrNotFound) || !reflect.DeepEqual(w.record(w.slug), before) || !reflect.DeepEqual(res, TrustPutResult{}) {
-			t.Fatalf("the deletion answered %+v and left %+v over %+v, %v", res, w.record(w.slug), before, err)
+		w.does(takingAct{run: turnsOff(func(p *TrustPut) { *p = off }), after: func(w *takingWorld, before mfa.ProviderTrust) {
+			w.Helper()
+			if rec := w.record(w.slug); rec.Enabled || rec.Binding != before.Binding || rec.Epoch != before.Epoch || rec.Voids != before.Voids {
+				w.Fatalf("the flag-off left %+v over %+v", rec, before)
+			}
+		}, cause: mfa.TrustCauseFlagOff}, w.enrolled(w.platform), true)
+		// The configuration that moved had ended what the flag counted for:
+		// like any void, that keeps the protection (§2, Rule 3).
+		w.protected(true, "after a flag that no longer counted went off")
+		w.resetPath(true, "after a flag that no longer counted went off")
+	})
+	t.Run("UnbindableStaysOff", func(t *testing.T) {
+		w := newTakingWorld(t, pods)
+		w.oldBinaryRow("corp", unbindable)
+		rec := w.record(w.slug)
+		on, err := w.a.PrepareTrustPut(t.Context(), w.key(w.slug), TrustBody{Flag: true, IfRevision: rec.Revision, RequiredAMR: rec.RequiredAMR, Family: rec.Family}, noDiscovery)
+		checkRecord(t, err)
+		if _, err := w.takes(policyRequest(t, w.a, w.owner), w.a, w.enrolled(w.owner), w.change(on), false, func(tx context.Context) (TrustPutResult, error) { return w.a.PutProviderTrust(tx, on) }); !errors.Is(err, ErrFlagNeedsDiscovery) {
+			t.Fatalf("restating the flag answered %v", err)
 		}
 	})
 	t.Run("ErasedLinked", func(t *testing.T) {
@@ -546,7 +627,7 @@ func linkedAccountsStore(t *testing.T, pods atomicPods) {
 		checkRecord(t, store.UpsertOIDCLink(t.Context(), l))
 	}
 	for provider, want := range map[string][]string{"corp": {"ada", "zoe"}, "corporate": {"eve"}, "cor": nil} {
-		if got, err := store.LinkedAccounts(t.Context(), provider); err != nil || !slices.Equal(got, want) {
+		if got, err := store.ListLinkedAccounts(t.Context(), provider); err != nil || !slices.Equal(got, want) {
 			t.Fatalf("accounts linked to %s: %v, %v", provider, got, err)
 		}
 	}
@@ -573,6 +654,33 @@ func TestMongoFirstLinkDuringTheTaking(t *testing.T) {
 		t.Fatalf("answered %v after %d writes", err, attempts)
 	}
 	w.protected(true, "after a refused act")
+}
+
+// TestMongoRowWriteDuringTheFlagOn: the provider's row is re-pointed or
+// deleted once the act that turns its flag on read it. The act writes the
+// record alone and the other the row: both write the record's link sequence,
+// so the flag never stands on a configuration already gone.
+func TestMongoRowWriteDuringTheFlagOn(t *testing.T) {
+	for _, name := range []string{"Repoint", "Delete"} {
+		t.Run(name, func(t *testing.T) {
+			w := &takingWorld{trustPutWorld: newTrustPutWorld(t, mongoActPods)}
+			w.trustPutWorld.link(w.slug)
+			other := w.administrator()
+			p := w.put(flagOn)
+			meanwhile := sync.OnceFunc(func() {
+				_, err := orgTakingActs()[name].run(w, policyRequest(t, w.b, other), w.b, other, true)
+				checkRecord(t, err)
+			})
+			_, err := w.a.GrantMutation(policyRequest(t, w.a, w.owner), w.owner, w.change(p), func(tx context.Context) error {
+				meanwhile()
+				_, err := w.a.PutProviderTrust(tx, p)
+				return err
+			})
+			if err == nil || w.record(w.slug).Stood() {
+				t.Fatalf("answered %v, the record is %+v", err, w.record(w.slug))
+			}
+		})
+	}
 }
 
 // betweenAdmissionAndWrite runs move once pod a admitted its next act, before
@@ -924,6 +1032,42 @@ func providerTakingVoid(t *testing.T, pods atomicPods, names []string) {
 			w.keepsMail("over a void")
 		})
 	}
+	t.Run("NoDiscovery", func(t *testing.T) {
+		// The provider moved and no longer answers: whoever turns its flag
+		// off repeats the settings the page shows, and changes none.
+		w := newTakingWorld(t, pods)
+		actor := w.enrolled(w.platform)
+		w.oldBinaryEdits(w.slug, func(r *orgsso.OrgSSOProvider) { r.ClientID = "rotated" })
+		before := w.record(w.slug)
+		off, err := w.a.PrepareTrustPut(t.Context(), w.key(w.slug), TrustBody{IfRevision: before.Revision, RequiredAMR: before.RequiredAMR, Family: before.Family}, noDiscovery)
+		checkRecord(t, err)
+		res, err := turnsOff(func(p *TrustPut) { *p = off })(w, policyRequest(t, w.a, actor), w.a, actor, true)
+		checkRecord(t, err)
+		log := w.changes(w.slug, before.ChangeSeq)
+		if rec := w.record(w.slug); !res.Voided || rec.Stood() || rec.Voids != before.Voids+1 || rec.RequiredAMR != nil || len(log) != 1 || log[0].Cause != mfa.TrustCauseVoid {
+			t.Fatalf("answered %+v, left %+v, logged %+v", res, rec, log)
+		}
+		w.folds(w.b)
+		w.kept(mfa.ProtectionVoid, linkID(w.link.ext))
+	})
+	t.Run("JWKSOnlyTheActObserved", func(t *testing.T) {
+		// The provider moved its keys and nobody signed in since: the act
+		// that turns the flag off is the first to see it.
+		w := newTakingWorld(t, pods)
+		actor, before := w.enrolled(w.platform), w.record(w.slug)
+		off := turnsOff(func(p *TrustPut) {
+			p.Body.Flag = false
+			p.Live.Binding.JWKS = idpbind.Canonical("https://corp.example/moved")
+		})
+		_, err := off(w, policyRequest(t, w.a, actor), w.a, actor, true)
+		checkRecord(t, err)
+		if rec := w.record(w.slug); rec.Stood() || rec.Voids != before.Voids+1 || rec.Binding.JWKS != "https://corp.example/moved" {
+			t.Fatalf("left %+v over %+v", rec, before)
+		}
+		w.folds(w.b)
+		w.kept(mfa.ProtectionVoid, linkID(w.link.ext))
+		w.keepsMail("over a void its act committed")
+	})
 	t.Run("W87/OrgPurged", func(t *testing.T) {
 		// The purge of a deleted org removes its provider's row and writes no
 		// trust record: the member's link stays, and stays protected.
@@ -1065,3 +1209,7 @@ func TestRepointsProvider(t *testing.T) {
 }
 
 func unbindable(r *orgsso.OrgSSOProvider) { r.IssuerURL = "https://éxample.com" }
+
+func noDiscovery(context.Context) (oidc.Observation, error) {
+	return oidc.Observation{}, errors.New("no discovery")
+}

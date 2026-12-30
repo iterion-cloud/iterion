@@ -183,9 +183,9 @@ type Store interface {
 	UpsertOIDCLink(ctx context.Context, link OIDCLink) error
 	GetOIDCLink(ctx context.Context, provider, providerUserID string) (OIDCLink, error)
 	ListOIDCLinksByUser(ctx context.Context, userID string) ([]OIDCLink, error)
-	// LinkedAccounts answers the accounts that hold a link of provider, by
+	// ListLinkedAccounts answers the accounts that hold a link of provider, by
 	// sorted ID, each once.
-	LinkedAccounts(ctx context.Context, provider string) ([]string, error)
+	ListLinkedAccounts(ctx context.Context, provider string) ([]string, error)
 	DeleteOIDCLink(ctx context.Context, provider, providerUserID string) error
 	// DeleteSessionOIDCLinks deletes the links of userID a signed-in session
 	// wrote (OIDCLink.SessionLineage): every one when lineageID is empty,

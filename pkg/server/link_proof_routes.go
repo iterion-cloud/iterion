@@ -86,12 +86,7 @@ func (s *Server) finishLinkProof(w http.ResponseWriter, r *http.Request, pending
 		return
 	}
 	s.auditPlatform(r, "", "mfa.link_proof_given", "user", started.UserID, map[string]any{"provider": pending.Provider, "purpose": string(started.For.Purpose)})
-	done := url.Values{"link_proof": {"done"}}
-	if pending.Desktop {
-		http.Redirect(w, r, withQuery(pending.DesktopRedirect, done), http.StatusFound)
-		return
-	}
-	http.Redirect(w, r, withQuery(linkProofTarget(pending), done), http.StatusFound)
+	http.Redirect(w, r, withQuery(linkProofTarget(pending), url.Values{"link_proof": {"done"}}), http.StatusFound)
 }
 
 // linkProofTarget is the page a browser's link proof returns to: the one

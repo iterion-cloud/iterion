@@ -26,12 +26,14 @@ type Action struct {
 	ExcludeProviders []string
 	ExcludeAnchors   Anchors
 	// Untainted counts no proof that sits on an anchor: an act that widens
-	// what a provider's ID tokens assert (ADR-191 §3).
-	Untainted bool
+	// what a provider's ID tokens assert (ADR-191 §3). Like TakesOthers, it
+	// is stored only when set: a flow is spent by an exact match of its
+	// stored binding, which a binary without the field wrote or matches.
+	Untainted bool `bson:"untainted,omitempty"`
 	// TakesOthers marks an act that takes a source of protection from
 	// another account than the actor's: a primary credential's proof alone
 	// never makes it, whatever the actor holds (ADR-191 §3).
-	TakesOthers bool
+	TakesOthers bool `bson:"takesothers,omitempty"`
 }
 
 // Grant names the minimum permission the operation requires. The selected

@@ -148,6 +148,8 @@ func providerReopenAuthority(t *testing.T, pods atomicPods) {
 		wider := w.reopen("sso")
 		wider.Classes = []mfa.Class{mfa.ClassClassical256, mfa.ClassLegacy}
 		w.refuses(through, ErrStepUp, wider)
+		// Another provider reopened in the same write changes nothing to it.
+		w.refuses(through, ErrStepUp, w.reopen(w.corp), wider)
 		_, err = w.put(through, w.reopen("sso"))
 		checkRecord(t, err)
 		_, err = w.put(through)
