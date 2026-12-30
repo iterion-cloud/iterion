@@ -104,6 +104,11 @@ var errNotTaken = errors.New("it takes no such request")
 // more: one size alone would pass on the target's allowance, which is fixed,
 // while a client can send any size.
 func (c certifier) grows(ctx context.Context, g growth) error {
+	if _, b, err := c.bound(g.body(1)); err != nil {
+		return err
+	} else if b.Input == c.t.Window {
+		return nil // every call holds the whole window, which the provider keeps
+	}
 	n := g.most
 	for ; ; n /= 2 {
 		if n < 10 {

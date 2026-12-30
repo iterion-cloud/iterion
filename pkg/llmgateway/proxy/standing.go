@@ -76,22 +76,26 @@ func (g *Gateway) models(w http.ResponseWriter, r *http.Request) {
 		g.refuse(w, prob)
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), g.listWithin)
+	defer cancel()
 	holders := key.Holders()
 	settings, _, err := g.opt.Ledger.Standings(r.Context(), holders...)
 	if err != nil {
 		g.refuse(w, g.unavailable("read the budgets of a key", err))
 		return
 	}
-	all, err := g.opt.Catalog.Models(r.Context())
+	// A read goes to its end whatever becomes of its caller: a client that comes
+	// and goes must not cost the database its connections.
+	var all []catalog.Model
+	if err = ctx.Err(); err == nil {
+		all, err = g.opt.Catalog.Models(ctx)
+	}
 	if err != nil {
 		g.refuse(w, g.unavailable("list the models", err))
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), g.listWithin)
-	defer cancel()
 	list := []modelEntry{}
 	for _, m := range all {
-		// A read goes to its end whatever becomes of its caller.
 		if ctx.Err() != nil {
 			g.refuse(w, g.unavailable("list the models", ctx.Err()))
 			return

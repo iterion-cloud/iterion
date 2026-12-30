@@ -792,13 +792,21 @@ func TestAnAmountLearnedTooLateIsKept(t *testing.T) {
 	if a := all[id]; a.Reported == nil || *a.Reported != want || !a.Estimated {
 		t.Errorf("record %+v, want %d reported beside an estimate", a, want)
 	}
+	if log := r.log.String(); strings.Contains(log, "could not settle") || !strings.Contains(log, id+": a sweep closed it first") {
+		t.Errorf("an amount that is kept is told as lost, or not told:\n%s", log)
+	}
 }
 
 // slowProviders is a catalog that takes its time to read a provider.
 type slowProviders struct {
 	*catalog.Memory
-	reads atomic.Int64
-	each  func()
+	reads, lists atomic.Int64
+	each         func()
+}
+
+func (c *slowProviders) Models(ctx context.Context) ([]catalog.Model, error) {
+	c.lists.Add(1)
+	return c.Memory.Models(ctx)
 }
 
 func (c *slowProviders) Provider(ctx context.Context, id string) (catalog.Provider, error) {
@@ -827,6 +835,13 @@ func TestTheListOfModelsEndsWithItsClientAndItsTime(t *testing.T) {
 		r.idle()
 		if n := c.reads.Load(); n > 10 {
 			t.Errorf("%d providers were read for nobody", n)
+		}
+	})
+	t.Run("the client left before the first read", func(t *testing.T) {
+		r, c := list(t, 0, func() {})
+		r.wants(r.do(r.request("GET", "/v1/models", "")), 503, "gateway_unavailable")
+		if n := c.lists.Load(); n != 0 {
+			t.Errorf("the models were read %d times after the time to list them", n)
 		}
 	})
 	t.Run("the database is slow", func(t *testing.T) {

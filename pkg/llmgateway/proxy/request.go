@@ -921,18 +921,18 @@ func (s *scanner) name(i int) []byte {
 	return []byte(unquote(raw))
 }
 
-// repeated is where a name comes again among those of one object, or -1.
+// repeated is where a name comes again among those of one object, or -1. Two
+// names of the same hash are all but surely the same, so it reads few again.
 func (s *scanner) repeated(names []seenName) int {
-	compare := func(a, b seenName) int {
-		if a.hash != b.hash {
-			return cmp.Compare(a.hash, b.hash)
-		}
-		return bytes.Compare(s.name(a.at), s.name(b.at))
-	}
-	slices.SortStableFunc(names, compare)
-	for i := 1; i < len(names); i++ {
-		if compare(names[i-1], names[i]) == 0 {
-			return names[i].at
+	slices.SortStableFunc(names, func(a, b seenName) int { return cmp.Compare(a.hash, b.hash) })
+	for i, a := range names {
+		for _, b := range names[i+1:] {
+			if a.hash != b.hash {
+				break
+			}
+			if bytes.Equal(s.name(a.at), s.name(b.at)) {
+				return b.at
+			}
 		}
 	}
 	return -1

@@ -42,7 +42,7 @@ func NewMetrics() *Metrics {
 		held:      counter("held_euros_total", "Euros held before calls left."),
 		settled:   counter("settled_euros_total", "Euros counted once calls ended."),
 		estimated: counter("estimated_total", "Calls counted at what was held, because nobody reported their usage."),
-		unsettled: counter("unsettled_total", "Settlements or suspensions this replica gave up; a sweep counts what was held."),
+		unsettled: counter("unsettled_total", "Settlements this replica gave up; a sweep counts what was held."),
 		overruns:  counter("overruns_total", "Calls that cost more than was held for them. Their target is out of service."),
 		admission: histogram("admission_seconds", "Time to hold a call on its budgets.", prometheus.ExponentialBuckets(0.005, 2, 12)),
 		firstByte: histogram("provider_first_byte_seconds", "Time until the provider's status line.", prometheus.ExponentialBuckets(0.05, 2, 14)),

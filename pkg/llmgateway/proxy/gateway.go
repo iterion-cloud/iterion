@@ -623,6 +623,10 @@ func (g *Gateway) persist(a ledger.Attempt, doing string, do func(context.Contex
 		if over, err = do(context.Background()); err == nil {
 			return
 		}
+		if errors.Is(err, ledger.ErrClosed) {
+			g.opt.Log.Warn("gateway: call %s: a sweep closed it first, at what was held; its cost is kept beside", a.ID)
+			return
+		}
 		if over {
 			break
 		}

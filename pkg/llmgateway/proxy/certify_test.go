@@ -171,6 +171,11 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 			return 100 + promptBytes(body)/4 + 60*strings.Count(body, `"role"`)
 		}, says: "messages"},
 		{name: "a generous allowance", target: generous},
+		// Every call holds the whole window: nothing it writes can cost more.
+		{name: "an allowance of the whole window", target: func(t *catalog.Target) { t.Allowance = catalog.Allowance{Base: testWindow} }, counts: func(body string) int {
+			return 100 + promptBytes(body)/4 + 5*strings.Count(body, "<")
+		}},
+		{name: "an allowance of the whole window, that does not hold", target: func(t *catalog.Target) { t.Allowance = catalog.Allowance{Base: testWindow} }, server: func(o *fakeprovider.Options) { o.Window = 0 }, says: "its window is not the one declared"},
 		{name: "a window no request can fill", target: func(t *catalog.Target) { t.Window = catalog.MaxCount }, says: "cannot be proved"},
 		{name: "a window that bills what it refuses", server: func(o *fakeprovider.Options) { o.Window = 0 }, over: fakeprovider.Reply{Status: 400,
 			Raw: `{"error":{"code":"context_length_exceeded","message":"too long"},"usage":{"prompt_tokens":30000}}`}, says: "refused it with 400 and may bill it"},

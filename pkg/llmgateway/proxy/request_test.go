@@ -389,6 +389,23 @@ func TestReadingTakesLittleMemory(t *testing.T) {
 	}
 }
 
+// A name that comes again and again is decoded once each time, not once for each
+// comparison.
+func TestALongNameRepeatedIsRefusedCheaply(t *testing.T) {
+	name := `"` + strings.Repeat(`\u0061`, 300) + `":0`
+	body := chat(`,"tools":[{"type":"function","function":{"name":"f","parameters":{` + strings.Repeat(name+",", 4000) + name + `}}}]`)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, p := ParseRequest([]byte(body))
+	runtime.ReadMemStats(&after)
+	if p == nil || !strings.Contains(p.Message, "twice") {
+		t.Fatalf("problem %v", p)
+	}
+	if taken := after.TotalAlloc - before.TotalAlloc; taken > 4*uint64(len(body)) {
+		t.Errorf("%d bytes taken for a body of %d", taken, len(body))
+	}
+}
+
 // costOf is the cost of a usage by the rule of the catalog: exact, then rounded up.
 func costOf(r catalog.Rates, in, cached, out int) ledger.Micros {
 	total := int64(r.Input)*int64(in-cached) + int64(r.Cached)*int64(cached) + int64(r.Output)*int64(out)
