@@ -226,6 +226,17 @@ func TestLoginForOrg_NoAutoLinkAdminOfAnotherOrg(t *testing.T) {
 		"another admin over their team": {func(s *w) error {
 			return errors.Join(org(s, s.user, s.org, identity.OrgRoleMember), org(s, "guest", s.org, identity.OrgRoleAdmin))
 		}, true},
+		"the gateway of another": {func(s *w) error {
+			return errors.Join(org(s, s.user, "o-other", identity.OrgRoleMember), s.store.SetOrgGatewayAdmin(context.Background(), s.user, "o-other", true))
+		}, true},
+		"the gateway of its own": {func(s *w) error {
+			return errors.Join(org(s, s.user, "o-acme", identity.OrgRoleMember), s.store.SetOrgGatewayAdmin(context.Background(), s.user, "o-acme", true))
+		}, false},
+		"the platform's gateway": {func(s *w) error {
+			on := true
+			_, err := s.store.PatchUser(context.Background(), s.user, identity.UserPatch{GatewayAdmin: &on})
+			return err
+		}, true},
 		"alone in the space of somebody else":          {func(s *w) error { return org(s, s.user, "o-somebody", identity.OrgRoleAdmin) }, true},
 		"admin of the team of somebody else":           {func(s *w) error { return team(s, s.user, "t-somebody", identity.RoleAdmin) }, true},
 		"alone in a team of their own that has no org": {func(s *w) error { return legacy(s) }, false},

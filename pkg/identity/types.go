@@ -209,7 +209,8 @@ type User struct {
 	Provenance *AccountProvenance `bson:"provenance,omitempty" json:"-"`
 	// CredentialVersion moves only for credential acts. StandingStamp invalidates pending session flows on a raise.
 	CredentialVersion int64 `bson:"credential_version,omitempty" json:"-"`
-	// AuthorityVersion moves on status and platform role writes, even
+	// AuthorityVersion moves on status and platform role writes, the LLM
+	// gateway's role among them, even
 	// when the same value is written. PAT flows survive other raises.
 	AuthorityVersion     int64            `bson:"authority_version,omitempty" json:"-"`
 	StandingStamp        int64            `bson:"standing_stamp,omitempty" json:"-"`
@@ -224,11 +225,14 @@ type User struct {
 	PasswordHash         string           `bson:"password_hash,omitempty" json:"-"`
 	Status               UserStatus       `bson:"status" json:"status"`
 	IsSuperAdmin         bool             `bson:"is_super_admin,omitempty" json:"is_super_admin,omitempty"`
-	CreatedAt            time.Time        `bson:"created_at" json:"created_at"`
-	UpdatedAt            time.Time        `bson:"updated_at" json:"updated_at"`
-	LastLoginAt          *time.Time       `bson:"last_login_at,omitempty" json:"last_login_at,omitempty"`
-	FailedLogins         int              `bson:"failed_logins,omitempty" json:"-"`
-	LockedUntil          *time.Time       `bson:"locked_until,omitempty" json:"-"`
+	// GatewayAdmin administers the LLM gateway for the whole platform, and
+	// nothing else (ADR-196). OrgMembership has the one for an organization.
+	GatewayAdmin bool       `bson:"gateway_admin,omitempty" json:"gateway_admin,omitempty"`
+	CreatedAt    time.Time  `bson:"created_at" json:"created_at"`
+	UpdatedAt    time.Time  `bson:"updated_at" json:"updated_at"`
+	LastLoginAt  *time.Time `bson:"last_login_at,omitempty" json:"last_login_at,omitempty"`
+	FailedLogins int        `bson:"failed_logins,omitempty" json:"-"`
+	LockedUntil  *time.Time `bson:"locked_until,omitempty" json:"-"`
 	// GrantRevocationPending marks an account a credential grant was
 	// written to (the bootstrap reconcile's) whose revocation after the
 	// write has not completed: the id of the grant that set it, written by
@@ -253,6 +257,10 @@ type User struct {
 	// current address is held by the email index alone.
 	EmailHistory []string `bson:"email_history,omitempty" json:"-"`
 }
+
+// HasPlatformRole reports whether the account administers the platform, or its LLM
+// gateway: what is done to it asks for what is asked for a super-admin's.
+func (u User) HasPlatformRole() bool { return u.IsSuperAdmin || u.GatewayAdmin }
 
 // TeamStatus controls whether a team (org) can run work. An empty
 // value reads as active (back-compat for rows created before the field
@@ -633,6 +641,11 @@ type OrgMembership struct {
 	Role       OrgRole          `bson:"role" json:"role"`
 	Source     string           `bson:"source,omitempty" json:"source,omitempty"`
 	JoinedAt   time.Time        `bson:"joined_at" json:"joined_at"`
+	// GatewayAdmin administers the LLM gateway for this organization, and
+	// nothing else (ADR-196). It ends with the membership. Only
+	// Store.SetOrgGatewayAdmin writes it: the store keeps the one it has through
+	// every other write, whatever the writer passes.
+	GatewayAdmin bool `bson:"gateway_admin,omitempty" json:"gateway_admin,omitempty"`
 }
 
 // Membership glues a user to a team with a role.
@@ -868,6 +881,7 @@ type UserPatch struct {
 	PasswordHash  *string
 	Status        *UserStatus
 	IsSuperAdmin  *bool
+	GatewayAdmin  *bool
 	DefaultTeamID *string
 	DefaultOrgID  *string
 	// GitHubOrgs, when non-nil, replaces the whole list; pointing at an
@@ -928,11 +942,14 @@ type UserLockout struct {
 	LockedUntil  *time.Time
 }
 
+// authority reports whether the patch writes a platform role.
+func (p UserPatch) authority() bool { return p.IsSuperAdmin != nil || p.GatewayAdmin != nil }
+
 // Empty reports whether the patch names no field to write. A precondition is
 // not a field: an empty patch carrying one is still answered by the stores,
 // which must never report success on a status the caller refused.
 func (p UserPatch) Empty() bool {
-	return p.Provenance == nil && p.Name == nil && p.PasswordHash == nil && p.Status == nil && p.IsSuperAdmin == nil &&
+	return p.Provenance == nil && p.Name == nil && p.PasswordHash == nil && p.Status == nil && !p.authority() &&
 		p.DefaultTeamID == nil && p.DefaultOrgID == nil && p.GitHubOrgs == nil &&
 		p.LastLoginAt == nil && p.Lockout == nil && p.Email == nil && p.GrantRevocationPending == nil
 }

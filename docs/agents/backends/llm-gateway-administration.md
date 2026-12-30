@@ -9,9 +9,13 @@ decision 2; the service and its ledger are in [llm-gateway.md](llm-gateway.md).
 | Where | What it holds |
 |---|---|
 | `pkg/llmgateway/admin/admin.go` | Opening an access, the life of a key |
+| `budgets.go` | What an administrator decides on a budget, and forgetting the gateway |
+| `view.go` | What the routes answer and take, for the server and `iterion remote gateway` |
 | `settle.go` | `Ending`, `Settle`, the reconciliation, the purge of an organization |
 | `link.go` | The server's connection, and the mark that there is a gateway |
 | `pkg/auth/gateway.go` | The writes of iterion that end an access, each between `Ending` and `Settle` |
+| `pkg/auth/gateway_right.go` | `GatewayRight`, the one judge, and who gives the role |
+| `pkg/server/llm_gateway_routes.go` | The routes |
 | `pkg/server/llm_gateway.go` | The reconciliation, every five minutes on one replica |
 | `scripts/llm-gateway-roles.js` | The rights of the two MongoDB users |
 
@@ -65,6 +69,36 @@ decision 2; the service and its ledger are in [llm-gateway.md](llm-gateway.md).
   `StopKey` pass whatever the revision, and raise it: an edit in flight finds a
   conflict instead of erasing them.
 
+## What must stay true of a route
+
+- **`gatewayRight` judges, and `gatewayWrite` writes.** A handler finds its budget
+  through a `gatewayFinder`, which asks the first and reads the organization of a
+  team or a key from its own record, never from the request. `gatewayWrite` asks the
+  right again right before the write, with the second factor the gesture owes, and
+  audits it.
+  `TestTheGatewayIsAdministeredByWhoDecidesAtEachLevel` tries every route with
+  every role, from a session and with a bound token, and fails on a route it does
+  not know.
+- **`mfa.ManageGateway` is what `Manage` takes, or the gateway's role.** Exercised
+  over the whole platform (`gatewayAuthority`), the action is the platform's:
+  scope, category and second factor.
+- **The role over an organization is a field of `OrgMembership` that only
+  `SetOrgGatewayAdmin` writes.** An upsert keeps the one the row has, whatever its
+  writer passes: a change of role neither gives nor takes it.
+- **Whoever has the role is a privileged account.** `canAutoLink` never lets the
+  identity provider of another organization sign in as them.
+- **Views and audit rows are written field by field** (`view.go`). A record holds
+  the digests of a key.
+- **`Decide` is for whom iterion has.** It reads the holder, then iterion, then
+  writes at the revision the administrator saw: the same three steps as any lift,
+  since settings lift `unset`. A pause asks nothing of a holder that exists.
+- **What opens the whole gateway writes the mark after it**, `Retire` looks again
+  once it removed the mark: `TestARemovalNeverForgetsAnOpenGateway` plays them
+  within each other. That write outlives the request (`remember`), and a process
+  that died before it makes it when it connects again.
+- **A write whose end nobody knows is audited too** (`unclear`): the gateway's
+  database is not the one of the audit.
+
 ## What must stay true of a key
 
 - **A creation that is repeated gives no secret.** The first was shown once and is
@@ -82,5 +116,6 @@ decision 2; the service and its ledger are in [llm-gateway.md](llm-gateway.md).
 |---|---|
 | The administration, in memory | `go test ./pkg/llmgateway/admin/` |
 | A departure in a transaction of iterion, on two databases | the same, with `ITERION_TEST_MONGO_URI`; CI's `mongo-conformance` job runs it |
+| Who decides where, the views, the audit | `go test -run 'Gateway' ./pkg/server/` |
 | Every end is told, alone, in a transaction and in one that fails | `go test -run Gateway ./pkg/auth/` |
 | Each MongoDB user has the rights it needs, and no other | `task test:mongo:roles:llm-gateway`; needs docker, no CI job runs it. A new collection or operation goes in `scripts/llm-gateway-roles.js` |

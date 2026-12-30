@@ -70,11 +70,15 @@ func (r refs) lines() []string {
 func fieldGroup(owner string, field string) string {
 	switch owner {
 	case auth + ".Identity", identity + ".User", identity + ".UserPatch":
-		if field == "IsSuperAdmin" {
+		if field == "IsSuperAdmin" || field == "GatewayAdmin" {
 			return "authority"
 		}
 		if field == "PasswordHash" {
 			return "password"
+		}
+	case identity + ".OrgMembership":
+		if field == "GatewayAdmin" {
+			return "authority"
 		}
 	case identity + ".CredentialWrite":
 		return "transition"
@@ -92,14 +96,16 @@ func group(fn *types.Func) string {
 		switch name {
 		case "IssueSession", "writeSuccessor", "CreateSession", "signLogin", "IssueAccess", "IssueAccessUntil", "OpenSessionForTest":
 			return "sign"
-		case "UpsertMembership", "UpsertOrgMembership", "DeleteMembership", "DeleteOrgMembership", "DeleteTeam", "DeleteOrg", "DeleteOrgCascade", "PatchOrg", "CreateOrg", "CreateTeam", "PatchTeam", "CreateInvitation", "UpdateInvitation", "DeleteInvitation", "DeleteInvitationsByEmail", "DeleteInvitationsByInviter", "DeletePendingSessionInvitations", "EraseUser", "MarkUserErased", "WriteCredential", "PatchUser", "UpdateUser", "CreateUser", "UpsertOIDCLink", "DeleteOIDCLink", "DeleteSessionOIDCLinks", "RestoreOIDCLink", "AnnotateOIDCLink", "AnnotateInvitation", "AnnotateMembership", "AnnotateOrgMembership":
+		case "UpsertMembership", "UpsertOrgMembership", "SetOrgGatewayAdmin", "DeleteMembership", "DeleteOrgMembership", "DeleteTeam", "DeleteOrg", "DeleteOrgCascade", "PatchOrg", "CreateOrg", "CreateTeam", "PatchTeam", "CreateInvitation", "UpdateInvitation", "DeleteInvitation", "DeleteInvitationsByEmail", "DeleteInvitationsByInviter", "DeletePendingSessionInvitations", "EraseUser", "MarkUserErased", "WriteCredential", "PatchUser", "UpdateUser", "CreateUser", "UpsertOIDCLink", "DeleteOIDCLink", "DeleteSessionOIDCLinks", "RestoreOIDCLink", "AnnotateOIDCLink", "AnnotateInvitation", "AnnotateMembership", "AnnotateOrgMembership":
 			return "write"
+		case "HasPlatformRole":
+			return "authority"
 		case "HasRole", "HasOrgRole", "GetMembership", "GetOrgMembership", "IdentifyOrgMembership", "ListOrgMembershipsByOrg", "ListOrgMembershipsByUser", "ListMembershipsByUser", "ListMembershipsByTeam":
 			return "scope"
-		case "PlanAction", "CheckStarter", "CheckStarterTarget", "WriteStarter", "writeStarter", "StarterReplay", "selectAuthority", "bindAction", "actionRequest", "readStarter", "checkStarter", "evaluateAction", "authorizeAction", "platformAction", "grantAuthority", "authorizePolicyWrite", "StandingSession", "StandingOfOpenSocket", "StepUpArmed", "IssueStepUp", "VerifyStepUp", "commitStep", "replaceProvingSession", "stepSnapshot", "BeginStepUpLink", "CheckStepUpLink", "FinishStepUpLink", "deferStepUpLink", "redeemStepUpLink", "DispatchEffect", "ReserveOAuthRefresh", "CompleteOAuthRefresh", "OAuthRefreshReplay":
+		case "GatewayRight", "PlanAction", "CheckStarter", "CheckStarterTarget", "WriteStarter", "writeStarter", "StarterReplay", "selectAuthority", "bindAction", "actionRequest", "readStarter", "checkStarter", "evaluateAction", "authorizeAction", "platformAction", "grantAuthority", "authorizePolicyWrite", "StandingSession", "StandingOfOpenSocket", "StepUpArmed", "IssueStepUp", "VerifyStepUp", "commitStep", "replaceProvingSession", "stepSnapshot", "BeginStepUpLink", "CheckStepUpLink", "FinishStepUpLink", "deferStepUpLink", "redeemStepUpLink", "DispatchEffect", "ReserveOAuthRefresh", "CompleteOAuthRefresh", "OAuthRefreshReplay":
 			return "action"
 		case "verifyLanding", "PurgeTeamPolicy", "RunMFAWarnings", "SetPATLister", "StandingAt", "AdmissionStanding", "WithLanding", "MFAAvailable", "policyAuthority", "policyRead", "policyDecision", "resolvePolicy", "policyAct", "PutMFAPolicy", "GetMFAPolicy", "MyMFAPolicy", "GetMFAExemption", "PutMFAExemption", "OfflineMFAPolicy",
-			"StandingWrite", "GrantMutation", "PlatformReplay", "CheckPlatformDispatch", "DispatchPlatform", "dispatchStanding", "dispatchBegin", "dispatchFinish", "DispatchStatus", "standingWrite", "PATWrite", "RemovePAT", "Rescope", "StandingFor", "CheckStanding", "CheckDerivation", "CheckPlatform", "CheckScope", "RedeemDesktopLogin", "VerifySecondFactor", "PlatformAuthority", "ExercisePlatformAuthority", "presentation", "presentOperation", "presentationRequest", "carry", "rescope", "opening", "raiseInTransaction", "adminAct", "replaceSession", "touch", "RemoveFlowSSOLink", "RemoveSessionSSOLinks", "removeReusedSSOLinks", "UnlinkExternal", "LinkExternalToUser", "ResetAccount", "ChangeAccount", "OfflineReset", "PurgeOrg", "EndOtherSessions", "adminAuthority", "factorAuthority":
+			"StandingWrite", "GrantMutation", "PlatformReplay", "CheckPlatformDispatch", "DispatchPlatform", "dispatchStanding", "dispatchBegin", "dispatchFinish", "DispatchStatus", "standingWrite", "PATWrite", "RemovePAT", "Rescope", "StandingFor", "CheckStanding", "CheckDerivation", "CheckPlatform", "CheckScope", "RedeemDesktopLogin", "VerifySecondFactor", "PlatformAuthority", "ExercisePlatformAuthority", "presentation", "presentOperation", "presentationRequest", "carry", "rescope", "opening", "raiseInTransaction", "adminAct", "replaceSession", "touch", "RemoveFlowSSOLink", "RemoveSessionSSOLinks", "removeReusedSSOLinks", "UnlinkExternal", "LinkExternalToUser", "ResetAccount", "ChangeAccount", "SetGatewayAdmin", "OfflineReset", "PurgeOrg", "EndOtherSessions", "adminAuthority", "factorAuthority":
 			return "admit"
 		}
 		if strings.HasPrefix(name, "IssueAccess") {
@@ -113,7 +119,7 @@ func group(fn *types.Func) string {
 		}
 	case server:
 		switch name {
-		case "attachmentWrite", "saveTrigger", "doorMutation", "commitDoor", "commitDoorWithOutcome", "teamDoor", "prepareDoor", "prepareTeamDoor", "writeStored", "deleteStored", "storedAction", "sweepMissingStored", "beginBotSource", "publishBotSource", "prepareConfigEdit", "privilegedLaunch", "dispatchIntent", "sendLaunchEffect", "launchEffect", "planForgeEffect", "sendForgeEffect", "retireForge", "applyProvision":
+		case "gatewayWrite", "decideGateway", "changeGatewayKey", "attachmentWrite", "saveTrigger", "doorMutation", "commitDoor", "commitDoorWithOutcome", "teamDoor", "prepareDoor", "prepareTeamDoor", "writeStored", "deleteStored", "storedAction", "sweepMissingStored", "beginBotSource", "publishBotSource", "prepareConfigEdit", "privilegedLaunch", "dispatchIntent", "sendLaunchEffect", "launchEffect", "planForgeEffect", "sendForgeEffect", "retireForge", "applyProvision":
 			return "action"
 		case "startForgeFlow", "commitForgeFlow", "resumeForgeFlow", "completeForgeFlow", "writeForgeConnection", "forgeFlowCommitted", "checkForgeFlow", "checkForgeResource", "validStart", "oauthMutation", "oauthStarter", "oauthAdmit", "bindOAuthStart", "openOAuthStart", "checkOAuthStart", "checkOAuthRevision", "oauthStands", "oauthCommitted", "refreshOAuthConnection":
 			return "flow"
@@ -123,7 +129,7 @@ func group(fn *types.Func) string {
 			if strings.Contains(symbol(fn), "forgeState") || strings.Contains(symbol(fn), "ForgeState") {
 				return "flow"
 			}
-		case "landingTeam", "requestLanding", "teamLanding", "requestedTeam", "teamGrantFor", "resourceGrant", "socketGrant", "resolveTenantScope", "canViewTeam", "canViewTeamOrFail", "canEditConfigShares", "canEditConfiguration", "canEditBots", "canManageTeam", "canManageTeamOrFail", "teamRoleOrFail", "orgAdminOfTeam", "orgAdminOfTeamOrFail", "canViewOrg", "canManageOrg", "canManageOrgOrFail", "requireRankToInvite", "confirmTeamGrantAfterMint", "confirmOrgStandingAfterMint", "requireOrgStandingToWriteOrgRole", "ownOrgStanding", "readOwnOrgStanding", "requireRankOverMember", "requireRankOverTeamMembers", "readTeamGrantRole", "applyExplicitTeamScope":
+		case "gatewayRight", "enterGateway", "enterTeamGateway", "gatewayKey", "landingTeam", "requestLanding", "teamLanding", "requestedTeam", "teamGrantFor", "resourceGrant", "socketGrant", "resolveTenantScope", "canViewTeam", "canViewTeamOrFail", "canEditConfigShares", "canEditConfiguration", "canEditBots", "canManageTeam", "canManageTeamOrFail", "teamRoleOrFail", "orgAdminOfTeam", "orgAdminOfTeamOrFail", "canViewOrg", "canManageOrg", "canManageOrgOrFail", "requireRankToInvite", "confirmTeamGrantAfterMint", "confirmOrgStandingAfterMint", "requireOrgStandingToWriteOrgRole", "ownOrgStanding", "readOwnOrgStanding", "requireRankOverMember", "requireRankOverTeamMembers", "readTeamGrantRole", "applyExplicitTeamScope":
 			return "resolve"
 		case "admitPledges", "admitLanding", "runSocketAdmission", "admissionPolicy", "prepareRequest", "readRequestBody", "pluginChange", "readRequestBodyBeforeStanding", "targetAdmission", "requireAuth", "authMiddleware", "isPublicPath", "isPublicMarketplaceRead", "requestPolicy", "accessTokenAdmission", "record", "gateDerivation", "accessTokenStanding":
 			return "admission"
@@ -226,7 +232,7 @@ func inventory(p *modtypes.Package, r refs) {
 			switch e := n.(type) {
 			case *ast.Ident:
 				if obj, ok := p.Info.Uses[e].(*types.Const); ok && obj.Pkg() != nil && (p.ImportPath == server || p.ImportPath == auth) {
-					if obj.Pkg().Path() == mfa && (typeName(obj.Type()) == mfa+".Category" || obj.Name() == "RequirePlatform") ||
+					if obj.Pkg().Path() == mfa && (typeName(obj.Type()) == mfa+".Category" || slices.Contains([]string{"RequirePlatform", "ManageGateway"}, obj.Name())) ||
 						obj.Pkg().Path() == auth && (typeName(obj.Type()) == auth+".Effect" || obj.Name() == "ExercisePlatformAuthority") {
 						r.add("branch", from, obj.Name())
 					}

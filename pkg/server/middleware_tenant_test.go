@@ -100,6 +100,9 @@ func TestTenantFreePathIsSegmentExact(t *testing.T) {
 		"/api/auth/me":         true,
 		"/api/admin/llm":       true,
 		"/api/administrivia":   false,
+		"/api/gateway":         true,
+		"/api/gateway/limits":  true,
+		"/api/gateways":        false,
 		"/api/runs":            false,
 	}
 	for p, want := range cases {

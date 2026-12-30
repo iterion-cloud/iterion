@@ -139,7 +139,11 @@ func TestEveryTeamRouteReachesATeamPinGate(t *testing.T) {
 // at PinRefusesTeam: the ones a team-addressed route may rely on.
 func teamPinGates(t *testing.T) map[string]bool {
 	t.Helper()
-	out := map[string]bool{"PinRefusesTeam": true}
+	// gatewayRight asks auth.Service.GatewayRight, which refuses a pin on another
+	// team or organization before it reads any grant.
+	// TestTheGatewayIsAdministeredByWhoDecidesAtEachLevel tries each of its routes
+	// with bound tokens.
+	out := map[string]bool{"PinRefusesTeam": true, "gatewayRight": true}
 	for name := range patPinGates {
 		next, hops := name, 0
 		for next != "PinRefusesTeam" && next != "PinRefusesOrg" {

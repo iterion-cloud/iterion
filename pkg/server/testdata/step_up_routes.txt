@@ -74,6 +74,7 @@ DELETE /api/teams/{id}/connections/{conn_id}
 DELETE /api/teams/{id}/forge/connections/{conn_id}
 DELETE /api/teams/{id}/forge/oauth-apps/{app_id}
 DELETE /api/teams/{id}/forge/repo-bots/{integration_id}
+DELETE /api/teams/{id}/gateway/keys/{key_id}
 DELETE /api/teams/{id}/oauth/{kind}
 DELETE /api/teams/{id}/plugin-sources/{source_id}
 DELETE /api/teams/{id}/pool-attachment
@@ -95,6 +96,7 @@ PATCH /api/teams/{id}/connections/{conn_id}
 PATCH /api/teams/{id}/forge/connections/{conn_id}
 PATCH /api/teams/{id}/forge/integrations/{iid}
 PATCH /api/teams/{id}/forge/repo-bots/{integration_id}
+PATCH /api/teams/{id}/gateway/keys/{key_id}
 PATCH /api/teams/{id}/oauth/{kind}
 PATCH /api/teams/{id}/plugin-sources/{source_id}
 PATCH /api/teams/{id}/schedules/{sid}
@@ -136,6 +138,10 @@ POST /api/teams/{id}/forge/oauth-apps
 POST /api/teams/{id}/forge/oauth-apps/github-manifest
 POST /api/teams/{id}/forge/repo-bots
 POST /api/teams/{id}/forge/repo-bots/{integration_id}/subscriptions/sync
+POST /api/teams/{id}/gateway/keys
+POST /api/teams/{id}/gateway/keys/{key_id}/end-overlap
+POST /api/teams/{id}/gateway/keys/{key_id}/rotate
+POST /api/teams/{id}/gateway/members/{user_id}/reopen
 POST /api/teams/{id}/oauth/{kind}/authorize/complete
 POST /api/teams/{id}/oauth/{kind}/authorize/start
 POST /api/teams/{id}/oauth/{kind}/credentials
@@ -160,6 +166,13 @@ PUT /api/teams/{id}/bot-sources/{slug}
 PUT /api/teams/{id}/bot-sources/{slug}/files/{path...}
 PUT /api/teams/{id}/bots/{bot}/pool-attachment
 PUT /api/teams/{id}/forge/repo-bots/{integration_id}/routing
+PUT /api/teams/{id}/gateway/keys/{key_id}/limits
+PUT /api/teams/{id}/gateway/keys/{key_id}/pause
+PUT /api/teams/{id}/gateway/keys/{key_id}/top-up
+PUT /api/teams/{id}/gateway/member-keys
+PUT /api/teams/{id}/gateway/members/{user_id}/limits
+PUT /api/teams/{id}/gateway/members/{user_id}/pause
+PUT /api/teams/{id}/gateway/members/{user_id}/top-up
 PUT /api/teams/{id}/pool
 PUT /api/teams/{id}/pool-attachment
 PUT /api/teams/{id}/routing-policy
@@ -338,6 +351,9 @@ PUT /api/v1/preferences/model
 
 [org_settings]
 PATCH /api/orgs/{id}/settings
+PUT /api/orgs/{id}/gateway/teams/{team_id}/limits
+PUT /api/orgs/{id}/gateway/teams/{team_id}/pause
+PUT /api/orgs/{id}/gateway/teams/{team_id}/top-up
 
 [pending-state]
 GET /api/auth/oidc/github/callback/orgs
@@ -352,12 +368,14 @@ DELETE /api/admin/bots/{slug}
 DELETE /api/admin/bots/{slug}/files/{path...}
 DELETE /api/admin/dlq/{seq}
 DELETE /api/admin/forge/oauth-apps/{app_id}
+DELETE /api/gateway
 DELETE /api/admin/llm/api-keys/{key_id}
 DELETE /api/admin/llm/oauth/{kind}
 DELETE /api/admin/llm/pool-attachment
 DELETE /api/admin/orgs/{id}
 DELETE /api/admin/tenants/{tenant}/bot-sources/{slug}/history
 DELETE /api/admin/usage-readings/{fingerprint}
+DELETE /api/admin/users/{id}/gateway-admin
 DELETE /api/admin/users/{id}/mfa/exemption
 DELETE /api/v1/plugins/{name}
 GET /api/admin/audit
@@ -368,6 +386,7 @@ GET /api/admin/dlq
 GET /api/admin/dlq/{seq}
 GET /api/admin/fleet
 GET /api/admin/forge/oauth-apps
+GET /api/gateway
 GET /api/admin/llm/api-keys
 GET /api/admin/llm/gateway-alive-runs
 GET /api/admin/llm/oauth/connections
@@ -422,6 +441,12 @@ POST /api/v1/plugins/{name}/lifecycle/{phase}
 POST /api/webhooks/deliveries/{id}/retry
 PUT /api/admin/bots/{slug}
 PUT /api/admin/bots/{slug}/files/{path...}
+PUT /api/gateway/limits
+PUT /api/gateway/orgs/{id}/limits
+PUT /api/gateway/orgs/{id}/pause
+PUT /api/gateway/orgs/{id}/top-up
+PUT /api/gateway/pause
+PUT /api/gateway/top-up
 PUT /api/admin/llm/pool-attachment
 PUT /api/admin/mfa/policy
 PUT /api/admin/price-feeds
@@ -437,6 +462,7 @@ PUT /api/admin/settings/usage-caps
 PUT /api/admin/teams/{id}/caps-override
 PUT /api/admin/teams/{id}/llm-fallback
 PUT /api/admin/teams/{id}/runner-pool
+PUT /api/admin/users/{id}/gateway-admin
 PUT /api/admin/users/{id}/mfa/exemption
 PUT /api/v1/plugins/{name}/config
 
@@ -476,6 +502,7 @@ GET /api/local/skills/{name}
 GET /api/me/agora/devices
 GET /api/me/api-keys
 GET /api/me/devices
+GET /api/me/gateway
 GET /api/me/github-orgs
 GET /api/me/maintenance
 GET /api/me/mfa
@@ -498,6 +525,7 @@ GET /api/orgs/{id}
 GET /api/orgs/{id}/api-keys
 GET /api/orgs/{id}/audit
 GET /api/orgs/{id}/credential-audience
+GET /api/orgs/{id}/gateway
 GET /api/orgs/{id}/invitations
 GET /api/orgs/{id}/members
 GET /api/orgs/{id}/mfa/policy
@@ -594,6 +622,8 @@ GET /api/teams/{id}/forge/oauth-apps
 GET /api/teams/{id}/forge/repo-bots
 GET /api/teams/{id}/forge/repo-bots/preview
 GET /api/teams/{id}/forge/repos
+GET /api/teams/{id}/gateway
+GET /api/teams/{id}/gateway/keys
 GET /api/teams/{id}/intakes
 GET /api/teams/{id}/intakes/{sub}
 GET /api/teams/{id}/invitations

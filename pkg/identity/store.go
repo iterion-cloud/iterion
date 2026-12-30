@@ -134,6 +134,9 @@ type Store interface {
 	// IdentifyOrgMembership answers a membership whose ID is set, and draws
 	// one for a row written before memberships had any.
 	IdentifyOrgMembership(ctx context.Context, userID, orgID string) (OrgMembership, error)
+	// SetOrgGatewayAdmin gives or takes the role OrgMembership.GatewayAdmin. It is
+	// ErrNotFound for an account that is not a member.
+	SetOrgGatewayAdmin(ctx context.Context, userID, orgID string, on bool) error
 	DeleteOrgMembership(ctx context.Context, userID, orgID string) error
 	ListOrgMembershipsByUser(ctx context.Context, userID string) ([]OrgMembership, error)
 	ListOrgMembershipsByOrg(ctx context.Context, orgID string) ([]OrgMembership, error)

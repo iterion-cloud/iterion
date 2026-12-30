@@ -136,6 +136,8 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `GET` | `/api/admin/users/{id}` | platform admin | yes |
 | `PATCH` | `/api/admin/users/{id}` | platform admin | yes |
 | `POST` | `/api/admin/users/{id}/erase` | platform admin | yes |
+| `DELETE` | `/api/admin/users/{id}/gateway-admin` | platform admin | yes |
+| `PUT` | `/api/admin/users/{id}/gateway-admin` | platform admin | yes |
 | `DELETE` | `/api/admin/users/{id}/mfa/exemption` | platform admin | yes |
 | `GET` | `/api/admin/users/{id}/mfa/exemption` | platform admin | yes |
 | `PUT` | `/api/admin/users/{id}/mfa/exemption` | platform admin | yes |
@@ -322,6 +324,19 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `POST` | `/api/v1/forge/read-issues` | open | no (`run-token-forge`) |
 | `POST` | `/api/v1/forge/security-alerts` | open | no (`run-token-forge`) |
 
+## `/api/gateway` family
+
+| Method | Path | Auth | Spec |
+|---|---|---|---|
+| `DELETE` | `/api/gateway` | platform admin | yes |
+| `GET` | `/api/gateway` | session | yes |
+| `PUT` | `/api/gateway/limits` | session | yes |
+| `PUT` | `/api/gateway/orgs/{id}/limits` | session | yes |
+| `PUT` | `/api/gateway/orgs/{id}/pause` | session | yes |
+| `PUT` | `/api/gateway/orgs/{id}/top-up` | session | yes |
+| `PUT` | `/api/gateway/pause` | session | yes |
+| `PUT` | `/api/gateway/top-up` | session | yes |
+
 ## `/api/intakes` family
 
 | Method | Path | Auth | Spec |
@@ -404,6 +419,7 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `GET` | `/api/me/devices` | session | yes |
 | `DELETE` | `/api/me/devices/{id}` | session | yes |
 | `POST` | `/api/me/email` | session | yes |
+| `GET` | `/api/me/gateway` | session | yes |
 | `GET` | `/api/me/github-orgs` | session | yes |
 | `GET` | `/api/me/maintenance` | session | yes |
 | `GET` | `/api/me/mfa` | session | yes |
@@ -531,6 +547,10 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `GET` | `/api/orgs/{id}/audit` | session | yes |
 | `GET` | `/api/orgs/{id}/credential-audience` | session | yes |
 | `PATCH` | `/api/orgs/{id}/credential-audience` | session | yes |
+| `GET` | `/api/orgs/{id}/gateway` | session | yes |
+| `PUT` | `/api/orgs/{id}/gateway/teams/{team_id}/limits` | session | yes |
+| `PUT` | `/api/orgs/{id}/gateway/teams/{team_id}/pause` | session | yes |
+| `PUT` | `/api/orgs/{id}/gateway/teams/{team_id}/top-up` | session | yes |
 | `GET` | `/api/orgs/{id}/invitations` | session | yes |
 | `POST` | `/api/orgs/{id}/invitations` | session | yes |
 | `DELETE` | `/api/orgs/{id}/invitations/{invite_id}` | session | yes |
@@ -852,6 +872,21 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `POST` | `/api/teams/{id}/forge/repo-bots/{integration_id}/subscriptions/sync` | session | yes |
 | `GET` | `/api/teams/{id}/forge/repos` | session | yes |
 | `POST` | `/api/teams/{id}/forge/repos` | session | yes |
+| `GET` | `/api/teams/{id}/gateway` | session | yes |
+| `GET` | `/api/teams/{id}/gateway/keys` | session | yes |
+| `POST` | `/api/teams/{id}/gateway/keys` | session | yes |
+| `DELETE` | `/api/teams/{id}/gateway/keys/{key_id}` | session | yes |
+| `PATCH` | `/api/teams/{id}/gateway/keys/{key_id}` | session | yes |
+| `POST` | `/api/teams/{id}/gateway/keys/{key_id}/end-overlap` | session | yes |
+| `PUT` | `/api/teams/{id}/gateway/keys/{key_id}/limits` | session | yes |
+| `PUT` | `/api/teams/{id}/gateway/keys/{key_id}/pause` | session | yes |
+| `POST` | `/api/teams/{id}/gateway/keys/{key_id}/rotate` | session | yes |
+| `PUT` | `/api/teams/{id}/gateway/keys/{key_id}/top-up` | session | yes |
+| `PUT` | `/api/teams/{id}/gateway/member-keys` | session | yes |
+| `PUT` | `/api/teams/{id}/gateway/members/{user_id}/limits` | session | yes |
+| `PUT` | `/api/teams/{id}/gateway/members/{user_id}/pause` | session | yes |
+| `POST` | `/api/teams/{id}/gateway/members/{user_id}/reopen` | session | yes |
+| `PUT` | `/api/teams/{id}/gateway/members/{user_id}/top-up` | session | yes |
 | `GET` | `/api/teams/{id}/intakes` | session | yes |
 | `GET` | `/api/teams/{id}/intakes/{sub}` | session | yes |
 | `POST` | `/api/teams/{id}/intakes/{sub}/replay` | session | yes |

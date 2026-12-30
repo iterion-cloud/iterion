@@ -67,7 +67,7 @@ func runPatchSuite(t *testing.T, s Store) {
 		pending := UserStatusPendingPasswordChange
 		until := now.Add(time.Hour)
 		got, err := s.PatchUser(ctx, "pu1", UserPatch{
-			Name: &name, PasswordHash: &hash, Status: &pending, IsSuperAdmin: &super,
+			Name: &name, PasswordHash: &hash, Status: &pending, IsSuperAdmin: &super, GatewayAdmin: &super,
 			DefaultTeamID: &team, DefaultOrgID: &org, GitHubOrgs: &orgs,
 			LastLoginAt: &now,
 			Lockout:     &UserLockout{FailedLogins: 3, LockedUntil: &until},
@@ -84,6 +84,8 @@ func runPatchSuite(t *testing.T, s Store) {
 			t.Errorf("status not applied: %q", got.Status)
 		case !got.IsSuperAdmin:
 			t.Errorf("is_super_admin not applied: %+v", got)
+		case !got.GatewayAdmin:
+			t.Errorf("gateway_admin not applied: %+v", got)
 		case got.DefaultTeamID != "pt1" || got.DefaultOrgID != "po1":
 			t.Errorf("defaults not applied: %+v", got)
 		case len(got.GitHubOrgs) != 2 || got.GitHubOrgs[0] != "socialgouv":

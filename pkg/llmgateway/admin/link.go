@@ -37,8 +37,10 @@ const (
 // gateway, whatever becomes of the configuration.
 type Installation interface {
 	Installed(ctx context.Context) (bool, error)
-	// Install returns once the mark can no more be lost.
+	// Install returns once the mark can no more be lost, and Remove once it is
+	// gone.
 	Install(ctx context.Context) error
+	Remove(ctx context.Context) error
 }
 
 // LinkOptions say where the gateway is.
@@ -93,7 +95,7 @@ func NewLink(o LinkOptions) (*Link, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		a.Directory = o.Directory
+		a.Directory, a.Installation = o.Directory, o.Installation
 		return a, func(ctx context.Context) {
 			store.Run(ctx)
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -236,4 +238,12 @@ func (l *Link) Reconcile(ctx context.Context) (Reconciled, error) {
 		return Reconciled{}, err
 	}
 	return a.Reconcile(ctx, l.seen)
+}
+
+// LinkForTest is a Link to the gateway a, connected.
+func LinkForTest(a *Admin, i Installation) *Link {
+	l := &Link{installation: i, log: iterlog.Nop(), ready: make(chan struct{}), seen: Orphans{}, admin: a}
+	a.Installation = i
+	close(l.ready)
+	return l
 }
