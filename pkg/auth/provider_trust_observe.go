@@ -135,6 +135,10 @@ func (o TrustObservation) Written() bool { return o.Outcome.Kind != mfa.OutcomeU
 // writes nothing and answers ErrObservationStale, the next observation
 // deciding.
 func (s *Service) ObserveDiscovery(ctx context.Context, key mfa.ProviderKey, f oidc.Fence, o oidc.Observation) (TrustObservation, error) {
+	if f.Key == "" {
+		// Fenced while the provider had no trust key, its team having no org.
+		return TrustObservation{}, ErrObservationStale
+	}
 	if f.Key != string(key) {
 		return TrustObservation{}, fmt.Errorf("auth: an observation of %s fenced by %q", key, f.Key)
 	}

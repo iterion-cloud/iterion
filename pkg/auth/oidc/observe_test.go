@@ -212,7 +212,9 @@ func TestDiscoveryObservation(t *testing.T) {
 		const issuer = "http://idp.ex\u00e4mple.test"
 		p.base = issuer
 		client := &http.Client{Transport: hostRewrite{target: ts.URL}}
-		c := NewGenericConnectorWithSlug("oidc-x", issuer, "client", "secret", "X", nil, client, false, &recordingObserver{fence: fence})
+		// The service refuses an observation that names no binding.
+		obs := &recordingObserver{fence: fence, observeErr: errors.New("no configured binding")}
+		c := NewGenericConnectorWithSlug("oidc-x", issuer, "client", "secret", "X", nil, client, false, obs)
 		for range 3 {
 			if _, err := c.AuthorizeURL(ctx, "https://app/cb", "s", "v"); err != nil {
 				t.Fatal(err)
@@ -220,6 +222,10 @@ func TestDiscoveryObservation(t *testing.T) {
 		}
 		if p.count() != 1 {
 			t.Fatalf("%d discoveries for a connector with no binding, want its document cached", p.count())
+		}
+		ext, err := c.ExchangeCode(ctx, "code", "https://app/cb", "v")
+		if err != nil || ext.Proof == nil || ext.Proof.Binding != (Binding{}) || len(obs.observed) != 0 {
+			t.Fatalf("a connector with no binding signs in with %+v, %v, observed %d times; want a proof that names no binding, never observed", ext.Proof, err, len(obs.observed))
 		}
 	})
 	for _, member := range []string{"authorization_endpoint", "token_endpoint", "userinfo_endpoint", "jwks_uri"} {

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/connection"
 	"github.com/iterion-cloud/iterion/pkg/forge"
@@ -315,7 +317,10 @@ func (s *Server) handleTestOrgSSOProvider(w http.ResponseWriter, r *http.Request
 // empty client_secret preserves the stored one. The role ceiling is enforced
 // by orgsso.Validate (which rejects owner) — anyone reaching here passed
 // canManageTeam (admin/owner), whose SSO grant ceiling is exactly "admin".
+// A new issuer or client id must make a trust binding (oidc.ConfigBinding). A
+// stored one that makes none keeps its other settings editable.
 func (s *Server) applyOrgSSOReq(row *orgsso.OrgSSOProvider, req orgSSOProviderReq, create bool) error {
+	issuer, client := row.IssuerURL, row.ClientID
 	row.DisplayName = req.DisplayName
 	switch orgsso.Kind(req.Kind) {
 	case orgsso.KindOIDC:
@@ -347,7 +352,13 @@ func (s *Server) applyOrgSSOReq(row *orgsso.OrgSSOProvider, req orgSSOProviderRe
 		return orgsso.ErrInvalid
 	}
 	row.Normalize()
-	return row.Validate()
+	if err := row.Validate(); err != nil || row.Kind != orgsso.KindOIDC || row.IssuerURL == issuer && row.ClientID == client {
+		return err
+	}
+	if _, err := oidc.ConfigBinding(row.IssuerURL, row.ClientID); err != nil {
+		return fmt.Errorf("%w: %v", orgsso.ErrInvalid, err)
+	}
+	return nil
 }
 
 // loadTenantOrgSSORow fetches a provider and asserts it belongs to teamID,
