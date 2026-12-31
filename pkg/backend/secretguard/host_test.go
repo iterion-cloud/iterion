@@ -169,3 +169,37 @@ func TestHostScopeWildcardOpensSubdomainsOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestAPlaceholderThatSpellsAValueLeaves lets a request carry the placeholder of
+// a secret whose name holds the value of another, and nothing else that spells
+// that value.
+func TestAPlaceholderThatSpellsAValueLeaves(t *testing.T) {
+	g := New([]Secret{
+		{Name: "env", Value: "staging", Hosts: []string{"deploy.example"}},
+		{Name: "tail", Value: "en__-", Hosts: []string{"deploy.example"}},
+		{Name: "head", Value: "-__IT", Hosts: []string{"deploy.example"}},
+		{Name: "end", Value: "ken__", Hosts: []string{"deploy.example"}},
+		{Name: "twice", Value: "1__1__", Hosts: []string{"deploy.example"}},
+		{Name: "a1__1", Value: "tok-5b7d19ee", Placeholder: "__ITERION_SECRET_a1__1__"},
+		{Name: "staging_token", Value: "tok-9f2c71aa", Hosts: []string{"api.example"}},
+	}, DefaultConfig())
+	ph := PlaceholderForName("staging_token")
+	for in, refused := range map[string]bool{
+		ph:                                 false,
+		ph + ph[2:]:                        false,
+		redactOnlyPlaceholder(ph):          false,
+		ph + " on staging":                 true,
+		"__ITERION_SECRET_staging_other__": true,
+		ph + "-":                           true,
+		"-" + ph:                           true,
+		"__ITERION_SECRET_a1__1__":         false,
+		"__ITERION_SECRET_a1__1__1__":      true,
+	} {
+		if got := g.ExfiltratesTo(in, "model.example"); got != refused {
+			t.Errorf("%q is refused: %t, want %t", in, got, refused)
+		}
+		if g.ExfiltratesTo(in, "deploy.example") {
+			t.Errorf("%q is refused by the host of its value", in)
+		}
+	}
+}

@@ -66,7 +66,8 @@ func (g *Guard) MaterializeForHostWithin(s, host string, limit int) (string, boo
 // an unapproved destination. This is the deterministic egress DLP gate
 // (Layer 2): it fires only on values we are certain about and only when
 // the destination is out of scope, so legitimate use toward an approved
-// host is never blocked. Nil-safe.
+// host is never blocked. A value that a placeholder of the guard spells is a
+// part of a secret's name, not the secret. Nil-safe.
 func (g *Guard) ExfiltratesTo(s, host string) bool {
 	st := g.load()
 	if st == nil || s == "" {
@@ -85,8 +86,15 @@ func (g *Guard) ExfiltratesTo(s, host string) bool {
 			continue // this destination is approved for this secret
 		}
 		for _, enc := range st.encodings[i] {
-			if strings.Contains(s, enc) {
-				return true
+			for off := 0; ; off++ {
+				j := strings.Index(s[off:], enc)
+				if j < 0 {
+					break
+				}
+				off += j
+				if !st.matcher.inName(s, off, off+len(enc)) {
+					return true
+				}
 			}
 		}
 	}
