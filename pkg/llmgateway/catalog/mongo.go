@@ -21,6 +21,11 @@ const (
 	colModels      = "gateway_models"
 	colKeys        = "gateway_keys"
 	colSuspensions = "gateway_suspensions"
+	// The rate is one record, apart from the ledger's settings: the gateway's user
+	// writes those.
+	colRate           = "gateway_rate"
+	rateID            = "rate"
+	colCertifications = "gateway_certifications"
 
 	indexSecrets  = "digests_sum"
 	indexRequests = "team_request"
@@ -41,7 +46,7 @@ type MongoOptions struct {
 // concern, so it answers while no majority does. The administration's writes
 // need a majority: an error leaves the entry unknown, and is put again.
 type Mongo struct {
-	providers, models, keys, suspensions *mongo.Collection
+	providers, models, keys, suspensions, rate, certifications *mongo.Collection
 	// suspensionsAlone takes the primary's own acknowledgement.
 	suspensionsAlone *mongo.Collection
 	opt              MongoOptions
@@ -69,6 +74,8 @@ func NewMongo(ctx context.Context, db *mongo.Database, opt MongoOptions) (*Mongo
 		models:           with(db.Collection(colModels), writeconcern.Majority()),
 		keys:             with(db.Collection(colKeys), writeconcern.Majority()),
 		suspensions:      with(db.Collection(colSuspensions), writeconcern.Majority()),
+		rate:             with(db.Collection(colRate), writeconcern.Majority()),
+		certifications:   with(db.Collection(colCertifications), writeconcern.Majority()),
 		suspensionsAlone: with(db.Collection(colSuspensions), alone),
 		opt:              opt,
 	}
@@ -257,7 +264,7 @@ func (m *Mongo) put(ctx context.Context, c *mongo.Collection, id string, rev int
 
 func (m *Mongo) PutProvider(ctx context.Context, p Provider) error {
 	if err := p.validate(m.opt.AllowPrivateHTTP); err != nil {
-		return err
+		return invalidError{err}
 	}
 	rev := p.Rev
 	p.Rev++
@@ -266,7 +273,7 @@ func (m *Mongo) PutProvider(ctx context.Context, p Provider) error {
 
 func (m *Mongo) PutModel(ctx context.Context, v Model) error {
 	if err := v.Validate(); err != nil {
-		return err
+		return invalidError{err}
 	}
 	rev := v.Rev
 	v.Rev++
@@ -275,7 +282,7 @@ func (m *Mongo) PutModel(ctx context.Context, v Model) error {
 
 func (m *Mongo) PutKey(ctx context.Context, k Key) error {
 	if err := k.Validate(); err != nil {
-		return err
+		return invalidError{err}
 	}
 	rev := k.Rev
 	k.Rev++
@@ -319,11 +326,52 @@ func (m *Mongo) DropKeys(ctx context.Context, org string) error {
 	return nil
 }
 
-func (m *Mongo) Unsuspend(ctx context.Context, digest string) error {
+func (m *Mongo) Unsuspend(ctx context.Context, s Suspension) error {
 	ctx, cancel := m.bound(ctx)
 	defer cancel()
-	if _, err := m.suspensions.DeleteOne(ctx, bson.M{"_id": digest}); err != nil {
+	r, err := m.suspensions.DeleteOne(ctx, bson.M{"_id": s.ID, "attempt": s.Attempt, "writes": s.Writes})
+	if err != nil {
 		return fmt.Errorf("catalog: write %s: %w", colSuspensions, err)
 	}
+	if r.DeletedCount == 0 {
+		return fmt.Errorf("%w: the suspension of %s", ErrConflict, s.ID)
+	}
 	return nil
+}
+
+func (m *Mongo) Rate(ctx context.Context) (Rate, error) {
+	r, err := findOne[Rate](ctx, m, m.rate, bson.M{"_id": rateID})
+	if errors.Is(err, ErrNotFound) {
+		return Rate{}, nil
+	}
+	return r, err
+}
+
+func (m *Mongo) PutRate(ctx context.Context, r Rate) error {
+	if err := r.Validate(); err != nil {
+		return invalidError{err}
+	}
+	rev := r.Rev
+	r.Rev++
+	return m.put(ctx, m.rate, rateID, rev, struct {
+		ID   string `bson:"_id"`
+		Rate `bson:",inline"`
+	}{rateID, r})
+}
+
+func (m *Mongo) Certifications(ctx context.Context) ([]Certification, error) {
+	return findAll[Certification](ctx, m, m.certifications, bson.M{}, 0)
+}
+
+func (m *Mongo) Certification(ctx context.Context, model string) (Certification, error) {
+	return findOne[Certification](ctx, m, m.certifications, bson.M{"_id": model})
+}
+
+func (m *Mongo) PutCertification(ctx context.Context, c Certification) error {
+	if err := c.Validate(); err != nil {
+		return invalidError{err}
+	}
+	rev := c.Rev
+	c.Rev++
+	return m.put(ctx, m.certifications, c.Model, rev, c)
 }

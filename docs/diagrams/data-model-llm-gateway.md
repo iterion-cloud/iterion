@@ -1,6 +1,6 @@
 # Data model — the LLM gateway's ledger
 
-Eight collections in a database of their own: what the gateway serves and to whom, and what each call may cost, then what it did.
+Ten collections in a database of their own: what the gateway serves and to whom, and what each call may cost, then what it did.
 
 > Drawn from the code of the change that adds the service ([#4820](https://github.com/iterion-cloud/iterion/issues/4820)), on main at `7f58017b5`; how this page is kept true: [README](README.md).
 
@@ -98,17 +98,41 @@ erDiagram
     string _id PK "digest of the target"
     string model
     string attempt FK "gateway_attempts._id, the call that passed its bound"
-    int64 writes "raised by each repetition, until a majority has the entry"
+    int64 writes "raised by another overrun and by each repetition: whoever lifts it names the count they read"
     datetime at
   }
+  gateway_certifications {
+    string _id PK "public name: the last certification of the model"
+    int64 rev
+    string token "the run; a server that finds another one lost its lease"
+    string digest "the target it runs on"
+    string state "running | passed | failed | interrupted"
+    datetime lease "running past it was interrupted"
+    int done "calls made, of calls"
+    int calls
+    int64 spent "micro-euros, of most"
+    int64 most
+    string why
+    datetime started
+    datetime ended
+    string by
+  }
+  gateway_rate {
+    string _id PK "'rate'"
+    int64 rev
+    int64 usd "millionths of a dollar for one euro"
+    datetime at
+    string by
+  }
+  gateway_certifications |o--|| gateway_models : "_id"
   gateway_models }o--|{ gateway_providers : "targets[].provider"
   gateway_suspensions |o--o{ gateway_models : "targets[].certified"
   gateway_keys ||--o{ gateway_holders : "org, team, member and _id name the holders"
 ```
 
-- The gateway reads these on every call and keeps no copy. It writes one of them: a suspension, which only the administration removes.
+- The gateway reads these on every call and keeps no copy, but `gateway_certifications` and `gateway_rate`: they are the administration's, and its user alone writes them. It writes one of them: a suspension, which only the administration removes.
 - `gateway_suspensions` holds one entry whose digest is all zeros: the gateway writes it when it starts, to prove that it may.
-- `targets[].certified` is the digest of the target as it was certified. A target whose address, window, output cap, efforts or allowance changed since serves nothing until it is certified again.
+- `targets[].certified` is the digest of the target as it was certified. A target whose address, window, output cap, efforts or allowance changed since serves nothing until it is certified again, nor does one that a later certification found out, which empties it.
 - A price that is absent is unknown, and the target serves nothing; zero is a price somebody wrote.
 
 ## Collections
@@ -123,6 +147,8 @@ erDiagram
 | `gateway_models` | `pkg/llmgateway/catalog` | `Model` | none — the platform's | none unique; no TTL | `memory-only` |
 | `gateway_keys` | `pkg/llmgateway/catalog` | `Key` | `org`, `team` | `digests.sum` unique, `team` + `request` unique when there is one; no TTL (`team_id`, `org_id` list them) | `memory-only` |
 | `gateway_suspensions` | `pkg/llmgateway/catalog` | `Suspension` | none | none unique; no TTL | `memory-only` |
+| `gateway_rate` | `pkg/llmgateway/catalog` | `Rate` | none — one document | none unique; no TTL | `memory-only` |
+| `gateway_certifications` | `pkg/llmgateway/catalog` | `Certification` | none — the platform's | none unique; no TTL | `memory-only` |
 
 ## Related
 

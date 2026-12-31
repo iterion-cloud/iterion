@@ -19,7 +19,7 @@ func llmGatewaySchemas() map[string]routeOp {
 		401: "Authentication required",
 		403: "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed",
 		404: "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller",
-		409: "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code",
+		409: "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code",
 		503: "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made",
 	}
 	after := []queryParam{{name: "after", description: "The next of the page before; absent for the first.", schemaType: "string"}}
@@ -51,6 +51,26 @@ func llmGatewaySchemas() map[string]routeOp {
 		"GET /api/me/gateway": {response: gatewayadmin.GatewayMyView{}, errors: errors,
 			description: "What the caller may still spend in each of their teams the gateway is open to, or in ?team_id= alone, and their own keys, a page at a time." + amounts},
 	}
+	const (
+		shelf  = " Answers with the whole catalog as it is then."
+		prices = " Prices are whole micro-euros before tax per million tokens."
+	)
+	maps.Copy(out, map[string]routeOp{
+		"GET /api/gateway/catalog": {response: gatewayadmin.GatewayCatalogView{}, errors: errors,
+			description: platform + " The providers, never their keys, the public models, what each lacks to serve, and the exchange rate." + prices},
+		"PUT /api/gateway/rate": {request: gatewayadmin.GatewayRateRequest{}, response: gatewayadmin.GatewayCatalogView{}, errors: errors,
+			description: platform + " How many millionths of a dollar one euro buys, for the prices iterion is told of." + shelf},
+		"PUT /api/gateway/providers": {request: gatewayadmin.GatewayProviderRequest{}, response: gatewayadmin.GatewayCatalogView{}, errors: errors,
+			description: platform + " Creates or replaces a provider. Its key is kept unless the request has one, and is given again with another address." + shelf},
+		"PUT /api/gateway/models": {request: gatewayadmin.GatewayModelRequest{}, response: gatewayadmin.GatewayCatalogView{}, errors: errors,
+			description: platform + " Creates a public model, off, or replaces it. 409 gateway_model_on: only the prices of a model that is on change. 409 gateway_model_narrower: a name that served offers less only with force." + prices + shelf},
+		"PUT /api/gateway/models/enabled": {request: gatewayadmin.GatewayModelSwitchRequest{}, response: gatewayadmin.GatewayCatalogView{}, errors: errors,
+			description: platform + " Turns a model on or off. 409 gateway_model_not_ready names what it lacks." + shelf},
+		"POST /api/gateway/models/certify": {request: gatewayadmin.GatewayCertifyRequest{}, response: gatewayadmin.GatewayCatalogView{}, errors: errors,
+			description: platform + " Starts some 500 calls to the provider, which prove that the model keeps its bounds, are billed by the provider and count in no budget of the gateway. It goes on after the answer: GET /api/gateway/catalog says how far it is. 409 gateway_certification_dearer: it may cost more than most, and nothing was sent." + shelf},
+		"POST /api/gateway/models/unsuspend": {request: gatewayadmin.GatewayUnsuspendRequest{}, response: gatewayadmin.GatewayCatalogView{}, errors: errors,
+			description: platform + " Puts back in service a model that used more than was held for a call. The request carries the suspended_by and suspended_times that were read. 409 gateway_conflict: another call used too much since." + shelf},
+	})
 	for base, who := range map[string]string{
 		"/api/gateway":                              platform,
 		"/api/gateway/orgs/{id}":                    platform,

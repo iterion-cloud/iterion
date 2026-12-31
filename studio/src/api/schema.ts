@@ -1965,6 +1965,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/gateway/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/gateway/catalog
+         * @description A super-admin, or an administrator of the LLM gateway for the whole platform. The providers, never their keys, the public models, what each lacks to serve, and the exchange rate. Prices are whole micro-euros before tax per million tokens.
+         */
+        get: operations["getGatewayCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/gateway/limits": {
         parameters: {
             query?: never;
@@ -1979,6 +1999,86 @@ export interface paths {
          */
         put: operations["putGatewayLimits"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gateway/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * PUT /api/gateway/models
+         * @description A super-admin, or an administrator of the LLM gateway for the whole platform. Creates a public model, off, or replaces it. 409 gateway_model_on: only the prices of a model that is on change. 409 gateway_model_narrower: a name that served offers less only with force. Prices are whole micro-euros before tax per million tokens. Answers with the whole catalog as it is then.
+         */
+        put: operations["putGatewayModels"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gateway/models/certify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/gateway/models/certify
+         * @description A super-admin, or an administrator of the LLM gateway for the whole platform. Starts some 500 calls to the provider, which prove that the model keeps its bounds, are billed by the provider and count in no budget of the gateway. It goes on after the answer: GET /api/gateway/catalog says how far it is. 409 gateway_certification_dearer: it may cost more than most, and nothing was sent. Answers with the whole catalog as it is then.
+         */
+        post: operations["postGatewayModelsCertify"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gateway/models/enabled": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * PUT /api/gateway/models/enabled
+         * @description A super-admin, or an administrator of the LLM gateway for the whole platform. Turns a model on or off. 409 gateway_model_not_ready names what it lacks. Answers with the whole catalog as it is then.
+         */
+        put: operations["putGatewayModelsEnabled"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gateway/models/unsuspend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/gateway/models/unsuspend
+         * @description A super-admin, or an administrator of the LLM gateway for the whole platform. Puts back in service a model that used more than was held for a call. The request carries the suspended_by and suspended_times that were read. 409 gateway_conflict: another call used too much since. Answers with the whole catalog as it is then.
+         */
+        post: operations["postGatewayModelsUnsuspend"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2064,6 +2164,46 @@ export interface paths {
          * @description A super-admin, or an administrator of the LLM gateway for the whole platform. Refuses every call of the budget, or lets them leave again.
          */
         put: operations["putGatewayPause"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gateway/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * PUT /api/gateway/providers
+         * @description A super-admin, or an administrator of the LLM gateway for the whole platform. Creates or replaces a provider. Its key is kept unless the request has one, and is given again with another address. Answers with the whole catalog as it is then.
+         */
+        put: operations["putGatewayProviders"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gateway/rate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * PUT /api/gateway/rate
+         * @description A super-admin, or an administrator of the LLM gateway for the whole platform. How many millionths of a dollar one euro buys, for the prices iterion is told of. Answers with the whole catalog as it is then.
+         */
+        put: operations["putGatewayRate"];
         post?: never;
         delete?: never;
         options?: never;
@@ -10023,6 +10163,29 @@ export interface components {
             stops?: components["schemas"]["GatewayStopView"][];
             windows: components["schemas"]["GatewayWindowView"][];
         };
+        GatewayCatalogView: {
+            models: components["schemas"]["GatewayModelView"][];
+            providers: components["schemas"]["GatewayProviderView"][];
+            rate: components["schemas"]["GatewayRateView"];
+        };
+        GatewayCertificationView: {
+            by?: string;
+            calls: number;
+            done: number;
+            /** Format: date-time */
+            ended_at?: string;
+            most: number;
+            spent: number;
+            /** Format: date-time */
+            started_at: string;
+            state: string;
+            why?: string;
+        };
+        GatewayCertifyRequest: {
+            most: number;
+            name: string;
+            rev: number;
+        };
         GatewayCreateKeyRequest: {
             bot?: string;
             /** Format: date-time */
@@ -10083,6 +10246,54 @@ export interface components {
             name?: string;
             user_id: string;
         };
+        GatewayModelRequest: {
+            allowance_base: number;
+            allowance_per_item: number;
+            cached_price?: number;
+            efforts?: string[];
+            force?: boolean;
+            images: boolean;
+            input_price?: number;
+            max_output: number;
+            name: string;
+            output_field: string;
+            output_price?: number;
+            provider: string;
+            rev: number;
+            upstream: string;
+            window: number;
+        };
+        GatewayModelSwitchRequest: {
+            enabled: boolean;
+            name: string;
+            rev: number;
+        };
+        GatewayModelView: {
+            allowance_base: number;
+            allowance_per_item: number;
+            cached_price?: number;
+            certification?: components["schemas"]["GatewayCertificationView"];
+            certification_cost?: number;
+            /** Format: date-time */
+            certified_at?: string;
+            efforts: string[];
+            enabled: boolean;
+            images: boolean;
+            input_price?: number;
+            lacks: string[];
+            max_output: number;
+            name: string;
+            output_field: string;
+            output_price?: number;
+            provider: string;
+            rev: number;
+            /** Format: date-time */
+            suspended_at?: string;
+            suspended_by?: string;
+            suspended_times?: number;
+            upstream: string;
+            window: number;
+        };
         GatewayMyTeamView: {
             above: components["schemas"]["GatewayAbove"];
             budget: components["schemas"]["GatewayBudgetView"];
@@ -10090,6 +10301,7 @@ export interface components {
             member_keys: boolean;
             name?: string;
             next?: string;
+            offered_models: string[];
             org_id: string;
             team_id: string;
         };
@@ -10104,6 +10316,7 @@ export interface components {
         GatewayOrgView: {
             above: components["schemas"]["GatewayAbove"];
             budget: components["schemas"]["GatewayBudgetView"];
+            offered_models: string[];
             org_id: string;
             teams: components["schemas"]["GatewayTeamLine"][];
         };
@@ -10115,6 +10328,39 @@ export interface components {
             budget: components["schemas"]["GatewayBudgetView"];
             next?: string;
             orgs: components["schemas"]["GatewayOrgLine"][];
+        };
+        GatewayProviderRequest: {
+            all_orgs: boolean;
+            base_url: string;
+            enabled: boolean;
+            failures_unbilled: boolean;
+            id: string;
+            key?: string;
+            name?: string;
+            orgs?: string[];
+            rev: number;
+        };
+        GatewayProviderView: {
+            all_orgs: boolean;
+            base_url: string;
+            enabled: boolean;
+            failures_unbilled: boolean;
+            id: string;
+            key_last4?: string;
+            name?: string;
+            orgs: string[];
+            rev: number;
+        };
+        GatewayRateRequest: {
+            rev: number;
+            usd: number;
+        };
+        GatewayRateView: {
+            /** Format: date-time */
+            at?: string;
+            by?: string;
+            rev: number;
+            usd: number;
         };
         GatewayRevRequest: {
             rev: number;
@@ -10140,6 +10386,7 @@ export interface components {
             budget: components["schemas"]["GatewayBudgetView"];
             member_keys: boolean;
             members: components["schemas"]["GatewayMemberLine"][];
+            offered_models: string[];
             org_id: string;
             team_id: string;
         };
@@ -10148,6 +10395,12 @@ export interface components {
             period: string;
             rev: number;
             window: string;
+        };
+        GatewayUnsuspendRequest: {
+            name: string;
+            rev: number;
+            suspended_by: string;
+            suspended_times: number;
         };
         GatewayWindowView: {
             available?: number;
@@ -17901,7 +18154,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -17964,7 +18217,69 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getGatewayCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayCatalogView"];
+                };
+            };
+            /** @description gateway_invalid: no retry makes the request right */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -18030,7 +18345,271 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    putGatewayModels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatewayModelRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayCatalogView"];
+                };
+            };
+            /** @description gateway_invalid: no retry makes the request right */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postGatewayModelsCertify: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatewayCertifyRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayCatalogView"];
+                };
+            };
+            /** @description gateway_invalid: no retry makes the request right */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    putGatewayModelsEnabled: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatewayModelSwitchRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayCatalogView"];
+                };
+            };
+            /** @description gateway_invalid: no retry makes the request right */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postGatewayModelsUnsuspend: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatewayUnsuspendRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayCatalogView"];
+                };
+            };
+            /** @description gateway_invalid: no retry makes the request right */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -18098,7 +18677,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -18166,7 +18745,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -18234,7 +18813,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -18300,7 +18879,139 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    putGatewayProviders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatewayProviderRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayCatalogView"];
+                };
+            };
+            /** @description gateway_invalid: no retry makes the request right */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    putGatewayRate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatewayRateRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayCatalogView"];
+                };
+            };
+            /** @description gateway_invalid: no retry makes the request right */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -18366,7 +19077,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -18924,7 +19635,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -20927,7 +21638,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -20996,7 +21707,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -21065,7 +21776,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -21134,7 +21845,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -26538,7 +27249,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -26605,7 +27316,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -26673,7 +27384,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -26738,7 +27449,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -26807,7 +27518,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -26876,7 +27587,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -26945,7 +27656,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -27014,7 +27725,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -27083,7 +27794,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -27152,7 +27863,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -27220,7 +27931,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -27289,7 +28000,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -27358,7 +28069,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -27427,7 +28138,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -27496,7 +28207,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked: see error_code */
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
             409: {
                 headers: {
                     [name: string]: unknown;

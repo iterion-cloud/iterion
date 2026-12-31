@@ -218,14 +218,16 @@ var notPurged = map[string]string{
 	// The LLM gateway's own database (ADR-196), which this sweep has no handle
 	// on: Purger.Gateway removes the org's budgets and keys; the calls' records
 	// leave by themselves.
-	"gateway_attempts":    "the LLM gateway's call records, in its own database: no content, removed by its sweep 90 days after the call",
-	"gateway_holders":     "the LLM gateway's budgets, in its own database: Purger.Gateway removes the org's, its teams', their members' and their keys'",
-	"gateway_probe":       "the LLM gateway's write probe, one document, in its own database; carries no tenant",
-	"gateway_keys":        "the LLM gateway's keys, in its own database: Purger.Gateway removes the org's",
-	"gateway_settings":    "the LLM gateway's time zone, one document, in its own database; carries no tenant",
-	"gateway_models":      "the LLM gateway's public models, in its own database: the platform's, no tenant's",
-	"gateway_providers":   "the LLM gateway's provider accounts, in its own database: the platform's; one may name the orgs it serves, which the gateway's administration edits",
-	"gateway_suspensions": "the LLM gateway's targets taken out of service, in its own database; carries no tenant",
+	"gateway_attempts":       "the LLM gateway's call records, in its own database: no content, removed by its sweep 90 days after the call",
+	"gateway_holders":        "the LLM gateway's budgets, in its own database: Purger.Gateway removes the org's, its teams', their members' and their keys'",
+	"gateway_probe":          "the LLM gateway's write probe, one document, in its own database; carries no tenant",
+	"gateway_keys":           "the LLM gateway's keys, in its own database: Purger.Gateway removes the org's",
+	"gateway_settings":       "the LLM gateway's time zone, one document, in its own database; carries no tenant",
+	"gateway_rate":           "the LLM gateway's exchange rate, one document, in its own database; carries no tenant",
+	"gateway_certifications": "the last certification of each public model of the LLM gateway, in its own database; carries no tenant",
+	"gateway_models":         "the LLM gateway's public models, in its own database: the platform's, no tenant's",
+	"gateway_providers":      "the LLM gateway's provider accounts, in its own database: the platform's; one may name the orgs it serves, which the gateway's administration edits",
+	"gateway_suspensions":    "the LLM gateway's targets taken out of service, in its own database; carries no tenant",
 	// Uploads a launch form staged and no run claimed yet: the staging sweep
 	// of every replica removes the bytes THEN the record within the TTL. A
 	// tenant-filtered purge of the records would orphan the bytes under

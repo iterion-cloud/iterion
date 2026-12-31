@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -22,6 +23,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 )
 
 // wants makes a request and reads its answer, which must have this status and,
@@ -403,7 +405,7 @@ func TestTheGatewayWithoutSecondFactors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin := &gatewayadmin.Admin{Ledger: books, Books: led, Catalog: catalog.NewMemory()}
+	admin := &gatewayadmin.Admin{Ledger: books, Books: led, Catalog: catalog.NewMemory(), Feeds: pricefeed.NewMemoryConfigStore(), Log: iterlog.Nop()}
 	link := gatewayadmin.LinkForTest(admin, platformcfg.LLMGatewayMark{Store: platformcfg.NewMemoryStore[platformcfg.LLMGateway]()})
 	f := newAuthRouteFixtureWith(t, func(c *Config) { c.LLMGateway = link })
 	admin.Directory = gatewayadmin.Identities{Store: f.ids}
@@ -599,11 +601,13 @@ func TestAGestureOnTheGatewayOwesASecondFactor(t *testing.T) {
 		before := f.everything()
 		for _, c := range []struct{ who, path, category string }{
 			{"platform", "/api/gateway/pause", "platform"},
+			{"platform", "/api/gateway/providers", "platform"},
+			{"platform", "/api/gateway/models/enabled", "platform"},
 			{"platform", "/api/orgs/ox/gateway/teams/tx/pause", "platform"},
 			{"orggateway", "/api/orgs/ox/gateway/teams/tx/pause", "org_settings"},
 			{"teamadmin", "/api/teams/tx/gateway/members/" + f.ids["member"] + "/pause", "credentials"},
 		} {
-			w := f.ask(f.bearers[c.who], "PUT", c.path, `{"paused":true}`)
+			w := f.ask(f.bearers[c.who], "PUT", c.path, `{"paused":true,"id":"scw","name":"mistral/deep:v4"}`)
 			var step struct {
 				Code     string `json:"error_code"`
 				Category string `json:"category"`
@@ -613,7 +617,7 @@ func TestAGestureOnTheGatewayOwesASecondFactor(t *testing.T) {
 				t.Errorf("%s by %s: %d %s, want a proof for %s", c.path, c.who, w.Code, w.Body, c.category)
 			}
 		}
-		if fmt.Sprint(before) != fmt.Sprint(f.everything()) {
+		if !reflect.DeepEqual(before, f.everything()) {
 			t.Error("a gesture without its second factor changed the gateway")
 		}
 	})
