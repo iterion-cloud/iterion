@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -491,6 +492,153 @@ func TestJWKSCacheRefresh(t *testing.T) {
 			t.Fatalf("a hundred refusals read %d lines: %.200s", strings.Count(err.Error(), "\n")+1, err)
 		}
 	})
+}
+
+// TestVerifyIDTokenReplacedKey: a key replaced without a new kid is read again
+// on the first signature it refuses, at most once a minute; the token is then
+// judged in full under the new key.
+func TestVerifyIDTokenReplacedKey(t *testing.T) {
+	ctx := context.Background()
+	const iss, aud = "https://iss.example", "client-1"
+	claims := idClaims(iss, aud, "sub-1", time.Now().Add(time.Hour))
+	doc := func(kid string, key *rsa.PrivateKey) string {
+		k := rsaJWK(kid, &key.PublicKey)
+		return `{"keys":[{"kty":"RSA",` + map[bool]string{true: `"kid":"` + kid + `",`}[kid != ""] + `"n":"` + k.N + `","e":"` + k.E + `"}]}`
+	}
+	first, second := testRSAKey(t), testRSAKey(t)
+	verify := func(cache *jwksCache, kid string, key *rsa.PrivateKey, c idTokenClaims) (VerifiedKey, error) {
+		_, got, err := verifyIDToken(ctx, cache, signWith(t, jwt.SigningMethodRS256, key, kid, c), iss, aud)
+		return got, err
+	}
+	for name, kid := range map[string]string{"NoKid": "", "SameKid": "k1"} {
+		t.Run(name, func(t *testing.T) {
+			cache, m := newMutableJWKS(t, doc(kid, first))
+			if _, err := verify(cache, kid, first, claims); err != nil || m.count() != 1 {
+				t.Fatalf("the first key: %v after %d fetches", err, m.count())
+			}
+			m.set(doc(kid, second))
+			if _, err := verify(cache, kid, second, claims); !errors.Is(err, jwt.ErrTokenSignatureInvalid) || m.count() != 1 {
+				t.Fatalf("within the minute of the fetch: %v after %d fetches", err, m.count())
+			}
+			m.advance(jwksMinRefetch + time.Second)
+			got, err := verify(cache, kid, second, claims)
+			if err != nil || m.count() != 2 || got.KeyID != kid || got.Alg != "RS256" || got.RSABits != 2048 {
+				t.Fatalf("the replaced key: %+v, %v after %d fetches", got, err, m.count())
+			}
+			if _, err := verify(cache, kid, first, claims); !errors.Is(err, jwt.ErrTokenSignatureInvalid) || m.count() != 2 {
+				t.Fatalf("the withdrawn key: %v after %d fetches", err, m.count())
+			}
+		})
+	}
+	t.Run("ForgedSignatureRefetchesThrottled", func(t *testing.T) {
+		cache, m := newMutableJWKS(t, doc("k1", first))
+		_, _ = verify(cache, "k1", first, claims)
+		for want := 2; want < 4; want++ {
+			m.advance(jwksMinRefetch + time.Second)
+			for range 3 {
+				if _, err := verify(cache, "k1", second, claims); !errors.Is(err, jwt.ErrTokenSignatureInvalid) || m.count() != want {
+					t.Fatalf("a forged signature: %v after %d fetches, want %d", err, m.count(), want)
+				}
+			}
+		}
+	})
+	t.Run("NewKeyStillJudgesTheClaims", func(t *testing.T) {
+		cache, m := newMutableJWKS(t, doc("", first))
+		_, _ = verify(cache, "", first, claims)
+		m.set(doc("", second))
+		m.advance(jwksMinRefetch + time.Second)
+		if _, err := verify(cache, "", second, idClaims(iss, "another-client", "sub-1", time.Now().Add(time.Hour))); !errors.Is(err, jwt.ErrTokenInvalidAudience) {
+			t.Fatalf("another client's token under the new key: %v", err)
+		}
+	})
+	t.Run("ReadByAnotherSignIn", func(t *testing.T) {
+		cache, m := newMutableJWKS(t, doc("", first))
+		_, _ = verify(cache, "", first, claims)
+		tried, err := cache.keyFor(ctx, "", "RS256")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.set(doc("", second))
+		m.advance(jwksMinRefetch + time.Second)
+		if _, err := verify(cache, "", second, claims); err != nil || m.count() != 2 {
+			t.Fatalf("the sign-in that reads the new set: %v after %d fetches", err, m.count())
+		}
+		// However long it took: the key it needs is already here.
+		m.advance(jwksMinRefetch + time.Second)
+		e, ok, err := cache.replacementFor(ctx, "", "RS256", tried)
+		if err != nil || !ok || sameKey(e, tried) || m.count() != 2 {
+			t.Fatalf("the sign-in that tried the old key: %v, %v after %d fetches", ok, err, m.count())
+		}
+	})
+	t.Run("UnreadableSetIsNamed", func(t *testing.T) {
+		cache, m := newMutableJWKS(t, doc("", first))
+		_, _ = verify(cache, "", first, claims)
+		m.set(`{"keys":`)
+		m.advance(jwksMinRefetch + time.Second)
+		_, err := verify(cache, "", second, claims)
+		if !errors.Is(err, jwt.ErrTokenSignatureInvalid) || !strings.Contains(err.Error(), "oidc/jwks: decode") {
+			t.Fatalf("a set that cannot be read: %v", err)
+		}
+		if _, err := verify(cache, "", first, claims); err != nil {
+			t.Fatalf("the known key after a failed read: %v", err)
+		}
+	})
+	t.Run("RefusedReplacementSaysWhy", func(t *testing.T) {
+		k := rsaJWK("k1", &second.PublicKey)
+		entry := func(more string) string {
+			return `{"kty":"RSA","kid":"k1","n":"` + k.N + `","e":"` + k.E + `"` + more + `}`
+		}
+		for want, keys := range map[error]string{
+			ErrKeyNotForSignature: entry(`,"use":"enc"`),
+			ErrAmbiguousKey:       entry(`,"use":"sig"`) + "," + entry(`,"alg":"RS256"`),
+			errNoKeyForKID:        strings.Replace(entry(""), "k1", "k2", 1),
+		} {
+			cache, m := newMutableJWKS(t, doc("k1", first))
+			_, _ = verify(cache, "k1", first, claims)
+			tried, err := cache.keyFor(ctx, "k1", "RS256")
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.set(`{"keys":[` + keys + `]}`)
+			m.advance(jwksMinRefetch + time.Second)
+			if _, err := verify(cache, "k1", second, claims); !errors.Is(err, want) || !errors.Is(err, jwt.ErrTokenSignatureInvalid) || m.count() != 2 {
+				t.Errorf("a replacement refused as %v: %v after %d fetches", want, err, m.count())
+			}
+			// The sign-in that tried the old key while another read the new set.
+			if _, replaced, err := cache.replacementFor(ctx, "k1", "RS256", tried); replaced || !errors.Is(err, want) || m.count() != 2 {
+				t.Errorf("a replacement another sign-in read, refused as %v: %v, %v after %d fetches", want, replaced, err, m.count())
+			}
+		}
+	})
+	t.Run("AlgorithmOffTheListReadsNothing", func(t *testing.T) {
+		cache, m := newMutableJWKS(t, doc("", first))
+		tok := signWith(t, jwt.SigningMethodHS256, []byte("a shared secret of enough bytes!"), "", claims)
+		if _, _, err := verifyIDToken(ctx, cache, tok, iss, aud); err == nil || m.count() != 0 {
+			t.Fatalf("an HMAC token: %v after %d fetches", err, m.count())
+		}
+	})
+}
+
+// TestVerifyIDTokenUnreadClaims: the profile is read from the userinfo
+// endpoint, so the ID token's own copy of it never refuses a sign-in.
+func TestVerifyIDTokenUnreadClaims(t *testing.T) {
+	const iss, aud = "https://iss.example", "client-1"
+	key := testRSAKey(t)
+	cache := jwksTestServer(t, rsaJWK("k1", &key.PublicKey))
+	for claim, values := range map[string][]any{
+		"email_verified": {"true", 1, nil},
+		"email":          {[]string{"u@acme.example"}, 7},
+		"name":           {map[string]string{"given": "U"}, 7},
+	} {
+		for _, v := range values {
+			tok := signWith(t, jwt.SigningMethodRS256, key, "k1", jwt.MapClaims{
+				"iss": iss, "aud": aud, "sub": "sub-1", "exp": time.Now().Add(time.Hour).Unix(), claim: v,
+			})
+			if got, _, err := verifyIDToken(context.Background(), cache, tok, iss, aud); err != nil || got.Subject != "sub-1" {
+				t.Errorf("%s sent as %T: %q, %v", claim, v, got.Subject, err)
+			}
+		}
+	}
 }
 
 // TestExactClaimNames: the amr and acr are read by their exact names; a

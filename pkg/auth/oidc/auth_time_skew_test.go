@@ -64,7 +64,6 @@ func TestExchangeCodeProviderClockAheadStillSignsIn(t *testing.T) {
 		asserted bool
 	}{
 		{"providerBehind", -time.Minute, true},
-		{"oneSecondAhead", time.Second, false},
 		{"thirtySecondsAhead", 30 * time.Second, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -85,6 +84,23 @@ func TestExchangeCodeProviderClockAheadStillSignsIn(t *testing.T) {
 				t.Fatalf("exchange kept a future asserted time %v", ext.AuthTime)
 			}
 		})
+	}
+}
+
+// The claim counts whole seconds: the current one is asserted, the next is the
+// provider's clock ahead of ours. Judged at a fixed instant, since an exchange
+// over HTTP may outlast the second it was stamped in.
+func TestExchangeAuthTimeAtTheSecond(t *testing.T) {
+	now := time.Unix(1_800_000_000, int64(500*time.Millisecond))
+	for shift, want := range map[int64]time.Time{
+		-1: time.Unix(now.Unix()-1, 0),
+		0:  time.Unix(now.Unix(), 0),
+		1:  {},
+	} {
+		got, err := exchangeAuthTime(json.RawMessage(strconv.FormatInt(now.Unix()+shift, 10)), now)
+		if err != nil || !got.Equal(want) {
+			t.Errorf("a claim %d s from now: %v, %v; want %v", shift, got, err, want)
+		}
 	}
 }
 

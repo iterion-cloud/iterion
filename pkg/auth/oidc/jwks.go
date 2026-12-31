@@ -34,8 +34,9 @@ import (
 var jwksVerifyAlgs = []string{"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512"}
 
 // jwksTTL bounds how long a fetched key set is reused before a refresh. A kid
-// miss forces an immediate refetch regardless (handles key rotation between
-// refreshes), throttled by jwksMinRefetch so a bogus kid can't hammer the IdP.
+// miss, or a signature the cached key refuses, forces an immediate refetch
+// regardless (handles key rotation between refreshes), throttled by
+// jwksMinRefetch so a bogus token can't hammer the IdP.
 const (
 	jwksTTL        = time.Hour
 	jwksMinRefetch = time.Minute
@@ -46,17 +47,16 @@ const (
 
 // idTokenClaims is the subset of the OIDC ID token we consume. Audience/expiry
 // are validated by the jwt parser via RegisteredClaims; the rest are read after
-// the signature + standard-claim checks pass.
+// the signature + standard-claim checks pass. The profile (email,
+// email_verified, name) comes from the userinfo endpoint: naming those claims
+// here would refuse a token over the type of a value nothing reads.
 type idTokenClaims struct {
 	AuthTime json.RawMessage `json:"auth_time,omitempty"`
 	// AMR and ACR are read after verification (parseAMR, parseACR): a
 	// malformed value never refuses the sign-in.
-	AMR           json.RawMessage `json:"amr,omitempty"`
-	ACR           json.RawMessage `json:"acr,omitempty"`
-	Subject       string          `json:"sub"`
-	Email         string          `json:"email"`
-	EmailVerified bool            `json:"email_verified"`
-	Name          string          `json:"name"`
+	AMR     json.RawMessage `json:"amr,omitempty"`
+	ACR     json.RawMessage `json:"acr,omitempty"`
+	Subject string          `json:"sub"`
 	jwt.RegisteredClaims
 }
 
@@ -330,6 +330,34 @@ func (c *jwksCache) keyFor(ctx context.Context, kid, alg string) (jwkEntry, erro
 	return jwkEntry{}, errNoKeyForKID
 }
 
+// replacementFor is the key to try after a token's signature failed under
+// tried: a provider that names no kid, or keeps one, replaces its key without
+// a miss saying so. It answers false when the set still holds tried, and the
+// refusal when the set holds no key the token accepts. The set is read again
+// at most once a minute, as for a miss.
+func (c *jwksCache) replacementFor(ctx context.Context, kid, alg string, tried jwkEntry) (jwkEntry, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	pick := func() (jwkEntry, bool, error) {
+		candidates := c.candidatesLocked(kid)
+		if len(candidates) == 0 {
+			return jwkEntry{}, false, errNoKeyForKID
+		}
+		e, err := choose(candidates, alg)
+		return e, err == nil && !sameKey(e, tried), err
+	}
+	// Another sign-in may have read the new set already.
+	e, replaced, err := pick()
+	if replaced || c.now().Sub(c.lastRefetch) < jwksMinRefetch {
+		return e, replaced, err
+	}
+	if err := c.refetchLocked(ctx); err != nil {
+		return jwkEntry{}, false, err
+	}
+	return pick()
+}
+
 // candidatesLocked are the entries with kid, or, for a kid-less token, the
 // set's sole supported entry when there is exactly one.
 func (c *jwksCache) candidatesLocked(kid string) []jwkEntry {
@@ -524,31 +552,49 @@ func parseJWK(k jwk) (crypto.PublicKey, error) {
 // and the facts of the key that verified them. The signing algorithm is
 // restricted to the asymmetric allowlist to defeat alg-confusion (none /
 // HMAC-with-public-key); the key must be for signatures, declare the
-// token's algorithm if it declares one, and fit it (keyFor). The class of
-// the key never refuses a sign-in.
+// token's algorithm if it declares one, and fit it (keyFor). A signature the
+// cached key refuses is judged once more under the key that replaced it, if
+// any (replacementFor). The class of the key never refuses a sign-in.
 func verifyIDToken(ctx context.Context, cache *jwksCache, idToken, issuer, audience string) (idTokenClaims, VerifiedKey, error) {
 	var claims idTokenClaims
 	var chosen jwkEntry
-	var alg string
-	keyfunc := func(t *jwt.Token) (any, error) {
-		kid, ok := t.Header["kid"].(string)
-		if _, present := t.Header["kid"]; present && !ok {
-			// A kid of another type is no kid-less token.
-			return nil, errors.New("oidc/jwks: the token's kid is not a string")
-		}
-		e, err := cache.keyFor(ctx, kid, t.Method.Alg())
-		if err != nil {
-			return nil, err
-		}
-		chosen, alg = e, t.Method.Alg()
-		return e.pub, nil
+	var headerKID, alg string
+	parse := func(pick func() (jwkEntry, error)) error {
+		claims = idTokenClaims{}
+		_, err := jwt.ParseWithClaims(idToken, &claims, func(t *jwt.Token) (any, error) {
+			var ok bool
+			headerKID, ok = t.Header["kid"].(string)
+			if _, present := t.Header["kid"]; present && !ok {
+				// A kid of another type is no kid-less token.
+				return nil, errors.New("oidc/jwks: the token's kid is not a string")
+			}
+			alg = t.Method.Alg()
+			e, err := pick()
+			if err != nil {
+				return nil, err
+			}
+			chosen = e
+			return e.pub, nil
+		},
+			jwt.WithValidMethods(jwksVerifyAlgs),
+			jwt.WithIssuer(issuer),
+			jwt.WithAudience(audience),
+			jwt.WithExpirationRequired(),
+		)
+		return err
 	}
-	_, err := jwt.ParseWithClaims(idToken, &claims, keyfunc,
-		jwt.WithValidMethods(jwksVerifyAlgs),
-		jwt.WithIssuer(issuer),
-		jwt.WithAudience(audience),
-		jwt.WithExpirationRequired(),
-	)
+	err := parse(func() (jwkEntry, error) { return cache.keyFor(ctx, headerKID, alg) })
+	// The library answers the same error for an algorithm off the allowlist,
+	// before any key is chosen.
+	if errors.Is(err, jwt.ErrTokenSignatureInvalid) && chosen.pub != nil {
+		e, replaced, rerr := cache.replacementFor(ctx, headerKID, alg, chosen)
+		switch {
+		case rerr != nil:
+			err = errors.Join(err, rerr)
+		case replaced:
+			err = parse(func() (jwkEntry, error) { return e, nil })
+		}
+	}
 	if errors.Is(err, jwt.ErrTokenMalformed) {
 		// The decoder's message quotes the offending claim value; the
 		// refusal names its kind only.

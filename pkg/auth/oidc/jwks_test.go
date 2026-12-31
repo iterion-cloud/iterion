@@ -59,7 +59,7 @@ func signRS256(t *testing.T, key *rsa.PrivateKey, kid string, claims jwt.Claims)
 
 func idClaims(iss, aud, sub string, exp time.Time) idTokenClaims {
 	return idTokenClaims{
-		Subject: sub, Email: "u@acme.example", EmailVerified: true,
+		Subject: sub,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    iss,
 			Audience:  jwt.ClaimStrings{aud},
@@ -89,7 +89,7 @@ func TestVerifyIDToken_HappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verify: %v", err)
 	}
-	if claims.Subject != "sub-1" || !claims.EmailVerified {
+	if claims.Subject != "sub-1" {
 		t.Errorf("claims = %+v", claims)
 	}
 }
