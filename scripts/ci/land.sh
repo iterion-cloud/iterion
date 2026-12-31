@@ -207,10 +207,11 @@ main() {
     gh api --paginate "repos/$R/rules/branches/main?per_page=100" --jq '.[]|select(.type=="required_status_checks")|.parameters.required_status_checks[].context' |
       grep . | sort -u | jq -R . | jq -sc .
   }
-  # The newest run of each check name at a sha, every app's: the caller
-  # selects GitHub Actions' for the gate.
-  checkruns() { gh api --paginate "repos/$R/commits/$1/check-runs?per_page=100" | jq -s '[.[].check_runs[]]|group_by([.app.id,.name])|map(max_by(.id))'; }
-  gate() { checkruns "$1" | jq --argjson want "$2" --argjson app "$actions" '[.[]|select(.app.id==$app)|select(.name as $n|$want|index($n))]'; }
+  # checkruns SHA [CONCLUSION] — the newest run of each check name at a sha,
+  # those of a conclusion aside, every app's: the caller selects GitHub
+  # Actions' for the gate.
+  checkruns() { gh api --paginate "repos/$R/commits/$1/check-runs?per_page=100" | jq -s --arg aside "${2:-}" '[.[].check_runs[]|select(.conclusion!=$aside)]|group_by([.app.id,.name])|map(max_by(.id))'; }
+  gate() { checkruns "$1" "${3:-}" | jq --argjson want "$2" --argjson app "$actions" '[.[]|select(.app.id==$app)|select(.name as $n|$want|index($n))]'; }
   main_sha() { gh api "repos/$R/git/ref/heads/main" --jq .object.sha; }
   # OPEN only when GitHub would merge it into main: a push asks GitHub
   # neither whether the pull request is a draft nor which base it has now.
@@ -313,14 +314,17 @@ main() {
     echo "$total"
   }
 
-  # stands HEAD — whether everything this round judged still holds, GitHub
-  # showing HEAD as the pull request's head: the checks are the judged head's.
-  # What no lease holds and moves fastest is read last.
+  # stands HEAD [CONCLUSION] — whether everything this round judged still holds,
+  # GitHub showing HEAD as the pull request's head: the checks are the judged
+  # head's, those of a conclusion aside. What no lease holds and moves fastest is
+  # read last. Moving the branch cancels what still ran at the judged head, where
+  # a check not reported again yet gets a cancelled run: once it moved, that says
+  # nothing against the green judged. Before, it is a check to wait for.
   stands() {
     local r
     [ "$(main_sha)" = "$M" ] &&
       [ "$(wanted)" = "$WANT" ] && r=$(unheld) && [ -z "$r" ] && r=$(sharing) && [ -z "$r" ] &&
-      [ "$(gate "$H" "$WANT" | jq 'map(select(.conclusion=="success"))|length')" = "$NWANT" ] &&
+      [ "$(gate "$H" "$WANT" "${2:-}" | jq 'map(select(.conclusion=="success"))|length')" = "$NWANT" ] &&
       [ "$(pr_state)" = "OPEN $1" ] && [ "$(release_running)" = 0 ]
   }
 
@@ -540,7 +544,7 @@ main() {
       fi
       # Nothing judged before a wait stands after it. Read once more before the
       # branch goes back, which starts its checks again: one read may fail.
-      if ! stands "$S" && ! stands "$S"; then
+      if ! stands "$S" cancelled && ! stands "$S" cancelled; then
         withdraw
         flock -u 6
         say "main moved, a condition failed or a release run started while the branch took the squash, again"; continue

@@ -327,6 +327,28 @@ func TestLandRefusesWhatItCannotProveOrSign(t *testing.T) {
 			gittest.Run(t, w.origin, "update-ref", "refs/"+doneRef("1.1.0"), "refs/tags/v1.1.0")
 			w.atMain(t)
 		}, want: "its tag is on no release commit of it"},
+		{name: "a done marker on another version's release", bend: func(t *testing.T, w *signedWorld, _ *flow, _ string) {
+			headline, body := cutMessage("1.2.0", w.baseSHA, fakeRunID)
+			sha := landOnMain(t, w.world, headline+"\n\n"+body, nil)
+			gittest.Run(t, w.origin, "tag", "-a", "-m", tagMessage("1.1.0"), "v1.1.0", sha)
+			gittest.Run(t, w.origin, "update-ref", "refs/"+doneRef("1.1.0"), "refs/tags/v1.1.0")
+			w.atMain(t)
+		}, want: "its tag is on no release commit of it"},
+		{name: "a done marker on a release nobody signed the tag of", bend: func(t *testing.T, w *signedWorld, f *flow, cut string) {
+			sha, _, err := f.signCommit(releaseCommit{SHA: cut, Parent: w.baseSHA, Version: "1.1.0"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			gittest.Run(t, w.work, "push", "-q", "origin", sha+":refs/heads/main")
+			gittest.Run(t, w.origin, "update-ref", "refs/tags/v1.1.0", sha)
+			gittest.Run(t, w.origin, "update-ref", "refs/"+doneRef("1.1.0"), sha)
+			w.atMain(t)
+		}, want: "its tag is on no release commit of it"},
+		{name: "a done marker on a tag of the waiting cut", bend: func(t *testing.T, w *signedWorld, _ *flow, cut string) {
+			gittest.Run(t, w.origin, "tag", "-a", "-m", tagMessage("1.1.0"), "v1.1.0", cut)
+			gittest.Run(t, w.origin, "update-ref", "refs/"+doneRef("1.1.0"), "refs/tags/v1.1.0")
+			w.atMain(t)
+		}, want: "its tag is on no release commit of it"},
 		{name: "a tag of the version, before any signature", bend: func(t *testing.T, w *signedWorld, f *flow, _ string) {
 			gittest.Run(t, w.origin, "update-ref", "refs/tags/v1.1.0", w.firstSHA)
 			w.atMain(t)
@@ -383,7 +405,7 @@ func TestLandRefusesWhatItCannotProveOrSign(t *testing.T) {
 			case "a tag of the version already on origin", "a tag of the version, before any signature":
 				gittest.Run(t, w.origin, "update-ref", "-d", "refs/tags/v1.1.0")
 				_, _ = gittest.Try(w.work, "update-ref", "-d", "refs/tags/v1.1.0")
-			case "a done marker on a tag no release wrote":
+			case "a done marker on a tag no release wrote", "a done marker on a tag of the waiting cut", "a done marker on another version's release", "a done marker on a release nobody signed the tag of":
 				gittest.Run(t, w.origin, "update-ref", "-d", "refs/tags/v1.1.0")
 				gittest.Run(t, w.origin, "update-ref", "-d", "refs/"+doneRef("1.1.0"))
 				_, _ = gittest.Try(w.work, "update-ref", "-d", "refs/tags/v1.1.0")
@@ -1229,16 +1251,16 @@ func newLandingWorld(t *testing.T) *landingWorld {
 	}
 	testfs.WriteExecutable(t, filepath.Join(w.bin, "gh"), []byte("#!/bin/sh\n[ \"$*\" = 'auth token' ] && echo operator-login\n"))
 	testfs.WriteExecutable(t, filepath.Join(w.bin, "go"), []byte(`#!/bin/sh
-[ "$1 $2 $3 $5" = "build -mod=vendor -o ./scripts/ci/releaseflow" ] || exit 64
+[ "$1 $2 $3 $4 $6" = "build -mod=vendor -buildvcs=false -o ./scripts/ci/releaseflow" ] || exit 64
 [ "$GOWORK" = off ] || exit 65 # a go.work beside the clone is anybody's
-cat >"$4" <<'EOF'
+cat >"$5" <<'EOF'
 #!/bin/sh
 { echo "args $*"; echo "dir $(pwd -P)"; echo "head $(git rev-parse HEAD)"
 echo "as $(git config user.name) $(git config user.email) $(git config user.signingkey) $(git config --local gpg.format) $(git config --local gpg.program)"
-echo "env $GH_TOKEN $GITHUB_REPOSITORY $GITHUB_API_URL $GITHUB_GRAPHQL_URL $GITHUB_SERVER_URL $GIT_NO_REPLACE_OBJECTS"; } >"$RECORD"
+echo "env $GH_TOKEN $GITHUB_REPOSITORY $GITHUB_API_URL $GITHUB_GRAPHQL_URL $GITHUB_SERVER_URL $GIT_NO_REPLACE_OBJECTS"; echo "asks $GPG_TTY|$TERM|$SSH_AUTH_SOCK"; } >"$RECORD"
 exit "$HELPER_EXIT"
 EOF
-chmod +x "$4"
+chmod +x "$5"
 `))
 	return w
 }
@@ -1298,6 +1320,49 @@ func TestReleaseLandRunsMainsHelperInAClone(t *testing.T) {
 	if got, out, code := w.land(t, "3", []string{"GIT_DIR=" + w.origin, "GIT_WORK_TREE=" + w.work}, w.script, w.work); code != 3 || got["args"] != "land "+scripts || got["head"] != w.tip {
 		t.Errorf("exit %d, want the helper's 3, ran as %v\n%s", code, got, out)
 	}
+	t.Run("the checkout's devbox profile, which leads to the nix store", func(t *testing.T) {
+		store := ""
+		for _, e := range filepath.SplitList(w.path) {
+			if real, err := filepath.EvalSymlinks(e); err == nil && strings.HasPrefix(real, "/nix/store/") {
+				store = real
+				break
+			}
+		}
+		if store == "" {
+			t.Skip("PATH holds no directory of a nix store")
+		}
+		profile := filepath.Join(w.work, "profile")
+		if err := os.Symlink(store, profile); err != nil {
+			t.Fatal(err)
+		}
+		if got, out, code := w.land(t, "0", []string{"PATH=" + w.bin + ":" + profile + ":" + w.path}, w.script, w.work); code != 0 || got == nil {
+			t.Errorf("refused: exit %d\n%s", code, out)
+		}
+		if err := os.Remove(profile); err != nil {
+			t.Fatal(err)
+		}
+	})
+	// An empty .git above the caller, which any user can make in /tmp, is no
+	// checkout.
+	above := t.TempDir()
+	for _, d := range []string{".git", "tools", "here"} {
+		if err := os.Mkdir(filepath.Join(above, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.from = filepath.Join(above, "here")
+	if got, out, code := w.land(t, "0", []string{"PATH=" + filepath.Join(above, "tools") + ":" + w.path}, w.script, w.work); code != 0 || got == nil {
+		t.Errorf("below an empty .git: exit %d\n%s", code, out)
+	}
+	// From a directory removed since, a worktree's after its landing.
+	w.from = t.TempDir()
+	left := []string{"-c", `rmdir "$1" && shift && exec env -u PWD /bin/bash -p "$@"`, "sh", w.from, w.script, w.work}
+	cmd := exec.Command("/bin/bash", left...)
+	cmd.Dir = w.from
+	cmd.Env = append(gittest.Env(), "PATH="+w.path, "TMPDIR="+w.tmp, "RECORD="+w.record, "HELPER_EXIT=0", "GH_TOKEN=")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("from a removed directory: %v\n%s", err, out)
+	}
 	if gittest.Run(t, w.work, "tag", "-l", "mine") != "mine" || !strings.Contains(gittest.Run(t, w.work, "status", "--porcelain"), "M README.md") || gittest.Run(t, w.work, "rev-parse", "HEAD") != w.baseSHA {
 		t.Errorf("the clone changed: tags %q, status %q", gittest.Run(t, w.work, "tag"), gittest.Run(t, w.work, "status", "--porcelain"))
 	}
@@ -1328,7 +1393,7 @@ func TestReleaseLandHoldsItsDoor(t *testing.T) {
 			gittest.Run(t, w.work, "config", "remote.origin.url", "https://github.com/not-iterion-cloud/iterion")
 			return nil, []string{w.script, w.work}
 		}},
-		{"no clone named", "usage: ", func(_ *testing.T, w *landingWorld) ([]string, []string) { return nil, []string{w.script} }},
+		{"no clone named", "both paths absolute (" + landingCut + ")", func(_ *testing.T, w *landingWorld) ([]string, []string) { return nil, []string{w.script} }},
 		{"a clone named from here", "usage: ", func(_ *testing.T, w *landingWorld) ([]string, []string) { return nil, []string{w.script, "."} }},
 		{"the checkout's own copy", "usage: ", func(t *testing.T, w *landingWorld) ([]string, []string) {
 			writeTree(t, w.work, map[string]string{"copy.sh": string(mustReadFile(t, w.script))})
@@ -1354,7 +1419,36 @@ func TestReleaseLandHoldsItsDoor(t *testing.T) {
 			w.from = filepath.Join(w.work, "inner")
 			return []string{"PATH=" + link + ":" + w.path}, []string{w.script, other}
 		}},
-		{"a copy that is not main's", "is not main's scripts/ci/release-land.sh", func(t *testing.T, w *landingWorld) ([]string, []string) {
+		{"a PATH entry the caller's checkout links elsewhere", "lies in ", func(t *testing.T, w *landingWorld) ([]string, []string) {
+			elsewhere := t.TempDir()
+			testfs.WriteExecutable(t, filepath.Join(elsewhere, "git"), mustReadFile(t, filepath.Join(w.work, "bin/git")))
+			if err := os.Symlink(elsewhere, filepath.Join(w.work, "tools")); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"PATH=" + filepath.Join(w.work, "tools") + ":" + w.path}, []string{w.script, w.work}
+		}},
+		{"a PATH entry of the caller's worktree, whose .git is a file", "lies in ", func(t *testing.T, w *landingWorld) ([]string, []string) {
+			linked := filepath.Join(t.TempDir(), "linked")
+			gittest.Run(t, w.work, "worktree", "add", "-q", "--detach", linked)
+			testfs.WriteExecutable(t, filepath.Join(linked, "git"), mustReadFile(t, filepath.Join(w.work, "bin/git")))
+			w.from = linked
+			return []string{"PATH=" + linked + ":" + w.path}, []string{w.script, w.work}
+		}},
+		{"a PATH entry of a clone named below its top", "lies in ", func(t *testing.T, w *landingWorld) ([]string, []string) {
+			writeTree(t, w.work, map[string]string{"inner/file": ""})
+			w.from = "/"
+			return []string{"PATH=" + filepath.Join(w.work, "bin") + ":" + w.path}, []string{w.script, filepath.Join(w.work, "inner")}
+		}},
+		{"a PATH entry of a clone named by a link below its top", "lies in ", func(t *testing.T, w *landingWorld) ([]string, []string) {
+			writeTree(t, w.work, map[string]string{"inner/file": ""})
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(filepath.Join(w.work, "inner"), link); err != nil {
+				t.Fatal(err)
+			}
+			w.from = "/"
+			return []string{"PATH=" + filepath.Join(w.work, "bin") + ":" + w.path}, []string{w.script, link}
+		}},
+		{"a copy that is not main's", "is not main's scripts/ci/release-land.sh: extract it again (" + landingCut + ")", func(t *testing.T, w *landingWorld) ([]string, []string) {
 			if err := os.WriteFile(w.script, append(mustReadFile(t, w.script), "# older\n"...), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -1402,12 +1496,16 @@ func TestTheDocumentedCommandRunsMainsCopy(t *testing.T) {
 	}
 	cmd := exec.Command("bash", "-c", command)
 	cmd.Dir = w.work
-	cmd.Env = append(gittest.Env(), "HOME="+t.TempDir(), "XDG_RUNTIME_DIR="+t.TempDir())
+	cmd.Env = append(gittest.Env(), "HOME="+t.TempDir(), "XDG_RUNTIME_DIR="+t.TempDir(), "TERM=his-terminal", "SSH_AUTH_SOCK=/run/his agent")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("the documented command: %v\n%s\n%s", err, command, out)
 	}
 	if got := string(mustReadFile(t, w.record)); !strings.Contains(got, "args land -version 1.1.0 ") || !strings.Contains(got, "head "+w.tip+"\n") {
 		t.Errorf("the documented command ran\n%s\nwant main's tip %s", got, w.tip)
+	}
+	// tty(1)'s words where there is none: gpg-agent asks on what these name.
+	if got := string(mustReadFile(t, w.record)); !strings.Contains(got, "asks not a tty|his-terminal|/run/his agent\n") {
+		t.Errorf("the documented command hides the terminal or the ssh agent:\n%s", got)
 	}
 }
 
@@ -1418,4 +1516,77 @@ func mustReadFile(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return body
+}
+
+// TestARetiredLinesReleaseIsNotToldToGo: a line's branch goes when it is
+// retired, and its tags stay (docs/agents/workflow/release-line.md): a marker
+// put back over its done release is refused by a remedy that keeps them.
+func TestARetiredLinesReleaseIsNotToldToGo(t *testing.T) {
+	ctx := context.Background()
+	w := newSignedWorld(t)
+	gittest.Run(t, w.origin, "update-ref", "refs/heads/release/v1", w.baseSHA)
+	f, _ := mustFlow(t, w.world)
+	w.prepare("1.1.0", punctuated, nil)
+	if err := w.cut(f, collectCut(t, w.world, f), "release/v1", "workflow_dispatch", "minor", "", w.baseSHA); err != nil {
+		t.Fatal(err)
+	}
+	landOnMain(t, w.world, "feat!: the next major", nil)
+	w.atMain(t)
+	if err := w.operator(t, io.Discard).land(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, w.origin, "update-ref", "-d", "refs/heads/release/v1")
+	gittest.Run(t, w.origin, "update-ref", "refs/"+pendingRef("1.1.0"), w.baseSHA)
+	g, _ := mustFlow(t, w.world)
+	if err := g.reconcile(ctx, io.Discard); err == nil || !strings.Contains(err.Error(), "whose line was retired or rewritten since stay, and he deletes refs/"+pendingRef("1.1.0")+" alone") {
+		t.Errorf("reconcile = %v", err)
+	}
+}
+
+// TestADeletionIsJudgedOnWhatGitHubSays: a ref GitHub says does not exist is
+// dropped while a read still answers it; one it refuses to delete, and that
+// cannot be read back, is not.
+func TestADeletionIsJudgedOnWhatGitHubSays(t *testing.T) {
+	ctx := context.Background()
+	w := newSignedWorld(t)
+	w.cutMain(t)
+	const ref = "heads/release-cut-v1.1.0"
+	f, _ := mustFlow(t, w.world)
+	w.gh.refuseDelete = func(string) (int, string) { return http.StatusUnprocessableEntity, "Reference does not exist" }
+	if err := f.dropRef(ctx, ref); err != nil || refAt(w.world, ref) == "" {
+		t.Errorf("a ref another run deleted, which a read still answers: %v", err)
+	}
+	w.gh.refuseDelete = func(string) (int, string) { return http.StatusUnprocessableEntity, "Cannot delete this branch" }
+	w.gh.beforeRef = func(string) bool { return false }
+	if err := f.dropRef(ctx, ref); err == nil {
+		t.Error("a ref GitHub kept, and that could not be read back, is said dropped")
+	}
+	w.gh.beforeRef = nil
+	gittest.Run(t, w.origin, "update-ref", "-d", "refs/"+ref)
+	for _, status := range []int{http.StatusUnprocessableEntity, http.StatusNotFound} {
+		w.gh.refuseDelete = func(string) (int, string) { return status, "some other words" }
+		if err := f.dropRef(ctx, ref); err != nil {
+			t.Errorf("a ref that is gone, HTTP %d: %v", status, err)
+		}
+	}
+}
+
+// TestEveryMessageNamesMainsPage: a path is read in the checkout the operator
+// stands in, which a pull request may have rewritten.
+func TestEveryMessageNamesMainsPage(t *testing.T) {
+	const page = "https://github.com/iterion-cloud/iterion/blob/main/docs/merge-policy.md#landing-the-cut"
+	if landingCut != page {
+		t.Errorf("the helper names %q", landingCut)
+	}
+	for file, says := range map[string]string{"scripts/ci/release-land.sh": "page=" + page + "\n", "scripts/ci/land.sh": "which a landing makes stale: https://github.com/$R/blob/main/docs/merge-policy.md#landing-the-cut"} {
+		src := string(mustReadFile(t, filepath.Join(repoRoot, file)))
+		if !strings.Contains(src, says) {
+			t.Errorf("%s does not name %q", file, says)
+		}
+		for _, line := range strings.Split(src, "\n") {
+			if !strings.HasPrefix(strings.TrimSpace(line), "#") && strings.Contains(strings.ReplaceAll(line, "/blob/main/docs/", ""), "docs/merge-policy.md#landing-the-cut") {
+				t.Errorf("%s gives a path: %s", file, line)
+			}
+		}
+	}
 }

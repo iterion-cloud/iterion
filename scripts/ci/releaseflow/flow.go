@@ -946,12 +946,14 @@ func (f *flow) finish(ctx context.Context, rc releaseCommit) error {
 	return nil
 }
 
-// dropRef deletes a ref; one another run deleted first is dropped too. GitHub
-// answers 422 for a ref that does not exist and for one a ruleset keeps, and
-// 404 to a token that may not write, so the ref itself says which it was.
+// dropRef deletes a ref; one another run deleted first is dropped too, by
+// GitHub's own words for it: a read may still answer a ref just deleted. GitHub
+// answers 422 as well for one a ruleset keeps, and 404 to a token that may not
+// write, so the ref itself says which it was.
 func (f *flow) dropRef(ctx context.Context, ref string) error {
 	err := f.gh.DeleteRef(ctx, ref)
-	if err == nil {
+	var he *httpError
+	if err == nil || (errors.As(err, &he) && he.Status == http.StatusUnprocessableEntity && strings.Contains(he.Body, "Reference does not exist")) {
 		return nil
 	}
 	if statusIs(err, http.StatusUnprocessableEntity) || statusIs(err, http.StatusNotFound) {
@@ -1636,7 +1638,7 @@ func (f *flow) settled(ctx context.Context, version string) (bool, error) {
 	} else if released, err := f.tagsItsRelease(ctx, version, tag); err != nil {
 		return false, err
 	} else if !released {
-		return false, fmt.Errorf("refs/%s says v%s is done, but its tag is on no release commit of it a line holds: no release wrote them — an operator inspects both and deletes them", doneRef(version), version)
+		return false, fmt.Errorf("refs/%s says v%s is done, but its tag is on no release commit of it a line holds — an operator inspects both: those of a release whose line was retired or rewritten since stay, and he deletes refs/%s alone; those no release wrote, he deletes", doneRef(version), version, pendingRef(version))
 	}
 	if err := f.dropRef(ctx, pendingRef(version)); err != nil {
 		return false, err
