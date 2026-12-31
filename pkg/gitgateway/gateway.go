@@ -436,12 +436,29 @@ func (g *Gateway) serveReceivePack(w http.ResponseWriter, r *http.Request) {
 	}()
 	limited := &limitReader{r: body, n: g.maxPack}
 	req, err := parsePushRequest(io.TeeReader(limited, spool))
+	// Read before the switch: looking for the end of the body may pass the
+	// bound, which the first case answers.
+	probe := isProbe(err, limited)
 	switch {
 	case limited.exceeded:
 		g.refuseOversize(w)
 		return
 	case errors.Is(err, errPushCert):
 		g.refuseService(w, errPushCert.Error())
+		return
+	case probe:
+		// The probe asks whether the push that follows will be let in. The
+		// bearer is already checked; a run left without a usable forge token
+		// hears it here rather than after the whole pack. The probe names no
+		// ref, so there is nothing else to judge nor to forward: git's own
+		// receive-pack answers it with an empty result.
+		if _, err := g.currentToken(); err != nil {
+			g.upstreamError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", contentTypeReceivePackResult)
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
 		return
 	case err != nil:
 		http.Error(w, reasonPrefix+"unreadable push: "+err.Error(), http.StatusBadRequest)
