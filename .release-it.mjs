@@ -9,8 +9,8 @@ import { HEADER, writerOpts } from './scripts/changelog-writer.mjs'
 // scripts/ci/releaseflow, in the trusted publish job, accepts the version
 // only within its bounds, takes the new CHANGELOG section's text alone and
 // derives the release commit itself — the bump, the chart, the section,
-// main's floors aligner and corpus re-pin — then writes it through the
-// GitHub API, which signs it, tags it and publishes the GitHub Release. The
+// main's floors aligner and corpus re-pin — and leaves it on a branch of its
+// own, where the operator signs the one that lands and its tag. The
 // workflow also passes --no-git.commit --no-git.tag --no-git.push
 // --no-github.release on the command line, so a release/vN line's older copy
 // of this file cannot push either.

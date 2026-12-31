@@ -10,7 +10,7 @@ name: 🧪 Tests
 # A release commit does not cancel the merge it followed (#3161). A
 # concurrency group with cancel-in-progress is the SAME group for every commit
 # on `main`, so each push kills the run before it. A merge is immediately
-# followed by the release bot's `chore: release`, landing with no PR, so that
+# followed by a `chore: release`, landing with no PR, so that
 # release cancelled the witness of the merge that triggered it. Measured over
 # 100 `main` pushes under a ref-keyed cancelling group: 51 runs cancelled, 26
 # by a release push and 25 by an ordinary merge. The concurrency block below
@@ -20,9 +20,9 @@ name: 🧪 Tests
 # a time (ADR-173), not one heavy run per merge.
 #
 # `paths-ignore` keeps a release from costing a heavy run. The release commit
-# itself starts no run: the release app writes it with a `[skip ci]`
-# paragraph (ADR-187), and version.yml's dispatches are the release's only
-# runs. version.yml reads this filter over the committed diff and dispatches
+# itself starts no run: it carries a `[skip ci]` paragraph (ADR-187), and
+# the landing's dispatches are the release's only runs
+# (docs/merge-policy.md#landing-the-cut). The landing reads this filter over the committed diff and dispatches
 # 🧪 Tests when the release writes beyond these paths (scripts/ci/releaseflow).
 # That dispatched run is a heavy one, as every dispatch is: a release that
 # realigns floors costs a heavy run, where its push would have cost a

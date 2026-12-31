@@ -212,7 +212,7 @@ jobs:
         environment: release
         permissions:
             contents: write
-            actions: write
+            actions: read
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
               with:
@@ -261,7 +261,7 @@ jobs:
                 owner: iterion-cloud
                 repositories: iterion
                 permission-contents: write
-            - name: Write the release through the API
+            - name: Cut the release for the operator to sign
               id: publish
               if: steps.intent.outputs.cut == 'true'
               env:
@@ -272,4 +272,4 @@ jobs:
                 EVENT: ${{ github.event_name }}
                 INPUT: ${{ github.event.inputs.version }}
                 PROVEN: ${{ github.event.workflow_run.head_sha }}
-              run: '"${RUNNER_TEMP}/release-guards/releaseflow" publish -dir "${RUNNER_TEMP}/release-cut" -base "$BASE" -branch "$BRANCH" -event "$EVENT" -input "$INPUT" -proven "$PROVEN" -latest-script "${RUNNER_TEMP}/release-guards/release-line-latest.sh" -hold-script "${RUNNER_TEMP}/release-guards/release-major-hold.sh" -intent "${RUNNER_TEMP}/release-intent/intent.json"'
+              run: '"${RUNNER_TEMP}/release-guards/releaseflow" publish -dir "${RUNNER_TEMP}/release-cut" -base "$BASE" -branch "$BRANCH" -event "$EVENT" -input "$INPUT" -proven "$PROVEN" -hold-script "${RUNNER_TEMP}/release-guards/release-major-hold.sh" -intent "${RUNNER_TEMP}/release-intent/intent.json"'

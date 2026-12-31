@@ -37,6 +37,10 @@ const (
 	// refused with the job token and the app token is refused everywhere
 	// else, so a flow that sends either one to the wrong place goes red.
 	fakeAppToken = "app-token"
+	// fakeOperatorToken is the operator's own token, the one identity of the
+	// three that may write a pull request: no job of version.yml holds that
+	// permission.
+	fakeOperatorToken = "operator-token"
 	// fakeAppAuthor is the identity GitHub writes on a commit the release
 	// app's token creates.
 	fakeAppAuthorName  = "iterion-cloud-release[bot]"
@@ -97,7 +101,30 @@ type fakeGitHub struct {
 	// unsigned and pulls override what the provenance query says of a
 	// commit; a commit the fake did not create is unsigned.
 	unsigned map[string]bool
-	pulls    map[string]int
+	// afterRef, when set, runs once a read of a ref is answered: another
+	// writer moving between two reads.
+	afterRef func(ref string)
+	// beforeRef, when set, runs before a read of a ref is answered, and has
+	// it fail by returning false.
+	beforeRef func(ref string) bool
+	// beforeRuns, when set, runs before a workflow's runs are listed.
+	beforeRuns func(file string)
+	// refuseDelete, when set, answers a DELETE of a ref that exists.
+	refuseDelete func(ref string) (int, string)
+	// wroteAt, when set, dates the next commits.
+	wroteAt time.Time
+	pulls   map[string]int
+	// prs are the open and closed pull requests, by number.
+	prs map[int]*fakePull
+	// gnupg is the keyring GitHub verifies pushed commits and tags with: the
+	// keys registered on accounts. Empty, it verifies none.
+	gnupg string
+	// unread is how many provenance reads of a commit GitHub did not write
+	// still answer it has no signature: one it has just received.
+	unread int
+	// jobTokenPulls counts the pull request writes tried with a token of
+	// version.yml.
+	jobTokenPulls int
 	// runsUnfiltered lists every run of a workflow, whatever head_sha the
 	// request asks for.
 	runsUnfiltered bool
@@ -112,6 +139,37 @@ type fakeGitHub struct {
 	// artifacts are each run's artifacts, blobs their zips by id.
 	artifacts map[string][]actionsArtifact
 	blobs     map[int64][]byte
+}
+
+// fakePull is one pull request.
+type fakePull struct {
+	HeadRef, HeadRepo, State string
+	Comments                 []string
+}
+
+// openPull opens a pull request from repo's branch head.
+func (f *fakeGitHub) openPull(number int, repo, head string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.prs[number] = &fakePull{HeadRef: head, HeadRepo: repo, State: "open"}
+}
+
+// signature reads a pushed object's signature with the registered keys.
+func (f *fakeGitHub) signature(sha string) (valid bool, keyID string) {
+	if f.gnupg == "" {
+		return false, ""
+	}
+	env := []string{"GNUPGHOME=" + f.gnupg}
+	if f.mustGit("cat-file", "-t", sha) == "tag" {
+		_, err := f.git("", env, "verify-tag", sha)
+		return err == nil, ""
+	}
+	out, err := f.git("", env, "log", "-1", "--format=%G? %GK", sha)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	good, id, _ := strings.Cut(out, " ")
+	return good == "G" || good == "U", id
 }
 
 // addArtifact uploads a one-file artifact into run id, now, the way
@@ -160,6 +218,7 @@ func newFakeGitHub(t *testing.T, bare string) *fakeGitHub {
 		lose:        map[string]int{},
 		unsigned:    map[string]bool{},
 		pulls:       map[string]int{},
+		prs:         map[int]*fakePull{},
 		nextID:      100,
 		actionsRuns: map[string]actionsRun{fakeRunID: releaseRunFixture(fakeRunID)},
 		actionsJobs: map[string][]actionsJob{fakeRunID: releaseJobsFixture()},
@@ -231,17 +290,21 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	auth := r.Header.Get("Authorization")
-	if auth != "Bearer "+fakeToken && auth != "Bearer "+fakeAppToken {
+	if auth != "Bearer "+fakeOperatorToken && auth != "Bearer "+fakeToken && auth != "Bearer "+fakeAppToken {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"message": "Bad credentials"})
 		return
 	}
 	f.calls = append(f.calls, r.Method+" "+r.URL.RequestURI())
 	body, _ := io.ReadAll(r.Body)
 	commit := r.URL.Path == "/graphql" && strings.Contains(string(body), "createCommitOnBranch")
-	// A release tag's ref: ruleset 29414691 lets the release app alone
-	// create refs/tags/v* (#4427).
+	// A release tag's ref: a job's own token never creates one (#4427).
 	tagRef := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git/refs") && strings.Contains(string(body), `"ref":"refs/tags/v`)
+	pullWrite := r.Method != http.MethodGet && (strings.Contains(r.URL.Path, "/pulls/") || strings.Contains(r.URL.Path, "/issues/"))
 	switch {
+	case pullWrite && auth != "Bearer "+fakeOperatorToken:
+		f.jobTokenPulls++
+		writeJSON(w, http.StatusForbidden, map[string]string{"message": "Resource not accessible by integration"})
+		return
 	case commit && auth != "Bearer "+fakeAppToken:
 		f.jobTokenCommits++
 		writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"createCommitOnBranch": nil}, "errors": []map[string]string{{"type": "FORBIDDEN", "message": "Repository rule violations found: the job token cannot write main"}}})
@@ -279,6 +342,57 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	route := r.Method + " " + rest
 	switch {
+	case r.Method == http.MethodGet && strings.HasPrefix(rest, "commits/") && strings.HasSuffix(rest, "/pulls"):
+		sha := strings.TrimSuffix(strings.TrimPrefix(rest, "commits/"), "/pulls")
+		f.listPulls(w, func(p *fakePull) bool {
+			tip, err := f.git("", nil, "rev-parse", "--verify", "refs/heads/"+p.HeadRef)
+			return err == nil && tip == sha
+		})
+	case r.Method == http.MethodGet && strings.HasPrefix(rest, "compare/"):
+		base, head, _ := strings.Cut(strings.TrimPrefix(rest, "compare/"), "...")
+		status := "diverged"
+		if _, err := f.git("", nil, "cat-file", "-e", base+"^{commit}"); err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+			return
+		} else if base == head {
+			status = "identical"
+		} else if _, err := f.git("", nil, "merge-base", "--is-ancestor", base, head); err == nil {
+			status = "ahead"
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": status})
+	case route == "GET pulls":
+		q := r.URL.Query()
+		f.listPulls(w, func(p *fakePull) bool {
+			owner, _, _ := strings.Cut(p.HeadRepo, "/")
+			return p.State == q.Get("state") && owner+":"+p.HeadRef == q.Get("head")
+		})
+	case r.Method == http.MethodPatch && strings.HasPrefix(rest, "pulls/"):
+		var n int
+		fmt.Sscan(strings.TrimPrefix(rest, "pulls/"), &n)
+		var in struct{ State string }
+		if json.Unmarshal(body, &in) != nil || f.prs[n] == nil {
+			writeJSON(w, http.StatusNotFound, nil)
+			return
+		}
+		if f.take(f.fail, "pulls") {
+			writeJSON(w, http.StatusInternalServerError, nil)
+			return
+		}
+		f.prs[n].State = in.State
+		writeJSON(w, http.StatusOK, map[string]int{"number": n})
+	case strings.HasPrefix(rest, "issues/") && strings.HasSuffix(rest, "/comments"):
+		var n int
+		fmt.Sscan(strings.TrimSuffix(strings.TrimPrefix(rest, "issues/"), "/comments"), &n)
+		if r.Method == http.MethodPost {
+			var in struct{ Body string }
+			_ = json.Unmarshal(body, &in)
+			f.prs[n].Comments = append(f.prs[n].Comments, in.Body)
+		}
+		list := []map[string]string{}
+		for _, c := range f.prs[n].Comments {
+			list = append(list, map[string]string{"body": c})
+		}
+		writeJSON(w, http.StatusOK, list)
 	case r.Method == http.MethodGet && strings.HasPrefix(rest, "git/ref/"):
 		f.getRef(w, "refs/"+strings.TrimPrefix(rest, "git/ref/"))
 	case r.Method == http.MethodGet && strings.HasPrefix(rest, "git/tags/"):
@@ -314,8 +428,11 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		f.patchRelease(w, strings.TrimPrefix(rest, "releases/"), body)
 	case r.Method == http.MethodGet && strings.HasPrefix(rest, "actions/workflows/") && strings.HasSuffix(rest, "/runs"):
 		file := strings.TrimSuffix(strings.TrimPrefix(rest, "actions/workflows/"), "/runs")
-		if r.URL.Query().Get("event") != "workflow_dispatch" {
+		if file != "version.yml" && r.URL.Query().Get("event") != "workflow_dispatch" {
 			f.t.Errorf("fake GitHub: runs listed for event %q", r.URL.Query().Get("event"))
+		}
+		if f.beforeRuns != nil {
+			f.beforeRuns(file)
 		}
 		q := r.URL.Query()
 		var runs []workflowRun
@@ -375,6 +492,16 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (f *fakeGitHub) listPulls(w http.ResponseWriter, match func(*fakePull) bool) {
+	list := []map[string]any{}
+	for _, n := range slices.Sorted(maps.Keys(f.prs)) {
+		if p := f.prs[n]; match(p) {
+			list = append(list, map[string]any{"number": n, "head": map[string]any{"ref": p.HeadRef, "repo": map[string]string{"full_name": p.HeadRepo}}})
+		}
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
 func (f *fakeGitHub) lost(w http.ResponseWriter) {
 	writeJSON(w, http.StatusBadGateway, map[string]string{"message": "upstream timed out"})
 }
@@ -399,10 +526,20 @@ func (f *fakeGitHub) graphql(w http.ResponseWriter, body []byte) {
 		oid := q.Variables.Oid
 		var sig any
 		if f.created[oid] && !f.unsigned[oid] {
-			sig = map[string]bool{"isValid": true, "wasSignedByGitHub": true}
+			sig = map[string]any{"isValid": true, "wasSignedByGitHub": true, "keyId": "B5690EEEBB952194"}
+		} else if !f.created[oid] && f.unread > 0 {
+			f.unread--
+		} else if valid, id := f.signature(oid); !f.created[oid] && id != "" {
+			sig = map[string]any{"isValid": valid, "wasSignedByGitHub": false, "keyId": id}
+		}
+		pulls := f.pulls[oid]
+		for _, p := range f.prs {
+			if tip, err := f.git("", nil, "rev-parse", "--verify", "refs/heads/"+p.HeadRef); err == nil && tip == oid && p.State == "open" {
+				pulls++
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{"object": map[string]any{
-			"signature": sig, "associatedPullRequests": map[string]int{"totalCount": f.pulls[oid]},
+			"signature": sig, "associatedPullRequests": map[string]int{"totalCount": pulls},
 		}}}})
 		return
 	}
@@ -498,7 +635,13 @@ func (f *fakeGitHub) writeCommit(in commitInput) (string, error) {
 	if in.Message.Body != "" {
 		msg += "\n\n" + in.Message.Body
 	}
+	when := f.wroteAt
+	if when.IsZero() {
+		when = time.Now()
+	}
+	date := fmt.Sprintf("@%d +0000", when.Unix())
 	sha, err := f.git(msg, []string{
+		"GIT_AUTHOR_DATE=" + date, "GIT_COMMITTER_DATE=" + date,
 		"GIT_AUTHOR_NAME=" + cmp.Or(f.authorName, fakeAppAuthorName), "GIT_AUTHOR_EMAIL=" + cmp.Or(f.authorEmail, fakeAppAuthorEmail),
 		"GIT_COMMITTER_NAME=GitHub", "GIT_COMMITTER_EMAIL=noreply@github.com",
 	}, "commit-tree", tree, "-p", in.ExpectedHeadOid)
@@ -513,6 +656,13 @@ func (f *fakeGitHub) writeCommit(in commitInput) (string, error) {
 }
 
 func (f *fakeGitHub) getRef(w http.ResponseWriter, ref string) {
+	if f.beforeRef != nil && !f.beforeRef(ref) {
+		f.lost(w)
+		return
+	}
+	if f.afterRef != nil {
+		defer f.afterRef(ref)
+	}
 	sha, err := f.git("", nil, "rev-parse", "--verify", ref)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
@@ -543,6 +693,8 @@ func (f *fakeGitHub) getTag(w http.ResponseWriter, sha string) {
 		}
 	}
 	v["object"] = obj
+	verified, _ := f.signature(sha)
+	v["verification"] = map[string]any{"verified": verified, "reason": map[bool]string{true: "valid", false: "unsigned"}[verified]}
 	writeJSON(w, http.StatusOK, v)
 }
 
@@ -615,6 +767,12 @@ func (f *fakeGitHub) deleteRef(w http.ResponseWriter, ref string) {
 	if f.take(f.fail, "delete") {
 		writeJSON(w, http.StatusInternalServerError, nil)
 		return
+	}
+	if f.refuseDelete != nil {
+		if status, why := f.refuseDelete(ref); status != 0 {
+			writeJSON(w, status, map[string]string{"message": why})
+			return
+		}
 	}
 	if _, err := f.git("", nil, "rev-parse", "--verify", ref); err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"message": "Reference does not exist"})
@@ -988,10 +1146,39 @@ func landOnMain(t *testing.T, w *world, msg string, files map[string]string) str
 	return sha
 }
 
-// publish runs version.yml's publish job over the fake: the intent step,
+// publish cuts a release and lands it as GitHub signed it: the way every
+// release landed that no operator signed, which reconcile and verify-tag
+// still adopt. land_test.go drives the operator's landing.
+func (w *world) publish(f *flow, dir, branch, event, input, proven, base string) error {
+	w.t.Helper()
+	if err := w.cut(f, dir, branch, event, input, proven, base); err != nil {
+		return err
+	}
+	return w.landAsGitHubSigned(f, branch, base)
+}
+
+// landAsGitHubSigned moves branch from base to the commit waiting on a cut
+// branch, and finishes the release with the app's token. It does nothing
+// when no cut waits.
+func (w *world) landAsGitHubSigned(f *flow, branch, base string) error {
+	w.t.Helper()
+	out := gittest.Run(w.t, w.origin, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"+cutPrefix+"*")
+	if out == "" {
+		return nil
+	}
+	ref, sha, _ := strings.Cut(out, " ")
+	if strings.Contains(sha, "\n") {
+		w.t.Fatalf("several cuts wait: %s", out)
+	}
+	gittest.Run(w.t, w.origin, "update-ref", "refs/heads/"+branch, sha, base)
+	gittest.Run(w.t, w.origin, "update-ref", "-d", ref)
+	return f.complete(context.Background(), releaseCommit{SHA: sha, Parent: base, Version: strings.TrimPrefix(ref, "refs/heads/"+cutPrefix), Branch: branch})
+}
+
+// cut runs version.yml's publish job over the fake: the intent step,
 // the upload of its intent into the run (actions/upload-artifact), then
 // the publish step.
-func (w *world) publish(f *flow, dir, branch, event, input, proven, base string) error {
+func (w *world) cut(f *flow, dir, branch, event, input, proven, base string) error {
 	w.t.Helper()
 	ctx := context.Background()
 	out := filepath.Join(w.t.TempDir(), intentFile)

@@ -14,7 +14,8 @@ import (
 )
 
 // The release app's token (ADR-187, amendments of 2026-12-14 and 2026-12-17)
-// writes the release commit and the release tag's ref, nothing else. Its key
+// writes the release commit on its cut branch, and the tag's ref of a release
+// commit GitHub signed, nothing else. Its key
 // is a secret of the environment
 // `release`, which every job whose run is on main may enter; once main
 // requires checks, this guard (run by `test`) is the one barrier between a
@@ -25,8 +26,7 @@ import (
 //
 //   - only version.yml's publish and reconcile-tag jobs enter the
 //     environment, named as a plain string (reconcile-tag creates the tag a
-//     publish left unwritten: ruleset 29414691 lets the release app alone
-//     create a v* tag, #4427);
+//     release commit GitHub signed on main still lacks, #4427);
 //   - no workflow reads the secrets context whole or indexed, and the key's
 //     name appears in the mint step's `with.private-key` alone;
 //   - no job calls a reusable workflow outside this repository (it could

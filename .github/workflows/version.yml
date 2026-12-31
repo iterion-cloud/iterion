@@ -1,10 +1,11 @@
 name: 🏷️ Version
 
 # A release is cut only after a green HEAVY run of 🧪 Tests on main — the run
-# whose race, e2e, mongo and cloud-e2e legs proved the commit — at most once a
-# day, and only for the commit that run proved (#3741). Every tag is therefore
-# proven by the heavy layer, and the release commit no longer lands after each
-# merge: it lands at most once a day, on the commit the heavy run judged.
+# whose race, e2e, mongo and cloud-e2e legs proved the commit — for the commit
+# that run proved, and at most one a day is released (#3741). Every tag is
+# therefore proven by the heavy layer, and none is released after each merge.
+# The day counts from the last tag: a cut main moved past before the operator
+# landed it is cut again after the next green heavy run.
 #
 # The automatic path is `workflow_run` on 🧪 Tests completing on main. The job
 # starts only for a Tests run that succeeded, on this repository's main,
@@ -47,26 +48,32 @@ name: 🏷️ Version
 # scripts/ci/releaseflow's tests the plan and the derivation.
 #
 # The release is written through the GitHub API by scripts/ci/releaseflow,
-# built from main's tree — the commit and the tag's ref under the release
-# app's token, everything else under the job's own (ADR-187) — and the
-# release commit is DERIVED by it, never taken from the job that runs
-# release-it:
-#   - reconcile (contents + actions: write) runs main's helper only: it
-#     finishes every release a previous run left pending, before any guard
-#     can turn this run away, and leaves to reconcile-tag a release whose
-#     tag is still to write: it holds no release app token, and only that
-#     app may create a v* tag (ruleset 29414691, #4427);
+# built from main's tree — the commit under the release app's token,
+# everything else under the job's own (ADR-187) — and the release commit is
+# DERIVED by it, never taken from the job that runs release-it. This
+# workflow only CUTS: the commit waits on a branch of its own,
+# release-cut-vX.Y.Z, until the operator signs the one that lands, and its
+# tag, with `release-land.sh` on his machine, which then publishes the
+# Release and starts its workflows (docs/merge-policy.md). No signing key is
+# here, and nothing here writes main:
+#   - reconcile (contents + actions: write) runs main's helper only: before
+#     any guard can turn this run away, it finishes every release that landed
+#     and was left pending, leaves alone a cut that waits for its signature
+#     while main stands on its base, and drops one main moved past. It
+#     leaves to reconcile-tag a commit GitHub signed on main whose tag is
+#     still to write, for it holds no release app token (#4427);
 #   - reconcile-tag (contents + actions: write, the environment `release`)
 #     runs only then: main's helper again, with the release app's token;
 #   - gate (read-only) runs main's scripts and helper: the heavy-run proof,
-#     the daily cap, and the plan — the base commit (the branch's tip, the
+#     the daily cap, and the plan — nothing while a cut waits for its
+#     signature; the base commit (the branch's tip, the
 #     proven one on an automatic run), its release (its package.json
 #     version, carried by its tag), commits since it, and the input's shape
 #     judged by main's major hold;
 #   - prepare (read-only, untrusted by design) runs release-it, its plugins
 #     and hooks, pnpm and the build, and hands over the version release-it
 #     recommends, the one it wrote and the CHANGELOG.md it wrote;
-#   - publish (contents + actions: write) runs main's helper only: it cuts
+#   - publish (contents: write, actions: read) runs main's helper only: it cuts
 #     exactly the gate's base (a branch that moved since skips green), accepts
 #     release-it's version only within bounds — the patch or minor successor
 #     of the base's release, the dispatch's exact input, a major only as the
@@ -75,19 +82,20 @@ name: 🏷️ Version
 #     byte for byte what the changelog plugin writes with main's header —
 #     derives the tree (the version in package.json and Chart.yaml, the
 #     section, main's floors aligner, main's corpus re-pin), and writes the
-#     pending marker, the commit (GitHub signs it; it names this run) under
-#     a compare-and-swap on the base, the annotated tag (its ref with the
-#     release app's token, as the commit), the Release, the
-#     dispatches of every workflow the tag's push and the commit's push used
-#     to start (the release commit's `[skip ci]` keeps the app's pushes from
-#     starting them; trivy aside), then the done marker.
+#     pending marker, the cut branch on the base and the commit on it (GitHub
+#     signs it; it names this run) under a compare-and-swap. Its `[skip ci]`
+#     paragraph, which the commit that lands carries over, keeps the app's
+#     push and the operator's from starting the workflows a push starts:
+#     `release-land.sh` dispatches them (trivy aside).
 # The writing jobs and the gate are pinned step for step by
 # internal/ciguard; no checkout persists a credential.
 #
 # Re-running a run: "Re-run failed jobs" keeps the run's artifacts, the
 # release-intent its publish job recorded included. NEVER "Re-run all jobs"
 # on a run that wrote a release commit: it deletes those artifacts, and no
-# later run can prove the pending release. Recovery (ADR-187), which
+# later run can prove the pending release. A cut that still waits for its
+# signature is then refused by `release-land.sh`: delete its branch, and the
+# next run cuts again. Once landed, recovery (ADR-187), which
 # reconcile's refusal names: before the tag vX.Y.Z, delete
 # refs/tags/releaseflow-pending-vX.Y.Z, revert the release commit on its
 # branch, and release the version again by a dispatch naming it; once
@@ -119,11 +127,11 @@ on:
     branches: [main]
 
 # One release at a time, whatever the trigger, and none of them cancelled.
-# The compare-and-swap refuses a release commit on a branch that moved, and
-# the markers refuse a second cut of a version, but the tag, the Release and
-# the dispatches are separate calls: two runs at once could race to write a
+# The markers refuse a second cut of a version, but the Release and the
+# dispatches are separate calls: two runs at once could race to write a
 # stage, or the second could judge the daily cap before the first's tag
-# exists. A group also keeps only ONE pending run by default and cancels it
+# exists. `release-land.sh`, outside this group, refuses to start while a
+# run of it is not completed. A group also keeps only ONE pending run by default and cancels it
 # when a newer one queues, which would let the run following an ordinary
 # Tests completion silently replace a pending heavy-run release or dispatch.
 # `queue: max` keeps up to 100 pending runs, in order; a run behind a release
@@ -160,8 +168,8 @@ jobs:
       actions: write
     outputs:
       branch: ${{ steps.line.outputs.branch }}
-      # The pending releases whose tag is still to write: this job holds no
-      # release app token, and only that app may create a v* tag (#4427).
+      # The release commits GitHub signed whose tag is still to write: this
+      # job holds no release app token (#4427).
       tags: ${{ steps.reconcile.outputs.tags }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -196,23 +204,26 @@ jobs:
           go build -mod=vendor -o "${RUNNER_TEMP}/release-guards/releaseflow" ./scripts/ci/releaseflow
 
       - name: Finish a release a previous run left incomplete
-        # Before any guard that may turn this run away: every release a
-        # previous run left pending is finished here, from its pending marker
-        # alone, never from a commit message — and only once main's helper
-        # proved its commit carries the change its run derived and recorded,
-        # at an admissible version, signed by GitHub, carried by no pull
-        # request. A marker whose attempt landed on no release line is
-        # deleted; a done release is never touched.
+        # Before any guard that may turn this run away: every release that
+        # landed and was left pending is finished here, from its pending
+        # marker alone, never from a commit message — and only once main's
+        # helper proved its commit carries the change its run derived and
+        # recorded, at an admissible version, signed by GitHub or by a key
+        # main's scripts/ci/main-signers lists, carried by no pull request.
+        # A cut that waits for the operator's signature is left alone while
+        # its line stands on its base; any other marker whose attempt landed
+        # on no release line is deleted, its cut branch with it; a done
+        # release is never touched.
         id: reconcile
         env:
           GH_TOKEN: ${{ github.token }}
         run: '"${RUNNER_TEMP}/release-guards/releaseflow" reconcile -latest-script "${RUNNER_TEMP}/release-guards/release-line-latest.sh" -hold-script "${RUNNER_TEMP}/release-guards/release-major-hold.sh" >> "$GITHUB_OUTPUT"'
 
   # Finishes, with the release app's token, the pending releases reconcile
-  # left for want of their tag: ruleset 29414691 lets that app alone create
-  # a v* tag (#4427). It runs, enters the environment and mints the token
-  # only when reconcile named such a tag — a release a publish job left
-  # between its commit and its tag. Main's helper, nothing else.
+  # left for want of their tag (#4427). It runs, enters the environment and
+  # mints the token only when reconcile named such a tag — on a release
+  # commit GitHub signed on its line; one the operator signed is tagged by
+  # him alone. Main's helper, nothing else.
   reconcile-tag:
     needs: reconcile
     if: needs.reconcile.outputs.tags != ''
@@ -486,7 +497,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Writes the release it derives itself. Main's helper, nothing else.
+  # Cuts the release it derives itself, on a branch of its own. Main's
+  # helper, nothing else.
   publish:
     needs: [reconcile, gate, prepare]
     # As prepare's: a skipped reconcile-tag upstream must not skip it.
@@ -498,10 +510,10 @@ jobs:
     # token.
     environment: release
     permissions:
-      # The markers, the commit, the tag and the Release.
+      # The pending marker and the cut branch.
       contents: write
-      # The dispatches, and the runs it reads to skip the ones done.
-      actions: write
+      # This run, its jobs and the intent it recorded.
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -557,11 +569,10 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      # The release app's installation token (ADR-187): the one identity
-      # main's ruleset lets write without a pull request. Narrowed to this
-      # repository's contents, handed to the next step alone, which writes
-      # the release commit and the tag's ref with it (the only actor the tag
-      # ruleset lets create a v* tag, #4427) and everything else with the job
+      # The release app's installation token (ADR-187): the commit it writes
+      # carries the app's identity, one a release is adopted by. Narrowed to
+      # this repository's contents, handed to the next step alone, which
+      # writes the release commit with it and everything else with the job
       # token. The action revokes it when the job ends.
       - name: Mint the release commit token
         id: committer
@@ -574,22 +585,25 @@ jobs:
           repositories: iterion
           permission-contents: write
 
-      - name: Write the release through the API
+      - name: Cut the release for the operator to sign
         # The helper decides again, requires the intent it recorded — in the
         # file and as this run's release-intent artifact, byte for byte —
-        # and writes the pending marker, the commit (createCommitOnBranch with
-        # the release app's token, expectedHeadOid = the base, a `[skip ci]`
-        # paragraph so its push starts no run, a Release-Run trailer naming
-        # this run), the tag, the Release (the section as its body, cut to the
-        # body's bound as `releaseflow notes` prints it; make_latest from
-        # main's predicate on every create and edit), the dispatches
-        # (at the tag: release.yml, release-images.yml, image.yml; on the
-        # branch: docs.yml with release_sha, and — unless the branch moved
-        # past the commit — image.yml with source_sha and 🧪 Tests and
-        # windows.yml when the release writes into their push filters, a
-        # heavy run, as every dispatch is), then the done
-        # marker on the tag object. Whatever stage fails, the release stays
-        # pending and the next run's reconcile finishes it.
+        # and writes the pending marker, the branch release-cut-vX.Y.Z on the
+        # base, and the commit on it (createCommitOnBranch with the release
+        # app's token, expectedHeadOid = the base, a `[skip ci]` paragraph so
+        # no push of it starts a run, a Release-Run trailer naming this run).
+        # It ends there, green, with a notice naming `release-land.sh`,
+        # which signs and lands the commit with its tag, then writes the
+        # Release (the section as its body, cut to the body's bound as
+        # `releaseflow notes` prints it; make_latest from main's predicate on
+        # every create and edit), the dispatches (at the tag: release.yml,
+        # release-images.yml, image.yml; on the branch: docs.yml with
+        # release_sha, and — unless the branch moved past the commit —
+        # image.yml with source_sha and 🧪 Tests and windows.yml when the
+        # release writes into their push filters, a heavy run, as every
+        # dispatch is), and the done marker on the tag object. Whatever of
+        # those stages fails, the release stays pending and the next run's
+        # reconcile finishes it.
         id: publish
         if: steps.intent.outputs.cut == 'true'
         env:
@@ -600,4 +614,4 @@ jobs:
           EVENT: ${{ github.event_name }}
           INPUT: ${{ github.event.inputs.version }}
           PROVEN: ${{ github.event.workflow_run.head_sha }}
-        run: '"${RUNNER_TEMP}/release-guards/releaseflow" publish -dir "${RUNNER_TEMP}/release-cut" -base "$BASE" -branch "$BRANCH" -event "$EVENT" -input "$INPUT" -proven "$PROVEN" -latest-script "${RUNNER_TEMP}/release-guards/release-line-latest.sh" -hold-script "${RUNNER_TEMP}/release-guards/release-major-hold.sh" -intent "${RUNNER_TEMP}/release-intent/intent.json"'
+        run: '"${RUNNER_TEMP}/release-guards/releaseflow" publish -dir "${RUNNER_TEMP}/release-cut" -base "$BASE" -branch "$BRANCH" -event "$EVENT" -input "$INPUT" -proven "$PROVEN" -hold-script "${RUNNER_TEMP}/release-guards/release-major-hold.sh" -intent "${RUNNER_TEMP}/release-intent/intent.json"'

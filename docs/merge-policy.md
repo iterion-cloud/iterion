@@ -176,9 +176,12 @@ GitHub, never on another forge. So the squash is written here instead.
   role's bypass, and `land.sh` is what holds the checks. Ruleset 30896841 has
   no bypass: no push rewrites or deletes `main`.
 - **Doors not converted yet.** GitHub's own merges — the button, `--auto`,
-  `--admin`, the train's `land`, main-watch's armed revert — and the release
-  commit still leave a commit only GitHub's key signs. #4860 tracks them;
-  until then, land through `land.sh`.
+  `--admin`, the train's `land`, main-watch's armed revert — still leave a
+  commit only GitHub's key signs. #4860 tracks them; until then, land through
+  `land.sh`.
+- **The release commit and its tag** are signed the same way, under the same
+  list, by `scripts/ci/release-land.sh`
+  ([how a release is written](#how-a-release-is-written)).
 
 ## How it works
 
@@ -200,9 +203,10 @@ GitHub, never on another forge. So the squash is written here instead.
   `helm-lint` required (the last two since 2026-12-15, ADR-189 D1), each
   pinned to GitHub Actions (integration 15368), so a status posted by
   hand through the statuses API does not count. Two actors bypass it: the
-  release app `iterion-cloud-release`, for the release commit, and the admin
-  role, for the squash `land.sh` signs and pushes (since 2026-12-30, #4860;
-  before, in `pull_request` mode only). Nobody bypasses ruleset 30896841,
+  admin role, for what the operator signs and pushes — `land.sh`'s squash,
+  `release-land.sh`'s release commit (since 2026-12-30, #4860; before, in
+  `pull_request` mode only) — and the release app `iterion-cloud-release`,
+  which wrote the release commit on `main` until then. Nobody bypasses ruleset 30896841,
   which refuses a force push and a deletion.
 - **The queue machinery is removed** (#3757 step 9): `merge-queue-gate.yml`,
   `merge-queue-churn.yml`, the `merge_group` branches of `tests.yml` and the
@@ -972,11 +976,13 @@ checks like everything else, or a human takes it through the hatch above.
 
 ## <a name="releases-and-the-queue"></a>Releases
 
-A release is cut only after a **green heavy run** of `🧪 Tests` on `main`, at
-most **once a day**, and only for the **commit that run proved**
+A release is cut only after a **green heavy run** of `🧪 Tests` on `main`, for
+the **commit that run proved**, and at most **one a day** is released
 ([#3741](https://github.com/iterion-cloud/iterion/issues/3741), decided
 2026-11-26). Every tag is therefore proven by the heavy layer — race, e2e,
-mongo and cloud-e2e — and none is cut after each merge.
+mongo and cloud-e2e — and none is released after each merge. The day counts
+from the last tag: a cut `main` moved past before the operator
+[landed it](#landing-the-cut) is cut again after the next green heavy run.
 
 `version.yml` runs on `workflow_run` of `🧪 Tests` completing on `main`. The
 job starts for a Tests run of this repository's `main` that **succeeded** and
@@ -1026,31 +1032,37 @@ over crafted job listings, tag ages and moved tips.
 
 ### How a release is written
 
-The release commit lands on `main` without a pull request, written through
-the GitHub API under the job's own `GITHUB_TOKEN`
-([ADR-187](adr/187-workflows-run-on-the-job-token-and-github-signs-the-release-commit.md)):
-no App token, no OIDC exchange. Under the queue each release discarded every
-merge group in flight (over 2026-09-01..28, 242 of 1096 queue builds); now it
-only moves `main`, and a release that lands during a train is the advance the
+CI cuts a release and the operator lands it. `version.yml` derives the
+release commit and writes it on a branch of its own, `release-cut-vX.Y.Z`,
+where GitHub signs it
+([ADR-187](adr/187-workflows-run-on-the-job-token-and-github-signs-the-release-commit.md));
+no other forge can verify that signature, so the commit `main` gets, and its
+tag, are written and signed on the operator's machine by
+[`release-land.sh`](#landing-the-cut) (decided 2026-12-30, #4860). No
+signing key is in CI. A release that lands during a train is the advance the
 [extended train lane](#the-extended-train-lane-decided-2026-11-25) rules on.
 `scripts/ci/releaseflow`, built from `main`'s tree, judges and writes the
-release; the job that runs release-it is untrusted by design. Four jobs:
+release on both sides; the job that runs release-it is untrusted by design.
+The jobs of `version.yml`:
 
 - `reconcile` (`contents` and `actions: write`, main's helper only)
-  finishes every release a previous run left pending;
+  finishes every release that landed and was left pending, leaves a cut that
+  waits for its signature alone while `main` stands on its base, and deletes
+  the branch and the marker of one `main` moved past
+  (`reconcile-tag`, with the release app's token, only tags a release commit
+  GitHub signed on `main` that has no tag);
 - `gate` (read-only, main's scripts and helper) runs the heavy-run proof,
   the daily cap and the **plan**: the base is the branch's tip — for an
   automatic run, the commit the heavy run proved — whose release is its
   `package.json` version, carried by its tag; nothing since that release
-  skips; main's major hold judges the input's shape;
+  skips, and so does a cut waiting for its signature; main's major hold judges the input's shape;
 - `prepare` (read-only, no token in any step's environment, nothing of the
   event but what the gate proved) runs release-it on the base: the version it
   recommends, then the files at the dispatch's increment, and hands over
   the recommendation, the version it wrote and the CHANGELOG.md;
-- `publish` (`contents` and `actions: write`, main's helper only) cuts
+- `publish` (`contents: write`, main's helper only) cuts
   exactly the gate's base: a branch that moved since ends the run green
-  with a notice, and a move after that check is refused by the
-  compare-and-swap below. It **accepts** release-it's version only within
+  with a notice. It **accepts** release-it's version only within
   bounds — the patch or minor successor of the base's release, exactly the
   dispatch's input, a major only as the exact `N+1.0.0` dispatch the major
   hold releases (the hold reads release-it's recommendation) — takes the
@@ -1063,21 +1075,97 @@ release; the job that runs release-it is untrusted by design. Four jobs:
   base's source; the build's registry only names the pins (#4402). It records that decision — run, event, input,
   branch, base, version, recommendation, the derived change's digest — as
   the run's `release-intent` artifact, and refuses to write unless the run
-  carries exactly that intent. Then it writes, each stage reading the
-  remote state first: the pending marker `refs/tags/releaseflow-pending-vX.Y.Z` on
-  the base (refused first when the tag, a done, pending or retracted
-  marker of the version exists, or a ref sits below one of those names); the commit through `createCommitOnBranch` (GitHub signs it, a
-  `Release-Run` trailer names the run) with `expectedHeadOid` the base, so a
-  `main` that moved refuses it and nothing is written; the annotated tag
-  (its tagger date is what the daily cap reads); the GitHub Release (the
-  section as its body, cut to the body's bound with a pointer to the raw
-  CHANGELOG.md — `releaseflow notes` prints it — `make_latest` from the
-  [latest predicate](agents/workflow/release-line.md) on every create and
-  edit — `release.yml` and `desktop-release.yml` attach assets, replace
-  none, and leave the body as is); the dispatches; and the done marker
-  `refs/tags/releaseflow-done-vX.Y.Z` on the tag object.
+  carries exactly that intent. Then it writes the pending marker `refs/tags/releaseflow-pending-vX.Y.Z` on
+  the base (refused first when the tag, the cut branch, a done, pending or
+  retracted marker of the version exists, or a ref sits below one of those
+  names), the branch `release-cut-vX.Y.Z` on the base, and the commit on it
+  through `createCommitOnBranch` (GitHub signs it, a `Release-Run` trailer
+  names the run), and ends green with a notice naming the command below. It
+  opens no pull request: Actions may not create one here. The notice links
+  the comparison, from which anyone may open one to read the cut; never merge
+  it with GitHub's button.
 
-**The dispatches.** A push of `GITHUB_TOKEN` starts no workflow, so the
+#### Landing the cut
+
+```sh
+f=$(mktemp --suffix=-release-land.sh) && git -C <clone> fetch -q --no-tags origin +refs/heads/main:refs/remotes/origin/main &&
+  git -C <clone> show refs/remotes/origin/main:scripts/ci/release-land.sh >"$f" &&
+  /usr/bin/env -i HOME="$HOME" PATH=<absolute directories> XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+    ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK="$SSH_AUTH_SOCK"} /bin/bash -p "$f" <clone> [X.Y.Z]
+```
+
+`<clone>` is the absolute path of a full clone, whatever it has checked out:
+only its origin, its objects and its git configuration are read. PATH names
+`git`, `gh`, `gpg` and `go`, none of them a pull request's. The version is
+needed only when several releases are pending. No task runs it, for the
+reason [`land.sh`](#the-ci-is-the-gate) has none: a command a checkout defines
+would run a pull request's code with the operator's key. The script refuses a
+copy that is not `main`'s, which catches a stale one, not a hostile one.
+
+It needs the operator's OpenPGP key, his push access to `main` and to `v*`
+tags (the admin role), and `gh`'s login. It works in a temporary clone at
+`main`'s tip, and it:
+
+1. refuses unless `main` still stands on the cut's base. Once `main` moved,
+   the cut is stale: the next `version.yml` run drops it, and a release is cut
+   again after a green heavy run, or by a dispatch. Every landing makes a
+   waiting cut stale, so land the release first; `land.sh` names one that
+   waits when it arms;
+2. refuses while a `version.yml` run is not completed: two writers could
+   both dispatch a stage;
+3. proves the waiting commit as every reader of a release does (*What is
+   trusted*, below), except that it may belong to pull requests of its own
+   cut branch, and to no other, and that its whole message must be the one the
+   publish job writes: the operator signs no other text;
+4. says what it is about to sign: the version, the line, the base, the run,
+   and whether a green heavy run or a dispatch cut it;
+5. writes the commit that lands — the same tree, parent, author line and
+   message, the operator as committer, signed — and the signed annotated tag
+   (its tagger date is what the daily cap reads). The key obeys `land.sh`'s
+   [conditions](#every-commit-of-main-is-signed-by-the-operator), and must be
+   the primary key itself: GitHub reports the id of the key that signed, and
+   `main-signers` lists primary keys;
+6. takes the lock `land.sh` takes, reads the state again — `main`, the tag, the
+   marker, the cut branch, the runs of `version.yml`: gpg may have waited for
+   a passphrase — and pushes `main` and the tag in one `git push --atomic`,
+   each leased, never the cut branch. A push that fails is judged on the two
+   refs, as GitHub reads them. Refused by name, nothing landed. Lost without
+   an answer, GitHub may still take it: the refs are read for a few minutes,
+   then the command says the outcome is *not known*, exit 3;
+7. adopts the pushed commit from `main` as `reconcile` would, then writes
+   each missing stage: the GitHub Release (the
+   section as its body, cut to the body's bound with a pointer to the raw
+   CHANGELOG.md — `releaseflow notes` prints it — `make_latest` from the
+   [latest predicate](agents/workflow/release-line.md) on every create and
+   edit — `release.yml` and `desktop-release.yml` attach assets, replace
+   none, and leave the body as is); the dispatches; the cut's pull requests,
+   closed under a comment naming the commit; the cut branch, deleted; and the
+   done marker `refs/tags/releaseflow-done-vX.Y.Z` on the tag object.
+
+Run it in one terminal at a time. The command passes neither `GPG_TTY` nor a
+display, so `gpg-agent` may find nowhere to ask for a passphrase it does not
+hold: sign anything once in the terminal first (`gpg --clearsign </dev/null`).
+
+Interrupted, or the outcome not known, run it again: it begins with what
+landed, and writes the rest. Once
+the push went through, the next `version.yml` run finishes the release too,
+except for a missing tag, which only the operator signs. To give a cut up,
+delete its branch: the next run deletes the marker. A cut of a `release/vN`
+line lands on its line the same way.
+
+The marker `refs/tags/releaseflow-pending-vX.Y.Z` is what a landed release is
+finished from: once the commit is on `main`, delete it only when a refusal
+says to (the run's intent is lost or expired,
+[ADR-187](adr/187-workflows-run-on-the-job-token-and-github-signs-the-release-commit.md)),
+never over a key GitHub does not know yet, say. One deleted all the same is
+put back on the release commit's parent, and the landing run again:
+
+```sh
+git push origin <release commit>^:refs/tags/releaseflow-pending-vX.Y.Z
+```
+
+**The dispatches.** The release commit's `[skip ci]` keeps its push and its
+tag's from starting a workflow, so the
 helper dispatches every workflow the tag's push and the commit's push
 would have started, computed from the release commit's own workflow
 definitions and diff. At the tag: `release.yml`, `release-images.yml` and
@@ -1138,9 +1226,12 @@ every syntax-floor pin a cut claims, and the CHANGELOG and corpus golden as
 data. The first job finishes a pending release — wherever on `main` or its
 line it landed, even below the tip — and `release.yml`'s `ref` job
 publishes a tag, on the pending and the done path alike, only when the
-commit is GitHub-signed, carried by no pull request, named by a run the
+commit is signed by GitHub or by a key `main`'s `scripts/ci/main-signers`
+lists (GitHub verifies the signature and gives the key's id, whose tag must
+then verify too), carried by no pull request, named by a run the
 Actions API proves (main's `version.yml`, its `publish` job running —
-neither skipped nor cancelled — when the commit was written, no other
+neither skipped nor cancelled — at the commit's author date, which the
+signed commit carries over from the cut, no other
 `chore: release` commit on `main` or any `release/vN` naming it), and is
 exactly the intent that run recorded while its publish job ran: same base,
 version, branch and event, its change (each file modified in place, mode
@@ -1178,9 +1269,10 @@ concurrency group for every trigger, with `queue: max` and
 before release-it — a run queued behind a release finds the daily cap reached,
 or nothing new since the tag (every run checks for new commits first, since a
 dispatch's explicit increment would otherwise cut an empty release). The
-compare-and-swap covers the commit and the marker a second cut of a
-version; the tag, the Release and the dispatches are separate calls that
-two runs at once could race to write.
+marker covers a second cut of a version; the Release and the dispatches are
+separate calls that two runs at once could race to write.
+The landing stands outside the group: it refuses to start beside an
+unfinished run, and a run that starts after that check may repeat a dispatch.
 `queue: max` is there because a group otherwise keeps a single pending run
 and silently replaces it with the next one: the run following an ordinary
 Tests completion could replace a pending heavy-run release or dispatch.
@@ -1408,8 +1500,8 @@ shape, and lands the pull requests **without waiting for their CI**:
    trained tree. A red train
    is fixed on the train.
 3. **Admin landing** of the set exactly as trained; an advance of `main`
-   meanwhile means a new train. A `chore: release` commit the release bot
-   pushes during the landing is not such an advance only when `git show
+   meanwhile means a new train. A `chore: release` commit the operator
+   lands during the landing is not such an advance only when `git show
    --stat` lists `CHANGELOG.md`, `charts/iterion/Chart.yaml`, `package.json`
    and the reading golden alone (the cut may move any of its reading-golden
    lines: it re-pins the whole corpus). A cut that realigns a `"next"` floor — a Go pin under `pkg/`, or a

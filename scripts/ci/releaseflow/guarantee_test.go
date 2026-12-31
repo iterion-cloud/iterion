@@ -633,7 +633,7 @@ func forgeLiveRunRelease(t *testing.T, w *world, f *flow) (string, time.Time) {
 	if err := f.fetch("main"); err != nil {
 		t.Fatal(err)
 	}
-	at, err := f.committedAt(sha)
+	at, err := f.writtenAt(sha)
 	if err != nil {
 		t.Fatal(err)
 	}

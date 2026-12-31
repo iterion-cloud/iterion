@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -53,7 +52,8 @@ var landRequired = []string{"brand", "fmt-check", "golangci", "helm-lint", "test
 //     and their cancellation, the pull request's account (user in pr.json,
 //     a bot unless set), how a commit compares with main, and a commit's
 //     verification (LAND_FAKE_UNVERIFIED=1 reads false) and account, the
-//     login of the noreply address it was written from, none for another;
+//     login of the noreply address it was written from, none for another, and
+//     origin's pending release markers (LAND_FAKE_PENDING_FAIL=1 fails them);
 //   - `--jq` filters the answer as gh does (jq -r); an HTTP error prints its
 //     body on stdout all the same, as gh does.
 //
@@ -103,6 +103,11 @@ case "$1 $2" in
     # One page of per_page rules (30 by default), every page with --paginate.
     per=30; case "$2" in *per_page=*) per="${2#*per_page=}"; per="${per%%&*}" ;; esac
     if [ -n "$paginate" ]; then emit <"$d/rules.json"; else jq --argjson n "$per" '.[:$n]' "$d/rules.json" | emit; fi
+    ;;
+  */git/matching-refs/tags/releaseflow-pending-v)
+    [ -z "${LAND_FAKE_PENDING_FAIL:-}" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+    git -C "$origin" for-each-ref --format='%(refname) %(objectname)' 'refs/tags/releaseflow-pending-v*' |
+      jq -R 'split(" ")|{ref: .[0], object: {sha: .[1], type: "commit"}}' | jq -s . | emit
     ;;
   */git/ref/heads/main) jq -n --arg s "$(git -C "$origin" rev-parse refs/heads/main)" '{object: {sha: $s}}' | emit ;;
   */commits/*/check-runs*)
@@ -190,99 +195,6 @@ printf '%s\n' "$refs" | while read -r _ _ ref; do
 done
 `
 
-// landKeyring is a GNUPGHOME holding one key made for this test binary, the
-// operator's: its files by relative path, and its fingerprint.
-var landKeyring struct {
-	once  sync.Once
-	files map[string][]byte
-	fpr   string
-}
-
-// gpgHome returns a new empty GNUPGHOME whose agent stops, and which is
-// removed, with the test. Its path stays short: gpg-agent's sockets are
-// capped at 108 bytes, which t.TempDir's names exceed.
-func gpgHome(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("", "lk") //nolint:usetesting // t.TempDir's path is too long for gpg-agent's sockets
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		cmd := exec.Command("gpgconf", "--kill", "gpg-agent")
-		cmd.Env = append(os.Environ(), "GNUPGHOME="+dir)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Errorf("stop the test's gpg-agent: %v\n%s", err, out)
-		}
-		testfs.RemoveAll(t, os.TempDir(), dir)
-	})
-	return dir
-}
-
-func gpgRun(t *testing.T, home string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("gpg", append([]string{"--batch", "--pinentry-mode", "loopback", "--passphrase", ""}, args...)...)
-	cmd.Env = append(os.Environ(), "GNUPGHOME="+home)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("gpg %s: %v\n%s", strings.Join(args, " "), err, out)
-	}
-	return string(out)
-}
-
-// newKey makes a signing key for uid in home and returns its fingerprint.
-func newKey(t *testing.T, home, uid string) string {
-	t.Helper()
-	gpgRun(t, home, "--quick-gen-key", uid, "rsa3072", "sign", "never")
-	for _, line := range strings.Split(gpgRun(t, home, "--with-colons", "--list-secret-keys", uid), "\n") {
-		if f := strings.Split(line, ":"); f[0] == "fpr" && len(f) > 9 {
-			return f[9]
-		}
-	}
-	t.Fatalf("no fingerprint for %s", uid)
-	return ""
-}
-
-// operatorKey returns a GNUPGHOME of this test's own holding the operator's
-// key, and the key's fingerprint.
-func operatorKey(t *testing.T) (string, string) {
-	t.Helper()
-	k := &landKeyring
-	k.once.Do(func() {
-		home := gpgHome(t)
-		fpr := newKey(t, home, "iterion test <test@iterion.invalid>")
-		files := map[string][]byte{}
-		err := filepath.WalkDir(home, func(p string, e os.DirEntry, err error) error {
-			if err != nil || !e.Type().IsRegular() || strings.HasSuffix(p, ".lock") {
-				return err
-			}
-			rel, err := filepath.Rel(home, p)
-			if err != nil {
-				return err
-			}
-			files[rel], err = os.ReadFile(p)
-			return err
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		k.files, k.fpr = files, fpr
-	})
-	if k.fpr == "" {
-		t.Fatal("the operator's test key was not made")
-	}
-	home := gpgHome(t)
-	for rel, raw := range k.files {
-		p := filepath.Join(home, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return home, k.fpr
-}
-
 // landCheck is one check-run of the stand-in.
 type landCheck struct {
 	Name       string `json:"name"`
@@ -335,7 +247,7 @@ func newLandWorld(t *testing.T) *landWorld {
 	gittest.InitRepo(t, seed)
 	mustMkdir(t, filepath.Join(seed, "scripts", "ci"))
 	testfs.WriteExecutable(t, filepath.Join(seed, "scripts", "ci", "land.sh"), script)
-	w.gnupg, w.key = operatorKey(t)
+	w.gnupg, w.key = gittest.OperatorKey(t)
 	mustWriteFile(t, filepath.Join(seed, "scripts", "ci", "main-signers"), "# keys\n"+w.key+" iterion test\n")
 	mustWriteFile(t, filepath.Join(seed, "a.txt"), landLines)
 	mustWriteFile(t, filepath.Join(seed, "b.txt"), "b\n")
@@ -377,7 +289,7 @@ func newLandWorld(t *testing.T) *landWorld {
 		"HOME="+t.TempDir(), "TMPDIR="+t.TempDir(), "XDG_RUNTIME_DIR="+t.TempDir(),
 		// The host's own values of the knobs never reach a test.
 		"LAND_EXTRA_CHECKS=", "LAND_FAKE_MAINRUN=", "LAND_FAKE_PUSH=", "LAND_FAKE_UNMARKED=", "LAND_FAKE_UNVERIFIED=",
-		"LAND_FAKE_NEWEST=", "LAND_FAKE_RELEASE_ERROR=", "LAND_FAKE_EDIT_FAIL=", "LAND_FAKE_VIEW_FAIL=", "LAND_FAKE_TITLE_FAIL=", "LAND_FAKE_PR_RUNS_FAIL=", "LAND_FAKE_BRANCH_RUN=")
+		"LAND_FAKE_NEWEST=", "LAND_FAKE_RELEASE_ERROR=", "LAND_FAKE_EDIT_FAIL=", "LAND_FAKE_VIEW_FAIL=", "LAND_FAKE_TITLE_FAIL=", "LAND_FAKE_PR_RUNS_FAIL=", "LAND_FAKE_BRANCH_RUN=", "LAND_FAKE_PENDING_FAIL=")
 	return w
 }
 
@@ -619,6 +531,47 @@ func TestLandMergesAGreenHeadAsItStands(t *testing.T) {
 			t.Errorf("the head moved to %s: a disjoint move of main is merged as it stands", got)
 		}
 	})
+}
+
+// TestLandNamesAReleaseThatWaits: a release CI cut and the operator has not
+// signed is named when the landing arms, while it can still be signed, and
+// once the landing moved main past it. Neither line, nor a forge that does
+// not answer, changes the verdict.
+//
+// Mutations seen red: either call dropped; the two states swapped; an
+// unreadable answer failing the landing, or saying nothing.
+func TestLandNamesAReleaseThatWaits(t *testing.T) {
+	const waits, behind = "release v1.1.0 waits for its signature", "release v1.1.0 is pending on "
+	for _, tc := range []struct {
+		name, env string
+		pending   bool
+		want      []string
+	}{
+		{name: "none", pending: false},
+		{name: "one", pending: true, want: []string{waits, "LAND merged", behind, "MAINRUN"}},
+		{name: "unread", pending: true, env: "LAND_FAKE_PENDING_FAIL=1", want: []string{"could not read whether a release waits", "LAND merged", "could not read whether a release waits", "MAINRUN"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newLandWorld(t)
+			main := w.originRef("refs/heads/main")
+			if tc.pending {
+				gittest.Run(t, w.origin, "update-ref", "refs/tags/releaseflow-pending-v1.1.0", main)
+			}
+			out, code := w.land([]string{tc.env}, "7")
+			w.merged(out, code, w.head, main)
+			rest := out
+			for _, want := range tc.want {
+				i := strings.Index(rest, want)
+				if i < 0 {
+					t.Fatalf("no %q, in this order: %q\n%s", want, tc.want, out)
+				}
+				rest = rest[i+len(want):]
+			}
+			if !tc.pending && (strings.Contains(out, "waits") || strings.Contains(out, "is pending on")) {
+				t.Errorf("a release is named, and none is pending:\n%s", out)
+			}
+		})
+	}
 }
 
 // TestLandRebasesOnASharedPathAsAPureReplay: main changed a path the pull
@@ -1944,13 +1897,13 @@ func TestLandSignsWithAKeyMainLists(t *testing.T) {
 	}
 	t.Run("a key main does not list", func(t *testing.T) {
 		w := newLandWorld(t)
-		other := newKey(t, w.gnupg, "iterion test two <test@iterion.invalid>")
+		other := gittest.NewSigningKey(t, w.gnupg, "iterion test two <test@iterion.invalid>")
 		gittest.Run(t, w.work, "config", "user.signingkey", other)
 		refused(t, w, "does not list the key "+other)
 	})
 	t.Run("a key the pull request lists", func(t *testing.T) {
 		w := newLandWorld(t)
-		other := newKey(t, w.gnupg, "iterion test two <test@iterion.invalid>")
+		other := gittest.NewSigningKey(t, w.gnupg, "iterion test two <test@iterion.invalid>")
 		gittest.Run(t, w.work, "config", "user.signingkey", other)
 		mustWriteFile(t, filepath.Join(w.work, "scripts", "ci", "main-signers"), other+" mine\n")
 		w.commitAll("chore: list my key")
@@ -1980,14 +1933,14 @@ func TestLandSignsWithAKeyMainLists(t *testing.T) {
 	})
 	t.Run("a committer whose user id is revoked", func(t *testing.T) {
 		w := newLandWorld(t)
-		gpgRun(t, w.gnupg, "--quick-add-uid", w.key, "iterion test <old@iterion.invalid>")
-		gpgRun(t, w.gnupg, "--quick-revoke-uid", w.key, "iterion test <old@iterion.invalid>")
+		gittest.GPG(t, w.gnupg, "--quick-add-uid", w.key, "iterion test <old@iterion.invalid>")
+		gittest.GPG(t, w.gnupg, "--quick-revoke-uid", w.key, "iterion test <old@iterion.invalid>")
 		gittest.Run(t, w.work, "config", "user.email", "old@iterion.invalid")
 		refused(t, w, "no valid user id for the committer's email old@iterion.invalid")
 	})
 	t.Run("no secret key", func(t *testing.T) {
 		w := newLandWorld(t)
-		refused(t, w, "", "GNUPGHOME="+gpgHome(t))
+		refused(t, w, "", "GNUPGHOME="+gittest.GPGHome(t))
 	})
 	t.Run("a signature of something else", func(t *testing.T) {
 		w := newLandWorld(t)
@@ -2005,7 +1958,7 @@ func TestLandSignsWithAKeyMainLists(t *testing.T) {
 		if err := os.Truncate(filepath.Join(w.gnupg, "trustdb.gpg"), 0); err != nil {
 			t.Fatal(err)
 		}
-		gpgRun(t, w.gnupg, "--check-trustdb")
+		gittest.GPG(t, w.gnupg, "--check-trustdb")
 		if got := gittest.Run(t, w.work, "log", "-1", "--format=%G?"); got != "N" {
 			t.Fatalf("the seed is signed (%s): the probe below reads another commit", got)
 		}
