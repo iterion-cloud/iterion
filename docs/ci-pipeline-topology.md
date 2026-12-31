@@ -53,9 +53,9 @@ sandbox-images.yml   bases + finalizes            push sandbox/** (bases→final
 release-images.yml   runner + sandbox @ :vX.Y.Z   push tags v* · dispatch at the tag  (await image.yml's server, then multi-arch + signed)
 ```
 
-A release's commit and tag are signed and pushed by the operator
-([landing the cut](merge-policy.md#landing-the-cut)); the commit's `[skip ci]`
-keeps both pushes from starting a workflow, so the landing dispatches `release.yml`, `release-images.yml` and `image.yml`
+A release's commit and tag are signed and pushed by `version.yml`'s `sign` job,
+or by the operator ([landing the cut](merge-policy.md#landing-the-cut)); the
+commit's `[skip ci]` keeps the push from starting a workflow, so the landing dispatches `release.yml`, `release-images.yml` and `image.yml`
 at the tag; `image.yml` on `main` with the release commit as `source_sha`
 and `docs.yml` with it as `release_sha`; and 🧪 Tests and `windows.yml` on
 `main`, which take no input, when the release writes into their push filters;

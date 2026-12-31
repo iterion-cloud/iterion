@@ -15,7 +15,9 @@
 # Before the push, every commit the PIC gains, and every release tag (v*), must
 # carry a good signature by a key of scripts/ci/main-signers, read at the main
 # being delivered, whose user ids name the committer's (the tagger's) email:
-# GitLab verifies nothing else. Any other tag travels unread, but the release
+# GitLab verifies nothing else. A key of scripts/ci/release-signers, CI's, does
+# for a release tag and for the release commit that tag names, or named before
+# the release was retracted. Any other tag travels unread, but the release
 # workflow's pending markers, which it deletes and moves: they never travel.
 #
 # Exit codes: 0 delivered, or nothing to deliver, or a dry run that would
@@ -23,7 +25,7 @@
 set -euo pipefail
 export LC_ALL=C GIT_NO_REPLACE_OBJECTS=1
 
-readonly source=origin target=pic main=refs/heads/main signers=scripts/ci/main-signers
+readonly source=origin target=pic main=refs/heads/main signers=scripts/ci/main-signers releasers=scripts/ci/release-signers
 
 said=''
 say() { printf 'deliver: %s\n' "$*"; }
@@ -107,6 +109,7 @@ sort -u "$work/raw" >"$work/commits"
 
 git show "$new:$signers" | awk '/^[0-9A-F]/ { print $1 }' | sort -u >"$work/accepted" || die "cannot read $signers at $new"
 [ -s "$work/accepted" ] || die "$signers at $new lists no key"
+git show "$new:$releasers" | awk '/^[0-9A-F]/ { print $1 }' | sort -u >"$work/releasers" || die "cannot read $releasers at $new"
 
 # The program git verifies signatures with.
 gpg=$(git config --type=path --get-regexp '^gpg\.(openpgp\.)?program$' | sed -n '$s/^[^ ]* //p') || gpg=''
@@ -120,6 +123,30 @@ named() {
     END { exit !ok }'
 }
 
+# releases WHAT FPR — whether the key signs releases and WHAT is one: a release
+# tag, or the commit that says it is the release of the version whose tag, on
+# GitHub, names it. A retracted release lost its tag, whose object its marker
+# still names: anybody may write that marker, so it is read once the tag is
+# gone, and only on the version's own tag, signed by a listed key.
+releases() {
+  grep -qxF -- "$2" "$work/releasers" || return 1
+  [[ $1 != refs/tags/v* ]] || return 0
+  local subject version object marker='' fpr
+  subject=$(git log -1 --no-show-signature --format=%s "$1") || return 1
+  [[ $subject =~ ^chore:\ release\ (v[0-9]+\.[0-9]+\.[0-9]+)$ ]] || return 1
+  version=${BASH_REMATCH[1]}
+  object=$(awk -v ref="refs/tags/$version" '$1 == ref { print $2 }' "$work/source")
+  [ -n "$object" ] || { marker=1; object=$(awk -v ref="refs/tags/releaseflow-retracted-$version" '$1 == ref { print $2 }' "$work/source"); }
+  [ -n "$object" ] || return 1
+  # --no-tags fetched none.
+  git cat-file -e "$object" 2>/dev/null || git fetch --quiet --no-tags --no-write-fetch-head "$source" "$object" </dev/null || return 1
+  [ "$(git rev-parse -q --verify "$object^{commit}")" = "$1" ] || return 1
+  [ -n "$marker" ] || return 0
+  [ "$(git cat-file tag "$object" 2>/dev/null | sed -n '1,/^$/s/^tag //p')" = "$version" ] || return 1
+  fpr=$(git verify-tag --raw "$object" 2>&1 | awk '$2 == "GOODSIG" { good = 1 } $2 == "VALIDSIG" { fpr = $NF } END { if (good) print fpr }')
+  [ -n "$fpr" ] && sort -u "$work/accepted" "$work/releasers" | grep -xF -- "$fpr" >/dev/null
+}
+
 # judge WHAT SIGNATURE FPR EMAIL — says on stdout why the PIC could not verify
 # WHAT; nothing when it can. U is a good signature by a key of unknown
 # ownertrust: the list decides which key is accepted, not the keyring.
@@ -131,7 +158,10 @@ judge() {
     E) echo "$1: signed by a key this keyring lacks (GitHub's own, when its merge button wrote it)"; return ;;
     *) echo "$1: its signature does not verify (git reads it as $2)"; return ;;
   esac
-  grep -qxF -- "$3" "$work/accepted" || { echo "$1: signed by $3, which $signers does not list"; return; }
+  grep -qxF -- "$3" "$work/accepted" || releases "$1" "$3" || {
+    if grep -qxF -- "$3" "$work/releasers"; then echo "$1: signed by $3, a key for releases alone, and no release tag names it"; else echo "$1: signed by $3, which $signers does not list"; fi
+    return
+  }
   [ -n "${uid["$3 $4"]:-}" ] || { if named "$3" "$4"; then uid["$3 $4"]=yes; else uid["$3 $4"]=no; fi; }
   [ "${uid["$3 $4"]}" = yes ] || echo "$1: the key $3 has no valid user id for $4"
 }

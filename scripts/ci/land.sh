@@ -82,10 +82,9 @@
 # as merged. It cancels the pull request's own runs on the squash (they ran on
 # the head it judged), and follows main's push run of tests.yml that holds the
 # squash to its end.
-# When it arms and once it has landed, it names a release that waits for the
-# operator's signature (docs/merge-policy.md#landing-the-cut), which any landing
-# makes stale. The
-# line changes no verdict.
+# When it arms and once it has landed, it names a release that waits for its
+# signature (docs/merge-policy.md#landing-the-cut), which any landing makes
+# stale. The line changes no verdict.
 #
 # Output: timestamped lines on stdout. The verdict is `LAND <verdict> ...`,
 # then `MAINRUN <conclusion> <url>`. Exit status: 0 merged and main's run

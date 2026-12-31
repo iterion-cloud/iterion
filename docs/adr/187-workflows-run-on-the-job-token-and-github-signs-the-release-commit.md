@@ -2,6 +2,7 @@
 
 - **Status**: Accepted — the owner decided it on 2026-12-11; the implementation is pending: decision 1 while the repository is private, decision 2 at publication.
 - **Date**: 2026-12-11
+- **Amended by**: [ADR-197](197-main-is-one-signed-history-on-every-forge-and-ci-signs-its-releases-with-a-key-of-their-own.md) (2026-12-31) — GitHub signs the cut, and CI's own release key the commit and the tag that land
 - **Deciders**: jo (the decision), Claude (the record)
 - **Relates to**: [ADR-173](173-experimental-delivery-mode.md) (the delivery mode and main-watch, under the repository ruleset 18857412) · [ADR-181](181-exact-runs-are-born-behind-a-compiled-capability-and-the-v8-cut-is-the-drain.md) (the release guards over `release.yml` and `desktop-release.yml`) · [merge policy, releases](../merge-policy.md#releases-and-the-queue) · [the release line](../agents/workflow/release-line.md)
 
@@ -299,9 +300,10 @@ cask. The last `uses:` of token-bureau goes with it, and so do its entry in
         commit on its branch, then release the version again by a dispatch
         naming it;
       - tagged, the run shows the loss — a publish job running when the
-        commit was written concluded failure and a later attempt followed
-        (a publish job that skipped green or still runs records no intent
-        by design) — and the commit is byte for byte the fresh derivation
+        commit was written concluded failure, or a key `main` lists signed the
+        commit since, which takes the intent (ADR-197), and a later attempt
+        followed (a publish job that skipped green or still runs records no
+        intent by design) — and the commit is byte for byte the fresh derivation
         of a version that run could cut (the base release's patch or minor;
         its major only for a dispatch main's hold releases), in the shape a
         release writes (`releaseShape`, as the run's own cut judged it):
@@ -334,7 +336,7 @@ cask. The last `uses:` of token-bureau goes with it, and so do its entry in
     default) returns the latest attempt's only. Re-running failed jobs, or
     one job, re-runs it and the jobs that need it; the others keep their
     outputs from the earlier attempt. In `version.yml`, a re-run of a
-    failed `publish` re-runs `publish` alone (nothing needs it), and
+    failed `publish` re-runs `publish`, and `sign` after it (ADR-197), and
     `reconcile`, `gate` and `prepare` carry over. The flow reads the
     listing by window, never by order: the publish jobs running at the
     commit's date (2 minutes of skew), then the one whose window holds the

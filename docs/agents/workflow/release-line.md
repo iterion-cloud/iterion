@@ -10,16 +10,16 @@ instead (#3551). The line is dormant until an operator creates it: no
 ## What the workflows do with a line
 
 - **`version.yml` is ref-aware.** Its dispatch takes a `ref` input — `main` by
-  default, or `release/vN` (`N` a positive number of at most four digits, no
-  leading zero). [`scripts/ci/release-line-ref.sh`](../../../scripts/ci/release-line-ref.sh)
+  default, or a `release/vN` (`N` a positive number of at most four digits, no
+  leading zero) `main` lists as a line (§ below). [`scripts/ci/release-line-ref.sh`](../../../scripts/ci/release-line-ref.sh)
   validates it from `main`'s tree before any git command reads it, and
   refuses anything else (a feature branch, a tag, `refs/heads/…`, a second
   line). The workflow itself is dispatched from `main` (`--ref main`); the
   input picks the line. The automatic release (after a green heavy run)
   releases `main` only, whatever the input says. `scripts/ci/releaseflow`
   (built from `main`'s tree) plans the cut on the line's tip — its last
-  release, its own history — and derives `chore: release vN.x.y`; the operator
-  signs it onto the line and tags it
+  release, its own history — and derives `chore: release vN.x.y`; CI signs it
+  onto the line with its tag
   ([how a release is written](../../merge-policy.md#how-a-release-is-written)).
   A line release dispatches the tag's workflows only, unless a workflow's
   push filter starts on a `release/*` branch.
@@ -42,8 +42,7 @@ instead (#3551). The line is dormant until an operator creates it: no
   commits recommend a major (a breaking commit on the line), a line whose
   last tag is not a `vN.x.y`, and an automatic run. On `main` the same
   hold refuses an older major's version (`7.44.1` once `v8.0.0` is out) and
-  names the line that ships it, when that line is one the ref input accepts
-  (`0.x` has none): release-it tags any valid version it is handed, and a
+  names the line that ships it, once `main` lists it (`0.x` has none): release-it tags any valid version it is handed, and a
   stray `v7` tag on `main` becomes the base of every later bump there.
 - **A maintenance release is not the latest.**
   [`scripts/ci/release-line-latest.sh`](../../../scripts/ci/release-line-latest.sh)
@@ -67,10 +66,10 @@ First, once, the repository settings — **before** any `release/*` branch
 exists, so no line is ever open to direct pushes: a `release/*` ruleset
 mirroring `main`'s (pull request, required checks, no force push, no
 deletion) plus **restrict creations**, so only an admin creates a line. The
-release commit and its tag are pushed by the operator (`release-land.sh`,
-[landing the cut](../../merge-policy.md#landing-the-cut)): the admin role is
-the bypass `main`'s ruleset grants the release commit, and the line's ruleset
-grants it the same. The release verifiers
+release commit and its tag are pushed by the release app, or by the operator
+([landing the cut](../../merge-policy.md#landing-the-cut)): the app bypasses the
+line's ruleset, and the admin role must too, in `always` mode as on `main`
+(ruleset 29796623 has it in `pull_request` mode). The release verifiers
 (`scripts/ci/verify-release-cli.sh`, `verify-release-image.sh`) take a
 line's tags only once their `release_lines` lists it: the pull request that
 opens the line adds `release/vN` to both, and to the list

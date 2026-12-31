@@ -11,9 +11,9 @@ same commits under the same ids, each one **Verified** on both (#4860).
 GitLab marks a commit Verified only when the key that signed it is uploaded
 to a GitLab account, and the committer email is a verified email of that
 account and a user id of the key. GitHub asks the same of its own accounts. So
-every commit of `main` is written and signed by the operator, whose key and
-email both forges know
-([every commit of main is signed by the operator](merge-policy.md#every-commit-of-main-is-signed-by-the-operator)),
+every commit of `main` is written and signed by the operator, and a release by
+CI, with keys and emails both forges know
+([every commit of main is signed by a key main lists](merge-policy.md#every-commit-of-main-is-signed-by-a-key-main-lists)),
 and a delivery has nothing left to rewrite.
 
 A commit that GitHub's own merge writes is the exception to avoid: its
@@ -41,7 +41,10 @@ object id: no local branch, tag or remote-tracking ref takes part. Then:
    or that a new tag brings, and every release tag (`v*`), must carry a good
    signature by a key of [`scripts/ci/main-signers`](../scripts/ci/main-signers),
    as `main` lists them, whose user ids name the committer's (the tagger's)
-   email. A release tag must also stand under the name it was signed with. The
+   email. A key of [`scripts/ci/release-signers`](../scripts/ci/release-signers),
+   which CI signs releases with, does for a release tag (`v*`) and for the
+   release commit it names, or named before the release was retracted; no other
+   commit passes under it. A release tag must also stand under the name it was signed with. The
    other tags travel unread, but for `releaseflow-pending-*`: the release
    workflow deletes these markers and moves them, so they stay on GitHub.
 3. **It pushes once.** The push is atomic: `main` and every tag, or nothing.
@@ -62,7 +65,7 @@ Exit 0 means delivered, nothing to deliver, or a dry run that would deliver;
 |---|---|
 | `… is not in the history of GitHub's main` | someone pushed to the PIC directly, or one of the two histories was rewritten. Look at the PIC's tip first; only a rewrite the operator decided is pushed by force, by hand. |
 | `… tag(s) name another object on each forge` | a tag was moved on one side. Tags do not move: find out who moved it. `--no-tags` delivers `main` meanwhile. |
-| `… object(s) the PIC cannot verify as the operator's` | each line names one, and why. `signed by a key this keyring lacks`: GitHub's own merge wrote it, or a signer whose public key this machine has not imported. `not signed`, `… does not list`, `… has no valid user id for …`: it reached `main` or the tag outside `land.sh` and the release's local step. `main` is never rewritten, so such a commit stays: `--allow-unverified` delivers it, and the PIC shows it unverified. `its signature does not verify`: the key expired or was revoked, or the object was altered. `its tag object is signed as …`: a signed tag was copied under another name. |
+| `… object(s) the PIC cannot verify as the operator's` | each line names one, and why. `signed by a key this keyring lacks`: GitHub's own merge wrote it, or a signer whose public key this machine has not imported. `not signed`, `… does not list`, `… has no valid user id for …`: it reached `main` or the tag outside `land.sh` and the release. `a key for releases alone, and no release tag names it`: the release key signed something else, or a release's tag was deleted without its [retraction](merge-policy.md#releases-and-the-queue). Find out which; if no tag is missing, treat the key as leaked ([ADR-197](adr/197-main-is-one-signed-history-on-every-forge-and-ci-signs-its-releases-with-a-key-of-their-own.md)). `main` is never rewritten, so such a commit stays: `--allow-unverified` delivers it, and the PIC shows it unverified. `its signature does not verify`: the key expired or was revoked, or the object was altered. `its tag object is signed as …`: a signed tag was copied under another name. |
 | `the PIC does not hold the delivery` | git's own message follows. A protected-tag rule of the PIC refuses the whole push: allow the tag for your account, or pass `--no-tags`. When git's message shows the refs updated, another delivery followed yours: run again. |
 | `whether it holds the delivery is not known`, `the push was sent: run this again` | the PIC could not be read after the push, or the script was stopped. Run again: it delivers, or says there is nothing to deliver. |
 | `this clone is shallow` | deliver from a full clone (`git fetch --unshallow`). |
@@ -75,6 +78,8 @@ Exit 0 means delivered, nothing to deliver, or a dry run that would deliver;
 2. **The key on both forges.** Upload the public key
    (`gpg --armor --export <fingerprint>`) to your PIC account (Preferences →
    GPG keys) and to GitHub.
+   The release key of [`scripts/ci/release-signers`](../scripts/ci/release-signers)
+   goes there the same way, with its own email.
 3. **The email.** Add the committer email (`git var GIT_COMMITTER_IDENT`) to
    both accounts and confirm it. It must also be a user id of the key.
 4. **After a key rotation.** Keep the old key on both accounts, neither

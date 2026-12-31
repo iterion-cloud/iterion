@@ -154,7 +154,7 @@ refuse_unless_above_current() {
     number_above "$i1" "$c1" && return 0
     # Only a line release-line-ref.sh accepts is named as the remedy.
     if [[ "$i1" =~ ^[1-9][0-9]{0,3}$ ]]; then
-      refuse "v${i1}.x ships from release/v${i1}, never from ${ref}, which released v${current} — dispatch with ref release/v${i1}; received ${shown}"
+      refuse "v${i1}.x ships from release/v${i1}, never from ${ref}, which released v${current} — dispatch with ref release/v${i1}, once main lists that line; received ${shown}"
     fi
     refuse "v${i1}.x has no release line and never ships from ${ref}, which released v${current}; received ${shown}"
   fi

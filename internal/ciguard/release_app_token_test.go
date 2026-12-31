@@ -24,9 +24,11 @@ import (
 // names, and the secrets and steps contexts, are case-insensitive — never
 // by the spelling a breach would avoid:
 //
-//   - only version.yml's publish and reconcile-tag jobs enter the
+//   - only version.yml's publish, sign and reconcile-tag jobs enter the
 //     environment, named as a plain string (reconcile-tag creates the tag a
 //     release commit GitHub signed on main still lacks, #4427);
+//   - the key releases are signed with, which that environment holds too, is
+//     named by the sign job's sign step alone, in its env (ADR-197);
 //   - no workflow reads the secrets context whole or indexed, and the key's
 //     name appears in the mint step's `with.private-key` alone;
 //   - no job calls a reusable workflow outside this repository (it could
@@ -48,6 +50,10 @@ const (
 	releaseWriteStepID    = "publish"
 	releaseMintAction     = "actions/create-github-app-token@"
 	releaseMintTokenRef   = "steps.committer.outputs.token"
+
+	signJobID           = "sign"
+	releaseSigningKey   = "RELEASE_SIGNING_KEY"
+	releaseSigningKeyAt = "version.yml.jobs.sign.steps[4].env.RELEASE_SIGNING_KEY"
 )
 
 // releaseMintWith is the mint step's `with:`, exactly: the app, its key, and
@@ -92,6 +98,16 @@ var reconcileTagSteps = []struct{ step, uses string }{
 	{"finish", ""},
 }
 
+// signSteps are the sign job's steps in order: main's helper, the mint, and the
+// signature, which alone holds the signing key.
+var signSteps = []struct{ step, uses string }{
+	{"", "actions/checkout@"},
+	{"", "actions/setup-go@"},
+	{"helper", ""},
+	{releaseMintStepID, releaseMintAction},
+	{"sign", ""},
+}
+
 // keyJob is a version.yml job that enters the environment holding the
 // release app's key, and what it may hold beside it.
 type keyJob struct {
@@ -105,6 +121,7 @@ type keyJob struct {
 var keyJobs = map[string]keyJob{
 	publishJob:      {steps: publishSteps, stepsRefs: publishStepsRefs, refsText: "steps.intent.outputs.cut", writeStep: releaseWriteStepID},
 	"reconcile-tag": {steps: reconcileTagSteps, stepsRefs: map[string]bool{releaseMintTokenRef: true}, refsText: "nothing but the token", writeStep: "finish"},
+	signJobID:       {steps: signSteps, stepsRefs: map[string]bool{releaseMintTokenRef: true}, refsText: "nothing but the token", writeStep: "sign"},
 }
 
 // namedSecret is the one shape of a secrets reference that reads a single,
@@ -241,6 +258,7 @@ func releaseAppFindings(t *testing.T, files map[string][]byte) []string {
 		// which each key job's mint step alone may hold.
 		mintKeyAt := map[string]string{}
 		mintKeyFound := map[string]bool{}
+		signingKeyFound := false
 		for id, kj := range keyJobs {
 			mintKeyAt[fmt.Sprintf("version.yml.jobs.%s.steps[%d].with.private-key", id, slices.IndexFunc(kj.steps, func(s struct{ step, uses string }) bool { return s.step == releaseMintStepID }))] = id
 		}
@@ -255,7 +273,17 @@ func releaseAppFindings(t *testing.T, files map[string][]byte) []string {
 			} else if strings.Contains(strings.ToLower(value), strings.ToLower(releaseAppKeySecret)) {
 				mintKeyFound[id] = true
 			}
+			switch {
+			case !strings.Contains(strings.ToLower(value), strings.ToLower(releaseSigningKey)):
+			case path == releaseSigningKeyAt && value == "${{ secrets."+releaseSigningKey+" }}":
+				signingKeyFound = true
+			case path != releaseSigningKeyAt+"(key)":
+				findings = append(findings, fmt.Sprintf("%s names the key releases are signed with: only the sign step's env.%s may, as that secret alone", path, releaseSigningKey))
+			}
 		})
+		if name == "version.yml" && !signingKeyFound {
+			findings = append(findings, fmt.Sprintf("%s does not hold the key releases are signed with: a cut would wait for the operator", releaseSigningKeyAt))
+		}
 		jobs := mappingValue(root, "jobs")
 		if jobs == nil {
 			continue
@@ -291,7 +319,7 @@ func releaseAppFindings(t *testing.T, files map[string][]byte) []string {
 			enters := strings.EqualFold(envName, releaseAppEnvironment)
 			switch {
 			case enters && !isKeyJob:
-				findings = append(findings, fmt.Sprintf("%s enters the environment %q (names are case-insensitive), which holds the release app's key: only version.yml's publish and reconcile-tag jobs may", where, envName))
+				findings = append(findings, fmt.Sprintf("%s enters the environment %q (names are case-insensitive), which holds the release app's key: only version.yml's publish, sign and reconcile-tag jobs may", where, envName))
 			case isKeyJob && envName != releaseAppEnvironment:
 				findings = append(findings, fmt.Sprintf("%s enters %q, not the environment %q: the mint step cannot read the release app's key", where, envName, releaseAppEnvironment))
 			}
@@ -460,7 +488,12 @@ func TestTheReleaseAppGuardRefusesEachBreach(t *testing.T) {
 		{"a container beside the key", "version.yml", "    environment: release\n", "    environment: release\n    container: node:22\n", "sets `container:`"},
 		{"the key in the workflow env", "version.yml", "permissions: {}\n", "permissions: {}\nenv:\n  K: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}\n", "names the release app's key"},
 		{"the key under another case", "version.yml", write, write + "          K: ${{ secrets.release_app_private_key }}\n", "names the release app's key"},
-		{"the gate entering the environment", "version.yml", "  gate:\n", "  gate:\n    environment: release\n", "only version.yml's publish and reconcile-tag jobs may"},
+		{"the gate entering the environment", "version.yml", "  gate:\n", "  gate:\n    environment: release\n", "only version.yml's publish, sign and reconcile-tag jobs may"},
+		{"the signing key in publish's write step", "version.yml", "        id: publish\n        if: steps.intent.outputs.cut == 'true'\n        env:\n", "        id: publish\n        if: steps.intent.outputs.cut == 'true'\n        env:\n          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}\n", "names the key releases are signed with"},
+		{"the signing key under another name", "version.yml", "          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}\n", "          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}\n          K: ${{ secrets.release_signing_key }}\n", "names the key releases are signed with"},
+		{"the signing key printed by the sign step", "version.yml", "        run: '\"${RUNNER_TEMP}/release-guards/releaseflow\" sign", "        run: 'echo \"$RELEASE_SIGNING_KEY\"; \"${RUNNER_TEMP}/release-guards/releaseflow\" sign", "names the key releases are signed with"},
+		{"the sign step without its key", "version.yml", "          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}\n", "", "a cut would wait for the operator"},
+		{"the signing key in another workflow", "other.yml", "VALUE", "${{ secrets.RELEASE_SIGNING_KEY }}", "names the key releases are signed with"},
 		{"publish out of the environment", "version.yml", "    environment: release\n", "", "not the environment"},
 		{"another workflow entering Release", "other.yml", "ENV", "environment: Release", "case-insensitive"},
 		{"another workflow entering it by mapping", "other.yml", "ENV", "environment:\n      name: RELEASE", "case-insensitive"},

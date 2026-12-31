@@ -4,9 +4,9 @@ on:
   push:
     tags:
       - "v*"
-  # The operator pushes the tag (`release-land.sh`) on a release commit
+  # version.yml's sign job, or the operator, pushes the tag on a release commit
   # whose `[skip ci]` keeps that push from starting this workflow, and the
-  # release flow dispatches it at the tag (ADR-187). A dispatch can
+  # release flow dispatches it at the tag (ADR-187, ADR-197). A dispatch can
   # name any ref: the ref job below refuses everything but a release tag,
   # and every job that signs, uploads or pushes needs it.
   workflow_dispatch:

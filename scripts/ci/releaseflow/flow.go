@@ -111,7 +111,8 @@ type flow struct {
 	committer *client
 	git       repo
 	repo      string // owner/name
-	// operator is set by land alone: the operator's machine, which signs.
+	// operator is set where a key signs: by land on the operator's machine,
+	// by sign in its job.
 	operator *operator
 	// latestScript is main's copy of scripts/ci/release-line-latest.sh.
 	latestScript string
@@ -143,7 +144,7 @@ func (f *flow) say(format string, a ...any) {
 // releaseCommit is a release commit this program wrote or proved.
 type releaseCommit struct {
 	SHA, Parent, Version, Branch string
-	// Signer is the main-signers fingerprint whose key signed the commit,
+	// Signer is the fingerprint, of a key main lists, that signed the commit,
 	// "" when GitHub signed it.
 	Signer string
 	// intent is what its run recorded, once the commit is proven.
@@ -249,7 +250,7 @@ func releaseRunOf(msg string) (string, error) {
 
 // writtenAt is when the publish job wrote a release commit, by its author
 // date: GitHub dates both fields of the commit it signs at that moment, and
-// the commit the operator signs carries the author line unchanged while its
+// the commit that lands carries the author line unchanged while its
 // committer date is the landing's.
 func (f *flow) writtenAt(sha string) (time.Time, error) {
 	dated, err := f.git.line("log", "-1", "--format=%aI", sha)
@@ -539,8 +540,7 @@ func (f *flow) findRelease(ctx context.Context, version, base, branch string) (r
 // author, its bump, its provenance (signedBy), its run and the intent the
 // run recorded, the version's admissibility, and its change, the one the
 // intent's digest names, in the shape a release writes. onCut says the
-// commit is read on its cut branch, where it waits for the operator's
-// signature: the line it lands on is then the one the intent recorded.
+// commit is read on its cut branch, where it waits for its signature: the line it lands on is then the one the intent recorded.
 func (f *flow) prove(ctx context.Context, rc *releaseCommit, msg string, onCut bool) error {
 	child, version, base := rc.SHA, rc.Version, rc.Parent
 	if err := f.releaseAuthor(child, version); err != nil {
@@ -572,6 +572,9 @@ func (f *flow) prove(ctx context.Context, rc *releaseCommit, msg string, onCut b
 			} else if derr != nil {
 				return fmt.Errorf("%s says it is the release commit of v%s, but %v; whether it is the release that run could have written could not be checked (%v): the next reconcile retries", child, version, err, derr)
 			}
+		}
+		if errors.Is(err, errNoIntent) && onCut {
+			return fmt.Errorf("%s says it is the release commit of v%s, but its run is not proven: not adopted: %w — nobody can sign it any more: delete the branch %s, and the next release run cuts again", child, version, err, cutBranch(version))
 		}
 		return fmt.Errorf("%s says it is the release commit of v%s, but its run is not proven: not adopted: %w", child, version, err)
 	}
@@ -612,7 +615,8 @@ var errDiffers = errors.New("not the release its run could have written")
 // derivedWithoutIntent checks a release commit whose run recorded no
 // intent against everything that needs none. The run must show the loss
 // the recovery is for — a publish job running when the commit was written
-// that concluded failure, then a later attempt of the run (a "Re-run all
+// that concluded failure, or whose commit a key of main's signed since, which
+// takes the intent, then a later attempt of the run (a "Re-run all
 // jobs" deletes the earlier attempts' artifacts): a publish job that
 // skipped green, or still runs, records no intent by design. The version
 // must be the base's release's patch or minor successor, or its major only
@@ -635,11 +639,14 @@ func (f *flow) derivedWithoutIntent(ctx context.Context, rc releaseCommit, msg s
 		return err
 	}
 	lost := slices.ContainsFunc(win.publishes, func(p actionsJob) bool {
-		return p.Status == "completed" && p.Conclusion == "failure" &&
+		// Whoever signed a landed commit, the sign job or the operator, proved
+		// its cut by the intent first: the intent was there, whatever the jobs
+		// of the run that recorded it concluded.
+		return (rc.Signer != "" || p.Status == "completed" && p.Conclusion == "failure") &&
 			slices.ContainsFunc(win.jobs, func(j actionsJob) bool { return j.RunAttempt > p.RunAttempt })
 	})
 	if !lost {
-		return fmt.Errorf("%w: run %s shows no lost intent — no publish job running when the commit was written failed and was followed by a later attempt", errDiffers, id)
+		return fmt.Errorf("%w: run %s shows no lost intent — no publish job running when the commit was written failed, or wrote a commit a key of main's signed since, and was followed by a later attempt", errDiffers, id)
 	}
 	if err := f.fetchTags(); err != nil {
 		return err
@@ -786,8 +793,8 @@ func handedOver(dir, name string) (string, error) {
 // artifact this run's publish job uploaded. Then it writes the pending
 // marker and the release commit, on a cut branch of its own (cutBranch), and
 // stops: GitHub signs that commit, which no other forge can verify, so the
-// operator signs the commit that lands and its tag, and writes every later
-// stage (land). A branch that moved since the gate, a hold, or nothing to
+// sign job signs the commit that lands and its tag, and writes every later
+// stage (sign); without its key, the operator does (land). A branch that moved since the gate, a hold, or nothing to
 // release ends the run green with a notice.
 func (f *flow) publish(ctx context.Context, dir, branch, event, input, proven, base, intentPath string) error {
 	want, files, skip, err := f.decide(ctx, dir, branch, event, input, proven, base)
@@ -904,7 +911,7 @@ func (f *flow) publish(ctx context.Context, dir, branch, event, input, proven, b
 		}
 		f.say("the write landed: %s is the release commit", rc.SHA)
 	}
-	f.say("::notice::%s is cut as %s on %s and waits for the operator's signature ("+landingCut+"), which lands it on %s while %s is still at %s. To read it as a pull request, open https://github.com/%s/compare/%s...%s?expand=1 — never merge it with GitHub's button", tag, rc.SHA, cut, branch, branch, want.Base, f.repo, branch, cut)
+	f.say("::notice::%s is cut as %s on %s and waits for its signature, the sign job's or the operator's ("+landingCut+"), which lands it on %s while %s is still at %s. To read it as a pull request, open https://github.com/%s/compare/%s...%s?expand=1 — never merge it with GitHub's button", tag, rc.SHA, cut, branch, branch, want.Base, f.repo, branch, cut)
 	return nil
 }
 
@@ -985,7 +992,7 @@ func (f *flow) ownTag(ctx context.Context, rc releaseCommit) (bool, error) {
 		return false, fmt.Errorf("%s is not this program's tag (its message has none of the Release-Flow lines %q)", rc.tag(), flowTrailers)
 	}
 	if rc.Signer != "" && !to.Verification.Verified {
-		return false, fmt.Errorf("%s tags %s, which the operator signed, but GitHub does not verify the tag's own signature (%s): an operator deletes the tag, then signs it again ("+landingCut+")", rc.tag(), rc.SHA, to.Verification.Reason)
+		return false, fmt.Errorf("%s tags %s, which is signed by a key of main's, but GitHub does not verify the tag's own signature (%s): an operator deletes the tag, then signs it again ("+landingCut+")", rc.tag(), rc.SHA, to.Verification.Reason)
 	}
 	return true, nil
 }
@@ -1005,9 +1012,9 @@ func withoutSignature(msg string) string {
 var errTagNeedsApp = errors.New("the tag is written with the release app's token, and this run holds none")
 
 // tagRelease creates the annotated tag object of rc and refs/tags/vX on it,
-// unless this program's tag is already there. A release the operator lands
-// is tagged under his signature (pushTag), and a commit he signed is tagged
-// by nobody else: a missing tag there is an error naming the command. For a
+// unless this program's tag is already there. A commit a key of main's signed
+// lands with its tag: a missing one is the operator's alone to sign (pushTag),
+// the sign job included, and an error naming his command elsewhere. For a
 // commit GitHub signed, the ref is created with the release app's token (the
 // committer); the tag object is no ref, and the job token writes it.
 func (f *flow) tagRelease(ctx context.Context, rc releaseCommit) error {
@@ -1017,11 +1024,11 @@ func (f *flow) tagRelease(ctx context.Context, rc releaseCommit) error {
 		f.say("%s already tags %s", rc.tag(), rc.SHA)
 		return nil
 	}
-	if f.operator != nil {
+	if f.operator != nil && !f.operator.ci {
 		return f.pushTag(ctx, rc)
 	}
 	if rc.Signer != "" {
-		return fmt.Errorf("%s has no tag, and its commit %s is signed by the operator: no run writes an unsigned tag on it — the operator signs it ("+landingCut+")", rc.tag(), rc.SHA)
+		return fmt.Errorf("%s has no tag, and its commit %s is signed by a key of main's: no run writes an unsigned tag on it — the operator signs it ("+landingCut+")", rc.tag(), rc.SHA)
 	}
 	if f.committer == nil {
 		return fmt.Errorf("create refs/tags/%s: %w", rc.tag(), errTagNeedsApp)
@@ -1574,9 +1581,9 @@ func (f *flow) releaseLines(ctx context.Context, version string) ([]string, erro
 // pending markers only — never the history's messages — and adopts the
 // commit a marker stands for, on whichever release line carries it, only
 // once it proved that commit is the change its run derived and recorded,
-// of an admissible version, written by a proven run. A cut that waits for the
-// operator's signature while its line still stands on its base is left
-// alone; any other marker whose attempt landed on no line is deleted, its cut
+// of an admissible version, written by a proven run. A cut that waits for its
+// signature while its line still stands on its base is left alone, and
+// printed; any other marker whose attempt landed on no line is deleted, its cut
 // branch with it; a done release is never touched; a ref that merely looks like a
 // marker is skipped. A marker it cannot finish is reported as an error and
 // the others are still reconciled; the run fails once all were tried.
@@ -1613,7 +1620,12 @@ func (f *flow) reconcile(ctx context.Context, stdout io.Writer) error {
 	if len(stuck) > 0 {
 		return fmt.Errorf("%d release(s) could not be reconciled: %w", len(stuck), errors.Join(stuck...))
 	}
-	fmt.Fprintf(stdout, "tags=%s\n", strings.Join(deferred, ","))
+	// The sign job runs on a cut an earlier run left waiting.
+	waiting, err := f.waitingCut(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "tags=%s\nwaiting=%s\n", strings.Join(deferred, ","), waiting)
 	return nil
 }
 
@@ -1720,7 +1732,7 @@ func (f *flow) reconcileOne(ctx context.Context, marker namedRef) error {
 	if waits, err := f.waits(ctx, version, base, lines); err != nil {
 		return err
 	} else if waits {
-		f.say("::notice::v%s is cut on %s and waits for the operator's signature ("+landingCut+")", version, cutBranch(version))
+		f.say("::notice::v%s is cut on %s and waits for its signature, the sign job's or the operator's ("+landingCut+")", version, cutBranch(version))
 		return nil
 	}
 	var rc releaseCommit
@@ -1752,8 +1764,8 @@ func (f *flow) reconcileOne(ctx context.Context, marker namedRef) error {
 // marker on sha's parent, or a done marker on this very tag object), never
 // retracted, and whose COMMIT passes the whole adoption reconcile applies:
 // the first-parent child of its parent on main or release/vX, signed by
-// GitHub or by a key main-signers lists, outside any pull request, written by a proven run that recorded exactly
-// this intent, at a version admissible for that run's event and input, its
+// GitHub or by a key main lists for a release, outside any pull request, written
+// by a proven run that recorded exactly this intent, at a version admissible for that run's event and input, its
 // change the one the intent recorded (package.json and Chart.yaml at X.Y.Z
 // among it). A
 // marker only says the release finished; the commit is judged itself. It

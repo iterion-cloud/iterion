@@ -32,7 +32,7 @@ func newSignedWorld(t *testing.T) *signedWorld {
 	w := &signedWorld{world: newWorld(t)}
 	w.gnupg, w.key = gittest.OperatorKey(t)
 	w.gh.gnupg = w.gnupg
-	w.baseSHA = landOnMain(t, w.world, "ci: the keys main accepts", map[string]string{signersPath: "# keys\n" + w.key + " the operator\n"})
+	w.baseSHA = landOnMain(t, w.world, "ci: the keys main accepts", map[string]string{signersPath: "# keys\n" + w.key + " the operator\n", releaseSignersPath: "# none yet\n"})
 	w.atMain(t)
 	// The operator's identity is his git configuration's: gittest's
 	// environment names another. log.showSignature is a taste of his that
@@ -795,13 +795,13 @@ func TestASignedReleaseIsAdoptedByItsSigner(t *testing.T) {
 	}{
 		{"by a key main does not list", func(t *testing.T, w *signedWorld, _ string) {
 			landOnMain(t, w.world, "ci: another key", map[string]string{signersPath: strings.Repeat("A", 40) + " another\n"})
-		}, "does not list"},
+		}, "of main lists"},
 		{"by a key whose last digits main lists", func(t *testing.T, w *signedWorld, _ string) {
 			landOnMain(t, w.world, "ci: a key that ends alike", map[string]string{signersPath: strings.Repeat("A", 32) + w.key[32:] + " another\n"})
-		}, "does not list"},
+		}, "of main lists"},
 		{"by a key main's list names in a comment", func(t *testing.T, w *signedWorld, _ string) {
 			landOnMain(t, w.world, "ci: a comment", map[string]string{signersPath: "# " + w.key + "\n"})
-		}, "does not list"},
+		}, "of main lists"},
 		{"by a key no account holds", func(t *testing.T, w *signedWorld, _ string) { w.gh.gnupg = gittest.GPGHome(t) }, "signature valid=false"},
 		{"brought by a pull request", func(_ *testing.T, w *signedWorld, sha string) { w.gh.pulls[sha] = 1 }, "1 pull request(s)"},
 	} {

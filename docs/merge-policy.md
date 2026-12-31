@@ -5,7 +5,7 @@ any force push, to everyone; 29414654 ("main") takes changes through a pull
 request landed as one **squash**, with six required checks
 ([the CI is the gate](#the-ci-is-the-gate)). That squash is written and signed
 by the operator, not by GitHub
-([one signer](#every-commit-of-main-is-signed-by-the-operator)).
+([one signer](#every-commit-of-main-is-signed-by-a-key-main-lists)).
 The former ruleset 18857412, "main protected — merge queue", is disabled; its
 merge queue was removed on 2026-12-01 (#3757), and a pull request merges as
 soon as **its own** required checks are green on its head. The
@@ -108,7 +108,7 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
 
   It then writes the squash: `main`'s tip as only parent, the merge-tree
   it checked, the pull request's author, the operator as
-  committer, [signed](#every-commit-of-main-is-signed-by-the-operator). It
+  committer, [signed](#every-commit-of-main-is-signed-by-a-key-main-lists). It
   holds what GitHub's merge would have held: an open pull request, no draft,
   still into `main`, and no rule of `main`'s rulesets it cannot answer for (an
   approval, a resolved thread, a code scan), which it names and refuses. A
@@ -154,7 +154,7 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   `main` that holds the squash; any of them wrong exits 3. Its verdict lines are `LAND …`, then `MAINRUN …`.
   `internal/ciguard`'s `TestLand*` tests drive it against a stand-in forge.
 
-## Every commit of main is signed by the operator
+## Every commit of main is signed by a key main lists
 
 Decided 2026-12-30 (#4860). `main` is the same history, commit ids included,
 on GitHub and on the PIC GitLab, and every commit must read as verified on
@@ -180,8 +180,10 @@ GitHub, never on another forge. So the squash is written here instead.
   `--admin`, the train's `land`, main-watch's armed revert — still leave a
   commit only GitHub's key signs. #4860 tracks them; until then, land through
   `land.sh`.
-- **The release commit and its tag** are signed the same way, under the same
-  list, by `scripts/ci/release-land.sh`
+- **The release commit and its tag** are signed by CI, with a key of
+  [`scripts/ci/release-signers`](../scripts/ci/release-signers) that signs
+  releases and nothing else ([ADR-197](adr/197-main-is-one-signed-history-on-every-forge-and-ci-signs-its-releases-with-a-key-of-their-own.md)), or by the operator with
+  `scripts/ci/release-land.sh`
   ([how a release is written](#how-a-release-is-written)).
 
 ## How it works
@@ -207,7 +209,7 @@ GitHub, never on another forge. So the squash is written here instead.
   admin role, for what the operator signs and pushes — `land.sh`'s squash,
   `release-land.sh`'s release commit (since 2026-12-30, #4860; before, in
   `pull_request` mode only) — and the release app `iterion-cloud-release`,
-  which wrote the release commit on `main` until then. Nobody bypasses ruleset 30896841,
+  which pushes the release CI signs. Nobody bypasses ruleset 30896841,
   which refuses a force push and a deletion.
 - **The queue machinery is removed** (#3757 step 9): `merge-queue-gate.yml`,
   `merge-queue-churn.yml`, the `merge_group` branches of `tests.yml` and the
@@ -982,8 +984,8 @@ the **commit that run proved**, and at most **one a day** is released
 ([#3741](https://github.com/iterion-cloud/iterion/issues/3741), decided
 2026-11-26). Every tag is therefore proven by the heavy layer — race, e2e,
 mongo and cloud-e2e — and none is released after each merge. The day counts
-from the last tag: a cut `main` moved past before the operator
-[landed it](#landing-the-cut) is cut again after the next green heavy run.
+from the last tag: a cut `main` moved past before it
+[landed](#how-a-release-is-written) is cut again after the next green heavy run.
 
 `version.yml` runs on `workflow_run` of `🧪 Tests` completing on `main`. The
 job starts for a Tests run of this repository's `main` that **succeeded** and
@@ -1033,22 +1035,22 @@ over crafted job listings, tag ages and moved tips.
 
 ### How a release is written
 
-CI cuts a release and the operator lands it. `version.yml` derives the
+CI cuts a release, then signs and lands it. `version.yml` derives the
 release commit and writes it on a branch of its own, `release-cut-vX.Y.Z`,
 where GitHub signs it
 ([ADR-187](adr/187-workflows-run-on-the-job-token-and-github-signs-the-release-commit.md));
 no other forge can verify that signature, so the commit `main` gets, and its
-tag, are written and signed on the operator's machine by
-[`release-land.sh`](#landing-the-cut) (decided 2026-12-30, #4860). No
-signing key is in CI. A release that lands during a train is the advance the
+tag, are written again under the release key, which signs nothing else
+([ADR-197](adr/197-main-is-one-signed-history-on-every-forge-and-ci-signs-its-releases-with-a-key-of-their-own.md)). When CI cannot land a cut, the operator does, under his own
+key, with [`release-land.sh`](#landing-the-cut). A release that lands during a train is the advance the
 [extended train lane](#the-extended-train-lane-decided-2026-11-25) rules on.
 `scripts/ci/releaseflow`, built from `main`'s tree, judges and writes the
 release on both sides; the job that runs release-it is untrusted by design.
 The jobs of `version.yml`:
 
 - `reconcile` (`contents` and `actions: write`, main's helper only)
-  finishes every release that landed and was left pending, leaves a cut that
-  waits for its signature alone while `main` stands on its base, and deletes
+  finishes every release that landed and was left pending, names a cut that
+  waits for its signature while `main` stands on its base, and deletes
   the branch and the marker of one `main` moved past
   (`reconcile-tag`, with the release app's token, only tags a release commit
   GitHub signed on `main` that has no tag);
@@ -1081,12 +1083,21 @@ The jobs of `version.yml`:
   retracted marker of the version exists, or a ref sits below one of those
   names), the branch `release-cut-vX.Y.Z` on the base, and the commit on it
   through `createCommitOnBranch` (GitHub signs it, a `Release-Run` trailer
-  names the run), and ends green with a notice naming the command below. It
-  opens no pull request: Actions may not create one here. The notice links
-  the comparison, from which anyone may open one to read the cut; never merge
-  it with GitHub's button.
+  names the run), and ends green. It opens no pull request: Actions may not
+  create one here. Its notice links the comparison, from which anyone may open
+  one to read the cut; never merge it with GitHub's button;
+- `sign` (`contents` and `actions: write`, main's helper only) signs and lands
+  the cut the way the operator's command below does: under the release key (the
+  secret `RELEASE_SIGNING_KEY` of the environment `release`), with the release
+  app's token for the push. No other release run is under way beside it, and it
+  touches no pull request. It also runs on a cut an earlier run left waiting. "Re-run failed jobs" begins with what landed;
+  never "Re-run all jobs", which deletes the intent the release is proven by. A
+  cut `main` moved past ends it green, and so does an environment without the
+  key: the cut then waits for the operator.
 
 #### Landing the cut
+
+For a cut the `sign` job could not land: its log says why.
 
 ```sh
 f=$(mktemp --suffix=-release-land.sh) && git -C <clone> fetch -q --no-tags origin +refs/heads/main:refs/remotes/origin/main &&
@@ -1125,9 +1136,9 @@ tags (the admin role), and `gh`'s login. It works in a temporary clone at
 5. writes the commit that lands — the same tree, parent, author line and
    message, the operator as committer, signed — and the signed annotated tag
    (its tagger date is what the daily cap reads). The key obeys `land.sh`'s
-   [conditions](#every-commit-of-main-is-signed-by-the-operator), and must be
+   [conditions](#every-commit-of-main-is-signed-by-a-key-main-lists), and must be
    the primary key itself: GitHub reports the id of the key that signed, and
-   `main-signers` lists primary keys;
+   the lists name primary keys;
 6. takes the lock `land.sh` takes, reads the state again — `main`, the tag, the
    marker, the cut branch, the runs of `version.yml`: gpg may have waited for
    a passphrase — and pushes `main` and the tag in one `git push --atomic`,
@@ -1229,7 +1240,7 @@ data. The first job finishes a pending release — wherever on `main` or its
 line it landed, even below the tip — and `release.yml`'s `ref` job
 publishes a tag, on the pending and the done path alike, only when the
 commit is signed by GitHub or by a key `main`'s `scripts/ci/main-signers`
-lists (GitHub verifies the signature and gives the key's id, whose tag must
+or `scripts/ci/release-signers` lists (GitHub verifies the signature and gives the key's id, whose tag must
 then verify too), carried by no pull request, named by a run the
 Actions API proves (main's `version.yml`, its `publish` job running —
 neither skipped nor cancelled — at the commit's author date, which the

@@ -1,0 +1,6 @@
+# The OpenPGP keys whose signature makes a release's commit and its tag, and no
+# other commit of main (docs/merge-policy.md, ADR-197). One primary key
+# fingerprint a line, then whose it is. The private one lives in the secret
+# RELEASE_SIGNING_KEY of the environment `release`; the operator's own, which
+# signs every commit of main, is in main-signers.
+D07AC3892F7E89FD335727CD3B47B6BFB99158C9 iterion release, RSA 4096

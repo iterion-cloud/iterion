@@ -15,10 +15,10 @@
 #   - an automatic run (workflow_run, the release that follows a green heavy
 #     run of main) releases main, whatever else is set — the maintenance
 #     line ships only on an operator's dispatch;
-#   - a dispatch releases its `ref` input when it is exactly `main` or
+#   - a dispatch releases its `ref` input when it is exactly `main`, or a
 #     `release/vN` (N a positive whole number of at most four digits, without
-#     leading zeros — the line number the hold compares), and is
-#     refused otherwise — an empty input, a tag, a sha, `refs/heads/…`, a
+#     leading zeros — the line number the hold compares) that main lists as a
+#     line, and is refused otherwise — an empty input, a tag, a sha, `refs/heads/…`, a
 #     feature branch, anything carrying more than that one shape;
 #   - a dispatch must run the workflow definition of main (`--ref main`): the
 #     `ref` input picks the line, while a definition read from another branch
@@ -77,7 +77,17 @@ if [ "$workflow_ref" != "refs/heads/main" ]; then
   refuse "dispatch this workflow from main (gh workflow run version.yml --ref main -f ref=<branch>) — it was dispatched from $(printf '%q' "$workflow_ref"); the ref input picks the line to release"
 fi
 
-if [ "$input" = "main" ] || [[ "$input" =~ ^release/v[1-9][0-9]{0,3}$ ]]; then
+# A name is no line: CI signs what this answers, and a branch of that name may
+# be anybody's. main's lines are those its release verifiers take, whose one
+# declaration internal/ciguard pins; any other spelling of it lists nothing.
+listed() { grep -qE "^readonly -a release_lines=\\(([^)]* )?$1( [^)]*)?\\)\$" "${BASH_SOURCE[0]%/*}/verify-release-cli.sh"; }
+
+if [ "$input" = "main" ]; then
+  printf 'branch=main\n'
+  exit 0
+fi
+if [[ "$input" =~ ^release/v[1-9][0-9]{0,3}$ ]]; then
+  listed "$input" || refuse "main lists no line ${input}: the pull request that opens a line adds it to the release verifiers (docs/agents/workflow/release-line.md)"
   printf 'branch=%s\n' "$input"
   exit 0
 fi

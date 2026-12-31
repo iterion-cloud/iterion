@@ -2619,7 +2619,7 @@ func TestExactSourceGuardRefusesEachBreach(t *testing.T) {
 		docs    = exactWorkflowDir + "/docs.yml"
 		version = exactWorkflowDir + "/version.yml"
 		// metadataAnchor is a step of version.yml's publish job.
-		metadataAnchor = "      - name: Cut the release for the operator to sign\n"
+		metadataAnchor = "      - name: Cut the release\n"
 	)
 	uploadProbe := "      - name: Probe what the artifact uploads\n        shell: bash\n        run: sh scripts/ci/exact-tag-probe.sh --payload set/*\n\n"
 	dockerBuild := `run: docker build --pull --tag "$CI_RUNNER_IMAGE" --label "org.opencontainers.image.revision=$GITHUB_SHA" ci/arc-runner`

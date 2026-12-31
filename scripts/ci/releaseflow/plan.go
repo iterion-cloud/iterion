@@ -136,8 +136,8 @@ func (f *flow) hold(event, branch, input, current, recommended string) (string, 
 // carries commits since its release. want, when set, is the base the gate
 // planned: publish cuts exactly that commit, and a branch that moved since
 // skips (the next run releases the new tip), and so does a cut that waits
-// for the operator's signature: one release at a time. The input's shape is judged
-// by main's major hold before anything is installed.
+// for its signature: one release at a time. The input's shape is judged by
+// main's major hold before anything is installed.
 func (f *flow) plan(ctx context.Context, branch, event, input, proven, want string) (cutPlan, error) {
 	p := cutPlan{Branch: branch}
 	switch event {
@@ -155,7 +155,7 @@ func (f *flow) plan(ctx context.Context, branch, event, input, proven, want stri
 	if v, err := f.waitingCut(ctx); err != nil {
 		return p, err
 	} else if v != "" {
-		p.Skip = fmt.Sprintf("v%s is cut and waits for the operator's signature ("+landingCut+") — to drop it instead, delete the branch %s, and the next release run cuts again", v, cutBranch(v))
+		p.Skip = fmt.Sprintf("v%s is cut and waits for its signature, the sign job's or the operator's ("+landingCut+") — to drop it instead, delete the branch %s, and the next release run cuts again", v, cutBranch(v))
 		return p, nil
 	}
 	head, found, err := f.gh.Ref(ctx, "heads/"+branch)
