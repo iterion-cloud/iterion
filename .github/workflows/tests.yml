@@ -1263,12 +1263,20 @@ jobs:
         # so change-streams and transactions work — both required by the
         # conformance suite (event seq monotonicity + LockExclusivity). Same
         # docker-run pattern as nats-conformance.
+        # --ulimit nofile is MongoDB's recommended limit: every collection and
+        # index is an open file, the suites create a database per test, and a
+        # mongod that runs out of descriptors aborts mid-job (#4670).
+        # The data lives in memory: nothing here outlives the container, and
+        # the suites spend their time creating collections and waiting for
+        # majority writes, each one a flush to the runner's disk. The size is a
+        # ceiling, not a reservation; the cache is capped to leave the runner
+        # room for both.
         run: |
           set -euo pipefail
-          docker run -d --name mongo-rs \
+          docker run -d --name mongo-rs --ulimit nofile=64000:64000 --tmpfs /data/db:size=8g \
             -p 127.0.0.1:27017:27017 \
             mongo:8.0 \
-            --replSet rs0 --bind_ip_all --setParameter enableTestCommands=1
+            --replSet rs0 --bind_ip_all --setParameter enableTestCommands=1 --wiredTigerCacheSizeGB 4
           for i in $(seq 1 30); do
             if docker exec mongo-rs mongosh --quiet --eval 'db.runCommand({ping:1})' >/dev/null 2>&1; then
               break
@@ -1418,8 +1426,14 @@ jobs:
         # (a step-down, a restart, a late handshake under load), not a
         # store regression. Capture what the set and the container saw
         # so the failure can be attributed without re-running the job.
+        # A mongod that is gone is named first: every test after it reads
+        # "connection refused", whatever the change under test.
         if: failure()
         run: |
+          if [ "$(docker inspect mongo-rs --format '{{.State.Status}}' 2>/dev/null)" = "exited" ]; then
+            echo "::error title=mongod died during the job::$(docker inspect mongo-rs --format 'Exit code {{.State.ExitCode}}, out of memory: {{.State.OOMKilled}}'). The failures after its exit are the server's, not the tests'."
+            docker logs mongo-rs 2>&1 | grep -aE 'Fatal assertion|Got signal|Too many open files' | tail -n 5 || true
+          fi
           echo "::group::rs.status()"
           docker exec mongo-rs mongosh --quiet --eval 'printjson(rs.status())' || true
           echo "::endgroup::"
