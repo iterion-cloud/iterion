@@ -84,7 +84,7 @@ func (e *Engine) execSpecialNode(
 	if e.onNodeFinished != nil {
 		e.onNodeFinished(rs.ctx, rs.runID, nodeID, output)
 	}
-	if err := e.saveOwnedCheckpoint(rs.ctx, rs.runID, buildCheckpoint(rs, nodeID)); err != nil {
+	if err := e.saveFinishedNode(rs, nodeID); err != nil {
 		if errors.Is(err, errCorrectionOwnershipLost) {
 			return "", err
 		}
@@ -294,6 +294,7 @@ func (e *Engine) runSubbotNode(ctx context.Context, rs *runState, nodeID string,
 	// Keep the identity local to this invocation, including in a fan-out.
 	// A later store read could see a replacement binding or a stopped ctx.
 	var childID string
+	rs.beginNode()
 	output, err := e.subbotRunner(childCtx, SubbotRequest{
 		OnChildCreated: func(id string) { childID = id },
 		OnChildAttached: func(childRunID string) error {

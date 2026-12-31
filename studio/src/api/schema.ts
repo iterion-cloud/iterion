@@ -9515,6 +9515,9 @@ export interface components {
             paused_at?: string;
             recovery_code?: string;
             recovery_pause?: boolean;
+            replay_owed?: {
+                [key: string]: string;
+            };
             resume_pause_cost_readings?: components["schemas"]["ResumePauseCostReading"][];
             round_robin_counters?: {
                 [key: string]: number;

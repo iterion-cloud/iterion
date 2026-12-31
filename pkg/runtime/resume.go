@@ -94,10 +94,114 @@ func CheckApprovalReplay(r *store.Run) error {
 	way := "re-run the node"
 	if r.Checkpoint != nil && r.Checkpoint.EdgesPending {
 		way = "go on from the output the node recorded, without running it again"
+	} else if r.Checkpoint != nil && r.Status == store.RunStatusCancelled && r.ExecutionGrantEpoch == "" {
+		// Handed over, the checkpoint may stand past the node the tool ran in.
+		way = fmt.Sprintf("go on from node %q, where the run stopped", r.Checkpoint.NodeID)
 	}
 	return &RuntimeError{Code: ErrCodeAmbiguousEffect,
 		Message: "approved tool may have run without a durable continuation; refusing to replay — resume with --force to acknowledge and " + way,
 		Hint:    "reconcile the tool's effect, then resume with --force to " + way}
+}
+
+// CheckOperatorReplay checks effects an operator can acknowledge with --force.
+// A pending model effect has a separate, non-waivable check.
+func CheckOperatorReplay(r *store.Run) error {
+	approval := CheckApprovalReplay(r)
+	if !r.CancelledActiveExecution {
+		return approval
+	}
+	when := "before its checkpoint was confirmed"
+	if cut := cutNodes(r); cut != "" {
+		when = "in " + cut
+	} else if r.ExecutionGrantEpoch != "" {
+		when += " (if its runner is still stopping, it hands it over then: look again before you force)"
+	}
+	refusal := &RuntimeError{Code: ErrCodeAmbiguousEffect,
+		Message: "cancellation revoked an active execution " + when + "; reconcile possible effects before using --force to replay",
+		Hint:    replayScope(r) + ": reconcile their effects, then resume with --force to accept the replay"}
+	if approval != nil {
+		refusal.Message += "; an approved tool may have run without a durable continuation"
+	}
+	return refusal
+}
+
+// replayScope says what a replay --force accepts runs again.
+func replayScope(r *store.Run) string {
+	if cut := cutNodes(r); cut != "" {
+		return cut + ", which the cancel cut, may run again"
+	}
+	return "nodes that already ran may run again"
+}
+
+// cutNodes names the nodes a cancel cut and no execution has begun again
+// (owedReplay), "" when the cancelled execution handed nothing over.
+func cutNodes(r *store.Run) string {
+	if !r.CancelledActiveExecution {
+		return ""
+	}
+	var at []string
+	for scope, node := range owedReplay(r) {
+		if scope == store.ReplayOwedUnknown {
+			return ""
+		}
+		at = append(at, fmt.Sprintf("%q", node))
+	}
+	slices.Sort(at)
+	if at = slices.Compact(at); len(at) == 1 {
+		return "node " + at[0]
+	}
+	return "one or more of nodes " + strings.Join(at, ", ")
+}
+
+// ReplayLosses is what the caller of ReplayRefusal knows of the resume it is
+// about to refuse.
+type ReplayLosses struct {
+	Workflow *ir.Workflow
+	// Hash is the digest of the program the resume brings.
+	Hash string
+	// SourceChanged: that program is not the one the run started with.
+	SourceChanged bool
+	// LegacyDigest: the run's bare-source digest was accepted, which waives
+	// the revision its artifacts were published under.
+	LegacyDigest bool
+	// KeepsScratch: the scratch's loss is accepted, or its sandbox still held.
+	KeepsScratch bool
+	// KeepsLineage: the run resumes through the parent whose sandbox it shares.
+	KeepsLineage bool
+}
+
+// ReplayRefusal is CheckOperatorReplay's refusal, naming every other loss the
+// same --force would accept: a lineage, a changed source, an artifact
+// contract. The one consent never covers a change left unsaid, so a loss that
+// cannot be read is the refusal. A scratch that does not travel, which --force
+// never accepts, is refused first and names the replay.
+func ReplayRefusal(ctx context.Context, st store.RunStore, r *store.Run, with ReplayLosses) error {
+	refusal := CheckOperatorReplay(r)
+	if refusal == nil {
+		return nil
+	}
+	var known *RuntimeError
+	if err := ResumeScratchRefusal(ctx, st, r, with.Workflow, with.KeepsScratch); err != nil {
+		if !errors.As(err, &known) {
+			return err
+		}
+		refusal = withForceableChange(err, replayScope(r)+" too", "reconcile their effects: --force accepts that replay", true)
+	}
+	if !with.KeepsLineage {
+		if err := ValidateResumeLineage(ctx, st, r, false, true); err != nil {
+			if !errors.As(err, &known) {
+				return err
+			}
+			refusal = withForceableChange(refusal, known.Message, "that divergence is accepted by --force too: "+known.Hint, true)
+		}
+	}
+	if with.SourceChanged {
+		refusal = WithSourceChange(refusal)
+	}
+	if _, err := ValidateResumeArtifactsPreflight(ctx, st, r, with.Workflow, with.Hash, with.LegacyDigest); errors.Is(err, ErrArtifactContractIncompatible) {
+		refusal = WithArtifactContractChange(refusal)
+	}
+	return refusal
 }
 
 // Resume records answers for a paused run or restarts a failed-resumable run
@@ -167,9 +271,11 @@ func (e *Engine) ResumeWithHostInputs(ctx context.Context, runID string, answers
 	defer e.releaseTempWorkDir()
 	// The consent to the scratch's loss is this resume's: an engine resumed
 	// again — an automatic retry after a failure — has not been shown the
-	// loss that execution may meet.
-	defer func() { e.acceptScratchLoss = false }()
+	// loss that execution may meet. So is --force's, as far as it accepts nodes
+	// that may run again.
+	defer func() { e.acceptScratchLoss, e.replayConsentSpent = false, true }()
 	ctx = e.beginCorrectionEntry(ctx, r)
+	defer func() { e.handOverCheckpoint(ctx, resultErr) }()
 	if err := e.prepareCorrectionAccounting(ctx, r); err != nil {
 		return err
 	}
@@ -184,8 +290,16 @@ func (e *Engine) ResumeWithHostInputs(ctx context.Context, runID string, answers
 	if err := e.supersededBy(r); err != nil {
 		return err
 	}
-	if err := CheckApprovalReplay(r); err != nil && !e.forceResume {
-		return err
+	if !e.forceResume || e.replayConsentSpent {
+		workflowErr, bundleErr, legacy := e.sourceChange(r)
+		if err := ReplayRefusal(ctx, e.store, r, ReplayLosses{
+			Workflow: e.workflow, Hash: e.workflowHash,
+			SourceChanged: workflowErr != nil || bundleErr != nil, LegacyDigest: legacy,
+			KeepsScratch: e.acceptScratchLoss || e.adoptedSandbox != nil,
+			KeepsLineage: e.sharedSandbox != nil && e.sharedSandbox.Run != nil,
+		}); err != nil {
+			return err
+		}
 	}
 	// A blocked delegate handoff retains its original answer and owner fence.
 	// The ordinary post-claim budget park would consume that continuation.
@@ -217,11 +331,11 @@ func (e *Engine) ResumeWithHostInputs(ctx context.Context, runID string, answers
 	// it never left the sandbox.
 	if e.adoptedSandbox == nil {
 		if rerr := e.refuseResumeLosingScratch(ctx, r); rerr != nil {
-			return e.alsoNamingSourceChange(r, rerr)
+			return e.alsoNamingForceable(r, rerr)
 		}
 	}
 	if rerr := e.refuseResumeOfSharedChild(ctx, r); rerr != nil {
-		return e.alsoNamingSourceChange(r, rerr)
+		return e.alsoNamingForceable(r, rerr)
 	}
 	// Preserve the established source-change classification before the
 	// artifact guard reports derivative publish/schema mismatches. Dispatchers
@@ -413,7 +527,8 @@ func (e *Engine) ResumeWithHostInputs(ctx context.Context, runID string, answers
 
 // checkWorkflowHash validates that the workflow source has not changed since
 // the run was started. When forceResume is set, a mismatch is logged as a
-// warning instead of causing an error.
+// warning instead of causing an error, as is a replay the same --force
+// accepted (CheckOperatorReplay): the claim erases the run's own mark of it.
 func (e *Engine) checkWorkflowHash(ctx context.Context, r *store.Run) error {
 	workflowErr, bundleErr, legacy := e.sourceChange(r)
 	workflowChanged := !legacy && r.WorkflowHash != "" && e.workflowHash != "" && r.WorkflowHash != e.workflowHash
@@ -440,10 +555,15 @@ func (e *Engine) checkWorkflowHash(ctx context.Context, r *store.Run) error {
 			)
 		}
 	}
-	if workflowChanged || bundleChanged {
+	replay := CheckOperatorReplay(r)
+	if replay != nil && e.logger != nil {
+		e.logger.Warn("resuming run %q anyway (--force): %s (%s)", r.ID, replayScope(r), OperatorMessage(replay))
+	}
+	if workflowChanged || bundleChanged || replay != nil {
 		data := map[string]any{
 			"workflow_changed": workflowChanged,
 			"bundle_changed":   bundleChanged,
+			"replay_accepted":  replay != nil,
 			"previous_hash":    r.WorkflowHash,
 			"current_hash":     e.workflowHash,
 		}
@@ -571,11 +691,14 @@ func (e *Engine) clearForkSuppliedInputs(ctx context.Context, r *store.Run) erro
 	return nil
 }
 
-// alsoNamingSourceChange is a refusal that comes before the source check
-// (the scratch's, a lone child's), naming that check's refusal too when the
-// source changed: the operator sees every consent the resume needs before
-// giving any.
-func (e *Engine) alsoNamingSourceChange(r *store.Run, refusal error) error {
+// alsoNamingForceable is a refusal that comes before the source check
+// (the scratch's, a lone child's), naming what --force accepts besides — a
+// replay the run's record calls for, that check's refusal when the source
+// changed: the operator sees every consent the resume needs before giving any.
+func (e *Engine) alsoNamingForceable(r *store.Run, refusal error) error {
+	if e.forceResume {
+		refusal = WithAcceptedReplay(r, refusal)
+	}
 	if workflowErr, bundleErr, _ := e.sourceChange(r); workflowErr == nil && bundleErr == nil {
 		return refusal
 	}
@@ -604,6 +727,17 @@ func WithSourceChange(refusal error) error {
 // contract has changed too, as WithSourceChange does for the source.
 func WithArtifactContractChange(refusal error) error {
 	return withForceableChange(refusal, "the artifact contract has also changed since the run started", "the artifact contract changed too: add --force to accept that", true)
+}
+
+// WithAcceptedReplay adds, to a scratch or lineage refusal of a resume already
+// given --force, that nodes which already ran may run again when the run's
+// record says so (CheckOperatorReplay): the flag, which accepts that, must be
+// kept.
+func WithAcceptedReplay(r *store.Run, refusal error) error {
+	if CheckOperatorReplay(r) == nil {
+		return refusal
+	}
+	return withForceableChange(refusal, replayScope(r)+" too", "keep --force, which accepts that replay", false)
 }
 
 // withForceableChange names, on a refusal, a change only --force accepts;
@@ -1515,6 +1649,8 @@ func (e *Engine) resumeFromPauseWithHostInputs(ctx context.Context, r *store.Run
 	// would treat the agent/judge as a finished human node and skip
 	// past it, losing the verdict it was supposed to produce.
 	if cp.BackendName != "" {
+		// A stop before the node finishes keeps the session it goes on with.
+		rs.restartBackend = restartPin(cp)
 		node, ok := e.workflow.Nodes[humanNodeID]
 		if !ok {
 			return &RuntimeError{Code: ErrCodeNodeNotFound, NodeID: humanNodeID, Message: fmt.Sprintf("runtime: paused node %q not found in workflow", humanNodeID)}
@@ -2499,6 +2635,8 @@ func (e *Engine) saveClaimedCheckpoint(ctx context.Context, r *store.Run, cp *st
 		err = e.saveOwnedCheckpoint(saveCtx, r.ID, &consumed)
 	}
 	if errors.Is(err, errCorrectionOwnershipLost) {
+		// The answer it carries is on record: a hand-over keeps it.
+		correctionExecutionFromContext(ctx).handover.cp = &consumed
 		return err
 	}
 	if err != nil && e.logger != nil {
@@ -3431,23 +3569,28 @@ func (e *Engine) restoreCheckpointState(rs *runState, cp *store.Checkpoint, arti
 // conversation and are dropped with it: a run from the prompt is a fresh
 // crossing whose captures join the session. The session id stands on its own.
 func pinBackendRehydration(rs *runState, cp *store.Checkpoint) {
+	if pin := restartPin(cp); pin.nodeID != "" {
+		rs.resumeBackend, rs.restartBackend = pin, pin
+	}
+}
+
+// restartPin is what pinBackendRehydration pins, zero when cp holds nothing.
+func restartPin(cp *store.Checkpoint) resumeBackendState {
 	conversation, narrowing := cp.BackendConversation, cp.BackendCommandNarrowing
 	if cp.BackendPendingToolUseID != "" {
 		conversation, narrowing = nil, nil
 	}
 	stranded := cp.BackendSessionStranded && len(conversation) > 0
 	if len(conversation) == 0 && cp.BackendSessionID == "" {
-		return
+		return resumeBackendState{}
 	}
-	pin := resumeBackendState{
+	return resumeBackendState{
 		nodeID:           cp.NodeID,
 		conversation:     conversation,
 		commandNarrowing: narrowing,
 		sessionID:        cp.BackendSessionID,
 		sessionStranded:  stranded,
 	}
-	rs.resumeBackend = pin
-	rs.restartBackend = pin
 }
 
 // dropRefusedRestartPin lets go of nodeID's restart pin when its execution
@@ -3836,7 +3979,7 @@ func (e *Engine) execAutoOrPauseHuman(ctx context.Context, rs *runState, nodeID 
 	releaseRestartPin(rs, nodeID)
 
 	// Best-effort checkpoint for resume-from-failed (parity with execLoopAfterExec).
-	if err := e.saveOwnedCheckpoint(rs.ctx, rs.runID, buildCheckpoint(rs, nodeID)); err != nil {
+	if err := e.saveFinishedNode(rs, nodeID); err != nil {
 		if errors.Is(err, errCorrectionOwnershipLost) {
 			return false, err
 		}
@@ -4665,7 +4808,7 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 	// delegate handoff defers too: its successor checkpoint is committed
 	// atomically by finishResumePauseHandoff below.
 	if claim == nil && !pending && !rs.modelEffectPending() {
-		if err := e.saveOwnedCheckpoint(rs.ctx, rs.runID, buildCheckpoint(rs, nodeID)); err != nil {
+		if err := e.saveFinishedNode(rs, nodeID); err != nil {
 			if errors.Is(err, errCorrectionOwnershipLost) {
 				return err
 			}

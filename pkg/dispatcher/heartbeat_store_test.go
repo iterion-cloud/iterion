@@ -236,6 +236,7 @@ func TestHeartbeatStoreHidesNoCapabilityTheEngineProbes(t *testing.T) {
 	probes := map[string]func(store.RunStore) bool{
 		"AsAttemptStore":               func(s store.RunStore) bool { return store.AsAttemptStore(s) != nil },
 		"AsBackendSessionStore":        func(s store.RunStore) bool { return store.AsBackendSessionStore(s) != nil },
+		"AsCancelledCheckpointStore":   func(s store.RunStore) bool { return store.AsCancelledCheckpointStore(s) != nil },
 		"AsCodemodeQuotaResumeClaimer": func(s store.RunStore) bool { return store.AsCodemodeQuotaResumeClaimer(s) != nil },
 		"AsCodemodeScratchStore":       func(s store.RunStore) bool { return store.AsCodemodeScratchStore(s) != nil },
 		"AsContextIdentityStore":       func(s store.RunStore) bool { return store.AsContextIdentityStore(s) != nil },

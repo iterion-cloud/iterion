@@ -228,8 +228,9 @@ func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, 
 		return result
 	}
 
+	crossed := false // the pending edges this pass started on led here
 	for {
-		parallel.standAt(branchID, currentNodeID)
+		e.standBranchAt(branchRS, result, currentNodeID, convergenceNodeID, false, parallel)
 		select {
 		case <-ctx.Done():
 			result.err = e.wrapContextErr(ctx.Err())
@@ -275,6 +276,13 @@ func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, 
 			// catch-all, so an alert sink or a merge-gate notice keyed on
 			// failure_code saw nothing for a bot whose typed fail happens
 			// to sit in a branch.
+			if crossed {
+				// The refusal is the guard's that routed here, as on the trunk
+				// (resumableFailAnchor). The pending edge led to it again: the
+				// cursor hands the guard back, and the next resume re-executes it.
+				branchCP.EdgesPending = false
+				parallel.updateBranch(branchCP)
+			}
 			outcome := e.failOutcome(branchRS, n)
 			if outcome.resumable {
 				// The trunk anchors a resumable fail on the guard that
@@ -382,6 +390,7 @@ func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, 
 				result.eventErrors++
 			}
 			finishDone()
+			e.standBranchAt(branchRS, result, currentNodeID, convergenceNodeID, true, parallel)
 			if e.onNodeFinished != nil {
 				e.onNodeFinished(ctx, runID, currentNodeID, output)
 			}
@@ -421,7 +430,7 @@ func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, 
 			result.err = err
 			if !contextStopped(rs.ctx, err) {
 				// The node finished and no edge followed: a gate here was passed.
-				parallel.standAt(branchID, "")
+				parallel.standAt(branchID, "", nil)
 			}
 			if wasPending && !branchRS.edgesPending {
 				// A routing failure is the node's own: the cursor hands the
@@ -431,7 +440,7 @@ func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, 
 			return result
 		}
 
-		branchRS.edgesPending = false
+		crossed, branchRS.edgesPending = branchRS.edgesPending, false
 		currentNodeID = selected.To
 		if branchRS.modelEffectPending() {
 			if err := e.commitModelBranch(rs, branchRS, result, currentNodeID, parallel); err != nil {
@@ -801,7 +810,7 @@ func (e *Engine) pauseBranchAtHuman(parent, branchRS *runState, branchID, nodeID
 		return fmt.Errorf("runtime: write branch interaction: %w", err)
 	}
 	eventData := e.pauseEventData(interactionID, questions, e.humanPauseExtra(nodeID, questions, branchRS))
-	ps := parallel.snapshot()
+	ps := parallel.takeStands()
 	cp := buildCheckpointWithoutParallel(parent, ps.RouterNodeID)
 	cp.Parallel = ps
 	cp.InteractionID = interactionID

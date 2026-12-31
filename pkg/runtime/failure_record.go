@@ -446,6 +446,7 @@ func (e *Engine) noteOwnPause(ctx context.Context, runID string, cp *store.Check
 	if x == nil || x.authority.RunID != runID || cp == nil {
 		return
 	}
+	x.notePaused()
 	cur, err := e.readOwnRun(ctx, runID)
 	if err != nil {
 		if e.logger != nil {
@@ -502,7 +503,7 @@ func (e *Engine) writeResumableParkIf(ctx context.Context, runID string, cp *sto
 		epoch = cur.ExecutionEpoch
 	}
 	owned := store.WithModelCheckpointOwner(ctx, store.RunExecutionAuthority{RunID: runID, Epoch: epoch})
-	if err := e.store.SaveCheckpoint(owned, runID, cp); err != nil {
+	if err := e.store.SaveCheckpoint(owned, runID, stillOwed(ctx, runID, cp)); err != nil {
 		if errors.Is(err, store.ErrRunConflict) {
 			return false, nil
 		}

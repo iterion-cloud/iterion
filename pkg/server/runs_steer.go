@@ -390,6 +390,12 @@ func (s *Server) writeSteerError(w http.ResponseWriter, r *http.Request, err err
 			s.httpErrorFor(w, r, http.StatusInternalServerError, "%s", steerErr.Message)
 		}
 	default:
+		// Answering a paused run resumes it: what the resume refuses, the
+		// answer reports with the same code and remedy.
+		if _, code := resumeRefusal(err); code != "" {
+			s.writeResumeError(w, r, err)
+			return
+		}
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "steer: %v", err)
 	}
 }

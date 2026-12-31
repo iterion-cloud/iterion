@@ -121,7 +121,7 @@ func checkpointOwnerContext(ctx context.Context, id string) context.Context {
 
 func (e *Engine) saveOwnedCheckpoint(ctx context.Context, id string, cp *store.Checkpoint) error {
 	ctx = checkpointOwnerContext(ctx, id)
-	err := e.store.SaveCheckpoint(ctx, id, cp)
+	err := e.store.SaveCheckpoint(ctx, id, stillOwed(ctx, id, cp))
 	if _, bound := store.ModelCheckpointOwner(ctx); bound && errors.Is(err, store.ErrRunConflict) {
 		return errors.Join(errCorrectionOwnershipLost, err)
 	}

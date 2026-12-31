@@ -698,6 +698,35 @@ func TestSubmitResume_aLateHoldClearDoesNotCostTheAnswer(t *testing.T) {
 	}
 }
 
+// A failed concurrent publish restores the same question but changes the
+// execution epoch. A host delivery bound to the old pause cannot follow it.
+func TestSubmitResume_retryChecksPauseOrigin(t *testing.T) {
+	g := newWarmPublisherRig(t, true)
+	before := g.load(t)
+	origin := runview.ActionOrigin{}.WithPause(before)
+	st := &lateWriteFlipStore{FilesystemRunStore: g.st}
+	st.hook = func() {
+		flip, ok, err := g.st.FlipRevisionToQueued(g.ctx, g.runID, before.Status, time.Now(), before.CASVersion)
+		if err != nil || !ok {
+			t.Fatalf("concurrent flip: ok=%v err=%v", ok, err)
+		}
+		if ok, err := g.st.RevertQueuedFlip(g.ctx, g.runID, flip, "publish failed"); err != nil || !ok {
+			t.Fatalf("rollback: ok=%v err=%v", ok, err)
+		}
+		if origin.Verify(g.load(t)) == nil {
+			t.Fatal("rollback did not invalidate the observed pause")
+		}
+	}
+	g.p.store = st
+	g.fake.answer = func(queue.WarmCommand) (queue.WarmReply, error) {
+		return queue.WarmReply{}, natsq.ErrWarmNoHolder
+	}
+	err := g.resume(t, runview.ResumeSpec{ExpectedStatus: before.Status, ExpectOrigin: origin})
+	if err == nil || len(g.published) != 0 || st.flips != 1 || g.load(t).Status != before.Status {
+		t.Fatalf("stale delivery: err=%v published=%d flips=%d, want refusal before retry", err, len(g.published), st.flips)
+	}
+}
+
 // successorStore presents, once reborn is set, a successor born under the
 // same ID: paused on the same interaction, with a log that starts over below
 // the judged pause's seq — only its birth tells it apart. (The filesystem

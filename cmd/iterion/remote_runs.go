@@ -640,7 +640,7 @@ func init() {
 
 	remoteRunsResumeCmd.Flags().StringVar(&remoteResumeAnswers, "answers", "", "Answers JSON file (@file)")
 	remoteRunsResumeCmd.Flags().StringVar(&remoteResumeFile, "file", "", "Push a modified workflow file with the resume")
-	remoteRunsResumeCmd.Flags().BoolVar(&remoteResumeForce, "force", false, "Resume even if the workflow source changed")
+	remoteRunsResumeCmd.Flags().BoolVar(&remoteResumeForce, "force", false, "Resume even if the workflow source changed, or steps that already ran may run again (ambiguous_effect)")
 	remoteRunsResumeCmd.Flags().BoolVar(&remoteResumeUsageBlocked, "usage-blocked", false, "Resume EVERY run parked on a provider usage window (failed_resumable + USAGE_LIMIT_BLOCKED) — the one command after a forfait reset; each resume walks the full admission gate, so a run whose window is still shut re-fails at its preflight before anything spends and re-arms at the announced date")
 	remoteRunsResumeCmd.Flags().BoolVar(&remoteResumeAcceptScratchLoss, "accept-scratch-loss", false, "Resume although the run's scratch does not travel (SCRATCH_NOT_PORTABLE): without it, or with an older bank — --force does not accept that")
 	remoteRunsResumeCmd.Flags().StringVar(&remoteResumeTimeout, "timeout", "", "New timeout for the resumed run")

@@ -5089,7 +5089,7 @@ func (p *Publisher) CancelRunWithReason(ctx context.Context, runID string, reaso
 		msg += " (was " + string(r.Status) + ": " + prior + ")"
 	}
 	changed, err := p.store.UpdateRunOutcome(ctx, runID, store.RunStatusCancelled, msg,
-		store.RunOutcomeMeta{Code: store.FailureCancelled, EndReason: reason}, cancellable)
+		store.RunOutcomeMeta{Code: store.FailureCancelled, EndReason: reason, PublisherCancel: true}, cancellable)
 	if err != nil {
 		return fmt.Errorf("cloudpublisher: flip status: %w", err)
 	}
@@ -5210,7 +5210,7 @@ func (p *Publisher) SubmitResume(ctx context.Context, spec runview.ResumeSpec, w
 	if err := runtime.CheckModelEffectReplay(prior); err != nil {
 		return err
 	}
-	if err := runtime.CheckApprovalReplay(prior); err != nil && !spec.Force {
+	if err := runtime.CheckOperatorReplay(prior); err != nil && !spec.Force {
 		return err
 	}
 	// A checked resume republishes the run its surface admitted: the run
@@ -5304,9 +5304,8 @@ func (p *Publisher) SubmitResume(ctx context.Context, spec runview.ResumeSpec, w
 			return fmt.Errorf("cloudpublisher: store does not support revision-bound human resume")
 		}
 		flipper = bound
-		// A forced resume is the operator's acknowledgement past an
-		// unresolved approved dispatch (CheckApprovalReplay above): the
-		// acknowledged flip is what carries it to the queue.
+		// The acknowledged flip carries the operator's acceptance of
+		// possible replay (CheckOperatorReplay above) to the queue.
 		if spec.Force {
 			flip, claimed, claimErr = bound.FlipAcknowledgedRevisionToQueued(claimCtx, spec.RunID, priorStatus, time.Now(), prior.CASVersion)
 		} else {
@@ -5319,7 +5318,8 @@ func (p *Publisher) SubmitResume(ctx context.Context, spec runview.ResumeSpec, w
 			// never past it.
 			for retry := 0; retry < warmFlipRetries && claimErr == nil && !claimed && judged != nil; retry++ {
 				_, cur, rerr := store.ObserveRun(ctx, p.store, spec.RunID)
-				if rerr != nil || cur.BirthID != prior.BirthID || p.leftJudgedPause(ctx, cur, judged) != nil || runtime.CheckModelEffectReplay(cur) != nil {
+				if rerr != nil || cur.BirthID != prior.BirthID || spec.ExpectOrigin.Verify(cur) != nil ||
+					p.leftJudgedPause(ctx, cur, judged) != nil || runtime.CheckModelEffectReplay(cur) != nil {
 					break
 				}
 				flip, claimed, claimErr = bound.FlipRevisionToQueued(claimCtx, spec.RunID, priorStatus, time.Now(), cur.CASVersion)

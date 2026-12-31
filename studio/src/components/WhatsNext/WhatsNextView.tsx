@@ -9,6 +9,7 @@ import {
   assistantHumanAnswer,
   useAssistantComposer,
 } from "@/lib/whats-next/useAssistantComposer";
+import { resumableStop } from "@/lib/whats-next/useSessionSteering";
 import type { UseWhatsNextSession } from "@/lib/whats-next/useWhatsNextSession";
 
 import AgentChatbox from "@/components/shared/AgentChatbox";
@@ -88,6 +89,7 @@ function WhatsNextConversation({
   });
 
   const inSession = session.status !== "idle";
+  const resumable = resumableStop(session);
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
@@ -155,16 +157,15 @@ function WhatsNextConversation({
                 {session.errorMessage}
               </div>
             )}
-            {session.runId &&
-            (session.runStatus === "failed_resumable" ||
-              session.runStatus === "cancelled") ? (
+            {session.runId && resumable ? (
               // Terminal-but-resumable wins over the composer: submitting
               // a pause answer against a dead run misleads. Resume first;
               // the pending question is re-shown by the new engine pass.
               <ResumeFooter
-                runStatus={session.runStatus}
+                runStatus={resumable}
                 busy={session.status === "submitting"}
-                onResume={() => void session.resume()}
+                replayConsentRequired={session.replayConsentRequired}
+                onResume={(opts) => void session.resume(opts)}
               />
             ) : (
               session.runId && (

@@ -881,11 +881,15 @@ type CodemodeQuotaPatch struct {
 // ResumeSpec is non-nil for resume publishes; the runner threads its
 // fields into `runtime.Engine.Resume`.
 type ResumeSpec struct {
-	Answers        map[string]any  `json:"answers,omitempty"`
-	HostInputs     map[string]any  `json:"host_inputs,omitempty"`
-	Force          bool            `json:"force"`
-	ExpectedStatus store.RunStatus `json:"expected_status,omitempty"`
-	ReceiptID      string          `json:"receipt_id,omitempty"`
+	Answers    map[string]any `json:"answers,omitempty"`
+	HostInputs map[string]any `json:"host_inputs,omitempty"`
+	Force      bool           `json:"force"`
+	// ReplayConsentSpent is runner-local: the run was claimed for this message,
+	// and what its Force said of nodes that may run again went with that claim.
+	// Force still accepts the source it came with.
+	ReplayConsentSpent bool            `json:"-"`
+	ExpectedStatus     store.RunStatus `json:"expected_status,omitempty"`
+	ReceiptID          string          `json:"receipt_id,omitempty"`
 	// CodemodeQuota is spent when this publication is claimed, not on retries.
 	// RunMessage.CodemodeBounds is an execution snapshot, not a quota write.
 	CodemodeQuota *CodemodeQuotaPatch `json:"codemode_quota,omitempty"`

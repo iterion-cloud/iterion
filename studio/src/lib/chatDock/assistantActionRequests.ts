@@ -12,9 +12,11 @@ import * as dependenciesApi from "@/api/assistantDependencies";
 import * as pipelineApi from "@/api/pipelineBoards";
 import * as pluginsApi from "@/api/plugins";
 import * as runsApi from "@/api/runs";
+import { isWorkflowSourceChangedError } from "@/api/runs/lifecycle";
 import * as workspaceHandoffApi from "@/api/workspaceHandoff";
 import { catalogStaleSuffix } from "@/lib/catalogStale";
 import { isPathWithinWorkDir } from "@/lib/launchSource";
+import { resumeAccepting } from "@/lib/resumeAccepting";
 import {
   ASSISTANT_ACTIONS,
   type AssistantActionDefinition,
@@ -839,8 +841,7 @@ export async function executeAssistantAction(
       await runsApi.pauseRun(id("run_id"));
       return { message: `Paused run ${id("run_id")}` };
     case "run.resume": {
-      const resumeRequest: { file_path?: string; force?: boolean } =
-        context.forceResume ? { force: true } : {};
+      const resumeRequest: { file_path?: string } = {};
       const filePath = typeof args.file_path === "string" ? args.file_path : undefined;
       if (filePath) {
         const serverInfo = await runsApi.getServerInfo();
@@ -854,7 +855,11 @@ export async function executeAssistantAction(
         }
         resumeRequest.file_path = filePath;
       }
-      await runsApi.resumeRun(id("run_id"), resumeRequest);
+      // The card asked about a changed source, and may have waited for days: a
+      // replay the run needs since is not what was accepted, and is reported.
+      await (context.forceResume
+        ? resumeAccepting(id("run_id"), resumeRequest, isWorkflowSourceChangedError)
+        : runsApi.resumeRun(id("run_id"), resumeRequest));
       // Same convention as run.launch above and the board transitions: an
       // action that STARTS work arms the assistant on its outcome. Without
       // it a resume is a one-way instruction — the run fails again minutes

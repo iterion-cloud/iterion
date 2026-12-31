@@ -622,7 +622,8 @@ type RevisionQueuedFlipper interface {
 	QueuedFlipper
 	FlipRevisionToQueued(ctx context.Context, id string, from RunStatus, at time.Time, version int64) (QueuedFlip, bool, error)
 	// FlipAcknowledgedRevisionToQueued is the forced-resume variant: the
-	// operator has acknowledged an unresolved approved dispatch, so the
+	// operator has acknowledged possible replay after cancellation or an
+	// unresolved approved dispatch, so the
 	// stale marker does not hold the flip. The revision CAS still does.
 	FlipAcknowledgedRevisionToQueued(ctx context.Context, id string, from RunStatus, at time.Time, version int64) (QueuedFlip, bool, error)
 }

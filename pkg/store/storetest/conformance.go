@@ -91,6 +91,9 @@ func RunWithOpts(t *testing.T, factory Factory, opts Opts) {
 	t.Run("QueuedAttemptClaim", func(t *testing.T) { testQueuedAttemptClaim(t, factory(t)) })
 	t.Run("CodemodeQuotaResumeClaim", func(t *testing.T) { testCodemodeQuotaResumeClaim(t, factory(t)) })
 	t.Run("ResumePauseHandoff", func(t *testing.T) { testResumePauseHandoff(t, factory(t)) })
+	t.Run("CancelledGrantReplay", func(t *testing.T) { testCancelledGrantReplay(t, factory(t)) })
+	t.Run("CancelledGrantReplayAcknowledged", func(t *testing.T) { testCancelledGrantReplayAcknowledged(t, factory(t)) })
+	t.Run("CancelledCheckpointHandOver", func(t *testing.T) { testCancelledCheckpointHandOver(t, factory(t)) })
 	t.Run("QueuedFlipRevert", func(t *testing.T) { testQueuedFlipRevert(t, factory(t)) })
 	t.Run("LaunchAttemptFailure", func(t *testing.T) { testLaunchAttemptFailure(t, factory(t)) })
 	t.Run("LaunchAttemptPark", func(t *testing.T) { testLaunchAttemptPark(t, factory(t)) })
@@ -440,6 +443,7 @@ func testParallelCheckpointRoundTrip(t *testing.T, s store.RunStore) {
 		InteractionID:      "interaction-1",
 		VisitInteractionID: "interaction-0",
 		FiredEvents:        map[string]map[string]any{"ready": {"value": "ok"}},
+		ReplayOwed:         map[string]string{store.ReplayOwedTrunk: "cut"},
 		// The sized_by work-signal samples ride the checkpoint beside the
 		// marks (#2677): a store that drops them resumes the loop pricing
 		// unscaled.
@@ -515,6 +519,9 @@ func testParallelCheckpointRoundTrip(t *testing.T, s store.RunStore) {
 	}
 	if r.Checkpoint.VisitInteractionID != "interaction-0" {
 		t.Fatalf("the gate visit's interaction = %q after round-trip: a resume would ask an answered gate again", r.Checkpoint.VisitInteractionID)
+	}
+	if r.Checkpoint.ReplayOwed[store.ReplayOwedTrunk] != "cut" {
+		t.Fatalf("owed replay after round-trip = %#v", r.Checkpoint.ReplayOwed)
 	}
 	if r.Checkpoint.FiredEvents["ready"]["value"] != "ok" {
 		t.Fatalf("fired events after round-trip = %#v", r.Checkpoint.FiredEvents)
@@ -5657,4 +5664,144 @@ func loadRunOrFatal(ctx context.Context, t *testing.T, s interface {
 		t.Fatalf("LoadRun %s: %v", id, err)
 	}
 	return r
+}
+
+func testCancelledGrantReplay(t *testing.T, s store.RunStore) {
+	ctx := testCtx()
+	fl := store.AsRevisionQueuedFlipper(s)
+	if fl == nil || store.AsRunExecutionStore(s) == nil {
+		t.Skip("requires execution and queue claims")
+	}
+	var cancellable []store.RunStatus
+	for _, status := range store.AllRunStatuses {
+		if status.CanBeCancelled() {
+			cancellable = append(cancellable, status)
+		}
+	}
+	for _, prior := range cancellable {
+		t.Run(string(prior), func(t *testing.T) {
+			id := "cancel-grant-" + string(prior)
+			if _, err := s.CreateRun(ctx, id, "wf", nil); err != nil {
+				t.Fatal(err)
+			}
+			load := func() *store.Run {
+				t.Helper()
+				_, r, err := store.ObserveRun(ctx, s, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			r := load()
+			if _, ok, err := store.AsRunExecutionStore(s).AcquireRunExecutionIf(ctx, id, store.RunExecutionExpectation{Status: r.Status, Version: r.CASVersion, Epoch: r.ExecutionEpoch, QueuedAt: r.QueuedAt}, store.ExecutionStart); err != nil || !ok {
+				t.Fatalf("acquire: %v %v", ok, err)
+			}
+			if prior != store.RunStatusRunning {
+				if err := s.UpdateRunStatus(ctx, id, prior, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if ok, err := s.UpdateRunOutcome(ctx, id, store.RunStatusCancelled, "stop", store.RunOutcomeMeta{Code: store.FailureCancelled, PublisherCancel: true}, cancellable); err != nil || !ok {
+				t.Fatalf("cancel: %v %v", ok, err)
+			}
+			r = load()
+			_, ok, err := fl.FlipToQueued(ctx, id, store.RunStatusCancelled, time.Now())
+			if err != nil || ok != (prior != store.RunStatusRunning) {
+				t.Fatalf("plain flip from %s: %v %v", prior, ok, err)
+			}
+			if prior != store.RunStatusRunning {
+				return
+			}
+			if _, ok, err := fl.FlipRevisionToQueued(ctx, id, r.Status, time.Now(), r.CASVersion); err != nil || ok {
+				t.Fatalf("revision flip: %v %v", ok, err)
+			}
+			flip, ok, err := fl.FlipAcknowledgedRevisionToQueued(ctx, id, r.Status, time.Now(), r.CASVersion)
+			if err != nil || !ok {
+				t.Fatalf("acknowledged flip: %v %v", ok, err)
+			}
+			if ok, err := fl.RevertQueuedFlip(ctx, id, flip, ""); err != nil || !ok {
+				t.Fatalf("rollback: %v %v", ok, err)
+			}
+			if _, ok, err := fl.FlipToQueued(ctx, id, r.Status, time.Now()); err != nil || ok {
+				t.Fatalf("rollback lost replay guard: %v %v", ok, err)
+			}
+		})
+	}
+}
+
+// testCancelledGrantReplayAcknowledged holds the two acts that settle the
+// replay a cancelled grant left undecided: a rewind, which names the node the
+// run replays from, and a forced resume, which outlives a park before its claim.
+func testCancelledGrantReplayAcknowledged(t *testing.T, s store.RunStore) {
+	ctx := testCtx()
+	fl := store.AsRevisionQueuedFlipper(s)
+	if fl == nil || store.AsRunExecutionStore(s) == nil {
+		t.Skip("requires execution and queue claims")
+	}
+	load := func(id string) *store.Run {
+		t.Helper()
+		_, r, err := store.ObserveRun(ctx, s, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	cancelActive := func(id string) *store.Run {
+		t.Helper()
+		if _, err := s.CreateRun(ctx, id, "wf", nil); err != nil {
+			t.Fatal(err)
+		}
+		r := load(id)
+		if _, ok, err := store.AsRunExecutionStore(s).AcquireRunExecutionIf(ctx, id, store.RunExecutionExpectation{Status: r.Status, Version: r.CASVersion, Epoch: r.ExecutionEpoch, QueuedAt: r.QueuedAt}, store.ExecutionStart); err != nil || !ok {
+			t.Fatalf("acquire: %v %v", ok, err)
+		}
+		if ok, err := s.UpdateRunOutcome(ctx, id, store.RunStatusCancelled, "stop", store.RunOutcomeMeta{Code: store.FailureCancelled, PublisherCancel: true}, []store.RunStatus{store.RunStatusRunning}); err != nil || !ok {
+			t.Fatalf("cancel: %v %v", ok, err)
+		}
+		return load(id)
+	}
+	plainFlip := func(id string, from store.RunStatus, want bool, when string) {
+		t.Helper()
+		if _, ok, err := fl.FlipToQueued(ctx, id, from, time.Now()); err != nil || ok != want {
+			t.Fatalf("plain flip %s: %v %v, want %v", when, ok, err, want)
+		}
+	}
+	t.Run("rewind", func(t *testing.T) {
+		const id = "cancel-grant-rewind"
+		r := cancelActive(id)
+		r.Name = "renamed"
+		if err := s.SaveRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		plainFlip(id, store.RunStatusCancelled, false, "after an ordinary save")
+		r = load(id)
+		at := time.Now().UTC()
+		r.LastRewindAt = &at
+		if err := s.SaveRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		plainFlip(id, store.RunStatusCancelled, true, "after a rewind")
+	})
+	t.Run("parked before its claim", func(t *testing.T) {
+		const id = "cancel-grant-parked"
+		r := cancelActive(id)
+		if _, ok, err := fl.FlipAcknowledgedRevisionToQueued(ctx, id, r.Status, time.Now(), r.CASVersion); err != nil || !ok {
+			t.Fatalf("acknowledged flip: %v %v", ok, err)
+		}
+		if ok, err := s.UpdateRunOutcome(ctx, id, store.RunStatusFailedResumable, "usage window closed", store.RunOutcomeMeta{Code: store.FailureUsageLimitBlocked}, []store.RunStatus{store.RunStatusQueued}); err != nil || !ok {
+			t.Fatalf("park: %v %v", ok, err)
+		}
+		plainFlip(id, store.RunStatusFailedResumable, true, "of an acknowledged resume parked unclaimed")
+	})
+	t.Run("cancelled again while queued", func(t *testing.T) {
+		const id = "cancel-grant-requeued"
+		r := cancelActive(id)
+		if _, ok, err := fl.FlipAcknowledgedRevisionToQueued(ctx, id, r.Status, time.Now(), r.CASVersion); err != nil || !ok {
+			t.Fatalf("acknowledged flip: %v %v", ok, err)
+		}
+		if ok, err := s.UpdateRunOutcome(ctx, id, store.RunStatusCancelled, "stop", store.RunOutcomeMeta{Code: store.FailureCancelled, PublisherCancel: true}, []store.RunStatus{store.RunStatusQueued}); err != nil || !ok {
+			t.Fatalf("cancel: %v %v", ok, err)
+		}
+		plainFlip(id, store.RunStatusCancelled, false, "after the queued resume was cancelled")
+	})
 }

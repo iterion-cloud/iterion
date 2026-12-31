@@ -112,6 +112,10 @@ func (s *FilesystemRunStore) SaveRun(ctx context.Context, r *Run) error {
 		rr := *r
 		rr.PendingModelEffects = persisted.PendingModelEffects
 		rr.SpentToolApprovals = persisted.SpentToolApprovals
+		// A rewind names the node the run replays from: it acknowledges the
+		// replay the cancel left undecided.
+		rewound := rr.LastRewindAt != nil && (persisted.LastRewindAt == nil || rr.LastRewindAt.After(*persisted.LastRewindAt))
+		rr.CancelledActiveExecution = persisted.CancelledActiveExecution && !rewound
 		rr.UnresolvedToolApproval = persisted.UnresolvedToolApproval
 		rr.ToolApprovalClaim = nil
 		if rr.Status == RunStatusRunning && persisted.Status == RunStatusRunning {
@@ -212,6 +216,7 @@ func (s *FilesystemRunStore) SaveRun(ctx context.Context, r *Run) error {
 	rr := *r
 	rr.PendingModelEffects = nil
 	rr.SpentToolApprovals = nil
+	rr.CancelledActiveExecution = false
 	rr.UnresolvedToolApproval = ""
 	rr.ToolApprovalClaim = nil
 	rr.ResumePauseHandoff = nil
@@ -754,7 +759,7 @@ func (s *FilesystemRunStore) flipToQueued(ctx context.Context, id string, from R
 		return QueuedFlip{}, false, err
 	}
 	defer unlock()
-	if r.Status != from || len(r.PendingModelEffects) != 0 || (r.UnresolvedToolApproval != "" && !acknowledged) || (version != nil && r.CASVersion != *version) {
+	if r.Status != from || len(r.PendingModelEffects) != 0 || ((r.UnresolvedToolApproval != "" || r.CancelledActiveExecution) && !acknowledged) || (version != nil && r.CASVersion != *version) {
 		return QueuedFlip{}, false, nil
 	}
 	marker := NextQueuedAt(at, r.QueuedAt)
@@ -951,6 +956,34 @@ func (s *FilesystemRunStore) applyStatusTransitionOutcome(ctx context.Context, r
 // transitionRunStatus applies applyStatusTransitionOutcome's discipline to r
 // in memory; the caller persists it.
 func transitionRunStatus(r *Run, status RunStatus, runErr string, meta RunOutcomeMeta) {
+	// Decide on the locked preimage, not the publisher's earlier read. A
+	// forced queue flip can roll back; only entering execution consumes it.
+	if status == RunStatusCancelled && meta.PublisherCancel {
+		if (RunExecutionAuthority{RunID: r.ID, Epoch: r.ExecutionGrantEpoch}).Matches(r) {
+			r.CancelledActiveExecution = true
+			if r.Checkpoint != nil {
+				// Until the execution hands over, which its runner's death prevents.
+				unheard := *r.Checkpoint
+				unheard.ReplayOwed = map[string]string{ReplayOwedUnknown: ""}
+				r.Checkpoint = &unheard
+			}
+		} else if r.Checkpoint != nil && len(r.Checkpoint.ReplayOwed) != 0 {
+			r.CancelledActiveExecution = true
+		}
+	} else if status == RunStatusRunning {
+		r.CancelledActiveExecution = false
+		if r.Status != RunStatusRunning {
+			// Only an acknowledged resume claims a run whose approved call is
+			// undecided. A rewrite of a running run keeps the mark its own
+			// call set.
+			r.UnresolvedToolApproval = ""
+		}
+	} else if status == RunStatusFailedResumable && r.Status.IsQueued() {
+		// Only an acknowledged resume queues a marked run. Parked before its
+		// claim, it is re-driven on that acknowledgement.
+		r.CancelledActiveExecution = false
+		r.UnresolvedToolApproval = ""
+	}
 	refusalCauseChanged := r.PreEngineRefusal != nil && ((runErr != "" && runErr != r.PreEngineRefusal.Message) || (meta.Code != "" && meta.Code != r.PreEngineRefusal.Code))
 	if refusalCauseChanged || r.Status != status || status.IsQueued() || status == RunStatusRunning || status.IsFinalSuccess() || status.IsFinalFailure() {
 		r.PreEngineRefusal = nil
@@ -1788,6 +1821,8 @@ func (s *FilesystemRunStore) writeRunLockedWithNextEpoch(ctx context.Context, r 
 		next.ExecutionGrantEpoch = next.ExecutionEpoch
 	} else if claim, ok := ResumeExecutionClaimFromContext(ctx); ok && nextEpoch != "" && claim.NextEpoch == nextEpoch {
 		next.ExecutionGrantEpoch = next.ExecutionEpoch
+	} else if spent, _ := ctx.Value(spentGrantKey{}).(bool); spent {
+		next.ExecutionGrantEpoch = ""
 	}
 
 	data, err := marshalRunValueJSON(ctx, &next)

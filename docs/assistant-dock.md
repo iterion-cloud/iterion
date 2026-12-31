@@ -231,7 +231,10 @@ would replace the offer before that second gesture; this remains an operator
 gate even when ordinary resume actions are otherwise auto-authorized. `force`
 never accepts the loss of the run's scratch: that refusal
 (`scratch_not_portable`) needs its own consent, `accept_scratch_loss`, which
-no assistant action sends.
+no assistant action sends. Nor does the card offer `force` for a replay of
+steps that already ran (`ambiguous_effect`): it reports the refusal, and the
+operator accepts the replay with **Accept replay and resume** in the run's chat,
+from the resume dialog of a stopped run's page, or with `--force` on the CLI.
 
 `run.rewind` is available as a separate destructive action, with **Always
 ask** as its default policy. Copi must select exactly one target: `auto:true`

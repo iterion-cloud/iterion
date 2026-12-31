@@ -709,10 +709,11 @@ func (r *Runner) supersededUnderLock(ctx context.Context, msg *queue.RunMessage,
 
 // spendResumeIntent drops one-shot intent unless the run is still queued for
 // this message. After its claim, a redelivery or adoption replays the bank's
-// quotas from the run doc and may not accept a new loss or overwrite a quota.
+// quotas from the run doc and may not accept a new loss, nor the replay of a
+// node the claimed execution left undecided, nor overwrite a quota.
 // Called under the run's lock.
 func (r *Runner) spendResumeIntent(ctx context.Context, msg *queue.RunMessage, logger *iterlog.Logger) error {
-	if msg.Resume == nil || (!msg.Resume.AcceptScratchLoss && msg.Resume.CodemodeQuota == nil) {
+	if msg.Resume == nil || (!msg.Resume.AcceptScratchLoss && !msg.Resume.Force && msg.Resume.CodemodeQuota == nil) {
 		return nil
 	}
 	loadCtx, cancel := context.WithTimeout(store.WithIdentity(context.WithoutCancel(ctx), msg.TenantID, msg.OwnerID), 5*time.Second)
@@ -721,13 +722,15 @@ func (r *Runner) spendResumeIntent(ctx context.Context, msg *queue.RunMessage, l
 	if identityRefused(err) {
 		return fmt.Errorf("runner: run %s: read the resume attempt: %w", msg.RunID, r.confirmRebirth(ctx, msg, err))
 	}
+	if err != nil && !errors.Is(err, store.ErrRunNotFound) {
+		// Unread, the run does not tell a first delivery from a claimed one:
+		// the message is re-offered with its intent whole.
+		return fmt.Errorf("runner: run %s: read the resume attempt: %w", msg.RunID, err)
+	}
 	queued := false
 	if patch := msg.Resume.CodemodeQuota; patch != nil {
 		if err != nil || run == nil {
-			if err == nil {
-				err = store.ErrRunNotFound
-			}
-			return fmt.Errorf("runner: run %s: read quota resume attempt: %w", msg.RunID, err)
+			return fmt.Errorf("runner: run %s: read quota resume attempt: %w", msg.RunID, store.ErrRunNotFound)
 		}
 		if queue.Superseded(msg, run) {
 			return fmt.Errorf("%w: run %s: codemode quota queue marker changed", runtime.ErrResumeSuperseded, msg.RunID)
@@ -745,6 +748,7 @@ func (r *Runner) spendResumeIntent(ctx context.Context, msg *queue.RunMessage, l
 		logger.Warn("runner: run %s: the consent to its scratch's loss came with a resume already claimed once — not carried over", msg.RunID)
 		msg.Resume.AcceptScratchLoss = false
 	}
+	msg.Resume.ReplayConsentSpent = !queued
 	return nil
 }
 
@@ -4801,16 +4805,17 @@ func (r *Runner) recordRunnerBuildOnResume(ctx context.Context, msg *queue.RunMe
 
 // deliveryResumeOptions are the engine options of the resume this delivery
 // starts: its --force (at construction, so the hash-mismatch guard reads
-// it), its consent to a scratch's loss, and its cause (ADR-184) — the
-// trigger's own, else what the status it moved from says. They never reach a
-// warm continuation of the run (ADR-183), which is the human's next answer.
+// it) and what is left of the replay it accepts, its consent to a scratch's
+// loss, and its cause (ADR-184) — the trigger's own, else what the status it
+// moved from says. They never reach a warm continuation of the run (ADR-183),
+// which is the human's next answer.
 func deliveryResumeOptions(spec *queue.ResumeSpec, onClaimed func()) []runtime.EngineOption {
 	if spec == nil {
 		return nil
 	}
 	var opts []runtime.EngineOption
 	if spec.Force {
-		opts = append(opts, runtime.WithForceResume(true))
+		opts = append(opts, runtime.WithForceResume(true), runtime.WithReplayConsentSpent(spec.ReplayConsentSpent))
 	}
 	if spec.AcceptScratchLoss {
 		opts = append(opts, runtime.WithAcceptScratchLoss(true))

@@ -1325,7 +1325,9 @@ func (c *assistantWatchCoordinator) attempt(ctx context.Context, episodeID strin
 		// have changed in a product deploy since it armed the veille; without
 		// Force the durable episode would remain pending until it expires and
 		// the assistant would silently stop watching the target.
-		Force: true,
+		// Source drift does not authorize replay after a concurrent cancellation.
+		Force: true, ExpectedStatus: assistant.Status,
+		ExpectOrigin: runview.ActionOrigin{}.WithPause(assistant),
 	}); err != nil {
 		// Accounted before the cancellation guard below: that guard also
 		// returns on a DeadlineExceeded under a live ctx, which is how a

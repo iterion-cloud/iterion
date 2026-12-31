@@ -342,6 +342,7 @@ func (e *Engine) performGateMerge(ctx context.Context, rs *runState, hn *ir.Huma
 		return e.persistGateMerge(ctx, rs.runID, "", "", "", "", string(store.MergeStatusSkipped), strategy)
 	}
 
+	rs.beginNode()
 	created, finalName := createBranchSafely(wtCtx.repoRoot, branchName, finalSHA, e.logger)
 	if !created {
 		return fmt.Errorf("could not create storage branch %q for %s", branchName, shortSHA(finalSHA))
@@ -465,6 +466,7 @@ func (e *Engine) runReviewCompanion(ctx context.Context, rs *runState, hn *ir.Hu
 	}
 	userMessage := e.buildCompanionMessage(rs, hn, turns)
 
+	rs.beginNode()
 	out, err := rc.ExecuteReviewCompanion(rs.withModelEffect(ctx), hn, systemText, userMessage)
 	if err != nil {
 		if e.logger != nil {

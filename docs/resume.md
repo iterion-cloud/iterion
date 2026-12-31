@@ -182,6 +182,77 @@ interface rather than by type, so the engine never learns what a connector
 is. **Reconcile the remote state before resuming** — a resume re-executes
 the failing node, which here means performing the call again.
 
+Three undecided effects refuse a plain resume with the same code, before
+anything moves the run. Two are the operator's to accept with `--force`: an
+approved tool that may have run without a durable continuation, and a cancel
+the cloud publisher made while a runner was executing — it revoked the
+runner's right to write, so nodes that finished after the last checkpoint may
+run again. A cancel of a queued or paused run adds neither, unless the run still
+owes a replay (below), and a `rewind` settles the second by naming the node the
+run replays from.
+
+A revoked runner still makes one write: once its engine has torn down, it hands
+over the checkpoint it stopped on
+([`HandOverCancelledCheckpoint`](../pkg/store/cancelled_checkpoint.go)), with the
+budget it had spent. The run stays cancelled, and its resume starts no node over
+whose finish is on record: a branch goes on from where it stood, even one that
+had ended by itself before the cancel. A branch gate's pause records its siblings
+the same way, so what they had finished by then does not run again either,
+whoever takes the run next, an answer or a cancel, while they still unwind; a
+node that finishes after the pause runs again if its branch had not stopped by
+the time the run is taken. Whether the resume of a cancelled run asks depends on
+where the cancel landed:
+
+- **It cut a node**: an agent's call on any backend, a tool command, a subbot, a
+  review gate's companion or merge had started and has no finish on record. The
+  resume asks, and names the node, or in a fan-out the nodes: the consent covers
+  their replay. An agent that asked its human counts as cut from the answer until
+  its call goes on, when it has no session to resume with, as on claw: it starts
+  over from its prompt, the tool calls it made before its question included.
+- **It cut none**: before the first node, between two nodes, at a gate, on a node
+  whose finish is on record, or during the teardown. A plain resume goes on.
+
+A branch that had reached a `fail` node goes on from the guard that routed it
+there, whose edge alone is chosen again: the first resume ends on that refusal,
+as the run would have (`best_effort` tolerates it), and the next one re-executes
+the guard.
+
+A drain asks nothing: it runs the node it cut again. The store takes the
+hand-over once, and only if no resume is queued, no execution was admitted, no
+rewind begun and nothing deleted since the cancel; a resume cancelled while still
+queued does not shut it. A runner killed outright hands nothing over: the resume
+asks, for every node since the last checkpoint. The refusal reads the same while
+a live runner is still stopping, and says so: look again before you force, since
+forcing then shuts the hand-over and replays more. A model call that reserved its
+effect and an approved tool without a continuation keep refusing on their own,
+handed over or not.
+
+What the finished nodes of a cancelled cloud run committed is not on the forge: a
+cancel parks nothing there, and the resume goes on past those nodes in a fresh
+clone without their commits. When the rest of the run needs them, do not resume:
+[rewind](#rewind-resume-from-an-earlier-node) to the node that made them, which
+runs it again.
+
+A consent holds until
+the resumed run is claimed or parked unclaimed, which settles both: what
+that execution then leaves undecided asks again, of a redelivery of the same
+message and of an automatic retry too. It is for one resume: the checkpoint
+keeps the names of the cut nodes until each has begun again (`replay_owed`), and
+the next cancel asks for those left, whatever ended the executions between: a
+drain, a failure, a crash. That holds for a run cancelled while queued,
+paused or parked, too. After a runner was killed nobody knows which nodes the
+consent covered: every later cancel of that run asks again, without naming a node,
+until the run ends. A runner
+killed between taking the run and its first write forgets what the record did not
+name yet: a run cut before its first checkpoint, or an agent just answered that
+starts over. The third, a model call left without a
+durable continuation, is refused with `--force` too. Over HTTP all three answer
+`error_code: ambiguous_effect`; the `hint` is there only when `--force` accepts
+the replay, and the message names every other loss the same `--force` would
+accept (a changed source, a lineage, an artifact contract). The Studio asks for
+that consent by its name: a chat takes the operator's edits without asking,
+never a replay.
+
 *The request left* is the load-bearing half of that sentence, and it is
 checked rather than assumed. A call can fail before a byte is written — the
 SSRF guard refusing a private host (the default for a self-hosted instance),
@@ -664,7 +735,10 @@ entry that is not its own commit (docs-refresh's scope gate) does not mistake
 the commits the target branch gained meanwhile for the run's work. A bank
 branch that moved past the recorded head, or a chain with no common ancestor,
 is refused loudly (`restored: false` + `reason`) and the run continues on the
-fresh clone.
+fresh clone. A cancel is the exception: it parks no attempt ref, so what the
+cancelled attempt committed is lost with its clone and the resume goes on without
+it. A [rewind](#rewind-resume-from-an-earlier-node) to the node that made the
+commits is the way back.
 
 The consequence for authoring: **do not separate a node that mutates the
 workspace from the node that persists the mutation by a resumable boundary
@@ -705,12 +779,12 @@ sandbox while that sandbox's scratch lived in the container, resumed on its
 own. These refusals come before the check of the workflow source — its digest
 and a shared dependency's identity alike — and name it when the source
 changed: the resume then needs both consents, `--accept-scratch-loss` and
-`--force`. `--force` alone never accepts the scratch's loss: resumes send it
-without condition (a conversational turn, an assistant's), and the loss needs a
-consent of its own, given once the refusal was shown. That consent is the
+`--force`. `--force` alone never accepts the scratch's loss: some resumes send
+it on their own (a chat's after an edit, an assistant's delivery), and the loss
+needs a consent of its own, given once the refusal was shown. That consent is the
 resume's: an automatic retry of the same engine, a redelivery after its claim
 or an adoption does not carry it. A surface about to refuse a resume for a
-reason `--force` accepts (a changed source, an artifact contract) shows the
+reason `--force` accepts (a changed source, an artifact contract, a replay) shows the
 scratch's loss first, even while the latest execution may still be banking.
 Over HTTP the refusal answers `error_code: scratch_not_portable`, with its
 `hint` and `also_needs_force` when `--force` is needed too; `iterion remote
@@ -894,7 +968,7 @@ The resume command accepts the same recovery-relevant controls as launch:
 | `--sandbox`, `--sandbox-default-image`, `--sandbox-host-state` | Replace the launch-time isolation choice persisted on the run. Empty inherits the launch's decision (a run launched with `--sandbox none` refuses docker on resume too); non-empty overrides it on purpose. |
 | `--merge-into`, `--branch-name`, `--merge-strategy`, `--auto-merge` | Replace the launch-time worktree-finalization choice persisted on the run. Empty inherits; non-empty overrides. |
 | `--auto-resume N` | Retry eligible transient/rate-limit failures, or budget/timeout failures when a larger cap was supplied, with bounded backoff and forfait-cap checks. |
-| `--force` | Permit a source-hash mismatch (or an artifact-contract change). Never the loss of the run's scratch. |
+| `--force` | Permit a source-hash mismatch, an artifact-contract change, or the replay of steps that may already have run (`AMBIGUOUS_EFFECT`). Never the loss of the run's scratch. |
 | `--accept-scratch-loss` | Resume although the run's scratch does not travel (`SCRATCH_NOT_PORTABLE`): without it, or with an older bank. This resume's consent only. |
 | `--force-stale` | Take over an orphaned local `running` run after the staleness guard passes. |
 
@@ -954,7 +1028,8 @@ the next resume. The dispatch (`Engine.Resume`) consults a PREDICATE,
 `answeredHumanGateReplay`: the checkpoint must anchor on a human node
 whose blocking-pause interaction exists at the exact
 `interactionIDForPause(runID, nodeID, loopCounters)` for the current
-iteration, is answered, non-retired, and NOT stale (`Run.LastRewindAt`
+iteration, is answered, non-retired, belongs to the gate's current visit
+(the checkpoint's `visit_interaction_id`), and NOT stale (`Run.LastRewindAt`
 at or after `AnsweredAt` means a rewind replaced the execution the
 answer belonged to — the operator is re-asked). When the predicate
 holds, the run's status flips back to `paused_waiting_human` and the

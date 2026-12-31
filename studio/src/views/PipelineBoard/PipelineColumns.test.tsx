@@ -129,6 +129,13 @@ beforeEach(() => {
   cancelRunMock.mockReset();
 });
 
+// refuseUnforced is a server that refuses the plain request for as long as the run stands there.
+const refuseUnforced = (refusal: Error) =>
+  resumeRunMock.mockImplementation(async (_id: string, req: { force?: boolean }) => {
+    if (!req.force) throw refusal;
+    return { run_id: "r1", status: "running" };
+  });
+
 describe("resumePipelineRun", () => {
   it("resumes normally when the workflow source is unchanged", async () => {
     resumeRunMock.mockResolvedValueOnce({ run_id: "r1", status: "running" });
@@ -140,18 +147,13 @@ describe("resumePipelineRun", () => {
   });
 
   it("asks before retrying a stale run with the current workflow", async () => {
-    resumeRunMock
-      .mockRejectedValueOnce(
-        new Error("runtime: workflow source has changed since this run was started"),
-      )
-      .mockResolvedValueOnce({ run_id: "r1", status: "running" });
+    refuseUnforced(new Error("runtime: workflow source has changed since this run was started"));
     const confirmUpdatedWorkflow = vi.fn().mockResolvedValue(true);
 
     await resumePipelineRun("r1", confirmUpdatedWorkflow);
 
     expect(confirmUpdatedWorkflow).toHaveBeenCalledOnce();
-    expect(resumeRunMock).toHaveBeenNthCalledWith(1, "r1", {});
-    expect(resumeRunMock).toHaveBeenNthCalledWith(2, "r1", { force: true });
+    expect(resumeRunMock.mock.calls).toEqual([["r1", {}], ["r1", {}], ["r1", { force: true }]]);
   });
 
   it("does not force-resume when the operator declines", async () => {
@@ -165,21 +167,47 @@ describe("resumePipelineRun", () => {
   });
 
   it("offers the same explicit retry for an incompatible artifact contract", async () => {
-    resumeRunMock
-      .mockRejectedValueOnce(
-        new ApiError(
-          400,
-          "API error 400: resume rejected",
-          ARTIFACT_CONTRACT_INCOMPATIBLE_ERROR_CODE,
-        ),
-      )
-      .mockResolvedValueOnce({ run_id: "r1", status: "running" });
+    refuseUnforced(
+      new ApiError(400, "API error 400: resume rejected", ARTIFACT_CONTRACT_INCOMPATIBLE_ERROR_CODE),
+    );
     const confirmUpdatedWorkflow = vi.fn().mockResolvedValue(true);
 
     await resumePipelineRun("r1", confirmUpdatedWorkflow);
 
     expect(confirmUpdatedWorkflow).toHaveBeenCalledOnce();
-    expect(resumeRunMock).toHaveBeenNthCalledWith(2, "r1", { force: true });
+    expect(resumeRunMock).toHaveBeenLastCalledWith("r1", { force: true });
+  });
+
+  it("asks for a replay by its own name before forcing it", async () => {
+    refuseUnforced(
+      new ApiError(400, "API error 400: x", "ambiguous_effect", "resume: revoked", {
+        hint: "resume with --force",
+      }),
+    );
+    const confirmForce = vi.fn().mockResolvedValue(true);
+
+    await resumePipelineRun("r1", confirmForce);
+
+    expect(confirmForce).toHaveBeenCalledExactlyOnceWith("replay", "resume: revoked");
+    expect(resumeRunMock).toHaveBeenLastCalledWith("r1", { force: true });
+  });
+
+  it("asks again when the run refuses for another reason once accepted", async () => {
+    refuseUnforced(new Error("runtime: workflow source has changed since this run was started"));
+    const asked: string[] = [];
+
+    await resumePipelineRun("r1", async (reason) => {
+      asked.push(reason);
+      refuseUnforced(
+        new ApiError(400, "API error 400: x", "ambiguous_effect", "in node e", {
+          hint: "resume with --force",
+        }),
+      );
+      return reason === "workflow_changed";
+    });
+
+    expect(asked).toEqual(["workflow_changed", "replay"]);
+    expect(resumeRunMock.mock.calls).toEqual([["r1", {}], ["r1", {}]]);
   });
 
   it("does not hide unrelated resume errors", async () => {

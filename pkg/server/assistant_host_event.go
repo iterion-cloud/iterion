@@ -144,7 +144,7 @@ func (s *Server) deliverHostEventWithService(ctx context.Context, runs *runview.
 		// A host receipt is allowed to adopt a redeployed Copi source only
 		// after the safe chat-boundary admission above.
 		Force: force, ExpectedStatus: run.Status, ReceiptID: receiptID,
-		ExpectOrigin: expect,
+		ExpectOrigin: expect.WithPause(run),
 	}); err != nil {
 		if errors.Is(err, runview.ErrRunNotResumable) {
 			return fmt.Errorf("%w: %v", errAssistantHostResumable, err)

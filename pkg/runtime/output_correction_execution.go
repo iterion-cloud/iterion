@@ -46,6 +46,11 @@ type correctionExecution struct {
 
 	ownMu     sync.Mutex
 	ownEpochs map[string]bool
+	// paused: the trunk's pause of this execution landed, whoever moved the run
+	// since.
+	paused bool
+
+	handover handover
 }
 
 // noteOwnEpoch records an epoch one of this execution's own status writes
@@ -67,6 +72,20 @@ func (x *correctionExecution) ownsEpoch(epoch string) bool {
 	x.ownMu.Lock()
 	defer x.ownMu.Unlock()
 	return epoch != "" && x.ownEpochs[epoch]
+}
+
+// notePaused records that the trunk's pause of this execution landed.
+func (x *correctionExecution) notePaused() {
+	x.ownMu.Lock()
+	defer x.ownMu.Unlock()
+	x.paused = true
+}
+
+// pausedTrunk reports whether notePaused did.
+func (x *correctionExecution) pausedTrunk() bool {
+	x.ownMu.Lock()
+	defer x.ownMu.Unlock()
+	return x.paused
 }
 
 func acquireCorrectionExecution(ctx context.Context, runs store.RunStore, observed *store.Run, intent store.RunExecutionIntent, publishedAt time.Time) (*correctionExecution, error) {

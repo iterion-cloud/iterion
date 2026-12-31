@@ -662,10 +662,20 @@ describe("assistant action request boundary", () => {
     await executeAssistantAction(validated);
     expect(api.resumeRun).toHaveBeenNthCalledWith(1, "run-1", {});
 
+    api.resumeRun.mockRejectedValueOnce(new Error("workflow source has changed since run was started"));
     await executeAssistantAction(validated, { forceResume: true });
-    expect(api.resumeRun).toHaveBeenNthCalledWith(2, "run-1", {
-      force: true,
-    });
+    expect(api.resumeRun.mock.calls.slice(1)).toEqual([
+      ["run-1", {}],
+      ["run-1", { force: true }],
+    ]);
+  });
+
+  it("reports a replay the run needs since its changed source was accepted", async () => {
+    api.resumeRun.mockRejectedValue(new Error("cancellation revoked an active execution in node b"));
+    const validated = validateAssistantActionRequest(request("run.resume", { run_id: "run-1" }));
+
+    await expect(executeAssistantAction(validated, { forceResume: true })).rejects.toThrow("in node b");
+    expect(api.resumeRun.mock.calls).toEqual([["run-1", {}]]);
   });
 
   it("accepts a host-checked local file path for resume and shows it in the action detail", async () => {

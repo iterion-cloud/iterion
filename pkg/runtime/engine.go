@@ -229,6 +229,7 @@ type Engine struct {
 	// pause, spend, abandoned resume — bypass the window in both modes.
 	parallelSaveWindow time.Duration
 	forceResume        bool // when true, skip workflow hash check on resume
+	replayConsentSpent bool // when true, forceResume accepts no replay (WithReplayConsentSpent)
 	acceptScratchLoss  bool // when true, a resume goes on although its scratch does not travel (WithAcceptScratchLoss)
 	// resumeRunCheck judges the run Resume loads by ID before any step of
 	// the resume acts on it (WithResumeRunCheck); nil checks nothing.
@@ -565,6 +566,9 @@ func NewFromRecipe(r *recipe.RecipeSpec, wf *ir.Workflow, s store.RunStore, exec
 //     exercises that window under -race.
 type runState struct {
 	edgesPending bool
+	// at is the node the walk stands at: the one it runs or, once an edge is
+	// chosen, the one that edge leads to. Empty before the walk starts.
+	at string
 	// gateVisit is the gate the run is resumed on and the interaction that
 	// visit asked with; it ends as an edge leaves the gate, unless the edge
 	// leads to the resumable fail node that hands the run back to it.

@@ -213,8 +213,12 @@ func (r *resumeArmResult) Unwrap() error { return r.err }
 // write met a store outage — recorded nothing, and the stop writer's
 // compare-and-set from `running` declines over any end a writer did record.
 func carryRunState(rs *runState, nodeID string, err error) error {
-	if err == nil || rs == nil {
+	if rs == nil {
 		return err
+	}
+	rs.keepStop(nodeID) // a child in its parent's workspace has yet to publish its finish
+	if err == nil {
+		return nil
 	}
 	return &resumeArmResult{err: err, owner: rs, nodeID: nodeID}
 }

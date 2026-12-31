@@ -104,6 +104,23 @@ fallback: an untyped `-> fail` still writes `FAIL_NODE` /
 `resumable: true` writes its code on `failed_resumable` instead of
 `failed`; the code says WHY, never whether the run may continue.
 
+`cancelled_active_execution` marks a run the cloud publisher cancelled while a
+runner held its execution grant: the grant was revoked before that runner could
+confirm its checkpoint, so a plain resume is refused `AMBIGUOUS_EFFECT`
+([resume](resume.md)). The revoked execution's hand-over replaces `checkpoint`
+once, matched on `execution_grant_epoch`, which it removes. The same write clears
+the mark, unless a node is still to run again: the resume asks for those the
+checkpoint's `replay_owed` names. A checkpoint an older runner handed over has no
+such field: the mark then asks for the nodes it stands at. A return to
+`running`, a later rewind, and an acknowledged resume parked before its claim
+clear the mark too; no other save does. The publisher's cancel sets it as well on
+a run no runner is executing, when its checkpoint carries `replay_owed`. A rewind sets `resume_requires_explicit` as it
+claims the run, which shuts that hand-over.
+`unresolved_tool_approval` names the approval whose tool was dispatched and left
+no durable continuation, and is refused the same way. The continuation clears
+it, and so do the claim of an acknowledged resume and its park before that
+claim.
+
 `outcome_seq` counts the run's terminal EPISODES: it increments on every
 TRANSITION into `finished` / `failed` / `failed_resumable` / `cancelled`
 (never on a same-status rewrite — a drain's re-flip or the publisher's
@@ -385,6 +402,19 @@ same interaction ID and owe its own question. A checkpoint an older binary wrote
 has no such field: a pause still pending is named by the claim that resumes it,
 and a gate whose pause was already consumed asks again. A gate inside a fan-out
 branch does not go by this field: its answer is on the branch's own cursor.
+
+`replay_owed` names the nodes a cancel cut and no execution has begun again, each
+under the scope it stands in: `trunk`, or a fan-out branch's ID. The key `*`
+says that nobody knows which nodes: the cancel writes it on the checkpoint of the
+execution it revokes, and that execution's hand-over replaces it. It stays only
+when the execution was itself resumed over one a killed runner left. It outlives the
+claim that clears `cancelled_active_execution`: every checkpoint carries a named
+node until that node begins or the run stands past it, and `*` until the run ends.
+A rewind drops it, a fork does not copy it, `migrate to-cloud` does. An older
+runner drops it at its next checkpoint, and with it the question a later cancel
+would ask; an older binary's rewind keeps it on Mongo, and a cancel before the run
+has left that node then asks for one it no longer owes.
+
 `edges_pending` marks a checkpoint whose `node_id` finished and whose outgoing
 edge a stop left to choose: the node's output is in `outputs`, and a resume
 chooses the edge from it instead of running the node. A branch cursor under

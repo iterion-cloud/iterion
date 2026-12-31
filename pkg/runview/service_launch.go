@@ -1142,10 +1142,14 @@ func resumeSourceRefusal(r *store.Run, hash string, b *bundle.Bundle, identityEr
 	return err, false
 }
 
-// alsoNamingSourceChange is a scratch or lineage refusal that also names
-// the source check's refusal when there is one, as the engine's does: the
-// operator sees every consent the resume needs before giving any.
-func alsoNamingSourceChange(refusal, sourceRefusal error, forced bool) error {
+// alsoNamingForceable is a scratch or lineage refusal that also names what
+// --force accepts besides, as the engine's does — a replay the run's record
+// calls for, the source check's refusal when there is one: the operator sees
+// every consent the resume needs before giving any.
+func alsoNamingForceable(r *store.Run, refusal, sourceRefusal error, forced bool) error {
+	if forced {
+		refusal = runtime.WithAcceptedReplay(r, refusal)
+	}
 	if sourceRefusal == nil {
 		return refusal
 	}
@@ -1153,6 +1157,16 @@ func alsoNamingSourceChange(refusal, sourceRefusal error, forced bool) error {
 		return runtime.WithSourceChangeForced(refusal)
 	}
 	return runtime.WithSourceChange(refusal)
+}
+
+// replayRefusal is runtime.ReplayRefusal for a resume --force was not given to.
+func (s *Service) replayRefusal(ctx context.Context, r *store.Run, wf *ir.Workflow, hash string, legacy bool, spec ResumeSpec, sourceErr error) error {
+	if spec.Force {
+		return nil
+	}
+	return runtime.ReplayRefusal(ctx, s.store, r, runtime.ReplayLosses{
+		Workflow: wf, Hash: hash, SourceChanged: sourceErr != nil, LegacyDigest: legacy, KeepsScratch: spec.AcceptScratchLoss,
+	})
 }
 
 // PreflightResume runs the checks Resume performs before it takes any
@@ -1184,15 +1198,15 @@ func (s *Service) PreflightResume(parent context.Context, spec ResumeSpec) error
 	if err != nil {
 		return err
 	}
+	if err := spec.ExpectOrigin.Verify(r); err != nil {
+		return err
+	}
 	// Resume's own choke point, answered here too: the preflight exists so
 	// a resume Resume would refuse never consumes what the caller staged.
 	if err := CheckResumeAdmitted(r, spec.Admitted); err != nil {
 		return err
 	}
 	if err := runtime.CheckModelEffectReplay(r); err != nil {
-		return err
-	}
-	if err := runtime.CheckApprovalReplay(r); err != nil && !spec.Force {
 		return err
 	}
 	if err := validateResumable(r, spec.Answers, spec.Automatic); err != nil {
@@ -1213,11 +1227,14 @@ func (s *Service) PreflightResume(parent context.Context, spec ResumeSpec) error
 	// source would otherwise waive a loss the operator was never shown.
 	hash := pfSources.Hash
 	sourceErr, legacy := resumeSourceRefusal(r, hash, pfBundle, identityErr)
+	if err := s.replayRefusal(parent, r, wf, hash, legacy, spec, sourceErr); err != nil {
+		return err
+	}
 	if err := runtime.ValidateResumeScratch(parent, s.store, r, wf, spec.AcceptScratchLoss); err != nil {
-		return alsoNamingSourceChange(err, sourceErr, spec.Force)
+		return alsoNamingForceable(r, err, sourceErr, spec.Force)
 	}
 	if err := runtime.ValidateResumeLineage(parent, s.store, r, spec.Force, spec.AcceptScratchLoss); err != nil {
-		return alsoNamingSourceChange(err, sourceErr, spec.Force)
+		return alsoNamingForceable(r, err, sourceErr, spec.Force)
 	}
 	if sourceErr != nil && !spec.Force {
 		return s.scratchBeforeForce(parent, r, wf, spec, runtime.WithSourceChange, sourceErr)
@@ -1350,9 +1367,6 @@ func (s *Service) Resume(parent context.Context, spec ResumeSpec) (*LaunchResult
 	if err := runtime.CheckModelEffectReplay(r); err != nil {
 		return nil, err
 	}
-	if err := runtime.CheckApprovalReplay(r); err != nil && !spec.Force {
-		return nil, err
-	}
 	if err := validateResumable(r, spec.Answers, spec.Automatic); err != nil {
 		return nil, err
 	}
@@ -1452,11 +1466,14 @@ func (s *Service) Resume(parent context.Context, spec ResumeSpec) (*LaunchResult
 	if spec.Frozen == nil {
 		sourceErr, legacy = resumeSourceRefusal(r, hash, resumeBundle, identityErr)
 	}
+	if err := s.replayRefusal(parent, r, wf, hash, legacy, spec, sourceErr); err != nil {
+		return nil, err
+	}
 	if err := runtime.ValidateResumeScratch(parent, s.store, r, wf, spec.AcceptScratchLoss); err != nil {
-		return nil, alsoNamingSourceChange(err, sourceErr, spec.Force)
+		return nil, alsoNamingForceable(r, err, sourceErr, spec.Force)
 	}
 	if err := runtime.ValidateResumeLineage(parent, s.store, r, spec.Force, spec.AcceptScratchLoss); err != nil {
-		return nil, alsoNamingSourceChange(err, sourceErr, spec.Force)
+		return nil, alsoNamingForceable(r, err, sourceErr, spec.Force)
 	}
 	if sourceErr != nil && !spec.Force {
 		return nil, s.scratchBeforeForce(parent, r, wf, spec, runtime.WithSourceChange, sourceErr)
@@ -1724,7 +1741,7 @@ func (s *Service) Resume(parent context.Context, spec ResumeSpec) (*LaunchResult
 			if err := runtime.CheckModelEffectReplay(r2); err != nil {
 				return err
 			}
-			if err := runtime.CheckApprovalReplay(r2); err != nil && !spec.Force {
+			if err := runtime.CheckOperatorReplay(r2); err != nil && !spec.Force {
 				return err
 			}
 			if err := validateResumable(r2, spec.Answers, spec.Automatic); err != nil {
@@ -2394,7 +2411,7 @@ func (s *Service) runEngineOptions(runLogger *iterlog.Logger, hash, filePath, ru
 	// one recreated after the check under it is refused by the engine,
 	// before its claim. The check reads the document; it binds nothing the
 	// execution keeps.
-	if ex.expectOrigin.Checked() {
+	if ex.expectOrigin.Checked() || ex.expectOrigin.pause != nil {
 		opts = append(opts, runtime.WithResumeRunCheck(ex.expectOrigin.Verify))
 	}
 	if ex.onResumeAdmitted != nil {

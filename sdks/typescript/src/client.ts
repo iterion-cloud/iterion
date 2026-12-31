@@ -117,7 +117,10 @@ export interface ResumeOptions extends BaseCallOptions {
   answers?: Record<string, JsonValue>;
   /** `--log-level`. */
   logLevel?: "error" | "warn" | "info" | "debug" | "trace";
-  /** `--force`: allow resume after the workflow source has changed. */
+  /**
+   * `--force`: allow resume after the workflow source has changed, or when
+   * steps that already ran may run again (`AMBIGUOUS_EFFECT`).
+   */
   force?: boolean;
   /** Same semantics as `RunOptions.throwOn`. */
   throwOn?: ThrowableStatus[];
