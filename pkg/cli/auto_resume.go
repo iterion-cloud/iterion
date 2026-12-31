@@ -224,15 +224,24 @@ func autoResumeLoop(
 		// The store status is the authoritative discriminator: only a
 		// failed_resumable run carries a checkpoint to resume from. FailNode
 		// (→ failed), paused, cancelled and finished all fall out here.
-		bound, r, loadErr := store.LoadRunWithValueFormat(ctx, s, runID)
+		// The run is read through the read door with its default observation:
+		// the attempt writes it next, under the context kept here. A run whose
+		// deletion has begun ends the loop at once, on the failure it had.
+		bound, r, loadErr := store.ObserveRunFrom(ctx, s, runID)
+		if loadErr == nil {
+			ctx, loadErr = runExecutionContext(ctx, bound, r)
+		}
 		if loadErr != nil {
 			if store.IsValueFormatRefusal(loadErr) {
 				return loadErr
 			}
+			if refusal := deletionBegun(s, runID, loadErr, "it is not resumed"); refusal != nil {
+				logger.Warn("auto-resume: %v", refusal)
+				return err
+			}
 			logger.Warn("auto-resume: load run %s: %v — stopping", runID, loadErr)
 			return err
 		}
-		ctx = bound
 		if !r.Status.CanAutoResume() {
 			return err
 		}

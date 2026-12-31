@@ -43,7 +43,7 @@ func TestReportSurfacesVerifyCommand(t *testing.T) {
 		}),
 	}
 
-	rpt := buildReport(r, events, testStore(t))
+	rpt := buildReport(t.Context(), r, events, testStore(t))
 	if rpt.VerifyCommand != "devbox run -- go build ./..." {
 		t.Fatalf("VerifyCommand = %q, want the first line of the summary", rpt.VerifyCommand)
 	}
@@ -68,7 +68,7 @@ func TestReportNoVerifyCommand(t *testing.T) {
 		nodeFinished(1, "campaign", map[string]any{"summary": "shipped a slice"}),
 	}
 
-	rpt := buildReport(r, events, testStore(t))
+	rpt := buildReport(t.Context(), r, events, testStore(t))
 	if rpt.VerifyCommand != "" {
 		t.Fatalf("VerifyCommand = %q, want empty for a run with no verify node", rpt.VerifyCommand)
 	}
@@ -224,7 +224,7 @@ func TestBuildReport_ExactOverflowCostKeepsJSONEncodable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadEvents: %v", err)
 	}
-	rpt := buildReport(run, events, s)
+	rpt := buildReport(t.Context(), run, events, s)
 	if _, err := json.Marshal(rpt); err != nil {
 		t.Fatalf("json.Marshal(report) = %v, want the report encodable", err)
 	}

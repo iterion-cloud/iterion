@@ -217,6 +217,10 @@ func cliLaunchTrust() store.RunTrust {
 	return store.RunTrustDefault.Lowest(store.RunTrust(envtrust.CarriedRunTrust()))
 }
 
+// refusedLaunch is what a launch under the run ID of a run being deleted does
+// not do, and what to do instead (deletionBegun).
+const refusedLaunch = "it is not executed; launch without --run-id, or under another one"
+
 // cliRunTrust settles the workspace trust this `iterion run` executes under:
 // the carrier's (cliLaunchTrust), lowered by the recorded trust of the run
 // document `--run-id` names when one already exists. The engine adopts the
@@ -226,9 +230,20 @@ func cliLaunchTrust() store.RunTrust {
 // run's own id, the launch must not boot the operator's ambient MCP servers
 // or resolve the tenant's connectors first. A fresh id has no document; any
 // other read failure is returned, not guessed.
+//
+// The run is read through the read door without its write lock: the launch may
+// still be refused at compile, and must then leave no trace of itself in the
+// store, a lock file included. The returned context is the one the launch goes
+// on under (runExecutionContext).
 func cliRunTrust(ctx context.Context, s store.RunStore, runID string) (context.Context, store.RunTrust, bool, error) {
 	trust := cliLaunchTrust()
-	bound, r, err := store.LoadRunWithValueFormat(ctx, s, runID)
+	bound, r, err := store.ObserveRunFrom(ctx, s, runID, store.LockFreeObservation())
+	if err == nil {
+		bound, err = runExecutionContext(ctx, bound, r)
+	}
+	if refusal := deletionBegun(s, runID, err, refusedLaunch); refusal != nil {
+		return ctx, "", false, refusal
+	}
 	switch {
 	case errors.Is(err, store.ErrRunNotFound) && errtrack.AllLeafCauses(err, func(cause error) bool {
 		return errors.Is(cause, store.ErrRunNotFound) || errors.Is(cause, fs.ErrNotExist)
@@ -404,11 +419,18 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 		// the CLI builds its engine with them. A --run-id that names no
 		// document (the operator MCP's local_run) has no launch context to
 		// load: the run is born below, as a fresh `iterion run --run-id` is.
-		bound, prior, loadErr := store.LoadRunWithValueFormat(ctx, s, runID)
+		// Read through the read door with its default observation: the engine
+		// writes the document next.
+		bound, prior, loadErr := store.ObserveRunFrom(ctx, s, runID)
+		if refusal := deletionBegun(s, runID, loadErr, refusedLaunch); refusal != nil {
+			return refusal
+		}
+		if loadErr == nil {
+			ctx, loadErr = runExecutionContext(ctx, bound, prior)
+		}
 		if loadErr != nil {
 			return fmt.Errorf("load launch context: %w", loadErr)
 		}
-		ctx = bound
 		launchSpec.ExecutionContext = prior.ExecutionContext
 		launchSpec.ParentRunID = prior.ParentRunID
 		if prior.ExecutionContext != nil {
@@ -457,8 +479,25 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 		return err
 	}
 
-	var preparation store.RunInvocationPreparation = store.ExistingRunInvocation{ID: runID}
-	if opts.RunID == "" || !existingRun {
+	launchCtx := ctx
+	var invocation store.PreparedRunInvocation
+	if opts.RunID != "" && existingRun {
+		// The document the launch claims is read through the read door with
+		// its default observation: the engine writes it next, under the
+		// context prepared here. Nothing is born, so a refusal retires
+		// nothing.
+		bound, prior, readErr := store.ObserveRunFrom(ctx, s, runID)
+		if refusal := deletionBegun(s, runID, readErr, refusedLaunch); refusal != nil {
+			return refusal
+		}
+		if readErr == nil {
+			ctx, readErr = runExecutionContext(ctx, bound, prior)
+		}
+		if readErr != nil {
+			return readErr
+		}
+		invocation = store.PreparedRunInvocation{Context: ctx, Run: prior}
+	} else {
 		// A fresh run is born through the launch preimage of the engine
 		// built for it below (ADR-181 D3): the launch states the run ID and
 		// the inputs, the engine's options the rest. The options added once
@@ -466,16 +505,14 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 		// runner) are none the run's record carries. A managed runner
 		// (--background) whose --run-id names no document is born the same
 		// way; one whose document exists claims it.
-		preimage, err := runtime.LaunchPreimageOf(ctx, wf, s, store.Run{ID: runID, Inputs: inputs}, cliEngineOptions(opts, wfHash, iterFile, runName, bundleHandle, engineOpts)...)
-		if err != nil {
-			return fmt.Errorf("launch preimage of run %s: %w", runID, err)
+		preimage, freezeErr := runtime.LaunchPreimageOf(ctx, wf, s, store.Run{ID: runID, Inputs: inputs}, cliEngineOptions(opts, wfHash, iterFile, runName, bundleHandle, engineOpts)...)
+		if freezeErr != nil {
+			return fmt.Errorf("launch preimage of run %s: %w", runID, freezeErr)
 		}
-		preparation = store.LaunchBirthInvocation{Preimage: preimage}
-	}
-	launchCtx := ctx
-	invocation, err := store.PrepareRunInvocation(ctx, s, preparation)
-	if invocation.Context != nil {
-		ctx = invocation.Context
+		invocation, err = store.PrepareRunInvocation(ctx, s, store.LaunchBirthInvocation{Preimage: preimage})
+		if invocation.Context != nil {
+			ctx = invocation.Context
+		}
 	}
 	// Until RunPrepared takes over, every setup failure must close the
 	// birth we own. RetirePreparedRun leaves pickups and successors alone.
@@ -786,7 +823,17 @@ func buildRunExecutor(
 	if err := store.RequireRunValueFormat(ctx, ln.runID); err != nil {
 		return nil, err
 	}
-	if _, _, err := store.LoadRunWithValueFormat(ctx, s, ln.runID); err != nil {
+	// The run the executor is built for, read through the read door with its
+	// default observation: the executor writes it, under the context kept here.
+	// None is built for a run whose deletion has begun.
+	bound, run, err := store.ObserveRunFrom(ctx, s, ln.runID)
+	if refusal := deletionBegun(s, ln.runID, err, "no executor is built for it"); refusal != nil {
+		return nil, refusal
+	}
+	if err == nil {
+		ctx, err = runExecutionContext(ctx, bound, run)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if opts.Executor != nil {
@@ -979,14 +1026,25 @@ func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *i
 			logger.Warn("subbot %q: %s", req.Source, warning)
 		}
 		var childContextSeed *store.ExecutionContext
-		if parentCtx, parent, loadErr := store.LoadRunWithValueFormat(ctx, s, req.ParentRunID); loadErr == nil && parent != nil {
-			ctx = parentCtx
+		// The parent is read once more before its child is born, through the
+		// read door with its default observation: the launch writes the parent
+		// next (its child record). A parent whose deletion has begun is an
+		// error, not an absence: its engine is still running this node, and a
+		// child born now would outlive it.
+		parentCtx, parent, loadErr := store.ObserveRunFrom(ctx, s, req.ParentRunID)
+		if refusal := deletionBegun(s, req.ParentRunID, loadErr, fmt.Sprintf("its sub-bot %s is not launched", req.Source)); refusal != nil {
+			return nil, refusal
+		}
+		if loadErr == nil {
+			ctx, loadErr = runExecutionContext(ctx, parentCtx, parent)
+		}
+		if loadErr == nil {
 			childContextSeed = parent.ExecutionContext.Clone()
 			if childContextSeed != nil {
 				childContextSeed.Workflow = store.WorkflowContext{}
 				childContextSeed.Lineage = store.LineageContext{}
 			}
-		} else if loadErr != nil && !errors.Is(loadErr, store.ErrRunNotFound) {
+		} else if !errors.Is(loadErr, store.ErrRunNotFound) {
 			return nil, fmt.Errorf("load parent %q execution context: %w", req.ParentRunID, loadErr)
 		}
 		// The child's business-store declarations merge over the parent's
@@ -1396,16 +1454,35 @@ func resolveWorkflow(opts RunOptions, trust store.RunTrust) (wf *ir.Workflow, ha
 // enrichPausedResult loads checkpoint and interaction details from the store
 // and populates the result map with interaction_id, node_id, and questions.
 // It is used by both run and resume to enrich paused-output for CI consumers.
+//
+// The run is read through the read door without its write lock, and the
+// interaction under the binding it returned. A pause whose run is being
+// deleted can no longer be answered: result says so under "error", in place of
+// the question.
 func enrichPausedResult(s store.RunStore, runID string, result map[string]any) {
-	r, err := s.LoadRun(context.Background(), runID)
+	ctx, r, err := store.ObserveRun(context.Background(), s, runID, store.LockFreeObservation())
+	if refusal := deletionBegun(s, runID, err, "its question can no longer be answered; launch a new run to redo its work"); refusal != nil {
+		result["error"] = refusal.Error()
+		return
+	}
 	if err != nil || r.Checkpoint == nil {
 		return
 	}
 	result["interaction_id"] = r.Checkpoint.InteractionID
 	result["node_id"] = r.Checkpoint.PausedNodeID()
-	if interaction, err := s.LoadInteraction(context.Background(), runID, r.Checkpoint.InteractionID); err == nil {
+	if interaction, err := s.LoadInteraction(ctx, runID, r.Checkpoint.InteractionID); err == nil {
 		result["questions"] = interaction.Questions
 	}
+}
+
+// printPauseLost prints why the pause in the result map can no longer be
+// answered (enrichPausedResult), and reports whether it can not.
+func printPauseLost(p *Printer, result map[string]any) bool {
+	reason, lost := result["error"].(string)
+	if lost {
+		p.Line("  Error:  %s", reason)
+	}
+	return lost
 }
 
 // printPausedQuestions prints human-readable question details from the result map.

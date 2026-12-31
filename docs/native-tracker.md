@@ -459,12 +459,15 @@ Two surfaces drop the pointer, and both keep the run *history*
 
 Both **refuse while a run is still going**, and for the same reason: the
 pointer is also the sibling guard, so dropping it beside a live run lets a
-second one start on the same ticket. `fresh` refuses *before* its cancel
-sweep — nothing is cancelled, nothing is restaged, and the 409 names the run
-— which keeps it out of the window Reset's pin exists to close (Reset pins a
-still-dying run as the current attempt precisely so the relaunch waits for
-it). `fresh` reads the whole run **tree**; `--clear-last-run` reads the
-pointer run only.
+second one start on the same ticket. `--clear-last-run` refuses beside a run
+whose deletion has begun, too, while an engine may still work on it: its
+status is neither an ended nor a paused one, or its run lock is held. A run
+whose record does not parse holds nothing, deletion or not. `fresh`
+refuses *before* its cancel sweep — nothing is cancelled, nothing is
+restaged, and the 409 names the run — which keeps it out of the window
+Reset's pin exists to close (Reset pins a still-dying run as the current
+attempt precisely so the relaunch waits for it). `fresh` reads the whole run
+**tree**; `--clear-last-run` reads the pointer run only.
 
 **Closing a pipeline.** `Close` (⋯ menu, every non-terminal lane) cancels
 everything still alive under the card and files the ticket as **abandoned**
