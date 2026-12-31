@@ -55,6 +55,7 @@ func loadEnv(cfg *Config) error {
 	lookupString("ITERION_LLM_GATEWAY_ADMIN_MONGO_URI", &cfg.LLMGateway.URI)
 	lookupString("ITERION_LLM_GATEWAY_ADMIN_MONGO_DB", &cfg.LLMGateway.DB)
 	lookupString("ITERION_LLM_GATEWAY_ADMIN_TIMEZONE", &cfg.LLMGateway.Timezone)
+	lookupString("ITERION_LLM_GATEWAY_ADMIN_PUBLIC_URL", &cfg.LLMGateway.PublicURL)
 	lookupString("ITERION_LLM_GATEWAY_ADMIN_SECRETS_KEY", &cfg.LLMGateway.SecretsKey)
 	lookupString("ITERION_LLM_GATEWAY_ADMIN_SECRETS_KEYS", &cfg.LLMGateway.SecretsKeys)
 	lookupString("ITERION_LLM_GATEWAY_ADMIN_SECRETS_KEY_ID", &cfg.LLMGateway.SecretsKeyID)

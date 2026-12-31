@@ -10,7 +10,8 @@ import { Table, THead, Th, TBody, Tr, Td } from "@/components/ui/Table";
 import { Tabs } from "@/components/ui/Tabs";
 import { useLocation, useParams, useSearch } from "wouter";
 import { useConfirm } from "@/hooks/useConfirm";
-import { useCanManageTeam } from "@/hooks/useCanManageTeam";
+import { useCanManageTeam, useCanManageTeamGateway } from "@/hooks/useCanManageTeam";
+import { useServerInfoStore } from "@/store/serverInfo";
 import {
   createInvitation,
   deleteInvitation,
@@ -51,6 +52,7 @@ import { listOrgMembers } from "@/api/orgMembers";
 
 import AuditTab from "./tabs/AuditTab";
 import CredPoolTab from "./tabs/CredPoolTab";
+import GatewayTab from "./tabs/GatewayTab";
 import MemoryTab from "./tabs/MemoryTab";
 import RoutingPolicySection from "@/views/orgs/RoutingPolicySection";
 import MfaPolicySection from "@/components/shared/MfaPolicySection";
@@ -63,11 +65,12 @@ import { getTeamRoutingPolicy, putTeamRoutingPolicy } from "@/api/orgGovernance"
 // resources: who can access this team, its API keys, audit and memory. The
 // integration surfaces (forges, webhooks, secrets, bot bindings, model
 // providers) moved to their own top-level destination (/integrations).
-type Tab = "members" | "api-keys" | "cred-pool" | "audit" | "memory" | "routing" | "run-policy" | "mfa-policy" | "pool";
+type Tab = "members" | "api-keys" | "gateway" | "cred-pool" | "audit" | "memory" | "routing" | "run-policy" | "mfa-policy" | "pool";
 
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: "members", label: "Team access" },
   { id: "api-keys", label: "API keys" },
+  { id: "gateway", label: "LLM gateway" },
   { id: "cred-pool", label: "Credential pool" },
   { id: "audit", label: "Audit log" },
   { id: "memory", label: "Memory" },
@@ -111,6 +114,8 @@ export default function TeamPage() {
   };
 
   const canManage = useCanManageTeam(teamID);
+  const canManageGateway = useCanManageTeamGateway(teamID);
+  const gatewayServed = useServerInfoStore((s) => s.info?.llm_gateway_enabled === true);
   const { activeRole, activeTeamID, user } = useAuth();
   // Standalone teams have no entry in the organization tree. The server
   // supplies the active grant on /auth/me. For a different standalone
@@ -193,7 +198,8 @@ export default function TeamPage() {
           variant="pill"
           value={tab}
           onValueChange={(v) => selectTab(v as Tab)}
-          items={TABS.filter((t) => t.id !== "mfa-policy" || canManagePolicy).map((t) => ({ value: t.id, label: t.label }))}
+          items={TABS.filter((t) =>
+            t.id === "mfa-policy" ? canManagePolicy : t.id === "gateway" ? gatewayServed && canManageGateway : true).map((t) => ({ value: t.id, label: t.label }))}
           listClassName="flex sm:flex-col gap-1 flex-wrap"
           triggerClassName="sm:w-full sm:text-left"
         />
@@ -205,6 +211,11 @@ export default function TeamPage() {
           {tab === "api-keys" && (
             <ApiKeysPanel team={{ id: team.teamID, name: team.name }} />
           )}
+          {tab === "gateway" && (gatewayServed && canManageGateway
+            ? <GatewayTab teamID={team.teamID} />
+            : <p className="text-sm text-fg-muted">{gatewayServed
+              ? "Only the administrators of the team see its LLM gateway. Your own keys are in your account."
+              : "This iterion has no LLM gateway."}</p>)}
           {tab === "cred-pool" && (
             <CredPoolTab teamID={team.teamID} canManage={canManage} />
           )}

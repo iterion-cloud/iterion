@@ -89,13 +89,23 @@ func printGatewayRate(p *cli.Printer, r gatewayadmin.GatewayRateView) {
 
 // printGatewayCertification says how a certification goes, or how it ended.
 func printGatewayCertification(p *cli.Printer, m gatewayadmin.GatewayModelView) {
+	if m.Uncertifiable != "" {
+		p.KV("Cannot be certified", m.Uncertifiable)
+	}
 	c := m.Certification
 	if c == nil {
 		return
 	}
-	p.KV("Certification", fmt.Sprintf("%s, %d calls of %d, %s spent of %s at most", c.State, c.Done, c.Calls, euros(c.Spent), euros(c.Most)))
+	least := ""
+	if c.State == catalog.CertificationInterrupted { // nobody counted its last calls
+		least = "at least "
+	}
+	p.KV("Certification", fmt.Sprintf("%s, %s%d calls of %d, %s%s spent of %s at most", c.State, least, c.Done, c.Calls, least, euros(c.Spent), euros(c.Most)))
 	if c.Why != "" {
 		p.KV("  Why", c.Why)
+	}
+	if !c.Current {
+		p.KV("  Changed since", "it says nothing of the model as it is now")
 	}
 }
 

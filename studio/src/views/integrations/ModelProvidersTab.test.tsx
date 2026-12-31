@@ -34,7 +34,7 @@ vi.mock("@/hooks/useTenantSubject", () => ({
     error: null,
   }),
 }));
-vi.mock("@/hooks/useCanManageTeam", () => ({ useCanManageTeam: () => true }));
+vi.mock("@/hooks/useCanManageTeam", () => ({ useCanManageTeam: () => true, useCanManageTeamGateway: () => true }));
 vi.mock("@/components/shared/useHeaderSlot", () => ({ useHeaderSlot: () => {} }));
 vi.mock("@/auth/AuthContext", () => ({
   useAuth: () => ({ user: { id: "me", is_super_admin: false }, orgs: [] }),
