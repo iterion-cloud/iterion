@@ -4053,11 +4053,17 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** DELETE /api/orgs/{id}/sso/providers/{provider_id} */
+        /**
+         * DELETE /api/orgs/{id}/sso/providers/{provider_id}
+         * @description Delete an identity provider. The links its sign-ins made stay on their accounts. When the provider's sign-ins stand for the second factor, this ends it: the act then needs a held factor's proof or a multi-factor one where members rest on the provider, and a super-admin's where one of them rests on nothing else (step_up_required with required_actor super_admin). A repeated Idempotency-Key answers 200 with the act's receipt. Organization admins only.
+         */
         delete: operations["deleteOrgsByIdSsoProvidersByProviderId"];
         options?: never;
         head?: never;
-        /** PATCH /api/orgs/{id}/sso/providers/{provider_id} */
+        /**
+         * PATCH /api/orgs/{id}/sso/providers/{provider_id}
+         * @description Replace an identity provider's settings; an empty client_secret keeps the stored one. Moving issuer_url or client_id re-points the provider: its trust settings are cleared. When the provider's sign-ins stand for the second factor, this ends it: the act then needs a held factor's proof or a multi-factor one where members rest on the provider, and a super-admin's where one of them rests on nothing else (step_up_required with required_actor super_admin). Organization admins only.
+         */
         patch: operations["patchOrgsByIdSsoProvidersByProviderId"];
         trace?: never;
     };
@@ -4098,7 +4104,7 @@ export interface paths {
         get: operations["getOrgsByIdSsoProvidersByProviderIdTrust"];
         /**
          * PUT /api/orgs/{id}/sso/providers/{provider_id}/trust
-         * @description Replace whether, and on which sign-in methods, the provider's sign-ins stand for the second factor, at the revision read. Every field is required. Each set of required_amr is an alternative; a set the issuer family does not admit is accepted and stands for nothing (warning required_amr_set_inert:<index>). A change that lets a sign-in count asks for a fresh proof made through no provider this account's access rests on. When the provider's configuration moved since the settings were made, the act ends them first (warning binding_voided or binding_rebound) and applies the body after. Organization admins only.
+         * @description Replace whether, and on which sign-in methods, the provider's sign-ins stand for the second factor, at the revision read. Every field is required. Each set of required_amr is an alternative; a set the issuer family does not admit is accepted and stands for nothing (warning required_amr_set_inert:<index>). A change that lets a sign-in count asks for a fresh proof made through no provider this account's access rests on. When the provider's configuration moved since the settings were made, the act ends them first (warning binding_voided or binding_rebound) and applies the body after. When the provider's sign-ins stand for the second factor, this ends it: the act then needs a held factor's proof or a multi-factor one where members rest on the provider, and a super-admin's where one of them rests on nothing else (step_up_required with required_actor super_admin). Organization admins only.
          */
         put: operations["putOrgsByIdSsoProvidersByProviderIdTrust"];
         post?: never;
@@ -10517,6 +10523,14 @@ export interface components {
             top_up: number;
             window: string;
         };
+        GitHubTeamGrant: {
+            github_org: string;
+            github_org_id?: number;
+            role: string;
+            team_id?: number;
+            team_slug?: string;
+            verified: boolean;
+        };
         GiveUp: {
             /** Format: date-time */
             at: string;
@@ -10863,6 +10877,7 @@ export interface components {
             selector: string;
         };
         OwedLinkProof: {
+            as_platform?: boolean;
             by: string;
             link_id: string;
             provider: string;
@@ -12611,6 +12626,7 @@ export interface components {
             authorize_url: string;
         };
         linkProofRequest: {
+            as_platform?: boolean;
             link_id: string;
             next?: string;
             purpose: string;
@@ -12691,6 +12707,41 @@ export interface components {
         };
         oauthConnectionsView: {
             connections: components["schemas"]["oauthConnectionView"][];
+        };
+        orgSSOProviderReq: {
+            auto_link_on_email: boolean;
+            auto_provision: boolean;
+            client_id: string;
+            client_secret: string;
+            default_role: string;
+            display_name: string;
+            enabled: boolean;
+            grants: components["schemas"]["GitHubTeamGrant"][];
+            issuer_url: string;
+            kind: string;
+            scopes: string[];
+        };
+        orgSSOProviderView: {
+            auto_link_on_email?: boolean;
+            auto_provision: boolean;
+            client_id?: string;
+            /** Format: date-time */
+            created_at: string;
+            created_by: string;
+            default_role?: string;
+            display_name?: string;
+            enabled: boolean;
+            grants?: components["schemas"]["GitHubTeamGrant"][];
+            id: string;
+            issuer_url?: string;
+            kind: string;
+            /** Format: date-time */
+            last_used_at?: string;
+            redirect_uri?: string;
+            scopes?: string[];
+            tenant_id: string;
+            /** Format: date-time */
+            updated_at: string;
         };
         orgView: {
             created_at?: string;
@@ -15699,7 +15750,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Insufficient permissions; idp_trust_not_armed: the migration step mfa-idp-trust-armed is not applied; mfa_pat_refused; restricted_session; step_up_required (the stepUpResponse shape), with required_actor super_admin when no proof of the caller's authorizes the change. The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind. */
+            /** @description Insufficient permissions; idp_trust_not_armed: the migration step mfa-idp-trust-armed is not applied; mfa_pat_refused; restricted_session; step_up_required (the stepUpResponse shape), with required_actor super_admin when no proof of the caller's authorizes the change; its reason is leaves_unprotected, which a super-admin lifts with as_platform=1, or tainted_grant: the caller's own access to the organization came through an identity provider, and another super-admin acts; administered_through_provider: the caller administers the organization through this very provider, and another administrator acts; link_proof_required: the provider's flag alone protects the caller's own account, and the act owes the fresh sign-in of each link of missing (POST /api/me/mfa/link-proofs). The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15713,7 +15764,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description provider_changed: the provider's trust or configuration moved since if_revision was read; read it again and submit anew; session_changed or credential_change_busy */
+            /** @description provider_changed: the provider's trust or configuration moved since if_revision was read, or the accounts linked to it since the request read them; read it again and submit anew; session_changed or credential_change_busy */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -20094,10 +20145,12 @@ export interface operations {
     getMeMfaLinkProofs: {
         parameters: {
             query?: {
-                /** @description The act the proof serves: first_enrolment, link_write, unlink or sign_out_everywhere */
+                /** @description The act the proof serves: first_enrolment, link_write, unlink, sign_out_everywhere or provider_act */
                 purpose?: string;
-                /** @description The caller's user id for first_enrolment and sign_out_everywhere, the provider's slug for link_write and unlink */
+                /** @description The caller's user id for first_enrolment and sign_out_everywhere, the provider's slug for link_write and unlink, the key of the provider's trust for provider_act */
                 target?: string;
+                /** @description 1 for a provider_act on an organization's provider under the platform's authority, as the act itself. Super-admin only. */
+                as_platform?: string;
             };
             header?: never;
             path?: never;
@@ -23275,8 +23328,18 @@ export interface operations {
     };
     deleteOrgsByIdSsoProvidersByProviderId: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description 1 acts under the platform's authority rather than the caller's role in the organization. Super-admin only. It ends the protection of the members who rest on this provider alone. */
+                as_platform?: string;
+            };
+            header?: {
+                /** @description Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one. */
+                "Idempotency-Key"?: string;
+                /** @description Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed). */
+                "X-Iterion-Expected-Actor"?: string;
+                /** @description Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed). */
+                "X-Iterion-Expected-Lineage"?: string;
+            };
             path: {
                 id: string;
                 provider_id: string;
@@ -23285,15 +23348,57 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone. */
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description An invalid provider, or use_trust_route: its trust is changed at its own route */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required. The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone. */
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind. */
+            /** @description Insufficient permissions, mfa_pat_refused, restricted_session, step_up_required (the stepUpResponse shape), with required_actor super_admin when no proof of the caller's authorizes the change; its reason is leaves_unprotected, which a super-admin lifts with as_platform=1, or tainted_grant: the caller's own access to the organization came through an identity provider, and another super-admin acts; administered_through_provider: the caller administers the organization through this very provider, and another administrator acts; link_proof_required: the provider's flag alone protects the caller's own account, and the act owes the fresh sign-in of each link of missing (POST /api/me/mfa/link-proofs). The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The organization has no team, or no such provider */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description provider_changed: the provider, its trust or the accounts linked to it moved since the request read them; submit anew; session_changed or credential_change_busy */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description idempotency_key_mismatch */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_not_durable or password_hashing_busy. Retry with the same id and body. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -23303,25 +23408,83 @@ export interface operations {
     };
     patchOrgsByIdSsoProvidersByProviderId: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description 1 acts under the platform's authority rather than the caller's role in the organization. Super-admin only. It ends the protection of the members who rest on this provider alone. */
+                as_platform?: string;
+            };
+            header?: {
+                /** @description Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one. */
+                "Idempotency-Key"?: string;
+                /** @description Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed). */
+                "X-Iterion-Expected-Actor"?: string;
+                /** @description Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed). */
+                "X-Iterion-Expected-Lineage"?: string;
+            };
             path: {
                 id: string;
                 provider_id: string;
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["orgSSOProviderReq"];
+            };
+        };
         responses: {
-            /** @description The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone. */
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["orgSSOProviderView"] | components["schemas"]["ActReceipt"];
+                };
+            };
+            /** @description An invalid provider, or use_trust_route: its trust is changed at its own route */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required. The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone. */
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind. */
+            /** @description Insufficient permissions, mfa_pat_refused, restricted_session, step_up_required (the stepUpResponse shape), with required_actor super_admin when no proof of the caller's authorizes the change; its reason is leaves_unprotected, which a super-admin lifts with as_platform=1, or tainted_grant: the caller's own access to the organization came through an identity provider, and another super-admin acts; administered_through_provider: the caller administers the organization through this very provider, and another administrator acts; link_proof_required: the provider's flag alone protects the caller's own account, and the act owes the fresh sign-in of each link of missing (POST /api/me/mfa/link-proofs). The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The organization has no team, or no such provider */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description provider_changed: the provider, its trust or the accounts linked to it moved since the request read them; submit anew; session_changed or credential_change_busy */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description idempotency_key_mismatch */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_not_durable or password_hashing_busy. Retry with the same id and body. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -23410,7 +23573,10 @@ export interface operations {
     };
     putOrgsByIdSsoProvidersByProviderIdTrust: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 1 acts under the platform's authority rather than the caller's role in the organization. Super-admin only. It ends the protection of the members who rest on this provider alone. */
+                as_platform?: string;
+            };
             header?: {
                 /** @description Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one. */
                 "Idempotency-Key"?: string;
@@ -23454,7 +23620,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Insufficient permissions; idp_trust_not_armed: the migration step mfa-idp-trust-armed is not applied; mfa_pat_refused; restricted_session; step_up_required (the stepUpResponse shape), with required_actor super_admin when no proof of the caller's authorizes the change. The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind. */
+            /** @description Insufficient permissions; idp_trust_not_armed: the migration step mfa-idp-trust-armed is not applied; mfa_pat_refused; restricted_session; step_up_required (the stepUpResponse shape), with required_actor super_admin when no proof of the caller's authorizes the change; its reason is leaves_unprotected, which a super-admin lifts with as_platform=1, or tainted_grant: the caller's own access to the organization came through an identity provider, and another super-admin acts; administered_through_provider: the caller administers the organization through this very provider, and another administrator acts; link_proof_required: the provider's flag alone protects the caller's own account, and the act owes the fresh sign-in of each link of missing (POST /api/me/mfa/link-proofs). The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -23468,7 +23634,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description provider_changed: the provider's trust or configuration moved since if_revision was read; read it again and submit anew; session_changed or credential_change_busy */
+            /** @description provider_changed: the provider's trust or configuration moved since if_revision was read, or the accounts linked to it since the request read them; read it again and submit anew; session_changed or credential_change_busy */
             409: {
                 headers: {
                     [name: string]: unknown;
