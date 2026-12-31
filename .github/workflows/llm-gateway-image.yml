@@ -1,0 +1,70 @@
+name: 🚪 LLM Gateway Image
+
+# The LLM gateway's image (`iterion-llm-gateway`, ADR-196), amd64, on its OWN
+# signal: neither the server's nor the runner's waits on it, and it waits on
+# neither, since it compiles its own binary.
+#
+# `iterion-llm-gateway:edge` is the rolling main tag a dev install tracks.
+# Prod pins the digest of the release tag (`:vX.Y.Z`, multi-arch, signed, built
+# by release-images.yml).
+
+on:
+  push:
+    branches:
+      - main
+    # What the binary is made of: internal/ciguard's
+    # TestTheGatewayImageIsRebuiltWithItsSources compares the packages with
+    # what the Go toolchain resolves.
+    paths:
+      - "Dockerfile.llm-gateway"
+      - ".github/workflows/llm-gateway-image.yml"
+      - ".github/workflows/_build-image.yml"
+      - "go.mod"
+      - "go.sum"
+      - "vendor/**"
+      - "cmd/iterion-llm-gateway/**"
+      - "pkg/llmgateway/**"
+      - "pkg/log/**"
+      - "pkg/secure/httpdial/**"
+      - "pkg/secure/seal/**"
+  pull_request:
+    paths:
+      - "Dockerfile.llm-gateway"
+      - ".github/workflows/llm-gateway-image.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A cancelled build would leave `:edge` at an older commit.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    outputs:
+      app_version: ${{ steps.vars.outputs.app_version }}
+    steps:
+      - id: vars
+        run: echo "app_version=$(gh api "repos/${GITHUB_REPOSITORY}/contents/package.json?ref=${GITHUB_SHA}" --jq '.content' | base64 -d | jq -r '.version')" >> "$GITHUB_OUTPUT"
+
+  build-llm-gateway:
+    needs: prep
+    uses: ./.github/workflows/_build-image.yml
+    secrets: inherit
+    with:
+      image-name: iterion-llm-gateway
+      routing-name: iterion-llm-gateway
+      context: .
+      file: Dockerfile.llm-gateway
+      build-args: |
+        VERSION=${{ needs.prep.outputs.app_version }}
+        COMMIT=${{ github.sha }}
+      is-pr: ${{ github.event_name == 'pull_request' }}
+      multiarch: false

@@ -12,8 +12,10 @@ image it redeploys.
 |---|---|---|---|
 | server pods, **prod** | `iterion@sha256:…` — the digest of the signed `iterion:vX.Y.Z` | `image.yml` (tag → multi-arch + signed) | `image.yml` on the tag |
 | runner pods, **prod** | `iterion-runner-devbox@sha256:…` — the digest of `:vX.Y.Z` | `release-images.yml` (tag → multi-arch + signed) | `release-images.yml` |
+| LLM gateway pods, **prod** | `iterion-llm-gateway@sha256:…` — the digest of `:vX.Y.Z` | `release-images.yml` (tag → multi-arch + signed) | `release-images.yml` |
 | server pods, a `:edge` dev install | `iterion:edge` (rolling main tag) | `image.yml` (main → amd64) | `image.yml` on main |
 | runner pods, a `:edge` dev install | `iterion-runner-devbox:edge` (rolling main tag) | `runner-image.yml` (main → amd64) | `runner-image.yml` |
+| LLM gateway pods, a `:edge` dev install | `iterion-llm-gateway:edge` (rolling main tag) | `llm-gateway-image.yml` (main, when its sources change → amd64) | `llm-gateway-image.yml` |
 
 Prod pins every image by digest in its GitOps values (server, runner and the
 `sandbox: auto` image alike), so a prod deploy is a digest bump committed
@@ -49,8 +51,10 @@ image.yml            server `iterion`             push main (amd64 :edge) · tag
         │ workflow_run (main, success)
         └─▶ runner-image.yml   runner `iterion-runner-devbox:edge`  (amd64)   └─ completion = RUNNER redeploy signal
 
+llm-gateway-image.yml   `iterion-llm-gateway:edge`   push main touching its sources (amd64) · PR · dispatch   └─ completion = LLM GATEWAY redeploy signal
+
 sandbox-images.yml   bases + finalizes            push sandbox/** (bases→finalize) · schedule 03:37 UTC (finalize: refold :edge with main's binary) · PR
-release-images.yml   runner + sandbox @ :vX.Y.Z   push tags v* · dispatch at the tag  (await image.yml's server, then multi-arch + signed)
+release-images.yml   runner + sandbox + LLM gateway @ :vX.Y.Z   push tags v* · dispatch at the tag  (await image.yml's server, then multi-arch + signed)
 ```
 
 A release's commit and tag are signed and pushed by `version.yml`'s `sign` job,
@@ -75,6 +79,10 @@ A dispatched `image.yml` completion fires `runner-image.yml` like a push one;
 - **Runner has its own workflow** so the server signal never waits on it (it
   bakes the server binary via `COPY --from`, i.e. it can only run *after* the
   server image). It is `workflow_run`-triggered off `image.yml` on main.
+- **The LLM gateway has its own image and workflow** (`Dockerfile.llm-gateway`,
+  [ADR-196](adr/196-the-llm-gateway-reserves-the-most-a-call-can-cost-before-it-leaves.md)): it compiles its own
+  binary, so it waits for no other image, and it is pinned by its own digest, so
+  a release of iterion restarts it only when that digest is moved.
 - **Sandbox finalizes** re-run nightly (main's `:edge` binary onto the
   unchanged tool bases) and on `sandbox/**` pushes (fresh tools). Never on
   the deploy path. An `:edge` sandbox can lag the `:edge` server by up to a

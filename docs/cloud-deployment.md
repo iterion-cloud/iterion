@@ -862,7 +862,7 @@ script prints what it said), `docker` and `cosign` on the PATH:
 
 ```sh
 # the same command serves each package: iterion, iterion-runner-devbox,
-# iterion-sandbox-slim|full|sec|browser|rgaa
+# iterion-llm-gateway, iterion-sandbox-slim|full|sec|browser|rgaa
 TAG=vX.Y.Z
 PACKAGE=iterion
 # prints ghcr.io/iterion-cloud/${PACKAGE}@sha256:… once cosign has verified
@@ -1366,6 +1366,131 @@ Migration flags:
 | `--owner <id>` | Optional owner user ID attributed to migrated runs. |
 
 Re-run safely if interrupted; runs already in Mongo are no-ops.
+
+## The LLM gateway
+
+iterion's own gateway to paid LLM providers
+([ADR-196](adr/196-the-llm-gateway-reserves-the-most-a-call-can-cost-before-it-leaves.md)):
+its keys, quotas and budgets refuse a call before it leaves. It is an option of
+the chart, off by default, with its own image, database user, secret and network
+policy. A release of iterion restarts it only if you move
+`llmGateway.image.digest`.
+
+1. **Two database users**, on the MongoDB replica set iterion already has, in a
+   database of the gateway's own. The first may count calls and issue no key; the
+   second, for the iterion server, administers.
+
+   ```sh
+   mongosh "$ADMIN_URI" --eval 'const gatewayDb = "iterion_llm_gateway"' scripts/llm-gateway-roles.js
+   # then, in the admin database, one user with the role iterionLlmGateway and
+   # one with iterionLlmGatewayAdmin
+   ```
+
+   Run the script again after an upgrade: a new version may need a right more.
+2. **Two Secrets**, made where you make the others (the chart renders neither):
+
+   | Secret | Key | Holds |
+   |---|---|---|
+   | `llmGateway.existingSecret` | `ITERION_LLM_GATEWAY_MONGO_URI` | The gateway's user |
+   | | `ITERION_LLM_GATEWAY_SECRETS_KEY` | 32 random bytes in base64, which seal the providers' keys. Lost, the providers' keys have to be typed again |
+   | `llmGateway.admin.existingSecret` | `ITERION_LLM_GATEWAY_ADMIN_MONGO_URI` | The server's user |
+
+3. **The values.** The chart refuses a render that would not start or would lose
+   calls, and says why.
+
+   ```yaml
+   llmGateway:
+     enabled: true
+     image: {digest: "sha256:…"}         # verify-release-image.sh TAG iterion-llm-gateway
+     publicURL: https://llm.example.org   # its DNS name points at the ingress
+     timezone: Europe/Paris               # for good: budgets are counted in its days
+     existingSecret: iterion-llm-gateway
+     admin: {existingSecret: iterion-llm-gateway-admin}
+     autoscaling:
+       kind: keda                         # or hpa, or none for a fixed number
+       prometheusAddress: http://prometheus.monitoring.svc.cluster.local:9090
+     ingress: {enabled: true, className: haproxy, tlsSecretName: llm-tls}   # as iterion's own
+     networkPolicy:
+       controllerNamespaces: [ingress-haproxy]   # where the pods of that class run
+       database: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: databases}}}]
+       providerPorts: [443]               # and any other your providers answer on
+   metrics:                               # what KEDA reads, and the alerts
+     enabled: true
+     podMonitor: {enabled: true}          # and the namespace and labels your Prometheus looks for
+     prometheusRule: {enabled: true}
+   ```
+
+   With KEDA, look at its autoscaler once the pods run, in their namespace:
+
+   ```sh
+   kubectl get hpa -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=llm-gateway
+   ```
+
+   As long as its target reads `<unknown>`, no load adds a replica. Most often,
+   Prometheus does not look at the PodMonitor, or may not reach the pods.
+   `kubectl describe` of the autoscaler and of the `scaledobject`, with the same
+   labels, tells more.
+
+   To go from `hpa` to `keda`, or back, upgrade with `none` first, and with
+   `llmGateway.replicas` at the number of replicas there are. Upgrade again once the
+   command above finds no autoscaler. Helm creates the new one before it removes the
+   former, and KEDA refuses a Deployment that another one drives.
+
+4. **The first budget.** Nothing leaves before a super-admin gives the whole
+   gateway a budget, adds a provider and a model, and certifies the model: Admin,
+   LLM gateway, in the studio, or `iterion remote gateway`. The most a certification
+   may cost, which you accept first, grows with the model's allowance and is far
+   above what it does cost: 0.90 € against 0.07 € for DeepSeek V4.1 Flash, with an
+   allowance of 500 tokens and 16 for each item.
+
+What to know when you run it:
+
+- **A pod may take half an hour to leave.** It carries its calls to their end:
+  `terminationGracePeriodSeconds` follows `llmGateway.callTimeoutSeconds`. A
+  rollout is complete before that, since the new pods serve at once. Whatever
+  drains your nodes has to wait as long: the cluster autoscaler stops waiting
+  after ten minutes unless `--max-graceful-termination-sec` says more.
+- **Your ingress must wait and must not buffer.** The chart writes the
+  annotations of ingress-nginx and haproxy-ingress. With another controller, set a
+  timeout above `callTimeoutSeconds`, no buffering of requests or answers, and
+  bodies of 32 MiB. How many calls one client may open is the ingress's to bound.
+- **A reload of your ingress controller must spare the calls under way too.** An
+  Ingress cannot say so: it is a setting of the whole controller. haproxy-ingress
+  closes the connections of the instance it replaces after `timeout-stop`, 10
+  minutes by default, and ingress-nginx after `worker-shutdown-timeout`, 4 minutes.
+  Any change to any Ingress reloads them. Set it, and the time the controller's own
+  pods have to leave, above `callTimeoutSeconds`. A client cut that way starts its
+  call again, and both are paid.
+- **Choose the scaling before the first calls.** Going from a fixed number of
+  replicas to an autoscaler, Kubernetes passes through a single replica for some
+  seconds. No call is cut, but that replica alone takes the new ones: do it at a
+  quiet time.
+- **More replicas carry more calls at once, not more new calls a second**: that
+  limit is the database's.
+- **To rotate the sealing key**, put both in `ITERION_LLM_GATEWAY_SECRETS_KEYS`
+  (`default=<the old>,second=<the new>`: a key set alone is named `default`), name the new
+  one in `ITERION_LLM_GATEWAY_SECRETS_KEY_ID`, restart the gateway and the server,
+  then type each provider's key again. A Secret's change restarts neither.
+- **A backup you restore forgets**: a key revoked since works again, a model that
+  was found out serves again, and what was spent since may be spent twice. The dump
+  of [the backup guide](cloud-backup.md#mongo-backup) holds the gateway's database
+  with iterion's. Before you restore either one:
+  1. Scale the gateway's Deployment to zero. With KEDA, that is the annotation
+     `autoscaling.keda.sh/paused-replicas: "0"` on its `scaledobject`.
+  2. Wait until none of its pods is left: each carries its calls to their end.
+  3. Stop the iterion server too: it removes the budgets of the organizations that
+     it does not find.
+
+  Then restore, start the server alone, and follow what step 6 of the
+  [restore drill](cloud-backup.md#restore-drill) says of the LLM gateway.
+- **The alerts** (`metrics.prometheusRule.enabled`) say that it refuses every
+  call, counts on the primary alone, is full, or that a provider refuses its key.
+- **To take it away**, turn its models off, so that iterion forgets their prices,
+  pause the whole gateway, and run `iterion remote gateway remove`. Then set
+  `llmGateway.enabled: false`.
+
+`task chart:kind:llm-gateway` deploys it on a disposable local cluster and
+replaces every replica during a call.
 
 ## Smoke test (`task chart:kind`)
 

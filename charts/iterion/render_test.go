@@ -18,6 +18,8 @@ import (
 
 	"github.com/iterion-cloud/iterion/internal/rendergate"
 	"github.com/iterion-cloud/iterion/pkg/cloud/metrics"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/proxy"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 	"gopkg.in/yaml.v3"
@@ -587,25 +589,30 @@ func TestChartRenderCloudBotOverrideAlerts(t *testing.T) {
 	}
 }
 
-// bootSeries is every sample a fresh metrics registry serves before any
-// event, by family: what a rule sees on a pod that has counted nothing yet.
+// bootSeries is every sample the fresh metrics registries, iterion's and the
+// LLM gateway's, serve before any event, by family: what a rule sees on a pod
+// that has counted nothing yet.
 func bootSeries(t *testing.T) map[string][]map[string]string {
 	t.Helper()
-	rec := httptest.NewRecorder()
-	metrics.New().Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	parser := expfmt.NewTextParser(model.UTF8Validation)
-	fams, err := parser.TextToMetricFamilies(rec.Body)
-	if err != nil {
-		t.Fatalf("parse the registry's exposition: %v", err)
-	}
+	gateway := proxy.NewMetrics()
+	gateway.WatchLedger(func() ledger.Status { return ledger.Status{Mode: ledger.ModeMajority} })
 	out := map[string][]map[string]string{}
-	for name, f := range fams {
-		for _, m := range f.GetMetric() {
-			labels := map[string]string{}
-			for _, l := range m.GetLabel() {
-				labels[l.GetName()] = l.GetValue()
+	for _, h := range []http.Handler{metrics.New().Handler(), gateway.Handler()} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		parser := expfmt.NewTextParser(model.UTF8Validation)
+		fams, err := parser.TextToMetricFamilies(rec.Body)
+		if err != nil {
+			t.Fatalf("parse the registry's exposition: %v", err)
+		}
+		for name, f := range fams {
+			for _, m := range f.GetMetric() {
+				labels := map[string]string{}
+				for _, l := range m.GetLabel() {
+					labels[l.GetName()] = l.GetValue()
+				}
+				out[name] = append(out[name], labels)
 			}
-			out[name] = append(out[name], labels)
 		}
 	}
 	return out
@@ -647,6 +654,10 @@ func seriesSelectors(t *testing.T, expr string) []seriesSelector {
 				lm := labelMatcherRe.FindStringSubmatch(part)
 				if lm == nil {
 					t.Fatalf("expr %q: matcher %q is not one this test reads (a comma inside a value?)", expr, part)
+				}
+				// Prometheus writes these when it scrapes: no registry serves them.
+				if lm[1] == "namespace" || lm[1] == "pod" {
+					continue
 				}
 				sel.matchers = append(sel.matchers, labelMatcher{lm[1], lm[2], lm[3]})
 			}
@@ -702,7 +713,7 @@ var instantPerKeyGauges = map[string]string{
 // exemption, by name. Red when a rule reads a series, or a value of one, that
 // is left to its first Inc.
 func TestChartRenderRuleSeriesAreServedAtBoot(t *testing.T) {
-	docs := manifests(t, mustRender(t, "-f", "values-prod.yaml", "-f", "testdata/values-datastores.yaml", "-f", "testdata/values-backup.yaml", "--set", "metrics.prometheusRule.enabled=true"))
+	docs := manifests(t, mustRender(t, "-f", "values-prod.yaml", "-f", "testdata/values-datastores.yaml", "-f", "testdata/values-backup.yaml", "-f", "testdata/values-llm-gateway.yaml", "--set", "metrics.prometheusRule.enabled=true"))
 	boot := bootSeries(t)
 	ranged := 0
 	for group, rules := range ruleGroups(t, docs) {

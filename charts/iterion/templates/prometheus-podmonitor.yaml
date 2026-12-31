@@ -12,6 +12,12 @@ metadata:
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
+  {{- if .Values.metrics.podMonitor.namespace }}
+  # A PodMonitor elsewhere looks for the pods beside itself.
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "iterion.selectorLabels" . | nindent 6 }}

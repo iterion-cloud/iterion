@@ -537,6 +537,31 @@ callers on four replicas, 142 for 512.
 Not measured yet: the delay and the ceiling on a production database, which the
 pilot must accept.
 
+**A real provider** (2026-12-31, `task test:live:llm-gateway`).
+`deepseek-v4.1-flash-1214` at Scaleway, with a window of 256,000 tokens, an output
+of 32,000, the efforts low, high and max, no image, and an allowance of 2,000
+tokens and 32 for each item. It passed its certification: 534 calls, 0.077 € at
+the published prices, in about seven minutes with the run. A claw run then went
+through the gateway: 13 calls, 0.034 €, none estimated, none above its hold, and
+the team charged with their sum. It passed again with images.
+
+**The whole path, before the same provider** (the same day): the gateway's image,
+without rights, and the iterion server, on a MongoDB with the two users of decision
+9. From the command line and a session: the budget, the rate, the provider, the
+model, its certification (536 calls, 0.067 €, with an allowance of 500 tokens and 16
+for each item), a team's key and an iterion run. Then:
+
+- a gateway asked to leave carried its stream to the end, while another took the
+  new calls;
+- 12 calls at once, for a budget that could hold two: two left, ten were refused;
+- a gateway killed in a call: the other one counted its whole hold once it was due;
+- the database stopped: 503, and no call left;
+- no log and no dump of the databases held the provider's key nor the team's;
+- a backup restored: a key revoked since worked again, until it was revoked again
+  before the gateway started. The backup guide says what else to do.
+
+The provider's bill has not been compared: the pilot does it.
+
 ## Consequences
 
 - One more service to run, monitor and restore, exposed on the Internet.
@@ -562,9 +587,11 @@ pilot must accept.
   default. A hold delayed beyond that, landing after its attempt was settled, is
   settled again by the next sweep and counts the attempt twice. The count is then
   too high, never too low, and this is accepted.
-- Restoring an old backup would reopen spent budget. The restore procedure
-  pauses the gateway, restores, enters the usage read at the provider, then
-  resumes; it is rehearsed before the pilot.
+- Restoring an old backup would reopen spent budget, and bring back what was revoked
+  or found out since. The restore procedure stops the gateways, restores, does again
+  what iterion's journal lists, certifies the models again, lowers the limits by the
+  usage read at the provider, then starts the gateways; it is rehearsed before the
+  pilot.
 - A public model name is an alias iterion prices only because the gateway
   declares it. #3881 covers the same gap for third-party gateways.
 

@@ -26,6 +26,10 @@ spec:
         values:
           - dev-mongodb
           - dev-seaweedfs
+          {{- if (.Values.llmGateway).enabled }}
+          # It has its own policy, or none.
+          - llm-gateway
+          {{- end }}
   policyTypes:
     - Ingress
     - Egress

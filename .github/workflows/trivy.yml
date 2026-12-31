@@ -34,7 +34,7 @@ on:
   workflow_dispatch:
     inputs:
       image_ref:
-        description: "Optional image ref to scan (default: all 3 :edge tags)"
+        description: "Optional image ref to scan (default: all 4 :edge tags)"
         required: false
 
 permissions:
@@ -184,6 +184,7 @@ jobs:
       matrix:
         image:
           - iterion
+          - iterion-llm-gateway
           - iterion-sandbox-slim
           - iterion-sandbox-full
     steps:

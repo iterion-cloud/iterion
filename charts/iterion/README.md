@@ -16,6 +16,9 @@ image, two deployments (`server` + `runner`).
   with JetStream, an S3-compatible bucket — the dev values bring up all
   three in-cluster (the nats sub-chart and the chart's own single-replica
   dev stores), external services recommended (prod)
+- Optional: iterion's own gateway to paid LLM providers, with keys, quotas and
+  budgets (`llmGateway.enabled`,
+  [guide](../../docs/cloud-deployment.md#the-llm-gateway))
 - Optional: [KEDA](https://keda.sh) for queue-depth runner autoscaling,
   prometheus-operator for the PodMonitor / PrometheusRule, cert-manager
   or equivalent for ingress TLS

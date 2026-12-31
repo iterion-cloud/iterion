@@ -1,0 +1,83 @@
+{{- if (.Values.llmGateway).enabled -}}
+{{- $g := .Values.llmGateway -}}
+{{- $name := include "iterion.llmGateway.name" . -}}
+{{- if include "iterion.pdbWanted" (dict "enabled" $g.pdb.enabled "replicas" $g.replicas) -}}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "iterion.labels" . | nindent 4 }}
+    app.kubernetes.io/component: llm-gateway
+spec:
+  {{- include "iterion.pdbBudget" $g.pdb | nindent 2 }}
+  selector:
+    matchLabels:
+      {{- include "iterion.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: llm-gateway
+{{- end }}
+{{- if eq $g.autoscaling.kind "keda" }}
+---
+# What fills a replica is the calls it carries: they wait more than they
+# compute, so neither its processor nor its memory says how full it is.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "iterion.labels" . | nindent 4 }}
+    app.kubernetes.io/component: llm-gateway
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ $name }}
+  pollingInterval: 15
+  minReplicaCount: {{ $g.replicas }}
+  maxReplicaCount: {{ $g.autoscaling.maxReplicas }}
+  advanced:
+    horizontalPodAutoscalerConfig:
+      # KEDA 2.20 and 2.21 refuse more than 63 characters, which the name they give
+      # by default may pass.
+      name: {{ include "iterion.devStoreName" (dict "root" . "suffix" "llm-gateway-calls") }}
+  triggers:
+    - type: prometheus
+      metricType: AverageValue
+      metadata:
+        serverAddress: {{ $g.autoscaling.prometheusAddress | quote }}
+        query: {{ printf "sum(iterion_llm_gateway_calls_running{namespace=%q,pod=~%q})" .Release.Namespace (printf "%s-.*" $name) | quote }}
+        threshold: {{ int $g.autoscaling.callsPerReplica | quote }}
+        # Series nobody scrapes are an error, which keeps the replicas there are,
+        # and not zero calls, which would remove them.
+        ignoreNullValues: "false"
+{{- else if eq $g.autoscaling.kind "hpa" }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "iterion.labels" . | nindent 4 }}
+    app.kubernetes.io/component: llm-gateway
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ $name }}
+  minReplicas: {{ $g.replicas }}
+  maxReplicas: {{ $g.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: {{ $g.autoscaling.targetMemoryUtilizationPercentage }}
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ $g.autoscaling.targetCPUUtilizationPercentage }}
+{{- end }}
+{{- end }}

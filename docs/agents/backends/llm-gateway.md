@@ -135,6 +135,7 @@ second, the database's clock goes stale and the ledger stops admitting calls.
 | Real claw runs behind it | `go test -run "^TestGateway" ./e2e/` |
 | A real provider: its target certified, then a claw run | `task test:live:llm-gateway`; it costs a few cents, and its key stays in a file |
 | The ledger's calls per second with 1, 4 and 8 replicas | `go test -run '^$' -bench MongoReplicas -benchtime 2000x ./pkg/llmgateway/ledger`, with the same variable |
+| The chart's option, a rollout during a call and its network policy | `task chart:kind:llm-gateway`; needs docker, no CI job runs it |
 | Secondary lost, primary killed, primary restarted while trusted alone, primary isolated | `task test:mongo:psa:llm-gateway`; needs docker, no CI job runs it |
 
 Each guard has a control that breaks without it: `readThenWrite`, `noFence`,

@@ -3,7 +3,9 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -45,6 +47,16 @@ func fakeTarget(provider *fakeprovider.Server) gatewayTarget {
 	return g
 }
 
+// providerTransport reaches a provider as the gateway does, or through the proxy of
+// the environment where a sandbox leaves no other way out.
+func providerTransport(strict bool) *http.Transport {
+	tr := httpdial.SafeTransport(strict)
+	if os.Getenv("LIVE_LLM_GATEWAY_THROUGH_PROXY") == "1" {
+		tr.Proxy, tr.DialContext = http.ProxyFromEnvironment, nil
+	}
+	return tr
+}
+
 func startLLMGateway(t *testing.T, target gatewayTarget) *llmGateway {
 	t.Helper()
 	must := func(err error) {
@@ -72,7 +84,7 @@ func startLLMGateway(t *testing.T, target gatewayTarget) *llmGateway {
 		must(g.store.Configure(t.Context(), h, 0, ledger.Settings{}))
 	}
 
-	service, err := proxy.New(proxy.Options{Catalog: cat, Ledger: g.ledger, Sealer: sealer, Transport: httpdial.SafeTransport(false)})
+	service, err := proxy.New(proxy.Options{Catalog: cat, Ledger: g.ledger, Sealer: sealer, Transport: providerTransport(false)})
 	must(err)
 	server := httptest.NewServer(service.Handler())
 	t.Cleanup(server.Close)

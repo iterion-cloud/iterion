@@ -1,0 +1,16 @@
+# The LLM gateway turned on, over values-prod.yaml.
+llmGateway:
+  enabled: true
+  publicURL: https://llm.example.org
+  timezone: Europe/Paris
+  existingSecret: iterion-llm-gateway
+  admin:
+    existingSecret: iterion-llm-gateway-admin
+  ingress:
+    enabled: true
+    tlsSecretName: llm-tls
+  networkPolicy:
+    database:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: databases

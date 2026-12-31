@@ -9,6 +9,7 @@ This runbook covers the durable state iterion owns in cloud-mode:
 | Interactions | Mongo (`interactions`) | Pause/resume answers | Affected runs stuck at `paused_waiting_human` |
 | Identity + auth | Mongo (`users`/`teams`/`memberships`/`sessions`/`session_revocations`/`oidc_links`); password hashes sealed with `ITERION_SECRETS_KEY` once the sealing migration is applied | Login + RBAC | All users logged out, RBAC lost; every password lost if the secrets key is also lost |
 | Secrets (BYOK, OAuth, run secrets) | Mongo, encrypted with `ITERION_SECRETS_KEY` | Per-tenant credentials | Secrets unrecoverable if the secrets key is also lost |
+| LLM gateway ([ADR-196](adr/196-the-llm-gateway-reserves-the-most-a-call-can-cost-before-it-leaves.md)) | Mongo, a database of its own (`iterion_llm_gateway`); its providers' keys sealed with `ITERION_LLM_GATEWAY_SECRETS_KEY` | Budgets, what was spent, keys (as digests), providers, models | No call leaves; every key issued again; the providers' keys typed again if their sealing key is lost |
 | Artifact bodies | S3 / blob | Versioned `artifacts/<run-id>/<node>/<v>.json` | Artifacts lost; checkpoints reference dead keys |
 
 A Mongo dump holds no plaintext session credential: `sessions` stores only
@@ -581,6 +582,28 @@ finding, not a formality.
      the others. In a drill, replay at least one line and check the
      account reads `erased`; an erasure the register names and no line
      carries is an anomaly for the [drill log](#drill-log).
+   - **The LLM gateway**, when there is one: its Deployment stays at zero until
+     this is done. Its rows are the `llm_gateway.*` ones, and three things are in
+     no row:
+     - the providers' keys: type the current ones again
+       (`iterion remote gateway provider <id> --key-from-file <path>`);
+     - a model that used more than its bound since the dump, which the gateway had
+       put out of service by itself. Turn every model off. Of those that were on
+       live, and of no other, certify each one again and turn it on once it
+       passed. The studio offers this for a model that never passed only: use
+       `iterion remote gateway model certify <name> --max-cost <euros> --wait`,
+       which refuses an amount too low and says what it needs. In a drill, which
+       reaches no provider, leave them off;
+     - what was spent: lower each limit by what the provider billed since the
+       dump, less what the restored budgets count. A call that was under way at the
+       dump counts the whole of its hold once a gateway runs, so a budget may
+       refuse early, never late.
+
+     With the live side lost too, revoke every key of the gateway and issue
+     others, and leave a model off until somebody who knows says that it was on.
+     Then start the gateway: with KEDA, remove the annotation that paused it;
+     otherwise scale the Deployment up by hand, since an HPA leaves one alone that
+     is at zero.
    - **When the live side is lost too** — cluster and Mongo gone, the case
      the off-cluster copy exists for — the audit rows written after the
      backup are lost with it, and nothing names what to replay. The

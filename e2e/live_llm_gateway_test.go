@@ -15,7 +15,6 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/proxy"
-	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 	"github.com/iterion-cloud/iterion/pkg/secure/seal/sealtest"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -34,7 +33,10 @@ import (
 //	LIVE_LLM_GATEWAY_LIMITS    window, largest output: "256000,32000"
 //	LIVE_LLM_GATEWAY_PRICES    euros per million tokens, in, cached, out: "0.6,0.6,1.8"
 //	LIVE_LLM_GATEWAY_EFFORTS   optional: "low,medium,high"
+//	LIVE_LLM_GATEWAY_IMAGES    optional: "1" if it takes images, counted in its window
 //	LIVE_LLM_GATEWAY_FIELD     optional: max_tokens (default) or max_completion_tokens
+//	LIVE_LLM_GATEWAY_THROUGH_PROXY  optional: "1" leaves through the proxy of the
+//	                           environment, not by the gateway's own dialer
 //
 // Expected: a few minutes and a few cents. The certification sends one
 // request past the window, which the provider must refuse: if it takes it, that
@@ -85,6 +87,9 @@ func TestLive_LLMGateway_CertifiesAndServesAClawRun(t *testing.T) {
 	if field := os.Getenv("LIVE_LLM_GATEWAY_FIELD"); field != "" {
 		target.Output = catalog.OutputField(field)
 	}
+	if os.Getenv("LIVE_LLM_GATEWAY_IMAGES") == "1" {
+		target.Images = catalog.ImagesInWindow
+	}
 	if efforts := os.Getenv("LIVE_LLM_GATEWAY_EFFORTS"); efforts != "" {
 		target.Efforts = strings.Split(efforts, ",")
 	}
@@ -97,11 +102,11 @@ func TestLive_LLMGateway_CertifiesAndServesAClawRun(t *testing.T) {
 	if err := p.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Minute)
 	defer cancel()
 	var calls int
 	var cost ledger.Micros
-	target.Target, err = proxy.Certify(ctx, httpdial.SafeTransport(true), sealer, p, target.Target, func(n int, spent ledger.Micros) error {
+	target.Target, err = proxy.Certify(ctx, providerTransport(true), sealer, p, target.Target, func(n int, spent ledger.Micros) error {
 		calls, cost = n, spent
 		return nil
 	})

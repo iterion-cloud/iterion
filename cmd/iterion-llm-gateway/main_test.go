@@ -101,23 +101,30 @@ func deploy(t testing.TB, providerURL, providerKey string) deployment {
 	if uri == "" {
 		t.Skip("ITERION_TEST_MONGO_URI not set")
 	}
+	var nonce [4]byte
+	_, _ = rand.Read(nonce[:])
+	return stock(t, map[string]string{
+		"ITERION_LLM_GATEWAY_MONGO_URI": uri, "ITERION_LLM_GATEWAY_MONGO_DB": "iterion_llmgateway_" + hex.EncodeToString(nonce[:]),
+		"ITERION_LLM_GATEWAY_SECRETS_KEY": randomKey(), "ITERION_LLM_GATEWAY_TIMEZONE": "Europe/Paris",
+		"ITERION_LLM_GATEWAY_LISTEN": "127.0.0.1:0", "ITERION_LLM_GATEWAY_INTERNAL_LISTEN": "127.0.0.1:0",
+		"ITERION_LLM_GATEWAY_ALLOW_PRIVATE_PROVIDERS": "true",
+	}, providerURL, providerKey)
+}
+
+// stock puts a provider, a model and a key in the database a gateway with this
+// environment reads, and drops it at the end.
+func stock(t testing.TB, environment map[string]string, providerURL, providerKey string) deployment {
+	t.Helper()
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	var nonce [4]byte
-	_, _ = rand.Read(nonce[:])
-	d := deployment{secret: catalog.NewSecret(), env: map[string]string{
-		"ITERION_LLM_GATEWAY_MONGO_URI": uri, "ITERION_LLM_GATEWAY_MONGO_DB": "iterion_llmgateway_" + hex.EncodeToString(nonce[:]),
-		"ITERION_LLM_GATEWAY_SECRETS_KEY": randomKey(), "ITERION_LLM_GATEWAY_TIMEZONE": "Europe/Paris",
-		"ITERION_LLM_GATEWAY_LISTEN": "127.0.0.1:0", "ITERION_LLM_GATEWAY_INTERNAL_LISTEN": "127.0.0.1:0",
-		"ITERION_LLM_GATEWAY_ALLOW_PRIVATE_PROVIDERS": "true",
-	}}
+	d := deployment{secret: catalog.NewSecret(), env: environment}
 	c, err := readConfig(env(d.env))
 	must(err)
-	client, err := mongo.Connect(options.Client().ApplyURI(uri))
+	client, err := mongo.Connect(options.Client().ApplyURI(c.mongoURI))
 	must(err)
 	db := client.Database(c.db)
 	t.Cleanup(func() {
@@ -128,7 +135,7 @@ func deploy(t testing.TB, providerURL, providerKey string) deployment {
 	})
 	d.store, err = ledger.NewMongo(t.Context(), db, ledger.MongoOptions{AckWithin: 30 * time.Second})
 	must(err)
-	cat, err := catalog.NewMongo(t.Context(), db, catalog.MongoOptions{})
+	cat, err := catalog.NewMongo(t.Context(), db, catalog.MongoOptions{AllowPrivateHTTP: c.allowPrivate})
 	must(err)
 	must(cat.Prepare(t.Context()))
 	p := catalog.Provider{ID: "scw", Name: "Provider", BaseURL: providerURL, Enabled: true}

@@ -109,7 +109,7 @@ the only identity verifiers accept from the first release under this flow.
 
 Every caller builds through `_build-image.yml`, so every multiarch path goes
 through the signer without a caller wiring it: the server (`image.yml` on a
-tag), the runner and the finalizes (`release-images.yml`), the sandbox bases
+tag), the runner, the LLM gateway and the finalizes (`release-images.yml`), the sandbox bases
 (`sandbox-images.yml`). `_finalize.yml` calls `_build-image.yml` from a
 five-leg matrix, and a matrix job's outputs do not aggregate per leg: a
 caller-side signer could not get each variant's digest. Inside the call, the
@@ -169,7 +169,7 @@ In `internal/ciguard/image_signer_test.go` unless named.
   (the server on a tag, the release runner and finalizes, the sandbox
   bases); no workflow but `_build-image.yml` and `_sign-image.yml`'s
   promotion writes to a release package (`iterion`,
-  `iterion-runner-devbox`, `iterion-sandbox-*`), classified or not. That
+  `iterion-runner-devbox`, `iterion-llm-gateway`, `iterion-sandbox-*`), classified or not. That
   check reads package names in the workflow's text, a heuristic: a name
   the shell assembles (`${GITHUB_REPOSITORY#*/}`) escapes it, and the build
   jobs hold `packages: write` anyway. The guarantee is the verifiers' pins:

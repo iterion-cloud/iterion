@@ -472,6 +472,111 @@ ingress:
           pathType: Prefix
   tls: []
 
+# --- LLM gateway (ADR-196) -------------------------------------------
+# iterion's own gateway to paid LLM providers: keys, quotas and budgets that
+# refuse a call before it leaves. Off by default. Before you turn it on, create
+# its two database users (scripts/llm-gateway-roles.js) and its two Secrets
+# (docs/cloud-deployment.md, "The LLM gateway").
+llmGateway:
+  enabled: false
+  image:
+    repository: ghcr.io/iterion-cloud/iterion-llm-gateway
+    tag: ""              # defaults to .Chart.AppVersion when empty
+    # sha256:<64 hex>. Pinned, a release of iterion does not restart the gateway:
+    # you move this digest when you want its new version.
+    digest: ""
+  # The https address its clients use, without a path. The studio shows it with
+  # the keys, and the ingress below serves its host.
+  publicURL: ""
+  # Where a budget's day starts, for example Europe/Paris. It cannot change once
+  # the gateway has counted calls.
+  timezone: ""
+  database: iterion_llm_gateway
+  # Holds ITERION_LLM_GATEWAY_MONGO_URI and the key that seals the providers'
+  # keys: ITERION_LLM_GATEWAY_SECRETS_KEY, or _KEYS and _KEY_ID to rotate it. The
+  # server reads the sealing keys here too. Restart both after a change.
+  existingSecret: ""
+  admin:
+    # Holds ITERION_LLM_GATEWAY_ADMIN_MONGO_URI: the server's own user, which may
+    # issue keys and set budgets. The gateway's may not.
+    existingSecret: ""
+  # The fewest replicas, whatever scales them. At least 2.
+  replicas: 2
+  # The calls one replica carries. Past it, it answers 503 with Retry-After.
+  maxCalls: 1000
+  # The longest call. A pod that leaves waits that long for its own, and the
+  # ingress a little longer.
+  callTimeoutSeconds: 1800
+  # Refuse every call while no majority of the database answers, instead of
+  # counting on the primary alone.
+  strict: false
+  # Lets a provider be at a private address, a model served in this cluster for
+  # example. Add its peers to networkPolicy.extraEgress.
+  allowPrivateProviders: false
+  autoscaling:
+    # none, keda (on the calls each replica carries; needs KEDA, and Prometheus to
+    # scrape the pods: metrics.podMonitor.enabled, or your own way) or hpa (on
+    # memory and processor, which say less: calls wait more than they compute).
+    kind: none
+    maxReplicas: 10
+    # keda: one more replica for each callsPerReplica calls running.
+    callsPerReplica: 300
+    prometheusAddress: ""  # http://prometheus.monitoring.svc.cluster.local:9090
+    # hpa
+    targetMemoryUtilizationPercentage: 75
+    targetCPUUtilizationPercentage: 70
+  # A replica keeps up to 512 MiB of requests and answers in memory, and as much
+  # again before the garbage collector runs.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      memory: 1536Mi
+  pdb:                   # as server.pdb
+    enabled: auto
+    minAvailable: ""
+    maxUnavailable: 1
+  scheduling:            # as server.scheduling
+    antiAffinity: soft
+    topologyKey: kubernetes.io/hostname
+    spread:
+      enabled: true
+      maxSkew: 1
+      whenUnsatisfiable: ScheduleAnyway
+  affinity: {}
+  nodeSelector: {}
+  tolerations: []
+  podAnnotations: {}
+  priorityClassName: ""
+  ingress:
+    enabled: false
+    className: nginx
+    # Added to the ones the chart writes for ingress-nginx and haproxy-ingress:
+    # timeouts past the longest call, no buffering, bodies of 32 MiB. With another
+    # controller, set the same here. How many calls one client may open is yours to
+    # bound here too.
+    annotations: {}
+    tlsSecretName: ""    # empty → the controller's default certificate
+  networkPolicy:
+    # On by default: the gateway holds the keys of paid providers. It calls its
+    # database, its providers on public addresses, and DNS.
+    enabled: true
+    # NetworkPolicyPeer objects of the MongoDB replica set. Required, unless the
+    # dev store is the database.
+    database: []
+    databasePort: 27017
+    # The ports its providers answer on, at public addresses. Empty → none is
+    # public: extraEgress says where they are.
+    providerPorts: [443]
+    # The namespaces whose pods may call it: the ingress controller's, the one
+    # ingress.className names.
+    controllerNamespaces: ["ingress-nginx"]
+    # Who may read its metrics, with metrics.enabled. Empty → any pod.
+    metricsFrom: []
+    extraIngress: []     # NetworkPolicyPeer objects
+    extraEgress: []      # NetworkPolicyEgressRule objects
+
 # --- Mode + cloud dependencies --------------------------------------
 mode: cloud   # "local" or "cloud"; "local" pins replicas=1 + PVC
 
