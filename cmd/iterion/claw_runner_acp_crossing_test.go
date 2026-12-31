@@ -70,6 +70,8 @@ func TestClawRunnerACPHelperProcess(t *testing.T) {
 	case "legacy-inbox":
 		serve = runClawRunner
 	case "complete", "exhausted", "inbox", "cancel-call", "cancel-ack", "cancel-tool", "cancel-recorded", "refused-call":
+	case "older":
+		stdin = &withoutHostMemory{Reader: os.Stdin}
 	case "ambiguous":
 		stdin = io.TeeReader(os.Stdin, &acpDetailProbe{})
 	case "lost":

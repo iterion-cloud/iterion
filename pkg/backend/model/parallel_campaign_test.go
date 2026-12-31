@@ -49,7 +49,7 @@ import (
 // does not free, which is the fact #2808 needs. Derived at b06f9b290 and
 // checked against the code on every run:
 //
-//	68 files	Setenv
+//	69 files	Setenv
 //	 3 files	SetCredentialsLookup, Setenv
 //	 2 files	SetDefault (modelspecs, through seedSpecs)
 //	 1 file 	SetCredentialsLookup, SetOAuthDirLookup, Setenv
@@ -168,6 +168,7 @@ var serialFamily = map[string]string{
 	"generation_cancel_verdict_test.go":        "Setenv", // also runtime.GOMAXPROCS(1), process-wide: the file stays serial when Setenv is freed
 	"generation_test.go":                       "Setenv",
 	"glm_routes_to_zai_test.go":                "SetCredentialsLookup, Setenv",
+	"host_memory_test.go":                      "Setenv",
 	"human_route_test.go":                      "Setenv",
 	"inbox_startup_window_test.go":             "Setenv",
 	"memory_global_gate_test.go":               "via memTest() in memory_tools_test.go",

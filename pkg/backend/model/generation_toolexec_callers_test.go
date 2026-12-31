@@ -68,6 +68,10 @@ var toolExecuteSites = map[string]string{
 		"behaviour when the node is interaction: async (ADR-081). A no-op for every other node",
 	"subagent.go:buildSubagentTools": "CARRIES. Copies td.Execute while building a child's tool set from the process registry. What bounds the child is the allowed set it is " +
 		"filtered by, not anything added here",
+	"host_memory.go:hostMemoryOf": "CARRIES. Gives the launcher the memory tools of a sandboxed node, their answers back to placeholders (the runner has no guard). " +
+		"multiplexerHandler and executeApprovedForwardedCall run them, behind their own gates",
+	"host_memory.go:installRelayedMemory": "CARRIES (substitutes). In the sandboxed runner, the memory tools forward to the launcher instead of opening a store. " +
+		"The runner's loop dispatches them like any tool",
 
 	// NOT a tool's Execute at all.
 	"model_boundary.go:executeDelegate": "NOT A TOOL: this is delegate.Backend.Execute, a whole model turn crossing to a backend. Listed because the walk matches the method " +

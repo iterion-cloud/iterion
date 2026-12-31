@@ -167,15 +167,18 @@ type IOTask struct {
 	// conversation: a resumed SANDBOXED node rebuilds its loop in the
 	// container, where the bound the paused generation held is otherwise
 	// lost.
-	ResumeCommandNarrowing *CommandNarrowingState      `json:"resume_command_narrowing,omitempty"`
-	Memory                 *MemorySpec                 `json:"memory,omitempty"`
-	AutoMemoryDir          string                      `json:"auto_memory_dir,omitempty"`
-	AutoMemoryPrompt       string                      `json:"auto_memory_prompt,omitempty"`
-	AmbientContext         string                      `json:"ambient_context,omitempty"`
-	AmbientContextSource   string                      `json:"ambient_context_source,omitempty"`
-	Codemode               bool                        `json:"codemode,omitempty"`
-	CodemodeBounds         *scripthost.Limits          `json:"codemode_bounds,omitempty"`
-	SubagentReserve        *scripthost.SubagentReserve `json:"codemode_subagents,omitempty"`
+	ResumeCommandNarrowing *CommandNarrowingState `json:"resume_command_narrowing,omitempty"`
+	Memory                 *MemorySpec            `json:"memory,omitempty"`
+	// HostMemory is the node's memory when the launcher serves it: the runner
+	// forwards each call instead of opening a store of its own.
+	HostMemory           *MemorySpec                 `json:"host_memory,omitempty"`
+	AutoMemoryDir        string                      `json:"auto_memory_dir,omitempty"`
+	AutoMemoryPrompt     string                      `json:"auto_memory_prompt,omitempty"`
+	AmbientContext       string                      `json:"ambient_context,omitempty"`
+	AmbientContextSource string                      `json:"ambient_context_source,omitempty"`
+	Codemode             bool                        `json:"codemode,omitempty"`
+	CodemodeBounds       *scripthost.Limits          `json:"codemode_bounds,omitempty"`
+	SubagentReserve      *scripthost.SubagentReserve `json:"codemode_subagents,omitempty"`
 	// CodemodeState requires the matching pre-task capability marker. No
 	// bank identity or storage quota crosses this transport.
 	CodemodeState bool                  `json:"codemode_state,omitempty"`

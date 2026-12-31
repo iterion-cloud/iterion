@@ -143,8 +143,9 @@ func isMCPFamilyName(name string) bool {
 
 // sandboxPlacements is the exhaustive classification of claw's built-in
 // namespace — every name RegisterClawAll can register, with every optional
-// family switched on. A tool added to a registrar without an entry here is
-// refused, and TestSandboxPlacementCoversEveryRegisteredClawTool turns red.
+// family switched on, and the memory tools the claw backend adds itself. A tool
+// added to a registrar without an entry here is refused, and
+// TestSandboxPlacementCoversEveryRegisteredClawTool turns red.
 var sandboxPlacements = map[string]placementRule{
 	// -----------------------------------------------------------------
 	// Sandbox — starts a process, reaches a filesystem, or opens a URL the
@@ -184,6 +185,10 @@ var sandboxPlacements = map[string]placementRule{
 	"read_mcp_resource": {PlacementLauncher,
 		"it reads through the launcher's MCP provider, which connects the named server there (for a stdio server, starts it)"},
 	"mcp_auth": {PlacementLauncher, "it reads the auth status of the launcher's MCP servers"},
+
+	"memory_read":  {PlacementLauncher, "only the launcher reaches the store of the node's memory"},
+	"memory_list":  {PlacementLauncher, "only the launcher reaches the store of the node's memory"},
+	"memory_write": {PlacementLauncher, "only the launcher reaches the store of the node's memory"},
 
 	"task_create":     {PlacementLauncher, "it mutates the launcher's in-memory task registry"},
 	"task_get":        {PlacementLauncher, "it reads the launcher's in-memory task registry"},

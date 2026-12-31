@@ -2479,7 +2479,8 @@ carries). The crossing's words stay as the detail of the error.
 >   tool, `list_mcp_resources`, `read_mcp_resource`, `mcp_auth`, the
 >   `task_*` / `team_*` / `cron_*` registries and `run_task_packet`
 >   (which is one of them despite the name), `todo_write`, `config`,
->   `tool_search`, the plan-mode pair, the privacy pair, `web_search`.
+>   `tool_search`, the plan-mode pair, the privacy pair, `web_search`,
+>   and the `memory_*` tools a `memory:` block adds.
 >   Three caveats: the MCP tools and the resource pair reach servers
 >   through the launcher's MCP manager, which connects a server where it
 >   runs — for a stdio server, it starts the process on the launcher; the
