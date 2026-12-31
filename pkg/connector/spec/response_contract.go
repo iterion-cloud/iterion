@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // ResponseSchema is the closed response-contract vocabulary of package v2.
@@ -260,10 +262,10 @@ func decodeResponseJSON(body []byte) (any, error) {
 
 func responseViolation(path, reason string) error {
 	// Paths contain only authored property names and array indexes, never
-	// response values or unknown keys. Bound and quote them for diagnostics.
-	if len(path) > 256 {
-		path = path[:256] + "…"
-	}
+	// response values or unknown keys. Bound and quote them for diagnostics,
+	// the bound cut on a rune boundary (#4466): a property name with a
+	// multi-byte character at the cut used to show half of it, escaped by %q.
+	path = textclip.Clip(path, 256, "…")
 	return fmt.Errorf("response contract at %q: %s", path, reason)
 }
 

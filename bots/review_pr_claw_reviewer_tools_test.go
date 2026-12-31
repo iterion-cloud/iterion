@@ -4,7 +4,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // On claw an empty `tools:` list is NO tools at all — not "no restriction"
@@ -12,12 +13,12 @@ import (
 // list, so every deployment that dials them onto claw (every sovereign pool)
 // dispatched them with tool_count 0: the model could not run one git command
 // and filled the output schema with a stub whose summary said "placeholder"
-// while the publish step greened the gate (SocialGouv/iterion#2705, probed
+// while the publish step greened the gate (iterion-cloud/iterion#2705, probed
 // live on the vao pool). The gpt slots always carried the list; this floor
 // holds all four reviewer slots to it, so a future edit cannot silently
 // empty a claw-bound reviewer again.
 func TestReviewPRReviewerSlotsDeclareAClawSurface(t *testing.T) {
-	pr := parseBotUnit("review-pr/main.bot")
+	pr := catalogtest.ParseBotUnit("review-pr/main.bot")
 	if pr.File == nil {
 		t.Fatal("parse produced no File")
 	}

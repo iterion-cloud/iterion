@@ -5,14 +5,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
-	"github.com/SocialGouv/iterion/pkg/internal/shellquote"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/internal/shellquote"
 )
 
 // A command the sandbox runs is reported by an exec client — `kubectl exec`,
@@ -217,9 +221,51 @@ func (o SweepOutcome) Stopped() bool { return o.Ran && len(o.Report.Survivors) =
 // again, backing off: the exec path a stream was lost on is often down a
 // little longer than the stream. Any other unfinished attempt is final: its
 // program may have signalled processes before it was cut — a child already
-// orphaned by the TERM to its parent — that no later scan can find again. The
-// whole sweep, attempts and pauses, ends within budget.
+// orphaned by the TERM to its parent — that no later scan can find again.
+//
+// budget bounds the retries: no attempt starts past it, and an attempt whose
+// program has not proven it runs is cut sweepLineGrace past it, so an exec
+// that hangs before reaching the container ends the sweep then. A program
+// that has proven it runs — its running line arrived, so its exec reached the
+// container — is never cut by budget: cutting it is the one way left to lose
+// what it already signalled, and its phases are bounded by their own
+// deadlines. Its exec is still bounded by the per-attempt timeout
+// ([SweepAttemptBound] by default). The proof is the line's
+// arrival, not the program's start: a program whose line takes longer than
+// sweepLineGrace past the budget to reach the client is cut all the same.
 func (c *Completion) Sweep(run Run, budget time.Duration) SweepOutcome {
+	return c.sweep(run, budget, resolveSweepAttemptTimeout(&sweepAttemptWarnOnce, os.Stderr))
+}
+
+// SweepAttemptBound is the default timeout for one sweep attempt. The TERM
+// and KILL phases of its program are bounded, but each runs one scan of the
+// container's /proc past its bound, which a crowded container makes long.
+const SweepAttemptBound = 60 * time.Second
+
+// SweepAttemptTimeoutEnv overrides [SweepAttemptBound] on the host. Read
+// once per sweep so every retry gets the same timeout from its own start.
+const SweepAttemptTimeoutEnv = "ITERION_SANDBOX_SWEEP_ATTEMPT_TIMEOUT"
+
+var sweepAttemptWarnOnce sync.Once
+
+func resolveSweepAttemptTimeout(once *sync.Once, stderr io.Writer) time.Duration {
+	return resolveTimeoutOverride(envtrust.Inherited(SweepAttemptTimeoutEnv), SweepAttemptBound, once, func(string) {
+		fmt.Fprintf(stderr, "iterion: %s requires a positive Go duration, using the default %s\n", SweepAttemptTimeoutEnv, SweepAttemptBound)
+	})
+}
+
+// sweepRunningLine is the line a sweep's program prints first: its arrival
+// proves the exec reached the container and the program runs.
+const sweepRunningLine = "iterion-sweep-running"
+
+// sweepLineGrace is how long past its budget a sweep waits for its running
+// line before cutting the attempt: a program that started just before the
+// budget ran out may already be signalling while its line crosses the
+// stream to the client.
+const sweepLineGrace = 2 * time.Second
+
+// sweep is Sweep with the bound of one attempt.
+func (c *Completion) sweep(run Run, budget, attemptBound time.Duration) SweepOutcome {
 	since := c.sinceFile()
 	sweep, err := proc.NodeSessionSweepScript(c.mark, since)
 	if err != nil {
@@ -227,11 +273,11 @@ func (c *Completion) Sweep(run Run, budget time.Duration) SweepOutcome {
 	}
 	// A subshell: the program's own exit must not skip the rm, and its
 	// status — a program killed on its way — is the exec's.
-	script := "(\n" + sweep + ")\nrc=$?\nrm -f " + shellquote.Quote(since) + "\nexit $rc"
+	script := "echo " + sweepRunningLine + "\n(\n" + sweep + ")\nrc=$?\nrm -f " + shellquote.Quote(since) + "\nexit $rc"
 	deadline := time.Now().Add(budget)
 	wait := time.Second
 	for attempt := 1; ; attempt++ {
-		o, reached := c.sweepOnce(run, script, deadline)
+		o, reached := c.sweepOnce(run, script, deadline, attemptBound)
 		if o.Ran || reached || time.Until(deadline) <= wait {
 			if !o.Ran && attempt > 1 {
 				o.Err = fmt.Errorf("%d attempts: %w", attempt, o.Err)
@@ -248,25 +294,41 @@ func (c *Completion) Sweep(run Run, budget time.Duration) SweepOutcome {
 // [proc.WaitDelayEnv]. A driver that set its own bound keeps it.
 const sweepDrainBound = 2 * time.Second
 
-// sweepOnce runs one attempt of the sweep, bounded by deadline and by the
-// sweep's own bound, and reports whether its exec reached the container.
-func (c *Completion) sweepOnce(run Run, script string, deadline time.Time) (SweepOutcome, bool) {
-	// The sweep's TERM and KILL phases are bounded, each running one scan
-	// of the container's /proc past its bound, which a crowded container
-	// makes long.
-	ctx, cancel := context.WithDeadline(context.Background(), minTime(deadline, time.Now().Add(60*time.Second)))
+// sweepOnce runs one attempt of the sweep, bounded by attemptBound from its
+// start and, unless sweepRunningLine arrived by sweepLineGrace past deadline,
+// by that instant, and reports whether its exec reached the container.
+func (c *Completion) sweepOnce(run Run, script string, deadline time.Time, attemptBound time.Duration) (SweepOutcome, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), attemptBound)
 	defer cancel()
 	cmd := run.Command(ctx, []string{"sh", "-c", script}, ExecOpts{})
-	// A client killed at the deadline is not waited for past it, whatever
-	// still holds its output: the budget bounds the sweep on every driver.
-	// A driver that bounded its own Cmd keeps its choice — it built that
-	// bound through the same override — and otherwise this site's default
+	// A client killed at its bound is not waited for past it, whatever
+	// still holds its output: the bounds hold on every driver. A driver
+	// that bounded its own Cmd keeps its choice — it built that bound
+	// through the same override — and otherwise this site's default
 	// applies, with proc.WaitDelayEnv over it.
 	drainBound := cmd.WaitDelay
 	if drainBound == 0 {
 		drainBound = proc.SetWaitDelay(cmd, sweepDrainBound)
 	}
-	out, runErr := cmd.Output()
+	// The report is read off stdout as it arrives: the running line, once
+	// it arrives, lifts the budget's cut.
+	if cmd.Stdout != nil {
+		return SweepOutcome{Err: fmt.Errorf("the exec that sweeps session %s cannot run: its driver took its stdout, which holds the sweep's report", c.mark)}, true
+	}
+	stdout := &sweepStdout{}
+	cmd.Stdout = stdout
+	var stderrBuf bytes.Buffer
+	if cmd.Stderr == nil {
+		cmd.Stderr = &stderrBuf
+	}
+	cut := time.AfterFunc(time.Until(deadline)+sweepLineGrace, func() {
+		if !stdout.running() {
+			cancel()
+		}
+	})
+	defer cut.Stop()
+	runErr := cmd.Run()
+	out := stdout.bytes()
 	report, perr := proc.ParseNodeSessionSweep(string(out))
 	reached := true
 	if runErr != nil {
@@ -281,7 +343,7 @@ func (c *Completion) sweepOnce(run Run, script string, deadline time.Time) (Swee
 		var exit *exec.ExitError
 		var stderr []byte
 		if errors.As(runErr, &exit) {
-			stderr = bytes.TrimSpace(exit.Stderr)
+			stderr = bytes.TrimSpace(stderrBuf.Bytes())
 			if len(stderr) > 0 {
 				why += ": " + string(stderr)
 			}
@@ -294,8 +356,16 @@ func (c *Completion) sweepOnce(run Run, script string, deadline time.Time) (Swee
 
 // execNeverReached reports whether an exec's failure says its request never
 // reached the container: the client could not start, could not connect to the
-// API server or the container runtime, or could not open the exec's stream.
+// API server or the container runtime, or could not open the exec's stream,
+// or the container runtime refused the exec before its process started.
 // Anything else may have run part of the command, and counts as reached.
+//
+// containerd's CRI service wraps every failure of an exec as "failed to exec
+// in container: …", the ones after the process started (its IO drain, its
+// timeout, its wait) included, so the wrapping alone proves nothing: only the
+// steps execInternal takes before process.Start are listed, each with the
+// wrapping in front. "failed to start exec" stays out: a start that timed out
+// may have left the process running until containerd's deferred kill.
 func execNeverReached(err error, stderr []byte) bool {
 	var pathErr *fs.PathError
 	if errors.Is(err, exec.ErrNotFound) || errors.As(err, &pathErr) {
@@ -312,6 +382,10 @@ func execNeverReached(err error, stderr []byte) bool {
 		"tls handshake timeout",
 		"cannot connect to the docker daemon",
 		"error during connect",
+		"failed to exec in container: failed to get container spec",
+		"failed to exec in container: failed to load task",
+		"failed to exec in container: failed to create exec",
+		"failed to exec in container: failed to wait for process",
 	} {
 		if strings.Contains(msg, needle) {
 			return true
@@ -320,9 +394,32 @@ func execNeverReached(err error, stderr []byte) bool {
 	return false
 }
 
-func minTime(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
+// sweepStdout holds what a sweep's exec writes on stdout, and whether its
+// program has proven it runs: sweepRunningLine arrived.
+type sweepStdout struct {
+	mu   sync.Mutex
+	buf  bytes.Buffer
+	seen bool
+}
+
+func (w *sweepStdout) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf.Write(p)
+	if !w.seen {
+		w.seen = bytes.Contains(w.buf.Bytes(), []byte(sweepRunningLine+"\n"))
 	}
-	return b
+	return len(p), nil
+}
+
+func (w *sweepStdout) running() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.seen
+}
+
+func (w *sweepStdout) bytes() []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return bytes.Clone(w.buf.Bytes())
 }

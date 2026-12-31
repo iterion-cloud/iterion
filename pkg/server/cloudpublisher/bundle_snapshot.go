@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Snapshots share the existing out-of-band JSON blob transport with compiled
@@ -36,7 +36,7 @@ func (p *Publisher) offloadBundleSnapshot(ctx context.Context, msg *queue.RunMes
 	if err != nil {
 		return err
 	}
-	key, err := blobs.PutIRBlob(ctx, msg.RunID+"-bundle-"+ref.SnapshotDigest, ref.Snapshot)
+	key, err := blobs.PutIRBlob(ctx, msg.RunID+store.IRBlobFamilyInfix+ref.SnapshotDigest, ref.Snapshot)
 	if err != nil {
 		return fmt.Errorf("cloudpublisher: store immutable bundle snapshot: %w", err)
 	}

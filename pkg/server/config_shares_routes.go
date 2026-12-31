@@ -3,16 +3,18 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/botregistry"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/configshare"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/configshare"
 )
 
 const defaultShareTTLDays = 14
@@ -56,15 +58,24 @@ type createConfigShareReq struct {
 	NeverExpires bool `json:"never_expires"`
 }
 
-// shareView is the operator-facing projection — never the token hash.
-func (s *Server) shareView(sh *configshare.Share) map[string]any {
+// shareView is the operator-facing projection — never the token hash. The
+// token's last4 and fingerprint are served only where d makes them visible
+// (a share is the team's, never a person's); below that the keys are absent.
+func (s *Server) shareView(sh *configshare.Share, d credentialDescriptors) map[string]any {
 	v := map[string]any{
 		"id": sh.ID, "bot_id": sh.BotID, "label": sh.Label, "repo_url": sh.RepoURL,
 		"repo_ref": sh.RepoRef, "config_path": sh.ConfigPath, "category": sh.Category,
 		"schema_ref": sh.SchemaRef, "allowed_paths": sh.AllowedPaths, "visible_paths": sh.VisiblePaths,
-		"read_only": sh.ReadOnly, "enabled": sh.Enabled, "token_last4": sh.TokenLast4,
-		"fingerprint": sh.Fingerprint, "created_at": sh.CreatedAt,
+		"read_only": sh.ReadOnly, "enabled": sh.Enabled, "created_at": sh.CreatedAt,
 		"revoked_at": sh.RevokedAt, "last_used_at": sh.LastUsedAt,
+	}
+	last4, fingerprint := sh.TokenLast4, sh.Fingerprint
+	d.apply("", &last4, &fingerprint)
+	if last4 != "" {
+		v["token_last4"] = last4
+	}
+	if fingerprint != "" {
+		v["fingerprint"] = fingerprint
 	}
 	// Omit expires_at for a never-expiring share (zero time) so the UI renders
 	// "never" instead of the Go zero year.
@@ -159,6 +170,19 @@ func (s *Server) handleCreateConfigShare(w http.ResponseWriter, r *http.Request)
 		httpError(w, http.StatusBadRequest, "%s", err.Error())
 		return
 	}
+	// The share's repo_url is immutable once stored and every read presents
+	// the bot's forge_token to it: refuse, before the projected-read probe
+	// below sends anything, a URL whose scheme the server does not allow or
+	// whose origin that credential is not bound to.
+	if _, _, _, err := s.shareForgeCredential(r.Context(), &configshare.Share{TenantID: teamID, BotID: req.BotID, RepoURL: req.RepoURL}); err != nil {
+		if errors.Is(err, errShareRepoURL) || errors.Is(err, errForgeEgressRefused) {
+			httpError(w, http.StatusBadRequest, "repo_url refused: %s", err.Error())
+			return
+		}
+		s.logger.Error("config share create: resolve the forge credential of bot %s in team %s: %v", req.BotID, teamID, err)
+		httpError(w, http.StatusInternalServerError, "resolving the bot's forge credential failed")
+		return
+	}
 	// When the bot DECLARES a config-share surface (manifest config_share:),
 	// it is authoritative: the mint DERIVES the config file + editable/visible
 	// paths from it (expanding {category}), so a share can never be minted
@@ -235,12 +259,22 @@ func (s *Server) handleCreateConfigShare(w http.ResponseWriter, r *http.Request)
 		TokenHash: hash, TokenLast4: last4, Fingerprint: fp,
 		Enabled: true, CreatedBy: id.UserID, CreatedAt: now, ExpiresAt: expiresAt,
 	}
-	if err := s.configShares.Create(r.Context(), sh); err != nil {
+	// The receipt names the request as sent: its lifetime and schema are
+	// part of the grant, not only the paths derived from it.
+	if err, answered := s.teamDoor(w, r, teamID, "create-share", sh.BotID, []string{sh.Label, sh.RepoURL, sh.RepoRef, sh.ConfigPath, sh.Category, rosterInput(sh.AllowedPaths), rosterInput(sh.VisiblePaths), rosterInput(sh.ReadOnly), rosterInput(req)}, func(tx context.Context) error { return s.configShares.Create(tx, sh) }); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "create failed")
 		return
 	}
-	s.auditTenant(r, teamID, "config_share.created", "config_share", sh.ID, map[string]any{"bot_id": sh.BotID, "repo": sh.RepoURL})
-	view := s.shareView(sh)
+	shareMeta := map[string]any{"bot_id": sh.BotID}
+	if repo, origin, err := auditRepo(sh.RepoURL); err != nil {
+		shareMeta["repo_error"] = err.Error()
+	} else {
+		shareMeta["repo"], shareMeta["repo_origin"] = repo, origin
+	}
+	s.auditTenant(r, teamID, "config_share.created", "config_share", sh.ID, shareMeta)
+	view := s.shareView(sh, s.credentialDescriptorsFor(r.Context(), id, teamID))
 	view["token"] = plaintext // shown ONCE
 	view["url"] = s.shareURL(sh.ID, plaintext)
 	w.WriteHeader(http.StatusCreated)
@@ -259,9 +293,10 @@ func (s *Server) handleListConfigShares(w http.ResponseWriter, r *http.Request) 
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
+	d := s.credentialDescriptorsFor(r.Context(), id, teamID)
 	views := make([]map[string]any, 0, len(rows))
 	for _, sh := range rows {
-		views = append(views, s.shareView(sh))
+		views = append(views, s.shareView(sh, d))
 	}
 	writeJSON(w, map[string]any{"shares": views})
 }
@@ -286,6 +321,11 @@ func (s *Server) loadTeamShare(w http.ResponseWriter, r *http.Request, manage bo
 }
 
 func (s *Server) handleRotateConfigShare(w http.ResponseWriter, r *http.Request) {
+	// The receipt is asked before the share is read, as for a deletion.
+	starter, prepared := s.prepareTeamDoor(w, r, r.PathValue("id"), mfa.Manage, "rotate-share", r.PathValue("sid"), nil)
+	if !prepared {
+		return
+	}
 	sh, ok := s.loadTeamShare(w, r, true)
 	if !ok {
 		return
@@ -295,24 +335,55 @@ func (s *Server) handleRotateConfigShare(w http.ResponseWriter, r *http.Request)
 		httpError(w, http.StatusInternalServerError, "mint failed")
 		return
 	}
-	sh.TokenHash, sh.TokenLast4, sh.Fingerprint = hash, last4, fp
-	if err := s.configShares.Update(r.Context(), sh); err != nil {
+	before := *sh
+	if err, answered := s.commitDoor(w, r, starter, nil, func(tx context.Context) error {
+		live, e := s.configShares.GetByID(tx, sh.ID)
+		if e != nil {
+			return e
+		}
+		if live.TenantID != before.TenantID || live.TokenHash != before.TokenHash {
+			return errPlatformCAS
+		}
+		live.TokenHash, live.TokenLast4, live.Fingerprint = hash, last4, fp
+		sh = live
+		return s.configShares.Update(tx, live)
+	}); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "rotate failed")
 		return
 	}
 	s.auditTenant(r, sh.TenantID, "config_share.rotated", "config_share", sh.ID, nil)
-	view := s.shareView(sh)
+	id, _ := auth.FromContext(r.Context())
+	view := s.shareView(sh, s.credentialDescriptorsFor(r.Context(), id, sh.TenantID))
 	view["token"] = plaintext
 	view["url"] = s.shareURL(sh.ID, plaintext)
 	writeJSON(w, view)
 }
 
 func (s *Server) handleDeleteConfigShare(w http.ResponseWriter, r *http.Request) {
+	// The receipt is asked before the share is read: the retry of a
+	// committed deletion is answered, although the share is gone.
+	starter, prepared := s.prepareTeamDoor(w, r, r.PathValue("id"), mfa.Manage, "delete-share", r.PathValue("sid"), nil)
+	if !prepared {
+		return
+	}
 	sh, ok := s.loadTeamShare(w, r, true)
 	if !ok {
 		return
 	}
-	if err := s.configShares.Delete(r.Context(), sh.ID); err != nil {
+	if err, answered := s.commitDoor(w, r, starter, nil, func(tx context.Context) error {
+		live, e := s.configShares.GetByID(tx, sh.ID)
+		if e != nil {
+			return e
+		}
+		if live.TenantID != sh.TenantID || live.TokenHash != sh.TokenHash {
+			return errPlatformCAS
+		}
+		return s.configShares.Delete(tx, sh.ID)
+	}); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "delete failed")
 		return
 	}

@@ -80,16 +80,6 @@ vars:
   ## tune and why a test may set it low to observe the timeout path.
   gate_probe_timeout_s: string = "${ITERION_ASSESSMENT_GATE_PROBE_TIMEOUT_S:-120}"
 
-secrets:
-  ## Forge access for the workspace clone: the launch's --connection-id
-  ## binds the forge token under this name and the runner authenticates the
-  ## repo workspace clone with it. Without the declaration the clone runs
-  ## credential-less and dies on any private repo. optional:true so
-  ## public-repo runs work unchanged.
-  forge_token:
-    as: file
-    optional: true
-
 ## ─── Prompts ───────────────────────────────────────────────────────
 prompt survey_system:
   You survey a repository so that deterministic tools can measure it. You

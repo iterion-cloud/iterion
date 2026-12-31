@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/audit"
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/auth/desktopsso"
-	"github.com/SocialGouv/iterion/pkg/auth/oidc"
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/audit"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/desktopsso"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // The sign-in events of the audit log (ADR-157), one witness per site that
@@ -808,6 +808,7 @@ func TestAuditLogin_TheLoginCSRFGuardFiringIsARefusal(t *testing.T) {
 // the account it changed: the refusal's target_id, and for a reset the
 // user.password_reset row the change owes.
 func TestAuditLogin_ACommittedChangeWithoutASessionIsAttributed(t *testing.T) {
+	t.Parallel()
 	t.Run("reset confirm", func(t *testing.T) {
 		f := newLoginAuditFixture(t)
 		now := time.Now().UTC()
@@ -896,6 +897,7 @@ func TestLoginFailureReason_NamesTheRefusalsNoAnnotationCarries(t *testing.T) {
 		{oidc.ErrEmailMissing, "email_missing"},
 		{oidc.ErrUnknownProvider, "provider_unknown"},
 		{errAgentBindingMismatch, "agent_binding"},
+		{fmt.Errorf("%w (14 held, cap 14)", auth.ErrCredentialLimit), "credential_limit"},
 		{fmt.Errorf("%w: %w", auth.ErrPasswordChangedSignIn, annotated), "password_changed_sign_in"},
 		{annotated, string(auth.ReasonUnknownAccount)},
 		{fmt.Errorf("store down"), "error"},

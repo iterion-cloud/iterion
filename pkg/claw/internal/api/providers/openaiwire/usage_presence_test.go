@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 )
 
 // streamOver runs the chat-completions stream translation over a raw body.

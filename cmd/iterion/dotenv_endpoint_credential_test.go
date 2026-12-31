@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/internal/stdiotest"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/internal/stdiotest"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 )
 
 // isolateEndpointEnv puts the whole pair class under the test's control: the

@@ -8,7 +8,7 @@ spell it a second way.
 
 The walk is every workflow this repository ships, and the package has ONE
 definition of that — `catalogWorkflowFiles`, the table of roots in
-`bots/catalog_parse_compile_test.go` the parse/compile gate already read —
+`internal/sweep/catalogcorpus/catalog_parse_compile_test.go` the parse/compile gate already read —
 with nothing the engine routes left outside it unnamed:
 
 - every `*.bot` of every bundle under `bots/`, not just each `main.bot`,
@@ -30,7 +30,7 @@ catalogue's own size, so a bot may be retired. Measured with that root narrowed
 to nothing and its floor dropped to 0: fourteen of the sixteen guards over the
 corpus stay green; the two that redden are the `bounded` census and the frozen
 class list, which names the five prompts that left. The floor is asserted where
-a root's files are produced (`catalogRootFiles`), so neither enumerator can
+a root's files are produced (`catalogtest.CatalogRootFiles`), so neither enumerator can
 hand a narrowed root on — a `-run` that selects a single guard included.
 
 That table of globs is not the same thing as what the engine ROUTES:

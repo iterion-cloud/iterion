@@ -10,30 +10,32 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/backend/recipe"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/deeplink"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/internal/appinfo"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/scripthost"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/workspacetrack"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/recipe"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/deeplink"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/workspacetrack"
 )
 
 // tracerName is the OTel instrumentation name for runtime spans. The
 // global tracer is a no-op until cmd/iterion configures a provider, so
 // instrumentation here costs nothing in local mode and unit tests.
-const tracerName = "github.com/SocialGouv/iterion/pkg/runtime"
+const tracerName = "github.com/iterion-cloud/iterion/pkg/runtime"
 
 // EnvOutputCorrectionBudget is the process-wide default for bounded schema
 // correction. Launch surfaces can still override it with the engine option.
@@ -103,7 +105,10 @@ var ErrUsageCapped = errors.New("runtime: usage cap reached")
 // plugs in real providers.
 type NodeExecutor interface {
 	// Execute runs the given node with the provided input and returns its
-	// output. For terminal nodes (done/fail) this is never called.
+	// output. For terminal nodes (done/fail) this is never called. The engine
+	// keeps its own copy of the returned map's top level: an implementation
+	// may return the same map again or rewrite its keys later, while the
+	// values under them stay shared with the engine and must not change.
 	Execute(ctx context.Context, node ir.Node, input map[string]any) (map[string]any, error)
 }
 
@@ -120,13 +125,7 @@ type OutputCorrector interface {
 // OutputCorrectionUsage is optional accounting returned by a corrector that
 // performs its own model call. The runtime folds it into the node's normal
 // `_tokens`/`_cost_usd` metadata before budget enforcement.
-type OutputCorrectionUsage struct {
-	Tokens  int
-	CostUSD float64
-	// UnreportedCalls has no field yet because no implementer exists
-	// (the interface is test-only): when a second OutputCorrectorWithUsage
-	// appears, the correction call's unreported count comes with it.
-}
+type OutputCorrectionUsage = store.OutputCorrectionUsage
 
 // OutputCorrectorWithUsage extends OutputCorrector for executors that can
 // report the correction call's spend. Executors may implement either
@@ -162,14 +161,25 @@ type scratchDirSetter interface {
 
 type varsSetter interface{ SetVars(map[string]any) }
 
+// varsUnderSetter receives the run's vars with the numeric contract they were
+// read under (ADR-181 P9c, delegate.RunValueContract): the executor evaluates
+// a model route's `when:` gate in that contract's mode, at dispatch and at the
+// admission seams that read its chain. Preferred over varsSetter where the
+// executor implements both (model.ClawExecutor); pushed from pushExecutorVars
+// only.
+type varsUnderSetter interface {
+	SetVarsUnder(delegate.ValueContract, map[string]any)
+}
+
 // Engine executes workflows. It supports sequential execution and
 // parallel fan-out via bounded branch scheduling.
 type Engine struct {
-	resourceScope *runResourceScope
-	workflow      *ir.Workflow
-	store         store.RunStore
-	executor      NodeExecutor
-	logger        *iterlog.Logger
+	terminationWriteTimeout time.Duration
+	resourceScope           *runResourceScope
+	workflow                *ir.Workflow
+	store                   store.RunStore
+	executor                NodeExecutor
+	logger                  *iterlog.Logger
 	// seamWarnOnce keeps the "this executor cannot answer the seams
 	// admission reads" warning to one line per engine: admission asks per
 	// node, per branch, on every fan-out.
@@ -219,7 +229,11 @@ type Engine struct {
 	// pause, spend, abandoned resume — bypass the window in both modes.
 	parallelSaveWindow time.Duration
 	forceResume        bool // when true, skip workflow hash check on resume
+	replayConsentSpent bool // when true, forceResume accepts no replay (WithReplayConsentSpent)
 	acceptScratchLoss  bool // when true, a resume goes on although its scratch does not travel (WithAcceptScratchLoss)
+	// resumeRunCheck judges the run Resume loads by ID before any step of
+	// the resume acts on it (WithResumeRunCheck); nil checks nothing.
+	resumeRunCheck func(*store.Run) error
 	// scratchBankHeld stops the current sandbox's teardown from banking its
 	// scratch: set when restoring the bank failed, so a partial scratch
 	// never replaces the bank a later resume will retry (ADR-106). Each
@@ -231,15 +245,19 @@ type Engine struct {
 	recordRetryPause         time.Duration                        // first pause between tries at writing a record a resume decides from (emitRecord); zero is recordRetryPauseDefault
 	expectedResumeStatus     store.RunStatus                      // optional exact CAS source status for a durable host action
 	resumeReceiptID          string                               // durable host action correlation stamped on run_resumed
+	resumeCause              store.AttemptCauseKind               // the trigger's cause for this resume (WithResumeCause); "" = the claim path's own
+	parkResume               bool                                 // this resume re-drives the run's park (ResumePark): its code names the cause
+	pendingAttemptCause      *store.AttemptCause                  // the cause of the attempt the event being emitted opens (markResumed), before any scrubbing
 	onResumeClaimed          func()                               // called once when a resume claims the run (WithOnResumeClaimed)
+	resumeClaimLanded        bool                                 // this resume's claim moved the run to running for this attempt (landResumeClaim); read and cleared by recordResumeStop
 	onResumeAdmitted         func()                               // called once when a resume is past its refusals (WithOnResumeAdmitted)
 	queuedAttempt            time.Time                            // the publication of the delivery a queued resume claims for (WithQueuedAttempt)
 	legacyDigestAccepted     bool                                 // the run recorded the bare digest of its bundle's main.bot from before the promotion; accepted, with the artifacts it published under that revision
-	artifactContractsChecked bool                                 // caller already ran the synchronous contract gate for this in-process resume
 	artifactResumePreflight  *ArtifactResumePreflight             // same-run snapshot from the synchronous in-process resume boundary
 	workDir                  string                               // working directory for subprocesses + PROJECT_DIR expansion; defaults to os.Getwd() at Run() time
 	runEnv                   []string                             // project-specific child environment snapshot
 	workDirDelegated         bool                                 // true when workDir was handed to the engine explicitly (WithWorkDir) — the gate for adopting a linked-worktree workspace as a managed baseline; a defaulted CWD never grants finalization authority
+	attemptWorkspace         bool                                 // true when workDir was made for this attempt (WithAttemptWorkspace)
 	repoRoot                 string                               // source-of-truth repo root (project_root memory + ${PROJECT_MEMORY_DIR} expansion); empty until runRun resolves it
 	containerWorkspace       string                               // when sandbox is active, the in-container path the host workDir is bind-mounted to (e.g. "/workspace"); used to remap ${PROJECT_DIR} so prompts and tool nodes see paths the in-container processes can actually open
 	workspaceIntegrity       WorkspaceIntegrity                   // sandbox-side HEAD captured at teardown for export-based drivers (zero when not applicable); read via SandboxWorkspaceIntegrity after Run/Resume returns
@@ -250,6 +268,8 @@ type Engine struct {
 	sandboxDefault           string                               // global ITERION_SANDBOX_DEFAULT value snapshot; set via WithSandboxDefault
 	sandboxDefaultImage      string                               // image ref used as fallback when sandbox: auto and no .devcontainer/devcontainer.json is found; "" lets the runtime pick the built-in pinned to the iterion version; set via WithSandboxDefaultImage
 	sandboxDrivers           map[string]sandbox.DriverConstructor // the driver set the factory selects from; nil = the shipped registry (registry.Default()). Set via WithSandboxDrivers — the seam a composition test uses to drive a REAL sandbox lifecycle against a driver it controls
+	cloudExecution           bool                                 // cloud mode for this engine when cloudExecutionSet: every run must execute inside a container sandbox (cloud_sandbox.go); set via WithCloudExecution
+	cloudExecutionSet        bool                                 // true when WithCloudExecution decided cloudExecution; false defers to the process-level SetCloudExecution
 	sandboxHostStateOverride string                               // CLI/Launch-level override for sandbox.host_state ("auto"|"none"|""); set via WithSandboxHostStateOverride
 	sandboxHostStateDefault  string                               // global ITERION_SANDBOX_HOST_STATE snapshot; set via WithSandboxHostStateDefault
 	loopBudgetGuardOverride  string                               // CLI/Launch-level loop_budget_guard override ("on"|"off"|""); highest precedence, above the workflow block; set via WithLoopBudgetGuard
@@ -269,18 +289,33 @@ type Engine struct {
 	subbotRunner             SubbotRunner                         // optional: host-supplied closure that compiles + runs a child .bot for a `subbot` node. nil → subbot nodes hard-error (the runtime can't compile a child itself — import cycle with runview). Set via WithSubbotRunner.
 	simulation               Simulation                           // a dry run's answers to the waits on the world; zero for every production engine. Set via WithSimulation.
 	sandboxRunObserver       func(sandbox.Run)                    // optional: invoked with the live sandbox Run right after it starts, so the host (cloud runner) can drive mid-run file-secret refresh against the driver's SecretFileRefresher. nil disables it. Set via WithSandboxRunObserver.
+	sandboxGitGateway        *SandboxGitGateway                   // optional: the run's per-run git gateway (host-owned); a sandboxed trusted run binds a listener for it and points the container's git at it. Set via WithSandboxGitGateway
+	gitPushAllowance         secrets.GitPushAllowance             // the run's sealed push allowance; carried to adopting subbot children, which are refused when theirs is wider. Set via WithGitPushAllowance
 	sharedSandbox            *SharedSandbox                       // optional: a PARENT run's live sandbox this engine executes in, instead of starting its own (a subbot child). Set via WithSharedSandbox; nil = this engine decides its own sandbox.
-	activeShare              *SharedSandbox                       // the facts of the sandbox this run executes in (own or shared), handed to subbot children through SubbotRequest.ParentSandbox; nil when the run has no sandbox
-	answersBell              answersDoorbell                      // in-process fast-path waking await_answers nodes when an async interaction is answered (ADR-081); rung via NotifyInteractionAnswered
-	extraSkills              []string                             // operator-added skills, additive to the workflow
-	extraSkillsOrigin        string                               // flag, env, or resume
-	permissionOverride       string                               // persisted run-level tool gate choice
-	codemodeOverride         string                               // persisted launch-time codemode choice (ADR-165)
-	codemodeBoundsOverride   *scripthost.Limits                   // persisted launch-time codemode bounds raise
-	botOrigin                *store.BotOrigin                     // workflow code provenance, distinct from the triggering action
-	delegation               *store.RunDelegation                 // optional host-owned worker linkage
-	worktreeBaseCommit       string                               // explicit verified base for delegated worktrees
-	budgetOverrides          *store.RunBudgetOverrides            // raw launch/resume budget intent, persisted for every later engine rebuild
+	// Warm pauses (ADR-183, warm_hold.go): the holder a warm-eligible pause's
+	// sandbox is offered to, the pause noted for that offer, the held sandbox
+	// this engine adopts instead of starting one (and whether it did), and the
+	// in-place binding of a warm continuation.
+	warmHolder               WarmHolder
+	warmPause                *warmPause
+	adoptedSandbox           *HeldSandbox
+	sandboxAdopted           bool
+	inPlace                  *InPlaceResume
+	activeShare              *SharedSandbox     // the facts of the sandbox this run executes in (own or shared), handed to subbot children through SubbotRequest.ParentSandbox; nil when the run has no sandbox
+	answersBell              answersDoorbell    // in-process fast-path waking await_answers nodes when an async interaction is answered (ADR-081); rung via NotifyInteractionAnswered
+	extraSkills              []string           // operator-added skills, additive to the workflow
+	extraSkillsOrigin        string             // flag, env, or resume
+	permissionOverride       string             // persisted run-level tool gate choice
+	codemodeOverride         string             // persisted launch-time codemode choice (ADR-165)
+	codemodeBoundsOverride   *scripthost.Limits // persisted launch-time codemode bounds raise
+	activeResumePauseHandoff string             // fence of the locally claimed pause handoff
+	resumePauseBudget        *store.ResumePauseBudget
+	resumeCodemodeQueuedAt   time.Time                   // exact queued marker for a published quota restatement
+	resumeCodemodeQuota      store.CodemodeScratchLimits // explicit quota-only restatement for the resume claim
+	botOrigin                *store.BotOrigin            // workflow code provenance, distinct from the triggering action
+	delegation               *store.RunDelegation        // optional host-owned worker linkage
+	worktreeBaseCommit       string                      // explicit verified base for delegated worktrees
+	budgetOverrides          *store.RunBudgetOverrides   // raw launch/resume budget intent, persisted for every later engine rebuild
 
 	// activeBudget points at the SharedBudget of the run currently
 	// executing in this engine, published atomically by newRunState so an
@@ -294,6 +329,12 @@ type Engine struct {
 	// budgetClock, when set, is the clock of every run budget this engine
 	// builds — only tests set it, to advance a run's age by hand.
 	budgetClock func() time.Time
+	// resumeClaimGuard checks the run every resume claim is about to claim
+	// from, before any write of the claim (WithResumeClaimGuard).
+	resumeClaimGuard func(ctx context.Context, run *store.Run) error
+	// onResumablePark is called after the engine's park writes on its own
+	// run (WithOnResumablePark).
+	onResumablePark func(ctx context.Context, code store.FailureCode, returned error)
 }
 
 // ActiveElapsed returns the monotonic active time consumed by the run
@@ -323,7 +364,10 @@ type SubbotRequest struct {
 	// OnChildAttached records a reused child through the engine event sink,
 	// including the live observer. Direct callers may leave it nil.
 	OnChildAttached func(childRunID string) error
-	Source          string // child .bot path/ref (relative to the parent workdir)
+	// OnChildCreated identifies a fresh child to the parent for failure
+	// remedies. Call it synchronously at launch, without an attachment event.
+	OnChildCreated func(childRunID string)
+	Source         string // child .bot path/ref (relative to the parent workdir)
 	// ParentSandbox is the live sandbox the PARENT run executes in, nil when
 	// it has none. A child must execute in it — not in a sandbox of its own:
 	// on a copy-based driver (kubernetes) a second pod is a second copy of
@@ -449,6 +493,14 @@ func RefuseUnlandableSubbotLanding(req SubbotRequest, childWorktreeMode, childSt
 // SubbotRunner compiles and runs a child .bot as a nested run and returns its
 // terminal output (mapped to outputs.<subbot>.<field>). Wired by the CLI /
 // runview layer where compiling + running a child engine is possible.
+//
+// The callback receives the parent's original invocation context. A custom
+// launcher must explicitly prepare the new child's identity and format before
+// building its executor or calling Engine.Run; passing this context directly
+// to a different run ID is refused. runview.PrepareSubbotInvocation implements
+// the child-birth handoff for adapters outside this package. Keep the original
+// parent context for parent events such as OnChildAttached. A format binding
+// is not an execution grant; parent accounting/ownership must not be inherited.
 type SubbotRunner func(ctx context.Context, req SubbotRequest) (map[string]any, error)
 
 // New creates a new Engine for a raw workflow.
@@ -513,17 +565,34 @@ func NewFromRecipe(r *recipe.RecipeSpec, wf *ir.Workflow, s store.RunStore, exec
 //     collector returns. TestFanOutAbandonedBranchDoesNotRaceRunState
 //     exercises that window under -race.
 type runState struct {
+	edgesPending bool
+	// at is the node the walk stands at: the one it runs or, once an edge is
+	// chosen, the one that edge leads to. Empty before the walk starts.
+	at string
+	// gateVisit is the gate the run is resumed on and the interaction that
+	// visit asked with; it ends as an edge leaves the gate, unless the edge
+	// leads to the resumable fail node that hands the run back to it.
+	gateVisit            gateVisit
+	modelEffect          *modelEffect
+	correctionAccounts   *correctionAccounts
+	correctionInvocation *correctionInvocation
 	// ctx is the per-run context. Stored on runState (despite the
 	// usual "no context in struct" rule) because helpers.go threads
 	// `rs *runState` deeply through emit/failRun*/checkpoint paths
 	// where adding ctx to every signature would 80+ call sites with
 	// no semantic gain — the lifetime of rs IS the lifetime of ctx.
 	// Set in Run() before execLoop().
-	ctx       context.Context
-	runID     string
-	runInputs map[string]any
-	vars      map[string]any
-	outputs   map[string]map[string]any
+	ctx   context.Context
+	runID string
+	// values is the numeric contract the run's bound format selects
+	// (runValueContract): every expression, var, decoded collection, answer
+	// and loop cap of this execution reads under it. Set by startRunState;
+	// a fan-out branch inherits it (cloneRunStateForBranch).
+	values        valueContract
+	codemodeState model.CodemodeState
+	runInputs     map[string]any
+	vars          map[string]any
+	outputs       map[string]map[string]any
 	// inheritedOutputs is the immutable outer/trunk output snapshot visible
 	// to a branch. Branch-local outputs remain in outputs; contract dependency
 	// collection consults both to mirror the scope used to build node input.
@@ -620,10 +689,12 @@ type runState struct {
 	// events is the run-scoped reliable event registry backing the emit/wait
 	// node primitives (ADR-051). Sticky: a wait that arrives after the emit
 	// still observes it. Distinct from the lossy cross-run pkg/eventbus.
-	events           *runEvents
-	artifactVersions map[string]int
-	nodeSessions     map[string]store.NodeSessionSlot
-	pauseSessionRef  string // in-flight CLI ask_user pack (ADR-089)
+	events                    *runEvents
+	artifactVersions          map[string]int
+	nodeSessions              map[string]store.NodeSessionSlot
+	pauseSessionRef           string // in-flight CLI ask_user pack (ADR-089)
+	delegateHandoffRun        *store.Run
+	delegateHandoffCheckpoint *store.Checkpoint // original delegate envelope until the successor is durable
 	// sessionLedger records the background work a CLI session's processes
 	// lost, per session id (delegate.SessionLedger). One
 	// ledger per run, shared by the trunk and every branch — its entries are
@@ -679,6 +750,9 @@ type runState struct {
 	// interval a scoped rewind can prove is not the run's own work.
 	resumed bool
 	budget  *SharedBudget // shared across branches, nil if no budget
+	// spendRefusals latches every spend a booking refused; shared across
+	// branches, read by every transition writer (spend_refusal.go).
+	spendRefusals *spendRefusals
 
 	// startedAt is when this run state was built — the fallback clock for
 	// `{{run.elapsed_seconds}}` on a workflow that declares no `budget:`
@@ -734,6 +808,10 @@ type runState struct {
 	// where the parent left off. Cleared after the first injection so
 	// downstream nodes do not see it.
 	resumeBackend resumeBackendState
+	// restartBackend remains the restart node's durable backend pin after
+	// resumeBackend has been injected once. A failed execution can then
+	// checkpoint the same conversation for another failure resume.
+	restartBackend resumeBackendState
 
 	// isWorktree mirrors Run.Worktree, set once at run start by
 	// setupWorktree / on resume restoration. Read by the per-node
@@ -795,8 +873,14 @@ type resumeBackendState struct {
 // (#2862). When the compare-and-set declined — a peer recorded its own
 // outcome first, nominally the publisher's cancel — the returned decision
 // is the DOCUMENT's, re-read: the returned error must agree with what the
-// run actually says, not with this attempt's losing read.
-func (e *Engine) markFailedBestEffort(ctx context.Context, runID, phase string, cause error) (store.RunStatus, store.FailureCode) {
+// run actually says, not with this attempt's losing read. A document a
+// newer execution holds `running` returns no decision and the ownership
+// loss (stopOutcomeOf).
+func (e *Engine) markFailedBestEffort(ctx context.Context, runID, phase string, cause error) (store.RunStatus, store.FailureCode, error) {
+	// Authority/format refusals are not an execution failure of this row.
+	if errors.Is(cause, errCorrectionOwnershipLost) || store.IsValueFormatRefusal(cause) {
+		return "", "", cause
+	}
 	writeCtx := context.WithoutCancel(ctx)
 	status, msg, code := setupFailureStatus(ctx, phase, cause)
 	remedy := setupFailureRemedy(cause, code)
@@ -811,19 +895,41 @@ func (e *Engine) markFailedBestEffort(ctx context.Context, runID, phase string, 
 				// Only the writer that RECORDED the stop announces it: a
 				// declined CAS means a peer got there first with its own
 				// reason, and a second event would contradict the document.
-				e.emitSetupFailure(writeCtx, runID, phase, status, msg, code, remedy)
-				return status, code
+				e.announceSetupOutcome(writeCtx, runID, phase, status, msg, code, remedy, setupErrFrom(status, code, cause))
+				return status, code, cause
 			}
-			if cur, lerr := e.store.LoadRun(writeCtx, runID); lerr == nil && cur != nil {
-				return cur.Status, cur.FailureCode
+			_, cur, lerr := store.LoadRunWithValueFormat(writeCtx, e.store, runID)
+			if lerr == nil && cur != nil {
+				if superseded := stopOutcomeOf(writeCtx, cur, cause); errors.Is(superseded, errCorrectionOwnershipLost) {
+					return "", "", superseded
+				}
+				return cur.Status, cur.FailureCode, cause
 			}
-			return status, code
+			if errors.Is(lerr, errCorrectionOwnershipLost) || store.IsValueFormatRefusal(lerr) {
+				return "", "", lerr
+			}
+			if lerr != nil {
+				return "", "", fmt.Errorf("runtime: read declined setup outcome for run %s: %w", runID, lerr)
+			}
+			return "", "", fmt.Errorf("runtime: read declined setup outcome for run %s: %w", runID, store.ErrRunNotFound)
+		}
+		if errors.Is(err, errCorrectionOwnershipLost) || store.IsValueFormatRefusal(err) {
+			return "", "", err
 		}
 	}
 	if e.logger != nil {
 		e.logger.Warn("runtime: failed to record run %s as %s during %s after 3 attempts: %v (original cause: %v — the run stays running until the orphan reconcile catches it)", runID, status, phase, err, cause)
 	}
-	return status, code
+	return "", "", fmt.Errorf("runtime: persist setup outcome for run %s: %w", runID, err)
+}
+
+// recordSetupFailure handles launch steps that do not write their own
+// outcome. An ordinary refusal needs a terminal record even while ctx is
+// live. Use the same grant-fenced decision for the record and the return,
+// including when a stop or a successor overtook this step.
+func (e *Engine) recordSetupFailure(ctx context.Context, runID, phase string, err error) error {
+	st, code, ferr := e.markFailedBestEffort(ctx, runID, phase, err)
+	return setupErrFrom(st, code, ferr)
 }
 
 // recordSetupOutcome writes the setup phase's verdict on the run and reports
@@ -840,22 +946,27 @@ func (e *Engine) markFailedBestEffort(ctx context.Context, runID, phase string, 
 // A decline is the nominal shape, not an error, so it reports changed=false
 // and the caller stays quiet.
 //
-// A plain FAILED outcome stays an unconditional write: the run is `running`
-// and owned by this engine, nothing competes for it, and the 3-attempt
-// retry above exists precisely because the store may be the thing that just
-// failed.
+// While the engine holds the run's execution grant, every outcome — a plain
+// FAILED included — is also fenced by the grant's epoch (recordStopIf): a
+// successor that acquired the run after this engine's lease lapsed keeps its
+// document. Without a grant a plain FAILED outcome stays an unconditional
+// write: nothing tells this engine's claim from a successor's, and the
+// 3-attempt retry above exists precisely because the store may be the thing
+// that just failed.
 func (e *Engine) recordSetupOutcome(ctx context.Context, runID string, status store.RunStatus, msg string, code store.FailureCode) (bool, error) {
-	if status.IsTerminalResumable() {
-		return e.recordFailureStatusIf(ctx, runID, status, msg, code,
+	_, granted := grantEpoch(ctx, runID)
+	if status.IsTerminalResumable() || granted {
+		changed, err := e.recordStopIf(ctx, runID, status, msg, code,
 			[]store.RunStatus{store.RunStatusRunning})
+		return changed, err
 	}
-	if err := e.recordFailureStatus(ctx, runID, status, msg, code); err != nil {
+	if _, err := e.recordFailureStatus(ctx, runID, status, msg, code, nil); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-// emitSetupFailure puts a setup-phase death on the run's TIMELINE, not only
+// announceSetupOutcome puts a setup-phase death on the run's timeline, not only
 // on its document. Every other terminal transition emits one; this one did
 // not, so a run killed before its first node ended `failed` with three
 // sandbox markers and nothing else — no code, no reason. A headless router
@@ -867,7 +978,7 @@ func (e *Engine) recordSetupOutcome(ctx context.Context, runID string, status st
 // sandbox that would not start and a bundle skill that would not mirror are
 // the same status and a very different morning. remedy is what the failure
 // tells the operator to do (setupFailureRemedy).
-func (e *Engine) emitSetupFailure(ctx context.Context, runID, phase string, status store.RunStatus, reason string, code store.FailureCode, remedy Remedy) {
+func (e *Engine) announceSetupOutcome(ctx context.Context, runID, phase string, status store.RunStatus, reason string, code store.FailureCode, remedy Remedy, returned error) {
 	data := map[string]any{"error": reason, "phase": phase}
 	if code != "" {
 		data["code"] = string(code)
@@ -876,17 +987,17 @@ func (e *Engine) emitSetupFailure(ctx context.Context, runID, phase string, stat
 	if status == store.RunStatusCancelled {
 		// The operator stopped it during setup: the same event the node
 		// loop writes for a cancel, so a consumer reads one vocabulary.
-		if err := e.emit(ctx, runID, store.EventRunCancelled, "", map[string]any{"reason": reason, "phase": phase}); err != nil && e.logger != nil {
-			e.logger.Warn("runtime: failed to emit run_cancelled for run %s during %s: %v", runID, phase, err)
-		}
+		e.announceLandedOutcome(runID, e.outcomeEvent(ctx, runID, store.EventRunCancelled, "", map[string]any{"reason": reason, "phase": phase}))
 		return
 	}
 	if status == store.RunStatusFailedResumable {
 		data["resumable"] = true
 	}
-	if err := e.emit(ctx, runID, store.EventRunFailed, "", data); err != nil && e.logger != nil {
-		e.logger.Warn("runtime: failed to emit run_failed for run %s during %s: %v", runID, phase, err)
+	steps := []outcomeAnnouncement{e.outcomeEvent(ctx, runID, store.EventRunFailed, "", data)}
+	if status == store.RunStatusFailedResumable {
+		steps = append(steps, e.outcomeParkHook(ctx, code, returned, store.EventRunFailed))
 	}
+	e.announceLandedOutcome(runID, steps...)
 }
 
 // setupFailureStatus classifies a pre-execLoop failure, mirroring what
@@ -907,7 +1018,10 @@ func (e *Engine) emitSetupFailure(ctx context.Context, runID, phase string, stat
 //     the ordinary retry puts it on a healthy pod;
 //   - the run ctx cancelled by an operator: cancelled, which is resumable
 //     too and says who stopped it;
-//   - anything else — a real setup error: failed, as before.
+//   - the run ctx past its deadline: failed_resumable with TIMEOUT, as the
+//     node loop records a deadline (handleContextDoneWithDetail) — no node
+//     of the attempt ran, and a resume restarts where the checkpoint points;
+//   - anything else — a real setup error: failed.
 //
 // It reads the CTX, not just the error: a drain kills the work by
 // cancelling, so what surfaces is whatever the interrupted step returned
@@ -959,6 +1073,9 @@ func setupFailureStatus(ctx context.Context, phase string, cause error) (store.R
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return store.RunStatusCancelled, fmt.Sprintf("%s cancelled before the first node: %v", phase, cause), store.FailureCancelled
 	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return store.RunStatusFailedResumable, fmt.Sprintf("%s timed out before the first node (resumable): %v", phase, cause), ErrCodeTimeout
+	}
 	return store.RunStatusFailed, fmt.Sprintf("%s: %v", phase, cause), setupFailureCode(cause)
 }
 
@@ -999,25 +1116,34 @@ func setupFailureCode(cause error) store.FailureCode {
 //   - cancelled → ErrRunCancelled, wrapped with %v so the failure's own
 //     typed code does not ride along: the runner acks the cancelled run.
 //   - failed_resumable + INTERRUPTED (a drain) → ErrRunInterrupted.
+//   - failed_resumable + TIMEOUT (the run's deadline) → a TIMEOUT
+//     RuntimeError carrying the error (setupTimeoutErr), the code the node
+//     loop returns for its own deadline.
 //   - failed_resumable otherwise (a sandbox phase timeout, an unplaced
 //     pod, unfetchable attachments) → the error as passed: its sentinel
 //     (sandbox.ErrPhaseTimeout / sandbox.ErrCapacity) or typed code IS the
 //     runner's re-offer signal, and the record agrees — resumable.
 //   - terminal failed → the error as passed, minus the one re-offer
-//     signal a terminal decision can carry: ATTACHMENTS_UNFETCHABLE, typed
-//     by fetchFailure under a live ctx the deadline then took. On a
-//     terminal record that code must not reach the runner — it would
-//     re-offer a finished run — so the code is stripped while the message
-//     stays intact.
+//     signal a terminal decision can carry: ATTACHMENTS_UNFETCHABLE, on a
+//     cause fetchFailure typed while the document — re-read after a
+//     declined compare-and-set — records a terminal failure. On a terminal
+//     record that code must not reach the runner — it would re-offer a
+//     finished run — so the code is stripped while the message stays
+//     intact.
 //
 // A setup site that returns without this mapping keeps the runner's
 // generic reading.
 func setupErrFrom(status store.RunStatus, code store.FailureCode, err error) error {
+	if errors.Is(err, errCorrectionOwnershipLost) || store.IsValueFormatRefusal(err) {
+		return err
+	}
 	switch {
 	case status == store.RunStatusCancelled:
 		return fmt.Errorf("%w: %v", ErrRunCancelled, err)
 	case status == store.RunStatusFailedResumable && code == store.FailureInterrupted:
 		return fmt.Errorf("%w: %v", ErrRunInterrupted, err)
+	case status == store.RunStatusFailedResumable && code == ErrCodeTimeout:
+		return setupTimeoutErr(err)
 	case status == store.RunStatusFailedResumable:
 		return err
 	default:
@@ -1028,9 +1154,69 @@ func setupErrFrom(status store.RunStatus, code store.FailureCode, err error) err
 	}
 }
 
-// newRunState builds a runState with all maps allocated. Resume paths
-// then overwrite specific fields (outputs, loop counters, vars, etc.)
-// from the persisted checkpoint.
+// setupTimeoutErr is the error a stop at the run's deadline before the first
+// node returns: TIMEOUT, as the node loop's deadline returns it, with err as
+// its cause. An error already carrying TIMEOUT is returned as is.
+func setupTimeoutErr(err error) error {
+	if setupFailureCode(err) == ErrCodeTimeout {
+		return err
+	}
+	return &RuntimeError{Code: ErrCodeTimeout, Message: "timed out before the first node", Cause: err}
+}
+
+// startRunState builds the runState one execution of run walks its graph
+// with — a launch, a pause's resume, a failure's resume: its context, the
+// value contract the run's bound format selects (runValueContract) and the
+// vars read under that contract. A context that binds another format than
+// the run's record is refused, so an Exact run never reads its values
+// through the legacy contract. A value the exact contract cannot hold is
+// refused (ErrExactValueRefused), never read as its raw text.
+func (e *Engine) startRunState(ctx context.Context, run *store.Run, inputs map[string]any) (*runState, error) {
+	values, err := runValueContract(ctx, run.ID)
+	if err != nil {
+		return nil, err
+	}
+	recorded, err := store.NormalizeValueFormat(run.FormatVersion)
+	if err != nil {
+		return nil, err
+	}
+	if values.exact != (recorded == store.ExactValueFormat) {
+		return nil, fmt.Errorf("%w: run %s records format %d, its context binds another", store.ErrValueFormatChanged, run.ID, recorded)
+	}
+	rs := e.newRunState(run.ID, inputs)
+	rs.ctx = ctx
+	rs.values = values
+	if rs.vars, err = e.resolveVarsUnder(ctx, values, inputs, e.logger); err != nil {
+		return nil, err
+	}
+	// Launch, pause resume and failure resume all reach this point once
+	// engine-supplied variables have their actual in-container values.
+	if viewer, ok := e.executor.(credentialRouteViewer); ok {
+		view := viewer.CredentialRouteView(e.workflow)
+		if view.Overrides.Empty() {
+			return rs, nil
+		}
+		// SetVarsUnder merges into the executor seed. Check the same map
+		// without changing the executor before the run is admitted.
+		vars := make(map[string]any, len(view.Vars)+len(rs.vars))
+		maps.Copy(vars, view.Vars)
+		maps.Copy(vars, rs.vars)
+		view.Vars = vars
+		view.Values = ir.ValueContract{}
+		if values.exact {
+			view.Values = ir.ExactValueContract()
+		}
+		if err := view.ValidatePinnedFallbackModels(true); err != nil {
+			return nil, err
+		}
+	}
+	return rs, nil
+}
+
+// newRunState builds a runState with all maps allocated, under the legacy
+// value contract: an execution builds its state with startRunState. Resume
+// paths then overwrite specific fields (outputs, loop counters, etc.) from
+// the persisted checkpoint.
 func (e *Engine) newRunState(runID string, inputs map[string]any) *runState {
 	rs := &runState{
 		runID:              runID,
@@ -1054,6 +1240,7 @@ func (e *Engine) newRunState(runID string, inputs map[string]any) *runState {
 		nodeAttempts:       make(map[string]map[ErrorCode]int),
 		nodeFailureStreaks: make(map[string]store.NodeFailureStreak),
 		budget:             e.newRunBudget(),
+		spendRefusals:      &spendRefusals{},
 		resourceSemaphores: buildResourceSemaphores(e.workflow.Resources, e.workflow.ResourceMembers),
 		events:             newRunEvents(),
 		startedAt:          time.Now(),
@@ -1061,6 +1248,12 @@ func (e *Engine) newRunState(runID string, inputs map[string]any) *runState {
 	// Publish the run's budget so the active-duration stamping callback
 	// (runview Service / runner) can read its monotonic elapsed. nil when
 	// the workflow declares no budget — ActiveElapsed then returns 0.
+	if e.correctionProtocolCapable() {
+		if rs.budget == nil {
+			rs.budget = &SharedBudget{logger: e.logger, startedAt: time.Now(), warningsEmitted: map[string]bool{}}
+		}
+		rs.correctionAccounts, _ = newCorrectionAccounts(rs.budget, nil)
+	}
 	e.activeBudget.Store(rs.budget)
 	return rs
 }

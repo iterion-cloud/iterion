@@ -1,7 +1,19 @@
 name: gitops-warden
 display_name: Warden
 icon: 🛡
-version: 0.3.0
+version: 0.5.0
+## 0.5.0 — the registry_user/registry_token secrets are gone: the run
+## vetter refuses a registry credential to a workflow a model drives, and
+## the render's helm login presented one from a node a model-driven run
+## shares a sandbox with. Chart dependencies pull anonymously, from the
+## hosts render_registry_hosts pins; a private registry's chart leaves the
+## render unavailable, said in the comment — the verdict never read it.
+## No secret is declared: the server resolves and seals the clone
+## credential, never mounted.
+## 0.3.1 — the GLM rescue route moves to glm-5.4: classify's `glm`
+## fallback (provider zai) names z.ai's current GLM, the id
+## secrets.ZAIDefaultModel carries. A routing cell on the route still
+## repoints it without a release.
 ## 0.3.0 — every route is a literal (ADR-169, #2699): the
 ## `${ITERION_VIBE_*}` dials that read the model, backend, provider and
 ## effort from the process environment are gone, each replaced by the
@@ -19,7 +31,8 @@ version: 0.3.0
 ## worktrees, a chart holding a symlink is refused, and OCI dependencies
 ## pull only with the optional registry_user/registry_token secrets AND
 ## an operator-pinned host allowlist (render_registry_hosts); otherwise
-## the render degrades, the verdict does not.
+## the render degrades, the verdict does not (the secrets are gone since
+## 0.5.0).
 ## 0.1.0 — first ship. A gitops merge gate: classifies every merge request
 ## against a hybrid policy (baked default + optional per-repo
 ## review-policy.md (the policy_path var pins the real path) read from the TARGET branch), posts a verdict
@@ -48,11 +61,15 @@ when_to_use: |
   calibrate against real merge requests, then pin mode=enforce per repo.
 author: SocialGouv (devthejo) — gitops-warden/main.bot
 category: verify
+tier: alpha
 tags: [code-review, read-only, deploy, git]
 schema_version: 1
 triggers: [gitops-warden, warden]
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.243.0"
+  iterion: ">= 7.57.0"
 
 forge:
   events: [pull_request, pull_request_comment]  # MR open → verdict ; /warden note → re-run
@@ -63,7 +80,7 @@ forge:
     approvals: write         # ADR-124: cast the MR approval (enforce mode)
     merge: write             # ADR-124: arm merge-when-pipeline-succeeds (enforce mode)
     reviewers: write         # ADR-124: request reviewers on escalation
-  secret: forge_token
+  secret: forge_token        # the pin the server resolves the run's clone credential under; main.bot declares no secret
   webhook:
     launch_vars:
       post_to_board: "false"

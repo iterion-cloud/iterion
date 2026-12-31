@@ -15,14 +15,15 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 
-	"github.com/SocialGouv/iterion/pkg/cloud/metrics"
-	"github.com/SocialGouv/iterion/pkg/eventbus"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/server/cloudpublisher"
-	"github.com/SocialGouv/iterion/pkg/store"
-	mongostore "github.com/SocialGouv/iterion/pkg/store/mongo"
-	"github.com/SocialGouv/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/cloud/metrics"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/eventbus"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/server/cloudpublisher"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 // The sweeper is the half of the retry that can lose a run: it claims,
@@ -249,6 +250,24 @@ func (f *fakeRetryStore) RecordRetrySuccess(_ context.Context, _ string, _ time.
 	return nil
 }
 
+// heldRunHeader is the header a store observes for the run a fake holds in
+// memory (the read door, store.ObserveRun, observes it before it loads): the
+// run's own identity, absent when the fake holds none.
+func heldRunHeader(id string, held *store.Run) (store.RunDataHeader, error) {
+	if held == nil {
+		return store.RunDataHeader{}, fmt.Errorf("store: observe run %s: %w", id, store.ErrRunNotFound)
+	}
+	return store.RunDataHeader{RunID: id, Format: store.ValueFormat(held.FormatVersion), Protocol: held.DataProtocol, BirthID: held.BirthID}, nil
+}
+
+func (f *fakeRetryStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	r, err := f.LoadRun(ctx, id)
+	if err != nil {
+		return store.RunDataHeader{}, err
+	}
+	return heldRunHeader(id, r)
+}
+
 func (f *fakeRetryStore) LoadRun(_ context.Context, id string) (*store.Run, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -419,7 +438,7 @@ func TestCircuitRetryDelaySpreadsRunsAndHonorsOriginalHorizon(t *testing.T) {
 // denyForkTeamUnreadable → the six other fork tokens red, each by name.
 func TestSweepDueRetries_TransientDenialReArms(t *testing.T) {
 	for _, reason := range []string{
-		denyMonthlyRunQuota, denyMonthlyCostCap, denyConcurrencyCap, denyLaunchRateLimited, denyRepoQuota,
+		denyMonthlyRunQuota, denyMonthlyCostCap, denyTeamMonthlyRunQuota, denyTeamMonthlyCostCap, denyConcurrencyCap, denyLaunchRateLimited, denyRepoQuota,
 		denyForkTeamUnreadable, denyForkOrgUnreadable, denyForkMeteringUnavailable, denyForkMeteringError,
 		denyForkAuthorRuns, denyForkAuthorCost, denyResumeRunUnreadable, denyForkFundingUnreadable,
 	} {
@@ -798,6 +817,34 @@ func TestSweepDueRetries_AForkLanePoolRefusalAbandonsInsteadOfReArming(t *testin
 	}
 	if len(st.rearmed) != 0 {
 		t.Fatalf("a fork-lane pool refusal must never be re-armed: %v", st.rearmed)
+	}
+}
+
+// A resume refused because the run would receive a forge credential no run
+// receives — here a launch var of its stored inputs carrying a GitHub token,
+// judged again on every resume — is refused identically on every cycle: the
+// sweeper abandons the retry, naming the refusal, instead of re-arming it
+// until the budget burns. Mutation: drop the ErrRunForgeCredentialRefused
+// branch → the retry is re-armed (red on the abandon assertion).
+func TestSweepDueRetries_AForgeCredentialRefusalAbandonsInsteadOfReArming(t *testing.T) {
+	st := newFakeRetryStore()
+	st.claimWins["run-a"] = true
+	resumer := &fakeResumer{failing: fmt.Errorf("cloudpublisher: run %s: %w: %w: launch var %q carries a GitHub-issued token (ghp_…) in the whole value, which iterion did not provide",
+		"run-a", cloudpublisher.ErrRunForgeCredentialRefused, connection.ErrRunValueForgeToken, "note")}
+	s := newRetrySweeperServer(t, st, resumer)
+
+	at := time.Now().UTC().Add(-time.Minute)
+	s.sweepDueRetries(context.Background(), &fakeRetryLister{refs: []mongostore.RetryDueRef{dueRef("run-a", at)}}, resumer, time.Now().UTC())
+
+	reason, ok := st.abandoned["run-a"]
+	if !ok {
+		t.Fatalf("a forge credential refusal must ABANDON the retry, got abandoned=%v re-armed=%v", st.abandoned, st.rearmed)
+	}
+	if !strings.Contains(reason, `launch var "note"`) || !strings.Contains(reason, "needs an operator") {
+		t.Fatalf("the abandon reason %q does not carry the refusal's own words", reason)
+	}
+	if len(st.rearmed) != 0 {
+		t.Fatalf("a forge credential refusal must never be re-armed: %v", st.rearmed)
 	}
 }
 

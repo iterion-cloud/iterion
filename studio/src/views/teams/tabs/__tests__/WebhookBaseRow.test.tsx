@@ -17,22 +17,15 @@ import { WebhookBaseRow } from "../integrations/WebhookBaseRow";
 type Call = { url: string; init?: RequestInit };
 
 interface Answer {
-  ok: boolean;
   status: number;
   body: unknown;
 }
 
-function mockFetch(answer: Answer = { ok: true, status: 200, body: { id: "c1" } }): Call[] {
+function mockFetch(answer: Answer = { status: 200, body: { id: "c1" } }): Call[] {
   const calls: Call[] = [];
   globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url, init });
-    return {
-      ok: answer.ok,
-      status: answer.status,
-      headers: { get: () => null },
-      json: async () => answer.body,
-      text: async () => JSON.stringify(answer.body),
-    };
+    return Response.json(answer.body, { status: answer.status });
   }) as unknown as typeof fetch;
   return calls;
 }
@@ -183,7 +176,6 @@ describe("WebhookBaseRow — pinning a connection's hook delivery base", () => {
 
   it("reports the server's refusal and keeps the draft on screen", async () => {
     const calls = mockFetch({
-      ok: false,
       status: 422,
       body: {
         error:

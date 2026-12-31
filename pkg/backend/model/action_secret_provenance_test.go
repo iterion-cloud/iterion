@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	"github.com/SocialGouv/iterion/pkg/connector/exec"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/pkg/connector/exec"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // Provenance, not spelling: an action argument materialises the author's own

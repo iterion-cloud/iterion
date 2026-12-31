@@ -47,16 +47,24 @@ export interface ForgeIntegration {
    *  posture); any other key round-trips through updateForgeRepoBots
    *  unmodified. */
   launch_vars?: Record<string, string>;
+  provision_pending?: boolean;
+  bot_triggers?: Record<string, ForgeBotTrigger>;
+  subscriptions_sync_error?: string;
+  pool?: Record<string, unknown> | null;
+  overlap?: string;
+  hold_labels?: string[];
+  auto_fix_on_gate_failure?: boolean;
   /** The repo's routing policy (pkg/llmroute, ADR-129) — the binding
    *  level for every run this integration launches, webhook and schedule
    *  alike. Hand-typed: the repo-bots routes carry no request/response
    *  schema in openapi.json, so this field regenerates nothing. */
   routing?: Record<string, unknown> | null;
-  /** The repo's issue-label filter (pkg/forge.RepoIntegration.LabelAllowlist):
-   *  only these freshly applied issue labels dispatch the repo's bots. Absent
-   *  when the repo narrows nothing — the server omits an empty list. Read it
-   *  through lib/labelFilter. Hand-typed for the same reason as `routing`. */
+  /** Effective webhook filter on issue-label events. Empty lists are omitted. */
   label_allowlist?: string[];
+  /** Only when enabling would restore an integration pin absent from a legacy webhook. */
+  label_allowlist_on_enable?: string[];
+  /** GitHub's separate trigger for newly opened issues. */
+  auto_implement_on_open?: boolean;
   /** The per-repository bot iterion minted for this repo (a GitLab project
    *  access token) on a connection that posts as project bots: its login,
    *  its token's expiry and the last rotation refusal. Absent otherwise. */
@@ -69,6 +77,21 @@ export interface ForgeIntegration {
     avatar_error?: string;
   } | null;
   created_at: string;
+}
+
+/** Issue-lane pins. One entry replaces only this bot; null labels inherit,
+ * [] accepts any label. These are not PR/review trigger overrides. */
+export interface ForgeBotTrigger {
+  labels: string[] | null;
+  enabled?: boolean | null;
+  residual?: boolean;
+  launch_vars?: Record<string, string>;
+}
+
+export function updateForgeBotTrigger(teamID: string, integrationID: string, bot: string, value: ForgeBotTrigger): Promise<ForgeProvisionResult> {
+  return request(`/teams/${encodeURIComponent(teamID)}/forge/repo-bots/${encodeURIComponent(integrationID)}`, {
+    method: "PATCH", body: JSON.stringify({ bot_triggers: { [bot]: value } }),
+  });
 }
 
 // ForgeTeamRepo is one row of the team-wide connected-repo aggregator
@@ -623,6 +646,10 @@ export async function startGitHubManifest(
   // allow_project_board requests organization_projects:write so a team can
   // bind a GitHub Projects v2 board to its native board (docs/github-board-
   // sync.md); off by default and only ever minted per board call.
+  // allow_security_alerts requests security_events:write +
+  // vulnerability_alerts:write so the server can read and dismiss a
+  // repository's alerts for a posture bot (docs/forge-security-alerts.md);
+  // off by default and only ever minted per server call, never into a run.
   // security_read_only builds a WATCH-ONLY App instead: metadata + Dependabot
   // alerts, both read, and nothing else — the shape meant to be installed on
   // ALL repositories without granting write anywhere. It replaces the runtime
@@ -635,6 +662,7 @@ export async function startGitHubManifest(
     allow_repo_creation?: boolean;
     allow_app_delivery?: boolean;
     allow_security_read?: boolean;
+    allow_security_alerts?: boolean;
     allow_project_board?: boolean;
     security_read_only?: boolean;
   },

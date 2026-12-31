@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/brand"
+	"github.com/iterion-cloud/iterion/pkg/brand"
 )
 
 func brandGet(name, ifNoneMatch string) *httptest.ResponseRecorder {

@@ -4,7 +4,8 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 )
 
 // RequestInfo is passed to the OnRequest hook before a generation call.
@@ -19,8 +20,29 @@ type RequestInfo struct {
 	// MessageCount is the number of messages in the request.
 	MessageCount int
 
-	// ToolCount is the number of tools available.
+	// ToolCount is the number of the node's tools, catalogue-only ones left
+	// out: what the tool loop's request declared, and on a structured-output
+	// request — which carries only the synthetic tool — still the node's
+	// count, never the synthetic tool (fireOnRequest).
 	ToolCount int
+
+	// CatalogueOnlyCount is how many of the node's tools a deferring node
+	// held off the wire while still serving them by name (CM-14). Zero on a
+	// node that defers nothing.
+	CatalogueOnlyCount int
+
+	// ImagesRefused is how many of the conversation's tool images this
+	// request replaced with refusal markers (refuseRouteImages) — images a
+	// fallback replayed onto a route that takes none. The model reads the
+	// markers, never those images; 0 when the request carried none.
+	ImagesRefused int
+
+	// ImagesOmitted is how many of the conversation's tool images this
+	// request replaced with an omission marker under the route's per-request
+	// bounds (boundRequestImages), on a route that takes images: the model
+	// read the marker, not the image — on this request. 0 when the request
+	// carried every one. Never counted beside ImagesRefused.
+	ImagesOmitted int
 
 	// ReasoningEffort is the resolved reasoning_effort spec sent on the
 	// request, when set ("none", "low", "medium", "high", "xhigh", "max"). Empty
@@ -33,6 +55,8 @@ type RequestInfo struct {
 
 // ResponseInfo is passed to the OnResponse hook after a generation call completes.
 type ResponseInfo struct {
+	// The complete-turn provider withdrew before admitting inference.
+	unserved bool
 	// Latency is the time from request to response.
 	Latency time.Duration
 
@@ -130,9 +154,18 @@ type ToolCallInfo struct {
 	InputSize int
 
 	// ToolUseID correlates start↔completion when multiple parallel tool
-	// calls share a node. Populated for OnToolStarted; the post-execution
-	// OnToolCall path leaves it empty (existing callers don't need it).
+	// calls share a node. Every path that reports a tool_use block stamps
+	// it, the refusals included, so a refused call is attributable too.
 	ToolUseID string
+
+	// ParentToolUseID is the tool_use id of the call whose Execute made this
+	// one — the codemode call a program's nested call ran under. Empty on a
+	// call the model made itself.
+	ParentToolUseID string
+
+	// Batch is a nested call's slot in the `call.parallel` batch it came in;
+	// nil outside a batch.
+	Batch *scripthost.BatchSlot
 
 	// Input is the raw JSON arguments passed to the tool. Populated for
 	// OnToolStarted so observers can render the tool's target (URL, file
@@ -145,12 +178,26 @@ type ToolCallInfo struct {
 	// the post-execution OnToolCall path; empty on OnToolStarted. The
 	// hooks layer persists it (truncated) on the tool_called event so the
 	// studio's per-node Tools tab can render the in/out pair the way
-	// Claude Code does.
+	// Claude Code does. For an image tool (#3805, runToolExecution): on a
+	// route that refuses images the refusal the model read; to a program
+	// that reads text only the description and the image-omitted marker it
+	// read — never the image bytes; on a route that takes images the tool's
+	// output as it returned it, where the model may have read an image the
+	// door reduced to fit (#4662).
 	Output string
+
+	// ImagesRefused is how many images a call's result carried that the
+	// route refused (tool.ImagesRefusedError): the model read the refusal
+	// Output carries, never those bytes. 0 on every other call.
+	ImagesRefused int
 
 	// Duration is how long the tool execution took.
 	Duration time.Duration
 
 	// Error is non-nil if the tool execution failed.
 	Error error
+
+	// Codemode is what one codemode program did — its effective bounds and
+	// how it ended — set on the completion of a codemode call only.
+	Codemode *CodemodeReport
 }

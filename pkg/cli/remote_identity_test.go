@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // countingServer is a cloud that records every request it is asked, so a

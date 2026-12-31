@@ -1,42 +1,70 @@
 ---
 name: forge-mr-create
-description: How to push the current run's branch and open ONE pull request (merge request on GitLab) on GitHub (gh), GitLab (glab) or Forgejo/Gitea (REST), authenticating from the mounted forge_token, then post the PR URL back to the source issue. Read this before the finalize_mr node pushes or opens anything.
+description: How to push the current run's branch with plain git and write the title and body of the ONE pull request (merge request on GitLab) the workflow then opens through the server. You hold no forge credential and call no forge API. Read this before the finalize_mr node pushes anything.
 ---
 
 <!-- SHARED — a declared family in internal/skillshare/families.go: the
      source is bots/app-dev/skills/forge-mr-create.md; branch-improve-loop,
      feature-dev, instrument and whole-improve-loop are byte-mirrors of it,
      written by `task skills:sync` — edit the source, never a mirror.
-     bots/docs-refresh (amend mode, §6) and bots/product-docs (draft mode,
-     §4b) carry declared variants: port a shared fix by hand and re-pin it
+     bots/docs-refresh (amend mode, §4) and bots/product-docs (draft mode,
+     §2b) carry declared variants: port a shared fix by hand and re-pin it
      with `task skills:bless` (docs/agents/bots/skills.md). -->
 
-# Opening a pull request from a finished run
+# Shipping a finished run as one pull request
 
-You are turning the commits this run produced into ONE pull request
-(PR; merge request on GitLab), then optionally posting its URL back onto
-the source issue. You push and open a PR — you do NOT edit, fix, or
-re-commit the workspace.
+You turn the commits this run produced into ONE pushed branch, and you
+write the title and the body of the pull request (PR; merge request on
+GitLab) that will carry it. You push and write — you do NOT edit, fix,
+or re-commit the workspace, and you do NOT open the pull request
+yourself.
+
+## Who does what
+
+- **You** push the run's HEAD to a branch with plain `git push`, and
+  write the pull request's title and body.
+- **The workflow's `open_pull` step** — deterministic, no model — opens
+  the pull request from your branch through the iterion server, with the
+  run's own grant, and posts the back-link on the source issue.
+
+You hold no forge credential and need none. The run's git reaches
+`origin` through the runner's git gateway on a cloud run, and through the
+host's own git configuration on a local one. The gateway lets this run
+create new branches and update the branches this same run created, and
+nothing else: an existing branch the run did not create is refused, the
+default branch included. A run launched ON a pull request whose head the
+server verified is granted that pull request's head branch instead
+(`pr_head`): it may update that one branch, and no other. So:
+
+- never look for a token, never read a mounted secret file, never export
+  a forge CLI's token variable;
+- never call a forge CLI or API — no `gh`, no `glab`, no `curl` to the
+  forge — to open, find or comment on anything;
+- never put a credential in a remote URL (`https://user:token@…`).
+
+A push the gateway refuses is an answer, not a puzzle to work around:
+report it (below).
 
 ## Fresh repository (created for this run — no remote branches yet)
 
 When the run targeted a repository CREATED at launch, `origin` exists
 but has no branches (`git ls-remote --heads origin` is empty). There is
-no base to open a PR against — the FIRST push IS the publication:
+no base to open a pull request against — the FIRST push IS the
+publication:
 
 1. `git push -u origin HEAD` — publishes the current branch; on an
-   empty repo it becomes the default branch.
-2. Skip the PR entirely (a PR needs base ≠ head). Report the repo's
-   web URL as the deliverable instead of a PR URL.
-3. Only from the SECOND run onward (remote default branch exists) does
-   the normal branch → PR flow below apply.
+   empty repository it becomes the default branch.
+2. Set `pushed=true`, `fresh_repo=true`, `branch=<the current branch>`.
+   No pull request follows (one needs base ≠ head).
+3. Only from the SECOND run onward (a remote default branch exists) does
+   the normal branch → pull request flow below apply.
 
 ## 0. Resolve the base, then check there are commits to ship
 
 The CWD is the run's git worktree (or clone). First resolve the BASE the
-PR will target. Use the `mr_base` input when it is non-empty; otherwise
-resolve the repository's DEFAULT branch from the origin remote — never
-hardcode `main`:
+pull request will target. Use the `mr_base` input when it is non-empty;
+otherwise resolve the repository's DEFAULT branch from the origin remote
+— never hardcode `main`:
 
 ```
 BASE="$mr_base"                                  # from input; may be empty
@@ -65,106 +93,48 @@ git rev-list --count "origin/$BASE"..HEAD        # > 0 means there is work to sh
 ```
 
 If the count is 0 (or `origin/$BASE` is missing), STOP: return
-`opened=false` with `skipped_reason="no commits ahead of base"`. Never
-open an empty PR.
+`pushed=false` with `skipped_reason="no commits ahead of base"`. Never
+ship an empty branch.
 
-## 1. Detect the forge from the origin remote
-
-```
-git remote get-url origin
-```
-
-- host `github.com` (or GitHub Enterprise) → **GitHub**, use `gh`.
-- host contains `gitlab` → **GitLab**, use `glab`.
-- otherwise assume **Forgejo / Gitea** (self-hosted) → REST API via `curl`.
-
-If there is no `origin` remote (a local-only run), return `opened=false`
+If there is no `origin` remote (a local-only run), return `pushed=false`
 with `skipped_reason="no origin remote to push to"`.
 
-## 2. Authenticate from the mounted forge_token
-
-This run may be unattended (a comment-triggered launch) with no
-pre-authenticated forge CLI, and a reused runner pod can carry a PREVIOUS
-run's login. The most robust path is **environment auth**: gh/glab read a
-token straight from the env, which overrides any stale login and avoids the
-`auth login` / `set-token` sub-commands whose flags drift between CLI
-versions (glab's `--host` → `--hostname` rename has bitten real runs). If
-the mounted secret file `/run/iterion/secrets/forge_token` EXISTS, export it
-for the matching CLI FIRST; never read the token into a prompt or echo it:
-
-- GitHub: `export GH_TOKEN="$(cat /run/iterion/secrets/forge_token)"`
-- GitLab: `export GITLAB_TOKEN="$(cat /run/iterion/secrets/forge_token)"` plus
-  `export GITLAB_HOST="<host>"` (host parsed from the origin URL); glab reads
-  both — do NOT run `glab auth login` / `set-token`.
-- Forgejo/Gitea: `export FORGEJO_TOKEN="$(cat /run/iterion/secrets/forge_token)"`
-
-When the file is absent (manual/local runs), assume host auth and verify
-the CLI is ready (`gh auth status` / `glab auth status`). If neither a
-token file nor host auth is available, push/open nothing: return
-`opened=false` with a precise `skipped_reason` (e.g.
-`"gh not authenticated; run gh auth login"`). Do not pretend.
-
-## 3. Choose the branch and push
+## 1. Choose the branch and push
 
 Pick the branch name: use the `mr_branch` input if non-empty, else derive
-a stable one — `iterion/improve/<run-id-or-short-sha>`. Push the run's
-HEAD to it on origin:
+a stable one. An `mr_branch` that already exists on origin is accepted only
+when it is the head of the pull request this run was launched on; any other
+existing branch is refused by the gateway (this run did not create it), so
+report that refusal rather than pick another name to get around it. The
+derived name is `iterion/improve/<run-id-or-short-sha>`. It is never the
+default branch and never in the engine's own namespaces (`iterion/state/*`,
+`iterion/run-*`): the gateway refuses those, and so does the server when
+the pull request is opened. Push the run's HEAD to it on origin:
 
 ```
 BRANCH="${mr_branch:-iterion/improve/$(git rev-parse --short HEAD)}"
 git push origin "HEAD:refs/heads/$BRANCH"
 ```
 
-If the push is rejected (protected branch, no permission), return
-`opened=false` with the precise `skipped_reason` from the push error.
+If the push is rejected (protected branch, a branch this run may not
+push, no permission), return `pushed=false` with the precise
+`skipped_reason` from the push error. Do not retry under another name or
+another remote.
 
-## 4. Open the pull request
+On success set `pushed=true`, `branch=$BRANCH`, `base=$BASE`.
 
-Title: a short semantic summary of the improvements (reuse the run's
-commit subjects / scope_notes). Body: what changed and why, then the run
-footer below.
+## 2. Write the pull request
 
-### GitLab quick-action guard — mandatory on every GitLab-bound body
-
-GitLab runs quick actions (`/merge`, `/approve`, `/label`, …) written at
-the start of a line of a description or note, with the rights of the
-account that posted it — API posts included. The body is model-written
-over untrusted content (a diff, a changelog, a ticket), and a `/approve`
-quoted faithfully at a line start would run with this bot's token. Before
-EVERY `glab mr create`, `glab mr note` or `glab issue note`, escape the
-body — the same rewrite the server-side guard applies (#2413, #2422):
-
-```sh
-body="$(printf '%s' "$body" | sed -E 's#^([[:blank:]]*)/([[:alpha:]]|[^[:print:]])#\1\\/\2#')"
-```
-
-The `[^[:print:]]` branch is load-bearing: under `LC_ALL=C` `[[:alpha:]]`
-leaves `/ſpend 1h` and `/ﬆatus done` raw, and Onigmo case-folds them onto
-real command names. The class is `[:print:]`,
-not `[:ascii:]`: GNU sed rejects `[:ascii:]`, and `[^[:print:]]` catches the
-same non-ASCII bytes on GNU and BSD. GitHub and Forgejo run no quick actions — no escape
-needed on those paths.
-
-- **GitHub:**
-  `gh pr create --base "$BASE" --head "$BRANCH" --title "<title>" --body "<body>"`
-  (prints the PR URL on success). If a PR already exists for the branch,
-  `gh pr view "$BRANCH" --json url -q .url` — treat as `opened=true`.
-- **GitLab:**
-  `glab mr create --source-branch "$BRANCH" --target-branch "$BASE" --title "<title>" --description "$body" --yes`
-  (with `$body` escaped by the quick-action guard above; prints the MR
-  URL). Idempotent: if an MR already exists, fetch its URL
-  with `glab mr view "$BRANCH" -F json` and reuse it.
-- **Forgejo / Gitea (REST):** parse `<owner>/<repo>` from the origin URL,
-  then `POST https://<host>/api/v1/repos/<owner>/<repo>/pulls` with body
-  `{"head":"<BRANCH>","base":"<BASE>","title":"<title>","body":"<body>"}`
-  and header `Authorization: token $FORGEJO_TOKEN`. The response JSON's
-  `html_url` is the PR URL.
-
-Capture the resulting URL into `url` and set `opened=true`, `branch=$BRANCH`.
+Title (`title`): a short semantic summary of the change (reuse the run's
+commit subjects / scope notes), 256 bytes at most. Body (`body`): what
+changed and why, then the run footer below — 60 KiB at most. The server
+refuses a longer text rather than cutting it, and it neutralises GitLab
+quick actions (`/approve`, `/merge`, …) at line starts in every body it
+posts, so quote faithfully.
 
 ### The run footer — mandatory, and the last line of every body
 
-Every body this skill posts — the pull request of this section, and the comment it posts when it amends an
+Every body this skill writes — the pull request of this section, and the comment it writes when it amends an
 existing one — ends with the run that produced it:
 
 ```
@@ -203,27 +173,16 @@ Three rules, because a wrong link is worse than none:
   them: append, never replace, so the request shows every run that shaped
   it.
 
-## 5. Back-link the source issue (optional)
+## 3. The back-link is not yours
 
-If the `source_issue_ref` input is non-empty, post the PR URL back to it
-so the requester sees the result where they asked:
-
-- ref looks like a **forge issue URL** (`https://…/issues/<n>` or
-  `…/-/issues/<n>`): comment via the same CLI —
-  `gh issue comment <n> --body "Opened: <url>"` /
-  `glab issue note <n> --message "Opened: <url>"` / Forgejo
-  `POST /repos/<owner>/<repo>/issues/<n>/comments`.
-- ref looks like **`native:<id>`** (the local kanban board): call the
-  board comment tool — `mcp__iterion_board__comment_issue` with
-  `{ id: "<id>", body: "Opened PR: <url>" }` (the finalize_mr node holds
-  the `board.comment` capability for exactly this).
-
-Set `back_linked=true` only when the comment actually posted. A failed
-back-link is not fatal — keep `opened=true` and note the failure in
-`summary`.
+The source issue (`source_issue_ref`) is back-linked by the workflow once
+the pull request exists: a forge issue of the same repository through the
+server, a `native:<id>` board card by the board step. Post nothing
+yourself.
 
 ## Honesty contract
 
-Report exactly what happened: `opened`, `url`, `branch`, `back_linked`,
-and a precise `skipped_reason` whenever `opened=false`. Never fabricate a
-URL, never claim a PR you did not open, never echo the token.
+Report exactly what happened: `pushed`, `branch`, `base`, `fresh_repo`,
+`title`, `body`, and a precise `skipped_reason` whenever `pushed=false`.
+Never claim a push that did not land, never invent a pull request URL —
+you have none to report.

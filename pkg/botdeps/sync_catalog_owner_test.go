@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/botlock"
-	"github.com/SocialGouv/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/botlock"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 )
 
 // catalogOwnerTemplate is the hand-authored source a router bundle ships:

@@ -7,11 +7,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/SocialGouv/iterion/pkg/deeplink"
-	"github.com/SocialGouv/iterion/pkg/eventbus"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/deeplink"
+	"github.com/iterion-cloud/iterion/pkg/eventbus"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 // A run that owes a merge-gate status and dies without posting one leaves the
@@ -54,7 +55,7 @@ const gateInterruptedDescription = "review ended without a verdict — push agai
 // cosmetic — the full error stays on the run the status links to.
 var gateReasonWrappers = []*regexp.Regexp{
 	regexp.MustCompile(`^max deliveries exhausted: `),
-	regexp.MustCompile(`^runner: prepare repo workspace for [^:]*: `),
+	regexp.MustCompile(`^runner: prepare (?:repo|run) workspace for [^:]*: `),
 	regexp.MustCompile(`^runner: `),
 	regexp.MustCompile(`^git: `),
 }
@@ -97,6 +98,34 @@ const forgePreflightUnavailableFailureCode store.FailureCode = "FORGE_PREFLIGHT_
 // names one), so the remedy sends the reader there.
 const gatePreflightUnavailableRemedy = ") — the run's reason names the cure, then relaunch"
 
+// gateStatusNotPostedFailureCode is the code a BOT stamps on its own `fail`
+// node when its review completed and its verdict reached the pull request (a
+// comment, or a review), but the merge-gate status that verdict owed did not
+// land. Same family as forgePreflightUnavailableFailureCode: the bot is the
+// one that knows — it read its own publish step's answer — so it writes the
+// code, and the platform only reads it.
+const gateStatusNotPostedFailureCode store.FailureCode = "GATE_STATUS_NOT_POSTED"
+
+// gateNotPostedDescriptionPrefix and gateNotPostedRemedy frame the synthetic
+// status such a run's claim is answered with. The generic "review ended
+// without a verdict" is false there: the verdict is on the pull request, and
+// a reader told otherwise re-runs a review whose answer is already on the
+// page. The reason is what gives way to the 140-rune budget, never the remedy.
+const (
+	gateNotPostedDescriptionPrefix = "verdict on the PR, status not posted ("
+	gateNotPostedRemedy            = ") — read it there; re-run the bot to post it"
+)
+
+// gateNotPostedDescription renders that status from the run's reason (the
+// bot's own message: why its publish step could not post the status).
+func gateNotPostedDescription(reason string) string {
+	if reason == "" {
+		reason = "no reason recorded"
+	}
+	budget := 140 - utf8.RuneCountInString(gateNotPostedDescriptionPrefix) - utf8.RuneCountInString(gateNotPostedRemedy)
+	return gateNotPostedDescriptionPrefix + boundedRunes(reason, budget) + gateNotPostedRemedy
+}
+
 // gateBudgetRemedy replaces the generic remedy when the run died on its own
 // budget. "Push again or comment the bot's command" is the one instruction
 // that cannot work: the next run reviews the same diff against the same cap
@@ -104,6 +133,18 @@ const gatePreflightUnavailableRemedy = ") — the run's reason names the cure, t
 // at 30–36 $ against a 12 $ cap, the lane's recovery exhausted, and a
 // developer told each time to reproduce it.
 const gateBudgetRemedy = ") — needs a human reviewer, or a higher budget"
+
+// gateProviderRefusalRemedy and gateDeterministicRefusalRemedy replace the
+// generic remedy when the review died on a deterministic refusal
+// (runtime.IsProviderRefusalCode): a push or a re-run meets the same refusal,
+// so the way out is what the run's own error names. Only
+// PROVIDER_REQUEST_INVALID can come from a provider alone; the other codes
+// iterion raises too (an image without the backend's CLI, a schema it cannot
+// parse), so their remedy blames no one.
+const (
+	gateProviderRefusalRemedy      = ") — refused by the provider; change the bot's model or schema"
+	gateDeterministicRefusalRemedy = ") — deterministic: a re-run meets the same refusal"
+)
 
 // gateInterruptedDescriptionFor prefixes the remedy with WHY the run died when
 // the run doc can say (budget exceeded, provider error, …). GitHub truncates
@@ -121,7 +162,7 @@ func gateInterruptedDescriptionFor(run *store.Run) string {
 	}
 	reason := ""
 	if run != nil {
-		reason = strings.TrimSpace(run.Error)
+		reason = strings.TrimSpace(store.WithoutCredentialIdentities(run.Error))
 	}
 	if i := strings.IndexByte(reason, '\n'); i >= 0 {
 		reason = strings.TrimSpace(reason[:i])
@@ -133,6 +174,9 @@ func gateInterruptedDescriptionFor(run *store.Run) string {
 				reason, stripped = next, true
 			}
 		}
+	}
+	if run != nil && run.FailureCode == gateStatusNotPostedFailureCode {
+		return gateNotPostedDescription(reason)
 	}
 	if reason == "" {
 		return gateInterruptedDescription
@@ -151,6 +195,12 @@ func gateInterruptedDescriptionFor(run *store.Run) string {
 	}
 	if run != nil && run.FailureCode == store.FailureBudgetExceeded {
 		return gateDiedDescriptionPrefix + reason + gateBudgetRemedy
+	}
+	if run != nil && run.FailureCode == store.FailureProviderRequestInvalid {
+		return gateDiedDescriptionPrefix + reason + gateProviderRefusalRemedy
+	}
+	if run != nil && runtime.IsProviderRefusalCode(run.FailureCode) {
+		return gateDiedDescriptionPrefix + reason + gateDeterministicRefusalRemedy
 	}
 	if run != nil && run.FailureCode == forgePreflightUnavailableFailureCode {
 		return gateDiedDescriptionPrefix + reason + gatePreflightUnavailableRemedy
@@ -188,14 +238,17 @@ func gateRefusalDescription(r *gateRefusal) string {
 }
 
 // isSyntheticGateInterruption reports whether a gate status description is one
-// of the reconciler's own synthetic failures — a review that never happened —
-// as opposed to a real verdict a bot posted. The auto-fix lane keys off it:
-// there are no findings behind a synthetic failure for a fixer to address.
+// of the reconciler's own synthetic failures — a status no bot's verdict wrote
+// — as opposed to a real verdict a bot posted. The auto-fix lane keys off it:
+// a fixer acts on a red verdict, and a synthetic failure is not one, even when
+// the bot's verdict sits on the pull request beside it (a `clean` verdict
+// whose status was not posted reads red here).
 //
 // Accepted collision: a bot's `gate.note` REPLACES the verdict description, so
 // a note beginning with one of these prefixes classifies a REAL verdict as
 // synthetic and denies it an auto-fix pass. The prefixes are iterion's own
-// vocabulary ("review died (", "review refused to certify ("), the note is the
+// vocabulary ("review died (", "review refused to certify (",
+// "verdict on the PR, status not posted ("), the note is the
 // bot's free text, and the failure direction is a skipped fixer launch — loud
 // in the lane's own logs, never a wrong verdict. Accepted deliberately rather
 // than escaped: a bot is told its prefixes are taken the day one collides.
@@ -204,7 +257,9 @@ func isSyntheticGateInterruption(description string) bool {
 	return d == gateInterruptedDescription || d == gateDLQDescription || d == gateDLQDescriptionReplay ||
 		d == gateDeclineDescription ||
 		strings.HasPrefix(d, gateDiedDescriptionPrefix) ||
-		strings.HasPrefix(d, gateRefusedDescriptionPrefix)
+		strings.HasPrefix(d, gateRefusedDescriptionPrefix) ||
+		strings.HasPrefix(d, gateNotPostedDescriptionPrefix) ||
+		strings.HasPrefix(d, gatePausedDescriptionPrefix)
 }
 
 // startGateReconciler attaches the reconciler to the event spine. It rides the
@@ -234,8 +289,10 @@ func (s *Server) startGateReconciler() {
 }
 
 // attachGateReconciler subscribes the reconciler to run-terminal events.
-// Paused is deliberately absent: a paused run is expected to resume and post
-// its own verdict.
+// Paused is absent: a pause is not an outcome to answer at once. A run paused
+// for a human reaches the reconciler through the sweep, which lists every such
+// run on each pass, and its claim is answered once the pause outlasts
+// gatePauseAnswerAfter (forge_gate_paused.go).
 func (s *Server) attachGateReconciler(bus eventbus.Bus) (func(context.Context), error) {
 	if s == nil || bus == nil {
 		return func(context.Context) {}, nil
@@ -269,7 +326,12 @@ func (s *Server) reconcileGateForRunID(ctx context.Context, runID, via string) e
 	if runID == "" || s.cfg.Store == nil || s.forgePublishTokens == nil || s.forgeConnections == nil {
 		return nil
 	}
-	run, err := s.cfg.Store.LoadRun(store.WithoutTenantFilter(ctx), runID)
+	// The run is read through the read door (store.ObserveRunFrom), so an
+	// Exact run is judged rather than refused. The repair writes nothing to
+	// the run it reads (its settle marks and grants live beside it): the read
+	// takes no run write lock, and every later step keeps the handler's
+	// context, since the relaunch it may start births another run.
+	_, run, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), s.cfg.Store, runID, store.LockFreeObservation())
 	if err != nil || run == nil {
 		// An offer that cannot read its run attempted work and did none of
 		// it, and the cause is the store's — never evidence about the forge
@@ -277,8 +339,19 @@ func (s *Server) reconcileGateForRunID(ctx context.Context, runID, via string) e
 		recordGateRunUnreadable(ctx, err)
 		return nil
 	}
-	// A paused run is expected to resume and post its own verdict.
-	if run.Status == store.RunStatusPausedWaitingHuman || run.Status == store.RunStatusPausedOperator {
+	// An operator's own pause is left alone: the operator who paused the run
+	// knows, and the sweep does not list paused_operator runs at all.
+	if run.Status == store.RunStatusPausedOperator {
+		return nil
+	}
+	// A run paused for a human resumes only when a human acts, and until then
+	// its in-flight claim holds the required check pending. Once the pause has
+	// lasted gatePauseAnswerAfter the claim is answered below with a synthetic
+	// failure that names the pause and its cure, plus one notice on the pull
+	// request — and NOTHING is relaunched: the run is alive and a second one
+	// would duplicate it. Before the bound, nothing happens (forge_gate_paused.go).
+	paused := run.Status == store.RunStatusPausedWaitingHuman
+	if paused && !s.gatePauseIsDue(run) {
 		return nil
 	}
 	// A DLQ park is FINAL for automation whatever RetryState still says:
@@ -291,7 +364,9 @@ func (s *Server) reconcileGateForRunID(ctx context.Context, runID, via string) e
 	// same run every minute for an hour), then fall through to the
 	// dead-review repair below, which is what actually happens next — the
 	// synthetic failure on the head and one relaunch per head.
-	if run.Status == store.RunStatusFailedResumable && run.FailureCode == store.FailureDLQParked {
+	if paused {
+		// Neither a DLQ park nor a retry: the bound above decided.
+	} else if run.Status == store.RunStatusFailedResumable && run.FailureCode == store.FailureDLQParked {
 		if via == gateTriggerEvent {
 			s.noticeGateDLQParked(ctx, run)
 		}
@@ -348,8 +423,23 @@ func (s *Server) reconcileGateForRunID(ctx context.Context, runID, via string) e
 		msg := "forge gate: run %s (via %s) held a grant on %s but posts nothing: " + format
 		args = append([]any{runID, via, prURL}, args...)
 		switch {
+		case !runAwaitsGateRepair(run):
+			// No check is owed or none will be repaired (no pinned context,
+			// the gate pinned off, an advisory bot, or a run naming no
+			// reviewed revision, which is settled unpinned below): its grant
+			// is read only so that a deferred verdict can be replayed, and a
+			// Warn that "the check it owes stays unanswered" would send an
+			// operator after a check nobody repairs.
+			s.logger.Debug(msg, args...)
 		case via != gateTriggerSweep:
 			s.logger.Warn(msg, args...)
+		case paused && s.gatePauseFirstOffers(run):
+			// A paused run is offered on every pass for as long as it stays
+			// paused, so only the first offers past the bound speak.
+			s.logger.Warn(msg+" — the run has been paused for a human for over "+s.gatePauseAnswerAfter().String()+
+				", and while this lasts the check it claimed stays pending", args...)
+		case paused:
+			s.logger.Debug(msg, args...)
 		case s.gateSweepIsLastPass(run):
 			s.logger.Warn(msg+" — this was the last sweep pass inside the "+
 				gateSweepHorizon.String()+" horizon: nothing will offer this run again, so the check it owes stays unanswered until a human acts", args...)
@@ -476,6 +566,12 @@ func (s *Server) reconcileGateForRunID(ctx context.Context, runID, via string) e
 	// would read "review died" of a review that completed (#1632). The record
 	// is what lets the flow below tell both apart.
 	refusal := refusalAnswersRun(run, grant, gateCtx)
+	if paused {
+		// The refusal belongs to a publish the run makes again when it
+		// resumes; answering for it now would speak for a head the paused run
+		// has not reviewed. The pause is what the check reports.
+		refusal = nil
+	}
 	// A refusal is honored at most once, by the episode that produced it:
 	// every settle below retires the record with the episode (the settle
 	// marks are episode-scoped; the refusal must not outlive them — see
@@ -655,6 +751,13 @@ func (s *Server) reconcileGateForRunID(ctx context.Context, runID, via string) e
 		// or a relaunch that was refused keeps this the cheap exit it has to
 		// be at one offer per minute per dead run.
 		if runTarget.speaksFor(gate) {
+			if paused {
+				// This pause's answer is already on the head, and its notice
+				// went with it. Settled for the episode: a resume moves
+				// updated_at, and the next pause is a new one.
+				s.settleGateRun(run, gateSettledPaused, pr.HeadSHA)
+				return nil
+			}
 			d := deadGateRun{
 				run: run, grant: grant, conn: conn, gc: gc,
 				repo: repo, number: number, pr: pr, gateCtx: gateCtx, prURL: prURL,
@@ -673,6 +776,16 @@ func (s *Server) reconcileGateForRunID(ctx context.Context, runID, via string) e
 		if runTarget.unset() {
 			return abstain("a synthetic failure is already on %s@%s and PublicURL is unset, so it cannot be told from this run's own — set PublicURL to enable second-death escalation",
 				repo, shortSHA(pr.HeadSHA))
+		}
+		if paused {
+			// Another run's synthetic failure already marks the check failed,
+			// and a paused run starts no recovery.
+			s.settleGateRun(run, gateSettledPaused, pr.HeadSHA)
+			if s.logger != nil {
+				s.logger.Debug("forge gate: run %s is paused on %s@%s but another run's synthetic failure already answers the check",
+					runID, repo, shortSHA(pr.HeadSHA))
+			}
+			return nil
 		}
 		// ANOTHER dead run's synthetic failure already marks this head. One
 		// marker is enough: re-posting would only re-point the status's target
@@ -711,7 +824,10 @@ func (s *Server) reconcileGateForRunID(ctx context.Context, runID, via string) e
 	// every resume of a failed_resumable run, …), and an anchor reading
 	// bookkeeping as the death would refuse — as "superseded" — verdicts
 	// decided in the shadow between the true death and the stamp. UpdatedAt
-	// stays the fallback for runs written before FinishedAt existed.
+	// stays the fallback for runs written before FinishedAt existed. A paused
+	// run carries no FinishedAt (a resume clears it), and its anchor is the
+	// instant it paused: the verdict it publishes after resuming is decided
+	// later, and supersedes the synthetic failure.
 	anchorAt := run.UpdatedAt
 	if run.FinishedAt != nil {
 		anchorAt = *run.FinishedAt
@@ -728,6 +844,9 @@ func (s *Server) reconcileGateForRunID(ctx context.Context, runID, via string) e
 	}
 	decision := gateDecisionAt(anchorAt)
 	description := gateInterruptedDescriptionFor(run)
+	if paused {
+		description = gatePausedDescription(run)
+	}
 	if refusal != nil {
 		// The review did not die — the gate declined its verdict. Say so:
 		// the remedy (a fresh review of the head) is not the died one's
@@ -768,7 +887,7 @@ func (s *Server) reconcileGateForRunID(ctx context.Context, runID, via string) e
 		// mirror abstain's: Warn on the event path (it fires once per run),
 		// Debug on mid-horizon sweep passes (a stuck tie is otherwise ~60
 		// lines an hour), Warn on the last offer.
-		lastOffer := via == gateTriggerSweep && s.gateSweepIsLastPass(run)
+		lastOffer := via == gateTriggerSweep && !paused && s.gateSweepIsLastPass(run)
 		logOffer := func(format string, args ...any) {
 			if s.logger == nil {
 				return
@@ -819,6 +938,17 @@ func (s *Server) reconcileGateForRunID(ctx context.Context, runID, via string) e
 		return nil
 	}
 	s.reassertNewerVerdict(ctx, gc, markKey, repo, pr.HeadSHA, gateCtx, decision)
+	if paused {
+		// The answer, the one notice, and no relaunch: the run waits for a
+		// human, and its own verdict replaces this failure when it resumes.
+		s.settleGateRun(run, gateSettledPaused, pr.HeadSHA)
+		if s.logger != nil {
+			s.logger.Info("forge gate: run %s has been paused for a human since %s; posted %s=failure on %s naming the pause so the PR is not stuck pending",
+				runID, run.UpdatedAt.UTC().Format(time.RFC3339), gateCtx, prURL)
+		}
+		s.noticeGatePausedForHuman(ctx, run, gateCtx)
+		return nil
+	}
 	// The answer is posted; if it carried the refusal's diagnosis, the record
 	// is consumed — retire it with the episode (see clearGateRefusal).
 	clearRefusal()

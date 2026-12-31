@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -30,9 +28,9 @@ type InspectInfo struct {
 // it); local inspection does no blocking work beyond file reads.
 func Inspect(ctx context.Context, srcDir string) (*InspectInfo, error) {
 	_ = ctx
-	data, err := os.ReadFile(filepath.Join(srcDir, ManifestFile))
+	data, err := fs.ReadFile(dirFS(srcDir), ManifestFile)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("%w in %q", ErrNoManifest, srcDir)
 		}
 		return nil, fmt.Errorf("plugin: read %s in %q: %w", ManifestFile, srcDir, err)
@@ -57,11 +55,11 @@ const readmeCap = 16 * 1024
 // content at 16 KiB. A directory with no README yields an empty string, not
 // an error; an unreadable directory or file is an error.
 func ReadReadme(dir string) (string, error) {
-	return readReadmeFS(os.DirFS(dir))
+	return readReadmeFS(dirFS(dir))
 }
 
 // readReadmeFS is ReadReadme over an fs.FS root, so builtin plugins (embedded
-// FS) and installed plugins (os.DirFS) share the same lookup.
+// FS) and plugin directories (dirFS) share the same lookup.
 func readReadmeFS(fsys fs.FS) (string, error) {
 	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {

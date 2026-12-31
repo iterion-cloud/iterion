@@ -9,7 +9,7 @@ package trust
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/strutil"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/strutil"
 	"path/filepath"
 	"strings"
 )

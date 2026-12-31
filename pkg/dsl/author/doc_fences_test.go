@@ -2,14 +2,14 @@ package author
 
 import (
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/docfences"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/dsl/docfences"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
 )
 
 // docsRoot is the repository root, seen from this package.

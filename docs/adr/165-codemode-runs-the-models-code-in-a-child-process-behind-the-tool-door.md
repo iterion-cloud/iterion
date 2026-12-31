@@ -5,7 +5,7 @@
 - **Deciders**: jo (the mandate and its four arbitrations), Claude (exploration, design, the five corrected facts)
 - **Extends**: [ADR-029](029-sandboxed-claw-via-hidden-claw-runner-ndjson-ipc.md) — a hidden subcommand reached over NDJSON IPC is already how this tree runs a contained child; codemode adds a second such child with a narrower capability than claw's runner.
 - **Relates to**: [ADR-098 (connector catalog)](098-connector-catalog.md) F19 (goja bounds no heap — the finding this record answers) · [ADR-132](132-a-run-reads-no-environment.md) (the switch reads no environment) · [ADR-146](146-secret-boundary-v2-grants-and-sinks.md) (what a script may never hold) · [ADR-151](151-board-actions-behind-the-action-seam.md) (`capabilities:` is the one grant surface) · [ADR-162](162-the-fork-review-lane-is-a-gesture-on-floors-that-land-first.md) (the fork lane is the one pool where a sandbox exists by default)
-- **Serves**: [#3153](https://github.com/SocialGouv/iterion/issues/3153) (epic), [#3155](https://github.com/SocialGouv/iterion/issues/3155) (the in-pod gating bench)
+- **Serves**: [#3153](https://github.com/iterion-cloud/iterion/issues/3153) (epic), [#3155](https://github.com/iterion-cloud/iterion/issues/3155) (the in-pod gating bench)
 
 ## Context
 
@@ -242,7 +242,7 @@ bench adds.
 mandates rests on `landlock_create_ruleset`, and a container's seccomp profile
 can refuse a syscall it does not list — `Confine` names that shape in its own
 comment, and collapsing it with absence once produced a child with a full
-filesystem and no error. Measured on `ghcr.io/socialgouv/iterion@sha256:0eeb55…`
+filesystem and no error. Measured on `ghcr.io/socialgouv/iterion@sha256:0eeb55…` <!-- repoint-ghcr:keep -->
 (v6.0.0) under `runAsUser` 10001, capabilities dropped,
 `allowPrivilegeEscalation: false` and the daemon's default seccomp profile
 (`Seccomp: 2` with a filter loaded, read back from the child's own
@@ -423,7 +423,7 @@ spread it refuses to conclude under, decided before its own measurement runs.
 - **A second product defect, from measurement**: the tool description never
   said `call()` is synchronous, so the model wrote `await call(...)` and lost a
   program to a `SyntaxError`. Its own ticket
-  ([#3311](https://github.com/SocialGouv/iterion/issues/3311)); the sentence is
+  ([#3311](https://github.com/iterion-cloud/iterion/issues/3311)); the sentence is
   fixed in this slice because the description was already being touched.
 
 
@@ -663,3 +663,26 @@ tool the door refuses therefore cannot appear in the index.
 
 The details, the bounds table and the 11 mutants seen red are in
 [codemode-discovery](../agents/backends/codemode-discovery.md).
+
+## Amendment — 2026-11-21: explicit, bounded tool batches (CM-9/CM-10)
+
+`call.parallel` is a synchronous join over a short batch, not a new global or
+an event loop. The parent reserves the call budget before dispatch and runs
+only explicitly audited tools concurrently. The zero-value tool capability
+is exclusive; `concurrent_tool_calls` defaults to one and is clamped to four.
+Batches preserve input order even when work completes out of order. The same
+node dispatcher still applies scope, permission and lifecycle hooks.
+
+The launcher keeps reading events and session captures while tools run, with
+bounded admission and reply queues. Placement and policy remain its decisions;
+the runner does not attest concurrency eligibility. This does not certify
+codemode's sandbox crossing (CM-6). See [the batch contract](../agents/backends/codemode-concurrency.md).
+
+## Amendment — 2026-11-21: durable run state (CM-11/CM-12)
+
+`call.store` and `call.load` address one bounded JSON bank per run, not the
+workspace, a backend session, or a checkpoint. Acknowledged writes survive
+same-run resume and rewind; a new run starts empty. Both operations spend the
+script's existing call budget. The launcher binds the run and tenant and
+applies quotas atomically with writes. Filesystem and Mongo both remove the
+bank on run deletion. See [the state contract](../agents/backends/codemode-state.md).

@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 )
 
 func drainAggregate(t *testing.T, events []api.StreamEvent) aggregatedResponse {

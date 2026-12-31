@@ -9,8 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // Exercise the actual publisher: concise prose must not suppress findings,
@@ -79,7 +80,7 @@ func TestReviewPRConcisePublication(t *testing.T) {
 		{name: "unreadable output cannot look clean", refs: map[string]string{"input.findings": "not-json", "input.claude_findings": "[]", "input.gpt_findings": "[]"}, blocking: 1,
 			visible: []string{"revue inexploitable", "gate bloquée"}, absent: []string{"aucun problème détecté", "/revi", "/billy"}},
 		{name: "recovery stays explicitly degraded", refs: map[string]string{"input.findings": "not-json", "input.gpt_findings": "[" + finding + "]"}, comments: 1, blocking: 1,
-			visible: []string{"Revue dégradée", "seuil, limite et accord entre modèles non appliqués"}, absent: []string{"/revi", "/billy"}},
+			visible: []string{"Revue dégradée", "seuil, limite et accord entre relecteurs non appliqués"}, absent: []string{"/revi", "/billy"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var got struct {
@@ -147,7 +148,7 @@ func TestReviewPRConcisePublication(t *testing.T) {
 
 // Scope wiring must handle skipped branches and glance just like telemetry.
 func TestReviewPRConciseScope(t *testing.T) {
-	parsed := parseBotUnit("review-pr/main.bot")
+	parsed := catalogtest.ParseBotUnit("review-pr/main.bot")
 	if parsed.File == nil {
 		t.Fatal("parse")
 	}

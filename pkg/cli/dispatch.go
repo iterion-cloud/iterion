@@ -12,12 +12,12 @@ import (
 	"syscall"
 	"time"
 
-	iterconfig "github.com/SocialGouv/iterion/pkg/config"
-	"github.com/SocialGouv/iterion/pkg/dispatcher"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/errtrack"
-	"github.com/SocialGouv/iterion/pkg/server"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterconfig "github.com/iterion-cloud/iterion/pkg/config"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	"github.com/iterion-cloud/iterion/pkg/server"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // DispatchOptions captures CLI flags for `iterion dispatch`.

@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/pkg/sandbox/devcontainer"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/devcontainer"
 )
 
 // The image ENV screen's answer for the engine's OWN namespace, held to the

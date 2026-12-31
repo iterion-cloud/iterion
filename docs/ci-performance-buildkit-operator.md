@@ -1,11 +1,11 @@
 # CI performance — buildkit-operator migration (measured)
 
 Evidence file for the `image.yml` migration to
-[buildkit-operator](https://github.com/SocialGouv/buildkit-operator): amd64 builds
+[buildkit-operator](https://github.com/iterion-cloud/buildkit-operator): amd64 builds
 on the in-house buildkit-operator warm daemon, arm64 on a native GitHub arm runner,
 merged into one multi-arch index. Goal: prove or disprove, with real numbers, the
 speed gain vs the previous `docker buildx` + QEMU multi-arch path. All numbers below
-are measured from real GitHub Actions runs on `SocialGouv/iterion`.
+are measured from real GitHub Actions runs on `iterion-cloud/iterion`.
 
 ## What changed
 
@@ -14,7 +14,7 @@ are measured from real GitHub Actions runs on `SocialGouv/iterion`.
 | amd64 | `docker buildx` on the GH runner | buildkit-operator warm daemon (persistent cache mounts + S3 cold cache, GitHub-OIDC mTLS) |
 | arm64 | **QEMU emulation** on the amd64 GH runner | **native** `ubuntu-24.04-arm` runner |
 | cache | GitHub Actions cache (`type=gha`), layers only | daemon PVC: layers **+** `RUN --mount=type=cache` mounts + S3 cold cache |
-| supply chain | cosign + syft per image | provenance/SBOM per-arch (operator), cosign-signed index once at merge |
+| supply chain | cosign + syft per image | provenance/SBOM per-arch (operator); on a release, the merged candidate index signed by `_sign-image.yml`, then promoted |
 
 The Dockerfiles also gained `RUN --mount=type=cache` mounts (pnpm store, go-build,
 npm, apt, pip, go module cache) — warm on the operator daemon.
@@ -105,23 +105,28 @@ measurement, cited for orientation:
 scripts/bench/ci-build-bench.sh ci-durations --old-run 28290258656 --new-run 28294577915
 
 # Per-state micro-bench (needs docker; operator states need mTLS + BUILDD_URL):
-export BUILDKIT_OPERATOR_BUILDD_URL=https://buildd.bko.fabrique.social.gouv.fr
-export BUILDKIT_OPERATOR_GATEWAY_HOST=bkod.fabrique.social.gouv.fr   # + mTLS certs on the buildx remote
+export BUILDKIT_OPERATOR_BUILDD_URL=https://buildd.bk.fabrique.social.gouv.fr
+export BUILDKIT_OPERATOR_GATEWAY_HOST=bkd.fabrique.social.gouv.fr   # + mTLS certs on the buildx remote
 scripts/bench/ci-build-bench.sh build --image bench --runs 3
 scripts/bench/ci-build-bench.sh build --image sec  --runs 3   # the worst QEMU offender
 ```
 
 ## Operational notes (provisioning that made it work)
 
-- buildd `/route` API: `https://buildd.bko.fabrique.social.gouv.fr` (publicly reachable).
+- buildd `/route` API: `https://buildd.bk.fabrique.social.gouv.fr` (publicly reachable).
 - Daemon gateway (off-cluster, from GitHub-hosted runners):
-  `gateway-host: bkod.fabrique.social.gouv.fr` — the public wildcard LB
-  (`*.bkod.fabrique.social.gouv.fr` → 79.137.120.122:443). The internal `bko.*` host is
-  filtered off-cluster; using it yields `context deadline exceeded`.
-- Auth: GitHub OIDC (audience `buildkit-operator`) — no static token needed.
+  `gateway-host: bkd.fabrique.social.gouv.fr` — the public wildcard LB
+  (`*.bkd.fabrique.social.gouv.fr` → 185.233.100.50:443, SNI
+  `buildkitd-<key>.bkd.fabrique.social.gouv.fr`). The former `bkod.*` and `bko.*` hosts
+  belong to the PKI rotated after the December 2026 incident: `bkod.*` no longer
+  resolves, and its client certificates are refused.
+- Auth: GitHub OIDC only (audience `buildkit-operator`): the calling job holds
+  `id-token: write`, and the action gets no static token. buildd's allowlist matches the
+  repository name claim, `iterion-cloud/iterion`.
 - `BUILDKIT_OPERATOR_WAIT_WARM=1` on the amd64 job: wait for the daemon to be Ready
   before pointing buildx at it (a cold-start daemon otherwise refuses the gRPC connection).
-- Org vars/secrets (visibility ALL): `BUILDKIT_OPERATOR_BUILDD_URL`,
+- Repository vars and secrets of `iterion-cloud/iterion` (a private repository on the
+  Free plan reads no organisation secret): `BUILDKIT_OPERATOR_BUILDD_URL`,
   `BUILDKIT_OPERATOR_GATEWAY_HOST`, `BUILDKIT_OPERATOR_{CA,CERT,KEY}`.
 
 ## Addendum 2026-07-22 — decoupled image pipeline + operator-side tuning
@@ -131,9 +136,11 @@ app pushes. The pipeline was restructured (see `.github/workflows/`):
 
 - **Layer inversion**: the sandbox images became tool-only `*-base` images
   (rebuilt only when `sandbox/**` changes, own workflow `sandbox-images.yml`,
-  own concurrency queue) + a cheap per-push finalize (`_finalize.yml`) that
-  stamps the freshly-built iterion binary onto the published bases — all four
-  variants in parallel, so `iterion-sandbox-*:edge` never lags the app image.
+  own concurrency queue) + a cheap finalize (`_finalize.yml`) that stamps the
+  iterion binary onto the published bases — all four variants in parallel.
+  It ran on every app push until the CI diet (#3742) moved it to a nightly
+  refold: `iterion-sandbox-*:edge` now lags the `:edge` app image by up to a
+  day ([topology](ci-pipeline-topology.md#why-the-splits)).
 - **Shared operator daemons per family**: the four bases route to ONE
   buildkit-operator name (`iterion-sandbox-base`, shared content store + apt
   cache mounts), the four finalizes to another (`iterion-sandbox-finalize`,

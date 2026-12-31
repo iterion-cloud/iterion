@@ -14,12 +14,15 @@ import (
 // reconciles against, on the same admission, adoption and eviction rules as
 // the Mongo ledger (Run.SpendsCredential, CredSlotHolderStale).
 
-// credSlotHolder is one admitted run and the instant of its latest
-// admission — the instant CredSlotGrace is measured from when its document
-// is missing.
+// credSlotHolder is one admitted run and the instant of its entry — the
+// instant CredSlotGrace is measured from when its document is missing, moved
+// by every admission and re-assertion. admittedAt is the instant of the
+// admission that wrote the entry, its identity for ReassertCredSlot: zero on
+// an adopted entry.
 type credSlotHolder struct {
-	runID string
-	at    time.Time
+	runID      string
+	at         time.Time
+	admittedAt time.Time
 }
 
 var _ CredSlotStore = (*FilesystemRunStore)(nil)
@@ -57,12 +60,18 @@ func (s *FilesystemRunStore) ReserveCredSlot(ctx context.Context, fingerprint, r
 		}
 		switch {
 		case held >= 0 && len(holders) <= max:
+			if share, persisted := LaunchSlotSharing(ctx, runID); share && !holders[held].admittedAt.IsZero() {
+				if persisted {
+					holders[held].at = NextCredSlotInstant(holders[held].at, now)
+				}
+				return CredSlotAdmission{Granted: true, Held: len(holders), At: holders[held].at, SharedToken: holders[held].admittedAt}, nil
+			}
 			at := NextCredSlotInstant(holders[held].at, now)
-			holders[held].at = at
+			holders[held].at, holders[held].admittedAt = at, at
 			return CredSlotAdmission{Granted: true, Held: len(holders), At: at}, nil
 		case held < 0 && len(holders) < max:
 			at := NextCredSlotInstant(time.Time{}, now)
-			s.credSlots[fingerprint] = append(holders, credSlotHolder{runID: runID, at: at})
+			s.credSlots[fingerprint] = append(holders, credSlotHolder{runID: runID, at: at, admittedAt: at})
 			return CredSlotAdmission{Granted: true, Held: len(holders) + 1, At: at}, nil
 		}
 		// Full of other runs — or, under a cap lowered below its holders,
@@ -79,10 +88,12 @@ func (s *FilesystemRunStore) ReserveCredSlot(ctx context.Context, fingerprint, r
 // other than runID whose document spends it with no admission of its own
 // still to come (Run.CredSlotAdoptable) and that the row does not name —
 // the adoption store.CredSlotStore's admission performs before it decides,
-// outside the cap. Called under credSlotMu; the scan takes no store lock.
+// outside the cap. The adopted entry carries no admission identity. Called
+// under credSlotMu; the scan takes no store lock: each run is read as a
+// listed record (ObserveListedRun), without its write lock.
 func (s *FilesystemRunStore) adoptUnledgeredCredSlotHolders(ctx context.Context, fingerprint, runID string, now time.Time) error {
 	spenders, err := s.filterRunsSorted(ctx, func(r *Run) bool {
-		return r.ID != runID && r.CredSlotAdoptable(fingerprint)
+		return r.ID != runID && r.CredSlotAdoptable(fingerprint, now)
 	})
 	if err != nil {
 		return fmt.Errorf("store: reserve cred slot %s for run %s: list the runs that spend it: %w", fingerprint, runID, err)
@@ -102,19 +113,51 @@ func (s *FilesystemRunStore) adoptUnledgeredCredSlotHolders(ctx context.Context,
 
 // evictStaleCredSlotHolders drops every holder of fingerprint whose run no
 // longer spends it (CredSlotHolderStale) and reports how many it dropped.
-// Called under credSlotMu; LoadRun takes no store lock.
+// Each holder's run is read as the adoption reads a spender, through the read
+// door as a listed record (ObserveListedRun): from ctx without the binding it
+// carries, its header observed and bound before its record is loaded, so a
+// protocol-1 holder is judged on its record like any other. A read the door
+// refuses for any reason but the run's absence or deletion keeps its holder.
+// Called under credSlotMu; the read takes no store lock and no run's write
+// lock.
 func (s *FilesystemRunStore) evictStaleCredSlotHolders(ctx context.Context, fingerprint string, now time.Time) int {
 	holders := s.credSlots[fingerprint]
 	kept := holders[:0:0]
 	for _, h := range holders {
-		run, err := s.LoadRun(ctx, h.runID)
-		if CredSlotHolderStale(run, err, h.at, now, fingerprint) {
+		listed, err := ObserveListedRun(ctx, s, h.runID)
+		if CredSlotHolderStale(listed.Run, err, h.at, now, fingerprint) {
 			continue
 		}
 		kept = append(kept, h)
 	}
 	s.credSlots[fingerprint] = kept
 	return len(holders) - len(kept)
+}
+
+// ReassertCredSlot implements CredSlotStore under the ledger mutex: the entry
+// of runID whose admission identity is token moves to a new instant; any
+// other state writes nothing.
+func (s *FilesystemRunStore) ReassertCredSlot(_ context.Context, fingerprint, runID string, token time.Time) (CredSlotReassertion, error) {
+	if fingerprint == "" || runID == "" {
+		return CredSlotReassertion{}, fmt.Errorf("store: re-assert cred slot: fingerprint and run id are required (fingerprint=%q run=%q)", fingerprint, runID)
+	}
+	if token.IsZero() {
+		return CredSlotReassertion{}, fmt.Errorf("store: re-assert cred slot %s of run %s: no admission token — a re-assertion names the admission it proves", fingerprint, runID)
+	}
+	s.credSlotMu.Lock()
+	defer s.credSlotMu.Unlock()
+	for i, h := range s.credSlots[fingerprint] {
+		if h.runID != runID {
+			continue
+		}
+		if h.admittedAt.IsZero() || !h.admittedAt.Equal(token) {
+			return CredSlotReassertion{}, nil
+		}
+		at := NextCredSlotInstant(h.at, time.Now().UTC())
+		s.credSlots[fingerprint][i].at = at
+		return CredSlotReassertion{Held: true, At: at}, nil
+	}
+	return CredSlotReassertion{}, nil
 }
 
 // ReleaseCredSlot implements CredSlotStore: the entry of runID admitted at
@@ -135,21 +178,20 @@ func (s *FilesystemRunStore) ReleaseCredSlot(_ context.Context, fingerprint, run
 // SettleCredSlotAdmission implements CredSlotStore: under the store lock,
 // like the flip it settles, so it lands on the document that flip wrote or
 // on none.
-func (s *FilesystemRunStore) SettleCredSlotAdmission(_ context.Context, runID string, queuedAt time.Time) error {
+func (s *FilesystemRunStore) SettleCredSlotAdmission(ctx context.Context, runID string, queuedAt time.Time) error {
 	if runID == "" || queuedAt.IsZero() {
 		return fmt.Errorf("store: settle the cred slot admission of run %q: run id and the flip's queued_at are required (queued_at=%v)", runID, queuedAt)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r, err := s.loadRunRaw(runID)
+	r, unlock, err := s.lockExistingRunMetadata(ctx, runID)
 	if err != nil {
 		return fmt.Errorf("store: settle the cred slot admission of run %s: %w", runID, err)
 	}
+	defer unlock()
 	if !r.AwaitsCredSlotAdmission() || r.QueuedAt == nil || !r.QueuedAt.Equal(queuedAt) {
 		return nil
 	}
 	r.CredAdmissionPending = false
-	if err := s.writeRun(r); err != nil {
+	if err := s.writeRunLockedContext(ctx, r, false, nil); err != nil {
 		return fmt.Errorf("store: settle the cred slot admission of run %s: %w", runID, err)
 	}
 	return nil
@@ -181,4 +223,17 @@ func (s *FilesystemRunStore) pullCredSlotHolder(fingerprint string, match func(c
 		return
 	}
 	s.credSlots[fingerprint] = kept
+}
+
+var _ CredSlotHoldersReader = (*FilesystemRunStore)(nil)
+
+// HasCredSlotHolders implements CredSlotHoldersReader. A row the ledger
+// holds names someone: pullCredSlotHolder drops a row that names nobody.
+func (s *FilesystemRunStore) HasCredSlotHolders(_ context.Context, fingerprint string) (bool, error) {
+	if fingerprint == "" {
+		return false, fmt.Errorf("store: cred slot holders: fingerprint is required")
+	}
+	s.credSlotMu.Lock()
+	defer s.credSlotMu.Unlock()
+	return len(s.credSlots[fingerprint]) > 0, nil
 }

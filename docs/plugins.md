@@ -24,7 +24,7 @@ A manifest's `contributes:` block lists one or more typed extension points:
 | `commands`    | markdown slash commands                                  | mirrored into `<workspace>/.claude/commands/<name>.md`; a prompt opening with `/<name>` resolves to that file's body on claude_code **and** claw ([capability matrix](backends.md#workspace-slash-commands)) |
 | `agents`      | markdown subagents                                       | mirrored into `<workspace>/.claude/agents/<name>.md` (claude_code discovers via `--setting-sources project`; claw resolves the same files in-process — `pkg/backend/model/workspace_agents.go`, see the parity table) |
 | `hooks`       | JSON settings fragments (`{"hooks": {...}}`)             | idempotently merged into `<workspace>/.claude/settings.json` (claude_code fires them via `--setting-sources project`; claw fires a subset — see the parity table) |
-| `lifecycle`   | `index` / `refresh` shell commands                        | `iterion plugin run <name> index|refresh` (+ optional `auto_index`) |
+| `lifecycle`   | `index` / `refresh` shell commands                        | `iterion plugin run <name> index\|refresh` (+ optional `auto_index`) |
 
 `skills` / `commands` / `agents` share one mirror mechanism + the bundle
 collision policy (copy / no-op / refresh / shadow) — a same-named
@@ -52,6 +52,16 @@ A single plugin may contribute several kinds (repo-falcon ships `mcp_servers` +
   (`rtk`, `graphify`, `repo-falcon`, `codeindex`, `firecrawl`).
 - **Installed** plugins live under `~/.iterion/plugins/<name>/` (a directory
   with a `plugin.yaml`). `iterion plugin install <path|git-url>` puts them there.
+- **Every read stays inside the plugin.** A symbolic link whose target is in
+  the plugin (or, for an install, in the source repository) reads as that
+  file, and an install copies it as a regular file; a link that leads out —
+  an absolute target, or a relative one climbing past the root — is refused
+  with `path escapes from parent`. Git metadata is not part of a plugin: a
+  path under `.git` is refused, and a fetched or cloned tree is read without
+  its `.git`. A marketplace submission is inspected from a clone without
+  links (a link there is a plain file holding the link's text).
+- **A plugin name is one path element** — it names the install directory, so
+  `/`, `\` and `..` are refused.
 - **Enable/disable state** is persisted in `~/.iterion/plugins.yaml`; the
   default for a plugin with no recorded preference is its manifest
   `default_enabled`. (`$ITERION_HOME` overrides the home dir.)
@@ -181,7 +191,24 @@ POST /api/teams/{id}/plugin-sources
 ```
 
 The repo may carry a full `plugin.yaml` or be a bare `skills/` library (a
-skills-only manifest is synthesized, as with `iterion plugin install`). The
+skills-only manifest is synthesized, as with `iterion plugin install`).
+`git_url` names a remote — `http(s)://`, `ssh://` or `user@host:path` — and
+the fetch refuses git's local transport, so a path or `file://` URL of the
+server is never read. Registration stores `git_url` and `ref` trimmed, with
+the URL's scheme in lower case, which is the form the fetch hands to git,
+and refuses a URL, or a user or host it names, that starts with `-`. Its host must be public: the fetch resolves it,
+refuses a loopback, private, link-local or metadata address (or a name no
+public host carries, or a host spelled as numbers) before the credential is
+resolved, and runs git through a loopback proxy that admits that host alone
+and judges its address again at connect time, so neither a redirect nor a
+packfile URI the remote names reaches another host (an ssh connect is
+outside the proxy). The proxy dials the forge itself: an egress proxy the
+operator sets (`HTTPS_PROXY`, `ALL_PROXY`) is not used, as for
+[outbound callbacks](outbound-callbacks.md). An operator whose forge sits
+on a private network exports `ITERION_PLUGIN_SOURCE_ALLOW_PRIVATE=1`
+([environment variables](environment-variables.md#plugin-sources-and-context-bindings-server)).
+The checkout is cached per team and credential, and
+published without its `.git`. The
 credential is consumed **by reference** — passed to git through an askpass
 helper, never argv, never the URL, and redacted from output.
 
@@ -408,6 +435,24 @@ legacy entries) so bots and plugins share one hosted registry. `iterion
 marketplace list` can filter by kind; installing a plugin entry resolves its
 repo coordinates and runs the same `plugin install` path.
 
+### Retrying an administrative change
+
+For a server-side install, uninstall, enable, disable or configuration
+change, keep the same `Idempotency-Key` and request body across retries.
+The server prepares files in the destination home, takes an exclusive lock
+and keeps a backup while it rechecks the administrator's authority. A
+refusal restores the previous files.
+
+If a majority cannot confirm the write, the local `.plugin-change` directory
+keeps the recovery state. Plugin loading and concurrent writes wait for this
+operation to be resolved. Retry the original request against the same plugin
+home with the same account and key. Keep the directory private and intact.
+A confirmed replay returns a receipt without downloading another copy.
+Replicas with separate plugin homes do not share this recovery state.
+
+Run lifecycle commands with the local CLI. The HTTP lifecycle endpoint is
+restricted to local servers without cloud credential records.
+
 ## Contribution parity status
 
 The `contributes:` design covers the Claude Code plugin taxonomy from the UI,
@@ -431,13 +476,13 @@ plugin contribution surfaces:
 
 The principle: where claude_code has a native surface and claw does not (or they
 diverge), the gap is closed in **`pkg/claw`** (claw's source, maintained in this
-tree) so a plugin behaves identically on either backend, rather than papered
-over with a claude_code-only adapter — **unless iterion is the capability's
+tree) so a plugin behaves on claw as it does under Claude Code, rather than
+papered over with a claude_code-only adapter — **unless iterion is the capability's
 only real consumer**: the named-subagent resolver lives iterion-side
 (`pkg/backend/model/workspace_agents.go`, ARB-83), because iterion's
 `SubagentRunner` executes every spawn a workflow drives and claw's own loop
 serves none of them. Adaptation bridges are acceptable as an
-interim only when native parity is impractical.
+interim only when closing the gap in claw is impractical.
 
 The `commands`, `agents`, and `hooks` manifest kinds are shipped today and all
 three reach claw as well as claude_code (see the rows above); on claw the

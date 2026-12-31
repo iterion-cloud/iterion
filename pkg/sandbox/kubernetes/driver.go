@@ -18,10 +18,10 @@ import (
 	"sync"
 	"time"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
 // Compile-time interface checks.
@@ -590,6 +590,29 @@ func (d *Driver) Prepare(_ context.Context, spec sandbox.Spec) (sandbox.Prepared
 // image is built with.
 const defaultPodUser = "1000:1000"
 
+// applyAtStart applies one of Start's per-run manifests through
+// quotaRefusal: Start's applies run before the first node, so a refusal
+// for lack of room is a placement failure the run may retry.
+// RefreshSecretFile runs mid-run and keeps the raw applySecret — a quota
+// refusal there is not a placement.
+func (d *Driver) applyAtStart(ctx context.Context, phase string, manifest []byte) error {
+	return quotaRefusal(d.kubectl.applyManifest(ctx, d.logger, d.namespace, phase, manifest))
+}
+
+// applyPodAtStart is applyAtStart for the sandbox pod, returning the UID
+// the apiserver gave it: the per-run Secrets are owned by that pod.
+func (d *Driver) applyPodAtStart(ctx context.Context, manifest []byte) (string, error) {
+	uid, err := d.kubectl.applyManifestUID(ctx, d.logger, d.namespace, "apply pod", manifest)
+	return uid, quotaRefusal(err)
+}
+
+// applySecretAtStart is applyAtStart for a per-run Secret of the sandbox
+// pod podUID: a server-side apply under that attempt's field manager (see
+// secretApplyArgs), classified like every Start apply.
+func (d *Driver) applySecretAtStart(ctx context.Context, phase, podUID string, manifest []byte) error {
+	return quotaRefusal(d.kubectl.applySecret(ctx, d.logger, d.namespace, phase, podUID, manifest))
+}
+
 // Start applies the pod manifest, waits for Ready, optionally runs
 // post-create, and returns a live [Run] handle.
 func (d *Driver) Start(ctx context.Context, prepared sandbox.PreparedSpec, info sandbox.RunInfo) (sandbox.Run, error) {
@@ -606,10 +629,11 @@ func (d *Driver) Start(ctx context.Context, prepared sandbox.PreparedSpec, info 
 
 	// Best-effort cascade-GC owner (the runner pod) + a bounded lifetime,
 	// so a runner killed mid-run before Cleanup fires doesn't leak the pod
-	// or its plaintext-credential Secret indefinitely (ADR-070). Both
-	// degrade gracefully: owner nil when the downward API isn't wired,
-	// deadline 0 when the run has no duration budget — the label reaper is
-	// the backstop for either.
+	// indefinitely (ADR-070). Both degrade gracefully: owner nil when the
+	// downward API isn't wired, deadline 0 when the run has no duration
+	// budget — the label reaper is the backstop for either. The per-run
+	// Secrets are owned by the sandbox pod itself (below), so they follow
+	// the pod wherever it goes.
 	owner := runnerPodOwner()
 	activeDeadline := activeDeadlineFor(info.MaxDurationSeconds)
 
@@ -625,40 +649,19 @@ func (d *Driver) Start(ctx context.Context, prepared sandbox.PreparedSpec, info 
 		p.workspace = info.WorkspacePath
 	}
 
-	// File secrets: create a per-run opaque Secret BEFORE the pod so the
-	// workload can mount each key as a read-only file. The Secret is
-	// deleted in Cleanup together with the pod.
+	// The per-run Secrets — the workflow's `as: file` secrets and the
+	// egress TLS-inspection CA (public cert only; the private key never
+	// leaves the runner) — carry deterministic names the pod spec mounts.
+	// They are written AFTER the pod, owned by it: an ownerReference needs
+	// the pod's UID, and the kubelet retries the volume mount until the
+	// Secrets exist, so the pod never starts without them.
 	secretFilesSecretName := ""
 	if len(p.spec.SecretFiles) > 0 {
-		secretFilesSecretName = podName + "-secret-files"
-		secretManifest, err := BuildSecretFilesSecret(d.namespace, secretFilesSecretName, info.RunID, info.FriendlyName, p.spec.SecretFiles, owner)
-		if err != nil {
-			return nil, fmt.Errorf("kubernetes: build file secrets secret: %w", err)
-		}
-		if err := d.kubectl.applyManifest(ctx, d.logger, d.namespace, "apply file-secrets secret", secretManifest); err != nil {
-			return nil, fmt.Errorf("kubernetes: apply file secrets secret: %w", err)
-		}
+		secretFilesSecretName = secretFilesSecretNameFor(podName)
 	}
-
-	// Egress TLS-inspection CA (Layer 2): create the per-run CA Secret
-	// BEFORE the pod so the pod can mount it. The Secret holds only the
-	// public CA cert; the private key never leaves the runner.
 	caSecretName := ""
 	if len(info.ProxyCACert) > 0 {
-		caSecretName = podName + "-ca"
-		caSecret, err := BuildCASecret(d.namespace, caSecretName, info.RunID, info.FriendlyName, info.ProxyCACert, owner)
-		if err != nil {
-			if secretFilesSecretName != "" {
-				_ = d.kubectl.deleteResource(ctx, d.namespace, "secret", secretFilesSecretName)
-			}
-			return nil, fmt.Errorf("kubernetes: build CA secret: %w", err)
-		}
-		if err := d.kubectl.applyManifest(ctx, d.logger, d.namespace, "apply CA secret", caSecret); err != nil {
-			if secretFilesSecretName != "" {
-				_ = d.kubectl.deleteResource(ctx, d.namespace, "secret", secretFilesSecretName)
-			}
-			return nil, fmt.Errorf("kubernetes: apply CA secret: %w", err)
-		}
+		caSecretName = caSecretNameFor(podName)
 	}
 
 	manifest, err := BuildPodManifest(PodManifestInput{
@@ -680,12 +683,6 @@ func (d *Driver) Start(ctx context.Context, prepared sandbox.PreparedSpec, info 
 		SpreadTopologyKey:     d.sched.spreadKey,
 	})
 	if err != nil {
-		if caSecretName != "" {
-			_ = d.kubectl.deleteResource(ctx, d.namespace, "secret", caSecretName)
-		}
-		if secretFilesSecretName != "" {
-			_ = d.kubectl.deleteResource(ctx, d.namespace, "secret", secretFilesSecretName)
-		}
 		return nil, fmt.Errorf("kubernetes: build manifest: %w", err)
 	}
 
@@ -694,30 +691,64 @@ func (d *Driver) Start(ctx context.Context, prepared sandbox.PreparedSpec, info 
 	// immutable and the runner SA intentionally lacks pods/patch → Forbidden,
 	// parking the run on the DLQ. Force-delete any stale pod so apply always
 	// CREATEs fresh; the resume re-populates the workspace from the checkpoint.
+	// The prior attempt's Secrets go too: they are owned by the stale pod,
+	// and the garbage collector deleting them races the server-side apply
+	// that would re-own them — a Secret deleted after this attempt's write
+	// leaves the new pod waiting on a mount that never comes.
 	// Goes through deleteResource so it inherits that helper's bound: it is
 	// one apiserver call in the middle of the setup sequence, and an
 	// unbounded one hangs the run before the first bounded phase.
 	_ = d.kubectl.deleteResource(ctx, d.namespace, "pod", podName, "--grace-period=0", "--force")
+	for _, name := range []string{secretFilesSecretName, caSecretName} {
+		if name != "" {
+			_ = d.kubectl.deleteResource(ctx, d.namespace, "secret", name)
+		}
+	}
 
-	if err := d.kubectl.applyManifest(ctx, d.logger, d.namespace, "apply pod", manifest); err != nil {
-		if caSecretName != "" {
-			_ = d.kubectl.deleteResource(ctx, d.namespace, "secret", caSecretName)
-		}
-		if secretFilesSecretName != "" {
-			_ = d.kubectl.deleteResource(ctx, d.namespace, "secret", secretFilesSecretName)
-		}
+	podUID, err := d.applyPodAtStart(ctx, manifest)
+	if err != nil {
+		// An apply killed at its phase deadline may still have created the
+		// pod: delete it by name (NotFound is success).
+		_ = d.kubectl.deleteResource(ctx, d.namespace, "pod", podName)
 		return nil, fmt.Errorf("kubernetes: apply pod: %w", err)
 	}
 
 	r := &Run{
 		driver:                d,
 		podName:               podName,
+		podUID:                podUID,
 		namespace:             d.namespace,
 		prepared:              p,
 		info:                  info,
 		caSecretName:          caSecretName,
 		secretFilesSecretName: secretFilesSecretName,
 		secretFiles:           append([]sandbox.SecretFileMount(nil), p.spec.SecretFiles...),
+	}
+
+	// From here on the pod exists: every failure goes through r.Cleanup,
+	// which deletes the pod and both Secrets by name (the Secrets would
+	// follow the pod through the garbage collector anyway).
+	if secretFilesSecretName != "" {
+		secretManifest, err := BuildSecretFilesSecret(d.namespace, secretFilesSecretName, info.RunID, info.FriendlyName, p.spec.SecretFiles, r.sandboxPodOwner())
+		if err != nil {
+			_ = r.Cleanup(ctx)
+			return nil, fmt.Errorf("kubernetes: build file secrets secret: %w", err)
+		}
+		if err := d.applySecretAtStart(ctx, "apply file-secrets secret", podUID, secretManifest); err != nil {
+			_ = r.Cleanup(ctx)
+			return nil, fmt.Errorf("kubernetes: apply file secrets secret: %w", err)
+		}
+	}
+	if caSecretName != "" {
+		caSecret, err := BuildCASecret(d.namespace, caSecretName, info.RunID, info.FriendlyName, info.ProxyCACert, r.sandboxPodOwner())
+		if err != nil {
+			_ = r.Cleanup(ctx)
+			return nil, fmt.Errorf("kubernetes: build CA secret: %w", err)
+		}
+		if err := d.applySecretAtStart(ctx, "apply CA secret", podUID, caSecret); err != nil {
+			_ = r.Cleanup(ctx)
+			return nil, fmt.Errorf("kubernetes: apply CA secret: %w", err)
+		}
 	}
 
 	// V2-5: synthesise a per-run NetworkPolicy when the proxy is
@@ -756,7 +787,7 @@ func (d *Driver) Start(ctx context.Context, prepared sandbox.PreparedSpec, info 
 			_ = r.Cleanup(ctx)
 			return nil, fmt.Errorf("kubernetes: build netpolicy: %w", err)
 		}
-		if err := d.kubectl.applyManifest(ctx, d.logger, d.namespace, "apply networkpolicy", netpolicy); err != nil {
+		if err := d.applyAtStart(ctx, "apply networkpolicy", netpolicy); err != nil {
 			_ = r.Cleanup(ctx)
 			return nil, fmt.Errorf("kubernetes: apply netpolicy: %w", err)
 		}
@@ -861,6 +892,12 @@ type Run struct {
 	prepared  *Prepared
 	info      sandbox.RunInfo
 
+	// podUID is the sandbox pod's metadata.uid, read back from its apply:
+	// the per-run Secrets carry it in their ownerReference, and their
+	// server-side-apply field manager names it, at creation and on every
+	// refresh.
+	podUID string
+
 	// networkPolicyApplied tracks whether a per-run NetworkPolicy was
 	// created in [Driver.Start] so [Run.Cleanup] knows to delete it.
 	networkPolicyApplied bool
@@ -894,9 +931,20 @@ func (r *Run) Driver() string { return "kubernetes" }
 // container (RunInfo.ProxyEndpoint), empty when the run is policy-less.
 func (r *Run) ProxyEndpoint() string { return r.info.ProxyEndpoint }
 
+// sandboxPodOwner is the ownerReference every per-run Secret carries: the
+// sandbox pod, so the garbage collector deletes the Secrets with it. Nil
+// when the run has no pod UID.
+func (r *Run) sandboxPodOwner() *OwnerReference {
+	if r.podUID == "" {
+		return nil
+	}
+	return &OwnerReference{APIVersion: "v1", Kind: "Pod", Name: r.podName, UID: r.podUID}
+}
+
 // RefreshSecretFile re-applies the per-run file-secrets Secret with the
 // named key's value updated, so a rotated short-lived token reaches the
 // mounted projected volume. Implements [sandbox.SecretFileRefresher].
+// The write is a server-side apply, like the Secret's creation.
 //
 // The value is never logged. kubelet propagates a Secret update to a
 // projected-volume mount within ~1 minute — well inside the refresh
@@ -905,12 +953,35 @@ func (r *Run) ProxyEndpoint() string { return r.info.ProxyEndpoint }
 // custom absolute mount_path is projected via `subPath`, which kubelet
 // does NOT auto-update — such a secret keeps its launch value. The Secret
 // itself is still refreshed here; only the subPath projection is stale.
+//
+// The write owns the Secret to THIS handle's pod, so it is refused once
+// the handle no longer names the live pod: after Cleanup, and when the pod
+// of that name is gone or carries another UID (a resume replaced it). That
+// read is an early refusal, not the guarantee: a resume can replace the pod
+// between the read and the apply. The guarantee is the field manager — the
+// write names this attempt's own (secretFieldManager), so a stale write
+// adds a dangling owner beside the live one rather than replacing it, and
+// the garbage collector keeps the Secret while the live pod exists. A stale
+// write can still overwrite the data keys it sets (--force-conflicts).
 func (r *Run) RefreshSecretFile(ctx context.Context, name string, value []byte) error {
+	r.mu.Lock()
+	cleaned := r.cleaned
+	r.mu.Unlock()
+	if cleaned {
+		return fmt.Errorf("kubernetes: refresh file secret %s: the run's pod %s/%s is cleaned up", name, r.namespace, r.podName)
+	}
+	live, err := r.driver.kubectl.livePodUID(ctx, r.namespace, r.podName)
+	if err != nil {
+		return fmt.Errorf("kubernetes: refresh file secret %s: read the pod's UID: %w", name, err)
+	}
+	if live != r.podUID {
+		return fmt.Errorf("kubernetes: refresh file secret %s: pod %s/%s is %q, this run's pod is %q — the Secret now belongs to another attempt (or none), and owning it to this run's pod would let the garbage collector delete it", name, r.namespace, r.podName, live, r.podUID)
+	}
 	manifest, err := r.renderRefreshedSecret(name, value)
 	if err != nil {
 		return err
 	}
-	if err := r.driver.kubectl.applyManifest(ctx, r.driver.logger, r.namespace, "refresh file-secret", manifest); err != nil {
+	if err := r.driver.kubectl.applySecret(ctx, r.driver.logger, r.namespace, "refresh file-secret", r.podUID, manifest); err != nil {
 		return fmt.Errorf("kubernetes: refresh file secret %s: apply: %w", name, err)
 	}
 	return nil
@@ -940,12 +1011,17 @@ func (r *Run) renderRefreshedSecret(name string, value []byte) ([]byte, error) {
 	if !updated {
 		return nil, fmt.Errorf("kubernetes: refresh: no mounted file secret %q", name)
 	}
-	// Re-apply with the SAME ownerReference the Secret was created with
-	// (runnerPodOwner is idempotent — it reads the downward-API env), or the
-	// refresh would strip the ownerReference and defeat the orphan-GC cascade
-	// (ADR-070). The two features (mid-run refresh + ownerReference GC) touch
-	// the same manifest and must agree.
-	manifest, err := BuildSecretFilesSecret(r.namespace, r.secretFilesSecretName, r.info.RunID, r.info.FriendlyName, r.secretFiles, runnerPodOwner())
+	// Re-apply with the SAME ownerReference the Secret was created with —
+	// the sandbox pod and its UID. The server-side apply owns the
+	// ownerReferences field: a refresh without it would strip the reference
+	// and the Secret would outlive its pod (ADR-070). The two features
+	// (mid-run refresh + ownerReference GC) touch the same manifest and must
+	// agree.
+	owner := r.sandboxPodOwner()
+	if owner == nil {
+		return nil, fmt.Errorf("kubernetes: refresh file secret %s: the run carries no sandbox pod UID to own the Secret", name)
+	}
+	manifest, err := BuildSecretFilesSecret(r.namespace, r.secretFilesSecretName, r.info.RunID, r.info.FriendlyName, r.secretFiles, owner)
 	if err != nil {
 		return nil, fmt.Errorf("kubernetes: refresh file secret %s: build: %w", name, err)
 	}
@@ -1108,12 +1184,15 @@ func (r *Run) Exec(ctx context.Context, cmd []string, opts sandbox.ExecOpts) (sa
 // ProcessIsolated: the pod never shares the node's process namespace.
 func (r *Run) ProcessIsolated() bool { return true }
 
-// Cleanup deletes the sandbox pod. Idempotent — kubectl's
-// --ignore-not-found handles the second call cleanly. Errors here
-// are non-fatal for the engine: a pod leaked because Cleanup never
-// fired (runner killed mid-run) is bounded by spec.activeDeadlineSeconds,
-// cascade-GC'd when the runner pod is deleted (ownerReference), and swept
-// by the label reaper (ReapOrphanResources) — see ADR-070.
+// Cleanup deletes the sandbox pod, its NetworkPolicy and its Secrets.
+// Idempotent — kubectl's --ignore-not-found handles the second call
+// cleanly. The Secrets are owned by the pod and follow it through the
+// garbage collector; deleting them by name here removes them without
+// waiting for it. Errors here are non-fatal for the engine: a pod leaked
+// because Cleanup never fired (runner killed mid-run) is bounded by
+// spec.activeDeadlineSeconds, cascade-GC'd when the runner pod is deleted
+// (ownerReference), and swept by the label reaper (ReapOrphanResources)
+// — see ADR-070.
 func (r *Run) Cleanup(_ context.Context) error {
 	r.mu.Lock()
 	if r.cleaned {
@@ -1184,8 +1263,8 @@ func (r *Run) runPostCreate(ctx context.Context, snippet string) error {
 // An UNTRUSTED run's copy crosses the working tree only, never `.git`
 // (ADR-162 U5, the same floor the docker driver's addWorktreeGitMount
 // enforces by not binding the tree): the git-private half of the clone is
-// where the runner's rotated credential store (.git/iterion-credentials),
-// the repo config and its hooks live — a copy is a mount by other means,
+// where the repo config, its hooks and any credential store a clone carries
+// (.git/iterion-credentials) live — a copy is a mount by other means,
 // and no state location of the container makes it safe to hand over. An
 // in-pod git command then fails `fatal: not a git repository`, which is
 // the isolation working, not a defect.
@@ -1346,10 +1425,10 @@ func (r *Run) CaptureWorkspaceHead(ctx context.Context) (string, error) {
 // exportExcludes are the tar --exclude patterns for [Run.ExportWorkspace]
 // (member names start with "./" because the in-pod tar archives "."):
 //   - .git/config was re-pointed at POD paths by fixupWorkspaceGit — the
-//     host clone's own config (host credential-store path) must survive;
-//   - .git/iterion-credentials on the host is maintained LIVE by the
-//     runner's rotation refresher — the pod copy may be staler and must
-//     never overwrite it;
+//     host clone's own config must survive;
+//   - .git/iterion-credentials: the runner's clone keeps no credential
+//     store, and a pod-side one (planted, or carried in) must never land on
+//     the host — kept as defense in depth;
 //   - .git/hooks are programs git runs on the host clone — at the runner's
 //     commit and push — and what the pod wrote there is the sandboxed run's
 //     code: it stays in the pod.
@@ -1371,7 +1450,9 @@ func tarExcludeArgs() []string {
 
 // exportExcluded reports whether a workspace-relative path (slash-separated,
 // with or without the archive's "./" prefix) is one the export never carries
-// from the pod to the host — the member itself or anything under it.
+// from the pod to the host — the member itself or anything under it. Under
+// `.git` the export is an allowlist (exportGitAllowed): exportExcludes only
+// names the members the in-pod archiver is asked to leave out.
 func exportExcluded(rel string) bool {
 	rel = strings.TrimPrefix(rel, "./")
 	for _, ex := range exportExcludes {
@@ -1379,6 +1460,79 @@ func exportExcluded(rel string) bool {
 		if rel == ex || strings.HasPrefix(rel, ex+"/") {
 			return true
 		}
+	}
+	if rel == ".git" || strings.HasPrefix(rel, ".git/") {
+		return !exportGitAllowed(strings.TrimPrefix(strings.TrimPrefix(rel, ".git"), "/"))
+	}
+	return false
+}
+
+// exportGitTopFiles are the files directly under `.git` the export carries
+// back: HEAD, the index, the packed refs, the shallow list and the
+// description. The index's shared part, when the run split it, comes too
+// (sharedIndexFile). The shallow list describes the objects that arrive: a
+// run that fetched with a depth brings commits whose parents it never
+// fetched, and without the list the host clone could not walk its history.
+// What a run left of an operation in progress (ORIG_HEAD, FETCH_HEAD,
+// MERGE_HEAD, CHERRY_PICK_HEAD, REVERT_HEAD, AUTO_MERGE and their messages)
+// stays in the pod: a later commit on the host clone would take a parent the
+// run chose.
+var exportGitTopFiles = map[string]bool{
+	"HEAD": true, "index": true, "packed-refs": true, "shallow": true, "description": true,
+}
+
+// sharedIndexFile reports whether name is the shared part of a split index,
+// `sharedindex.<object id>`: git loads it from the name the index records,
+// whatever the configuration says, so an index without it is unreadable.
+func sharedIndexFile(name string) bool {
+	id, ok := strings.CutPrefix(name, "sharedindex.")
+	if !ok || (len(id) != 40 && len(id) != 64) {
+		return false
+	}
+	for _, c := range id {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// exportGitObjectInfo are the members of `.git/objects/info` the export
+// carries back. Every other one stays in the pod: alternates and
+// http-alternates would make the host read objects from a place the run
+// chose, and a commit-graph records parents and trees git believes without
+// reading the commits.
+var exportGitObjectInfo = map[string]bool{"packs": true}
+
+// exportGitAllowed reports whether rel, a path under `.git` (slash-separated,
+// "" for `.git` itself), is repository data the host reads back from the
+// pod: the files above, refs, reflogs, objects and the LFS object store.
+// Everything else under `.git` — the config and anything that points git at
+// another configuration, another object store or another repository, hooks,
+// info, worktrees, modules, the legacy remotes — stays the host clone's own.
+func exportGitAllowed(rel string) bool {
+	if rel == "" {
+		return true
+	}
+	first, rest, nested := strings.Cut(rel, "/")
+	if !nested {
+		return exportGitTopFiles[first] || sharedIndexFile(first) || first == "refs" || first == "logs" || first == "objects" || first == "lfs"
+	}
+	switch first {
+	case "refs", "logs":
+		return true
+	case "objects":
+		sub, leaf, deeper := strings.Cut(rest, "/")
+		if sub != "info" {
+			return true
+		}
+		if !deeper {
+			return true // the objects/info directory itself
+		}
+		top, _, _ := strings.Cut(leaf, "/")
+		return exportGitObjectInfo[top]
+	case "lfs":
+		return rest == "objects" || strings.HasPrefix(rest, "objects/")
 	}
 	return false
 }
@@ -1681,12 +1835,13 @@ func readArchiveTail(archive io.Reader) error {
 // Two host-path leftovers travel in with the tar copy and would break
 // in-pod git otherwise:
 //
-//   - credential.helper: installGitCredentialStore (pkg/runner) wires
-//     `store --file=<HOST clone abs path>/.git/iterion-credentials`.
-//     For a worktree run the pod workspace lives at the WORKTREE path
-//     while the copied content is the clone — so the recorded absolute
-//     path doesn't exist in the pod and every authenticated push would
-//     fail credential-less. Re-point it at the pod-local file.
+//   - credential.helper: a clone that carries a credential store at
+//     .git/iterion-credentials records it by its HOST absolute path,
+//     which does not exist in the pod. The runner's own clone carries
+//     none (its git reaches the forge through the run's git gateway), so
+//     this re-point only ever fires for a clone that brings one along.
+//     It is single-quoted because git runs the helper value through
+//     `sh -c`; a workspace path holding a single quote is refused.
 //   - .git/worktrees/: the engine's per-run worktree registration.
 //     Inside the pod the workspace is a standalone clone; the stale
 //     registration claims the storage branch is checked out elsewhere
@@ -1700,7 +1855,10 @@ ws=$1
 if [ -d "$ws/.git" ]; then
   cred="$ws/.git/iterion-credentials"
   if [ -f "$cred" ]; then
-    git -C "$ws" config credential.helper "store --file=$cred"
+    case $ws in
+      *\'*) echo "fixup: workspace path $ws holds a single quote, which the quoted credential.helper cannot carry" >&2; exit 1 ;;
+    esac
+    git -C "$ws" config credential.helper "store --file='$cred'"
   fi
   rm -rf "$ws/.git/worktrees"
 fi`

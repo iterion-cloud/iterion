@@ -2,17 +2,18 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ReportOptions holds the configuration for the report command.
@@ -36,19 +37,26 @@ func RunReport(opts ReportOptions, p *Printer) error {
 		return fmt.Errorf("--run-id is required")
 	}
 
-	// LoadRun / LoadEvents now sanitise the run ID, so any traversal
+	// The run is read through the read door without its write lock (nothing of
+	// its record or streams is written), and its events and artifacts under the
+	// binding it returned. The store sanitises the run ID, so any traversal
 	// attempt (e.g. "../etc/cron.d") fails closed before touching the FS.
-	r, err := s.LoadRun(context.Background(), opts.RunID)
+	ctx, r, err := store.ObserveRun(context.Background(), s, opts.RunID, store.LockFreeObservation())
+	if refusal := deletionBegun(s, opts.RunID, err, "no report is made of what is left of it"); refusal != nil {
+		return refusal
+	}
 	if err != nil {
 		return fmt.Errorf("cannot load run: %w", err)
 	}
 
-	events, err := s.LoadEvents(context.Background(), opts.RunID)
+	// The report totals the spend node outputs declare: a number beyond
+	// float64 is refused at the read rather than totalled as zero.
+	events, err := s.LoadEvents(store.WithFloat64EventNumbers(ctx), opts.RunID)
 	if err != nil {
 		return fmt.Errorf("cannot load events: %w", err)
 	}
 
-	report := buildReport(r, events, s)
+	report := buildReport(ctx, r, events, s)
 
 	if p.Format == OutputJSON {
 		p.JSON(report)
@@ -137,7 +145,8 @@ type reportArtifact struct {
 // Build report from events
 // ---------------------------------------------------------------------------
 
-func buildReport(r *store.Run, events []*store.Event, s store.RunStore) *report {
+// buildReport builds the report of r under ctx, the context r was read under.
+func buildReport(ctx context.Context, r *store.Run, events []*store.Event, s store.RunStore) *report {
 	rpt := &report{
 		RunID:     r.ID,
 		Workflow:  r.WorkflowName,
@@ -168,7 +177,7 @@ func buildReport(r *store.Run, events []*store.Event, s store.RunStore) *report 
 		rb.consume(evt)
 	}
 
-	collectArtifacts(rpt, r, s)
+	collectArtifacts(ctx, rpt, r, s)
 	return rpt
 }
 
@@ -472,21 +481,33 @@ func (rb *reportBuilder) sumLLMRequest() bool {
 	return false
 }
 
-// collectArtifacts walks the run's artifacts directory and appends the
-// latest version of each node's artifact to rpt.Artifacts (sorted by
-// node ID for stable output).
-func collectArtifacts(rpt *report, r *store.Run, s store.RunStore) {
-	artifactsDir := filepath.Join(s.Root(), "runs", r.ID, "artifacts")
-	entries, err := os.ReadDir(artifactsDir)
-	if err != nil {
-		return
+// artifactNodes lists the nodes of r that wrote an artifact: the entries of
+// the run's artifacts directory, which a record older than the artifact index
+// needs, or the index of a run under the incarnation data protocol, whose
+// artifacts are not in that directory.
+func artifactNodes(r *store.Run, s store.RunStore) []string {
+	if r.DataProtocol != store.HistoricalRunData {
+		return slices.Collect(maps.Keys(r.ArtifactIndex))
 	}
+	entries, err := os.ReadDir(filepath.Join(s.Root(), "runs", r.ID, "artifacts"))
+	if err != nil {
+		return nil
+	}
+	var nodes []string
 	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
+		if entry.IsDir() {
+			nodes = append(nodes, entry.Name())
 		}
-		nodeID := entry.Name()
-		art, err := s.LoadLatestArtifact(context.Background(), r.ID, nodeID)
+	}
+	return nodes
+}
+
+// collectArtifacts appends the latest version of each node's artifact
+// (artifactNodes) to rpt.Artifacts, sorted by node ID for stable output. ctx
+// is the context r was read under.
+func collectArtifacts(ctx context.Context, rpt *report, r *store.Run, s store.RunStore) {
+	for _, nodeID := range artifactNodes(r, s) {
+		art, err := s.LoadLatestArtifact(ctx, r.ID, nodeID)
 		if err != nil {
 			continue
 		}
@@ -650,27 +671,14 @@ func extractInt(data map[string]any, key string) int {
 	if !ok {
 		return 0
 	}
-	switch t := v.(type) {
-	case float64:
-		return int(t)
-	case int:
-		return t
-	case json.Number:
-		n, _ := t.Int64()
-		return int(n)
-	}
-	return 0
+	n, _ := runtime.NumericInt(v)
+	return n
 }
 
 func extractCost(data map[string]any) float64 {
 	if v, ok := data["_cost_usd"]; ok {
-		switch t := v.(type) {
-		case float64:
-			return t
-		case json.Number:
-			f, _ := t.Float64()
-			return f
-		}
+		f, _ := runtime.NumericFloat(v)
+		return f
 	}
 	return 0
 }

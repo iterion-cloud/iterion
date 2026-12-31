@@ -15,10 +15,10 @@ import (
 	"os"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Record drives a single bot node through the production ClawExecutor
@@ -58,9 +58,15 @@ func Record(ctx context.Context, s Scenario) (*Fixture, error) {
 		return nil, err
 	}
 	runID := "record-" + s.Bot + "-" + s.Name
-	if _, err := st.CreateRun(ctx, runID, wf.Name, s.Input); err != nil {
+	preparation, err := recordLaunch(ctx, &store.Run{ID: runID, WorkflowName: wf.Name, Inputs: s.Input})
+	if err != nil {
 		return nil, err
 	}
+	invocation, err := store.PrepareRunInvocation(ctx, st, preparation)
+	if err != nil {
+		return nil, err
+	}
+	ctx = invocation.Context
 
 	// Point the in-process tool workspace at the repo root.
 	prevWD, err := os.Getwd()

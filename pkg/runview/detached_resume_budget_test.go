@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // E2 part 2: the detached-resume subprocess CLI must receive the

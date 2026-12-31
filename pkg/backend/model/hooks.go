@@ -16,15 +16,15 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/cost"
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/mcp"
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	"github.com/SocialGouv/iterion/pkg/backend/tooldisplay"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/cost"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/mcp"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/pkg/backend/tooldisplay"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // redactingEmitter wraps an EventEmitter and scrubs secret values from
@@ -391,6 +391,23 @@ func (h *storeHooks) onLLMRequest(nodeID string, info LLMRequestInfo) {
 	if info.WireModel != "" {
 		data["wire_model"] = info.WireModel
 	}
+	if info.CatalogueOnlyCount > 0 {
+		data["catalogue_only_count"] = info.CatalogueOnlyCount
+	}
+	// The history images this request replaced with refusal markers on a
+	// route that takes none (refuseRouteImages) — the stream's record that
+	// an inherited image stopped reaching the model (#3805). Absent when
+	// the request carried none.
+	if info.ImagesRefused > 0 {
+		data["images_refused"] = info.ImagesRefused
+	}
+	// The history images this request replaced with omission markers under
+	// the per-request bounds, on a route that takes images (#4662): the
+	// bounds are a verdict on the whole request, so no tool_called event
+	// could say it. Absent when the request carried every image.
+	if info.ImagesOmitted > 0 {
+		data["images_omitted"] = info.ImagesOmitted
+	}
 	if info.ReasoningEffort != "" {
 		data["reasoning_effort"] = info.ReasoningEffort
 	}
@@ -724,7 +741,10 @@ func (h *storeHooks) usageSampleLocked(st *usageProgressState) map[string]any {
 	totalTokens := st.in + st.out + st.cacheRead + st.cacheWrite
 	var used float64
 	if st.model != "" {
-		if modelroute.Parse(st.model).ChatCompletionsUsage() {
+		if route := modelroute.Parse(st.model); route.ACPProvider() != "" {
+			totalTokens = st.in + st.out
+			used, _ = cost.EstimateUsageKnownInEnv(h.ctx, st.model, st.in, st.out, st.cacheRead, st.cacheWrite)
+		} else if route.ChatCompletionsUsage() {
 			// Chat Completions accounting (Revi R7402a3, R2ae8f4): the
 			// wire's prompt count ALREADY includes the cached share —
 			// cached_tokens is a subset of prompt_tokens, on the gateway
@@ -961,6 +981,7 @@ func (h *storeHooks) onToolStarted(nodeID string, info LLMToolStartedInfo) {
 	if info.ToolUseID != "" {
 		data["tool_use_id"] = info.ToolUseID
 	}
+	stampToolLineage(data, info.ParentToolUseID, info.Batch)
 	// Persist the raw JSON input. Small inputs land inline
 	// (`data.input`); large inputs go to a sidecar blob so the
 	// event stream stays bounded, with the event carrying a
@@ -1101,12 +1122,35 @@ func (h *storeHooks) onToolCall(nodeID string, info LLMToolCallInfo) {
 	if info.ToolUseID != "" {
 		data["tool_use_id"] = info.ToolUseID
 	}
+	// An image tool on a route that refuses images: the output below is the
+	// refusal the model read (runToolExecution), and this says how many
+	// images it replaced — absent on every other call, the CostUSD
+	// precedent (putDelegateModelFields).
+	if info.ImagesRefused > 0 {
+		data["images_refused"] = info.ImagesRefused
+	}
+	stampToolLineage(data, info.ParentToolUseID, info.Batch)
+	// A codemode program's bounds and verdict ride its own completion
+	// event: the program's source is the call's input, its nested calls
+	// name it as their parent, and this is the rest of what a reader needs.
+	if info.Codemode != nil {
+		data["codemode"] = info.Codemode.eventData()
+	}
+	// The launcher's own event about a forwarded call carries an id the
+	// runner claimed: it is marked, and nothing keyed on that id — the
+	// payload blob below, the remembered input of the log line — is
+	// written or read for it.
+	blobKey := info.ToolUseID
+	if info.EmittedBy != "" {
+		data["emitted_by"] = info.EmittedBy
+		blobKey = ""
+	}
 	// Persist the tool's result so the studio's per-node Tools
 	// tab renders in+out side-by-side (matching Claude Code's
 	// inline display). Small outputs inline; large outputs go
 	// to a sidecar blob with a 4 KB preview + ref, fetched
 	// paginated on demand.
-	persistToolPayload(h.ctx, h.guard, h.toolBlobSink, h.runID, info.ToolUseID, "output", []byte(info.Output), data)
+	persistToolPayload(h.ctx, h.guard, h.toolBlobSink, h.runID, blobKey, "output", []byte(info.Output), data)
 
 	evtType := store.EventToolCalled
 	var errText string
@@ -1138,14 +1182,19 @@ func (h *storeHooks) onToolCall(nodeID string, info LLMToolCallInfo) {
 		toolName := info.ToolName
 		// The rejected input goes on the same line: an error naming a missing
 		// property is not actionable without the payload that omitted it.
-		if preview := h.takeInput(info.ToolUseID); preview != "" {
+		// Not for the launcher's own event: its id is the runner's claim, and
+		// the input remembered under it may be another call's.
+		if info.EmittedBy != "" {
+			h.logger.Error("Tool error [%s]: %s — %s (%dms, %s, input %d bytes)",
+				nodeID, toolName, errText, info.Duration.Milliseconds(), info.EmittedBy, info.InputSize)
+		} else if preview := h.takeInput(info.ToolUseID); preview != "" {
 			h.logger.Error("Tool error [%s]: %s — %s (%dms)\n  rejected input: %s",
 				nodeID, toolName, errText, info.Duration.Milliseconds(), preview)
 		} else {
 			h.logger.Error("Tool error [%s]: %s — %s (%dms)",
 				nodeID, toolName, errText, info.Duration.Milliseconds())
 		}
-	} else {
+	} else if info.EmittedBy == "" {
 		h.takeInput(info.ToolUseID)
 	}
 }
@@ -1754,6 +1803,40 @@ func (h *storeHooks) onToolNodeDeliverables(nodeID string, output string) error 
 // backend-hook layer — the dispatcher's stall-heartbeat seam for the
 // high-frequency tool events that bypass the engine's WithEventObserver.
 func NewStoreEventHooks(ctx context.Context, emitter EventEmitter, runID string, logger *iterlog.Logger, guard *secretguard.Guard, handoff *HandoffRecorder, observers ...func(store.Event)) EventHooks {
+	return newStoreEventHooks(ctx, emitter, runID, logger, guard, handoff, nil, observers)
+}
+
+// NewStoreEventHooksWithBroker adds the runtime's non-reentrant event broker.
+// Other observers stay unclassified and prevent concurrent tool dispatch.
+func NewStoreEventHooksWithBroker(ctx context.Context, emitter EventEmitter, runID string, logger *iterlog.Logger, guard *secretguard.Guard, handoff *HandoffRecorder, publish func(store.Event), observers ...func(store.Event)) EventHooks {
+	return newStoreEventHooks(ctx, emitter, runID, logger, guard, handoff, publish, observers)
+}
+
+func newStoreEventHooks(ctx context.Context, emitter EventEmitter, runID string, logger *iterlog.Logger, guard *secretguard.Guard, handoff *HandoffRecorder, publish func(store.Event), observers []func(store.Event)) EventHooks {
+	// Every attached observer is invoked under one mutex, so a launch may
+	// attach any runtime-owned callback — the dispatcher's atomic stall
+	// watermark, the broker's publish — and the concurrency attestation the
+	// tool loop reads below holds by construction, not by each observer's
+	// own discipline. The store every event crosses (AppendEvent) already
+	// serves concurrent writers: parallel branches run today.
+	observersMu := &sync.Mutex{}
+	serialised := make([]func(store.Event), 0, len(observers)+1)
+	for _, obs := range observers {
+		serialised = append(serialised, func(event store.Event) {
+			observersMu.Lock()
+			defer observersMu.Unlock()
+			obs(event)
+		})
+	}
+	if publish != nil {
+		serialised = append(serialised, func(event store.Event) {
+			observersMu.Lock()
+			defer observersMu.Unlock()
+			publish(event)
+		})
+	}
+	observers = serialised
+
 	// Capability detection must happen on the ORIGINAL emitter — the
 	// wrappers below only implement AppendEvent.
 	attachmentSink, _ := emitter.(AttachmentWriter)
@@ -1791,8 +1874,9 @@ func NewStoreEventHooks(ctx context.Context, emitter EventEmitter, runID string,
 		servedSink:     servedSink,
 	}
 	return EventHooks{
-		OnLLMPrompt:  h.onLLMPrompt,
-		OnLLMRequest: h.onLLMRequest,
+		OnStructuredExtraction: h.onStructuredExtraction,
+		OnLLMPrompt:            h.onLLMPrompt,
+		OnLLMRequest:           h.onLLMRequest,
 		// OnLLMResponse is intentionally nil: response data surfaces through
 		// llm_step_finished events with richer per-step detail.
 		OnLLMRetry:           h.onLLMRetry,
@@ -1804,6 +1888,9 @@ func NewStoreEventHooks(ctx context.Context, emitter EventEmitter, runID string,
 		OnBackgroundWork:     h.onBackgroundWork,
 		OnLLMTurnCapture:     h.onLLMTurnCapture,
 		OnLLMCompacted:       h.onLLMCompacted,
+		// The tool observers are attested concurrent-safe: the event path is
+		// serialized above and the store is already concurrency-proven.
+		toolObserversAudited: true,
 		OnToolStarted:        h.onToolStarted,
 		OnToolCall:           h.onToolCall,
 		OnDelegateStarted:    h.onDelegateStarted,

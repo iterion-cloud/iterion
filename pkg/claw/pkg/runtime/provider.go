@@ -4,9 +4,9 @@
 package runtime
 
 import (
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
-	internalrt "github.com/SocialGouv/iterion/pkg/claw/internal/runtime"
+	internalrt "github.com/iterion-cloud/iterion/pkg/claw/internal/runtime"
 )
 
 // SelectProvider returns the Provider for the given name.

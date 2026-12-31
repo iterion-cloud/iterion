@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // MigrateOrgsResult summarizes a teams→orgs backfill (or its reversal).
@@ -111,9 +112,12 @@ func MigrateTeamsToOrgs(ctx context.Context, st identity.Store, logger *iterlog.
 			om := identity.OrgMembership{
 				UserID:   m.UserID,
 				OrgID:    org.ID,
-				Role:     identity.OrgRoleForTeamRole(m.Role),
+				Role:     backfillOrgRole(m.Role),
 				Source:   m.Source,
 				JoinedAt: m.JoinedAt,
+			}
+			if m.Provenance != nil {
+				om.Provenance = identity.NewGrantProvenance(string(om.Role), time.Now().UTC(), m.Provenance.Resolve(string(m.Role), nil))
 			}
 			res.Changes = append(res.Changes, fmt.Sprintf("org member %s -> org %s role=%s", m.UserID, org.ID, om.Role))
 			if !dryRun {
@@ -252,4 +256,20 @@ func migratedOrgsByTeam(ctx context.Context, st identity.Store) (map[string]iden
 		}
 	}
 	return out, nil
+}
+
+// backfillOrgRole is the org role the teams→orgs backfill gives a team member
+// of the org it creates from that one team: the team's admins and owners ran
+// everything the new org now holds (its quotas, members and sign-in), so they
+// become its admins, everyone else on the ladder a member. It is this
+// migration's own mapping, not the mirror a team grant makes in an org that
+// already exists (identity.OrgRoleForTeamRole), which never goes above member.
+func backfillOrgRole(r identity.Role) identity.OrgRole {
+	switch {
+	case r.AtLeast(identity.RoleAdmin):
+		return identity.OrgRoleAdmin
+	case r.AtLeast(identity.RoleViewer):
+		return identity.OrgRoleMember
+	}
+	return ""
 }

@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/compatgw"
-	"github.com/SocialGouv/iterion/pkg/pricefeed"
+	"github.com/iterion-cloud/iterion/pkg/backend/compatgw"
+	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 )
 
 // The fold a launch or a resume seals reads every level it folds, or the

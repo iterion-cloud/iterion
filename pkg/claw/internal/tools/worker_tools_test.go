@@ -2,7 +2,7 @@ package tools
 
 import (
 	"encoding/json"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/runtime/worker"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/runtime/worker"
 	"strings"
 	"testing"
 )

@@ -1,4 +1,4 @@
-# supply-shield-cve (Vulny) — global supply-chain CVE shield
+# supply-shield-cve (Code Red, formerly Vulny) — global supply-chain CVE shield
 
 A PR / push-driven, **diff-scoped** CVE gate for dependency changes — the
 CVE-focused sibling of `supply-shield` (Shieldy). Same pipeline, but the
@@ -6,7 +6,7 @@ analysis axis is **known vulnerabilities**, not malware: it inspects only
 the dependency versions a change adds or upgrades, matches each against
 the advisory databases, validates applicability, reuses a **shared
 cache**, and **reports back onto the PR** (merge request on GitLab)
-via the native forge API.
+through the iterion server — the run holds no forge token.
 
 ## What it does
 
@@ -24,8 +24,11 @@ via the native forge API.
    and de-dups cross-scanner duplicates.
 5. **Shared store** — verdicts cache as `kind: cve` lines with a short TTL
    + `advisory_db_date` (a clean-today version can gain a CVE tomorrow).
-6. **Reports back** — sticky PR comment + inline review + SARIF /
-   code-scanning, plus board cards labelled `source:supply-shield-cve`.
+6. **Reports back** — one review on the PR (a summary + inline comments
+   on HIGH packages) published by the server's run grant, plus board
+   cards labelled `source:supply-shield-cve`. Not sticky (each run posts
+   a new review) and no SARIF upload (the SARIF stays in the run's
+   scratch): neither has a run-grant capability.
 
 ## Run
 
@@ -44,11 +47,12 @@ devbox run -- iterion run bots/supply-shield-cve/main.bot \
 ## Sandbox image, cache, forge reporting, triggers
 
 Identical mechanics to `supply-shield` — see
-[`../supply-shield/README.md`](../supply-shield/README.md). Pins
-`ghcr.io/socialgouv/iterion-sandbox-sec:edge` (ships trivy + osv-scanner +
-the per-ecosystem SCA tools); the shared cache + `kind` discriminator are
-documented in [`skills/package-cache.md`](skills/package-cache.md); forge
-endpoints in [`skills/forge-report.md`](skills/forge-report.md). V1 ships
+[`../supply-shield/README.md`](../supply-shield/README.md). Names
+the stock class `image: sec` (ships trivy + osv-scanner + the
+per-ecosystem SCA tools); the shared cache + `kind` discriminator are
+documented in [`skills/package-cache.md`](skills/package-cache.md); the
+publish-review call, the grant vars and what no grant means are in
+[`skills/forge-report.md`](skills/forge-report.md). V1 ships
 the on-demand `/cve` command; automatic PR/push triggers are a follow-on.
 
 ## Skills

@@ -12,8 +12,8 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/connector/facade"
-	"github.com/SocialGouv/iterion/pkg/connector/overlay"
+	"github.com/iterion-cloud/iterion/pkg/connector/facade"
+	"github.com/iterion-cloud/iterion/pkg/connector/overlay"
 )
 
 // The durable half of the connector distribution (#2757, ADR-098 decision 5):

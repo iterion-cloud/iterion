@@ -2,6 +2,7 @@ package dispatcher
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -9,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/store/storetest"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 // Compile-time guard: *heartbeatStore MUST satisfy model.TurnWriter so
@@ -73,38 +74,70 @@ func TestHeartbeatStoreTurnWriteNoopWithoutCapability(t *testing.T) {
 	}
 }
 
-// TestHeartbeatStoreForwardsCreateChildRun: the engine probes the store it
-// is handed with store.AsParentedRunCreator to create a subbot child WITH
-// its parent link in the create write. An embedded interface promotes only
-// the RunStore methods, so without an explicit forward the wrapper hides
-// the capability and every dispatched child is created parentless, linked
-// only by the engine's later stamping write.
-func TestHeartbeatStoreForwardsCreateChildRun(t *testing.T) {
+// TestHeartbeatStoreBirthsThroughThePortOfTheStoreItDecorates: the heartbeat
+// wrapper births no run of its own (ADR-181 D3, D5). A dispatched subbot
+// child is born through the birth port of the store it decorates, reached
+// through Unwrap: the reservation and the sealed launch birth are the base
+// store's, and a child born through them on the wrapper carries its parent
+// link in its create write and the parent's binding (D4).
+func TestHeartbeatStoreBirthsThroughThePortOfTheStoreItDecorates(t *testing.T) {
 	fs, err := store.New(t.TempDir(), store.WithLogger(iterlog.Nop()))
 	if err != nil {
 		t.Fatalf("store.New: %v", err)
 	}
 	hb := newHeartbeatStore(fs, func(string) {})
+	for name, creation := range map[string]bool{
+		"ParentedRunCreator":    isParentedRunCreator(hb),
+		"RunValueFormatCreator": isRunValueFormatCreator(hb),
+		"RunLaunchCreator":      isRunLaunchCreator(hb),
+	} {
+		if creation {
+			t.Errorf("*heartbeatStore declares a %s of its own: a birth through it bypasses the port of the store it decorates", name)
+		}
+	}
+	if store.AsRunLaunchCreator(hb) != store.AsRunLaunchCreator(fs) || store.AsRunBirthStore(hb) != store.AsRunBirthStore(fs) {
+		t.Fatal("the birth port through *heartbeatStore is not the decorated store's")
+	}
 	storetest.SeedParentRun(t, fs, "parent")
-	pc := store.AsParentedRunCreator(hb)
-	if pc == nil {
-		t.Fatal("*heartbeatStore hides CreateChildRun; a dispatched subbot child is created with no ParentRunID")
-	}
-	ctx := context.Background()
-	r, err := pc.CreateChildRun(ctx, "child", "wf", "parent", nil)
+	ctx, err := store.WithRunValueFormat(context.Background(), store.RunValueFormat{RunID: "parent", Format: store.LegacyValueFormat})
 	if err != nil {
-		t.Fatalf("CreateChildRun: %v", err)
+		t.Fatal(err)
 	}
-	if r.ParentRunID != "parent" {
-		t.Fatalf("returned run parent = %q, want parent", r.ParentRunID)
+	launch, err := store.FreezeRunLaunch(ctx, &store.Run{ID: "child", WorkflowName: "wf", ParentRunID: "parent", Status: store.RunStatusRunning})
+	if err != nil {
+		t.Fatal(err)
 	}
-	loaded, err := fs.LoadRun(ctx, "child")
+	reservation, err := store.AsRunBirthStore(hb).BeginRunBirth(mustRunValueFormat(t, ctx, "child"), "child")
+	if err != nil {
+		t.Fatalf("BeginRunBirth through the wrapper: %v", err)
+	}
+	defer func() { _ = reservation.Unlock() }()
+	prepared, err := store.PrepareRunInvocation(ctx, hb, store.LaunchBirthInvocation{Preimage: launch, Reservation: reservation})
+	if err != nil {
+		t.Fatalf("a child born through the wrapper's port: %v", err)
+	}
+	loaded, err := fs.LoadRun(prepared.Context, "child")
 	if err != nil {
 		t.Fatalf("LoadRun: %v", err)
 	}
-	if loaded.ParentRunID != "parent" {
-		t.Fatalf("persisted parent = %q, want parent in the create write", loaded.ParentRunID)
+	if loaded.ParentRunID != "parent" || store.ValueFormat(loaded.FormatVersion) != store.LegacyValueFormat || loaded.DataProtocol != store.HistoricalRunData || loaded.Status != store.RunStatusRunning {
+		t.Fatalf("the child reads parent %q, format %d × protocol %d, status %s; want the parent link and its legacy binding in the create write, running", loaded.ParentRunID, loaded.FormatVersion, loaded.DataProtocol, loaded.Status)
 	}
+}
+
+func isParentedRunCreator(s any) bool    { _, ok := s.(store.ParentedRunCreator); return ok }
+func isRunValueFormatCreator(s any) bool { _, ok := s.(store.RunValueFormatCreator); return ok }
+func isRunLaunchCreator(s any) bool      { _, ok := s.(store.RunLaunchCreator); return ok }
+
+// mustRunValueFormat binds ctx to run id's legacy format: the child's intent
+// a reservation is taken under.
+func mustRunValueFormat(t *testing.T, ctx context.Context, id string) context.Context {
+	t.Helper()
+	bound, err := store.WithRunValueFormat(ctx, store.RunValueFormat{RunID: id, Format: store.LegacyValueFormat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bound
 }
 
 func TestHeartbeatStoreForwardsReliabilityCapabilities(t *testing.T) {
@@ -165,6 +198,35 @@ func TestHeartbeatStoreForwardsReliabilityCapabilities(t *testing.T) {
 	}
 }
 
+func TestHeartbeatStorePreservesTheUnderlyingContextIdentity(t *testing.T) {
+	base, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := store.ResolveStoreContextRef(t.Context(), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.ResolveStoreContextRef(t.Context(), newHeartbeatStore(base, func(string) {}))
+	if err != nil || got != want {
+		t.Fatalf("heartbeat wrapper changes the store identity: got %+v err=%v want %+v", got, err, want)
+	}
+}
+
+// The heartbeat wrapper is never the store a bound stream reads through, and
+// it does not endorse itself: the endorsement of the store it wraps is not
+// promoted through the interface it embeds, so a bound stream over it is
+// refused typed rather than admitted by default.
+func TestHeartbeatStoreDoesNotEndorseBoundObservation(t *testing.T) {
+	base, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RequireBoundObservationStore(newHeartbeatStore(base, func(string) {})); !errors.Is(err, store.ErrRunDataCapability) {
+		t.Fatalf("heartbeat wrapper admitted for a bound stream: %v", err)
+	}
+}
+
 // TestHeartbeatStoreHidesNoCapabilityTheEngineProbes: every optional store
 // capability the engine probes (store.As* in pkg/runtime) that the wrapped
 // store has is visible through the heartbeat wrapper. A hidden one degrades
@@ -172,14 +234,25 @@ func TestHeartbeatStoreForwardsReliabilityCapabilities(t *testing.T) {
 // no packed CLI session, mounts no run-files directory.
 func TestHeartbeatStoreHidesNoCapabilityTheEngineProbes(t *testing.T) {
 	probes := map[string]func(store.RunStore) bool{
-		"AsAttemptStore":          func(s store.RunStore) bool { return store.AsAttemptStore(s) != nil },
-		"AsBackendSessionStore":   func(s store.RunStore) bool { return store.AsBackendSessionStore(s) != nil },
-		"AsOutputCorrectionStore": func(s store.RunStore) bool { return store.AsOutputCorrectionStore(s) != nil },
-		"AsParentedRunCreator":    func(s store.RunStore) bool { return store.AsParentedRunCreator(s) != nil },
-		"AsQueuedAttemptClaimer":  func(s store.RunStore) bool { return store.AsQueuedAttemptClaimer(s) != nil },
-		"AsRunFilesStore":         func(s store.RunStore) bool { return store.AsRunFilesStore(s) != nil },
-		"AsScratchBankStore":      func(s store.RunStore) bool { return store.AsScratchBankStore(s) != nil },
-		"AsSpendStore":            func(s store.RunStore) bool { return store.AsSpendStore(s) != nil },
+		"AsAttemptStore":               func(s store.RunStore) bool { return store.AsAttemptStore(s) != nil },
+		"AsBackendSessionStore":        func(s store.RunStore) bool { return store.AsBackendSessionStore(s) != nil },
+		"AsCancelledCheckpointStore":   func(s store.RunStore) bool { return store.AsCancelledCheckpointStore(s) != nil },
+		"AsCodemodeQuotaResumeClaimer": func(s store.RunStore) bool { return store.AsCodemodeQuotaResumeClaimer(s) != nil },
+		"AsCodemodeScratchStore":       func(s store.RunStore) bool { return store.AsCodemodeScratchStore(s) != nil },
+		"AsContextIdentityStore":       func(s store.RunStore) bool { return store.AsContextIdentityStore(s) != nil },
+		"AsModelEffectStore":           func(s store.RunStore) bool { return store.AsModelEffectStore(s) != nil },
+		"AsObservedExecutionStore":     func(s store.RunStore) bool { return store.AsObservedExecutionStore(s) != nil },
+		"AsOutputCorrectionStore":      func(s store.RunStore) bool { return store.AsOutputCorrectionStore(s) != nil },
+		"AsParentedRunCreator":         func(s store.RunStore) bool { return store.AsParentedRunCreator(s) != nil },
+		"AsQueuedAttemptClaimer":       func(s store.RunStore) bool { return store.AsQueuedAttemptClaimer(s) != nil },
+		"AsResumePauseHandoffStore":    func(s store.RunStore) bool { return store.AsResumePauseHandoffStore(s) != nil },
+		"AsRunExecutionStore":          func(s store.RunStore) bool { return store.AsRunExecutionStore(s) != nil },
+		"AsRunFilesGrantStore":         func(s store.RunStore) bool { return store.AsRunFilesGrantStore(s) != nil },
+		"AsRunFilesStore":              func(s store.RunStore) bool { return store.AsRunFilesStore(s) != nil },
+		"AsRunOutcomeCASStore":         func(s store.RunStore) bool { return store.AsRunOutcomeCASStore(s) != nil },
+		"AsScratchBankStore":           func(s store.RunStore) bool { return store.AsScratchBankStore(s) != nil },
+		"AsSpendStore":                 func(s store.RunStore) bool { return store.AsSpendStore(s) != nil },
+		"AsToolApprovalSpender":        func(s store.RunStore) bool { return store.AsToolApprovalSpender(s) != nil },
 	}
 	files, err := filepath.Glob(filepath.Join("..", "runtime", "*.go"))
 	if err != nil {
@@ -206,6 +279,13 @@ func TestHeartbeatStoreHidesNoCapabilityTheEngineProbes(t *testing.T) {
 		t.Fatal(err)
 	}
 	hb := newHeartbeatStore(base, func(string) {})
+	baseGrant := store.AsRunFilesGrantStore(base)
+	if baseGrant == nil {
+		t.Fatal("base lacks RunFilesGrantStore; capability check would be vacuous")
+	}
+	if got := store.AsRunFilesGrantStore(hb); got != baseGrant {
+		t.Fatalf("grant capability resolves to %T, want original base %T", got, baseGrant)
+	}
 	for name := range probed {
 		probe, ok := probes[name]
 		if !ok {
@@ -218,5 +298,59 @@ func TestHeartbeatStoreHidesNoCapabilityTheEngineProbes(t *testing.T) {
 	}
 	if !probes["AsScratchBankStore"](hb) {
 		t.Fatal("the dispatcher's store keeps no scratch bank — the check above proves nothing for it")
+	}
+}
+
+func TestHeartbeatStoreRunFilesGrantOpensOriginalScope(t *testing.T) {
+	t.Parallel()
+	storetest.RequireIncarnation(t)
+	base, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	r, err := base.CreateRunWithValueFormat(ctx, store.RunCreateSpec{ID: "grant", Format: store.ExactValueFormat, DataProtocol: store.IncarnationRunData})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := store.CaptureRunDataBinding(store.RunDataHeader{RunID: r.ID, Format: store.ExactValueFormat, Protocol: r.DataProtocol, BirthID: r.BirthID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, err = store.WithRunDataBinding(ctx, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, err = store.WithRunValueFormat(ctx, store.RunValueFormat{RunID: r.ID, Format: store.ExactValueFormat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hb := newHeartbeatStore(newHeartbeatStore(base, nil), nil)
+	capability := store.AsRunFilesGrantStore(hb)
+	if capability != base {
+		t.Fatalf("nested wrapper lost original store: %T", capability)
+	}
+	grant, err := capability.OpenRunFilesGrant(ctx, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grant.Close()
+	root, err := grant.OpenRoot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	f, err := root.OpenFile("wrapper-witness", os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := f.Write([]byte("original"))
+	closeErr := f.Close()
+	if writeErr != nil || closeErr != nil {
+		t.Fatal(writeErr, closeErr)
+	}
+	got, err := os.ReadFile(filepath.Join(grant.HostPath(), "wrapper-witness"))
+	if err != nil || string(got) != "original" {
+		t.Fatal("grant did not retain original scope", string(got), err)
 	}
 }

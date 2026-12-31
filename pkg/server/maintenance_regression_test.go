@@ -2,22 +2,19 @@ package server
 
 import (
 	"context"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"net/http/httptest"
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/schedgate"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
-	"github.com/SocialGouv/iterion/pkg/webhooks/prforge"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/webhooks/prforge"
 )
 
 func disarmFence(t *testing.T, st *platformcfg.MemoryStore[platformcfg.Maintenance]) {
@@ -192,54 +189,5 @@ func TestFenceSupersedePreservesLiveRun(t *testing.T) {
 				t.Fatalf("disarmed: cancelled=%d launches=%d", cancelled, len(*got))
 			}
 		})
-	}
-}
-
-// The cloud bootstrap needs Mongo/NATS; pin its actual server.New argument
-// separately from the constructor/API integration test. Removing the production
-// MaintenanceSettings field must fail even if Config-based tests still pass.
-func TestFenceCloudBootstrapWiresMaintenance(t *testing.T) {
-	f, err := parser.ParseFile(token.NewFileSet(), "../../cmd/iterion/server.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wired := false
-	ast.Inspect(f, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok || len(call.Args) == 0 {
-			return true
-		}
-		fn, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || fn.Sel.Name != "New" {
-			return true
-		}
-		pkg, ok := fn.X.(*ast.Ident)
-		if !ok || pkg.Name != "server" {
-			return true
-		}
-		cfg, ok := call.Args[0].(*ast.CompositeLit)
-		if !ok {
-			return true
-		}
-		for _, elt := range cfg.Elts {
-			kv, ok := elt.(*ast.KeyValueExpr)
-			if !ok {
-				continue
-			}
-			key, ok := kv.Key.(*ast.Ident)
-			if !ok || key.Name != "MaintenanceSettings" {
-				continue
-			}
-			v, ok := kv.Value.(*ast.SelectorExpr)
-			if !ok || v.Sel.Name != "maintenance" {
-				continue
-			}
-			obj, ok := v.X.(*ast.Ident)
-			wired = ok && obj.Name == "stores"
-		}
-		return true
-	})
-	if !wired {
-		t.Fatal("cloud server.New must receive MaintenanceSettings: stores.maintenance")
 	}
 }

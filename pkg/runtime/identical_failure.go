@@ -11,10 +11,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ---------------------------------------------------------------------------
@@ -52,7 +52,7 @@ const EnvNodeMaxIdenticalFailures = "ITERION_NODE_MAX_IDENTICAL_FAILURES"
 // is the ONE place the default is written: the tests that speak of the
 // default derive from it, and the two pages that state its value
 // (docs/environment-variables.md, docs/resume.md) are held to it by
-// TestTheDocsStateTheDefaultLimitOnceEach.
+// internal/sweep/runtimedocs's TestTheDocsStateTheDefaultLimitOnceEach.
 //
 // The limit counts EXECUTIONS of the node, across engines. The recovery
 // dispatcher retries an EXECUTION_FAILED once in place
@@ -200,8 +200,13 @@ func repeatsAsPermanent(node ir.Node) bool {
 //   - sandbox.ErrExecStatusUnknown — the exec session ended without the
 //     command's completion line, so the status in the chain is the exec
 //     CLIENT's, and the command may never have started;
-//   - a transient outage's wording (namesTransientOutage) — the failure that
-//     repeats word for word and heals by waiting.
+//   - a transient outage's wording — the failure that repeats word for word
+//     and heals by waiting. Two readings, both on the command's OUTPUT and
+//     never on the wrapper (a node id names nothing): the outage table
+//     (namesTransientOutage), and the engine's full network list
+//     (matchesNetworkTransient) — the FULL list, stdout included, so a
+//     failure that was NETWORK_TRANSIENT before the command reading existed
+//     stays out of every streak.
 func countedToolFailure(node ir.Node, code ErrorCode, execErr error) (failure *model.ToolExecutionError, status int, ok bool) {
 	if code != ErrCodeExecutionFailed || !repeatsAsPermanent(node) {
 		return nil, 0, false
@@ -209,8 +214,16 @@ func countedToolFailure(node ir.Node, code ErrorCode, execErr error) (failure *m
 	if !errors.As(execErr, &failure) || failure == nil || errors.Is(execErr, sandbox.ErrExecStatusUnknown) {
 		return nil, 0, false
 	}
+	// What the readings judge: a command's failure carries its streams apart
+	// (model.ToolCommandFailure), and their text is its diagnostics first,
+	// then stdout — without the wrapper's node id and outcome. A failure
+	// with no command in its chain keeps its whole text.
+	text := failure.Error()
+	if cmd, ok := failure.CommandFailure(); ok {
+		text = cmd.Output()
+	}
 	status, proven := failure.ExitStatus()
-	if !proven || namesTransientOutage(failure.Error()) {
+	if !proven || namesTransientOutage(text) || matchesNetworkTransient(strings.ToLower(text)) {
 		return nil, 0, false
 	}
 	return failure, status, true
@@ -305,10 +318,15 @@ func (e *Engine) failIdenticalToolFailure(rs *runState, nodeID string, repeat *I
 	}
 	e.recordFailedNodeSpend(rs, nodeID, failedOutput)
 	return e.failRunErrWithCheckpoint(rs, nodeID, &RuntimeError{
-		Code:    ErrCodeToolFailedPermanent,
-		NodeID:  nodeID,
-		Cause:   repeat,
+		Code:   ErrCodeToolFailedPermanent,
+		NodeID: nodeID,
+		Cause:  repeat,
+		// The message is the one every terminal execution failure of a node
+		// is recorded under, quoting the node's failure; the verdict wraps
+		// that same failure, so Quotes names it and Error() prints only the
+		// verdict's own words after the node.
 		Message: nodeExecutionFailedMessage(nodeID, repeat.Cause),
+		Quotes:  repeat.Cause,
 		Hint:    repeat.remedy(rs.runID),
 	})
 }

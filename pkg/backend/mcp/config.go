@@ -12,11 +12,11 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 const (
@@ -135,7 +135,8 @@ func FromIRAuth(auth *ir.MCPAuth) *AuthConfig {
 // `{{workspace}}` placeholders expand against. They coincide only when the
 // caller says so — a launch passes the engine's workDir as the workspace,
 // never the compiled file's directory, or a plugin server (codeindex,
-// repo-falcon) indexes the bundle instead of the code.
+// repo-falcon) indexes the bundle instead of the code. An empty projectDir is
+// no project, not the process's own directory.
 //
 // trust is who wrote the workspace of the run the catalog is resolved for
 // (store.RunTrust), named by every caller; the resolution records it on the
@@ -248,7 +249,7 @@ func envDefaultTrue(key string) bool {
 }
 
 func loadProjectServers(projectDir string, trust store.RunTrust) (map[string]*ServerConfig, []string, error) {
-	if !AutoLoadProjectEnabled() {
+	if !AutoLoadProjectEnabled() || projectDir == "" {
 		return map[string]*ServerConfig{}, nil, nil
 	}
 	// FLOOR for a workspace the tenant did not write: .mcp.json is a file IN

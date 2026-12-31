@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // pinActor is the synthetic identity a webhook launch resolves credentials
@@ -70,7 +70,7 @@ func resolvePinnedRun(t *testing.T, p *Publisher, runID string, wf *ir.Workflow,
 // (D13) — "" is the default runner.
 func resolvePinnedRunOn(t *testing.T, p *Publisher, runID, runnerPool string, wf *ir.Workflow, pins map[string]string, policy *store.RunLLMRoutePolicy, boundary boundarySource) (credResolution, error) {
 	t.Helper()
-	return p.resolveAndSealCredentials(gatewayLaunchCtx(), runID, "", "team1", pinActor, gwBot, runnerPool, wf, pins, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, policy, nil, boundary)
+	return p.resolveAndSealCredentials(gatewayLaunchCtx(), runID, "", "team1", pinActor, gwBot, runnerPool, wf, pins, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, policy, nil, boundary, cloneTarget{})
 }
 
 func gatewayPin(keyID string) map[string]string {
@@ -212,7 +212,7 @@ func TestGatewayPin_ARefusalCarriesTheWalksPoolGrantsToTheRelease(t *testing.T) 
 	f.pub.apiKeys = secrets.NewMemoryApiKeyStore()
 	pin := secrets.NewApiKeyID()
 	ctx := store.WithTenant(t.Context(), poolTeam)
-	creds, err := f.pub.resolveAndSealCredentials(ctx, "run-pin-pool", poolOrg, poolTeam, "requester", "docs-refresh", "", nil, gatewayPin(pin), nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, frozenAttachment("pool-att"), boundaryDerived)
+	creds, err := f.pub.resolveAndSealCredentials(ctx, "run-pin-pool", poolOrg, poolTeam, "requester", "docs-refresh", "", nil, gatewayPin(pin), nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, frozenAttachment("pool-att"), boundaryDerived, cloneTarget{})
 	var refusal *GatewayPinRefusedError
 	if !errors.As(err, &refusal) || refusal.Cause != GatewayPinMissing {
 		t.Fatalf("err = %v, want the missing pin refused while the attached pool's gateway entry filled its slot", err)

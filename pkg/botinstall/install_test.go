@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 )
 
 // writeBundle creates a minimal bundle directory (main.bot + manifest.yaml).

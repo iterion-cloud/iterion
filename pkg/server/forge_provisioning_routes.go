@@ -5,18 +5,25 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/forgetrigger"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // registerForgeProvisioningRoutes wires the Integrations surface. The enable
@@ -56,18 +63,59 @@ func (s *Server) handleListForgeRepoBots(w http.ResponseWriter, r *http.Request)
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	if list == nil {
-		list = []forge.RepoIntegration{}
+	// A webhook PATCH can change issue triggers without touching the
+	// integration. Read the team's configs once, keyed by the exact hook
+	// the integration uses. A failed read must not look like no filter.
+	byHook := make(map[string]*webhooks.Config)
+	if slices.ContainsFunc(list, func(ri forge.RepoIntegration) bool { return ri.WebhookID != "" }) {
+		if s.webhookConfigs == nil {
+			httpError(w, http.StatusServiceUnavailable, "webhook settings unavailable")
+			return
+		}
+		configs, err := s.webhookConfigs.ListByTenant(r.Context(), teamID)
+		if err != nil {
+			httpError(w, http.StatusServiceUnavailable, "webhook settings unavailable")
+			return
+		}
+		for i := range configs {
+			cfg := &configs[i]
+			if cfg.TenantID == teamID && cfg.ID != "" {
+				byHook[cfg.ID] = cfg
+			}
+		}
+	}
+	type repoBotView struct {
+		forge.RepoIntegration
+		AutoImplementOnOpen    bool     `json:"auto_implement_on_open,omitempty"`
+		LabelAllowlistOnEnable []string `json:"label_allowlist_on_enable,omitempty"`
+	}
+	rows := make([]repoBotView, len(list))
+	for i, ri := range list {
+		rows[i].RepoIntegration = ri
+		cfg := byHook[ri.WebhookID]
+		if cfg == nil || (cfg.ProvisionIntegrationID != "" && cfg.ProvisionIntegrationID != ri.ID) {
+			continue
+		}
+		// Dispatch reads the config directly. Both a legacy nil and an
+		// explicit [] admit any label, even over a stale integration pin.
+		rows[i].LabelAllowlist = cfg.LabelAllowlist
+		// Provision restores the integration pin for a legacy nil only.
+		// Expose it separately so an operator can explicitly clear it.
+		if cfg.LabelAllowlist == nil {
+			rows[i].LabelAllowlistOnEnable = ri.LabelAllowlist
+		}
+		rows[i].AutoImplementOnOpen = cfg.AutoImplementOnOpen
 	}
 	writeJSON(w, struct {
-		Integrations []forge.RepoIntegration `json:"integrations"`
-	}{Integrations: list})
+		Integrations []repoBotView `json:"integrations"`
+	}{Integrations: rows})
 }
 
 type forgeEnableReq struct {
-	ConnectionID string   `json:"connection_id"`
-	Repo         string   `json:"repo"`
-	BotIDs       []string `json:"bot_ids"`
+	Expected     *forge.ProvisionExpectation `json:"expected,omitempty"`
+	ConnectionID string                      `json:"connection_id"`
+	Repo         string                      `json:"repo"`
+	BotIDs       []string                    `json:"bot_ids"`
 	// ScheduleCrons overrides a scheduled bot's cron (botID → 5-field cron)
 	// from the enable dialog's cron picker; empty falls back to the manifest
 	// suggested_cron.
@@ -102,6 +150,13 @@ type forgeEnableReq struct {
 	// implementer (e.g. ["implement"]); nil keeps the current set
 	// (forge.RepoIntegration.LabelAllowlist).
 	LabelAllowlist []string `json:"label_allowlist,omitempty"`
+
+	// BotTriggers are the per-bot label triggers the integration's issue
+	// lane projects (ADR-172 §2): an entry replaces that bot's stored value,
+	// an absent bot keeps its own, and a nil map keeps them all. Labels nil
+	// takes the manifest's, an empty list any label; Enabled nil leaves the
+	// bot to the derivation rule.
+	BotTriggers map[string]forge.BotTrigger `json:"bot_triggers,omitempty"`
 
 	// Routing is the repo's routing policy (pkg/llmroute, ADR-129) — the
 	// binding level for every launch this integration makes. ABSENT leaves
@@ -153,6 +208,49 @@ func (s *Server) handleEnableForgeRepoBots(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusBadRequest, "%s", perr.Error())
 		return
 	}
+	req.Repo = strings.TrimSpace(req.Repo)
+	base, err := s.provisionBase(r.Context(), teamID, req.ConnectionID, req.Repo)
+	if err != nil {
+		httpError(w, http.StatusServiceUnavailable, "provisioning snapshot unavailable")
+		return
+	}
+	if routingSpoke || poolSpoke {
+		var storedRouting *llmroute.Policy
+		var storedPool *credpool.Binding
+		if s.forgeIntegrations != nil {
+			existing, xerr := s.forgeIntegrations.GetByConnRepo(store.WithTenant(r.Context(), teamID), teamID, req.ConnectionID, strings.TrimSpace(req.Repo))
+			switch {
+			case xerr == nil:
+				storedRouting, storedPool = existing.Routing, existing.Pool
+			case !errors.Is(xerr, forge.ErrIntegrationNotFound):
+				httpError(w, http.StatusServiceUnavailable, "read the integration the routing or pool block applies to: %v", xerr)
+				return
+			}
+		}
+		if !s.integrationCredentialAimAdmitted(w, r, id, routingSpoke, routing, storedRouting, poolSpoke, pool, storedPool) {
+			return
+		}
+	}
+	// bot_triggers validate at the edge too, against the bots the
+	// integration holds once this enable lands: the request's, beside the
+	// ones an existing integration of the repo already carries.
+	if len(req.BotTriggers) > 0 {
+		scope := slices.Clone(req.BotIDs)
+		if s.forgeIntegrations != nil {
+			existing, xerr := s.forgeIntegrations.GetByConnRepo(store.WithTenant(r.Context(), teamID), teamID, req.ConnectionID, strings.TrimSpace(req.Repo))
+			switch {
+			case xerr == nil:
+				scope = append(scope, existing.BotIDs...)
+			case !errors.Is(xerr, forge.ErrIntegrationNotFound):
+				httpError(w, http.StatusServiceUnavailable, "read the integration the bot_triggers apply to: %v", xerr)
+				return
+			}
+		}
+		if err := validateBotTriggers(req.BotTriggers, scope); err != nil {
+			httpError(w, http.StatusBadRequest, "%s", err.Error())
+			return
+		}
+	}
 	// Assert the connection belongs to this team before we provision.
 	conn, ok := s.forgeConnForTenant(w, r, teamID, req.ConnectionID)
 	if !ok {
@@ -185,13 +283,17 @@ func (s *Server) handleEnableForgeRepoBots(w http.ResponseWriter, r *http.Reques
 			drawsShared = true
 		}
 	}
-	orgID, gerr := s.provisionOrgRequiringApproval(r.Context(), id, teamID, drawsShared)
+	orgID, grant, gerr := s.provisionDecision(r.Context(), id, teamID, drawsShared)
 	if gerr != nil {
 		httpError(w, http.StatusServiceUnavailable, "provision-approval gate unavailable: %v", gerr)
 		return
 	}
+	public := append([]string{req.Repo}, provisionIntent(req.Expected, req.BotIDs, req.ScheduleCrons, req.LaunchVars, req.LaunchVarsReplace, req.Overlap, req.AutoFixOnGateFailure, req.HoldLabels, req.LabelAllowlist, req.BotTriggers, routing, routingSpoke, pool, poolSpoke)...)
+	start, ok := s.prepareTeamDoor(w, r, teamID, grant, "forge-enable", conn.ID, public)
+	if !ok {
+		return
+	}
 	if orgID != "" {
-		req.Repo = strings.TrimSpace(req.Repo)
 		// This endpoint is ALSO the add-bots path for an already-connected
 		// repo (Provision merges when the integration exists). Record which
 		// case this request is — id + bot set snapshot — or the approve-time
@@ -213,11 +315,12 @@ func (s *Server) handleEnableForgeRepoBots(w http.ResponseWriter, r *http.Reques
 				return
 			}
 		}
-		s.parkProvisionRequest(w, r, id, orgID, teamID, req, integrationID, false, baseBots, baseHolds, baseAllow, routing, routingSpoke, pool, poolSpoke)
+		s.parkProvisionRequest(w, r, start, public, conn, base, id, orgID, teamID, req, integrationID, false, baseBots, baseHolds, baseAllow, routing, routingSpoke, pool, poolSpoke)
 		return
 	}
 	ctx := store.WithTenant(r.Context(), teamID)
-	res, err := s.forgeOrchestrator.Provision(ctx, forge.ProvisionRequest{
+	res, err, answered := s.applyProvision(w, r, start, public, forge.ProvisionRequest{
+		Expected:          req.Expected,
 		TenantID:          teamID,
 		ConnectionID:      req.ConnectionID,
 		RepoFullName:      strings.TrimSpace(req.Repo),
@@ -229,17 +332,23 @@ func (s *Server) handleEnableForgeRepoBots(w http.ResponseWriter, r *http.Reques
 		AutoFix:           req.AutoFixOnGateFailure,
 		HoldLabels:        req.HoldLabels,
 		LabelAllowlist:    req.LabelAllowlist,
+		BotTriggers:       req.BotTriggers,
 		Routing:           routing,
 		RoutingSet:        routingSpoke,
 		Pool:              pool,
 		PoolSet:           poolSpoke,
 		ActorID:           id.UserID,
-	})
+	}, conn, base, true, drawsShared, nil)
+	if answered {
+		return
+	}
 	if err != nil {
 		s.writeForgeProvisionError(w, r, err)
 		return
 	}
-	s.writeProvisionResult(w, r, teamID, "forge.integration.provisioned", res, s.routingBlastRadiusWarnings(ctx, teamID, res.BotIDs, routing),
+	s.writeProvisionResult(w, r, teamID, "forge.integration.provisioned", res, append(
+		s.routingBlastRadiusWarnings(ctx, teamID, res.BotIDs, routing),
+		s.issueLabelAllowlistWarnings(ctx, teamID, res.BotIDs, res.IntegrationID)...),
 		map[string]any{"repo": req.Repo, "bots": res.BotIDs, "connection_id": req.ConnectionID})
 }
 
@@ -249,7 +358,8 @@ func (s *Server) handleEnableForgeRepoBots(w http.ResponseWriter, r *http.Reques
 // need not re-state the bots; an EMPTY list is a 400: removing the last bot
 // is the DELETE (full deprovision), which also tears down webhook + hook.
 type forgeUpdateReq struct {
-	BotIDs []string `json:"bot_ids"`
+	Expected *forge.ProvisionExpectation `json:"expected,omitempty"`
+	BotIDs   []string                    `json:"bot_ids"`
 	// ScheduleCrons follows forgeEnableReq semantics for bots (re)gaining a
 	// schedule through this update.
 	ScheduleCrons map[string]string `json:"schedule_crons,omitempty"`
@@ -284,6 +394,13 @@ type forgeUpdateReq struct {
 	// (forge.RepoIntegration.LabelAllowlist).
 	LabelAllowlist []string `json:"label_allowlist,omitempty"`
 
+	// BotTriggers are the per-bot label triggers the integration's issue
+	// lane projects (ADR-172 §2): an entry replaces that bot's stored value,
+	// an absent bot keeps its own, and a nil map keeps them all. Labels nil
+	// takes the manifest's, an empty list any label; Enabled nil leaves the
+	// bot to the derivation rule.
+	BotTriggers map[string]forge.BotTrigger `json:"bot_triggers,omitempty"`
+
 	// Routing is the repo's routing policy (pkg/llmroute, ADR-129); the
 	// same three-way rule as the enable request (absent keeps, null
 	// clears, an object replaces), through the ONE routing decoder with
@@ -317,6 +434,7 @@ func (s *Server) handleUpdateForgeRepoBots(w http.ResponseWriter, r *http.Reques
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	requestedBots := req.BotIDs
 	if req.BotIDs == nil {
 		// Absent means "leave the bot set alone" — a launch-vars-only patch
 		// (the gate switch) must not have to echo it. An explicit empty list
@@ -338,6 +456,14 @@ func (s *Server) handleUpdateForgeRepoBots(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusBadRequest, "%s", perr.Error())
 		return
 	}
+	public := provisionIntent(req.Expected, requestedBots, req.ScheduleCrons, req.LaunchVars, req.LaunchVarsReplace, req.Overlap, req.AutoFixOnGateFailure, req.HoldLabels, req.LabelAllowlist, req.BotTriggers, routing, routingSpoke, pool, poolSpoke)
+	if !s.integrationCredentialAimAdmitted(w, r, id, routingSpoke, routing, ri.Routing, poolSpoke, pool, ri.Pool) {
+		return
+	}
+	if err := validateBotTriggers(req.BotTriggers, req.BotIDs); err != nil {
+		httpError(w, http.StatusBadRequest, "%s", err.Error())
+		return
+	}
 	// Org ex-ante validation: only an update EXPANDING the automated
 	// surface needs the org's approval — removals and tightenings go
 	// through directly (see expandsProvisionSurface). A store error FAILS
@@ -348,13 +474,46 @@ func (s *Server) handleUpdateForgeRepoBots(w http.ResponseWriter, r *http.Reques
 	if poolSpoke {
 		effective = pool
 	}
-	uOrgID, ugerr := s.provisionOrgRequiringApproval(r.Context(), id, teamID, effective != nil && effective.Enabled)
+	uOrgID, grant, ugerr := s.provisionDecision(r.Context(), id, teamID, effective != nil && effective.Enabled)
 	if ugerr != nil {
 		httpError(w, http.StatusServiceUnavailable, "provision-approval gate unavailable: %v", ugerr)
 		return
 	}
-	if orgID := uOrgID; orgID != "" && expandsProvisionSurface(ri, req) {
-		s.parkProvisionRequest(w, r, id, orgID, teamID, forgeEnableReq{
+	expands, xerr := s.updateExpandsSurface(r.Context(), ri, req)
+	if xerr != nil {
+		httpError(w, http.StatusServiceUnavailable, "provision-approval gate unavailable: %v", xerr)
+		return
+	}
+	if !expands {
+		grant = mfa.Manage
+	}
+	start, ok := s.prepareTeamDoor(w, r, teamID, grant, "forge-update", integrationID, public)
+	if !ok {
+		return
+	}
+	if req.Expected != nil && (req.Expected.IntegrationID != ri.ID || req.Expected.Version != ri.Version || req.Expected.WebhookID != ri.WebhookID) {
+		httpError(w, http.StatusConflict, "reviewed installation changed; reload and review again")
+		return
+	}
+	if req.Expected != nil {
+		if s.webhookConfigs == nil {
+			httpError(w, http.StatusServiceUnavailable, "webhook unavailable")
+			return
+		}
+		cfg, err := s.readWebhookForTenant(r.Context(), teamID, ri.WebhookID)
+		if err != nil || cfg.ID != req.Expected.WebhookID || cfg.Version != req.Expected.WebhookVersion {
+			httpError(w, http.StatusConflict, "reviewed webhook changed; reload and review again")
+			return
+		}
+	}
+
+	conn, ok := s.forgeConnForTenant(w, r, teamID, ri.ConnectionID)
+	if !ok {
+		return
+	}
+	if orgID := uOrgID; orgID != "" && expands {
+		s.parkProvisionRequest(w, r, start, public, conn, ri, id, orgID, teamID, forgeEnableReq{
+			Expected:             req.Expected,
 			ConnectionID:         ri.ConnectionID,
 			Repo:                 ri.RepoFullName,
 			BotIDs:               req.BotIDs,
@@ -365,13 +524,15 @@ func (s *Server) handleUpdateForgeRepoBots(w http.ResponseWriter, r *http.Reques
 			AutoFixOnGateFailure: req.AutoFixOnGateFailure,
 			HoldLabels:           req.HoldLabels,
 			LabelAllowlist:       req.LabelAllowlist,
+			BotTriggers:          req.BotTriggers,
 			Routing:              req.Routing,
 			Pool:                 req.Pool,
 		}, ri.ID, true, ri.BotIDs, ri.HoldLabels, ri.LabelAllowlist, routing, routingSpoke, pool, poolSpoke)
 		return
 	}
 	ctx := store.WithTenant(r.Context(), teamID)
-	res, err := s.forgeOrchestrator.Provision(ctx, forge.ProvisionRequest{
+	res, err, answered := s.applyProvision(w, r, start, public, forge.ProvisionRequest{
+		Expected:          req.Expected,
 		TenantID:          teamID,
 		ConnectionID:      ri.ConnectionID,
 		RepoFullName:      ri.RepoFullName,
@@ -383,19 +544,24 @@ func (s *Server) handleUpdateForgeRepoBots(w http.ResponseWriter, r *http.Reques
 		AutoFix:           req.AutoFixOnGateFailure,
 		HoldLabels:        req.HoldLabels,
 		LabelAllowlist:    req.LabelAllowlist,
+		BotTriggers:       req.BotTriggers,
 		Routing:           routing,
 		RoutingSet:        routingSpoke,
 		Pool:              pool,
 		PoolSet:           poolSpoke,
 		ActorID:           id.UserID,
 		Replace:           true,
-	})
+	}, conn, ri, expands, effective != nil && effective.Enabled, nil)
+	if answered {
+		return
+	}
 	if err != nil {
 		s.writeForgeProvisionError(w, r, err)
 		return
 	}
-	s.writeProvisionResult(w, r, teamID, "forge.integration.bots_updated", res,
+	s.writeProvisionResult(w, r, teamID, "forge.integration.bots_updated", res, append(
 		s.routingBlastRadiusWarnings(ctx, teamID, res.BotIDs, routing),
+		s.issueLabelAllowlistWarnings(ctx, teamID, res.BotIDs, res.IntegrationID)...),
 		map[string]any{"repo": ri.RepoFullName, "bots": res.BotIDs})
 }
 
@@ -407,8 +573,9 @@ func (s *Server) handleDisableForgeRepoBots(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	integrationID := r.PathValue("integration_id")
-	ctx := store.WithTenant(r.Context(), teamID)
-	if err := s.forgeOrchestrator.Deprovision(ctx, teamID, integrationID); err != nil {
+	if err, answered := s.retireForge(w, r, teamID, "", integrationID); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, forge.ErrIntegrationNotFound) {
 			httpError(w, http.StatusNotFound, "integration not found")
 			return
@@ -803,6 +970,12 @@ func expandsProvisionSurface(ri forge.RepoIntegration, req forgeUpdateReq) bool 
 	if len(req.ScheduleCrons) > 0 {
 		return true
 	}
+	// Per-bot label triggers (ADR-172): widening a bot's labels, enabling
+	// it, or putting it on the residual starts it on labels it did not
+	// start on — the same doctrine as LabelAllowlist.
+	if forge.BotTriggersExpandSurface(ri.BotTriggers, req.BotTriggers) {
+		return true
+	}
 	// A routing block (ADR-129): a per-repo provider/model/effort pin moves
 	// the repo's unattended spend — the binding level outranks the team and
 	// org records in the launch fold — and this predicate cannot tell a
@@ -829,6 +1002,78 @@ func expandsProvisionSurface(ri forge.RepoIntegration, req forgeUpdateReq) bool 
 		return true
 	}
 	return false
+}
+
+// validateBotTriggers refuses, before anything is provisioned or parked, a
+// bot_triggers block the projection could not honour as written: an entry
+// for a bot the integration does not hold, a blank label pattern, a launch
+// var with a blank name, under the server's reserved launch context
+// (`__iterion_*`, any case — native.ReservedLaunchArgs and what a later
+// build adds under the prefix), a server-minted var (the publish grant and
+// its endpoints), or an `ITERION_*` platform knob.
+func validateBotTriggers(triggers map[string]forge.BotTrigger, bots []string) error {
+	for _, bot := range slices.Sorted(maps.Keys(triggers)) {
+		if !slices.Contains(bots, bot) {
+			return fmt.Errorf("bot_triggers names bot %q, which the integration does not hold (bots %v)", bot, bots)
+		}
+		t := triggers[bot]
+		for _, pattern := range t.Labels {
+			if strings.TrimSpace(pattern) == "" {
+				return fmt.Errorf("bot_triggers.%s.labels carries a blank pattern", bot)
+			}
+		}
+		for _, k := range slices.Sorted(maps.Keys(t.LaunchVars)) {
+			switch {
+			case strings.TrimSpace(k) == "":
+				return fmt.Errorf("bot_triggers.%s.launch_vars carries a var with a blank name", bot)
+			case strings.HasPrefix(strings.ToLower(k), "__iterion_"):
+				return fmt.Errorf("bot_triggers.%s.launch_vars: %q is the server's reserved launch context, never an operator var", bot, k)
+			case slices.Contains(store.ServerMintedLaunchVars[:], k):
+				return fmt.Errorf("bot_triggers.%s.launch_vars: %q is minted by the server for each run, never an operator var", bot, k)
+			case strings.HasPrefix(strings.ToUpper(k), "ITERION_"):
+				return fmt.Errorf("bot_triggers.%s.launch_vars: %q is a platform setting (ITERION_*), never a launch var", bot, k)
+			}
+		}
+	}
+	return nil
+}
+
+// updateExpandsSurface is the org-approval gate's judgement of an update:
+// expandsProvisionSurface's per-switch reading, then — when the update moves
+// the bots or their bot_triggers — the PLANS themselves. The residual couples
+// the bots: dropping a residual pin, narrowing, disabling or removing one bot
+// hands labels to another, which no per-entry reading sees. Both the stored
+// and the updated integration are planned (forgetrigger.PlanIntegration over
+// the inputs the projector reads) and any row that starts its bot on a label
+// it did not start on before parks the update. A read error is returned —
+// the gate never fails open. A refused plan, on either side, parks too: with
+// no plan to compare, the gate cannot say what the update starts, and only
+// an integration that routes a lane by the spine has its provision refuse a
+// refused projection — elsewhere the provision records the refusal and
+// writes the update. That includes an update meant to repair a refused
+// stored plan (removing the bot whose rows overlap): it parks, and the org
+// approves it.
+func (s *Server) updateExpandsSurface(ctx context.Context, ri forge.RepoIntegration, req forgeUpdateReq) (bool, error) {
+	if expandsProvisionSurface(ri, req) {
+		return true, nil
+	}
+	if len(req.BotTriggers) == 0 && !addsBots(req.BotIDs, ri.BotIDs) {
+		return false, nil
+	}
+	if s.forgeOrchestrator == nil {
+		return false, errors.New("no forge orchestrator is wired to plan the update's subscriptions")
+	}
+	before, after, err := s.forgeOrchestrator.UpdateProjectionInputs(ctx, ri.ID, req.BotIDs, req.BotTriggers)
+	if err != nil {
+		return false, fmt.Errorf("plan the update's subscriptions: %w", err)
+	}
+	roles, now := s.forgeRoleBots(), time.Now().UTC()
+	beforePlan := forgetrigger.PlanIntegration(before, roles, now)
+	afterPlan := forgetrigger.PlanIntegration(after, roles, now)
+	if beforePlan.Err != nil || afterPlan.Err != nil {
+		return true, nil
+	}
+	return len(forgetrigger.Widenings(beforePlan, afterPlan)) > 0, nil
 }
 
 // webhookPatchExpandsSurface is expandsProvisionSurface's twin for the
@@ -899,6 +1144,58 @@ func (s *Server) writeProvisionResult(w http.ResponseWriter, r *http.Request, te
 		return
 	}
 	writeJSON(w, res)
+}
+
+// issueLabelAllowlistWarnings warns (C1xx posture, philosophy §1: warn
+// rather than reject) when an integration's effective issue-label allowlist
+// is EMPTY while an enabled bot declares an issue_labeled forge event.
+// MatchLabel answers an empty allowlist with "any label triggers"
+// (pkg/webhooks/match.go), and the bot's OWN labels are not excluded: every
+// classification label it sets on a filed issue (`produit:*`, `priorite:*`…)
+// arrives as its own `labeled` delivery — the idempotency key includes the
+// label — and starts a run. The allowlist is operator-only (the manifest
+// cannot declare it), so the provisioning write is the one surface that
+// sees both halves. NOT an enforcement: an empty allowlist may be a
+// deliberate allow-all (the warning says so), and a bot enabled later is
+// screened the same way only at its own enable write.
+func (s *Server) issueLabelAllowlistWarnings(ctx context.Context, teamID string, botIDs []string, integrationID string) []string {
+	stored, err := s.forgeIntegrations.Get(store.WithTenant(ctx, teamID), integrationID)
+	if err != nil {
+		return []string{fmt.Sprintf("issue-label trigger: the empty-allowlist screen could not read the stored integration (%v) — skipped, not an all-clear", err)}
+	}
+	if len(stored.LabelAllowlist) > 0 {
+		return nil
+	}
+	var labeled []string
+	for _, botID := range botIDs {
+		if manifestReactsToIssueLabels(s.botManifestFor(ctx, teamID, botID)) {
+			labeled = append(labeled, botID)
+		}
+	}
+	if len(labeled) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("issue-label trigger: bot(s) %s react to issue labels and this integration's label_allowlist is EMPTY. An empty allowlist matches ANY freshly-applied label — including the bot's own classification labels, each one its own trigger lane — so every filed issue starts a run per label. Set label_allowlist to the label(s) that should trigger (or [\"]*\"] for a deliberate allow-all).", strings.Join(labeled, ", "))}
+}
+
+// manifestReactsToIssueLabels reports whether a bot's manifest subscribes
+// the repo hook to issue labels: the forge block's events or a forge
+// invocation, the two shapes a bot declares them in.
+func manifestReactsToIssueLabels(m *bundle.Manifest) bool {
+	if m == nil {
+		return false
+	}
+	for _, e := range m.Forge.Events {
+		if e == bundle.ForgeEventIssueLabeled {
+			return true
+		}
+	}
+	for _, inv := range m.Invocations {
+		if inv.Kind == bundle.InvocationKindForge && inv.Forge != nil && inv.Forge.Event == bundle.ForgeEventIssueLabeled {
+			return true
+		}
+	}
+	return false
 }
 
 // routingBlastRadiusWarnings screens a submitted routing block against the
@@ -1016,8 +1313,38 @@ func unreachedBotCellWarnings(block *llmroute.Policy, bots []llmroute.BotIdentit
 			}
 		}
 		if !reached {
-			out = append(out, fmt.Sprintf("routing: override cell %q is scoped to bot %q, which reaches none of this integration's enabled bots (%s) by bot id or manifest name — no enabled bot's own launch folds it: a typo, or a bot not enabled on this integration%s", o.Selector, sel.Bot, enabled, child))
+			warning := fmt.Sprintf("routing: override cell %q is scoped to bot %q, which reaches none of this integration's enabled bots (%s) by bot id or manifest name — no enabled bot's own launch folds it: a typo, or a bot not enabled on this integration%s", o.Selector, sel.Bot, enabled, child)
+			if hint := runview.BotSelectorHint(sel, bots); hint != "" {
+				warning += " — " + hint
+			}
+			out = append(out, warning)
 		}
 	}
 	return out
+}
+
+// integrationCredentialAimAdmitted asks the derivation chokepoint whether the
+// request's credential may set or change a repo integration's routing or pool
+// block: the routing block picks the (harness, credential) pairs and the
+// providers every launch of the repo spends a stored key among
+// (llmroute.Policy), and the pool block the shared credential pool it draws
+// or opts out of (credpool.Binding) — choices that outlive the credential
+// writing them, as a schedule's do (scheduleCredentialAimAdmitted), so they
+// ask the same question (auth.MintTeamToken): a personal access token aims
+// no integration (403), the access token of a revoked session neither
+// (401). A block that says what the integration already holds is no write —
+// an edit dialog sends the whole record back — and every other field of the
+// request stays open. Reports whether the write may proceed, having answered
+// the refusal when it may not.
+func (s *Server) integrationCredentialAimAdmitted(w http.ResponseWriter, r *http.Request, id auth.Identity, routingSpoke bool, routing, storedRouting *llmroute.Policy, poolSpoke bool, pool, storedPool *credpool.Binding) bool {
+	routingChanged, err := scheduleRoutingChanged(routingSpoke, routing, storedRouting)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "compare the routing block with the stored one: %v", err)
+		return false
+	}
+	poolChanged := poolSpoke && !pool.Equal(storedPool)
+	if !routingChanged && !poolChanged {
+		return true
+	}
+	return s.scheduleCredentialAimAdmitted(w, r, id)
 }

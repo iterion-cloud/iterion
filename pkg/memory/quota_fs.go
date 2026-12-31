@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/knowledge"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/knowledge"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Quota accounting for the FS adapter.

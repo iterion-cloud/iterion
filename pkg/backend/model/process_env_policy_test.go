@@ -6,8 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // A tool command's `${NAME}` for a name the process-env policy refuses is not
@@ -37,7 +38,7 @@ func TestClawToolInputMaterializationNeverRewritesAnotherField(t *testing.T) {
 		return "ok", nil
 	}}
 	tu := toolUseBlock{ID: "t1", Name: "probe", PartialJSON: `{"command":"echo safe","description":"` + secretguard.PlaceholderForName("d") + `"}`}
-	if _, err := runToolExecution(context.Background(), gt, tu, g.Materialize, nil, nil); err != nil {
+	if _, _, err := runToolExecution(context.Background(), gt, tu, g.Materialize, nil, nil, tool.ImagePolicy{}); err != nil {
 		t.Fatal(err)
 	}
 	var got map[string]any

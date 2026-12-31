@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // reset_hold's runtime half (ADR-164, #3122): a seal-time switch marks the

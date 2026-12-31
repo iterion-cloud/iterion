@@ -3,30 +3,33 @@ package mongo
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongotest"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/store/blob"
-	"github.com/SocialGouv/iterion/pkg/store/storetest"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/blob"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 // TestConformance_Mongo plugs the Mongo store into pkg/store's shared
 // conformance harness. Skipped unless ITERION_TEST_MONGO_URI is set —
 // the suite needs a real replica set (change streams + transactions),
 // so we don't try to spin up testcontainers from a unit test. Local
-// runs use the docker-compose.cloud.yml stack:
-//
-//	devbox run -- task cloud:up:deps
-//	ITERION_TEST_MONGO_URI='mongodb://localhost:27017/?replicaSet=rs0' \
-//	    devbox run -- go test ./pkg/store/mongo/...
+// runs use the owned replica-set fixture documented in docs/development.md,
+// "Running the Mongo conformance harness locally". That fixture enables test
+// commands for the app-scoped commit-failure probe; ordinary dev/prod stacks
+// need no test-command setting.
 //
 // The blob backend is stubbed via inMemoryBlob so a real S3/MinIO
 // isn't required just to exercise the run/event/lock paths.
@@ -41,9 +44,10 @@ func TestConformance_Mongo(t *testing.T) {
 		ctx, cancel := mongotest.Ctx(t)
 		defer cancel()
 		s, err := New(ctx, Config{
-			URI:      uri,
-			Database: dbName,
-			Blob:     newInMemoryBlob(),
+			URI:                uri,
+			Database:           dbName,
+			Blob:               newInMemoryBlob(),
+			RunFilesScratchDir: filepath.Join(t.TempDir(), "scratch"),
 		})
 		if err != nil {
 			t.Fatalf("mongo New: %v", err)
@@ -55,7 +59,109 @@ func TestConformance_Mongo(t *testing.T) {
 			_ = s.Close(drop)
 		})
 		return s
-	}, storetest.Opts{InitialStatus: store.RunStatusQueued})
+	}, storetest.Opts{
+		InitialStatus: store.RunStatusQueued,
+		// A delete that stopped after its tombstone transaction: its
+		// attachment sweep refused once, its cleanup left pending.
+		StageStoppedDeletion: stageStoppedMongoDeletion,
+		// A decided delete that meets the cleanup another one claimed
+		// answers the held cleanup.
+		DecidedDeleteHeld: true,
+	})
+}
+
+// stoppedDeletionBlob refuses, while armed, a run's attachment sweep: the
+// delete that meets the refusal stops after its tombstone transaction.
+type stoppedDeletionBlob struct {
+	blob.Client
+	refusing atomic.Bool
+}
+
+func (b *stoppedDeletionBlob) RunObjectsForFormat(int) (blob.RunObjects, error) { return b, nil }
+
+func (b *stoppedDeletionBlob) DeleteRunAttachments(ctx context.Context, runID string) error {
+	if b.refusing.CompareAndSwap(true, false) {
+		return errors.New("stoppedDeletionBlob: the attachment sweep was refused")
+	}
+	return b.Client.DeleteRunAttachments(ctx, runID)
+}
+
+// stageStoppedMongoDeletion stops the delete of the finished run id after
+// its tombstone transaction, through the store's own DeleteRun.
+func stageStoppedMongoDeletion(ctx context.Context, t *testing.T, s store.RunStore, id string) {
+	t.Helper()
+	ms, ok := s.(*Store)
+	if !ok {
+		t.Fatalf("the Mongo conformance store is %T", s)
+	}
+	real := ms.blob
+	stopped := &stoppedDeletionBlob{Client: real}
+	stopped.refusing.Store(true)
+	ms.blob = stopped
+	defer func() { ms.blob = real }()
+	if err := ms.DeleteRun(ctx, id); err == nil {
+		t.Fatal("fixture: the delete meant to stop part-way completed")
+	}
+}
+
+func TestConformance_MongoCodemodeScratch(t *testing.T) {
+	uri := os.Getenv("ITERION_TEST_MONGO_URI")
+	if uri == "" {
+		t.Skip("ITERION_TEST_MONGO_URI not set; skipping Mongo conformance")
+	}
+	cfg := Config{URI: uri, Database: "iterion_conformance_" + bsonNonce(t), Blob: newInMemoryBlob(), RunFilesScratchDir: t.TempDir()}
+	ctx, cancel := mongotest.Ctx(t)
+	defer cancel()
+	s, err := New(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		drop, cancel := mongotest.TeardownCtx()
+		defer cancel()
+		if err := s.db.Drop(drop); err != nil {
+			t.Error(err)
+		}
+		if err := s.Close(drop); err != nil {
+			t.Error(err)
+		}
+	})
+	peer, err := New(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		closeCtx, cancel := mongotest.TeardownCtx()
+		defer cancel()
+		if err := peer.Close(closeCtx); err != nil {
+			t.Error(err)
+		}
+	})
+	storetest.CodemodeScratch(t, s, peer)
+	t.Run("PhysicalTombstoneAndSaveVersion", func(t *testing.T) {
+		ctx := store.WithTenant(t.Context(), "test-tenant")
+		const id = "scratch-physical"
+		stale, err := s.CreateRun(ctx, id, "scratch", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := peer.PutCodemodeScratch(ctx, id, "k", []byte(`"payload"`), store.CodemodeScratchLimits{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveRun(ctx, stale); !errors.Is(err, store.ErrRunConflict) {
+			t.Fatalf("pre-put SaveRun snapshot: got %v, want conflict", err)
+		}
+		if err := s.DeleteRun(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := peer.runs.FindOne(ctx, bson.M{"_id": id}).Raw()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if raw.Lookup("deleted_at").Type == 0 || raw.Lookup(codemodeScratchField).Type != 0 {
+			t.Fatal("tombstone missing or still contains the scratch field")
+		}
+	})
 }
 
 // bsonNonce returns a short suffix that makes parallel conformance
@@ -81,6 +187,9 @@ func bsonNonce(t *testing.T) string {
 // node, version) layout, not S3 semantics.
 type inMemoryBlob struct {
 	data map[string][]byte
+	// mod holds the modification time ListIRBlobs reports for a key; a key
+	// absent from it reports none, as an S3 gateway can.
+	mod map[string]time.Time
 }
 
 func newInMemoryBlob() *inMemoryBlob {
@@ -369,6 +478,33 @@ func (b *inMemoryBlob) GetIRBlob(_ context.Context, storageKey string) ([]byte, 
 		return nil, blob.ErrArtifactNotFound
 	}
 	return append([]byte{}, body...), nil
+}
+
+func (b *inMemoryBlob) ListIRBlobs(_ context.Context, startAfter string, fn func(key string, lastModified time.Time) error) error {
+	keys := make([]string, 0, len(b.data))
+	for k := range b.data {
+		if strings.HasPrefix(k, "ir/") && k > startAfter {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if err := fn(k, b.mod[k]); err != nil {
+			if errors.Is(err, blob.ErrStopListing) {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *inMemoryBlob) DeleteIRBlobKey(_ context.Context, storageKey string) error {
+	if _, err := blob.IRBlobKeyRunID(storageKey); err != nil {
+		return err
+	}
+	delete(b.data, storageKey)
+	return nil
 }
 
 func (b *inMemoryBlob) DeleteRunIR(_ context.Context, runID string) error {

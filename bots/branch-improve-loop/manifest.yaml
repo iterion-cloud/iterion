@@ -1,7 +1,7 @@
 name: branch-improve-loop
 display_name: Billy
 icon: 🌿
-version: 1.10.0
+version: 1.11.0
 ## 1.10.0 — every route is a literal (ADR-169, #2699): the
 ## `${ITERION_VIBE_*}` dials that read the model, backend, provider and
 ## effort from the process environment are gone, each replaced by the
@@ -238,6 +238,7 @@ when_to_use: |
   branch-scoped) cross-cutting improvement, use whole-improve-loop instead.
 author: SocialGouv (devthejo) — branch-improve-loop/main.bot
 category: harden
+tier: stable
 tags: [ships-code, code-review]
 schema_version: 1
 
@@ -254,7 +255,8 @@ dispatch_vars:
 
 ## Forge access for the PR push + creation + the issue back-link.
 ## The auto-provisioner requests these scopes and binds the connection
-## token under `forge_token` (cross-ref main.bot `secrets: { forge_token }`).
+## token under `forge_token`, the name the server resolves the run's clone
+## credential under (main.bot declares no secret for it).
 forge:
   events: [pull_request_comment]
   token_scopes:
@@ -265,6 +267,7 @@ forge:
                              # pushed. Declaring this also makes provisioning
                              # derive review_on_sync ON for the repo, which is
                              # what gets the head this run created re-reviewed.
+  push: branches  # the run pushes its own feature branch, never the default one
   secret: forge_token
 
 # Start from Revi's review of the same PR when one exists, instead of
@@ -306,5 +309,8 @@ launch:
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= 7.57.0"

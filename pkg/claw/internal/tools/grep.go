@@ -3,7 +3,7 @@ package tools
 import (
 	"bufio"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 	"os"
 	"path/filepath"
 	"regexp"

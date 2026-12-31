@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/backend/detect"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/modelcatalog"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/backend/detect"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/modelcatalog"
 )
 
 // handleModels serves the model registry: every model iterion knows about,
@@ -20,9 +20,11 @@ import (
 // Local studio evaluates the host process (the same cached detect.Report
 // that backs /api/backends/detect). Cloud evaluates the authenticated
 // tenant's launch tiers — BYOK, user/org OAuth-forfait, platform — never
-// the control-plane env. A control-plane key the run will not get must
-// not make a model look reachable; a tenant key absent from that env
-// must not make it look unreachable.
+// the control-plane env. The platform tier counts only for a team the
+// launch walk lends it to (the publisher's PlatformTierConsulted). A
+// control-plane or platform key the run will not get must not make a model
+// look reachable; a tenant key absent from that env must not make it look
+// unreachable.
 //
 // Query params:
 //
@@ -274,6 +276,7 @@ type modelCapabilitiesResponse struct {
 	Reasoning       *bool   `json:"reasoning,omitempty"`
 	ToolCall        *bool   `json:"tool_call,omitempty"`
 	Temperature     *bool   `json:"temperature,omitempty"`
+	ImageInput      *bool   `json:"image_input,omitempty"`
 }
 
 // handleModelCapabilities answers
@@ -326,6 +329,7 @@ func (s *Server) handleModelCapabilities(w http.ResponseWriter, r *http.Request)
 			Reasoning:       rc.Reasoning,
 			ToolCall:        rc.ToolCall,
 			Temperature:     rc.Temperature,
+			ImageInput:      rc.ImageInput,
 		})
 		return
 	}

@@ -16,12 +16,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/connector/intake"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connector/intake"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // The ADR-168 witnesses of the connector ingress lane, driven through the
@@ -1370,12 +1370,34 @@ func (s slowStore) GetIntake(ctx context.Context, tenantID, id string) (intake.I
 	return s.MemoryStore.GetIntake(ctx, tenantID, id)
 }
 
+// A counter may honor cancellation on every operation. The in-memory
+// counter itself ignores the context.
+type boundedQuotaRelease struct {
+	webhooks.Counter
+	admission time.Time
+}
+
+func (c *boundedQuotaRelease) Allow(ctx context.Context, tenant, id string, now time.Time, lim webhooks.Limits) (bool, error) {
+	c.admission, _ = ctx.Deadline()
+	return c.Counter.Allow(ctx, tenant, id, now, lim)
+}
+func (c *boundedQuotaRelease) Release(ctx context.Context, tenant, id string, now time.Time, lim webhooks.Limits) error {
+	if until, ok := ctx.Deadline(); !ok || c.admission.IsZero() || !until.After(c.admission) {
+		return errors.New("missing independent release deadline")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return c.Counter.Release(ctx, tenant, id, now, lim)
+}
+
 // A write that hits its deadline is re-read under a bound of its own: the
 // row proven absent gives the unit back, and the vendor's retry is charged
 // once.
 func TestIngress_ATimedOutWriteIsReReadUnderItsOwnBound(t *testing.T) {
 	f := newIngressFixture(t, ingForgePackage())
 	f.s.ingressWriteLimit = 50 * time.Millisecond
+	f.s.webhookCounter = &boundedQuotaRelease{Counter: f.s.webhookCounter}
 	cfg, minted := f.create(t, `{"name":"forge","provider":"connector","connector_connection_id":"conn-forge"}`)
 	f.s.connectorIntakes = slowStore{f.intakes}
 	body := `{"sender":{"login":"alice"}}`

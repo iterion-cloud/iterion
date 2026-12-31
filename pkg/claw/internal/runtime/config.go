@@ -3,8 +3,8 @@ package runtime
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/config"
-	clawctx "github.com/SocialGouv/iterion/pkg/claw/internal/context"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/config"
+	clawctx "github.com/iterion-cloud/iterion/pkg/claw/internal/context"
 	"os"
 	"path/filepath"
 	"strings"

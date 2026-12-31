@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // #2644, the half no carrier decision touches: a credential pin a MACHINE
@@ -105,7 +105,7 @@ func TestAWebhooksKeyAndSecretPinsRefuseTheSamePersonalShape(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := &Server{genericSecrets: gen}
-		err := s.validateSecretOverrides(ctx, "t1", map[string]string{"forge_token": sec.ID})
+		err := s.validateSecretOverrides(ctx, "t1", map[string]string{"forge_token": sec.ID}, secretOverrideLane{})
 		if err == nil {
 			t.Fatal("secret_overrides accepted a user-scoped reference")
 		}
@@ -138,7 +138,7 @@ func TestAPersonalPinIsInertUnderAMachineActor(t *testing.T) {
 	for _, actor := range []string{webhookActor("wh1"), triggerSpineActor} {
 		withheld := 0
 		got, err := secrets.Resolve(ctx, keys, "t1", actor, "probe",
-			[]secrets.Provider{secrets.ProviderAnthropic}, pin, nil, nil,
+			[]secrets.Provider{secrets.ProviderAnthropic}, pin, nil, nil, nil,
 			func(secrets.ApiKey, secrets.AudienceRefusal) { withheld++ })
 		if err != nil {
 			t.Fatalf("Resolve under %q: %v", actor, err)
@@ -162,7 +162,7 @@ func TestAPersonalPinIsInertUnderAMachineActor(t *testing.T) {
 	// key's own owner the identical pin wins — so the refusal above is not
 	// a broken pin path being papered over.
 	got, err := secrets.Resolve(ctx, keys, "t1", "alice", "probe",
-		[]secrets.Provider{secrets.ProviderAnthropic}, pin, nil, nil, nil)
+		[]secrets.Provider{secrets.ProviderAnthropic}, pin, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("Resolve under the key's owner: %v", err)
 	}

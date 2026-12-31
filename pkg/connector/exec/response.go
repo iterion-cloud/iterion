@@ -9,8 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // newBody wraps encoded bytes as a request body.
@@ -280,15 +281,13 @@ func evalSuccess(src string, data any, status int) (bool, error) {
 
 // firstLineOf gives an error message something to carry when the vendor's
 // body is prose rather than a coded object, bounded so a stack trace does not
-// become the run's error text.
+// become the run's error text. The bound is cut on a rune boundary (#4466): a
+// character straddling it used to leave half of itself in the message.
 func firstLineOf(body []byte) string {
 	s := strings.TrimSpace(string(body))
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		s = s[:i]
 	}
 	const maxMessage = 300
-	if len(s) > maxMessage {
-		s = s[:maxMessage] + "…"
-	}
-	return s
+	return textclip.Clip(s, maxMessage, "…")
 }

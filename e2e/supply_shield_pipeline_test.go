@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	itgit "github.com/SocialGouv/iterion/pkg/git"
-	iterruntime "github.com/SocialGouv/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	itgit "github.com/iterion-cloud/iterion/pkg/git"
+	iterruntime "github.com/iterion-cloud/iterion/pkg/runtime"
 )
 
 // The deterministic half of supply-shield (Shieldy): diff_scope, normalize_deps,

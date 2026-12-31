@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/cli"
-	"github.com/SocialGouv/iterion/pkg/liveledger"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/pkg/liveledger"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // TestLive_Feat_Schedule exercises the host-crontab scheduling trigger end

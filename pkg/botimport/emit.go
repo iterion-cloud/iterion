@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/unparse"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unparse"
 )
 
 // emit renders the lowered model as .bot source, IMPORT REPORT first.

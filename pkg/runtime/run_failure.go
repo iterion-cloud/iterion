@@ -5,9 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"time"
+	"unicode/utf8"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ---------------------------------------------------------------------------
@@ -28,7 +29,7 @@ func (e *Engine) failRun(ctx context.Context, runID, nodeID, reason string) erro
 // would redeliver it. Any other failure on a done context keeps the cancel's
 // own handling — the status the publisher wrote, the drain's redelivery.
 func persistCtx(ctx context.Context, err error) (context.Context, context.CancelFunc) {
-	if ctx.Err() == nil || !IsAmbiguousEffect(err) {
+	if terminationScope(ctx) != nil || ctx.Err() == nil || !IsAmbiguousEffect(err) {
 		return ctx, func() {}
 	}
 	return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -58,26 +59,35 @@ func unpersisted(rtErr *RuntimeError, nodeID, message string, storeErr error) er
 }
 
 // failRunErr marks a run as failed, preserving a structured error if present.
-// Store/event errors are propagated so callers know whether the failure was persisted.
+// Store errors are propagated so callers know whether the failure was persisted.
 func (e *Engine) failRunErr(ctx context.Context, runID, nodeID string, origErr error) error {
+	if errors.Is(origErr, errCorrectionOwnershipLost) {
+		return origErr
+	}
+	if store.IsValueFormatRefusal(origErr) {
+		return origErr
+	}
 	ctx, cancel := persistCtx(ctx, origErr)
 	defer cancel()
 	var rtErr *RuntimeError
 	if errors.As(origErr, &rtErr) {
 		rtErr.Code = recordedCode(rtErr, origErr)
 		remedy := RemedyOf(rtErr)
-		if storeErr := e.recordFailureStatus(ctx, runID, store.RunStatusFailed, remedy.Annotate(rtErr.Message), rtErr.Code); storeErr != nil {
+		declined, storeErr := e.recordFailureStatus(ctx, runID, store.RunStatusFailed, remedy.Annotate(rtErr.Message), rtErr.Code, rtErr)
+		if storeErr != nil {
 			e.logger.Error("failed to persist run failure status: %v", storeErr)
 			return unpersisted(rtErr, nodeID, rtErr.Message, storeErr)
+		}
+		if declined != nil {
+			// Another writer recorded the run first: nothing to announce.
+			return declined
 		}
 		data := map[string]any{
 			"error": rtErr.Message,
 			"code":  string(rtErr.Code),
 		}
 		remedy.Record(data)
-		if err := e.emit(ctx, runID, store.EventRunFailed, nodeID, data); err != nil {
-			e.logger.Warn("failed to emit run_failed event: %v", err)
-		}
+		e.announceLandedOutcome(runID, e.outcomeEvent(ctx, runID, store.EventRunFailed, nodeID, data))
 		if rtErr.NodeID == "" {
 			rtErr.NodeID = nodeID
 		}
@@ -99,18 +109,21 @@ func (e *Engine) failRunWithCode(ctx context.Context, runID, nodeID, reason stri
 		Hint:    hint,
 	}
 	remedy := RemedyOf(rtErr)
-	if storeErr := e.recordFailureStatus(ctx, runID, store.RunStatusFailed, remedy.Annotate(reason), code); storeErr != nil {
+	declined, storeErr := e.recordFailureStatus(ctx, runID, store.RunStatusFailed, remedy.Annotate(reason), code, rtErr)
+	if storeErr != nil {
 		e.logger.Error("failed to persist run failure status: %v", storeErr)
 		return unpersisted(rtErr, nodeID, reason, storeErr)
+	}
+	if declined != nil {
+		// Another writer recorded the run first: nothing to announce.
+		return declined
 	}
 	data := map[string]any{
 		"error": reason,
 		"code":  string(code),
 	}
 	remedy.Record(data)
-	if err := e.emit(ctx, runID, store.EventRunFailed, nodeID, data); err != nil {
-		e.logger.Warn("failed to emit run_failed event: %v", err)
-	}
+	e.announceLandedOutcome(runID, e.outcomeEvent(ctx, runID, store.EventRunFailed, nodeID, data))
 	return rtErr
 }
 
@@ -119,20 +132,18 @@ func (e *Engine) failRunWithCode(ctx context.Context, runID, nodeID, reason stri
 // ---------------------------------------------------------------------------
 
 // emitRunFailedAndReturn emits a run_failed event with the resumable
-// flag set (best-effort: a store-side failure is logged at warn, not
-// returned, since the run-failure path itself is already best-effort)
+// flag set and then notifies the park hook. It logs announcement failures
 // and returns the matching RuntimeError. Shared by every checkpoint-
 // aware failure path so the "what does a resumable failure look like"
 // decision lives in one place.
 func (e *Engine) emitRunFailedAndReturn(ctx context.Context, runID, nodeID, reason string, code ErrorCode) error {
-	if err := e.emit(ctx, runID, store.EventRunFailed, nodeID, map[string]any{
+	returned := &RuntimeError{Code: code, Message: reason, NodeID: nodeID}
+	e.announceLandedOutcome(runID, e.outcomeEvent(ctx, runID, store.EventRunFailed, nodeID, map[string]any{
 		"error":     reason,
 		"code":      string(code),
 		"resumable": true,
-	}); err != nil {
-		e.logger.Warn("failed to emit run_failed event: %v", err)
-	}
-	return &RuntimeError{Code: code, Message: reason, NodeID: nodeID}
+	}), e.outcomeParkHook(ctx, code, returned, store.EventRunFailed))
+	return returned
 }
 
 // failOutcome is the single place a fail node's diagnosis is derived, so
@@ -240,10 +251,23 @@ func (e *Engine) resumableFailAnchor(rs *runState, failNodeID string) (anchor, r
 // a budget guard whose cure is "raise the cap and continue" must not make
 // the operator re-pay the phase it already completed. Its checkpoint is
 // anchored on the GUARD, not on the fail node — see resumableFailAnchor.
-// Falls back to a plain checkpoint-less failure if the write fails.
+// Without a grant, a failed write falls back to a plain checkpoint-less
+// failure. With a grant, a storage error stays retriable and a declined
+// write returns the outcome another writer recorded. Neither path announces
+// a failure it did not write.
 func (e *Engine) failRunDeliberate(rs *runState, nodeID string, outcome failNodeOutcome) error {
+	returned := &RuntimeError{
+		Code:    outcome.code,
+		Message: outcome.reason,
+		NodeID:  nodeID,
+		// The sentinel is what tells a CLOUD runner this failure is a
+		// decision, not a fault: the code alone is bot-defined, so no
+		// allow-list can recognise it, and a redelivery re-runs the same
+		// guard against the same inputs to the same verdict. See
+		// ErrDeliberateFailure.
+		Cause: ErrDeliberateFailure,
+	}
 	anchor := nodeID
-	persist := e.recordFailureTerminal
 	if outcome.resumable {
 		guard, why := e.resumableFailAnchor(rs, nodeID)
 		if guard == "" {
@@ -256,13 +280,28 @@ func (e *Engine) failRunDeliberate(rs *runState, nodeID string, outcome failNode
 		} else {
 			anchor = guard
 			e.captureFailureBoundary(rs, nodeID)
-			persist = e.recordFailureResumable
 		}
 	}
 	cp := buildCheckpoint(rs, anchor)
-	if storeErr := persist(rs.ctx, rs.runID, cp, outcome.reason, outcome.code); storeErr != nil {
+	if rs.gateVisit.nodeID == nodeID {
+		cp.VisitInteractionID = rs.gateVisit.interactionID
+	}
+	var declined, storeErr error
+	if outcome.resumable {
+		declined, storeErr = e.recordFailureResumable(rs.ctx, rs.runID, cp, outcome.reason, outcome.code, returned)
+	} else {
+		declined, storeErr = e.recordFailureTerminal(rs.ctx, rs.runID, cp, outcome.reason, outcome.code, returned)
+	}
+	if storeErr != nil {
 		e.logger.Error("failed to persist deliberate failure: %v", storeErr)
+		if _, granted := grantEpoch(rs.ctx, rs.runID); granted {
+			return fmt.Errorf("runtime: persist deliberate failure: %w", storeErr)
+		}
 		return e.failRun(rs.ctx, rs.runID, nodeID, outcome.reason)
+	}
+	if declined != nil {
+		// Another writer recorded the run first: nothing to announce.
+		return declined
 	}
 	data := map[string]any{
 		"error": outcome.reason,
@@ -276,41 +315,110 @@ func (e *Engine) failRunDeliberate(rs *runState, nodeID string, outcome failNode
 		// by hand. The flag is what tells the studio to offer it.
 		data["rewindable"] = true
 	}
-	if err := e.emit(rs.ctx, rs.runID, store.EventRunFailed, nodeID, data); err != nil {
-		e.logger.Warn("failed to emit run_failed event: %v", err)
+	steps := []outcomeAnnouncement{e.outcomeEvent(rs.ctx, rs.runID, store.EventRunFailed, nodeID, data)}
+	if outcome.resumable {
+		steps = append(steps, e.outcomeParkHook(rs.ctx, outcome.code, returned, store.EventRunFailed))
 	}
-	return &RuntimeError{
-		Code:    outcome.code,
-		Message: outcome.reason,
-		NodeID:  nodeID,
-		// The sentinel is what tells a CLOUD runner this failure is a
-		// decision, not a fault: the code alone is bot-defined, so no
-		// allow-list can recognise it, and a redelivery re-runs the same
-		// guard against the same inputs to the same verdict. See
-		// ErrDeliberateFailure.
-		Cause: ErrDeliberateFailure,
-	}
+	e.announceLandedOutcome(rs.runID, steps...)
+	return returned
 }
 
 // failRunWithCheckpoint marks a run as failed_resumable with a checkpoint,
-// enabling resume from the last completed node. Falls back to a regular
-// (non-resumable) failure if the checkpoint write fails.
+// enabling resume from the last completed node. Without a grant, a failed
+// checkpoint write falls back to a regular (non-resumable) failure. With a
+// grant, a storage error stays retriable and a decline announces nothing. A
+// spend refusal latched on the run is what it records
+// (failRunErrWithCheckpoint).
 func (e *Engine) failRunWithCheckpoint(rs *runState, nodeID, reason string) error {
+	if rs.spendRefusal() != nil {
+		return e.failRunErrWithCheckpoint(rs, nodeID, errors.New(reason))
+	}
+	return e.withCheckpointFailureWrites(rs, nil, func(writeCtx context.Context) error {
+		return e.publishFailureWithCheckpoint(writeCtx, rs, nodeID, reason)
+	})
+}
+
+// publishFailureWithCheckpoint writes only through the invocation's local
+// sequence. The runState still carries the original execution context.
+func (e *Engine) publishFailureWithCheckpoint(writeCtx context.Context, rs *runState, nodeID, reason string) error {
+	writes := terminationScope(writeCtx)
 	e.captureFailureBoundary(rs, nodeID)
 	cp := buildCheckpoint(rs, nodeID)
-	if storeErr := e.recordFailureResumable(rs.ctx, rs.runID, cp, reason, ErrCodeExecutionFailed); storeErr != nil {
+	var declined error
+	if storeErr := writes.Do(func(c context.Context) error {
+		var err error
+		declined, err = e.recordFailureResumable(c, rs.runID, cp, reason, ErrCodeExecutionFailed, nil)
+		return err
+	}); storeErr != nil {
 		e.logger.Error("failed to persist resumable failure: %v", storeErr)
-		return e.failRun(rs.ctx, rs.runID, nodeID, reason)
+		if _, granted := grantEpoch(writeCtx, rs.runID); granted {
+			return fmt.Errorf("runtime: persist resumable failure: %w", storeErr)
+		}
+		return writes.Do(func(c context.Context) error { return e.failRun(c, rs.runID, nodeID, reason) })
 	}
-	return e.emitRunFailedAndReturn(rs.ctx, rs.runID, nodeID, reason, ErrCodeExecutionFailed)
+	if declined != nil {
+		// Another writer recorded the run first: nothing to announce.
+		return declined
+	}
+	return writes.Do(func(c context.Context) error {
+		return e.emitRunFailedAndReturn(c, rs.runID, nodeID, reason, ErrCodeExecutionFailed)
+	})
+}
+
+// simpleContextCause recognizes only a context failure under neutral wrappers.
+// A classified runtime error or any joined sibling cause keeps its own outcome.
+func simpleContextCause(err, target error) bool {
+	if IsAmbiguousEffect(err) {
+		return false
+	}
+	for err != nil {
+		if err == target {
+			return true
+		}
+		if rt, ok := err.(*RuntimeError); ok && rt.Code != ErrCodeExecutionFailed {
+			return false
+		}
+		single, ok := err.(interface{ Unwrap() error })
+		if !ok {
+			return false
+		}
+		err = single.Unwrap()
+	}
+	return false
 }
 
 // failRunErrWithCheckpoint is the checkpoint-aware variant of failRunErr.
+// It reads the run's spend-refusal latch first: a failure the run meets
+// after a refused spend records the refusal, SPEND_REFUSED, whatever else
+// ended the node — every other code it could carry is one a resume re-drives
+// past a figure no cap saw (withSpendRefusal).
 func (e *Engine) failRunErrWithCheckpoint(rs *runState, nodeID string, origErr error) error {
+	if errors.Is(origErr, errCorrectionOwnershipLost) {
+		return origErr
+	}
+	if store.IsValueFormatRefusal(origErr) {
+		return origErr
+	}
+	// Non-model nodes can wrap bare cancellation in EXECUTION_FAILED. The
+	// same cancellation handler must persist their terminal state under the
+	// original context values, detached only from the completed request.
+	if rs.ctx != nil && terminationScope(rs.ctx) == nil && rs.ctx.Err() != nil && simpleContextCause(origErr, rs.ctx.Err()) {
+		return e.handleContextDoneWithDetail(rs, nodeID, rs.ctx.Err(), stopDetail(origErr))
+	}
+	origErr = rs.withSpendRefusal(nodeID, origErr)
+	if x := rs.execution(); x != nil && IsAmbiguousEffect(origErr) {
+		x.handover.undecided = true
+	}
+
+	return e.withCheckpointFailureWrites(rs, origErr, func(writeCtx context.Context) error {
+		return e.publishFailureErrWithCheckpoint(writeCtx, rs, nodeID, origErr)
+	})
+}
+
+func (e *Engine) publishFailureErrWithCheckpoint(writeCtx context.Context, rs *runState, nodeID string, origErr error) error {
+	writes := terminationScope(writeCtx)
 	var rtErr *RuntimeError
 	if errors.As(origErr, &rtErr) {
-		ctx, cancel := persistCtx(rs.ctx, origErr)
-		defer cancel()
 		rtErr.Code = recordedCode(rtErr, origErr)
 		// Only on this branch: the fallthrough below goes through
 		// failRunWithCheckpoint, which captures for itself.
@@ -325,9 +433,21 @@ func (e *Engine) failRunErrWithCheckpoint(rs *runState, nodeID string, origErr e
 		}
 		cp := buildCheckpoint(rs, nodeID)
 		remedy := RemedyOf(rtErr)
-		if storeErr := e.recordFailureResumable(ctx, rs.runID, cp, remedy.Annotate(rtErr.Message), rtErr.Code); storeErr != nil {
+		var declined error
+		if storeErr := writes.Do(func(c context.Context) error {
+			var err error
+			declined, err = e.recordFailureResumable(c, rs.runID, cp, remedy.Annotate(rtErr.Message), rtErr.Code, rtErr)
+			return err
+		}); storeErr != nil {
 			e.logger.Error("failed to persist resumable failure: %v", storeErr)
-			return e.failRunErr(ctx, rs.runID, nodeID, origErr)
+			if _, granted := grantEpoch(writeCtx, rs.runID); granted {
+				return fmt.Errorf("runtime: persist resumable failure: %w", storeErr)
+			}
+			return writes.Do(func(c context.Context) error { return e.failRunErr(c, rs.runID, nodeID, origErr) })
+		}
+		if declined != nil {
+			// Another writer recorded the run first: nothing to announce.
+			return declined
 		}
 		// Preserve the original *RuntimeError identity so callers can
 		// errors.As back to the same value; the helper would otherwise
@@ -343,15 +463,19 @@ func (e *Engine) failRunErrWithCheckpoint(rs *runState, nodeID string, origErr e
 			data["duration_refunded_ms"] = refunded.Milliseconds()
 		}
 		remedy.Record(data)
-		if err := e.emit(ctx, rs.runID, store.EventRunFailed, nodeID, data); err != nil {
-			e.logger.Warn("failed to emit run_failed event: %v", err)
-		}
+		stopEventData(cp, data)
+		e.announceLandedOutcome(rs.runID,
+			outcomeAnnouncement{typ: store.EventRunFailed, kind: "event", send: func() error {
+				return writes.Do(func(c context.Context) error { return e.emit(c, rs.runID, store.EventRunFailed, nodeID, data) })
+			}},
+			e.outcomeParkHook(writeCtx, rtErr.Code, rtErr, store.EventRunFailed),
+		)
 		if rtErr.NodeID == "" {
 			rtErr.NodeID = nodeID
 		}
 		return rtErr
 	}
-	return e.failRunWithCheckpoint(rs, nodeID, origErr.Error())
+	return e.publishFailureWithCheckpoint(writeCtx, rs, nodeID, origErr.Error())
 }
 
 // ---------------------------------------------------------------------------
@@ -362,93 +486,271 @@ func (e *Engine) failRunErrWithCheckpoint(rs *runState, nodeID string, origErr e
 // exceeded, preserving the checkpoint so the run can be resumed. rs.ctx is
 // already done when we get here, so we detach for the store writes using
 // context.WithoutCancel — values (tenant/user identity for cloud mode) are
-// preserved but cancellation isn't. Bounded by a 5s timeout, well under the
-// typical k8s pod-termination grace period.
+// preserved but cancellation is not. The write budget defaults to five seconds;
+// WithTerminationWriteTimeout overrides this local budget and the two checkpoint-
+// failure doors; it does not detach the execution context.
 func (e *Engine) handleContextDoneWithCheckpoint(rs *runState, nodeID string, ctxErr error) error {
-	// An operator cancel and a runner drain both stop the run INSIDE a
-	// node, so they leave the same unrecorded production a failure does —
-	// and `cancelled` is a rewindable status, so the rewind that follows
-	// needs the boundary just as much. Inline, ahead of the status write:
-	// see captureStopBoundary on why the order is that way round.
-	e.captureFailureBoundary(rs, nodeID)
-	storeCtx, cancel := context.WithTimeout(context.WithoutCancel(rs.ctx), 5*time.Second)
-	defer cancel()
-
-	if errors.Is(ctxErr, context.Canceled) {
-		cp := buildCheckpoint(rs, nodeID)
-		// Infrastructure interruption (runner drain / lost heartbeat): the
-		// caller cancelled with ErrRunInterrupted as the cause. This is NOT
-		// an operator cancel — write failed_resumable + a resumable
-		// run_failed event so the run auto-resumes on a healthy pod, and
-		// return ErrRunInterrupted so the runner naks (not acks) it. Writing
-		// the terminal status here (once, correctly) is why no downstream
-		// CAS or event-suppression is needed.
-		if errors.Is(context.Cause(rs.ctx), ErrRunInterrupted) {
-			reason := fmt.Sprintf("interrupted at node %s (resumable)", nodeID)
-			if storeErr := e.recordFailureResumable(storeCtx, rs.runID, cp, reason, store.FailureInterrupted); storeErr != nil {
-				e.logger.Error("failed to persist resumable interruption: %v", storeErr)
-				return e.failRun(storeCtx, rs.runID, nodeID, reason)
-			}
-			if err := e.emit(storeCtx, rs.runID, store.EventRunFailed, nodeID, map[string]any{
-				"error":       reason,
-				"code":        string(store.FailureInterrupted),
-				"resumable":   true,
-				"interrupted": true,
-			}); err != nil {
-				e.logger.Warn("failed to emit run_failed event: %v", err)
-			}
-			return fmt.Errorf("%w: at node %s", ErrRunInterrupted, nodeID)
-		}
-		// Operator cancel (or plain SIGINT): terminal cancelled.
-		if err := e.store.SaveCheckpoint(storeCtx, rs.runID, cp); err != nil {
-			e.logger.Error("failed to save checkpoint on cancellation: %v", err)
-		}
-		// CAS, not a blind write: in cloud mode the publisher flips the doc to
-		// cancelled WITH a specific reason ("superseded by a newer delivery…",
-		// "cancelled by user") BEFORE the cancel subject reaches this engine.
-		// An unconditional write here would overwrite that reason with the
-		// generic "run cancelled" — which is then what the run list, board
-		// cards and merge-gate synthetic statuses display. Skip the write when
-		// the run is already terminal; the reason recorded first is the truth.
-		cancellable := []store.RunStatus{
-			store.RunStatusRunning,
-			store.RunStatusPausedWaitingHuman,
-			store.RunStatusPausedOperator,
-			store.RunStatusFailedResumable,
-		}
-		if changed, err := e.recordFailureStatusIf(storeCtx, rs.runID, store.RunStatusCancelled, "run cancelled", store.FailureCancelled, cancellable); err != nil {
-			e.logger.Error("failed to persist cancellation status: %v", err)
-		} else if !changed {
-			e.logger.Debug("run %s already terminal — keeping the recorded cancellation reason", rs.runID)
-		}
-		if err := e.emit(storeCtx, rs.runID, store.EventRunCancelled, nodeID, map[string]any{
-			"reason": "context cancelled",
-		}); err != nil {
-			e.logger.Warn("failed to emit run_cancelled event: %v", err)
-		}
-		return fmt.Errorf("%w: interrupted at node %s", ErrRunCancelled, nodeID)
-	}
-	// context.DeadlineExceeded → save checkpoint and mark as resumable.
-	// Inline the failRunWithCheckpoint logic so it runs on storeCtx, not
-	// the already-expired rs.ctx.
-	reason := fmt.Sprintf("timeout: %s", ctxErr.Error())
-	cp := buildCheckpoint(rs, nodeID)
-	if storeErr := e.recordFailureResumable(storeCtx, rs.runID, cp, reason, ErrCodeTimeout); storeErr != nil {
-		e.logger.Error("failed to persist resumable failure: %v", storeErr)
-		return e.failRun(storeCtx, rs.runID, nodeID, reason)
-	}
-	return e.emitRunFailedAndReturn(storeCtx, rs.runID, nodeID, reason, ErrCodeTimeout)
+	return e.handleContextDoneWithDetail(rs, nodeID, ctxErr, "")
 }
 
-// wrapContextErr wraps a context error for branch-level reporting.
+// handleContextDoneWithDetail is handleContextDoneWithCheckpoint whose
+// recorded reason carries detail — what the stopped node's work said
+// (stopDetail, read by failRunErrWithCheckpoint, the door a subbot node's
+// failure takes) — after the stop's own words; "" records the stop alone.
+// The detail passes the run's scrubber first and is then cut at
+// subbotDetailLimit (boundedDetail): cutting a scrubbed text cannot expose
+// what the scrubber withheld, and an unbounded child stderr cannot bloat
+// the parent's record.
+func (e *Engine) handleContextDoneWithDetail(rs *runState, nodeID string, ctxErr error, detail string) (result error) {
+	detail = boundedDetail(e.recordedFailureText(detail))
+	withDetail := func(reason string) string {
+		if detail == "" {
+			return reason
+		}
+		return reason + "; " + detail
+	}
+	defer func() {
+		if result != nil {
+			result = &terminationSettledError{cause: result, owner: rs}
+		}
+	}()
+
+	// A drain and a timeout park the run for a resume to go on from: a spend
+	// the run refused to book ends it instead, so the resume — a redelivery,
+	// an auto-resume — never passes it. An operator's cancel stays theirs. A
+	// subbot child the parent's fan-out cancelled is stopped by the engine,
+	// not an operator: it ends on its refusal too, which its parent latches
+	// (refusalOutranksStop).
+	if stop := rs.spendRefusalStop(nodeID); stop != nil && refusalOutranksStop(ctxErr, context.Cause(rs.ctx)) {
+		return e.failRunErrWithCheckpoint(rs, nodeID, stop)
+	}
+
+	e.captureFailureBoundary(rs, nodeID)
+	writes := e.newTerminationWrites(rs.ctx, ctxErr)
+	defer writes.Close()
+	cp := buildCheckpoint(rs, nodeID)
+	if errors.Is(ctxErr, context.Canceled) {
+		if errors.Is(context.Cause(rs.ctx), ErrRunInterrupted) {
+			reason := withDetail(fmt.Sprintf("interrupted at node %s (resumable)", nodeID))
+			returned := fmt.Errorf("%w: at node %s", ErrRunInterrupted, nodeID)
+			var declined error
+			if err := writes.Do(func(c context.Context) error {
+				var err error
+				declined, err = e.recordContextStopPark(c, rs.runID, cp, reason, store.FailureInterrupted, returned)
+				return err
+			}); err != nil {
+				if terminationRefusal(err) {
+					return writes.Result(err)
+				}
+				return e.contextStopParkFailed(rs, writes, nodeID, reason, "resumable interruption", err)
+			}
+			if declined != nil {
+				// Another writer recorded the run first: nothing to announce.
+				return writes.Result(declined)
+			}
+			e.announceLandedOutcome(rs.runID,
+				outcomeAnnouncement{typ: store.EventRunFailed, kind: "event", send: func() error {
+					return writes.Do(func(c context.Context) error {
+						return e.emit(c, rs.runID, store.EventRunFailed, nodeID, stopEventData(cp, map[string]any{"error": reason, "code": string(store.FailureInterrupted), "resumable": true, "interrupted": true}))
+					})
+				}},
+				e.outcomeParkHook(writes.ctx, store.FailureInterrupted, returned, store.EventRunFailed),
+			)
+			return writes.Result(returned)
+		}
+		// A stale cursor would replay a completed node. Retry the same checkpoint
+		// once within the termination budget, never after loss of authority.
+		save := func(c context.Context) error { return e.saveOwnedCheckpoint(c, rs.runID, cp) }
+		if err := writes.Do(save); err != nil {
+			if terminationRefusal(err) {
+				return writes.Result(err)
+			}
+			if pendingSelection(cp) {
+				if retryErr := writes.Do(save); retryErr != nil {
+					if terminationRefusal(retryErr) {
+						return writes.Result(retryErr)
+					}
+					reason := fmt.Sprintf("cannot save pending transitions at %s on cancellation: %v; retry: %v", nodeID, err, retryErr)
+					return writes.Result(writes.Do(func(c context.Context) error { return e.failRun(c, rs.runID, nodeID, reason) }))
+				}
+			} else {
+				e.logger.Error("failed to save checkpoint on cancellation: %v", err)
+			}
+		}
+		// The cancel is the operator's decision on the run, whatever execution
+		// holds it: a cancel reaches an engine only from the operator's subject
+		// (a drain and a lost heartbeat interrupt), so it compares the status
+		// alone (recordFailureStatusIf).
+		cancellable := []store.RunStatus{store.RunStatusRunning, store.RunStatusPausedWaitingHuman, store.RunStatusPausedOperator, store.RunStatusFailedResumable}
+		changed := false
+		if err := writes.Do(func(c context.Context) error {
+			var err error
+			changed, err = e.recordFailureStatusIf(c, rs.runID, store.RunStatusCancelled, withDetail("run cancelled"), store.FailureCancelled, cancellable)
+			return err
+		}); err != nil {
+			// A failed status write is not a persisted cancellation.
+			return writes.Result(err)
+		}
+		if !changed {
+			// The publisher may already have cancelled this run. Preserve that reason;
+			// a different terminal status must not be announced as our cancellation.
+			var current *store.Run
+			if err := writes.Do(func(c context.Context) error {
+				var err error
+				_, current, err = store.LoadRunWithValueFormat(c, e.store, rs.runID)
+				return err
+			}); err != nil {
+				return writes.Result(err)
+			}
+			if current.Status != store.RunStatusCancelled {
+				return fmt.Errorf("%w: cancellation found status %s", ErrAdmissionStopped, current.Status)
+			}
+			e.logger.Debug("run %s already cancelled — keeping its recorded reason", rs.runID)
+		}
+		// The run is cancelled, by this write or by the publisher's: a public
+		// cancel writes the status alone and leaves run_cancelled to the engine.
+		e.announceLandedOutcome(rs.runID, outcomeAnnouncement{typ: store.EventRunCancelled, kind: "event", send: func() error {
+			return writes.Do(func(c context.Context) error {
+				return e.emit(c, rs.runID, store.EventRunCancelled, nodeID, map[string]any{"reason": "context cancelled"})
+			})
+		}})
+		return writes.Result(fmt.Errorf("%w: interrupted at node %s", ErrRunCancelled, nodeID))
+	}
+	reason := withDetail(fmt.Sprintf("timeout: %s", ctxErr.Error()))
+	returned := &RuntimeError{Code: ErrCodeTimeout, Message: reason, NodeID: nodeID}
+	var declined error
+	if err := writes.Do(func(c context.Context) error {
+		var err error
+		declined, err = e.recordContextStopPark(c, rs.runID, cp, reason, ErrCodeTimeout, returned)
+		return err
+	}); err != nil {
+		if terminationRefusal(err) {
+			return writes.Result(err)
+		}
+		return e.contextStopParkFailed(rs, writes, nodeID, reason, "resumable failure", err)
+	}
+	if declined != nil {
+		// Another writer recorded the run first: nothing to announce.
+		return writes.Result(declined)
+	}
+	e.announceLandedOutcome(rs.runID,
+		outcomeAnnouncement{typ: store.EventRunFailed, kind: "event", send: func() error {
+			return writes.Do(func(c context.Context) error {
+				return e.emit(c, rs.runID, store.EventRunFailed, nodeID, stopEventData(cp, map[string]any{"error": reason, "code": string(ErrCodeTimeout), "resumable": true}))
+			})
+		}},
+		e.outcomeParkHook(writes.ctx, ErrCodeTimeout, returned, store.EventRunFailed),
+	)
+	return writes.Result(returned)
+}
+
+// contextStopParkFailed is the context-stop handler's answer to a drain's or
+// a deadline's park that failed with an ordinary store error. An engine that
+// holds the run's execution grant returns the storage error and leaves the
+// run `running` for its redelivery to adopt, as its other fenced
+// stops do (recordStopIf's callers): the terminal fallback, failRun, compares
+// nothing, so it could end a run a successor now holds, and it would record
+// the drain or the deadline as a terminal failure. Without a grant the
+// fallback records the run failed, so it does not linger `running`.
+func (e *Engine) contextStopParkFailed(rs *runState, writes *terminationWrites, nodeID, reason, what string, err error) error {
+	if _, granted := grantEpoch(writes.ctx, rs.runID); granted {
+		e.logger.Error("failed to persist %s: %v — the run stays running for its redelivery to adopt", what, err)
+		return writes.Result(fmt.Errorf("runtime: persist %s: %w", what, err))
+	}
+	e.logger.Error("failed to persist %s: %v", what, err)
+	return writes.Result(writes.Do(func(c context.Context) error { return e.failRun(c, rs.runID, nodeID, reason) }))
+}
+
+// wrapContextErr wraps a context error for branch-level reporting. The
+// cancellation keeps the context's error in its chain (runCancelledError),
+// so the run-level handler recognises the run's own cancellation in a
+// fan-out's result (simpleContextCause) instead of recording it as a node
+// failure.
 func (e *Engine) wrapContextErr(ctxErr error) error {
 	if IsAmbiguousEffect(ctxErr) {
 		return ctxErr
 	}
 	if errors.Is(ctxErr, context.Canceled) {
-		return fmt.Errorf("%w: %v", ErrRunCancelled, ctxErr)
+		return &runCancelledError{ctxErr: ctxErr}
 	}
 	return ctxErr
+}
+
+// runCancelledError is ErrRunCancelled carrying the context error that
+// ended the work: errors.Is reports ErrRunCancelled, and the single Unwrap
+// reaches the context error itself.
+type runCancelledError struct {
+	ctxErr error
+}
+
+func (e *runCancelledError) Error() string {
+	return ErrRunCancelled.Error() + ": " + e.ctxErr.Error()
+}
+
+func (e *runCancelledError) Is(target error) bool { return target == ErrRunCancelled }
+
+func (e *runCancelledError) Unwrap() error { return e.ctxErr }
+
+// SubbotStoppedError is a subbot node whose parent context had ended when
+// its child's verdict was read (runSubbotNode): the node stopped because
+// the parent did — an operator cancel, a drain, or the parent's deadline.
+// The parent's context error travels as the single Unwrap, so the parent's
+// run-level handler settles its own cancellation, interruption or timeout
+// (handleContextDoneWithCheckpoint) instead of a node failure; Detail
+// carries the child's words into that record.
+type SubbotStoppedError struct {
+	NodeID string
+	Source string
+	// Cause is context.Cause of the parent's context: ErrRunInterrupted for
+	// a drain, context.DeadlineExceeded for a deadline,
+	// errFanOutCancelledBranches for a branch its fan-out cancelled while the
+	// run went on, the context error itself for a plain cancel.
+	Cause error
+	Child error
+	// ctxErr is the parent context's Err(), the identity the run-level
+	// handler matches.
+	ctxErr error
+}
+
+func (e *SubbotStoppedError) Error() string {
+	return fmt.Sprintf("subbot %q (source %q): stopped with the parent run (%v); %s", e.NodeID, e.Source, e.Cause, e.Detail())
+}
+
+// Detail is what the child returned, for the parent's failure record.
+func (e *SubbotStoppedError) Detail() string {
+	return fmt.Sprintf("subbot %q child returned: %v", e.NodeID, e.Child)
+}
+
+func (e *SubbotStoppedError) Unwrap() error { return e.ctxErr }
+
+// subbotDetailLimit bounds, in bytes, the child's words a parent's stop
+// record carries; subbotDetailTruncated marks a cut.
+const (
+	subbotDetailLimit     = 4 << 10
+	subbotDetailTruncated = "…(truncated)"
+)
+
+// boundedDetail cuts detail at subbotDetailLimit on a rune boundary and
+// marks the cut.
+func boundedDetail(detail string) string {
+	if len(detail) <= subbotDetailLimit {
+		return detail
+	}
+	cut := subbotDetailLimit
+	for cut > 0 && !utf8.RuneStart(detail[cut]) {
+		cut--
+	}
+	return detail[:cut] + subbotDetailTruncated
+}
+
+// stopDetail is the detail a stopped node's error carries for the run's
+// stop record: a subbot's child words, "" otherwise.
+func stopDetail(err error) string {
+	var stopped *SubbotStoppedError
+	if errors.As(err, &stopped) {
+		return stopped.Detail()
+	}
+	return ""
 }
 
 // nodeFailureCode preserves a node's classified failure at execution boundaries.
@@ -456,4 +758,27 @@ func nodeFailureCode(err error) ErrorCode { return ClassifyError(err) }
 
 func wrapNodeFailure(nodeID, message string, err error) *RuntimeError {
 	return &RuntimeError{Code: nodeFailureCode(err), NodeID: nodeID, Message: message, Cause: err}
+}
+
+// stopEventData marks the run_failed event of a stop that left only the edges
+// of the node it names to choose: that node finished, it did not fail.
+func stopEventData(cp *store.Checkpoint, data map[string]any) map[string]any {
+	if cp.EdgesPending {
+		data["edges_pending"] = true
+	}
+	return data
+}
+
+func pendingSelection(cp *store.Checkpoint) bool {
+	if cp.EdgesPending {
+		return true
+	}
+	if cp.Parallel != nil {
+		for _, branch := range cp.Parallel.Branches {
+			if branch != nil && branch.EdgesPending {
+				return true
+			}
+		}
+	}
+	return false
 }

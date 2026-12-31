@@ -6,10 +6,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // A review that parks on a provider quota is NOT dead: the runner armed a
@@ -324,8 +326,10 @@ func instantOrUnknown(t time.Time) string {
 // gatePauseCause extracts the provider's own sentence from the run error —
 // the part that tells a reader WHICH wall was hit. Bounded: the run error
 // can carry wrappers and a stack of context, and a comment is not a log.
+// The bound is cut on a rune boundary (#4466): a character straddling it
+// used to leave half of itself in the comment.
 func gatePauseCause(run *store.Run) string {
-	msg := strings.TrimSpace(run.Error)
+	msg := strings.TrimSpace(store.WithoutCredentialIdentities(run.Error))
 	if msg == "" {
 		return ""
 	}
@@ -334,16 +338,18 @@ func gatePauseCause(run *store.Run) string {
 	}
 	const maxCause = 300
 	if len(msg) > maxCause {
-		msg = strings.TrimSpace(msg[:maxCause]) + "…"
+		msg = strings.TrimSpace(textclip.Clip(msg, maxCause, "")) + "…"
 	}
 	return msg
 }
 
 // isSpendCeilingCause reports whether the parked cause is an account SPEND
 // ceiling rather than a time window. The distinction is the only part of
-// the notice a developer can act on (ask an admin) versus wait out.
+// the notice a developer can act on (ask an admin) versus wait out. A
+// provider budget refusal (a gateway key's, read by api.ClassifyRefusal) is
+// one too.
 func isSpendCeilingCause(cause string) bool {
-	return strings.Contains(strings.ToLower(cause), "spend limit")
+	return strings.Contains(strings.ToLower(cause), "spend limit") || api.ClassifyRefusal(0, cause, "") == api.RefusalBudget
 }
 
 // humanizeIn renders the wait as a parenthetical so the reader does not

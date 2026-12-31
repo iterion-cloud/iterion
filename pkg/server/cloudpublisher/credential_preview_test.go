@@ -10,15 +10,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 type previewOnlyKeys struct {
@@ -241,7 +241,7 @@ func TestCredentialPreviewMatchesSealedBundleAcrossTiers(t *testing.T) {
 			// Live resolution is the independent oracle, with real sealed records and
 			// real pool admission. Every metadata-only dependency above rejects writes.
 			ctx := store.WithTenant(launchCtx, poolTeam)
-			res, err := p.resolveAndSealCredentials(ctx, "oracle-run", poolOrg, poolTeam, spec.OwnerID, spec.Context.BotID, "", nil, spec.Launch.KeyOverrides, nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+			res, err := p.resolveAndSealCredentials(ctx, "oracle-run", poolOrg, poolTeam, spec.OwnerID, spec.Context.BotID, "", nil, spec.Launch.KeyOverrides, nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -484,7 +484,7 @@ func TestCredentialPreviewMatchesSealedBundleOnAPinBesideAForfait(t *testing.T) 
 			}
 			pinned := derivePinnedProviders(model.RouteView{Workflow: wf})
 			ctx := store.WithTenant(t.Context(), poolTeam)
-			res, err := p.resolveAndSealCredentials(ctx, "oracle-run", poolOrg, poolTeam, spec.OwnerID, spec.Context.BotID, "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, pinned, nil, nil, boundaryDerived)
+			res, err := p.resolveAndSealCredentials(ctx, "oracle-run", poolOrg, poolTeam, spec.OwnerID, spec.Context.BotID, "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, pinned, nil, nil, boundaryDerived, cloneTarget{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -651,7 +651,7 @@ func TestCredentialPreviewMatchesSealedBundleUnderTheFacadePolicy(t *testing.T) 
 			}
 			pinned := derivePinnedProviders(model.RouteView{Workflow: wf})
 			ctx := store.WithTenant(t.Context(), team)
-			res, err := p.resolveAndSealCredentials(ctx, "oracle-run", orgID, team, spec.OwnerID, spec.Context.BotID, "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, pinned, nil, nil, boundaryDerived)
+			res, err := p.resolveAndSealCredentials(ctx, "oracle-run", orgID, team, spec.OwnerID, spec.Context.BotID, "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, pinned, nil, nil, boundaryDerived, cloneTarget{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -771,7 +771,7 @@ func TestCredentialPreviewAgreesWhenAProviderIsAlreadyHeld(t *testing.T) {
 			}
 			pinned := derivePinnedProviders(model.RouteView{Workflow: wf})
 			ctx := store.WithTenant(t.Context(), team)
-			res, err := p.resolveAndSealCredentials(ctx, "oracle-run", org, team, spec.OwnerID, spec.Context.BotID, "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, pinned, nil, nil, boundaryDerived)
+			res, err := p.resolveAndSealCredentials(ctx, "oracle-run", org, team, spec.OwnerID, spec.Context.BotID, "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, pinned, nil, nil, boundaryDerived, cloneTarget{})
 			if err != nil {
 				t.Fatal(err)
 			}

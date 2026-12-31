@@ -225,7 +225,7 @@ func TestClampFillsTheUnsetAndCapsTheGreedy(t *testing.T) {
 	greedy := Limits{
 		Wall: time.Hour, CPU: time.Hour,
 		Memory: 1 << 40, ScriptBytes: 1 << 30, ResultBytes: 1 << 30,
-		ToolCalls: 1 << 20, ToolResultBytes: 1 << 30,
+		ToolCalls: 1 << 20, ConcurrentToolCalls: 99, StoreEntries: 100, StoreBytes: 1 << 20, ToolResultBytes: 1 << 30,
 	}
 	got, clamped = greedy.Clamp()
 	if !clamped {
@@ -241,7 +241,7 @@ func TestClampFillsTheUnsetAndCapsTheGreedy(t *testing.T) {
 	// ceiling, honoured like any other value.
 	modest := Limits{
 		Wall: time.Second, CPU: 2 * time.Second, Memory: MemoryFloor().Memory, ScriptBytes: 10, ResultBytes: 20,
-		ToolCalls: 7, ToolResultBytes: 512,
+		ToolCalls: 7, ConcurrentToolCalls: 2, StoreEntries: 7, StoreBytes: 512, ToolResultBytes: 512,
 	}
 	got, clamped = modest.Clamp()
 	if clamped {
@@ -257,7 +257,7 @@ func TestClampFillsTheUnsetAndCapsTheGreedy(t *testing.T) {
 	// direction it moves.
 	underFloor := Limits{
 		Wall: time.Second, CPU: 2 * time.Second, Memory: 8 << 20, ScriptBytes: 10, ResultBytes: 20,
-		ToolCalls: 7, ToolResultBytes: 512,
+		ToolCalls: 7, ConcurrentToolCalls: 2, StoreEntries: 7, StoreBytes: 512, ToolResultBytes: 512,
 	}
 	got, clamped = underFloor.Clamp()
 	if !clamped {
@@ -422,6 +422,19 @@ func TestTheEvidenceInARefusalIsBoundedInBytes(t *testing.T) {
 	}
 	if got := firstLines("a\nb\nc\nd\ne", 3); got != "a\nb\nc" {
 		t.Errorf("firstLines = %q", got)
+	}
+}
+
+// The bound is cut on a rune boundary (#4466): a multi-byte character at the
+// cut used to leave half of itself in the refusal message.
+func TestTheEvidenceInARefusalIsCutOnARuneBoundary(t *testing.T) {
+	// "a" then 100 × "é": byte 100 is the second byte of the 50th é.
+	got := clip("a"+strings.Repeat("é", 100), 100)
+	if want := "a" + strings.Repeat("é", 49) + "…"; got != want {
+		t.Fatalf("clip = %q (%d bytes), want the 99 bytes before the straddling é, then the marker", got, len(got))
+	}
+	if got, want := clip(strings.Repeat("y", 150), 100), strings.Repeat("y", 100)+"…"; got != want {
+		t.Fatalf("clip of 150 ASCII bytes = %q, want the 100 of the bound, then the marker", got)
 	}
 }
 

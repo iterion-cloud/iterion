@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
 )
 
 // TestTheClaudeCodeHookRefusesAClimbOutOfANarrowAllow is claude_code's half

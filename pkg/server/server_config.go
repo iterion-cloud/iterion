@@ -3,54 +3,57 @@ package server
 import (
 	"context"
 	"embed"
-	"github.com/SocialGouv/iterion/pkg/server/cloudpublisher"
+	"github.com/iterion-cloud/iterion/pkg/agora"
+	"github.com/iterion-cloud/iterion/pkg/agora/devicetoken"
+	"github.com/iterion-cloud/iterion/pkg/server/cloudpublisher"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/assistantmission"
-	"github.com/SocialGouv/iterion/pkg/audit"
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/auth/desktopsso"
-	"github.com/SocialGouv/iterion/pkg/auth/oidc"
-	"github.com/SocialGouv/iterion/pkg/auth/orgsso"
-	"github.com/SocialGouv/iterion/pkg/auth/wsticket"
-	"github.com/SocialGouv/iterion/pkg/backend/mcp"
-	"github.com/SocialGouv/iterion/pkg/botsource"
-	"github.com/SocialGouv/iterion/pkg/budgetfloor"
-	"github.com/SocialGouv/iterion/pkg/cloud/metrics"
-	"github.com/SocialGouv/iterion/pkg/cloud/orgsweep"
-	"github.com/SocialGouv/iterion/pkg/cloudsched"
-	"github.com/SocialGouv/iterion/pkg/configshare"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/connector/intake"
-	"github.com/SocialGouv/iterion/pkg/connector/poller"
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	"github.com/SocialGouv/iterion/pkg/credusage"
-	"github.com/SocialGouv/iterion/pkg/dispatcher"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/boardmongo"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/eventbus"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/knowledge"
-	"github.com/SocialGouv/iterion/pkg/lease"
-	"github.com/SocialGouv/iterion/pkg/legal"
-	"github.com/SocialGouv/iterion/pkg/marketplace"
-	"github.com/SocialGouv/iterion/pkg/modelprefs"
-	"github.com/SocialGouv/iterion/pkg/orgusage"
-	"github.com/SocialGouv/iterion/pkg/pat"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/pluginsource"
-	"github.com/SocialGouv/iterion/pkg/pricefeed"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/runview/runstream"
-	"github.com/SocialGouv/iterion/pkg/runwatch"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
-	"github.com/SocialGouv/iterion/pkg/usernotify"
-	"github.com/SocialGouv/iterion/pkg/usernotify/webpush"
-	"github.com/SocialGouv/iterion/pkg/valkey"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/assistantmission"
+	"github.com/iterion-cloud/iterion/pkg/audit"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/desktopsso"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
+	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
+	"github.com/iterion-cloud/iterion/pkg/auth/wsticket"
+	"github.com/iterion-cloud/iterion/pkg/backend/mcp"
+	"github.com/iterion-cloud/iterion/pkg/botsource"
+	"github.com/iterion-cloud/iterion/pkg/budgetfloor"
+	"github.com/iterion-cloud/iterion/pkg/cloud/metrics"
+	"github.com/iterion-cloud/iterion/pkg/cloud/orgsweep"
+	"github.com/iterion-cloud/iterion/pkg/cloudsched"
+	"github.com/iterion-cloud/iterion/pkg/configshare"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connector/intake"
+	"github.com/iterion-cloud/iterion/pkg/connector/poller"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/credusage"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/boardmongo"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/eventbus"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/knowledge"
+	"github.com/iterion-cloud/iterion/pkg/lease"
+	"github.com/iterion-cloud/iterion/pkg/legal"
+	gatewayadmin "github.com/iterion-cloud/iterion/pkg/llmgateway/admin"
+	"github.com/iterion-cloud/iterion/pkg/marketplace"
+	"github.com/iterion-cloud/iterion/pkg/modelprefs"
+	"github.com/iterion-cloud/iterion/pkg/orgusage"
+	"github.com/iterion-cloud/iterion/pkg/pat"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/pluginsource"
+	"github.com/iterion-cloud/iterion/pkg/pricefeed"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/runview/runstream"
+	"github.com/iterion-cloud/iterion/pkg/runwatch"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/usernotify"
+	"github.com/iterion-cloud/iterion/pkg/usernotify/webpush"
+	"github.com/iterion-cloud/iterion/pkg/valkey"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // StaticFS embeds the built studio so any importer (the server
@@ -183,6 +186,12 @@ type Config struct {
 	// window (the push debounce, ITERION_WEBHOOK_SYNC_DEBOUNCE). nil →
 	// every push launches immediately, as before.
 	WebhookDeferred webhooks.DeferredLaunchStore
+	// WebhookIssueLabels remembers, per issue, the label set the forge last
+	// showed on it — what a Forgejo/Gitea `label_updated` delivery is diffed
+	// against, since it carries the resulting set and no added labels. nil →
+	// such a delivery is refused retryably (never guessed at) and every other
+	// issues lane is unchanged.
+	WebhookIssueLabels webhooks.IssueLabelStore
 	// ConnectorIntakes is the durable intake a connector ingress writes an
 	// accepted delivery to (ADR-168 §8). Non-nil alongside WebhookConfigs →
 	// POST /api/webhooks/c/{id} is registered.
@@ -252,10 +261,29 @@ type Config struct {
 
 	// PATs, when non-nil, enables personal access tokens: the
 	// /api/me/tokens CRUD plus `iap_` bearer authentication in
-	// requireAuth. PATMaxTTL (0 = none) caps every token's lifetime
-	// regardless of what the caller requests.
+	// requireAuth. PATMaxTTL caps every token's lifetime: at mint
+	// (clampPATExpiry) and at every use, against the row's created_at
+	// (pat.Token.Usable), so it binds tokens minted before it was set too.
+	// Zero (unset) is pat.DefaultMaxTTL and pat.NoMaxTTL is no ceiling
+	// (pat.Ceiling), so a caller that sets nothing still runs under the
+	// default; the server binary fills it from ITERION_PAT_MAX_TTL
+	// (pat.MaxTTLFromEnv: 2160h unless set, "none" for pat.NoMaxTTL).
 	PATs      pat.Store
 	PATMaxTTL time.Duration
+
+	// AgoraEnabled opens the Agora relay's routes and the approval of its
+	// devices (ADR-194); each organisation then enables it for itself
+	// (identity.Org.AgoraEnabled). AgoraDevices holds the devices, and
+	// AgoraStore the relay's rows. Both are wired whether or not Agora is on,
+	// so that what ends an account ends them too, and old entries are emptied.
+	// AgoraTokenMaxTTL is the tokens' lifetime, read as PATMaxTTL is: zero is
+	// 90 days, pat.NoMaxTTL is no limit. AgoraLimits has no default here: a
+	// relay whose ceilings are zero refuses every entry.
+	AgoraEnabled     bool
+	AgoraDevices     devicetoken.Store
+	AgoraStore       agora.Store
+	AgoraLimits      agora.Limits
+	AgoraTokenMaxTTL time.Duration
 
 	// Queue is the cloud-mode NATS connection (*natsq.Conn). When
 	// non-nil the server registers the super-admin DLQ endpoints and
@@ -331,7 +359,9 @@ type Config struct {
 	// with before persisting it (clone + parse the manifest + read the
 	// contributions — the same materialisation a launch performs). Nil skips
 	// the verification, with a warning per registration: a source accepted
-	// unverified is only found broken by the launches that skip it.
+	// unverified is only found broken by the launches that skip it. New
+	// installs the server's credential reader as its CredentialFor (the
+	// source's secret, bound to its git_url's origin), replacing any other.
 	PluginSourceFetcher *pluginsource.Fetcher
 
 	// BotSources holds team-authored bot bundles (pkg/botsource). Non-nil
@@ -406,6 +436,12 @@ type Config struct {
 	// Sealer is the AES-GCM sealer used to encrypt API keys at rest
 	// and run-scoped bundles in flight. Required when ApiKeys is set.
 	Sealer secrets.Sealer
+
+	// CredentialUses is the process's credential-use recorder
+	// (NewCredentialUseLedger), shared with the publisher and the
+	// credential pool so one throttle table spans every reader. nil builds
+	// one over this Config's stores.
+	CredentialUses secrets.UseRecorder
 
 	// OrgSSO is the per-tenant SSO provider store (per-org Keycloak +
 	// GitHub team-gating). When non-nil, the server registers
@@ -525,6 +561,11 @@ type Config struct {
 	// server starts any background worker or accepts traffic. It returns the
 	// final durable rollout state for this process. Nil is the local-mode path.
 	ClaimRunnerEpoch func() (highWater uint64, superseded bool, err error)
+	// FleetRegistry is the live fleet the engine floor reads — one record
+	// per server and runner process (natsq.Conn.FleetMembers). Nil in local
+	// mode, where server and engine are one process and this build answers
+	// for both halves (engine_floor.go).
+	FleetRegistry FleetRegistry
 
 	// TrustedProxyCIDRs is the allowlist of CIDR ranges whose forwarded
 	// client address we believe — X-Forwarded-For, RFC 7239 Forwarded and
@@ -618,6 +659,9 @@ type Config struct {
 	WebPushVAPIDPublicKey  string
 	WebPushVAPIDPrivateKey string
 	WebPushSubscriber      string
+	// WebPushMaxSubscriptions bounds the push subscriptions one account may
+	// register (config.WebPushConfig.MaxSubscriptions); 0 means no bound.
+	WebPushMaxSubscriptions int
 	// EventsBus, when non-nil, is the shared trigger-event spine the
 	// usernotify dispatcher subscribes on (the cloud NATSBus — queue-group
 	// delivery ⇒ exactly one replica handles each event). nil → the
@@ -664,6 +708,15 @@ type Config struct {
 	// hard-purges orgs whose soft-delete grace has elapsed, on the one replica
 	// holding its lease (runElectedOrgPurge). nil disables it.
 	OrgPurgeSweeper *orgsweep.Sweeper
+	// LLMGateway, in cloud mode, administers the LLM gateway if there is one
+	// (ADR-196).
+	LLMGateway *gatewayadmin.Link
+
+	// IRCopyQueueWindow is how long a queue message can still be delivered
+	// after it starts a life: the run stream's MaxAge plus the DLQ's MaxAge,
+	// effective values. The IR copy reaper (ADR-186) derives its default
+	// retention from it; zero — no queue — starts no reaper.
+	IRCopyQueueWindow time.Duration
 
 	// Bots configures the /api/v1/bots endpoints used by the studio
 	// Board ticket form's bot picker. Empty Paths falls back to the
@@ -690,12 +743,10 @@ type Config struct {
 	// reference a single run. Zero defaults to 20.
 	MaxUploadsPerRun int
 	// AllowedUploadMIMEs is the server-side allowlist applied to
-	// every upload's sniffed MIME. Each entry is a `type/subtype`
-	// pattern with optional `*` wildcards (e.g. `image/*`). Empty
-	// means "use the built-in safe defaults" (image/png, image/jpeg,
-	// image/gif, image/webp, application/pdf, application/json,
-	// text/plain, text/markdown, text/csv, application/yaml,
-	// application/zip, application/gzip, application/x-tar).
+	// every upload's MIME as mimesniff.Detect names it from the bytes.
+	// Each entry is a `type/subtype` pattern with optional `*`
+	// wildcards (e.g. `image/*`). Empty means the built-in defaults,
+	// defaultAllowedMIMEs.
 	AllowedUploadMIMEs []string
 
 	// MaxConcurrentPipelines caps how many ROOT pipelines the run

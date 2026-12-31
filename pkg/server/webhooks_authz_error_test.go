@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/webhooks"
-	"github.com/SocialGouv/iterion/pkg/webhooks/gitlab"
-	"github.com/SocialGouv/iterion/pkg/webhooks/prforge"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/webhooks/gitlab"
+	"github.com/iterion-cloud/iterion/pkg/webhooks/prforge"
 )
 
 // An unavailable permission API must neither authorize work nor make the

@@ -3,7 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,13 +11,13 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // parkingRunMessage is a run whose engine parks at once: its entry is a human
@@ -39,26 +39,18 @@ func parkingRunMessage(t *testing.T, runID string) *queue.RunMessage {
 	return &queue.RunMessage{RunID: runID, WorkflowName: "main", IRCompiled: body}
 }
 
-// synctestWorkDir is a runner work dir an engine can run in inside a synctest
-// bubble. The executor opens its board store under <workdir>/dispatcher, and
-// that store's fsnotify watcher waits on a file descriptor — a wait synctest
-// cannot see past, so the bubble's clock would never move. A file where that
-// directory goes keeps the store, and its watcher, closed.
-func synctestWorkDir(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "dispatcher"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
 // stuckUploader is a store whose artifact upload does not return on its own:
 // it says when it was entered, then holds until released, whatever its ctx.
 type stuckUploader struct {
 	store.RunStore
 	entered chan struct{}
 	release chan struct{}
+}
+
+// ObserveRunDataHeader serves the read door (store.ObserveRun) from the
+// backing store, and no other of its capabilities.
+func (s *stuckUploader) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
 }
 
 func (u *stuckUploader) UploadRunFiles(context.Context, string) (int, error) {
@@ -79,14 +71,18 @@ func TestLeaseHold_aParkReleasesItsLeaseWithinTheCeiling(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		prepared, err := store.PrepareRunInvocation(t.Context(), st, store.NewLegacyRunInvocation{Spec: store.RunCreateSpec{ID: "run-park", WorkflowName: "wf"}})
+		if err != nil {
+			t.Fatal(err)
+		}
 		up := &stuckUploader{RunStore: st, entered: make(chan struct{}), release: make(chan struct{})}
 		lease := &countingLease{}
-		r := &Runner{cfg: Config{Store: up, WorkDir: synctestWorkDir(t), HeartbeatInterval: 20 * time.Second, Logger: iterlog.Nop()}}
+		r := &Runner{cfg: Config{Store: up, WorkDir: t.TempDir(), HeartbeatInterval: 20 * time.Second, Logger: iterlog.Nop()}}
 		runCtx, runCancel := context.WithCancelCause(context.Background())
 		defer runCancel(nil)
 		done := make(chan error, 1)
 		go func() {
-			done <- r.executeHoldingLease(runCtx, runCancel, parkingRunMessage(t, "run-park"), nil, lease, nopProgress{}, nil)
+			done <- r.executeHoldingLease(runCtx, runCancel, parkingRunMessage(t, "run-park"), prepared.Run, lease, nopProgress{}, nil)
 		}()
 		<-up.entered
 		time.Sleep(postEngineCeiling - time.Minute)
@@ -123,6 +119,12 @@ func TestLeaseHold_aParkReleasesItsLeaseWithinTheCeiling(t *testing.T) {
 type deadlineUploader struct {
 	store.RunStore
 	left time.Duration
+}
+
+// ObserveRunDataHeader serves the read door (store.ObserveRun) from the
+// backing store, and no other of its capabilities.
+func (s *deadlineUploader) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
 }
 
 func (u *deadlineUploader) UploadRunFiles(ctx context.Context, _ string) (int, error) {
@@ -163,6 +165,12 @@ type deadlineGitMetaStore struct {
 	loadLeft, blobLeft, saveLeft time.Duration
 	blobs                        int
 	saved                        bool
+}
+
+// ObserveRunDataHeader serves the read door (store.ObserveRun) from the
+// backing store, and no other of its capabilities.
+func (s *deadlineGitMetaStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
 }
 
 func (f *deadlineGitMetaStore) LoadRunGitMeta(ctx context.Context, _ string) (*store.RunGitMeta, error) {
@@ -326,7 +334,7 @@ func TestLeaseUnwindCeiling_coversTheEngineAndEveryPostEngineStep(t *testing.T) 
 		{"the bank", bank},
 		{"the artifact upload", uploadRunFilesBudget},
 		{"the sealed credentials' deletion", runSecretsDeleteTimeout},
-		{"the spend records", 3 * spendWriteTimeout},
+		{"the spend records", orgSpendBudget},
 		{"the run log's close", runLogCloseBudget},
 	}
 	var sum time.Duration

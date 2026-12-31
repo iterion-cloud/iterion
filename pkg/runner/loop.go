@@ -17,12 +17,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/internal/appinfo"
+	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,46 +35,44 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/mcp"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/botregistry"
-	"github.com/SocialGouv/iterion/pkg/botsource"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/cloud/metrics"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	"github.com/SocialGouv/iterion/pkg/credusage"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/errtrack"
-	"github.com/SocialGouv/iterion/pkg/eventbus"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/hostmcp"
-	"github.com/SocialGouv/iterion/pkg/knowledge"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/notify"
-	"github.com/SocialGouv/iterion/pkg/orgusage"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	natsq "github.com/SocialGouv/iterion/pkg/queue/nats"
-	"github.com/SocialGouv/iterion/pkg/retrycoord"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runtime/recovery"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/scripthost"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/supervise"
-	"github.com/SocialGouv/iterion/pkg/trigger"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/backend/acp"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/mcp"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/cloud/metrics"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/credusage"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	"github.com/iterion-cloud/iterion/pkg/eventbus"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/hostmcp"
+	"github.com/iterion-cloud/iterion/pkg/knowledge"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/notify"
+	"github.com/iterion-cloud/iterion/pkg/orgusage"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	natsq "github.com/iterion-cloud/iterion/pkg/queue/nats"
+	"github.com/iterion-cloud/iterion/pkg/retrycoord"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runtime/recovery"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/supervise"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
-const tracerName = "github.com/SocialGouv/iterion/pkg/runner"
+const tracerName = "github.com/iterion-cloud/iterion/pkg/runner"
 
 // logDeliveryErr surfaces failures from delivery state transitions
 // (Ack / Nak / Term) that the caller can't propagate. A missed Term
@@ -150,13 +149,22 @@ const (
 )
 
 // preconditionOutcome describes the result of the pre-execution
-// gauntlet (decode + pre-lock LoadRun + tenant validation). When
+// gauntlet (decode + pre-lock observation + tenant validation). When
 // proceed is true the caller continues to lock + execute with the
 // loaded preRun; otherwise action + finalStatus + op tell the caller
 // which terminal transition to perform on the delivery.
 type preconditionOutcome struct {
 	proceed bool
 	preRun  *store.Run
+	// picked is the run data binding the pickup observed (store.ObserveRun):
+	// the delivery's later reads of its run are made under it (readRun).
+	// Set by resolveDeliveryPreconditions whenever the observation read the
+	// run.
+	picked store.RunDataBinding
+	// archive, when set, parks the delivery on the DLQ with the run left
+	// unchanged instead of taking action (dispatchPickup): the cause is a
+	// run this runner cannot serve, on the delivery's last permitted attempt.
+	archive error
 	// skippedRetry, when set, is the failure code that made this delivery
 	// a deliberate DROP rather than a resume. The caller records it on the
 	// run's timeline: without it a failed_resumable row whose redelivery
@@ -225,18 +233,31 @@ const sandboxCapacityNakDelay = 3 * time.Minute
 // setup-timeout spacing is the same kind of wait.
 const attachmentsFetchNakDelay = 2 * time.Minute
 
-// resolveDeliveryPreconditions runs the pre-lock store gauntlet:
-// LoadRun (with its own short detached timeout context so a runner
-// shutdown can't terminate a live delivery) and the status switch
-// (which may mutate msg.Resume to convert a redelivered launch into
-// a resume). It performs no Ack/Nak/Term and installs no defer — the
-// caller acts on the returned outcome.
+// resolveDeliveryPreconditions runs the pre-lock store gauntlet: the
+// run's observation through store.ObserveRun (with its own short detached
+// timeout context so a runner shutdown can't terminate a live delivery),
+// which binds before its first load, and the status switch (which may
+// mutate msg.Resume to convert a redelivered launch into a resume). It
+// performs no Ack/Nak/Term and installs no defer — the caller acts on the
+// returned outcome.
+//
+// ctx gives the observation the picked-run binding it carries (what a
+// message carrying its run's header binds), never its cancellation: the
+// binding is compared with the observation, so a successor born under the
+// same ID is dropped, and a refusal nothing confirms re-offered
+// (rebirthOutcome). Without one, a successor born between the observation's
+// header and its load is re-offered: the redelivery observes the run afresh.
+//
+// A run whose data this runner cannot serve (unservedRunData: a protocol-1
+// run on a build without iterion_exact) is left to a runner that can
+// (unservedRunDataOutcome): re-offered, archived on the last permitted
+// delivery, never terminated nor written.
 //
 // When outcome.proceed is true the caller continues with outcome.preRun
-// (the loaded run document, guaranteed non-nil). Otherwise the caller
-// logs outcome.{level,logFmt,logArgs} and invokes the corresponding
-// {ack,nak,term}Terminal with outcome.{op, finalStatus} on the
-// delivery before returning.
+// (the loaded run document, guaranteed non-nil) and outcome.picked (the
+// binding its later reads are made under). Otherwise the caller logs
+// outcome.{level,logFmt,logArgs} and dispatches the outcome on the
+// delivery (dispatchPickup) before returning.
 //
 // It never WRITES the run: this runs before the per-run lock, and the
 // lock is the only liveness authority. A `running` doc proceeds as-is;
@@ -247,16 +268,36 @@ const attachmentsFetchNakDelay = 2 * time.Minute
 // Term log message for a tenant mismatch is a security-shaped alarm
 // (different message + ERROR level) that processOne raises inline so
 // the helper stays focused on the routine status machinery.
-func (r *Runner) resolveDeliveryPreconditions(msg *queue.RunMessage) preconditionOutcome {
+func (r *Runner) resolveDeliveryPreconditions(ctx context.Context, msg *queue.RunMessage) preconditionOutcome {
 	// Detach from runCtx: it descends from r.cancel(), so a Shutdown
-	// firing between SubscribeCancel and this LoadRun would yield
+	// firing between SubscribeCancel and this observation would yield
 	// context.Canceled and Term a live delivery. The detached ctx
-	// still carries tenant identity for the store filter.
+	// still carries tenant identity for the store filter, and the
+	// picked-run binding ctx carries, if any.
 	loadCtx, loadCancel := context.WithTimeout(
-		store.WithIdentity(context.Background(), msg.TenantID, msg.OwnerID),
+		store.WithIdentity(carryPickedRun(context.Background(), ctx), msg.TenantID, msg.OwnerID),
 		5*time.Second)
-	preRun, preErr := r.cfg.Store.LoadRun(loadCtx, msg.RunID)
+	carriedBinding, carried := pickedRunFrom(ctx)
+	carried = carried && carriedBinding.Header().RunID == msg.RunID
+	observed, preRun, preErr := r.observePickup(loadCtx, msg.RunID)
 	loadCancel()
+
+	if identityRefused(preErr) {
+		if carried {
+			return r.rebirthOutcome(ctx, msg, preErr)
+		}
+		return preconditionOutcome{
+			finalStatus: "incarnation_changed_during_observation",
+			op:          "nak-incarnation-changed-during-observation",
+			action:      actionNak,
+			level:       logWarn,
+			logFmt:      "runner: run %s was born again under its ID while this delivery observed it (%v) — naking, the redelivery observes it afresh",
+			logArgs:     []any{msg.RunID, preErr},
+		}
+	}
+	if unservedRunData(preErr) {
+		return unservedRunDataOutcome(msg, preErr)
+	}
 
 	// Transient store errors (timeout) get Nak'd so the message
 	// redelivers to a healthier runner; only persistent NotFound /
@@ -287,7 +328,39 @@ func (r *Runner) resolveDeliveryPreconditions(msg *queue.RunMessage) preconditio
 			logArgs:     []any{msg.RunID, preErr},
 		}
 	}
-	return dispositionForStatus(msg, preRun)
+	out := dispositionForStatus(msg, preRun)
+	out.picked = observed
+	return out
+}
+
+// observePickup observes run id through store.ObserveRun under the binding
+// ctx's delivery carries, if any (runReadContext), and returns the binding
+// the observation bound.
+func (r *Runner) observePickup(ctx context.Context, id string) (store.RunDataBinding, *store.Run, error) {
+	rctx, err := runReadContext(ctx, id)
+	if err != nil {
+		return store.RunDataBinding{}, nil, err
+	}
+	bound, run, err := store.ObserveRun(rctx, r.cfg.Store, id)
+	if err != nil {
+		return store.RunDataBinding{}, nil, err
+	}
+	observed, ok := store.RunDataBindingFrom(bound)
+	if !ok {
+		return store.RunDataBinding{}, nil, fmt.Errorf("%w: runner: the observation of run %s returned no binding", store.ErrRunDataBindingRequired, id)
+	}
+	return observed, run, nil
+}
+
+func pendingModelEffectDrop(id string) preconditionOutcome {
+	return preconditionOutcome{
+		finalStatus: "pending_model_effect",
+		op:          "ack-pending-model-effect",
+		action:      actionAck,
+		level:       logWarn,
+		logFmt:      "runner: run %s has an unresolved model effect (AMBIGUOUS_EFFECT) — dropping the delivery without replay",
+		logArgs:     []any{id},
+	}
 }
 
 // dispositionForStatus is the status switch of the admission gauntlet,
@@ -315,6 +388,13 @@ func dispositionForStatus(msg *queue.RunMessage, run *store.Run) preconditionOut
 	switch admission.Drop {
 	case queue.DropSupersededAttempt:
 		return supersededOutcome(msg, run)
+	case queue.DropPendingModelEffect:
+		// A running owner can still commit its continuation. Proceed only
+		// to the lease check and orphan settlement, never to a replay.
+		if run.Status == store.RunStatusRunning {
+			return preconditionOutcome{proceed: true, preRun: run}
+		}
+		return pendingModelEffectDrop(msg.RunID)
 	case queue.DropExplicitResumeRequired:
 		// A successful rewind deliberately parks at paused_operator, but an
 		// old launch delivery must not turn that visible pause into a silent
@@ -398,6 +478,29 @@ func dispositionForStatus(msg *queue.RunMessage, run *store.Run) preconditionOut
 			logFmt:       "runner: run %s is parked on the %s code %q — dropping the redelivery, NOT auto-resuming (the same step would fail identically; an operator resume with changed inputs re-queues it)",
 			logArgs:      []any{msg.RunID, origin, code},
 		}
+	case queue.DropOperatorPausedHoldsCapacity:
+		// The pause released the places this message's admission reserved:
+		// resuming here would run the run on places nobody holds for it. The
+		// operator's resume re-admits it.
+		return preconditionOutcome{
+			finalStatus: string(run.Status),
+			op:          "ack-operator-paused-holds-capacity",
+			action:      actionAck,
+			level:       logWarn,
+			logFmt:      "runner: run %s was paused by an operator and this delivery carries the capacity places its admission reserved — dropping it, NOT resuming (the pause released them; an operator resume re-admits the run)",
+			logArgs:     []any{msg.RunID},
+		}
+	case queue.DropRetryArmed:
+		// The retry sweeper owns the run's future: its re-admission resumes
+		// it. A redelivery resuming it here would run beside that retry.
+		return preconditionOutcome{
+			finalStatus: string(run.Status),
+			op:          "ack-retry-armed",
+			action:      actionAck,
+			level:       logInfo,
+			logFmt:      "runner: run %s is parked with its retry armed (%q) — dropping the redelivery, the retry sweeper resumes it",
+			logArgs:     []any{msg.RunID, run.FailureCode},
+		}
 	case queue.DropSettled:
 		return preconditionOutcome{
 			finalStatus: string(run.Status),
@@ -408,8 +511,19 @@ func dispositionForStatus(msg *queue.RunMessage, run *store.Run) preconditionOut
 			logArgs:     []any{msg.RunID, run.Status},
 		}
 	}
+	if !admission.Proceeds() {
+		// A drop this switch does not word is still a drop: never executed.
+		return preconditionOutcome{
+			finalStatus: string(run.Status),
+			op:          "ack-admission-drop",
+			action:      actionAck,
+			level:       logWarn,
+			logFmt:      "runner: run %s dropped on admission (%s) in status %s",
+			logArgs:     []any{msg.RunID, admission.Drop, run.Status},
+		}
+	}
 	if admission.AsResume {
-		msg.Resume = &queue.ResumeSpec{}
+		msg.Resume = &queue.ResumeSpec{Cause: redeliveryCause(run), CauseFromRun: true, FromLaunch: true}
 		if run.Status.IsQueued() {
 			// Evidence, when identity is unavailable (a publication with no
 			// usable published_at) or the message is the current attempt's:
@@ -431,6 +545,15 @@ func dispositionForStatus(msg *queue.RunMessage, run *store.Run) preconditionOut
 			logFmt:  "runner: run %s redelivered in status %s — resuming",
 			logArgs: []any{msg.RunID, run.Status},
 		}
+	}
+	if msg.Resume != nil && run.Status.IsStoppedWithState() && attemptSincePublication(msg, run) {
+		// Every cloud resume moves its run to queued before it publishes, so
+		// a resume delivery that reads it parked or paused was stopped since
+		// by one of its own earlier deliveries: the attempt that delivery
+		// opened carries the trigger's cause, and this one's is what the run
+		// says happened since — a park's code, or an operator's pause whose
+		// ack its lost runner never sent (ADR-184).
+		msg.Resume = redeliveredResume(msg.Resume, redeliveryCause(run))
 	}
 	// running (a live owner, or an orphan — told apart under the lock), a
 	// queued first attempt, and any status the rule does not know:
@@ -470,8 +593,8 @@ func supersededOutcome(msg *queue.RunMessage, run *store.Run) preconditionOutcom
 		op:          "ack-stale-attempt",
 		action:      actionAck,
 		level:       logWarn,
-		logFmt:      "runner: run %s was queued again at %s, after this %s message was published (%s) — dropping the stale delivery (the newer attempt carries its own)",
-		logArgs:     []any{msg.RunID, run.QueuedAt.UTC().Format(time.RFC3339Nano), kind, msg.PublishedAtRFC},
+		logFmt:      "runner: run %s carries a different queue marker (%s) than this %s delivery (%s) — dropping the stale delivery (the newer attempt carries its own)",
+		logArgs:     []any{msg.RunID, fmtQueuedMarker(run), kind, deliveryAttemptLabel(msg)},
 	}
 	if !run.Status.IsQueued() {
 		return drop
@@ -482,8 +605,8 @@ func supersededOutcome(msg *queue.RunMessage, run *store.Run) preconditionOutcom
 		action:         actionNakDelayed,
 		delay:          supersededQueuedNakDelay,
 		level:          logWarn,
-		logFmt:         "runner: run %s was queued again at %s, after this %s message was published (%s), and nobody has claimed that attempt yet — re-offering this delivery in %s rather than dropping it: a resume refused before its publication puts this attempt back",
-		logArgs:        []any{msg.RunID, run.QueuedAt.UTC().Format(time.RFC3339Nano), kind, msg.PublishedAtRFC, supersededQueuedNakDelay},
+		logFmt:         "runner: run %s carries a different queue marker (%s) than this %s delivery (%s), and nobody has claimed that attempt yet — re-offering this delivery in %s rather than dropping it: a resume refused before its publication puts this attempt back",
+		logArgs:        []any{msg.RunID, fmtQueuedMarker(run), kind, deliveryAttemptLabel(msg), supersededQueuedNakDelay},
 		onLastDelivery: &drop,
 	}
 }
@@ -515,11 +638,17 @@ func (r *Runner) lastDeliveryDisposition(out preconditionOutcome, delivered int)
 // still queued past it, re-offered as supersededOutcome says; no longer
 // superseded — that newer flip was reverted — re-offered too, to run as the
 // current attempt; claimed or settled past it, dropped. A run that cannot be
-// read is re-offered: the next attempt reads it again.
-func (r *Runner) supersededAfterEngine(msg *queue.RunMessage, engineErr error) preconditionOutcome {
-	loadCtx, cancel := context.WithTimeout(store.WithIdentity(context.Background(), msg.TenantID, msg.OwnerID), 5*time.Second)
+// read is re-offered: the next attempt reads it again. The read is made under
+// the binding the delivery's pickup observed (ctx's values, never its
+// cancellation): a run born again under its ID since is dropped, a refusal
+// nothing confirms re-offered (rebirthOutcome).
+func (r *Runner) supersededAfterEngine(ctx context.Context, msg *queue.RunMessage, engineErr error) preconditionOutcome {
+	loadCtx, cancel := context.WithTimeout(store.WithIdentity(carryPickedRun(context.Background(), ctx), msg.TenantID, msg.OwnerID), 5*time.Second)
 	defer cancel()
-	run, err := r.cfg.Store.LoadRun(loadCtx, msg.RunID)
+	run, err := readRun(loadCtx, r.cfg.Store, msg.RunID)
+	if identityRefused(err) {
+		return r.rebirthOutcome(ctx, msg, err)
+	}
 	drop := preconditionOutcome{
 		finalStatus: "superseded",
 		op:          "ack-superseded",
@@ -543,6 +672,8 @@ func (r *Runner) supersededAfterEngine(msg *queue.RunMessage, engineErr error) p
 	switch {
 	case err != nil || run == nil:
 		return reoffer("the run cannot be read to tell whether that attempt is settled (%v)", err)
+	case !queue.Superseded(msg, run) && msg.Resume != nil && msg.Resume.CodemodeQuota != nil && !run.Status.IsQueued():
+		return drop
 	case !queue.Superseded(msg, run):
 		return reoffer("the newer attempt's flip was reverted since: this attempt is the run's current one")
 	case run.Status.IsQueued():
@@ -554,49 +685,92 @@ func (r *Runner) supersededAfterEngine(msg *queue.RunMessage, engineErr error) p
 // supersededUnderLock re-reads the run once its lock is held and applies
 // the identity rule (supersededAttempt) to what the doc says now: a newer
 // attempt queued between the admission read and the lock is its own
-// delivery's. A doc it cannot read is left to the steps that follow, which
-// read it again and fail by name.
-func (r *Runner) supersededUnderLock(msg *queue.RunMessage, logger *iterlog.Logger) (preconditionOutcome, bool) {
-	loadCtx, cancel := context.WithTimeout(store.WithIdentity(context.Background(), msg.TenantID, msg.OwnerID), 5*time.Second)
+// delivery's. The read is made under the binding the delivery's pickup
+// observed (ctx's values, never its cancellation): a run born again under
+// its ID since is dropped, a refusal nothing confirms re-offered
+// (rebirthOutcome). Any other doc it cannot read is left to the steps that
+// follow, which read it again and fail by name.
+func (r *Runner) supersededUnderLock(ctx context.Context, msg *queue.RunMessage, logger *iterlog.Logger) (preconditionOutcome, bool) {
+	loadCtx, cancel := context.WithTimeout(store.WithIdentity(carryPickedRun(context.Background(), ctx), msg.TenantID, msg.OwnerID), 5*time.Second)
 	defer cancel()
-	run, err := r.cfg.Store.LoadRun(loadCtx, msg.RunID)
+	run, err := readRun(loadCtx, r.cfg.Store, msg.RunID)
+	if identityRefused(err) {
+		return r.rebirthOutcome(ctx, msg, err), true
+	}
 	if err != nil || run == nil {
 		logger.Warn("runner: run %s: re-reading the run under its lock to tell a newer attempt failed (%v) — the steps that follow read it again", msg.RunID, err)
 		return preconditionOutcome{}, false
 	}
+	if len(run.PendingModelEffects) != 0 && run.Status != store.RunStatusRunning && !queue.Superseded(msg, run) {
+		return pendingModelEffectDrop(msg.RunID), true
+	}
 	return supersededAttempt(msg, run)
 }
 
-// spendScratchConsent drops the consent to the scratch's loss a resume
-// message carries unless the run is still queued for that message: the
-// consent is spent by the claim of the publication it came with. A
-// redelivery after that claim, an adoption, a stale attempt meets losses the
-// operator was never shown. Called under the run's lock.
-func (r *Runner) spendScratchConsent(ctx context.Context, msg *queue.RunMessage, logger *iterlog.Logger) {
-	if msg.Resume == nil || !msg.Resume.AcceptScratchLoss || r.queuedForThisResume(ctx, msg) {
-		return
+// spendResumeIntent drops one-shot intent unless the run is still queued for
+// this message. After its claim, a redelivery or adoption replays the bank's
+// quotas from the run doc and may not accept a new loss, nor the replay of a
+// node the claimed execution left undecided, nor overwrite a quota.
+// Called under the run's lock.
+func (r *Runner) spendResumeIntent(ctx context.Context, msg *queue.RunMessage, logger *iterlog.Logger) error {
+	if msg.Resume == nil || (!msg.Resume.AcceptScratchLoss && !msg.Resume.Force && msg.Resume.CodemodeQuota == nil) {
+		return nil
 	}
-	logger.Warn("runner: run %s: the consent to its scratch's loss came with a resume already claimed once — not carried over", msg.RunID)
-	msg.Resume.AcceptScratchLoss = false
-}
-
-// queuedForThisResume reports, under the run's lock, that the run is still
-// queued for msg — the publisher's flip for this publication, not yet
-// claimed: its QueuedAt is not newer than msg's publication. Anything it
-// cannot prove — an unreadable doc, an unparsable publication time — is
-// not.
-func (r *Runner) queuedForThisResume(ctx context.Context, msg *queue.RunMessage) bool {
 	loadCtx, cancel := context.WithTimeout(store.WithIdentity(context.WithoutCancel(ctx), msg.TenantID, msg.OwnerID), 5*time.Second)
 	defer cancel()
-	run, err := r.cfg.Store.LoadRun(loadCtx, msg.RunID)
-	if err != nil || run == nil || run.Status != store.RunStatusQueued {
-		return false
+	run, err := readRun(loadCtx, r.cfg.Store, msg.RunID)
+	if identityRefused(err) {
+		return fmt.Errorf("runner: run %s: read the resume attempt: %w", msg.RunID, r.confirmRebirth(ctx, msg, err))
 	}
-	publishedAt, err := time.Parse(time.RFC3339Nano, msg.PublishedAtRFC)
-	if err != nil {
-		return false
+	if err != nil && !errors.Is(err, store.ErrRunNotFound) {
+		// Unread, the run does not tell a first delivery from a claimed one:
+		// the message is re-offered with its intent whole.
+		return fmt.Errorf("runner: run %s: read the resume attempt: %w", msg.RunID, err)
 	}
-	return run.QueuedAt == nil || !run.QueuedAt.After(publishedAt)
+	queued := false
+	if patch := msg.Resume.CodemodeQuota; patch != nil {
+		if err != nil || run == nil {
+			return fmt.Errorf("runner: run %s: read quota resume attempt: %w", msg.RunID, store.ErrRunNotFound)
+		}
+		if queue.Superseded(msg, run) {
+			return fmt.Errorf("%w: run %s: codemode quota queue marker changed", runtime.ErrResumeSuperseded, msg.RunID)
+		}
+		queued = run.Status.IsQueued()
+		if !queued && !store.MatchesExactQueuedAt(run.CodemodeQuotaClaimedAt, patch.QueuedAt) {
+			return fmt.Errorf("%w: run %s: codemode quota resume is no longer queued and never claimed its quota", runtime.ErrResumeSuperseded, msg.RunID)
+		}
+		msg.Resume.CodemodeQuotaSpent = !queued
+	} else if err == nil && run != nil && run.Status.IsQueued() {
+		publishedAt, parseErr := time.Parse(time.RFC3339Nano, msg.PublishedAtRFC)
+		queued = parseErr == nil && (run.QueuedAt == nil || !run.QueuedAt.After(publishedAt))
+	}
+	if !queued && msg.Resume.AcceptScratchLoss {
+		logger.Warn("runner: run %s: the consent to its scratch's loss came with a resume already claimed once — not carried over", msg.RunID)
+		msg.Resume.AcceptScratchLoss = false
+	}
+	msg.Resume.ReplayConsentSpent = !queued
+	return nil
+}
+
+func codemodeQuotaQueuedAt(msg *queue.RunMessage) time.Time {
+	if msg.Resume != nil && msg.Resume.CodemodeQuota != nil {
+		return msg.Resume.CodemodeQuota.QueuedAt
+	}
+	return time.Time{}
+}
+
+func deliveryAttemptLabel(msg *queue.RunMessage) string {
+	if !codemodeQuotaQueuedAt(msg).IsZero() {
+		return "queued_at=" + codemodeQuotaQueuedAt(msg).Format(time.RFC3339Nano)
+	}
+	return "published_at=" + msg.PublishedAtRFC
+}
+
+func fmtQueuedMarker(run *store.Run) string {
+	if run.QueuedAt == nil {
+		return "(missing)"
+	}
+	return run.QueuedAt.UTC().Format(time.RFC3339Nano)
 }
 
 // runningAdoptionFloor is how old a `running` doc's last write must be
@@ -656,8 +830,16 @@ func (r *Runner) maxDeliver() int {
 // watchdog re-park it into a duplicate run and the outcome router route
 // it, all inside the seconds before the resume claims it. The delivery
 // is converted into a resume so the checkpoint is honoured.
-func (r *Runner) adoptRunningUnderLock(msg *queue.RunMessage, preRun *store.Run, delivery jsDelivery, now time.Time) preconditionOutcome {
+//
+// Its reads and its promote are made under the binding the delivery's
+// pickup observed (ctx's values, never its cancellation): a run born again
+// under its ID since is dropped, a refusal nothing confirms re-offered
+// (rebirthOutcome), and the promote never lands on it.
+func (r *Runner) adoptRunningUnderLock(ctx context.Context, msg *queue.RunMessage, preRun *store.Run, delivery jsDelivery, now time.Time) preconditionOutcome {
 	if !r.lockProvesLiveness() {
+		if len(preRun.PendingModelEffects) != 0 {
+			return pendingModelEffectDrop(msg.RunID)
+		}
 		return preconditionOutcome{
 			proceed: true,
 			preRun:  preRun,
@@ -666,11 +848,24 @@ func (r *Runner) adoptRunningUnderLock(msg *queue.RunMessage, preRun *store.Run,
 			logArgs: []any{msg.RunID},
 		}
 	}
+	originalCtx, formatErr := store.BindRunValueFormat(store.WithIdentity(carryPickedRun(context.Background(), ctx), msg.TenantID, msg.OwnerID), preRun)
+	if formatErr != nil {
+		return preconditionOutcome{finalStatus: "value_format_refused", op: "term-value-format", action: actionTerm, level: logWarn, logFmt: "runner: run %s original format refused: %v", logArgs: []any{msg.RunID, formatErr}}
+	}
+	// The promote below is a write on the run this delivery picked up: made
+	// under its binding too, so a successor's doc is never promoted.
+	originalCtx, bindErr := runReadContext(originalCtx, msg.RunID)
+	if bindErr != nil {
+		return preconditionOutcome{finalStatus: "value_format_refused", op: "term-value-format", action: actionTerm, level: logWarn, logFmt: "runner: run %s: the binding its pickup observed is refused: %v", logArgs: []any{msg.RunID, bindErr}}
+	}
 	loadCtx, loadCancel := context.WithTimeout(
-		store.WithIdentity(context.Background(), msg.TenantID, msg.OwnerID),
+		originalCtx,
 		5*time.Second)
-	run, err := r.cfg.Store.LoadRun(loadCtx, msg.RunID)
+	run, err := readRun(loadCtx, r.cfg.Store, msg.RunID)
 	loadCancel()
+	if identityRefused(err) {
+		return r.rebirthOutcome(ctx, msg, err)
+	}
 	if err != nil || run == nil {
 		// The lock is released on the way out; a redelivery re-reads.
 		return preconditionOutcome{
@@ -730,18 +925,21 @@ func (r *Runner) adoptRunningUnderLock(msg *queue.RunMessage, preRun *store.Run,
 		}
 	}
 	casCtx, casCancel := context.WithTimeout(
-		store.WithIdentity(context.Background(), msg.TenantID, msg.OwnerID),
+		originalCtx,
 		5*time.Second)
 	defer casCancel()
-	changed, cerr := r.cfg.Store.UpdateRunOutcome(casCtx, msg.RunID,
+	changed, cerr := runview.RecordOrphan(casCtx, r.cfg.Store, run,
 		store.RunStatusFailedResumable,
 		fmt.Sprintf("promoted from running under the delivery's lock: no lease holder, last doc write %s ago (admission-time orphan)", age.Round(time.Second)),
-		store.RunOutcomeMeta{Code: store.FailureProcessOrphaned, Continuation: store.ContinuationRedeliveryPending},
-		[]store.RunStatus{store.RunStatusRunning})
+		store.RunOutcomeMeta{Code: store.FailureProcessOrphaned, Continuation: store.ContinuationRedeliveryPending, ContinuationUntil: r.transitUntil(now), ExactQueuedAt: codemodeQuotaQueuedAt(msg)})
 	if cerr != nil {
+		if len(run.PendingModelEffects) != 0 {
+			return preconditionOutcome{finalStatus: "store_write_transient", op: "nak-orphan-cas", action: actionNak, level: logWarn,
+				logFmt: "runner: run %s: cannot park an unresolved model effect — re-offering without execution", logArgs: []any{msg.RunID}}
+		}
 		// The CAS itself failed (store outage). Fall through unchanged:
-		// the engine refuses a running doc, the delivery naks, the next
-		// one re-decides — loud, and no worse than before.
+		// preflight can still settle an engine-floor refusal. If the
+		// launch reaches a saved cursor, stoppedAttemptOutcome reoffers it.
 		return preconditionOutcome{
 			proceed: true,
 			preRun:  run,
@@ -754,10 +952,13 @@ func (r *Runner) adoptRunningUnderLock(msg *queue.RunMessage, preRun *store.Run,
 		// Moved between the re-read and the CAS: read once more and take
 		// what the doc says now.
 		reCtx, reCancel := context.WithTimeout(
-			store.WithIdentity(context.Background(), msg.TenantID, msg.OwnerID),
+			originalCtx,
 			5*time.Second)
-		moved, merr := r.cfg.Store.LoadRun(reCtx, msg.RunID)
+		moved, merr := readRun(reCtx, r.cfg.Store, msg.RunID)
 		reCancel()
+		if identityRefused(merr) {
+			return r.rebirthOutcome(ctx, msg, merr)
+		}
 		if merr != nil || moved == nil {
 			return preconditionOutcome{
 				finalStatus: "store_load_transient",
@@ -768,11 +969,20 @@ func (r *Runner) adoptRunningUnderLock(msg *queue.RunMessage, preRun *store.Run,
 				logArgs:     []any{msg.RunID, merr},
 			}
 		}
+		if moved.Status == store.RunStatusRunning && !queue.Superseded(msg, moved) {
+			// A same-status write can open or settle an effect. The next
+			// delivery must prove the new observation is stale again.
+			return preconditionOutcome{finalStatus: "running_changed", op: "nak-orphan-changed", action: actionNakDelayed, delay: runningAdoptionFloor, level: logInfo,
+				logFmt: "runner: run %s changed during orphan adoption — deferring to a fresh lease check", logArgs: []any{msg.RunID}}
+		}
 		return dispositionForStatus(msg, moved)
 	}
-	if msg.Resume == nil {
-		msg.Resume = &queue.ResumeSpec{}
+	if len(run.PendingModelEffects) != 0 {
+		return pendingModelEffectDrop(msg.RunID)
 	}
+	// The runner that executed the run was lost: a recovery, whatever the
+	// message's trigger was — that trigger's attempt is the one it lost.
+	msg.Resume = redeliveredResume(msg.Resume, store.AttemptRecovered)
 	return preconditionOutcome{
 		proceed: true,
 		preRun:  run,
@@ -964,47 +1174,90 @@ func classifyExecResult(execErr error, runID string) execOutcome {
 			logArgs:     []any{runID, attachmentsFetchNakDelay, execErr},
 		}
 	}
-	// The IR does not load on this runner (a server ahead of the fleet):
+	// The stored out-of-band IR is not the program this message published
+	// (its bytes miss the message's digest): every redelivery fetches the
+	// same object, so Ack like any unloadable IR — with the cause and the
+	// way out that fit it, not the fleet-skew advice below.
+	if errors.Is(execErr, ErrIRDigestMismatch) {
+		return execOutcome{
+			finalStatus: "ir_unloadable",
+			op:          "ack-ir-unloadable",
+			action:      actionAck,
+			level:       logError,
+			logFmt:      "runner: run %s: the stored out-of-band IR is not the program its message published — failed_resumable, NOT redelivered: resume to republish the run's current program (%v)",
+			logArgs:     []any{runID, execErr},
+		}
+	}
+	// A message naming a stored bot without a frozen snapshot: every
+	// redelivery reaches the same refusal, so Ack, with its own way out.
+	if errors.Is(execErr, ErrLegacyBotBundle) {
+		return execOutcome{
+			finalStatus: "bot_bundle_unfrozen",
+			op:          "ack-bot-bundle-unfrozen",
+			action:      actionAck,
+			level:       logError,
+			logFmt:      "runner: run %s: its message names a stored bot without a frozen snapshot — failed_resumable, NOT redelivered: resume to re-resolve and freeze the bot (%v)",
+			logArgs:     []any{runID, execErr},
+		}
+	}
+	// The IR or its frozen manifest does not load on this runner:
 	// deterministic here, so Ack — a redelivery reaches the same runner
 	// image and the same verdict, eight times, then the DLQ park overwrites
 	// the diagnosis with DLQ_PARKED. The run is failed_resumable with
-	// IR_UNLOADABLE (failUnloadableIR); the resume after the fleet is
-	// aligned re-compiles on the server.
+	// IR_UNLOADABLE (failUnloadableIR or refuseBeforeEngine). A resume
+	// after the fleet is aligned re-compiles on the server.
 	if errors.Is(execErr, ErrIRUnloadable) {
 		return execOutcome{
 			finalStatus: "ir_unloadable",
 			op:          "ack-ir-unloadable",
 			action:      actionAck,
 			level:       logError,
-			logFmt:      "runner: run %s: the IR the server compiled does not load on this runner (%s) — failed_resumable, NOT redelivered: align the runner with the server, then resume (%v)",
+			logFmt:      "runner: run %s: the program does not load on this runner (%s) — failed_resumable, NOT redelivered: align the runner with the server, then resume (%v)",
 			logArgs:     []any{runID, appinfo.Version, execErr},
 		}
 	}
-	// The bundle names an engine floor this build is below: a comparison
-	// between two constants, so every redelivery reaches the same verdict.
-	// Ack — the run is already terminal (failBotRequiresNewerEngine) and the
-	// cure is a deploy or a bot edit followed by a fresh launch.
+	// The bundle names an engine floor this build is below, or cannot be
+	// ordered against: a comparison between two constants, so every
+	// redelivery reaches the same verdict. Ack — the refusal is already
+	// settled (floorRefusalStatus): a launch with nothing behind it terminal,
+	// a resume still queued released back where it waits, any other run that
+	// executed failed_resumable, its checkpoint kept; the cure is a deploy or
+	// a bot edit, then a fresh launch or the resume.
+	//
+	// Both shapes are raised before the engine runs, which is what the
+	// status asks of its readers: nothing executed, so nothing is banked
+	// (bankableStatus) and a launch's own verdict announces it
+	// (recordsRetrySkipped). A refusal met while the engine runs — a subbot
+	// child's own bundle, in subbotRunnerUnder — is a node failure: it
+	// reaches the deterministic arm below with its code, and is banked and
+	// announced like any death after nodes have run.
 	if errors.Is(execErr, ErrBotRequiresNewerEngine) {
-		return execOutcome{
+		outcome := execOutcome{
 			finalStatus: "bot_requires_newer_engine",
 			op:          "ack-bot-requires-newer-engine",
 			action:      actionAck,
 			level:       logError,
-			logFmt:      "runner: run %s: the bot declares an engine this runner (%s) is below — failed, NOT redelivered: bump the runner image or relax the bot's requires.iterion, then re-launch (%v)",
+			logFmt:      "runner: run %s: the bot declares an engine this runner (%s) is below — NOT redelivered: bump the runner image or relax the bot's requires.iterion, then relaunch or resume (%v)",
 			logArgs:     []any{runID, appinfo.Version, execErr},
 		}
+		// Same refusal, same ack, when the build cannot be ORDERED against
+		// the floor — but not the same cure: bumping the image changes
+		// nothing, and a refused resume is released back, not failed.
+		if errors.Is(execErr, ErrEngineBuildUnorderable) {
+			outcome.logFmt = "runner: run %s: the bot declares an engine floor this runner's build (%s) cannot be ordered against — NOT redelivered: %s, then relaunch or resume (%v)"
+			outcome.logArgs = []any{runID, appinfo.Version, unorderedBuildRemedy, execErr}
+		}
+		return outcome
 	}
-	// A resume the engine found superseded — its run queued again after
-	// this delivery was published: the newer attempt's own delivery runs it.
-	// Nothing of this one happened, and nothing is retried, released,
-	// banked or announced.
-	if errors.Is(execErr, runtime.ErrResumeSuperseded) {
+	// An attempt stopped at admission produces no execution outcome. A queued
+	// supersession's reoffer window is handled separately by processOne.
+	if stoppedAttempt(execErr) {
 		return execOutcome{
 			finalStatus: "superseded",
 			op:          "ack-superseded",
 			action:      actionAck,
 			level:       logWarn,
-			logFmt:      "runner: run %s: this resume was superseded by a newer one — dropping it (%v)",
+			logFmt:      "runner: run %s: this delivery no longer applies — dropping it (%v)",
 			logArgs:     []any{runID, execErr},
 		}
 	}
@@ -1108,7 +1361,7 @@ func (r *Runner) bankIfBankable(ctx context.Context, msg *queue.RunMessage, work
 		// own head cannot contest anything, so the work parks there
 		// instead of stranding in the snapshot.
 		r.cfg.Logger.Warn("runner: run %s: NOT banking the storage branch — the run ctx was cancelled (%v), not merely deadlined: this pod's lease may already have moved. Parking this attempt's work on its own ref instead.", msg.RunID, context.Cause(ctx))
-		r.bankAttemptRef(msg, workDir, base, integ, "lease-loss death ("+finalStatus+")")
+		r.bankAttemptRef(ctx, msg, workDir, base, integ, "lease-loss death ("+finalStatus+")")
 		return
 	}
 	if operatorRefused {
@@ -1123,7 +1376,7 @@ func (r *Runner) bankIfBankable(ctx context.Context, msg *queue.RunMessage, work
 		// work itself is as stranded as a death's (the successor
 		// re-clones at base), so it parks on a uniquely-named ref, run
 		// doc untouched.
-		r.bankAttemptRef(msg, workDir, base, integ, finalStatus)
+		r.bankAttemptRef(ctx, msg, workDir, base, integ, finalStatus)
 	}
 	// cancelled stays unbanked entirely: the operator refused the work.
 }
@@ -1360,6 +1613,12 @@ type Config struct {
 	// probes. A superseded runner is never passed to Run by the entrypoint.
 	HighWaterEpoch uint64
 	Superseded     bool
+	// Presence is this runner's record in the fleet registry
+	// (natsq.Presence), which the engine floor reads to learn which builds
+	// can execute a new launch. The loop fetches only while the record is
+	// Fresh, and Shutdown marks it draining once fetching has stopped. Nil
+	// (local runs, tests) skips both.
+	Presence FleetPresence
 	// DrainMode governs SIGTERM handling. "complete" (default, the
 	// lame-duck posture): stop fetching new runs but let the in-flight run
 	// finish naturally before exiting — a rolling deploy interrupts
@@ -1373,7 +1632,12 @@ type Config struct {
 	// terminationGracePeriodSeconds is the hard external one and must be set
 	// >= DrainTimeout + margin for the cap to checkpoint cleanly. 0 → 8h.
 	DrainTimeout time.Duration
-	Logger       *iterlog.Logger
+	// RedeliveryHoldTTL is the length of the capacity transit this runner
+	// writes when it hands a run back to the queue
+	// (store.RedeliveryHoldTTLFromEnv, read at boot). 0 →
+	// store.DefaultRedeliveryHoldTTL.
+	RedeliveryHoldTTL time.Duration
+	Logger            *iterlog.Logger
 	// MemoryStore, when non-nil, backs the agents' workspace-memory
 	// tools with a shared store (the cloud Mongo store) instead of the
 	// pod's ephemeral filesystem. nil → local filesystem memory.
@@ -1415,6 +1679,13 @@ type Config struct {
 	// launch-grant-only signal fixed by #659 pt 2. nil disables the bump;
 	// today's launch-time-only behaviour is preserved byte-identical.
 	ApiKeys secrets.ApiKeyStore
+
+	// CredentialUses records each stored credential the runner itself opens
+	// from its store (a generic secret re-read mid-run, an OAuth record
+	// followed through a rotation). nil records through one ledger over
+	// GenericSecrets, ApiKeys and OAuthForfaits. The sealed run bundle is not a stored credential — its
+	// credentials were recorded where the publisher resolved them.
+	CredentialUses secrets.UseRecorder
 
 	// UsageCapSource answers the operator's ceiling on the LLM
 	// subscription's own usage windows (pkg/usagecap) — consulted per
@@ -1469,14 +1740,6 @@ type Config struct {
 	// point at nothing in cloud runs. Empty → no bundle resolution.
 	BotsPaths []string
 
-	// BotSources resolves STORED bot bundles (team-authored bots and
-	// platform overrides — pkg/botsource rows) when a RunMessage carries a
-	// BotBundle ref: the runner fetches the row, verifies the version, and
-	// materializes it as the run's bundle instead of the baked BotsPaths
-	// one. nil → a ref-carrying message fails explicitly (the runner must
-	// never silently substitute the stale baked bundle).
-	BotSources botsource.Store
-
 	// SandboxDefault / SandboxHostState carry the operator's
 	// ITERION_SANDBOX_DEFAULT / ITERION_SANDBOX_HOST_STATE (cfg.Sandbox.*) into
 	// the engine. Without this the cloud runner read them (config/env.go) then
@@ -1505,15 +1768,26 @@ type Config struct {
 	// have installed.
 	SandboxDrivers map[string]sandbox.DriverConstructor
 
-	// BoardFor, when non-nil, resolves the tenant-scoped board store a
-	// sandboxed node's board MCP calls dispatch to (C082 on the cloud path,
+	// ACPHost enables only the pinned pairs paid by the run's vendor
+	// API keys. Disabled unless the operator supplies isolated placement.
+	ACPHost *acp.Host
+	// ACPProvidersFor supplies the qualified, lazy ACP launchers of one
+	// run. Called at first ACP dispatch on each executor, including
+	// resume, with the verified tenant and run IDs only. Return no providers
+	// for an unserved tenant. Nil leaves every ACP route unbound. The
+	// launchers stay in-process and do not change sandbox placement.
+	ACPProvidersFor func(tenantID, runID string) ([]acp.TurnProvider, error)
+
+	// BoardFor, when non-nil, resolves the tenant-scoped board store: the one
+	// claw's in-process board tools and native board actions work on, and the
+	// one a sandboxed node's board MCP calls dispatch to (C082 on the cloud path,
 	// #2632): the runner mints a per-node token against an in-process
 	// registry, and the engine's per-run gateway listener serves the
 	// grant-scoped routes (/api/v1/mcp/board + /api/v1/mcp/runs) to the
 	// sibling sandbox pod, which reaches them at the runner pod IP — the
 	// same path the egress proxy advertises. The tenant a token may touch
 	// is pinned at mint time from the run MESSAGE, never from the request.
-	// nil → sandboxed board-emit stays disabled, the pre-#2632 behaviour.
+	// nil → the runs of this runner have no board.
 	BoardFor func(tenantID string) native.BoardStore
 }
 
@@ -1521,6 +1795,11 @@ type Config struct {
 type Runner struct {
 	cfg      Config
 	consumer *natsq.Consumer
+
+	// usesDefault is the recorder of a runner whose Config names none,
+	// built once by credentialUses.
+	usesDefault     secrets.UseRecorder
+	fingerprintUses secrets.UseThrottle
 
 	// completionNotifier POSTs a run-completion webhook when a run
 	// carrying a callback URL reaches a terminal state. Built in New;
@@ -1544,6 +1823,18 @@ type Runner struct {
 	// set at the top of Shutdown.
 	draining atomic.Bool
 	lastTick atomic.Int64
+	// Warm pauses (ADR-183, warm_hold.go): the run's warm subject, and the
+	// signal that parks every hold once the runner drains.
+	warmTransport   warmTransport
+	warmMu          sync.Mutex
+	warmDrain       chan struct{}
+	warmDrainClosed bool
+	// presencePaused is set while the loop holds its fetches because the
+	// fleet registry has not stored this runner's record recently
+	// (presenceAllowsFetch). The probes report it, and the stall detector
+	// abstains while it holds: a loop that does not pull is no witness of
+	// whether the consumer delivers.
+	presencePaused atomic.Bool
 
 	// logWriters maps an in-flight run to its RunLogStore batching
 	// writer so the store's LogPositionFn hook (logWriterTotal) can
@@ -1576,6 +1867,19 @@ type Runner struct {
 	// per-clone warn that trains operators to ignore warns. See prepareRepoWorkspace.
 	ssrfPinUnavailableOnce sync.Once
 
+	// runWorkspaceSeam, when set, sees the workspace of a run without a
+	// repository once it is ready, then before it is removed (test seam).
+	runWorkspaceSeam func(dir string, ready bool)
+	// subbotMemoryKeyMoves holds the moved subbot-child memory keys this
+	// runner has warned about, each the SHA-384 digest of a (tenant, key
+	// before v5.23.0, key now) triple, so that each is said once per process
+	// (subbotRunnerUnder) and an entry holds none of the keys' bytes; held
+	// counts them and bounds the set.
+	subbotMemoryKeyMoves struct {
+		said sync.Map
+		held atomic.Int32
+	}
+
 	// sandboxRuns maps an in-flight run to its live sandbox Run handle
 	// (registered by the engine's sandbox-run observer) so the mid-run
 	// credential refreshers can write rotated tokens THROUGH into the
@@ -1591,15 +1895,19 @@ type Runner struct {
 	// maxDeliverOverride pins the redelivery budget in unit tests without
 	// a queue. 0 in production; the runner reads r.cfg.NATS then.
 	maxDeliverOverride int
-	// Test seam for the final delivery archive; production uses NATS.PublishDLQ.
-	lockFailureDLQ func(context.Context, jsDelivery, string) error
-	// publishTimeout bounds ONLY the DLQ publish in archiveLockFailure, so a
+	// Test seam for the final delivery archives (publishDeliveryArchive);
+	// production uses NATS.PublishDLQ.
+	dlqArchive func(context.Context, jsDelivery, string) error
+	// publishTimeout bounds ONLY the DLQ publish of publishDeliveryArchive, so a
 	// test can exhaust a publish deadline in microseconds instead of waiting
 	// out a broker outage. 0 in production (archiveWriteTimeout). It must
 	// never reach the audit context: shortening both would expire the audit
 	// write too, and the regression would then fail WITH the fix applied —
 	// proving the opposite of what it exists to prove.
 	publishTimeout time.Duration
+	// irCopyHoldEvery overrides store.IRCopyHoldReferenceEvery, how often a held
+	// delivery re-references its IR copy (test seam). Zero → the default.
+	irCopyHoldEvery time.Duration
 }
 
 type inFlight struct {
@@ -1649,6 +1957,13 @@ func (r *Runner) DrainMode() string { return r.cfg.DrainMode }
 // New builds a runner from the supplied dependencies and creates the
 // JetStream consumer. The actual loop starts via Run.
 func New(ctx context.Context, cfg Config) (*Runner, error) {
+	if cfg.ACPHost != nil {
+		if cfg.ACPProvidersFor != nil || cfg.ACPHost.Provision == nil || cfg.ACPHost.RelayMaxCalls <= 0 {
+			return nil, errors.New("runner: ACP requires one host with isolated placement and a positive call allowance")
+		}
+		host := *cfg.ACPHost
+		cfg.ACPHost = &host
+	}
 	if cfg.NATS == nil {
 		return nil, fmt.Errorf("runner: NATS connection is required")
 	}
@@ -1695,7 +2010,7 @@ func New(ctx context.Context, cfg Config) (*Runner, error) {
 	// Run-completion webhook notifier (the env-configured construction
 	// every settling lane shares — see notify.NewFromEnv).
 	notifier := notify.NewFromEnv(cfg.Logger, 0)
-	r := &Runner{cfg: cfg, consumer: cons, completionNotifier: notifier}
+	r := &Runner{cfg: cfg, consumer: cons, completionNotifier: notifier, warmTransport: cfg.NATS}
 	r.boardMCP, r.boardTokens = boardMCPWiring(cfg)
 	return r, nil
 }
@@ -1788,6 +2103,15 @@ func (r *Runner) Run(ctx context.Context) error {
 		default:
 		}
 
+		if !r.presenceAllowsFetch() {
+			select {
+			case <-time.After(presencePauseDelay):
+			case <-loopCtx.Done():
+				return loopCtx.Err()
+			}
+			continue
+		}
+
 		delivery, err := r.consumer.Fetch(loopCtx, r.cfg.FetchWait)
 		if err != nil {
 			if errors.Is(err, natsq.ErrNoMessage) {
@@ -1847,6 +2171,9 @@ func (r *Runner) Shutdown(ctx context.Context) error {
 	// Flip readiness first: a pod that may sit in a lame-duck drain for
 	// hours must not look like a fresh one to an operator or a rollout.
 	r.draining.Store(true)
+	// A draining runner keeps no run warm: its holds park now, so the
+	// drain below waits on parks, not on windows.
+	r.closeWarmDrain()
 	r.mu.Lock()
 	cur := r.current
 	cancel := r.cancel
@@ -1858,6 +2185,10 @@ func (r *Runner) Shutdown(ctx context.Context) error {
 	if cancel != nil {
 		cancel()
 	}
+	// Only now is the runner draining in the registry's sense: it takes no
+	// new run, so the engine floor may stop counting its build. Recorded
+	// off this path — the drain below never waits on the registry.
+	r.markDraining()
 	if cur == nil {
 		return nil
 	}
@@ -1927,6 +2258,15 @@ func (r *Runner) cancelAndAwaitCheckpoint(cur *inFlight, waitCtx context.Context
 func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 	msg, ok := r.decodeOrTerm(delivery)
 	if !ok {
+		return
+	}
+	// A message that names its run's birth binds the delivery to it before
+	// anything reads the run (deliveryRunContext): the pickup compares its
+	// observation with that birth, a redelivery's included.
+	parent, bindErr := deliveryRunContext(parent, msg)
+	if bindErr != nil {
+		r.cfg.Logger.Error("runner: %v — terming the delivery", bindErr)
+		logDeliveryErr(r.cfg.Logger, "term-run-data-header", msg.RunID, delivery.Term())
 		return
 	}
 
@@ -2011,15 +2351,18 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 	// Cooperative cancel check: if the server flipped the run to
 	// cancelled before we picked it up (T-32 cancel-queued path),
 	// ack the JetStream delivery without doing any work.
-	pre := r.lastDeliveryDisposition(r.resolveDeliveryPreconditions(msg), delivery.NumDelivered())
+	pre := r.lastDeliveryDisposition(r.resolveDeliveryPreconditions(runCtx, msg), delivery.NumDelivered())
 	preFmt, preArgs := withDeliveryAttempt(pre.logFmt, pre.logArgs, delivery.NumDelivered(), delivery.StreamSeq())
 	logAt(logger, pre.level, preFmt, preArgs...)
 	if !pre.proceed {
 		finalStatus = pre.finalStatus
 		if pre.skippedRetry != "" {
-			r.recordRetrySkipped(msg, pre.skippedRetry, pre.skippedCause, nil, "")
+			// The delivery is dropped unexecuted; its record lands on the
+			// run the pickup observed, under that binding
+			// (detachedRunContext).
+			r.recordRetrySkipped(withPickedRun(runCtx, pre.picked), msg, pre.skippedRetry, pre.skippedCause, nil, "")
 		}
-		dispatchPrecondition(logger, delivery, pre, msg.RunID)
+		r.dispatchPickup(msg, delivery, pre, logger)
 		return
 	}
 
@@ -2037,6 +2380,25 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 		finalStatus = "pool_mismatch"
 		return
 	}
+
+	// A publisher predating the stamp can omit it on resume. This schema
+	// check needs the document, so its park carries the pickup's binding.
+	if err := msg.ValidateContentBoundary(pre.preRun.ContentBoundary); err != nil {
+		finalStatus = "content_boundary_mismatch"
+		r.handleAdmissionMismatch(withPickedRun(runCtx, pre.picked), delivery, admissionMismatchSchema, err, r.cfg.SchemaMismatchDelay)
+		return
+	}
+
+	// The binding the pickup observed rides the delivery: every later read
+	// of the run is made under it (readRun), and every write of a protocol-1
+	// run (bindPickedDelivery).
+	boundCtx, formatErr := bindPickedDelivery(runCtx, pre)
+	if formatErr != nil {
+		finalStatus = "value_format_refused"
+		logDeliveryErr(logger, "term-value-format", msg.RunID, delivery.Term())
+		return
+	}
+	runCtx = boundCtx
 
 	lock, lockOK, lockStatus := r.acquireRunLock(runCtx, msg, delivery, logger)
 	if !lockOK {
@@ -2060,7 +2422,7 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 		}
 	}()
 
-	if stale, ok := r.supersededUnderLock(msg, logger); ok {
+	if stale, ok := r.supersededUnderLock(runCtx, msg, logger); ok {
 		stale = r.lastDeliveryDisposition(stale, delivery.NumDelivered())
 		logAt(logger, stale.level, stale.logFmt, stale.logArgs...)
 		finalStatus = stale.finalStatus
@@ -2073,7 +2435,7 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 	// unwinding — decided under the lock, never before it. A deferred
 	// answer releases the lock on the way out.
 	if pre.preRun.Status == store.RunStatusRunning {
-		adopt := r.lastDeliveryDisposition(r.adoptRunningUnderLock(msg, pre.preRun, delivery, time.Now().UTC()), delivery.NumDelivered())
+		adopt := r.lastDeliveryDisposition(r.adoptRunningUnderLock(runCtx, msg, pre.preRun, delivery, time.Now().UTC()), delivery.NumDelivered())
 		logAt(logger, adopt.level, adopt.logFmt, adopt.logArgs...)
 		if !adopt.proceed {
 			finalStatus = adopt.finalStatus
@@ -2082,7 +2444,25 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 		}
 	}
 
-	r.spendScratchConsent(runCtx, msg, logger)
+	// The capacity guard (loop_capacity.go): a delivery whose message carries
+	// its admission's places proves them under the lock, before anything
+	// executes, on the status the transit write finds. Every exit below
+	// dispatches through rec, so the transit's end knows whether the queue
+	// hands the delivery back.
+	rec := &nakRecorder{jsDelivery: delivery}
+	capacity, capacityOut, capacityProceeds := r.capacityAtPickup(runCtx, msg, pre.preRun, delivery.NumDelivered(), logger)
+	if capacity != nil {
+		defer func() {
+			capacity.endUnlessRedelivered(runCtx, rec.nakked && r.maxDeliver() > 0 && delivery.NumDelivered() < r.maxDeliver())
+		}()
+		runCtx = withCapacityGuard(runCtx, capacity)
+	}
+	if !capacityProceeds {
+		logAt(logger, capacityOut.level, capacityOut.logFmt, capacityOut.logArgs...)
+		finalStatus = capacityOut.finalStatus
+		dispatchPrecondition(logger, rec, capacityOut, msg.RunID)
+		return
+	}
 
 	// The lease is held by the heartbeat through the engine's teardown and
 	// the runner's post-engine steps, within LeaseUnwindCeiling once the run
@@ -2091,15 +2471,58 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 	// landing after the Ack/Nak would log a spurious already-acked error.
 	var usage *metricsEmitter
 	err := r.executeHoldingLease(runCtx, runCancel, msg, pre.preRun, lock, delivery, &usage)
+	// The engine has returned: a run born again under its ID since the pickup
+	// is the successor's, and nothing below — a park, a release, the
+	// continuation promote, an announced outcome, a re-offer — acts on it.
+	// The delivery's own pool lease is reported final and its capacity
+	// transit forgotten, as the capacity park leaves a successor
+	// (leaveToSuccessorOrReoffer).
+	if !stoppedAttempt(err) {
+		if born := r.bornAgainAfterEngine(runCtx, msg, logger); born != nil {
+			if capacity != nil {
+				capacity.disown()
+			}
+			r.reportDeliveryPoolSpend(runCtx, msg, usage, err, false)
+			out := incarnationChangedOutcome(msg, born)
+			logAt(logger, out.level, out.logFmt, out.logArgs...)
+			finalStatus = out.finalStatus
+			dispatchPrecondition(logger, rec, out, msg.RunID)
+			return
+		}
+	}
+	if capacity != nil {
+		if status, handled := capacity.afterEngine(runCtx, err, rec, usage); handled {
+			finalStatus = status
+			return
+		}
+	}
 
-	// A resume the engine found superseded: nothing of this delivery
-	// happened, and nothing of it is reported, released, parked, promoted or
-	// announced — only its disposition, on the run as it reads now.
-	if errors.Is(err, runtime.ErrResumeSuperseded) {
-		out := r.lastDeliveryDisposition(r.supersededAfterEngine(msg, err), delivery.NumDelivered())
+	if err != nil && !codemodeQuotaQueuedAt(msg).IsZero() {
+		// A newer flip can land during pre-engine work. Even a preflight
+		// failure must then follow the superseded path rather than publish
+		// an outcome, release the pause, or park the newer attempt.
+		if _, stale := r.supersededUnderLock(runCtx, msg, logger); stale {
+			err = fmt.Errorf("%w: run %s: codemode quota queue marker changed during preflight", runtime.ErrResumeSuperseded, msg.RunID)
+		}
+	}
+	// An attempt stopped before execution does not report, release, park,
+	// promote or announce an outcome. A supersession or an unadopted
+	// checkpoint can require another delivery.
+	if stoppedAttempt(err) {
+		out := r.stoppedAttemptOutcome(runCtx, msg, err, delivery.NumDelivered())
 		logAt(logger, out.level, out.logFmt, out.logArgs...)
 		finalStatus = out.finalStatus
-		dispatchPrecondition(logger, delivery, out, msg.RunID)
+		dispatchPrecondition(logger, rec, out, msg.RunID)
+		return
+	}
+
+	var unapplied *unappliedQuotaUsageRefusal
+	if errors.As(err, &unapplied) {
+		var interim bool
+		finalStatus, interim = r.finishUnappliedQuotaUsageRefusal(runCtx, msg, unapplied, rec, logger)
+		if finalStatus == "quota_not_applied" || finalStatus == "quota_refusal_release_failed" {
+			r.reportDeliveryPoolSpend(runCtx, msg, usage, err, interim)
+		}
 		return
 	}
 
@@ -2118,8 +2541,8 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 	outcome := classifyExecResult(err, msg.RunID)
 	fireOutcome := func() {
 		if !errors.Is(err, runtime.ErrRunInterrupted) {
-			r.fireCompletionNotifier(msg)
-			r.fireOutcomeEvent(msg, err)
+			r.fireCompletionNotifier(runCtx, msg)
+			r.fireOutcomeEvent(runCtx, msg, err)
 		}
 	}
 
@@ -2138,16 +2561,27 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 	// delivery (usage-window retry, DLQ) is final for this bundle: an armed
 	// retry re-publishes and acquires afresh, and a DLQ'd run never comes
 	// back. Reporting `interim` there would strand the donor's slot and
-	// committed allowance until the 12h lease TTL.
-	if handled, retryStatus := r.parkUsageLimitRetry(runCtx, err, delivery, msg, usage, logger); handled {
-		r.recordPoolSpend(msg, usage, err, false)
-		fireOutcome()
+	// committed allowance until the 12h lease TTL. The park reports the
+	// lease itself (parkUsageLimitRetry).
+	if handled, retryStatus := r.parkUsageLimitRetry(runCtx, err, rec, msg, usage, logger); handled {
+		switch retryStatus {
+		case incarnationChangedStatus:
+			// The run is the successor's: nothing of this delivery is
+			// announced, and its transit is forgotten (leaveToSuccessorOrReoffer).
+			if capacity != nil {
+				capacity.disown()
+			}
+		case identityUnconfirmedStatus:
+			// Re-offered: no final disposition, nothing to announce.
+		default:
+			fireOutcome()
+		}
 		finalStatus = retryStatus
 		return
 	}
 
-	if handled, dlqStatus := r.parkOnDLQOnFinalDelivery(err, delivery, msg, logger); handled {
-		r.recordPoolSpend(msg, usage, err, false)
+	if handled, dlqStatus := r.parkOnDLQOnFinalDelivery(runCtx, err, delivery, msg, logger); handled {
+		r.reportDeliveryPoolSpend(runCtx, msg, usage, err, false)
 		fireOutcome()
 		finalStatus = dlqStatus
 		return
@@ -2159,14 +2593,14 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 	// nothing — and a lease left open there strands the donor's slot and
 	// committed allowance until the 12h TTL.
 	redeliverable := r.cfg.NATS != nil && delivery.NumDelivered() < r.cfg.NATS.MaxDeliver()
-	r.recordPoolSpend(msg, usage, err, isNakAction(outcome.action) && redeliverable)
+	r.reportDeliveryPoolSpend(runCtx, msg, usage, err, isNakAction(outcome.action) && redeliverable)
 
 	// A resume the engine refused before its claim goes back to the status
 	// it came from (releaseRefusedResume). A paused run is waiting again,
 	// as it was: no outcome happened to announce.
 	var released store.RunStatus
 	if !isNakAction(outcome.action) {
-		released = r.releaseRefusedResume(msg, err, logger)
+		released = r.releaseRefusedResume(runCtx, msg, err, logger)
 	}
 	if releasedOutcomeFires(err, outcome.action, released) {
 		fireOutcome()
@@ -2179,26 +2613,34 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 	// and without inventing an episode. A Nak into nothing (last
 	// permitted delivery of an ErrRunInterrupted, exempt from DLQ)
 	// stays unknown, which is honest: nobody owns that run's future.
+	//
+	// The promote also starts the run's capacity transit (ADR-167 C1): the
+	// run keeps the places its admission reserved until the instant written
+	// here, at this runner's clock, so the redelivery finds them held.
 	if isNakAction(outcome.action) && redeliverable && r.cfg.Store != nil {
 		bg, cancel := context.WithTimeout(context.WithoutCancel(runCtx), 10*time.Second)
 		sctx := store.WithIdentity(bg, msg.TenantID, msg.OwnerID)
-		if _, serr := r.cfg.Store.UpdateRunOutcome(sctx, msg.RunID, store.RunStatusFailedResumable, "",
-			store.RunOutcomeMeta{Continuation: store.ContinuationRedeliveryPending},
-			[]store.RunStatus{store.RunStatusFailedResumable}); serr != nil {
+		until := r.transitUntil(time.Now())
+		changed, serr := r.cfg.Store.UpdateRunOutcome(sctx, msg.RunID, store.RunStatusFailedResumable, "",
+			store.RunOutcomeMeta{Continuation: store.ContinuationRedeliveryPending, ContinuationUntil: until, ExactQueuedAt: codemodeQuotaQueuedAt(msg)},
+			[]store.RunStatus{store.RunStatusFailedResumable})
+		if serr != nil {
 			logger.Warn("runner: continuation promote for %s: %v", msg.RunID, serr)
+		} else if changed && capacity != nil {
+			capacity.own(until, nil)
 		}
 		cancel()
 		// A DELAYED redelivery leaves the run parked for minutes with
 		// nothing on its timeline between two attempts: say why, and for
 		// how long, where the operator reads.
 		if outcome.action == actionNakDelayed {
-			r.recordRedeliveryDeferred(msg, outcome, err, delivery.NumDelivered(), r.cfg.NATS.MaxDeliver())
+			r.recordRedeliveryDeferred(runCtx, msg, outcome, err, delivery.NumDelivered(), r.cfg.NATS.MaxDeliver())
 		}
 	}
-	r.recordDeliveryEnd(msg, err, outcome.finalStatus, released)
+	r.recordDeliveryEnd(runCtx, msg, err, outcome.finalStatus, released)
 	logAt(logger, outcome.level, outcome.logFmt, outcome.logArgs...)
 	finalStatus = outcome.finalStatus
-	dispatchExecOutcome(logger, delivery, outcome, msg.RunID)
+	dispatchExecOutcome(logger, rec, outcome, msg.RunID)
 }
 
 // recordRedeliveryDeferred puts a delayed redelivery on the run's
@@ -2206,7 +2648,7 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 // failed_resumable and when the next pod picks it up. Best-effort and
 // bounded like every teardown-path timeline write: a wedged store must
 // not pin the pod, and a missed event never changes the disposition.
-func (r *Runner) recordRedeliveryDeferred(msg *queue.RunMessage, outcome execOutcome, execErr error, delivered, maxDeliver int) {
+func (r *Runner) recordRedeliveryDeferred(ctx context.Context, msg *queue.RunMessage, outcome execOutcome, execErr error, delivered, maxDeliver int) {
 	if r.cfg.Store == nil {
 		return
 	}
@@ -2219,7 +2661,12 @@ func (r *Runner) recordRedeliveryDeferred(msg *queue.RunMessage, outcome execOut
 	if execErr != nil {
 		data["error"] = execErr.Error()
 	}
-	wctx, cancel := context.WithTimeout(context.Background(), parkStoreOpTimeout)
+	base, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		r.cfg.Logger.Warn("runner: run %s: could not emit run_redelivery_deferred: %v", msg.RunID, err)
+		return
+	}
+	wctx, cancel := context.WithTimeout(base, parkStoreOpTimeout)
 	defer cancel()
 	idCtx := store.WithIdentity(wctx, msg.TenantID, msg.OwnerID)
 	if _, err := r.cfg.Store.AppendEvent(idCtx, msg.RunID, store.Event{
@@ -2278,6 +2725,10 @@ func (r *Runner) recordRunnerBuild(ctx context.Context, msg *queue.RunMessage, l
 // (runtime.RemedyOf, runtime.CodeRemedy); "fix the cause, then --force" is
 // left to a failure that names none: --force never cures a scratch that did
 // not travel, and an operator sent there comes back to the same refusal.
+// A refusal on a build that cannot be ordered against the bot's floor
+// (ErrEngineBuildUnorderable) is told apart from one on a build below it: the
+// hint names the remedy the refusal's own text carries, never the newer image
+// that cures only the latter.
 // announceWithdrawnMCP says what the workspace-trust floor took from the run's
 // MCP catalog: a warning naming each server with its plugin, and one
 // workspace_trust_withdrawal event on the run's timeline, before any node runs.
@@ -2311,11 +2762,16 @@ func (r *Runner) announceWithdrawnMCP(ctx context.Context, msg *queue.RunMessage
 	}
 }
 
-func (r *Runner) recordRetrySkipped(msg *queue.RunMessage, code store.FailureCode, cause string, refusal error, released store.RunStatus) {
+func (r *Runner) recordRetrySkipped(ctx context.Context, msg *queue.RunMessage, code store.FailureCode, cause string, refusal error, released store.RunStatus) {
 	if r.cfg.Store == nil {
 		return
 	}
-	wctx, cancel := context.WithTimeout(context.Background(), parkStoreOpTimeout)
+	base, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		r.cfg.Logger.Warn("runner: run %s: could not emit run_retry_skipped: %v", msg.RunID, err)
+		return
+	}
+	wctx, cancel := context.WithTimeout(base, parkStoreOpTimeout)
 	defer cancel()
 	idCtx := store.WithIdentity(wctx, msg.TenantID, msg.OwnerID)
 	remedy := runtime.RemedyOf(refusal)
@@ -2329,9 +2785,14 @@ func (r *Runner) recordRetrySkipped(msg *queue.RunMessage, code store.FailureCod
 		todo = "fix the cause, or resume with --force"
 	}
 	hint := why + "; " + todo
+	var manifestErr *bundle.ManifestDecodeError
 	switch {
+	case released != "" && code == store.FailureIRUnloadable && errors.As(refusal, &manifestErr):
+		hint = why + ". This runner cannot read the stored bot's manifest. Align the runner with the server or correct the manifest, then resume."
 	case released != "" && code == store.FailureIRUnloadable:
 		hint = why + ": this runner cannot load the IR the server compiled; align the runner with the server, then resume"
+	case released != "" && code == store.FailureBotRequiresNewerEngine && errors.Is(refusal, ErrEngineBuildUnorderable):
+		hint = why + ": this runner's build carries no orderable version, so the bot's requires.iterion cannot be checked — bumping the runner image changes nothing; " + unorderedBuildRemedy + ", then resume"
 	case released != "" && code == store.FailureBotRequiresNewerEngine:
 		hint = why + ": the bot requires a newer engine than this runner; bump the runner image, then resume"
 	case remedy.Hint != "":
@@ -2360,11 +2821,11 @@ func (r *Runner) recordRetrySkipped(msg *queue.RunMessage, code store.FailureCod
 // recordDeliveryEnd puts an executed delivery's end on the run's timeline
 // when no further attempt follows (recordsRetrySkipped), with the error that
 // decided it: its code, its words and its remedy.
-func (r *Runner) recordDeliveryEnd(msg *queue.RunMessage, execErr error, finalStatus string, released store.RunStatus) {
+func (r *Runner) recordDeliveryEnd(ctx context.Context, msg *queue.RunMessage, execErr error, finalStatus string, released store.RunStatus) {
 	if !recordsRetrySkipped(finalStatus, released) {
 		return
 	}
-	r.recordRetrySkipped(msg, refusalCode(execErr), execErr.Error(), execErr, released)
+	r.recordRetrySkipped(ctx, msg, refusalCode(execErr), execErr.Error(), execErr, released)
 }
 
 // recordsRetrySkipped reports that a delivery's end is put on the run's
@@ -2386,7 +2847,7 @@ func recordsRetrySkipped(finalStatus string, released store.RunStatus) bool {
 // never the error: only this attempt, and only while nobody claimed it — a
 // run the engine claimed is no longer queued, and a newer resume carries a
 // newer QueuedAt.
-func (r *Runner) releaseRefusedResume(msg *queue.RunMessage, execErr error, logger *iterlog.Logger) store.RunStatus {
+func (r *Runner) releaseRefusedResume(ctx context.Context, msg *queue.RunMessage, execErr error, logger *iterlog.Logger) store.RunStatus {
 	if msg == nil || msg.Resume == nil || execErr == nil || r.cfg.Store == nil {
 		return ""
 	}
@@ -2403,17 +2864,22 @@ func (r *Runner) releaseRefusedResume(msg *queue.RunMessage, execErr error, logg
 	if !to.CanOperatorResume() {
 		to = store.RunStatusFailedResumable
 	}
-	meta := store.RunOutcomeMeta{Code: refusalCode(execErr)}
+	meta := store.RunOutcomeMeta{Code: refusalCode(execErr), ExactQueuedAt: codemodeQuotaQueuedAt(msg)}
 	switch {
 	case to == store.RunStatusCancelled:
 		// Nobody cancelled anything anew: the run keeps the cancel's code.
-		meta = store.RunOutcomeMeta{Code: store.FailureCancelled, Continuation: store.ContinuationFinal}
+		meta.Code, meta.Continuation = store.FailureCancelled, store.ContinuationFinal
 	case !to.IsPaused():
 		meta.Continuation = store.ContinuationFinal
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), parkStoreOpTimeout)
+	base, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		logger.Warn("runner: run %s: could not put the refused resume back to %s — the run stays queued: %v", msg.RunID, to, err)
+		return ""
+	}
+	wctx, cancel := context.WithTimeout(base, parkStoreOpTimeout)
 	defer cancel()
-	sctx := store.WithIdentity(ctx, msg.TenantID, msg.OwnerID)
+	sctx := store.WithIdentity(wctx, msg.TenantID, msg.OwnerID)
 	changed, err := rel.ReleaseQueuedRunIfAttempt(sctx, msg.RunID, to, runtime.OperatorMessage(execErr), publishedAt, meta)
 	switch {
 	case err != nil:
@@ -2458,7 +2924,7 @@ func (r *Runner) releasesRefusedResumes(msg *queue.RunMessage) bool {
 // so the err → fires mapping is pinned by a table test next to
 // TestClassifyExecResult.
 func outcomeSideEffectsFire(execErr error, action deliveryAction) bool {
-	return !errors.Is(execErr, runtime.ErrRunInterrupted) && !errors.Is(execErr, runtime.ErrResumeSuperseded) && !isNakAction(action)
+	return !errors.Is(execErr, runtime.ErrRunInterrupted) && !stoppedAttempt(execErr) && !isNakAction(action)
 }
 
 // releasedOutcomeFires is outcomeSideEffectsFire once the release of a
@@ -2510,12 +2976,18 @@ func (r *Runner) startProcessSpan(parent context.Context, delivery *natsq.Delive
 // resume that actually terminates fires it then; a run whose retry is
 // abandoned never resumes, and the sweeper's settlement fires it instead.
 // Mirrors runview.spawnRun's in-process fire (same shouldNotify
-// authority) so cloud and local behave identically.
-func (r *Runner) fireCompletionNotifier(msg *queue.RunMessage) {
+// authority) so cloud and local behave identically. The re-read is made
+// under the binding ctx's delivery picked up (detachedRunContext).
+func (r *Runner) fireCompletionNotifier(ctx context.Context, msg *queue.RunMessage) {
 	if r.completionNotifier == nil {
 		return
 	}
-	nctx := store.WithIdentity(context.Background(), msg.TenantID, msg.OwnerID)
+	base, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		r.cfg.Logger.Warn("runner: run %s: completion webhook not fired: %v", msg.RunID, err)
+		return
+	}
+	nctx := store.WithIdentity(base, msg.TenantID, msg.OwnerID)
 	r.completionNotifier.FireForRun(nctx, r.cfg.Store, msg.RunID)
 }
 
@@ -2524,16 +2996,139 @@ func (r *Runner) fireCompletionNotifier(msg *queue.RunMessage) {
 // trigger.BuildRunOutcome authority. Fired after the execution attempt with
 // the checkpoint already persisted, so a human-input pause carries its
 // pending interaction_id. Best-effort: a publish failure is logged, never
-// fails the delivery (the usernotify sweep reconciles missed episodes).
-func (r *Runner) fireOutcomeEvent(msg *queue.RunMessage, execErr error) {
+// fails the delivery (the usernotify sweep reconciles missed episodes). The
+// run is read under the binding ctx's delivery picked up
+// (detachedRunContext).
+func (r *Runner) fireOutcomeEvent(ctx context.Context, msg *queue.RunMessage, execErr error) {
 	if r.cfg.Events == nil {
 		return
 	}
-	ectx := store.WithIdentity(context.Background(), msg.TenantID, msg.OwnerID)
+	base, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		r.cfg.Logger.Warn("runner: run %s: outcome trigger event not published: %v", msg.RunID, err)
+		return
+	}
+	ectx := store.WithIdentity(base, msg.TenantID, msg.OwnerID)
 	ev := trigger.BuildRunOutcome(ectx, r.cfg.Store, msg.RunID, execErr)
 	if err := r.cfg.Events.Publish(ectx, ev); err != nil {
 		r.cfg.Logger.Warn("runner: publish %s trigger event for run %s: %v", ev.Kind, msg.RunID, err)
 	}
+}
+
+// pickupLaunchVars are the inputs a launch delivery hands the engine's start.
+// A run bound Exact × Incarnation (store.ExactBirths) starts on its born
+// inputs, as the invocation read them with the run, in their exact value
+// class: the message's vars were decoded by encoding/json, every number a
+// float64, so the start would find them unequal to the birth and refuse it
+// (ADR-181 D3, the engine's post-birth comparison). The engine executes on
+// the vars it resolves from the inputs it is handed, so a start handed none
+// would run on the workflow's defaults. Every other run starts on the
+// message's vars.
+func pickupLaunchVars(run *store.Run, vars map[string]any) map[string]any {
+	if bornExactRun(run) {
+		return run.Inputs
+	}
+	return vars
+}
+
+// attemptRouteInputs selects the inputs once for the attempt. A redelivered
+// legacy launch still carries its values even when admission stamped Resume.
+// A resume publication has none. Exact births always use the stored inputs.
+// A non-nil empty map means the launch used defaults, so an executor never
+// falls back to its separate (possibly minted) seed for this reading.
+func attemptRouteInputs(run *store.Run, msg *queue.RunMessage) map[string]any {
+	inputs := pickupLaunchVars(run, msg.Vars)
+	if msg.Resume != nil && len(msg.Vars) == 0 && run != nil {
+		inputs = run.Inputs
+	}
+	if inputs == nil {
+		return map[string]any{}
+	}
+	return inputs
+}
+
+// pickupBudget applies msg's budget ask to wf (applyBudgetOverrides) on the
+// max_duration an Exact run's birth bound (pickupBudgetDuration). It runs
+// before the pod's ceiling (applyCloudBudgetCeiling), which then tightens the
+// birth's value as any cap.
+func pickupBudget(wf *ir.Workflow, run *store.Run, msg *queue.RunMessage, logger *iterlog.Logger) error {
+	return applyBudgetOverrides(wf, pickupBudgetDuration(wf, run, msg, logger), logger)
+}
+
+// pickupBudgetDuration returns the budget ask of msg to apply to wf. For a
+// run bound Exact × Incarnation whose record carries its birth budget
+// (Run.BirthBudget), it sets to the birth's value each max_duration its birth
+// expanded that reads the environment — any `$` form ir.ExpandEnvWithDefault
+// expands: `${NAME:-30m}`, `${NAME}`, a bare `$NAME`. The launcher expanded
+// it in its own environment when it birthed the run. A pod whose environment
+// expands it otherwise would execute a cap the birth never saw: looser, the
+// engine's post-birth stamp refuses every start of the run, and left unset,
+// the ask is refused as no duration (applyBudgetOverrides).
+//
+// The birth expanded the workflow's own max_duration, which wf holds before
+// the ask is applied, and a launch's ask. The delivery's message tells which
+// ask msg carries: a launch's message carries the ask its birth applied —
+// also when the runner admits it as a resume, a redelivery after the run
+// executed or an adoption of its orphan (ResumeSpec.FromLaunch) — and so
+// does a resume's that asks no max_duration, the record's ask replayed
+// (ResumeSpec.DurationReplayed): their env-read max_duration is replaced in
+// the returned copy. A resume's that asks one carries it merged over the
+// launch's (runtime.MergeResumeBudgetAsk), returned as is: it expands on
+// this pod, and the resume's stamp writes that expansion as any cap, a
+// resume being compared with no birth budget
+// (runtime.Engine.stampEffectiveBudget). A message whose publisher does not
+// mark a replay is read as asking its max_duration. The run's record tells
+// neither: a resume persists its merged ask (Run.BudgetOverrides) once its
+// message is published, so a pickup reads the launch's ask or the
+// resume's, and a replay of an earlier resume's own ask reads as the
+// launch's. A replay over a birth that bound no max_duration (none, a
+// template it recorded, or a zero or negative value the engine reads as no
+// limit) is returned as is: a launch's ask that reads the
+// environment always births a value, its expansion or its own template,
+// so that replay is an earlier resume's own ask, or the launch's template
+// itself.
+//
+// The birth records the template as written when its launcher's expansion
+// is no duration (`${NAME}` left unset, runtime.SnapshotBudgetForPersist):
+// that template is set back, and this pod expands it, a cap the birth did
+// not bound. Every other run, and a max_duration that reads no environment,
+// expands on this pod.
+func pickupBudgetDuration(wf *ir.Workflow, run *store.Run, msg *queue.RunMessage, logger *iterlog.Logger) *queue.BudgetOverrides {
+	ask := msg.Budget
+	if wf == nil || !bornExactRun(run) || run.BirthBudget == nil {
+		return ask
+	}
+	born := run.BirthBudget.MaxDuration
+	if wf.Budget != nil && strings.ContainsRune(wf.Budget.MaxDuration, '$') {
+		if here := ir.ExpandEnvWithDefault(wf.Budget.MaxDuration); here != born {
+			logger.Info("runner: run %s: max_duration %q expands to %q on this pod; the run executes on its birth's %q", run.ID, wf.Budget.MaxDuration, here, born)
+		}
+		wf.Budget.MaxDuration = born
+	}
+	if ask == nil || !strings.ContainsRune(ask.MaxDuration, '$') {
+		return ask
+	}
+	if msg.Resume != nil && !msg.Resume.FromLaunch && !msg.Resume.DurationReplayed {
+		logger.Info("runner: run %s: the resume's budget ask max_duration %q is no template its birth expanded; it expands on this pod", run.ID, ask.MaxDuration)
+		return ask
+	}
+	if d, err := time.ParseDuration(born); (err != nil || d <= 0) && msg.Resume != nil && !msg.Resume.FromLaunch {
+		logger.Info("runner: run %s: the replayed budget ask max_duration %q is no template its birth expanded, the birth bound no duration (%q); it expands on this pod", run.ID, ask.MaxDuration, born)
+		return ask
+	}
+	if here := ir.ExpandEnvWithDefault(ask.MaxDuration); here != born {
+		logger.Info("runner: run %s: the launch's budget ask max_duration %q, replayed or delivered, expands to %q on this pod; the run executes on its birth's %q", run.ID, ask.MaxDuration, here, born)
+	}
+	launch := *ask
+	launch.MaxDuration = born
+	return &launch
+}
+
+// bornExactRun reports whether run is bound Exact × Incarnation, the pair an
+// exact birth policy births (store.ExactBirths).
+func bornExactRun(run *store.Run) bool {
+	format, protocol := store.ExactBirths.Binding()
+	return run != nil && store.ValueFormat(run.FormatVersion) == format && run.DataProtocol == protocol
 }
 
 // executeRun hydrates the IR from the message, builds the runtime
@@ -2556,19 +3151,50 @@ func (r *Runner) fireOutcomeEvent(msg *queue.RunMessage, execErr error) {
 // the runner's post-engine work, which the lease covers within
 // postEngineCeiling when one can (leaseHold).
 func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut **metricsEmitter, engineReturned func(awaited bool)) (execErr error) {
-	// Honour the publisher's per-run wall-clock budget. Without this,
-	// queue.RunMessage.TimeoutSec — wired from `iterion run --timeout`
-	// and the studio Launch modal — has no effect in cloud mode: the
-	// runner ignores the field and the engine inherits an undeadlined
-	// ctx. The DSL budget (max_duration) is still enforced inside the
-	// engine; this guard catches the operator-level deadline.
+	invocation, err := store.PrepareRunInvocation(ctx, r.cfg.Store, store.ExistingRunInvocation{ID: msg.RunID})
+	if err != nil {
+		return r.refuseUnpreparedInvocation(ctx, msg, err)
+	}
+	ctx = invocation.Context
+	if err := runtime.CheckModelEffectReplay(invocation.Run); err != nil {
+		return r.refuseBeforeEngine(ctx, msg, "model_effect", err)
+	}
+	// Honour a per-run wall-clock budget the message carries
+	// (queue.RunMessage.TimeoutSec). No producer sets it today: the
+	// field is the runner's side of an operator-level deadline, and a
+	// delivery that carries one parks a human-gate pause at once rather
+	// than hold it warm (warmWindow). The DSL budget (max_duration) is
+	// enforced inside the engine either way.
 	if msg.TimeoutSec > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(msg.TimeoutSec)*time.Second)
 		defer cancel()
 	}
 
-	wf, err := loadWorkflow(ctx, msg, store.AsIRBlobStore(r.cfg.Store))
+	// The bundle and the image that executes it move independently — a push
+	// lands in a second, a runner digest bump is a deploy. A bundle that names
+	// an engine this build is below is refused HERE, before the first node and
+	// before its workflow is loaded: the floor reads the bundle's manifest
+	// alone, and a bot written for a newer engine may carry syntax this build
+	// cannot compile. Loaded first, that bot would settle on the compile error
+	// (IR_UNLOADABLE) and send the operator to fix a correct bot, the floor and
+	// its escape hatch unsaid.
+	//
+	// A bundle that cannot be resolved has no floor to read, and its refusal
+	// waits for the program: a manifest a newer release wrote (a key the
+	// strict decoder does not know) travels with a program this build may not
+	// load either. Keep the program's own verdict first. With a readable
+	// program, a manifest decode failure is final for this delivery too,
+	// while a failed read of the snapshot can be retried.
+	runBundle, parentBundleDir, snapshotRoot, cleanupBundle, bundleErr := r.resolveRunBundle(ctx, msg)
+	defer cleanupBundle()
+	if bundleErr == nil {
+		if err := r.guardEngineRequirement(ctx, msg, runBundle); err != nil {
+			return err
+		}
+	}
+
+	wf, err := loadWorkflow(ctx, msg, store.AsIRBlobStore(r.cfg.Store), r.cfg.Logger)
 	if err != nil {
 		if errors.Is(err, ErrIRUnloadable) {
 			r.failUnloadableIR(ctx, msg, err)
@@ -2576,12 +3202,17 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 		}
 		return r.refuseBeforeEngine(ctx, msg, "workflow", err)
 	}
+	if bundleErr != nil {
+		return r.refuseBeforeEngine(ctx, msg, "bundle", bundleErr)
+	}
 
 	// Launch-time budget overrides (studio Launch modal / API `budget`
 	// object). Applied BEFORE the cloud ceiling below so a tenant's
 	// override can only lower the effective caps, never pierce the
-	// platform ceiling.
-	if err := applyBudgetOverrides(wf, msg.Budget, r.cfg.Logger); err != nil {
+	// platform ceiling. An Exact run's environment-read max_duration, the
+	// workflow's or its launch ask's, is its birth's: the expansion its
+	// launcher's environment gave (pickupBudget).
+	if err := pickupBudget(wf, invocation.Run, msg, r.cfg.Logger); err != nil {
 		return r.refuseBeforeEngine(ctx, msg, "budget", err)
 	}
 
@@ -2613,20 +3244,24 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 		return r.refuseBeforeEngine(ctx, msg, "credentials", fmt.Errorf("runner: credentials inject %s: %w", msg.RunID, credErr))
 	}
 
+	ctx = r.withACPHost(ctx, msg, invocation.Run)
+
 	// Usage cap, pre-flight. Placed after the credentials (which name the
 	// subscription this run would draw on) and before the clone and the
 	// container: at this point the run has cost nothing yet, so a capped
 	// run parks for free instead of paying a workspace and one LLM call to
 	// rediscover a ceiling another pod already measured.
-	if capErr := r.admitAttempt(ctx, wf, msg); capErr != nil {
+	routeInputs := attemptRouteInputs(invocation.Run, msg)
+	if capErr := r.admitAttempt(ctx, wf, msg, routeInputs); capErr != nil {
 		return capErr
 	}
 
 	// Workspace: an inbound webhook/repo-bound run carries RepoURL/RepoSHA —
 	// clone it into a per-run dir (authed with the bound forge token for a
 	// private repo) and point the engine there so ${PROJECT_DIR} is the repo
-	// under review. Otherwise use the runner's base WorkDir.
-	workDir := r.cfg.WorkDir
+	// under review. A subbot resumed on its own goes back to its parent's
+	// directory (workspaceKindOf). Any other run gets an empty one of its own.
+	hasRepo := strings.TrimSpace(msg.RepoURL) != ""
 	// gitBase is the clone's HEAD before the workflow runs — or, when a
 	// re-execution restored the chain an earlier attempt banked, the base that
 	// chain forked from — the baseline the per-run commit/file view and the
@@ -2640,31 +3275,31 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// run in the pod's own workdir while its run document advertises an
 	// admitted commit. Refused here, at the branch that decides there is no
 	// repo workspace, because that is the only place the shape is visible.
-	if strings.TrimSpace(msg.RepoSHAExpected) != "" && strings.TrimSpace(msg.RepoURL) == "" {
+	if strings.TrimSpace(msg.RepoSHAExpected) != "" && !hasRepo {
 		return r.refuseBeforeEngine(ctx, msg, "repository_pin", fmt.Errorf("runner: run %s: admitted for commit %s but carries no repository to clone — refusing rather than running with the pin unenforced", msg.RunID, msg.RepoSHAExpected))
 	}
 	gitBase := ""
-	if strings.TrimSpace(msg.RepoURL) != "" {
-		cloneStart := time.Now()
-		repoDir, baseline, derr := r.prepareRepoWorkspace(ctx, wf, msg)
-		// Observed on BOTH outcomes (a clone that limps 10 minutes into an
-		// auth failure is exactly what the histogram exists to show), with
-		// the same nil guard every other Metrics site carries.
-		if r.cfg.Metrics != nil {
-			r.cfg.Metrics.WorkspaceCloneDuration.Observe(time.Since(cloneStart).Seconds())
+	kind := r.workspaceKindOf(msg, invocation.Run)
+	workDir, baseline, derr := r.prepareWorkspace(ctx, msg, invocation.Run, kind)
+	if derr != nil {
+		// The forge gate strips this prefix from the reason it shows
+		// (pkg/server gateReasonWrappers).
+		what := "run"
+		if hasRepo {
+			what = "repo"
 		}
-		if derr != nil {
-			return r.refuseBeforeEngine(ctx, msg, "workspace", fmt.Errorf("runner: prepare repo workspace for %s: %w", msg.RunID, derr))
-		}
-		workDir = repoDir
-		if baseline != "" {
-			gitBase = baseline
-		} else if head, herr := gitlib.RevParseHead(repoDir); herr == nil {
+		return r.refuseBeforeEngine(ctx, msg, "workspace", fmt.Errorf("runner: prepare %s workspace for %s: %w", what, msg.RunID, derr))
+	}
+	defer r.removeWorkspace(msg.RunID, workDir, kind)
+	defer r.removeRunState(ctx, msg.RunID)
+	if baseline != "" {
+		gitBase = baseline
+	} else if hasRepo {
+		if head, herr := gitlib.RevParseHead(workDir); herr == nil {
 			gitBase = head
 		} else {
 			r.cfg.Logger.Warn("runner: run %s: capture git baseline: %v", msg.RunID, herr)
 		}
-		defer func() { _ = os.RemoveAll(repoDir) }()
 	}
 
 	// Resolve the MCP catalog (project .mcp.json + enabled-plugin servers)
@@ -2677,10 +3312,15 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// wildcard resolves to zero tools (the firecrawl/repo-falcon plugins were
 	// silently inert in cloud runs). The clone IS the project, so workDir is
 	// both the project dir (.mcp.json) and the run workspace ({{workspace}})
-	// — stated, never derived (#1800). Fail loudly on a malformed catalog
-	// rather than run a bot missing the tools it declared. Resolved for the
-	// run's own trust, the one its engine is launched with.
-	if err := mcp.PrepareWorkflow(wf, workDir, workDir, msg.Trust, r.cfg.Logger); err != nil {
+	// — stated, never derived (#1800). Not for a subbot, whose project is the
+	// directory of its bot, as when its parent launched it. Fail loudly on a
+	// malformed catalog rather than run a bot missing the tools it declared.
+	// Resolved for the run's own trust, the one its engine is launched with.
+	mcpProjectDir := workDir
+	if kind == parentWorkspace {
+		mcpProjectDir = subbotProjectDir(invocation.Run, parentBundleDir)
+	}
+	if err := mcp.PrepareWorkflow(wf, mcpProjectDir, workDir, msg.Trust, r.cfg.Logger); err != nil {
 		if errors.Is(err, mcp.ErrWithdrawnMCPServer) {
 			r.recordTrustRefusal(ctx, msg, "mcp_servers", err)
 		}
@@ -2694,13 +3334,12 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// will NOT execute in a container — no sandbox declared, an explicit
 	// override none, or a `sandbox: auto` this host degrades to unsandboxed
 	// — needs them materialized as 0600 files at their mount paths in the
-	// runner pod so the in-pod agent can read them — e.g. review-pr's
-	// forge_token for glab. Removed on return.
+	// runner pod so the in-pod agent can read them. Removed on return.
 	fileSecrets, rm, ferr := r.materializeFileSecretsNoSandbox(ctx, wf, runtime.EngineRepoRoot(workDir), msg.BotSourceTier)
 	if rm != nil {
 		// Always schedule cleanup, even on error: materialize returns a
 		// non-nil remover covering the files it wrote BEFORE failing, so
-		// partial 0600 secret files (e.g. forge_token) don't leak on disk.
+		// partial 0600 secret files don't leak on disk.
 		defer rm()
 	}
 	if ferr != nil {
@@ -2720,8 +3359,9 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 		if creds, ok := secrets.CredentialsFromContext(ctx); ok && len(creds.GenericRefs) > 0 {
 			refreshCtx, stopRefresh := context.WithCancel(ctx)
 			defer stopRefresh()
+			judge := runRefreshJudge(ctx, msg.RunID, msg.TenantID, msg.OwnerID)
 			errtrack.Go("runner.refreshFileSecrets", func() {
-				r.refreshFileSecretsLoop(refreshCtx, msg.TenantID, creds.GenericRefs, fileSecrets, secretGuard)
+				r.refreshFileSecretsLoop(refreshCtx, msg.TenantID, creds.GenericRefs, fileSecrets, secretGuard, judge)
 			})
 		}
 	}
@@ -2729,12 +3369,25 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// secrets above: a repo-targeted run has a forge token even when the
 	// workflow declares no `as: file` secret at all, and its push is the last
 	// thing the run does — hours after the credential was minted.
+	//
+	// The token lives in memory only, in two holders seeded here from the
+	// bundle, before the loop starts, so every rotation the loop picks up
+	// reaches both: the host-side git commands read hostGitToken (the run's
+	// ctx carries its holder from here on — the bank, the LFS upload, the
+	// workspace checkpoint), and the run's git gateway presents its own.
+	gitGatewayToken := gitGatewayHolder(ctx, msg)
+	var hostGitTok *gitTokenHolder
+	if msg.RepoURL != "" {
+		hostGitTok = hostGitTokenHolder(ctx)
+		ctx = withHostGitToken(ctx, hostGitTok)
+	}
 	if msg.RepoURL != "" && workDir != "" {
 		if ref := r.gitCredentialSecretRef(ctx); ref != "" {
 			gitCredCtx, stopGitCred := context.WithCancel(ctx)
 			defer stopGitCred()
+			judge, name := cloneRefreshJudge(ctx, msg.RunID, msg.TenantID, msg.OwnerID)
 			errtrack.Go("runner.refreshGitCredentials", func() {
-				r.refreshGitCredentialsLoop(gitCredCtx, msg.TenantID, ref, msg.RunID, workDir, msg.RepoURL, secretGuard)
+				r.refreshGitCredentialsLoop(gitCredCtx, msg.TenantID, ref, secretGuard, hostGitTok, gitGatewayToken, judge, name)
 			})
 		}
 	}
@@ -2746,7 +3399,7 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// whose `glab auth status` reports "ok" (against the stale token) skips
 	// re-login and posts under the PREVIOUS run's bot account — a cross-run /
 	// cross-tenant forge-identity leak (observed live: a review summary posted
-	// under a prior run's identity). The per-run forge_token FILE is already
+	// under a prior run's identity). The per-run secret files are already
 	// isolated above; this isolates the CLI's own persisted auth. The delegate
 	// subprocess inherits these from os.Environ(); no-op for sandboxed runs
 	// (fresh container HOME). Safe because each runner pod processes one
@@ -2788,7 +3441,7 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// next run replace this one's matcher mid-flight.
 	runLogger := r.cfg.Logger.WithOwnRedactor()
 	if ls := store.AsRunLogStore(r.cfg.Store); ls != nil {
-		idCtx := store.WithIdentity(context.Background(), msg.TenantID, msg.OwnerID)
+		idCtx := store.WithIdentity(context.WithoutCancel(ctx), msg.TenantID, msg.OwnerID)
 		seed, serr := ls.RunLogSize(idCtx, msg.RunID)
 		if serr != nil {
 			r.cfg.Logger.Warn("runner: run %s: seed log offset: %v — starting at 0", msg.RunID, serr)
@@ -2815,10 +3468,12 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	if superviseHub != nil {
 		hookObservers = []func(store.Event){superviseHub.Publish}
 	}
-	executor, usage, err := r.buildExecutor(ctx, msg, wf, workDir, runLogger, hookObservers, secretGuard)
+	executor, usage, err := r.buildExecutor(ctx, msg, wf, workDir, runLogger, hookObservers, secretGuard, routeInputs)
 	if err != nil {
 		return r.refuseBeforeEngine(ctx, msg, "executor", err)
 	}
+	defer closeExecutor(executor)
+
 	if usageOut != nil {
 		*usageOut = usage
 	}
@@ -2830,84 +3485,66 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// fingerprints the delegate actually spent tokens on.
 	defer func() { r.recordOrgSpend(ctx, msg, usage) }()
 
-	// Read the run's persisted launch-time worktree-finalization
-	// decisions (Run.Name / MergeInto / BranchName / MergeStrategy /
-	// AutoMerge) so a cloud resume finalises with the same branch name
-	// and merge target the CLI/studio launch chose (#1366, PR #1490
-	// gate finding on the ticket gap). Best-effort: a load error just
-	// leaves the engine defaults, matching the pre-fix behaviour rather
-	// than failing the pickup. Sandbox override is intentionally NOT
-	// replayed here — the runner pod IS the isolation boundary, per
-	// docs/sandbox.md.
-	var finalizationRun *store.Run
-	finalCtx, finalCancel := context.WithTimeout(
-		store.WithIdentity(context.Background(), msg.TenantID, msg.OwnerID),
-		5*time.Second)
-	if fr, ferr := r.cfg.Store.LoadRun(finalCtx, msg.RunID); ferr == nil {
-		finalizationRun = fr
-	} else {
-		r.cfg.Logger.Warn("runner: load run for finalization replay %s: %v — falling back to engine defaults", msg.RunID, ferr)
+	// The run's git gateway (step 10): the door a sandboxed trusted run's
+	// git reaches its repository through, with a per-run bearer instead of
+	// the forge token. Built per claim — a redelivery gets a fresh one, a
+	// fresh bearer and a fresh mirror — after the executor, so its bearer is
+	// registered with the run's live secret guard before any node runs.
+	gitGateway, gwErr := r.startRunGitGateway(ctx, msg, gitGatewayToken, secretGuard, runLogger)
+	if gwErr != nil {
+		return r.refuseBeforeEngine(ctx, msg, "git_gateway", gwErr)
 	}
-	finalCancel()
+	if gitGateway != nil {
+		defer gitGateway.close()
+	}
+
+	finalizationRun, ferr := r.readFinalizationRun(ctx, msg)
+	if ferr != nil {
+		return r.refuseBeforeEngine(ctx, msg, "finalization", ferr)
+	}
 	// The attempt that follows a pull answers its credential window's probe
 	// (probe_answer.go), from the record read before the engine runs.
-	r.armProbeAnswer(msg, usage, finalizationRun, runLogger)
+	r.armProbeAnswer(ctx, msg, usage, finalizationRun, runLogger)
 	defer usage.waitProbeAnswer()
 
-	engineOpts := []runtime.EngineOption{
+	// The launch facts the message states, through the one projection the
+	// cloud publisher builds an Exact birth's preimage with
+	// (runtime.QueuedLaunchOptions), so the engine's post-birth stamp reads
+	// the facts the birth carries:
+	//   - the frozen pool stamp and content boundary: any document the run
+	//     writes keeps naming them, and the admission compares document ≡
+	//     message;
+	//   - the bot-resolution tier the isolation floor (#1959) judges, and the
+	//     workspace's trust and admitted commit (#1768), from the MESSAGE, not
+	//     a document read: a top-level untrusted run's document reads
+	//     untrusted, and the fork-lane admissions judge it;
+	//   - the publish-time `sandbox: auto` fallback image (schema v9), read
+	//     from the message so a redelivery or a checkpoint re-claim runs in
+	//     the same environment;
+	//   - the launch-time override choices, durable run intent: the run-doc
+	//     stamp persists a resume re-statement, so the next silent resume
+	//     replays the operator's latest choice;
+	//   - the execution context.
+	engineOpts := runtime.QueuedLaunchOptions(msg)
+	if kind == ownWorkspace {
+		engineOpts = append(engineOpts, runtime.WithAttemptWorkspace())
+	}
+	engineOpts = append(engineOpts,
 		runtime.WithLogger(runLogger),
-		runtime.WithWorkflowHash(msg.WorkflowHash),
 		runtime.WithWorkDir(workDir),
-		// The frozen pool stamp reaches the engine so any document the run
-		// writes (resume re-stamps, child flows) keeps naming the pool —
-		// the admission compares document ≡ message, and a doc the engine
-		// rebuilt without the stamp would contradict its own message.
-		runtime.WithRunnerPool(msg.RunnerPool),
-		// The launch fact the isolation floor (#1959) judges: which
-		// bot-resolution tier served this run. From the MESSAGE (queue v28),
-		// not a document read — the same doctrine as Trust above it — and
-		// the engine stamps it onto the document for the floors that read
-		// there (a local resume, a subbot's child row).
-		runtime.WithBotSourceTier(msg.BotSourceTier),
-		// The same stamping for the workspace's trust (#1768): the wire
-		// message carries Trust and RepoSHAExpected (the clone gate reads
-		// them), and the subbot child already stamps its document — without
-		// the twin here a TOP-LEVEL untrusted run's document read as
-		// trusted, and the fork-lane admissions (the sandbox credential
-		// refusal) never judged it. Empty-safe: a trusted launch stamps
-		// nothing, so this is inert until the lane marks a run untrusted.
-		runtime.WithTrust(msg.Trust, msg.RepoSHAExpected),
-		// The frozen content boundary rides beside the pool stamp: the
-		// same doc ≡ message rule, and a doc the engine rebuilt without it
-		// would read unstamped to every server-side guard.
-		runtime.WithContentBoundary(msg.ContentBoundary),
-		// The launch-time overrides an attempt carries are durable run
-		// intent: feeding them to the engine lets its run-doc stamp persist
-		// a resume re-statement, so the next silent resume (the retry
-		// sweeper, a studio answer) replays THE OPERATOR'S latest choice,
-		// not the launch's original one. Without this the re-state lived
-		// for one attempt (found by tour 2, executed).
-		// The launch-time overrides an attempt carries are durable run
-		// intent: feeding them to the engine lets its run-doc stamp persist
-		// a resume re-statement, so the next silent resume (the retry
-		// sweeper, a studio answer) replays THE OPERATOR'S latest choice,
-		// not the launch's original one. Without this the re-state lived
-		// for one attempt (found by tour 2, executed).
 		// Sandbox defaults from the operator config (ITERION_SANDBOX_DEFAULT /
 		// ITERION_SANDBOX_HOST_STATE). pkg/cli/run.go wires these for `iterion
 		// run`; the cloud runner must too — else cfg.Sandbox.* is read and
 		// dropped and a bot's `sandbox: auto` hard-errors on the kubernetes
 		// driver (host_state=auto has no host filesystem to bind).
 		runtime.WithSandboxDefault(r.cfg.SandboxDefault),
-		// The publish-time platform-resolved `sandbox: auto` fallback image
-		// (schema v9). Empty leaves the engine's own env/built-in resolution.
-		// Reading it from the MESSAGE, not a live setting, is what keeps a
-		// redelivery or checkpoint re-claim in the same environment.
-		runtime.WithSandboxDefaultImage(msg.SandboxImage),
 		runtime.WithSandboxHostStateDefault(r.cfg.SandboxHostState),
 		// CLI-strength override (ITERION_SANDBOX_OVERRIDE): "none" on a
 		// runner that is itself the isolation boundary beats a bot's inline
-		// sandbox block, so the run executes directly in the runner pod.
+		// sandbox block, so the run executes directly in the runner pod. A
+		// fact of this pod, not of the launch: an Exact run's birth leaves
+		// it unstated, and the post-birth stamp neither compares nor writes
+		// it.
 		runtime.WithSandboxOverride(r.cfg.SandboxOverride),
 		// Engine-side twin of Config.SandboxDrivers: the gate's probe and
 		// the engine select from the same set. Nil is a no-op (shipped
@@ -2926,16 +3563,15 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 		// its cause. Cloud runs got strictly less recovery than a local
 		// `iterion run` of the same bot.
 		runtime.WithRecoveryDispatch(recovery.Dispatch(recovery.DefaultRecipes())),
+	)
+	// The sealed push allowance rides to the sandbox's adopting subbot
+	// children (refused when theirs is wider); the gateway itself is bound
+	// by the sandbox, for a trusted sandboxed run only.
+	if creds, ok := secrets.CredentialsFromContext(ctx); ok {
+		engineOpts = append(engineOpts, runtime.WithGitPushAllowance(creds.PushAllowance()))
 	}
-	// The launch-time overrides an attempt carries are durable run intent:
-	// feeding them to the engine lets its run-doc stamp persist a resume
-	// re-statement, so the next silent resume (the retry sweeper, a studio
-	// answer) replays THE OPERATOR'S latest choice, not the launch's
-	// original one. Without this the re-state lived for one attempt (found
-	// by tour 2, executed).
-	engineOpts = append(engineOpts, withEngineOverride(msg.Permission, msg.Codemode, msg.CodemodeBounds)...)
-	if msg.ExecutionContext != nil {
-		engineOpts = append(engineOpts, runtime.WithExecutionContext(msg.ExecutionContext))
+	if gitGateway != nil {
+		engineOpts = append(engineOpts, runtime.WithSandboxGitGateway(gitGateway.sandbox))
 	}
 	// Replay the finalization decisions the launch took. Without these
 	// the cloud pod skips the merge (default autoMerge=false) and loses
@@ -2962,8 +3598,8 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	}
 	// Sandbox-run observer: registers the live sandbox Run so the mid-run
 	// credential refreshers can write rotated tokens THROUGH into the
-	// container (forfait credentials + the k8s workspace's git credential
-	// copy — see sandbox_registry.go), and starts the sandboxed
+	// container (forfait credentials — see sandbox_registry.go), and starts
+	// the workspace checkpoint loop and the sandboxed
 	// file-secret refresh loop when the run carries refreshable file
 	// secrets (a `sandbox: auto` run mounts them as a launch-time
 	// snapshot — docker bind-mount / k8s Secret — so a long run would
@@ -2980,71 +3616,37 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	if !checkpointOn {
 		r.cfg.Logger.Info("runner: run %s: workspace_checkpoint is off — the sandbox tree is NOT preserved mid-run and no checkpoint branch is pushed to the run's remote; node outputs remain durable in the store", msg.RunID)
 	}
+	// The checkpoint is pushed from the host clone, with the run's clone
+	// credential: the sandbox holds no credential to push with, and the
+	// run's git gateway refuses `iterion/run-*` refs to the agent. A run
+	// with no repository has no host clone and no forge to push to.
+	checkpointClone := ""
+	if checkpointOn && strings.TrimSpace(msg.RepoURL) != "" {
+		checkpointClone = workDir
+	} else if checkpointOn {
+		r.cfg.Logger.Info("runner: run %s: no repository bound — the sandbox tree is NOT preserved mid-run (the checkpoint pushes from the host clone of the run's repository)", msg.RunID)
+	}
 	engineOpts = append(engineOpts, runtime.WithSandboxRunObserver(
 		r.sandboxRunObserver(sbObsCtx, sandboxObserverOpts{
 			runID: msg.RunID, tenantID: msg.TenantID, ownerID: msg.OwnerID,
-			secretRefs: r.sandboxFileSecretRefs(ctx, wf),
-			checkpoint: checkpointOn,
+			secretRefs:  r.sandboxFileSecretRefs(ctx, wf),
+			secretJudge: runRefreshJudge(ctx, msg.RunID, msg.TenantID, msg.OwnerID),
+			checkpoint:  checkpointClone != "",
+			hostClone:   checkpointClone,
+			repoURL:     msg.RepoURL,
 			// The sandboxed file-secret refresher registers each rotated
 			// value on the run's live guard too (#2756) — same handle the
 			// pod-side loops carry, filled by buildExecutor above.
 			secretGuard: secretGuard,
 		})))
-	// Bundle resources: a bot-qualified run attaches its bundle so the
-	// engine mirrors skills/ into <workspace>/.claude/skills AND
-	// provisions the bot's devbox.json (host devbox provisioning — the
-	// runner pod is the isolation boundary, no sandbox starts here),
-	// exactly like a local `iterion run bots/<bot>` does.
-	//
-	// A STORED bot (BotBundle ref — team-authored or platform override) is
-	// rebuilt from the DB and REPLACES the baked lookup entirely: the baked
-	// bundle is by definition the code the override exists to supersede, and
-	// its skills would shadow the shipped ones by mirror precedence. That
-	// path is strict where the baked one is best-effort — a ref the runner
-	// cannot honor fails the attempt loudly (nak → redelivery → DLQ with an
-	// actionable status) rather than running the run against stale
-	// resources; a resume re-resolves the ref fresh and self-heals.
-	// The parent bundle's directory, for `subbot` nodes to resolve their
-	// children beside it (see subbotRunnerFor).
-	parentBundleDir := ""
-	snapshotRoot := ""
-	// runBundle is whichever bundle this run executes with, hoisted out of the
-	// two resolution branches so the engine-requirement guard below is ONE
-	// point both traverse rather than a check copied into each.
-	var runBundle *bundle.Bundle
-	if msg.BotBundle != nil {
-		b, cleanupBundle, berr := r.materializeBotBundle(ctx, msg.BotBundle)
-		if berr != nil {
-			return r.refuseBeforeEngine(ctx, msg, "bundle", fmt.Errorf("runner: bot bundle %s/%s@%d: %w", msg.BotBundle.TenantID, msg.BotBundle.Slug, msg.BotBundle.Version, berr))
-		}
-		defer cleanupBundle()
-		parentBundleDir = b.Dir
-		if msg.BotBundle.SnapshotDigest != "" {
-			snapshotRoot = filepath.Dir(b.Dir)
-		}
-		runBundle = b
-		engineOpts = append(engineOpts, runtime.WithBundle(b))
-	} else if msg.BotID != "" && len(r.cfg.BotsPaths) > 0 {
-		// Best-effort: an unresolvable bot id or a loose .bot just skips the
-		// bundle with a warning — the run proceeds without skills or devbox
-		// tools.
-		if mainFile, rerr := botregistry.ResolveBotPath(msg.BotID, r.cfg.BotsPaths); rerr == nil {
-			parentBundleDir = filepath.Dir(mainFile)
-			if b, berr := bundle.OpenDir(filepath.Dir(mainFile)); berr == nil {
-				runBundle = b
-				engineOpts = append(engineOpts, runtime.WithBundle(b))
-			} else {
-				r.cfg.Logger.Warn("runner: bot %q bundle open: %v (skills not mirrored, devbox tools not provisioned)", msg.BotID, berr)
-			}
-		} else {
-			r.cfg.Logger.Warn("runner: bot %q not resolvable in %v (skills not mirrored, devbox tools not provisioned)", msg.BotID, r.cfg.BotsPaths)
-		}
-	}
-	// The bundle and the image that executes it move independently — a push
-	// lands in a second, a runner digest bump is a deploy. A bundle that names
-	// an engine this build is below is refused HERE, before the first node.
-	if err := r.guardEngineRequirement(ctx, msg, runBundle); err != nil {
-		return err
+	// The run's bundle, resolved and judged against this build's engine before
+	// the workflow loaded (resolveRunBundle), is attached so the engine mirrors
+	// its skills/ into <workspace>/.claude/skills AND provisions the bot's
+	// devbox.json (host devbox provisioning — the runner pod is the isolation
+	// boundary, no sandbox starts here), exactly like a local
+	// `iterion run bots/<bot>` does.
+	if runBundle != nil {
+		engineOpts = append(engineOpts, runtime.WithBundle(runBundle))
 	}
 	// Plugin/library skills the LAUNCHING instance resolved for us. This pod's
 	// iterion home is ephemeral and empty, so local resolution would silently
@@ -3053,30 +3655,38 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// missing payload is an anomaly (see contributionsEngineOptions) and is
 	// never read as "nothing enabled".
 	engineOpts = append(engineOpts, contributionsEngineOptions(msg.Contributions, r.cfg.Logger)...)
-	if msg.Resume != nil && msg.Resume.Force {
-		// Force-resume must be applied at engine construction so the
-		// hash-mismatch guard in pkg/runtime/resume.go reads the flag.
-		// This was previously dropped on the floor.
-		engineOpts = append(engineOpts, runtime.WithForceResume(true))
-	}
-	if msg.Resume != nil && msg.Resume.AcceptScratchLoss {
-		engineOpts = append(engineOpts, runtime.WithAcceptScratchLoss(true))
-	}
+	// The delivery's own resume — its --force, its consent to a scratch's
+	// loss, its codemode quota, its queued attempt, its receipt — applies to
+	// the engine this delivery starts, never to a warm continuation of the
+	// run (ADR-183), which is the human's next answer, not this delivery.
+	deliveryResumeOpts := deliveryResumeOptions(msg.Resume, r.recordRunnerBuildOnResume(ctx, msg))
 	if msg.Resume != nil {
+		if quota := msg.Resume.CodemodeQuota; quota != nil {
+			deliveryResumeOpts = append(deliveryResumeOpts, runtime.WithResumeCodemodeQueuedAt(quota.QueuedAt))
+			if !msg.Resume.CodemodeQuotaSpent {
+				deliveryResumeOpts = append(deliveryResumeOpts, runtime.WithResumeCodemodeQuota(store.CodemodeScratchLimits{Entries: quota.Entries, Bytes: quota.Bytes}))
+			}
+		}
 		// The claim of a queued run is this delivery's attempt's, never one
 		// queued since it was published: that resume's own delivery claims
 		// it, with its own consent, --force and answers.
 		if publishedAt, perr := time.Parse(time.RFC3339Nano, msg.PublishedAtRFC); perr == nil {
-			engineOpts = append(engineOpts, runtime.WithQueuedAttempt(publishedAt))
+			deliveryResumeOpts = append(deliveryResumeOpts, runtime.WithQueuedAttempt(publishedAt))
 		} else {
 			r.cfg.Logger.Warn("runner: run %s: the resume's published_at %q does not parse — its claim of a queued run is by status alone: %v", msg.RunID, msg.PublishedAtRFC, perr)
 		}
+	}
+	if capacity := capacityGuardFrom(ctx); capacity != nil {
+		// The claim proves the places on the document it claims from, and a park
+		// the queue will redeliver starts the transit at the engine's own park
+		// write.
+		engineOpts = append(engineOpts, runtime.WithResumeClaimGuard(capacity.claimGuard), runtime.WithOnResumablePark(capacity.onResumablePark))
 	}
 	if msg.Resume != nil && msg.Resume.ReceiptID != "" {
 		// The publisher already consumed ExpectedStatus in its exact CAS to
 		// queued. The runner claims queued, but must retain the durable
 		// receipt so reconciliation can prove whether the action happened.
-		engineOpts = append(engineOpts, runtime.WithResumeReceiptID(msg.Resume.ReceiptID))
+		deliveryResumeOpts = append(deliveryResumeOpts, runtime.WithResumeReceiptID(msg.Resume.ReceiptID))
 	}
 	// Live steering: hand the engine the override channel processOne
 	// registered for this run, so bump_loop / raise_budget commands
@@ -3120,25 +3730,19 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	if r.boardMCP != nil {
 		engineOpts = append(engineOpts, runtime.WithBoardMCPScoped(r.boardMCP, false))
 	}
-	engine := runtime.New(wf, r.cfg.Store, executor, engineOpts...)
+	// A pause at a human gate may stay warm (ADR-183): the engine offers its
+	// sandbox to this delivery's holder, which keeps the run for its window.
+	warm := r.newWarmHold(ctx, msg)
+	engineOpts = append(engineOpts, runtime.WithWarmHolder(warm))
+	engine := runtime.New(wf, r.cfg.Store, executor, append(slices.Clone(engineOpts), deliveryResumeOpts...)...)
 	if superviseHub != nil {
-		// The spawn resolves the run's OWN inputs: on a resume the message
-		// carries none (the engine re-reads the stored ones), so read the
-		// row — a pin resolved from the defaults alone would diverge from
-		// the nodes it watches.
-		spawnVars := msg.Vars
-		if msg.Resume != nil {
-			if run, err := r.cfg.Store.LoadRun(ctx, msg.RunID); err == nil && run.Inputs != nil {
-				spawnVars = run.Inputs
-			}
-		}
 		// The supervisors the resolver funds (ADR-161 decision 4): the
 		// content boundary's refusal, then the claw arm on each evaluator's
 		// model under the run's credentials — a stamped run's own sealed key
 		// serves its supervisor, the pod's money does not, and a spec no
 		// credential funds is dropped by name rather than refused at every
 		// evaluation. The pre-flight meters this same list.
-		specs := runview.FundedSupervisorSpecs(ctx, supervise.SpecsFromWorkflow(wf, engine.ResolveVars(spawnVars), modelOverridesFromMsg(msg.ModelOverrides), runLogger), msg.ContentBoundary, msg.RunnerPool, runLogger)
+		specs := runview.FundedSupervisorSpecs(ctx, supervise.SpecsFromWorkflow(wf, engine.ResolveVars(routeInputs), modelOverridesFromMsg(msg.ModelOverrides), runLogger), msg.ContentBoundary, msg.RunnerPool, runLogger)
 		// F12: a supervisor's evaluations are the run's money — each one
 		// books its tokens on its own route (source supervisor:<name>), the
 		// same route totals recordCredentialSpend meters per credential at
@@ -3155,6 +3759,13 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 
 	var runErr error
 	if msg.Resume != nil {
+		// A clone and a bundle that outlasted a quarter of the capacity hold
+		// refresh it before the engine loads the run (loop_capacity.go). Its
+		// refusal is recorded by the delivery's guard, which parks the run or
+		// re-offers the delivery.
+		if err := r.capacityBeforeEngine(ctx); err != nil {
+			return err
+		}
 		runErr = engine.ResumeWithHostInputs(ctx, msg.RunID, msg.Resume.Answers, msg.Resume.HostInputs)
 	} else {
 		// The #1757 input check, runner side: the wire check for the launch
@@ -3167,11 +3778,12 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 		// names are carved out exactly as the admission did (#2416): a
 		// provision's stamped dials must not kill the run at pickup after
 		// the launch was admitted with them.
+		launchVars := pickupLaunchVars(invocation.Run, msg.Vars)
 		if unknown := ir.UnknownInputNames(wf, msg.Vars); len(unknown) > 0 {
 			_, refused := platformcfg.SplitEngineInjectedInputs(unknown)
 			switch {
 			case len(refused) == 0:
-				runErr = engine.Run(ctx, msg.RunID, msg.Vars)
+				runErr = engine.Run(ctx, msg.RunID, launchVars)
 			case !msg.AllowUnknownInputs:
 				runErr = fmt.Errorf("launch input %s names no var of the workflow (declared: %s) — re-launch, or pass allow_unknown_inputs to ride it",
 					strings.Join(refused, ", "), strings.Join(ir.DeclaredVarNames(wf), ", "))
@@ -3180,12 +3792,19 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 			default:
 				runLogger.Warn("launch input %s name(s) no var of the workflow — riding the launch on the operator's opt-out (declared: %s)",
 					strings.Join(refused, ", "), strings.Join(ir.DeclaredVarNames(wf), ", "))
-				runErr = engine.Run(ctx, msg.RunID, msg.Vars)
+				runErr = engine.Run(ctx, msg.RunID, launchVars)
 			}
 		} else {
-			runErr = engine.Run(ctx, msg.RunID, msg.Vars)
+			runErr = engine.Run(ctx, msg.RunID, launchVars)
 		}
 	}
+	// A warm hold keeps the delivery — its lease, its sandbox, its slot —
+	// until the run continues in place, ending as any run does, or is
+	// parked as a pause was before (ADR-183). Only then has the engine
+	// returned in the lease's sense.
+	engine, runErr = r.continueWarm(ctx, msg, warm, engine, runErr, func(opts ...runtime.EngineOption) *runtime.Engine {
+		return runtime.New(wf, r.cfg.Store, executor, append(slices.Clone(engineOpts), opts...)...)
+	})
 	if engineReturned != nil {
 		engineReturned(r.awaitedAfterEngine(ctx, msg.RunID))
 	}
@@ -3198,12 +3817,12 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// The server pod has no worktree, so this snapshot is the only source
 	// the Commits/Files panels have for a finished cloud run. Best-effort:
 	// a recording failure must never change the run's outcome.
-	if errors.Is(runErr, runtime.ErrResumeSuperseded) {
-		// The run belongs to a newer attempt: this delivery produced nothing,
-		// and records nothing on it.
+	if stoppedAttempt(runErr) {
+		// Admission stopped this delivery before execution. It records no git
+		// outcome on the document that replaced its initial snapshot.
 		return runErr
 	}
-	if workDir != r.cfg.WorkDir {
+	if hasRepo {
 		// On an export-based sandbox (kubernetes) the clone at workDir is a
 		// COPY streamed back from the pod — hold it against the pod-side
 		// HEAD the engine captured, so a lost export can never read as a
@@ -3235,7 +3854,11 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// the server pod's Artifacts panel can serve them for this finished
 	// run. Best-effort: a recording failure must never change the run's
 	// outcome. No-op for stores that don't need the bridge.
-	r.uploadRunFiles(ctx, msg)
+	if provider, ok := executor.(interface{ RunFilesGrant() store.RunFilesGrant }); ok {
+		r.uploadRunFilesWithGrant(ctx, msg, provider.RunFilesGrant())
+	} else {
+		r.uploadRunFiles(ctx, msg)
+	}
 
 	// Delete the sealed credentials bundle only on a terminal-clean
 	// outcome (success, or paused-for-resume). On every Nak-for-
@@ -3257,6 +3880,104 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	return runErr
 }
 
+// resolveRunBundle resolves the bundle a run executes with: runBundle (nil
+// when there is none), the directory its `subbot` nodes resolve their
+// children beside (parentBundleDir, see subbotRunnerFor), the root of a
+// materialized snapshot (snapshotRoot) and the cleanup of what it
+// materialized, never nil. executeRun calls it before loading the workflow,
+// so the bundle's engine floor is judged first.
+//
+// A STORED bot (BotBundle ref — team-authored or platform override) is
+// rebuilt from the DB and REPLACES the baked lookup entirely: the baked
+// bundle is by definition the code the override exists to supersede, and
+// its skills would shadow the shipped ones by mirror precedence. That path
+// is strict where the baked one is best-effort — a ref the runner cannot
+// honor is an error the caller refuses the attempt on (nak → redelivery →
+// DLQ with an actionable status) rather than running the run against stale
+// resources; a resume re-resolves the ref fresh and self-heals. A baked bot
+// whose id does not resolve, or whose bundle does not open, is logged and
+// skipped: the run proceeds without skills or devbox tools.
+func (r *Runner) resolveRunBundle(ctx context.Context, msg *queue.RunMessage) (runBundle *bundle.Bundle, parentBundleDir, snapshotRoot string, cleanup func(), err error) {
+	if msg.BotBundle != nil {
+		b, cleanupBundle, berr := r.materializeBotBundle(ctx, msg.BotBundle)
+		if berr != nil {
+			return nil, "", "", func() {}, fmt.Errorf("runner: bot bundle %s/%s@%d: %w", msg.BotBundle.TenantID, msg.BotBundle.Slug, msg.BotBundle.Version, berr)
+		}
+		if msg.BotBundle.SnapshotDigest != "" {
+			snapshotRoot = filepath.Dir(b.Dir)
+		}
+		return b, b.Dir, snapshotRoot, cleanupBundle, nil
+	}
+	if msg.BotID == "" || len(r.cfg.BotsPaths) == 0 {
+		return nil, "", "", func() {}, nil
+	}
+	mainFile, rerr := botregistry.ResolveBotPath(msg.BotID, r.cfg.BotsPaths)
+	if rerr != nil {
+		r.cfg.Logger.Warn("runner: bot %q not resolvable in %v (skills not mirrored, devbox tools not provisioned)", msg.BotID, r.cfg.BotsPaths)
+		return nil, "", "", func() {}, nil
+	}
+	parentBundleDir = filepath.Dir(mainFile)
+	b, berr := bundle.OpenDir(parentBundleDir)
+	if berr != nil {
+		r.cfg.Logger.Warn("runner: bot %q bundle open: %v (skills not mirrored, devbox tools not provisioned)", msg.BotID, berr)
+		return nil, parentBundleDir, "", func() {}, nil
+	}
+	return b, parentBundleDir, "", func() {}, nil
+}
+
+// readFinalizationRun reads the run's persisted launch-time
+// worktree-finalization decisions (Run.Name / MergeInto / BranchName /
+// MergeStrategy / AutoMerge) so a cloud resume finalises with the same branch
+// name and merge target the CLI/studio launch chose (#1366). Best-effort: a
+// read failure returns no run and leaves the engine defaults, rather than
+// failing the pickup. Sandbox override is intentionally NOT replayed — the
+// runner pod IS the isolation boundary, per docs/sandbox.md.
+//
+// The read is made under the binding the delivery's pickup observed: a run
+// born again under its ID by then is an error (identityRefused), which
+// stops the attempt before its engine starts. It is the last pre-engine read
+// that stops one: a supervisor spawn on a resume reads the run's inputs after
+// it and falls back to the message's own.
+func (r *Runner) readFinalizationRun(ctx context.Context, msg *queue.RunMessage) (*store.Run, error) {
+	finalCtx, finalCancel := context.WithTimeout(
+		store.WithIdentity(carryPickedRun(context.Background(), ctx), msg.TenantID, msg.OwnerID),
+		5*time.Second)
+	defer finalCancel()
+	run, err := readRun(finalCtx, r.cfg.Store, msg.RunID)
+	switch {
+	case err == nil:
+		return run, nil
+	case identityRefused(err):
+		return nil, fmt.Errorf("runner: run %s: read the finalization decisions: %w", msg.RunID, r.confirmRebirth(ctx, msg, err))
+	}
+	r.cfg.Logger.Warn("runner: load run for finalization replay %s: %v — falling back to engine defaults", msg.RunID, err)
+	return nil, nil
+}
+
+// bornAgainAfterEngine reads the delivery's run once its engine has returned,
+// under the binding the pickup observed, and returns the refusal when the run
+// was born again under its ID since, as confirmRebirth confirms it: every
+// post-engine step of processOne acts on msg.RunID, and from then on that ID
+// names the successor. Any other read failure, an identity refusal nothing
+// confirms included, is logged and nil: the post-engine steps read what they
+// need and answer their own failures.
+func (r *Runner) bornAgainAfterEngine(ctx context.Context, msg *queue.RunMessage, logger *iterlog.Logger) error {
+	if r.cfg.Store == nil {
+		return nil
+	}
+	rctx, cancel := context.WithTimeout(store.WithIdentity(context.WithoutCancel(ctx), msg.TenantID, msg.OwnerID), parkStoreOpTimeout)
+	defer cancel()
+	_, err := readRun(rctx, r.cfg.Store, msg.RunID)
+	if err == nil {
+		return nil
+	}
+	if err = r.confirmRebirth(ctx, msg, err); incarnationChanged(err) {
+		return fmt.Errorf("runner: run %s: read after its engine returned: %w", msg.RunID, err)
+	}
+	logger.Warn("runner: run %s: read after its engine returned: %v — the post-engine steps go on", msg.RunID, err)
+	return nil
+}
+
 // awaitedAfterEngine reports whether a resume can wait on a run its engine
 // just returned, from what the store reads, whatever the engine returned: a
 // park, an interruption, a death, a review dialogue re-paused for its next
@@ -3267,7 +3988,7 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 func (r *Runner) awaitedAfterEngine(ctx context.Context, runID string) bool {
 	loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	run, err := r.cfg.Store.LoadRun(loadCtx, runID)
+	run, err := readRun(loadCtx, r.cfg.Store, runID)
 	if err != nil || run == nil {
 		return true
 	}
@@ -3285,7 +4006,7 @@ const retryCircuitResetTimeout = 5 * time.Second
 func (r *Runner) resetRetryCircuitAfterSuccessfulExecution(ctx context.Context, runID string) {
 	resetCtx, resetCancel := context.WithTimeout(context.WithoutCancel(ctx), retryCircuitResetTimeout)
 	defer resetCancel()
-	runMeta, loadErr := r.cfg.Store.LoadRun(resetCtx, runID)
+	runMeta, loadErr := readRun(resetCtx, r.cfg.Store, runID)
 	if loadErr != nil {
 		if r.cfg.Logger != nil {
 			r.cfg.Logger.Warn("runner: run %s: retry circuit reset skipped, cannot read run metadata: %v", runID, loadErr)
@@ -3308,106 +4029,97 @@ func (r *Runner) resetRetryCircuitAfterSuccessfulExecution(ctx context.Context, 
 // it out-of-band (T-42) and sends an IRRef instead, which the runner
 // fetches here via the store's IRBlobStore seam (blobs may be nil for a
 // store without the seam — then an IRRef is unrecoverable and fails loudly).
-func loadWorkflow(ctx context.Context, msg *queue.RunMessage, blobs store.IRBlobStore) (*ir.Workflow, error) {
+//
+// The fetched bytes must hash to IRRef.Digest: anything else is not the
+// program this message published, and is refused as ErrIRDigestMismatch.
+// A legacy reference — no digest, from a publisher that does not stamp
+// one — loads unchecked, and logger says so.
+func loadWorkflow(ctx context.Context, msg *queue.RunMessage, blobs store.IRBlobStore, logger *iterlog.Logger) (*ir.Workflow, error) {
 	raw := msg.IRCompiled
 	if len(raw) == 0 {
 		if msg.IRRef == nil || msg.IRRef.StorageKey == "" {
 			return nil, fmt.Errorf("runner: RunMessage for run %s carries neither IRCompiled nor IRRef", msg.RunID)
 		}
 		if blobs == nil {
-			return nil, fmt.Errorf("runner: run %s references out-of-band IR (%s:%s) but this store cannot fetch IR blobs", msg.RunID, msg.IRRef.Backend, msg.IRRef.StorageKey)
+			return nil, outOfBandIRError(msg, logger, fmt.Errorf("runner: run %s references out-of-band IR (%s:%s) but this store cannot fetch IR blobs", msg.RunID, msg.IRRef.Backend, msg.IRRef.StorageKey))
 		}
 		fetched, err := blobs.GetIRBlob(ctx, msg.IRRef.StorageKey)
 		if err != nil {
-			return nil, fmt.Errorf("runner: fetch out-of-band IR %s for run %s: %w", msg.IRRef.StorageKey, msg.RunID, err)
+			return nil, outOfBandIRError(msg, logger, fmt.Errorf("runner: fetch out-of-band IR %s for run %s: %w", msg.IRRef.StorageKey, msg.RunID, err))
+		}
+		if want := msg.IRRef.Digest; want != "" {
+			if got := queue.IRDigest(fetched); got != want {
+				return nil, outOfBandIRError(msg, logger, fmt.Errorf("runner: %w: %s holds sha256 %s, run %s's message published sha256 %s", ErrIRDigestMismatch, msg.IRRef.StorageKey, got, msg.RunID, want))
+			}
+		} else {
+			logger.Warn("runner: run %s: out-of-band IR %s carries no digest (a legacy reference) — loaded without the digest check", msg.RunID, msg.IRRef.StorageKey)
 		}
 		raw = fetched
 	}
-	file, err := ast.UnmarshalFile(raw)
+	wf, err := runview.DecodeTransportWorkflow(raw)
+	var unloadable *runview.TransportIRUnloadable
+	if errors.As(err, &unloadable) {
+		return nil, fmt.Errorf("runner: %w: %s", ErrIRUnloadable, unloadable.Detail)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("runner: %w: decode IR: %v", ErrIRUnloadable, err)
+		return nil, fmt.Errorf("runner: %w", err)
 	}
-	cr := ir.Compile(file)
-	if cr.HasErrors() {
-		errs := compileErrors(cr.Diagnostics)
-		return nil, fmt.Errorf("runner: %w: compile IR: %d error(s): %s", ErrIRUnloadable, len(errs), summariseDiagnostics(errs))
-	}
-	cr.Workflow.SourceSnapshot, err = runview.SourceSnapshotFromTransport(raw)
-	if err != nil {
-		return nil, fmt.Errorf("runner: decode source snapshot: %w", err)
-	}
-	return cr.Workflow, nil
+	return wf, nil
 }
 
-// ErrIRUnloadable marks a RunMessage whose compiled IR this runner cannot
-// decode or compile — the shape a server ahead of the runner produces. It
+// ErrIRUnloadable marks a RunMessage whose compiled IR or frozen manifest
+// this runner cannot load — the shape a server ahead of the runner produces. It
 // is deterministic for this runner, so the delivery is acked, not naked:
 // redelivering it burns the delivery budget on the same verdict and parks
 // it on the DLQ with the diagnosis overwritten, which is how five runs died
 // mute on a five-release server/runner skew.
-var ErrIRUnloadable = errors.New("the IR does not load on this runner")
+var ErrIRUnloadable = errors.New("the program does not load on this runner")
 
-// compileErrors keeps the diagnostics that blocked the load: the compiler
-// appends warnings and errors in compile order, so an unfiltered head of
-// the list can be three warnings while the error sits further down.
-func compileErrors(diags []ir.Diagnostic) []ir.Diagnostic {
-	errs := make([]ir.Diagnostic, 0, len(diags))
-	for _, d := range diags {
-		if d.Severity == ir.SeverityError {
-			errs = append(errs, d)
-		}
-	}
-	return errs
-}
-
-// summariseDiagnostics keeps the first few compiler messages for a verdict
-// an operator can read on the run, without the whole list.
-func summariseDiagnostics(diags []ir.Diagnostic) string {
-	parts := make([]string, 0, 3)
-	for i, d := range diags {
-		if i == 3 {
-			parts = append(parts, fmt.Sprintf("… (%d more)", len(diags)-3))
-			break
-		}
-		parts = append(parts, fmt.Sprintf("%s %s", d.Code, d.Message))
-	}
-	return strings.Join(parts, "; ")
-}
+// ErrIRDigestMismatch marks an out-of-band IR whose stored bytes do not hash
+// to the digest its message carries: it is not the program that message
+// published. It is an ErrIRUnloadable — every redelivery fetches the same
+// object and reaches the same verdict — so the delivery is acked and the run
+// fails resumable; a resume republishes the run's current program.
+var ErrIRDigestMismatch = fmt.Errorf("%w: the stored IR is not the program its message published", ErrIRUnloadable)
 
 // failUnloadableIR writes the verdict a mute runner never wrote: the run
 // goes failed_resumable with a typed code — resumable, because a resume
-// after the fleet is aligned re-compiles the source on the server — and a
+// after the fleet is aligned re-compiles the source on the server, and a
+// resume republishes the program a digest mismatch could not load — and a
 // run_failed event carries the runner's version beside the workflow hash,
-// so the skew is readable from the run alone.
+// so the skew is readable from the run alone. The hint names the way out
+// that fits the cause.
 func (r *Runner) failUnloadableIR(ctx context.Context, msg *queue.RunMessage, cause error) {
+	hint := "the IR was compiled by a server this runner cannot follow; align the runner with the server, then resume"
+	if errors.Is(cause, ErrIRDigestMismatch) {
+		hint = "the stored out-of-band IR is not the program this message published; resume to republish the run's current program"
+	}
 	r.recordPreEngineRefusal(ctx, msg, cause, preEngineVerdict{
 		Phase: "workflow_ir", Code: store.FailureIRUnloadable, Disposition: store.PreEngineFinalVerdict, FinalStatus: store.RunStatusFailedResumable,
-		Hint:    "the IR was compiled by a server this runner cannot follow; align the runner with the server, then resume",
+		Hint:    hint,
 		Details: map[string]any{"workflow_hash": msg.WorkflowHash},
 	})
 }
 
 // applyBudgetOverrides folds launch-time budget overrides from the queue
 // message into the loaded workflow ("non-zero wins, zero inherits" — same
-// contract as the CLI flags and the local launch path). Must run before
-// applyCloudBudgetCeiling so the platform ceiling still clamps whatever the
-// tenant asked for. A malformed max_duration fails the run loudly rather
-// than silently running without the cap the caller asked for.
+// contract as the CLI flags and the local launch path), through
+// runtime.ApplyQueuedBudget, the projection the publisher births an Exact
+// run's budget with. Must run before applyCloudBudgetCeiling so the platform
+// ceiling still clamps whatever the tenant asked for. A malformed
+// max_duration fails the run loudly rather than silently running without the
+// cap the caller asked for.
 func applyBudgetOverrides(wf *ir.Workflow, b *queue.BudgetOverrides, logger *iterlog.Logger) error {
-	if wf == nil || b == nil {
-		return nil
-	}
-	o := *runtime.BudgetOverridesFromWire(b)
-	if o.IsZero() {
-		return nil
-	}
-	if err := o.Validate(); err != nil {
+	o, err := runtime.ApplyQueuedBudget(wf, b)
+	if err != nil {
 		// The publisher validates at launch; reaching this means a
 		// hand-crafted or corrupted message — same treatment as a tenant
 		// mismatch: corrupted queue entry, fail the run.
 		return fmt.Errorf("runner: launch budget override: %w", err)
 	}
-	ir.ApplyBudgetOverrides(wf, o)
+	if o == nil {
+		return nil
+	}
 	logger.Info("runner: launch budget overrides applied (cost=%.2f tokens=%d duration=%q iterations=%d branches=%d unlimited_workflow=%t)",
 		o.MaxCostUSD, o.MaxTokens, o.MaxDuration, o.MaxIterations, o.MaxParallelBranches, o.UnlimitedWorkflow)
 	return nil
@@ -3485,11 +4197,18 @@ func envPositiveFloat(key string) (float64, bool) {
 // through — executeRun reads its RunTotals at the end of the attempt
 // to charge the org's monthly usage. Always wrapped (Prometheus
 // registry may be nil) so org metering works without metrics.
-func (r *Runner) buildExecutor(ctx context.Context, msg *queue.RunMessage, wf *ir.Workflow, workDir string, logger *iterlog.Logger, hookObservers []func(store.Event), guard *runSecretGuard) (runtime.NodeExecutor, *metricsEmitter, error) {
+func (r *Runner) buildExecutor(ctx context.Context, msg *queue.RunMessage, wf *ir.Workflow, workDir string, logger *iterlog.Logger, hookObservers []func(store.Event), guard *runSecretGuard, prepared ...map[string]any) (runtime.NodeExecutor, *metricsEmitter, error) {
+	if err := store.RequireRunValueFormat(ctx, msg.RunID); err != nil {
+		return nil, nil, err
+	}
+	run, err := readRun(ctx, r.cfg.Store, msg.RunID)
+	if err != nil {
+		return nil, nil, err
+	}
 	// runview.BuildExecutor stats this directory to root Claw's file tools,
 	// while the engine only creates a missing workspace lazily on its first
-	// write — a run with no repository to clone keeps the pod's base
-	// WorkDir, which nothing else materializes before this point.
+	// write. executeRun prepares the one it passes; a subbot runner passes
+	// the one its parent's engine names.
 	if workDir != "" {
 		if err := os.MkdirAll(workDir, 0o755); err != nil {
 			return nil, nil, fmt.Errorf("runner: create run workspace %s: %w", workDir, err)
@@ -3498,6 +4217,24 @@ func (r *Runner) buildExecutor(ctx context.Context, msg *queue.RunMessage, wf *i
 	spec, usage, err := r.executorSpec(ctx, msg, wf, workDir, logger, hookObservers, guard)
 	if err != nil {
 		return nil, nil, err
+	}
+	// Keep the bound read above for the incarnation check and ACP identity.
+	// A subbot built outside executeRun has its own inputs.
+	if len(prepared) > 0 {
+		spec.RouteInputs = prepared[0]
+	} else {
+		spec.RouteInputs = attemptRouteInputs(run, msg)
+	}
+	if resolve := r.cfg.ACPProvidersFor; resolve != nil {
+		// Freeze the admitted identity now. Never retain the delivery,
+		// run document or credential-bearing context in the resolver.
+		tenant, runID, verified := acpIdentity(ctx, msg, run)
+		spec.ResolveACPProviders = func() ([]acp.TurnProvider, error) {
+			if !verified {
+				return nil, errors.New("runner: missing or inconsistent ACP run identity")
+			}
+			return resolve(tenant, runID)
+		}
 	}
 	exec, err := runview.BuildExecutor(spec)
 	if err != nil {
@@ -3513,9 +4250,12 @@ func (r *Runner) buildExecutor(ctx context.Context, msg *queue.RunMessage, wf *i
 // fold read. nil when neither document answers — the executor then names the
 // folded overrides as the source of an effort they set.
 func (r *Runner) launchOverridesFor(ctx context.Context, msg *queue.RunMessage, logger *iterlog.Logger) *model.ModelOverrides {
-	run, err := r.cfg.Store.LoadRun(ctx, msg.RunID)
-	if err != nil && msg.ParentRunID != "" {
-		run, err = r.cfg.Store.LoadRun(ctx, msg.ParentRunID)
+	run, err := readRun(ctx, r.cfg.Store, msg.RunID)
+	if err != nil && !identityRefused(err) && msg.ParentRunID != "" {
+		run, err = readRun(ctx, r.cfg.Store, msg.ParentRunID)
+	}
+	if identityRefused(err) {
+		err = r.confirmRebirth(ctx, msg, err)
 	}
 	if err != nil {
 		logger.Warn("runner: run %s: its document does not say which override rows the launch carried (%v) — a node effort they set is reported as the run's overrides", msg.RunID, err)
@@ -3529,21 +4269,6 @@ func (r *Runner) launchOverridesFor(ctx context.Context, msg *queue.RunMessage, 
 // buildExecutor so the wiring is assertable: a binder missing here is a
 // capability that silently dies on every cloud run (the supervisor-steer
 // and operator-chat inbox was exactly that).
-// withEngineOverride carries the run-level override choices to the engine's
-// run-doc stamp: the permission gate and the codemode choice (mode + bounds
-// raise). A message carrying neither feeds no option — an absence must stay
-// an absence, never a stamped zero.
-func withEngineOverride(permission, codemode string, bounds *scripthost.Limits) []runtime.EngineOption {
-	var opts []runtime.EngineOption
-	if permission != "" {
-		opts = append(opts, runtime.WithPermissionOverride(permission))
-	}
-	if codemode != "" || bounds != nil {
-		opts = append(opts, runtime.WithCodemodeOverride(codemode, bounds))
-	}
-	return opts
-}
-
 func (r *Runner) executorSpec(ctx context.Context, msg *queue.RunMessage, wf *ir.Workflow, workDir string, logger *iterlog.Logger, hookObservers []func(store.Event), guard *runSecretGuard) (runview.ExecutorSpec, *metricsEmitter, error) {
 	operatorFallbacks, policyLadder := splitMsgFallback(msg.Fallback)
 	var zero runview.ExecutorSpec
@@ -3569,6 +4294,27 @@ func (r *Runner) executorSpec(ctx context.Context, msg *queue.RunMessage, wf *ir
 	if err != nil {
 		return zero, nil, err
 	}
+	// A resume message carries no launch vars, and the run's minted grant is
+	// the one input the engine's own re-resolution cannot bring to a tool
+	// process: the guard serves the bearer from the executor's vars. Replayed
+	// from the run's own record, under whatever the message itself carries.
+	var resumed *store.Run
+	if msg.Resume != nil {
+		run, rerr := readRun(ctx, r.cfg.Store, msg.RunID)
+		switch {
+		case rerr == nil:
+			resumed = run
+			vars = store.ReplayMintedLaunchVars(vars, run)
+		case errors.Is(rerr, store.ErrRunNotFound):
+			// A sub-bot child's executor is built before its document exists.
+		default:
+			return zero, nil, fmt.Errorf("runner: run %s: read the recorded launch vars of a resume: %w", msg.RunID, rerr)
+		}
+	}
+	projectDir, err := r.projectDir(ctx, logger, msg, resumed, workDir)
+	if err != nil {
+		return zero, nil, fmt.Errorf("runner: run %s: %w", msg.RunID, err)
+	}
 	spec := runview.ExecutorSpec{
 		Ctx:      ctx,
 		Workflow: wf,
@@ -3592,12 +4338,14 @@ func (r *Runner) executorSpec(ctx context.Context, msg *queue.RunMessage, wf *ir
 		// per-node Logs tab filters on; on the raw pod logger they would
 		// reach stdout but never the persisted run.log.
 		Logger:   logger,
-		StoreDir: r.cfg.WorkDir,
+		StoreDir: r.runStateDir(msg.RunID),
 		// The directory the ENGINE is rooted at (its runtime.WithWorkDir):
-		// the per-run clone for a repo-bound run, the pod's base workspace
-		// otherwise — never r.cfg.WorkDir alone. Claw's relative file tools
-		// and the fallback screen's sandbox probe both follow that run tree.
+		// the per-run clone for a repo-bound run, its parent's directory for
+		// a subbot, the run's own directory otherwise — never r.cfg.WorkDir.
+		// Claw's relative file tools and the fallback screen's sandbox probe
+		// both follow that run tree.
 		WorkDir:             workDir,
+		ProjectDir:          projectDir,
 		SandboxProbeWorkDir: workDir,
 		BotID:               msg.BotID,
 		// The wire-carried tier (queue v28): the fallback screen's sandbox
@@ -3676,6 +4424,13 @@ func (r *Runner) executorSpec(ctx context.Context, msg *queue.RunMessage, wf *ir
 		Inbox:    &model.StoreInboxBinder{Store: r.cfg.Store},
 		AsyncAsk: &model.StoreAsyncAskBinder{Store: r.cfg.Store},
 	}
+	// The board of a run is its team's, for the tools of an agent and for the
+	// native actions below: resolved once, from the message's tenant. Without
+	// one the agents get no board tool.
+	spec.HostBoard = true
+	if r.cfg.BoardFor != nil && msg.TenantID != "" {
+		spec.BoardStore = r.cfg.BoardFor(msg.TenantID)
+	}
 	// The board's NATIVE action transport (ADR-151, #2834): on the runner
 	// the instance's board is the TENANT's Mongo store (#2465), resolved
 	// through the same Config.BoardFor the sandboxed host-MCP transport
@@ -3697,8 +4452,7 @@ func (r *Runner) executorSpec(ctx context.Context, msg *queue.RunMessage, wf *ir
 		// is the refusal's case exactly: resolve ONCE, here, and refuse
 		// rather than let the fs default in BuildExecutor read a pod-local
 		// board that is not the instance's.
-		board := r.cfg.BoardFor(msg.TenantID)
-		if board == nil {
+		if spec.BoardStore == nil {
 			return zero, nil, fmt.Errorf("runner: workflow declares a native board action (board.*) but the board resolver answered nil for tenant %q — the grant names a board this process does not serve; refusing rather than reading a pod-local board that is not the instance's",
 				msg.TenantID)
 		}
@@ -3708,7 +4462,7 @@ func (r *Runner) executorSpec(ctx context.Context, msg *queue.RunMessage, wf *ir
 		// the spec, so BuildExecutor's own reading answers the same id
 		// without a second record load.
 		spec.SourceIssueID = runview.SourceIssueIDOf(spec)
-		spec.ActionTransports = append(spec.ActionTransports, runview.NativeBoardTransport(board, spec.SourceIssueID))
+		spec.ActionTransports = append(spec.ActionTransports, runview.NativeBoardTransport(spec.BoardStore, spec.SourceIssueID))
 	}
 	// The sandboxed host-MCP transport (C082, #2632): mint a per-node token
 	// scoped to the node's capabilities and pinned to the run's tenant — the
@@ -3943,4 +4697,138 @@ func (r *Runner) recordTrustRefusal(ctx context.Context, msg *queue.RunMessage, 
 	}); err != nil {
 		r.cfg.Logger.Warn("runner: run %s: could not emit workspace_trust_withdrawal: %v", msg.RunID, err)
 	}
+}
+
+// stoppedAttemptOutcome is the disposition of a delivery whose attempt
+// stopped (stoppedAttempt): a read refused as another incarnation is judged
+// by rebirthOutcome, a superseded resume by supersededAfterEngine on its
+// delivered-th delivery. A saved cursor can require fresh orphan adoption.
+func (r *Runner) stoppedAttemptOutcome(ctx context.Context, msg *queue.RunMessage, err error, delivered int) preconditionOutcome {
+	switch {
+	case identityRefused(err):
+		return r.rebirthOutcome(ctx, msg, err)
+	case errors.Is(err, runtime.ErrResumeSuperseded):
+		return r.lastDeliveryDisposition(r.supersededAfterEngine(ctx, msg, err), delivered)
+	case errors.Is(err, runtime.ErrStartHasCheckpoint) && r.lockProvesLiveness():
+		// A transient promotion failure left the launch unconverted. A
+		// redelivery rechecks the lease and cursor before it can resume.
+		// On the last delivery the orphan sweeper owns recovery.
+		if max := r.maxDeliver(); max <= 0 || delivered < max {
+			return preconditionOutcome{finalStatus: "checkpoint_pending_adoption", op: "nak-checkpoint-adoption",
+				action: actionNakDelayed, delay: runningAdoptionFloor, level: logWarn,
+				logFmt: "runner: run %s has a checkpoint, deferring to a fresh lease and adoption check", logArgs: []any{msg.RunID}}
+		}
+	}
+	return preconditionOutcome{finalStatus: "admission_stopped", op: "ack-admission-stopped", action: actionAck, level: logWarn, logFmt: "runner: run %s admission stopped (%v)", logArgs: []any{msg.RunID, err}}
+}
+
+// stoppedAttempt is the common no-outcome class. Queue disposition still
+// distinguishes supersession from a status-only admission stop. A read of the
+// run refused as another incarnation (identityRefused) is one, confirmed or
+// not: its outcome may be nobody's on a successor. Whether the delivery is
+// dropped or re-offered is confirmRebirth's verdict (rebirthOutcome).
+func stoppedAttempt(err error) bool {
+	return store.IsValueFormatRefusal(err) || identityRefused(err) || errors.Is(err, runtime.ErrResumeSuperseded) || errors.Is(err, runtime.ErrAdmissionStopped)
+}
+
+// deliveryResumeCause is why this delivery resumes its run (ADR-184): the
+// cause its trigger named, else the status the publisher's claim moved the
+// run from. Empty leaves it to the claim path, which knows better what it
+// does: an operator's pause or cancel is an operator resume, but a run that
+// failed is resumed for as many reasons as there are triggers — a capacity
+// park, a lost runner, a failure — and the claim path sees whether it
+// replays an answered gate.
+func deliveryResumeCause(spec *queue.ResumeSpec) store.AttemptCauseKind {
+	if spec == nil {
+		return ""
+	}
+	if spec.Cause != "" || spec.CauseFromRun {
+		return spec.Cause
+	}
+	if spec.PriorStatus.IsOperatorStopped() {
+		return store.AttemptOperatorResume
+	}
+	return ""
+}
+
+// redeliveryCause is why a delivery that reached its run parked since its
+// publication resumes it (ADR-184): what the park's code proves
+// (store.ParkCause — a capacity park is a capacity retry, a lost runner a
+// recovery; any other park names nothing, and the claim path decides). A
+// launch delivered again to a run its operator paused was redelivered
+// because the runner that ran it was lost before it acknowledged the pause:
+// a recovery, not an operator's resume.
+func redeliveryCause(run *store.Run) store.AttemptCauseKind {
+	if run == nil {
+		return ""
+	}
+	if run.Status == store.RunStatusPausedOperator {
+		return store.AttemptRecovered
+	}
+	return store.ParkCause(run.FailureCode)
+}
+
+// attemptSincePublication reports whether the run opened an attempt since
+// msg was published — a delivery of msg did. A run put back where it was
+// before the publication without one (the publisher's revert of its queued
+// flip after a publish that landed anyway, a refused resume released) meets
+// the message's first delivery, whose cause is its trigger's. The two times
+// come from two clocks: an attempt opened within their skew of the
+// publication can be misjudged. A publication time that does not parse
+// keeps the run's naming.
+func attemptSincePublication(msg *queue.RunMessage, run *store.Run) bool {
+	published, err := time.Parse(time.RFC3339Nano, msg.PublishedAtRFC)
+	if err != nil || published.IsZero() {
+		return true
+	}
+	for _, a := range run.Attempts {
+		if !a.StartedAt.Before(published) {
+			return true
+		}
+	}
+	return false
+}
+
+// redeliveredResume is spec for a delivery whose cause its run named: a copy
+// (the message is the queue's), its trigger's cause replaced. A nil spec is a
+// launch message's, which the copy records (ResumeSpec.FromLaunch).
+func redeliveredResume(spec *queue.ResumeSpec, cause store.AttemptCauseKind) *queue.ResumeSpec {
+	out := queue.ResumeSpec{FromLaunch: true}
+	if spec != nil {
+		out = *spec
+	}
+	out.Cause, out.CauseFromRun = cause, true
+	return &out
+}
+
+// recordRunnerBuildOnResume is the delivery's claim callback: the runner's
+// build is recorded on the run for the attempt this delivery opens.
+func (r *Runner) recordRunnerBuildOnResume(ctx context.Context, msg *queue.RunMessage) func() {
+	return func() { r.recordRunnerBuild(ctx, msg, nil) }
+}
+
+// deliveryResumeOptions are the engine options of the resume this delivery
+// starts: its --force (at construction, so the hash-mismatch guard reads
+// it) and what is left of the replay it accepts, its consent to a scratch's
+// loss, and its cause (ADR-184) — the trigger's own, else what the status it
+// moved from says. They never reach a warm continuation of the run (ADR-183),
+// which is the human's next answer.
+func deliveryResumeOptions(spec *queue.ResumeSpec, onClaimed func()) []runtime.EngineOption {
+	if spec == nil {
+		return nil
+	}
+	var opts []runtime.EngineOption
+	if spec.Force {
+		opts = append(opts, runtime.WithForceResume(true), runtime.WithReplayConsentSpent(spec.ReplayConsentSpent))
+	}
+	if spec.AcceptScratchLoss {
+		opts = append(opts, runtime.WithAcceptScratchLoss(true))
+	}
+	if kind := deliveryResumeCause(spec); kind != "" {
+		opts = append(opts, runtime.WithResumeCause(kind))
+	}
+	if spec.CodemodeQuota != nil {
+		opts = append(opts, runtime.WithOnResumeClaimed(onClaimed))
+	}
+	return opts
 }

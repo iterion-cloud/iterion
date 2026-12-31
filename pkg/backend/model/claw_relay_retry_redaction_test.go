@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // A relayed `llm_retry` carries the container's own account of why a provider
@@ -37,7 +37,7 @@ func TestClawRelay_RedactsARelayedRetryForTheOperatorLog(t *testing.T) {
 	b := NewClawBackend(NewRegistry(), hooks, RetryPolicy{},
 		WithClawLogger(logger))
 
-	handler, _ := b.multiplexerHandler(context.Background(), delegate.Task{NodeID: "plan", Iteration: 1}, sessionSeed{})
+	handler, _ := b.multiplexerHandler(context.Background(), delegate.Task{NodeID: "plan", Iteration: 1}, sessionSeed{}, newCrossingApprovalState())
 	handler.OnEvent(string(store.EventLLMRetry), map[string]any{
 		"attempt":  1,
 		"delay_ms": 250,

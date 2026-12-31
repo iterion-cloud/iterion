@@ -1,16 +1,20 @@
 package delegate
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/ambient"
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/plugin"
-	"github.com/SocialGouv/iterion/pkg/scripthost"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/ambient"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/plugin"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // IOTask is the on-the-wire form of a [Task] used by the claw
@@ -48,8 +52,11 @@ import (
 // a proxy ToolDef whose Execute emits [EnvelopeToolCall] and blocks on the
 // matching [EnvelopeToolResult] (placement: tool.SandboxPlacementOf).
 type IOTask struct {
+	// InboxRelayV1 confirms the runner announcement. Zero is an unlimited final drain window.
+	InboxRelayV1          *time.Duration   `json:"inbox_relay_v1,omitempty"`
 	NodeID                string           `json:"node_id"`
 	Iteration             int              `json:"iteration,omitempty"`
+	TodoScope             string           `json:"todo_scope,omitempty"`
 	SystemPrompt          string           `json:"system_prompt,omitempty"`
 	SystemPromptMode      SystemPromptMode `json:"system_prompt_mode,omitempty"`
 	UserPrompt            string           `json:"user_prompt,omitempty"`
@@ -95,6 +102,7 @@ type IOTask struct {
 	InjectedHooks map[string][]any `json:"injected_hooks,omitempty"`
 	BaseDir       string           `json:"base_dir,omitempty"`
 	RepoRoot      string           `json:"repo_root,omitempty"`
+	ProjectDir    string           `json:"project_dir,omitempty"`
 	// ScratchDir is the run's scratch read root as the RUNNER sees it —
 	// the fixed container path on a sandbox crossing, where the host path
 	// would not exist. The runner's read tools (read_file, glob, grep)
@@ -161,15 +169,22 @@ type IOTask struct {
 	// lost.
 	ResumeCommandNarrowing *CommandNarrowingState `json:"resume_command_narrowing,omitempty"`
 	Memory                 *MemorySpec            `json:"memory,omitempty"`
-	AutoMemoryDir          string                 `json:"auto_memory_dir,omitempty"`
-	AutoMemoryPrompt       string                 `json:"auto_memory_prompt,omitempty"`
-	AmbientContext         string                 `json:"ambient_context,omitempty"`
-	AmbientContextSource   string                 `json:"ambient_context_source,omitempty"`
-	Codemode               bool                   `json:"codemode,omitempty"`
-	CodemodeBounds         *scripthost.Limits     `json:"codemode_bounds,omitempty"`
-	CompressMode           string                 `json:"compress_mode,omitempty"`
-	Rewriters              []plugin.RewriterSpec  `json:"rewriters,omitempty"`
-	SettingsHooks          json.RawMessage        `json:"settings_hooks,omitempty"`
+	// HostMemory is the node's memory when the launcher serves it: the runner
+	// forwards each call instead of opening a store of its own.
+	HostMemory           *MemorySpec                 `json:"host_memory,omitempty"`
+	AutoMemoryDir        string                      `json:"auto_memory_dir,omitempty"`
+	AutoMemoryPrompt     string                      `json:"auto_memory_prompt,omitempty"`
+	AmbientContext       string                      `json:"ambient_context,omitempty"`
+	AmbientContextSource string                      `json:"ambient_context_source,omitempty"`
+	Codemode             bool                        `json:"codemode,omitempty"`
+	CodemodeBounds       *scripthost.Limits          `json:"codemode_bounds,omitempty"`
+	SubagentReserve      *scripthost.SubagentReserve `json:"codemode_subagents,omitempty"`
+	// CodemodeState requires the matching pre-task capability marker. No
+	// bank identity or storage quota crosses this transport.
+	CodemodeState bool                  `json:"codemode_state,omitempty"`
+	CompressMode  string                `json:"compress_mode,omitempty"`
+	Rewriters     []plugin.RewriterSpec `json:"rewriters,omitempty"`
+	SettingsHooks json.RawMessage       `json:"settings_hooks,omitempty"`
 	// Retry is the launcher's claw retry budget, which is the backend's
 	// rather than the task's: no Task field carries it. The runner retries
 	// with it instead of reading its own env, so a variable a repository's
@@ -205,6 +220,72 @@ type IOTask struct {
 	// at the crossing (model.ClawBackend.runnerIOTask). Nil from a launcher
 	// that predates it: the runner's calls name no credential.
 	CredentialFunds map[string]credroute.Spend `json:"credential_funds,omitempty"`
+	// Values is the task's value contract (Task.Values). It does not ride
+	// the object: an exact task crosses in the exact task frame instead
+	// (MarshalJSON), which a runner that predates it fails to decode before
+	// any model call, and which a runner that knows it reads back here
+	// (UnmarshalJSON). A legacy task crosses as the plain object, byte for
+	// byte as before.
+	Values ValueContract `json:"-"`
+}
+
+// ExactTaskFrame is the version tag of the exact task frame: an Exact run's
+// task crosses the sandbox wire as the JSON array [ExactTaskFrame, <task>],
+// the frame being the capability marker of ADR-181 P9b. A runner that
+// predates it decodes a task envelope into an IOTask object and refuses the
+// array ("cannot unmarshal array"), before any model call; the launcher then
+// reads no announcement in the result (IOResult.ValueFormat) and refuses the
+// crossing, typed. A runner that reads the frame's version tag announces the
+// contract on every result it writes for the task, its own refusals
+// included, a malformed shape or body among them.
+const ExactTaskFrame = "iterion.exact-task/1"
+
+// MarshalJSON writes a legacy task as its object and an exact task in the
+// exact task frame.
+func (t IOTask) MarshalJSON() ([]byte, error) {
+	type object IOTask
+	body, err := json.Marshal(object(t))
+	if err != nil || !t.Values.Exact() {
+		return body, err
+	}
+	return json.Marshal([]any{ExactTaskFrame, json.RawMessage(body)})
+}
+
+// UnmarshalJSON reads a task object as a legacy task, and an exact task
+// frame as an exact task. The contract is read off the frame's version tag
+// before the shape and the body decode, so a frame of ExactTaskFrame that is
+// malformed still carries the exact contract for the runner's refusal. A
+// frame of another version is refused: this runner cannot know what it
+// promises.
+func (t *IOTask) UnmarshalJSON(data []byte) error {
+	type object IOTask
+	t.Values = ValueContract{}
+	trimmed := bytes.TrimLeft(data, " \t\r\n")
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		if err := json.Unmarshal(data, (*object)(t)); err != nil {
+			return err
+		}
+		return nil
+	}
+	var frame []json.RawMessage
+	if err := json.Unmarshal(data, &frame); err != nil {
+		return fmt.Errorf("delegate: decode the task frame: %w", err)
+	}
+	var version string
+	versionOK := len(frame) > 0 && json.Unmarshal(frame[0], &version) == nil
+	if versionOK && version == ExactTaskFrame {
+		t.Values = ExactValueContract()
+	}
+	if len(frame) != 2 || !versionOK {
+		return fmt.Errorf("delegate: a task frame is [version, task], got %d elements", len(frame))
+	}
+	if version != ExactTaskFrame {
+		return fmt.Errorf("delegate: task frame %q is not %q, the one this runner reads — upgrade the runner", version, ExactTaskFrame)
+	}
+	if err := json.Unmarshal(frame[1], (*object)(t)); err != nil {
+		return fmt.Errorf("delegate: decode the exact task: %w", err)
+	}
+	return nil
 }
 
 // IORetryPolicy is model.RetryPolicy on the wire (this package cannot
@@ -242,6 +323,9 @@ type IOResult struct {
 	ThinkingTokens     int     `json:"thinking_tokens,omitempty"`
 	ThinkingMs         int     `json:"thinking_ms,omitempty"`
 	ToolTurns          int     `json:"tool_turns,omitempty"`
+	// ToolExecuted is Result.ToolExecuted: false is a real answer (only
+	// refused or malformed calls), nil means the runner predates it.
+	ToolExecuted *bool `json:"tool_executed,omitempty"`
 	// The efforts the in-container call's model requests carried
 	// (Result.WireReasoningEffort*): the launcher records what reached the
 	// model, not only what it handed the runner.
@@ -263,6 +347,11 @@ type IOResult struct {
 	SessionFingerprint  string          `json:"session_fingerprint,omitempty"`
 	PendingConversation json.RawMessage `json:"pending_conversation,omitempty"`
 	PendingToolUseID    string          `json:"pending_tool_use_id,omitempty"`
+	// PendingPermissionInput is the exact captured arguments of a
+	// permission-gate pause (#3513): the approval binds to these bytes, so
+	// the pause cannot checkpoint without them crossing. The in-process
+	// Result field is json:"-" — only this wire form carries it.
+	PendingPermissionInput json.RawMessage `json:"pending_permission_input,omitempty"`
 	// PendingCommandNarrowing rides the pause the container raised (#1717):
 	// the bound the in-container generation held crosses back with the
 	// conversation, or the resumed crossing restarts unbounded.
@@ -273,6 +362,14 @@ type IOResult struct {
 	// call that named none.
 	Credential *credroute.Spend `json:"credential,omitempty"`
 	Error      string           `json:"error,omitempty"`
+	// AmbiguousEffect prevents a retry after an indeterminate side effect.
+	// A diagnostic string cannot carry this classification.
+	AmbiguousEffect bool `json:"ambiguous_effect,omitempty"`
+	// ForkReplayRefusal says Error is the in-container backend's refusal of
+	// a run fork's replay, and names its kind (model.ForkReplayRefusalKind;
+	// empty: no refusal): the launcher rebuilds the type, which the engine
+	// records as RESUME_INVALID and the fallback chain stops on.
+	ForkReplayRefusal string `json:"fork_replay_refusal,omitempty"`
 	// ProviderError carries a typed provider refusal across the runner. Error
 	// remains the human-readable wrapper; it is never parsed for HTTP status.
 	ProviderError *api.APIError `json:"provider_error,omitempty"`
@@ -281,6 +378,57 @@ type IOResult struct {
 	// the launcher rebuilds the stream error the in-process path returns and
 	// both classify it alike.
 	ProviderErrorStream bool `json:"provider_error_stream,omitempty"`
+	// ValueFormat is the runner's announcement that it read the task under
+	// the exact contract (Result.Values): 2 when it did, absent otherwise.
+	// The launcher of an exact task refuses a result that does not carry it
+	// (an image that predates the exact task frame) and reads Output under
+	// the exact contract (DecodeIOResult). A runner that read the exact task
+	// frame and refused the task before running it — a malformed body, a
+	// skew with the launcher — announces it on that refusal too, so its
+	// cause and its exit status reach the node as a legacy run reports them;
+	// a runner that did not read the exact task frame announces nothing.
+	ValueFormat int `json:"value_format,omitempty"`
+}
+
+// exactResultFormat is IOResult.ValueFormat's announcement of the exact
+// contract: the run value format it reads (store.ExactValueFormat).
+const exactResultFormat = int(store.ExactValueFormat)
+
+// AnnouncesExactValues reports whether the runner announced it read the task
+// under the exact contract.
+func (r IOResult) AnnouncesExactValues() bool { return r.ValueFormat == exactResultFormat }
+
+// DecodeIOResult reads a result envelope's data under values: under the
+// legacy contract json.Unmarshal, as always; under the exact contract the
+// same, except Output, which decodes through the exact reading — a number
+// keeps its lexeme, and an Output the exact reading cannot hold is refused
+// (ErrExactValueRefused).
+func DecodeIOResult(ctx context.Context, data []byte, values ValueContract) (IOResult, error) {
+	var res IOResult
+	if !values.Exact() {
+		err := json.Unmarshal(data, &res)
+		return res, err
+	}
+	var wire struct {
+		IOResult
+		Output json.RawMessage `json:"output,omitempty"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return IOResult{}, err
+	}
+	res = wire.IOResult
+	if len(wire.Output) == 0 {
+		return res, nil
+	}
+	output, ok, err := values.DecodeObject(ctx, wire.Output)
+	if err != nil {
+		return IOResult{}, fmt.Errorf("output: %w", err)
+	}
+	if !ok {
+		return IOResult{}, errors.New("output is not a JSON object")
+	}
+	res.Output = output
+	return res, nil
 }
 
 // ToIOTask converts a [Task] to its wire form. The Sandbox handle and
@@ -302,6 +450,7 @@ func ToIOTask(t Task) IOTask {
 	return IOTask{
 		NodeID:                 t.NodeID,
 		Iteration:              t.Iteration,
+		TodoScope:              t.TodoScope,
 		SystemPrompt:           t.SystemPrompt,
 		SystemPromptMode:       t.SystemPromptMode,
 		UserPrompt:             t.UserPrompt,
@@ -332,6 +481,7 @@ func ToIOTask(t Task) IOTask {
 		InjectedHooks:          t.InjectedHooks,
 		BaseDir:                t.BaseDir,
 		RepoRoot:               t.RepoRoot,
+		ProjectDir:             t.ProjectDir,
 		ScratchReadRoots:       t.ScratchReadRoots,
 		ScratchAnchor:          t.ScratchAnchor,
 		ReasoningEffort:        t.ReasoningEffort,
@@ -360,9 +510,11 @@ func ToIOTask(t Task) IOTask {
 		AmbientContextSource:   t.AmbientContextSource,
 		Codemode:               t.Codemode,
 		CodemodeBounds:         t.CodemodeBounds,
+		SubagentReserve:        t.SubagentReserve,
 		CompressMode:           t.CompressMode,
 		Rewriters:              t.Rewriters,
 		SettingsHooks:          t.SettingsHooks,
+		Values:                 t.Values,
 	}
 }
 
@@ -375,6 +527,7 @@ func FromIOTask(t IOTask) Task {
 	return Task{
 		NodeID:                 t.NodeID,
 		Iteration:              t.Iteration,
+		TodoScope:              t.TodoScope,
 		SystemPrompt:           t.SystemPrompt,
 		SystemPromptMode:       t.SystemPromptMode,
 		UserPrompt:             t.UserPrompt,
@@ -404,6 +557,7 @@ func FromIOTask(t IOTask) Task {
 		InjectedHooks:          t.InjectedHooks,
 		BaseDir:                t.BaseDir,
 		RepoRoot:               t.RepoRoot,
+		ProjectDir:             t.ProjectDir,
 		ScratchReadRoots:       t.ScratchReadRoots,
 		ScratchAnchor:          t.ScratchAnchor,
 		ReasoningEffort:        t.ReasoningEffort,
@@ -432,9 +586,11 @@ func FromIOTask(t IOTask) Task {
 		AmbientContextSource:   t.AmbientContextSource,
 		Codemode:               t.Codemode,
 		CodemodeBounds:         t.CodemodeBounds,
+		SubagentReserve:        t.SubagentReserve,
 		CompressMode:           t.CompressMode,
 		Rewriters:              t.Rewriters,
 		SettingsHooks:          t.SettingsHooks,
+		Values:                 t.Values,
 	}
 }
 
@@ -444,6 +600,11 @@ func ToIOResult(r Result) IOResult {
 	if r.Credential != (credroute.Spend{}) {
 		c := r.Credential
 		credential = &c
+	}
+	var toolExecuted *bool
+	if r.ToolExecuted != nil {
+		v := *r.ToolExecuted
+		toolExecuted = &v
 	}
 	return IOResult{
 		Credential:         credential,
@@ -459,6 +620,7 @@ func ToIOResult(r Result) IOResult {
 		ThinkingTokens:     r.ThinkingTokens,
 		ThinkingMs:         r.ThinkingMs,
 		ToolTurns:          r.ToolTurns,
+		ToolExecuted:       toolExecuted,
 
 		WireReasoningEffort:         r.WireReasoningEffort,
 		WireReasoningEffortLast:     r.WireReasoningEffortLast,
@@ -477,7 +639,18 @@ func ToIOResult(r Result) IOResult {
 		PendingConversation:     r.PendingConversation,
 		PendingToolUseID:        r.PendingToolUseID,
 		PendingCommandNarrowing: r.PendingCommandNarrowing,
+
+		PendingPermissionInput: r.PendingPermissionInput,
+		ValueFormat:            ioValueFormat(r.Values),
 	}
+}
+
+// ioValueFormat is the announcement a result of contract c carries.
+func ioValueFormat(c ValueContract) int {
+	if c.Exact() {
+		return exactResultFormat
+	}
+	return 0
 }
 
 // FromIOResult converts an [IOResult] back to a [Result]. The Error
@@ -487,6 +660,11 @@ func FromIOResult(r IOResult) Result {
 	var credential credroute.Spend
 	if r.Credential != nil {
 		credential = *r.Credential
+	}
+	var toolExecuted *bool
+	if r.ToolExecuted != nil {
+		v := *r.ToolExecuted
+		toolExecuted = &v
 	}
 	return Result{
 		Credential:         credential,
@@ -502,6 +680,7 @@ func FromIOResult(r IOResult) Result {
 		ThinkingTokens:     r.ThinkingTokens,
 		ThinkingMs:         r.ThinkingMs,
 		ToolTurns:          r.ToolTurns,
+		ToolExecuted:       toolExecuted,
 
 		WireReasoningEffort:         r.WireReasoningEffort,
 		WireReasoningEffortLast:     r.WireReasoningEffortLast,
@@ -520,7 +699,18 @@ func FromIOResult(r IOResult) Result {
 		PendingConversation:     r.PendingConversation,
 		PendingToolUseID:        r.PendingToolUseID,
 		PendingCommandNarrowing: r.PendingCommandNarrowing,
+
+		PendingPermissionInput: r.PendingPermissionInput,
+		Values:                 resultValueContract(r),
 	}
+}
+
+// resultValueContract is the contract a result's announcement names.
+func resultValueContract(r IOResult) ValueContract {
+	if r.AnnouncesExactValues() {
+		return ExactValueContract()
+	}
+	return ValueContract{}
 }
 
 // ambientFromIO decodes the wire spelling of an ambient-context policy. An

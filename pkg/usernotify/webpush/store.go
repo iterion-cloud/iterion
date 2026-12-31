@@ -13,8 +13,9 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongoutil"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
 )
 
 // Subscription is one browser push registration (one user × one browser
@@ -38,8 +39,13 @@ type Subscription struct {
 
 // SubscriptionStore persists browser push registrations.
 type SubscriptionStore interface {
-	// Upsert registers (or refreshes) a subscription, keyed on its endpoint.
-	Upsert(ctx context.Context, s *Subscription) error
+	// Upsert registers (or refreshes) a subscription, keyed on its endpoint,
+	// and answers whether the endpoint was already this user's row: false
+	// for a new endpoint, and for one another user held (its row passes to
+	// this user). The answer comes from the write itself, so a caller that
+	// bounds a user's subscriptions re-counts whenever it is false, whatever
+	// a count read before the write said.
+	Upsert(ctx context.Context, s *Subscription) (wasMine bool, err error)
 	// ListForUsers returns every subscription of the given users in one
 	// query (a notification fans out to all recipients at once). Not
 	// tenant-filtered — see the Subscription doc.
@@ -67,11 +73,12 @@ func NewMemSubscriptionStore() *MemSubscriptionStore {
 	return &MemSubscriptionStore{rows: make(map[string]Subscription)}
 }
 
-func (m *MemSubscriptionStore) Upsert(_ context.Context, s *Subscription) error {
+func (m *MemSubscriptionStore) Upsert(_ context.Context, s *Subscription) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cp := *s
-	if prev, ok := m.rows[s.Endpoint]; ok {
+	prev, ok := m.rows[s.Endpoint]
+	if ok {
 		cp.ID = prev.ID
 		cp.CreatedAt = prev.CreatedAt
 	} else {
@@ -83,7 +90,7 @@ func (m *MemSubscriptionStore) Upsert(_ context.Context, s *Subscription) error 
 		}
 	}
 	m.rows[s.Endpoint] = cp
-	return nil
+	return ok && prev.UserID == s.UserID, nil
 }
 
 func (m *MemSubscriptionStore) ListForUsers(_ context.Context, userIDs []string) ([]*Subscription, error) {
@@ -153,8 +160,11 @@ type MongoSubscriptionStore struct {
 	coll *mongo.Collection
 }
 
+// NewMongoSubscriptionStore reads from the primary: the subscription route
+// counts a user's rows, writes, then counts again, and a secondary could
+// miss the writes that count must see.
 func NewMongoSubscriptionStore(db *mongo.Database) *MongoSubscriptionStore {
-	return &MongoSubscriptionStore{coll: db.Collection(SubscriptionsCollectionName)}
+	return &MongoSubscriptionStore{coll: db.Collection(SubscriptionsCollectionName, options.Collection().SetReadPreference(readpref.Primary()))}
 }
 
 func (s *MongoSubscriptionStore) EnsureSchema(ctx context.Context) error {
@@ -168,26 +178,38 @@ func (s *MongoSubscriptionStore) EnsureSchema(ctx context.Context) error {
 	return nil
 }
 
-func (s *MongoSubscriptionStore) Upsert(ctx context.Context, sub *Subscription) error {
+func (s *MongoSubscriptionStore) Upsert(ctx context.Context, sub *Subscription) (bool, error) {
 	now := time.Now().UTC()
-	_, err := s.coll.UpdateOne(ctx,
-		bson.M{"endpoint": sub.Endpoint},
+	var prev struct {
+		UserID string `bson:"user_id"`
+	}
+	// The filter is the row's _id, which every writer of this collection
+	// has set to the endpoint: two concurrent upserts of one new endpoint
+	// then collide on the key the query names, and the server retries the
+	// loser as an update. Filtered on the endpoint field instead, the loser
+	// failed on _id with a duplicate-key error the server does not retry.
+	err := s.coll.FindOneAndUpdate(ctx,
+		bson.M{"_id": sub.Endpoint},
 		bson.M{
 			"$set": bson.M{
+				"endpoint":   sub.Endpoint,
 				"tenant_id":  sub.TenantID,
 				"user_id":    sub.UserID,
 				"p256dh":     sub.P256dh,
 				"auth":       sub.Auth,
 				"user_agent": sub.UserAgent,
 			},
-			"$setOnInsert": bson.M{"_id": sub.Endpoint, "created_at": now},
+			"$setOnInsert": bson.M{"created_at": now},
 		},
-		options.UpdateOne().SetUpsert(true),
-	)
-	if err != nil {
-		return fmt.Errorf("webpush: upsert subscription: %w", err)
+		options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.Before).SetProjection(bson.M{"user_id": 1}),
+	).Decode(&prev)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return false, nil
 	}
-	return nil
+	if err != nil {
+		return false, fmt.Errorf("webpush: upsert subscription: %w", err)
+	}
+	return prev.UserID == sub.UserID, nil
 }
 
 func (s *MongoSubscriptionStore) ListForUsers(ctx context.Context, userIDs []string) ([]*Subscription, error) {

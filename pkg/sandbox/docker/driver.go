@@ -15,12 +15,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/sandbox/netproxy"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/netproxy"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // LegacyDefaultWorkspace is the historical devcontainer convention
@@ -783,6 +783,27 @@ func (d *Driver) Start(ctx context.Context, prepared sandbox.PreparedSpec, info 
 		defer os.Remove(proxyEnvPath)
 		args = append(args, "--env-file", proxyEnvPath)
 	}
+	// git's environment-borne configuration (the run's git gateway bearer
+	// rides it) leaves the argv for a private file too ([privateStartEnv]).
+	var private [][2]string
+	public := specEnvArgs[:0]
+	for i := 0; i < len(specEnvArgs); i += 2 {
+		name, value, _ := strings.Cut(specEnvArgs[i+1], "=")
+		if privateStartEnv(name) {
+			private = append(private, [2]string{name, value})
+			continue
+		}
+		public = append(public, specEnvArgs[i], specEnvArgs[i+1])
+	}
+	specEnvArgs = public
+	if len(private) > 0 {
+		privatePath, err := privateStartEnvFile(private)
+		if err != nil {
+			return nil, err
+		}
+		defer os.Remove(privatePath)
+		args = append(args, "--env-file", privatePath)
+	}
 	args = append(args, specEnvArgs...)
 	args = append(args, hostNetworkArgs(info, p.spec.Env)...)
 
@@ -826,7 +847,7 @@ func (d *Driver) Start(ctx context.Context, prepared sandbox.PreparedSpec, info 
 	// since the plan refuses whatever its shape: the border recreates
 	// nothing the window removed.
 	for _, c := range p.spec.BindSourceChecks {
-		if err := sandbox.AnswerBindSourceCheck(c); err != nil {
+		if err := sandbox.AnswerBindSourceCheckContext(ctx, c); err != nil {
 			return nil, fmt.Errorf("docker: %w; refusing to create the container", err)
 		}
 	}

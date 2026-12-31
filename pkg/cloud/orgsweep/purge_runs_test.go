@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // pendingOrg seeds an org past its grace with the given teams in a memory
@@ -121,8 +121,8 @@ func TestPurgeOrg_WithholdsTheMongoSweepWhenARunDeleteFails(t *testing.T) {
 
 // TestPurgeOrg_DefersWhenTheRunBatchIsExhausted: with a batch of one and three
 // runs, two passes each delete one run and return ErrPurgeDeferred before any
-// Mongo access (nil DB) or cascade; a deleted run is not listed again, so the
-// passes make progress rather than redo the same run.
+// Mongo access (nil DB) or cascade; a run whose deletion completed is not
+// listed again, so the passes make progress rather than redo the same run.
 func TestPurgeOrg_DefersWhenTheRunBatchIsExhausted(t *testing.T) {
 	st := identity.NewMemoryStore()
 	org := pendingOrg(t, st, "org-batch", "team-b")

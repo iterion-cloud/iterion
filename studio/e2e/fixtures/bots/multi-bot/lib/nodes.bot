@@ -1,5 +1,10 @@
 dsl: 2
 
+tool collect_facts:
+  command: "printf '{\"value\": \"iterion-ui-unit-fixture\", \"summary\": \"collected\"}'"
+  output: note
+  publish: collected_facts
+
 compute decide:
   output: check
   publish: decision

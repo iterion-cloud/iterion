@@ -5,9 +5,10 @@ import (
 	"os"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/pricingtest"
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
-	"github.com/SocialGouv/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/internal/pricingtest"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 )
 
 // TestMain isolates this package's tests from the host's live model prices
@@ -33,6 +34,17 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		os.Exit(0)
+	}
+	// The same binary is the exact-transport sandbox double's runner
+	// (exact_transport_runner_test.go), for the same reason.
+	if len(os.Args) > 1 && os.Args[1] == exactRunnerDoubleCommand {
+		os.Exit(runExactRunnerDouble(os.Stdin, os.Stdout, os.Stderr, os.Args[2:]))
+	}
+	// Parallel tool tests rely on the default sweep timeout. A short host
+	// override would kill the deliberately slow sweep before it can finish.
+	if err := os.Unsetenv(sandbox.SweepAttemptTimeoutEnv); err != nil {
+		fmt.Fprintln(os.Stderr, "isolate sandbox sweep timeout:", err)
+		os.Exit(1)
 	}
 	capParallelism()
 	restore := pricingtest.Isolate()

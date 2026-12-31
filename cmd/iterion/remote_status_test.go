@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/pkg/cli"
 )
 
 // runRemoteStatus runs `iterion remote status` (with --json when asJSON)

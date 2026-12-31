@@ -5,13 +5,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
-	"github.com/SocialGouv/iterion/pkg/credusage"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/credusage"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The per-CREDENTIAL half of an attempt's metering (#641), beside
@@ -65,7 +65,11 @@ func (r *Runner) recordCredentialSpend(ctx context.Context, msg *queue.RunMessag
 		}
 		return
 	}
-	bg, cancel := context.WithTimeout(context.Background(), spendWriteTimeout)
+	// Detached from the attempt's cancellation, never from the run its
+	// delivery picked up: the repository is read from that incarnation
+	// (carryPickedRun), and a run born again under its ID since is
+	// attributed to no repository rather than charged to the successor's.
+	bg, cancel := context.WithTimeout(carryPickedRun(context.Background(), ctx), spendWriteTimeout)
 	defer cancel()
 	repoID := r.repoForSpend(bg, msg)
 	for route, totals := range routes {
@@ -152,7 +156,7 @@ func (r *Runner) repoForSpend(ctx context.Context, msg *queue.RunMessage) string
 	if r.cfg.Store == nil || msg == nil || msg.RunID == "" {
 		return ""
 	}
-	run, err := r.cfg.Store.LoadRun(store.WithIdentity(ctx, msg.TenantID, msg.OwnerID), msg.RunID)
+	run, err := readRun(store.WithIdentity(ctx, msg.TenantID, msg.OwnerID), r.cfg.Store, msg.RunID)
 	if err != nil || run == nil {
 		return ""
 	}
@@ -226,6 +230,9 @@ const gatewayWire = "openai_compatible"
 // hint is the route's provider hint where its caller carries one (the
 // pre-flight); "" reads the hint-less walk.
 func credentialSlotForRoute(creds secrets.Credentials, backend, modelName, hint string) string {
+	if slot := modelroute.Parse(modelName).ACPProvider(); backend == delegate.BackendClaw && slot != "" {
+		return heldForRoute(creds, slot)
+	}
 	// A gateway-served route is env-funded: the deployment's
 	// OPENAI_COMPATIBLE_* pair, no credential slot — booking it on a held
 	// key would charge a credential that never served it.
@@ -394,6 +401,9 @@ func slotOfSource(source string) (slot string, named bool) {
 // (`gpt-5`) that names no prefix — the same word the executor stamps for a
 // codex element (servingProvider).
 func planProviderFor(route routeKey) string {
+	if slot := modelroute.Parse(route.model).ACPProvider(); route.backend == delegate.BackendClaw && slot != "" {
+		return slot
+	}
 	if route.backend == delegate.BackendClaudeCode {
 		if slot, named := slotOfSource(route.source); named && slot != "" {
 			if p := model.OAuthProvider(slot); p != "" {

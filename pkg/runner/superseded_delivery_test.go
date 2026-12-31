@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // TestDispositionForStatus_aDeliveryPublishedBeforeTheRunWasQueuedAgainIsStale:
@@ -78,7 +78,7 @@ func TestSupersededUnderLock_readsTheRunAsItIsNow(t *testing.T) {
 			}
 			r := &Runner{cfg: Config{Store: st, Logger: iterlog.Nop()}}
 			msg := &queue.RunMessage{RunID: runID, TenantID: "team-1", OwnerID: "u1", PublishedAtRFC: published.Format(time.RFC3339Nano), Resume: &queue.ResumeSpec{}}
-			out, stale := r.supersededUnderLock(msg, iterlog.Nop())
+			out, stale := r.supersededUnderLock(context.Background(), msg, iterlog.Nop())
 			if stale != tc.stale {
 				t.Fatalf("under the lock: stale=%v %+v, want stale=%v", stale, out, tc.stale)
 			}

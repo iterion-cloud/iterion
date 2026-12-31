@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 // zaiCapture is a refusal the z.ai facade returned in production, with the

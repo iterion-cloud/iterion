@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
 )
 
 // The projection's keys are the shared table's keys. A key that is not a

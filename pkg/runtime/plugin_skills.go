@@ -5,8 +5,8 @@ import (
 	"os"
 	"path/filepath"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/plugin"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/plugin"
 )
 
 // contribClaimTracker de-dups plugin contributions within a single mirror

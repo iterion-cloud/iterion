@@ -53,6 +53,8 @@ No sealing: a skill is public guidance text, not a secret.
 Add a `skills:` list to an `agent`/`judge` node, or a workflow-level default:
 
 ```iter fragment
+dsl: 2
+
 agent draft:
   model: "anthropic/claude-sonnet-4-6"
   skills: ["changelog-writer", "semver-bump"]
@@ -171,6 +173,14 @@ pass — the engine is its only writer):
   the launcher's filesystem; the run-owned bind mount an out-of-workspace root
   needs is the admission half's design), so a sandboxed claude_code node runs
   without the bundle's skills.
+
+The mirror sequence opens by taking its kind directories back: a
+`.claude/skills`, `.claude/commands` or `.claude/agents` the checkout committed
+as anything but a real directory (a symlink — into the channel root, say — or a
+file) is removed, the link itself and never its target, and a removal that
+fails fails the run. A child sub-bot running in place saves and restores the
+channel with the parent's other `.claude` resources, so the parent's pins hold
+the parent's bytes after it.
 
 A trusted run's lookup is unchanged on every backend.
 

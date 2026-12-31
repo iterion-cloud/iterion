@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func TestRequiredSecretNames(t *testing.T) {
@@ -18,11 +18,11 @@ func TestRequiredSecretNames(t *testing.T) {
 		"optional_x":  {As: "file", Optional: true},      // optional → excluded
 		"inline_v":    {As: "env", Value: "literal-val"}, // inline value → excluded
 	}}
-	got := requiredSecretNames(wf)
+	got := wf.RequiredSecretNames()
 	if len(got) != 1 || got[0] != "forge_token" {
-		t.Fatalf("requiredSecretNames = %v, want [forge_token]", got)
+		t.Fatalf("RequiredSecretNames = %v, want [forge_token]", got)
 	}
-	if requiredSecretNames(nil) != nil {
+	if (*ir.Workflow)(nil).RequiredSecretNames() != nil {
 		t.Fatal("nil workflow should return nil")
 	}
 }
@@ -45,7 +45,7 @@ func TestBuildExecutor_RequiredSecretUnresolvedFails(t *testing.T) {
 		LocalSecrets: secrets.NewMemoryGenericSecretStore(),
 		LocalSealer:  sealer,
 	}
-	_, err = BuildExecutor(spec)
+	_, err = BuildExecutor(preparedExecutorFixture(t, spec))
 	if err == nil {
 		t.Fatal("expected BuildExecutor to fail for an unresolved required secret")
 	}
@@ -74,7 +74,7 @@ func TestBuildExecutor_OptionalSecretUnresolvedOK(t *testing.T) {
 		LocalSecrets: secrets.NewMemoryGenericSecretStore(),
 		LocalSealer:  sealer,
 	}
-	if _, err := BuildExecutor(spec); err != nil {
+	if _, err := BuildExecutor(preparedExecutorFixture(t, spec)); err != nil {
 		t.Fatalf("optional unresolved secret must not fail BuildExecutor: %v", err)
 	}
 }

@@ -87,11 +87,11 @@ More than a DAG runner: Iterion is built for long, autonomous, multi-agent work 
 
 ### Execution & runtime
 
-- 🔌 **Multiple execution backends** — In-process `claw`, Claude Code, Codex CLI, `pi`, Kimi Code and Grok Build, selectable per node or workflow
+- 🔌 **One harness, `claw`** — In-process, multi-provider, with Iterion-native tools ([ADR-178](docs/adr/178-claw-is-the-only-harness.md)); the coding-agent CLI delegates are a legacy bridge — Claude Code frozen until v9, Codex, `pi`, Kimi, Grok and OpenCode deprecated, retiring in v8
 - 🌐 **Provider routing** — `claw` validates Anthropic and OpenAI as first-class lanes and also wires xAI, Bedrock, Vertex, Foundry, and compatible endpoints with varying test coverage; OpenAI can use an API key or a ChatGPT/Codex OAuth forfait
 - 💰 **Budget enforcement** — Shared, mutex-protected caps on tokens, cost (USD), duration, parallel branches, and loop iterations
 - 🎛️ **Live control and recovery** — Queue operator/supervisor messages, raise budgets, grant loop iterations, retry eligible failures, and resume from persisted checkpoints
-- 🛡️ **Tool-permission gate** — Shared `off` / `ask` / `deny` policy for `claude_code`, `claw`, and `pi`, with allow/ask/deny rule lists; restrictive modes are opt-in
+- 🛡️ **Tool-permission gate** — Shared `off` / `ask` / `deny` policy on `claw` (and on the `claude_code` and `pi` bridges), with allow/ask/deny rule lists; restrictive modes are opt-in
 - 🌳 **Worktree finalization** — `worktree: auto` runs in a fresh Git worktree and protects committed results with a named branch; CLI or studio merge policy decides when and how it lands — see [docs/merge-policy.md](docs/merge-policy.md)
 - 🛡️ **Per-run sandbox** — Default-on Docker/Podman/Kubernetes isolation (`sandbox: auto`; opt out with `sandbox: none`). Local containers preserve the host worktree path by default; network mode is open unless the workflow selects an allowlist/denylist proxy — see [docs/sandbox.md](docs/sandbox.md)
 - 🧰 **Reproducible bot tools** — A bot and its target repository can each declare a pinned `devbox.json`; Iterion composes both toolchains and exposes them to non-interactive nodes
@@ -115,7 +115,7 @@ More than a DAG runner: Iterion is built for long, autonomous, multi-agent work 
 
 - ☁️ **Multi-tenant agent control plane** — Self-hostable Helm deployment (MongoDB + S3 + NATS JetStream, KEDA-scaled runners, per-run Kubernetes sandboxes) with org → team tenancy, repo-first forge integrations, schedules/triggers/webhooks, bound credentials, quotas/metering, audit, SSO, PATs, SMTP onboarding, and a typed remote CLI — see the [Iterion Cloud overview](docs/cloud-overview.md)
 - 🧩 **Skills, plugins, and marketplace** — Package bot resources, install project/global skills, contribute MCP/rewriter/skill/hook/lifecycle plugins, and distribute bots or plugins through one registry model
-- 🧰 **TypeScript SDK** — [`@iterion/sdk`](sdks/typescript/) wraps the CLI with typed `run` / `resume` / `events` streaming for Node, Deno, and Bun apps
+- 🧰 **TypeScript SDK** — [`sdks/typescript/`](sdks/typescript/) wraps the CLI with typed `run` / `resume` / `events` streaming for Node, Deno, and Bun apps; it is not published to npm, so it builds from source
 - 🧠 **AI agent skills** — Install in Claude Code, Codex, Cursor, Windsurf, GitHub Copilot, Cline, Aider, and other AI coding agents: the `.bot` DSL reference, and the repo-agnostic [adversarial review loop](docs/skill.md#adversarial-review-loop--ship-a-change-through-a-loop) this project ships its own changes through
 
 ---
@@ -140,15 +140,15 @@ flowchart LR
 
 Five steps to a working forge loop:
 
-1. `helm install iterion oci://ghcr.io/socialgouv/charts/iterion -f values.yaml` — [chart README](charts/iterion/README.md)
+1. `helm install iterion oci://ghcr.io/iterion-cloud/charts/iterion -f values.yaml` — [chart README](charts/iterion/README.md)
 2. Activate the bootstrap super-admin (temp password in the boot logs), create an org
 3. In the studio, open **Integrations**, connect GitHub/GitLab/Forgejo, and select a repository
 4. Enable a bot for that repository; Iterion provisions the managed hook, webhook secret, credential binding, and optional schedule
 5. Open a PR/MR — watch the run in the studio and the result land back on the forge
 
-Org quotas (runs / cost / concurrency / rate), audit log, personal
-access tokens, DLQ ops and Prometheus metrics make it operable as a
-real multi-tenant service. Start with the [Iterion Cloud overview](docs/cloud-overview.md).
+Org quotas (runs / cost), team limits (concurrency / launch rate), audit
+log, personal access tokens, DLQ ops and Prometheus metrics make it
+operable as a real multi-tenant service. Start with the [Iterion Cloud overview](docs/cloud-overview.md).
 
 ---
 
@@ -186,14 +186,14 @@ Same engine, eight delivery modes — pick the one that fits your workflow:
 
 | Mode | Best for | Install | Docs |
 |---|---|---|---|
-| 🖥️ **CLI** | Scripted runs, CI/CD pipelines | `curl -fsSL https://socialgouv.github.io/iterion/install.sh \| sh` | [install.md](docs/install.md) |
+| 🖥️ **CLI** | Scripted runs, CI/CD pipelines | `curl -fsSL https://iterion-cloud.github.io/iterion/install.sh \| sh` | [install.md](docs/install.md) |
 | 🌐 **Studio (web app)** | Visual workflow design (browser-based) | Bundled with the CLI: `iterion studio` | [visual-editor.md](docs/visual-editor.md) |
-| 🪟 **Desktop app** | Native window, multi-project, OS keychain, auto-update | Download `iterion-desktop` from [Releases](https://github.com/SocialGouv/iterion/releases/latest) | [desktop.md](docs/desktop.md) |
-| 🐳 **Docker** | Zero-install runs, reproducible CI | `docker run --rm ghcr.io/socialgouv/iterion:latest` | [install.md#docker](docs/install.md#docker) |
-| ☁️ **Cloud / server** | Multi-tenant deployment, shared run store, REST/WS API | `helm install iterion oci://ghcr.io/socialgouv/charts/iterion` | [cloud.md](docs/cloud.md) |
+| 🪟 **Desktop app** | Native window, multi-project, OS keychain, auto-update | Download `iterion-desktop` from [Releases](https://github.com/iterion-cloud/iterion/releases/latest) | [desktop.md](docs/desktop.md) |
+| 🐳 **Docker** | Zero-install runs, reproducible CI | `docker run --rm ghcr.io/iterion-cloud/iterion:latest` | [install.md#docker](docs/install.md#docker) |
+| ☁️ **Cloud / server** | Multi-tenant deployment, shared run store, REST/WS API | `helm install iterion oci://ghcr.io/iterion-cloud/charts/iterion` | [cloud.md](docs/cloud.md) |
 | 🎼 **Dispatcher** | Autonomous loop — poll a tracker, dispatch a workflow per issue | Bundled: `iterion dispatch iterion.dispatcher.yaml` | [dispatcher.md](docs/dispatcher.md) |
 | ⏰ **Scheduler** | Cron recurring runs (weekly audits, nightly passes) — no resident daemon | Bundled: `iterion schedule add … && iterion schedule install` | [scheduling.md](docs/scheduling.md) |
-| 📦 **TypeScript SDK** | Programmatic invocation from Node/Deno/Bun | `npm install @iterion/sdk` | [sdks/typescript/](sdks/typescript/) |
+| 📦 **TypeScript SDK** | Programmatic invocation from Node/Deno/Bun | Not published to npm — build from source: `task sdk:ts:build` | [install.md#typescript-sdk](docs/install.md#typescript-sdk) |
 
 All eight use the same Go compiler and runtime contracts. They differ in launch
 transport, persistence adapter, isolation driver, and whether execution is
@@ -336,7 +336,7 @@ The full documentation lives under [`docs/`](docs/) — start with the [document
 - [docs/routers.md](docs/routers.md) — routing modes deep dive
 - [docs/human-in-the-loop.md](docs/human-in-the-loop.md) — pause for human input; all six interaction values and their node-specific behavior
 - [docs/recipes.md](docs/recipes.md) — preset-driven runs (benchmarking, prompt comparison)
-- [docs/backends.md](docs/backends.md) + [docs/delegation.md](docs/delegation.md) — model/provider routing and the `claw`, Claude Code, Codex, `pi`, Kimi and Grok execution paths
+- [docs/backends.md](docs/backends.md) + [docs/delegation.md](docs/delegation.md) — model/provider routing on `claw`, the only harness, and the legacy CLI bridges (Claude Code, Codex, `pi`, Kimi, Grok, OpenCode)
 - [docs/cursors.md](docs/cursors.md) — prompt-engineering cursors (ambition / depth / rigor / autonomy dials)
 - [docs/attachments.md](docs/attachments.md) — file/image attachments in prompts
 - [docs/privacy_filter.md](docs/privacy_filter.md) — built-in PII redaction tools

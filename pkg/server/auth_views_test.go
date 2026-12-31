@@ -15,10 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/auth/desktopsso"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/desktopsso"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // TestBuildOrgTree_BulkLookup covers the batched org resolution: org
@@ -296,12 +297,12 @@ func (s *sessionGate) RotateSession(ctx context.Context, id string, rot auth.Rot
 	return s.MemorySessionStore.RotateSession(ctx, id, rot)
 }
 
-func (s *sessionGate) RecordAccountRevocation(ctx context.Context, userID string, at time.Time) (int64, error) {
+func (s *sessionGate) RecordAccountRevocation(ctx context.Context, userID string, at time.Time, floorLinks bool) (int64, error) {
 	s.sleep()
 	if s.failRevokeAllArmed.CompareAndSwap(true, false) {
 		return 0, fmt.Errorf("auth: revoke user sessions: %w", errClusterUnreachable)
 	}
-	return s.MemorySessionStore.RecordAccountRevocation(ctx, userID, at)
+	return s.MemorySessionStore.RecordAccountRevocation(ctx, userID, at, floorLinks)
 }
 
 func (s *sessionGate) RecordLineageRevocation(ctx context.Context, userID, lineageID string, at time.Time) error {
@@ -357,7 +358,9 @@ func mintDesktopTicket(t *testing.T, f *authRouteFixture, userID string) string 
 	if err != nil {
 		t.Fatalf("name the session root: %v", err)
 	}
-	ticket, err := f.s.desktopTickets.Mint(context.Background(), auth.DesktopLogin{UserID: userID, Root: root})
+	// Match the primary the callback must retain through redemption.
+	primary := mfa.Credential{ID: "password", Version: 1, Method: mfa.KindPassword, Level: mfa.AAL1}.Proof(time.Now().UTC())
+	ticket, err := f.s.desktopTickets.Mint(context.Background(), auth.DesktopLogin{UserID: userID, Root: root, Primary: &primary})
 	if err != nil {
 		t.Fatalf("mint ticket: %v", err)
 	}
@@ -394,6 +397,13 @@ func newAuthRouteFixture(t *testing.T) *authRouteFixture {
 // access tokens' are only mounted when their store is configured).
 func newAuthRouteFixtureWith(t *testing.T, configure func(*Config)) *authRouteFixture {
 	t.Helper()
+	return newAuthRouteFixtureWithAuth(t, nil, configure)
+}
+
+// newAuthRouteFixtureWithAuth is newAuthRouteFixtureWith with authConfigure
+// applied to the auth service's Config too (a mailer, a public URL).
+func newAuthRouteFixtureWithAuth(t *testing.T, authConfigure func(*auth.Config), configure func(*Config)) *authRouteFixture {
+	t.Helper()
 	ctx := context.Background()
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
@@ -410,10 +420,14 @@ func newAuthRouteFixtureWith(t *testing.T, configure func(*Config)) *authRouteFi
 		tickets:  &ticketGate{MemoryStore: desktopsso.NewMemoryStore(time.Minute)},
 		logs:     &syncBuffer{},
 	}
-	svc, err := auth.NewService(auth.Config{
+	authCfg := auth.Config{
 		Store: f.ids, Sessions: f.sessions, Signer: signer,
 		SignupMode: auth.SignupOpen, RefreshTTL: time.Hour, Resets: f.resets,
-	})
+	}
+	if authConfigure != nil {
+		authConfigure(&authCfg)
+	}
+	svc, err := auth.NewService(authCfg)
 	if err != nil {
 		t.Fatalf("auth service: %v", err)
 	}
@@ -531,6 +545,7 @@ func cookieValue(w *httptest.ResponseRecorder, base string) string {
 // fact about the user: the answer is the failure, never a 200 whose empty
 // or partial tree claims "you belong to no organization".
 func TestHandleMe_StoreFailureIsNotAnEmptyTree(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, read string
 		call       int
@@ -600,8 +615,8 @@ func credentialRoutes() []credentialRoute {
 	jsonReq := func(path, body string) *http.Request {
 		return httptest.NewRequest("POST", path, strings.NewReader(body))
 	}
-	authed := func(f *authRouteFixture, r *http.Request) *http.Request {
-		return r.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: f.user.User.ID, TeamID: f.user.ActiveTeamID, Credential: auth.CredentialAccessToken}))
+	authed := func(t *testing.T, f *authRouteFixture, r *http.Request) *http.Request {
+		return r.WithContext(auth.WithIdentity(context.Background(), withLiveSession(t, f.s, auth.Identity{UserID: f.user.User.ID, TeamID: f.user.ActiveTeamID})))
 	}
 	return []credentialRoute{
 		{name: "login", refresh: true, handle: func(s *Server) http.HandlerFunc { return s.handleLogin },
@@ -620,7 +635,7 @@ func credentialRoutes() []credentialRoute {
 			}},
 		{name: "pending password change", refresh: true, handle: func(s *Server) http.HandlerFunc { return s.handleChangePassword },
 			prepare: func(t *testing.T, f *authRouteFixture) *http.Request {
-				hash, err := auth.HashPassword("temporary-password-1")
+				hash, err := testHashPassword("temporary-password-1")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -645,7 +660,7 @@ func credentialRoutes() []credentialRoute {
 			}},
 		{name: "change my password", refresh: true, handle: func(s *Server) http.HandlerFunc { return s.handleChangeMyPassword },
 			prepare: func(t *testing.T, f *authRouteFixture) *http.Request {
-				return authed(f, jsonReq("/api/me/password", fmt.Sprintf(`{"current_password":%q,"new_password":"another-password-7"}`, fixturePassword)))
+				return authed(t, f, jsonReq("/api/me/password", fmt.Sprintf(`{"current_password":%q,"new_password":"another-password-7"}`, fixturePassword)))
 			}},
 		{name: "desktop exchange", refresh: true, handle: func(s *Server) http.HandlerFunc { return s.handleDesktopExchange },
 			prepare: func(t *testing.T, f *authRouteFixture) *http.Request {
@@ -654,13 +669,13 @@ func credentialRoutes() []credentialRoute {
 			}},
 		{name: "switch team", handle: func(s *Server) http.HandlerFunc { return s.handleSwitchTeam },
 			prepare: func(t *testing.T, f *authRouteFixture) *http.Request {
-				r := authed(f, httptest.NewRequest("POST", "/api/auth/me/team/ta", nil))
+				r := authed(t, f, httptest.NewRequest("POST", "/api/auth/me/team/ta", nil))
 				r.SetPathValue("team_id", "ta")
 				return r
 			}},
 		{name: "switch org", pickReadsTeams: true, handle: func(s *Server) http.HandlerFunc { return s.handleSwitchOrg },
 			prepare: func(t *testing.T, f *authRouteFixture) *http.Request {
-				r := authed(f, httptest.NewRequest("POST", "/api/auth/me/org/o1", nil))
+				r := authed(t, f, httptest.NewRequest("POST", "/api/auth/me/org/o1", nil))
 				r.SetPathValue("org_id", "o1")
 				return r
 			}},
@@ -675,6 +690,7 @@ func credentialRoutes() []credentialRoute {
 // registration retried into "email already taken", a reset link burnt by a
 // blip, a switch persisted under an error answer).
 func TestCredentialRoutes_DeliverTheSessionWithoutTheTree(t *testing.T) {
+	t.Parallel()
 	for _, rt := range credentialRoutes() {
 		t.Run(rt.name, func(t *testing.T) {
 			f := newAuthRouteFixture(t)
@@ -751,8 +767,8 @@ func TestHandleRefresh_DeadCredentialIs401AndClearsTheCookies(t *testing.T) {
 			cleared++
 		}
 	}
-	if cleared != 4 {
-		t.Fatalf("a dead refresh token cleared %d cookies, want both spellings of both cookies (4)", cleared)
+	if cleared != 6 {
+		t.Fatalf("a dead refresh token cleared %d cookies, want both spellings of the session and remembered-device cookies (6)", cleared)
 	}
 }
 
@@ -761,6 +777,7 @@ func TestHandleRefresh_DeadCredentialIs401AndClearsTheCookies(t *testing.T) {
 // token expired together, a desktop's concurrent 401s. Both are answered
 // with the same rotated token, and the account's other sessions survive.
 func TestHandleRefresh_ConcurrentRefreshesShareTheSuccessor(t *testing.T) {
+	t.Parallel()
 	for trial := 0; trial < 10; trial++ {
 		f := newAuthRouteFixture(t)
 		srv := httptest.NewServer(f.s.Handler())
@@ -838,6 +855,7 @@ func refreshWithHeader(s *Server, token string) *httptest.ResponseRecorder {
 // answered 500 with the generic body — the driver's text, which names the
 // cluster's hosts, goes to the log — and delivers no session.
 func TestHandleLogin_StoreFailureIsGeneric(t *testing.T) {
+	t.Parallel()
 	for _, read := range []string{"GetUserByEmail", "ListMembershipsByUser", "GetTeam"} {
 		t.Run(read, func(t *testing.T) {
 			f := newAuthRouteFixture(t)
@@ -860,7 +878,7 @@ func TestHandleSwitchTeam_FailedReadMovesNothing(t *testing.T) {
 	f.ids.fail("GetOrgMembership", 1)
 	r := httptest.NewRequest("POST", "/api/auth/me/team/ta", nil)
 	r.SetPathValue("team_id", "ta")
-	r = r.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: f.user.User.ID, Credential: auth.CredentialAccessToken}))
+	r = r.WithContext(auth.WithIdentity(context.Background(), withLiveSession(t, f.s, auth.Identity{UserID: f.user.User.ID})))
 	w := httptest.NewRecorder()
 	f.s.handleSwitchTeam(w, r)
 	assertIdentityUnavailable(t, w, f.logs, "a team switch whose org read fails")
@@ -895,7 +913,7 @@ func TestHandleSwitchOrg_NoTeamInTheOrgStaysOK(t *testing.T) {
 	}
 	r := httptest.NewRequest("POST", "/api/auth/me/org/o2", nil)
 	r.SetPathValue("org_id", "o2")
-	r = r.WithContext(auth.WithIdentity(ctx, auth.Identity{UserID: "u3", Credential: auth.CredentialAccessToken}))
+	r = r.WithContext(auth.WithIdentity(ctx, withLiveSession(t, s, auth.Identity{UserID: "u3"})))
 	w := httptest.NewRecorder()
 	s.handleSwitchOrg(w, r)
 	if w.Code != http.StatusOK {
@@ -967,5 +985,25 @@ func TestAuthError_RefusalsKeepTheirMessage(t *testing.T) {
 	s.authError(w, httptest.NewRequest("POST", "/api/auth/x", nil), errors.New("anything else"))
 	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "anything else") {
 		t.Errorf("an unmapped error answered %d %s, want 500 without its text", w.Code, w.Body.String())
+	}
+}
+
+// An account at its credential cap: the enrolment and link routes answer 409
+// credential_limit_reached with the refusal's message, and the link
+// callback's banner code is credential_limit.
+func TestAuthError_CredentialLimit(t *testing.T) {
+	s := newOrgTestServer(t)
+	w := httptest.NewRecorder()
+	s.authError(w, httptest.NewRequest("POST", "/api/me/mfa/totp/begin", nil), fmt.Errorf("%w (14 held, cap 14)", auth.ErrCredentialLimit))
+	var body struct {
+		Code  string `json:"error_code"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusConflict ||
+		body.Code != "credential_limit_reached" || body.Error != auth.ErrCredentialLimit.Error() {
+		t.Fatalf("authError(ErrCredentialLimit) answered %d %s, want 409 credential_limit_reached", w.Code, w.Body.String())
+	}
+	if got := linkErrorCode(fmt.Errorf("auth: link: %w", auth.ErrCredentialLimit)); got != "credential_limit" {
+		t.Fatalf("the link callback's banner code is %q, want credential_limit", got)
 	}
 }

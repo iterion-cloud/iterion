@@ -551,6 +551,7 @@ A top-level declaration: `workflow <name>:`.
 | `contract` | ident | The bot's public contract (a top-level `contract` declaration), bound to the program (C300–C304) |
 | `vars` | block → [vars](#vars) | Workflow-scoped vars (merged with the file's) |
 | `attachments` | block → [attachments](#attachments) | Workflow-scoped attachments |
+| `business_stores` | block → [business_stores](#business_stores) | Expected business-store identities, normalized at launch and inherited by children |
 | `budget` | block → [budget](#budget) | Run caps, each overridable by the matching run flag |
 | `resources` | block → [resources](#resources) | Named semaphores and pools nodes lease with needs: |
 | `mcp` | block → [mcp](#mcp) | MCP servers active for the run |
@@ -573,6 +574,26 @@ A top-level declaration: `workflow <name>:`.
 | `capabilities` | tool list | Run-wide board capabilities; a node's own `capabilities:` replaces them — `capabilities: []` on the node holds none |
 | `skills` | skill list | Run-wide skill-library skills |
 | `interaction` | one of `none`, `human`, `llm`, `llm_or_human`, `review`, `async`, `human_or_host` | Default interaction mode for the run's nodes that set none |
+
+### business_stores
+
+Declared business stores; no inference from accessed files. A bare block declares none.
+
+A block opened by `business_stores:` inside `workflow`.
+
+Entries: `<id>:` — One store per entry; the same id may name stores in different namespaces; an entry's sub-block is a [business_store](#business_store).
+
+### business_store
+
+Expected store identity; launch refuses missing id/kind and duplicate kind/namespace/id declarations.
+
+An entry opened by `business_stores:` inside `business_stores`.
+
+| Property | Value | Meaning |
+|---|---|---|
+| `kind` | string\|ident | Store kind |
+| `namespace` | string\|ident | Logical namespace |
+| `required` | bool | The declared store is required (default false); does not itself add an admission gate |
 
 ### budget
 
@@ -648,13 +669,21 @@ A block opened by `codemode:` inside `workflow`, `agent`, `judge`.
 | Property | Value | Meaning |
 |---|---|---|
 | `mode` | ident — `on`, `off` | on or off — the short form's value, written out (C337 on another word) |
+| `defer` | ident — `on`, `off` | Defer this node's own `tools:` list to the codemode catalogue: on or off, off the default (C354 on another word). On, the author's tools are not declared to the model on the wire — the program discovers them with call.search, reads a declaration with call.describe and calls one by name — while the runtime's own appends (interaction, board, runs, agent, todo_write, memory) and the withheld classes stay declared, as does any tool the node's permission policy can ask about or the catalogue bound does not keep whole. Applied only to unsandboxed execution: a sandboxed runner declares every tool, and the build warns. Inert as written beside `mode: off` (C355). A block holding only `defer:` still implies `mode: on`, like any block |
 | `tool_calls` | int | How many of the node's tools ONE program may call (default 64, ceiling 4096; 0 means the DEFAULT, not a ban — declare `codemode: off` for a node that must run no program). Not only a cost bound: every nested call fires the node's PreToolUse hooks and may run its tool policy, so the number is met as latency and spend long before it is a refusal |
+| `concurrent_tool_calls` | int | How many nested tool calls ONE program may run at once (default 1, ceiling 4; 0 means inherit). This does not change the total tool_calls budget |
 | `wall` | string | How long the child may live, e.g. "60s" (default "30s", ceiling "10m") — the parent's backstop, including for a child that never starts |
 | `cpu` | string | The child's CPU-seconds ceiling, e.g. "30s" (default "10s", ceiling "5m"); RLIMIT_CPU's unit is seconds, so the value is rounded UP |
 | `memory` | int | Bytes the program may GROW the child's data segment by, above what the script host holds before the program runs: RLIMIT_DATA is that footprint plus this (default 268435456, floor 67108864, ceiling 2147483648). Room, not a total, so the number does not shrink as the binary grows (#3383). A bound under the floor is RAISED to it at spawn and reported (C350) — below the floor a Go child crashes rather than refusing, which is #3290's measurement |
 | `script_bytes` | int | Bytes the program source may hold (default 262144, ceiling 4194304); refused parent-side before the spawn |
 | `result_bytes` | int | Bytes the program's returned value may hold (default 1048576, ceiling 8388608); refused child-side, where it is produced |
 | `tool_result_bytes` | int | Bytes ONE tool result handed back to a program may hold (default 65536, ceiling 1048576), cut on a rune boundary and flagged as cut. Separate from result_bytes: the point of codemode is that a program reads far more than it reports |
+| `store_entries` | int | Workflow scope only: keys in the run's codemode bank (default 32, ceiling 64; 0 means inherit) |
+| `store_bytes` | int | Workflow scope only: total UTF-8 key and stored JSON bytes in the run's codemode bank (default 131072, ceiling 524288; 0 means inherit) |
+| `subagents_tokens` | int | The node's whole sub-agent reserve, in tokens (CM-13, ADR-165): declaring it arms the reserve and makes the agent tool callable from this node's programs. Each child books subagents_tokens_per_agent (default: the whole reserve) until it settles its actual usage. Required for any other subagents_* line to arm (C356); ceiling 4000000. The direct (non-script) agent tool is unchanged |
+| `subagents_tokens_per_agent` | int | One scripted child's hold on the reserve, in tokens (default: the whole reserve; ceiling 1000000). Above subagents_tokens is refused (C356). A program cannot choose a child's model (ADR-165) — children run on the node's own model |
+| `subagents_concurrent` | int | How many scripted sub-agents of this node may run at once (default 1, ceiling 4; 0 means inherit). Admission enforces it: a call past the cap is refused until a child settles |
+| `subagents_steps_per_agent` | int | One scripted child's tool-loop steps (0 = the node's own step budget). A child never outsteps the node that spawned it: a wider declaration is tightened to the node's budget |
 
 ### sandbox
 
@@ -730,7 +759,7 @@ An entry opened by `fallbacks:` inside `fallbacks`.
 |---|---|---|
 | `backend` | string | Execution backend: claw, claude_code, codex, pi, kimi, grok or opencode; a {{vars.x}} reference resolves (vars only), then ${VAR:-default} |
 | `model` | string | Model id the backend serves, e.g. "anthropic/claude-opus-5"; empty takes the backend's default; a {{vars.x}} reference resolves (vars only), then ${VAR:-default} |
-| `provider` | string | Provider hint for credential resolution, e.g. "anthropic"; a {{vars.x}} reference resolves (vars only), then ${VAR:-default} |
+| `provider` | string | Provider hint for credential resolution, e.g. "anthropic"; a {{vars.x}} reference resolves (vars only), then ${VAR:-default}. A route takes one hint. C359 warns on literal chains or `hint:model` steps. Put the model in `model:` and add further routes under `fallbacks:` |
 | `on` | ident list over `usage_window`, `auth`, `unavailable`, `transient_exhausted`, `any` | Failure classes that take this route (default usage_window, unavailable; never any or auth by default) |
 | `metered` | bool | The route spends a metered API key (credential hint) |
 | `action` | string\|ident — `skip` | skip: complete the node with a zero-value output stamped _skipped instead of failing |
@@ -772,14 +801,14 @@ An entry opened by `inputs / outputs:` inside `contract.ports`.
 | `required` | bool | Mandatory port (default true). An input mirrors its var — required exactly when the var has no default — and a written value that disagrees is refused (C300) |
 | `nullable` | bool | Permit an explicit null value (default false); on an input whose var has no default, the one way to be optional — omitted, the var is null (C300) |
 | `default` | json value | Typed default of an optional input: the var's default, read as the launch reads a value of its type (a `string[]` or `json` var's text as a list or an object) — written, it must be the var's (C300); omitted, the var's is the port's. One JSON value on one line — `"text"`, `12`, `true`, `null`, `[...]`, `{key: value}` — with no signed number and no exponent, which the text cannot write and the compiler refuses from a document (C302) |
-| `min_items` | int | Minimum array cardinality (C300 on an input, C301 on an output) |
-| `max_items` | int | Maximum array cardinality (C300 on an input, C301 on an output) |
+| `min_items` | int | Declared minimum array cardinality (C300 on an input, C301 on an output). Unchecked at execution (C360) |
+| `max_items` | int | Declared maximum array cardinality (C300 on an input, C301 on an output). Unchecked at execution (C360) |
 | `from` | dotted ident | Producer of an output: `node.field` for a value, `node` for a file (C301); refused on an input (C300) |
 | `file` | block → [contract.file](#contractfile) | Properties of a delivered or consumed file; existence and provenance are the runtime's checks |
 
 ### contract.file
 
-Verifiable properties of a produced or consumed file.
+Declared properties of a produced or consumed file. Each is unchecked at execution (C360).
 
 A block opened by `file:` inside `contract.port`.
 
@@ -805,7 +834,7 @@ An entry opened by `criteria:` inside `contract.criteria`.
 
 | Property | Value | Meaning |
 |---|---|---|
-| `kind` | dotted ident | Registered deterministic validator (see the criteria table; a plugin's may be dotted); an unregistered kind is declared but not evaluated (C303) |
+| `kind` | dotted ident | Criterion kind (a plugin's may be dotted). Execution skips every criterion. Registered kinds draw C360 and unregistered kinds draw C303 |
 | `port` | dotted ident | Checked port, singular: `input.<name>` or `output.<name>` (C302) |
 | `params` | json value | Parameters validated against the criterion's parameter declaration (C302): one JSON object on one line, e.g. `{min: 2}` |
 

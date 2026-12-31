@@ -3,8 +3,8 @@ package server
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // A card the dispatcher gave up on BEFORE any run existed — the launch

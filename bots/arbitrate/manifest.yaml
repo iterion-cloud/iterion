@@ -1,5 +1,5 @@
 name: arbitrate
-display_name: Themis
+display_name: Grey Area
 icon: ⚖️
 version: 0.1.4
 ## 0.1.2 — the judge's separation guard no longer counts iterion's `.claude/`
@@ -34,11 +34,23 @@ when_to_use: |
   an unmeasured case escalates by construction.
 author: SocialGouv (devthejo) — arbitrate/main.bot
 category: steer
+tier: alpha
 tags: [programme, human-in-the-loop]
 schema_version: 1
 
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= 7.57.0"
+
+## The run writes its repository: each consigned decision is committed to the
+## doctrine in the run's workspace (tool consign). The runner banks those
+## commits to refs/heads/iterion/run-<id>, so the run's per-run forge token
+## needs contents write; the bot pushes nothing through the git gateway.
+forge:
+  token_scopes:
+    repository: write

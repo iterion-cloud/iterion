@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // loopBudgetBot is the campaign shape with no LLM in it: each pass is a

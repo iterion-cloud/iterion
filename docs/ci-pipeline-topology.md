@@ -37,22 +37,33 @@ alongside the runner's.
 > server digest, `release-images.yml` for the runner and sandbox digests).
 >
 > Minor knock-on: `trivy.yml` image-scan runs on `image.yml` completion and
-> scans `iterion-sandbox-*:edge`, which the fresh refold republishes just
-> after — so those sandbox scans lag by one cycle (non-blocking; the tool
+> scans `iterion-sandbox-*:edge`, which the nightly refold republishes — so
+> those sandbox scans see a binary up to a day old (non-blocking; the tool
 > bases change only on `sandbox/**`, so the content is near-always identical).
 
 ## Workflows
 
 ```
-image.yml            server `iterion`             push main (amd64 :edge) · tags (multi-arch :vX.Y.Z, signed) · PR
+image.yml            server `iterion`             push main (amd64 :edge) · tags (multi-arch :vX.Y.Z, signed) · PR · dispatch (a release: at its tag, and on main with source_sha)
    └─ completion = SERVER redeploy signal
         │ workflow_run (main, success)
-        ├─▶ runner-image.yml   runner `iterion-runner-devbox:edge`  (amd64)   └─ completion = RUNNER redeploy signal
-        └─▶ sandbox-images.yml (finalize only, bases skipped)  refold sandbox :edge with the fresh binary
+        └─▶ runner-image.yml   runner `iterion-runner-devbox:edge`  (amd64)   └─ completion = RUNNER redeploy signal
 
-sandbox-images.yml   bases + finalizes            push sandbox/** (bases→finalize) · workflow_run(image.yml, main) (finalize) · PR
-release-images.yml   runner + sandbox @ :vX.Y.Z   push tags v*  (await image.yml's server, then multi-arch + signed)
+sandbox-images.yml   bases + finalizes            push sandbox/** (bases→finalize) · schedule 03:37 UTC (finalize: refold :edge with main's binary) · PR
+release-images.yml   runner + sandbox @ :vX.Y.Z   push tags v* · dispatch at the tag  (await image.yml's server, then multi-arch + signed)
 ```
+
+A release's commit and tag are signed and pushed by `version.yml`'s `sign` job,
+or by the operator ([landing the cut](merge-policy.md#landing-the-cut)); the
+commit's `[skip ci]` keeps the push from starting a workflow, so the landing dispatches `release.yml`, `release-images.yml` and `image.yml`
+at the tag; `image.yml` on `main` with the release commit as `source_sha`
+and `docs.yml` with it as `release_sha`; and 🧪 Tests and `windows.yml` on
+`main`, which take no input, when the release writes into their push filters;
+the dispatches on `main` other than `docs.yml`'s only while `main` is still
+at the release commit
+([how a release is written](merge-policy.md#how-a-release-is-written)).
+A dispatched `image.yml` completion fires `runner-image.yml` like a push one;
+`trivy.yml` is not dispatched, its image scan follows `image.yml`.
 
 ### Why the splits
 
@@ -64,14 +75,21 @@ release-images.yml   runner + sandbox @ :vX.Y.Z   push tags v*  (await image.yml
 - **Runner has its own workflow** so the server signal never waits on it (it
   bakes the server binary via `COPY --from`, i.e. it can only run *after* the
   server image). It is `workflow_run`-triggered off `image.yml` on main.
-- **Sandbox finalizes** re-run on the same `workflow_run` (fresh binary onto
-  the unchanged tool bases) and on `sandbox/**` pushes (fresh tools). Never on
-  the deploy path.
+- **Sandbox finalizes** re-run nightly (main's `:edge` binary onto the
+  unchanged tool bases) and on `sandbox/**` pushes (fresh tools). Never on
+  the deploy path. An `:edge` sandbox can lag the `:edge` server by up to a
+  day ([#3742](https://github.com/iterion-cloud/iterion/issues/3742)): only an
+  `:edge` server pulls it — a released server pulls the `:vX.Y.Z` sandbox
+  `release-images.yml` builds on its tag — and the server ↔ runner relay
+  drops an envelope it does not know, so the lag delays a claw change in
+  sandboxed `:edge` runs without breaking them.
 - **release-images.yml** builds the `:vX.Y.Z` runner + sandbox tags that
-  `image.yml` no longer builds on a tag. It is tag-push-triggered (so
-  `github.ref` is the tag → correct checkout + semver tag naming), and its
-  `await-server` job polls until `image.yml` has published `iterion:vX.Y.Z`
-  before it `COPY`s the binary — so the two workflows never race to publish
+  `image.yml` no longer builds on a tag. It runs on the tag — a tag push, or
+  version.yml's dispatch at the tag — so `github.ref` is the tag → correct
+  checkout + semver tag naming, and its
+  `await-server` job polls until `image.yml` has published `iterion:vX.Y.Z`,
+  verifies its signature under `_sign-image.yml`'s identity and hands the
+  verified digest on, before the runner and the finalizes `COPY` the binary — so the two workflows never race to publish
   the server tag.
 
 ### Staging manifests belong to one workflow run
@@ -97,11 +115,11 @@ revision, version labels and the keyless signature before accepting its digest.
 
 - `workflow_run` triggers use the workflow definition from the **default
   branch** and fire for every `image.yml` completion (main, tag, PR). The
-  downstream `prep` jobs guard to `conclusion == success && event == 'push' &&
-  head_branch == 'main'` so only a successful main build refreshes the runner /
-  sandbox `:edge`; tags go through `release-images.yml`, PRs publish nothing.
-- No cycles: nothing re-triggers `image.yml`, so the `image.yml → {runner,
-  sandbox}` fan-out terminates.
+  downstream `prep` job guards to `conclusion == success && event == 'push' &&
+  head_branch == 'main'` so only a successful main build refreshes the runner
+  `:edge`; tags go through `release-images.yml`, PRs publish nothing.
+- No cycles: nothing re-triggers `image.yml`, so the `image.yml → runner`
+  fan-out terminates.
 
 ### The docs site can freeze silently — check for a stuck `pages` run
 
@@ -121,11 +139,11 @@ The list view hides it, because a run queued weeks ago is far down the page.
 Ask the API for what is actually stuck, not what ran recently:
 
 ```sh
-gh api "repos/SocialGouv/iterion/actions/runs?status=queued&per_page=20" \
+gh api "repos/iterion-cloud/iterion/actions/runs?status=queued&per_page=20" \
   --jq '.workflow_runs[] | "\(.id) \(.name) \(.created_at)"'
 gh run cancel <id>   # its Pages deploy already happened; the leftover job is a zombie
 ```
 
 A quicker tell, when you only want to know whether the site is current:
-`gh api repos/SocialGouv/iterion/deployments --jq '[.[]|select(.environment=="github-pages")][0].created_at'`
+`gh api repos/iterion-cloud/iterion/deployments --jq '[.[]|select(.environment=="github-pages")][0].created_at'`
 — if that date is not recent, the group is stuck.

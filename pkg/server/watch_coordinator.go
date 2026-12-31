@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // watchCoordinator fans native-kanban issue-state transitions out to the
@@ -103,7 +103,13 @@ func (wc *watchCoordinator) fanOut(evt native.Event) {
 	}
 	text := wc.message(evt.IssueID, from, to)
 	for _, runID := range ids {
-		run, err := rs.LoadRun(ctx, runID)
+		// Read through the read door (store.ObserveRun), without its write
+		// lock: most watchers listed watch another issue, and waiting on
+		// their writers would hold the whole fan-out. The message goes to
+		// this run under the binding the door returns, and QueueMessage makes
+		// its own locked observation. Each watcher is read from ctx, never
+		// from a context bound to the previous one.
+		runCtx, run, err := store.ObserveRun(ctx, rs, runID, store.LockFreeObservation())
 		if err != nil {
 			continue
 		}
@@ -113,7 +119,7 @@ func (wc *watchCoordinator) fanOut(evt native.Event) {
 		if !slices.Contains(run.WatchedIssueIDs, evt.IssueID) {
 			continue
 		}
-		if _, err := wc.runs.QueueMessage(ctx, runID, text); err != nil {
+		if _, err := wc.runs.QueueMessage(runCtx, runID, text); err != nil {
 			if wc.logger != nil {
 				wc.logger.Warn("server: watch fan-out queue message to run %s: %v", runID, err)
 			}

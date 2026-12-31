@@ -9,7 +9,7 @@ import (
 
 	"github.com/dop251/goja"
 
-	"github.com/SocialGouv/iterion/pkg/scripthost/toolindex"
+	"github.com/iterion-cloud/iterion/pkg/scripthost/toolindex"
 )
 
 // Tool-channel descriptor numbers in the CHILD. The parent hands them over at
@@ -62,6 +62,12 @@ type toolBridge struct {
 	// the child from the request's catalogue, so a lookup costs no round trip
 	// and the parent serves nothing but calls. Nil means an empty index.
 	index *toolindex.Index
+
+	// parse is the ENGINE's original JSON.parse, resolved at install time so a
+	// program that replaces JSON.parse cannot disarm the decoding of what
+	// arrives on the channel. It decodes a result frame's structured payload
+	// (CM-7) and the run-state values; installState reads it through here.
+	parse goja.Callable
 }
 
 func newToolBridge(replies io.Reader, calls io.Writer, limits Limits) *toolBridge {
@@ -88,7 +94,18 @@ var errToolChannelBroken = errors.New("scripthost: the tool channel is broken")
 // arguments or as new frame types, not as a second global: the script surface
 // is part of the prompt cache's prefix, so churning it churns the cache.
 func (b *toolBridge) install(vm *goja.Runtime) error {
+	parse, ok := goja.AssertFunction(vm.Get("JSON").ToObject(vm).Get("parse"))
+	if !ok {
+		return errors.New("scripthost: JSON.parse is unavailable")
+	}
+	b.parse = parse
 	if err := vm.Set("call", b.call(vm)); err != nil {
+		return err
+	}
+	if err := vm.Get("call").ToObject(vm).Set("parallel", b.parallel(vm)); err != nil {
+		return err
+	}
+	if err := b.installState(vm); err != nil {
 		return err
 	}
 	return b.installDiscovery(vm)
@@ -227,8 +244,161 @@ func (b *toolBridge) call(vm *goja.Runtime) func(goja.FunctionCall) goja.Value {
 		must(obj.Set("isError", false))
 		must(obj.Set("truncated", out.Truncated))
 		must(obj.Set("remaining", out.Remaining))
+		b.setResultStructured(vm, obj, out)
 		return obj
 	}
+}
+
+// setResultStructured sets a result object's structured fields (CM-7) from a
+// result frame.
+//
+// `structured` becomes the payload as a script VALUE — decoded through the
+// engine's own JSON.parse, the same engine function [encodeValue] mirrors on
+// the encode side. Parsing here rather than handing the raw string over is
+// the difference between `r.structured.field` working and a program having to
+// JSON.parse a string itself; a program that wants the raw bytes still has
+// them, via JSON.stringify.
+//
+// The metadata is honest by omission: when a payload was dropped past the
+// bound, `structured` stays undefined and `structuredTruncated`/
+// `structuredBytes` say so; when nothing was dropped the flag is false and the
+// size stays unset. An error result carries neither — its throw has no
+// structured fields, so the object would claim metadata about a payload that
+// was never sent.
+func (b *toolBridge) setResultStructured(vm *goja.Runtime, obj *goja.Object, f Frame) {
+	if len(f.Structured) > 0 {
+		val, err := b.parse(goja.Undefined(), vm.ToValue(string(f.Structured)))
+		if err != nil {
+			// The parent marshals this payload with json.Marshal, so it is
+			// valid JSON by construction; a parse failure here is wire or
+			// state corruption, the same broken channel a state value's
+			// parse failure is. Interrupt keeps it uncatchable.
+			vm.Interrupt(errToolChannelBroken)
+			panic(vm.NewGoError(errToolChannelBroken))
+		}
+		must(obj.Set("structured", val))
+	}
+	must(obj.Set("structuredTruncated", f.StructuredTruncated))
+	if f.StructuredBytes != 0 {
+		must(obj.Set("structuredBytes", f.StructuredBytes))
+	}
+}
+
+// parallel joins one bounded batch without exposing the VM to worker goroutines.
+func (b *toolBridge) parallel(vm *goja.Runtime) func(goja.FunctionCall) goja.Value {
+	return func(fc goja.FunctionCall) goja.Value {
+		list, ok := fc.Argument(0).(*goja.Object)
+		if !ok || list.ClassName() != "Array" {
+			panic(vm.NewTypeError("call.parallel expects an array of {name, input} entries"))
+		}
+		n := list.Get("length").ToInteger()
+		if n > MaxParallelBatch {
+			panic(vm.NewTypeError("call.parallel accepts at most %d entries", MaxParallelBatch))
+		}
+		if n == 0 {
+			return vm.NewArray()
+		}
+		batch := make([]Frame, n)
+		for i := range batch {
+			item, ok := list.Get(fmt.Sprint(i)).(*goja.Object)
+			if !ok || item == nil {
+				panic(vm.NewTypeError("call.parallel entry %d must be an object", i))
+			}
+			name, ok := item.Get("name").(goja.String)
+			if !ok || name.String() == "" {
+				panic(vm.NewTypeError("call.parallel entry %d requires a non-empty string name", i))
+			}
+			input := "{}"
+			if arg := item.Get("input"); arg != nil && !goja.IsUndefined(arg) && !goja.IsNull(arg) {
+				var err error
+				input, err = encodeValue(vm, arg)
+				if err != nil {
+					panic(vm.NewTypeError("call.parallel entry %d input cannot be encoded: %s", i, safeErrorText(err)))
+				}
+			}
+			if len(input) > MaxToolInputBytes {
+				panic(vm.NewTypeError("call.parallel entry %d exceeds the %d-byte input bound", i, MaxToolInputBytes))
+			}
+			batch[i] = Frame{Type: FrameCall, Name: name.String(), Input: json.RawMessage(input)}
+		}
+		// Getters and JSON serialization can themselves call tools. Assign IDs
+		// only now, after the last opportunity for JavaScript reentry.
+		for i := range batch {
+			batch[i].ID = b.nextID + int64(i) + 1
+		}
+		frame := Frame{Type: FrameBatch, Calls: batch}
+		payload, err := json.Marshal(frame)
+		if err != nil {
+			panic(vm.NewTypeError("call.parallel cannot encode its batch: %s", safeErrorText(err)))
+		}
+		if int64(len(payload)) > callFrameCap() {
+			panic(vm.NewTypeError("call.parallel batch exceeds the %d-byte framed input bound", callFrameCap()))
+		}
+		results, err := b.parallelTrip(batch, payload)
+		if err != nil {
+			vm.Interrupt(err)
+			panic(vm.NewGoError(err))
+		}
+		out := make([]any, len(results))
+		for i, r := range results {
+			item := vm.NewObject()
+			status := "ok"
+			switch {
+			case r.Type == FrameBudget:
+				status = "budget"
+			case r.IsError:
+				status = "error"
+			}
+			must(item.Set("tool", batch[i].Name))
+			must(item.Set("status", status))
+			must(item.Set("text", r.Text))
+			must(item.Set("isError", r.IsError))
+			must(item.Set("truncated", r.Truncated))
+			must(item.Set("remaining", r.Remaining))
+			if status == "ok" {
+				b.setResultStructured(vm, item, r)
+			}
+			out[i] = item
+		}
+		return vm.NewArray(out...)
+	}
+}
+
+func (b *toolBridge) parallelTrip(batch []Frame, payload []byte) ([]Frame, error) {
+	answers := make([]Frame, len(batch))
+	if b.spent {
+		for i, item := range batch {
+			answers[i] = budgetFrame(item.ID, b.limits.ToolCalls)
+		}
+		return answers, nil
+	}
+	if _, err := b.out.Write(append(payload, '\n')); err != nil {
+		return nil, fmt.Errorf("%w: writing batch: %v", errToolChannelBroken, err)
+	}
+	snapshot := int64(-1)
+	for range batch {
+		line, err := readFrameLine(b.in, resultFrameCap(b.limits))
+		if err != nil {
+			return nil, fmt.Errorf("%w: reading batch reply: %v", errToolChannelBroken, err)
+		}
+		var r Frame
+		if err := json.Unmarshal(line, &r); err != nil {
+			return nil, fmt.Errorf("%w: decoding batch reply: %v", errToolChannelBroken, err)
+		}
+		i := r.ID - batch[0].ID
+		if i < 0 || i >= int64(len(batch)) || answers[i].Type != "" || (r.Type != FrameResult && r.Type != FrameBudget) {
+			return nil, fmt.Errorf("%w: unexpected batch reply %q with id %d", errToolChannelBroken, r.Type, r.ID)
+		}
+		if r.Remaining < 0 || r.Remaining > b.remaining || (snapshot >= 0 && snapshot != r.Remaining) || (r.Type == FrameBudget && (r.Remaining != 0 || !r.IsError)) {
+			return nil, fmt.Errorf("%w: inconsistent remaining budget in reply %d", errToolChannelBroken, r.ID)
+		}
+		snapshot = r.Remaining
+		answers[i] = r
+	}
+	b.nextID += int64(len(batch))
+	b.remaining = snapshot
+	b.spent = snapshot == 0
+	return answers, nil
 }
 
 // roundTrip writes one call and blocks for its result.

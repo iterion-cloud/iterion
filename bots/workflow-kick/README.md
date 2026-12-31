@@ -5,7 +5,7 @@ iterion schedule. It is the external trigger for a workflow whose own
 `schedule:` cron GitHub fires late or not at all: between 27/10 and 10/11/2026
 GitHub ran 41 of ~813 expected hourly `schedule` events of buildkit-operator's
 `renovate.yml` (≈ 5 %, median gap 6.2 h), so a security update waited hours
-for a Renovate pass ([#3130](https://github.com/SocialGouv/iterion/issues/3130)).
+for a Renovate pass ([#3130](https://github.com/iterion-cloud/iterion/issues/3130)).
 
 One deterministic tool node, **no LLM**, nothing written, nothing posted.
 

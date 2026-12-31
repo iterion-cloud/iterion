@@ -12,6 +12,7 @@ const UsersAdminPage = lazy(() => import("@/views/admin/UsersAdminPage"));
 const AuditAdminPage = lazy(() => import("@/views/admin/AuditAdminPage"));
 const DLQAdminPage = lazy(() => import("@/views/admin/DLQAdminPage"));
 const RunsAdminPage = lazy(() => import("@/views/admin/RunsAdminPage"));
+const GatewayAdminPage = lazy(() => import("@/views/admin/GatewayAdminPage"));
 const PlatformLlmCredsPage = lazy(() => import("@/views/admin/PlatformLlmCredsPage"));
 const PlatformForgeAppsPage = lazy(() => import("@/views/admin/PlatformForgeAppsPage"));
 const PlatformBotsPage = lazy(() => import("@/views/admin/PlatformBotsPage"));
@@ -19,6 +20,8 @@ const UsageCapsPage = lazy(() => import("@/views/admin/settings/UsageCapsPage"))
 const CredentialSpendPage = lazy(() => import("@/views/admin/spend/CredentialSpendPage"));
 const BotRolesPage = lazy(() => import("@/views/admin/settings/BotRolesPage"));
 const SandboxPage = lazy(() => import("@/views/admin/settings/SandboxPage"));
+const MfaPolicyPage = lazy(() => import("@/views/admin/settings/MfaPolicyPage"));
+const RunPolicyPage = lazy(() => import("@/views/admin/settings/RunPolicyPage"));
 const BotVarsPage = lazy(() => import("@/views/admin/settings/BotVarsPage"));
 const PlatformCredentialsSettingsPage = lazy(
   () => import("@/views/admin/settings/PlatformCredentialsPage"),
@@ -32,10 +35,13 @@ const PAGES = {
   "/orgs": OrgsAdminPage,
   "/users": UsersAdminPage,
   "/llm-credentials": PlatformLlmCredsPage,
+  "/gateway": GatewayAdminPage,
   "/forge-apps": PlatformForgeAppsPage,
   "/settings/usage-caps": UsageCapsPage,
   "/settings/bot-roles": BotRolesPage,
   "/settings/sandbox": SandboxPage,
+  "/settings/run-policy": RunPolicyPage,
+  "/settings/mfa-policy": MfaPolicyPage,
   "/settings/bot-vars": BotVarsPage,
   "/settings/platform-credentials": PlatformCredentialsSettingsPage,
   "/bots": PlatformBotsPage,

@@ -3,8 +3,8 @@ package tool
 import (
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/llmtypes"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/llmtypes"
 )
 
 // ---------------------------------------------------------------------------
@@ -34,10 +34,12 @@ func (td *ToolDef) ToLLMTool() llmtypes.LLMTool {
 // execution contract consumed by the backend dispatch layer.
 func (td *ToolDef) ToDelegateDef() delegate.ToolDef {
 	return delegate.ToolDef{
-		Name:          td.sanitizedName(),
-		Description:   td.Description,
-		InputSchema:   td.InputSchema,
-		Execute:       td.Execute,
-		QualifiedName: td.QualifiedName,
+		Name:           td.sanitizedName(),
+		Description:    td.Description,
+		InputSchema:    td.InputSchema,
+		Execute:        td.Execute,
+		QualifiedName:  td.QualifiedName,
+		ConcurrentSafe: td.concurrentSafe,
+		ImageResult:    td.imageResult,
 	}
 }

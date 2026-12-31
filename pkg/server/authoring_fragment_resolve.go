@@ -9,9 +9,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/botinstall"
-	"github.com/SocialGouv/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/botinstall"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 )
 
 // authoringFragments is one request's licence to resolve a bundle's declared

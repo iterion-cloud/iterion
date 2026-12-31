@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/pkg/cli"
 	"github.com/spf13/cobra"
 )
 
@@ -62,11 +62,15 @@ var remoteLoginCmd = &cobra.Command{
 	RunE: runRemoteLogin,
 }
 
-func runRemoteLogin(cmd *cobra.Command, args []string) error {
-	base := strings.TrimRight(args[0], "/")
+func remoteLoginURL(raw string) string {
+	base := strings.TrimRight(raw, "/")
 	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
 		base = "https://" + base
 	}
+	return base
+}
+func runRemoteLogin(cmd *cobra.Command, args []string) error {
+	base := remoteLoginURL(args[0])
 	cfg := cli.RemoteConfig{BaseURL: base}
 
 	token := remoteToken
@@ -95,12 +99,27 @@ func runRemoteLogin(cmd *cobra.Command, args []string) error {
 			pw = os.Getenv("ITERION_PASSWORD")
 		}
 		if pw == "" {
-			return fmt.Errorf("--email requires --password or ITERION_PASSWORD")
+			terminal, err := activeMFATerminal()
+			if err != nil {
+				return fmt.Errorf("--email requires --password or ITERION_PASSWORD")
+			}
+			terminal.printer.Line("Account password (hidden input)")
+			pw, err = terminal.read()
+			if err != nil {
+				return err
+			}
 		}
 		// The team the token is PINNED to is what gets persisted: `--team` takes
 		// a slug as well as a UUID, and the scope every later command sends is
 		// the one the mint pinned, not the argument as typed.
-		minted, pinned, err := cli.NewRemoteClientFor(cfg).LoginWithPassword(cmd.Context(), remoteEmail, pw, cliTokenName(), team)
+		client := cli.NewRemoteClientFor(cfg)
+		client.SetMFAResponder(interactiveMFA)
+		client.SetMFALinkOpener(browserOpener)
+		client.SetReauthentication(reauthenticateAct)
+		if !jsonOutput {
+			client.SetStepUpConfirmation(confirmStepUp)
+		}
+		minted, pinned, err := client.LoginWithPassword(cmd.Context(), remoteEmail, pw, cliTokenName(), team)
 		if err != nil {
 			return err
 		}
@@ -201,6 +220,7 @@ func probeIdentity(ctx context.Context, base, token string) (identityAnswer, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set(cli.RemoteClientHeader, cli.RawVersion())
 	hc := &http.Client{
 		Timeout:       identityProbeTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

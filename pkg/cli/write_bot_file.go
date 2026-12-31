@@ -8,7 +8,7 @@ import (
 	"io/fs"
 	"os"
 
-	"github.com/SocialGouv/iterion/pkg/authoringlock"
+	"github.com/iterion-cloud/iterion/pkg/authoringlock"
 )
 
 // ErrBotFileChanged is the cause of a refused replacement: the file on disk

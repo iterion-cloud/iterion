@@ -11,14 +11,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/botsource"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	"github.com/SocialGouv/iterion/pkg/orgusage"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/botsource"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/orgusage"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // The webhook lane is the integration's launch surface: the config's
@@ -147,8 +147,10 @@ func TestWebhookLane_CarriesIntegrationOverridesToTheRunDoc(t *testing.T) {
 	}
 	cfg.ProjectAllowlist = nil // the probe delivery clones a stand-in URL
 
+	// The stand-in clone URL lives on the pinned forge: a pinned webhook
+	// refuses a clone URL of another origin (webhookPinnedRepoRefusal).
 	w := httptest.NewRecorder()
-	s.handleGenericWebhook(w, genReq(gitlabCtx(cfg), `{"bot":"review-pr","vars":{},"idempotency_key":"evt-routing-1","repo_url":"https://example.com/x.git","repo_ref":"main"}`))
+	s.handleGenericWebhook(w, genReq(gitlabCtx(cfg), `{"bot":"review-pr","vars":{},"idempotency_key":"evt-routing-1","repo_url":"`+srv.URL+`/x.git","repo_ref":"main"}`))
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("the delivery did not launch: code=%d body=%s", w.Code, w.Body.String())
 	}

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
 )
 
 // The two ways a trigger's events reach iterion (ADR-168 §5). A webhook

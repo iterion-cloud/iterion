@@ -4,23 +4,25 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/budgetfloor"
-	"github.com/SocialGouv/iterion/pkg/credusage"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/tracker"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/orgusage"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/budgetfloor"
+	"github.com/iterion-cloud/iterion/pkg/credusage"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/orgusage"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // The board dispatcher launches through the SAME admission gate as every
@@ -391,5 +393,111 @@ func TestBoardDispatcher_GateDenialKeepsTheCardReadyUntilTheCapFrees(t *testing.
 	}
 	if got := f.states["native:1"]; got != d.doneState {
 		t.Errorf("after the launch the card is %q, want %q", got, d.doneState)
+	}
+}
+
+// TestProcessBoardCard_EndsOnADeletedRun: a card waiting on a run that is
+// deleted, or whose deletion began, before it ended stops waiting and files
+// the run as gone: no poll will ever read a terminal status.
+func TestProcessBoardCard_EndsOnADeletedRun(t *testing.T) {
+	for _, begun := range []bool{false, true} {
+		t.Run(fmt.Sprintf("begun=%v", begun), func(t *testing.T) {
+			pub := &countingPublisher{}
+			s, rs := newGatedBoardServer(t, gateSpec{id: "t1", orgRunQuota: 3}, pub)
+			pub.onLaunch = func(runID string) {
+				finishRunAs(t, rs, runID, store.RunStatusCancelled)
+				if begun {
+					markDeletion(t, rs, runID)
+					return
+				}
+				if err := rs.DeleteRun(context.Background(), runID); err != nil {
+					t.Error(err)
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			err := s.processBoardCard(ctx, "t1", native.Issue{ID: "native:1", Bot: "probe", State: native.StateReady})
+			var gone *cardRunGone
+			if !errors.As(err, &gone) || !errors.Is(err, store.ErrRunDeleted) {
+				t.Fatalf("the card of a deleted run = %v, want it ended on the deletion", err)
+			}
+		})
+	}
+}
+
+// TestProcessCard_ADeletedRunIsGivenUpNotFailed: the card of a run deleted
+// under its poll is filed as the watchdog files a card whose recorded run is
+// gone (dispatcher.StuckGiveUp): blocked under machine provenance, so no
+// subscription armed on that column fires as if a run had failed, with a
+// give-up naming the run, and its claim freed.
+func TestProcessCard_ADeletedRunIsGivenUpNotFailed(t *testing.T) {
+	pub := &countingPublisher{}
+	s, rs := newGatedBoardServer(t, gateSpec{id: "t1", orgRunQuota: 3}, pub)
+	var launched string
+	pub.onLaunch = func(runID string) {
+		launched = runID
+		finishRunAs(t, rs, runID, store.RunStatusFinished)
+		if err := rs.DeleteRun(context.Background(), runID); err != nil {
+			t.Error(err)
+		}
+	}
+	f := newFakeBoardCoord(readyCard("native:1", "probe"))
+	d := newBoardDispatcher(f, s.processBoardCard, "replica-A", 4, iterlog.Nop())
+	d.noteHeld(heldLaunchRefused, "t1", "native:1", native.StateReady, errors.New("quota"))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	d.tick(ctx)
+	d.wg.Wait()
+
+	prov := native.StateProvenance("replica-A", f.reasons["native:1"])
+	if f.states["native:1"] != native.StateBlocked || !tracker.IsMachineReason(prov) {
+		t.Fatalf("the card of a deleted run is %q under provenance %q, want blocked under a machine's", f.states["native:1"], prov)
+	}
+	if g := f.gaveUps["native:1"]; g == nil || g.RunID != launched || g.State != native.StateBlocked || !strings.Contains(g.Reason, launched) {
+		t.Fatalf("the give-up of the card = %+v, want one naming run %s", g, launched)
+	}
+	if len(f.claimed) != 0 {
+		t.Fatalf("the card's claim is kept: %v", f.claimed)
+	}
+	if len(d.unlaunchWarned) != 0 {
+		t.Fatalf("the refusal said before the run launched is still held as said: %v", d.unlaunchWarned)
+	}
+}
+
+// notFoundAtFirst answers "not found" to every load made within a second of
+// arm, as a store that has yet to show a run just published.
+type notFoundAtFirst struct {
+	*store.FilesystemRunStore
+	armed atomic.Int64
+	n     atomic.Int32
+}
+
+func (s *notFoundAtFirst) LoadRun(ctx context.Context, id string) (*store.Run, error) {
+	if at := s.armed.Load(); at != 0 && time.Since(time.Unix(0, at)) < time.Second {
+		s.n.Add(1)
+		return nil, fmt.Errorf("run %s: %w", id, store.ErrRunNotFound)
+	}
+	return s.FilesystemRunStore.LoadRun(ctx, id)
+}
+
+// TestProcessBoardCard_PollsAgainARunNotFound: "not found" is no deletion: the
+// card keeps waiting, and reads the run's end when the store shows it.
+func TestProcessBoardCard_PollsAgainARunNotFound(t *testing.T) {
+	pub := &countingPublisher{}
+	s, rs := newGatedBoardServer(t, gateSpec{id: "t1", orgRunQuota: 3}, pub)
+	late := &notFoundAtFirst{FilesystemRunStore: rs}
+	s.runs = newTestRunviewService(t, "", runview.WithStore(late), runview.WithLaunchPublisher(pub))
+	pub.onLaunch = func(runID string) {
+		finishRunAs(t, rs, runID, store.RunStatusFinished)
+		late.armed.Store(time.Now().UnixNano())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err := s.processBoardCard(ctx, "t1", native.Issue{ID: "native:1", Bot: "probe", State: native.StateReady})
+	if late.n.Load() == 0 {
+		t.Fatal("fixture: no poll read the run as not found")
+	}
+	if err != nil {
+		t.Fatalf("the card of a run first not found = %v, want its finished end read", err)
 	}
 }

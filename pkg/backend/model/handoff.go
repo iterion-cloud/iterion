@@ -11,10 +11,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	"github.com/SocialGouv/iterion/pkg/dsl/secretsink"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/pkg/dsl/secretsink"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The routing handoff (ADR-121 § Delivery 2): what a cross-harness switch

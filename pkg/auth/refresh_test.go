@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // flakyRevokeStore wraps the in-memory store but can force the
@@ -41,12 +42,12 @@ func (s *flakyRevokeStore) RevokeSessionIfNotRevoked(ctx context.Context, id str
 	return s.MemorySessionStore.RevokeSessionIfNotRevoked(ctx, id, at)
 }
 
-func (s *flakyRevokeStore) RecordAccountRevocation(ctx context.Context, userID string, at time.Time) (int64, error) {
+func (s *flakyRevokeStore) RecordAccountRevocation(ctx context.Context, userID string, at time.Time, floorLinks bool) (int64, error) {
 	s.revokeUserCalls++
 	if s.revokeUserErr != nil {
 		return 0, s.revokeUserErr
 	}
-	return s.MemorySessionStore.RecordAccountRevocation(ctx, userID, at)
+	return s.MemorySessionStore.RecordAccountRevocation(ctx, userID, at, floorLinks)
 }
 
 func TestHashRefreshToken_Deterministic(t *testing.T) {
@@ -63,7 +64,7 @@ func TestHashRefreshToken_Deterministic(t *testing.T) {
 
 func TestIssueSession_StoresHashedOnly(t *testing.T) {
 	store := NewMemorySessionStore()
-	tok, sess, err := IssueSession(context.Background(), store, NewAccountRoot(), "u-1", "ua", "127.0.0.1", time.Hour)
+	tok, sess, err := issueTestSession(context.Background(), store, NewAccountRoot(), "u-1", "ua", "127.0.0.1", time.Hour)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -106,7 +107,7 @@ func TestServiceRefresh_AReuseWhoseRevocationFailsIsAFailure(t *testing.T) {
 				revokeLineageErr:   errors.New("mongo down"),
 			}
 			ctx := context.Background()
-			tok, sess, err := IssueSession(ctx, store, NewAccountRoot(), "u-1", "", "", time.Hour)
+			tok, sess, err := issueTestSession(ctx, store, NewAccountRoot(), "u-1", "", "", time.Hour)
 			if err != nil {
 				t.Fatalf("issue: %v", err)
 			}
@@ -117,9 +118,10 @@ func TestServiceRefresh_AReuseWhoseRevocationFailsIsAFailure(t *testing.T) {
 			if tc.legacy {
 				sess.LineageID = ""
 			}
-			store.mu.Lock()
+			_, releaseView, viewErr := store.view(context.Background())
+			checkRecord(t, viewErr)
 			store.byID[sess.ID] = sess
-			store.mu.Unlock()
+			releaseView()
 
 			buf := &bytes.Buffer{}
 			svc := &Service{
@@ -233,7 +235,7 @@ func TestMemorySessionStore_RevokeAccountSessions_SkipsAlreadyRevoked(t *testing
 	_ = store.CreateSession(ctx, revokedSess)
 	_ = store.CreateSession(ctx, freshSess)
 
-	generation, err := store.RecordAccountRevocation(ctx, "u", now)
+	generation, err := store.RecordAccountRevocation(ctx, "u", now, false)
 	if err != nil {
 		t.Fatalf("record the account revocation: %v", err)
 	}
@@ -287,7 +289,7 @@ func TestGenerateRandomTokenRoundtripsViaIssue(t *testing.T) {
 	// the produced token has reasonable length and is URL-safe so it
 	// can flow through a cookie / HTTP header without encoding gymnastics.
 	store := NewMemorySessionStore()
-	tok, _, err := IssueSession(context.Background(), store, NewAccountRoot(), "u", "", "", time.Hour)
+	tok, _, err := issueTestSession(context.Background(), store, NewAccountRoot(), "u", "", "", time.Hour)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -300,4 +302,8 @@ func TestGenerateRandomTokenRoundtripsViaIssue(t *testing.T) {
 			t.Errorf("token contains non-URL-safe char %q", r)
 		}
 	}
+}
+
+func issueTestSession(ctx context.Context, store SessionStore, root SessionRoot, id, ua, ip string, ttl time.Duration) (string, Session, error) {
+	return IssueSession(ctx, store, root, id, ua, ip, ttl, mfa.AccountScope(), sessionVerdictForTest(id, root))
 }

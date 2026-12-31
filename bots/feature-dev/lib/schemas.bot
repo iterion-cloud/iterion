@@ -87,8 +87,8 @@ schema review_output:
 schema mr_gate_output:
   open_mr: bool
 
-## forge_auth_probe output — deterministic "can we push?" so finalize_mr (an
-## LLM agent) is only ever entered when a push credential actually exists.
+## forge_auth_probe output — deterministic "is there a remote to push to?",
+## so finalize_mr (an LLM agent) is only entered when a push can happen.
 schema forge_auth_state:
   available: bool
   reason: string
@@ -97,13 +97,53 @@ schema finalize_mr_input:
   workspace_dir: string
   mr_branch: string
   mr_base: string
-  source_issue_ref: string
   scope_notes: string
 
+## finalize_mr pushes the branch with plain git and writes the pull
+## request's title and body; it opens, comments and posts nothing.
 schema finalize_mr_output:
-  opened: bool
-  url: string
+  pushed: bool
   branch: string
-  back_linked: bool
+  base: string
+  fresh_repo: bool
+  title: string
+  body: string
   skipped_reason: string
   summary: string
+
+## open_pull — the deterministic delivery: the pull request opened through
+## the server with the run's grant, and the forge back-link.
+schema open_pull_input:
+  workspace_dir: string
+  branch: string
+  fresh_repo: bool
+  title: string
+  body: string
+  draft: string
+  amend_pr_url: string
+  source_issue_ref: string
+
+schema open_pull_output:
+  opened: bool
+  url: string
+  number: int
+  branch: string
+  created: bool
+  draft: bool
+  back_linked: bool
+  board_backlink: bool
+  board_ref: string
+  note: string
+  skipped_reason: string
+
+## board_backlink — the card open_pull resolved from the launch's source and
+## the pull request URL the server answered it: all the back-link posts.
+schema board_backlink_input:
+  board_ref: string
+  url: string
+
+## board_backlink_outcome — whether the native board card's back-link
+## posted, and why not when it did not.
+schema board_backlink_output:
+  back_linked: bool
+  reason: string

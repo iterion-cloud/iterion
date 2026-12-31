@@ -27,7 +27,7 @@ func TestLive_Bot_DepUpdateGuard(t *testing.T) {
 	}
 	loadDotEnv(t)
 	requireCLI(t, "claude")
-	requireDockerImage(t, "ghcr.io/socialgouv/iterion-sandbox-sec:edge")
+	requireDockerImage(t, "ghcr.io/iterion-cloud/iterion-sandbox-sec:edge")
 
 	workspaceDir, err := os.MkdirTemp("", "iterion-dep-update-guard-*")
 	if err != nil {

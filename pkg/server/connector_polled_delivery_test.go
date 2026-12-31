@@ -12,16 +12,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/connector/binding"
-	"github.com/SocialGouv/iterion/pkg/connector/exec"
-	"github.com/SocialGouv/iterion/pkg/connector/intake"
-	"github.com/SocialGouv/iterion/pkg/connector/poller"
-	"github.com/SocialGouv/iterion/pkg/connector/polling"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connector/binding"
+	"github.com/iterion-cloud/iterion/pkg/connector/exec"
+	"github.com/iterion-cloud/iterion/pkg/connector/intake"
+	"github.com/iterion-cloud/iterion/pkg/connector/poller"
+	"github.com/iterion-cloud/iterion/pkg/connector/polling"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 // feedVendor answers a search under its query q with the items it holds,
@@ -163,10 +163,11 @@ func newPolledDeliveryWorld(t *testing.T) *polledDeliveryWorld {
 		t.Fatal(err)
 	}
 	w := &polledDeliveryWorld{
-		t: t, vendor: newFeedVendor(t), pollers: poller.NewMemoryStore(), intakes: intake.NewMemoryStore(),
+		t: t, vendor: newFeedVendor(t), pollers: poller.NewMemoryStore(),
 		subs: trigger.NewMemorySubscriptionStore(), launches: &launchRecorder{},
 		clock: &pairClock{now: time.Date(2026, 11, 19, 9, 0, 0, 0, time.UTC)},
 	}
+	w.intakes = intake.NewMemoryStoreWithClock(w.clock.Now)
 	conns := connection.NewMemoryStore()
 	sealed, err := connection.SealToken(sealer, "conn-feed", "vendor-token", time.Time{})
 	if err != nil {
@@ -206,7 +207,7 @@ func newPolledDeliveryWorld(t *testing.T) *polledDeliveryWorld {
 	w.ticker = &polling.Worker{
 		Pollers: w.pollers, Intakes: w.intakes, Subscriptions: w.subs, Catalog: catalog,
 		Resolver: func(tenant string) *connection.Resolver {
-			return &connection.Resolver{Catalog: cat, Store: conns, Sealer: sealer, TenantID: tenant}
+			return &connection.Resolver{Catalog: cat, Store: conns, Sealer: sealer, Uses: NewCredentialUseLedger(nil, CredentialUseStores{Connections: conns}), TenantID: tenant}
 		},
 		// The vendor double is loopback, which the guarded dialer refuses on
 		// purpose; MarkGuarded declares that one exemption.
@@ -307,6 +308,24 @@ func (w *polledDeliveryWorld) newRevision(before []string) {
 	w.match()
 	w.launch()
 	w.expect("after a new revision", append(before, "s1 "+intakeOf(w.b, "ENG-1", "2"), "s-b "+intakeOf(w.b, "ENG-1", "2"))...)
+}
+
+func TestPolledDeliveryExpiresOnTheWorkerClock(t *testing.T) {
+	w := newPolledDeliveryWorld(t)
+	w.vendor.put("ENG-1", "1", "first")
+	w.clock.now = w.clock.now.Add(time.Minute)
+	w.tick(w.a)
+	w.match()
+
+	id := intake.PairID(intakeOf(w.a, "ENG-1", "1"), "s1")
+	w.clock.now = w.clock.now.Add(w.ticker.Policy.IntakeRetention - time.Millisecond)
+	if _, err := w.intakes.GetPair(t.Context(), "t1", id); err != nil {
+		t.Fatalf("one millisecond before expiry: %v", err)
+	}
+	w.clock.now = w.clock.now.Add(time.Millisecond)
+	if _, err := w.intakes.GetPair(t.Context(), "t1", id); !errors.Is(err, intake.ErrNotFound) {
+		t.Fatalf("at expiry: got %v, want the pair gone", err)
+	}
 }
 
 // A subscription moved to the query of an existing poller that lags does

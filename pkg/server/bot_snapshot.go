@@ -4,15 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/dsl/unit"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	"github.com/SocialGouv/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/runview"
 )
 
 var errBotSnapshotResolve = errors.New("bundle snapshot authority unavailable")
@@ -131,7 +131,12 @@ func (s *Server) snapshotLaunchBot(ctx context.Context, teamID string, lb *launc
 			if !loaded[parts[0]] {
 				resolved, err := s.resolveBotTieredRaw(ctx, teamID, parts[0], "")
 				if err != nil {
-					return nil, fmt.Errorf("%w: resolve child %s: %v", errBotSnapshotResolve, parts[0], err)
+					if isTierReadRefusal(err) {
+						return nil, err
+					}
+					// The cause stays in the chain: a caller tells a tier
+					// that did not answer from a child that does not resolve.
+					return nil, fmt.Errorf("%w: resolve child %s: %w", errBotSnapshotResolve, parts[0], err)
 				}
 				if resolved == nil {
 					return nil, fmt.Errorf("bundle snapshot: child bundle %q not found", parts[0])

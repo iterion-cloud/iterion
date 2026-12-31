@@ -5,16 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // registerForgeOAuthAppRoutes wires the per-tenant forge OAuth-app credential
@@ -81,6 +84,15 @@ type forgeOAuthAppReq struct {
 	// here, an existing App has to be edited on GitHub by hand and the new
 	// grant re-approved by an org owner.
 	AllowProjectBoard bool `json:"allow_project_board,omitempty"`
+	// AllowSecurityAlerts (github-manifest): request security_events:write +
+	// vulnerability_alerts:write so the server can read a repository's
+	// code-scanning and Dependabot alerts and dismiss them for a posture bot
+	// (ADR-177, docs/forge-security-alerts.md). Opt-in, because a dismissal
+	// hides an alert. At run time they are minted per server call only,
+	// narrowed to one repository and one permission, and never reach a run.
+	// Without it here, an existing App has to be edited on GitHub by hand
+	// and the new grant re-approved by an org owner.
+	AllowSecurityAlerts bool `json:"allow_security_alerts,omitempty"`
 	// WebhookBaseURL (manual and auto modes) is the hook base every
 	// connection made through this app inherits unless it pins its own — for
 	// an instance that only delivers to allowlisted hosts
@@ -159,12 +171,20 @@ func (s *Server) handleRegisterForgeOAuthApp(w http.ResponseWriter, r *http.Requ
 			httpError(w, http.StatusBadRequest, "%v", err)
 			return
 		}
-		app, err := s.createForgeOAuthApp(r, teamID, id.UserID, provider, req.ForgeBaseURL, clientID, clientSecret, "", false, mode, githubAppFacts{WebhookBaseURL: webhookBase})
-		if err != nil {
-			s.writeForgeOAuthAppError(w, err)
+		if !s.oauthAppHookBaseAdmitted(w, r, webhookBase) {
 			return
 		}
-		writeJSON(w, app)
+		base, err := forge.ParseForgeBaseURL(provider, req.ForgeBaseURL)
+		if err != nil {
+			s.writeForgeOAuthAppError(w, forgeOAuthAppInputError{err})
+			return
+		}
+		intent, ok := s.admitForgeApp(w, r, teamID, provider, base, mode, clientID, webhookBase, nil)
+		if !ok {
+			return
+		}
+		app, err := s.createForgeOAuthApp(r, teamID, id.UserID, provider, base, clientID, clientSecret, "", false, mode, githubAppFacts{Intent: intent, WebhookBaseURL: webhookBase})
+		s.finishForgeApp(w, r, intent, app, err)
 	case "auto", "auto_from_connection":
 		s.autoCreateForgeOAuthApp(w, r, teamID, id.UserID, provider, mode, req)
 	default:
@@ -172,20 +192,50 @@ func (s *Server) handleRegisterForgeOAuthApp(w http.ResponseWriter, r *http.Requ
 	}
 }
 
+// oauthAppHookBaseAdmitted asks the derivation chokepoint whether the
+// request's credential may pin an app's hook base: every connection made
+// through the app inherits it, and the reconcile of each of their repos
+// registers the hook, durable secret included, at that base — the pin a
+// connection's own webhook_base_url takes a live session for
+// (handlePatchForgeConnection). So a non-empty base asks the same question
+// (auth.MintTeamToken): a personal access token pins none (403), the access
+// token of a revoked session neither (401). An app with no base leaves its
+// connections on the deployment's own public URL, and stays open. Reports
+// whether the registration may proceed, having answered the refusal when it
+// may not.
+func (s *Server) oauthAppHookBaseAdmitted(w http.ResponseWriter, r *http.Request, webhookBase string) bool {
+	if webhookBase == "" {
+		return true
+	}
+	id, _ := auth.FromContext(r.Context())
+	if _, err := s.checkDerivation(r.Context(), id, auth.MintTeamToken); err != nil {
+		s.derivationError(w, r, err)
+		return false
+	}
+	return true
+}
+
 // autoCreateForgeOAuthApp obtains an admin token (pasted, or reused from an
 // existing connection), calls the forge's create-app API, then persists the
 // returned credentials — so the operator never hand-creates the app on the
 // forge or pastes its secret.
 func (s *Server) autoCreateForgeOAuthApp(w http.ResponseWriter, r *http.Request, teamID, userID string, provider forge.Provider, mode string, req forgeOAuthAppReq) {
-	baseURL := forge.CanonicalBaseURL(provider, req.ForgeBaseURL)
-	var adminToken string
+	baseURL, err := forge.ParseForgeBaseURL(provider, req.ForgeBaseURL)
+	if err != nil {
+		httpError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	var borrowed *forge.Connection
+	var cred boundForgeCredential
 	switch mode {
 	case "auto":
-		adminToken = strings.TrimSpace(req.AdminToken)
+		adminToken := strings.TrimSpace(req.AdminToken)
 		if adminToken == "" {
 			httpError(w, http.StatusBadRequest, "admin_token is required for mode=auto")
 			return
 		}
+		// The caller's own token, for the instance it names.
+		cred = forgeCredentialForCallerToken(provider, baseURL, adminToken, s.outboundStrict())
 	case "auto_from_connection":
 		connID := strings.TrimSpace(req.ConnectionID)
 		if connID == "" {
@@ -196,15 +246,17 @@ func (s *Server) autoCreateForgeOAuthApp(w http.ResponseWriter, r *http.Request,
 		if !ok {
 			return // forgeConnForTenant already wrote the 404
 		}
-		tok, err := connection.ForgeAdminToken(s.sealer, conn)
-		if err != nil {
-			httpError(w, http.StatusInternalServerError, "open connection token: %v", err)
+		if conn.Provider != provider {
+			httpError(w, http.StatusBadRequest, "connection %s is a %s connection, not %s", conn.ID, conn.Provider, provider)
 			return
 		}
-		adminToken = tok
+		borrowed = &conn
 		if strings.TrimSpace(req.ForgeBaseURL) == "" {
 			baseURL = conn.BaseURL() // default to the connection's instance
 		}
+		// The connection's token reaches the connection's instance only: a
+		// forge_base_url naming another host is refused below, not served.
+
 	}
 
 	// The hook base is a fact about the instance, whatever created the app.
@@ -213,10 +265,35 @@ func (s *Server) autoCreateForgeOAuthApp(w http.ResponseWriter, r *http.Request,
 		httpError(w, http.StatusBadRequest, "%v", err)
 		return
 	}
-	prov, err := s.forgeOAuthAppProvisioner(provider, baseURL, adminToken)
+	if !s.oauthAppHookBaseAdmitted(w, r, webhookBase) {
+		return
+	}
+	intent, ok := s.admitForgeApp(w, r, teamID, provider, baseURL, mode, "", webhookBase, borrowed)
+	if !ok {
+		return
+	}
+	if borrowed != nil {
+		tok, err := connection.ForgeAdminToken(r.Context(), s.credentialUses(), s.sealer, *borrowed)
+		if err != nil {
+			httpError(w, http.StatusInternalServerError, "could not open connection credential")
+			return
+		}
+		cred = forgeCredentialForConnection(*borrowed, tok, s.outboundStrict())
+	}
+	prov, err := s.forgeOAuthAppProvisioner(cred, baseURL)
 	if err != nil {
 		httpError(w, http.StatusBadRequest, "%v", err)
 		return
+	}
+	if intent.start.Version != 0 {
+		if err := s.authSvc.CheckStarterTarget(r.Context(), intent.start, func(tx context.Context) error { return s.registrationSource(tx, intent) }); err != nil {
+			if errors.Is(err, errPlatformCAS) {
+				httpError(w, http.StatusConflict, "connection changed")
+				return
+			}
+			s.authError(w, r, err)
+			return
+		}
 	}
 	creds, err := prov.CreateOAuthApp(r.Context(), forge.OAuthAppSpec{
 		Name:         "iterion",
@@ -228,12 +305,17 @@ func (s *Server) autoCreateForgeOAuthApp(w http.ResponseWriter, r *http.Request,
 		s.writeForgeOAuthAppError(w, err)
 		return
 	}
-	app, err := s.createForgeOAuthApp(r, teamID, userID, provider, baseURL, creds.ClientID, creds.ClientSecret, creds.ProviderAppID, true, mode, githubAppFacts{WebhookBaseURL: webhookBase})
-	if err != nil {
-		s.writeForgeOAuthAppError(w, err)
-		return
+	app, err := s.createForgeOAuthApp(r, teamID, userID, provider, baseURL, creds.ClientID, creds.ClientSecret, creds.ProviderAppID, true, mode, githubAppFacts{Intent: intent, WebhookBaseURL: webhookBase})
+	// A failed majority acknowledgement may still leave a committed app.
+	// A replay, in contrast, committed a different request's creation.
+	if err != nil && !errors.Is(err, auth.ErrCredentialNotDurable) {
+		if !s.undoForgeApp(r.Context(), prov, teamID, provider, baseURL, creds.ProviderAppID) {
+			httpError(w, http.StatusConflict, "the new OAuth application could not be recorded or safely removed — check the instance's applications before retrying")
+			return
+		}
 	}
-	writeJSON(w, app)
+	s.finishForgeApp(w, r, intent, app, err)
+
 }
 
 func (s *Server) handleDeleteForgeOAuthApp(w http.ResponseWriter, r *http.Request) {
@@ -244,6 +326,10 @@ func (s *Server) handleDeleteForgeOAuthApp(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	appID := r.PathValue("app_id")
+	start, ok := s.prepareTeamDoor(w, r, teamID, mfa.Manage, "forge-app-delete", appID, nil)
+	if !ok {
+		return
+	}
 	ctx := store.WithTenant(r.Context(), teamID)
 	app, err := s.forgeOAuthApps.Get(ctx, appID)
 	if err != nil || app.TenantID != teamID {
@@ -263,7 +349,27 @@ func (s *Server) handleDeleteForgeOAuthApp(w http.ResponseWriter, r *http.Reques
 			len(used), strings.Join(used, ", "))
 		return
 	}
-	if err := s.forgeOAuthApps.Delete(ctx, appID); err != nil {
+	if err, answered := s.commitDoor(w, r, start, nil, func(tx context.Context) error {
+		tx = store.WithTenant(tx, teamID)
+		current, err := s.forgeOAuthApps.Get(tx, appID)
+		if err != nil {
+			return err
+		}
+		current.LastUsedAt = app.LastUsedAt
+		if current.TenantID != teamID || !reflect.DeepEqual(current, app) {
+			return errPlatformCAS
+		}
+		used, err := s.connectionsUsingOAuthApp(tx, teamID, appID)
+		if err != nil {
+			return err
+		}
+		if len(used) > 0 {
+			return errPlatformCAS
+		}
+		return s.forgeOAuthApps.Delete(tx, appID)
+	}); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "delete oauth app: %v", err)
 		return
 	}
@@ -305,6 +411,8 @@ func (s *Server) connectionsUsingOAuthApp(ctx context.Context, teamID, appID str
 // App, plus the one registration-time fact every provider may carry: the
 // hook base its connections inherit.
 type githubAppFacts struct {
+	Intent  *forgeAppIntent
+	Pending *forgePending
 	// WebhookBaseURL is forge.ForgeOAuthApp.WebhookBaseURL, already canonical.
 	WebhookBaseURL string
 	// ManageURL deep-links the App's settings page for operator cleanup.
@@ -327,7 +435,10 @@ type githubAppFacts struct {
 // Returns the stored app with SealedSecret nilled, ready to serialise.
 func (s *Server) createForgeOAuthApp(r *http.Request, teamID, userID string, provider forge.Provider, rawBaseURL, clientID, clientSecret, providerAppID string, autoCreated bool, mode string, gh githubAppFacts) (forge.ForgeOAuthApp, error) {
 	appManageURL, appSlug, privateKeyPEM := gh.ManageURL, gh.Slug, gh.PrivateKeyPEM
-	baseURL := forge.CanonicalBaseURL(provider, rawBaseURL)
+	baseURL, err := forge.ParseForgeBaseURL(provider, rawBaseURL)
+	if err != nil {
+		return forge.ForgeOAuthApp{}, forgeOAuthAppInputError{err}
+	}
 	appID := uuid.NewString()
 	sealed, err := forge.SealOAuthAppSecret(s.sealer, appID, clientSecret)
 	if err != nil {
@@ -352,12 +463,56 @@ func (s *Server) createForgeOAuthApp(r *http.Request, teamID, userID string, pro
 		SecurityReadOnly: gh.SecurityReadOnly, WebhookBaseURL: gh.WebhookBaseURL,
 		CreatedBy: userID, CreatedAt: now, UpdatedAt: now,
 	}
-	if err := s.forgeOAuthApps.Create(store.WithTenant(r.Context(), teamID), app); err != nil {
+	if gh.Pending != nil {
+		pending := *gh.Pending
+		if pending.TenantID != teamID || pending.UserID != userID || pending.Origin != nil && pending.Purpose != forgeManifest {
+			return forge.ForgeOAuthApp{}, auth.ErrNotDerivable
+		}
+		replay, err := s.commitForgeFlow(r.Context(), pending, []string{clientID, providerAppID}, func(tx context.Context) error { return s.forgeOAuthApps.Create(tx, app) })
+		if err != nil {
+			return forge.ForgeOAuthApp{}, err
+		}
+		if replay {
+			return forge.ForgeOAuthApp{}, auth.ErrIdempotencyKeyMismatch
+		}
+	} else if teamID == secrets.PlatformTenantID && s.authSvc.RecordsEnabled() {
+		replay, err := s.platformMutation(store.WithTenant(r.Context(), teamID), "platform-forge-register", []string{string(provider), baseURL, clientID, providerAppID, mode, gh.WebhookBaseURL}, func(tx context.Context) error { return s.forgeOAuthApps.Create(tx, app) })
+		if replay || err != nil && !errors.Is(err, forge.ErrOAuthAppExists) {
+			return forge.ForgeOAuthApp{}, platformWriteResult{err}
+		}
+		if err != nil {
+			return forge.ForgeOAuthApp{}, err
+		}
+	} else if s.storedStanding(r.Context()) {
+		intent := gh.Intent
+		if intent == nil || intent.start.Version == 0 || intent.start.UserID != userID || intent.start.Action.Destination.TeamID != teamID || intent.start.Action.Operation != "forge-app-register" {
+			return forge.ForgeOAuthApp{}, auth.ErrNotDerivable
+		}
+		replay, err := s.authSvc.WriteStarter(r.Context(), intent.start, intent.public, func(write auth.Write) error {
+			tx := store.WithTenant(write.Context(), teamID)
+			if err := s.registrationSource(tx, intent); err != nil {
+				return err
+			}
+			if err := s.forgeOAuthApps.Create(tx, app); err != nil {
+				return err
+			}
+			if source := intent.borrowed; source != nil {
+				return s.forgeConnections.FenceProvision(tx, source.TenantID, source.ID)
+			}
+			return nil
+		})
+		if err != nil {
+			return forge.ForgeOAuthApp{}, err
+		}
+		if replay {
+			return forge.ForgeOAuthApp{}, errForgeAppReplay
+		}
+	} else if err := s.forgeOAuthApps.Create(store.WithTenant(r.Context(), teamID), app); err != nil {
 		return forge.ForgeOAuthApp{}, err
 	}
 	meta := map[string]any{
-		"provider": provider, "mode": mode, "instance": baseURL, "auto_created": autoCreated,
-		"webhook_base_url": gh.WebhookBaseURL,
+		"provider": provider, "mode": mode, "instance": auditURL(baseURL), "auto_created": autoCreated,
+		"webhook_base_url": auditURL(gh.WebhookBaseURL),
 	}
 	if teamID == secrets.PlatformTenantID {
 		s.auditPlatform(r, teamID, "forge.oauth_app.created", "forge_oauth_app", appID, meta)
@@ -365,9 +520,19 @@ func (s *Server) createForgeOAuthApp(r *http.Request, teamID, userID string, pro
 		s.auditTenant(r, teamID, "forge.oauth_app.created", "forge_oauth_app", appID, meta)
 	}
 	app.SealedSecret = nil
+	app.SealedPrivateKey = nil
 	app.Platform = teamID == secrets.PlatformTenantID
 	return app, nil
 }
+
+// forgeOAuthAppInputError is a refusal of what the caller sent, found by
+// createForgeOAuthApp before any write: a 400. The store's own refusal of
+// the same value is not one — reaching it means a write skipped the gate,
+// an iterion fault.
+type forgeOAuthAppInputError struct{ err error }
+
+func (e forgeOAuthAppInputError) Error() string { return e.err.Error() }
+func (e forgeOAuthAppInputError) Unwrap() error { return e.err }
 
 // writeForgeOAuthAppError maps store / provider errors to HTTP responses,
 // including the auto-create scope errors used in a later step. The two
@@ -375,7 +540,10 @@ func (s *Server) createForgeOAuthApp(r *http.Request, teamID, userID string, pro
 // rest goes through the shared upstream table, so a rate limit reads as one
 // and only an iterion fault reaches 500.
 func (s *Server) writeForgeOAuthAppError(w http.ResponseWriter, err error) {
+	var input forgeOAuthAppInputError
 	switch {
+	case errors.As(err, &input):
+		httpError(w, http.StatusBadRequest, "%v", input.err)
 	case errors.Is(err, forge.ErrOAuthAppExists):
 		httpError(w, http.StatusConflict, "%v", err)
 	case errors.Is(err, forge.ErrForbidden):
@@ -389,4 +557,75 @@ func (s *Server) writeForgeOAuthAppError(w http.ResponseWriter, err error) {
 	default:
 		httpError(w, http.StatusInternalServerError, "%v", err)
 	}
+}
+
+var errForgeAppReplay = errors.New("OAuth app already registered by the same request")
+
+// The borrowed connection is local to this request. Only the public
+// identifiers in public enter the receipt, never the provider response.
+type forgeAppIntent struct {
+	start    auth.Starter
+	public   []string
+	borrowed *forge.Connection
+}
+
+func (s *Server) admitForgeApp(w http.ResponseWriter, r *http.Request, team string, provider forge.Provider, base, mode, client, hook string, borrowed *forge.Connection) (*forgeAppIntent, bool) {
+	public := []string{string(provider), base, mode, client, hook, s.forgeOAuthRedirectURI()}
+	if borrowed != nil {
+		public = append(public, borrowed.ID)
+	}
+	start, ok := s.prepareTeamDoor(w, r, team, mfa.Manage, "forge-app-register", base, public)
+	return &forgeAppIntent{start: start, public: public, borrowed: borrowed}, ok
+}
+
+func (s *Server) registrationSource(ctx context.Context, intent *forgeAppIntent) error {
+	if intent.borrowed == nil {
+		return nil
+	}
+	_, err := s.currentForgeTarget(ctx, *intent.borrowed)
+	return err
+}
+
+func (s *Server) finishForgeApp(w http.ResponseWriter, r *http.Request, intent *forgeAppIntent, app forge.ForgeOAuthApp, err error) {
+	switch {
+	case errors.Is(err, errForgeAppReplay):
+		actDone(w, r)
+	case errors.Is(err, errPlatformCAS):
+		httpError(w, http.StatusConflict, "connection changed")
+	case isGrantRefusal(err):
+		s.authError(w, r, err)
+	case err != nil:
+		s.writeForgeOAuthAppError(w, err)
+	default:
+		if intent.start.Version != 0 {
+			if _, err := s.authSvc.CheckStarter(r.Context(), intent.start); err != nil {
+				s.authError(w, r, err)
+				return
+			}
+		}
+		writeJSON(w, app)
+	}
+}
+
+// Undo only a known new application on the original instance. A missing
+// or malformed id is never an instruction to select by name. A cancelled
+// browser cannot suppress cleanup after a confirmed refusal.
+func (s *Server) undoForgeApp(ctx context.Context, prov forge.OAuthAppProvisioner, team string, provider forge.Provider, base, appID string) bool {
+	id, err := strconv.ParseInt(appID, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != appID {
+		return false
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), auth.DefaultActTimeout)
+	defer cancel()
+	apps, err := s.forgeOAuthApps.ListByInstance(store.WithTenant(cleanup, team), team, provider, base)
+	if err != nil {
+		return false
+	}
+	for _, app := range apps {
+		if app.ProviderAppID == appID {
+			return false
+		}
+	}
+	err = prov.DeleteOAuthApp(cleanup, id)
+	return err == nil || errors.Is(err, forge.ErrNotFound)
 }

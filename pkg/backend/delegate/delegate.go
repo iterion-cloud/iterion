@@ -15,16 +15,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/ambient"
-	"github.com/SocialGouv/iterion/pkg/backend/backendcaps"
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
-	"github.com/SocialGouv/iterion/pkg/plugin"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/scripthost"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/backend/ambient"
+	"github.com/iterion-cloud/iterion/pkg/backend/backendcaps"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/plugin"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 // Backend name constants used for registration and dispatch.
@@ -257,6 +257,10 @@ func SystemPromptModeForBackend(backend string) SystemPromptMode {
 // Backend is the interface for delegation execution. Each backend wraps
 // a CLI agent (e.g. claude, codex) and handles prompt delivery, tool
 // forwarding, and output collection.
+//
+// The caller owns the top-level Result.Output map and may rewrite it,
+// even on error. Backends must not mutate it after returning. The model
+// executor defensively copies this map to isolate shared, read-only answers.
 type Backend interface {
 	// Execute runs the CLI agent with the given task and returns structured output.
 	Execute(ctx context.Context, task Task) (Result, error)
@@ -300,6 +304,28 @@ type ToolDef struct {
 	// sanitization (`mcp.<server>.<tool>` for an MCP tool). In-process only:
 	// it never crosses the sandbox IPC.
 	QualifiedName string
+
+	// ConcurrentSafe attests the native implementation, not the tool name.
+	// Zero is exclusive. This field does not cross the sandbox IPC.
+	ConcurrentSafe bool
+
+	// AuthorDeclared reports that this definition resolved from an entry the
+	// node's own `tools:` list contributed — not from a runtime append
+	// (interaction, board, runs, agent, todo_write, memory), not from an
+	// ambient wildcard. It is the first condition a deferring node reads to
+	// decide which tools join the codemode catalogue instead of the wire
+	// (the full rule is model.markCatalogueOnly's); everything else stays
+	// declared.
+	// In-process only: it does not cross the sandbox IPC, where the runner
+	// serves every tool declared.
+	AuthorDeclared bool
+
+	// ImageResult attests that Execute's output is a claw image result
+	// (tool.ImageResultContent's input): the tool loop hands the model its
+	// image blocks rather than their JSON text. Set from the native
+	// registration; it does not cross the sandbox IPC — the runner reads it
+	// off its own registration of a sandbox-placed tool.
+	ImageResult bool
 }
 
 // TaskMCPServer is a resolved, user/plugin-declared MCP server carried on
@@ -473,6 +499,13 @@ type Task struct {
 	// explicitly whenever they want a specific store binding.
 	StoreDir string
 
+	// HostBoard says the run's board is one only the host reaches (a team's,
+	// in cloud). The __mcp-board subcommand opens a file store, which is then
+	// not the run's board: a backend without BoardHTTPEndpoint gives the node
+	// no board server and says so. It is read in the host, before any
+	// crossing into a sandbox.
+	HostBoard bool
+
 	// RunStoreDir is the host-resolved run-store root used only by the
 	// non-sandboxed stdio runs.read transport. It is never model-authored and
 	// is empty in cloud, where the host HTTP/in-process transport owns access.
@@ -638,6 +671,13 @@ type Task struct {
 	// carry. Launcher-side only; it is not part of the sandbox IPC task.
 	HomeScope string
 
+	// TodoScope names the delegation whose todo_write checklist this is (run
+	// or fan-out branch, node, loop round). The launcher computes it and it
+	// crosses the sandbox IPC, so the in-container claw keys the list by it
+	// too — keyed by the workspace alone, the parallel branches of a fan-out
+	// shared one checklist and worked each other's items (#3746).
+	TodoScope string
+
 	// ExtraEnv is a list of KEY=value process-environment additions for
 	// every subprocess this task spawns on the HOST — delegate CLI
 	// spawns (claude_code, kimi/grok) and the claw bash builtin. The
@@ -665,6 +705,12 @@ type Task struct {
 	// across all runs of the same project regardless of which
 	// worktree they execute in.
 	RepoRoot string
+
+	// ProjectDir names the project of a run whose directories are its own: a
+	// path that is the same from one run to the next. It is an identity only
+	// (see ProjectBase); nothing reads or writes there on its account. Empty
+	// leaves WorkDir as the project.
+	ProjectDir string
 
 	// ScratchReadRoots are the run's scratch read roots as the RUNNER must
 	// see them (#2869): the run family's own subtree first, then the
@@ -773,6 +819,23 @@ type Task struct {
 	// gets no script host rather than an accidental one.
 	Codemode bool
 
+	// CodemodeDefer says the node's AUTHOR-DECLARED tools are demoted to
+	// catalogue-only: they stay callable through the node's door — the
+	// codemode tool's catalogue, call.search and call.describe read them,
+	// and a program calls one by name — but they are not declared to the
+	// model on the wire. The runtime's own appends (interaction, board,
+	// runs, agent, todo_write, memory) and the withheld classes (the ask
+	// channel, the iterion control surface, sub-agents, the script host
+	// itself) stay declared whatever this says.
+	//
+	// It is the RESOLVED decision, like Codemode, and it only means anything
+	// where Codemode is on: deferral is an optimization over the codemode
+	// catalogue, not a capability of its own. It does NOT cross the sandbox
+	// envelope (ToIOTask): a runner built before the field — and a runner
+	// after it, deliberately — serves the node's tools declared, which is
+	// today's behaviour and the safe fallback for an optimization.
+	CodemodeDefer bool
+
 	// CodemodeBounds are the bounds ONE program of this node runs under, as
 	// the author declared them and the executor resolved them (node over
 	// workflow, field by field — ir.ResolveCodemodeBounds). nil means nobody
@@ -792,6 +855,20 @@ type Task struct {
 	// safe to transport and is why the refusal it produces — "the script has
 	// spent its budget of 64 tool calls" — is loud rather than silent.
 	CodemodeBounds *scripthost.Limits
+
+	// SubagentReserve is the node-level budget the node's programs'
+	// sub-agent calls draw against (CM-13, ADR-165): a finite reserve booked
+	// before a child runs, settled with the child's actual usage. Arming it
+	// — the author declared subagents_tokens and the executor resolved the
+	// ladder — is what makes the agent tool callable from this node's
+	// programs; nil keeps it withheld. nil here and nil at the node are the
+	// same thing on purpose, like CodemodeBounds: a backend that drops the
+	// field keeps the tool withheld, the tighter direction.
+	//
+	// Admission control, not durable accounting: the reserve lives as long
+	// as the node execution that declared it. The durable reservation
+	// machinery (ADR-155) is a different, credential-sized lane.
+	SubagentReserve *scripthost.SubagentReserve
 
 	// Rewriters is the active rewriter-plugin chain (rtk by default) carried
 	// alongside CompressMode so both the in-process claude_code hook and the
@@ -867,6 +944,14 @@ type Task struct {
 	// operator's choice, or the in-container claw runner, whose IOTask cannot
 	// carry a closure (see io.go).
 	ScreenModelText func(string) string
+
+	// Values is the numeric contract the run's values cross this backend
+	// under (ADR-181 P9b): the executor stamps it at the seam every task
+	// crosses (model.ClawExecutor.executeDelegate) from the contract the
+	// node's context carries, and the sandbox wire carries it to the
+	// in-container runner in the exact task frame (IOTask). A backend that
+	// does not read it (CarriesExactValues) is refused an exact task.
+	Values ValueContract
 
 	// CursorFragments are resolved prompt-engineering cursor fragments
 	// to append to the system prompt under a "## Calibration" section.
@@ -991,14 +1076,22 @@ type Task struct {
 	// the persisted conversation history captured at the previous pause.
 	// The backend appends a tool_result content block (tool_use_id =
 	// ResumePendingToolUseID, content = ResumeAnswer) to answer the
-	// pending ask_user call, then continues the agent loop. The opaque
-	// json.RawMessage shape lets each backend choose its own message
-	// representation (e.g. claw uses []api.Message).
+	// pending ask_user call, then continues the agent loop. The engine's
+	// resume from a failed or cancelled run sets it with no
+	// ResumePendingToolUseID, from the checkpoint's conversation alone: a
+	// run fork's, a captured tool round with nothing awaiting an answer,
+	// which claw replays as the next request unchanged; or the pause
+	// conversation of a run that failed or was cancelled while paused,
+	// which ends on the call awaiting its answer and which claw refuses,
+	// as any other shape. The opaque json.RawMessage shape lets each
+	// backend choose its own message representation (e.g. claw uses
+	// []api.Message).
 	ResumeConversation json.RawMessage
 
 	// ResumePendingToolUseID is the ID of the tool_use block waiting
 	// for an answer in the persisted conversation. Required when
-	// ResumeConversation is set.
+	// ResumeConversation is set, except on a run fork's replay, which
+	// awaits no answer.
 	ResumePendingToolUseID string
 
 	// ResumeAnswer is the human-supplied answer to the captured
@@ -1138,6 +1231,19 @@ type Task struct {
 	// node into a single human-readable block (the await_answers tool
 	// result when nothing is pending).
 	CollectAsyncAnswers func() (string, error)
+}
+
+// ProjectBase is the directory whose path keys what the task keeps per
+// project, its memory first: the repository when the consumer is
+// project-rooted and there is one, else the run's project, else its workspace.
+func (t Task) ProjectBase(projectRooted bool) string {
+	switch {
+	case projectRooted && t.RepoRoot != "":
+		return t.RepoRoot
+	case t.ProjectDir != "":
+		return t.ProjectDir
+	}
+	return t.WorkDir
 }
 
 // MCPLauncherRefusal is why the launcher declined one MCP server, carrying
@@ -1708,6 +1814,10 @@ type ErrAskUser struct {
 	// on resume. See pkg/backend/permission.Marker.
 	PermissionMarker map[string]any
 
+	// PermissionInput preserves the validated argument object before the
+	// conversation or display marker decodes numbers into interface values.
+	PermissionInput json.RawMessage
+
 	// AwaitPending is set (non-empty) when this suspension is an
 	// await_answers escalation (ADR-081): the agent asked to sync while
 	// async questions were still unanswered. It carries the pending
@@ -1919,6 +2029,18 @@ func (e *ErrTransient) Error() string {
 // handling beyond the auto-prepended context block.
 const AskUserQuestionKey = "ask_user_response"
 
+// CheckApprovalAnswer binds an approval reply to the current exact pause.
+// An untagged denial can close the pause but cannot authorize an action.
+func CheckApprovalAnswer(answers map[string]any, exactPause bool, interactionID string) error {
+	answer, _ := answers[AskUserQuestionKey].(string)
+	id, _ := answers[permission.ApprovalInteractionKey].(string)
+	allow, _ := permission.ParseExactApprovalAnswer(answer)
+	if (id != "" && (!exactPause || id != interactionID)) || (exactPause && allow && id == "") {
+		return fmt.Errorf("approval does not match the pending interaction; refresh the question before answering")
+	}
+	return nil
+}
+
 // Presentation keys stamped alongside AskUserQuestionKey when the LLM
 // called ask_user with structured options. Reserved (underscore) keys:
 // the studio detects AskUserOptionsKey to render clickable choices
@@ -2110,6 +2232,13 @@ type Result struct {
 	// BackendName identifies which backend produced this result (e.g. "claude_code", "codex").
 	BackendName string
 
+	// Values is the contract the backend read Output under: the claw backend
+	// stamps the task's (Task.Values) on every result it returns, its own
+	// pre-run refusals included. Across the sandbox wire it is the
+	// in-container runner's announcement (IOResult.ValueFormat) that it read
+	// the task under the exact contract (2), absent for a legacy task.
+	Values ValueContract
+
 	// RawOutputLen is the byte length of raw stdout before parsing.
 	RawOutputLen int
 
@@ -2158,6 +2287,10 @@ type Result struct {
 	// persist conversation state (CLI-based: claude_code, codex) leave
 	// this nil and rely on the [PRIOR INTERACTION] prompt-side fallback.
 	PendingConversation json.RawMessage
+
+	// PendingPermissionInput is captured by the in-process permission gate.
+	// Sandbox results do not carry this trusted field.
+	PendingPermissionInput json.RawMessage `json:"-"`
 
 	// PendingToolUseID is the ID of the tool_use block awaiting an
 	// answer in PendingConversation. Required when PendingConversation
@@ -2227,6 +2360,12 @@ type Result struct {
 	// fixed none: what a retry of the same node execution hands its next
 	// attempt.
 	ToolTurnsAnchor *string
+
+	// ToolExecuted reports whether a tool body actually ran during this
+	// invocation (a call the permission gate refused or validation rejected
+	// never reaches it). Nil when the invocation does not track it: a
+	// non-ACP model, or a runner that predates the report.
+	ToolExecuted *bool
 
 	// GatewaySpec is the invocation's catalog provenance on an
 	// OpenAI-compatible gateway route (ADR-122 §resolution): which table

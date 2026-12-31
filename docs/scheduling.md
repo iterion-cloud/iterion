@@ -149,7 +149,7 @@ The audit bots label their findings `source:sec-audit-self` on the
 native board (see [the security self-audit page](agents/ops/security-selfaudit.md)). They
 pin the `iterion-sandbox-sec` image via `sandbox.image`, so the host
 needs that image present (CI publishes it; for a local loop, `docker
-tag` your build to `ghcr.io/socialgouv/iterion-sandbox-sec:edge`).
+tag` your build to `ghcr.io/iterion-cloud/iterion-sandbox-sec:edge`).
 
 > Note: `sec-audit-source` (SAST) is production-ready. `sec-audit-deps`
 > (SCA) now has a real CVE floor — `run_generic_heuristics` runs `trivy
@@ -363,6 +363,15 @@ identically local and cloud. A run that stops retrying records **why**
 (budget spent, admission denied, source no longer resolvable) rather than
 going quiet.
 
+**A bot changed during the wait (cloud).** A run that started keeps the
+program it was parked with: the park records it on the run before it arms the
+retry, bound to the attempt it parks. When the window reopens the run resumes
+its bot's current program; if that resume is refused because the bot's source
+changed, the same pass resumes the program the run was parked with instead,
+unforced ([resume.md](resume.md#a-usage-parked-run-resumes-its-bots-current-program-unless-that-changed)).
+A run that never started, or whose program could not be recorded, is refused
+for the changed source and re-armed against its budget, as before.
+
 **One window, every reader (cloud).** The run record names the window a
 parked run waits on: the wall its park is on (`RunRetryState.Wall`, the
 provider's own instant or the bounded guess) and the reopening of a credential
@@ -474,12 +483,12 @@ and pulled a fresh canary within the hour:
   (`run.retry.release_deferred`), instead of the announced instant a probe's
   stand-down puts back: the answer that released it cannot release it again.
   Any other failure of that resume takes the stand-down after that one
-  failure: a bot redeployed under the run (its workflow hash moved) fails the
-  same way every quarter hour, and a publish that may have landed keeps the
-  admission it metered, so on the backoff either repeated until the date —
-  four days of them under a weekly wall. The announced instant is back, and
-  until it only the window's probes relaunch the run, one per floor within
-  the window's budget;
+  failure: a bot redeployed under a run whose park recorded no program (its
+  workflow hash moved) fails the same way every quarter hour, and a publish
+  that may have landed keeps the admission it metered, so on the backoff
+  either repeated until the date — four days of them under a weekly wall. The
+  announced instant is back, and until it only the window's probes relaunch
+  the run, one per floor within the window's budget;
 - when the canary meets the wall again, nobody else moves: its free re-arm
   puts back the provider's instant, and its pull stamp paces the window for a
   floor. A run released on an answer is not released again on it, and the
@@ -728,6 +737,58 @@ and access on a cloud runner. The next scheduled run uses the repaired environme
 Use **Pause** while making that repair if repeated launches are undesirable,
 then **Resume** when ready. A later successful run clears the failure advice.
 
+The platform operator does not have to look: when operator alerts are on
+(`ITERION_ALERTS_WEBHOOK_URL`), every server replica assesses each enabled
+schedule every 10 minutes and sends one `schedule_stalled` alert per episode
+to the operator channel when the row shows that the schedule stopped
+producing successful runs:
+
+- **overdue** — `next_fire_at` lies more than 2 hours (or three scheduler
+  ticks, when `ITERION_SCHEDULER_INTERVAL` is longer) in the past, and so
+  does the row's last edit: no scheduler claimed the slot. A schedule
+  resumed after a long pause carries a stale slot the ticker catches up on
+  its next tick, so the grace runs from the resume;
+- **launch refused** — `last_error` is set: the last tick launched no run.
+  A slot held by the operator's armed maintenance fence is postponed, not
+  refused: it leaves `last_error` as it was and raises nothing, except
+  that it clears a "fence could not be read" verdict a read blip left. A
+  fence record that cannot be read, or a run that cannot be persisted
+  while the replica holds the schedule's lease, holds the slot too but
+  writes `last_error` (the hold's stable text, so one outage is one
+  episode) and alerts. Under an armed fence, a sweep that reads the fence
+  sets a "fence could not be read" verdict aside and judges the rest of the
+  row, so a failed run behind it still alerts; a fence store that fails the
+  sweep's read too still raises one alert per episode it catches, and a
+  store that flaps re-opens an episode at each failed read after an armed
+  tick. A launch-gate refusal writes its class, `launch gate: <reason
+  token>` (`concurrency_cap_exceeded`, `repo_quota_exceeded`, …), not its
+  detail: the detail carries a figure measured at the tick (the active-run
+  count, a repository's monthly spend) and stays in the tick-audit row, so
+  repeated refusals of the same class stay in one episode. During a
+  rolling deploy, a new replica keeps the full text and timestamp an
+  older replica recorded for that class. In the reverse order, an older
+  replica ticking after a new one recorded only the class writes the
+  full text again. This opens a second episode and can trigger another
+  alert even if the active-run count is unchanged. The same applies on
+  rollback. Any other refusal records its whole
+  text, and one whose text changes from tick to tick opens a new episode
+  at each change. A replica whose run persistence is refused because it
+  lost the schedule's lease writes nothing: its successor owns the slot;
+- **run failed** — `last_run_status` is `failed` or `failed_resumable`.
+
+The causes are checked in that order, so an older failed run does not hide
+a scheduler that stopped. Each clears from the row itself, so a recovered
+schedule goes quiet. A new episode — another failed run, a refusal raised
+again after a clear, another stuck slot — alerts again. The episode claim is
+shared by every replica, so one episode is delivered once. A paused schedule
+never alerts, and neither does a cancelled run. The watch lives in
+[pkg/server/schedule_outcome_watch.go](../pkg/server/schedule_outcome_watch.go).
+
+A schedule held by a live run under `overlap: skip` is not watched here:
+its skipped slots write nothing on the row. A live run with no activity
+raises the run-level stall alert, and one waiting for a human is a
+decision. Read `last_fire_at` moving while `last_run_at` stays put.
+
 For CLI inspection, `iterion remote schedules list` returns the cloud record
 as JSON, including `last_run_status`, `last_run_error_code`, `last_run_error`
 and `last_error`. `iterion schedule list` lists the local cron manifest instead;
@@ -781,6 +842,11 @@ you have accepted their loss.
   that pauses for human input will pause and persist a resumable
   checkpoint (resume it later with [`iterion resume`](resume.md)),
   not block the cron job.
+- **A scheduled cloud run that pauses at a human gate keeps its runner
+  warm** for its run policy's window (15 min by default, ADR-183): plan
+  the runner pool for the approvals that are answered quickly. A
+  launch that finds every runner busy parks the oldest warm hold — see
+  [a pause stays warm](resume.md#a-pause-at-a-human-gate-stays-warm-cloud-adr-183).
 - **A repo-bound schedule mints its clone token at the tick.** A schedule
   whose `repo_url` matched a team repo integration at creation carries
   `repo_integration_id`; each tick resolves that integration's connection
@@ -795,16 +861,54 @@ you have accepted their loss.
   tick at clone (`Invalid username or token`) while manual launches keep
   working. If a schedule is stuck in that state, recreate it with the
   repo attached (or bind the bot to the connection's managed secret).
+- **A cloud schedule names its repository and can pin its keys.** Each
+  tick names the repository it serves: the bound integration's (or the
+  repository its `repo_url` names, when that is another one of the
+  integration's forge), or the slug of `repo_url` for a schedule bound to
+  none. A bound schedule whose
+  `repo_url` is not on its integration's forge refuses the tick by name
+  (`last_error`): the integration's forge token is aimed at that forge
+  only. A BYOK key restricted to the repository (`repos`) funds the
+  schedule, the repository's monthly quota binds the tick, and the spend
+  is charged to it. `key_overrides` (provider → api key id, on the
+  schedule's create or `PATCH`, `iterion remote schedules update <id>
+  --data '{"key_overrides": {…}}'`) picks the key a provider spends — over
+  the integration's own pins, read live at each tick; a slot held and
+  replayed launches with the schedule's current pins. The write judges a
+  pin's visibility (the team's key, of that provider, visible to
+  `scheduler:<bot_id>`); each tick judges it again and also judges the
+  key's `bots` and `repos` audiences against the bot it launches and the
+  repository it names. A pinned key deleted, or whose audience no longer
+  admits the schedule, refuses the tick by name (`last_error`) rather than
+  spending another key ([byok.md](byok.md#per-webhook-key-override)).
+- **A repo-bound schedule mints its run's publish grant at the tick.** A
+  bot declaring a schedule-lane scope gets a grant bound to the row, its
+  integration and its repository, and to no pull request
+  (`scheduledRunGrant`). `actions: write` mints the workflow dispatch,
+  bound to the row's `workflow` var
+  ([forge-integrations.md](forge-integrations.md)). `security_alerts` mints
+  the alert read (and the dismissal at `write`), whose authority is the
+  row's own `security_alerts_mode` var, re-read at each dismissal. `forge.review_bots` mints
+  the review launch, capped by the row's `max_review_launches`
+  ([forge-review-launch.md](forge-review-launch.md)). A tick that the alert
+  surface cannot serve (no integration, a connection that cannot mint a
+  narrowed token, an installation short of the permissions the row's mode
+  needs) is refused before the run starts, typed on `last_error`
+  ([forge-security-alerts.md](forge-security-alerts.md)).
 - **A repo-bound schedule survives a re-provision.** Re-provisioning the
   repo integration (enabling another bot, `POST …/forge/repo-bots`)
   deletes the integration's schedule rows and rebuilds one per
   `kind: schedule` invocation carrying a cron, but each surviving bot's
   row keeps its id (runs and audit entries point at it), the vars the
   operator set — merged over the manifest's `schedule.default_vars`,
-  operator keys winning — its last fire, pause state, overlap/guard policy
-  and customised cron. It does **not** keep `stale_after`, the keepalive
-  interval, the pinned `repo_ref`, or the routing and retry overrides, and
-  its last-run and last-error fields start empty. A row whose bot declares no schedule
+  operator keys winning — its last fire, pause state, overlap/guard policy,
+  its cadence (a customised cron or the keepalive interval, with its next
+  fire — unless the enable request names a cron), `stale_after`, the
+  pinned `repo_ref`, the retry overrides, its own routing and pool blocks
+  (a block projected from the integration follows the integration
+  instead) and its `key_overrides`. Its `repo_url` is reset
+  to the integration's clone URL, and its last-run and last-error fields
+  start empty. A row whose bot declares no schedule
   invocation with a cron — an operator-created row that the integration
   adopted because its `repo_url` matched — is deleted and not recreated.
   A bot whose scheduled behaviour hinges on a var

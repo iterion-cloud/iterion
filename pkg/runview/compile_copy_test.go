@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 const copyUnitMain = "import \"lib/nodes.bot\"\n\nworkflow w:\n  entry: a\n  a -> done\n"

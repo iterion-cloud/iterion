@@ -14,8 +14,8 @@ import (
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/eventloop"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/runtime/task"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/tools"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/runtime/task"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/tools"
 )
 
 // The workflow tool runs a JavaScript orchestration script on an embedded

@@ -49,6 +49,12 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ include "iterion.serviceAccountName" . }}
+      # The server never calls the Kubernetes API (its sandbox reaper is
+      # gated off on the cloud store, and mode=local runs the docker driver).
+      # The account it shares with the runner carries the sandbox Role's
+      # grants (runner-rbac.yaml): a mounted token would put them within
+      # reach of any code the server process runs.
+      automountServiceAccountToken: false
       {{- with .Values.server.priorityClassName }}
       priorityClassName: {{ . }}
       {{- end }}

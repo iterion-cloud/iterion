@@ -1,7 +1,7 @@
 package tools
 
 import (
-	intl "github.com/SocialGouv/iterion/pkg/claw/internal/tools"
+	intl "github.com/iterion-cloud/iterion/pkg/claw/internal/tools"
 )
 
 // CredentialReadGuard decides whether a read target is a credential or

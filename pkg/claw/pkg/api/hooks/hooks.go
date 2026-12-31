@@ -11,7 +11,7 @@ package hooks
 import (
 	"io"
 
-	intl "github.com/SocialGouv/iterion/pkg/claw/internal/hooks"
+	intl "github.com/iterion-cloud/iterion/pkg/claw/internal/hooks"
 )
 
 type Event = intl.Event

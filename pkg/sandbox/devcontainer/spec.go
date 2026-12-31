@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
 // ToSandboxSpec converts a parsed devcontainer.json into the

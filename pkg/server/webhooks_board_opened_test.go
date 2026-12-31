@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/webhooks"
-	"github.com/SocialGouv/iterion/pkg/webhooks/gitlab"
-	"github.com/SocialGouv/iterion/pkg/webhooks/prforge"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/webhooks/gitlab"
+	"github.com/iterion-cloud/iterion/pkg/webhooks/prforge"
 )
 
 // A merge request the Studio opened from a card is authored by the bot — the

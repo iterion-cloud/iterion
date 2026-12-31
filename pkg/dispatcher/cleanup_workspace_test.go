@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/tracker"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // newCleanupTestDispatcher builds a minimal, un-started dispatcher with a

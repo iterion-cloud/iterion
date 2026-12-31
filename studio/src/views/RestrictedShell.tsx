@@ -9,6 +9,8 @@ import { InlineBanner } from "@/components/ui/InlineBanner";
 import MainSpinner from "@/components/shared/MainSpinner";
 import { useAuth } from "@/auth/AuthContext";
 import { rootRoute } from "@/lib/scope";
+import MfaGuidance from "@/components/shared/MfaGuidance";
+import MaintenanceBanner from "@/components/shared/MaintenanceBanner";
 import { LegalLinks } from "@/views/Legal/LegalLinks";
 
 const MarketplaceView = lazy(() => import("@/views/Marketplace"));
@@ -26,12 +28,13 @@ export default function RestrictedShell() {
   const [, navigate] = useLocation();
   return (
     <div className="flex h-screen min-h-0 flex-col bg-surface-0 text-fg-default">
-      <header className="flex items-center justify-between border-b border-border-subtle px-4 py-3 sm:px-6">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-3 sm:px-6">
         <div className="flex items-center gap-2.5">
           <BrandMark className="h-7 w-7" />
           <BrandWordmark />
         </div>
         <div className="flex items-center gap-2 sm:gap-3">
+          <Button size="sm" onClick={() => navigate("/account?tab=security")}>Security</Button>
           <ThemeToggle />
           <span className="hidden text-xs text-fg-muted sm:inline">{user?.email}</span>
           <Button variant="secondary" size="sm" onClick={() => void signOut()}>
@@ -39,6 +42,8 @@ export default function RestrictedShell() {
           </Button>
         </div>
       </header>
+      <MaintenanceBanner />
+      <MfaGuidance />
 
       <div className="border-b border-border-subtle px-4 py-3 sm:px-6">
         <InlineBanner

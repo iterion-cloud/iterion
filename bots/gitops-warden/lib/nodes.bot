@@ -23,7 +23,7 @@ agent classify:
     ## keeps the gate ANSWERING (red, with the reason) instead of
     ## parking the MR when the forfait diverts.
     glm:
-      model: "glm-5.3"
+      model: "glm-5.4"
       provider: "zai"
       on: [usage_window, auth, unavailable]
       metered: true
@@ -163,11 +163,11 @@ for fe in files:
 # rendered from DETACHED SCRATCH WORKTREES — the judged workspace is never
 # written. A chart dir holding a symlink is refused: helm follows links
 # out of the chart and the render would publish runner files into the MR
-# comment. Registry-gated dependencies pull only when the optional
-# registry_user/registry_token secrets are mounted AND the OCI host is on
-# the operator-pinned allowlist (RENDER_REGISTRY_HOSTS) — the credential
-# is never presented to a host the diff named. Caps: charts, rendered
-# lines, wall clock.
+# comment. Remote dependencies pull only from hosts on the operator-pinned
+# allowlist (RENDER_REGISTRY_HOSTS), and anonymously: no registry
+# credential reaches a run a model drives (docs/secrets.md), so a private
+# registry's chart degrades the render, said in french. Caps: charts,
+# rendered lines, wall clock.
 def _render_section(files, mb, head):
     import time, difflib
     deadline = time.monotonic() + 600.0
@@ -215,9 +215,6 @@ def _render_section(files, mb, head):
     if helm is None:
         return {'status': 'unavailable', 'reason': 'helm n' + chr(39) + 'est pas disponible dans l' + chr(39) + 'image du runner',
                 'charts': capped, 'stats': {}, 'diff': ''}
-    reg_tok = '/run/iterion/secrets/registry_token'
-    reg_usr = '/run/iterion/secrets/registry_user'
-    have_reg = os.path.isfile(reg_tok) and os.path.isfile(reg_usr)
     allowed_hosts = set(h.strip() for h in os.environ.get('RENDER_REGISTRY_HOSTS', '').split(',') if h.strip())
     def has_symlink(dirpath):
         for root, dirs, fnames in os.walk(dirpath):
@@ -265,21 +262,10 @@ def _render_section(files, mb, head):
             refused = sorted(h for h in (hosts | web_hosts) if h not in allowed_hosts)
             if refused:
                 return 'hôte de dépôt non épinglé par l' + chr(39) + 'opérateur (RENDER_REGISTRY_HOSTS) : ' + ', '.join(refused)
-            if hosts and not have_reg:
-                return 'dépendances dans un registre privé — les secrets registry_user/registry_token sont requis'
-            usr = pw = ''
-            if hosts:
-                try:
-                    usr = open(reg_usr, encoding='utf-8', errors='replace').read().strip()
-                    pw = open(reg_tok, encoding='utf-8', errors='replace').read().strip()
-                except OSError:
-                    return 'les secrets de registre n' + chr(39) + 'ont pas pu être lus'
-            for host in sorted(hosts):
-                r = run([helm, 'registry', 'login', host, '-u', usr, '--password-stdin'], timeout=60, stdin_data=pw + chr(10), env_extra=helm_env)
-                if r is None or r.returncode != 0:
-                    return 'authentification au registre ' + host + ' refusée'
             r = run([helm, 'dependency', 'build', dirpath], timeout=240, env_extra=helm_env)
             if r is None or r.returncode != 0:
+                if hosts:
+                    return 'le tirage des dépendances a échoué (tirage anonyme : aucun identifiant de registre n' + chr(39) + 'est servi au run, un registre privé reste illisible)'
                 return 'le tirage des dépendances a échoué'
             return ''
         for cdir in capped if not unavail else []:
@@ -401,6 +387,12 @@ emit({'is_empty': len(files) == 0, 'changed_files': len(files), 'reviewed_sha': 
 tool publish_verdict:
   command: `PR_URL={{input.pr_url}} PUB_URL={{vars.forge_publish_url}} PUB_TOKEN={{vars.forge_publish_token}} PR_STATE_URL={{vars.forge_pr_state_url}} MODE={{vars.mode}} GATE_ENABLED={{vars.gate_enabled}} GATE_CONTEXT={{vars.gate_context}} REVIEWERS={{vars.reviewers}} PEER_CONTEXTS={{vars.peer_gate_contexts}} PEER_WAIT={{vars.peer_gate_wait_seconds}} PEER_POLL={{vars.peer_gate_poll_seconds}} RUN_MAX={{run.max_duration_seconds}} RUN_ELAPSED={{run.elapsed_seconds}} MERGE_METHOD={{vars.merge_method}} REMOVE_BRANCH={{vars.remove_source_branch}} RUN_ID={{run.id}} REVIEWED_SHA={{input.reviewed_sha}} BASE_SHA={{input.base_sha}} DECLARED_HEAD={{input.declared_head_sha}} ROUTE={{input.route}} SENTINEL_REASON={{input.sentinel_reason}} CHANGED_FILES={{input.changed_files}} FILES={{input.files}} DIFF_TOO_LARGE={{input.diff_too_large}} UNPARSEABLE={{input.unparseable}} RENDERED={{input.rendered}} WORKSPACE_ANOMALY={{input.workspace_anomaly}} STALE_LAUNCH={{input.stale_launch}} POLICY_SOURCE={{input.policy_source}} POLICY_SHA={{input.policy_sha}} VERDICT={{input.verdict}} CLASSIFIED_FILES={{input.classified_files}} PLATFORM_FINDINGS={{input.platform_findings}} DOUBTS={{input.doubts}} JUDGE_SUMMARY={{input.summary}} FALLBACK_USED={{input.fallback_used}} python3 -I -c "
 import os, json, urllib.request, urllib.error, urllib.parse
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    # A redirect is answered as the refusal it is, never followed: following
+    # it would present the run grant to whatever host the Location names.
+    def redirect_request(self, *args, **kwargs):
+        return None
 
 def emit(d):
     print(json.dumps(d)); raise SystemExit(0)
@@ -589,7 +581,7 @@ if clean and mode == 'enforce':
             retry = False
             try:
                 req = urllib.request.Request(state_url + '?pr_url=' + urllib.parse.quote(pr, safe=''), headers={'X-Iterion-Run': tok})
-                with urllib.request.urlopen(req, timeout=30) as resp:
+                with urllib.request.build_opener(NoRedirect()).open(req, timeout=30) as resp:
                     data = json.loads(resp.read().decode('utf-8', 'replace'))
                 if not isinstance(data, dict):
                     peer_problem = 'la lecture des statuts des pairs a renvoyé une réponse illisible'
@@ -830,17 +822,29 @@ body = json.dumps(payload).encode('utf-8')
 req = urllib.request.Request(url, data=body, method='POST',
                              headers={'Content-Type': 'application/json', 'X-Iterion-Run': tok})
 try:
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with urllib.request.build_opener(NoRedirect()).open(req, timeout=60) as resp:
         res = json.loads(resp.read().decode('utf-8', 'replace'))
 except urllib.error.HTTPError as e:
-    detail = ''
+    raw = ''
     try:
-        detail = e.read().decode('utf-8', 'replace')[:400]
+        raw = e.read().decode('utf-8', 'replace')
     except Exception:
         pass
+    detail = raw[:400]
+    # The 502 of a verdict that did not land still says what became of the
+    # gate: the server posts the status before giving up on the review, and a
+    # status it posted, or holds, is not one this run lost.
+    try:
+        answered = json.loads(raw) if raw else {}
+    except ValueError:
+        answered = {}
+    if not isinstance(answered, dict):
+        answered = {}
     emit({'requested': True, 'outcome': 'refused', 'verdict_refused_reason': 'l' + chr(39) + 'endpoint publish a répondu ' + str(e.code) + ' : ' + detail,
-          'review_url': '', 'gate_requested': gate_enabled, 'gate_posted': False, 'gate_state': '',
-          'gate_skipped_reason': 'publish en échec', 'approve_posted': False, 'reviewers_added': '',
+          'review_url': '', 'gate_requested': gate_enabled, 'gate_posted': bool(answered.get('gate_posted')),
+          'gate_state': str(answered.get('gate_state') or ''),
+          'gate_disposition': str(answered.get('gate_disposition') or ''),
+          'gate_skipped_reason': str(answered.get('gate_error') or '') or 'publish en échec', 'approve_posted': False, 'reviewers_added': '',
           'merge_armed': False, 'merge_state': '', 'escalate_reasons': reasons_out, 'blocking': blocking})
 except Exception as e:
     emit({'requested': True, 'outcome': 'refused', 'verdict_refused_reason': 'l' + chr(39) + 'endpoint publish était injoignable : ' + str(e),
@@ -871,6 +875,7 @@ emit({'requested': True,
       'gate_requested': gate_enabled, 'gate_posted': bool(res.get('gate_posted')),
       'gate_state': str(res.get('gate_state', '')),
       'gate_skipped_reason': str(res.get('gate_error', '')),
+      'gate_disposition': str(res.get('gate_disposition') or ''),
       'approve_posted': bool(vr.get('approve_posted')),
       'reviewers_added': chr(10).join(vr.get('reviewers_added') or []),
       'merge_armed': bool(vr.get('merge_armed')), 'merge_state': str(vr.get('merge_state', '')),
@@ -887,11 +892,12 @@ emit({'requested': True,
 ## skipped is a loud VERDICT NOT ENFORCED; a refusal with no gesture at
 ## all names its reason.
 tool publish_health:
-  command: `OUTCOME={{input.outcome}} REFUSED={{input.verdict_refused_reason}} GATE_REQUESTED={{input.gate_requested}} GATE_POSTED={{input.gate_posted}} GATE_SKIP={{input.gate_skipped_reason}} BLOCKING={{input.blocking}} APPROVE_POSTED={{input.approve_posted}} MERGE_ARMED={{input.merge_armed}} MODE={{vars.mode}} python3 -I -c "
+  command: `OUTCOME={{input.outcome}} REFUSED={{input.verdict_refused_reason}} REVIEW_URL={{input.review_url}} GATE_DISPOSITION={{input.gate_disposition}} CLAIMED={{vars.forge_publish_url}} GATE_REQUESTED={{input.gate_requested}} GATE_POSTED={{input.gate_posted}} GATE_SKIP={{input.gate_skipped_reason}} BLOCKING={{input.blocking}} APPROVE_POSTED={{input.approve_posted}} MERGE_ARMED={{input.merge_armed}} MODE={{vars.mode}} python3 -I -c "
 import os, json
 
 def emit(ok, banner, degraded):
-    print(json.dumps({'healthy': ok, 'banner': banner, 'degraded': degraded}))
+    print(json.dumps({'healthy': ok, 'banner': banner, 'degraded': degraded,
+                      'gate_outcome': gate_outcome, 'gate_reason': gate_reason}))
     raise SystemExit(0)
 
 def truth(v):
@@ -904,6 +910,26 @@ refused = os.environ.get('REFUSED', '').strip()
 approved = truth(os.environ.get('APPROVE_POSTED'))
 armed = truth(os.environ.get('MERGE_ARMED'))
 mode = os.environ.get('MODE', 'dry_run').strip()
+
+# The run's own end says whether its gate claim was answered: the edges after
+# this node type it GATE_STATUS_NOT_POSTED or VERDICT_NOT_PUBLISHED, whichever
+# banner reads first below. A gate the server holds (deferred) or answers
+# (superseded; refused, which the reconciler answers with its own diagnosis)
+# is not this run's to type: a head that moved while the review ran is the
+# ordinary case, never a failure.
+answered_elsewhere = os.environ.get('GATE_DISPOSITION', '').strip() in ('deferred', 'superseded', 'refused')
+review_url = os.environ.get('REVIEW_URL', '').strip()
+# A run without the server's publish grant (a local run) holds no claim:
+# nothing answers or relaunches it, and the banner above already says what
+# did not land.
+claimed = os.environ.get('CLAIMED', '').strip() != ''
+gate_outcome, gate_reason = '', ''
+if gate_requested and not gate_posted and not answered_elsewhere and claimed:
+    cause = os.environ.get('GATE_SKIP', '') or 'no reason recorded'
+    if review_url:
+        gate_outcome, gate_reason = 'status_not_posted', cause + '; the verdict is in ' + review_url
+    else:
+        gate_outcome, gate_reason = 'nothing_published', cause + '; no verdict landed either (' + (refused or 'no reason recorded') + ')'
 
 if gate_requested and not gate_posted:
     emit(False, 'GATE DE MERGE NON POSTÉ : ' + (os.environ.get('GATE_SKIP', '') or 'la forge a refusé le statut'), True)

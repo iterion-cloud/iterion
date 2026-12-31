@@ -23,8 +23,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/backendcaps"
-	clawrt "github.com/SocialGouv/iterion/pkg/claw/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/backend/backendcaps"
+	clawrt "github.com/iterion-cloud/iterion/pkg/claw/pkg/runtime"
 )
 
 // ModeEnv sets the process-wide default for the backends' auto-memory when

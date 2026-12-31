@@ -12,21 +12,22 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/alert"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/clock"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/notify"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runtime/recovery"
-	"github.com/SocialGouv/iterion/pkg/runview/runstream"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/sessionboard"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
-	"github.com/SocialGouv/iterion/pkg/workspacetrack"
+	"github.com/iterion-cloud/iterion/pkg/alert"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/clock"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/notify"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runtime/recovery"
+	"github.com/iterion-cloud/iterion/pkg/runview/runstream"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
+	"github.com/iterion-cloud/iterion/pkg/sessionboard"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/workspacetrack"
 )
 
 // LaunchSpec describes a workflow invocation. Mirrors the inputs of
@@ -271,6 +272,21 @@ type LaunchSpec struct {
 	// operator has no local checkout.
 	RepoURL string
 	RepoRef string
+	// CloneForgeProvider is the forge provider (github, gitlab, forgejo) of
+	// the lane that named RepoURL, when the lane knows it: a forge webhook,
+	// a pinned connection, a repository integration. The publisher binds a
+	// hand-entered forge credential to that provider's SaaS origin and
+	// operator-listed hosts only, and stores it on the run so every resume
+	// binds the same way; empty binds it to every provider's, and a
+	// credential a connection manages is bound to that connection's base
+	// either way.
+	CloneForgeProvider string
+	// GitPush is what the run may push to RepoURL, decided by the server's
+	// launch chokepoint alone (Server.launchRunWith, from the bot manifest's
+	// forge.push, the lane's own facts and Trust) — never by a launch var.
+	// The publisher stores it on the run and seals it beside the clone
+	// credential; nil pushes nothing.
+	GitPush *store.RunGitPush
 	// Trust classifies who wrote the code RepoURL/RepoRef resolve to. The
 	// zero value is the trusted default; a launch surface that admits an
 	// outsider's tree (the fork review lane) sets store.RunTrustFork, and
@@ -335,6 +351,15 @@ type LaunchSpec struct {
 	// compile opens BundleDir with it as the main (bundle.OpenDirEntry).
 	// Empty means main.bot.
 	BundleEntry string
+	// ExpectProgramHash pins the launch to a program its caller read: the
+	// workflow identity (CompiledSource.Hash — the main, the bundle's
+	// prompts/ and presets/, the fragments and the include closure) that
+	// LaunchProgramHash answered for it. It is held on the publisher lane
+	// alone: the launch is refused (ErrProgramChanged) when the compile whose
+	// result is published reads another program (checkPinnedProgram). A lane
+	// that reads the bot again after accepting the launch refuses a pin
+	// outright (ErrLaunchPinUnsupported). Empty compares nothing.
+	ExpectProgramHash string
 	// BotBundle carries the immutable collection and its origin to the cloud
 	// publisher. Nil for loose/inline launches that bypass bundle resolution.
 	BotBundle *BotBundleRef
@@ -568,6 +593,14 @@ type ResumeSpec struct {
 	// (CheckResumeAdmitted): an untrusted run is never resumed on a nil or a
 	// mismatched admission.
 	Admitted *GateAdmission
+	// ExpectOrigin is the origin a checked surface admitted for RunID.
+	// Resume verifies the run it loads against it before anything is
+	// reconciled, written, published or spawned, binds its budget writes to
+	// it, and verifies the run again under the spawn lock; the cloud
+	// publisher verifies the document it republishes from and binds its
+	// queued claim to it. The resumed execution never inherits the binding.
+	// The zero value is unchecked.
+	ExpectOrigin ActionOrigin
 	// Source mirrors LaunchSpec.Source: cloud-mode callers can supply
 	// the .bot contents inline so the server pod does not need to
 	// resolve FilePath against a local filesystem.
@@ -631,6 +664,17 @@ type ResumeSpec struct {
 	// studio, MCP) leave this false.
 	Automatic bool
 
+	// Frozen, when set, re-admits the program a park froze (FrozenResume,
+	// LoadFrozenProgram) instead of the run's current source — a capacity
+	// park's always, a usage-window park's once its current source was
+	// refused for a change: no file path or source is resolved or compiled,
+	// the envelope's IR and bundle reference are republished verbatim, and
+	// the record's binding to the run is checked again on every document the
+	// resume acts on (ErrFrozenProgramStale). Cloud only, never forced; the
+	// credentials, the capacity admission and everything else an attempt
+	// carries are resolved as every resume's are. Set by the retry sweeper.
+	Frozen *FrozenResume
+
 	// Budget re-states the operator's cap ask FOR THIS RESUME. Non-nil
 	// overrides the launch-time budget persisted on the run doc (which
 	// is otherwise the replay source) — the "raise the cap + resume"
@@ -641,6 +685,31 @@ type ResumeSpec struct {
 	// UnlimitedWorkflow can also be activated between conversational turns;
 	// once active, subsequent resumes preserve that choice.
 	Budget *ir.BudgetOverrides
+
+	// OnOutcome, when set, is invoked once with the error the in-process
+	// resume's run goroutine ended on (nil on success,
+	// runtime.ErrRunPaused/ErrRunPausedOperator when the resumed run pauses
+	// again), just before LaunchResult.Done closes. It runs on the run
+	// goroutine while Resume may still be waiting on that goroutine, so it
+	// must not block on Resume's return: buffer or hand the outcome off, or
+	// Resume never returns. It is the channel a refusal the
+	// engine makes after Resume answered "started" travels on: past the
+	// admission, Resume holds its caller resumeRefusalGrace at most, and a
+	// refusal at the claim (the claim's fresh read of a run replaced under
+	// the ID) can land after it. A refusal Resume returns itself is handed
+	// here first, the same error, before Resume returns it. Never invoked
+	// when Resume fails before it spawns the run; not honoured on the
+	// cloud-queue or detached paths.
+	OnOutcome func(error)
+}
+
+// CodemodeResumeQuota extracts only a resume request's explicit scratch quota
+// dimensions. Call it before merging the request with persisted bounds.
+func CodemodeResumeQuota(bounds *ir.CodemodeBounds) store.CodemodeScratchLimits {
+	if bounds == nil {
+		return store.CodemodeScratchLimits{}
+	}
+	return store.CodemodeScratchLimits{Entries: max(0, bounds.StoreEntries), Bytes: max(0, bounds.StoreBytes)}
 }
 
 // RunBudgetOverrides converts an engine launch override into the persisted
@@ -702,6 +771,11 @@ func MergeBudgetOverrides(base, next *ir.BudgetOverrides) *ir.BudgetOverrides {
 // RunSnapshot — call Snapshot for the full view.
 type RunSummary struct {
 	ID string `json:"id"`
+	// BirthID is the run's birth identity, as on the snapshot header
+	// (RunHeader.BirthID): a view opened from this row expects it, so a run
+	// replaced between the listing and the navigation is refused rather
+	// than shown in its place. "" is a historical run.
+	BirthID string `json:"birth_id"`
 	// Name is the deterministic, human-friendly label for the run.
 	// Empty for legacy runs persisted before this field existed.
 	Name         string `json:"name,omitempty"`
@@ -824,6 +898,11 @@ type ListFilter struct {
 	// fine for hundreds of runs; wire an inverted index later if the
 	// store grows past low thousands.
 	Node string
+	// Match keeps only the runs it accepts. It is Go-only, never on the wire:
+	// a server-side reader states a predicate over the whole record (a bot's
+	// identity across BotID, BotSourceTenant and the bundle name) that no
+	// single field filter expresses.
+	Match func(*store.Run) bool
 }
 
 // ArtifactSummary is the lightweight shape returned by ListArtifacts —
@@ -924,6 +1003,31 @@ type Service struct {
 	// Wails sink. Set via WithAlerts.
 	alertSettings *AlertSettings
 	alertManager  *alert.Manager
+	// alertRegistry carries manager-published alerts to the native merges
+	// by registration (R54 slice 3): one epoch per adoption, closed at the
+	// last bail's release. nil on wrapper stores and without alerts —
+	// those runs keep the legacy-only alert path.
+	alertRegistry *alertRegistry
+	// alertSeamMu serializes THIS service's registration seam: capture,
+	// acquire and adopt must be one step against the other seams (a
+	// rotation re-registration racing a resume's launch seam must not
+	// install two epochs of one observation). Per service, not package
+	// level — a hot-swap pair must not serialize each other.
+	alertSeamMu sync.Mutex
+
+	// logRegistry carries the log lanes of this service's producers to its
+	// bound log subscribers (R54 slice 4): one retained epoch per producer
+	// registration, wakes without payload, and the epoch's one end. nil only
+	// on a Service built outside NewService — log lanes then stay off.
+	logRegistry *logRegistry
+	// logSeamMu serializes THIS service's log registration seam, as
+	// alertSeamMu does for alerts, and for the same reason.
+	logSeamMu sync.Mutex
+	// logAdmissionHook, when set (tests), runs before the bound log
+	// admission's store read so a witness can drive the retry against the
+	// native store without wrapping it (a wrapper stays legacy, arbitration
+	// C). Nil in production.
+	logAdmissionHook func(ctx context.Context, runID string) error
 
 	// recoveryDispatch is built once on construction so each Launch /
 	// Resume reuses the same dispatcher rather than allocating a new
@@ -1019,6 +1123,12 @@ type Service struct {
 	// WithForgeTokenResolver; nil on local studios, where merges happen
 	// in the user's own checkout.
 	forgeToken ForgeTokenResolver
+	// strictMergeEgress makes the repo-targeted merge's connect-time guard
+	// strict (WithStrictMergeEgress). mergeResolver answers that guard's
+	// lookups; nil is the system resolver, a test answers a name no DNS
+	// carries.
+	strictMergeEgress bool
+	mergeResolver     httpdial.HostResolver
 
 	// forkKeyPinCheck reports whether a key pin's row still exists, so a fork
 	// drops a pin the credential sweep would have cleared (Fork). Installed by
@@ -1049,6 +1159,12 @@ type Service struct {
 	// handler streams from change streams instead of relying on the
 	// local broker (which only sees this process's writes). ADR-053.
 	streamSrc runstream.Source
+	// observedEvents owns only explicit observed feeds, never the legacy Source.
+	observedEvents *observedEventBridges
+	// liveEvents owns the retained per-client event subscriptions
+	// StreamSource serves on the native filesystem store; nil on any other
+	// store or with an injected streamSrc.
+	liveEvents *liveEventStreams
 
 	// fileSrcs tracks on-demand events.jsonl tailers started by
 	// ensureEventSource for runs not produced in this process (e.g.
@@ -1057,12 +1173,19 @@ type Service struct {
 	// subscribers; the tailer stops when the last subscriber releases.
 	fileSrcMu sync.Mutex
 	fileSrcs  map[string]*fileSrcHandle
+	// eventTailers owns every events tailer startEventSource spawns (the
+	// fileSrcs ones and the detached producers' ones): Stop and Drain join
+	// them, so none emits or persists an alert's run_health twin after.
+	eventTailers eventTailerSet
 	// logSrcs is the run.log twin of fileSrcs: on-demand run.log tailers
 	// started by ensureLogSource for active runs not produced in this process,
 	// so the WS log stream is live instead of a one-shot replay. Guarded by
 	// fileSrcMu (same low-contention lock). Refcounted; the tailer + buffer are
 	// torn down when the last WS subscriber releases.
 	logSrcs map[string]*fileSrcHandle
+	// logReleaseGap, when set (tests), runs between a log tailer's last
+	// release unlocking fileSrcMu and dropping its buffer.
+	logReleaseGap func(runID string)
 
 	// maxCostPerDayUSD configures the per-(store, UTC-day) LLM spend cap
 	// enforced across every run this service launches. 0 disables it.
@@ -1282,6 +1405,14 @@ func WithForgeTokenResolver(fn ForgeTokenResolver) ServiceOption {
 	return func(s *Service) { s.forgeToken = fn }
 }
 
+// WithStrictMergeEgress makes the server-side merge of a repo-targeted run
+// reach its forge as a cloud service must: over https only, at a public
+// address judged at connect time. Set by the cloud server, whose run
+// repositories are named by teams; a local studio leaves it off.
+func WithStrictMergeEgress() ServiceOption {
+	return func(s *Service) { s.strictMergeEgress = true }
+}
+
 // WithMaxConcurrentPipelines caps how many ROOT pipelines run at once on
 // this machine. Over-limit launches wait in a FIFO (surfaced on the
 // pipeline board's TODO lane) and start when a slot frees. 0 (or
@@ -1486,8 +1617,18 @@ func NewService(storeDir string, opts ...ServiceOption) (*Service, error) {
 		s.pipelineQueue = newPipelineQueue(s.maxConcurrentPipelines)
 	}
 
+	// The log registry precedes the recovery pass for the same reason the
+	// alert registry does: a boot-time reattach of a detached runner
+	// registers its log lane during reconcileOrphans.
+	s.logRegistry = newLogRegistry()
+
 	if s.alertSettings != nil {
 		s.alertManager = s.buildAlertManager(*s.alertSettings)
+		// The registry precedes the recovery pass: a boot-time reattach of
+		// a detached runner registers its alert origin during
+		// reconcileOrphans, so both halves of the registration must exist
+		// by then.
+		s.alertRegistry = newAlertRegistry()
 		if !s.recoveryPassive {
 			s.alertManager.Start(context.Background())
 		}
@@ -1514,13 +1655,15 @@ func NewService(storeDir string, opts ...ServiceOption) (*Service, error) {
 		s.rebuildPipelineQueue()
 		s.startPipelineScheduler()
 	}
+	s.initObservedEventFeeds()
+	s.initLiveEventStreams()
 	return s, nil
 }
 
 // buildAlertManager wires the alert Manager's sinks (webhook, optional
-// desktop, and the always-on browser-broker sink), the run-name lookup,
-// and the deep-link base URL. The manager itself is fed events by the
-// file-event tail (see runstream.TailEventsFile).
+// desktop, tracker), the origin-bound lookups, the persisted twin, and the
+// legacy broker carrier. The manager itself is fed events by the file-event
+// tail (see runstream.TailEventsFile).
 func (s *Service) buildAlertManager(set AlertSettings) *alert.Manager {
 	var sinks []alert.Sink
 	if wh := alert.NewWebhookSink(set.WebhookURL, s.logger); wh != nil {
@@ -1535,21 +1678,6 @@ func (s *Service) buildAlertManager(set AlertSettings) *alert.Manager {
 	if tk := alert.NewTrackerSink(); tk != nil {
 		sinks = append(sinks, tk)
 	}
-	// Browser delivery: publish an in-process `alert` event to the
-	// broker. It is NOT persisted to events.jsonl, so the file tail
-	// never re-feeds it into Observe (no detection feedback loop).
-	sinks = append(sinks, alert.FuncSink(func(_ context.Context, a alert.Alert) {
-		if s.broker == nil {
-			return
-		}
-		s.broker.Publish(store.Event{
-			Type:      store.EventAlert,
-			RunID:     a.RunID,
-			NodeID:    a.NodeID,
-			Timestamp: a.Timestamp,
-			Data:      a.AsEventData(),
-		})
-	}))
 
 	// Alert callbacks run outside request contexts. Bootstrap the identity
 	// from the exact run already observed by this internal manager, then
@@ -1571,9 +1699,27 @@ func (s *Service) buildAlertManager(set AlertSettings) *alert.Manager {
 		}
 		return r, store.WithIdentity(ctx, r.TenantID, r.OwnerID), nil
 	}
-	runLookup := func(id string) (string, bool) {
+	runLookup := func(id string, obs store.RunObservation, registered bool) (string, bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		if registered {
+			// A registered run resolves under its captured observation: the
+			// name is the birth's, never whatever run holds the ID now.
+			bound, err := alertObservationContext(ctx, obs)
+			if err != nil {
+				return "", false
+			}
+			r, err := s.store.LoadRun(bound, id)
+			if err != nil || r == nil {
+				// A successor refused the bound read: no name decorates the
+				// alert, and the by-ID fallback stays out of reach (R3).
+				return "", false
+			}
+			if r.Name != "" {
+				return r.Name, true
+			}
+			return r.WorkflowName, true
+		}
 		r, _, err := loadAlertRun(ctx, id)
 		if err != nil || r == nil {
 			return "", false
@@ -1587,7 +1733,37 @@ func (s *Service) buildAlertManager(set AlertSettings) *alert.Manager {
 	opts := []alert.Option{
 		alert.WithSinks(sinks...),
 		alert.WithRunLookup(runLookup),
-		alert.WithHumanWaitLookup(func(ctx context.Context, id string, now time.Time) bool {
+		// The wait probe splits the root from its descendants (F11): the
+		// root read validates under the captured binding (a successor is
+		// refused), then the traversal runs on a tenant-stamped UNBOUND
+		// context — the root's run binding must not refuse each child's
+		// load, or a genuinely paused descendant reads as absent and the
+		// watchdog false-stalls.
+		alert.WithHumanWaitLookup(func(ctx context.Context, id string, obs store.RunObservation, registered bool, now time.Time) bool {
+			if registered {
+				bound, err := alertObservationContext(ctx, obs)
+				if err != nil {
+					return false
+				}
+				// The root is validated under the captured binding and the
+				// VALIDATED row is pinned into the traversal (M4): a
+				// replacement between the two reads must not decide this
+				// stall on the successor's data. Descendants traverse on a
+				// tenant-stamped unbound context — the root's run binding
+				// must not refuse each child's load, or a genuinely paused
+				// descendant reads as absent and the watchdog false-stalls.
+				root, err := s.store.LoadRun(bound, id)
+				if err != nil || root == nil {
+					return false
+				}
+				unbound := store.WithoutRunDataBinding(ctx)
+				if tenant := obs.TenantID(); tenant != "" {
+					unbound = store.WithIdentity(unbound, tenant, "")
+				} else {
+					unbound = store.WithoutTenantFilter(unbound)
+				}
+				return store.HasBlockingHumanWaitWithRoot(unbound, s.store, root, id, now)
+			}
 			_, ctx, err := loadAlertRun(ctx, id)
 			if err != nil {
 				return false
@@ -1598,34 +1774,95 @@ func (s *Service) buildAlertManager(set AlertSettings) *alert.Manager {
 		alert.WithStallTimeout(set.StallTimeout),
 		alert.WithLogger(s.logger),
 	}
+	// The legacy broker carrier (fact 13): the manager publishes every
+	// fired alert inline along its captured route — stamped when the run
+	// was registered, unstamped (today's shape) otherwise. Unbound and
+	// wrapper consumers keep this carrier; merges holding the registry
+	// lane dedup it per-merge.
+	if s.broker != nil {
+		opts = append(opts, alert.WithLegacyAlertPublish(func(evt store.Event) {
+			s.broker.Publish(evt)
+		}))
+	}
 	// Persisted twin: append every alert as a durable run_health event
 	// so the stall episode survives a WS reconnect and shows in the
 	// timeline. Loop-free by construction — Observe ignores
 	// EventRunHealth — and best-effort: an append failure is logged,
 	// never blocks alerting.
+	//
+	// The twin lands under the registration captured at the alert's birth
+	// (F10): the capability check runs BEFORE any write (F17), and once an
+	// observed append was ATTEMPTED the by-ID append is out of reach — a
+	// refusal after a partial write must never replay a second row.
 	if s.store != nil {
-		opts = append(opts, alert.WithStoreSink(func(a alert.Alert) {
+		opts = append(opts, alert.WithStoreSink(func(a alert.Alert, obs store.RunObservation, registered bool) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_, ctx, err := loadAlertRun(ctx, a.RunID)
-			if err != nil {
-				if s.logger != nil {
-					s.logger.Warn("alert: recover run identity for %s: %v", a.RunID, err)
-				}
-				return
-			}
-			if _, err := s.store.AppendEvent(ctx, a.RunID, store.Event{
+			evt := store.Event{
 				Type:      store.EventRunHealth,
 				RunID:     a.RunID,
 				NodeID:    a.NodeID,
 				Timestamp: a.Timestamp,
 				Data:      a.AsEventData(),
-			}); err != nil && s.logger != nil {
-				s.logger.Warn("alert: persist run_health for %s: %v", a.RunID, err)
+			}
+			if !registered {
+				// A run nobody registered keeps today's by-ID append.
+				_, ctx, err := loadAlertRun(ctx, a.RunID)
+				if err != nil {
+					if s.logger != nil {
+						s.logger.Warn("alert: recover run identity for %s: %v", a.RunID, err)
+					}
+					return
+				}
+				if _, err := s.store.AppendEvent(ctx, a.RunID, evt); err != nil && s.logger != nil {
+					s.logger.Warn("alert: persist run_health for %s: %v", a.RunID, err)
+				}
+				return
+			}
+			if err := store.RequireEventObservationProducer(s.store); err != nil {
+				// A store without the observed-producer capability keeps
+				// today's by-ID append — detected before any write (F17).
+				_, ctx, err := loadAlertRun(ctx, a.RunID)
+				if err != nil {
+					if s.logger != nil {
+						s.logger.Warn("alert: recover run identity for %s: %v", a.RunID, err)
+					}
+					return
+				}
+				if _, err := s.store.AppendEvent(ctx, a.RunID, evt); err != nil && s.logger != nil {
+					s.logger.Warn("alert: persist run_health for %s: %v", a.RunID, err)
+				}
+				return
+			}
+			bound, err := alertObservationContext(ctx, obs)
+			if err != nil {
+				if s.logger != nil {
+					s.logger.Warn("alert: bind run_health for %s to its registration: %v", a.RunID, err)
+				}
+				return
+			}
+			if _, err := store.AppendObservedEvent(bound, s.store, a.RunID, evt); err != nil && s.logger != nil {
+				// Any error AFTER the attempt — identity changed, capability,
+				// store failure — logs and stops: the append may have landed,
+				// so a by-ID replay could double-persist the row.
+				s.logger.Warn("alert: persist run_health for %s under its registration: %v", a.RunID, err)
 			}
 		}))
 	}
 	return alert.NewManager(opts...)
+}
+
+// alertObservationContext restores a captured registration's identity for
+// store reads and writes under the alert manager's callbacks: the tenant
+// (or an explicit no-filter for local runs), then the observation's header
+// as the read/write binding — a successor is refused, not adopted (F10).
+func alertObservationContext(ctx context.Context, obs store.RunObservation) (context.Context, error) {
+	if tenant := obs.TenantID(); tenant != "" {
+		ctx = store.WithIdentity(ctx, tenant, "")
+	} else {
+		ctx = store.WithoutTenantFilter(ctx)
+	}
+	return store.BindRunObservation(ctx, obs)
 }
 
 // Broker exposes the event broker for transports that need to
@@ -1757,6 +1994,11 @@ func (s *Service) asyncAskBinder() model.AsyncAskBinder {
 // handlers can fall back to persisted run.log when the in-memory
 // buffer is gone.
 func (s *Service) StoreDir() string { return s.storeDir }
+
+// StrictMergeEgress reports whether the server-side merge of a
+// repo-targeted run reaches its forge under the strict guard
+// (WithStrictMergeEgress).
+func (s *Service) StrictMergeEgress() bool { return s.strictMergeEgress }
 
 // WorkspaceTracker returns the service's workspace versioning tracker,
 // or nil when versioning is disabled. Used by the review-scope panel to

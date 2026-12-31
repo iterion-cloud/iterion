@@ -40,10 +40,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
 // kubeBinaryName is the kubectl CLI iterion shells out to. Hardcoded
@@ -171,16 +171,109 @@ func (k Kubectl) cmdContext(ctx context.Context, args ...string) *exec.Cmd {
 // phase names WHICH apply stalled ("apply pod", "apply networkpolicy",
 // …) — every per-run resource shares one budget but not one diagnosis.
 func (k Kubectl) applyManifest(ctx context.Context, logger *iterlog.Logger, namespace, phase string, manifest []byte) error {
+	_, err := k.boundedApply(ctx, logger, namespace, phase, manifest)
+	return err
+}
+
+// applyManifestUID is [Kubectl.applyManifest] for a manifest whose created
+// object's UID the caller needs: kubectl prints `.metadata.uid` of the
+// object the apiserver returned. An empty UID is an error — an owner
+// reference built from it would be refused by the apiserver, or worse,
+// silently omitted.
+func (k Kubectl) applyManifestUID(ctx context.Context, logger *iterlog.Logger, namespace, phase string, manifest []byte) (string, error) {
+	out, err := k.boundedApply(ctx, logger, namespace, phase, manifest, "-o", "jsonpath={.metadata.uid}")
+	if err != nil {
+		return "", err
+	}
+	uid := strings.TrimSpace(string(out))
+	if uid == "" {
+		return "", fmt.Errorf("kubectl apply (%s): the apiserver returned no metadata.uid for the applied object", phase)
+	}
+	return uid, nil
+}
+
+// secretFieldManagerPrefix names the server-side-apply field manager of a
+// per-run Secret write; [secretFieldManager] appends the sandbox pod's UID.
+const secretFieldManagerPrefix = "iterion-sandbox-"
+
+// secretFieldManager is the field manager of every write one sandbox
+// attempt makes to its per-run Secrets: one manager per pod UID. Under
+// server-side apply a manager owns each entry of the ownerReferences list
+// (a map-list keyed by uid) it applied, and an apply removes only the
+// entries its own manager owns and omits. A stale attempt's write, under
+// its own manager, therefore adds its dead owner beside the live attempt's
+// instead of replacing it; the garbage collector keeps an object while
+// any owner exists and strips the dangling reference. Under one shared
+// manager, that write would replace the live owner and the collector
+// would delete the live attempt's Secret under its running pod.
+func secretFieldManager(podUID string) string {
+	return secretFieldManagerPrefix + podUID
+}
+
+// secretApplyArgs is the server-side apply the per-run Secrets of the
+// sandbox pod podUID are written with. A client-side `kubectl apply` GETs
+// the object first to compute its patch; a server-side apply is ONE PATCH
+// the apiserver creates or merges, so the runner's Role needs only create
+// + patch on secrets — no get, list or watch, which RBAC cannot scope by
+// label and which would read every Secret of the namespace. A PATCH still
+// answers with the whole object, so patch alone reaches any Secret the
+// write is admitted to touch: the chart's ValidatingAdmissionPolicy
+// confines it to the run's own per-run Secrets
+// (charts/iterion/templates/runner-admission-policy.yaml).
+// --force-conflicts takes the data fields over from any other manager:
+// the per-run Secret is the driver's alone.
+func secretApplyArgs(podUID string) []string {
+	return []string{"--server-side", "--force-conflicts", "--field-manager=" + secretFieldManager(podUID)}
+}
+
+// livePodUID returns the metadata.uid of the named pod as the apiserver
+// holds it now, "" when no such pod exists. Bounded like
+// [Kubectl.deleteResource]: one apiserver call on the budget of the apply
+// family, a plain context deadline on expiry.
+func (k Kubectl) livePodUID(ctx context.Context, namespace, name string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, resolveApplyTimeout())
+	defer cancel()
+	cmd := k.cmdContext(ctx, "--namespace", namespace,
+		"get", "pod", name, "--ignore-not-found=true", "-o", "jsonpath={.metadata.uid}")
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("kubectl get pod/%s: %w\noutput: %s%s", name, err, out.String(), errOut.String())
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+// applySecret writes a per-run Secret of the sandbox pod podUID by
+// server-side apply, under that attempt's field manager and the same phase
+// bound as [Kubectl.applyManifest]. An empty podUID is refused: the write
+// would carry no attempt's manager.
+func (k Kubectl) applySecret(ctx context.Context, logger *iterlog.Logger, namespace, phase, podUID string, manifest []byte) error {
+	if podUID == "" {
+		return fmt.Errorf("kubectl apply (%s): no sandbox pod UID to name the field manager after", phase)
+	}
+	_, err := k.boundedApply(ctx, logger, namespace, phase, manifest, secretApplyArgs(podUID)...)
+	return err
+}
+
+// boundedApply runs `kubectl --namespace <ns> apply <extra> -f -` with the
+// manifest on stdin under the apply phase bound, returning stdout. On
+// failure the error carries stdout and stderr together.
+func (k Kubectl) boundedApply(ctx context.Context, logger *iterlog.Logger, namespace, phase string, manifest []byte, extra ...string) ([]byte, error) {
 	timeout := resolveApplyTimeout()
-	return sandbox.RunWithPhaseTimeout(ctx, logger, phase, applyTimeoutEnv, timeout, func(ctx context.Context) error {
-		cmd := k.cmdContext(ctx, "--namespace", namespace, "apply", "-f", "-")
+	var stdout []byte
+	err := sandbox.RunWithPhaseTimeout(ctx, logger, phase, applyTimeoutEnv, timeout, func(ctx context.Context) error {
+		args := append([]string{"--namespace", namespace, "apply"}, extra...)
+		cmd := k.cmdContext(ctx, append(args, "-f", "-")...)
 		cmd.Stdin = bytes.NewReader(manifest)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("kubectl apply: %w\noutput: %s", err, string(out))
+		var out, errOut bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errOut
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("kubectl apply: %w\noutput: %s%s", err, out.String(), errOut.String())
 		}
+		stdout = out.Bytes()
 		return nil
 	})
+	return stdout, err
 }
 
 // deleteResource runs `kubectl delete <kind> <name> --namespace ...`.

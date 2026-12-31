@@ -1,21 +1,22 @@
-# syntax=docker/dockerfile:1.26@sha256:ecfaec9ed6d810b56388c508f4121597bfbba70d41a6dfeee4d8cad5f295fc32
+# syntax=docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # Shared finalize layer — produces every published iterion-sandbox-* image
 # (slim/full/sec/browser) by stamping the iterion binary + LLM CLIs onto the
 # matching tool-only *-base image. The bases carry the heavy, rarely-changing
 # tool layers (rebuilt only on sandbox/ changes); this build is a few cheap
-# COPY layers, so CI can refresh the binary in all variants on every push —
-# the published `:edge` sandbox images never lag the `:edge` app image.
+# COPY layers, which CI refolds nightly with main's `:edge` binary — so an
+# `:edge` sandbox image lags the `:edge` app image by up to a day (#3742),
+# while a release's `:vX.Y.Z` sandbox carries that release's own binary.
 #
 #   BASE          — the tool base to finalize (…-sandbox-<x>-base:<tag>).
 #   ITERION_IMAGE — the iterion app image whose /usr/local/bin/iterion and
 #                   pinned llm-clis get baked in.
 
 ARG BASE
-ARG ITERION_IMAGE=ghcr.io/socialgouv/iterion:edge@sha256:56c3471904ad66705eb6b72989ebb97c18801585c49a3aaf1c9e8c8433abb24a
+ARG ITERION_IMAGE=ghcr.io/iterion-cloud/iterion:edge@sha256:cee7a0f6e71d55dd1249cd16db1844f4e49a3888ec4a7248efe3deb6142b1614
 FROM ${ITERION_IMAGE} AS iterion-bin
 
-FROM ${BASE}
+FROM ${BASE} AS sandbox
 
 USER root
 
@@ -51,3 +52,19 @@ WORKDIR /workspace
 # Execute the actual copied pair as the final non-root user on each architecture.
 RUN --mount=type=bind,source=execenv-smoke.sh,target=/tmp/execenv-smoke.sh \
     sh /tmp/execenv-smoke.sh
+
+# No Go binary this image ships carries the Exact build tag (ADR-181 D1).
+# The exact-tag-probe stage reads the buildinfo of every Go binary in the
+# sandbox stage, however it got there, and fails the build when one was
+# built with the tag; the image this file builds is the last stage, made only
+# once the probe passed, with the probe's report. internal/ciguard's
+# exact_release_* tests pin this block in every Dockerfile an image workflow
+# builds and run its command over fixture trees.
+FROM --platform=$BUILDPLATFORM golang:1.27-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS exact-tag-probe
+WORKDIR /exact-tag-probe
+RUN --mount=type=bind,from=sandbox,target=/image \
+    GOTOOLCHAIN=local go version -m /image > go-binaries && \
+    awk -F '\t' 'function flush() { if (bin != "") print bin "\t" tags } !/^\t/ { flush(); bin = $0; tags = "-tags=" } $2 == "build" && $3 ~ /^-tags=/ { tags = $3; if ($3 ~ /iterion_exact/) { print "exact-tag-probe: " bin " refused, built with " $3 > "/dev/stderr"; bad = 1 } } END { flush(); exit bad }' go-binaries > report
+
+FROM sandbox
+COPY --from=exact-tag-probe /exact-tag-probe/report /usr/share/iterion/exact-tag-probe.txt

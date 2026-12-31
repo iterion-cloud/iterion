@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // identifyOAuthAccount enriches a validated Claude credential. An unavailable

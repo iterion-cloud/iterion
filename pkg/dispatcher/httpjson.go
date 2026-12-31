@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/SocialGouv/iterion/internal/httpx"
+	"github.com/iterion-cloud/iterion/internal/httpx"
 )
 
 // WriteJSON encodes v as JSON with the given HTTP status. Exported so

@@ -15,25 +15,25 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api/hooks"
-	clawrt "github.com/SocialGouv/iterion/pkg/claw/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api/hooks"
+	clawrt "github.com/iterion-cloud/iterion/pkg/claw/pkg/runtime"
 
-	"github.com/SocialGouv/iterion/pkg/backend/ambient"
-	"github.com/SocialGouv/iterion/pkg/backend/automemory"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/detect"
-	"github.com/SocialGouv/iterion/pkg/backend/mcp"
-	"github.com/SocialGouv/iterion/pkg/backend/rewrite"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/backend/tooldisplay"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/secretsink"
-	"github.com/SocialGouv/iterion/pkg/knowledge"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/backend/ambient"
+	"github.com/iterion-cloud/iterion/pkg/backend/automemory"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/detect"
+	"github.com/iterion-cloud/iterion/pkg/backend/mcp"
+	"github.com/iterion-cloud/iterion/pkg/backend/rewrite"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/backend/tooldisplay"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/secretsink"
+	"github.com/iterion-cloud/iterion/pkg/knowledge"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 // ---------------------------------------------------------------------------
@@ -47,6 +47,9 @@ type ClawExecutor struct {
 	// command's sweep is retried after its end went unproven (zero: the
 	// defaults, toolSweepBudget and toolSweepBudgetOnCancel).
 	sweepBudget, sweepBudgetOnCancel time.Duration
+	// heldUnproven keeps, until Close, the marks of the sandboxed commands
+	// whose sweep could not prove their end (UnprovenSandboxedCommands).
+	heldUnproven heldUnprovenCommands
 
 	registry        *Registry
 	backendRegistry *delegate.Registry // backend registry (claw, claude_code, codex)
@@ -72,6 +75,12 @@ type ClawExecutor struct {
 	cursors         map[string]*ir.CursorDef
 	imageAttachs    map[string]bool // names of image-typed attachments declared in the workflow
 	vars            map[string]any
+	// values is the numeric contract the run read vars under (ADR-181 P9c),
+	// pushed beside them (SetVarsUnder): a route's `when:` gate evaluates in
+	// its mode, at dispatch and at every reader of the chain dispatch walks
+	// (chainReading). The zero value is the legacy contract, the reading of
+	// an executor no run pushed a contract to.
+	values ir.ValueContract
 	// varTypes are the declared types of the workflow's vars, the ones a
 	// launch value is read at before the engine's own reading arrives
 	// (SetLaunchVars). A name absent here is no var of the workflow.
@@ -106,6 +115,9 @@ type ClawExecutor struct {
 	// root, never a torn or empty one. Access goes through
 	// RepoRoot/SetRepoRoot only.
 	repoRoot atomic.Pointer[string]
+	// projectDir names the project of a run whose directories are its own
+	// (delegate.Task.ProjectDir). Set at construction.
+	projectDir string
 	// workspaceTrust is who wrote the code in the run's workspace, pushed by
 	// the engine beside workDir (SetWorkspaceTrust) and stamped on every task
 	// that names the workspace (stampWorkspace). Nil is the trusted zero
@@ -208,6 +220,7 @@ type ClawExecutor struct {
 	sharedStateDir string
 	botID          string // stable bot/workflow id used for bot-scoped memory
 	storeDir       string // dispatcher store root (empty = backend default)
+	hostBoard      bool   // the run's board is the host's, not a file store
 	runStoreDir    string // run store root for non-sandboxed runs.read stdio
 	// artifactFilesDir is the run's tool-output scratch area
 	// (runs/<id>/artifact_files), exported to HOST tool-node subprocesses as
@@ -257,7 +270,9 @@ type ClawExecutor struct {
 	// ADR-132 §1 forbids the environment as a source for what a node is
 	// configured with.
 	wfCodemode               string
+	wfCodemodeDefer          string
 	wfCodemodeBounds         *ir.CodemodeBounds
+	wfCodemodeSubagents      *ir.CodemodeSubagents
 	codemodeOverride         string
 	codemodeBoundsOverride   *ir.CodemodeBounds
 	ambientContextOverride   string
@@ -428,7 +443,8 @@ type ClawExecutor struct {
 	// Close(). Without this each BuildExecutor call leaks one watcher — acute
 	// under parallel subbot fan-out, which builds one executor per child and
 	// can march toward fs.inotify.max_user_instances.
-	extraClosers []io.Closer
+	extraClosers  []io.Closer
+	runFilesGrant store.RunFilesGrant
 
 	// hostSecretOnce fires ensureHostSecretFiles exactly once per executor:
 	// on the first Execute call of a HOST (non-sandbox) run it materialises
@@ -721,6 +737,12 @@ func WithWorkDir(dir string) ClawExecutorOption {
 	return func(e *ClawExecutor) { e.workDir.Store(&dir) }
 }
 
+// WithProjectDir names the project of a run whose directories are its own
+// (delegate.Task.ProjectDir). Empty keeps the workspace.
+func WithProjectDir(dir string) ClawExecutorOption {
+	return func(e *ClawExecutor) { e.projectDir = dir }
+}
+
 // WithDefaultBackend sets the workflow-level default backend.
 func WithDefaultBackend(name string) ClawExecutorOption {
 	return func(e *ClawExecutor) { e.defaultBackend = name }
@@ -879,6 +901,11 @@ func WithStoreDir(dir string) ClawExecutorOption {
 	return func(e *ClawExecutor) { e.storeDir = dir }
 }
 
+// WithHostBoard says the board of the run is the host's (delegate.Task.HostBoard).
+func WithHostBoard(on bool) ClawExecutorOption {
+	return func(e *ClawExecutor) { e.hostBoard = on }
+}
+
 func WithRunStoreDir(dir string) ClawExecutorOption {
 	return func(e *ClawExecutor) { e.runStoreDir = dir }
 }
@@ -1031,18 +1058,31 @@ func (e *ClawExecutor) LifecycleHooks() *hooks.Runner {
 	return e.lifecycleHooks
 }
 
-// bindInboxDrain resolves the per-task inbox drain closure. Returns nil
-// when the executor has no binder, the run ID isn't on the context, or
-// the binder returns no hook for this run. Backends that can fire
-// hooks at tool / session boundaries (claude_code) consume this; claw
-// uses its own opts.Inbox wiring instead.
-func (e *ClawExecutor) bindInboxDrain(ctx context.Context) func() []string {
+// bindInboxDrain resolves the per-task inbox drain closure for nodeID.
+// Returns nil when the executor has no binder, the run ID isn't on the
+// context, or the binder returns no hook for this run. The hook is
+// scoped to nodeID, so a drain never releases another node's targeted
+// message. Only the backend that uses the drain reports a disagreement.
+// Backends that can fire hooks at tool / session boundaries
+// (claude_code) consume this; claw uses its own opts.Inbox wiring instead.
+func (e *ClawExecutor) bindInboxDrain(ctx context.Context, nodeID string) func() []string {
 	if e.inbox == nil {
 		return nil
 	}
 	runID := RunIDFromContext(ctx)
 	if runID == "" {
 		return nil
+	}
+	if _, err := resolveInboxBinding(ctx, runID, nodeID); err != nil {
+		// Claw builds this closure too, but reports at Execute instead.
+		var once sync.Once
+		return func() []string {
+			once.Do(func() { reportInboxUnbound(ctx, e.inbox, e.logger, err) })
+			return nil
+		}
+	}
+	if nodeID != "" {
+		ctx = WithInboxIdentity(ctx, runID, nodeID)
 	}
 	hook := e.inbox.Bind(ctx, runID)
 	if hook == nil {
@@ -1054,8 +1094,13 @@ func (e *ClawExecutor) bindInboxDrain(ctx context.Context) func() []string {
 		// same cadence claw's consumeAndDrainInbox keeps. Without this,
 		// claude_code/pi messages park at "delivered" forever and the
 		// studio chat never shows them consumed.
-		hook.Consume(ctx)
-		return hook.Drain(ctx)
+		// The bridge is frozen (ADR-178) and keeps its contract: a failed
+		// acknowledgement stays pending in the hook for the next call, a
+		// partial drain still returns what it delivered, and a row the
+		// drain could not deliver stays queued for the next hook boundary.
+		_ = hook.Consume(ctx)
+		texts, _ := hook.Drain(ctx)
+		return texts
 	}
 }
 
@@ -1191,7 +1236,9 @@ func NewClawExecutor(registry *Registry, wf *ir.Workflow, opts ...ClawExecutorOp
 		autoMemoryEnvDefault:     envGetenv(context.Background(), automemory.ModeEnv),
 		wfAmbientContext:         wf.AmbientContext,
 		wfCodemode:               wf.Codemode,
+		wfCodemodeDefer:          wf.CodemodeDefer,
 		wfCodemodeBounds:         wf.CodemodeBounds,
+		wfCodemodeSubagents:      wf.CodemodeSubagents,
 		ambientContextEnvDefault: envGetenv(context.Background(), ambient.PolicyEnv),
 		wfPermission:             wf.Permission,
 		wfPermAllow:              wf.PermissionAllow,
@@ -1240,10 +1287,21 @@ func (e *ClawExecutor) MCPHealthCheck(ctx context.Context, servers []string) err
 	return e.mcpManager.HealthCheck(ctx, servers)
 }
 
+// WithRunFilesGrant transfers the invocation-owned grant to the executor.
+func WithRunFilesGrant(grant store.RunFilesGrant) ClawExecutorOption {
+	return func(e *ClawExecutor) { e.runFilesGrant = grant }
+}
+
+// RunFilesGrant lends the directory capability; the executor retains ownership.
+func (e *ClawExecutor) RunFilesGrant() store.RunFilesGrant { return e.runFilesGrant }
+
 // Close releases resources held by the executor, including MCP server
-// connections and the per-run host secret-file tempdir (host runs only —
-// sandbox runs never populate it).
+// connections, the per-run host secret-file tempdir (host runs only —
+// sandbox runs never populate it), and the marks of the sandboxed commands
+// whose end its nodes could not prove: the engine has recorded the run's
+// verdict by now.
 func (e *ClawExecutor) Close() error {
+	e.heldUnproven.releaseAll()
 	var errs []error
 	if e.mcpManager != nil {
 		errs = append(errs, e.mcpManager.Close())
@@ -1257,6 +1315,10 @@ func (e *ClawExecutor) Close() error {
 	if e.handoff != nil {
 		e.handoff.Cleanup()
 	}
+	if e.runFilesGrant != nil {
+		errs = append(errs, e.runFilesGrant.Close())
+	}
+
 	return errors.Join(errs...)
 }
 
@@ -1317,12 +1379,37 @@ func (e *ClawExecutor) ensureHostSecretFiles() error {
 // document would be decoded a second time, a `$` in an expanded string
 // expanded again).
 func (e *ClawExecutor) SetVars(vars map[string]any) {
+	e.mergeVars(vars)
+}
+
+// mergeVars merges vars into the executor's map: the one merge SetVars and
+// SetVarsUnder share.
+func (e *ClawExecutor) mergeVars(vars map[string]any) {
 	if e.vars == nil {
 		e.vars = make(map[string]any, len(vars))
 	}
 	for k, v := range vars {
 		e.vars[k] = v
 	}
+}
+
+// SetVarsUnder is SetVars with the numeric contract the run read vars under
+// (delegate.RunValueContract, the engine's pushExecutorVars): the contract
+// replaces the one the executor held, and the vars merge as SetVars merges
+// them. A route's `when:` gate then evaluates in the contract's mode — at
+// dispatch (fallbackWhenActive), at the admission seams that read the chain
+// dispatch walks (EffectiveBackendName, EffectiveFallbackBackends,
+// EffectiveToolNames) and in the view the executor reports
+// (CredentialRouteView) — so an Exact run's gate `vars.n > 9007199254740992`
+// decides 9007199254740993 exactly, where the legacy mode cannot compare the
+// json.Number the run holds. Under the legacy contract it is SetVars, as
+// before any contract existed. Must be called before Execute.
+func (e *ClawExecutor) SetVarsUnder(values delegate.ValueContract, vars map[string]any) {
+	e.values = ir.ValueContract{}
+	if values.Exact() {
+		e.values = ir.ExactValueContract()
+	}
+	e.mergeVars(vars)
 }
 
 // SetLaunchVars seeds the executor with a launch's RAW values, read the way
@@ -1889,6 +1976,16 @@ func (e *ClawExecutor) delegateHooksFor(nodeID string, backendName string, itera
 
 // Execute implements runtime.NodeExecutor.
 func (e *ClawExecutor) Execute(ctx context.Context, node ir.Node, input map[string]any) (map[string]any, error) {
+	// The value contract, derived once from the run's bound format (ADR-181
+	// P9b) before anything else runs, so a context it cannot read is refused
+	// before any effect: every value this node's execution reads off a
+	// backend or a sandbox — a tool node's stdout, claw's answer, the
+	// sandboxed runner's result and relays, the script host's frames —
+	// decodes under it.
+	ctx, err := withNodeValueContract(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("model: node %q: %w", node.NodeID(), err)
+	}
 	ctx = WithOutputCorrectionPolicy(ctx, outputCorrectionPolicy(ctx))
 	// Host runs (no sandbox) materialise `as: file` workflow secrets to a
 	// tempdir on the first call so {{secrets.X.path}} resolves to a real
@@ -1922,30 +2019,7 @@ func (e *ClawExecutor) Execute(ctx context.Context, node ir.Node, input map[stri
 		err = e.scrubNodeError(err)
 	}
 	if err == nil {
-		// Successful node completion: drop any session messages so
-		// the store doesn't grow without bound across long runs.
-		// Sessions are preserved on error so the recovery dispatcher
-		// has something to compact for the next attempt.
-		if e.sessions != nil && runID != "" {
-			key := nodeSessionKey(node)
-			// The node execution is over: the next one starts a tool-step
-			// budget of its own (toolTurnsAnchorCarry).
-			e.sessions.dropAnchor(runID, key)
-			llm, isLLM := node.(ir.LLMNode)
-			persist := isLLM && llm.GetSession() == ir.SessionPersist
-			if persist && output != nil {
-				sid, _ := output[delegate.SessionIDKey].(string)
-				fingerprint, _ := output[delegate.SessionFingerprintKey].(string)
-				if blob := e.packClawSession(runID, key, sid, fingerprint); len(blob) > 0 {
-					output[delegate.SessionStateBlobKey] = blob
-				}
-			} else {
-				e.sessions.evict(runID, key)
-			}
-		}
-		if output != nil && e.hooks.OnNodeFinished != nil {
-			e.hooks.OnNodeFinished(node.NodeID(), output)
-		}
+		e.finalizeNodeOutput(ctx, node, output)
 	}
 	return output, err
 }

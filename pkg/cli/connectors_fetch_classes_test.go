@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/secure/httpdial"
+	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 )
 
 // The description fetch is always strict — a vendor description lives on

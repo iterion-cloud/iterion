@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/store"
 	"github.com/google/uuid"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 type sessionResumeCapability interface {
@@ -280,11 +280,28 @@ func (e *Engine) hydratePauseSession(ctx context.Context, rs *runState, nodeInpu
 	}
 }
 
-func (e *Engine) commitPersistSlot(ctx context.Context, rs *runState, node ir.Node, output map[string]any) error {
+// commitPersistSlot persists a node's session slot and, when the checkpoint
+// is written here (!deferCheckpoint), reclaims the superseded blobs
+// immediately. With deferCheckpoint the caller owns both: nothing old is
+// deleted here, and a caller committing its own atomic successor checkpoint
+// calls preparePersistSlot directly and runs the returned cleanup once that
+// checkpoint is durable.
+func (e *Engine) commitPersistSlot(ctx context.Context, rs *runState, node ir.Node, output map[string]any, deferCheckpoint bool) error {
+	cleanup, err := e.preparePersistSlot(ctx, rs, node, output, deferCheckpoint)
+	if err == nil && cleanup != nil && !deferCheckpoint {
+		cleanup()
+	}
+	return err
+}
+
+// preparePersistSlot leaves the old blobs reachable until a caller using an
+// atomic continuation checkpoint has committed it. The returned cleanup must
+// run only after that checkpoint is durable.
+func (e *Engine) preparePersistSlot(ctx context.Context, rs *runState, node ir.Node, output map[string]any, deferCheckpoint bool) (func(), error) {
 	blob := takeSessionStateBlob(output)
 	llm, ok := node.(ir.LLMNode)
 	if !ok || llm.GetSession() != ir.SessionPersist {
-		return nil
+		return nil, nil
 	}
 	sid := stringMap(output[delegate.SessionIDKey])
 	backend := stringMap(output[delegate.BackendNameKey])
@@ -293,6 +310,16 @@ func (e *Engine) commitPersistSlot(ctx context.Context, rs *runState, node ir.No
 	old := rs.nodeSessions[key]
 	pauseRef := rs.pauseSessionRef
 	rs.pauseSessionRef = ""
+	cleanup := func(keep string) func() {
+		return func() {
+			if old.StateRef != "" && old.StateRef != keep {
+				e.deleteSessionBlob(ctx, rs.runID, old.StateRef)
+			}
+			if pauseRef != "" && pauseRef != keep && pauseRef != old.StateRef {
+				e.deleteSessionBlob(ctx, rs.runID, pauseRef)
+			}
+		}
+	}
 
 	if sid != "" && len(blob) == 0 {
 		if packer, ok := e.executor.(sessionPacker); ok {
@@ -310,17 +337,13 @@ func (e *Engine) commitPersistSlot(ctx context.Context, rs *runState, node ir.No
 				e.logger.Warn("[%s/persist] no packed session blob; slot cleared", node.NodeID())
 			}
 			e.emitPersistDegraded(rs, node.NodeID(), "no packed CLI session files (sandbox host_state, missing config dir, or packer error)")
-			if err := e.checkpointPersistDeletion(ctx, rs, node.NodeID()); err != nil {
-				return err
+			if !deferCheckpoint {
+				if err := e.checkpointPersistDeletion(ctx, rs, node.NodeID()); err != nil {
+					return nil, err
+				}
 			}
 		}
-		if old.StateRef != "" {
-			e.deleteSessionBlob(ctx, rs.runID, old.StateRef)
-		}
-		if pauseRef != "" {
-			e.deleteSessionBlob(ctx, rs.runID, pauseRef)
-		}
-		return nil
+		return cleanup(""), nil
 	}
 	ref := newSessionRef()
 	if err := e.putSessionBlob(ctx, rs.runID, ref, blob); err != nil {
@@ -329,16 +352,12 @@ func (e *Engine) commitPersistSlot(ctx context.Context, rs *runState, node ir.No
 			e.logger.Warn("persist: put slot: %v", err)
 		}
 		e.emitPersistDegraded(rs, node.NodeID(), "backend session store put failed")
-		if cpErr := e.checkpointPersistDeletion(ctx, rs, node.NodeID()); cpErr != nil {
-			return cpErr
+		if !deferCheckpoint {
+			if cpErr := e.checkpointPersistDeletion(ctx, rs, node.NodeID()); cpErr != nil {
+				return nil, cpErr
+			}
 		}
-		if old.StateRef != "" {
-			e.deleteSessionBlob(ctx, rs.runID, old.StateRef)
-		}
-		if pauseRef != "" {
-			e.deleteSessionBlob(ctx, rs.runID, pauseRef)
-		}
-		return nil
+		return cleanup(""), nil
 	}
 	rs.nodeSessions[key] = store.NodeSessionSlot{
 		Backend:     backend,
@@ -346,20 +365,16 @@ func (e *Engine) commitPersistSlot(ctx context.Context, rs *runState, node ir.No
 		Fingerprint: fp,
 		StateRef:    ref,
 	}
-	cp := buildCheckpoint(rs, node.NodeID())
-	if err := e.store.SaveCheckpoint(ctx, rs.runID, cp); err != nil {
-		if e.logger != nil {
-			e.logger.Error("persist: required checkpoint after slot failed: %v", err)
+	if !deferCheckpoint {
+		cp := buildCheckpoint(rs, node.NodeID())
+		if err := e.saveOwnedCheckpoint(ctx, rs.runID, cp); err != nil {
+			if e.logger != nil {
+				e.logger.Error("persist: required checkpoint after slot failed: %v", err)
+			}
+			return nil, e.failRunErrWithCheckpoint(rs, node.NodeID(), fmt.Errorf("persist checkpoint: %w", err))
 		}
-		return e.failRunErrWithCheckpoint(rs, node.NodeID(), fmt.Errorf("persist checkpoint: %w", err))
 	}
-	if old.StateRef != "" && old.StateRef != ref {
-		e.deleteSessionBlob(ctx, rs.runID, old.StateRef)
-	}
-	if pauseRef != "" && pauseRef != ref {
-		e.deleteSessionBlob(ctx, rs.runID, pauseRef)
-	}
-	return nil
+	return cleanup(ref), nil
 }
 
 func (e *Engine) emitPersistDegraded(rs *runState, nodeID, reason string) {
@@ -373,7 +388,7 @@ func (e *Engine) emitPersistDegraded(rs *runState, nodeID, reason string) {
 
 func (e *Engine) checkpointPersistDeletion(ctx context.Context, rs *runState, nodeID string) error {
 	cp := buildCheckpoint(rs, nodeID)
-	if err := e.store.SaveCheckpoint(ctx, rs.runID, cp); err != nil {
+	if err := e.saveOwnedCheckpoint(ctx, rs.runID, cp); err != nil {
 		if e.logger != nil {
 			e.logger.Error("persist: required checkpoint of slot deletion failed: %v", err)
 		}
@@ -386,7 +401,7 @@ func (e *Engine) clearPauseRefAfterSuccess(ctx context.Context, rs *runState, no
 	ref := rs.pauseSessionRef
 	rs.pauseSessionRef = ""
 	cp := buildCheckpoint(rs, nodeID)
-	if err := e.store.SaveCheckpoint(ctx, rs.runID, cp); err != nil && e.logger != nil {
+	if err := e.saveOwnedCheckpoint(ctx, rs.runID, cp); err != nil && e.logger != nil {
 		e.logger.Error("persist: clear pause ref checkpoint: %v", err)
 	}
 	e.deleteSessionBlob(ctx, rs.runID, ref)

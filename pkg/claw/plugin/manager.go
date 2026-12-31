@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	hooks "github.com/SocialGouv/iterion/pkg/claw/internal/hooks"
+	hooks "github.com/iterion-cloud/iterion/pkg/claw/internal/hooks"
 )
 
 // PluginManagerConfig holds discovery configuration.

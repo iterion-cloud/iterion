@@ -19,8 +19,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/boardcaps"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/boardcaps"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
 )
 
 // Capability names. Use these constants instead of string literals so a
@@ -435,6 +436,18 @@ func doCreate(store boardOps, raw json.RawMessage, env CallEnv) (json.RawMessage
 	if len(botArgs) == 0 {
 		botArgs = nil
 	}
+	board, err := store.Board()
+	if err != nil {
+		return nil, err
+	}
+	if args.State != "" {
+		if err := knownState(board, args.State); err != nil {
+			return nil, err
+		}
+	}
+	if err := board.ValidateFieldValues(args.Fields); err != nil {
+		return nil, err
+	}
 	iss, err := store.Create(native.Issue{
 		Title:    args.Title,
 		Body:     args.Body,
@@ -452,6 +465,22 @@ func doCreate(store boardOps, raw json.RawMessage, env CallEnv) (json.RawMessage
 		return nil, err
 	}
 	return marshalIssue(iss)
+}
+
+// knownState refuses a state the board does not have, and names the ones it
+// has: an agent reads that and picks another. The stores refuse it too, but an
+// error out of a store write is undecided (write_outcome.go) and stops the run
+// of the agent. So are what a store refuses of a card's fields and of the exit
+// from a terminal state: the operations check them first.
+func knownState(board *native.Board, name string) error {
+	if board.StateByName(name) != nil {
+		return nil
+	}
+	names := make([]string, 0, len(board.States))
+	for _, st := range board.States {
+		names = append(names, st.Name)
+	}
+	return fmt.Errorf("unknown state %q (this board has: %s)", name, strings.Join(names, ", "))
 }
 
 // ReservedBotArgPrefix marks the bot_args keys iterion's server writes for
@@ -561,6 +590,20 @@ func doTransition(store boardOps, raw json.RawMessage) (json.RawMessage, error) 
 	}
 	resolved, err := store.Resolve(args.ID)
 	if err != nil {
+		return nil, err
+	}
+	board, err := store.Board()
+	if err != nil {
+		return nil, err
+	}
+	if err := knownState(board, args.To); err != nil {
+		return nil, fmt.Errorf("%w: %w", tracker.ErrTransitionRejected, err)
+	}
+	card, err := store.Get(resolved)
+	if err != nil {
+		return nil, err
+	}
+	if err := native.ValidateStateExit(board, card.State, args.To); err != nil {
 		return nil, err
 	}
 	iss, err := store.SetState(resolved, args.To)
@@ -764,11 +807,10 @@ func doClose(store boardOps, raw json.RawMessage) (json.RawMessage, error) {
 			return nil, errors.New("board has no terminal state; specify 'to' explicitly")
 		}
 	} else {
-		st := board.StateByName(target)
-		if st == nil {
-			return nil, fmt.Errorf("unknown state %q", target)
+		if err := knownState(board, target); err != nil {
+			return nil, err
 		}
-		if !st.Terminal {
+		if !board.StateByName(target).Terminal {
 			return nil, fmt.Errorf("state %q is not terminal", target)
 		}
 	}

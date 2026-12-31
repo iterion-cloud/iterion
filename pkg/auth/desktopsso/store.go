@@ -25,8 +25,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/internal/storekit"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/internal/storekit"
 )
 
 // ErrTicketNotFound is returned by Redeem for an unknown, already-redeemed, or
@@ -88,7 +88,7 @@ func (s *MemoryStore) Mint(_ context.Context, d auth.DesktopLogin) (string, erro
 			delete(s.m, k)
 		}
 	}
-	s.m[ticketKey(ticket)] = memoryTicket{pending: d, expiry: now.Add(s.ttl)}
+	s.m[ticketKey(ticket)] = memoryTicket{pending: cloneLogin(d), expiry: now.Add(s.ttl)}
 	return ticket, nil
 }
 
@@ -107,5 +107,13 @@ func (s *MemoryStore) Redeem(_ context.Context, ticket string) (auth.DesktopLogi
 	if time.Now().After(e.expiry) {
 		return auth.DesktopLogin{}, ErrTicketNotFound
 	}
-	return e.pending, nil
+	return cloneLogin(e.pending), nil
+}
+
+func cloneLogin(d auth.DesktopLogin) auth.DesktopLogin {
+	if d.Primary != nil {
+		proof := d.Primary.Clone()
+		d.Primary = &proof
+	}
+	return d
 }

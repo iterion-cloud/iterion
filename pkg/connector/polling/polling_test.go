@@ -12,15 +12,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/connector/exec"
-	"github.com/SocialGouv/iterion/pkg/connector/intake"
-	"github.com/SocialGouv/iterion/pkg/connector/poller"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
-	"github.com/SocialGouv/iterion/pkg/lease"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connector/exec"
+	"github.com/iterion-cloud/iterion/pkg/connector/intake"
+	"github.com/iterion-cloud/iterion/pkg/connector/poller"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/lease"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 // vendor is a search API answering what a JQL-style poll asks: the issues
@@ -179,10 +179,11 @@ func newWorld(t *testing.T) *world {
 		t.Fatal(err)
 	}
 	w := &world{
-		t: t, vendor: newVendor(t), pollers: poller.NewMemoryStore(), intakes: intake.NewMemoryStore(),
+		t: t, vendor: newVendor(t), pollers: poller.NewMemoryStore(),
 		subs: trigger.NewMemorySubscriptionStore(), conns: connection.NewMemoryStore(), sealer: sealer,
 		catalog: connection.NewMemoryCatalog(vendorPackage()), clock: t0,
 	}
+	w.intakes = intake.NewMemoryStoreWithClock(w.now)
 	sealed, err := connection.SealToken(sealer, "conn-1", "vendor-token", time.Time{})
 	if err != nil {
 		t.Fatal(err)
@@ -233,11 +234,17 @@ func (w *world) worker(owner string, client *http.Client) *Worker {
 		// (TestAFeedOnAPrivateAddressIsRefused drives the real guard).
 		client = exec.MarkGuarded(w.vendor.srv.Client())
 	}
+	// The recorder the server's worker hands its resolvers
+	// (Server.credentialUses): a resolution records the connection's use on
+	// the store it read it from.
+	uses := secrets.NewUseLedger(nil, map[secrets.CredentialKind]secrets.UseMarker{
+		secrets.CredentialConnection: connection.ConnectionUseMarker(w.conns),
+	})
 	return &Worker{
 		Pollers: w.pollers, Intakes: w.intakes, Subscriptions: w.subs,
 		Catalog: func(string) connection.Catalog { return w.catalog },
 		Resolver: func(tenant string) *connection.Resolver {
-			return &connection.Resolver{Catalog: w.catalog, Store: w.conns, Sealer: w.sealer, TenantID: tenant}
+			return &connection.Resolver{Catalog: w.catalog, Store: w.conns, Sealer: w.sealer, Uses: uses, TenantID: tenant}
 		},
 		Client: client, Owner: owner, Policy: Policy{SeenRetention: DefaultSeenRetention, IntakeRetention: 30 * 24 * time.Hour},
 		Now: w.now,
@@ -302,6 +309,23 @@ func keysOf(rows []intake.Intake) []string {
 		out = append(out, ev.Payload["key"].(string)+"@"+in.State)
 	}
 	return out
+}
+
+func TestPolledIntakeExpiresOnTheWorkerClock(t *testing.T) {
+	w := newWorld(t)
+	w.subscribe("s1", 0, 0)
+	w.vendor.add("ENG-1", "Retention", t0.Add(-time.Hour), nil)
+	wk := w.worker("w1", nil)
+	w.pass(wk)
+
+	w.advance(wk.Policy.IntakeRetention - time.Millisecond)
+	if n := len(w.intakesBy()); n != 1 {
+		t.Fatalf("one millisecond before expiry: got %d intakes, want 1", n)
+	}
+	w.advance(time.Millisecond)
+	if n := len(w.intakesBy()); n != 0 {
+		t.Fatalf("at expiry: got %d intakes, want 0", n)
+	}
 }
 
 // The first scan of a new poller records what is already there as primed —

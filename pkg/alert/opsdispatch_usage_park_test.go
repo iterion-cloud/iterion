@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/alert"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
-	"github.com/SocialGouv/iterion/pkg/usernotify"
+	"github.com/iterion-cloud/iterion/pkg/alert"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/usernotify"
 )
 
 // countingRuns counts the per-run store loads the ops sweep spends.
@@ -18,6 +18,10 @@ type countingRuns struct {
 	mu    sync.Mutex
 	loads map[string]int
 }
+
+// Unwrap is the store the counter decorates, so the read door
+// (store.ObserveRunFrom) observes headers through it.
+func (c *countingRuns) Unwrap() store.RunStore { return c.RunStore }
 
 func (c *countingRuns) LoadRun(ctx context.Context, id string) (*store.Run, error) {
 	c.mu.Lock()

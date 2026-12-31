@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/pricefeed"
+	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 )
 
 // effective renders the real server's effective view of a team: per

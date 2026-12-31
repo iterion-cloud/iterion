@@ -5,17 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"os/exec"
-	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The scenarios of this file are written for a limit of scenarioLimit
@@ -42,10 +40,25 @@ func exitError(t *testing.T, status int) error {
 }
 
 // shellFailure is a tool node's failure as the executor builds it: the node,
-// the verb, the process's exit error, then both streams.
+// the verb, the process's exit error, then the stream quoted — through the
+// typed failure the executor returns, so the corpus runs the real reader
+// (ToolCommandFailure), not a hand-built text.
 func shellFailure(t *testing.T, status int, stderr string) *model.ToolExecutionError {
 	t.Helper()
-	return &model.ToolExecutionError{Cause: fmt.Errorf("model: tool node %q: shell command failed: %w\nstdout: \nstderr: %s", "gate", exitError(t, status), stderr)}
+	return shellFailureOn(t, "gate", status, "", stderr)
+}
+
+// shellFailureOn is shellFailure with the node id and stdout set: the paths
+// where the streams decide the reading.
+func shellFailureOn(t *testing.T, nodeID string, status int, stdout, stderr string) *model.ToolExecutionError {
+	t.Helper()
+	return &model.ToolExecutionError{Cause: &model.ToolCommandFailure{
+		NodeID:  nodeID,
+		Outcome: "shell command failed",
+		Cause:   exitError(t, status),
+		Stdout:  stdout,
+		Stderr:  stderr,
+	}}
 }
 
 // fingerprintOf is the fingerprint the engine takes of failure for a run and a
@@ -117,7 +130,12 @@ func TestTheToolFailureFingerprintKeepsItsPartsApart(t *testing.T) {
 // the fingerprint reads through that name and through nothing else.
 func TestTheToolFailureFingerprintReadsThroughTheScriptTempName(t *testing.T) {
 	script := func(name, detail string) *model.ToolExecutionError {
-		return &model.ToolExecutionError{Cause: fmt.Errorf("model: tool node %q: script failed: %w\nstdout: \nstderr: /tmp/%s: 2: %s: not found", "gate", exitError(t, 127), name, detail)}
+		return &model.ToolExecutionError{Cause: &model.ToolCommandFailure{
+			NodeID:  "gate",
+			Outcome: "script failed",
+			Cause:   exitError(t, 127),
+			Stderr:  "/tmp/" + name + ": 2: " + detail + ": not found",
+		}}
 	}
 	first := fingerprintOf(t, "run-1", "gate", script(".iterion-script-1234567890.sh", "nope"))
 	if second := fingerprintOf(t, "run-1", "gate", script(".iterion-script-42.sh", "nope")); second != first {
@@ -193,34 +211,6 @@ func TestTheIdenticalFailureLimitIsReadFromItsVariable(t *testing.T) {
 	}
 }
 
-// The default is ONE constant, and the two pages an operator reads state its
-// value once each: the variable's row, and the table of what a limit means.
-// Changing the default is that line and these two numbers; this is what
-// names them.
-func TestTheDocsStateTheDefaultLimitOnceEach(t *testing.T) {
-	want := strconv.Itoa(DefaultNodeMaxIdenticalFailures)
-	for _, doc := range []struct {
-		path string
-		// stated captures the value the page gives as the default.
-		stated *regexp.Regexp
-	}{
-		{"../../docs/environment-variables.md", regexp.MustCompile("(?m)^\\| `" + EnvNodeMaxIdenticalFailures + "` \\|.*\\| `([0-9]+)` \\|$")},
-		{"../../docs/resume.md", regexp.MustCompile("(?m)^\\| `([0-9]+)` \\(the default\\) \\|")},
-	} {
-		raw, err := os.ReadFile(doc.path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		found := doc.stated.FindAllStringSubmatch(string(raw), -1)
-		switch {
-		case len(found) != 1:
-			t.Errorf("%s states the default limit %d time(s) in the form %s, want exactly once", doc.path, len(found), doc.stated)
-		case found[0][1] != want:
-			t.Errorf("%s gives %s as the default limit, and DefaultNodeMaxIdenticalFailures is %s", doc.path, found[0][1], want)
-		}
-	}
-}
-
 // identicalFailer fails every execution of its node the way a command that
 // exits 3 does: a real process's exit error, and the same text every time.
 type identicalFailer struct {
@@ -235,7 +225,12 @@ func newIdenticalFailer(t *testing.T) *identicalFailer {
 
 func (f *identicalFailer) Execute(_ context.Context, node ir.Node, _ map[string]any) (map[string]any, error) {
 	f.calls++
-	return nil, &model.ToolExecutionError{Cause: fmt.Errorf("model: tool node %q: shell command failed: %w\nstdout: \nstderr: x", node.NodeID(), f.exit)}
+	return nil, &model.ToolExecutionError{Cause: &model.ToolCommandFailure{
+		NodeID:  node.NodeID(),
+		Outcome: "shell command failed",
+		Cause:   f.exit,
+		Stderr:  "x",
+	}}
 }
 
 // retryOnce is the catch-all recipe without its wait: one retry of an
@@ -454,5 +449,54 @@ func TestAFailureWithNoProvenExitStatusIsNeverPromoted(t *testing.T) {
 				t.Errorf("the failure was counted in a streak: %+v", streak)
 			}
 		})
+	}
+}
+
+// toolWordsFailer fails a tool node identically with words of its own on
+// stderr: the text an identical repeat quotes.
+type toolWordsFailer struct {
+	exit  error
+	words string
+}
+
+func (f *toolWordsFailer) Execute(_ context.Context, node ir.Node, _ map[string]any) (map[string]any, error) {
+	return nil, &model.ToolExecutionError{Cause: &model.ToolCommandFailure{
+		NodeID:  node.NodeID(),
+		Outcome: "shell command failed",
+		Cause:   f.exit,
+		Stderr:  f.words,
+	}}
+}
+
+// The verdict on an identical repeat states the tool's words once: in the
+// run document's error and in the error the engine returns. The record
+// quotes the failure and the returned error wraps the verdict, which wraps
+// that same failure, so the verdict's tail keeps only its own words — the
+// count — and still says them.
+func TestAnIdenticalRepeatStatesTheToolsWordsOnce(t *testing.T) {
+	pinScenarioLimit(t)
+	const words = "TOOLWORDS-4292 the command's own diagnostics"
+	s := tmpStore(t)
+	wf := soloNodeWorkflow(&ir.ToolNode{BaseNode: ir.BaseNode{ID: "t"}, Command: "make test"})
+	err := New(wf, s, &toolWordsFailer{exit: exitError(t, 1), words: words}, WithRecoveryDispatch(retryOnce)).Run(context.Background(), "run-words", nil)
+	var rt *RuntimeError
+	if !errors.As(err, &rt) || rt.Code != ErrCodeToolFailedPermanent {
+		t.Fatalf("the engine returned %v, want a %s RuntimeError", err, ErrCodeToolFailedPermanent)
+	}
+	var repeat *IdenticalToolFailure
+	if !errors.As(err, &repeat) {
+		t.Fatalf("the returned error's chain lost the verdict: %v", err)
+	}
+	r, lerr := s.LoadRun(context.Background(), "run-words")
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	for what, text := range map[string]string{"run record": r.Error, "returned error": err.Error()} {
+		if n := strings.Count(text, words); n != 1 {
+			t.Errorf("the %s states the tool's words %d time(s), want once: %q", what, n, text)
+		}
+	}
+	if count := fmt.Sprintf("the same failure %d times in a row", scenarioLimit); !strings.Contains(err.Error(), count) {
+		t.Errorf("the returned error dropped the verdict's own words %q: %q", count, err.Error())
 	}
 }

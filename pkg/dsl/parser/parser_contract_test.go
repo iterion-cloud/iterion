@@ -104,7 +104,7 @@ func TestContractDeclarationIsRead(t *testing.T) {
 	if len(c.Outputs) != 2 || c.Outputs[0].From != "open_pr.url" || c.Outputs[1].From != "write" {
 		t.Errorf("outputs read as %+v", c.Outputs)
 	}
-	if fs := c.Outputs[1].FileSpec; fs == nil || fs.MediaType != "" || fs.MinBytes != 0 || fs.Schema != "" {
+	if fs := c.Outputs[1].FileSpec; fs == nil || fs.HasMediaType() || fs.HasMinBytes() || fs.Schema != "" {
 		t.Errorf("the empty file block read as %+v", fs)
 	}
 	if len(c.Criteria) != 2 {

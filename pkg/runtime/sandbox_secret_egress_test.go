@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/sandbox/noop"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/noop"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The hosts a bound secret names in its AllowedHosts open the run's egress

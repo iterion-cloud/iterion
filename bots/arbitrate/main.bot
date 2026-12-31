@@ -1,5 +1,5 @@
 ## ═══════════════════════════════════════════════════════════════════
-## arbitrate (Themis) — judge blocked divergence cases against the target
+## arbitrate (Grey Area) — judge blocked divergence cases against the target
 ## repository's WRITTEN arbitration doctrine, and consign every decision.
 ##
 ## Why this is a separate bot, and not a node inside the modernisation
@@ -36,13 +36,6 @@ vars:
   ## history. Past it every further case force-escalates: a series of
   ## arbitrations on one lot is a signal, not a queue to drain.
   budget_per_lot: int = 2
-
-secrets:
-  ## Forge access for the cloud clone/push on repo-targeted launches.
-  ## optional: local runs keep host-authenticated git.
-  forge_token:
-    as: file
-    optional: true
 
 ## ─── Prompts ───────────────────────────────────────────────────────
 prompt judge_system:

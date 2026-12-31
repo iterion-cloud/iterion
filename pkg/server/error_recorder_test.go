@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/httpx"
-	"github.com/SocialGouv/iterion/pkg/errtrack"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/internal/httpx"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // errorRecorder captures the real failure log of a directly called handler.

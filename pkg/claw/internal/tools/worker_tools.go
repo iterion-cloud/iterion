@@ -3,9 +3,9 @@ package tools
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/config"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/runtime/worker"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/config"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/runtime/worker"
 )
 
 // --- Worker tool definitions ---

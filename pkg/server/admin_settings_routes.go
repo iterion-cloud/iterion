@@ -1,14 +1,15 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 // Platform runtime settings — the DB-backed form of the operational env
@@ -170,7 +171,11 @@ func (s *Server) handleAdminPutUsageCaps(w http.ResponseWriter, r *http.Request)
 	id, _ := auth.FromContext(r.Context())
 	next.UpdatedAt = time.Now().UTC()
 	next.UpdatedBy = id.UserID
-	if err := s.usageCapSettings.PutSettings(r.Context(), next); err != nil {
+	if s.authSvc.RecordsEnabled() {
+		if !s.platformWrite(w, r, "platform-usage-caps", body, func(tx context.Context) error { return s.usageCapSettings.PutSettings(tx, next) }) {
+			return
+		}
+	} else if err := s.usageCapSettings.PutSettings(r.Context(), next); err != nil {
 		httpError(w, http.StatusInternalServerError, "write settings: %s", err.Error())
 		return
 	}

@@ -1,16 +1,29 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "wouter";
+import { useQueryClient } from "@tanstack/react-query";
+import { Link, useParams, useSearch } from "wouter";
 
 import type { BotEntryWithSchema } from "@/api/bots";
+import { invalidateBotSetup } from "@/api/botSetup";
+import { botRunsKey } from "@/api/runs";
 import TestRunPane from "@/components/Runs/TestRunPane";
 import { useHeaderSlot } from "@/components/shared/useHeaderSlot";
 import { Button, EmptyState, InlineBanner, Spinner } from "@/components/ui";
+import { useAuth } from "@/auth/AuthContext";
 import { useBotsStore } from "@/store/bots";
 import { useServerInfoStore } from "@/store/serverInfo";
 import { useAssistantPageContext } from "@/lib/chatDock/pageContext";
 
+import { wiringHref } from "@/views/botWiring/model";
+import { botWorkspaceHref, workspaceFromSearch } from "@/views/botWorkspace/context";
+
 import { botLaunchFile } from "../botPaths";
+import { useBotLaunch } from "../useBotLaunch";
+import AddToRepoDrawer from "@/views/addToRepo/AddToRepoDrawer";
+
+import UploadBotDialog from "../UploadBotDialog";
 import ActionsRow from "./ActionsRow";
+import RunPolicySection from "@/components/shared/RunPolicySection";
+import { useCanManageTeam } from "@/hooks/useCanManageTeam";
 import AutomationsCard from "./AutomationsCard";
 import { ConfigSharesCard } from "./ConfigSharesCard";
 import IdentityHeader from "./IdentityHeader";
@@ -18,6 +31,8 @@ import MetadataCard from "./MetadataCard";
 import PresetsCard from "./PresetsCard";
 import RecentRunsCard from "./RecentRunsCard";
 import SecretBindingsCard from "./SecretBindingsCard";
+import SetupChecklist from "./setup/SetupChecklist";
+import { useBotSetup } from "./setup/useBotSetup";
 import VarsCard from "./VarsCard";
 
 /**
@@ -93,9 +108,27 @@ export default function BotHomeView() {
 }
 
 function BotHome({ entry }: { entry: BotEntryWithSchema }) {
+  const workspace = workspaceFromSearch(useSearch());
   const serverInfo = useServerInfoStore((s) => s.info);
   const launchFile = botLaunchFile(entry);
+  const { launch, formRefusal } = useBotLaunch(entry);
   const [testOpen, setTestOpen] = useState(false);
+  const [replaceSlug, setReplaceSlug] = useState<string | null>(null);
+  const { activeTeamID } = useAuth();
+  const teamID = activeTeamID ?? "";
+  // In cloud with a team, the bot is the hub: the setup checklist absorbs
+  // where it is wired (repositories, triggers, secrets). Local mode keeps
+  // the page as it is.
+  const hub = serverInfo?.mode === "cloud" && !!teamID;
+  const canManageTeam = useCanManageTeam(teamID);
+  const setupQuery = useBotSetup(hub ? teamID : "", entry.name);
+  const queryClient = useQueryClient();
+  // A test run starting or settling changes what the page reads from the
+  // bot's runs: the recent runs and the checklist's first-run step.
+  const onTestRunChange = () => {
+    void queryClient.invalidateQueries({ queryKey: botRunsKey(entry.name) });
+    if (hub) invalidateBotSetup(queryClient, teamID, entry.name);
+  };
   const assistantContext = useMemo(
     () => ({
       title: entry.display_name?.trim() || entry.name,
@@ -122,9 +155,16 @@ function BotHome({ entry }: { entry: BotEntryWithSchema }) {
 
   const main = (
     <>
-      <IdentityHeader entry={entry} />
+      <IdentityHeader
+        entry={entry}
+        teamBot={hub && entry.origin === "tenant"}
+        attentionCount={hub && setupQuery.data ? setupQuery.data.attention_count : 0}
+      />
+      {hub && !workspace && <Link href={botWorkspaceHref({ team: teamID, bot: entry.name, target: "all", tab: "activity" })} className="rounded border border-border-control px-4 py-3 text-accent-text underline underline-offset-2">Open workspace · activity, runs and configuration →</Link>}
       <ActionsRow
         entry={entry}
+        launch={launch}
+        formRefusal={formRefusal}
         launchFile={launchFile}
         testOpen={testOpen}
         onToggleTest={() => setTestOpen((v) => !v)}
@@ -134,25 +174,49 @@ function BotHome({ entry }: { entry: BotEntryWithSchema }) {
           {entry.schema_error}
         </InlineBanner>
       )}
-      <MetadataCard entry={entry} />
-      <AutomationsCard entry={entry} />
+      {hub && (
+        <SetupChecklist
+          entry={entry}
+          teamID={teamID}
+          launchFile={launchFile}
+          canTest={!!launch}
+          testOpen={testOpen}
+          onToggleTest={() => setTestOpen((v) => !v)}
+          onReplace={setReplaceSlug}
+        />
+      )}
+      {hub && <Link href={wiringHref(entry.name)} className="rounded border border-border-control bg-surface-1 px-4 py-3 text-accent-text underline underline-offset-2">Bot wiring · repositories, overrides and automations →</Link>}
+      {serverInfo?.config_shares_enabled && <ConfigSharesCard entry={entry} />}
+      <RecentRunsCard botName={entry.name} />
+      <MetadataCard key={`${teamID}:${entry.name}`} entry={entry} />
+      {!hub && <AutomationsCard entry={entry} />}
       <VarsCard entry={entry} />
       {entry.presets && (entry.presets.entries?.length ?? 0) > 0 && (
         <PresetsCard entry={entry} />
       )}
-      <RecentRunsCard botName={entry.name} />
-      {serverInfo?.mode === "cloud" && <SecretBindingsCard botName={entry.name} />}
-      {serverInfo?.config_shares_enabled && <ConfigSharesCard entry={entry} />}
+      {serverInfo?.mode === "cloud" && !hub && <SecretBindingsCard botName={entry.name} />}
+      {hub && <RunPolicySection level={{ scope: "bot", teamID, bot: entry.name }} canManage={canManageTeam} />}
+      {hub && <AddToRepoDrawer mode="bot-first" teamID={teamID} bot={entry} />}
+      {hub && (
+        <UploadBotDialog
+          open={replaceSlug !== null}
+          onOpenChange={(o) => {
+            if (!o) setReplaceSlug(null);
+          }}
+          teamID={teamID}
+          fixedSlug={replaceSlug ?? undefined}
+        />
+      )}
     </>
   );
 
   // <main> is overflow-hidden (each view owns its scroll, like Secrets/Skills):
   // a full-height overflow-y-auto wrapper keeps a tall bot home (metadata +
   // automations + vars + config-shares) reachable, scrollbar at the edge.
-  if (!testOpen || !launchFile) {
+  if (!testOpen || !launch) {
     return (
       <div className="h-full overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-4">{main}</div>
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 p-4 sm:p-6">{main}</div>
       </div>
     );
   }
@@ -162,14 +226,15 @@ function BotHome({ entry }: { entry: BotEntryWithSchema }) {
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 xl:flex-row xl:items-start">
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 xl:mx-0 xl:min-w-0 xl:flex-1">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 xl:mx-0 xl:min-w-0 xl:flex-1">
           {main}
         </div>
         <div className="w-full xl:sticky xl:top-4 xl:w-[460px] xl:shrink-0">
           <TestRunPane
-            file={launchFile}
+            launch={launch}
             vars={entry.vars?.fields ?? []}
             onClose={() => setTestOpen(false)}
+            onRunChange={onTestRunChange}
           />
         </div>
       </div>

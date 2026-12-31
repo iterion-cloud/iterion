@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/testparallel"
+	"github.com/iterion-cloud/iterion/internal/testparallel"
 )
 
 // The t.Parallel campaign of this package, and the reason the rest of it is
@@ -49,7 +49,7 @@ import (
 // does not free, which is the fact #2808 needs. Derived at b06f9b290 and
 // checked against the code on every run:
 //
-//	68 files	Setenv
+//	69 files	Setenv
 //	 3 files	SetCredentialsLookup, Setenv
 //	 2 files	SetDefault (modelspecs, through seedSpecs)
 //	 1 file 	SetCredentialsLookup, SetOAuthDirLookup, Setenv
@@ -63,8 +63,17 @@ import (
 // surface, which takes no ctx — a breaking signature change for two test
 // files, refused here and recorded on #2789.
 var serialFamily = map[string]string{
-	"codemode_sandbox_crossing_test.go": "Setenv",
-	"sandbox_transport_env_test.go":     "Setenv",
+	"codemode_sandbox_crossing_test.go":     "Setenv",
+	"exact_transport_sandbox_test.go":       "Setenv",
+	"generation_image_acceptance_test.go":   "SetDefault, Setenv",
+	"generation_image_omitted_test.go":      "Setenv",
+	"sandbox_transport_env_test.go":         "Setenv",
+	"output_correction_composition_test.go": "Setenv",
+	"output_correction_control_test.go":     "Setenv",
+	"structured_extraction_test.go":         "SetCredentialsLookup, Setenv",
+	"usage_projection_v2_test.go":           "Setenv",
+	"codemode_state_test.go":                "Setenv",
+
 	"gateway_feed_test.go":              "Setenv",
 	"feed_effort_test.go":               "Setenv",
 	"effort_provenance_test.go":         "Setenv",
@@ -100,6 +109,7 @@ var serialFamily = map[string]string{
 	"capabilities_public_test.go":              "SetDefault",
 	"claw_ambient_credential_header_test.go":   "Setenv",
 	"claw_ambient_test.go":                     "Setenv",
+	"claw_ambient_unix_test.go":                "via clawTree() in claw_ambient_test.go",
 	"claw_arm_account_test.go":                 "Setenv",
 	"claw_credential_keys_test.go":             "Setenv",
 	"claw_automem_note_test.go":                "Setenv",
@@ -116,6 +126,7 @@ var serialFamily = map[string]string{
 	"claw_envfwd_empty_endpoint_test.go":       "Setenv",
 	"claw_envfwd_gateway_catalog_test.go":      "Setenv",
 	"claw_gateway_structured_output_test.go":   "Setenv",
+	"claw_gateway_read_image_test.go":          "Setenv",
 	"claw_host_forfait_test.go":                "Setenv",
 	"claw_kept_input_test.go":                  "Setenv",
 	"claw_memory_secret_test.go":               "Setenv",
@@ -154,15 +165,18 @@ var serialFamily = map[string]string{
 	"gate_can_ask_test.go":                     "Setenv",
 	"gateway_credential_test.go":               "Setenv",
 	"gateway_routing_test.go":                  "Setenv",
+	"generation_cancel_verdict_test.go":        "Setenv", // also runtime.GOMAXPROCS(1), process-wide: the file stays serial when Setenv is freed
 	"generation_test.go":                       "Setenv",
 	"glm_routes_to_zai_test.go":                "SetCredentialsLookup, Setenv",
+	"host_memory_test.go":                      "Setenv",
 	"human_route_test.go":                      "Setenv",
+	"inbox_startup_window_test.go":             "Setenv",
 	"memory_global_gate_test.go":               "via memTest() in memory_tools_test.go",
 	"memory_tools_test.go":                     "Setenv",
 	"model_boundary_injected_turn_test.go":     "via memTest() in memory_tools_test.go",
 	"model_override_test.go":                   "Setenv",
 	"model_route_identity_test.go":             "Setenv",
-	"modelspecs_merge_test.go":                 "SetDefault",
+	"modelspecs_merge_test.go":                 "SetDefault, Unsetenv",
 	"openai_forfait_ctx_test.go":               "SetCredentialsLookup, SetOAuthDirLookup",
 	"openai_stream_usage_test.go":              "SetCredentialsLookup, Setenv",
 	"override_fold_test.go":                    "Setenv",
@@ -205,8 +219,9 @@ var serialFamily = map[string]string{
 // no longer exists, is stale and the guard says so — an exemption reaches the
 // file its own line names and no other.
 var serialByDesign = map[string]string{
-	"claw_sandbox_crossing_test.go": "counts THIS process's open descriptors (/proc/self/fd) before and after a sandboxed run; any parallel test opening a file moves the count",
-	"generation_tracing_test.go":    "errtrack installs its client once per PROCESS: these tests share one span transport and read the transactions appended since their own start",
+	"claw_sandbox_crossing_serial_test.go": "counts THIS process's open descriptors (/proc/self/fd) before and after a sandboxed run; any parallel test opening a file moves the count",
+	"claw_sandbox_crossing_unix_test.go":   "counts THIS process's open descriptors (/proc/self/fd) before and after a sandboxed run; any parallel test opening a file moves the count",
+	"generation_tracing_test.go":           "errtrack installs its client once per PROCESS: these tests share one span transport and read the transactions appended since their own start",
 }
 
 // globalMutators are the calls that make a test's effect outlive its own

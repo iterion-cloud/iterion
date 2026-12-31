@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/sandbox/execenv/protocol"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/execenv/protocol"
 )
 
 const HostMode = "__exec-env-host-v1"

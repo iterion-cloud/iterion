@@ -45,7 +45,7 @@ func TestGenericConnector_HappyPath(t *testing.T) {
 	ts := fakeIdP(t, "")
 	// Plain client (nil) so the loopback httptest server is reachable; strict
 	// off so the http endpoints aren't rejected.
-	c := NewGenericConnectorWithSlug("oidc-org-abc", ts.URL, "client", "secret", "Acme", nil, nil, false)
+	c := NewGenericConnectorWithSlug("oidc-org-abc", ts.URL, "client", "secret", "Acme", nil, nil, false, NoDiscoveryObserver)
 	if c.Name() != "oidc-org-abc" {
 		t.Errorf("Name()=%q want oidc-org-abc", c.Name())
 	}
@@ -67,7 +67,7 @@ func TestGenericConnector_HappyPath(t *testing.T) {
 
 func TestGenericConnector_IssuerMismatch(t *testing.T) {
 	ts := fakeIdP(t, "https://evil.example/realms/x")
-	c := NewGenericConnectorWithSlug("oidc-org-x", ts.URL, "client", "secret", "Acme", nil, nil, false)
+	c := NewGenericConnectorWithSlug("oidc-org-x", ts.URL, "client", "secret", "Acme", nil, nil, false, NoDiscoveryObserver)
 	if _, err := c.AuthorizeURL(context.Background(), "https://app/cb", "s", "v"); err == nil {
 		t.Fatalf("expected issuer-mismatch error")
 	} else if !strings.Contains(err.Error(), "issuer mismatch") {
@@ -79,7 +79,7 @@ func TestGenericConnector_StrictRequiresHTTPSEndpoints(t *testing.T) {
 	ts := fakeIdP(t, "")
 	// strict=true but a plain client so discovery dial to loopback succeeds and
 	// fails on the http endpoint check (not the dial).
-	c := NewGenericConnectorWithSlug("oidc-org-x", ts.URL, "client", "secret", "Acme", nil, nil, true)
+	c := NewGenericConnectorWithSlug("oidc-org-x", ts.URL, "client", "secret", "Acme", nil, nil, true, NoDiscoveryObserver)
 	if _, err := c.AuthorizeURL(context.Background(), "https://app/cb", "s", "v"); err == nil {
 		t.Fatalf("expected https-endpoint error in strict mode")
 	} else if !strings.Contains(err.Error(), "https") {
@@ -88,7 +88,7 @@ func TestGenericConnector_StrictRequiresHTTPSEndpoints(t *testing.T) {
 }
 
 func TestGenericConnector_BackCompatSlug(t *testing.T) {
-	c := NewGenericConnector("https://sso.example", "id", "secret", "", nil)
+	c := NewGenericConnector("https://sso.example", "id", "secret", "", nil, NoDiscoveryObserver)
 	if c.Name() != "sso" {
 		t.Errorf("back-compat slug=%q want sso", c.Name())
 	}

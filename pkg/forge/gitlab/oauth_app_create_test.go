@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/forge"
 )
 
 func TestCreateOAuthApp(t *testing.T) {
@@ -51,5 +51,27 @@ func TestCreateOAuthApp_Forbidden(t *testing.T) {
 	c := New(srv.Client(), srv.URL, "nonadmin")
 	if _, err := c.CreateOAuthApp(context.Background(), forge.OAuthAppSpec{Name: "x"}); !errors.Is(err, forge.ErrForbidden) {
 		t.Fatalf("expected ErrForbidden, got %v", err)
+	}
+}
+
+func TestDeleteOAuthApp(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Method != http.MethodDelete || r.URL.Path != "/api/v4/applications/238" || r.URL.RawQuery != "" {
+			t.Error("wrong application removal")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	c := New(srv.Client(), srv.URL, "fixture")
+	if c.DeleteOAuthApp(t.Context(), 0) == nil {
+		t.Fatal("accepted a missing id")
+	}
+	if err := c.DeleteOAuthApp(t.Context(), 238); err != nil {
+		t.Fatal("delete failed")
+	}
+	if calls != 1 {
+		t.Error("wrong number of requests")
 	}
 }

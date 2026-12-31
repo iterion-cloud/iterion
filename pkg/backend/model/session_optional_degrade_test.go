@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 )
 
 // sessionPickyBackend fails any task that carries a SessionID and

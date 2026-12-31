@@ -119,8 +119,33 @@ describe("Integrations tab — the enabled repo's label filter is read off its r
     renderTab();
 
     const row = await enabledRepoRow("org/api");
-    const summary = within(row).getByText(/starts only on issue labels:/);
-    expect(summary.textContent).toBe(" · starts only on issue labels: securite, bug");
+    const summary = within(row).getByText(/issue label filter:/);
+    expect(summary.textContent).toBe(" · issue label filter: securite, bug");
+  });
+
+  it("does not claim a restriction for a wildcard among other labels", async () => {
+    integrationsMock.mockResolvedValue([integration({ label_allowlist: ["bug", "\u0085* "] })]);
+    renderTab();
+    const row = await enabledRepoRow("org/api");
+    expect(row.textContent).not.toMatch(/issue label filter|starts only/);
+  });
+
+  it("keeps a byte order mark as part of the pattern, like the server", async () => {
+    integrationsMock.mockResolvedValue([integration({ label_allowlist: ["\uFEFF*"] })]);
+    renderTab();
+    const row = await enabledRepoRow("org/api");
+    expect(row.textContent).toContain("issue label filter:");
+  });
+
+  it("distinguishes comma labels and the independent GitHub opened trigger", async () => {
+    integrationsMock.mockResolvedValue([
+      integration({ label_allowlist: ["triage, bugs"], auto_implement_on_open: true }),
+    ]);
+    renderTab();
+    const row = await enabledRepoRow("org/api");
+    expect(row.textContent).toContain('issue label filter: "triage, bugs"');
+    expect(row.textContent).toContain("implementer can start on issue open without a matching label");
+    expect(row.textContent).not.toContain("starts only");
   });
 
   it("says nothing of a filter on a repo that narrows nothing", async () => {
@@ -129,7 +154,7 @@ describe("Integrations tab — the enabled repo's label filter is read off its r
     renderTab();
 
     const row = await enabledRepoRow("org/api");
-    expect(within(row).queryByText(/starts only on issue labels:/)).toBeNull();
+    expect(within(row).queryByText(/issue label filter:/)).toBeNull();
   });
 });
 
@@ -161,4 +186,17 @@ describe("Integrations tab → Enable panel: a refused label-filter save is show
       "Label filter on this repo: securite — Enable removes it.",
     );
   });
+});
+
+it("distinguishes the same bot installed on two repositories", async () => {
+  integrationsMock.mockResolvedValue([
+    integration({ id: "i1", repo_full_name: "org/api", bot_ids: ["review-pr"] }),
+    integration({ id: "i2", repo_full_name: "org/web", bot_ids: ["review-pr"] }),
+  ]);
+  renderTab();
+  const api = await screen.findByRole("link", { name: "Settings for org/api" });
+  const web = await screen.findByRole("link", { name: "Settings for org/web" });
+  expect(api.getAttribute("href")).not.toBe(web.getAttribute("href"));
+  expect(api.closest("li")?.textContent).toContain("review-pr");
+  expect(web.closest("li")?.textContent).toContain("review-pr");
 });

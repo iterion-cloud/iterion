@@ -180,10 +180,14 @@ func forgeProseHookPinGesture(src string) string {
 // forgeProseSyncFollowsTheGate reports whether the provisioner derives
 // `review_on_sync` from the gate pin — the fact behind merge-gate.md's
 // statement that the posture select moves per-push re-review, and not only the
-// commit status. Read from Provision's own body with its comments dropped, so
-// splitting the derivation over two statements still counts as deriving it.
+// commit status. Follow Provision's delegation to the shared implementation.
+// A mention in a comment or another function cannot establish that link.
 func forgeProseSyncFollowsTheGate(src string) bool {
-	body := forgeProseBlock(forgeProseStripComments(src), "func (o *Orchestrator) Provision(", "\nfunc ")
+	src = forgeProseStripComments(src)
+	body := forgeProseBlock(src, "func (o *Orchestrator) Provision(", "\nfunc ")
+	if strings.Contains(body, "return o.provision(") {
+		body = forgeProseBlock(src, "func (o *Orchestrator) provision(", "\nfunc ")
+	}
 	return strings.Contains(body, "reviewOnSync") && strings.Contains(body, "operatorGateDisabled(")
 }
 
@@ -204,8 +208,10 @@ func forgeProseEnableRefusal(src string) string {
 	return m[1]
 }
 
-// forgeProseOffersPosture returns the Enable panel's own condition for
-// offering the merge-gate posture, which forge-integrations.md paraphrases.
+// forgeProseOffersPosture returns the enable plan's own condition for
+// offering the merge-gate posture (useRepoEnablePlan, behind the per-repo
+// settings of the add-to-repo drawer and the connect wizard), which
+// forge-integrations.md paraphrases.
 func forgeProseOffersPosture(src string) string {
 	return strings.TrimSpace(forgeProseBlock(src, "const offersPosture", ";"))
 }
@@ -220,7 +226,7 @@ func forgeProseExcludesIntegratedRepo(offers string) bool {
 const (
 	forgeProseTeamPage         = "studio/src/views/teams/TeamPage.tsx"
 	forgeProseIntegrationsPage = "studio/src/views/integrations/IntegrationsPage.tsx"
-	forgeProseEnablePanel      = "studio/src/views/teams/tabs/integrations/EnableRepoPanel.tsx"
+	forgeProseEnablePanel      = "studio/src/views/addToRepo/useRepoEnablePlan.ts"
 	forgeProseOrchestrator     = "pkg/forge/orchestrator.go"
 	forgeProseProvisionRoutes  = "pkg/server/forge_provisioning_routes.go"
 )
@@ -638,6 +644,13 @@ func TestTheProseGuardFactReadersRefuseSourceThatLostTheFact(t *testing.T) {
 	}
 	if gesture := forgeProseHookPinGesture("func hookPinGesture(connectionID string) string {\n\treturn \"(Integrations → Projects → the row)\"\n}\n"); !strings.Contains(gesture, "Integrations → Projects →") {
 		t.Errorf("the pin gesture misread: %q", gesture)
+	}
+	const delegatedSync = "func (o *Orchestrator) provision() {\n\treviewOnSync := enabled && !operatorGateDisabled(settings)\n}\n"
+	if !forgeProseSyncFollowsTheGate("func (o *Orchestrator) Provision() { return o.provision() }\n" + delegatedSync) {
+		t.Error("missed the gate pin in the shared provisioner")
+	}
+	if forgeProseSyncFollowsTheGate("func (o *Orchestrator) Provision() {\n// return o.provision()\n}\n" + delegatedSync) {
+		t.Error("an unused implementation cannot establish the posture")
 	}
 	if forgeProseSyncFollowsTheGate("func (o *Orchestrator) Provision(ctx context.Context) error {\n\treviewOnSync := anyBotGatesMerges(desiredBots, frByBot)\n}\n") {
 		t.Error("the sync derivation was reported as following the gate pin on code that ignores it")

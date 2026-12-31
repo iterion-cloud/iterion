@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/netip"
-	"slices"
+	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/secure/hostfold"
+	"github.com/iterion-cloud/iterion/pkg/secure/hostfold"
 )
 
 // CredSlotStore is the optional capability behind a credential's HARD
@@ -31,7 +31,8 @@ import (
 //
 // The ledger never becomes a second truth, in either direction. A slot is
 // released by what already releases one today — the run going terminal,
-// parking, pausing, or re-stamping onto another credential — and a refusal
+// parking (once its redelivery transit is over: Run.InCapacityTransit),
+// pausing, or re-stamping onto another credential — and a refusal
 // re-reads the row's holders against the run documents before it is final
 // (CredSlotHolderStale): a holder whose run no longer spends the credential
 // is evicted and the admission retried once. And a run whose document
@@ -73,12 +74,30 @@ type CredSlotStore interface {
 	// within max: under a cap lowered below its holders, a holder's
 	// re-admission waits like a newcomer's until enough of the others stop
 	// spending.
-	// Every admission writes the holder's entry at a new instant
+	// Every fresh admission writes the holder's entry at a new instant
 	// (NextCredSlotInstant), returned as the admission's At: the entry's
 	// identity, so an eviction or a release judged against an earlier
-	// admission misses it.
+	// admission misses it. The entry also keeps that instant as its
+	// admitted_at, which no later write moves: the token a re-assertion
+	// names (ReassertCredSlot). An adopted entry carries none.
+	// WithKeyedLaunchSlots preserves an existing admission token for the
+	// same run and reports it as SharedToken. Only a post-write reservation
+	// moves At on a shared entry. The owner
+	// can still undo a failed birth until the borrower re-asserts after
+	// persistence. A lost place must be reserved again before publication.
 	// max <= 0 is a caller error: an uncapped key reserves nothing.
 	ReserveCredSlot(ctx context.Context, fingerprint, runID string, max int) (CredSlotAdmission, error)
+	// ReassertCredSlot proves that the entry the admission `token` wrote
+	// (its SharedToken or, for a new admission, At) still
+	// holds runID's place under fingerprint, and moves the entry's instant
+	// forward (NextCredSlotInstant) so an eviction judged before the call
+	// misses it: Held, with the entry's new instant At — the one a release
+	// names from then on. It never creates a row or an entry, never checks
+	// the cap, never touches admitted_at. No row, no entry of runID, or an
+	// entry another admission wrote (adopted, or re-admitted since) is not
+	// held: Held false, nothing written. An empty fingerprint or run id, or
+	// a zero token, is a caller error.
+	ReassertCredSlot(ctx context.Context, fingerprint, runID string, token time.Time) (CredSlotReassertion, error)
 	// ReleaseCredSlot gives back the slot runID holds under fingerprint by
 	// the admission at `at` (its CredSlotAdmission.At), if it still does:
 	// the undo of an admission whose launch or resume did not land. A run
@@ -95,10 +114,39 @@ type CredSlotStore interface {
 	SettleCredSlotAdmission(ctx context.Context, runID string, queuedAt time.Time) error
 }
 
+// CredSlotReassertion is what ReassertCredSlot found.
+type CredSlotReassertion struct {
+	Held bool
+	// At is the entry's new instant once Held; zero otherwise.
+	At time.Time
+}
+
+type keyedLaunchSlotsKey struct{}
+type keyedLaunchSlots struct {
+	runID     string
+	persisted bool
+}
+
+// WithKeyedLaunchSlots scopes shared admission to competing launches of one
+// submission. Resumes use a fresh admission even for the same run.
+func WithKeyedLaunchSlots(ctx context.Context, runID string, persisted bool) context.Context {
+	return context.WithValue(ctx, keyedLaunchSlotsKey{}, keyedLaunchSlots{runID, persisted})
+}
+
+// LaunchSlotSharing distinguishes a pre-write loan from a post-write
+// reservation. Only the latter advances the release fence on a shared entry.
+func LaunchSlotSharing(ctx context.Context, runID string) (share, persisted bool) {
+	mode, ok := ctx.Value(keyedLaunchSlotsKey{}).(keyedLaunchSlots)
+	return ok && mode.runID == runID, mode.persisted
+}
+
 // CredSlotAdmission is what ReserveCredSlot decided.
 type CredSlotAdmission struct {
 	Granted bool
 	Held    int
+	// SharedToken names an existing admission borrowed by a keyed launch.
+	// Before persistence the borrower must not release this entry.
+	SharedToken time.Time
 	// At is the instant of the run's entry once Granted — its identity for
 	// ReleaseCredSlot. Zero when refused.
 	At time.Time
@@ -106,8 +154,12 @@ type CredSlotAdmission struct {
 
 // NextCredSlotInstant is the instant an admission writes on a holder's
 // entry: now at the millisecond BSON keeps, strictly after prev — the
-// instant of the entry it replaces, zero for a new one — so no two
-// admissions of one holder share an identity. Shared by both twins.
+// entry's own instant when it moves in place, zero for a new one — so a
+// moved entry never takes back an instant of its own chain. Nothing keeps a
+// holder's new entry apart from a removed one: minted from any clock
+// reading in the removed entry's millisecond, or moved onto it later, it
+// carries that instant again, and a stale judgment or undo that names it
+// matches. Shared by both twins.
 func NextCredSlotInstant(prev, now time.Time) time.Time {
 	at := now.UTC().Truncate(time.Millisecond)
 	if !at.After(prev) {
@@ -120,6 +172,31 @@ func NextCredSlotInstant(prev, now time.Time) time.Time {
 // ledger, or nil otherwise. Callers MUST nil-check.
 func AsCredSlotStore(s RunStore) CredSlotStore { return capability[CredSlotStore](s) }
 
+// CredSlotHoldersReader tells whether a subject's ledger row names a holder.
+// The ledger keeps no cap — a row is its subject's holders — so this is the
+// one fact a reader outside an admission can learn of a subject: it has been
+// under a cap, and the ledger counts someone on it. The runner's pickup asks
+// it of a stamped subject a redelivered message holds no place for (ADR-167
+// T4b): that run resumes only through an admission that can reserve it.
+//
+// A capability of its own, like CredSlotStore: a decorator or a fake that
+// carries the ledger without the read is not broken by it.
+type CredSlotHoldersReader interface {
+	// HasCredSlotHolders reports whether fingerprint's row names at least
+	// one holder. A row that names nobody is no row: the filesystem ledger
+	// drops it, and the Mongo one keeps it — created empty before an
+	// admission decides, left empty once its holders leave. An empty
+	// fingerprint is a caller error.
+	HasCredSlotHolders(ctx context.Context, fingerprint string) (bool, error)
+}
+
+// AsCredSlotHoldersReader returns s as CredSlotHoldersReader when the
+// backend can answer the ledger's occupancy, or nil otherwise. Callers MUST
+// nil-check.
+func AsCredSlotHoldersReader(s RunStore) CredSlotHoldersReader {
+	return capability[CredSlotHoldersReader](s)
+}
+
 // CredSlotGrace is how long a holder whose run document does not exist keeps
 // its slot. A launch reserves BEFORE it persists the run (the document is
 // written once, in the status it will have), so a reconcile on another
@@ -129,19 +206,17 @@ func AsCredSlotStore(s RunStore) CredSlotStore { return capability[CredSlotStore
 const CredSlotGrace = 2 * time.Minute
 
 // SpendsCredential reports whether the run holds a slot of the credential
-// with this fingerprint, or of the capacity subject of that name, right
-// now: alive (RunStatus.HoldsCredentialSlot) and stamped with it — in
-// CredFingerprints or in CapacitySubjects. Model-idle (LLMIdleSince)
-// releases nothing — the ledger's rule above. The one predicate the
-// alive-run count, the ledger's reconcile and the filesystem twin read, so
-// none can answer differently from the others; the Mongo count's query
-// filter is its mirror, witnessed by the CredFingerprintMeter and
-// CapacitySubjectHolder conformance rows.
-func (r *Run) SpendsCredential(fingerprint string) bool {
-	if r == nil || fingerprint == "" || !r.Status.HoldsCredentialSlot() {
-		return false
-	}
-	return slices.Contains(r.CredFingerprints, fingerprint) || slices.Contains(r.CapacitySubjects, fingerprint)
+// with this fingerprint, or of the capacity subject of that name, at now: a
+// holder (HoldsCapacity — alive, or in its redelivery transit) stamped with
+// it (StampsCapacity — in CredFingerprints or in CapacitySubjects).
+// Model-idle (LLMIdleSince) releases nothing — the ledger's rule above. The
+// one predicate the alive-run count, the ledger's reconcile and the
+// filesystem twin read, so none can answer differently from the others; the
+// Mongo count's query filter is its mirror, witnessed by the
+// CredFingerprintMeter, CapacitySubjectHolder and CapacityTransitHolder
+// conformance rows.
+func (r *Run) SpendsCredential(fingerprint string, now time.Time) bool {
+	return r.HoldsCapacity(now) && r.StampsCapacity(fingerprint)
 }
 
 // gatewayCapacitySubjectPrefix opens every gateway capacity subject.
@@ -169,6 +244,23 @@ func GatewayCapacitySubject(host string) string {
 	return gatewayCapacitySubjectPrefix + h
 }
 
+// GatewayCapacitySubjectPrefix opens every gateway capacity subject
+// (GatewayCapacitySubject): the prefix a per-gateway reading of the ledger's
+// subjects selects on.
+const GatewayCapacitySubjectPrefix = gatewayCapacitySubjectPrefix
+
+// GatewayHostOfSubject is GatewayCapacitySubject's inverse: the host a
+// gateway subject names, and true, or "" and false for anything else — a
+// credential fingerprint, an `account:` identity, a value that merely
+// contains the prefix, or the bare prefix with no host.
+func GatewayHostOfSubject(subject string) (string, bool) {
+	host, ok := strings.CutPrefix(subject, gatewayCapacitySubjectPrefix)
+	if !ok || host == "" {
+		return "", false
+	}
+	return host, true
+}
+
 // AwaitsCredSlotAdmission reports whether the run is queued for a resume
 // whose credential-slot admission has not decided yet
 // (CredAdmissionPending). Its document spends what its stamp names, yet no
@@ -182,11 +274,13 @@ func (r *Run) AwaitsCredSlotAdmission() bool {
 
 // CredSlotAdoptable reports whether an admission on the credential with
 // this fingerprint adopts the run when the ledger's row does not name it:
-// the run spends the credential (SpendsCredential) and no admission of its
-// own is still to come (AwaitsCredSlotAdmission). Shared by both twins'
-// adoption; the Mongo query filter is its mirror.
-func (r *Run) CredSlotAdoptable(fingerprint string) bool {
-	return r.SpendsCredential(fingerprint) && !r.AwaitsCredSlotAdmission()
+// the run spends the credential at now (SpendsCredential — a run in transit
+// included) and no admission of its own is still to come
+// (AwaitsCredSlotAdmission). Shared by both twins' adoption; the Mongo query
+// filter is its mirror. An adopted entry carries no admission identity, so
+// the adopted run's own re-assertion does not hold it (ReassertCredSlot).
+func (r *Run) CredSlotAdoptable(fingerprint string, now time.Time) bool {
+	return r.SpendsCredential(fingerprint, now) && !r.AwaitsCredSlotAdmission()
 }
 
 // CredSlotHolderStale decides whether a ledger holder may be evicted, from
@@ -198,7 +292,7 @@ func (r *Run) CredSlotAdoptable(fingerprint string) bool {
 func CredSlotHolderStale(run *Run, loadErr error, reservedAt, now time.Time, fingerprint string) bool {
 	switch {
 	case loadErr == nil:
-		return !run.SpendsCredential(fingerprint)
+		return !run.SpendsCredential(fingerprint, now)
 	case errors.Is(loadErr, ErrRunNotFound), errors.Is(loadErr, ErrRunDeleted):
 		return now.Sub(reservedAt) > CredSlotGrace
 	default:

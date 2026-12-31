@@ -4,7 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/internal/clitest"
+	"github.com/iterion-cloud/iterion/pkg/cli"
 )
 
 // A finding with no position is usually the CONSEQUENCE of a positioned one:
@@ -15,7 +16,7 @@ func TestValidate_GlobalFindingsSortAfterPositionedOnes(t *testing.T) {
 	dir := t.TempDir()
 	src := "schema out:\n  ok: bool\n\nagent a:\n\tmodel: \"m\"\n  output: out\n\nworkflow w:\n  entry: a\n  a -> done\n"
 	path := writeFixture(t, dir, "tab.bot", src)
-	p, buf := newTestPrinter(cli.OutputJSON)
+	p, buf := clitest.NewTestPrinter(cli.OutputJSON)
 	_ = cli.RunValidate(path, p)
 	var result cli.ValidateResult
 	if err := json.Unmarshal(buf.Bytes(), &result); err != nil {

@@ -32,7 +32,9 @@ inventory (default `inventory.json`, or the config's `inventory_path`).
 ```
 
 - `github_orgs` — org logins whose **Dependabot alerts** are polled
-  (lane A). Each needs a token in the `dependabot_tokens` secret.
+  (lane A), through the iterion server: each org needs a GitHub App
+  connection of the team installed on it with security read enabled
+  (see "The secret and the grant").
 - `advisory_feeds` — RSS/Atom advisory feeds (lane B). `kind: "alert"`
   marks a feed whose publications are BY THEMSELVES an exploitation
   signal (CERT-FR *alerte*); `kind: "advisory"` (or a bare URL string)
@@ -103,26 +105,26 @@ that drops the third alert of a burst makes the whole tick replay
 (at-least-once: a delivered alert may repeat once, which is strictly
 better than losing the others).
 
-## The two secrets
+## The secret and the grant
 
 - `webhooks` — JSON map name → incoming-webhook URL, identical to
   feed-watch's. Read only by the deterministic notify step.
-- `dependabot_tokens` — JSON map `{org_login: token}` (lowercase org
-  logins; `"*"` = fallback token for every org). Two ways to fill it:
-  - **iterion cloud + GitHub App**: enable security-read on the
-    connection (`PATCH /api/teams/{id}/forge/connections/{conn_id}`
-    with `{"security_read_enabled": true}`) — the forge refresh worker
-    then maintains this secret automatically from short-lived
-    installation tokens. See docs/forge-security-read.md.
-  - **anywhere else**: fine-grained PATs with "Dependabot alerts:
-    read-only" (one per org), set by hand. Mind the store — a cloud run
-    resolves a TEAM secret, `iterion secret set` writes the local one:
-    - cloud: `iterion remote api POST /api/teams/<id>/secrets` with
-      `{"name":"dependabot_tokens","value":"{\"my-org\":\"github_pat_…\"}"}`
-    - local/desktop: `iterion secret set dependabot_tokens '{"my-org": "github_pat_…"}'`
-
-  A configured org with no usable token FAILS the run explicitly —
-  never a silent zero-alert.
+- **The org alerts carry no token in the run.** The manifest declares
+  `security_alerts_org: read`, so a **repo-bound schedule** of the bot is
+  minted a grant whose bearer (`forge_publish_token`) and endpoint
+  (`forge_security_alerts_url`) reach the run as server-minted vars. The
+  poll and the version confirmation ask the server for each org's
+  Dependabot alerts (kind `org_alerts`); the server reads them through the
+  team's GitHub App connection installed on that org with security read
+  enabled (`PATCH /api/teams/{id}/forge/connections/{conn_id}` with
+  `{"security_read_enabled": true}`), with a token it mints for the call
+  and keeps. See docs/forge-security-alerts.md and
+  docs/forge-security-read.md. A run without the grant (a local run, a
+  launch not bound to a repository) cannot read lane A: a configured org
+  then FAILS the run explicitly — never a silent zero-alert. Leave
+  `github_orgs` empty for a feed/KEV-only deployment.
+- The public advisory database (`/advisories`, version confirmation) is
+  read anonymously: no credential is sent to it.
 
 ## Inventory format (`inventory.json`)
 
@@ -175,16 +177,20 @@ workflow has no LLM node — that is a tested invariant).
 
 Same two options as feed-watch, pick ONE: gitignore the state dir, or
 `--var state_commit=true` (required on ephemeral cloud runners — git
-is the state store; the workspace then needs push credentials, e.g.
-the `forge_token` binding).
+is the state store).
 
-**`state_commit=true` expects a DEDICATED workspace clone.** The bot
-declares `worktree: none` (its state IS the product and must survive
-the run), so it commits on whatever branch the workspace has checked
-out. It only ever stages the state dir — a staged path outside it
-hard-fails the push — and on a failed rebase it drops only its OWN
-commit (`reset --soft`), never the operator's work. Still: point it at
-a veille clone, not at a checkout someone develops in.
+**With `state_commit=true` the state lives on the branch
+`iterion/state/vuln-watch`**, never on the branch the workspace has
+checked out: `plan` copies the branch's files into the state dir, and
+`commit_state` commits the state dir on top of what was loaded, in a
+private repository under the temp dir, and pushes that one ref (on a
+cloud run through the run's git gateway, which allows exactly
+`refs/heads/iterion/state/vuln-watch` — manifest `forge.push:
+state_ref`). The workspace's index, HEAD and branches are never touched,
+so the operator's own checkout is safe. `.state-base` (beside `.lock`)
+records the branch commit the state dir holds; neither is ever pushed.
+A state committed on the run branch by an earlier version is in the
+checkout and seeds the branch on the first run.
 
 Delivery-before-persist: the state only advances after the webhooks
 accepted the messages (or nothing needed posting). A failed delivery
@@ -221,8 +227,9 @@ iterion remote schedules create --data '{"bot_id":"vuln-watch",
 
 **A scheduled launch resolves NO connection for its `repo_url`** —
 unlike a studio/API launch (which pins a `connection_id` and mints a
-fresh managed token), the tick's clone token comes from the bot's
-`forge_token` secret resolution: per-bot binding first, else any team
+fresh managed token), the tick's clone credential comes from the bot's
+`forge_token` secret resolution (the runner clones with it; nothing in
+the bot reads it): per-bot binding first, else any team
 secret *named* `forge_token`. Bind the bot to the forge connection's
 MANAGED secret (auto-refreshed hourly; a hand-set `forge_token` team
 secret rots and every tick then dies on the clone):
@@ -245,13 +252,17 @@ iterion remote bindings vuln-watch create \
   mint through their pinned connection, which masks the gap). Create
   the binding to the connection's managed secret (see the cloud
   scheduling recipe above), then resume one parked run to prove it.
-- **Run failed: "no Dependabot token for configured org(s)"** — the
-  `dependabot_tokens` secret is missing/incomplete. App path: check the
-  connection's health (`missing_security_permissions`) and its
-  `security_read_enabled` flag. PAT path: re-set the secret.
-- **Run failed: "GitHub rejected the Dependabot token"** — expired or
-  under-scoped token; the App refresh worker logs a warn per cycle when
-  its mint fails (grant revoked?).
+- **Run failed: "no security-alerts endpoint was bound to this run"** —
+  `github_orgs` is set and the run holds no grant: launch it from a
+  repo-bound schedule (the grant is minted only there), or empty
+  `github_orgs`.
+- **Run failed: "the server refused to read org X's Dependabot alerts"**
+  — the code says why: `security_alerts_org_not_enabled` (no App
+  connection of the team installed on that org with security read
+  enabled), `security_alerts_org_ambiguous` (two of them),
+  `security_alerts_permission_missing` (the installation lacks
+  Dependabot alerts read; check the connection's health,
+  `missing_security_permissions`).
 - **`:warning: source silent` message** — a source has had no
   successful poll for `source_stale_hours` (default 24h). The run log
   (`match_policy` summary) carries the per-source errors.
@@ -279,5 +290,9 @@ iterion remote bindings vuln-watch create \
 - **State pushes conflict forever** — the state dir ships a
   `.gitattributes` marking `alertlog.jsonl` as `merge=union` (two
   runners appending to one branch always conflict otherwise). If a
-  rebase still fails, the run resets to origin rather than stacking a
-  commit that would replay the same conflict every hour.
+  rebase still fails, the run fails and its private repository is
+  discarded: nothing is stacked, and the next tick reloads the branch.
+- **Run failed: "the push of the state to refs/heads/iterion/state/vuln-watch
+  was refused"** — git's words follow: on a cloud run the gateway names
+  its reason (an untrusted run pushes nothing; the bot's allowance is its
+  own state ref only).

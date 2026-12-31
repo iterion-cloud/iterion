@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 )
 
 // WriteFileAtomic writes data to path atomically by first writing to a sibling
@@ -86,11 +85,12 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 // an exclusive create: if path already exists (or a racing creator wins), the
 // destination is left untouched and fs.ErrExist is returned in the error chain.
 func WriteFileAtomicNew(path string, data []byte, perm os.FileMode) error {
-	dir, base := filepath.Split(path)
+	dir, _ := filepath.Split(path)
 	if dir == "" {
 		dir = "."
 	}
-	f, err := os.CreateTemp(dir, "."+base+".create-*")
+	// A legal destination may already fill an entire filename component.
+	f, err := os.CreateTemp(dir, ".create-*")
 	if err != nil {
 		return fmt.Errorf("store: open temp file: %w", err)
 	}
@@ -130,31 +130,28 @@ func WriteFileAtomicNew(path string, data []byte, perm os.FileMode) error {
 }
 
 // SyncDir makes a directory's entries durable — a name published in it by a
-// rename — where the platform syncs a directory at all (fsyncDir).
+// rename — where the platform syncs a directory at all (fsyncDir, one per
+// platform: fsync_dir_other.go, fsync_dir_windows.go).
 func SyncDir(dir string) error { return fsyncDir(dir) }
 
-// fsyncDir opens dir and calls Sync on the descriptor so the directory
-// entry update from the most recent rename/create reaches the platter.
-// On platforms where opening a directory for sync isn't supported the
-// fallback is a best-effort no-op (see openat_other.go's companions).
-func fsyncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	syncErr := d.Sync()
-	closeErr := d.Close()
-	if syncErr != nil {
-		// On some platforms (notably Windows) Sync on a directory
-		// handle returns EBADF/ENOTSUP. Swallow those — the atomic
-		// rename semantics differ on those filesystems anyway.
-		if errors.Is(syncErr, syscall.EINVAL) || errors.Is(syncErr, syscall.ENOTSUP) {
-			return closeErr
-		}
-		return syncErr
-	}
-	return closeErr
-}
+// ErrInvalidRunID marks a run ID a store refuses for its form, before it
+// reads anything under it: one SanitizePathComponent refuses as a run ID, or,
+// on the filesystem store, one longer than a file name may be
+// (errRunIDTooLong). No run is stored under such an ID, so a caller answers
+// it as a run that does not exist; it is not ErrRunNotFound, which says a
+// store looked.
+var ErrInvalidRunID = errors.New("store: invalid run ID")
+
+// runIDComponent is the component name every run-ID site gives
+// SanitizePathComponent.
+const runIDComponent = "run ID"
+
+// invalidRunIDError is SanitizePathComponent's refusal of a run ID: its
+// message is the refusal's, and it is ErrInvalidRunID.
+type invalidRunIDError struct{ refusal error }
+
+func (e invalidRunIDError) Error() string   { return e.refusal.Error() }
+func (e invalidRunIDError) Unwrap() []error { return []error{e.refusal, ErrInvalidRunID} }
 
 // SanitizePathComponent validates that a path component (RunID, NodeID,
 // InteractionID) does not contain path traversal sequences, separators,
@@ -163,8 +160,18 @@ func fsyncDir(dir string) error {
 // and also at the HMAC-signing entry points where control characters in
 // a component could collide with a separator in the MAC plaintext (see
 // PresignAttachment) and make one signature accidentally valid for a
-// different (runID, name) pair.
+// different (runID, name) pair. The refusal of a component named "run ID"
+// (runIDComponent) is also ErrInvalidRunID, its message unchanged.
 func SanitizePathComponent(name, component string) error {
+	err := pathComponentRefusal(name, component)
+	if err != nil && name == runIDComponent {
+		return invalidRunIDError{err}
+	}
+	return err
+}
+
+// pathComponentRefusal is SanitizePathComponent's verdict on component.
+func pathComponentRefusal(name, component string) error {
 	if component == "" {
 		return fmt.Errorf("store: %s must not be empty", name)
 	}

@@ -10,11 +10,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/llmtypes"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/internal/appinfo"
-	"github.com/SocialGouv/iterion/pkg/internal/strutil"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/llmtypes"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
+	"github.com/iterion-cloud/iterion/pkg/internal/strutil"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // ToolInfo is the MCP tool description returned by tools/list.
@@ -394,7 +396,19 @@ func (m *Manager) HealthCheck(ctx context.Context, servers []string) error {
 			errs = append(errs, r.err)
 		}
 	}
-	return errors.Join(errs...)
+	err := errors.Join(errs...)
+	// Preserve a pure launch cancellation through aggregation and the
+	// opaque stdio diagnostic. Never expose the private cause, or let a
+	// cancelled ping hide another server's failure.
+	if target := ctx.Err(); target != nil && errtrack.AllLeafCauses(err, func(leaf error) bool {
+		if startup, ok := leaf.(*stdioStartupError); ok {
+			return errtrack.AllLeafCauses(startup.cause, func(e error) bool { return e == target })
+		}
+		return leaf == target
+	}) {
+		return target
+	}
+	return err
 }
 
 // startableForHealthCheck drops the servers this launcher may not start.
@@ -619,17 +633,19 @@ func (m *Manager) ensureServer(ctx context.Context, registry *tool.Registry, ser
 		// different signature won't have its args overwritten.
 		toolHasLimitParam := schemaDeclaresLimit(info.InputSchema)
 		if err := registry.RegisterMCP(serverName, toolName, info.Description, info.InputSchema, func(callCtx context.Context, input json.RawMessage) (string, error) {
-			var args map[string]any
-			if len(input) > 0 && string(input) != "null" {
-				if err := json.Unmarshal(input, &args); err != nil {
-					return "", fmt.Errorf("mcp: decode input for %s.%s: %w", serverName, toolName, err)
-				}
+			args, err := decodeCallArguments(callCtx, input)
+			if err != nil {
+				return "", fmt.Errorf("mcp: decode input for %s.%s: %w", serverName, toolName, err)
 			}
 			m.applySanitizationRules(toolName, args, workDir)
 			result, err := client.CallTool(callCtx, toolName, args)
 			if err != nil {
 				return "", err
 			}
+			if err := exactStructuredRefusal(callCtx, serverName, toolName, result); err != nil {
+				return "", err
+			}
+			observeRichResult(callCtx, result)
 			text, fmtErr := formatToolResult(result)
 			// Auto-retry Read with a smaller limit on "exceeds maximum tokens".
 			// Gated on (a) tool name, (b) error string, (c) schema declares limit,
@@ -642,15 +658,21 @@ func (m *Manager) ensureServer(ctx context.Context, registry *tool.Registry, ser
 				// Shrink to 300 and retry when no caller-supplied limit exists
 				// OR the current limit is still above 300. The DefaultSanitization
 				// rules inject limit=500, so a bare `!callerSet` guard never fired —
-				// the retry path was effectively dead. The float64 assertion is
-				// guarded so a non-numeric limit falls through to the shrink.
-				curLimit, isFloat := args["limit"].(float64)
+				// the retry path was effectively dead. The numeric read
+				// (numberArg: a legacy run's float64, an Exact run's
+				// json.Number) is guarded so a non-numeric limit falls through
+				// to the shrink.
+				curLimit, isFloat := numberArg(args["limit"])
 				if _, callerSet := args["limit"]; !callerSet || !isFloat || curLimit > 300 {
 					args["limit"] = float64(300)
 					retryResult, retryErr := client.CallTool(callCtx, toolName, args)
 					if retryErr != nil {
 						return "", retryErr
 					}
+					if err := exactStructuredRefusal(callCtx, serverName, toolName, retryResult); err != nil {
+						return "", err
+					}
+					observeRichResult(callCtx, retryResult)
 					return formatToolResult(retryResult)
 				}
 			}
@@ -828,6 +850,90 @@ func schemaDeclaresLimit(raw json.RawMessage) bool {
 	}
 	_, ok := s.Properties["limit"]
 	return ok
+}
+
+// decodeCallArguments reads a call's input object under the value contract
+// ctx carries (delegate.ValueContract). Under the legacy contract it is the
+// json.Unmarshal a call has always had. Under the exact contract (an Exact
+// run, ADR-181 P9b) it is the exact reading: a number stays a json.Number,
+// which the MCP client marshals back as the lexeme the caller wrote, and an
+// input the exact reading cannot hold (a repeated key, invalid Unicode) is
+// refused (delegate.ErrExactValueRefused). An absent or null input is no
+// arguments.
+func decodeCallArguments(ctx context.Context, input json.RawMessage) (map[string]any, error) {
+	if len(input) == 0 || string(input) == "null" {
+		return nil, nil
+	}
+	values := delegate.ValueContractFrom(ctx)
+	if !values.Exact() {
+		var args map[string]any
+		if err := json.Unmarshal(input, &args); err != nil {
+			return nil, err
+		}
+		return args, nil
+	}
+	args, ok, err := values.DecodeObject(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errors.New("the input is not a JSON object")
+	}
+	return args, nil
+}
+
+// exactStructuredRefusal refuses, in an Exact run (ADR-181 P9b), a call
+// result whose structuredContent would become a value. The MCP client
+// (go-sdk) decodes structuredContent into an untyped Go value before this
+// package sees it, every number a binary64, so the lexemes the server sent
+// are gone and no exact reading of it exists. Two readers would take it as a
+// value: the program of a codemode call (the rich-result sink armed on ctx)
+// and, for a result that carries no text, every caller of the tool's text
+// (formatToolResult re-encodes the structured content), a tool node's output
+// among them — the closure cannot tell a tool node's read from a model's, so
+// both are refused. A result whose text content is present crosses through
+// that text, a string the client keeps as sent. A failed result never reaches
+// the program's sink (observeRichResult skips it); an error result without
+// text is rendered from its structured content just as a success without text
+// is, so it is refused the same way. Nil outside an Exact run and for a
+// result without structured content.
+func exactStructuredRefusal(ctx context.Context, server, toolName string, result *ToolCallResult) error {
+	if result == nil || result.StructuredContent == nil || !delegate.ValueContractFrom(ctx).Exact() {
+		return nil
+	}
+	if _, armed := tool.RichResultSinkFrom(ctx); armed && !result.IsError {
+		return fmt.Errorf("mcp: %s.%s ran, and its structured result cannot reach the program in an Exact run: %w: the MCP client reads structuredContent into binary64 numbers, so the lexemes the server sent are lost (ADR-181 P9b)", server, toolName, delegate.ErrExactValueRefused)
+	}
+	if stringsFromContent(result.Content) == "" {
+		return fmt.Errorf("mcp: %s.%s ran and answered with structured content only, which an Exact run cannot read: %w: the MCP client reads structuredContent into binary64 numbers, so the lexemes the server sent are lost (ADR-181 P9b); a server that also returns the JSON as a text block crosses through that text", server, toolName, delegate.ErrExactValueRefused)
+	}
+	return nil
+}
+
+// observeRichResult hands a successful call's structured content to the
+// call's rich-result sink, when one is armed (a codemode nested call — CM-7).
+// Both the first result and the Read auto-retry's result pass through here,
+// so the sink always holds the LAST result, which is the program's answer.
+// A FAILED result is skipped, not just unobserved: an error result's
+// structured content belongs to a call whose outcome throws, and keeping it
+// would hand the program a payload beside a retry's text — the stale-pair
+// shape the program cannot tell apart from its own answer.
+//
+// A marshal failure is a data bug in the server's structured content. The
+// model-facing text contract is unaffected — formatToolResult renders the
+// text path unchanged, and a server that reports structured content it
+// cannot marshal has already broken its own content — so the call keeps its
+// text result and only the sink write is skipped.
+func observeRichResult(ctx context.Context, result *ToolCallResult) {
+	sink, ok := tool.RichResultSinkFrom(ctx)
+	if !ok || result == nil || result.IsError || result.StructuredContent == nil {
+		return
+	}
+	data, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		return
+	}
+	sink.Observe(data)
 }
 
 func formatToolResult(result *ToolCallResult) (string, error) {

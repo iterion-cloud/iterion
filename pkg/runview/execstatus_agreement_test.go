@@ -3,7 +3,7 @@ package runview
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // TestExecStatusTerminalAgreement documents the node-row ExecStatus

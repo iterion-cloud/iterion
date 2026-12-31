@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/store/storetest"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 // copyOnlySandbox is a copy-based parent sandbox that executes nothing.
@@ -82,7 +82,7 @@ func TestSubbotRunner_aGateThatCanAskKeepsTheChildOutOfACopyBasedParent(t *testi
 			defer cancel()
 			storetest.SeedParentRun(t, r.cfg.Store, msg.RunID)
 			run := r.subbotRunnerFor(msg, parentDir, dir, iterlog.Nop())
-			_, _ = run(ctx, runtime.SubbotRequest{
+			_, _ = run(boundLegacySubbotFixture(t, ctx, msg.RunID), runtime.SubbotRequest{
 				Source: "child.bot", ParentRunID: msg.RunID, NodeID: "run_ticket", ReattachKey: "run_ticket",
 				ParentSandbox: &runtime.SharedSandbox{Run: &copyOnlySandbox{}, WorkspaceFolder: dir},
 			})

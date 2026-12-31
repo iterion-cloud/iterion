@@ -86,8 +86,10 @@ not per-user): `alert.OpsDispatcher` (queue group `operator-alerts`) turns
 run.failed outcomes into parked/failed alerts on the deployment webhook
 (`ITERION_ALERTS_WEBHOOK_URL`), with the same episode-claim dedup (shared
 `sent_notifications` collection, `ops|`-prefixed keys) and its own 2-minute
-sweep. See the operator-webhook note in
-[docs/usage-caps.md](usage-caps.md).
+sweep. The schedule-outcome watch sends `schedule_stalled` alerts through
+the same dispatcher and claim when a cloud schedule stops producing
+successful runs ([docs/scheduling.md](scheduling.md#seeing-cloud-schedule-failures)).
+See the operator-webhook note in [docs/usage-caps.md](usage-caps.md).
 
 **Reliability.** The bus is deliberately lossy (at-most-once): if no
 server replica is subscribed at publish time, the event is gone. The
@@ -135,7 +137,28 @@ user × browser), `notification_prefs` (per tenant × user scope),
    **Account → Notifications** panel. Runner pods need no webpush env —
    they only publish outcome events onto NATS.
 
-3. Every replica must share the **same** keypair. Rotation invalidates
+3. A subscription is a URL the server POSTs to, so the server guards it
+   (#3750):
+   - the endpoint must be an `https` URL of at most 4096 bytes, without
+     credentials, to a plain ASCII host the SSRF guard accepts: on a cloud
+     server, a literal loopback, private, link-local or metadata address is
+     refused at registration (400), and a name that resolves to one is
+     refused when a push is sent (the sink dials through
+     `pkg/secure/httpdial`; without a client it refuses to send);
+   - one account registers up to `ITERION_WEBPUSH_MAX_SUBSCRIPTIONS`
+     endpoints (default 20; `0` removes the bound, a negative value is
+     refused at start): a new one past it answers 409, a known one
+     refreshes, and every write that did not refresh the account's own row
+     — a new endpoint, one taken over from another account, or a refresh
+     whose endpoint was unsubscribed or pruned meanwhile — is counted again
+     after it and taken back when the account is over the bound
+     (registrations racing for the last places may all be refused). The
+     count reads the primary. In the chart, set it through
+     `config.extraEnv`;
+   - registering and the test push are rate-limited per client address
+     and per account (10/min and 2/min sustained), answering 429.
+
+4. Every replica must share the **same** keypair. Rotation invalidates
    every stored browser subscription: pushes to old subscriptions get
    404/410 and are pruned; users just re-enable notifications in their
    settings (the toggle detects the key mismatch and re-subscribes).

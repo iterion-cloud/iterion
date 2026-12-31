@@ -8,14 +8,14 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/botregistry"
-	"github.com/SocialGouv/iterion/pkg/botsource"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	"github.com/iterion-cloud/iterion/pkg/botsource"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // legacyRunWorkflowSource resolves exactly the tier recorded by the run.
@@ -216,11 +216,62 @@ func (lb *launchBot) Cleanup() {
 // materialize is an explicit error, never a silent fall-through to the baked
 // tier (that would pair this launch with resources the operator replaced).
 func (s *Server) resolveBotTiered(ctx context.Context, teamID, botID, filePath string) (*launchBot, error) {
-	lb, err := s.resolveBotTieredRaw(ctx, teamID, botID, filePath)
-	if err != nil || lb == nil || s.cfg.Mode != "cloud" {
+	hit, found, err := s.resolveBotTier(ctx, teamID, botID, filePath)
+	if err != nil || !found {
+		return nil, err
+	}
+	return s.launchBotOfTier(ctx, teamID, hit)
+}
+
+// launchBotOfTier is the launch-ready bot of a tier decision: the tier's
+// bundle materialized, and in cloud frozen with its collection. A launch
+// (resolveBotTiered) and the read of a bot's launch program
+// (handleBotLaunchSource) both come through here, so the program one reads is
+// the program the other runs.
+func (s *Server) launchBotOfTier(ctx context.Context, teamID string, hit botTierHit) (*launchBot, error) {
+	lb, err := s.rawLaunchBotOfTier(ctx, hit)
+	if err != nil || s.cfg.Mode != "cloud" {
 		return lb, err
 	}
 	return s.snapshotLaunchBot(ctx, teamID, lb)
+}
+
+// launchProgramOf is what a launch of lb hands the compile as its entry: the
+// label and the inline source, or — a local catalog bot, onDisk — the real
+// file alone, so its bundle-relative skills and prompts remain adjacent. The
+// ONE rule the launch (handleLaunchRun) and the read of a bot's program
+// (handleBotLaunchSource) both apply, so the identity one issues is the
+// identity the other compiles.
+func (s *Server) launchProgramOf(lb *launchBot) (path, source string, onDisk bool) {
+	if s.cfg.Mode == "cloud" || lb.Origin != "catalog" {
+		return lb.Path, lb.Source, false
+	}
+	return lb.Path, "", true
+}
+
+// tierReadGuard is asked about every tier whose bundle a resolution is about
+// to materialize — the bot itself and, in a freeze, each bundle it builds on
+// (a fragment's or a skill's producer, a child bundle) — BEFORE anything of
+// it is read. It rides the context of a resolution made to SHOW a program, or
+// to hold a launch to a pin only a reader can have been issued
+// (withTierReadGuard); a resolution that carries none reads every tier, as a
+// launch always has.
+type tierReadGuard func(hit botTierHit) error
+
+// tierUnavailableError is a stored tier that did not answer the tier
+// decision — its store failed on anything but an absence. The name may or may
+// not resolve there: transient, where an absence or a refusal is the bot as
+// stored. The message is the wrapped error's.
+type tierUnavailableError struct{ err error }
+
+func (e *tierUnavailableError) Error() string { return e.err.Error() }
+func (e *tierUnavailableError) Unwrap() error { return e.err }
+
+type tierReadGuardKey struct{}
+
+func tierReadGuardOf(ctx context.Context) tierReadGuard {
+	guard, _ := ctx.Value(tierReadGuardKey{}).(tierReadGuard)
+	return guard
 }
 
 // Raw resolution is also used while collecting a snapshot's child bundles;
@@ -229,6 +280,18 @@ func (s *Server) resolveBotTieredRaw(ctx context.Context, teamID, botID, filePat
 	hit, found, err := s.resolveBotTier(ctx, teamID, botID, filePath)
 	if err != nil || !found {
 		return nil, err
+	}
+	return s.rawLaunchBotOfTier(ctx, hit)
+}
+
+// rawLaunchBotOfTier materializes the tier a resolution chose, unfrozen. It
+// is the one door every bundle of a resolution comes through, which is where
+// the context's read guard, when there is one, refuses a tier.
+func (s *Server) rawLaunchBotOfTier(ctx context.Context, hit botTierHit) (*launchBot, error) {
+	if guard := tierReadGuardOf(ctx); guard != nil {
+		if err := guard(hit); err != nil {
+			return nil, err
+		}
 	}
 	if hit.origin != "catalog" {
 		return s.storedLaunchBot(hit.row, hit.origin)
@@ -288,17 +351,7 @@ func (s *Server) resolveBotTier(ctx context.Context, teamID, botID, filePath str
 	// `slug`: rewriting it let a platform entry's canonical name miss the
 	// team row and hijack the team tier — team > platform must hold even
 	// across spellings.
-	platformSlug := slug
-	if s.botSources != nil {
-		if norm := botregistry.NormalizeName(slug); norm != slug {
-			for _, e := range s.platformBotEntries() {
-				if botregistry.NormalizeName(e.Name) == norm {
-					platformSlug = e.Name
-					break
-				}
-			}
-		}
-	}
+	platformSlug := s.platformLookupSlug(slug)
 	if s.botSources != nil {
 		// Only ErrNotFound falls through to the next tier: any other store
 		// error must surface, or a Mongo blip would silently launch the
@@ -308,7 +361,7 @@ func (s *Server) resolveBotTier(ctx context.Context, teamID, botID, filePath str
 			bs, found, err := s.teamBotRow(ctx, teamID, slug)
 			switch {
 			case err != nil:
-				return botTierHit{}, false, fmt.Errorf("resolve bot %q (team tier): %w", slug, err)
+				return botTierHit{}, false, &tierUnavailableError{fmt.Errorf("resolve bot %q (team tier): %w", slug, err)}
 			case found:
 				return botTierHit{origin: "team", slug: slug, row: bs}, true, nil
 			}
@@ -319,7 +372,7 @@ func (s *Server) resolveBotTier(ctx context.Context, teamID, botID, filePath str
 		case err == nil:
 			return botTierHit{origin: "platform", slug: slug, row: bs}, true, nil
 		case !errors.Is(err, botsource.ErrNotFound):
-			return botTierHit{}, false, fmt.Errorf("resolve bot %q (platform tier): %w", platformSlug, err)
+			return botTierHit{}, false, &tierUnavailableError{fmt.Errorf("resolve bot %q (platform tier): %w", platformSlug, err)}
 		}
 	}
 	paths, captured := ctx.Value(assistantWatchBotPathsKey{}).([]string)
@@ -336,6 +389,20 @@ func (s *Server) resolveBotTier(ctx context.Context, teamID, botID, filePath str
 		return botTierHit{}, false, err
 	}
 	return botTierHit{origin: "catalog", slug: slug, entry: entry}, true, nil
+}
+
+// platformLookupSlug is the spelling queried in the platform store.
+// A canonical id gets an exact lookup. Other spellings may resolve to a
+// platform override before the catalog can serve its own exact entry.
+func (s *Server) platformLookupSlug(slug string) string {
+	if norm := botregistry.NormalizeName(slug); norm != slug {
+		for _, e := range s.platformBotEntries() {
+			if botregistry.NormalizeName(e.Name) == norm {
+				return e.Name
+			}
+		}
+	}
+	return slug
 }
 
 // loadCatalogManifest reads the manifest beside a catalogue bot's main file,
@@ -412,7 +479,7 @@ func (s *Server) storedLaunchBot(bs botsource.BotSource, origin string) (*launch
 	if err != nil {
 		return nil, fmt.Errorf("bot source %s: %w", bs.Slug, err)
 	}
-	if err := botsource.Materialize(dir, bs.Files); err != nil {
+	if err := botsource.MaterializeStored(dir, bs.Files); err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
@@ -606,6 +673,65 @@ func overlayEntriesByName(base, overrides []botregistry.EntryWithSchema) []botre
 		out = append(out, e)
 	}
 	return out
+}
+
+// routingBotIdentities lists the spellings a routing policy can reach.
+// List each team's rows once, without materializing a bundle for every
+// selector. A team slug shadows the lower tiers across
+// spelling variants (teamBotRow). An org can still reach a lower tier if
+// even one of its teams leaves that name unshadowed.
+func (s *Server) routingBotIdentities(ctx context.Context, teamIDs []string) []llmroute.BotIdentity {
+	var bots []llmroute.BotIdentity
+	shadowed := make(map[string]int)
+	if s.botSources != nil {
+		for _, teamID := range teamIDs {
+			rows, err := s.botSources.ListByTenant(store.WithTenant(ctx, teamID), teamID)
+			if err != nil {
+				return nil // an incomplete inventory could miss an exact match
+			}
+			seen := make(map[string]bool)
+			for _, row := range rows {
+				key := botregistry.NormalizeName(row.Slug)
+				if !seen[key] {
+					shadowed[key]++
+					seen[key] = true
+				}
+				bot := launchBot{BotID: row.Slug, Manifest: row.Manifest()}
+				bots = append(bots, bot.botIdentity())
+			}
+		}
+	}
+	entries, err := s.effectiveEntries()
+	if err != nil {
+		return nil
+	}
+	for _, entry := range entries {
+		key := botregistry.NormalizeName(entry.Name)
+		if len(teamIDs) > 0 && shadowed[key] == len(teamIDs) {
+			continue
+		}
+		if platform := s.platformLookupSlug(entry.Name); platform != entry.Name {
+			// The platform serves this spelling. If neither spelling is
+			// canonical, asking for the canonical id may still launch
+			// this catalog bot. Resolve that collision on the same tiers
+			// left after accounting for the teams above.
+			if platform != key {
+				hit, found, err := s.resolveBotTier(ctx, "", key, "")
+				if err != nil {
+					return nil
+				}
+				if found && hit.origin == "catalog" && hit.entry.Name == entry.Name {
+					bots = append(bots, llmroute.BotIdentity{ID: entry.Name})
+				}
+			}
+			continue
+		}
+		// A catalog entry already bears its manifest name. A stored
+		// platform entry bears its slug, like a team fork above.
+		bot := launchBot{BotID: entry.Name, Manifest: s.platformBotManifest(entry.Name)}
+		bots = append(bots, bot.botIdentity())
+	}
+	return bots
 }
 
 // effectiveEntries is effectiveEntriesWithSchema flattened to plain entries.

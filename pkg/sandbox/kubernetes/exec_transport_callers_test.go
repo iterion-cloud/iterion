@@ -7,8 +7,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate/claudesdk"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate/pisdk"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate/claudesdk"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate/pisdk"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
 func TestNativeExecTransportCallerInteractions(t *testing.T) {

@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/botinstall"
-	"github.com/SocialGouv/iterion/pkg/botregistry"
-	"github.com/SocialGouv/iterion/pkg/marketplace"
-	"github.com/SocialGouv/iterion/pkg/plugin"
+	"github.com/iterion-cloud/iterion/pkg/botinstall"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	"github.com/iterion-cloud/iterion/pkg/marketplace"
+	"github.com/iterion-cloud/iterion/pkg/plugin"
 )
 
 // MarketplaceListOptions configures `iterion marketplace list`.

@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/secure/gitproxy"
+	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +39,11 @@ type Fetcher struct {
 	// secret VALUE, which the fetcher passes to git without logging it.
 	// Nil (or a nil return) means "public repository".
 	CredentialFor func(ctx context.Context, s PluginSource) (string, error)
+	// AllowFileTransport lets a fetch read a repository of this host (a path
+	// or file://). Tests and local fixtures only: false in production, where
+	// a source is a team's and git's local transport is refused outright —
+	// an scp-like URL naming an existing path is a local clone to git.
+	AllowFileTransport bool
 
 	// beforePublish runs after the checkout is staged and before it is moved
 	// onto the cache path. The seam a test uses to let a peer win the publish
@@ -50,6 +57,11 @@ type Fetcher struct {
 	// peer would: the interleaving that decides whether a complete tree can
 	// still be renamed aside. Nil in production.
 	beforeRetire func(dest string)
+
+	// resolver answers the lookup of a remote's host before the public-host
+	// guard judges it. Nil is the system resolver; a test answers a name no
+	// DNS carries.
+	resolver httpdial.HostResolver
 
 	mu       sync.Mutex
 	keyGates map[string]chan struct{}
@@ -65,6 +77,7 @@ func (f *Fetcher) Fetch(ctx context.Context, s PluginSource) (string, error) {
 	if f.CacheDir == "" {
 		return "", fmt.Errorf("pluginsource: fetcher has no cache dir")
 	}
+	s = s.Normalized()
 	key := cacheKey(s)
 	dest := filepath.Join(f.CacheDir, key)
 
@@ -79,6 +92,36 @@ func (f *Fetcher) Fetch(ctx context.Context, s PluginSource) (string, error) {
 	if isPublished(dest) && s.PinnedRef() {
 		return dest, nil
 	}
+	// The host is judged before the credential is resolved: a refused host
+	// is offered nothing, and git never runs against it.
+	rem, err := f.guardRemote(ctx, s)
+	if err != nil {
+		return "", err
+	}
+	// Every git invocation of a network fetch connects through a proxy that
+	// admits the source's host alone and judges its address at connect time
+	// (gitproxy.Start): a redirect or a packfile URI the remote names never
+	// reaches another host, and a DNS answer that changes after the
+	// pre-check meets the guard again.
+	var proxyEnv []string
+	if rem.host != "" {
+		endpoint, stop, err := gitproxy.Start(rem.host, gitproxy.Options{Strict: rem.strict, Resolver: f.resolver})
+		if err != nil {
+			return "", fmt.Errorf("pluginsource: fetch of %q: %w", s.Name, err)
+		}
+		defer stop()
+		proxyEnv = gitproxy.Env(endpoint)
+	}
+	// No command of the fetch reads this host's own git config or
+	// credentials: a .netrc in the server's HOME or an askpass program its
+	// environment names is never offered to the source's host. The team's
+	// credential, when there is one, is the only one git is handed.
+	isolation, cleanup, err := gitproxy.HostIsolation()
+	if err != nil {
+		return "", fmt.Errorf("pluginsource: fetch of %q: %w", s.Name, err)
+	}
+	defer cleanup()
+	gitEnv := append(isolation, proxyEnv...)
 	if err := os.MkdirAll(f.CacheDir, 0o700); err != nil {
 		return "", err
 	}
@@ -98,17 +141,22 @@ func (f *Fetcher) Fetch(ctx context.Context, s PluginSource) (string, error) {
 	}
 	defer os.RemoveAll(staging) // no-op once the rename has moved it away
 
-	if err := f.git(ctx, staging, cred, "init", "--quiet"); err != nil {
+	if err := f.git(ctx, staging, cred, gitEnv, "init", "--quiet"); err != nil {
 		return "", err
 	}
-	if err := f.git(ctx, staging, cred, "remote", "add", "origin", s.GitURL); err != nil {
+	if err := f.git(ctx, staging, cred, gitEnv, "remote", "add", "--end-of-options", "origin", rem.url); err != nil {
 		return "", err
 	}
-	if err := f.git(ctx, staging, cred, "fetch", "--depth", "1", "origin", s.Ref); err != nil {
+	// --end-of-options: the ref is the team's text, never an option of the
+	// fetch (`--upload-pack=<cmd>` would name a program to run).
+	if err := f.git(ctx, staging, cred, gitEnv, "fetch", "--depth", "1", "--end-of-options", "origin", s.Ref); err != nil {
 		return "", err
 	}
-	if err := f.git(ctx, staging, cred, "checkout", "--force", "FETCH_HEAD"); err != nil {
+	if err := f.git(ctx, staging, cred, gitEnv, "checkout", "--force", "FETCH_HEAD"); err != nil {
 		return "", err
+	}
+	if err := dropGitMetadata(staging); err != nil {
+		return "", fmt.Errorf("pluginsource: publish checkout for %q: %w", s.Name, err)
 	}
 	if f.beforePublish != nil {
 		f.beforePublish(staging, dest)
@@ -120,6 +168,22 @@ func (f *Fetcher) Fetch(ctx context.Context, s PluginSource) (string, error) {
 		return "", fmt.Errorf("pluginsource: publish checkout for %q: %w", s.Name, err)
 	}
 	return dest, nil
+}
+
+// dropGitMetadata replaces the checkout's .git directory with an EMPTY .git
+// file. Readers of the cache are handed the repository's files and nothing
+// of this fetch: .git holds the server's clone config and a reflog stamped
+// with this host's user and hostname, and a manifest or a binding can name a
+// path under it, or an in-tree link can lead there. The empty file stays as
+// the publish marker isPublished reads, because .git is the one name a
+// repository cannot check out, so no tree a source ships can forge it. The
+// path removed is the staging directory's own .git, created by this fetch.
+func dropGitMetadata(staging string) error {
+	meta := filepath.Join(staging, ".git")
+	if err := os.RemoveAll(meta); err != nil {
+		return err
+	}
+	return os.WriteFile(meta, nil, 0o600)
 }
 
 // isPublished reports whether dest holds a checkout a reader can be handed.
@@ -259,11 +323,27 @@ func (f *Fetcher) lockKey(ctx context.Context, key string) (func(), error) {
 // so it cannot leak into a process listing, git's own logs, or an error
 // message — the same use-by-reference discipline the mounted run secrets
 // follow.
-func (f *Fetcher) git(ctx context.Context, dir, cred string, args ...string) error {
+//
+// env is the fetch's isolation from this host (gitproxy.HostIsolation) and
+// its proxy (gitproxy.Env), appended to the environment of every invocation
+// of a fetch so no command of it reads this host's credentials or connects
+// anywhere else. The team's credential program, appended after it, is the
+// one GIT_ASKPASS git reads.
+func (f *Fetcher) git(ctx context.Context, dir, cred string, env []string, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, FetchTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "git", gitlib.NoAutoMaintenance(gitlib.NoRunHooks(args...)...)...)
+	// http.followRedirects=false: a redirect from the source's host would
+	// carry the askpass credential's challenge answer to another origin
+	// than the one the credential was checked against.
+	//
+	// protocol.file.allow=never: a source names a remote, never a repository
+	// of this host (another team's checkout, a workspace).
+	pre := []string{"-c", "http.followRedirects=false"}
+	if !f.AllowFileTransport {
+		pre = append(pre, "-c", "protocol.file.allow=never")
+	}
+	cmd := exec.CommandContext(ctx, "git", append(pre, gitlib.NoAutoMaintenance(gitlib.NoRunHooks(args...)...)...)...)
 	// A network fetch forks git-remote-https, which inherits the pipes
 	// CombinedOutput reads. Killing only git leaves that helper running and
 	// the read blocked, so FetchTimeout would bound nothing.
@@ -276,6 +356,7 @@ func (f *Fetcher) git(ctx context.Context, dir, cred string, args ...string) err
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_SYSTEM=/dev/null",
 	)
+	cmd.Env = append(cmd.Env, env...)
 	if cred != "" {
 		helper, cleanup, err := askpassHelper(cred)
 		if err != nil {
@@ -320,11 +401,24 @@ func redact(s, cred string) string {
 	return strings.ReplaceAll(s, cred, "«redacted»")
 }
 
+// cacheLayout versions what a cached tree holds. Bumped when the published
+// layout changes, so a tree cached under an older layout is never served.
+// v2: the tenant and the secret join the key, and the tree has no .git.
+// v3: a tree is fetched only from a host the public-host guard admitted, and
+// a cached tree is served without the guard running again.
+// v4: every connect of the fetch went through the connect-time proxy, which
+// admits the source's host alone.
+const cacheLayout = "v4"
+
 // cacheKey derives a stable, filesystem-safe directory name for a source's
 // checkout. Hashing the URL keeps credentials-in-URL and path separators out
 // of the cache layout; the ref is included so two pins of the same repo
-// coexist.
+// coexist. The tenant and the secret are part of the key because a pinned
+// tree is served without touching the network or the credential: a tree one
+// team fetched with its credential must never answer another team's source
+// naming the same repository, nor the same team's source under another
+// credential.
 func cacheKey(s PluginSource) string {
-	h := sha256.Sum256([]byte(s.GitURL + "\x00" + s.Ref))
+	h := sha256.Sum256([]byte(cacheLayout + "\x00" + s.TenantID + "\x00" + s.SecretID + "\x00" + s.GitURL + "\x00" + s.Ref))
 	return s.Name + "-" + hex.EncodeToString(h[:])[:16]
 }

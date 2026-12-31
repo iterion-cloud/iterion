@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
 )
 
 // The verification schemes an ingress may declare. Cryptography is code, so

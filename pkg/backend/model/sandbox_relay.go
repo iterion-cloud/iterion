@@ -1,17 +1,19 @@
 package model
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The sandboxed claw path runs the LLM loop in `iterion __claw-runner`
@@ -58,6 +60,16 @@ type relayedLLMRequest struct {
 	ReasoningEffort string    `json:"reasoning_effort,omitempty"`
 	Timestamp       time.Time `json:"timestamp"`
 	Iteration       int       `json:"iteration"`
+	// CatalogueOnlyCount sits where LLMRequestInfo holds it: the two types
+	// convert into each other, field for field.
+	CatalogueOnlyCount int `json:"catalogue_only_count,omitempty"`
+	// ImagesRefused sits where LLMRequestInfo holds it: the conversation's
+	// tool images this request replaced with refusal markers.
+	ImagesRefused int `json:"images_refused,omitempty"`
+	// ImagesOmitted sits where LLMRequestInfo holds it: the conversation's
+	// tool images this request replaced with omission markers under the
+	// per-request bounds.
+	ImagesOmitted int `json:"images_omitted,omitempty"`
 }
 
 // relayedLLMStep is the wire form of LLMStepInfo.
@@ -96,12 +108,21 @@ type relayedToolCall struct {
 // relayedToolStarted is the wire form of LLMToolStartedInfo. InputSize is
 // the size the container measured, kept whole even when Input itself is
 // clamped: the studio reads it as "how big was this call".
+//
+// A codemode program is that Input — its source — so a program over
+// relayFieldBudget crosses as the omitted-bytes marker object, not as text:
+// the run view then shows the marker and the size, never half a program.
+// ParentToolUseID and Batch place a program's nested call under the
+// program's call; a field missing here is dropped at the boundary in
+// silence, which TestRelayCarriesCodemodeLineageAndReport holds.
 type relayedToolStarted struct {
-	ToolName  string          `json:"tool"`
-	ToolUseID string          `json:"tool_use_id,omitempty"`
-	InputSize int             `json:"input_size"`
-	Input     json.RawMessage `json:"input,omitempty"`
-	Iteration int             `json:"iteration"`
+	ToolName        string                `json:"tool"`
+	ToolUseID       string                `json:"tool_use_id,omitempty"`
+	ParentToolUseID string                `json:"parent_tool_use_id,omitempty"`
+	Batch           *scripthost.BatchSlot `json:"batch,omitempty"`
+	InputSize       int                   `json:"input_size"`
+	Input           json.RawMessage       `json:"input,omitempty"`
+	Iteration       int                   `json:"iteration"`
 }
 
 // relayedToolFinished is the wire form of LLMToolCallInfo. Error crosses
@@ -109,13 +130,25 @@ type relayedToolStarted struct {
 // routes the event to tool_error and makes an in-container permission
 // denial auditable. Duration crosses in milliseconds, the only precision
 // the persisted event keeps.
+//
+// Codemode is the program's report (bounds, verdict, counts): numbers and
+// codes only, so it crosses whole without a budget of its own. There is no
+// EmittedBy field, on purpose: the launcher marks its OWN events
+// (ToolEventEmittedByLauncher), and a relayed one must not be able to claim
+// that mark — TestARelayedEventCannotClaimTheLaunchersMark holds it.
 type relayedToolFinished struct {
-	ToolName   string `json:"tool"`
-	ToolUseID  string `json:"tool_use_id,omitempty"`
-	InputSize  int    `json:"input_size"`
-	Output     string `json:"output,omitempty"`
-	DurationMs int64  `json:"duration_ms"`
-	Error      string `json:"error,omitempty"`
+	ToolName        string                `json:"tool"`
+	ToolUseID       string                `json:"tool_use_id,omitempty"`
+	ParentToolUseID string                `json:"parent_tool_use_id,omitempty"`
+	Batch           *scripthost.BatchSlot `json:"batch,omitempty"`
+	InputSize       int                   `json:"input_size"`
+	Output          string                `json:"output,omitempty"`
+	DurationMs      int64                 `json:"duration_ms"`
+	Error           string                `json:"error,omitempty"`
+	Codemode        *CodemodeReport       `json:"codemode,omitempty"`
+	// ImagesRefused is how many images the container's route refused
+	// (LLMToolCallInfo's): the Output crossing is the refusal it read.
+	ImagesRefused int `json:"images_refused,omitempty"`
 }
 
 // relayedRetry is the wire form of RetryInfo.
@@ -295,6 +328,14 @@ func SandboxRelayHooks(write func(delegate.Envelope) error, report func(error)) 
 		}
 	}
 	return EventHooks{
+		// The tool observers are attested concurrent-safe: send is a pure
+		// marshal of already-clamped payloads into write, and the runner's
+		// IPC writer (delegate.EnvelopeWriter) holds its own mutex, so every
+		// event crosses as one whole NDJSON line however call.parallel
+		// interleaves the nested calls. The closures hold no state across
+		// calls (parallel_observer_routes_test.go fires them concurrently in
+		// both completion orders as its witness).
+		toolObserversAudited: true,
 		OnLLMRequest: func(_ string, info LLMRequestInfo) {
 			send(string(store.EventLLMRequest), relayedLLMRequest(info))
 		},
@@ -324,11 +365,13 @@ func SandboxRelayHooks(write func(delegate.Envelope) error, report func(error)) 
 		},
 		OnToolStarted: func(_ string, info LLMToolStartedInfo) {
 			send(string(store.EventToolStarted), relayedToolStarted{
-				ToolName:  info.ToolName,
-				ToolUseID: info.ToolUseID,
-				InputSize: info.InputSize,
-				Input:     relayClampJSON(info.Input),
-				Iteration: info.Iteration,
+				ToolName:        info.ToolName,
+				ToolUseID:       info.ToolUseID,
+				ParentToolUseID: info.ParentToolUseID,
+				Batch:           info.Batch,
+				InputSize:       info.InputSize,
+				Input:           relayClampJSON(info.Input),
+				Iteration:       info.Iteration,
 			})
 		},
 		OnToolCall: func(_ string, info LLMToolCallInfo) {
@@ -337,12 +380,16 @@ func SandboxRelayHooks(write func(delegate.Envelope) error, report func(error)) 
 				errMsg = relayClampText(info.Error.Error())
 			}
 			send(string(store.EventToolCalled), relayedToolFinished{
-				ToolName:   info.ToolName,
-				ToolUseID:  info.ToolUseID,
-				InputSize:  info.InputSize,
-				Output:     relayClampText(info.Output),
-				DurationMs: info.Duration.Milliseconds(),
-				Error:      errMsg,
+				ToolName:        info.ToolName,
+				ToolUseID:       info.ToolUseID,
+				ParentToolUseID: info.ParentToolUseID,
+				Batch:           info.Batch,
+				InputSize:       info.InputSize,
+				Output:          relayClampText(info.Output),
+				DurationMs:      info.Duration.Milliseconds(),
+				Error:           errMsg,
+				Codemode:        info.Codemode,
+				ImagesRefused:   info.ImagesRefused,
 			})
 		},
 		OnLLMRetry: func(_ string, info RetryInfo) {
@@ -391,18 +438,24 @@ func SandboxRelayHooks(write func(delegate.Envelope) error, report func(error)) 
 
 // relayEnvelope encodes a typed payload as an event envelope. EventData
 // carries its payload as a map, so the typed form goes through JSON once
-// here and once again on the host — two small encodes per LLM step. A
-// payload the field clamps could not bring under the IPC's per-line cap
-// is refused HERE: writing it would fail the launcher's reader and with
-// it the whole channel, so the caller reports one lost observation
-// instead of losing the node.
+// here and once again on the host — two small encodes per LLM step. The map
+// keeps every number as its lexeme (json.Number), whatever the task's
+// contract: a relayed tool input or output crosses the wire as the model
+// wrote it, which an exact launcher reads as it is
+// (delegate.Multiplexer.SetValueContract) and a legacy launcher reads into
+// the float64 it always has. A payload the field clamps could not bring
+// under the IPC's per-line cap is refused HERE: writing it would fail the
+// launcher's reader and with it the whole channel, so the caller reports
+// one lost observation instead of losing the node.
 func relayEnvelope(eventType string, payload any) (delegate.Envelope, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return delegate.Envelope{}, err
 	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
 	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
+	if err := dec.Decode(&m); err != nil {
 		return delegate.Envelope{}, err
 	}
 	env, err := delegate.NewEventEnvelope(eventType, m)
@@ -488,11 +541,13 @@ func ApplyRelayedEvent(h EventHooks, nodeID, eventType string, payload map[strin
 		}
 		if h.OnToolStarted != nil {
 			h.OnToolStarted(nodeID, LLMToolStartedInfo{
-				ToolName:  ts.ToolName,
-				ToolUseID: ts.ToolUseID,
-				InputSize: ts.InputSize,
-				Input:     ts.Input,
-				Iteration: ts.Iteration,
+				ToolName:        ts.ToolName,
+				ToolUseID:       ts.ToolUseID,
+				ParentToolUseID: ts.ParentToolUseID,
+				Batch:           ts.Batch,
+				InputSize:       ts.InputSize,
+				Input:           ts.Input,
+				Iteration:       ts.Iteration,
 			})
 		}
 		return true, nil
@@ -503,11 +558,15 @@ func ApplyRelayedEvent(h EventHooks, nodeID, eventType string, payload map[strin
 		}
 		if h.OnToolCall != nil {
 			info := LLMToolCallInfo{
-				ToolName:  tc.ToolName,
-				ToolUseID: tc.ToolUseID,
-				InputSize: tc.InputSize,
-				Output:    tc.Output,
-				Duration:  time.Duration(tc.DurationMs) * time.Millisecond,
+				ToolName:        tc.ToolName,
+				ToolUseID:       tc.ToolUseID,
+				ParentToolUseID: tc.ParentToolUseID,
+				Batch:           tc.Batch,
+				InputSize:       tc.InputSize,
+				Output:          tc.Output,
+				Duration:        time.Duration(tc.DurationMs) * time.Millisecond,
+				Codemode:        tc.Codemode,
+				ImagesRefused:   tc.ImagesRefused,
 			}
 			// A failed call is a tool_error host-side — the shape a
 			// permission denial or a tool crash is audited under.

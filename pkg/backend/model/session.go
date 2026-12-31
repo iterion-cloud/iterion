@@ -7,10 +7,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	clawrt "github.com/SocialGouv/iterion/pkg/claw/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	clawrt "github.com/iterion-cloud/iterion/pkg/claw/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 func clawSessionFingerprint(model string) string {
@@ -40,21 +40,39 @@ func sanitizeClawPersistResume(task *delegate.Task) error {
 		return fmt.Errorf("claw persisted resume: decode conversation: %w", err)
 	}
 	pending := task.ResumePendingToolUseID
-	uses, results := 0, 0
+	// A conversation with no pending call is a run fork's pin: the engine
+	// hands a pause's conversation on only beside its pending call
+	// (runtime's pinBackendRehydration). A persisted session cannot resume
+	// on it, and the refusal is the resume spec's (ForkReplayRefusal). A
+	// pending call the conversation does not hold as one unanswered call,
+	// below, is a malformed pause, not a fork's: it stays untyped.
+	if pending == "" {
+		return &ForkReplayRefusal{Kind: ForkReplayPersistedSession, Err: fmt.Errorf("claw persisted resume: node %q: the conversation names no pending tool call, and a persisted session resumes only on one: the replay is refused", task.NodeID)}
+	}
+	// Providers can reuse an ID once its previous call has a result. Check
+	// each occurrence before sanitizeToolPairs can discard a duplicate or
+	// an orphan. Only the latest assistant turn can still await an answer.
+	unanswered := false
 	for _, message := range messages {
+		if message.Role == "assistant" && unanswered {
+			return fmt.Errorf("claw persisted resume: pending tool call precedes a later assistant turn")
+		}
 		for _, block := range message.Content {
 			if block.Type == "tool_use" && block.ID == pending {
-				if message.Role != "assistant" || block.Name == "" {
+				if unanswered || message.Role != "assistant" || block.Name == "" {
 					return fmt.Errorf("claw persisted resume: invalid pending tool call")
 				}
-				uses++
+				unanswered = true
 			}
 			if block.Type == "tool_result" && block.ToolUseID == pending {
-				results++
+				if !unanswered || (message.Role != "user" && message.Role != "tool") {
+					return fmt.Errorf("claw persisted resume: invalid result for pending tool call")
+				}
+				unanswered = false
 			}
 		}
 	}
-	if pending == "" || uses != 1 || results != 0 {
+	if !unanswered {
 		return fmt.Errorf("claw persisted resume: expected exactly one unanswered pending tool call")
 	}
 	messages, _ = sanitizeToolPairs(messages, map[string]struct{}{pending: {}}, true)
@@ -397,6 +415,27 @@ func RunIDFromContext(ctx context.Context) string {
 	return s
 }
 
+// inboxIdentityKey carries the run and active node used only by the operator
+// inbox. Branches set it without enabling run-keyed session state.
+type inboxIdentityKey struct{}
+
+type inboxIdentity struct {
+	runID  string
+	nodeID string
+}
+
+// WithInboxIdentity returns a context whose inbox drains belong to runID and
+// nodeID. Empty values remain visible to callers so binding can refuse them.
+func WithInboxIdentity(ctx context.Context, runID, nodeID string) context.Context {
+	return context.WithValue(ctx, inboxIdentityKey{}, inboxIdentity{runID: runID, nodeID: nodeID})
+}
+
+// InboxIdentityFrom returns the dedicated inbox identity and whether it is set.
+func InboxIdentityFrom(ctx context.Context) (runID, nodeID string, ok bool) {
+	identity, ok := ctx.Value(inboxIdentityKey{}).(inboxIdentity)
+	return identity.runID, identity.nodeID, ok
+}
+
 // runnerHomeScopeKey carries the identity of the runner-owned home. Unlike
 // the run/node identity above, a fan-out branch gets one: it scopes files
 // such as todos, not the session stores that deliberately stay branch-blind.
@@ -440,7 +479,8 @@ type nodeIDOnlyKey struct{}
 
 // WithNodeID returns a derived ctx carrying the active node id. The
 // runtime engine calls this once per node execution, alongside
-// WithRunID. Empty nodeID is a no-op (drain falls back to run-scope).
+// WithRunID. An empty nodeID is a no-op; an inbox execution still uses
+// its task node.
 func WithNodeID(ctx context.Context, nodeID string) context.Context {
 	if nodeID == "" {
 		return ctx
@@ -449,8 +489,8 @@ func WithNodeID(ctx context.Context, nodeID string) context.Context {
 }
 
 // NodeIDFromContext returns the active node id set by WithNodeID, or
-// "" when none is wired. "" means "run-scoped drain" — every queued
-// message is delivered regardless of its NodeID tag (legacy behaviour).
+// "" when none is wired. An inbox execution with a task node uses that node;
+// only a task with no node retains the run-scoped drain.
 func NodeIDFromContext(ctx context.Context) string {
 	s, _ := ctx.Value(nodeIDOnlyKey{}).(string)
 	return s
@@ -462,8 +502,9 @@ func NodeIDFromContext(ctx context.Context) string {
 type runtimeContextKey struct{}
 
 type runtimeContext struct {
-	runID string
-	store *nodeSessionStore
+	runID         string
+	store         *nodeSessionStore
+	sandboxRunner bool
 	// sink, when non-nil, fires whenever captureSessionMessages saves
 	// a fresh per-node session — it relays the snapshot to a side
 	// channel for V2-4's mirror-runner-store-back-to-host wiring.
@@ -505,7 +546,7 @@ func withRuntimeContext(ctx context.Context, runID string, store *nodeSessionSto
 // helpers — and we don't want every executor caller to discover a
 // "sink" parameter they'd have to thread nil through.
 func WithSandboxRunnerSession(ctx context.Context, runID string, store *NodeSessionStore, sink SessionCaptureSink) context.Context {
-	return context.WithValue(ctx, runtimeContextKey{}, runtimeContext{runID: runID, store: store, sink: sink})
+	return context.WithValue(ctx, runtimeContextKey{}, runtimeContext{runID: runID, store: store, sink: sink, sandboxRunner: true})
 }
 
 type launcherEndsNodeSessionKey struct{}
@@ -579,12 +620,13 @@ func applySessionMessages(ctx context.Context, sessKey string, opts GenerationOp
 //
 // A retry of such a task therefore replays its carried history alone: none
 // of a dead attempt's turns, so the tool-step budget charges it none and it
-// runs the whole bound again from what it carries (claw_step_budget.go).
+// runs the whole bound again from what it carries (claw_step_budget.go). The
+// operator's turns are the exception: they are presented again (operatorTurns).
 func applySessionMessagesForTask(ctx context.Context, task delegate.Task, opts GenerationOptions) GenerationOptions {
 	if len(task.ResumeConversation) > 0 || len(task.ContinueConversation) > 0 {
-		return opts
+		return opts.operatorTurns.missing(opts, 0)
 	}
-	return applySessionMessages(ctx, taskSessionKey(task), opts)
+	return opts.operatorTurns.missing(applySessionMessages(ctx, taskSessionKey(task), opts), opts.operatorTurns.inSession())
 }
 
 // captureSessionMessages writes back the final accumulated messages
@@ -606,6 +648,7 @@ func captureSessionMessages(ctx context.Context, sessKey string, result *TextRes
 	}
 	if store != nil {
 		store.save(runID, sessKey, result.Messages)
+		result.operator.storedInSession()
 	}
 	if sink != nil {
 		snapshot, err := json.Marshal(result.Messages)

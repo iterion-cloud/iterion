@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/sandbox/netproxy"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/netproxy"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func TestPickMode(t *testing.T) {
@@ -260,8 +260,8 @@ func TestResolveDefaultSandboxImage(t *testing.T) {
 	t.Run("built-in fallback when neither set", func(t *testing.T) {
 		t.Setenv(EnvSandboxDefaultImage, "")
 		got := resolveDefaultSandboxImage("")
-		if !strings.HasPrefix(got, "ghcr.io/socialgouv/iterion-sandbox-slim:") {
-			t.Errorf("got %q, want a ghcr.io/socialgouv/iterion-sandbox-slim:* ref", got)
+		if !strings.HasPrefix(got, "ghcr.io/iterion-cloud/iterion-sandbox-slim:") {
+			t.Errorf("got %q, want a ghcr.io/iterion-cloud/iterion-sandbox-slim:* ref", got)
 		}
 	})
 }

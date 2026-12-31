@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	"maps"
 	"sort"
 	"strings"
-	"sync"
+
 	"time"
 
 	"github.com/google/uuid"
@@ -15,8 +17,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongoutil"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // withApiKeyTenantFilter augments a Mongo filter with a tenant_id
@@ -155,6 +157,14 @@ const (
 // Plan publishes. Centralised here so the delegate and the model
 // registry agree without re-deriving the URL.
 const ZAIDefaultBaseURL = "https://api.z.ai/api/anthropic"
+
+// ZAIDefaultModel is the GLM id iterion routes z.ai to by default: the model
+// detect suggests for a z.ai credential and the id every GLM route of the
+// shipped catalogue names. The catalogue spells it literally (a `.bot` reads
+// no Go constant); internal/sweep/catalogcorpus/catalog_zai_default_model_test.go holds every z.ai
+// route of the catalogue to this value, so moving to a newer GLM is this line
+// plus the routes that test names.
+const ZAIDefaultModel = "glm-5.4"
 
 // ZAIChinaBaseURL is the mainland endpoint of the z.ai family's
 // Anthropic-compatible surface — Zhipu's open.bigmodel.cn, the GLM Coding
@@ -504,6 +514,37 @@ type ApiKeyStore interface {
 	ClearDefault(ctx context.Context, teamID, userID string, provider Provider, exceptID string) error
 }
 
+// GatewayKeyLookup is the optional capability that joins a run's stamped
+// fingerprints back to the gateways their keys dial: for each fingerprint in
+// fps that a stored openai_compatible row carries, the row's base URL — "" when
+// the row stores none. A fingerprint no gateway row carries is absent from the
+// answer: a vendor key, a rotated or deleted key, a row that predates
+// fingerprint stamping. An optional interface rather than a method of
+// ApiKeyStore, so a store that does not host it says so (a type assertion)
+// instead of every test double growing a method.
+//
+// Tenant-blind by contract, whatever ctx carries: the shared gateway a team
+// key, an org key and a platform key dial is one host for every tenant, and
+// the reading that asks (the gateway status route) is a platform one. Unlike
+// MarkFingerprintUsed, which narrows to the context's tenant.
+//
+// One URL per fingerprint: a gateway fingerprint folds the base URL in
+// (APIKeyFingerprint), so rows that share one share their URL; rows that
+// disagree are an error, never one of them picked.
+type GatewayKeyLookup interface {
+	GatewayBaseURLsByFingerprint(ctx context.Context, fps []string) (map[string]string, error)
+}
+
+// gatewayURLsInto records one gateway row in a lookup answer, refusing a
+// fingerprint two rows give different URLs.
+func gatewayURLsInto(out map[string]string, fingerprint, baseURL string) error {
+	if prev, seen := out[fingerprint]; seen && prev != baseURL {
+		return fmt.Errorf("secrets: gateway key lookup: fingerprint %s is carried by rows with different base URLs (%q, %q)", fingerprint, prev, baseURL)
+	}
+	out[fingerprint] = baseURL
+	return nil
+}
+
 // Sentinel errors raised by Store implementations.
 var (
 	ErrApiKeyNotFound = errors.New("secrets: api key not found")
@@ -571,6 +612,7 @@ func Resolve(
 	providers []Provider,
 	keyOverrides map[Provider]string,
 	sealer Sealer,
+	uses UseRecorder,
 	usable func(ApiKey) bool,
 	onWithheld func(ApiKey, AudienceRefusal),
 ) (map[Provider]Resolution, error) {
@@ -618,7 +660,7 @@ func Resolve(
 		if !candidate.Pinned && usable != nil && !usable(k) {
 			continue
 		}
-		if r, ok := buildResolution(k, sealer, userID); ok {
+		if r, ok := buildResolution(ctx, k, sealer, uses, userID); ok {
 			out[k.Provider] = r
 		}
 	}
@@ -725,7 +767,7 @@ func SpendableBy(k ApiKey, teamID, userID string) bool {
 // buildResolution decrypts (when sealer != nil) and packages the key
 // for the publisher. AAD binds the sealed blob to its api_key id so
 // a sealed payload moved between records cannot be opened.
-func buildResolution(k ApiKey, sealer Sealer, currentUserID string) (Resolution, bool) {
+func buildResolution(ctx context.Context, k ApiKey, sealer Sealer, uses UseRecorder, currentUserID string) (Resolution, bool) {
 	scope := "team"
 	if k.ScopeUserID == currentUserID && currentUserID != "" {
 		scope = "user"
@@ -748,7 +790,7 @@ func buildResolution(k ApiKey, sealer Sealer, currentUserID string) (Resolution,
 	if sealer == nil {
 		return r, true
 	}
-	pt, err := OpenApiKey(sealer, k)
+	pt, err := UseApiKey(ctx, uses, sealer, k)
 	if err != nil {
 		return Resolution{}, false
 	}
@@ -756,7 +798,44 @@ func buildResolution(k ApiKey, sealer Sealer, currentUserID string) (Resolution,
 	return r, true
 }
 
-// OpenApiKey decrypts a stored key. The AAD binds the ciphertext to the
+// UseApiKey opens a stored key for use and records the use on the record
+// (last_used_at, through uses). It is the opener every production reader
+// goes through; OpenApiKey is its raw primitive.
+func UseApiKey(ctx context.Context, uses UseRecorder, sealer Sealer, k ApiKey) ([]byte, error) {
+	if err := CheckUseRecorder(uses, CredentialAPIKey, k.ID); err != nil {
+		return nil, err
+	}
+	pt, err := OpenApiKey(sealer, k)
+	if err != nil {
+		return nil, err
+	}
+	uses.RecordUse(ctx, CredentialUse{Kind: CredentialAPIKey, ID: k.ID, TenantID: k.TenantID})
+	return pt, nil
+}
+
+// CheckApiKeyOpens reports whether a stored key's sealed secret opens,
+// handing no plaintext out: a probe, not a use, so it records nothing.
+func CheckApiKeyOpens(sealer Sealer, k ApiKey) error {
+	pt, err := OpenApiKey(sealer, k)
+	clear(pt)
+	return err
+}
+
+// ApiKeyUseMarker writes a key's last_used_at through st, under the record's
+// own tenant. A key deleted since it was read is not an error.
+func ApiKeyUseMarker(st ApiKeyStore) UseMarker {
+	return func(ctx context.Context, use CredentialUse, at time.Time) error {
+		err := st.MarkUsed(store.WithTenant(ctx, use.TenantID), use.ID, at)
+		if errors.Is(err, ErrApiKeyNotFound) {
+			return nil
+		}
+		return err
+	}
+}
+
+// OpenApiKey decrypts a stored key. It is the raw opener and records
+// nothing: production code opens through UseApiKey
+// (internal/sweep/forgeegress). The AAD binds the ciphertext to the
 // key's id, so a sealed secret copied onto another record cannot be
 // opened. Exported because resolution is no longer the only consumer: the
 // credential pool serves a key its donor lends by id, outside the
@@ -844,7 +923,6 @@ func SealAPIKeyFor(sealer Sealer, k ApiKey, plaintext []byte) ([]byte, error) {
 // MemoryApiKeyStore is the in-process store used by tests of the
 // resolution chain.
 type MemoryApiKeyStore struct {
-	mu   sync.Mutex
 	keys map[string]ApiKey
 }
 
@@ -860,8 +938,8 @@ func (m *MemoryApiKeyStore) Create(ctx context.Context, k ApiKey) error {
 	if tenantID, ok := store.TenantFromContext(ctx); ok && tenantID != "" {
 		k.TenantID = tenantID
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	m.keys[k.ID] = k
 	return nil
 }
@@ -871,8 +949,8 @@ func (m *MemoryApiKeyStore) Create(ctx context.Context, k ApiKey) error {
 // written under one tenant, invisible under another) and a tenant-scoping
 // regression passes its tests. See stampTenant / visibleToTenant (#997).
 func (m *MemoryApiKeyStore) Get(ctx context.Context, id string) (ApiKey, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	k, ok := m.keys[id]
 	if !ok || !visibleToTenant(ctx, k.TenantID) {
 		return ApiKey{}, ErrApiKeyNotFound
@@ -880,9 +958,9 @@ func (m *MemoryApiKeyStore) Get(ctx context.Context, id string) (ApiKey, error) 
 	return k, nil
 }
 
-func (m *MemoryApiKeyStore) GetForLend(_ context.Context, id, tenantScope string) (ApiKey, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryApiKeyStore) GetForLend(ctx context.Context, id, tenantScope string) (ApiKey, error) {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	k, ok := m.keys[id]
 	// The lend term mirrors GetOwned's ownership term: the key must LIVE
 	// in the scope the pledge names. A memory store that waved tenancy
@@ -893,9 +971,9 @@ func (m *MemoryApiKeyStore) GetForLend(_ context.Context, id, tenantScope string
 	return k, nil
 }
 
-func (m *MemoryApiKeyStore) GetOwned(_ context.Context, id, ownerUserID string) (ApiKey, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryApiKeyStore) GetOwned(ctx context.Context, id, ownerUserID string) (ApiKey, error) {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	k, ok := m.keys[id]
 	// The ownership term is enforced here even though this store ignores
 	// tenancy: it is the whole guarantee the method offers, and a memory
@@ -1044,8 +1122,8 @@ func (m *MemoryApiKeyStore) Patch(ctx context.Context, id string, p ApiKeyPatch)
 	if err := p.validate(); err != nil {
 		return ApiKey{}, err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	cur, ok := m.keys[id]
 	if !ok || !visibleToTenant(ctx, cur.TenantID) {
 		return ApiKey{}, ErrApiKeyNotFound
@@ -1071,8 +1149,8 @@ func (m *MemoryApiKeyStore) Patch(ctx context.Context, id string, p ApiKeyPatch)
 // scope, provider or expiry changing behind a pledge's back); the Mongo
 // store has no such writer, by design — see ApiKeyStore.Patch.
 func (m *MemoryApiKeyStore) Replace(ctx context.Context, k ApiKey) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	cur, ok := m.keys[k.ID]
 	if !ok || !visibleToTenant(ctx, cur.TenantID) {
 		return ErrApiKeyNotFound
@@ -1083,8 +1161,8 @@ func (m *MemoryApiKeyStore) Replace(ctx context.Context, k ApiKey) error {
 }
 
 func (m *MemoryApiKeyStore) Delete(ctx context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	k, ok := m.keys[id]
 	if !ok || !visibleToTenant(ctx, k.TenantID) {
 		return ErrApiKeyNotFound
@@ -1093,12 +1171,12 @@ func (m *MemoryApiKeyStore) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
-func (m *MemoryApiKeyStore) DeleteByScopeUser(_ context.Context, userID string) (int64, error) {
+func (m *MemoryApiKeyStore) DeleteByScopeUser(ctx context.Context, userID string) (int64, error) {
 	if userID == "" {
 		return 0, errScopeUserRequired
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	var n int64
 	for id, k := range m.keys {
 		if k.ScopeUserID == userID {
@@ -1109,9 +1187,9 @@ func (m *MemoryApiKeyStore) DeleteByScopeUser(_ context.Context, userID string) 
 	return n, nil
 }
 
-func (m *MemoryApiKeyStore) ListByTeam(_ context.Context, teamID, userID string) ([]ApiKey, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryApiKeyStore) ListByTeam(ctx context.Context, teamID, userID string) ([]ApiKey, error) {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	var out []ApiKey
 	for _, k := range m.keys {
 		if k.ScopeTeamID != teamID {
@@ -1128,9 +1206,9 @@ func (m *MemoryApiKeyStore) ListByTeam(_ context.Context, teamID, userID string)
 // CountByTeam counts every key of the team, user-scoped rows included (see
 // the interface contract): ListByTeam with no requesting user skips them,
 // which is exactly the blind spot the team emptiness gate must not have.
-func (m *MemoryApiKeyStore) CountByTeam(_ context.Context, teamID string) (int, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryApiKeyStore) CountByTeam(ctx context.Context, teamID string) (int, error) {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	n := 0
 	for _, k := range m.keys {
 		if k.ScopeTeamID == teamID {
@@ -1140,9 +1218,9 @@ func (m *MemoryApiKeyStore) CountByTeam(_ context.Context, teamID string) (int, 
 	return n, nil
 }
 
-func (m *MemoryApiKeyStore) ListByUser(_ context.Context, teamID, userID string) ([]ApiKey, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryApiKeyStore) ListByUser(ctx context.Context, teamID, userID string) ([]ApiKey, error) {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	var out []ApiKey
 	for _, k := range m.keys {
 		if k.ScopeTeamID == teamID && k.ScopeUserID == userID {
@@ -1152,9 +1230,9 @@ func (m *MemoryApiKeyStore) ListByUser(_ context.Context, teamID, userID string)
 	return out, nil
 }
 
-func (m *MemoryApiKeyStore) MarkUsed(_ context.Context, id string, at time.Time) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryApiKeyStore) MarkUsed(ctx context.Context, id string, at time.Time) error {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	k, ok := m.keys[id]
 	if !ok {
 		return ErrApiKeyNotFound
@@ -1178,8 +1256,8 @@ func (m *MemoryApiKeyStore) MarkFingerprintUsed(ctx context.Context, fingerprint
 	}
 	tenantID, scoped := store.TenantFromContext(ctx)
 	scoped = scoped && tenantID != ""
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	t := at
 	for id, k := range m.keys {
 		if k.Fingerprint != fingerprint {
@@ -1194,9 +1272,34 @@ func (m *MemoryApiKeyStore) MarkFingerprintUsed(ctx context.Context, fingerprint
 	return nil
 }
 
-func (m *MemoryApiKeyStore) ClearDefault(_ context.Context, teamID, userID string, provider Provider, exceptID string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+var _ GatewayKeyLookup = (*MemoryApiKeyStore)(nil)
+
+// GatewayBaseURLsByFingerprint is the memory twin (see GatewayKeyLookup): a
+// scan of every row, whatever tenant ctx carries.
+func (m *MemoryApiKeyStore) GatewayBaseURLsByFingerprint(ctx context.Context, fps []string) (map[string]string, error) {
+	want := map[string]bool{}
+	for _, fp := range fps {
+		if fp != "" {
+			want[fp] = true
+		}
+	}
+	m, unlock := m.view(ctx)
+	defer unlock()
+	out := map[string]string{}
+	for _, k := range m.keys {
+		if k.Provider != ProviderOpenAICompatible || k.Fingerprint == "" || !want[k.Fingerprint] {
+			continue
+		}
+		if err := gatewayURLsInto(out, k.Fingerprint, k.BaseURL); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (m *MemoryApiKeyStore) ClearDefault(ctx context.Context, teamID, userID string, provider Provider, exceptID string) error {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	for id, k := range m.keys {
 		if id == exceptID {
 			continue
@@ -1464,6 +1567,47 @@ func (s *MongoApiKeyStore) MarkFingerprintUsed(ctx context.Context, fingerprint 
 	return nil
 }
 
+var _ GatewayKeyLookup = (*MongoApiKeyStore)(nil)
+
+// GatewayBaseURLsByFingerprint is the Mongo twin (see GatewayKeyLookup): one
+// read on the sparse fingerprint index, projected to the two fields it
+// answers with. Deliberately NO tenant filter, whatever ctx carries.
+func (s *MongoApiKeyStore) GatewayBaseURLsByFingerprint(ctx context.Context, fps []string) (map[string]string, error) {
+	want := make([]string, 0, len(fps))
+	for _, fp := range fps {
+		if fp != "" {
+			want = append(want, fp)
+		}
+	}
+	out := map[string]string{}
+	if len(want) == 0 {
+		return out, nil
+	}
+	cur, err := s.coll.Find(ctx,
+		bson.M{"fingerprint": bson.M{"$in": want}, "provider": ProviderOpenAICompatible},
+		options.Find().SetProjection(bson.M{"fingerprint": 1, "base_url": 1}))
+	if err != nil {
+		return nil, fmt.Errorf("secrets: gateway key lookup: %w", err)
+	}
+	defer cur.Close(ctx)
+	for cur.Next(ctx) {
+		var row struct {
+			Fingerprint string `bson:"fingerprint"`
+			BaseURL     string `bson:"base_url"`
+		}
+		if err := cur.Decode(&row); err != nil {
+			return nil, fmt.Errorf("secrets: gateway key lookup: decode: %w", err)
+		}
+		if err := gatewayURLsInto(out, row.Fingerprint, row.BaseURL); err != nil {
+			return nil, err
+		}
+	}
+	if err := cur.Err(); err != nil {
+		return nil, fmt.Errorf("secrets: gateway key lookup: cursor: %w", err)
+	}
+	return out, nil
+}
+
 func (s *MongoApiKeyStore) ClearDefault(ctx context.Context, teamID, userID string, provider Provider, exceptID string) error {
 	filter, err := withApiKeyTenantFilter(ctx, bson.M{
 		"scope_team": teamID,
@@ -1509,4 +1653,10 @@ func ParseProvider(s string) (Provider, error) {
 		return "", fmt.Errorf("unknown provider %q (known: %s)", s, strings.Join(ProviderIDs(), ", "))
 	}
 	return p, nil
+}
+
+func (m *MemoryApiKeyStore) view(ctx context.Context) (*MemoryApiKeyStore, func()) {
+	return credentialtx.View(ctx, credentialtx.SharedMemory(), m, func() *MemoryApiKeyStore {
+		return &MemoryApiKeyStore{keys: maps.Clone(m.keys)}
+	}, func(v *MemoryApiKeyStore) { m.keys = v.keys })
 }

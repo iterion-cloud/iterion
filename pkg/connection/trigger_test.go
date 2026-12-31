@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connection"
 )
 
 // The `trigger` capability is what may be BELIEVED about an inbound delivery,

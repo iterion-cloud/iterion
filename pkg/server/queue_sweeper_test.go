@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	cloudmetrics "github.com/SocialGouv/iterion/pkg/cloud/metrics"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	natsq "github.com/SocialGouv/iterion/pkg/queue/nats"
-	"github.com/SocialGouv/iterion/pkg/runner"
-	"github.com/SocialGouv/iterion/pkg/store"
-	mongostore "github.com/SocialGouv/iterion/pkg/store/mongo"
+	cloudmetrics "github.com/iterion-cloud/iterion/pkg/cloud/metrics"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	natsq "github.com/iterion-cloud/iterion/pkg/queue/nats"
+	"github.com/iterion-cloud/iterion/pkg/runner"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
 )
 
 type fakeStaleLister struct {
@@ -52,6 +52,19 @@ type fakeSweepStore struct {
 	store.RunStore
 	mu      sync.Mutex
 	flipped map[string]store.RunStatus
+}
+
+func (f *fakeSweepStore) ObserveRunDataHeader(_ context.Context, id string) (store.RunDataHeader, error) {
+	return store.RunDataHeader{RunID: id}, nil
+}
+
+func (f *fakeSweepStore) LoadRun(ctx context.Context, id string) (*store.Run, error) {
+	status := store.RunStatusQueued
+	if id == "r-crashed" || id == "r-healthy" {
+		status = store.RunStatusRunning
+	}
+	tenant, _ := store.TenantFromContext(ctx)
+	return &store.Run{ID: id, TenantID: tenant, Status: status}, nil
 }
 
 func (f *fakeSweepStore) UpdateRunOutcome(ctx context.Context, id string, status store.RunStatus, runErr string, _ store.RunOutcomeMeta, expectedFrom []store.RunStatus) (bool, error) {

@@ -3,10 +3,9 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth"
 )
 
 // handlePasswordResetRequest mints + emails a one-shot reset link.
@@ -59,6 +58,9 @@ func (s *Server) handlePasswordResetConfirm(w http.ResponseWriter, r *http.Reque
 	// the password_reset flow, beside the user.password_reset row below.
 	attempt := loginAttempt{method: loginMethodPassword, flow: loginFlowPasswordReset}
 	res, err := s.authSvc.ConfirmPasswordReset(r.Context(), req.Token, req.Password, r.UserAgent(), s.clientIP(r))
+	if s.passwordActAnswer(w, r, res, err, "user.password_reset") {
+		return
+	}
 	if err != nil {
 		// A reset committed without a session (ErrPasswordChangedSignIn)
 		// answers its account: both rows name it.
@@ -80,16 +82,13 @@ func (s *Server) handlePasswordResetConfirm(w http.ResponseWriter, r *http.Reque
 
 // handleChangeMyPassword is the authenticated self-service rotation.
 // Other sessions are revoked; this one continues via the re-issued
-// cookies in the response. A personal access token is refused (403): the
-// proof is the current password, but the route answers with a SESSION —
+// cookies in the response. A personal access token is refused (403,
+// refusePATProof, before the proof's limiter): the proof is the current
+// password, but the route answers with a SESSION —
 // a pinned, non-minting credential must not be upgraded into one that
 // mints. The caller signs in and proves the password there.
 func (s *Server) handleChangeMyPassword(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
-	if id.Credential == auth.CredentialPAT {
-		httpError(w, http.StatusForbidden, "a personal access token cannot change the account password: sign in to change it")
-		return
-	}
 	var req changeMyPasswordReq
 	if err := readJSON(r, &req); err != nil || req.CurrentPassword == "" || req.NewPassword == "" {
 		httpError(w, http.StatusBadRequest, "current_password + new_password required")
@@ -100,6 +99,9 @@ func (s *Server) handleChangeMyPassword(w http.ResponseWriter, r *http.Request) 
 	// the caller's identity as the actor on both outcomes.
 	attempt := loginAttempt{method: loginMethodPassword, flow: loginFlowPasswordChange}
 	res, err := s.authSvc.ChangePassword(r.Context(), id.UserID, req.CurrentPassword, req.NewPassword, r.UserAgent(), s.clientIP(r))
+	if s.passwordActAnswer(w, r, res, err, "user.password_changed") {
+		return
+	}
 	if err != nil {
 		s.auditLoginFailed(r, attempt, err)
 		if errors.Is(err, auth.ErrPasswordChangedSignIn) {
@@ -115,54 +117,56 @@ func (s *Server) handleChangeMyPassword(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleRevokeAllSessions is "sign out everywhere", the account's compromise
-// response: every refresh session ends (its record landed: each is refused
-// at its next refresh, its access tokens at their next derivation, and they
-// keep the access they grant until their own expiry, at most the access
-// TTL), then what the sessions minted that outlives them ends too
-// (endWhatSessionsMinted): every personal access token of the account is
-// revoked and every SSO link a session wrote is removed — the one way to end
-// a credential minted from a session before its revocation. The caller's own
+// response: every refresh session ends (the account's session generation is
+// raised: each is refused at its next refresh, and every access token of the
+// account at its next request, where the identity middleware asks its
+// standing), and what the sessions minted that outlives them ends too —
+// every personal access token of the account, and every SSO link a session
+// wrote — the one way to end a credential minted from a session before its
+// revocation. auth.Service.EndSessionsAndWhatTheyMinted runs the steps in
+// the order an SSO sign-in in flight cannot slip through. The caller's own
 // cookies are cleared too. The route runs behind the chokepoint, so a step
-// that fails after the record answers the failure and the caller signs in
+// that fails after the raise answers the failure and the caller signs in
 // again to present the request again: every step is idempotent.
 func (s *Server) handleRevokeAllSessions(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
-	if err := s.authSvc.RevokeUserSessions(r.Context(), id.UserID); err != nil {
-		s.identityFailure(w, r, err)
+	ended, err := s.endSessionsAndWhatTheyMinted(r.Context(), id.UserID)
+	if auth.RemovalApplied(err) {
+		s.clearAuthCookies(w)
+		writeLocalRemoval(w, r, http.StatusOK)
 		return
 	}
-	revokedPATs, removedLinks, err := s.endWhatSessionsMinted(r.Context(), id.UserID)
+	if err != nil && !ended.Raised {
+		s.authError(w, r, err)
+		return
+	}
 	if err != nil {
-		// The revocation's RECORD landed (the caller's session is already
-		// refused), a later step failed: the caller can no longer retry from
-		// this session. The code tells the client to have the user sign in
-		// again and repeat the request — every step is idempotent.
+		// The raise landed (the caller's session is already refused), a step
+		// of the pass failed: the caller can no longer retry from this
+		// session. The code tells the client to have the user sign in again
+		// and repeat the request — every step is idempotent.
 		s.httpErrorCode(w, r, http.StatusServiceUnavailable, "signout_cleanup_failed",
 			"signed out; cleanup incomplete (%v) — sign in again and repeat sign out everywhere", err)
 		return
 	}
 	s.auditTenant(r, id.TeamID, "user.sessions_revoked", "user", id.UserID, map[string]any{
-		"personal_access_tokens_revoked": revokedPATs,
-		"sso_links_removed":              removedLinks,
+		"personal_access_tokens_revoked": ended.PATs,
+		"sso_links_removed":              ended.SSOLinks,
+		"invitations_removed":            ended.Invitations,
+		"agora_devices_revoked":          ended.Devices,
 	})
 	s.clearAuthCookies(w)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// endWhatSessionsMinted ends what the account's sessions minted that outlives
-// them, once the caller recorded the account's session revocation ("sign out
-// everywhere", an admin disable): every personal access token of the account
-// is revoked, and every SSO link a signed-in session wrote is removed — a link
-// an SSO sign-in wrote itself stays (auth.Service.RemoveSessionSSOLinks). It
-// answers how many of each it ended; a failure names the step that failed.
-func (s *Server) endWhatSessionsMinted(ctx context.Context, userID string) (pats, links int64, err error) {
-	pats, err = s.revokeAccountPATs(ctx, userID)
-	if err != nil {
-		return 0, 0, fmt.Errorf("revoke the personal access tokens of user %s: %w", userID, err)
+// endSessionsAndWhatTheyMinted ends every session of userID and what they
+// minted that outlives them ("sign out everywhere", an admin disable):
+// auth.Service.EndSessionsAndWhatTheyMinted, with the server's personal
+// access token store.
+func (s *Server) endSessionsAndWhatTheyMinted(ctx context.Context, userID string) (auth.MintedEnd, error) {
+	var pats auth.PATRevoker
+	if s.pats != nil {
+		pats = s.pats
 	}
-	links, err = s.authSvc.RemoveSessionSSOLinks(ctx, userID)
-	if err != nil {
-		return pats, 0, err
-	}
-	return pats, links, nil
+	return s.authSvc.EndSessionsAndWhatTheyMinted(ctx, userID, pats)
 }

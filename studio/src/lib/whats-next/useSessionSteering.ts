@@ -4,13 +4,19 @@
 // recovery choreography: optimistic status flip, WS redial, and a
 // belt-and-braces snapshot refresh shortly after.
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 // Aliased: the orchestrating hook binds a local `errorMessage` field.
 import { errorMessage as toMessage } from "@/lib/errorHints";
 
-import { getRun, resumeRun } from "@/api/runs";
-import { useRunStore, useRunStoreInstance } from "@/store/run";
+import { getRun } from "@/api/runs";
+import {
+  isForceResumeRequiredError,
+  isReplayConsentRequiredError,
+} from "@/api/runs/lifecycle";
+import type { RunStatus } from "@/api/runs";
+import { resumeAccepting } from "@/lib/resumeAccepting";
+import { useRunStore, useRunStoreInstance, type RunStoreState } from "@/store/run";
 
 import type { WhatsNextStatus } from "./sessionStatus";
 
@@ -19,8 +25,62 @@ export interface SessionSteering {
     messageId: string,
     answers: Record<string, unknown>,
   ) => Promise<void>;
-  resume: () => Promise<void>;
+  resume: (opts?: ResumeOptions) => Promise<void>;
+  // The last resume or answer was refused because nodes that already ran may
+  // run again: resume needs the operator's explicit acceptReplay.
+  replayConsentRequired: boolean;
 }
+
+export interface ResumeOptions {
+  acceptReplay?: boolean;
+}
+
+// resumableStop is the stop a chat offers to resume from, null when it takes
+// messages: a run that ended resumable, or a paused one whose answer was
+// refused for the replay it needs.
+export function resumableStop(session: {
+  runStatus: RunStatus | null;
+  replayConsentRequired: boolean;
+}): "failed_resumable" | "cancelled" | "paused_waiting_human" | null {
+  switch (session.runStatus) {
+    case "failed_resumable":
+    case "cancelled":
+      return session.runStatus;
+    case "paused_waiting_human":
+      return session.replayConsentRequired ? session.runStatus : null;
+    default:
+      return null;
+  }
+}
+
+// stopOf names where the run stands: its status and the question it waits on.
+const stopOf = (s: RunStoreState) =>
+  `${s.snapshot?.run.status ?? ""}/${s.pendingHumanInput?.interaction_id ?? ""}`;
+
+// A replay refusal belongs to the run and the stop it was given at. answers is
+// what the refused request carried: the accepted one sends it again. reason is
+// what the operator read, and all their consent covers.
+interface ReplayRefusal {
+  runId: string;
+  stop: string;
+  answers: Record<string, unknown>;
+  reason: string;
+}
+
+// resumeWithEdits resumes against the bot as it is now. A resume from the chat
+// means "go on with my edits", so a changed source or artifact contract is
+// accepted without asking. A replay of nodes that already ran is not an edit:
+// that refusal goes back to the operator. The server names it before any other
+// change force would accept.
+// accepted is the replay refusal they consented to, in the server's words.
+const resumeWithEdits = (runId: string, answers: Record<string, unknown>, accepted?: string) =>
+  resumeAccepting(
+    runId,
+    { answers },
+    (e) =>
+      isForceResumeRequiredError(e) ||
+      (isReplayConsentRequiredError(e) && e.message === accepted),
+  );
 
 export function useSessionSteering(opts: {
   runId: string | null;
@@ -39,6 +99,18 @@ export function useSessionSteering(opts: {
   const setRunStatus = useRunStore((s) => s.setRunStatus);
   const requestWsReconnect = useRunStore((s) => s.requestWsReconnect);
   const applySnapshot = useRunStore((s) => s.applySnapshot);
+
+  const [replayRefusal, setReplayRefusal] = useState<ReplayRefusal | null>(null);
+  // A run that moved on may stop at the same place again for another reason:
+  // the refusal goes with the first move.
+  const stop = useRunStore(stopOf);
+  const [seenStop, setSeenStop] = useState(stop);
+  if (seenStop !== stop) {
+    setSeenStop(stop);
+    setReplayRefusal(null);
+  }
+  const replayConsentRequired =
+    replayRefusal !== null && replayRefusal.runId === runId && replayRefusal.stop === stop;
 
   // Belt-and-braces snapshot refresh scheduled after a resume. Held in
   // a ref so we can cancel a pending timer when the hook unmounts or
@@ -88,19 +160,12 @@ export function useSessionSteering(opts: {
         return;
       }
       setErrorMessage(null);
+      setReplayRefusal(null);
       setBusyMessageId(messageId);
       setStatus("submitting");
+      const askedAt = stopOf(store.getState());
       try {
-        // `force: true` is intentional. After any bot edit (the
-        // operator iterates on prompts mid-session) the workflow
-        // hash changes; the engine's checkWorkflowHash silently
-        // rejects the resume — but the HTTP layer returns 202
-        // before the goroutine validates, so the SPA sees a fake
-        // success while the engine sits idle. Resume from inside
-        // /whats-next is unambiguously "retry with my edits", so we
-        // pass force every time. The /runs/<id> console retains the
-        // explicit toggle for the rare hash-pinned case.
-        await resumeRun(runId, { answers, force: true });
+        await resumeWithEdits(runId, answers);
         setRunStatus("running");
         // Re-dial the WS so the resumed engine's events reach us even
         // if the connection silently dropped across the pause window.
@@ -113,6 +178,9 @@ export function useSessionSteering(opts: {
       } catch (e) {
         if (typeof console !== "undefined") {
           console.error("[whats-next] submitHumanAnswer error", e);
+        }
+        if (isReplayConsentRequiredError(e)) {
+          setReplayRefusal({ runId, stop: askedAt, answers, reason: e.message });
         }
         setErrorMessage(toMessage(e));
         setStatus("active");
@@ -136,30 +204,37 @@ export function useSessionSteering(opts: {
   // operator fixed in source) and for cancelled runs the operator
   // wants to bring back. The submit path lives on submitHumanAnswer
   // because most resumes carry user input — this one is the rarer
-  // "I fixed the code, please retry" flow.
-  //
-  // `force: true` is intentional: the bare-resume entry point is
-  // typically triggered AFTER the operator edited the bot to fix the
-  // root cause of the failure, which changes the workflow hash. The
-  // operator's intent ("retry with my fix") is unambiguous — we'd
-  // bounce them to /runs/<id> to find the "Force resume" toggle
-  // otherwise, which defeats the point of an inline button.
-  const resume = useCallback(async () => {
+  // "I fixed the code, please retry" flow. An accepted replay keeps its
+  // refusal until the server takes it: a request lost on the way is offered
+  // again with the answer it carried.
+  const resume = useCallback(async (opts?: ResumeOptions) => {
     if (!runId) return;
+    const accepted = opts?.acceptReplay ? replayRefusal : null;
     setErrorMessage(null);
+    if (!accepted) setReplayRefusal(null);
     setStatus("submitting");
+    const askedAt = stopOf(store.getState());
+    const answers = accepted?.answers ?? {};
     try {
-      await resumeRun(runId, { answers: {}, force: true });
+      await resumeWithEdits(runId, answers, accepted?.reason);
+      setReplayRefusal(null);
       setRunStatus("running");
       requestWsReconnect();
       scheduleSnapshotRefresh(runId);
       setStatus("active");
     } catch (e) {
+      if (isReplayConsentRequiredError(e)) {
+        setReplayRefusal({ runId, stop: askedAt, answers, reason: e.message });
+      }
       setErrorMessage(toMessage(e));
       setStatus("ended");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runId, setRunStatus, requestWsReconnect, scheduleSnapshotRefresh]);
+  }, [runId, replayRefusal, setRunStatus, requestWsReconnect, scheduleSnapshotRefresh]);
 
-  return { submitHumanAnswer, resume };
+  return {
+    submitHumanAnswer,
+    resume,
+    replayConsentRequired,
+  };
 }

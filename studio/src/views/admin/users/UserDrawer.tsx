@@ -14,15 +14,18 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "wouter";
+import { GatewayRole } from "./GatewayRole";
+import MfaExemption from "./MfaExemption";
 
 import {
   eraseAdminUser,
   getAdminUser,
+  updateAdminUser,
   type AdminUserDetail,
   type AdminUserOrgView,
   type AdminUserTeamView,
 } from "@/api/admin";
-import type { OrgRole, Role } from "@/api/auth";
+import { emailChangeMessage, type OrgRole, type Role } from "@/api/auth";
 import { putTeamMember, removeMember, updateMemberRole } from "@/api/byok";
 import { putOrgMember, removeOrgMember, updateOrgMemberRole } from "@/api/orgMembers";
 import { listAdminOrgTeams, listOrgs } from "@/api/orgs";
@@ -30,6 +33,7 @@ import { listAdminOrgTeams, listOrgs } from "@/api/orgs";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Combobox, type ComboboxOption } from "@/components/ui/Combobox";
+import { Input } from "@/components/ui/Input";
 import { Dialog } from "@/components/ui/Dialog";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { InlineBanner } from "@/components/ui/InlineBanner";
@@ -125,7 +129,9 @@ export default function UserDrawer({
       ) : (
         <>
           <IdentitySection detail={detail} />
+          <MfaExemption userID={detail.user.id} email={detail.user.email} />
           <OrgsSection detail={detail} busy={busy} run={run} confirm={confirm} />
+          <GatewayRole detail={detail} busy={busy} run={run} confirm={confirm} />
           <TeamsSection detail={detail} busy={busy} run={run} confirm={confirm} />
           <ErasureSection detail={detail} busy={busy} confirm={confirm} onErase={eraseNow} />
         </>
@@ -244,6 +250,12 @@ function IdentitySection({ detail }: { detail: AdminUserDetail }) {
     <section className="space-y-3 mb-5">
       <h3 className="font-medium">Identity</h3>
 
+      {!erased && user.recovery_pending && (
+        <InlineBanner tone="warning" layout="inline" title="Recovery pending">
+          A sign-in method still relies on email recovery. Verify the account owner before resetting access.
+        </InlineBanner>
+      )}
+
       {unplaced && (
         <InlineBanner tone="warning" layout="inline" title="This account belongs to nothing">
           It can sign in{noWayIn ? " — except it has no credential either" : ""} and will
@@ -252,6 +264,8 @@ function IdentitySection({ detail }: { detail: AdminUserDetail }) {
           then in a team.
         </InlineBanner>
       )}
+
+      {!erased && <EmailEdit userID={user.id} email={user.email} />}
 
       <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-sm">
         <Fact label="Status">
@@ -323,6 +337,96 @@ function IdentitySection({ detail }: { detail: AdminUserDetail }) {
         )}
       </div>
     </section>
+  );
+}
+
+// EmailEdit moves the account's address at once: the operator's change takes
+// no confirmation link, and the server notifies both the old and the new
+// address. The account file and the users list both render the email, so a
+// success refreshes both.
+function EmailEdit({ userID, email }: { userID: string; email: string }) {
+  const queryClient = useQueryClient();
+  const action = useAsyncAction();
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(email);
+
+  const save = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    await action.run(async () => {
+      try {
+        await updateAdminUser(userID, { email: value.trim() });
+      } catch (e) {
+        // The coded refusal is shown as its sentence, not the transport text
+        // useAsyncAction would render from a thrown error.
+        action.setError(emailChangeMessage(e));
+        return;
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["admin-user", userID] }),
+        queryClient.invalidateQueries({ queryKey: ["admin-users"] }),
+      ]);
+      setEditing(false);
+    });
+  };
+
+  if (!editing) {
+    return (
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span className="text-caption text-fg-subtle">Email</span>
+        <span>{email}</span>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            setValue(email);
+            action.clearError();
+            setEditing(true);
+          }}
+        >
+          Change email
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <form onSubmit={save} className="space-y-2 text-sm max-w-md">
+      <label htmlFor="admin-user-new-email" className="text-caption text-fg-subtle">
+        New email
+      </label>
+      <div className="flex gap-2">
+        <Input
+          size="md"
+          type="email"
+          id="admin-user-new-email"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          autoComplete="off"
+          required
+        />
+        <Button variant="primary" type="submit" loading={action.busy}>
+          Save
+        </Button>
+        <Button
+          variant="secondary"
+          disabled={action.busy}
+          onClick={() => {
+            action.clearError();
+            setEditing(false);
+          }}
+        >
+          Cancel
+        </Button>
+      </div>
+      <p className="text-caption text-fg-subtle">
+        Takes effect at once; both addresses are notified.
+      </p>
+      {action.error && (
+        <InlineBanner tone="danger" layout="inline">
+          {action.error}
+        </InlineBanner>
+      )}
+    </form>
   );
 }
 

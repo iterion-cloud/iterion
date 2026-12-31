@@ -17,12 +17,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/compatgw"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/sandbox/netproxy"
-	"github.com/SocialGouv/iterion/pkg/sandbox/noop"
-	"github.com/SocialGouv/iterion/pkg/secure/httpdial"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/hometest"
+	"github.com/iterion-cloud/iterion/pkg/backend/compatgw"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/netproxy"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/noop"
+	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // gatewayPinChildEnv switches the test binary into the child that runs the
@@ -50,7 +51,7 @@ func TestTheRunProxyPinsTheGatewayNameAgainstARebindingAnswer(t *testing.T) {
 		return
 	}
 	child := exec.Command(os.Args[0], "-test.run=^TestTheRunProxyPinsTheGatewayNameAgainstARebindingAnswer$", "-test.count=1", "-test.v")
-	child.Env = append(os.Environ(), gatewayPinChildEnv+"=1")
+	child.Env = append(os.Environ(), hometest.ChildHomeEnv(t), gatewayPinChildEnv+"=1")
 	out, err := child.CombinedOutput()
 	if err != nil {
 		t.Fatalf("the rebinding child: %v\n%s", err, out)

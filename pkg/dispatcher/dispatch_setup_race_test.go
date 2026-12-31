@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dispatcher/tracker"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
 )
 
 // nopLeaser is a lock-free tracker that also satisfies tracker.ClaimLeaser,

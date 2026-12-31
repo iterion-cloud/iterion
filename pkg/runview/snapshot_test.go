@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ---------------------------------------------------------------------------
@@ -1484,5 +1484,26 @@ func TestSnapshotReducer_RunRewoundWithoutDroppedNodesIsANoOp(t *testing.T) {
 	b.Apply(evt(2, store.EventRunRewound, "", "analyze", nil))
 	if got := len(b.Snapshot().Executions); got != 1 {
 		t.Fatalf("Executions = %d, want 1 (no dropped_nodes → no-op)", got)
+	}
+}
+
+// The run header shows a warm hold while it holds (ADR-183) — what the pause
+// form reads to say an answer continues in place — and never one a run left.
+func TestSnapshotHeader_showsOnlyALiveWarmHold(t *testing.T) {
+	now := time.Now().UTC()
+	hold := &store.WarmHold{Since: now.Add(-time.Minute), Until: now.Add(time.Minute), NodeID: "gate", PauseSeq: 3}
+	for _, c := range []struct {
+		name   string
+		run    store.Run
+		listed bool
+	}{
+		{"paused and held", store.Run{ID: "r", Status: store.RunStatusPausedWaitingHuman, WarmHold: hold}, true},
+		{"its window over", store.Run{ID: "r", Status: store.RunStatusPausedWaitingHuman, WarmHold: &store.WarmHold{Since: now.Add(-time.Hour), Until: now.Add(-time.Minute), NodeID: "gate", PauseSeq: 3}}, false},
+		{"moved on", store.Run{ID: "r", Status: store.RunStatusRunning, WarmHold: hold}, false},
+	} {
+		got := NewSnapshotBuilder(&c.run).Snapshot().Run.WarmHold
+		if (got != nil) != c.listed {
+			t.Errorf("%s: header warm_hold %+v, want listed=%v", c.name, got, c.listed)
+		}
 	}
 }

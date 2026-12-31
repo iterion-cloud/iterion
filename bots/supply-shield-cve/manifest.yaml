@@ -1,7 +1,19 @@
 name: supply-shield-cve
-display_name: Vulny
+display_name: Code Red
 icon: 🚨
-version: 0.1.6
+version: 0.2.1
+## 0.2.1 — least privilege: the manifest declares no forge token scope, so a
+## pull-request launch's grant carries no pr_thread_read / pr_thread_reply
+## capability; the review rides publish-review, served to every pull-request
+## grant.
+## 0.2.0 — no forge token: forge_report is a deterministic tool node that
+## publishes ONE review (summary + inline comments on HIGH packages) through
+## the server's publish-review run-grant endpoint, for the pull request the
+## launch names (`pr_url`, replacing `pr_ref`). The sandbox no longer passes
+## GH_TOKEN/GITHUB_TOKEN/GITLAB_TOKEN/FORGEJO_TOKEN/GITEA_TOKEN through. Two
+## gestures had no run-grant capability and are gone: the sticky comment edit
+## (each run posts a new review) and the SARIF code-scanning upload (the SARIF
+## stays in the run's scratch, and the output says so).
 ## 0.1.6 — every body it posts on a forge ends with the run that wrote it:
 ## the evidence behind the text, and the way into the platform for a reader
 ## meeting it on their own repository (AGENTS.md, docs/agents/bots/run-link.md)
@@ -29,9 +41,11 @@ description: |
   (npm audit / pip-audit / govulncheck), validates each advisory
   against the resolved version (affected range / fixed version / Go
   reachability) with an LLM reviewer, and reports confirmed CVEs back
-  onto the PR (merge request on GitLab) via the native forge API
-  (sticky comment, inline
-  review, SARIF / code-scanning) and the kanban board. A deterministic
+  onto the PR (merge request on GitLab) as one review — a summary and
+  inline comments on the lockfile lines of HIGH packages — published by
+  the iterion server for the run (no forge token in the run), and onto
+  the kanban board; the SARIF stays in the run's scratch, not uploaded
+  to code scanning. A deterministic
   coverage gate hard-fails when the CVE floor did not run so a missing
   scanner never reads as "0 CVEs found".
 
@@ -47,6 +61,7 @@ when_to_use: |
   MALWARE-focused gate use the companion bot supply-shield (Shieldy).
 author: SocialGouv (devthejo) — bots/supply-shield-cve/main.bot
 category: verify
+tier: beta
 tags: [security, supply-chain, read-only]
 schema_version: 1
 
@@ -55,27 +70,44 @@ dispatch_vars:
     {{issue.title}}
     {{issue.body}}
 
+## Forge: the run publishes through the server's run grant, never with a
+## token of its own. The one forge call it makes is the review forge_report
+## publishes (`POST /api/v1/forge/publish-review`), which the server serves to
+## every pull-request grant whatever the manifest declares. No token scope is
+## declared: `pull_requests` at read or write would mint the grant
+## pr_thread_read / pr_thread_reply, which this bot never calls. No push, no
+## secret.
+forge:
+  push: none
+  rationale: |
+    The review is posted by the iterion server under the connection's own
+    pull-request write; the run itself is granted nothing beyond publishing
+    that one review.
+
 invocations:
   - kind: command
     mode: board
     args_var: scope_notes
-    command: { name: cve, aliases: [supply-shield-cve, shield-cve], scope: any, min_replier_role: developer }
+    command: { name: cve, aliases: [code-red, supply-shield-cve, shield-cve], scope: any, min_replier_role: developer }
   - kind: board
 
 ## Studio launch-form hierarchy: `primary` inputs render top-level in
 ## the declared order; `hidden` vars are internal plumbing kept out of
 ## the form (still settable via --var / bot_args).
 launch:
-  primary: [base_ref, pr_ref]
-  hidden: [forge_marker]
+  primary: [base_ref, pr_url]
+  hidden: [forge_marker, forge_publish_url, forge_publish_token, forge_provider]
 
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
   ## The floor `[matching: ...]` asks for (parser.VarMatchingSince, via
   ## bundle's syntax-floor table): below it the engine does not know the
   ## form and refuses the FILE as a parse error rather than the bundle as
   ## an unmet requirement. C252 asks for it; `cmd/release-floors` moves it
   ## at the cut.
-  iterion: ">= 3.225.0"
+  iterion: ">= 7.57.0"

@@ -2,29 +2,29 @@ package git
 
 import (
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 )
 
 // CredentialStoreFile is the basename, inside a clone's `.git/` directory,
-// of the credential store the cloud runner writes in git's
-// credential-store format and names in `credential.helper store --file=…`.
-// It holds the run's live forge token in plaintext (mode 0600).
+// of the credential store a cloud runner once wrote there in git's
+// credential-store format (`credential.helper store --file=…`), holding the
+// run's forge token in plaintext. The runner writes no such file any more —
+// its clone keeps no credential, and host-side git presents the token
+// through its environment — but a clone, a pod copy or a bundle can still
+// carry one, so the refusals stay as defense in depth.
 //
-// It lives here, in the package both its writer and its refusers import,
-// because the sites that must REFUSE it match on this name: the claw
-// workspace tools (`credentialReadGate`), a bundle manifest's
+// It lives here because the sites that REFUSE it match on this name: the
+// claw workspace tools (`credentialReadGate`), a bundle manifest's
 // `authoring.editable_files` (`authoringSensitivePath`) and the pod → host
-// export list (`exportExcludes`). A rename that moved only the writer's
-// literal would silently un-protect the file. The review-scope handlers
-// refuse it by a different rule — ValidateRelPath below rejects any `.git`
-// path component, whatever it holds.
+// export list (`exportExcludes`). The review-scope handlers refuse it by a
+// different rule — ValidateRelPath below rejects any `.git` path component,
+// whatever it holds.
 //
-// Readers match it as a PREFIX of the basename: the atomic replace writes
-// the value to a sibling first — `<name>.tmp` on the runner host
-// (writeGitCredentials) and `<name>.tmp.$$` inside the sandbox
-// (pkg/sandbox/execwrite.go) — and a replace that fails leaves that
-// sibling on disk with the token in it.
+// Readers match it as a PREFIX of the basename: an atomic replace writes the
+// value to a sibling first (`<name>.tmp`, `<name>.tmp.$$`), and a replace
+// that fails leaves that sibling on disk with the token in it.
 const CredentialStoreFile = "iterion-credentials"
 
 // ValidateRelPath accepts a path coming from an HTTP query and verifies
@@ -79,6 +79,19 @@ func ValidateRelPath(p string) error {
 	return nil
 }
 
+// NormalizeSource is the form of a clone source that ValidateCloneSource
+// judges and git can use: raw trimmed, its scheme lower-cased. git takes a
+// scheme as spelled — an upper-case `HTTPS://` or `SSH://` names a remote
+// helper (`git-remote-HTTPS`) no install carries, and a leading space a
+// protocol it does not support — so a clone hands git this form.
+func NormalizeSource(raw string) string {
+	u := strings.TrimSpace(raw)
+	if i := strings.Index(u, "://"); i > 0 {
+		u = strings.ToLower(u[:i]) + u[i:]
+	}
+	return u
+}
+
 // ValidateCloneSource gates the URL passed to `git clone`. The `--` sentinel
 // in ShallowClone already blocks command-line flag injection, but it does NOT
 // constrain git's URL transports: git supports remote-helper transports such
@@ -114,6 +127,12 @@ func ValidateCloneSource(src string) error {
 	if strings.ContainsRune(s, 0) {
 		return fmt.Errorf("git: clone url contains null byte")
 	}
+	// A source, or the user or host it names, that starts with '-' reads
+	// as an option of the program git hands it to (ssh): refused whatever
+	// its shape.
+	if strings.HasPrefix(s, "-") {
+		return fmt.Errorf("git: clone source %q must not start with '-'", src)
+	}
 	// `::` is git's remote-helper transport marker (`ext::`, `transport::addr`).
 	// Reject it in any position before scheme parsing so `ext::sh -c …` cannot
 	// slip through as a path-shaped value.
@@ -124,6 +143,9 @@ func ValidateCloneSource(src string) error {
 		scheme := strings.ToLower(s[:i])
 		switch scheme {
 		case "https", "ssh":
+			if u, err := url.Parse(s); err == nil && optionShaped(u) {
+				return fmt.Errorf("git: clone source %q names a user or host that starts with '-'", src)
+			}
 			return nil
 		default:
 			return fmt.Errorf("git: clone source %q uses an unsupported transport %q (only https:// and ssh git URLs are allowed)", src, scheme)
@@ -138,11 +160,55 @@ func ValidateCloneSource(src string) error {
 		if at := strings.LastIndex(host, "@"); at >= 0 {
 			host = host[at+1:]
 		}
+		if strings.HasPrefix(host, "-") || strings.HasPrefix(strings.TrimPrefix(host, "["), "-") {
+			return fmt.Errorf("git: clone source %q names a host that starts with '-'", src)
+		}
 		if host != "" {
 			return nil
 		}
 	}
 	return fmt.Errorf("git: clone source %q is not a supported git transport (only https:// and ssh git URLs are allowed; install a local bundle by its directory path instead)", src)
+}
+
+// ValidateFetchURL accepts the URL of a repository a non-owner names for the
+// server to fetch — a team's plugin source or context binding: http(s) or
+// ssh with a host, or git's scp-like ssh form (user@host:path, as
+// ValidateCloneSource reads it). A path of this host, file://, a remote
+// helper, or a URL whose scheme part hides one is refused. It is the
+// registration-time half; the fetch itself also refuses git's local
+// transport (protocol.file.allow=never).
+func ValidateFetchURL(raw string) error {
+	s := strings.TrimSpace(raw)
+	if i := strings.Index(s, "://"); i >= 0 {
+		// git picks a remote helper only for `<helper>::` BEFORE any "://",
+		// which the scheme switch refuses; a "::" after it is an IPv6 host.
+		switch strings.ToLower(s[:i]) {
+		case "http", "https", "ssh", "git+ssh", "ssh+git":
+		default:
+			return fmt.Errorf("git: %q must be an http(s) or ssh git URL", raw)
+		}
+		u, err := url.Parse(s)
+		if err != nil || u.Host == "" || strings.ContainsRune(s, 0) {
+			return fmt.Errorf("git: %q must be an http(s) or ssh git URL with a host", raw)
+		}
+		if optionShaped(u) {
+			return fmt.Errorf("git: %q names a user or host that starts with '-'", raw)
+		}
+		return nil
+	}
+	if err := ValidateCloneSource(s); err != nil {
+		return fmt.Errorf("git: %q must be an http(s) or ssh git URL (git@host:path)", raw)
+	}
+	return nil
+}
+
+// optionShaped reports whether a URL's user or host starts with '-', a
+// value the ssh client git hands it to would read as an option.
+func optionShaped(u *url.URL) bool {
+	if u.User != nil && strings.HasPrefix(u.User.Username(), "-") {
+		return true
+	}
+	return strings.HasPrefix(u.Hostname(), "-") || strings.HasPrefix(u.Host, "-")
 }
 
 // ValidateBranchName accepts a branch/ref name coming from a user-controlled

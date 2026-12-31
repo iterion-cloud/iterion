@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
 )
 
 // gatewayDefaultModelSection returns the paragraph of docs/backends.md that

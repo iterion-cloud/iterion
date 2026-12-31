@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 func TestWireUserMCP_AddsValidServersSkipsInvalid(t *testing.T) {

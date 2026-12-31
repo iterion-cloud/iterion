@@ -2,7 +2,7 @@ package runtime
 
 import (
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/strutil"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/strutil"
 	"sort"
 	"strings"
 	"unicode/utf8"

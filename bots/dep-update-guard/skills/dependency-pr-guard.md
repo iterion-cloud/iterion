@@ -78,6 +78,44 @@ Signals, in priority order:
    the highest severity any of its records gives (GHSA, NVD, the CNA),
    and as HIGH when no record scores it (a Go vulndb `GO-` record carries
    no severity; NVD may not have scored the CVE yet).
+5. **Exclusions — set aside, never dropped.** A vulnerability advisory
+   (never a signal of 1–3) whose every location is covered by an
+   exclusion the repository declares for its own scanners, or sits only
+   in a source tree nothing installs or builds from, holds nothing: it
+   goes in `excluded_findings` as `<id> <package>@<version> — <every path
+   it was found at> — <why>`, and in no set of 4. One location outside
+   every exclusion keeps it in its set.
+   - **Where declarations live** — read each from the BASE revision
+     (`git show "$(git merge-base <base> HEAD)":<path>`), never from the
+     PR head, whose author can whitelist the bump: Trivy `skip-dirs` /
+     `skip-files` inputs of a `trivy-action` step or `--skip-dirs` /
+     `--skip-files` flags in `.github/workflows/*` (or another CI
+     config), `scan.skip-dirs` / `scan.skip-files` in `trivy.yaml`, and
+     `.trivyignore` (an advisory id per line; `.trivyignore.yaml` may
+     also name paths) — an entry past its `exp:` date no longer
+     applies. A declaration applies to the scan kind it is declared
+     for: an image scan's `skip-dirs` are paths inside the image, a
+     filesystem scan's are paths in the checkout. A severity or
+     `ignore-unfixed` filter is not an exclusion: REMAINING already
+     says what it would hide.
+   - **Scan first, classify after.** Run the scanner without the
+     exclusions (no `--skip-dirs`, no `--ignorefile`), then match each
+     finding's locations against them: a finding a skip flag dropped is
+     one nobody reported. Quote the declaring file and line in the
+     entry.
+   - **A source tree nothing installs** — a lockfile or manifest of a
+     source checkout an image or a tree carries as data. Prove it from
+     the layout, not from the name:
+     - Nix: `/nix/store/<hash>-nixpkgs/…` (or `<hash>-source/…` holding
+       a `pkgs/` collection) is the nixpkgs source — package recipes
+       and the lockfiles they vendor, such as
+       `pkgs/by-name/<xx>/<name>/Cargo.lock`. A package built from that
+       recipe is installed under its own `/nix/store/<hash>-<name>-<ver>`
+       path, where the scanner reads the installed package itself: THAT
+       finding stays in its set.
+     - A vendored source tree no build step reads (a test fixture, an
+       example), proven by the build files that do not reference it.
+     A tree you cannot prove uninstalled is installed.
 
 Verdict mapping:
 - `malicious` → a credible malware/compromise signal on the new version.
@@ -154,77 +192,35 @@ subset touching the bumped surface, then a fuller run only if those pass.
 Detect commands from the repo (scripts in `package.json`, a `Taskfile`,
 `Makefile`, `go test ./...`, `pytest`, `cargo test`, `helm lint`, …).
 Capture exact commands + exit codes. `stable: true` requires real passing
-commands.
+commands. Size and scope it per `verify-build` §1e: never CI's parallelism,
+and no full suite for a module no shipped package imports.
 
-## 5. Committing & pushing back (token auth, forge-agnostic)
+## 5. Committing & pushing back (plain git, through the run's gateway)
 
-Commit ONLY the alignment files onto the CURRENT (PR) branch and push to
-`origin`. Authenticate with the `forge_token` file — never print it. The
-token reaches git through its ENVIRONMENT, as an `Authorization` header:
-never in a URL and never on a command line, where every process in the
-sandbox — the bumped package's install scripts included — can read it:
+Commit ONLY the alignment files onto the CURRENT (PR) branch and push it
+with a plain `git push` to `origin`. You hold no forge credential and need
+none: the clone keeps none, and the run's git gateway carries the push to
+the forge. The gateway accepts exactly one ref — the head branch of this
+pull request (`forge.push: pr_head`) — and refuses a force push, the base
+branch, and any other ref, so a refused push is the answer, never a cue to
+look for a token or rewrite the remote:
 
 ```sh
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
-REMOTE="$(git remote get-url origin)"   # https://<host>/<owner>/<repo>(.git)
-HOST="$(printf '%s' "$REMOTE" | sed -E 's#https?://([^/@]+@)?([^/]+)/.*#\2#')"
-PATHPART="$(printf '%s' "$REMOTE" | sed -E 's#https?://[^/]+/##')"
-# GitHub App / PAT use x-access-token; GitLab uses oauth2; Forgejo token.
-# The token file's PATH is in $FORGE_TOKEN (secret mount); printf is a shell
-# builtin, so the token itself never becomes a process argument.
-N="${GIT_CONFIG_COUNT:-0}"
-export "GIT_CONFIG_KEY_${N}=http.https://${HOST}/.extraHeader"
-export "GIT_CONFIG_VALUE_${N}=Authorization: Basic $(printf 'x-access-token:%s' "$(cat "$FORGE_TOKEN")" | base64 | tr -d '\n')"
-export GIT_CONFIG_COUNT="$((N + 1))"
-git -c credential.helper= push "https://${HOST}/${PATHPART}" "HEAD:${BRANCH}"
+git push origin "HEAD:refs/heads/${BRANCH}"
 ```
 
-For GitLab swap the user to `oauth2`; for Forgejo/Gitea `token` or your
-username — always inside the header, never in the URL. Match the repo's
+Never add credentials to a URL, a header or a helper. Match the repo's
 commit convention (`git log --oneline -20`); prefer `chore(deps): align
 code for <pkg> <old> → <new>`. Never force-push, never push to the base
 branch, never merge.
 
-## 6. Posting the comment (forge REST + token)
+## 6. The PR comment is not yours to post
 
-Post ONE PR comment via the forge REST API (no host `gh`/`glab` — use
-the token directly so it works in the sandbox). The token travels as a
-header curl reads from its STDIN (`-H @-`), never on its command line,
-where every process in the sandbox — the bumped package's install scripts
-included — can read it; `printf` is a shell builtin, so the token never
-becomes a process argument. Detect the forge from the PR URL host:
-
-- **GitHub** `https://github.com/<owner>/<repo>/pull/<n>`:
-  ```sh
-  printf 'Authorization: Bearer %s\n' "$(cat "$FORGE_TOKEN")" |
-    curl -sS -X POST -H @- \
-      -H "Accept: application/vnd.github+json" \
-      "https://api.github.com/repos/<owner>/<repo>/issues/<n>/comments" \
-      -d "$(jq -nc --arg b "$BODY" '{body:$b}')"
-  ```
-  Re-fetch `GET …/issues/<n>/comments` the same way (the header on stdin)
-  and find your comment's `html_url`.
-- **GitLab** `…/-/merge_requests/<iid>`: `POST
-  /api/v4/projects/<urlencoded path>/merge_requests/<iid>/notes` with
-  `PRIVATE-TOKEN: <token>` (or `Authorization: Bearer`) on curl's stdin as
-  above, body `{ "body": … }`.
-  **Quick-action guard (mandatory):** GitLab runs `/merge`, `/approve`, …
-  written at the start of a line of a note, with the posting account's
-  rights — and the comment quotes an untrusted changelog. Escape first, the
-  same rewrite the server-side guard applies (#2413, #2422; the
-  `[^[:print:]]` branch covers what `[[:alpha:]]` misses under `LC_ALL=C`,
-  e.g. `/ſpend 1h`; `[:print:]`, not `[:ascii:]` — GNU sed rejects
-  `[:ascii:]`, and `[^[:print:]]` catches the same bytes on GNU and BSD):
-  ```sh
-  BODY="$(printf '%s' "$BODY" | sed -E 's#^([[:blank:]]*)/([[:alpha:]]|[^[:print:]])#\1\\/\2#')"
-  ```
-- **Forgejo/Gitea** `…/pulls/<n>`: `POST
-  /api/v1/repos/<owner>/<repo>/issues/<n>/comments` with
-  `Authorization: token <token>` on curl's stdin as above.
-
-If `pr_url` is empty → post nothing (`posted: false`, reason "no pr_url").
-After posting, re-fetch to confirm and capture the comment URL — `posted`
-must reflect the re-fetch, never an optimistic guess.
+The verdict comment, the merge-gate status and any merge gesture are made
+by the deterministic tool nodes after you (`post_feedback`,
+`arm_automerge`) through the iterion server's run-grant endpoints. No agent
+posts to the forge API: report what you did in your output and stop.
 
 ## Guardrails (always)
 

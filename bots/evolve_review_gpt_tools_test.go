@@ -3,8 +3,9 @@ package bots
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // bots/evolve's alternate reviewer must hold NO tools: its model sits near a
@@ -18,7 +19,7 @@ import (
 // removed (undeclared = the CLI backends' full native toolset) and when a
 // tool is added to it without the comment being rewritten.
 func TestEvolveGPTReviewerDeclaresNoTools(t *testing.T) {
-	pr := parseBotUnit("evolve/main.bot")
+	pr := catalogtest.ParseBotUnit("evolve/main.bot")
 	if pr.File == nil {
 		t.Fatal("bots/evolve/main.bot does not parse")
 	}

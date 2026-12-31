@@ -2,12 +2,13 @@ package forgejo
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/forge"
 )
 
 // PullClient: Forgejo/Gitea pull-request + CI capability surfacing linked PRs
@@ -305,7 +306,11 @@ func (c *AdminClient) UpdatePull(ctx context.Context, repo string, number int, p
 // delete_branch_after_merge handles branch deletion natively. Gitea's `Do`
 // field shares GitHub's merge-method vocabulary (see forge.MergeMethodWire).
 func (c *AdminClient) MergePull(ctx context.Context, repo string, number int, opts forge.MergeOptions) (forge.PullRef, error) {
-	body := map[string]any{"Do": forge.MergeMethodWire(opts.Method)}
+	method, err := forge.MergeMethodWire(opts.Method)
+	if err != nil {
+		return forge.PullRef{}, fmt.Errorf("forgejo: %w", err)
+	}
+	body := map[string]any{"Do": method}
 	if opts.CommitTitle != "" {
 		body["MergeTitleField"] = opts.CommitTitle
 	}

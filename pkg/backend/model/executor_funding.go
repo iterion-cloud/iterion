@@ -3,7 +3,7 @@ package model
 import (
 	"context"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // anthropicFunding names how the ANTHROPIC wire is funded right now, in ""

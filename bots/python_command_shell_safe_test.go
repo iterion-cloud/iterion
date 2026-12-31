@@ -9,8 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // commandBackticks extracts each `command: ` + "`...`" value from a .bot
@@ -49,7 +50,7 @@ func TestReviewPRPublishCommandsRunCleanly(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not on PATH")
 	}
-	data, err := botUnitSource("review-pr/main.bot")
+	data, err := catalogtest.BotUnitSource("review-pr/main.bot")
 	if err != nil {
 		t.Fatalf("read review-pr/main.bot: %v", err)
 	}
@@ -134,7 +135,10 @@ def publish_test_transport(req, **kwargs):
     with open(os.environ['PUBLISH_TEST_REQUEST'], 'wb') as f:
         f.write(req.data)
     return io.BytesIO(json.dumps({'published': True, 'forge': 'github', 'review_url': 'https://forge/review/1', 'gate_posted': True, 'gate_state': 'success'}).encode())
-urllib.request.urlopen = publish_test_transport`, 1)
+class publish_test_opener:
+    def open(self, req, **kwargs):
+        return publish_test_transport(req, **kwargs)
+urllib.request.build_opener = lambda *handlers: publish_test_opener()`, 1)
 			result := run(pub, map[string]any{
 				"vars.forge_publish_url": "https://forge.test/publish", "vars.forge_publish_token": "test-token",
 				"vars.gate_enabled": tc.gate, "input.pr_url": "https://github.com/acme/widgets/pull/7",
@@ -179,7 +183,7 @@ urllib.request.urlopen = publish_test_transport`, 1)
 }
 
 func TestReviewPRPublishReceivesTheReviewEvidence(t *testing.T) {
-	parsed := parseBotUnit("review-pr/main.bot")
+	parsed := catalogtest.ParseBotUnit("review-pr/main.bot")
 	if parsed.File == nil {
 		t.Fatal("review-pr does not parse")
 	}

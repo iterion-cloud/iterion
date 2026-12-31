@@ -87,6 +87,7 @@ func TestDesktopSSORefusal_MapsTheCodes(t *testing.T) {
 		"restricted":               "allow-listed",
 		"state_expired":            "start again",
 		"login_failed":             "didn't complete",
+		"credential_limit":         "can't be connected",
 	} {
 		if got := desktopSSORefusal(code, ""); !strings.Contains(got, want) {
 			t.Errorf("desktopSSORefusal(%q) = %q, want it to carry %q", code, got, want)
@@ -158,4 +159,14 @@ func pageSentence(t *testing.T, page string) string {
 		t.Fatalf("no </p> in the loopback page:\n%s", page)
 	}
 	return rest[:end]
+}
+
+// A desktop SSO sign-in the MFA policy asks a further proof of, where none
+// of the account's methods can be offered (sso_error=policy_not_met), names
+// the policy and the ways out, not the catch-all retry.
+func TestDesktopSSORefusal_PolicyNotMetNamesThePolicy(t *testing.T) {
+	msg := desktopSSORefusal("policy_not_met", "Keycloak")
+	if !strings.Contains(msg, "further proof") || !strings.Contains(msg, "signing in with Keycloak") || !strings.Contains(msg, "ask your administrator") || strings.Contains(msg, "didn't complete") {
+		t.Fatalf("the policy_not_met refusal reads %q", msg)
+	}
 }

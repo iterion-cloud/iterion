@@ -55,7 +55,7 @@ store dir (or announces its port), so the runs stay observable.
 The dev backend runs under `watchexec -r -e go -w cmd -w pkg -w vendor`. Because
 of the `-e go` filter, only a **`.go` edit under `cmd/`/`pkg/`/`vendor/`** trips it
 (a docs bot writing `.md`, or a studio bot writing `.ts`, is unaffected). So the
-moment a code-mutating bot (Willy/Featurly/Billy/Renovacy/Devy) edits a watched
+moment a code-mutating bot (Willy/Featurly/Billy/Renovacy/Devboxing) edits a watched
 `.go` file on the live tree, watchexec restarts the backend and **drains the
 in-flight run** (`"server drained: studio process
 shutting down"` → `failed_resumable`). Bots with `worktree: auto` are mostly
@@ -120,10 +120,12 @@ builds its task WITHOUT their tools and the run record carries one
 `refused: true`) — nothing is broken, and a bot whose judgement depends on
 those tools is quietly weaker than the same bot on the operator's host.
 
-Three ways out, in order of preference: route the node to `claude_code` or
-pi, which start the servers inside the container; declare the node's
-`fallbacks:` so the typed refusal walks to such a route; or run that bot with
-`--sandbox none` and say so in the bilan. A node that NAMES one of their
+The fix is on claw, the only harness: starting those servers inside the
+container is [#3491](https://github.com/iterion-cloud/iterion/issues/3491). Until
+it lands, run that bot with `--sandbox none` and say so in the bilan. Routing
+the node to a CLI bridge that starts the servers in the container
+(`claude_code`, frozen; pi, deprecated) — directly or through `fallbacks:` —
+is a stopgap that moves the node the wrong way, not a remedy. A node that NAMES one of their
 tools (`tools: [mcp.engine.…]`) is refused at execution rather than degraded,
 so the run fails loudly instead of thinking less — prefer that over hoping.
 Origins and the full table: [sandbox.md § MCP servers under a

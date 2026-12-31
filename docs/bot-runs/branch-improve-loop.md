@@ -510,7 +510,7 @@ were fixed at every site:
 - `{{outputs.X}}` is **not** substituted in a tool command body (only
   `input`/`vars`/`secrets`/`run.id`). `decline_probe` had two, which would
   have made it refuse every decline for want of an entry head — a guard that
-  looks like it works. Caught by `bots/catalog_command_refs_test.go`.
+  looks like it works. Caught by `internal/sweep/catalogcorpus/catalog_command_refs_test.go`.
 - `DECLINED` must NOT be a `store.FailureCode` constant: that block is the
   set a workflow may not mint (C248), so declaring it there would have made
   the bot's own `code: DECLINED` a compile error. Caught by
@@ -631,17 +631,17 @@ themselves triggered decided.
 ## 2026-09-05 — PR #769 follow-up: drain recovery and local credential destinations
 
 > Delivery update, 2026-09-07: this is the historical record from the
-> closed, unmerged [PR #769](https://github.com/SocialGouv/iterion/pull/769).
-> [#824](https://github.com/SocialGouv/iterion/pull/824) superseded that PR;
+> closed, unmerged [PR #769](https://github.com/iterion-cloud/iterion/pull/769).
+> [#824](https://github.com/iterion-cloud/iterion/pull/824) superseded that PR;
 > these observations describe its branch, not the implementation on main.
-> [#896](https://github.com/SocialGouv/iterion/issues/896) restores this record
+> [#896](https://github.com/iterion-cloud/iterion/issues/896) restores this record
 > and follows up the board lookup retry that the replacement still lacks.
 
 - Status: **fixes delivered; independent validation pending**. Run
   [01a072b5-6010-70b2-8df0-3e78458c92ef](https://iterion.fabrique.social.gouv.fr/runs/01a072b5-6010-70b2-8df0-3e78458c92ef)
   finished at 19:51:47Z after 1 h 55 m 23 s active. Target:
-  [PR #769](https://github.com/SocialGouv/iterion/pull/769) /
-  [issue #702](https://github.com/SocialGouv/iterion/issues/702).
+  [PR #769](https://github.com/iterion-cloud/iterion/pull/769) /
+  [issue #702](https://github.com/iterion-cloud/iterion/issues/702).
 - Method: a focused `/billy` follow-up named Revi findings `Rbdd8d5` and
   `R47ce28`, requiring the local/team fork guard to remain intact. The
   interactive session reviewed the published diff after the run stopped;
@@ -669,7 +669,7 @@ themselves triggered decided.
   The detector only recognises a quiet diff when a failing exit appears
   on the same line; the repository itself also uses a multiline failing
   conditional. The friction is tracked in
-  [#789](https://github.com/SocialGouv/iterion/issues/789).
+  [#789](https://github.com/iterion-cloud/iterion/issues/789).
 - Delivery follow-up: merging current `main` conflicted only in this
   bilan file. Both histories were retained verbatim, and this second-run
   record was added. The merged tree passed whole-module build and the
@@ -687,18 +687,18 @@ themselves triggered decided.
 ## 2026-09-05 — PR-launch guard: local credentials and bounded board retry (#769 / #702)
 
 > Delivery update, 2026-09-07: this is the historical record from the
-> closed, unmerged [PR #769](https://github.com/SocialGouv/iterion/pull/769).
-> [#824](https://github.com/SocialGouv/iterion/pull/824) superseded that PR;
+> closed, unmerged [PR #769](https://github.com/iterion-cloud/iterion/pull/769).
+> [#824](https://github.com/iterion-cloud/iterion/pull/824) superseded that PR;
 > these observations describe its branch, not the implementation on main.
-> [#896](https://github.com/SocialGouv/iterion/issues/896) restores this record
+> [#896](https://github.com/iterion-cloud/iterion/issues/896) restores this record
 > and follows up the board lookup retry that the replacement still lacks.
 
 - Status: **completed and delivered**; independent Revi re-review and GitHub
   CI remain pending at this entry. Auto-merge stays off until those checks
   validate the final branch.
 - Run: `01a0723b-acfb-71a9-9ae1-0d9b217e6cbb`, 15:41:48–17:23:49Z,
-  1 h 40 m 31 s active. Target: [PR #769](https://github.com/SocialGouv/iterion/pull/769),
-  [issue #702](https://github.com/SocialGouv/iterion/issues/702).
+  1 h 40 m 31 s active. Target: [PR #769](https://github.com/iterion-cloud/iterion/pull/769),
+  [issue #702](https://github.com/iterion-cloud/iterion/issues/702).
 - Method: the red-gate lane launched Billy against Revi's R57f074 (local
   studio launches refused) and R48e8f3 (transient forge failures permanently
   block board cards). The interactive session monitored the run and sent
@@ -836,8 +836,8 @@ themselves triggered decided.
 - Status: **delivered**. Run
   [01a07283-16f2-7b55-bf66-db10c5453fdf](https://iterion.fabrique.social.gouv.fr/runs/01a07283-16f2-7b55-bf66-db10c5453fdf),
   a focused follow-up to `01a07243` on the same
-  [PR #770](https://github.com/SocialGouv/iterion/pull/770) /
-  [issue #703](https://github.com/SocialGouv/iterion/issues/703).
+  [PR #770](https://github.com/iterion-cloud/iterion/pull/770) /
+  [issue #703](https://github.com/iterion-cloud/iterion/issues/703).
 - Method: seeded with Revi's single new finding `R1dca02` plus five open
   questions, and with a plan a cross-model peer had already critiqued. The
   peer's catch changed the shipped result — see below.
@@ -903,8 +903,8 @@ themselves triggered decided.
 - Status: **first pass delivered and verified; review follow-up pending**.
   Run [01a07243-13f3-7229-8aea-801a2fc3569e](https://iterion.fabrique.social.gouv.fr/runs/01a07243-13f3-7229-8aea-801a2fc3569e)
   finished on 05/09 at 16:46Z, with 54m42s of recorded active duration.
-  Target: [PR #770](https://github.com/SocialGouv/iterion/pull/770),
-  [issue #703](https://github.com/SocialGouv/iterion/issues/703).
+  Target: [PR #770](https://github.com/iterion-cloud/iterion/pull/770),
+  [issue #703](https://github.com/iterion-cloud/iterion/issues/703).
 - Method: a maintainer `/billy` comment named Revi findings `Rd41f5d` and
   `R1cae68`; auto-merge stayed off. Plan, peer review and revision preceded
   the campaign. No interactive session edited the branch while Billy ran.
@@ -934,7 +934,7 @@ themselves triggered decided.
   push: HEAD not ahead of origin/codex/fix-703-lock-delivery-dlq” and reported
   a failure status. The same review then correctly listed the delivered
   commits and fixed findings. This is additional evidence for
-  [#773](https://github.com/SocialGouv/iterion/issues/773), not missing work
+  [#773](https://github.com/iterion-cloud/iterion/issues/773), not missing work
   in this run: the PR head and final commit were equal. Revi's independent
   review subsequently replaced that status with success.
 - Remaining work: the independent review found `R1dca02` — infrastructure
@@ -952,7 +952,7 @@ themselves triggered decided.
   --slug branch-improve-loop`) so the runners used it without an image
   rollout · iterion runners `8727674c` (v3.102.6).
 - Method: `plan_budget_ratio=0.001` forces the guard (2h30 × 0.001 ≈ 9 s of
-  plan phase, so any real plan trips it); target SocialGouv/iterion#749;
+  plan phase, so any real plan trips it); target iterion-cloud/iterion#749;
   `post_to_board=false`, auto-merge off. Two launches: `iterion remote runs
   launch --bot branch-improve-loop --var pr_url=…` — which attaches NO
   repository, so the plan node authored a plan against an empty
@@ -1000,7 +1000,7 @@ themselves triggered decided.
   session should dogfood" below.
 - Versions: bot `branch-improve-loop` 1.3.0 (this change) · the three cited
   runs were on 1.2.1.
-- Method (the failures being fixed): `/billy` on SocialGouv/iterion#683
+- Method (the failures being fixed): `/billy` on iterion-cloud/iterion#683
   (+3870/-273 across 55 files, 30 commits), `review_mode` auto, budget
   `max_duration 2h30m` / `max_cost_usd 75` (the shipped default).
 - Result (the three cited runs, unchanged bot):
@@ -1079,7 +1079,7 @@ themselves triggered decided.
 - Status: **failed** on the two fixer runs; the third produced a correct
   diagnosis and had to be cancelled to protect the merge it was about to break.
 - Versions: bot `branch-improve-loop` 1.2.1 · iterion cloud prod (server
-  v3.101.x) · PRs SocialGouv/iterion#682 and #683.
+  v3.101.x) · PRs iterion-cloud/iterion#682 and #683.
 - Method: the zero-touch `auto_fix_on_gate_failure` lane and the merge-queue
   auto-heal lane, both firing by themselves. Bot budget `max_duration 2h30m`
   / `max_cost_usd 75`, `plan_review on`, `post_to_board false`.
@@ -1150,7 +1150,7 @@ was already there, the contract had no way to express it.
 ## 2026-09-03 — `/billy` on the watchdog PR: three deaths, the banked chain delivered by hand (run 01a06728)
 
 - Status: **partial.** The fixer's work landed (17 commits on
-  SocialGouv/iterion#646, the ADR-096 claim-lease + watchdog PR) but never
+  iterion-cloud/iterion#646, the ADR-096 claim-lease + watchdog PR) but never
   through his own delivery tail: the run died three times before
   `push_back`, and the operator fast-forwarded the banked chain onto the PR
   branch. The PR merged the same evening (`e194aebe0`, v3.99.0, deployed).
@@ -1224,7 +1224,7 @@ was already there, the contract had no way to express it.
 
 ## 2026-08-30 — three launches, zero delivery: the duration cap and the weekly cap (runs 01a0517a, 01a051dd, 01a05216)
 
-- Status: **failed.** `/billy` on SocialGouv/iterion#579 (the CHANGELOG
+- Status: **failed.** `/billy` on iterion-cloud/iterion#579 (the CHANGELOG
   feature) produced no commit and no push across three launches. Nothing was
   wrong with the hand-off — `prior_review` seeded, campaign working, tool
   calls flowing — the run simply ran out of wall-clock, and the retries hit a
@@ -1275,7 +1275,7 @@ was already there, the contract had no way to express it.
   defects found, two fixed in this change, one filed
   (native:54412d84). This bilan inaugurates [docs/revi-billy-loop.md](../revi-billy-loop.md).
 - Versions: iterion cloud prod (edge ~v3.65) · bot `branch-improve-loop` 1.2.0
-- Method: the documented habit — Revi reviewed SocialGouv/iterion#541
+- Method: the documented habit — Revi reviewed iterion-cloud/iterion#541
   (1 high: "OAuth meter key follows the access token"), then `/billy`
   comments (maintainer). Weekly usage cap was at 95% → rotated the team +
   platform claude_code OAuth credential (fresh token), temporarily raised
@@ -1502,7 +1502,7 @@ The iterion-bot guard skips a PR our own loop produced, keyed on the SENDER. On 
 ## 2026-07-10 — /billy command on a Dependabot PR: 4 engine gaps peeled live, then a clean push-back under the App identity (runs 019f4bd4 / 019f4c46 / 019f4c86 / 019f4ccb)
 
 - Status: **validated (cloud E2E, command path) — 5 engine fixes found live, all landed in-session.**
-  Mission: make Dependabot PR [#80](https://github.com/SocialGouv/iterion/pull/80)
+  Mission: make Dependabot PR [#80](https://github.com/iterion-cloud/iterion/pull/80)
   mergeable (bump `x/crypto` to 0.52.0 past a CRITICAL advisory cluster Vetty
   flagged + fix the failing CI OpenAPI drift). Final run 019f4ccb: 22 min,
   `push_back: true`, **2 commits pushed onto the PR** as
@@ -1544,14 +1544,14 @@ The iterion-bot guard skips a PR our own loop produced, keyed on the SENDER. On 
 
 - Status: **validated (cloud E2E) — 3 engine/bot gaps found live, all fixed in-session.**
   The full production trigger chain ran for the first time: real GitHub PR
-  ([#84](https://github.com/SocialGouv/iterion/pull/84), `Fixes #83`) → forge
+  ([#84](https://github.com/iterion-cloud/iterion/pull/84), `Fixes #83`) → forge
   webhook (`selectForgePRBot` routes Billy, not Revi) → NATS queue → devbox
   runner pod (uid 1000) → campaign/verify/gate.
 - Versions: bot @ `1d076a618` (adds the push-back tail) · iterion `:edge`
   36fb786b5→56a5680f1 · runner image `iterion-runner-devbox:edge` ·
   webhook `d291059c` (bots review-pr + branch-improve-loop + feature-dev,
   block_fork_prs, author allowlist Viczei+devthejo).
-- Method: PR-open/reopen events on SocialGouv/iterion#84 (a real fix: the
+- Method: PR-open/reopen events on iterion-cloud/iterion#84 (a real fix: the
   vv0.32.0/vmain version-injection bug). Re-triggers need a NEW head sha +
   close/reopen — the delivery idem key is (PR#, head sha) and launch-success
   rows are terminal; `/billy` comments from the connection identity are
@@ -1879,7 +1879,7 @@ next push requests a fresh independent Revi review.
 
 ## 2026-09-13 — #1195 resource cleanup review, blocked before work
 
-PR [#1195](https://github.com/SocialGouv/iterion/pull/1195), for #1146, received
+PR [#1195](https://github.com/iterion-cloud/iterion/pull/1195), for #1146, received
 Revi findings R7f1193 (unbounded cleanup after abandoned execution) and R205239
 (restoration error persisted as a successful child). The automatic Billy run
 [`01a09bec-c6ce-7496-a8d2-ad3a9c9792fd`](https://iterion.cloud/runs/01a09bec-c6ce-7496-a8d2-ad3a9c9792fd)

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 func newTestService(t *testing.T, mode SignupMode) *Service {
@@ -188,17 +188,17 @@ func TestCreateInvitation_RefusesWithoutTheDerivationVerdict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create team: %v", err)
 	}
-	_, _, err = svc.CreateInvitation(ctx, team.ID, "invitee@example.com", identity.RoleMember, adminUser.ID)
+	_, _, err = svc.CreateInvitation(ctx, InvitationRequest{TeamID: team.ID, Email: "invitee@example.com", Role: identity.RoleMember, InvitedBy: adminUser.ID})
 	var missing *MintVerdictMissingError
 	if !errors.As(err, &missing) {
 		t.Fatalf("a bare context minted an invitation: %v, want a *MintVerdictMissingError", err)
 	}
 	patCtx := ContextWithMintVerdict(ctx, NewMintVerdict(MintPAT, adminUser.ID))
-	if _, _, err := svc.CreateInvitation(patCtx, team.ID, "invitee@example.com", identity.RoleMember, adminUser.ID); !errors.As(err, &missing) {
+	if _, _, err := svc.CreateInvitation(patCtx, InvitationRequest{TeamID: team.ID, Email: "invitee@example.com", Role: identity.RoleMember, InvitedBy: adminUser.ID}); !errors.As(err, &missing) {
 		t.Fatalf("a MintPAT verdict minted an invitation: %v", err)
 	}
 	// The control: the verdict the gate stamps mints.
-	if _, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), team.ID, "invitee@example.com", identity.RoleMember, adminUser.ID); err != nil {
+	if _, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), InvitationRequest{TeamID: team.ID, Email: "invitee@example.com", Role: identity.RoleMember, InvitedBy: adminUser.ID}); err != nil {
 		t.Fatalf("the gate's verdict minted nothing: %v", err)
 	}
 }
@@ -222,7 +222,7 @@ func TestInvitationFlow(t *testing.T) {
 	}
 
 	// Admin invites Carol as member.
-	tok, inv, err := svc.CreateInvitation(mintVerdictCtx(ctx), team.ID, "Carol@example.com", identity.RoleMember, adminUser.ID)
+	tok, inv, err := svc.CreateInvitation(mintVerdictCtx(ctx), InvitationRequest{TeamID: team.ID, Email: "Carol@example.com", Role: identity.RoleMember, InvitedBy: adminUser.ID})
 	if err != nil {
 		t.Fatalf("CreateInvitation: %v", err)
 	}
@@ -283,7 +283,7 @@ func TestSwitchTeamRequiresMembership(t *testing.T) {
 		t.Fatalf("Register: %v", err)
 	}
 	other, _ := svc.store.CreateTeam(ctx, identity.Team{ID: "other", Name: "Other", Slug: "other"})
-	if _, err := svc.SwitchTeam(ctx, Identity{Credential: CredentialAccessToken, UserID: res.User.ID}, other.ID); !errors.Is(err, ErrNotAMember) {
+	if _, err := svc.SwitchTeam(ctx, liveAccess(t, svc, res.User.ID), other.ID); !errors.Is(err, ErrNotAMember) {
 		t.Fatalf("expected ErrNotAMember, got %v", err)
 	}
 }
@@ -323,19 +323,20 @@ func TestVerifyExpiredToken(t *testing.T) {
 }
 
 func TestPasswordHashAndVerify(t *testing.T) {
-	hash, err := HashPassword("correcthorse")
+	ctx := context.Background()
+	h := newTestHasher(t, PasswordHasherOptions{})
+	hash, err := h.Hash(ctx, "u1", "correcthorse")
 	if err != nil {
-		t.Fatalf("HashPassword: %v", err)
+		t.Fatalf("Hash: %v", err)
 	}
-	ok, err := VerifyPassword("correcthorse", hash)
-	if err != nil || !ok {
-		t.Fatalf("VerifyPassword: %v, ok=%v", err, ok)
+	ok, rehash, err := h.Verify(ctx, "u1", "correcthorse", hash)
+	if err != nil || !ok || rehash {
+		t.Fatalf("Verify: ok=%v rehash=%v err=%v, want a match needing no rehash", ok, rehash, err)
 	}
-	ok, _ = VerifyPassword("wrong", hash)
-	if ok {
-		t.Fatal("VerifyPassword accepted wrong password")
+	if ok, _, _ = h.Verify(ctx, "u1", "wrong", hash); ok {
+		t.Fatal("Verify accepted wrong password")
 	}
-	if _, err := VerifyPassword("anything", "$invalid$hash$format$"); !errors.Is(err, ErrInvalidPasswordHash) {
+	if _, _, err := h.Verify(ctx, "u1", "anything", "$invalid$hash$format$"); !errors.Is(err, ErrInvalidPasswordHash) {
 		t.Fatalf("expected ErrInvalidPasswordHash, got %v", err)
 	}
 }
@@ -450,7 +451,7 @@ func TestAcceptInvitation_anOrgMirrorThatFailsLeavesNoTeamGrant(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create team: %v", err)
 		}
-		tok, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), team.ID, inviteeEmail, identity.RoleMember, admin.ID)
+		tok, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), InvitationRequest{TeamID: team.ID, Email: inviteeEmail, Role: identity.RoleMember, InvitedBy: admin.ID})
 		if err != nil {
 			t.Fatalf("CreateInvitation: %v", err)
 		}
@@ -590,7 +591,7 @@ func TestAcceptInvitation_claimsTheInvitationBeforeAnyAccess(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create team: %v", err)
 		}
-		tok, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), team.ID, inviteeEmail, identity.RoleMember, admin.ID)
+		tok, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), InvitationRequest{TeamID: team.ID, Email: inviteeEmail, Role: identity.RoleMember, InvitedBy: admin.ID})
 		if err != nil {
 			t.Fatalf("CreateInvitation: %v", err)
 		}
@@ -657,7 +658,7 @@ func TestAcceptInvitation_claimsTheInvitationBeforeAnyAccess(t *testing.T) {
 		if _, err := svc.Login(ctx, "newbie@example.com", "correcthorse", "ua", "ip"); err != nil {
 			t.Fatalf("logging in with the password the lost registration set: %v", err)
 		}
-		next, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), "t1", "newbie@example.com", identity.RoleMember, "admin")
+		next, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), InvitationRequest{TeamID: "t1", Email: "newbie@example.com", Role: identity.RoleMember, InvitedBy: "admin"})
 		if err != nil {
 			t.Fatalf("a fresh invitation to the same address: %v", err)
 		}
@@ -744,10 +745,10 @@ func TestAcceptInvitation_aLoweringOverAnExistingGrantCallsTheRankReconcile(t *t
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), "t1", "third@example.com", identity.RoleOwner, invitee.ID); err != nil {
+		if _, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), InvitationRequest{TeamID: "t1", Email: "third@example.com", Role: identity.RoleOwner, InvitedBy: invitee.ID}); err != nil {
 			t.Fatalf("seeding the outstanding row: %v", err)
 		}
-		tok, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), "t1", "invitee@example.com", identity.RoleMember, admin.ID)
+		tok, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), InvitationRequest{TeamID: "t1", Email: "invitee@example.com", Role: identity.RoleMember, InvitedBy: admin.ID})
 		if err != nil {
 			t.Fatalf("CreateInvitation: %v", err)
 		}
@@ -854,11 +855,11 @@ func TestAcceptInvitation_aRaiseAnAtRankAndACreationReconcileNothing(t *testing.
 	}); err != nil {
 		t.Fatal(err)
 	}
-	raiseTok, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), "t1", "raiser@example.com", identity.RoleAdmin, admin.ID)
+	raiseTok, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), InvitationRequest{TeamID: "t1", Email: "raiser@example.com", Role: identity.RoleAdmin, InvitedBy: admin.ID})
 	if err != nil {
 		t.Fatalf("the raise invitation: %v", err)
 	}
-	atTok, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), "t1", "atrank@example.com", identity.RoleAdmin, admin.ID)
+	atTok, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), InvitationRequest{TeamID: "t1", Email: "atrank@example.com", Role: identity.RoleAdmin, InvitedBy: admin.ID})
 	if err != nil {
 		t.Fatalf("the at-rank invitation: %v", err)
 	}
@@ -871,11 +872,11 @@ func TestAcceptInvitation_aRaiseAnAtRankAndACreationReconcileNothing(t *testing.
 	}); err != nil {
 		t.Fatal(err)
 	}
-	offTok, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), "t1", "offladder@example.com", identity.RoleConfigEditor, admin.ID)
+	offTok, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), InvitationRequest{TeamID: "t1", Email: "offladder@example.com", Role: identity.RoleConfigEditor, InvitedBy: admin.ID})
 	if err != nil {
 		t.Fatalf("the off-ladder invitation: %v", err)
 	}
-	regTok, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), "t1", "newbie@example.com", identity.RoleMember, admin.ID)
+	regTok, _, err := svc.CreateInvitation(mintVerdictCtx(ctx), InvitationRequest{TeamID: "t1", Email: "newbie@example.com", Role: identity.RoleMember, InvitedBy: admin.ID})
 	if err != nil {
 		t.Fatalf("the registration invitation: %v", err)
 	}

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // #2644, the addressability guard. Both stores hold the pins as one Mongo
@@ -48,7 +48,7 @@ func TestValidatePinName_GuardsTheKeysBothValidatorsShare(t *testing.T) {
 			if tc.field == "key_overrides" {
 				err = s.validateKeyOverrides(ctx, "t1", triggerSpineActor, tc.pins)
 			} else {
-				err = s.validateSecretOverrides(ctx, "t1", tc.pins)
+				err = s.validateSecretOverrides(ctx, "t1", tc.pins, secretOverrideLane{})
 			}
 			if err == nil {
 				t.Fatalf("%s accepted %v — a name the Mongo clear cannot address would stand in the store while the delete answers 204", tc.field, tc.pins)
@@ -61,7 +61,7 @@ func TestValidatePinName_GuardsTheKeysBothValidatorsShare(t *testing.T) {
 
 	// The guard judges the NAME, not the pin: clean names still reach the
 	// value arms and pass them.
-	if err := s.validateSecretOverrides(ctx, "t1", map[string]string{"forge_token": sec.ID}); err != nil {
+	if err := s.validateSecretOverrides(ctx, "t1", map[string]string{"forge_token": sec.ID}, secretOverrideLane{}); err != nil {
 		t.Fatalf("a clean pin name refused: %v", err)
 	}
 	if err := s.validateKeyOverrides(ctx, "t1", triggerSpineActor, map[string]string{"anthropic": org.ID}); err != nil {

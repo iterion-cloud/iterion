@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	clawrt "github.com/SocialGouv/iterion/pkg/claw/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	clawrt "github.com/iterion-cloud/iterion/pkg/claw/pkg/runtime"
 )
 
 func TestNodeSessionStore_LoadSaveEvict(t *testing.T) {

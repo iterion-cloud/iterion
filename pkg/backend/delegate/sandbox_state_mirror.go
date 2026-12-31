@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/SocialGouv/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
 // mirrorStateFileIntoSandbox re-writes a host-written state file INSIDE the

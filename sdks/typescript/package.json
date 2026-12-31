@@ -3,13 +3,13 @@
   "version": "0.1.0",
   "description": "TypeScript SDK for the iterion CLI — build, run and orchestrate agentic AI workflows",
   "license": "MIT",
-  "homepage": "https://github.com/SocialGouv/iterion",
+  "homepage": "https://github.com/iterion-cloud/iterion",
   "repository": {
     "type": "git",
-    "url": "https://github.com/SocialGouv/iterion.git",
+    "url": "https://github.com/iterion-cloud/iterion.git",
     "directory": "sdks/typescript"
   },
-  "bugs": "https://github.com/SocialGouv/iterion/issues",
+  "bugs": "https://github.com/iterion-cloud/iterion/issues",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -50,9 +50,9 @@
   },
   "devDependencies": {
     "@types/node": "^20.19.39",
-    "rimraf": "^6.0.0",
+    "rimraf": "^6.1.4",
     "typescript": "^7.0.2",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   },
   "keywords": [
     "iterion",

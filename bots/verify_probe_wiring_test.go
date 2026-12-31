@@ -3,7 +3,8 @@ package bots
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // TestVerifyProbeLoopIterationWiring guards the cost-saving verify_probe
@@ -34,7 +35,7 @@ func TestVerifyProbeLoopIterationWiring(t *testing.T) {
 	for _, rel := range bots {
 		rel := rel
 		t.Run(rel, func(t *testing.T) {
-			pr := parseBotUnit(rel)
+			pr := catalogtest.ParseBotUnit(rel)
 			if pr.File == nil {
 				t.Fatalf("parse produced no File")
 			}

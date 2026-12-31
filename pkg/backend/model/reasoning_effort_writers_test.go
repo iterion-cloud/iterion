@@ -50,10 +50,13 @@ var reasoningEffortWriters = map[string]string{
 	"executor_human.go:executeHumanLLMWithSpend": effortMaps + ": the human stand-in's direct generation maps the node's effort before building ProviderOptions",
 	"structured_recovery.go:effortAfterCut": effortMaps + ": the turn after a cut at max_tokens lowers the effort to the model's lowest accepted level, " +
 		"mapped again, on a copy of ProviderOptions",
+	"structured_recovery.go:loweredFormattingEffort": effortMaps + ": the formatting retry lowers to \"low\" through the gateway mapping " +
+		"without model coercion, keeping the relay's literal offer on an ACP route",
 	"executor_build_task.go:buildTask":           effortTask + ": an agent node's task, effort from the node, the launch override or an edge mapping",
 	"executor_router.go:executeLLMRouterUnified": effortTask + ": an llm router's task",
 	"claw_backend.go:Execute": effortCarries + ": the claw backend turns the task's effort, mapped at executeDelegate, into ProviderOptions " +
 		"(coerceEffortForModel leaves a gateway id's effort as is: a gateway route has no vendor capability id)",
+	"subagent.go:NewSubagentRunner":          effortCarries + ": the parent's mapped effort follows the child on the same ACP route",
 	"generation_request.go:buildRequest":     effortCarries + ": ProviderOptions' effort onto the provider request — the wire",
 	"executor_router.go:providerOptsForNode": effortHelper,
 	"generation_request.go:fireOnRequest":    effortNotWire + ": the OnRequest hook's RequestInfo",
@@ -61,6 +64,7 @@ var reasoningEffortWriters = map[string]string{
 	"hooks.go:onLLMRequest":                  effortNotWire + ": the llm_request event's data map",
 	"model_boundary.go:recordReasoningEffort": effortNotWire + ": the Result's record of the effort a call ran at, " +
 		"stamped on the node's output (`_reasoning_effort_applied`) — after the request, never onto one",
+	"generation.go:observeFailedTurn": effortNotWire + ": report the actual effort on a failed complete turn",
 	"generation.go:buildStepResult": effortNotWire + ": the StepResult's record of the effort a request carried on the wire " +
 		"(wireReasoningEffort), read by the claw backend's report — after the request, never onto one",
 	"generation.go:GenerateObjectDirect": effortNotWire + ": a structured turn's StepResult records the effort its request " +

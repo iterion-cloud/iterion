@@ -17,11 +17,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/backendcaps"
-	"github.com/SocialGouv/iterion/pkg/backend/compatgw"
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
-	"github.com/SocialGouv/iterion/pkg/internal/clilocate"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/backend/backendcaps"
+	"github.com/iterion-cloud/iterion/pkg/backend/compatgw"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/internal/clilocate"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // Backend names come from the shared leaf without importing the execution stack.
@@ -698,7 +698,7 @@ func detectProviders() []ProviderStatus {
 			Name:           "zai",
 			Available:      zaiAvailable,
 			Source:         envSource("ZAI_API_KEY", "ANTHROPIC_BASE_URL"),
-			SuggestedModel: "anthropic/glm-5.3",
+			SuggestedModel: "anthropic/" + secrets.ZAIDefaultModel,
 		},
 		{
 			// Moonshot — the Kimi family through its own

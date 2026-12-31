@@ -3,8 +3,8 @@ package ir
 import (
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
-	"github.com/SocialGouv/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 )
 
 // compileCodemode turns one `codemode:` declaration into the two things the
@@ -38,11 +38,37 @@ import (
 // that pkg/queue's v32 rationale calls the correctness bug the additive-field
 // rule exists for — and dropping `mode: off` turned codemode on for the whole
 // bot. TestTheWorkflowRungsBoundsAreADefaultNotDeadText holds it.
-func (c *compiler) compileCodemode(cb *ast.CodemodeBlock, scope, name string) (string, *CodemodeBounds) {
+func (c *compiler) compileCodemode(cb *ast.CodemodeBlock, scope, name string) (string, string, *CodemodeBounds, *CodemodeSubagents) {
 	if cb == nil {
-		return "", nil
+		return "", "", nil, nil
 	}
 	mode := normCodemode(cb.Mode)
+	// The same vocabulary mode: is held to, judged the same way: a value the
+	// compiler accepts (ValidCodemodeDefer) or an error naming the accepted
+	// spellings. The raw text is normalized before the check, matching C337,
+	// which reports the value the IR carries.
+	deferMode := normCodemode(cb.Defer)
+	if !ValidCodemodeDefer(deferMode) {
+		c.errorfAtProperty(DiagInvalidCodemodeDefer, scope, name, "codemode",
+			"%s %q declares codemode defer: %q; valid values are on, off — or drop the line to keep the tools declared (the default)",
+			scope, name, cb.Defer)
+	}
+	// The AST JSON entry point does not go through the parser.
+	for _, quota := range []struct {
+		name  string
+		value int64
+	}{{"store_entries", cb.StoreEntries}, {"store_bytes", cb.StoreBytes}} {
+		if quota.value == 0 {
+			continue
+		}
+		if scope != "workflow" {
+			c.errorfAtProperty(DiagInvalidCodemodeStoreQuota, scope, name, "codemode",
+				"%s %q declares %s: a run-wide quota is only allowed at workflow or run scope", scope, name, quota.name)
+		} else if quota.value < 0 {
+			c.errorfAtProperty(DiagInvalidCodemodeStoreQuota, scope, name, "codemode",
+				"%s %q declares %s: a quota must be non-negative", scope, name, quota.name)
+		}
+	}
 	// At the node rung an explicit `off` beats any workflow `on`
 	// (ResolveCodemode takes the nearest declared value), so no program of
 	// this node runs and its own bounds bound nothing.
@@ -53,10 +79,97 @@ func (c *compiler) compileCodemode(cb *ast.CodemodeBlock, scope, name string) (s
 			"%s %q declares codemode bounds beside `mode: off`: no program of this node runs, so the bounds bound nothing. Drop `mode: off` to use them, or drop the bounds",
 			scope, name)
 	}
-	return mode, bounds
+	// The defer twin, same rung and same shape: a deferral is INERT as
+	// written, not an error — the node keeps its tools declared and loses
+	// nothing. As WRITTEN, because a launch override of codemode outranks the
+	// node's `mode: off` (ResolveCodemode's run rung) and makes the declared
+	// defer live — C348 has the same reach for the bounds, and the message
+	// says so rather than promising what a launch can change. At the
+	// workflow rung it is a DEFAULT like the bounds there: a node that turns
+	// codemode on itself inherits it, so it is not dead text and is left
+	// alone.
+	if inert && deferMode == "on" {
+		c.warnfAtProperty(DiagCodemodeDeferWithModeOff, scope, name, "codemode",
+			"%s %q declares codemode defer: on beside `mode: off`: as written no program of this node runs, so the deferral is inert and the tools stay declared — unless a launch override turns codemode on, which makes this defer live. Drop `mode: off` to use the deferral, or drop the defer line",
+			scope, name)
+	}
+	// The sub-agent reserve (CM-13): declared bounds arm the node's reserve
+	// and make the agent tool callable from this node's programs. Judged
+	// beside the bounds, with the same two inert-honesty rules: a reserve
+	// beside `mode: off` on a node arms nothing as written (a launch
+	// override that turns codemode on makes it live, the reach C348 names
+	// for the bounds and C355 for the defer), and a per-agent hold that
+	// names no reserve at all, or one wider than the reserve it draws
+	// against, arms nothing and is REFUSED — a reserve without a size is
+	// not finite, and the door reads an unsized reserve as withheld.
+	subagents := c.codemodeSubagents(cb, scope, name, !inert)
+	if inert && subagents != nil {
+		c.warnfAtProperty(DiagCodemodeSubagentsWithModeOff, scope, name, "codemode",
+			"%s %q declares a codemode subagents reserve beside `mode: off`: no program of this node runs, so the reserve arms nothing. Drop `mode: off` to use it, or drop the subagents lines",
+			scope, name)
+	}
+	return mode, deferMode, bounds, subagents
 }
 
-// codemodeBounds reads the seven bound properties, parsing the two durations.
+// codemodeSubagents reads the sub-agent reserve properties and validates the
+// shape a reserve can take. nil when the block declared none — the agent
+// tool stays withheld from this node's scripts.
+func (c *compiler) codemodeSubagents(cb *ast.CodemodeBlock, scope, name string, reportCeiling bool) *CodemodeSubagents {
+	if cb.SubagentsTokens == 0 && cb.SubagentsTokensPerAgent == 0 && cb.SubagentsConcurrent == 0 && cb.SubagentsStepsPerAgent == 0 {
+		return nil
+	}
+	// The C356 checks judge the declaration against the size the CASCADE
+	// would give it: a node may tighten ONE field under a workflow-sized
+	// reserve (field-by-field inheritance, ResolveCodemodeSubagents), so a
+	// node rung without its own tokens is sized by the workflow's — refusing
+	// it here would break the cascade this block shares with the bounds.
+	// The workflow rung has nothing above it to inherit.
+	effectiveTokens := cb.SubagentsTokens
+	if effectiveTokens <= 0 && scope != "workflow" && c.file != nil && len(c.file.Workflows) > 0 && c.file.Workflows[0].Codemode != nil {
+		// The workflow rung may have compiled AFTER this node (agents first),
+		// so the size the cascade would give reads off the AST — the same
+		// declaration the workflow compile judges, raw as written.
+		effectiveTokens = c.file.Workflows[0].Codemode.SubagentsTokens
+	}
+	// An unsized reserve arms nothing and is refused out loud: every other
+	// bound has a DEFAULT, but a reserve's whole meaning is its size —
+	// "finite" is the property the ADR demands and zero is not finite.
+	if effectiveTokens <= 0 {
+		c.errorfAtProperty(DiagCodemodeSubagentsUnsized, scope, name, "codemode",
+			"%s %q declares a subagents bound without subagents_tokens: a reserve without a size is not finite, so nothing is armed and the agent tool stays withheld from this node's scripts. Declare subagents_tokens (the node's whole reserve, in tokens)",
+			scope, name)
+		return nil
+	}
+	// A hold wider than the reserve it draws against arms nothing: every
+	// admission would refuse, so the declaration can only describe a run
+	// that never happens.
+	if cb.SubagentsTokensPerAgent > effectiveTokens {
+		c.errorfAtProperty(DiagCodemodeSubagentsUnsized, scope, name, "codemode",
+			"%s %q declares subagents_tokens_per_agent: %d above the reserve it draws against (%d tokens) — no admission would ever pass, so nothing is armed. Lower the per-agent hold, or raise the reserve",
+			scope, name, cb.SubagentsTokensPerAgent, effectiveTokens)
+		return nil
+	}
+	if reportCeiling {
+		for _, phrase := range CodemodeSubagentsAboveCeiling(&CodemodeSubagents{
+			Tokens:         cb.SubagentsTokens,
+			TokensPerAgent: cb.SubagentsTokensPerAgent,
+			Concurrent:     cb.SubagentsConcurrent,
+			StepsPerAgent:  cb.SubagentsStepsPerAgent,
+		}) {
+			c.warnfAtProperty(DiagCodemodeBoundAboveCeiling, scope, name, "codemode",
+				"%s %q declares a codemode subagents bound above the platform ceiling (%s): it is clamped to the ceiling before use, not refused. Lower the value to say what will happen",
+				scope, name, phrase)
+		}
+	}
+	return &CodemodeSubagents{
+		Tokens:         cb.SubagentsTokens,
+		TokensPerAgent: cb.SubagentsTokensPerAgent,
+		Concurrent:     cb.SubagentsConcurrent,
+		StepsPerAgent:  cb.SubagentsStepsPerAgent,
+	}
+}
+
+// codemodeBounds reads the bound properties, parsing the two durations.
 // It returns nil when the block declared none — the block form with only a
 // mode is the short form, and a nil bound set is what leaves every field to
 // scripthost.DefaultLimits.
@@ -77,11 +190,14 @@ func (c *compiler) codemodeBounds(cb *ast.CodemodeBlock, scope, name string, rep
 		return nil
 	}
 	b := CodemodeBounds{
-		ToolCalls:       cb.ToolCalls,
-		Memory:          cb.Memory,
-		ScriptBytes:     cb.ScriptBytes,
-		ResultBytes:     cb.ResultBytes,
-		ToolResultBytes: cb.ToolResultBytes,
+		ToolCalls:           cb.ToolCalls,
+		ConcurrentToolCalls: cb.ConcurrentToolCalls,
+		Memory:              cb.Memory,
+		ScriptBytes:         cb.ScriptBytes,
+		ResultBytes:         cb.ResultBytes,
+		ToolResultBytes:     cb.ToolResultBytes,
+		StoreEntries:        cb.StoreEntries,
+		StoreBytes:          cb.StoreBytes,
 	}
 	// Gated with the census, for the same reason and at the same place: on an
 	// inert block a C349 saying "the DEFAULT applies instead" is text about an
@@ -98,7 +214,7 @@ func (c *compiler) codemodeBounds(cb *ast.CodemodeBlock, scope, name string, rep
 	if reportCeiling {
 		for _, phrase := range CodemodeBoundsAboveCeiling(&b) {
 			c.warnfAtProperty(DiagCodemodeBoundAboveCeiling, scope, name, "codemode",
-				"%s %q declares a codemode bound above the platform ceiling (%s): it is clamped to the ceiling where the program is spawned, not refused. Lower the value to say what will happen",
+				"%s %q declares a codemode bound above the platform ceiling (%s): it is clamped to the ceiling before use, not refused. Lower the value to say what will happen",
 				scope, name, phrase)
 		}
 		// The FLOOR half of the same story (#3290): a memory bound below the

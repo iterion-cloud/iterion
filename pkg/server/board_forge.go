@@ -14,14 +14,14 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/tracker"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	forgeforgejo "github.com/SocialGouv/iterion/pkg/forge/forgejo"
-	forgegithub "github.com/SocialGouv/iterion/pkg/forge/github"
-	forgegitlab "github.com/SocialGouv/iterion/pkg/forge/gitlab"
-	"github.com/SocialGouv/iterion/pkg/lease"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	forgeforgejo "github.com/iterion-cloud/iterion/pkg/forge/forgejo"
+	forgegithub "github.com/iterion-cloud/iterion/pkg/forge/github"
+	forgegitlab "github.com/iterion-cloud/iterion/pkg/forge/gitlab"
+	"github.com/iterion-cloud/iterion/pkg/lease"
 )
 
 // ImportForgeIssues mirrors one forge repo's issues into a native board from a
@@ -59,10 +59,16 @@ func ImportForgeIssues(ctx context.Context, provider forge.Provider, baseURL, to
 	if !ok {
 		return 0, 0, 0, fmt.Errorf("forge: provider %q client (%T) does not implement forge.IssueClient", provider, admin)
 	}
+	// The import's trust cache is its own (newAuthorTrust), so its scope
+	// only has to be well formed: the caller's process stands for the team.
+	scope, err := newAuthorTrustScope("cli-import", string(provider), baseURL)
+	if err != nil {
+		return 0, 0, 0, err
+	}
 	// connID is empty for a self-hosted import: there is no persisted forge
 	// connection, and the deterministic card ID keys on provider+repo+number.
 	mirrored, created, updated, err = syncForgeIssuesToBoard(ctx, ic, provider, "", repo, board, since,
-		authorTrustFunc(admin, string(provider), repo, minAuthorRole, newAuthorTrust()))
+		authorTrustFunc(admin, scope, repo, minAuthorRole, newAuthorTrust()))
 	var truncated *forgeIssueWindowTruncated
 	if errors.As(err, &truncated) {
 		// The remedy this entry point HAS, and the only caller that has it:
@@ -79,10 +85,10 @@ func ImportForgeIssues(ctx context.Context, provider forge.Provider, baseURL, to
 // client without the capability yields a fn that only ever trusts nobody via
 // the API path (fail-closed) — the assoc fast path doesn't apply on sync
 // (ListIssues carries no author_association).
-func authorTrustFunc(admin forge.Admin, provider, repo, minRole string, gate *authorTrust) func(context.Context, string) bool {
+func authorTrustFunc(admin forge.Admin, scope authorTrustScope, repo, minRole string, gate *authorTrust) func(context.Context, string) bool {
 	pc, _ := admin.(forge.PermissionClient)
 	return func(ctx context.Context, login string) bool {
-		return gate.trusted(ctx, pc, provider, repo, login, "", minRole, nil)
+		return gate.trusted(ctx, pc, scope, repo, login, "", minRole, nil)
 	}
 }
 
@@ -155,7 +161,14 @@ func (s *Server) handlePatchForgeIntegration(w http.ResponseWriter, r *http.Requ
 		ri.SyncIssuesEnabled = *req.SyncIssuesEnabled
 	}
 	ri.UpdatedAt = time.Now().UTC()
-	if err := s.forgeIntegrations.Update(r.Context(), ri); err != nil {
+	public := []string{rosterInput(req)}
+	if err, answered := s.teamDoor(w, r, teamID, "forge-issue-sync", ri.ID, public, func(tx context.Context) error {
+		// The integration CAS rejects a retirement or a re-provision
+		// between the caller's read and this standing transaction.
+		return s.forgeIntegrations.Update(tx, ri)
+	}); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, forge.ErrIntegrationConflict) {
 			httpError(w, http.StatusConflict, "%v", err)
 			return
@@ -490,9 +503,13 @@ func (s *Server) syncOneIntegration(ctx context.Context, teamID string, ri forge
 	if board == nil {
 		return 0, 0, 0, errors.New("no board for team")
 	}
+	scope, err := newAuthorTrustScope(conn.TenantID, string(conn.Provider), conn.BaseURL())
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("connection %s: %w", conn.ID, err)
+	}
 	startedAt := time.Now().UTC().Add(-forgeIssueSyncMarkOverlap)
 	mirrored, created, updated, err = syncForgeIssuesToBoard(ctx, ic, conn.Provider, ri.ConnectionID, ri.RepoFullName, board, ri.LastSyncedAt,
-		authorTrustFunc(admin, string(conn.Provider), ri.RepoFullName, ri.MinAuthorRole, s.authorTrustGate()))
+		authorTrustFunc(admin, scope, ri.RepoFullName, ri.MinAuthorRole, s.authorTrustGate()))
 	if err != nil {
 		// The mark belongs to this wrapper, so its consequence is this
 		// wrapper's to name: the core serves a self-hosted import that keeps
@@ -848,12 +865,16 @@ func withBoardOpenedPullMarker(body string) string {
 	return body + "\n\n" + boardOpenedPullMarker
 }
 
+// boardPostedAsGrant is the audit meta posted_as of a board write that
+// reached the forge under the connection's own credential (its admin grant).
+const boardPostedAsGrant = "connection"
+
 // boardForgeAuditMeta is what a board-lane write records in the tenant's
 // audit log next to the acting user: the connection, the repository, the
 // number on the forge, and which identity posted there — the repository's
 // minted bot, or the connection's own credential.
 func boardForgeAuditMeta(conn forge.Connection, repo string, number int) map[string]any {
-	identity := "connection"
+	identity := boardPostedAsGrant
 	if conn.MintsProjectBots() {
 		identity = "project_bot"
 	}
@@ -968,14 +989,43 @@ func (s *Server) handleCreateIssuePull(w http.ResponseWriter, r *http.Request) {
 }
 
 type mergePullReq struct {
-	Method        string `json:"method,omitempty"` // "merge" | "squash" | "rebase"
+	// Method is "merge" (the default when absent), "squash" or "rebase";
+	// any other value is a 400, and one the forge cannot honour (GitLab and
+	// rebase) a 422 — never merged as another method.
+	Method        string `json:"method,omitempty"`
 	CommitTitle   string `json:"commit_title,omitempty"`
 	CommitMessage string `json:"commit_message,omitempty"`
 	DeleteBranch  bool   `json:"delete_branch,omitempty"`
+	// SHA is the head commit the caller saw and asks to merge (the card's
+	// PR panel lists it as head_sha). Required: the merge is refused when
+	// the head moved since, and the forge merges that commit only.
+	SHA string `json:"sha"`
 }
 
-// handleMergeIssuePull merges the PR/MR linked to a card via its forge
-// connection. The card must be forge-linked (so the connection+repo are known).
+// boardMergeMethod is the method a board merge asks for: absent is the
+// route's documented default, merge; merge, squash and rebase are
+// themselves; anything else is an error, never another method.
+func boardMergeMethod(m string) (forge.MergeMethod, error) {
+	if m == "" {
+		return forge.MergeMerge, nil
+	}
+	method, err := forge.ParseMergeMethod(m)
+	if err != nil {
+		return "", fmt.Errorf("method: %w", err)
+	}
+	return method, nil
+}
+
+// handleMergeIssuePull merges a pull request linked to a card via its forge
+// connection. The card must be forge-linked (so the connection+repo are
+// known), the pull request one of the card's own (it names the card's issue,
+// as the card's PR panel lists it), and its head the commit the caller saw
+// (sha): a moved head is refused, and the forge merges that commit only.
+//
+// A member asks for the merge, so it goes out under the narrowest credential
+// that may merge (mergeWriterFor): the repository's project bot on a
+// connection that posts as one, refused with the remedy when its role may
+// not merge — never the connection's admin grant.
 func (s *Server) handleMergeIssuePull(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	board, ok := s.activeTeamBoard(w, id)
@@ -986,7 +1036,7 @@ func (s *Server) handleMergeIssuePull(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	_, connID, repo, _ := forgeLinkOf(card)
+	_, connID, repo, issueNumber := forgeLinkOf(card)
 	if repo == "" || connID == "" {
 		httpError(w, http.StatusBadRequest, "card is not linked to a forge")
 		return
@@ -998,16 +1048,61 @@ func (s *Server) handleMergeIssuePull(w http.ResponseWriter, r *http.Request) {
 	}
 	var req mergePullReq
 	_ = decodeJSONOptional(r, &req)
-	pc, conn, ok := s.pullWriterForConn(w, r.Context(), id.TeamID, connID, repo)
+	method, err := boardMergeMethod(req.Method)
+	if err != nil {
+		httpError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	sha := strings.ToLower(strings.TrimSpace(req.SHA))
+	if !isCommitID(sha) {
+		httpError(w, http.StatusBadRequest, "sha is the head commit of the pull request you are merging (its head_sha), and it is required")
+		return
+	}
+	reader, conn, ok := s.pullClientForConn(w, r.Context(), id.TeamID, connID)
 	if !ok {
 		return
 	}
+	pr, err := reader.GetPullRequest(r.Context(), repo, number)
+	if err != nil {
+		writeForgePullError(w, "get pull request", err)
+		return
+	}
+	if issueNumber <= 0 || !slices.Contains(pr.LinkedIssues, issueNumber) {
+		httpError(w, http.StatusForbidden, "pull request %s#%d is not linked to this card's issue #%d — a card merges its own pull requests only", repo, number, issueNumber)
+		return
+	}
+	if !equalSHA(strings.TrimSpace(pr.HeadSHA), sha) {
+		httpError(w, http.StatusConflict, "the head of %s#%d moved: it is %s now, not the %s you saw — review the new head, then merge it", repo, number, pr.HeadSHA, sha)
+		return
+	}
+	writer, err := s.mergeWriterFor(r.Context(), conn, repo)
+	switch {
+	case errors.Is(err, errMergeCredentialRefused):
+		httpError(w, http.StatusForbidden, "%v", err)
+		return
+	case errors.Is(err, forge.ErrRepoNotEnabled):
+		httpError(w, http.StatusConflict, "%v — enable the repository's bots on this connection first", err)
+		return
+	case err != nil:
+		httpError(w, http.StatusInternalServerError, "merge client: %v", err)
+		return
+	}
+	pc, ok := writer.(forge.PullClient)
+	if !ok {
+		httpError(w, http.StatusNotImplemented, "%v", forgeCapabilityErr(conn, writer, "PullClient"))
+		return
+	}
 	ref, err := pc.MergePull(r.Context(), repo, number, forge.MergeOptions{
-		Method:        forge.MergeMethod(req.Method),
+		Method:        method,
 		CommitTitle:   req.CommitTitle,
 		CommitMessage: req.CommitMessage,
 		DeleteBranch:  req.DeleteBranch,
+		SHA:           strings.TrimSpace(pr.HeadSHA),
 	})
+	if errors.Is(err, forge.ErrUnsupportedMergeMethod) {
+		httpError(w, http.StatusUnprocessableEntity, "merge pull request: %v", err)
+		return
+	}
 	if err != nil {
 		writeForgePullError(w, "merge pull request", err)
 		return

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // MarketplaceURL is the canonical source for installing official skills.
@@ -121,7 +121,9 @@ func InstallSkillFromMarketplace(name string, opts InstallOptions) (installedPat
 
 	// Verify the installed SKILL.md has a frontmatter (best-effort warning).
 	if content, err := os.ReadFile(filepath.Join(dest, "SKILL.md")); err == nil {
-		if _, _, ok := parseSkill(content); !ok {
+		if _, _, ok, err := parseSkill(content); err != nil {
+			fmt.Fprintf(os.Stderr, "[skill install] warning: %s/SKILL.md is refused: %v\n", dest, err)
+		} else if !ok {
 			fmt.Fprintf(os.Stderr, "[skill install] warning: %s/SKILL.md has no YAML frontmatter\n", dest)
 		}
 	}
@@ -177,7 +179,9 @@ func ensureMarketplaceClone(cache, url string) error {
 		if err := os.MkdirAll(filepath.Dir(cache), 0o755); err != nil {
 			return err
 		}
-		cmd := exec.Command("git", gitlib.NoRunHooks("clone", "--depth", "1", url, cache)...)
+		// `--`: the URL and the cache directory are operands, whatever
+		// they start with.
+		cmd := exec.Command("git", gitlib.NoRunHooks("clone", "--depth", "1", "--", url, cache)...)
 		cmd.Env = gitlib.SanitizeEnv(os.Environ())
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("git clone failed: %v: %s", err, out)

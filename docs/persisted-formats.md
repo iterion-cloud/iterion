@@ -104,6 +104,23 @@ fallback: an untyped `-> fail` still writes `FAIL_NODE` /
 `resumable: true` writes its code on `failed_resumable` instead of
 `failed`; the code says WHY, never whether the run may continue.
 
+`cancelled_active_execution` marks a run the cloud publisher cancelled while a
+runner held its execution grant: the grant was revoked before that runner could
+confirm its checkpoint, so a plain resume is refused `AMBIGUOUS_EFFECT`
+([resume](resume.md)). The revoked execution's hand-over replaces `checkpoint`
+once, matched on `execution_grant_epoch`, which it removes. The same write clears
+the mark, unless a node is still to run again: the resume asks for those the
+checkpoint's `replay_owed` names. A checkpoint an older runner handed over has no
+such field: the mark then asks for the nodes it stands at. A return to
+`running`, a later rewind, and an acknowledged resume parked before its claim
+clear the mark too; no other save does. The publisher's cancel sets it as well on
+a run no runner is executing, when its checkpoint carries `replay_owed`. A rewind sets `resume_requires_explicit` as it
+claims the run, which shuts that hand-over.
+`unresolved_tool_approval` names the approval whose tool was dispatched and left
+no durable continuation, and is refused the same way. The continuation clears
+it, and so do the claim of an acknowledged resume and its park before that
+claim.
+
 `outcome_seq` counts the run's terminal EPISODES: it increments on every
 TRANSITION into `finished` / `failed` / `failed_resumable` / `cancelled`
 (never on a same-status rewrite — a drain's re-flip or the publisher's
@@ -111,17 +128,54 @@ resume rollback must not invent an episode). `(run_id, outcome_seq)` is the
 stable per-episode key an outcome consumer claims on; the event-derived id
 cannot serve (second-truncated timestamps collide, and every save refreshes
 `updated_at`). `continuation_state` says who owns the run's future after a
-park: `redelivery_pending` (the RUNNER promoted it at an actual queue Nak),
+park: `redelivery_pending` (the RUNNER promoted it at an actual queue Nak;
+`continuation_until` beside it is the instant, at that runner's clock, until
+which the run keeps the capacity places its admission reserved — ADR-167 T4a —
+removed with any other continuation and restored by a resume's rollback),
 `retry_armed` (a quota-window retry exists — promotion happens when
 `ScheduleRunRetry` arms, demotion to `final` when it abandons), or `final`
 (nobody — acting is the consumer's decision). Empty = UNKNOWN, which a
 consumer must never read as final. Engine writers state only the CAUSE
 (`failure_code`); continuation is runner/server-side knowledge. Both fields
 are store-owned bookkeeping: full-document saves can neither rewind the
-counter nor resurrect a stale continuation. **Deploy-order constraint**: an
+counter nor resurrect a stale continuation. A run BORN through `SaveRun` (an
+upsert-create with no stored row: a launch the cloud publisher parks on
+`CRED_SLOT_WAIT`, a run `iterion migrate to-cloud` copies) is not a
+transition: it counts no episode and carries no continuation, but it keeps
+the `failure_code` its document states and gets a fresh `execution_epoch`,
+on both store twins. Mongo rows born this way by an older binary are not
+repaired. A parked launch's row keeps no `failure_code` through its park,
+abandoned or not: each refused resume's rollback restores the empty code its
+flip replaced, and neither the sweeper's deferral nor its abandonment writes
+`failure_code` (the park's code lives in `retry_state.code`,
+`CRED_SLOT_WAIT`); its first resume attempt's flip gives it an
+`execution_epoch`. A run `iterion migrate to-cloud` copied keeps no
+`failure_code` and an empty `execution_epoch`, since a re-run that copies the
+same status is a same-status save, which keeps the stored code and epoch.
+**Deploy-order constraint**: an
 old binary's `SaveRun` drops the fields entirely (rewinding the episode key
 for its consumers), so a release adding an `outcome_seq` CONSUMER must ship
 only after the fleet fully carries the writer.
+
+`frozen_program` (Mongo only, never in the run's JSON) is the program a
+park of a started run froze for its re-admission (ADR-167 T4a): `key` (the
+envelope's IR-blob storage key, `ir/<run>-bundle-program-<sha256>.json`),
+`digest` (the sha256 of the envelope body, checked on read), `workflow_hash`
+(the hash the envelope's IR derives), `queued_at` (the document's own attempt
+marker, copied by the write that records it), `source` (`capacity` or
+`usage_window`) and `frozen_at`. The envelope is JSON
+`{v: 1, run_id, workflow_name, workflow_hash, ir, bot_bundle}`: `ir` is the
+delivered transport IR as base64 bytes, kept byte for byte; `bot_bundle` the
+delivered bundle reference with its snapshot stored out of band under
+`ir/<run>-bundle-<snapshot digest>.json` — no capacity holds, sealed secrets,
+key or resume patch. Two parks write the record: a capacity park, in its own
+single write (`ParkRunOnCapacity`), and a usage-window park, before it arms
+its retry, in one write fenced to `failed_resumable` and the exact `queued_at`
+of the attempt it parks (`SetRunFrozenProgram`). Only while the record's
+`queued_at` and `workflow_hash` equal the run's does it bind: a resume's flip
+moves the marker, its revert puts it back. A whole-document save
+keeps the stored record; an old replica's save keeps it as an unknown field.
+`DeleteRunIR` sweeps the envelope with the run.
 
 `nodes_served` maps each LLM node's id to the last `(backend, model)` that
 served it (`model` is the provider-reported effective model; `declared_model`
@@ -337,6 +391,38 @@ the same with-mappings (issue #484). Missing fields on historical
 checkpoints take their zero-value compatibility behavior — for
 `selected_incoming` that means the pre-#484 fallback of merging every
 incoming edge whose source has produced output.
+`visit_interaction_id` names the interaction this visit of the gate `node_id`
+asked its human with. It is written with the pause and outlives
+`interaction_id`, which the claim of a resume or a cancel takes away; an edge
+leaving the gate drops it, and so does a rewind. An edge to a fail node
+that declares `resumable: true` keeps it, since that node hands the run back to
+the gate. A resume crosses a gate with a recorded answer only when that answer
+belongs to this visit: a gate a `foreach` or a cycle comes back to can carry the
+same interaction ID and owe its own question. A checkpoint an older binary wrote
+has no such field: a pause still pending is named by the claim that resumes it,
+and a gate whose pause was already consumed asks again. A gate inside a fan-out
+branch does not go by this field: its answer is on the branch's own cursor.
+
+`replay_owed` names the nodes a cancel cut and no execution has begun again, each
+under the scope it stands in: `trunk`, or a fan-out branch's ID. The key `*`
+says that nobody knows which nodes: the cancel writes it on the checkpoint of the
+execution it revokes, and that execution's hand-over replaces it. It stays only
+when the execution was itself resumed over one a killed runner left. It outlives the
+claim that clears `cancelled_active_execution`: every checkpoint carries a named
+node until that node begins or the run stands past it, and `*` until the run ends.
+A rewind drops it, a fork does not copy it, `migrate to-cloud` does. An older
+runner drops it at its next checkpoint, and with it the question a later cancel
+would ask; an older binary's rewind keeps it on Mongo, and a cancel before the run
+has left that node then asks for one it no longer owes.
+
+`edges_pending` marks a checkpoint whose `node_id` finished and whose outgoing
+edge a stop left to choose: the node's output is in `outputs`, and a resume
+chooses the edge from it instead of running the node. A branch cursor under
+`parallel.branches` carries its own. The marker is absent from historical
+checkpoints, which run the node again, and reads as absent when the node's
+output is missing — an older binary's rewind moves the checkpoint and keeps the
+field it does not know. The `run_failed` event of such a stop carries
+`edges_pending: true`: the node it names did not fail.
 
 ### Bot code provenance and delegated workers
 
@@ -434,7 +520,15 @@ emitter when a consumer needs an exact payload contract.
 
 | Family | Persisted event types |
 |---|---|
-| Run lifecycle/control | `run_started`, `run_paused`, `human_input_requested`, `human_answers_recorded`, `interaction_answered`, `run_resumed`, `run_auto_resumed`, `run_retry_scheduled`, `run_retry_skipped`, `run_workspace_reset`, `run_workspace_bank_restored`, `run_redelivery_deferred`, `run_delivery_exhausted`, `run_steered`, `run_health`, `run_finished`, `run_failed`, `run_cancelled`, `run_interrupted` |
+| Run lifecycle/control | `run_started`, `run_paused`, `human_input_requested`, `human_answers_recorded`, `interaction_answered`, `run_resumed`, `run_warm_held`, `run_warm_released`, `run_auto_resumed`, `run_retry_scheduled`, `run_retry_skipped`, `run_workspace_reset`, `run_workspace_bank_restored`, `run_redelivery_deferred`, `run_delivery_exhausted`, `run_steered`, `run_health`, `run_finished`, `run_failed`, `run_cancelled`, `run_interrupted` |
+| Graph/budget/artifacts | `branch_started`, `branch_finished`, `branch_abandoned`, `node_started`, `node_recovery`, `node_verified_action`, `node_finished`, `edge_selected`, `join_ready`, `budget_warning`, `budget_exceeded`, `budget_exit_grace`, `artifact_written`, `plan_written` |
+| LLM, delegation, and tools | `llm_request`, `llm_prompt`, `llm_retry`, `llm_step_finished`, `assistant_text`, `llm_compacted`, `tool_started`, `tool_called`, `tool_error`, `delegate_started`, `delegate_finished`, `delegate_error`, `delegate_retry`, `delegate_stall`, `delegate_background`, `model_fallback`, `model_drift`, `model_served_via_facade` |
+| Review gate | `review_turn`, `review_verdict`, `review_merged` |
+| Sandbox/network | `sandbox_skipped`, `sandbox_floor_applied`, `sandbox_started`, `sandbox_claw_routed_via_runner`, `sandbox_host_state_mounted`, `sandbox_no_credential_warning`, `sandbox_host_binds_dropped`, `sandbox_attachments_copied`, `sandbox_user_remap`, `sandbox_uid_mismatch_warning`, `sandbox_devbox_provisioned`, `sandbox_env_denied`, `sandbox_image_env_planted`, `sandbox_network_defaulted`, `sandbox_workspace_export_failed`, `sandbox_runfiles_drain_failed`, `sandbox_scratch_banked`, `sandbox_scratch_restored`, `network_blocked`, `sandbox_build_started`, `sandbox_build_finished`, `sandbox_build_failed` |
+| Browser/preview | `preview_url_available`, `browser_screenshot`, `browser_session_started`, `browser_session_ended` |
+| Operator messages | `user_message_queued`, `user_message_delivered`, `user_message_consumed`, `user_message_cancelled` |
+| Worktree | `worktree_branch_failed` |
+| Git gateway | `git_gateway_refused`, `git_gateway_pushed`, `git_gateway_not_pushed` |
 
 `run_started` carries the run's **execution provenance**: `engine_version` /
 `engine_commit` (the build executing the workflow), `workflow_hash` (the
@@ -444,18 +538,36 @@ deployments that move independently. The same pair is on the run document as
 `iterion_version` (the launcher) and `runner_version` (the executor); a runner
 that finds them different logs a WARN and keeps going, because skew is normal
 for the length of every rolling deploy.
-| Graph/budget/artifacts | `branch_started`, `branch_finished`, `branch_abandoned`, `node_started`, `node_recovery`, `node_verified_action`, `node_finished`, `edge_selected`, `join_ready`, `budget_warning`, `budget_exceeded`, `budget_exit_grace`, `artifact_written`, `plan_written` |
-| LLM, delegation, and tools | `llm_request`, `llm_prompt`, `llm_retry`, `llm_step_finished`, `assistant_text`, `llm_compacted`, `tool_started`, `tool_called`, `tool_error`, `delegate_started`, `delegate_finished`, `delegate_error`, `delegate_retry`, `delegate_stall`, `delegate_background`, `model_fallback`, `model_drift`, `model_served_via_facade` |
-| Review gate | `review_turn`, `review_verdict`, `review_merged` |
-| Sandbox/network | `sandbox_skipped`, `sandbox_floor_applied`, `sandbox_started`, `sandbox_claw_routed_via_runner`, `sandbox_host_state_mounted`, `sandbox_no_credential_warning`, `sandbox_host_binds_dropped`, `sandbox_attachments_copied`, `sandbox_user_remap`, `sandbox_uid_mismatch_warning`, `sandbox_devbox_provisioned`, `sandbox_env_denied`, `sandbox_image_env_planted`, `sandbox_network_defaulted`, `sandbox_workspace_export_failed`, `sandbox_runfiles_drain_failed`, `sandbox_scratch_banked`, `sandbox_scratch_restored`, `network_blocked`, `sandbox_build_started`, `sandbox_build_finished`, `sandbox_build_failed` |
-| Browser/preview | `preview_url_available`, `browser_screenshot`, `browser_session_started`, `browser_session_ended` |
-| Operator messages | `user_message_queued`, `user_message_delivered`, `user_message_consumed`, `user_message_cancelled` |
-| Worktree | `worktree_branch_failed` |
+
+The git gateway events are the per-run git gateway's record of every push
+(`pkg/gitgateway`). Their
+`data` carries `ref`, `old` and `new` (the push command; empty on a refusal of
+the whole push service), plus:
+
+- `git_gateway_refused` — `reason`: why the gateway refused the command; the
+  forge received nothing of the push.
+- `git_gateway_pushed` — `status`: the forge's HTTP status. Written only when
+  the forge's status report confirmed the ref (`ok <ref>`). An event whose
+  `old` is the all-zero object id is a forge-confirmed **creation**: a fresh
+  gateway of the same run (redelivery, resume) reads these to know which
+  branches the run created, the only existing branches a `branches` run may
+  update.
+- `git_gateway_not_pushed` — `status` and `reason`: the gateway forwarded the
+  ref and the forge did not confirm it — its own `ng` reason, a failed unpack,
+  another HTTP status, or a status report the gateway could not read.
 
 `alert` is deliberately not persisted: it is an ephemeral broker event.
 `run_health` is its persisted, replayable counterpart. A single torn JSONL
 tail line is tolerated; widespread corruption returns the typed
 `ErrEventsCorrupted` rather than presenting a partial audit as complete.
+A legacy line whose data holds a number beyond the float64 range (`1e400`)
+is a whole record, not a torn one: every reader delivers it with that number
+kept as written, as the streamed reader and an Exact run do, and every other
+number of the line read as float64. A read whose caller turns event numbers
+into float64 quantities — `iterion report`, the node inspector's spend sums,
+the benchmark metrics and scores, the dashboard's cost by day, `iterion
+migrate to-cloud` — goes through `store.WithFloat64EventNumbers` and gets
+`ErrEventsCorrupted` naming the line instead of reading the number as zero.
 
 `budget_exit_grace` is the audit record of a **deliberate** overspend: the
 node ran on a cap that was already spent, inside the bounded exit grace, so

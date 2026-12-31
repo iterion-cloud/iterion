@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/forge"
 )
 
 // Parsed is the normalized merge-request view the handler consumes.
@@ -58,6 +58,9 @@ type Parsed struct {
 	// say.
 	SourceProjectID int64
 	TargetProjectID int64
+	// DefaultBranch is the project's default branch (project.default_branch),
+	// empty when the payload omits it.
+	DefaultBranch string
 }
 
 // SameRepoAsBase reports whether the head branch is PROVEN to live in the
@@ -141,6 +144,7 @@ func ParseMergeRequest(body []byte) (Parsed, error) {
 		ProjectPath:    e.Project.PathWithNamespace,
 		ProjectWebURL:  e.Project.WebURL,
 		CloneURL:       e.Project.GitHTTPURL,
+		DefaultBranch:  e.Project.DefaultBranch,
 		MRIID:          oa.IID,
 		Action:         oa.Action,
 		SourceBranch:   oa.SourceBranch,

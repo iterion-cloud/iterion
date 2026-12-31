@@ -53,13 +53,14 @@ flowchart LR
 
 | Page | What it draws |
 |---|---|
-| [erd-complete.md](erd-complete.md) | The whole database in ONE diagram: every collection and every relationship in its Mermaid source, no attributes — the at-a-glance answer to "what relates to what", kept in step with the six data-model pages by hand. Its rendered SVG lags the source; the page lists what the image misses. |
-| [data-model-identity.md](data-model-identity.md) | Orgs, teams, users and their memberships; invitations; the credentials a person holds (sessions, PATs, reset tokens, SSO state); org-level SSO config; the audit trail. |
+| [erd-complete.md](erd-complete.md) | The whole database in ONE diagram: every collection and every relationship in its Mermaid source, no attributes — the at-a-glance answer to "what relates to what", kept in step with the six data-model pages by hand. |
+| [data-model-identity.md](data-model-identity.md) | Orgs, teams, users and their memberships; invitations; the credentials a person holds (sessions, PATs, reset tokens, second factors, SSO state), MFA policies, deadlines, challenges and credential changes; org-level SSO config; the audit trail. |
 | [data-model-forge-bots.md](data-model-forge-bots.md) | A forge connection, the repositories it binds, the webhooks it provisions and the bots it enables — the worked example *Revi bound to a repository, inside a team*; the inbound delivery lifecycle; the bot-definition tiers (team, platform, baked); the board binding and the provisioning gate. |
 | [data-model-runs.md](data-model-runs.md) | A run and its per-run streams (events, logs, turns, plans, notes, interactions), the run tree (parents, sub-bots, forks) and delegations, assistant supervision; the run status machine. |
 | [data-model-credentials.md](data-model-credentials.md) | Provider keys and forfaits at rest, the sealed bundle and the pool lease in flight, the four meters and the routing policy; the credential tier walk. |
 | [data-model-automation.md](data-model-automation.md) | The trigger spine (subscriptions, effects, board events and cursors), the two scheduled surfaces, and what is leased by whom. |
 | [data-model-knowledge.md](data-model-knowledge.md) | Memory spaces and documents, config shares and their deliveries, user notifications. |
+| [data-model-llm-gateway.md](data-model-llm-gateway.md) | The LLM gateway, in a database of its own: the attempt, the budgets it counts against, the majority probe; the providers, models, keys and suspensions it reads on every call. |
 | [access-control.md](access-control.md) | Who can be a caller, the roles, the authorization decision points, and the gate × principal matrix. |
 | [flow-auth-login.md](flow-auth-login.md) | Flow — signing in and authenticating a request. |
 | [flow-org-team-lifecycle.md](flow-org-team-lifecycle.md) | Flow — org and team lifecycle: suspend, soft-delete, purge. |
@@ -80,7 +81,7 @@ flowchart LR
 | [flow-bot-to-running-graph.md](flow-bot-to-running-graph.md) | Flow — From a `.bot` to a running graph. |
 | [flow-assistant-dock-session-board.md](flow-assistant-dock-session-board.md) | Flow — the assistant dock, run watches and the session board. |
 
-Reading order for a newcomer: identity → forge & bots → runs → access control; credentials, automation and knowledge stand alone.
+Reading order for a newcomer: identity → forge & bots → runs → access control; credentials, automation, knowledge and the LLM gateway stand alone.
 
 ## Conventions
 
@@ -117,8 +118,8 @@ In `erDiagram` blocks, labels and comments are quoted and never contain a double
 
 | Notation | Meaning |
 |---|---|
-| `||` · `|o` or `o|` · `}o` or `o{` | at that end of the line: exactly one · zero or one · zero or more |
-| `A }o--|| B : "field"` | `field` links A and B, and A — the only end with a crow's foot — holds it; a label opening `B.field` says B does |
+| `\|\|` · `\|o` or `o\|` · `}o` or `o{` | at that end of the line: exactly one · zero or one · zero or more |
+| `A }o--\|\| B : "field"` | `field` links A and B, and A — the only end with a crow's foot — holds it; a label opening `B.field` says B does |
 | `--` · `..` | solid · dotted: a link not to be read as a plain key, which its label or its block's notes explain |
 | `PK` · `FK` · `UK` | the document id · a reference to a collection · a field under a unique index |
 | `"S3: …"` `"FS: …"` `"NATS KV: …"` `"external: …"` | a participant that is not a Mongo collection |

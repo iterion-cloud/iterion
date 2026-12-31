@@ -43,8 +43,9 @@
 ##                             the staged next state (nothing persisted)
 ##     notify           (tool) deterministic delivery to the webhook sinks
 ##     commit_state     (tool) persist the state under flock and — with
-##                             state_commit=true — commit + push it (git as
-##                             the state store: runners are ephemeral)
+##                             state_commit=true — commit + push it to the
+##                             bot's state branch iterion/state/prod-watch
+##                             (git as the state store: runners are ephemeral)
 ##
 ##   mode=digest      plan → poll_prom (the configured ranges) → digest →
 ##                    notify: the daily digest, ALWAYS posted — its absence
@@ -90,14 +91,18 @@ vars:
   mode: string [enum: "watch", "digest", "session"] = "watch"
   ## Workspace-relative config file (JSON). See skills/argus-config.md.
   config_path: string = "prod-watch.json"
-  ## Workspace-relative state root (gitignore it, or set
-  ## state_commit=true to version it — required on ephemeral runners).
+  ## Workspace-relative state root. With state_commit=true it is kept on
+  ## the state branch iterion/state/prod-watch at this same path (required
+  ## on ephemeral runners); the workspace's own branch never carries it.
   state_dir: string = ".prod-watch"
   ## Prepare + print every message, deliver nothing, persist nothing (the
   ## next real run recomputes the same alerts).
   dry_run: bool = false
-  ## Commit (and push) the state dir after each tick. Needs the
-  ## state_dir NOT gitignored and push credentials on the workspace.
+  ## Keep the state on the bot's state branch,
+  ## refs/heads/iterion/state/prod-watch: read from it at the start of a
+  ## tick, committed and pushed to it after each tick, through the run's
+  ## git gateway (manifest forge.push: state_ref) — or the workspace's own
+  ## git credentials on a host run. The state dir may be gitignored.
   state_commit: bool = false
   ## Out-of-tree scratch for the inter-node handoff files. The RAW log
   ## lines live here and nowhere else.
@@ -180,14 +185,6 @@ secrets:
   ## a lane error named in the coverage note — never the tick's death while
   ## another lane answers.
   sentry_token:
-    as: file
-    optional: true
-  ## Forge API token, mounted read-only as a FILE. Used by
-  ## state_commit=true runs so the runner injects it into the clone URL
-  ## and the bot's `git push` of the state dir authenticates; a later
-  ## slice reads it to open issues. optional: true — a local run
-  ## authenticates git through the host.
-  forge_token:
     as: file
     optional: true
 
@@ -622,12 +619,14 @@ schema digest_output:
 ## HERE, loudly, before any network work.
 tool plan:
   script: |
-    import json, os, re, sys, time, datetime, hashlib
+    import json, os, re, sys, time, datetime, hashlib, fcntl, shutil, signal, subprocess, tempfile
     from urllib.parse import urlsplit
     ws = {{vars.workspace_dir}}
     cfg_path = {{vars.config_path}}
     mode = {{vars.mode}}
     state_dir = {{vars.state_dir}}
+    true, false = True, False  # the JSON literals a bool var renders as
+    state_commit = {{vars.state_commit}} in (True, 'true')
     max_window_min = int({{vars.max_window_minutes}})
     ingest_lag = int({{vars.ingest_lag_seconds}})
     max_lines = int({{vars.max_lines}})
@@ -1194,6 +1193,164 @@ tool plan:
         d = dict(d)
         d.pop('halt', None)
         return hashlib.sha256(json.dumps(d, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()
+    ## ── the state, from its branch ─────────────────────────────────
+    ## With state_commit=true the state dir is what the bot's state branch
+    ## holds, brought into the workspace here, before anything reads it,
+    ## under the lock every writer of this workspace takes. Each call to the
+    ## remote ends by the delivery's deadline: past it the tick posts
+    ## nothing anyway.
+    def _state_net(args):
+        left = max(0.01, deliver_by - time.time())
+        p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            out, err = p.communicate(timeout=left)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.communicate()
+            raise SystemExit('prod-watch: git ' + (args[3] if args[1] == '-C' else args[1]) + ' did not answer before the delivery deadline '
+                             '-- the state could not be read from ' + STATE_REF + ', so this tick acts on nothing')
+        return subprocess.CompletedProcess(args, p.returncode, out, err)
+
+    ## ── The state branch ──────────────────────────────────────────
+    ## The state lives on the bot's own branch, STATE_REF, never on the
+    ## branch the run checked out: the run's git gateway lets this bot push
+    ## that one ref and nothing else (manifest `forge.push: state_ref`). A
+    ## private repository in a temporary directory holds the branch, so the
+    ## workspace's index, HEAD and branches are never touched (the operator's
+    ## own checkout under `worktree: none`); the state sits on the branch at
+    ## the state dir's own repository path. Every call that reaches the
+    ## remote goes through the node's _state_net, its time-bounded runner.
+    STATE_REF = 'refs/heads/iterion/state/prod-watch'
+
+    def _sgit(repo, *args):
+        return subprocess.run(['git', '-C', repo] + list(args), capture_output=True, text=True)
+
+    def _gsaid(p):
+        return ((p.stderr or p.stdout or '')[-400:]).strip()
+
+    def _state_rel(sdir):
+        ## The state dir in the repository's frame, the way git spells it.
+        top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
+        if top.returncode != 0:
+            raise SystemExit('prod-watch: state_commit=true keeps the state on ' + STATE_REF +
+                             ' -- the workspace is not a git checkout. git said: ' + _gsaid(top))
+        rel = os.path.relpath(os.path.realpath(sdir), os.path.realpath(top.stdout.strip()))
+        parts = rel.split(os.sep)
+        if rel == '.' or parts[0] in ('..', '.git'):
+            raise SystemExit('prod-watch: the state dir ' + repr(sdir) + ' must sit strictly inside the repository '
+                             'and outside .git to be kept on ' + STATE_REF + ' (it resolves to ' + repr(rel) + ')')
+        return '/'.join(parts)
+
+    def _state_open(base=None):
+        ## A fresh repository holding the state branch as origin has it,
+        ## checked out at `base`: None is the branch's tip, '' an empty
+        ## history (the branch did not exist when the state was loaded), a
+        ## sha the commit the workspace's state dir was loaded from. An absent
+        ## branch is the empty state of a first run (the workspace's own copy,
+        ## if any, seeds it); a remote git cannot read is refused, never taken
+        ## for an absent branch.
+        url = subprocess.run(['git', 'config', '--get', 'remote.origin.url'], capture_output=True, text=True).stdout.strip()
+        if not url:
+            raise SystemExit('prod-watch: state_commit=true keeps the state on origin ' + STATE_REF +
+                             ', and the workspace has no origin remote')
+        ident = [(k, subprocess.run(['git', 'config', '--get', k], capture_output=True, text=True).stdout.strip())
+                 for k in ('user.name', 'user.email')]
+        repo = tempfile.mkdtemp(prefix='prod-watch-state-')
+        for args in [('init', '-q'), ('remote', 'add', 'origin', url)] + [('config', k, v) for k, v in ident if v]:
+            p = _sgit(repo, *args)
+            if p.returncode != 0:
+                raise SystemExit('prod-watch: preparing the state repository failed (git ' + args[0] + '): ' + _gsaid(p))
+        ls = _state_net(['git', '-C', repo, 'ls-remote', 'origin', STATE_REF])
+        if ls.returncode != 0:
+            raise SystemExit('prod-watch: could not tell whether ' + STATE_REF + ' exists on origin -- an unreadable '
+                             'remote is never read as an empty state. git said: ' + _gsaid(ls))
+        tip = ls.stdout.strip()
+        if tip:
+            p = _state_net(['git', '-C', repo, 'fetch', '-q', 'origin', '+' + STATE_REF + ':refs/remotes/origin/state'])
+            if p.returncode != 0:
+                raise SystemExit('prod-watch: reading ' + STATE_REF + ' failed (git fetch): ' + _gsaid(p))
+        start = 'refs/remotes/origin/state' if base is None and tip else base
+        if not start:
+            p = _sgit(repo, 'symbolic-ref', 'HEAD', 'refs/heads/state')
+            if p.returncode != 0:
+                raise SystemExit('prod-watch: preparing the first state commit failed: ' + _gsaid(p))
+            return repo
+        if base and _sgit(repo, 'merge-base', '--is-ancestor', base, 'refs/remotes/origin/state').returncode != 0:
+            raise SystemExit('prod-watch: the state dir was loaded from ' + base[:12] + ', which ' + STATE_REF +
+                             ' no longer holds (rewritten or deleted) -- refusing to push over it; the next run reloads')
+        p = _sgit(repo, 'checkout', '-q', '-B', 'state', start)
+        if p.returncode != 0:
+            raise SystemExit('prod-watch: checking out ' + STATE_REF + ' failed: ' + _gsaid(p))
+        return repo
+
+    def _state_base(sdir, sha=None):
+        ## The commit of STATE_REF the workspace's state dir holds: written by
+        ## the load and by every push, read by the next push, which commits on
+        ## top of it so that a concurrent writer's change is rebased in rather
+        ## than reverted. None (no load yet) reads as an empty history.
+        path = os.path.join(sdir, '.state-base')
+        if sha is None:
+            return open(path, encoding='utf-8').read().strip() if os.path.exists(path) else ''
+        os.makedirs(sdir, exist_ok=True)
+        with open(path + '.tmp', 'w', encoding='utf-8') as fh:
+            fh.write(sha + chr(10))
+        os.replace(path + '.tmp', path)
+
+    def _state_close(repo):
+        try:
+            shutil.rmtree(repo)
+        except OSError as e:
+            print('prod-watch: could not remove the state repository ' + repo + ': ' + str(e), file=sys.stderr)
+
+    def _state_tracked(repo, rel):
+        ## The state dir's files on the branch, relative to it. A symlink or
+        ## a submodule there is refused: copied out, it would carry whatever
+        ## it points at into the workspace, and from there onto the branch.
+        p = _sgit(repo, 'ls-files', '-s', '-z', '--', ':(literal)' + rel)
+        if p.returncode != 0:
+            raise SystemExit('prod-watch: listing the state on ' + STATE_REF + ' failed: ' + _gsaid(p))
+        out = []
+        for entry in p.stdout.split(chr(0)):
+            if not entry:
+                continue
+            meta, path = entry.split(chr(9), 1)
+            if meta.split()[0] not in ('100644', '100755'):
+                raise SystemExit('prod-watch: ' + STATE_REF + ' holds ' + repr(path) + ', which is not a regular file -- refusing to read it')
+            out.append(path[len(rel) + 1:])
+        return out
+
+    def _state_copy(src, dst):
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        tmp = dst + '.state-copy'
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dst)
+
+    def _state_pull(repo, rel, sdir):
+        ## The branch's files over the workspace's: the branch is the state.
+        subs = _state_tracked(repo, rel)
+        for sub in subs:
+            _state_copy(os.path.join(repo, rel, sub), os.path.join(sdir, sub))
+        return len(subs)
+
+    def _state_load(sdir):
+        ## Brings the workspace's state dir to what STATE_REF holds, before
+        ## any node reads it. Returns how many files the branch held.
+        rel = _state_rel(sdir)
+        repo = _state_open()
+        try:
+            head = _sgit(repo, 'rev-parse', '-q', '--verify', 'HEAD').stdout.strip()
+            n = _state_pull(repo, rel, os.path.abspath(sdir)) if head else 0
+            _state_base(sdir, head)
+            return n
+        finally:
+            _state_close(repo)
+
+    if state_commit:
+        os.makedirs(state_dir, exist_ok=True)
+        with open(os.path.join(state_dir, '.lock'), 'w') as _lock:
+            fcntl.flock(_lock, fcntl.LOCK_EX)
+            _state_load(state_dir)
+
     session_dir = os.path.join(state_dir, 'session')
     session_file = os.path.join(session_dir, 'session.json')
     envelope = jread(session_file, 'session file')
@@ -6479,12 +6636,13 @@ tool notify:
 
 ## Persist the staged state under flock: replace state.json (watch is its
 ## only writer), append the alert log and the tick ledger, and — with
-## state_commit=true — commit+push the state dir with the rebase-retry
-## discipline (ephemeral cloud runners share the branch). Runs ONLY after
+## state_commit=true — commit+push the state dir to the state branch
+## iterion/state/prod-watch with the rebase-retry discipline (ephemeral
+## cloud runners share the branch). Runs ONLY after
 ## delivery succeeded (or nothing needed delivering).
 tool commit_state:
   script: |
-    import json, os, re, fcntl, subprocess, time, signal
+    import json, os, re, fcntl, shutil, subprocess, sys, tempfile, time, signal
     null = None; true = True; false = False  # JSON-literal shim for missing refs
     state_next = {{input.state_next_file}}
     alertlog_delta = {{input.alertlog_file}}
@@ -6516,140 +6674,242 @@ tool commit_state:
     ## writes, never a stray file an operator left in the state dir.
     STAGED_FILES = STATE_FILES + ['.gitignore', '.gitattributes']
 
-    def _repo_frame(sdir):
-        ## The state dir in the REPOSITORY's frame, spelled the way git
-        ## spells paths: relpath against the toplevel. The dir as typed
-        ## (`./x`, absolute, through a symlink) never matches what
-        ## `git diff --cached --name-only --no-relative` reports —
-        ## repo-root-relative whatever `diff.relative` says, and the
-        ## workspace may be a subdirectory.
+    ## The remote answers within the state commit's window — what the run's
+    ## budget has left, half a minute at least —, or the tick ends here,
+    ## named: a remote that hangs must not hold the run past its budget, and
+    ## a slow one has what the run has left. Without a budget, no window.
+    ## poll() waits 2**31-1 ms at most: a longer window waits that long a
+    ## call. The window opens when the state commit starts (_state_window).
+    push_start, push_until = None, None
+    POLL_MAX_SECS = 2 ** 31 // 1000 - 1
+
+    def _state_window():
+        global push_start, push_until
+        push_start = time.monotonic()
+        push_until = None if commit_left is None else max(t0 + commit_left, push_start + 30)
+
+    def _state_net(args):
+        ## (A window already spent times the call out at once.)
+        left = None if push_until is None else max(0.01, min(POLL_MAX_SECS, push_until - time.monotonic()))
+        p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            out, err = p.communicate(timeout=left)
+        except subprocess.TimeoutExpired:
+            ## The whole group — a hook, a remote helper, ssh: none
+            ## outlives the call.
+            os.killpg(p.pid, signal.SIGKILL)
+            p.communicate()
+            raise
+        return subprocess.CompletedProcess(args, p.returncode, out, err)
+
+    ## ── The state branch ──────────────────────────────────────────
+    ## The state lives on the bot's own branch, STATE_REF, never on the
+    ## branch the run checked out: the run's git gateway lets this bot push
+    ## that one ref and nothing else (manifest `forge.push: state_ref`). A
+    ## private repository in a temporary directory holds the branch, so the
+    ## workspace's index, HEAD and branches are never touched (the operator's
+    ## own checkout under `worktree: none`); the state sits on the branch at
+    ## the state dir's own repository path. Every call that reaches the
+    ## remote goes through the node's _state_net, its time-bounded runner.
+    STATE_REF = 'refs/heads/iterion/state/prod-watch'
+
+    def _sgit(repo, *args):
+        return subprocess.run(['git', '-C', repo] + list(args), capture_output=True, text=True)
+
+    def _gsaid(p):
+        return ((p.stderr or p.stdout or '')[-400:]).strip()
+
+    def _state_rel(sdir):
+        ## The state dir in the repository's frame, the way git spells it.
         top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
         if top.returncode != 0:
-            raise SystemExit('prod-watch: state_commit=true keeps the state in git -- git rev-parse --show-toplevel failed '
-                             '(a git checkout is required). git said: ' + ((top.stderr or top.stdout or '')[-300:]).strip())
-        return os.path.relpath(os.path.realpath(sdir), os.path.realpath(top.stdout.strip()))
+            raise SystemExit('prod-watch: state_commit=true keeps the state on ' + STATE_REF +
+                             ' -- the workspace is not a git checkout. git said: ' + _gsaid(top))
+        rel = os.path.relpath(os.path.realpath(sdir), os.path.realpath(top.stdout.strip()))
+        parts = rel.split(os.sep)
+        if rel == '.' or parts[0] in ('..', '.git'):
+            raise SystemExit('prod-watch: the state dir ' + repr(sdir) + ' must sit strictly inside the repository '
+                             'and outside .git to be kept on ' + STATE_REF + ' (it resolves to ' + repr(rel) + ')')
+        return '/'.join(parts)
 
-    def _staged_outside(sdir):
+    def _state_open(base=None):
+        ## A fresh repository holding the state branch as origin has it,
+        ## checked out at `base`: None is the branch's tip, '' an empty
+        ## history (the branch did not exist when the state was loaded), a
+        ## sha the commit the workspace's state dir was loaded from. An absent
+        ## branch is the empty state of a first run (the workspace's own copy,
+        ## if any, seeds it); a remote git cannot read is refused, never taken
+        ## for an absent branch.
+        url = subprocess.run(['git', 'config', '--get', 'remote.origin.url'], capture_output=True, text=True).stdout.strip()
+        if not url:
+            raise SystemExit('prod-watch: state_commit=true keeps the state on origin ' + STATE_REF +
+                             ', and the workspace has no origin remote')
+        ident = [(k, subprocess.run(['git', 'config', '--get', k], capture_output=True, text=True).stdout.strip())
+                 for k in ('user.name', 'user.email')]
+        repo = tempfile.mkdtemp(prefix='prod-watch-state-')
+        for args in [('init', '-q'), ('remote', 'add', 'origin', url)] + [('config', k, v) for k, v in ident if v]:
+            p = _sgit(repo, *args)
+            if p.returncode != 0:
+                raise SystemExit('prod-watch: preparing the state repository failed (git ' + args[0] + '): ' + _gsaid(p))
+        ls = _state_net(['git', '-C', repo, 'ls-remote', 'origin', STATE_REF])
+        if ls.returncode != 0:
+            raise SystemExit('prod-watch: could not tell whether ' + STATE_REF + ' exists on origin -- an unreadable '
+                             'remote is never read as an empty state. git said: ' + _gsaid(ls))
+        tip = ls.stdout.strip()
+        if tip:
+            p = _state_net(['git', '-C', repo, 'fetch', '-q', 'origin', '+' + STATE_REF + ':refs/remotes/origin/state'])
+            if p.returncode != 0:
+                raise SystemExit('prod-watch: reading ' + STATE_REF + ' failed (git fetch): ' + _gsaid(p))
+        start = 'refs/remotes/origin/state' if base is None and tip else base
+        if not start:
+            p = _sgit(repo, 'symbolic-ref', 'HEAD', 'refs/heads/state')
+            if p.returncode != 0:
+                raise SystemExit('prod-watch: preparing the first state commit failed: ' + _gsaid(p))
+            return repo
+        if base and _sgit(repo, 'merge-base', '--is-ancestor', base, 'refs/remotes/origin/state').returncode != 0:
+            raise SystemExit('prod-watch: the state dir was loaded from ' + base[:12] + ', which ' + STATE_REF +
+                             ' no longer holds (rewritten or deleted) -- refusing to push over it; the next run reloads')
+        p = _sgit(repo, 'checkout', '-q', '-B', 'state', start)
+        if p.returncode != 0:
+            raise SystemExit('prod-watch: checking out ' + STATE_REF + ' failed: ' + _gsaid(p))
+        return repo
+
+    def _state_base(sdir, sha=None):
+        ## The commit of STATE_REF the workspace's state dir holds: written by
+        ## the load and by every push, read by the next push, which commits on
+        ## top of it so that a concurrent writer's change is rebased in rather
+        ## than reverted. None (no load yet) reads as an empty history.
+        path = os.path.join(sdir, '.state-base')
+        if sha is None:
+            return open(path, encoding='utf-8').read().strip() if os.path.exists(path) else ''
+        os.makedirs(sdir, exist_ok=True)
+        with open(path + '.tmp', 'w', encoding='utf-8') as fh:
+            fh.write(sha + chr(10))
+        os.replace(path + '.tmp', path)
+
+    def _state_close(repo):
+        try:
+            shutil.rmtree(repo)
+        except OSError as e:
+            print('prod-watch: could not remove the state repository ' + repo + ': ' + str(e), file=sys.stderr)
+
+    def _state_tracked(repo, rel):
+        ## The state dir's files on the branch, relative to it. A symlink or
+        ## a submodule there is refused: copied out, it would carry whatever
+        ## it points at into the workspace, and from there onto the branch.
+        p = _sgit(repo, 'ls-files', '-s', '-z', '--', ':(literal)' + rel)
+        if p.returncode != 0:
+            raise SystemExit('prod-watch: listing the state on ' + STATE_REF + ' failed: ' + _gsaid(p))
+        out = []
+        for entry in p.stdout.split(chr(0)):
+            if not entry:
+                continue
+            meta, path = entry.split(chr(9), 1)
+            if meta.split()[0] not in ('100644', '100755'):
+                raise SystemExit('prod-watch: ' + STATE_REF + ' holds ' + repr(path) + ', which is not a regular file -- refusing to read it')
+            out.append(path[len(rel) + 1:])
+        return out
+
+    def _state_copy(src, dst):
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        tmp = dst + '.state-copy'
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dst)
+
+    def _state_pull(repo, rel, sdir):
+        ## The branch's files over the workspace's: the branch is the state.
+        subs = _state_tracked(repo, rel)
+        for sub in subs:
+            _state_copy(os.path.join(repo, rel, sub), os.path.join(sdir, sub))
+        return len(subs)
+
+    def _state_load(sdir):
+        ## Brings the workspace's state dir to what STATE_REF holds, before
+        ## any node reads it. Returns how many files the branch held.
+        rel = _state_rel(sdir)
+        repo = _state_open()
+        try:
+            head = _sgit(repo, 'rev-parse', '-q', '--verify', 'HEAD').stdout.strip()
+            n = _state_pull(repo, rel, os.path.abspath(sdir)) if head else 0
+            _state_base(sdir, head)
+            return n
+        finally:
+            _state_close(repo)
+
+    def _state_outside(rel):
         ## DELIVERY_OWNED_PATHS — the whole pathspec this bot's push may
         ## carry, and the reason it owes no delivery-permission preflight: a
         ## .github/workflows/** path cannot be inside the state dir, so the
         ## App-token restriction that refuses such a push is never reached.
-        ## This refusal reads the tuple and nothing else, and every commit
-        ## and the pre-write preflight both go through here — so narrowing
-        ## the tuple narrows the delivery, and dropping it breaks the push
-        ## rather than the prose (bots/forge_delivery_class_test.go).
-        ##
-        ## A staged path outside it (the config, .github/**, an operator's
-        ## WIP) would be a bug or an injection — refused by name, never
-        ## carried under the bot's identity.
-        DELIVERY_OWNED_PATHS = (sdir,)
-        owned = [_repo_frame(d) for d in DELIVERY_OWNED_PATHS]
-        ## `-z`: NUL-separated and UNQUOTED — the default output C-quotes any
-        ## path with a byte >= 0x80, a `"` or a `\` (core.quotePath), and a
-        ## quoted name never equals the dir as typed, so `données`, `x"y`
-        ## or `a\b` would be refused for ever.
+        ## Run inside the state repository, this reads the commit about to be
+        ## pushed and returns every staged path outside the tuple, so
+        ## narrowing it narrows the delivery (bots/forge_delivery_class_test.go).
+        DELIVERY_OWNED_PATHS = (rel,)
         staged = subprocess.run(['git', 'diff', '--cached', '--name-only', '--no-relative', '-z'],
                                 capture_output=True, text=True).stdout.split(chr(0))
         return [q for q in staged if q.strip()
-                and not any(q == o or q.startswith(o + '/') for o in owned)]
+                and not any(q == o or q.startswith(o + '/') for o in DELIVERY_OWNED_PATHS)]
 
-    def _ignored_state_paths(sdir):
-        ## Judge the FILES the node stages, not the directory: a repo-wide
-        ## `*.json` rule lets the dir through and would drop state.json.
-        ## Tracked files are not subject to ignore rules (`git add` carries
-        ## them), so this asks exactly what `git add` would refuse: the
-        ## paths still untracked under a rule.
-        paths = [os.path.join(sdir, f) for f in STAGED_FILES]
-        ## `-z --stdin`: the names come back NUL-separated and UNQUOTED (the
-        ## arg form's default C-quotes a non-ASCII path, and `-z` without
-        ## `--stdin` is refused outright).
-        out = subprocess.run(['git', 'check-ignore', '-z', '--stdin'],
-                             input=chr(0).join(paths), capture_output=True, text=True).stdout
-        return [ln for ln in out.split(chr(0)) if ln.strip()]
-
-    def _commit_push_state(sdir, msg, extra):
-        paths = [os.path.join(sdir, f) for f in STAGED_FILES] + [os.path.join(sdir, f) for f in extra]
-        added = subprocess.run(['git', 'add', '--'] + paths, capture_output=True, text=True)
-        said = ((added.stderr or added.stdout or '')[-400:]).strip()
-        ## Judged by the INDEX, never by the exit code: under a rule that
-        ## ignores the state dir itself, `git add` stages the tracked files
-        ## and still exits 1 for the directory it walked. What git actually
-        ## took: every state file tracked, with the content just written —
-        ## or "pushed" would describe a commit without the cursor in it.
-        ## Every path handed to git is judged by the INDEX, never by the
-        ## add's exit code: one that exists on disk must have been taken —
-        ## an ignore rule matching only the rotation names would otherwise
-        ## drop them in silence while the summary still said "pushed" —
-        ## and one that is gone must not be tracked any more (the deletion
-        ## was staged, or it was never git's). Under a rule that ignores
-        ## the state dir itself, `git add` stages the tracked files and
-        ## still exits 1 for the directory it walked — the index is what
-        ## git actually took.
-        untracked = [os.path.basename(p) for p in paths if os.path.exists(p)
-                     and subprocess.run(['git', 'ls-files', '--error-unmatch', p], capture_output=True).returncode != 0]
-        if untracked:
-            raise SystemExit('prod-watch: git did not take ' + ', '.join(untracked) + ' from the state dir ' + repr(sdir) +
-                             ' (an ignore rule?) -- refusing to push a state commit without them. git said: ' + said)
-        if subprocess.run(['git', 'diff', '--quiet', '--'] + paths).returncode != 0:
-            raise SystemExit('prod-watch: git add left state files unstaged in ' + repr(sdir) +
-                             ' -- refusing to commit a partial state. git said: ' + said)
-        outside = _staged_outside(sdir)
-        if outside:
-            raise SystemExit('prod-watch: refusing to commit path(s) outside the state dir ' + repr(sdir) + ': ' + ', '.join(outside[:10]))
-        if subprocess.run(['git', 'diff', '--cached', '--quiet']).returncode == 0:
-            return False
-        before = subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
-        committed = subprocess.run(['git', 'commit', '-m', msg], capture_output=True, text=True)
-        if committed.returncode != 0:
-            raise SystemExit('prod-watch: git commit of the state dir failed -- if git reports an unknown identity, set '
-                             'user.email/user.name on the workspace clone (or in the runner image). git said: ' +
-                             ((committed.stderr or committed.stdout or '')[-400:]).strip())
-        br = subprocess.run(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], capture_output=True, text=True).stdout.strip() or 'HEAD'
-        ## The remote answers within the state commit's window — what the
-        ## run's budget has left, half a minute at least —, or the tick ends
-        ## here, named: a remote that hangs must not hold the run past its
-        ## budget, and a slow one has what the run has left. Without a budget,
-        ## no window. poll() waits 2**31-1 ms at most: a longer window waits
-        ## that long a call.
-        push_start = time.monotonic()
-        push_until = None if commit_left is None else max(t0 + commit_left, push_start + 30)
-        POLL_MAX_SECS = 2 ** 31 // 1000 - 1
-        def net(args):
-            ## (A window already spent times the call out at once.)
-            left = None if push_until is None else max(0.01, min(POLL_MAX_SECS, push_until - time.monotonic()))
-            p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
-            try:
-                out, err = p.communicate(timeout=left)
-            except subprocess.TimeoutExpired:
-                ## The whole group — a hook, a remote helper, ssh: none
-                ## outlives the call.
-                os.killpg(p.pid, signal.SIGKILL)
-                p.communicate()
-                raise
-            return subprocess.CompletedProcess(args, p.returncode, out, err)
+    def _state_push(sdir, subs, msg):
+        ## Commits `subs` (paths relative to the state dir; a function is
+        ## handed the branch's own files there and returns them) onto
+        ## STATE_REF and pushes it:
+        ## one present in the workspace is taken as it is there, one absent
+        ## is dropped from the branch. A push the remote refuses
+        ## as behind is rebased onto the branch and retried; any other refusal
+        ## (the gateway's allowance, the forge) ends the node with git's words.
+        rel = _state_rel(sdir)
+        sdir = os.path.abspath(sdir)
+        here = os.getcwd()
+        repo = _state_open(_state_base(sdir))
         try:
+            os.chdir(repo)
+            if callable(subs):
+                subs = subs(_state_tracked(repo, rel))
+            for sub in sorted(set(subs)):
+                src, path = os.path.join(sdir, sub), rel + '/' + sub
+                if os.path.lexists(src):
+                    if os.path.islink(src) or not os.path.isfile(src):
+                        raise SystemExit('prod-watch: refusing to carry ' + repr(src) + ' onto ' + STATE_REF + ': not a regular file')
+                    _state_copy(src, os.path.join(repo, path))
+                    p = _sgit(repo, 'add', '-f', '--', ':(literal)' + path)
+                else:
+                    p = _sgit(repo, 'rm', '-q', '-f', '--ignore-unmatch', '--', ':(literal)' + path)
+                if p.returncode != 0:
+                    raise SystemExit('prod-watch: staging ' + path + ' for ' + STATE_REF + ' failed: ' + _gsaid(p))
+            outside = _state_outside(rel)
+            if outside:
+                raise SystemExit('prod-watch: refusing to commit path(s) outside the state dir ' + repr(rel) + ': ' + ', '.join(outside[:10]))
+            if _sgit(repo, 'diff', '--cached', '--quiet').returncode == 0:
+                return False
+            c = _sgit(repo, 'commit', '-q', '-m', msg)
+            if c.returncode != 0:
+                raise SystemExit('prod-watch: git commit of the state failed -- if git reports an unknown identity, set '
+                                 'user.email/user.name on the workspace clone (or in the runner image). git said: ' + _gsaid(c))
+            rebased = False
             for _ in range(5):
-                pushed = net(['git', 'push', 'origin', 'HEAD'])
+                pushed = _state_net(['git', 'push', '-q', 'origin', 'HEAD:' + STATE_REF])
                 if pushed.returncode == 0:
+                    if rebased:
+                        _state_pull(repo, rel, sdir)
+                    _state_base(sdir, _sgit(repo, 'rev-parse', 'HEAD').stdout.strip())
                     return True
-                err = (pushed.stderr or '')[-400:]
-                if 'could not read Username' in err or 'Authentication failed' in err or 'terminal prompts disabled' in err or 'Permission denied' in err:
-                    raise SystemExit('prod-watch: git push was refused for lack of credentials -- the state was committed locally and is '
-                                     'NOT pushed, so this tick may replay next run. Bind the forge_token secret (or run with '
-                                     'state_commit=false). git said: ' + err.strip())
-                rebased = net(['git', 'pull', '--rebase', '--autostash', 'origin', br])
-                if rebased.returncode != 0:
-                    subprocess.run(['git', 'rebase', '--abort'], capture_output=True)
-                    if before:
-                        subprocess.run(['git', 'reset', '--soft', before], capture_output=True)
-                    raise SystemExit('prod-watch: could not rebase onto origin/' + br + ' to retry the push -- aborting; the tick '
-                                     'replays. git said: ' + (rebased.stderr or '')[-400:].strip())
-        except subprocess.TimeoutExpired as e:
-            subprocess.run(['git', 'rebase', '--abort'], capture_output=True)
-            raise SystemExit('prod-watch: git ' + str(e.cmd[1]) + ' did not answer within the state commit window (' +
-                             str(int(push_until - push_start)) + ' s, what the run budget left it) -- the state was committed locally and '
-                             'is NOT pushed, so this tick may replay next run; give the run more time (iterion run --max-duration)')
-        raise SystemExit('prod-watch: git push failed after 5 retries (non-fast-forward or network)')
+                err = _gsaid(pushed)
+                ## Classified on git's whole answer: its hints follow the
+                ## rejection line and push it out of the quoted tail.
+                if not any(s in (pushed.stderr or '') for s in ('non-fast-forward', 'fetch first', 'stale info', 'is not an ancestor')):
+                    raise SystemExit('prod-watch: the push of the state to ' + STATE_REF + ' was refused -- the state is NOT '
+                                     'pushed, so this tick may replay next run. git said: ' + err)
+                r = _state_net(['git', '-C', repo, 'pull', '-q', '--rebase', 'origin', STATE_REF])
+                if r.returncode != 0:
+                    _sgit(repo, 'rebase', '--abort')
+                    raise SystemExit('prod-watch: could not rebase onto ' + STATE_REF + ' to retry the push -- aborting; '
+                                     'this tick replays. git said: ' + _gsaid(r))
+                rebased = True
+            raise SystemExit('prod-watch: the push to ' + STATE_REF + ' failed after 5 retries (non-fast-forward)')
+        finally:
+            os.chdir(here)
+            _state_close(repo)
 
     ROTATION_RE = re.compile(r'^(alertlog|ticks)-(\d+)(?:-(\d+))?\.jsonl$')
 
@@ -6703,17 +6963,18 @@ tool commit_state:
         return os.path.basename(dst)
 
     os.makedirs(state_dir, exist_ok=True)
+    ## One lock per clone, whatever the mode: a session tick's commit and a
+    ## watch tick's share one state branch, and a lock per state dir would
+    ## serialize nothing between them. The lock dir is also the root the
+    ## branch is kept from: a session's state dir sits under it.
+    lock_dir = (os.path.dirname(state_dir.rstrip('/')) or '.') if session_next else state_dir
     if state_commit:
         ## Preflight BEFORE a byte of state is written: a misconfiguration
         ## must not leave a consumed tick on disk that git will never carry.
-        ignored = _ignored_state_paths(state_dir)
-        if ignored:
-            raise SystemExit('prod-watch: state_commit=true but git ignores ' + ', '.join(ignored) + ' -- un-ignore the state '
-                             'dir and its files (git is the state store on ephemeral runners) or run with state_commit=false')
-        outside = _staged_outside(state_dir)
-        if outside:
-            raise SystemExit('prod-watch: refusing to commit path(s) outside the state dir ' + repr(state_dir) +
-                             ' already staged in this checkout: ' + ', '.join(outside[:10]))
+        _state_rel(lock_dir)
+        if not subprocess.run(['git', 'config', '--get', 'remote.origin.url'], capture_output=True, text=True).stdout.strip():
+            raise SystemExit('prod-watch: state_commit=true keeps the state on origin ' + STATE_REF +
+                             ', and the workspace has no origin remote -- add one or run with state_commit=false')
     ga = os.path.join(state_dir, '.gitattributes')
     ## The pattern covers the current files AND their rotations
     ## (`alertlog-<gen>.jsonl`); an older attributes file carrying only the
@@ -6725,10 +6986,6 @@ tool commit_state:
         with open(ga, 'a', encoding='utf-8') as fh:
             for w in missing:
                 fh.write(w + chr(10))
-    ## One lock per clone, whatever the mode: a session tick's commit and a
-    ## watch tick's share the index of the same checkout, and a lock per
-    ## state dir would serialize nothing between them.
-    lock_dir = (os.path.dirname(state_dir.rstrip('/')) or '.') if session_next else state_dir
     ## The lock file is host-local plumbing, never state: keep it out of git.
     for _d in sorted({state_dir, lock_dir}):
         gi = os.path.join(_d, '.gitignore')
@@ -6819,32 +7076,35 @@ tool commit_state:
     said = ', '.join(_said(r) for r in rotations)
     committed = False
     if state_commit:
-        ## Stage every rotation-named file present (this tick's and any a
-        ## resumed tick left) plus the pruned ones — `git add` records a
-        ## tracked file's removal when handed its path.
-        stage_extra = sorted(fn for fn in os.listdir(state_dir) if ROTATION_RE.match(fn))
-        ## Rotations GONE from the tree but still tracked — pruned during a
-        ## state_commit=false era (a mode the push-credentials refusal
-        ## itself suggests) — have their deletion handed to git here, read
-        ## from the INDEX: it covers the prunes of every earlier
-        ## non-committing tick, and a never-tracked rotation pruned now is
-        ## naturally absent (nothing for git to untrack; a pathspec for it
-        ## would abort the whole add). `git ls-files` reads the index, so
-        ## once the deletion is staged the name stops coming back.
-        ## The index's view of THIS directory alone: `git ls-files -- <dir>`
-        ## recurses, and a session rotation (session/ticks-2.jsonl) read by
-        ## its basename would be handed to `git add` as a path the watch's
-        ## dir never had — aborting the whole add, every watch tick.
-        for _ln in subprocess.run(['git', 'ls-files', '-z', '--', ':(glob)' + re.sub(r'([*?\[\]\\])', r'\\\1', state_dir.rstrip('/')) + '/*'],
-                                  capture_output=True, text=True).stdout.split(chr(0)):
-            ## `-z`, unquoted: a quoted name's basename would end in `"` and
-            ## never match the rotation names (the quoting hole this reader
-            ## shared with the preflight above).
-            _fn = os.path.basename(_ln)
-            if _fn and ROTATION_RE.match(_fn) and not os.path.exists(os.path.join(state_dir, _fn)):
-                stage_extra.append(_fn)
-        committed = _commit_push_state(state_dir, 'chore(prod-watch): ' + ('session' if session_next else 'watch') + ' tick, ' + str(appended) + ' alert(s)' +
-                                       (', ' + said if said else ''), stage_extra)
+        ## The files this tick commits, relative to the lock dir: every one it
+        ## writes by name, every rotation present (this tick's and any a
+        ## resumed tick left), and every rotation the branch still holds that
+        ## the tree no longer does — pruned now, or during a
+        ## state_commit=false era — whose removal the commit carries. The
+        ## branch's view of THIS directory alone: a session rotation
+        ## (session/ticks-2.jsonl) is never read as a watch one.
+        sub_dir = os.path.relpath(state_dir, lock_dir)
+        here = '' if sub_dir == '.' else sub_dir.replace(os.sep, '/') + '/'
+        ## _state_push runs this inside the state repository: the workspace's
+        ## state dir is read by its absolute path.
+        state_abs = os.path.abspath(state_dir)
+
+        def _tick_subs(tracked):
+            names = list(STAGED_FILES) + [fn for fn in os.listdir(state_abs) if ROTATION_RE.match(fn)]
+            for sub in tracked:
+                fn = sub[len(here):] if sub.startswith(here) else ''
+                if fn and '/' not in fn and ROTATION_RE.match(fn) and not os.path.exists(os.path.join(state_abs, fn)):
+                    names.append(fn)
+            return [here + fn for fn in names]
+
+        _state_window()
+        try:
+            committed = _state_push(lock_dir, _tick_subs, 'chore(prod-watch): ' + ('session' if session_next else 'watch') + ' tick, ' +
+                                    str(appended) + ' alert(s)' + (', ' + said if said else ''))
+        except subprocess.TimeoutExpired as e:
+            raise SystemExit('prod-watch: git ' + str(e.cmd[1] if e.cmd[1] != '-C' else e.cmd[3]) + ' did not answer within the state commit window (' +
+                             str(int(push_until - push_start)) + ' s, what the run budget left it) -- the state is NOT pushed to ' +
+                             STATE_REF + ', so this tick may replay next run; give the run more time (iterion run --max-duration)')
     print(json.dumps({'committed': committed, 'rotations': rotations,
                       'summary': 'state persisted (' + str(appended) + ' alert(s) logged)' + (', pushed' if committed else '') +
                                  (', ' + said if said else '')},

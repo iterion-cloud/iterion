@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/audit"
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/audit"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Platform LLM credentials routes: the super-admin surface that makes the
@@ -89,11 +89,11 @@ func newAdminLLMServerWith(t *testing.T, mutate ...func(*Config)) (*llmSpyKeySto
 	s := New(cfg, iterlog.New(iterlog.LevelError, nil))
 
 	seedPlatformAdmin(t, s.authStore(), "root")
-	adminTok, _, err := signer.IssueAccess(auth.Identity{UserID: "root", IsSuperAdmin: true, TeamID: "team-root"})
+	adminTok, _, err := issueLive(t, s, auth.Identity{UserID: "root", IsSuperAdmin: true, TeamID: "team-root"})
 	if err != nil {
 		t.Fatalf("issue admin token: %v", err)
 	}
-	userTok, _, err := signer.IssueAccess(auth.Identity{UserID: "u1", TeamID: "team-1", Role: identity.RoleAdmin})
+	userTok, _, err := issueLive(t, s, auth.Identity{UserID: "u1", TeamID: "team-1", Role: identity.RoleAdmin})
 	if err != nil {
 		t.Fatalf("issue user token: %v", err)
 	}
@@ -320,7 +320,7 @@ func TestAdminLLM_OAuthAuditsOnlyRealMutations(t *testing.T) {
 	// The insert is deliberately DETACHED (auditWrite → goSafe), so the
 	// count is an eventual state: reading it the instant the response
 	// lands sees the write only most of the time. Poll for the expected
-	// value — a 5%-per-run flake on the required `race` check otherwise.
+	// value — a 5%-per-run flake on the `race` check (heavy layer, held) otherwise.
 	waitPlatformOAuthEvents := func(want int) {
 		t.Helper()
 		deadline := time.Now().Add(3 * time.Second)

@@ -2,10 +2,10 @@ package server
 
 import (
 	"context"
-	"strings"
+	"slices"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The publish grant is the capability to post a review, a comment and the
@@ -98,26 +98,64 @@ func TestInjectForgePublishVars_RefusesAnUntrustedLaunch(t *testing.T) {
 		// copied here: a hand-copied list drifts the same way the strip did.
 		var mintedKeys []string
 		for k := range minted {
-			if strings.HasPrefix(k, "forge_publish") || strings.HasPrefix(k, "forge_pr_state") || strings.HasPrefix(k, "forge_delivery") || strings.HasPrefix(k, "forge_dispatch") {
+			if slices.Contains(store.ServerMintedLaunchVars[:], k) {
 				mintedKeys = append(mintedKeys, k)
 			}
 		}
-		// The dispatch endpoint is the one server-minted var a pull-request
-		// mint never writes (only a repo-bound schedule's grant carries the
-		// dispatch); the caller may still have put one in the vars, so it is
-		// carried here by hand and must be withdrawn like the rest.
-		if _, ok := minted[forgePublishVarDispatch]; ok {
-			t.Fatalf("the pull-request mint named the dispatch endpoint %q — only a schedule's dispatch grant does", minted[forgePublishVarDispatch])
+		// The schedule-lane endpoints (the dispatch, the security-alert read
+		// and dismissal) are the server-minted vars a pull-request mint never
+		// writes: only a repo-bound schedule's grant carries those
+		// capabilities. The caller may still have put them in the vars, so
+		// they are carried here by hand and must be withdrawn like the rest.
+		scheduleOnly := map[string]string{
+			forgePublishVarDispatch: forgeDispatchWorkflowPath,
+			forgePublishVarAlerts:   forgeSecurityAlertsPath,
+			forgePublishVarDismiss:  forgeDismissAlertsPath,
+			forgePublishVarReview:   forgeLaunchReviewPath,
 		}
-		if len(mintedKeys) < len(store.ServerMintedLaunchVars)-1 {
-			t.Fatalf("the trusted mint produced %v — expected every server-minted var but the dispatch endpoint, so this test would not notice one surviving", mintedKeys)
+		for k := range scheduleOnly {
+			if _, ok := minted[k]; ok {
+				t.Fatalf("the pull-request mint named the schedule-lane endpoint %s=%q: only a schedule's grant does", k, minted[k])
+			}
+		}
+		// The run-read and run-write endpoints are written only for a grant
+		// carrying the matching capability, which depends on the bot's
+		// manifest: one the mint did not write is carried by hand like the
+		// schedule-lane ones.
+		readOnly := map[string]string{
+			forgePublishVarReadIssues:  forgeReadIssuesPath,
+			forgePublishVarPRThread:    forgePRThreadPath,
+			forgePublishVarGateHistory: forgeGateHistoryPath,
+			// The run-write endpoints, the same way: each written only for
+			// a grant carrying its write capability.
+			forgePublishVarIssueComment:  forgeIssueCommentPath,
+			forgePublishVarPRThreadReply: forgePRThreadReplyPath,
+			forgePublishVarIssueUpsert:   forgeIssueUpsertPath,
+			forgePublishVarPullOpen:      forgePullOpenPath,
+			// The merge-gesture endpoints, the same way: each written only
+			// for a grant carrying its gesture capability.
+			forgePublishVarMergeNow:     forgeMergeNowPath,
+			forgePublishVarMergeEnqueue: forgeMergeEnqueuePath,
+			forgePublishVarMergeDequeue: forgeMergeDequeuePath,
+			forgePublishVarMergeDisarm:  forgeMergeDisarmPath,
+		}
+		if len(mintedKeys) < len(store.ServerMintedLaunchVars)-len(scheduleOnly)-len(readOnly) {
+			t.Fatalf("the trusted mint produced %v — expected every server-minted var but the schedule-lane and run-read endpoints, so this test would not notice one surviving", mintedKeys)
 		}
 		carried := prVars()
 		for _, k := range mintedKeys {
 			carried[k] = minted[k]
 		}
-		carried[forgePublishVarDispatch] = "https://elsewhere.example" + forgeDispatchWorkflowPath
-		mintedKeys = append(mintedKeys, forgePublishVarDispatch)
+		for k, path := range readOnly {
+			if _, ok := minted[k]; !ok {
+				carried[k] = "https://elsewhere.example" + path
+				mintedKeys = append(mintedKeys, k)
+			}
+		}
+		for k, path := range scheduleOnly {
+			carried[k] = "https://elsewhere.example" + path
+			mintedKeys = append(mintedKeys, k)
+		}
 		out, _, err := s.injectForgePublishVars(context.Background(), "team1", "", "review-pr", carried, nil, store.RunTrustFork)
 		if err != nil {
 			t.Fatalf("injectForgePublishVars = %v, want nil", err)

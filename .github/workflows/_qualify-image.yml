@@ -1,0 +1,218 @@
+# Reusable leg of release-qualification.yml, and only of it: it builds the
+# scratch candidate, hands it to _sign-image.yml from a nested job (as
+# _build-image.yml does in a release), and checks what the scenario must
+# prove. Every reference it pushes is in ghcr.io/<owner>/iterion-qualification,
+# a name it writes itself and takes from no input. Like the signer, each of
+# its step jobs first refuses a run outside iterion-cloud/iterion; it also
+# refuses a run at a v* tag, where the scratch image would be signed under a
+# release's identity and commit.
+#
+# A release signs at a tag, so the certificate identity a release carries is
+# `_sign-image.yml@refs/tags/<tag>`: the qualification is also dispatched once
+# from a tag that does not match `v*` (no release trigger), not only from a
+# branch.
+name: qualify-image (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      scenario:
+        description: "promote, or failed-signature (the signer gets a commit its certificate cannot name)."
+        required: true
+        type: string
+
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.index.outputs.image }}
+      digest: ${{ steps.index.outputs.digest }}
+      tags: ${{ steps.index.outputs.tags }}
+    steps:
+      - name: Refuse a caller outside iterion-cloud/iterion, or a release tag
+        run: |
+          set -euo pipefail
+          [[ $GITHUB_REPOSITORY == iterion-cloud/iterion && $GITHUB_REPOSITORY_ID == 1187131318 ]] || { echo "::error::this workflow runs for iterion-cloud/iterion (id 1187131318) only, not for ${GITHUB_REPOSITORY} (id ${GITHUB_REPOSITORY_ID})"; exit 1; }
+          [[ $GITHUB_REF != refs/tags/v* ]] || { echo "::error::the qualification does not run at ${GITHUB_REF}: at a v* tag it would sign iterion-qualification under a release's identity and commit"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+
+      - name: Login to GHCR
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # The same shape as a release: one staging tag per architecture, each
+      # with its provenance and SBOM attestation manifests, stitched into a
+      # candidate index under a staging tag. Each architecture's digest comes
+      # from its build's metadata and the index is created from those digests;
+      # the candidate digest is the hash of the index bytes `imagetools create
+      # --dry-run` writes (minus the newline it prints after them), confirmed
+      # by reading that digest back. No tag is read to learn a digest. The
+      # final tags are new names of this run and attempt, absent before the
+      # signer runs.
+      - name: Build and push the scratch candidate
+        id: index
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+        run: |
+          set -euo pipefail
+          case "$SCENARIO" in
+            promote|failed-signature) ;;
+            *) echo "::error::unknown scenario '${SCENARIO}'"; exit 1 ;;
+          esac
+          # absent REF: true when the registry answers that REF does not
+          # exist; any other failure stops the step.
+          absent() {
+            local out
+            if out="$(docker buildx imagetools inspect --raw "$1" 2>&1)"; then return 1; fi
+            grep -qiE 'not found|manifest[ _]unknown' <<< "$out" && return 0
+            echo "::error::cannot tell whether $1 exists: ${out}"
+            exit 1
+          }
+          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/iterion-qualification"
+          run="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${SCENARIO}"
+          sources=()
+          for arch in amd64 arm64; do
+            meta="$RUNNER_TEMP/build-${arch}.json"
+            docker buildx build --platform "linux/${arch}" --provenance=mode=max --sbom=true --build-arg "QUALIFICATION_RUN=${run}" --tag "${image}:${run}-${arch}" --metadata-file "$meta" --push -f ci/release-qualification/Dockerfile ci/release-qualification
+            built="$(jq -r '."containerimage.digest" // empty' "$meta")"
+            [[ $built =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::the linux/${arch} build reported digest '${built}', not a sha256 digest"; exit 1; }
+            sources+=("${image}@${built}")
+          done
+          candidate="${image}:${run}-candidate"
+          index="$(docker buildx imagetools create --dry-run -t "$candidate" "${sources[@]}")"
+          digest="sha256:$(printf '%s' "$index" | sha256sum | cut -d' ' -f1)"
+          docker buildx imagetools create -t "$candidate" "${sources[@]}"
+          served="sha256:$(docker buildx imagetools inspect --raw "${image}@${digest}" | sha256sum | cut -d' ' -f1)"
+          [ "$served" = "$digest" ] || { echo "::error::${image}@${digest} reads back as ${served}: the pushed index is not the one computed"; exit 1; }
+          tags="$(printf '%s\n' "${image}:${run}" "${image}:${run}-minor")"
+          while IFS= read -r ref; do
+            absent "$ref" || { echo "::error::${ref} exists before the signer ran: the scenario could not tell a promotion from a leftover"; exit 1; }
+          done <<< "$tags"
+          {
+            echo "image=${image}"
+            echo "digest=${digest}"
+            printf 'tags<<QUALIFICATION_TAGS\n%s\nQUALIFICATION_TAGS\n' "$tags"
+          } >> "$GITHUB_OUTPUT"
+
+  sign:
+    needs: candidate
+    permissions:
+      packages: write
+      id-token: write
+    uses: ./.github/workflows/_sign-image.yml
+    with:
+      image: ${{ needs.candidate.outputs.image }}
+      digest: ${{ needs.candidate.outputs.digest }}
+      tags: ${{ needs.candidate.outputs.tags }}
+      version: qualification-${{ inputs.scenario }}
+      commit: ${{ inputs.scenario == 'failed-signature' && '0000000000000000000000000000000000000000' || github.sha }}
+
+  verdict:
+    needs: [candidate, sign]
+    if: ${{ always() && needs.candidate.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      packages: read
+      actions: read # the sign job's steps, to place a failed-signature failure at its verify step
+    steps:
+      - name: Refuse a caller outside iterion-cloud/iterion, or a release tag
+        run: |
+          set -euo pipefail
+          [[ $GITHUB_REPOSITORY == iterion-cloud/iterion && $GITHUB_REPOSITORY_ID == 1187131318 ]] || { echo "::error::this workflow runs for iterion-cloud/iterion (id 1187131318) only, not for ${GITHUB_REPOSITORY} (id ${GITHUB_REPOSITORY_ID})"; exit 1; }
+          [[ $GITHUB_REF != refs/tags/v* ]] || { echo "::error::the qualification does not run at ${GITHUB_REF}: at a v* tag it would sign iterion-qualification under a release's identity and commit"; exit 1; }
+
+      - name: Login to GHCR
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+
+      - name: Check what the scenario proves
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          SIGN_RESULT: ${{ needs.sign.result }}
+          IMAGE: ${{ needs.candidate.outputs.image }}
+          DIGEST: ${{ needs.candidate.outputs.digest }}
+          TAGS: ${{ needs.candidate.outputs.tags }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          workflows="https://github.com/${GITHUB_REPOSITORY}/.github/workflows"
+          verify() { cosign verify "${IMAGE}@${DIGEST}" --certificate-identity "${workflows}/$1@${GITHUB_REF}" --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-github-workflow-repository "$GITHUB_REPOSITORY" --certificate-github-workflow-sha "$GITHUB_SHA" 2>&1; }
+          # absent REF: true when the registry answers that REF does not
+          # exist; any other failure stops the step.
+          absent() {
+            local out
+            if out="$(docker buildx imagetools inspect --raw "$1" 2>&1)"; then return 1; fi
+            grep -qiE 'not found|manifest[ _]unknown' <<< "$out" && return 0
+            echo "::error::cannot tell whether $1 exists: ${out}"
+            exit 1
+          }
+          # The candidate reads back, so an absent final tag below is no
+          # authentication failure.
+          docker buildx imagetools inspect "${IMAGE}@${DIGEST}" > /dev/null
+          # In both scenarios the signer signed: its certificate names
+          # _sign-image.yml, nested, at the run's ref and commit, and no
+          # workflow on the call path.
+          verify _sign-image.yml > /dev/null || { echo "::error::${IMAGE}@${DIGEST} carries no signature of _sign-image.yml@${GITHUB_REF} for ${GITHUB_SHA}"; exit 1; }
+          # A negative counts only as cosign's own no-match answer: exit 12
+          # (ErrNoMatchingSignatures) naming an identity mismatch. Any other
+          # failure (TUF, Rekor, the registry) proves nothing.
+          for other in _qualify-image.yml release-qualification.yml _build-image.yml; do
+            rc=0
+            out="$(verify "$other")" || rc=$?
+            [ "$rc" -ne 0 ] || { echo "::error::the signature verifies under ${other}: the certificate identity is not the signer's alone"; exit 1; }
+            [ "$rc" -eq 12 ] && grep -q 'none of the expected identities matched' <<< "$out" || { echo "::error::cosign verify under ${other} failed with something other than an identity mismatch (exit ${rc}): ${out}"; exit 1; }
+          done
+          echo "certificate identity: ${workflows}/_sign-image.yml@${GITHUB_REF}"
+          case "$SCENARIO" in
+            promote)
+              [ "$SIGN_RESULT" = success ] || { echo "::error::the signer ended '${SIGN_RESULT}', want success"; exit 1; }
+              while IFS= read -r ref; do
+                [ -n "$ref" ] || continue
+                got="sha256:$(docker buildx imagetools inspect --raw "$ref" | sha256sum | cut -d' ' -f1)"
+                [ "$got" = "$DIGEST" ] || { echo "::error::${ref} is at ${got}, not the candidate ${DIGEST}: promotion rewrote the index"; exit 1; }
+                echo "${ref} -> ${DIGEST}: promotion kept the digest"
+              done <<< "$TAGS"
+              ;;
+            failed-signature)
+              [ "$SIGN_RESULT" = failure ] || { echo "::error::the signer ended '${SIGN_RESULT}', want failure at its verification"; exit 1; }
+              # The signer's sign job, read from this run attempt: every step
+              # before its verification succeeded, the verification failed,
+              # and the promotion and the read-back were skipped.
+              jobs="$RUNNER_TEMP/run-jobs.json"
+              gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs" --jq '.jobs[]' > "$jobs"
+              steps="$(jq -s -c '[.[] | select(.name | test("(^| / )sign / sign$"))] | if length == 1 then .[0].steps else error("want one signer sign job in the run attempt, found \(length)") end' "$jobs")"
+              jq -e '
+                (map(select(.name == "Verify the signature under the signer identity")) | if length == 1 then .[0].number else error("want one verify step") end) as $v
+                | (map(select(.name == "Promote the final tags to the signed digest" or .name == "Read every final tag back")) | length == 2 and all(.conclusion == "skipped"))
+                  and all(.[]; if .number < $v then .conclusion == "success" elif .number == $v then .conclusion == "failure" else true end)
+              ' <<< "$steps" > /dev/null || { echo "::error::the signer did not fail at its verify step, with the steps before it green and the promotion and read-back skipped: ${steps}"; exit 1; }
+              echo "the signer failed at its verify step"
+              while IFS= read -r ref; do
+                [ -n "$ref" ] || continue
+                absent "$ref" || { echo "::error::${ref} exists after a failed verification: the signer moved a final tag"; exit 1; }
+                echo "${ref}: absent, as a failed verification leaves it"
+              done <<< "$TAGS"
+              ;;
+            *)
+              echo "::error::unknown scenario '${SCENARIO}'"
+              exit 1
+              ;;
+          esac

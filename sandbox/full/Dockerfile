@@ -1,10 +1,10 @@
-# syntax=docker/dockerfile:1.26@sha256:ecfaec9ed6d810b56388c508f4121597bfbba70d41a6dfeee4d8cad5f295fc32
+# syntax=docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # iterion-sandbox-full — opt-in richer variant of iterion-sandbox-slim
 # with common language toolchains AND operator/ops tooling pre-installed
 # at the system level. Users select it via:
 #
-#   --sandbox-default-image ghcr.io/socialgouv/iterion-sandbox-full:<tag>
+#   --sandbox-default-image ghcr.io/iterion-cloud/iterion-sandbox-full:<tag>
 #
 # (or the equivalent ITERION_SANDBOX_DEFAULT_IMAGE env var). The slim
 # variant remains the implicit default to keep first-pull cheap.
@@ -15,15 +15,15 @@
 #   - Go version management: g (stefanmaric/g).
 #   - VCS: gh (GitHub CLI).
 #   - Data shaping: jq (inherited from slim), yq (mikefarah).
-#   - Kubernetes ops: kubectl, helm, k9s.
+#   - Kubernetes ops: kubectl, helm.
 #   - Dev env: direnv. (devbox + Nix inherited from slim base.)
 #
 # Heavier language stacks (Rust, JVM, Ruby, …) remain out of scope —
 # users who need them should publish their own image, or declare the
 # extras in a workspace-local devbox.json.
 
-ARG BASE=ghcr.io/socialgouv/iterion-sandbox-slim-base:edge@sha256:9bda52529cb5dec74d4fb3c26da02dafe088628632b32e954fa3e6ee5570a6dc
-FROM ${BASE}
+ARG BASE=ghcr.io/iterion-cloud/iterion-sandbox-slim-base:edge@sha256:62ea54154be995c81a18397db922fbbb8886de7e8c322c2972d8f6eceea7528e
+FROM ${BASE} AS sandbox
 
 USER root
 
@@ -66,9 +66,19 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 # their step budget (the placeholder cause, run 019ec9d5). Newer/older repos
 # still auto-fetch their own pinned toolchain via the default GOTOOLCHAIN=auto.
 # ---------------------------------------------------------------------
-ARG GO_VERSION=1.26.4
+# The tarball is checked against its go.dev sha256: bump both hashes with
+# GO_VERSION (https://go.dev/dl/?mode=json lists them).
+ARG GO_VERSION=1.26.12
+ARG GO_SHA256_AMD64=625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f
+ARG GO_SHA256_ARM64=f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428
 RUN ARCH=$(dpkg --print-architecture) \
+ && case "$ARCH" in \
+      amd64) GO_SHA256="$GO_SHA256_AMD64" ;; \
+      arm64) GO_SHA256="$GO_SHA256_ARM64" ;; \
+      *) echo "sandbox/full: no Go sha256 pinned for architecture $ARCH" >&2; exit 1 ;; \
+    esac \
  && curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz" -o /tmp/go.tgz \
+ && echo "$GO_SHA256  /tmp/go.tgz" | sha256sum -c - \
  && rm -rf /usr/local/go \
  && tar -C /usr/local -xzf /tmp/go.tgz \
  && rm /tmp/go.tgz
@@ -95,7 +105,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 # gitlab-org/cli goreleaser archive; the dpkg arch matches the asset
 # name, and the binary lives at bin/glab inside the tarball.
 # ---------------------------------------------------------------------
-ARG GLAB_VERSION=1.102.0
+# renovate: datasource=gitlab-releases depName=gitlab-org/cli
+ARG GLAB_VERSION=1.133.0
 RUN ARCH=$(dpkg --print-architecture) \
  && curl -fsSL "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${ARCH}.tar.gz" \
         | tar -xz -C /usr/local/bin --strip-components=1 bin/glab \
@@ -110,14 +121,15 @@ RUN ARCH=$(dpkg --print-architecture) \
 #   kubectl          — Kubernetes CLI. Pinned to a recent stable line.
 #   helm             — Kubernetes package manager (official install
 #                      script auto-pins to latest stable v3).
-#   k9s              — Kubernetes TUI for observability work.
 #   fnm              — Node version manager (Schniz/fnm). The slim
 #                      base ships Node 24 system-wide; fnm is for
 #                      bots that need a specific Node version.
 # ---------------------------------------------------------------------
-ARG YQ_VERSION=v4.44.5
-ARG KUBECTL_VERSION=v1.31.4
-ARG K9S_VERSION=v0.32.7
+# renovate: datasource=github-releases depName=mikefarah/yq
+ARG YQ_VERSION=v4.54.3
+# renovate: datasource=github-releases depName=kubernetes/kubernetes
+ARG KUBECTL_VERSION=v1.36.7
+# renovate: datasource=github-releases depName=Schniz/fnm
 ARG FNM_VERSION=v1.38.1
 
 RUN ARCH=$(dpkg --print-architecture) \
@@ -127,9 +139,6 @@ RUN ARCH=$(dpkg --print-architecture) \
  && curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${ARCH}/kubectl" \
         -o /usr/local/bin/kubectl \
  && chmod +x /usr/local/bin/kubectl \
- && curl -fsSL "https://github.com/derailed/k9s/releases/download/${K9S_VERSION}/k9s_Linux_${ARCH}.tar.gz" \
-        | tar -xz -C /usr/local/bin k9s \
- && chmod +x /usr/local/bin/k9s \
  && curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 \
         | DESIRED_VERSION="" bash
 
@@ -177,10 +186,25 @@ RUN gh --version \
  && yq --version \
  && kubectl version --client --output=yaml \
  && helm version --short \
- && k9s version --short \
  && fnm --version \
  && command -v g \
  && direnv --version \
  && go version \
  && python3 --version \
  && pnpm --version
+
+# No Go binary this image ships carries the Exact build tag (ADR-181 D1).
+# The exact-tag-probe stage reads the buildinfo of every Go binary in the
+# sandbox stage, however it got there, and fails the build when one was
+# built with the tag; the image this file builds is the last stage, made only
+# once the probe passed, with the probe's report. internal/ciguard's
+# exact_release_* tests pin this block in every Dockerfile an image workflow
+# builds and run its command over fixture trees.
+FROM --platform=$BUILDPLATFORM golang:1.27-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS exact-tag-probe
+WORKDIR /exact-tag-probe
+RUN --mount=type=bind,from=sandbox,target=/image \
+    GOTOOLCHAIN=local go version -m /image > go-binaries && \
+    awk -F '\t' 'function flush() { if (bin != "") print bin "\t" tags } !/^\t/ { flush(); bin = $0; tags = "-tags=" } $2 == "build" && $3 ~ /^-tags=/ { tags = $3; if ($3 ~ /iterion_exact/) { print "exact-tag-probe: " bin " refused, built with " $3 > "/dev/stderr"; bad = 1 } } END { flush(); exit bad }' go-binaries > report
+
+FROM sandbox
+COPY --from=exact-tag-probe /exact-tag-probe/report /usr/share/iterion/exact-tag-probe.txt

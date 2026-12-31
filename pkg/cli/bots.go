@@ -9,9 +9,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/internal/mdcode"
-	"github.com/SocialGouv/iterion/pkg/botregistry"
-	"github.com/SocialGouv/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/internal/mdcode"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 )
 
 // BotEntry is an alias of botregistry.Entry so existing CLI callers and
@@ -244,6 +244,9 @@ func renderBotsMarkdown(w io.Writer, entries []BotEntry) error {
 				fmt.Fprintf(w, "%s\n\n", mdcode.EscapeDanglingFence(e.Description))
 			}
 			fmt.Fprintf(w, "- Path: `%s`\n", mdcode.Inline(e.Path))
+			if e.Tier != "" {
+				fmt.Fprintf(w, "- Tier: %s\n", mdcode.Inline(e.Tier))
+			}
 			if len(e.Tags) > 0 {
 				fmt.Fprintf(w, "- Tags: %s\n", mdcode.Inline(strings.Join(e.Tags, ", ")))
 			}
@@ -261,7 +264,8 @@ func renderBotsMarkdown(w io.Writer, entries []BotEntry) error {
 
 // renderBotsTree emits the navigation spine: category sections (canonical
 // order, Uncategorized last and always printed so the landmark exists),
-// each bot indented under its category with its persona, and — the third
+// each bot indented under its category with its persona and its declared
+// tier in brackets, and — the third
 // level — the bot's presets as named leaves. This is the "what exists"
 // view: one screen answering the whole shape of the fleet.
 func renderBotsTree(w io.Writer, entries []botregistry.EntryWithSchema) error {
@@ -273,7 +277,11 @@ func renderBotsTree(w io.Writer, entries []botregistry.EntryWithSchema) error {
 			if strings.TrimSpace(label) == "" {
 				label = e.Name
 			}
-			fmt.Fprintf(w, "  %s %s · %s\n", icon, label, e.Name)
+			tier := ""
+			if e.Tier != "" {
+				tier = " [" + e.Tier + "]"
+			}
+			fmt.Fprintf(w, "  %s %s · %s%s\n", icon, label, e.Name, tier)
 			for _, p := range presetNames(e) {
 				fmt.Fprintf(w, "      · %s\n", p)
 			}

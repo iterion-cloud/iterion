@@ -1,7 +1,103 @@
 name: dep-update-guard
 display_name: Vetty
 icon: 💂
-version: 2.12.3
+version: 2.17.0
+## 2.17.0 — a verdict covers only what was audited. prepare already listed the
+## files outside the dependency files, and nothing read the list: the audit
+## read the dependency files' diff while the verdict, the gate and the arming
+## covered the whole head, so a commit pushed onto a dependency pull request's
+## branch rode on a green nobody computed about it. continuity now decides
+## scope first: a head changing such a file is held `hold_scope` — before any
+## audit, carry, carried hold or re-publication of a green — the reason naming
+## the files. The alignment this App pushed is the one exception, attributed by
+## content: an own, unedited `committed` verdict names the commit — one whose
+## status history holds that publication: green, stamped with its change,
+## written by this App, linking that very review, and recorded by the server
+## (`iterion_publications`) as this bot's, whatever was published on the
+## commit after it —, which has one parent, changed the file over the base's
+## content (or another such alignment), and the head still holds what it
+## wrote. No gate history (no
+## grant, another forge, a refused read) attributes nothing: held. With no
+## manifest recognised the audit already reads the full diff.
+## A verdict is this bot's only on the server's word: continuity and
+## post_feedback carry or re-publish a green (and attribute an alignment) only
+## when the gate-history commit read's `iterion_publishers` (an alignment:
+## `iterion_publications`) records the status as published by the grant's own
+## bot — its slug, tenant and botsource (`grant_bot`, `grant_tenant`,
+## `grant_bot_source_tenant`, `grant_bot_source_tier`) — an App-written status
+## is any bot's of the installation, and a slug any team's. A carry, a carried hold and a
+## re-publication send `gate.derived_from: <original audit head>`, so the
+## server can hold a derived green to a same-bot origin.
+## The audit is handed the whole change or the head is held: a dependency
+## diff past the new `audit_diff_max_chars` (18000 by default, the old fixed
+## cut) and a degraded prepare (base unreachable, only HEAD~1..HEAD listed)
+## end `hold_scope`, named, where they used to reach the audit cut short.
+## 2.16.0 — a head already gated re-publishes its verdict: continuity's
+## `already_gated` routes to post_feedback, which publishes the green verdict
+## the head carries again — pinned to that head (never repinned), its value
+## and original audit unchanged, re-read from the gate history right before
+## the publish, the review linking the earlier one — so the server holds a
+## verdict of this run to arm, enqueue or merge behind, and arm_automerge
+## decides as for any publishing run. A withdrawn re-publication publishes
+## nothing and leaves the head's gate as published (`kept`). The arming
+## sends `automerge_method` as named, `rebase` included.
+## 2.15.0 — no node holds a forge token. continuity, post_feedback and
+## arm_automerge read the gate history (viewer, reviews, commit statuses,
+## check rollup, merge state) through the server's gate-history endpoint;
+## the verdict that cannot be published lands as a pull-request reply
+## (pr-thread-reply, which also replaces the fallback that built a Forgejo
+## URL for a GitLab merge request); the auto-merge arming is the
+## publish-review verdict's, pinned to the audited head behind the green
+## gate; the enqueue, the merge on CLEAN or UNSTABLE, the dequeue and the
+## disarm are the merge-* gestures (`merge: write`). The agent's alignment
+## push is a plain `git push` through the run's git gateway (`push:
+## pr_head`). The standby path (a head already gated) publishes nothing and
+## so arms nothing. No secret is declared: the server resolves and seals
+## the clone credential, never mounted.
+## 2.13.2 — the verify is sized to the sandbox and scoped to what the bump
+## reaches (#3884). Live on iterion#3785 (run 01a21d43): a verify.sh
+## mirroring CI with GOMAXPROCS=16 was OOM-killed (exit 137) in a 2-CPU /
+## 8 Gi sandbox and the run ended with no verdict, on an echo bump no
+## shipped package imports. verify_run now reads the CPU budget (the new
+## verify_cpus override, else cgroup v2 cpu.max, v1 cfs quota, nproc),
+## exports it as the script's GOMAXPROCS, and refuses a script forcing
+## GOMAXPROCS, go -p, GOFLAGS -p or a test -parallel above it, or reading
+## one from nproc, as the precheck rejection OVERSIZED PARALLELISM (exit 7)
+## that loops back to verify_build naming the line and the budget. The
+## verify-build skill gains §1e: never copy CI's parallelism; a module no
+## shipped package imports owes build + vet + the vendor/tidy check, not
+## the suite, and the verdict says so; otherwise the importing packages'
+## tests only.
+## The budget is also capped by the cgroup memory limit at
+## verify_mem_per_job_mib (2048 MiB) per job, so a sandbox with a CPU request
+## and no CPU limit still holds GOMAXPROCS=16 to 4 in 8 Gi (Revi R5d07cf);
+## only the VALUE of a parallelism setting is judged, so a diagnostic echo
+## naming nproc passes.
+## 2.13.1 — the audit honours the repository's own scanner exclusions, and
+## says what it set aside. Live on iterion#3791 (run 01a21953): a base-image
+## bump that removed 490 HIGH/CRITICAL was held hold_security on two
+## "introduced" advisories located only in a nixpkgs source-tree Cargo.lock
+## under /nix/store/*-nixpkgs, a tree the repository already skips in its own
+## Trivy scan (#3817). A vulnerability advisory whose every location is
+## covered by an exclusion the BASE declares (Trivy skip-dirs / skip-files,
+## trivy.yaml, .trivyignore), or sits only in a source tree nothing installs,
+## holds nothing; it lands in the new audit_output field excluded_findings,
+## with where and why, and post_feedback renders it on every audited verdict.
+## Never a malware signal; never a declaration the PR head adds.
+## 2.13.0 — a supply-chain hold travels with its change (#3769). Live on
+## buildkit-operator#49: 13 consecutive full audits (~$10 each) all ended
+## hold_security on the SAME change, every Renovate rebase buying one,
+## because a hold was never carried. continuity now answers carry_hold when
+## no green can be carried and the change's own hold can: every verdict on
+## the change hold_security, every stamp red, an eligible hold of this App's
+## younger than carry_max_age_h from its ORIGINAL audit. The hold is
+## re-published on the new head, origin travelling, with no LLM call; the
+## gate is red, arm_automerge takes an arming down as for any hold, and
+## post_feedback re-reads the history at publish time and withdraws it on a
+## green published since, an edit, a foreign stamp or an expired origin. A
+## red is fail-closed, so it needs no required check besides the gate. The
+## verdict keeps its value: the marker's origin says it was carried. /vetty
+## still buys a full audit.
 ## 2.12.3 — a commit report whose id has no legal width no longer holds a
 ## good alignment red. Live on buildkit-operator#65 (run 01a1e07f): the
 ## commit agent dropped two hex digits of the pushed sha (40 hex became 38),
@@ -382,7 +478,7 @@ version: 2.12.3
 ## align" and "the alignment vanished") and the shas alone cannot separate
 ## them; the second happens whenever a run dies between align and commit,
 ## since the runner re-clones on every claim while the checkpoint still
-## replays applied=true. Cost of learning it: SocialGouv/iterion#400 merged
+## replays applied=true. Cost of learning it: iterion-cloud/iterion#400 merged
 ## an otel bump without the breaking-change fix this bot had written.
 ## 2.6.5 — Revi hardening of the loop-back: budget 2h → 4h/$25 (a
 ## fix_verify cycle re-runs verify_build+verify_run, 30–50m each on the
@@ -491,6 +587,7 @@ when_to_use: |
   Renovacy / secured-renovacy).
 author: SocialGouv (devthejo) — bots/dep-update-guard/main.bot
 category: harden
+tier: beta
 tags: [deps, security, ships-code]
 schema_version: 1
 
@@ -507,7 +604,9 @@ dispatch_vars:
 forge:
   events: [pull_request, pull_request_comment]  # PR open → guard ; /vetty note → re-run
   token_scopes:
-    pull_requests: write     # post the review comment
+    pull_requests: write     # post the review comment; with statuses, read the
+                             # gate history; reply on the PR when the publish
+                             # fails
     repository: write        # push the code alignment onto the PR branch
     statuses: write          # post the merge-gate commit status carrying the
                              # verdict (GitHub App perm "Commit statuses: Read
@@ -516,7 +615,12 @@ forge:
                              # the repo's webhook re-reviews on every push —
                              # a gate that does not follow the head SHA blocks
                              # the PR it guards.
-  secret: forge_token
+    merge: write             # the merge gestures on the guarded PR (merge-now,
+                             # merge-enqueue, merge-dequeue, merge-disarm) and
+                             # the publish-review verdict's arming
+                             # (arm_automerge, off by default)
+  push: pr_head  # push only onto the dependency PR head the forge payload names
+  secret: forge_token  # the pin the server resolves the run's clone credential under; main.bot declares no secret
   webhook:
     # React ONLY to the dependency bots, never human PRs. Maps to
     # webhooks.Config.AuthorAllowlist via the orchestrator.
@@ -562,5 +666,8 @@ launch:
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= 7.57.0"

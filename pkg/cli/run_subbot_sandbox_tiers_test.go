@@ -4,10 +4,10 @@ import (
 	"context"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/mcp"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/mcp"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // A subbot child's engine is built with WithSharedSandbox and NEITHER sandbox
@@ -64,7 +64,11 @@ func buildExecutorForTest(t *testing.T, opts RunOptions, tiers sandboxTiersClaim
 	if err != nil {
 		t.Fatalf("store.New: %v", err)
 	}
-	exec, err := buildRunExecutor(opts, tiers, wf, s, lineage{runID: "run-1"}, storeDir, iterlog.Nop(), "", nil, "bot", nil)
+	invocation, err := store.PrepareRunInvocation(t.Context(), s, store.NewLegacyRunInvocation{Spec: store.RunCreateSpec{ID: "run-1", WorkflowName: wf.Name}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec, err := buildRunExecutor(invocation.Context, opts, tiers, wf, s, lineage{runID: "run-1"}, storeDir, iterlog.Nop(), "", nil, "bot", nil)
 	if err != nil {
 		t.Fatalf("buildRunExecutor: %v", err)
 	}

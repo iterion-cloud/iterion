@@ -163,6 +163,10 @@ func testRunUnreachableHolderHandsOver(t *testing.T) {
 	// replica EVENTUALLY runs, and the mutant — a term that never ends on
 	// the work failing — never lets one run, whatever the budget.
 	until(t, 10*time.Second, "a healthy replica ran at least one pass", func() bool { return j.healthyPasses() >= 1 })
+	// The sick holder releases its lease before afterTerm writes its handover
+	// line, and a peer's retry is due at the same instant: let the bubble
+	// settle so the line is there to assert.
+	synctest.Wait()
 	if !log.has("handing over") {
 		t.Errorf("no handover line in the campaign log: %v", log.all())
 	}

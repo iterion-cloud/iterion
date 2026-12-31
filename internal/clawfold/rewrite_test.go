@@ -35,11 +35,11 @@ func TestRewriteTouchesImportSpecsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := strings.NewReplacer(
-		`claw "github.com/SocialGouv/claw-code-go"`, `claw "github.com/SocialGouv/iterion/pkg/claw"`,
-		`"github.com/SocialGouv/claw-code-go/internal/api"`, `"github.com/SocialGouv/iterion/pkg/claw/internal/api"`,
-		`. "github.com/SocialGouv/claw-code-go/pkg/dot"`, `. "github.com/SocialGouv/iterion/pkg/claw/pkg/dot"`,
-		`_ "github.com/SocialGouv/claw-code-go/pkg/blank"`, `_ "github.com/SocialGouv/iterion/pkg/claw/pkg/blank"`,
-		"`github.com/SocialGouv/claw-code-go/pkg/raw`", "`github.com/SocialGouv/iterion/pkg/claw/pkg/raw`",
+		`claw "github.com/SocialGouv/claw-code-go"`, `claw "github.com/iterion-cloud/iterion/pkg/claw"`,
+		`"github.com/SocialGouv/claw-code-go/internal/api"`, `"github.com/iterion-cloud/iterion/pkg/claw/internal/api"`,
+		`. "github.com/SocialGouv/claw-code-go/pkg/dot"`, `. "github.com/iterion-cloud/iterion/pkg/claw/pkg/dot"`,
+		`_ "github.com/SocialGouv/claw-code-go/pkg/blank"`, `_ "github.com/iterion-cloud/iterion/pkg/claw/pkg/blank"`,
+		"`github.com/SocialGouv/claw-code-go/pkg/raw`", "`github.com/iterion-cloud/iterion/pkg/claw/pkg/raw`",
 	).Replace(rewriteSrc)
 	if string(out) != want {
 		t.Fatalf("rewrite:\n%s\nwant:\n%s", out, want)
@@ -90,7 +90,7 @@ func TestRewriteInverseIsExactAndBothAreIdempotent(t *testing.T) {
 
 func TestImportsUnderDestinationGuardsTheInverse(t *testing.T) {
 	t.Parallel()
-	mixed := []byte("package x\n\nimport (\n\t\"github.com/SocialGouv/claw-code-go/a\"\n\t\"github.com/SocialGouv/iterion/pkg/claw/b\"\n)\n")
+	mixed := []byte("package x\n\nimport (\n\t\"github.com/SocialGouv/claw-code-go/a\"\n\t\"github.com/iterion-cloud/iterion/pkg/claw/b\"\n)\n")
 	lines, err := Fold.ImportsUnderDestination("x.go", mixed)
 	if err != nil {
 		t.Fatal(err)
@@ -153,8 +153,8 @@ func TestGofmtVerdictRefusesARewriteThatMovesTheImportOrder(t *testing.T) {
 func TestMapPathStopsAtASegmentBoundary(t *testing.T) {
 	t.Parallel()
 	for path, want := range map[string]string{
-		"github.com/SocialGouv/claw-code-go":             "github.com/SocialGouv/iterion/pkg/claw",
-		"github.com/SocialGouv/claw-code-go/x/y":         "github.com/SocialGouv/iterion/pkg/claw/x/y",
+		"github.com/SocialGouv/claw-code-go":             "github.com/iterion-cloud/iterion/pkg/claw",
+		"github.com/SocialGouv/claw-code-go/x/y":         "github.com/iterion-cloud/iterion/pkg/claw/x/y",
 		"github.com/SocialGouv/claw-code-gopher":         "",
 		"github.com/SocialGouv/claw-code-go-fork/x":      "",
 		"example.com/github.com/SocialGouv/claw-code-go": "",

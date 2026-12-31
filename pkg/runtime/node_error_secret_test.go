@@ -6,8 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/internal/enginefixture"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
 )
 
 const leakingToolBot = `tool leak:
@@ -25,7 +26,7 @@ workflow w:
 // carries its placeholder only.
 func TestAFailingToolNodesErrorCarriesNoSecretOutOfTheEngine(t *testing.T) {
 	const secret = "hunter2-9f8e7d6c5b4a"
-	wf := compileBotText(t, leakingToolBot)
+	wf := enginefixture.CompileBotText(t, leakingToolBot)
 	ws := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, "creds.txt"), []byte("db_password: "+secret+"\n"), 0o600); err != nil {
 		t.Fatal(err)

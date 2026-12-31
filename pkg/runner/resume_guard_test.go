@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // scrubThroughRunner builds the pod's executor for msg — the real
@@ -41,7 +41,7 @@ func scrubThroughRunner(t *testing.T, msg *queue.RunMessage, recordID string) (s
 		t.Fatal(err)
 	}
 	r := &Runner{cfg: Config{Store: st, Logger: iterlog.Nop()}}
-	exec, _, err := r.buildExecutor(ctx, msg, &ir.Workflow{Name: "wf"}, "", iterlog.Nop(), nil, nil)
+	exec, _, err := r.buildExecutor(preparedRunnerFixture(t, ctx, r, msg.RunID), msg, &ir.Workflow{Name: "wf"}, "", iterlog.Nop(), nil, nil)
 	if err != nil {
 		t.Fatalf("buildExecutor: %v", err)
 	}

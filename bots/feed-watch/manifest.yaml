@@ -1,7 +1,35 @@
 name: feed-watch
 display_name: Vigie
 icon: 🔭
-version: 1.7.1
+version: 1.10.0
+## 1.10.0 — a sink may be a Matrix room (Tchap): a `webhooks` entry
+## {"type": "matrix", "homeserver", "access_token"} and a sink naming its
+## room id. notify and notify_silence PUT one m.room.message per message,
+## markdown converted to escaped HTML, the provenance in a <details> fold,
+## one call per second, 429/5xx retried under a run-derived transaction id
+## the homeserver deduplicates; a sink that contradicts its entry, or an
+## event over 60000 bytes, fails before anything is sent. plan refuses a
+## room alias and a sink naming both a room and a channel (a version-12
+## room id without a server part is accepted). A Matrix sink renders the
+## digest once and vets its OUTPUT: every link a plain ASCII URL whose
+## host (and any nested one) verify_message allowed — it now hands that
+## set to notify, item-nested hosts included — and no other link start in
+## the text; the plain body is derived from the same rendering. Anything
+## else refuses the digest before anything is sent. The firewall also
+## rejects a digest carrying a control character. Webhook sinks are
+## unchanged.
+## 1.9.0 — the state lives on the branch iterion/state/feed-watch: the
+## first reader of each mode (dedup_queue, load_pending) loads it, and
+## every state commit is made on top of what was loaded, in a private
+## repository, and pushed to that one ref through the run's git gateway
+## (forge.push: state_ref). The workspace's own branch, index and HEAD are
+## never written; nothing in the bot reads `forge_token` any more. A state
+## committed on the run branch by an earlier version seeds the state
+## branch on the first run.
+## 1.8.0 — `synthesize` declares no model fallback: the resolved route
+## (on iterion.cloud, the schedules' pin onto the team's PLIAGE gateway
+## key) is the only one a digest spends. An unserved digest fails and its
+## items stay queued for the next one.
 ## 1.7.1 — the three state commits (dedup_queue, commit_state,
 ## notify_silence) send git's own lines to stderr: a node's stdout is the
 ## JSON object its `output:` declares, and `[main 1a2b3c4] chore…` ahead of
@@ -30,7 +58,8 @@ description: |
   web_fetches the top articles to ground the takeaways, semantically
   dedups against the previously sent digests, ranks by importance and
   writes ONE chat-ready markdown message; a deterministic tool POSTs it
-  to the configured Mattermost/Slack incoming webhooks and clears
+  to the configured Mattermost/Slack incoming webhooks or Matrix
+  (Tchap) rooms and clears
   exactly the digested items from the queue. A digest above a sink's
   per-message budget is delivered as consecutive numbered messages, so
   the channel gets all of it rather than a cut version.
@@ -51,13 +80,14 @@ description: |
 when_to_use: |
   Use to run a recurring technology/news watch over RSS/Atom feeds with
   LLM-synthesized digests delivered to chat (Mattermost/Slack incoming
-  webhooks): schedule `mode=collect` runs to poll feeds cheaply
+  webhooks, Matrix/Tchap rooms): schedule `mode=collect` runs to poll feeds cheaply
   (zero-LLM), and per-category `mode=digest` runs (daily/weekly) to
   synthesize and deliver. Replaces a Huginn RSS → dedup → digest → LLM
   → webhook scenario one-for-one. Not for one-shot research questions
   (use a plain research bot) and it never edits code.
 author: SocialGouv (devthejo) — bots/feed-watch/main.bot
 category: operate
+tier: beta
 tags: [scheduled]
 schema_version: 1
 
@@ -91,6 +121,12 @@ config_share:
   visible_paths:
     - "categories.{category}.digest_title"
 
+## What a run may push through the runner's git gateway: only its own state branch, refs/heads/iterion/state/feed-watch.
+forge:
+  push: state_ref
+  token_scopes:
+    repository: write
+
 ## Studio launch-form hierarchy: `primary` inputs render top-level in
 ## the declared order; `hidden` vars are internal plumbing kept out of
 ## the form (still settable via --var / bot_args).
@@ -100,5 +136,8 @@ launch:
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= 7.57.0"

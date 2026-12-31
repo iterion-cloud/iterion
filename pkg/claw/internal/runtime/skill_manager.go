@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/tools"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/tools"
 )
 
 // applySkillSideEffects updates SkillState from an already-parsed skill

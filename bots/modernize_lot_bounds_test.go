@@ -12,12 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
 )
 
 // The bounds a modernize lot meets when campaign runs it as its run_lot
@@ -188,7 +189,7 @@ func longestLot(t *testing.T) time.Duration {
 			continue
 		}
 		children++
-		wf := compileBotFile(t, filepath.Join(botsDir(t), "modernize", sb.Source))
+		wf := catalogtest.CompileBotFile(t, filepath.Join(botsDir(t), "modernize", sb.Source))
 		child = max(child, graced(literalWall(t, "modernize's subbot "+id, wf.Budget)))
 	}
 	if children == 0 {

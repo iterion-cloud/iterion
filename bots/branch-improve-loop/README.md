@@ -102,11 +102,18 @@ both described under their own headings below.)
   pass carries an empty log so the agent simply keeps reviewing.
 - **`mr_gate`** routes the post-convergence tail into exactly one of three
   mutually-exclusive lanes:
-  - **`forge_auth_probe` → `finalize_mr`** — the opt-in PR path (`open_mr`)
-    shipping the series of per-pass commits.
+  - **`forge_auth_probe` → `finalize_mr` → `open_pull`** — the opt-in PR
+    path (`open_mr`) shipping the series of per-pass commits: the agent
+    pushes the branch with plain git and writes the PR; `open_pull` opens it
+    through the server's `pull-open` endpoint with the run's grant and
+    back-links a forge source issue; a `native:` card is back-linked by the
+    deterministic `board_backlink` action node (`board.issue.comment`, no
+    model, the server's URL as the whole body).
+    The run holds no forge credential.
   - **`push_auth_probe` → `push_back_tool` → `publish_verdict`** — the
     **PR push-back** path (`push_branch` set, `open_mr=false`): a ~100ms
-    credential probe, then `push_back_tool` pushes the run's HEAD onto the
+    origin probe, then `push_back_tool` pushes the run's HEAD with plain git
+    (through the run's git gateway on cloud) onto the
     PR's source branch (no-op via rev-list when nothing is new), then
     `publish_verdict` posts Billy's review verdict as a comment on the PR
     (`pr_url`) **and**, when `gate_enabled`, a `gate_context` commit
@@ -184,6 +191,7 @@ while remaining universal: the agent writes the repo's own build/test into
 | `pr_url` | `""` | The PR Billy is hardening, as a forge URL. When set, `publish_verdict` posts Billy's review verdict as a comment ON that PR. Empty = skip. |
 | `gate_enabled` / `gate_context` | `true` / `revi/review` | Merge gate: `publish_verdict` also posts a commit status under `gate_context` on the PR head this run produced. The context is the check NAME — a required check applies to every PR, so a repo where several bots gate different PRs gives them ONE shared context, pinned per repo on the integration `launch_vars`. |
 | `forge_publish_url` / `forge_publish_token` | `""` | The deterministic forge-publish grant, **injected by the iterion server** at launch when the run's team has a forge connection covering `pr_url`'s repo. The run itself never holds a posting credential. |
+| `forge_pull_open_url` / `forge_issue_comment_url` / `forge_provider` | `""` | The run-write endpoints `open_pull` opens the pull request and posts the back-link through, injected by the server beside the grant. Empty (a local run, a launch on a pull request): the branch is pushed and no pull request is opened. |
 | `scratch_dir` | `${PROJECT_SCRATCH_DIR}/branch-improve-loop` | Out-of-tree working files (the gate's `verify.sh` / `verify.log` only — git is the state). |
 
 ## Run

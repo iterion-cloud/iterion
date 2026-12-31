@@ -9,14 +9,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 // The HARD per-key concurrency cap, through the publisher's own entry
@@ -445,6 +445,9 @@ func (f *failingLedger) Unwrap() store.RunStore { return f.RunStore }
 func (f *failingLedger) ReserveCredSlot(context.Context, string, string, int) (store.CredSlotAdmission, error) {
 	return store.CredSlotAdmission{}, errors.New("ledger unavailable")
 }
+func (f *failingLedger) ReassertCredSlot(context.Context, string, string, time.Time) (store.CredSlotReassertion, error) {
+	return store.CredSlotReassertion{}, errors.New("ledger unavailable")
+}
 func (f *failingLedger) ReleaseCredSlot(context.Context, string, string, time.Time) error { return nil }
 func (f *failingLedger) SettleCredSlotAdmission(context.Context, string, time.Time) error { return nil }
 
@@ -636,7 +639,7 @@ func TestCredSlotAdmission_APoolLentKeyIsNotedAgainstItsOwnCap(t *testing.T) {
 	wf := &ir.Workflow{Nodes: map[string]ir.Node{"a": &ir.AgentNode{
 		BaseNode: ir.BaseNode{ID: "a"}, LLMFields: ir.LLMFields{Backend: "claw", Provider: "xai", Model: "xai/grok-4"},
 	}}}
-	creds, err := p.resolveAndSealCredentials(store.WithTenant(ctx, poolTeam), "run-lent", poolOrg, poolTeam, "requester", "bot", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+	creds, err := p.resolveAndSealCredentials(store.WithTenant(ctx, poolTeam), "run-lent", poolOrg, poolTeam, "requester", "bot", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}
@@ -863,6 +866,12 @@ func (s *failingKeyLedger) ReserveCredSlot(ctx context.Context, fp, runID string
 	}
 	return s.ledger.ReserveCredSlot(ctx, fp, runID, max)
 }
+func (s *failingKeyLedger) ReassertCredSlot(ctx context.Context, fp, runID string, token time.Time) (store.CredSlotReassertion, error) {
+	if fp == s.failFP {
+		return store.CredSlotReassertion{}, errors.New("ledger unavailable for " + fp)
+	}
+	return s.ledger.ReassertCredSlot(ctx, fp, runID, token)
+}
 func (s *failingKeyLedger) ReleaseCredSlot(ctx context.Context, fp, runID string, at time.Time) error {
 	return s.ledger.ReleaseCredSlot(ctx, fp, runID, at)
 }
@@ -1049,6 +1058,10 @@ func (s *overlappingResumes) ReserveCredSlot(ctx context.Context, fp, runID stri
 	return s.ledger.ReserveCredSlot(ctx, fp, runID, max)
 }
 
+func (s *overlappingResumes) ReassertCredSlot(ctx context.Context, fp, runID string, token time.Time) (store.CredSlotReassertion, error) {
+	return s.ledger.ReassertCredSlot(ctx, fp, runID, token)
+}
+
 func (s *overlappingResumes) ReleaseCredSlot(ctx context.Context, fp, runID string, at time.Time) error {
 	return s.ledger.ReleaseCredSlot(ctx, fp, runID, at)
 }
@@ -1131,3 +1144,13 @@ func TestCredSlotAdmission_TwoOverlappingResumesQueueExactlyOne(t *testing.T) {
 		t.Fatalf("the key names %d holders, want the queued resume alone", n)
 	}
 }
+
+// Every ledger fake of this package is a whole store.CredSlotStore: a fake
+// that overrides part of the interface and misses a method is looked through
+// by store.AsCredSlotStore (Unwrapper) and silently bypassed.
+var (
+	_ store.CredSlotStore = (*failingLedger)(nil)
+	_ store.CredSlotStore = (*failingKeyLedger)(nil)
+	_ store.CredSlotStore = (*overlappingResumes)(nil)
+	_ store.CredSlotStore = (*reserveSpy)(nil)
+)

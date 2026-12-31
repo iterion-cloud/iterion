@@ -8,19 +8,19 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/supervise"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/supervise"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 // The operator's subscription cap, runner side.
@@ -640,7 +640,7 @@ const usageCapStoreTimeout = 5 * time.Second
 // supervise.SpecsFromWorkflow name the supervisor) and the credential-read
 // refusal in cappedRoutes (it names the credential key). Rendered by the
 // runner's own format, which is JSON (cmd/iterion/runner.go).
-func (r *Runner) usageCapPreflight(ctx context.Context, wf *ir.Workflow, msg *queue.RunMessage, logger *iterlog.Logger) error {
+func (r *Runner) usageCapPreflight(ctx context.Context, wf *ir.Workflow, msg *queue.RunMessage, logger *iterlog.Logger, prepared ...map[string]any) error {
 	if r.cfg.UsageCapSource == nil || r.cfg.UsageCaps == nil {
 		return nil
 	}
@@ -680,17 +680,34 @@ func (r *Runner) usageCapPreflight(ctx context.Context, wf *ir.Workflow, msg *qu
 	// stay zero for the same rule, and the walk reads no fallback chain.
 	// Every uncertainty answers "reachable". A supervisor the run will
 	// spawn is a route too — one every execution takes (model.SupervisorSiteID).
-	launchVars, haveLaunch := r.launchReading(ctx, msg, logger)
-	view := model.RouteView{Workflow: wf, Overrides: modelOverridesFromMsg(msg.ModelOverrides), AllowedProviders: msg.LLMProviders}
-	if haveLaunch {
-		view = model.RouteViewForDispatch(wf, modelOverridesFromMsg(msg.ModelOverrides), nil, launchVars)
-		view.AllowedProviders = msg.LLMProviders
+	// The walks read the launch under the run's own numeric contract
+	// (ir.RunValueContract, the format ctx binds for the run): an Exact run's
+	// edge decides here as its crossing does.
+	values, err := ir.RunValueContract(ctx, msg.RunID)
+	if err != nil {
+		return fmt.Errorf("runner: run %s: the value contract of the usage-cap walk: %w", msg.RunID, err)
 	}
+	// executeRun already has the inputs of the prepared invocation. A
+	// standalone pre-flight reads the same inputs under the pickup binding.
+	var launchVars map[string]any
+	haveLaunch := len(prepared) > 0 && prepared[0] != nil
+	if haveLaunch {
+		if err := r.checkPreflightRun(ctx, msg); err != nil {
+			return err
+		}
+		launchVars = prepared[0]
+	} else {
+		launchVars, haveLaunch, err = r.launchReading(ctx, msg, values, logger)
+		if err != nil {
+			return err
+		}
+	}
+	view := usageCapRouteView(ctx, wf, msg, values, launchVars, haveLaunch)
 	routes := model.AnthropicWireRoutes(view)
 	// One reading of the run's own topology, shared by the supervisor walk
 	// and the park decision: a transition this launch decided against is on
 	// no execution of this run.
-	open := launchVarEdges(wf, launchVars, haveLaunch)
+	open := launchVarEdges(ctx, wf, values, launchVars, haveLaunch)
 	sups := preflightSupervisors(ctx, wf, msg, view.DecidedVars(), open, logger)
 	// The adaptive-routing ladder's escapes (ADR-121 §1): a node whose
 	// PRIMARY rides the capped wire but whose computed ladder carries an
@@ -719,7 +736,10 @@ func (r *Runner) usageCapPreflight(ctx context.Context, wf *ir.Workflow, msg *qu
 	// auto run degraded to the host is read as sandboxed, the residual.
 	flooredWf, _ := runtime.ApplySandboxFloor(wf, msg.BotSourceTier, r.cfg.SandboxOverride)
 	sandboxed := runtime.WorkflowSandboxActive(flooredWf, r.cfg.SandboxOverride, r.cfg.SandboxDefault)
-	escapable := ladderEscapes(wf, msg, sandboxed)
+	var escapable map[string]bool
+	if haveLaunch {
+		escapable = ladderEscapes(wf, msg, sandboxed, ir.PolicyLadderFromView(view.Vars))
+	}
 	if len(routes) == 0 && len(sups) == 0 {
 		if logger != nil {
 			logger.Debug("runner: run %s targets no anthropic-wire route — usage cap not applied", msg.RunID)
@@ -746,6 +766,11 @@ func (r *Runner) usageCapPreflight(ctx context.Context, wf *ir.Workflow, msg *qu
 	}
 	if logger != nil {
 		logger.Warn("runner: run %s not started — %s", msg.RunID, d.Reason)
+	}
+	if msg.Resume != nil && msg.Resume.CodemodeQuota != nil && !msg.Resume.CodemodeQuotaSpent {
+		// The sweeper replays the durable run, not this publication's
+		// unclaimed quota intent. Do not arm a quota-free retry.
+		return &unappliedQuotaUsageRefusal{reason: d.Reason}
 	}
 	// The status flip is what makes the retry armable: ScheduleRunRetry
 	// conditions on failed_resumable, and a run stopped before its first
@@ -829,7 +854,7 @@ func (r *Runner) cappedRoutes(ctx context.Context, msg *queue.RunMessage, routes
 // (usage_window — the stage's On carries it) and the chain serves the
 // open stage: the run is not stranded on the capped wire, so it must not
 // be parked for it.
-func ladderEscapes(wf *ir.Workflow, msg *queue.RunMessage, sandboxed bool) map[string]bool {
+func ladderEscapes(wf *ir.Workflow, msg *queue.RunMessage, sandboxed bool, reading ir.PolicyLadderReading) map[string]bool {
 	if wf == nil {
 		return nil
 	}
@@ -862,10 +887,6 @@ func ladderEscapes(wf *ir.Workflow, msg *queue.RunMessage, sandboxed bool) map[s
 	// refused by one of them after its park was deleted converts the
 	// durable retry into a bare failure. Delivery-1 boundary.
 	ovs := modelOverridesFromMsg(msg.ModelOverrides)
-	// The screen's own reading of each node's route, over the vars the
-	// materializing screen reads (the message's): a `{{vars.model}}` node
-	// is judged by the route the run decides, never by its template text.
-	reading := ir.NewPolicyLadderReading(wf, msg.Vars)
 	for _, st := range stages {
 		if st.Backend == delegate.BackendClaudeCode {
 			continue // the anthropic wire itself: no escape
@@ -1051,6 +1072,26 @@ func (k runCredKeys) supervisorKey(ctx context.Context, spec, hint string) (key 
 	return k.spendKey(delegate.BackendClaw, spec, spend, true)
 }
 
+// checkPreflightRun keeps the identity check formerly made by the stored
+// input read. The run can be replaced under the same ID while the runner
+// prepares credentials. Do not write a park verdict on the replacement.
+func (r *Runner) checkPreflightRun(ctx context.Context, msg *queue.RunMessage) error {
+	picked, ok := pickedRunFrom(ctx)
+	if !ok || picked.Header().RunID != msg.RunID {
+		return nil
+	}
+	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageCapStoreTimeout)
+	defer cancel()
+	check, err := runReadContext(store.WithIdentity(check, msg.TenantID, msg.OwnerID), msg.RunID)
+	if err == nil {
+		_, err = store.ObserveRunDataHeader(check, r.cfg.Store, msg.RunID)
+	}
+	if err != nil {
+		return r.confirmRebirth(ctx, msg, fmt.Errorf("%w: runner: verify run %s before the usage-cap walk: %w", store.ErrRunDataIdentityChanged, msg.RunID, err))
+	}
+	return nil
+}
+
 // launchReading resolves the launch values the pre-flight's walks read —
 // the wire view (whose DecidedVars the supervisor walk resolves the pins
 // against), the edge filter — once, together: the message's own
@@ -1060,7 +1101,10 @@ func (k runCredKeys) supervisorKey(ctx context.Context, spec, hint string) (key 
 // (nil folds them, the run's own resolution). ok is false only when a
 // resume's inputs cannot be read: every consumer then keeps the undecided
 // answer — a var-less view, the whole-graph walk, pins left templated —
-// never defaults that may not be this run's.
+// never defaults that may not be this run's. The error is a run born again
+// under its ID since the delivery's pickup (storedLaunchVars): the pre-flight
+// returns it, so the attempt stops before any verdict is written on the
+// successor.
 //
 // What the message carries is not what the message IS: `Resume` is stamped by
 // the runner itself on a REDELIVERED launch (resolveDeliveryPreconditions,
@@ -1070,19 +1114,45 @@ func (k runCredKeys) supervisorKey(ctx context.Context, spec, hint string) (key 
 // the run document's Inputs. Reading the document is what makes the retry
 // honour the instant the park promised: a woken resume must walk the same
 // topology the launch did, or it parks again past it.
-func (r *Runner) launchReading(ctx context.Context, msg *queue.RunMessage, logger *iterlog.Logger) (map[string]any, bool) {
+//
+// An Exact run (values, the run's contract) reads the run document's Inputs
+// whatever the message carries: its born inputs, in their exact value class,
+// the values its start and its resume execute on (pickupLaunchVars). The
+// message's vars a release build decoded through encoding/json hold 2^53+1
+// as 2^53.
+func (r *Runner) launchReading(ctx context.Context, msg *queue.RunMessage, values ir.ValueContract, logger *iterlog.Logger) (map[string]any, bool, error) {
 	if msg == nil {
-		return nil, false
+		return nil, false, nil
+	}
+	if values.Exact() {
+		return r.storedLaunchVars(ctx, msg, logger)
 	}
 	if len(msg.Vars) > 0 {
-		return msg.Vars, true
+		return msg.Vars, true, nil
 	}
 	if msg.Resume == nil {
 		// A fresh launch overrode nothing: the declared defaults are the
 		// values the run itself resolves.
-		return nil, true
+		return nil, true, nil
 	}
 	return r.storedLaunchVars(ctx, msg, logger)
+}
+
+// usageCapRouteView is the view the usage-cap pre-flight walks the run's
+// routes through: the launch's overrides and provider allowlist, and the
+// launch reading (launchReading) read under the run's contract values
+// (model.RouteViewForDispatchUnder), so a `{{vars.*}}` field resolves and a
+// route's `when:` gate decides as the run's dispatch will — the executor
+// evaluates the same gate under the same contract, which the engine pushes
+// with the vars. !have keeps no vars: every span stays as written, every gate
+// undecided.
+func usageCapRouteView(ctx context.Context, wf *ir.Workflow, msg *queue.RunMessage, values ir.ValueContract, launch map[string]any, have bool) model.RouteView {
+	view := model.RouteView{Workflow: wf, Overrides: modelOverridesFromMsg(msg.ModelOverrides), Values: values}
+	if have {
+		view = model.RouteViewForDispatchUnder(ctx, values, wf, modelOverridesFromMsg(msg.ModelOverrides), nil, launch)
+	}
+	view.AllowedProviders = msg.LLMProviders
+	return view
 }
 
 // launchVarEdges is the edge filter the park walk reads THIS RUN's topology
@@ -1091,35 +1161,41 @@ func (r *Runner) launchReading(ctx context.Context, msg *queue.RunMessage, logge
 // (ir.Workflow.LaunchVarEdgeFilter decides which transitions qualify).
 // Both Via walks derive the same node-end annotation from this filter; an
 // excluded exit is never restored to disguise a node's own death as progress.
-// launch is the pre-flight's shared reading (launchReading); !have keeps the
-// whole-graph answer — folding declared defaults would speak for a launch
+// launch is the pre-flight's shared reading (launchReading), read under the
+// run's contract values, the reading the run's crossings take; !have keeps
+// the whole-graph answer — folding declared defaults would speak for a launch
 // that may have overridden them.
-func launchVarEdges(wf *ir.Workflow, launch map[string]any, have bool) ir.EdgeFilter {
+func launchVarEdges(ctx context.Context, wf *ir.Workflow, values ir.ValueContract, launch map[string]any, have bool) ir.EdgeFilter {
 	if wf == nil || !have {
 		return nil
 	}
-	return wf.LaunchVarEdgeFilter(launch)
+	return wf.LaunchVarEdgeFilterUnder(ctx, values, launch)
 }
 
 // storedLaunchVars reads the launch inputs off the run document — the vars a
 // resume publication does not carry. False when there is no document to read:
 // the caller keeps the whole-graph answer rather than folding defaults that
-// may not be this run's, and says why.
-func (r *Runner) storedLaunchVars(ctx context.Context, msg *queue.RunMessage, logger *iterlog.Logger) (map[string]any, bool) {
+// may not be this run's, and says why. A run born again under its ID since
+// the delivery's pickup is no document of this run's either, and the one
+// error: judging the whole graph there would park the successor.
+func (r *Runner) storedLaunchVars(ctx context.Context, msg *queue.RunMessage, logger *iterlog.Logger) (map[string]any, bool, error) {
 	if r.cfg.Store == nil {
-		return nil, false
+		return nil, false, nil
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageCapStoreTimeout)
 	defer cancel()
 	rctx = store.WithIdentity(rctx, msg.TenantID, msg.OwnerID)
-	run, err := r.cfg.Store.LoadRun(rctx, msg.RunID)
+	run, err := readRun(rctx, r.cfg.Store, msg.RunID)
+	if identityRefused(err) {
+		return nil, false, fmt.Errorf("runner: run %s: read the launch inputs for the usage-cap walk: %w", msg.RunID, r.confirmRebirth(ctx, msg, err))
+	}
 	if err != nil || run == nil {
 		if logger != nil {
 			logger.Warn("runner: run %s: launch inputs unreadable for the usage-cap walk (%v) — judging the whole graph, which may park a run whose launch vars exclude the capped route", msg.RunID, err)
 		}
-		return nil, false
+		return nil, false, nil
 	}
-	return run.Inputs, true
+	return run.Inputs, true, nil
 }
 
 // parkDecision answers whether a run cannot start, and when it can.
@@ -1234,8 +1310,8 @@ func parkDecision(wf *ir.Workflow, capped map[string]usagecap.Decision, open ir.
 // The order is the point, both ways: a run parked on a ceiling never held
 // anything (stamping it would date a key that served nothing), and a run
 // that starts must not wait until it ends to say which key it is spending.
-func (r *Runner) admitAttempt(ctx context.Context, wf *ir.Workflow, msg *queue.RunMessage) error {
-	if err := r.usageCapPreflight(ctx, wf, msg, r.cfg.Logger); err != nil {
+func (r *Runner) admitAttempt(ctx context.Context, wf *ir.Workflow, msg *queue.RunMessage, prepared map[string]any) error {
+	if err := r.usageCapPreflight(ctx, wf, msg, r.cfg.Logger, prepared); err != nil {
 		return err
 	}
 	r.markCredFingerprintsUsed(ctx, msg, time.Now().UTC())

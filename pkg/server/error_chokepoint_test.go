@@ -9,12 +9,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/dispatcher"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/errtrack"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/knowledge"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/knowledge"
 )
 
 type quotaFailureStore struct {
@@ -116,6 +116,7 @@ func (s oidcReadFailureStore) ListOIDCLinksByUser(context.Context, string) ([]id
 // Together with the helper/status matrix this covers both raw-error sites and
 // the auth helper that already hides its cause.
 func TestServerErrorRouteFamiliesNeverExposeStoreDetails(t *testing.T) {
+	t.Parallel()
 	type handler func(*Server, http.ResponseWriter, *http.Request)
 	for _, tc := range []struct {
 		family, method, body, id, read string

@@ -122,7 +122,7 @@ agreement 4, and the preflight derives it rather than checking a fixed list:
 best-effort trigger, and on buildkit-operator it was a poor one: 41 of ~813
 expected hourly passes fired between 27/10 and 10/11/2026 (≈ 5 %, median gap
 6.2 h), so a security advisory waited 4 h 51 for the pass that opened its PR
-([#3130](https://github.com/SocialGouv/iterion/issues/3130)). The external
+([#3130](https://github.com/iterion-cloud/iterion/issues/3130)). The external
 trigger is an iterion schedule of the
 [`workflow-kick`](../bots/workflow-kick/README.md) bot, which dispatches the
 workflow (`workflow_dispatch`, which the recipe above already declares) every
@@ -189,7 +189,7 @@ two, so the report names the **actor** and never claims the role. The read
 needs admin on the repository; without it the agreement is a BLIND SPOT, never
 "no bypass".
 
-Measured on `SocialGouv/iterion` itself (2026-10-29): 8 of the last 10 pushes
+Measured on `iterion-cloud/iterion` itself (2026-10-29): 8 of the last 10 pushes
 to `main` were `bypass` — the landing trains, by a repository admin, under
 `RepositoryRole 5`. Both legitimate and worth saying out loud, which is the
 whole point of the agreement.
@@ -310,7 +310,7 @@ pinned check:
 | producer | posts as | works under a pin? |
 |---|---|---|
 | the engine (`pkg/server/forge_gate_merge_group.go`) | the repo's iterion App | yes — the same App as on the pull request head |
-| [merge-queue-gate.yml](../.github/workflows/merge-queue-gate.yml) | GitHub Actions (App 15368) | no — the pinned App never posted it |
+| a mirroring workflow, as [merge-gate.md](merge-gate.md#github-merge-queues) describes | GitHub Actions (App 15368) | no — the pinned App never posted it |
 
 So the order is not a preference. **Pinning the ruleset while the workflow is
 the producer stalls every queue entry**, and the last writer owns the context,
@@ -401,35 +401,31 @@ Agreement 5 covers a real and narrow hole: Renovate **must** hold
 not — and GitHub refuses outright an App push touching that path without it.
 So Renovate can open an Actions bump whose alignment Vetty cannot push.
 
-Vetty asks before pushing. `delivery_probe` sends the digest of the token
-actually mounted in the run to the server's read-only
-`POST /api/v1/forge/delivery-preflight`, which answers against the permission
-proof recorded when that token was minted — never the installation's advertised
-grant. Only when the staged alignment touches `.github/workflows/**`: the
-probe measures what this run will push — `HEAD..worktree`, the index included,
-plus what `HEAD` adds on top of `origin/<branch>` — so the ordinary digest-pin
-bump (already committed and pushed by Renovate's own App, needing no alignment)
-is never held.
+Vetty asks before pushing. The run holds no forge credential — its pushes go
+through the runner's git gateway with the credential the server sealed for the
+run — so `delivery_probe` asks the server's read-only
+`POST /api/v1/forge/delivery-preflight` about the pull request alone, under the
+run grant. The server answers about the run's OWN credential: on a GitHub App
+connection, the per-run installation token it minted for the run, against the
+permission proof the forge answered at mint — never the installation's
+advertised grant. That token is minted with `contents` and `metadata` only, so
+a workflow-touching alignment is answered not pushable, typed. Any other
+connection kind is outside the App workflows restriction this preflight proves
+and is answered deliverable; a refusal there arrives at push, where the unmoved
+head reads as `hold_lost_alignment`. Only when the staged alignment touches
+`.github/workflows/**`: the probe measures what this run will push —
+`HEAD..worktree`, the index included, plus what `HEAD` adds on top of
+`origin/<branch>` — so the ordinary digest-pin bump (already committed and
+pushed by Renovate's own App, needing no alignment) is never held.
 
-Two credential kinds can be PROVED, and only those two: an App installation
-token (`ghs_`), against the permission proof recorded when it was minted, and a
-classic PAT or OAuth token (`ghp_`/`gho_`), against the scope list the forge API
-stamps on its own answer. A fine-grained PAT, an external App token or a
-user-to-server token is DELIVERED unverified — the App workflows restriction
-this preflight proves does not apply to it — so for those a refusal still
-arrives at push, where the unmoved head reads as `hold_lost_alignment`.
-
-An ANSWERED refusal — the preflight's verdict, or the forge API's scope list
-for a classic token — is the verdict `hold_delivery_permission`: a red comment
+An ANSWERED refusal — the preflight's verdict — is the verdict `hold_delivery_permission`: a red comment
 naming the permission, a red gate, no push attempted, and `arm_automerge` asked
 to take down a commitment an earlier pass placed (off by default, where the
 forge is deliberately not touched and an operator's own arming survives). The
 run then ends `FORGE_PERMISSION_DENIED`, quoting what `arm_automerge` actually
 reported. The cure is an operator's, and the reason the comment carries says
-which: a permission the App does not hold — approve the delivery permissions,
-refresh its managed token and re-run Vetty on the PR; a classic token short of
-a scope — reissue it as the reason names and re-run Vetty. Either way the
-alignment can be applied by hand instead.
+which: a permission the run's token does not hold — the per-run token carries
+no `workflows` permission, so such an alignment is applied by hand.
 
 A question **nobody answered** never becomes a verdict. Every shape of
 no-response — a refused or dropped connection, a timeout, a status the endpoint
@@ -466,7 +462,8 @@ Vetty and Billy are not the only bots that push under the managed forge
 credential, and the same raw 403 waits for any of them. So the question is
 asked of the whole class rather than of a list, by
 [bots/forge_delivery_class_test.go](../bots/forge_delivery_class_test.go):
-every bundle that declares the `forge_token` secret **and** can deliver —
+every bundle that can deliver — every repo-targeted run holds the clone
+credential the server seals, so the class is the delivery shape alone:
 a program of its own calling `git push`, a bundle shipping
 `skills/forge-mr-create.md`, or a `delivery_probe` already — owes one of three
 answers, and a bundle that joins the class owing none reddens the suite.
@@ -474,7 +471,7 @@ answers, and a bundle that joins the class owing none reddens the suite.
 | answer | who | what it buys |
 |---|---|---|
 | **probe the delivery** — ask the preflight above before pushing | `dep-update-guard`, `branch-improve-loop` | an answered denial becomes a typed hold; nothing unanswered ever does |
-| **own the paths delivered** — `DELIVERY_OWNED_PATHS` in the pushing program, which both stages and refuses from that tuple | `feed-watch`, `prod-watch`, `vuln-watch` (their state dir) | a `.github/workflows/**` path cannot be in the diff, so there is nothing to ask |
+| **own the paths delivered** — `DELIVERY_OWNED_PATHS` in the pushing program, which refuses from that tuple | `feed-watch`, `prod-watch`, `vuln-watch` (their state dir, on their state branch `iterion/state/<bot>`) | a `.github/workflows/**` path cannot be in the diff, so there is nothing to ask |
 | **gate the delivery** — the same declaration in a deterministic node standing on the only in-edge of the agent that pushes, exiting to a typed `fail` | `docs-refresh`, `product-docs` (their doc writeable-set) | the paths are refused BY NAME before the agent runs, so a run that would carry one ends on `DELIVERY_PATHS_REFUSED` instead of at the forge |
 
 The declaration is a name in the program, never a comment: the staging and the
@@ -507,7 +504,7 @@ can bound: an agent writes code across the whole tree and opens the pull
 request itself, so there is no pull request for the preflight to be asked
 about yet, and no narrow owned set to declare. Each is named with that reason
 in `unprovenForgePushers`, pointed at epic
-[#1409](https://github.com/SocialGouv/iterion/issues/1409) — the preflight
+[#1409](https://github.com/iterion-cloud/iterion/issues/1409) — the preflight
 widened to a (repo, credential) pair — and the guard refuses a stale entry as
 firmly as a missing one: the day one of them answers, the list has to lose it.
 

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 )
 
 func r3WireSchemas(t *testing.T, wire string, body []byte) (tool, response json.RawMessage) {

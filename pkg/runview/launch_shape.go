@@ -2,11 +2,10 @@ package runview
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // The card lanes' launch shape (ADR-129 §7, #2665): a board card's vars
@@ -33,16 +32,9 @@ func refuseUndecidedRoutingFields(wf *ir.Workflow, spec *LaunchSpec) error {
 	// The walk judges the nodes' own routing fields; the run-level
 	// fallback chain is a separate route set this shape does not judge.
 	view := model.RouteViewForLaunch(wf, toModelOverrides(spec.ModelOverrides), nil, spec.Vars, spec.TrustedVarNames)
-	ids := make([]string, 0, len(wf.Nodes))
-	for id, node := range wf.Nodes {
-		if routingFieldsOf(node) != nil {
-			ids = append(ids, id)
-		}
-	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		node := wf.Nodes[id]
-		fields := routingFieldsOf(node)
+	for _, site := range model.OverrideSites(model.RouteView{Workflow: wf}) {
+		node, fields := site.Node, site.Fields
+		id := node.NodeID()
 		// The field dispatch reads: an override pins it (a provider
 		// override collapses the node's chain), so the node's own text —
 		// whatever its template — decides nothing then, and the pin's is
@@ -61,19 +53,6 @@ func refuseUndecidedRoutingFields(wf *ir.Workflow, spec *LaunchSpec) error {
 				return fmt.Errorf("runview: %s %q routes on %s %q, which this launch's vars cannot decide — a card's vars are the delivery payload's answer and no operator gesture follows; pin the field or drop the template", node.NodeKind(), id, f.name, f.raw)
 			}
 		}
-	}
-	return nil
-}
-
-// routingFieldsOf returns the four-field routing block a launch resolves
-// for the node: every LLM node's own, an llm-mode router's (the resolve
-// takes ir.Node before the router case) — nil otherwise.
-func routingFieldsOf(node ir.Node) *ir.LLMFields {
-	if llm, ok := node.(ir.LLMNode); ok {
-		return llm.GetLLMFields()
-	}
-	if r, ok := node.(*ir.RouterNode); ok && r.RouterMode == ir.RouterLLM {
-		return &r.LLMFields
 	}
 	return nil
 }

@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // racyGateClient holds the reconciler's status READ open so a fresher run's
@@ -88,7 +88,7 @@ func TestGateReconcile_AnchorIsTheTerminalInstantNotBookkeeping(t *testing.T) {
 	}
 	gate := replica2.postGateStatus(context.Background(), conn, "o/r", 42, &publishReviewGate{
 		Enabled: true, Context: "iterion/review", BlockingCount: 0, AuditedSHA: "deadbeef",
-	}, "https://iterion.test/review/1", newGateDecision(died.Add(30*time.Minute)))
+	}, "https://iterion.test/review/1", newGateDecision(died.Add(30*time.Minute)), gatePublisher{})
 	if !gate.posted {
 		t.Fatalf("the fresher verdict did not land: %s", gate.errText)
 	}
@@ -152,7 +152,7 @@ func TestGateReconcile_NeverOverwritesAFresherVerdict(t *testing.T) {
 	}
 	gate := replica2.postGateStatus(context.Background(), conn, "o/r", 42, &publishReviewGate{
 		Enabled: true, Context: "iterion/review", BlockingCount: 0, AuditedSHA: "deadbeef",
-	}, "https://iterion.test/review/1", newGateDecision(time.Now()))
+	}, "https://iterion.test/review/1", newGateDecision(time.Now()), gatePublisher{})
 	if !gate.posted {
 		t.Fatalf("the fresher verdict did not land: %s", gate.errText)
 	}

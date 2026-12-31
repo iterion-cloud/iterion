@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/url"
 
-	"github.com/SocialGouv/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/pkg/cli"
 	"github.com/spf13/cobra"
 )
 
@@ -272,8 +272,13 @@ var (
 
 var remoteBoardBindCmd = &cobra.Command{
 	Use:   "bind",
-	Short: "Bind this team to a forge project board (GitHub Projects v2)",
+	Short: "Bind this team to a forge project board (GitHub Projects v2) — studio only from a stored token",
 	Long: `Bind the team to a forge project board.
+
+The binding chooses which stored forge connection the sync worker writes
+through, and to which board, on every pass, so it takes a live session (the
+studio): from the personal access token the CLI stores the instance answers
+403. Unbinding stays open.
 
 The board's Status column becomes two-way with the native board's columns
 (Inbox/Planned/In progress/Blocked/Done ↔ inbox/ready/in_progress/blocked/done
@@ -286,7 +291,7 @@ differently binds with --status-map; the map must be injective (two columns on
 one state is refused, naming the collision).
 
 Examples:
-  iterion remote board bind --project SocialGouv/203 --connection conn_123
+  iterion remote board bind --project iterion-cloud/1 --connection conn_123
   iterion remote board bind --project acme/7 --connection conn_123 \
     --status-map "Todo=ready,Doing=in_progress,Shipped=done" --sync-every 5m`,
 	Args: cobra.NoArgs,
@@ -362,7 +367,7 @@ func init() {
 	remoteLabelsCmd.AddCommand(remoteLabelsListCmd, remoteLabelsRenameCmd, remoteLabelsMergeCmd, remoteLabelsDeleteCmd)
 	remoteBoardCmd.AddCommand(remoteBoardGetCmd, remoteBoardSetCmd,
 		remoteBoardBindCmd, remoteBoardShowCmd, remoteBoardUnbindCmd)
-	remoteBoardBindCmd.Flags().StringVar(&remoteBoardBindOpts.Project, "project", "", "The project board as <owner>/<number> (e.g. SocialGouv/203) (required)")
+	remoteBoardBindCmd.Flags().StringVar(&remoteBoardBindOpts.Project, "project", "", "The project board as <owner>/<number> (e.g. iterion-cloud/1) (required)")
 	remoteBoardBindCmd.Flags().StringVar(&remoteBoardBindOpts.OwnerKind, "owner-kind", "", "Namespace the board lives under: org (default) or user")
 	remoteBoardBindCmd.Flags().StringVar(&remoteBoardBindOpts.Connection, "connection", "", "Forge connection id whose credential reads the board (required)")
 	remoteBoardBindCmd.Flags().StringVar(&remoteBoardBindOpts.StatusMap, "status-map", "", `Override the column vocabulary: "Todo=ready,Doing=in_progress,Shipped=done"`)

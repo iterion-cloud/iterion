@@ -4651,7 +4651,7 @@ tool emit_sbom:
     const iterionVersion = versionHint || process.env.ITERION_VERSION || "dev";
 
     const sbom = {
-      $schema: "https://github.com/SocialGouv/iterion/sbom/v1.json",
+      $schema: "https://github.com/iterion-cloud/iterion/sbom/v1.json",
       generator: "iterion secured-renovacy",
       iterion_version: iterionVersion,
       generated_at: new Date().toISOString(),
@@ -4808,7 +4808,7 @@ workflow secured_renovacy:
   ## bot's "any ecosystem" promise true out of the box; upgrade agents
   ## still bootstrap anything missing via devbox/Nix at runtime.
   sandbox:
-    image: "ghcr.io/socialgouv/iterion-sandbox-full:edge"
+    image: "full"
     ## post_create: activate corepack so yarn/pnpm/bun shims resolve
     ## from the project's `packageManager` field without each
     ## downstream agent re-discovering the right invocation (corepack

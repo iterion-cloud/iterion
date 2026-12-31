@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 // The /api/teams/{id}/… family is scoped by its path's team: a viewer of
@@ -48,7 +48,7 @@ func TestTheTeamTriggerFamilyIsScopedByItsPath(t *testing.T) {
 	}
 	outsider := auth.Identity{UserID: "out", TeamID: "t2"}
 	token := func(id auth.Identity) string {
-		tok, _, err := signer.IssueAccess(id)
+		tok, _, err := issueLive(t, s, id)
 		if err != nil {
 			t.Fatal(err)
 		}

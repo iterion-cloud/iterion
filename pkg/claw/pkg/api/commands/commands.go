@@ -3,13 +3,13 @@
 // a `/name` prompt the way Claude Code resolves it under
 // `--setting-sources project`.
 //
-// The interactive session registers these as printing slash commands
-// (internal/commands.LoadDirCommands); an embedder that has no session
-// wants the prompt body instead, which is what this package returns.
+// A command resolves to its prompt body, which the embedder substitutes into
+// the conversation; resolution is scoped to the workspace and never walks up
+// into its ancestors.
 package commands
 
 import (
-	intl "github.com/SocialGouv/iterion/pkg/claw/internal/commands"
+	intl "github.com/iterion-cloud/iterion/pkg/claw/internal/commands"
 )
 
 // WorkspaceCommand is one markdown slash command read from a workspace's

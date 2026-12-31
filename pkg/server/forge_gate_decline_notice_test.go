@@ -5,11 +5,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // A fixer that DECLINED did not die: it read the diff, concluded its mission
@@ -63,7 +63,7 @@ func TestFixerDeclineIsANoOpWithANotice(t *testing.T) {
 		}
 		s.forgeIntegrations = ints
 		if err := s.webhookConfigs.Create(context.Background(), webhooks.Config{
-			ID: "w1", TenantID: team, BotIDs: []string{"fixer-bot"},
+			ID: "w1", TenantID: team, Enabled: true, BotIDs: []string{"fixer-bot"},
 		}); err != nil {
 			t.Fatal(err)
 		}

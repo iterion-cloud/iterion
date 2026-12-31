@@ -6,9 +6,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
-	"github.com/SocialGouv/iterion/pkg/pricefeed"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 )
 
 // The gateway price feed's read side (ADR-163): the server folds the
@@ -43,7 +43,7 @@ func FeedSource(source string) (name string, ok bool) {
 
 // feedTableEntry is one parsed feed table, memoised by the raw value it
 // was parsed from — the operator table's discipline: parse once per
-// value, whatever the reader's provenance. Nothing else rides the entry:
+// value, whatever the reader's provenance. Aside from warning suppression,
 // the table's ANSWER is its two maps, ENTRIES and EFFORTS. Freshness was
 // judged once, at the FOLD, by the server (ADR-163 §1: "the server
 // resolves the effective table (feed entry if fresh, else the operator
@@ -55,21 +55,55 @@ func FeedSource(source string) (name string, ok bool) {
 // delay and no per-runner clock can change one invocation's price (the
 // loop's rounds and the gate's verdict converged here).
 type feedTableEntry struct {
-	table *pricefeed.Table
+	*pricefeed.Table
+	invalidEfforts sync.Map // warned keys, bounded by the table's own efforts
 }
 
-// feedTableMemoBound caps the memoised PARSES: every launch folds a
+// tableMemoBound caps the memoised PARSES: every launch folds a
 // fresh value (refreshed_at moves), so an unbounded memo is one parsed
 // table retained per run a long-lived runner has served. Eviction is
 // harmless — a re-parse answers the same entries (presence, not
 // clock), so the bound only bounds memory.
-const feedTableMemoBound = 32
+const tableMemoBound = 32
 
-var (
-	feedTableMu   sync.Mutex
-	feedTables    = map[string]*feedTableEntry{}
-	feedTablesSeq []string
-)
+// The feed and fallback effort tables each use a private FIFO of parsed
+// values. Never call a run's logger while holding the memo's lock.
+type tableMemo[T any] struct {
+	mu      sync.Mutex
+	entries map[string]*T
+	keys    []string
+}
+
+func (m *tableMemo[T]) get(raw string, parse func(string) *T) *T {
+	if raw == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if entry, ok := m.entries[raw]; ok {
+		return entry
+	}
+	if m.entries == nil {
+		m.entries = make(map[string]*T)
+	}
+	entry := parse(raw)
+	m.entries[raw] = entry
+	m.keys = append(m.keys, raw)
+	if len(m.keys) > tableMemoBound {
+		delete(m.entries, m.keys[0])
+		m.keys = m.keys[1:]
+	}
+	return entry
+}
+
+func (m *tableMemo[T]) reset() {
+	m.mu.Lock()
+	m.entries = nil
+	m.keys = nil
+	m.mu.Unlock()
+}
+
+var feedTables tableMemo[feedTableEntry]
 
 // feedTableLookup answers one gateway id (already normalized) from the
 // run's feed table (feedTable). PRESENCE IS THE VERDICT: the fold sent
@@ -91,35 +125,20 @@ func feedTableLookup(get func(string) string, id string) *pricefeed.Entry {
 // planted values refused (catalogEnv), a wrong-shaped value silently no
 // table. The price rung (feedTableLookup) and the effort rung
 // (AcceptedEfforts) read through it.
-func feedTable(get func(string) string) *pricefeed.Table {
-	raw := catalogEnv(get, FeedTableEnv)
-	if raw == "" {
-		return nil
-	}
-	feedTableMu.Lock()
-	e, ok := feedTables[raw]
-	if !ok {
-		e = &feedTableEntry{table: pricefeed.ParseTable(raw)}
-		feedTables[raw] = e
-		feedTablesSeq = append(feedTablesSeq, raw)
-		if len(feedTablesSeq) > feedTableMemoBound {
-			oldest := feedTablesSeq[0]
-			feedTablesSeq = feedTablesSeq[1:]
-			delete(feedTables, oldest)
+func feedTable(get func(string) string) *feedTableEntry {
+	return feedTables.get(catalogEnv(get, FeedTableEnv), func(raw string) *feedTableEntry {
+		if table := pricefeed.ParseTable(raw); table != nil {
+			return &feedTableEntry{Table: table}
 		}
-	}
-	feedTableMu.Unlock()
-	return e.table
+		return nil
+	})
 }
 
 // ResetFeedTableCache drops the memoised feed tables — tests only; a
 // production process reads its run's table once per value and the memo
 // is bounded.
 func ResetFeedTableCache() {
-	feedTableMu.Lock()
-	feedTables = map[string]*feedTableEntry{}
-	feedTablesSeq = nil
-	feedTableMu.Unlock()
+	feedTables.reset()
 }
 
 // OperatorTable reads the operator's table through the ONE parser — the

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 )
 
 // toolStepBudget is the tool-step bound (`tool_max_steps`) ONE claw node
@@ -58,6 +58,10 @@ type toolStepBudget struct {
 	// sessKey is the session store key of the task (taskSessionKey) the
 	// loops capture their completed tool rounds under.
 	sessKey string
+	// progress carries the latest complete conversation of an ACP
+	// invocation's tool turns across the attempts of its execution
+	// (acp_progress.go); nil for native claw models.
+	progress *acpToolProgress
 }
 
 // newToolStepBudget returns the budget of an invocation whose loop applies
@@ -258,17 +262,21 @@ func runToolLoop(ctx context.Context, client api.APIClient, opts GenerationOptio
 			return nil, false, nil
 		}
 		opts.MaxSteps = left
-		if charged > 0 && executedToolAfter(opts.Messages, budget.anchor) {
+		if opts.resumedToolResult || charged > 0 && executedToolAfter(opts.Messages, budget.anchor) {
 			opts.ForceInitialToolUse = false
 		}
-		opts.OnTurnCapture = captureToolRounds(ctx, budget.sessKey, opts.OnTurnCapture)
+		opts.OnTurnCapture = captureToolRounds(ctx, budget.sessKey, opts.operatorTurns, opts.OnTurnCapture)
 	}
 	if onRun != nil {
 		onRun()
 	}
 	result, err = GenerateTextDirect(ctx, client, opts)
 	if budget != nil && len(opts.Tools) > 0 {
-		budget.ran += completedToolTurns(result)
+		rounds := completedToolTurns(result)
+		budget.ran += rounds
+		if budget.progress != nil && rounds > 0 {
+			budget.progress.remember(result)
+		}
 	}
 	return result, true, err
 }
@@ -297,10 +305,10 @@ func lastAssistantText(conversation []api.Message) string {
 // sandboxed runner, the host — as it completes, so a runner that dies
 // mid-loop leaves its completed turns where its retry replays them. The
 // final turn is the attempt's own capture, not a round.
-func captureToolRounds(ctx context.Context, sessKey string, next func(TurnCaptureInfo)) func(TurnCaptureInfo) {
+func captureToolRounds(ctx context.Context, sessKey string, operator *operatorTurns, next func(TurnCaptureInfo)) func(TurnCaptureInfo) {
 	return func(turn TurnCaptureInfo) {
 		if turn.Result.FinishReason == FinishToolCalls && len(turn.Result.ToolCalls) > 0 {
-			captureSessionMessages(ctx, sessKey, &TextResult{Messages: turn.Conversation})
+			captureSessionMessages(ctx, sessKey, &TextResult{Messages: turn.Conversation, operator: operator.held()})
 		}
 		if next != nil {
 			next(turn)

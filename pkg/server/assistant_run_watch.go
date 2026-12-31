@@ -16,15 +16,15 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/SocialGouv/iterion/pkg/alert"
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/clock"
-	"github.com/SocialGouv/iterion/pkg/lease"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/runwatch"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/alert"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/clock"
+	"github.com/iterion-cloud/iterion/pkg/lease"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/runwatch"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 const (
@@ -32,6 +32,9 @@ const (
 	assistantWatchLease         = 45 * time.Second
 	assistantWatchRetryBusy     = 20 * time.Second
 	assistantAutoWatchCooldown  = 300
+	// assistantWatchSweepPageSize is the number of active watches one sweep
+	// reads per page; a shorter page is the last one.
+	assistantWatchSweepPageSize = 500
 	// assistantWatchHealthPageSize bounds one durable reconciliation pass. A
 	// pending health episode holds the cursor before itself, so later pages
 	// are never skipped when a child was still progressing.
@@ -67,6 +70,7 @@ type assistantWatchCoordinator struct {
 	lastSweepCompletedAt time.Time
 	lastSweepDuration    time.Duration
 	resumeRun            func(context.Context, runview.ResumeSpec) (*runview.LaunchResult, error) // test seam; nil delegates to server.runs
+	sweepPage            int                                                                      // test seam; 0 reads assistantWatchSweepPageSize watches per page
 	// wake carries at most one pending sweep request from a request
 	// goroutine to sweepLoop. A sweep walks the whole store, so a burst of
 	// create/transfer requests must coalesce into ONE extra pass rather
@@ -113,7 +117,7 @@ func (c *assistantWatchCoordinator) snapshot() *assistantWatchCoordinator {
 	defer c.mu.RUnlock()
 	return &assistantWatchCoordinator{
 		server: c.server, runs: c.runs, store: c.store, botPaths: c.botPaths,
-		worker: c.worker, wake: c.wake, resumeRun: c.resumeRun,
+		worker: c.worker, wake: c.wake, resumeRun: c.resumeRun, sweepPage: c.sweepPage,
 		generation: c.generation, origin: c,
 	}
 }
@@ -438,11 +442,14 @@ func (c *assistantWatchCoordinator) handleEvent(ctx context.Context, ev trigger.
 }
 
 // sweep runs one pass and reports what it was worth, for the handover
-// (#2685). The pass's far side is the run store it reads — the watches, their
-// targets, the trees — so the verdict is the store's answers: a replica whose
-// node cannot reach it attempted work and reached nothing, while a store that
-// answers "no such run" has ANSWERED, and a fleet with no armed watch is an
-// idle pass rather than a sick one.
+// (#2685). The pass's items are its DELIVERIES — the episodes it resumes an
+// assistant with (attempt, through recordWatchDelivery) — never its scan: a
+// holder whose store reads succeed while its resume path reaches nothing
+// would otherwise read progressed on every pass and keep the net for ever.
+// A failed upper bound or page ends the scan. For a target or the due
+// list, only transport failures count. A refusal says
+// nothing about the delivery path and must not clear a run of unreachable
+// passes while a timed-out episode waits for its claim to expire (#3625).
 func (c *assistantWatchCoordinator) sweep(ctx context.Context) lease.PassVerdict {
 	var pass lease.Pass
 	if err := ctx.Err(); err != nil {
@@ -450,6 +457,7 @@ func (c *assistantWatchCoordinator) sweep(ctx context.Context) lease.PassVerdict
 	}
 	c = c.snapshot()
 	ctx = c.withBotPaths(ctx)
+	ctx = withWatchPass(ctx, &pass)
 	started := c.now()
 	c.markSweepStarted(started)
 	ws := c.currentStore()
@@ -459,24 +467,23 @@ func (c *assistantWatchCoordinator) sweep(ctx context.Context) lease.PassVerdict
 		pass.FailedUnlessDone(ctx, err)
 		return pass.Verdict()
 	}
+	pageSize := c.sweepPage
+	if pageSize == 0 {
+		pageSize = assistantWatchSweepPageSize
+	}
 	var after *runwatch.WatchCursor
 	for upper != nil {
 		if ctx.Err() != nil {
 			return pass.Verdict()
 		}
-		watches, err := ws.ListActivePage(ctx, after, *upper, 500)
+		watches, err := ws.ListActivePage(ctx, after, *upper, pageSize)
 		if err != nil {
 			c.server.logWarn("assistant run watch: list active page: %v", err)
 			pass.FailedUnlessDone(ctx, err)
 			return pass.Verdict()
 		}
-		if len(watches) > 0 {
-			// The store answered with the page: this replica reaches it.
-			// UnlessDone because the answer could have landed as the term
-			// ended — a progressed verdict overwrites the run of unreachable
-			// passes on a page this holder is no longer serving.
-			pass.SucceededUnlessDone(ctx)
-		}
+		// The page's answer is not an item of the pass: reading the watches
+		// proves the store, not that anything they owe reaches an assistant.
 		if len(watches) == 0 {
 			break
 		}
@@ -490,17 +497,18 @@ func (c *assistantWatchCoordinator) sweep(ctx context.Context) lease.PassVerdict
 			}
 			rctx := store.WithIdentity(ctx, w.TenantID, w.OwnerID)
 			target, err := c.runs.LoadRunCtx(rctx, w.TargetRunID)
+			// A dependency timeout can end the scan while the term is
+			// still live. Count it before returning. A missing target or a
+			// broken document (even one decoded with io.ErrUnexpectedEOF)
+			// is the same answer for every peer.
+			missing := errors.Is(err, store.ErrRunNotFound) || errors.Is(err, store.ErrRunDeleted)
+			if err != nil && !missing && !errors.Is(err, store.ErrRunMetadataUndecodable) {
+				recordWatchDelivery(ctx, err)
+			}
 			if assistantWatchCanceled(ctx, err) {
 				return pass.Verdict()
 			}
-			if err != nil && !errors.Is(err, store.ErrRunNotFound) && !errors.Is(err, store.ErrRunDeleted) {
-				// A target the store could not answer for at all: the item
-				// was attempted and did not complete. An absent or deleted
-				// run IS an answer, and the stop below is this pass doing
-				// its work.
-				pass.Failed(err)
-			}
-			if errors.Is(err, store.ErrRunNotFound) || errors.Is(err, store.ErrRunDeleted) {
+			if missing {
 				_ = c.stopWatch(rctx, w, runwatch.WatchStopped, "target_missing", time.Now().UTC())
 				continue
 			}
@@ -535,7 +543,7 @@ func (c *assistantWatchCoordinator) sweep(ctx context.Context) lease.PassVerdict
 		}
 		last := watches[len(watches)-1]
 		after = &runwatch.WatchCursor{CreatedAt: last.CreatedAt, ID: last.ID}
-		if len(watches) < 500 {
+		if len(watches) < pageSize {
 			break
 		}
 	}
@@ -549,6 +557,52 @@ func (c *assistantWatchCoordinator) sweep(ctx context.Context) lease.PassVerdict
 	}
 	c.markSweepCompleted(c.now(), c.now().Sub(started))
 	return pass.Verdict()
+}
+
+// watchPassKey carries the pass a sweep is accounting into down to the
+// deliveries it reaches (attempt), which several observers call from inside
+// the pass with their own signatures. It is distinct from gatePassKey so a
+// gate pass and a watch pass can never account into each other.
+type watchPassKey struct{}
+
+// withWatchPass installs the pass the deliveries under ctx report into.
+func withWatchPass(ctx context.Context, pass *lease.Pass) context.Context {
+	return context.WithValue(ctx, watchPassKey{}, pass)
+}
+
+// watchPassOf reads it back; nil when no pass is accounting — a delivery
+// reached outside an elected sweep (an observer called on another path, a
+// test calling attempt directly) — and recording into a nil pass is a no-op.
+func watchPassOf(ctx context.Context) *lease.Pass {
+	pass, _ := ctx.Value(watchPassKey{}).(*lease.Pass)
+	return pass
+}
+
+// recordWatchDelivery records what ONE delivery learned about this replica's
+// delivery path, into the pass the term is accounting into. The far side is
+// the delivery path itself — the episode's create and claim, the resume that
+// hands it to the assistant, then the write that marks it delivered — so nil
+// is a delivery that completed and a transport-class error
+// (lease.TransportFailure: a network or queue that accepted nothing) is one
+// that reached nothing, which reads unreachable.
+//
+// Any other failure records nothing. The delivery path cannot attribute it
+// to the far side answering: a resume cloudpublisher refuses locally before
+// any publish (a credential at capacity, a validation) never left this node,
+// and a bare cancellation is a call cut off, evidence about nothing.
+// Recorded, either would read refused — the verdict that clears the run of
+// unreachable passes a handover counts, so one such episode anywhere in the
+// fleet would keep a holder whose every publish times out for ever. The
+// classification is lease.TransportFailure's, cause by cause, so a
+// cancellation joined to a reach failure still reads unreachable. The
+// UnlessDone recorders refuse the term's own end (pkg/lease/health.go).
+func recordWatchDelivery(ctx context.Context, err error) {
+	switch {
+	case err == nil:
+		watchPassOf(ctx).SucceededUnlessDone(ctx)
+	case lease.TransportFailure(err):
+		watchPassOf(ctx).FailedUnlessDone(ctx, err)
+	}
 }
 
 type assistantWatchTree struct {
@@ -699,6 +753,7 @@ func (c *assistantWatchCoordinator) observePausedHumanGate(ctx context.Context, 
 	created, err := c.currentStore().CreateEpisode(ctx, ep)
 	if err != nil {
 		c.server.logWarn("assistant run watch: create paused-gate episode target=%s gate=%s: %v", w.TargetRunID, gate.ID, err)
+		recordWatchDelivery(ctx, err)
 		return
 	}
 	if created {
@@ -792,6 +847,7 @@ func (c *assistantWatchCoordinator) observeRunHealthInTree(ctx context.Context, 
 		created, createErr := c.currentStore().CreateEpisode(ctx, ep)
 		if createErr != nil {
 			c.server.logWarn("assistant run watch: create stall episode target=%s seq=%d: %v", target.ID, evt.Seq, createErr)
+			recordWatchDelivery(ctx, createErr)
 			advanceTo = evt.Seq - 1
 			break
 		}
@@ -944,6 +1000,7 @@ func (c *assistantWatchCoordinator) observeFailureForWatch(ctx context.Context, 
 	}
 	created, err := c.currentStore().CreateEpisode(ctx, ep)
 	if err != nil {
+		recordWatchDelivery(ctx, err)
 		return err
 	}
 	if created {
@@ -1053,6 +1110,7 @@ func (c *assistantWatchCoordinator) observeTerminalForWatch(ctx context.Context,
 	}
 	created, err := c.currentStore().CreateEpisode(ctx, ep)
 	if err != nil {
+		recordWatchDelivery(ctx, err)
 		return err
 	}
 	if created {
@@ -1092,6 +1150,7 @@ func (c *assistantWatchCoordinator) deliverDue(ctx context.Context, limit int) {
 	episodes, err := ws.ListDueEpisodes(ctx, time.Now().UTC(), limit)
 	if err != nil {
 		c.server.logWarn("assistant run watch: list episodes: %v", err)
+		recordWatchDelivery(ctx, err)
 		return
 	}
 	for _, ep := range episodes {
@@ -1111,6 +1170,9 @@ func (c *assistantWatchCoordinator) attempt(ctx context.Context, episodeID strin
 	ws := c.currentStore()
 	now := time.Now().UTC()
 	ep, won, err := ws.ClaimEpisode(ctx, episodeID, c.worker, now, assistantWatchLease)
+	if err != nil {
+		recordWatchDelivery(ctx, err)
+	}
 	if err != nil || !won {
 		return
 	}
@@ -1263,8 +1325,15 @@ func (c *assistantWatchCoordinator) attempt(ctx context.Context, episodeID strin
 		// have changed in a product deploy since it armed the veille; without
 		// Force the durable episode would remain pending until it expires and
 		// the assistant would silently stop watching the target.
-		Force: true,
+		// Source drift does not authorize replay after a concurrent cancellation.
+		Force: true, ExpectedStatus: assistant.Status,
+		ExpectOrigin: runview.ActionOrigin{}.WithPause(assistant),
 	}); err != nil {
+		// Accounted before the cancellation guard below: that guard also
+		// returns on a DeadlineExceeded under a live ctx, which is how a
+		// bounded call to an unreachable queue ends, and the recorder itself
+		// refuses the term's own end.
+		recordWatchDelivery(ctx, err)
 		if assistantWatchCanceled(ctx, err) {
 			return
 		}
@@ -1273,10 +1342,12 @@ func (c *assistantWatchCoordinator) attempt(ctx context.Context, episodeID strin
 	}
 	if err := ws.CompleteEpisode(ctx, ep.ID, c.worker, time.Now().UTC()); err != nil {
 		c.server.logWarn("assistant run watch: mark episode %s delivered: %v", ep.ID, err)
+		recordWatchDelivery(ctx, err)
 		// Keep the watch active so a rolled-back completion can be retried
 		// after its lease expires, including a finished target's last episode.
 		return
 	}
+	recordWatchDelivery(ctx, nil)
 	if eventKind == trigger.KindRunFinished && observedID == w.TargetRunID {
 		_ = c.stopWatch(ctx, w, runwatch.WatchResolved, "target_"+eventKind, time.Now().UTC())
 	}
@@ -1379,9 +1450,12 @@ func assistantWatchStopsForStatus(status store.RunStatus) bool {
 }
 
 type createAssistantWatchRequest struct {
-	AssistantRunID string        `json:"assistant_run_id"`
-	Mode           runwatch.Mode `json:"mode"`
-	MaxEpisodes    int           `json:"max_episodes,omitempty"`
+	AssistantRunID string `json:"assistant_run_id"`
+	// AssistantRunBirth is the birth the caller expects of AssistantRunID
+	// (checkCarriedBirth): optional, compared right after its load.
+	AssistantRunBirth string        `json:"assistant_run_birth,omitempty"`
+	Mode              runwatch.Mode `json:"mode"`
+	MaxEpisodes       int           `json:"max_episodes,omitempty"`
 	// Pointer distinguishes an omitted pacing preference from an explicit 0.
 	// That matters when a child request widens an existing ancestor watch.
 	CooldownSeconds *int     `json:"cooldown_seconds,omitempty"`
@@ -1516,14 +1590,33 @@ func (s *Server) handleCreateAssistantWatch(w http.ResponseWriter, r *http.Reque
 	if req.CooldownSeconds != nil {
 		requestedCooldown = *req.CooldownSeconds
 	}
+	// A failure answers run_origin_lost only when the TARGET — the run the
+	// gate admitted — is gone or replaced; the assistant run's absence is
+	// its own 404 (writeActionFailure reads the target again). Under an
+	// admitted expectation the watch is armed on the target the gate
+	// admitted, or not at all: the target is verified right after its load.
+	origin := s.admittedAction(r, targetID)
 	target, err := c.runs.LoadRunCtx(r.Context(), targetID)
+	if err == nil {
+		err = origin.expect().Verify(target)
+	}
 	if err != nil {
+		if s.writeActionFailure(w, r, origin, err) {
+			return
+		}
 		s.httpErrorFor(w, r, http.StatusNotFound, "target run not found")
 		return
 	}
 	assistant, err := c.runs.LoadRunCtx(r.Context(), req.AssistantRunID)
 	if err != nil {
+		if s.writeActionFailure(w, r, origin, err) {
+			return
+		}
 		s.httpErrorFor(w, r, http.StatusNotFound, "assistant run not found")
+		return
+	}
+	if err := checkCarriedBirth("assistant_run_birth", req.AssistantRunBirth, assistant); err != nil {
+		s.writeCarriedBirthFailure(w, r, err)
 		return
 	}
 	if assistantWatchStopsForStatus(assistant.Status) {
@@ -1583,7 +1676,16 @@ func (s *Server) handleCreateAssistantWatch(w http.ResponseWriter, r *http.Reque
 	}
 	now := time.Now().UTC()
 	lastObservedSeq := runview.NoEventsSeq
-	if snap, snapErr := c.runs.SnapshotCtx(r.Context(), target.ID); snapErr != nil {
+	// A request the gate admitted on its expected birth only reads the
+	// target: no merge reconciliation write (SnapshotWithoutReconcileCtx).
+	snapshot := c.runs.SnapshotCtx
+	if _, admitted := admittedOrigin(r.Context(), target.ID); admitted {
+		snapshot = c.runs.SnapshotWithoutReconcileCtx
+	}
+	if snap, snapErr := snapshot(r.Context(), target.ID); snapErr != nil {
+		if s.writeActionFailure(w, r, origin, snapErr) {
+			return
+		}
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "read target event cursor: %v", snapErr)
 		return
 	} else if snap != nil {
@@ -1895,13 +1997,13 @@ func (c *assistantWatchCoordinator) listIssueWatchers(ctx context.Context) ([]*s
 	// A watcher is read for its identity, its cards, its status and its bot
 	// — never for its recorded workflow source, the heaviest field on the
 	// document — so a store that can project hands the record back without
-	// it (store.RunListingStore). Both reads below go through it: the
-	// privileged discovery and the tenant-scoped revalidation. A fleet of
-	// many live watchers then costs their headers per pass, not their
-	// sources.
-	load := rs.LoadRun
-	if lister := store.AsRunListingStore(rs); lister != nil {
-		load = lister.LoadRunForListing
+	// it (store.ListingProjection). Both reads below are listed-record reads
+	// (store.ObserveListedRun) with it: the privileged discovery and the
+	// tenant-scoped revalidation. A fleet of many live watchers then costs
+	// their headers per pass, not their sources.
+	load := func(readCtx context.Context, runID string) (*store.Run, error) {
+		listed, err := store.ObserveListedRun(readCtx, rs, runID, store.ListingProjection())
+		return listed.Run, err
 	}
 	watchers := make([]*store.Run, 0, 8)
 	for _, runID := range ids {
@@ -2058,7 +2160,12 @@ func (c *assistantWatchCoordinator) reconcileArmedWatches(ctx context.Context) {
 					continue
 				}
 				seen[[2]string{watcher.TenantID, targetID}] = struct{}{}
-				target, err := rs.LoadRun(rctx, targetID)
+				// Read through the read door (store.ObserveRunFrom), without
+				// its write lock: the sweep writes nothing to the target.
+				// Each target is read from the watcher's own context, never
+				// one bound to the previous target, and what follows (watch
+				// rows, reads of other runs) keeps that context.
+				_, target, err := store.ObserveRunFrom(rctx, rs, targetID, store.LockFreeObservation())
 				if err != nil || target == nil || target.TenantID != watcher.TenantID || !target.Status.IsTerminal() {
 					continue
 				}

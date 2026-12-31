@@ -6,12 +6,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The fold is a no-op when no level set overrides: the launch's rows come
@@ -233,5 +233,22 @@ func TestSubbotRootLaunchRows(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A launcher could use a path.Match class before slash and hash became
+// routing separators. The CLI must keep its pin, and child launch screens
+// must refuse any ambiguous row instead of proceeding without it.
+func TestSubbotRootLaunchRowsPreserveAmbiguousGlobs(t *testing.T) {
+	for _, selector := range []string{"[^/]*", "[a#]*", "[a/]*", "[a/#]*", "[\\]#a]*", " [a#]* "} {
+		const pin = "openai/gpt-6-sol"
+		root := &store.Run{ModelOverrides: []store.RunModelOverride{{Selector: selector, Model: pin}}}
+		rows := SubbotRootLaunchRows(root, iterlog.Nop())
+		if got := ModelOverridesFromRun(rows).ForNode("act", ir.NodeAgent).Model; got != pin {
+			t.Errorf("CLI lost the historical pin for %q", selector)
+		}
+		if _, err := FoldForSubbotChild(&ir.Workflow{}, nil, rows, llmroute.BotIdentity{}, "", iterlog.Nop()); err == nil {
+			t.Errorf("the child fold must refuse ambiguous %q", selector)
+		}
 	}
 }

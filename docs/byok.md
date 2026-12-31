@@ -100,12 +100,12 @@ One document per key, sealed at rest. [pkg/secrets/byok.go](../pkg/secrets/byok.
 | `scope_user` | set ⇒ user-scoped (personal); empty ⇒ **org-wide** |
 | `provider` | `anthropic` \| `openai` \| `bedrock` \| `vertex` \| `azure` \| `openrouter` \| `xai` \| `zai` \| `moonshot` \| `openai_compatible` ([`Provider`](../pkg/secrets/byok.go)) — `openai_compatible` is a tenant-owned gateway (ADR-131): the record carries its base URL, and the credential walk seals the key with it for a run that may ride a gateway route (ADR-131 §5); a webhook pin on one is exclusive ([§6](#per-webhook-key-override)) |
 | `base_url` | gateway root of an `openai_compatible` key (https only, input and stored value each at most 2048 bytes; canonical at write: host lower-cased and in punycode, no default port, no trailing `/v1`, path of ASCII letters, digits and `-._~:@/`; literal non-public addresses, a host written as a number in any base, single-label hosts, reserved and container names — judged after the host is converted — whitespace, non-printable characters and percent-escapes refused; refused on every other provider — on update even blank, on create an empty value is the absent field); not secret, but the seal binds it: a row repointed in the store opens nowhere, and a `base_url` change through the API is a rotation — the secret is re-sent and sealed under the new URL; the stored secret is never re-sealed for a host its holder did not prove it for |
-| `repos` | repository audience: the forge's full path of one repository per entry (`owner/repo`, `group/sub/project`; lower-cased, `.git` dropped; a URL, a host, a glob, an empty or dot segment is refused — such an entry would silently fund nothing); empty admits every repository; checked in `Resolve` before the pin exemption, from the repository the launch stamps on the walk (`WithLaunchRepo`), and a launch that names no repository cannot spend a restricted key. **Where it stops:** the webhook lane, the HTTP repo-targeted launch, the trigger spine (`repo` of the event, asserted by its emitter), resume and fork name a repository; the scheduled, board and pipeline lanes do not yet (#2005 PR-R), so they never spend a restricted key, and a personal-source preview names none; a pledged key is served by the pledge's own rules, as for `bots`; the forfait tiers are not gated. A host prefix (`github.com/o/r`) is not told apart from a sub-group path and funds nothing until fixed — the preview shows it withheld. Operator intent, not an authorisation boundary: the generic webhook's caller asserts `project_path`, the trigger emitter asserts `repo` |
+| `repos` | repository audience: the forge's full path of one repository per entry (`owner/repo`, `group/sub/project`; lower-cased, `.git` dropped; a URL, a host, a glob, an empty or dot segment is refused — such an entry would silently fund nothing); empty admits every repository; checked in `Resolve` before the pin exemption, from the repository the launch stamps on the walk (`WithLaunchRepo`), and a launch that names no repository cannot spend a restricted key. **Where it stops:** the webhook lane, the HTTP repo-targeted launch, the trigger spine (`repo` of the event, asserted by its emitter), the board lane (the card's clone URL read against its integration's forge base), the scheduled lane (the bound integration's repository, else the slug of the schedule's `repo_url`), resume and fork name a repository; the pipeline lane does not (it deliberately applies neither the repository nor the pins of a webhook-materialised card, an open arbitration), so it never spends a restricted key, and a personal-source preview names none; a pledged key is served by the pledge's own rules, as for `bots`; the forfait tiers are not gated. A host prefix (`github.com/o/r`) is not told apart from a sub-group path and funds nothing until fixed — the preview shows it withheld. Operator intent, not an authorisation boundary: the generic webhook's caller asserts `project_path`, the trigger emitter asserts `repo` |
 | `name` | human label |
 | `last4` / `fingerprint` | shown in UI; the key itself is never returned. `fingerprint` is `APIKeyFingerprint(provider, plaintext, base_url)` — `sha256(plaintext)[:8]` for every vendor key, the base URL folded in for a gateway key (one token on two gateways is two identities) — the audit identity the run document, the GRANTED log line and the metering bump all key on; indexed (sparse) by `EnsureSchema` |
 | `sealed_secret` | the ciphertext (`SealAPIKeyFor(sealer, key, plaintext)` — AAD = the id, plus the base URL for a gateway key); JSON-hidden (`json:"-"`) |
 | `is_default` | the default for its `(team, user, provider)` tuple — `ClearDefault` keeps it unique |
-| `last_used_at` | best-effort observability: bumped by id at resolution (`MarkUsed`, detached off the launch path) and by **fingerprint** at the START and END of every runner attempt (`MarkFingerprintUsed`). The start stamp lands once the run is ADMITTED, after the usage-cap pre-flight: a run parked on a ceiling never held the key and never dates it. Nothing moves it during a turn, so a long attempt shows its start until it ends. **Scope follows the key's tier**: a tenant's own key is bumped under the run's tenant only, so a different tenant that stored the byte-identical secret never reads its own key as "in use" (the studio shows this field as exactly that, before a rotate or delete); a platform-tier or pool-lent key (`RunBundle.PlatformSourced` / `PoolSourced`) is bumped across tenants, because its row lives under the platform sentinel or in the donor's tenant and it serves every tenant |
+| `last_used_at` | best-effort observability: bumped by id at every opening of the key's plaintext — a launch's resolution, a pool grant — through the process's credential-use ledger, at most once a minute per key and replica ([data model](diagrams/data-model-credentials.md)), and by **fingerprint** at the START and END of every runner attempt (`MarkFingerprintUsed`). The start stamp lands once the run is ADMITTED, after the usage-cap pre-flight: a run parked on a ceiling never held the key and never dates it. Nothing moves it during a turn, so a long attempt shows its start until it ends. **Scope follows the key's tier**: a tenant's own key is bumped under the run's tenant only, so a different tenant that stored the byte-identical secret never reads its own key as "in use" (the studio shows this field as exactly that, before a rotate or delete); a platform-tier or pool-lent key (`RunBundle.PlatformSourced` / `PoolSourced`) is bumped across tenants, because its row lives under the platform sentinel or in the donor's tenant and it serves every tenant |
 | `alive_runs` (view only) | how many runs count against this key's ceiling right now — the same query the launch walk asks ([what counts](#concurrency-ceiling--what-counts)). Present whatever `max_concurrent_runs` is, so "is this key in use?" has an answer; absent (not zero) when there is nothing to count with (no fingerprint on a legacy row, no run store, a logged store error). The run side of the same audit is `cred_fingerprints` / `llm_idle_since` on `GET /api/runs/{id}` |
 | `refused_until` / `refused_reason` (view only) | set when the PROVIDER is currently turning this credential away — a dead token, a fair-usage refusal, a spent org ceiling, an exhausted window — folded from the shared usage ledger by `usagecap.RefusedUntil`, the same reading the launch walk acts on ([usage-caps.md](usage-caps.md)). Absent when nothing is refusing the key, and on a fingerprint-less row (which names a slot, not a credential). This is the only place a **pinned** refused key is visible: a webhook `key_overrides` pin bypasses the skip by design, so the walk leaves no skip log |
 | `max_concurrent_runs` | optional **hard** cap on how many alive runs may hold this key at once (`0` = uncapped) — the operator-side answer to providers whose fair-usage limits publish no numeric bound. Enforced by an atomic per-key reservation at launch and at every resume; a full key **parks** a launch (`CRED_SLOT_WAIT`, asked again until a slot frees or its `max_wait` passes) instead of refusing it. What counts, and how the cap is enforced, is defined in [Concurrency ceiling — what counts](#concurrency-ceiling--what-counts) |
@@ -139,11 +139,17 @@ the cap:
   is persisted or published, the publisher reserves one slot per capped key
   the run's stamp names on the **credential-slot ledger**
   (`store.CredSlotStore`: Mongo collection `cred_slots`, one row per
-  fingerprint — or per shared capacity subject, a gateway's `gw:<host>`
-  (ADR-167) — listing the runs that hold a slot; an in-memory twin on the
-  filesystem store). The reservation is one conditional write — add the run
-  while the row has room — so of N concurrent admissions on a key with K
-  free slots exactly K succeed, whatever replica each ran on. A pinned key,
+  fingerprint, listing the runs that hold a slot; an in-memory twin on the
+  filesystem store). The ledger also accepts rows for a shared capacity
+  subject — a gateway's `gw:<host>`, designed in
+  [ADR-167](adr/167-a-shared-gateway-bounds-its-alive-runs-through-the-run-admission-ledger.md)
+  — and every run that seals a gateway key is stamped with its subject
+  (below), but nothing reserves one yet
+  ([#3254](https://github.com/iterion-cloud/iterion/issues/3254)), so today
+  every row is a key's fingerprint. The reservation is one conditional
+  write — add the run while the row has room — so of N concurrent
+  admissions on a key with K free slots exactly K succeed, whatever replica
+  each ran on. A pinned key,
   a restored key and a resumed run all pass through it; a resumed run's own
   slot is admitted again in place, without taking a second one, while the
   row is within the cap — **lower `max_concurrent_runs`** below the runs
@@ -239,10 +245,24 @@ resumed together on a freed slot therefore queue one and put the other
 back, rather than each counting the other and both waiting on a key nobody
 holds. The mark is read on a queued run only: a run a runner claimed counts
 whatever it says. The one explicit release is the undo of a launch or a
-resume that **provably** never handed the run on — no row persisted, or a
-rollback that ended or reverted the row it wrote — and it names the entry
-its own admission wrote, like the eviction: a resume of the same run that
-re-admitted it before that undo ran keeps its slot. A publish can report
+resume that **provably** never handed the run on — a fresh launch that
+persisted no row, or a rollback that ended or reverted the row it wrote
+while that row was still its own attempt (its status and its `queued_at`
+marker) — and it names the entry its own admission wrote, like the
+eviction: a resume of the same run that re-admitted it before that undo ran
+keeps its slot. The next submission of a key whose run its first attempt
+persisted and never handed on completes that run as a new attempt under
+the next marker after the first attempt's, whatever clock mints it, legacy
+or Exact — re-admitting the run's entries in place. If the completion fails
+before it persists, at its write or at a later key's admission, the entries
+stay with the run that holds them, under the completion's admission: the
+first delivery of the queued run executes it, but a redelivery of the first
+attempt's message onto the run, parked since, no longer proves them and
+parks it on `CRED_SLOT_WAIT` for its retry. Only an entry on a key the run
+does not spend goes back. If the first attempt's publish fails after the
+completion, its rollback ends nothing and gives nothing back, and a park of
+the first attempt on a slot lost before publishing parks nothing: both are
+fenced on that attempt's marker. A publish can report
 an error after its message landed: the slot then stays, the rollback leaves
 a row a runner already claimed to that runner, and the reconcile frees the
 slot once the run stops spending. Because the reconcile reads the stamp, a
@@ -250,9 +270,9 @@ resume that reserves a capped key is refused when its re-stamp fails: a run
 whose document does not name the key it holds would be evicted while it
 executes. A run counts against a key only when **both** hold:
 
-1. **It is alive** — `queued` or `running` (`RunStatus.HoldsCredentialSlot`).
-   A parked or paused run spends nothing while it waits, and its resume
-   re-resolves against the ceiling like any claim.
+1. **It holds** — `queued` or `running`, or in its **redelivery transit**
+   (`Run.HoldsCapacity`, below). A parked or paused run spends nothing while
+   it waits, and its resume re-resolves against the ceiling like any claim.
 2. **Its stamp names the key.** The stamp (`run.cred_fingerprints`, written
    at launch and re-written at every resume) is narrowed to the credentials
    the run's **resolved routes can spend** — the same walk and vocabulary
@@ -265,6 +285,116 @@ executes. A run counts against a key only when **both** hold:
    gateway key (`openai_compatible`) is always counted: the walk seals it
    only for a run that may ride a gateway route, including a runner-pool
    run whose `${DIAL:-…}` routes the pod expands.
+**A run the queue hands back keeps its places for a while (ADR-167 T4a).**
+A delivery that ends on a nak the queue will redeliver — a drain, a lost
+heartbeat, a transient failure — leaves its run `failed_resumable` with
+`continuation_state: redelivery_pending`. Without more, that run held
+nothing: a reconcile on another replica evicted its entry, a newcomer took
+the slot, and the redelivery resumed onto a full key. The runner now stamps
+`continuation_until` with the continuation (its own clock plus
+`ITERION_REDELIVERY_HOLD_TTL`, 10 min by default, read on runners only), and
+until that instant the run is a holder for every reading — the count, the
+eviction and the adoption (`Run.InCapacityTransit`; Mongo index
+`capacity_transit`). The hold starts at the engine's own park write, not
+after the runner's post-engine steps.
+
+The redelivery then **proves** its places before it resumes, and never takes
+one: the message carries what its publication's admission reserved
+(`RunMessage.capacity.holds`, one subject and the identity of the ledger entry
+that admission wrote — the entry's `admitted_at`), and the runner, under the
+run's lock, writes the transit then re-asserts each hold
+(`ReassertCredSlot`): the entry moves to a new instant, so an eviction judged
+before it misses. It re-asserts again at the engine's claim, on the document
+the claim reads, and refreshes the transit before the engine loads the run
+when the clone took more than a quarter of the hold. An adopted entry, or one
+a later admission wrote, carries another identity and is not held. A place
+that is gone **parks the run on `CRED_SLOT_WAIT`** with its retry armed, in
+one write; the retry sweeper asks the ledger again like any parked run. The
+park is free when the run came back from an infrastructure cause
+(`INTERRUPTED`, `PROCESS_ORPHANED`, `SANDBOX_SETUP_TIMEOUT`,
+`SANDBOX_CAPACITY`, `ATTACHMENTS_UNFETCHABLE`) and spends one attempt of the
+run's retry budget otherwise, so a run that fails and loses its place in a
+loop stops at its `max_attempts`. A ledger that cannot answer re-offers the
+delivery after 30 s, and parks the run on its last delivery: a redelivery
+never resumes on places it could not prove. A delivery that resumes nothing
+and is not handed back ends the transit it wrote and gives its places back.
+
+**What the hold does not cover, and what is closed since T4b.** A run's stamp
+names every key it sealed and every gateway it may ride, capped or not; its
+message holds only the places its admission reserved. A subject in the stamp
+and not in the holds — a key or a gateway capped after the admission, or
+never capped — is covered by the transit's adoption alone while the ledger
+counts nobody on it. A delivery that would resume the run in place while it
+holds nothing (`Run.HoldsCapacity`: neither alive nor in its transit — the
+hold lapsed, a post-engine promote that failed left none, a DLQ replay, an
+operator pause) asks the ledger whether anyone holds a place on that subject
+(ADR-167 T4b):
+
+- someone does: the run is **not resumed**, and a delivery whose park lands
+  gives back the places it re-asserted for its message. A failed_resumable run parks on
+  `CRED_SLOT_WAIT` for the retry sweeper, whose resume is an admission's,
+  and the delivery counts `missing`; an operator's pause is left where it
+  is, and an explicit resume admits the run again; a ledger that cannot
+  answer re-offers the delivery, and on its last one parks the run for the
+  retry sweeper when its message holds places, or leaves it for an operator
+  when it holds none;
+- nobody does: the delivery proceeds as before and is counted, once per
+  such subject,
+  `iterion_capacity_reassert_total{stage="delivery",outcome="unheld_out_of_transit"}`
+  — the next admission adopts a run alive on the key.
+
+A delivery whose message holds nothing proves no place: when the store
+refuses its park, it is re-offered only once the transit it began has lapsed,
+and that transit ends with the run handed back to the queue
+(`redelivery_pending`), so the next delivery asks the ledger again instead of
+reading the run as holding its places. A warm continuation (ADR-183) asks the
+same question at its claim: the pause held no place, so any holder on such a
+subject — another run, or the run's own entry, which no token of its message
+re-asserts — refuses the continuation, which the server then resumes cold
+through an admission.
+
+The ledger keeps no cap: whether a key is capped is the server's to know,
+which is why the runner hands the run back to an admission instead of
+reserving a place itself. A row left by a cap removed while earlier runs
+spent the key keeps counting them, even once they end: an entry is evicted
+only by the reconcile of an admission refused on a full row, or by the run's
+deletion, and a key whose
+cap is removed is not reserved on again. Such a row parks every redelivery
+that holds no place on the key, and the retry sweeper's admission resumes
+it.
+And the hold can lapse on the way: two re-offers come before the guard and
+refresh nothing — the nak of a delivery whose lease another pod still holds
+(by its rank, past the default hold from the fifth delivery on) and a schema
+or epoch refusal during a rollout. A subject the message holds is still
+re-asserted on such a late redelivery, and the run parks on `CRED_SLOT_WAIT`
+when its place was taken.
+
+Behaviour that follows: a redelivery of an **operator-paused** run whose
+message carries reserved places is dropped (the pause released them; the
+operator's resume re-admits the run), and a run whose **retry is armed** is
+resumed by that retry only, never by a redelivery. A message from a publisher
+older than the field resumes unguarded, as before, and is counted
+`iterion_capacity_reassert_total{outcome="legacy"}`; that series must read 0
+before the per-gateway bound moves to `enforce` (the chart's alert pack records
+it as `iterion:capacity_reassert_legacy:increase24h`, an event a fresh runner
+pod counted before its first scrape included; a relabel change, or an outage
+longer than 24 h, counts a series' lifetime value once). A launch, too, re-asserts its
+slots right before it publishes: one lost while the launch stalled past the
+ledger's grace is asked for again, and the launch parks when none is free.
+
+A run parked that way **after it started** (it took a checkpoint or recorded
+an attempt) keeps the program its redelivery carried: the park records a
+frozen copy of it, and when a slot frees the retry sweeper republishes that
+program — not the bot as it is now — with credentials and a slot admission
+resolved again as on every resume, so a key rotated during the wait is the one
+sealed and reserved ([resume.md](resume.md#a-capacity-parked-run-resumes-the-program-it-was-parked-with)).
+A run parked before it started, and every operator resume, take the current
+bot. The freeze is counted on
+`iterion_capacity_frozen_program_total{source="capacity",outcome}`
+(`written`, `not_started`, `freeze_failed`, `hash_mismatch`); a run parked on a
+provider usage window keeps its program too, under its own rule
+([resume.md](resume.md#a-usage-parked-run-resumes-its-bots-current-program-unless-that-changed)).
+
 **Model-idle is not a release.** The runner sets `run.llm_idle_since` the
 moment the run's last model-calling node finishes and clears it the moment
 one starts (concurrent branches are counted, not flipped; every re-stamp
@@ -282,6 +412,60 @@ sweeper parks, and rule 1 releases it.
 Everything uncertain counts (over-protection), never the reverse: a count
 error leaves the walk's skip unapplied for that resolution and is logged —
 the admission still decides, and it fails closed.
+
+### Shared gateway subjects — stamped and observed
+
+A gateway key's fingerprint folds in its URL and its secret, so thirteen
+teams' keys on one LiteLLM host are thirteen rows and no cap above bounds the
+host. [ADR-167](adr/167-a-shared-gateway-bounds-its-alive-runs-through-the-run-admission-ledger.md)
+gives the host a capacity subject of its own, `gw:<host>`
+(`store.GatewayCapacitySubject`: the host the gateway client dials, folded —
+lower case, punycode, no trailing dot, an IPv4-mapped address as IPv4).
+
+- **Every run that seals a gateway key is stamped.** `run.capacity_subjects`
+  names the `gw:<host>` of every `openai_compatible` key the bundle seals, in
+  either channel (`api_keys` and `pinned_api_keys`), written with
+  `cred_fingerprints` as one unit at launch and re-written at every resume
+  from the re-sealed bundle — never from `content_boundary.gateway_host`,
+  which is frozen at launch. A resume whose key moved to another gateway
+  holds the new host; one that seals no gateway key any more holds none. The
+  stamp also sets `run.capacity_stamped_for`: its subjects were read off the
+  sealed bundle, so an empty list says the run seals no gateway key — where a
+  run stamped without the subjects says nothing about its gateway. The marker
+  is a digest of the fingerprints and subjects the stamp wrote
+  (`Run.CapacitySubjectsRead` compares it with the document): a re-stamp by
+  an older replica during a rolling deploy, which rewrites the lists and
+  leaves a field it does not know in place, turns it stale, and the run reads
+  as stamped without its subjects again. A gateway key whose URL names no
+  host never reaches a run: the seal refuses it (`ErrGatewayKeyWithoutURL`),
+  and the resolution fails before any stamp.
+- **The runner's environment gateway is not stamped.** A run whose dials the
+  default runner expands to its own gateway seals no key, and is outside the
+  reading (ADR-167 leaves a gateway funded by a pool's environment to a later
+  slice).
+- **A lost re-stamp fails the resume closed** as soon as the run's old stamp
+  or its new one carries a subject. A lost write would leave the old
+  fingerprints beside the old subjects, which still agree with each other:
+  a run whose key moved to another gateway would dial the new host while its
+  document names the old one, and no reading of the document can see it. The
+  old stamp is the one the lost write left on the document, read again after
+  the resume claimed the run — a concurrent resume reverted since may have
+  left a subject there that the read before the claim did not see — and a
+  document that cannot be read again refuses too. The
+  cost: a retry sweeper's resume spends an attempt and is re-armed, then
+  abandoned past its attempt budget; a human answer gets the error and must
+  be resubmitted. A resume with no subject on either side and no capped key
+  keeps the best-effort write.
+- **Observed only.** The admission reserves no `gw:` row: `credSlots` holds
+  the capped keys alone, nothing parks on a gateway, and a run's subjects
+  change no admission until the enforce slice ships.
+
+Two readings count the holders, grouped from one listing of the alive runs
+(`store.AliveCapacityLister`, every tenant) through `Run.SpendsCredential`:
+the gauge `iterion_gateway_alive_runs{host}` — alive subbot trees, a tree
+being one place — and the super-admin route
+[`GET /api/admin/llm/gateway-alive-runs`](cloud-llm-credentials.md#shared-gateway-alive-runs),
+which also counts the trees alive on a host whose subjects do not name it.
 
 ## Workload audience — what a key is FOR
 
@@ -393,15 +577,25 @@ the stored id on the document (a startup scrub is the doctrinal answer and
 does not exist yet).
 
 **The practical consequence, before you scope a key.** A launch that names no
-bot is refused by any non-empty audience — and the studio's main launch form
-uploads the bundle's bytes as inline `source` without a `bot_id`
-(`studio/src/components/Runs/launchView/useLaunchSubmit.ts`), so that is the
-designed shape of a studio launch. Scoping a key makes it invisible to those
-launches, whatever bot they run, and the wire is filled by the org tier, the
-pool or the platform key instead. Scope keys on teams whose runs are launched
-by `bot_id` — webhooks, triggers, schedules, and the CLI's `--bot` form (a
-CLI file launch names no bot: the CLI refuses `--bot` beside a workflow
-file, so its file runs are unnamed work on the server too).
+bot is refused by any non-empty audience. In cloud the studio launches a bot
+BY NAME — its page's Launch and Test, `/runs/new?bot=<slug>`, the editor's Run
+on a bot's entry file: the form reads the program the server resolves
+(`GET /api/v1/bots/{name}/launch-source`) and posts `bot_id` beside
+`expect_source_sha256`, the identity that read issued, and no source — so the
+run is that bot, and the server refuses the launch (`409 bot_source_changed`)
+if the program changed under the form: its entry, its fragments, its prompts
+and the files they include, its preset files. A child bot's program and the
+skills are outside that identity
+([the pinned launch](cloud-rest-api.md#the-pinned-launch) lists both sides). Two studio launches still name no bot, by
+design: a `?file=` launch and the editor's unsaved buffer, which upload their
+text as inline `source`
+(`studio/src/components/Runs/launchView/useLaunchSubmit.ts`). Scoping a key
+makes it invisible to those, whatever they run, and the wire is filled by the
+org tier, the pool or the platform key instead. Scope keys on teams whose runs
+are launched by `bot_id` — webhooks, triggers, schedules, the studio's named
+launch, and the CLI's `--bot` form (a CLI file launch names no bot: the CLI
+refuses `--bot` beside a workflow file, so its file runs are unnamed work on
+the server too).
 
 An audience narrows WHICH key serves, never whether the walk continues: the
 next key of that provider, then the next tier, still get their turn.
@@ -589,6 +783,26 @@ that pins, and any edit but `enabled` of a subscription that holds a pin
 spent on), takes `canManageTeam`
 ([REST surface](cloud-rest-api.md#triggers-event-driven-runs)).
 
+A cloud schedule is the third home: `key_overrides` on
+`POST /api/teams/{id}/schedules` and `PATCH /api/teams/{id}/schedules/{sid}`
+(team admin, like every schedule write) lands on
+`cloudsched.ScheduledBot.KeyOverrides`. The write validates through the
+same `validateKeyOverrides`, against `scheduler:<bot_id>` — the identity
+the schedule's tick resolves credentials under: it judges the pin's
+visibility (the team's key, of that provider, visible to that identity),
+not the key's `bots` and `repos` audiences, which the tick judges. On a
+PATCH, an absent field
+keeps the stored pins, `null` or `{}` clears them, an object replaces them,
+and an edit echoing the stored pins back writes and judges nothing. At the
+tick, a schedule bound to a repo integration inherits that integration's
+pins, read live from its webhook config under a tenant check (an
+integration naming a config that cannot be read, or one of another team,
+refuses the tick); the schedule's own pins win over them provider by
+provider. A slot held by maintenance and replayed launches with the
+schedule's current pins, not the ones its slot snapshotted. That is how two
+gateway keys of one team serving the same bot and repository split between
+schedules: each group of schedules pins its key.
+
 **A pin does not outlive its subject.** Deleting a pinned api key or stored
 secret sweeps every pin that names it — webhook configs and trigger
 subscriptions of the same tenant — at the delete route, instead of leaving
@@ -651,6 +865,22 @@ Mongo clears rewrite that pin map's subdocument under a version CAS
 instead of `unset`-ing a path that would match nothing, so a legacy name
 cannot leave a dead pin standing behind a silent 204 either.
 
+A schedule's own pins are the exception, deliberately: the sweep does not
+visit schedule rows, whose store replaces the whole row on an edit and
+whose integration rebuild recreates it, with no version to fence either —
+a swept pin could be written back unseen. The tick judges them instead
+(`judgeScheduleKeyPins`), by the write's own rule and by the key's
+audiences: its `bots` must admit the bot the tick launches (read as the
+walk reads it, botregistry-normalised) and its `repos` the repository the
+tick names — the two fields the key `PATCH` can still narrow, and a pin
+does not lift an audience, so for a vendor provider the walk would spend
+the team's next key. A pin whose key was deleted, or no longer passes
+either judgment, refuses the tick by name — the schedule's `last_error`
+names the provider and the key — and no other key is spent in its place
+until the operator repins or clears it or widens the key. A schedule bound to an
+integration reads that integration's pins live from the webhook config the
+sweep does clear.
+
 **A pin is honoured or refused, never ignored.** One shape would be
 honoured by nobody: a key the launching identity cannot see (a user-scoped
 key under a machine lane's synthetic actor). It is refused where it is
@@ -679,9 +909,10 @@ whose walk consults no tier once the pinned key is out of sight — is held to
 it too. A run that rides no gateway route leaves the pin idle. A vendor pin
 keeps its warn-only contract (`warnRefusedPins`): a withheld or dropped one
 is said, and the run spends the walk's next key. The rule holds wherever a
-pin reaches the walk — the webhook lane, the trigger spine and a resume; the
-scheduled and board lanes rebuilding the pin from the integration's webhook
-are #2005 PR-R's.
+pin reaches the walk — the webhook lane, the trigger spine, the scheduled
+lane (a schedule's own pin, or its integration's read live at the tick) and
+a resume; the board lane's card carries a frozen copy of its integration's
+pins (#3240).
 
 **A pin bypasses the refusal skip, and says so.** The evidence predicate is
 consulted in Pass 2 only: an operator who names a key gets that key, even
@@ -731,10 +962,12 @@ webhook." No work needed beyond the override field above.
 
 ## Per-webhook secret override (e.g. a distinct forge token)
 
-The same per-webhook idea applies to the bot's **stored secrets** (the
-`secrets:` block), not just LLM keys. A bot like `review-pr` declares
-`forge_token` and the org binds it to one stored secret (bot-secret
+The same per-webhook idea applies to the bot's **stored secrets**, not just
+LLM keys. A repo-targeted run's clone credential is resolved by the server
+under `forge_token` (then `gitlab_token`, `github_token`) — no workflow
+declares it — and the org binds that name to one stored secret (bot-secret
 bindings; `ResolveGenericWithBindings` precedence user → binding → team).
+The server seals the token as the run's clone credential, never mounted.
 A webhook can **override** that binding per workflow-secret name via
 `webhooks.Config.SecretOverrides` (name → `secret_id`), threaded exactly
 like `KeyOverrides` (handler → `LaunchSpec` → `store.Run` →
@@ -743,8 +976,43 @@ it on the webhook create/PATCH API as `secret_overrides`;
 `validateSecretOverrides` rejects a `secret_id` that isn't an org-scoped
 secret of the webhook's tenant. Use it to post under a **different GitLab
 token / bot identity per webhook** (webhook A → bot-1's token, webhook B →
-bot-2's). The override carries no binding-level `allowed_hosts`, so egress
-falls back to the workflow's own `secrets.<name>.hosts` declaration.
+bot-2's).
+
+The override must also cover the webhook's forge, by the rule the server
+applies when it presents the token; a pin that rule would refuse is a `400`
+at write time, naming the remedy, never a silent refusal at delivery:
+
+- A **managed** secret — the token a forge connection or a repository
+  integration holds — is accepted only under a forge-secret name of the
+  webhook's bots (`forge_token`, or a bot manifest's `forge.secret`), only
+  on a webhook of its connection's provider, and, when `forge_base_url` is
+  set, only if that pin is its connection's own origin.
+- A **hand-entered** secret pinned under a forge-secret name on a webhook
+  with `forge_base_url` must reach that pin: the provider's SaaS origin
+  (`github.com`, `gitlab.com`, `codeberg.org`) or a host the operator lists
+  in `ITERION_WEBHOOK_FORGE_HOSTS` for the webhook's provider
+  (`gitlab:<host>`; a host listed for another provider does not qualify).
+  Under any other name it keeps its alias.
+- A `PATCH` is judged on the document it stores: changing only
+  `forge_base_url` re-judges the overrides the webhook keeps.
+- A trigger subscription (`secret_overrides` on `POST /api/v1/triggers`,
+  `PUT /api/v1/triggers/{id}`) has no pin: a managed secret is accepted
+  there under a forge-secret name of its bot, and only when the
+  subscription's `repo` is one its connection integrates.
+- A managed secret is neither renamed nor rewritten through
+  `PATCH /api/teams/{id}/secrets/{secret_id}` (`409`): its token is replaced
+  through its connection (`PATCH /api/teams/{id}/forge/connections/{conn_id}`
+  with `pat`), and a repository's minted bot token is rotated by iterion.
+
+The override carries no binding-level `allowed_hosts`, so a declared
+secret's egress falls back to the workflow's own `secrets.<name>.hosts`
+declaration. The overridden `forge_token` is sealed as the run's clone
+credential, bound to its origin: a
+secret a forge connection manages reaches that connection's forge only, and
+any other secret the provider's SaaS host or a host the operator lists in
+`ITERION_WEBHOOK_FORGE_HOSTS` for that provider (`gitlab:<host[:port]>`) —
+whatever the webhook's `forge_base_url`
+names (see [forge-integrations.md](forge-integrations.md#security-envelopes)).
 
 ## Plugging many repos into auto-review with one token
 

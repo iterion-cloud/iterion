@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing/fstest"
 
-	"github.com/SocialGouv/iterion/pkg/connector/overlay"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/connector/overlay"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
 )
 
 // The team and platform TIERS (#2757): the durable tiers of the connector

@@ -1,0 +1,767 @@
+// Command train lands a lot of ready pull requests on ONE local gate instead
+// of one CI cycle each (#3736), and isolates the culprit when the lot is red.
+//
+//	train plan  N [N…]                 check the lot, print it, change nothing
+//	train run   [flags] N [N…]         compose, gate, bisect; evidence + lot.json
+//	train land  -id ID [-dry-run] [-override-review "REASON"]
+//	                                   land a green, reviewed lot, verify main's tree per merge
+//	train clean -id ID                 remove a train's worktree, keep its evidence
+//
+// run: a fresh worktree on origin/main under <state>/<id>/tree — <state> is
+// $XDG_STATE_HOME/iterion/ci-train (default ~/.local/state/iterion/ci-train),
+// OUTSIDE the checkout so nothing of the operator's tree (node_modules, a
+// .env) resolves from the lot's —
+// one `merge --squash` per pull request in the order given. A conflict on a
+// derived file (the repository maps; never the content-pinned reading golden) is
+// resolved by its generator; any other conflict ejects the pull request.
+// Then scripts/ci/gate.sh on the lot's head. Exit 1 → the red members rerun
+// once (green again = a flake, recorded), are probed on the base (red there =
+// main's, not the lot's), and the lot's prefixes are bisected on the rest:
+// the first pull request that turns them red is ejected and the remaining lot
+// is gated in full again. Exit 2 (a refusal) and 3 (incomplete) are not
+// verdicts and stop the train.
+//
+// run ejects, before composing, a pull request whose derived files are stale
+// on its own head: the train re-pins what a combination leaves stale, never
+// what a pull request forgot.
+//
+// land: refuses unless the lot is green, main is still its base, main's merge
+// queue, if one exists, holds no entry, every pull request is still the gated one (head, base,
+// draft, the lot rule) and each carries review evidence on the head the
+// train gated: revi/review's newest status there is success, or the pull
+// request's description records a local loop at the parity bar
+// (Adversarial-Rounds: N ≥ 2 and Adversarial-Model: — a single round is below
+// it) — a record in a commit message does not count. -override-review
+// "REASON" (one quoted argument, given once) lands the others anyway and
+// writes "review: OVERRIDE (REASON)" into their Landing-Train line.
+// Auto-merge armed on one is disarmed next. Then one
+// `gh pr merge --squash --admin --match-head-commit` per pull request. Before
+// each, main must still be the previous landing and the pull request's
+// review evidence must still hold, or the landing stops before merging;
+// after each, the pull request must read merged and its merge
+// commit must be a child of the previous landing carrying the gated tree. A
+// pull request whose squash would not reproduce the gated step (a derived
+// file the train regenerated) first gets a merge commit carrying the train's
+// resolution on its branch. Runs to cancel and comments wait for the end.
+//
+// Run it from the repository, through devbox (task, go, yq and pnpm come
+// from there), outside any sandbox that keeps .git/worktrees read-only, and
+// in a unit that outlives the shell: a full gate takes tens of minutes.
+//
+// Exit codes: 0 green (run) or landed (land); 1 red, empty, or a landing
+// refused before touching main; 2 a precondition refused (the gate's, the
+// lot's, the tool's) — no verdict; 3 a landing that stopped after main
+// changed — lot.json's "landed" and "unlanded" say exactly what reached main.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e exitError) Error() string { return e.err.Error() }
+func (e exitError) Unwrap() error { return e.err }
+
+func main() {
+	err := dispatch(context.Background(), os.Args[1:], os.Stdout, os.Stderr)
+	if err == nil {
+		return
+	}
+	fmt.Fprintln(os.Stderr, "ci:train:", err)
+	var ee exitError
+	if errors.As(err, &ee) {
+		os.Exit(ee.code)
+	}
+	os.Exit(2)
+}
+
+func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		return exitError{2, errors.New("usage: train plan|run|land|clean … (see the package doc)")}
+	}
+	switch args[0] {
+	case "plan":
+		return cmdPlan(ctx, args[1:], stdout)
+	case "run":
+		return cmdRun(ctx, args[1:], stdout, stderr)
+	case "land":
+		return cmdLand(ctx, args[1:], stderr)
+	case "clean":
+		return cmdClean(ctx, args[1:], stderr)
+	default:
+		return exitError{2, fmt.Errorf("unknown verb %q: plan, run, land or clean", args[0])}
+	}
+}
+
+func parsePRs(args []string) ([]int, error) {
+	var ns []int
+	for _, a := range args {
+		n, err := strconv.Atoi(strings.TrimPrefix(a, "#"))
+		if err != nil || n <= 0 {
+			return nil, fmt.Errorf("%q is not a pull request number", a)
+		}
+		ns = append(ns, n)
+	}
+	if len(ns) == 0 {
+		return nil, errors.New("no pull request given")
+	}
+	return ns, nil
+}
+
+func loadPRs(ctx context.Context, gh GitHub, ns []int) ([]PR, error) {
+	prs := make([]PR, 0, len(ns))
+	for _, n := range ns {
+		pr, err := gh.PullRequest(ctx, n)
+		if err != nil {
+			return nil, err
+		}
+		prs = append(prs, pr)
+	}
+	return prs, nil
+}
+
+// stateBase is where trains live: outside every checkout, because a
+// worktree nested in the operator's checkout resolves Node packages (and any
+// other upward lookup) from the operator's tree, not the lot's — a
+// dependency the lot dropped would still resolve and the gate read green.
+func stateBase() (string, error) {
+	if x := os.Getenv("XDG_STATE_HOME"); x != "" && filepath.IsAbs(x) {
+		return filepath.Join(x, "iterion", "ci-train"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("no XDG_STATE_HOME and no home directory to put trains under: %w", err)
+	}
+	return filepath.Join(home, ".local", "state", "iterion", "ci-train"), nil
+}
+
+// trainRoot is <state>/<id>: the train's worktree, evidence and lot.json.
+func trainRoot(id string) (string, error) {
+	base, err := stateBase()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, id), nil
+}
+
+// mainCheckout is the repository's main working tree: the place a command
+// about a train is run from, never the train's own tree (whose Taskfile is
+// the lot's).
+func mainCheckout(ctx context.Context, g *gitRunner) (string, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	common, err := g.run(ctx, wd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	return filepath.Dir(strings.TrimSpace(common)), nil
+}
+
+// touchedPaths lists the files a fetched pull request head changes against
+// its merge base with base — from git, not from GitHub's file list, which
+// stops at 3000 files without saying so.
+func touchedPaths(ctx context.Context, g *gitRunner, dir, base, head string) ([]string, error) {
+	mb, err := g.run(ctx, dir, "merge-base", base, head)
+	if err != nil {
+		return nil, err
+	}
+	return g.lines(ctx, dir, "diff", "--name-only", "--no-renames", strings.TrimSpace(mb), head)
+}
+
+func validID(id string) error {
+	if id == "" || strings.ContainsAny(id, "/\\ ") || strings.HasPrefix(id, ".") {
+		return fmt.Errorf("train id %q: one path segment, no leading dot", id)
+	}
+	return nil
+}
+
+func cmdPlan(ctx context.Context, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
+	repo := fs.String("repo", "iterion-cloud/iterion", "owner/name")
+	allowFork := fs.Bool("allow-fork", false, "let a pull request from a fork ride the lot (its code runs as you)")
+	if err := fs.Parse(args); err != nil {
+		return exitError{2, err}
+	}
+	ns, err := parsePRs(fs.Args())
+	if err != nil {
+		return exitError{2, err}
+	}
+	prs, err := loadPRs(ctx, ghCLI{Repo: *repo}, ns)
+	if err != nil {
+		return exitError{2, err}
+	}
+	for _, pr := range prs {
+		if pr.Truncated {
+			return exitError{2, fmt.Errorf("#%d: GitHub listed only part of its files (the list stops at 3000): plan cannot tell what it touches — `run` reads them from git", pr.Number)}
+		}
+	}
+	for _, pr := range prs {
+		var derived []string
+		for _, f := range pr.Files {
+			if isDerived(f) {
+				derived = append(derived, f)
+			}
+		}
+		origin := "branch " + pr.HeadRef
+		if pr.CrossRepo {
+			origin = "FORK"
+		}
+		fmt.Fprintf(stdout, "#%d %s — %s, by %s, %s, head %s, %d file(s)", pr.Number, pr.Title, pr.State, pr.Author, origin, short(pr.HeadSHA), len(pr.Files))
+		if len(derived) > 0 {
+			fmt.Fprintf(stdout, ", derived: %s", strings.Join(derived, ", "))
+		}
+		if s := judgePaths(pr); len(s) > 0 {
+			fmt.Fprintf(stdout, ", judge: %s", strings.Join(s, ", "))
+		}
+		fmt.Fprintln(stdout)
+	}
+	if err := checkLot(prs, *allowFork); err != nil {
+		return exitError{1, err}
+	}
+	fmt.Fprintf(stdout, "lot of %d: ready to run\n", len(prs))
+	return nil
+}
+
+func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	repo := fs.String("repo", "iterion-cloud/iterion", "owner/name")
+	remote := fs.String("remote", "origin", "the git remote of -repo")
+	id := fs.String("id", "t"+time.Now().UTC().Format("20060102T150405Z"), "the train's id: its directory under $XDG_STATE_HOME/iterion/ci-train/")
+	allowFork := fs.Bool("allow-fork", false, "let a pull request from a fork ride the lot (its code runs as you)")
+	maxEject := fs.Int("max-eject", 3, "stop after this many pull requests ejected by bisection (0 = no bound)")
+	accept := fs.String("accept-base-red", "", "comma-separated gate members red on main itself that may stay red on the lot")
+	setup := fs.String("setup", "pnpm install --frozen-lockfile", "shell command run once in the fresh worktree before the first gate (empty = none)")
+	if err := fs.Parse(args); err != nil {
+		return exitError{2, err}
+	}
+	if err := validID(*id); err != nil {
+		return exitError{2, err}
+	}
+	ns, err := parsePRs(fs.Args())
+	if err != nil {
+		return exitError{2, err}
+	}
+	gh := ghCLI{Repo: *repo}
+	prs, err := loadPRs(ctx, gh, ns)
+	if err != nil {
+		return exitError{2, err}
+	}
+	if err := checkLot(prs, *allowFork); err != nil {
+		return exitError{2, err}
+	}
+	g := &gitRunner{}
+	root, err := trainRoot(*id)
+	if err != nil {
+		return exitError{2, err}
+	}
+	checkout, err := mainCheckout(ctx, g)
+	if err != nil {
+		return exitError{2, err}
+	}
+	if _, err := os.Stat(root); err == nil {
+		return exitError{2, fmt.Errorf("%s exists: a train id is used once", root)}
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return exitError{2, err}
+	}
+	wd, _ := os.Getwd()
+	if _, err := g.run(ctx, wd, "fetch", "--quiet", *remote, "main"); err != nil {
+		return exitError{2, err}
+	}
+	base, err := g.revParse(ctx, wd, "FETCH_HEAD")
+	if err != nil {
+		return exitError{2, err}
+	}
+	dir := filepath.Join(root, "tree")
+	if _, err := g.run(ctx, wd, "worktree", "add", "--quiet", "--detach", dir, base); err != nil {
+		return exitError{2, err}
+	}
+	// From here on the train owns a registered worktree: every failure says
+	// how to drop it, since each registered worktree costs a sandboxed
+	// session a deny path.
+	withClean := func(err error) error {
+		return fmt.Errorf("%w — its worktree stays for inspection; drop it from the main checkout: (cd %s && task ci:train -- clean -id %s)", err, shellQuote(checkout), shellQuote(*id))
+	}
+	for _, pr := range prs {
+		if _, err := g.run(ctx, dir, "fetch", "--quiet", *remote, fmt.Sprintf("pull/%d/head", pr.Number)); err != nil {
+			return exitError{2, withClean(err)}
+		}
+		got, err := g.revParse(ctx, dir, "FETCH_HEAD")
+		if err != nil {
+			return exitError{2, withClean(err)}
+		}
+		if got != pr.HeadSHA {
+			return exitError{2, withClean(fmt.Errorf("#%d: fetched head %s, GitHub said %s — it moved; run again", pr.Number, short(got), short(pr.HeadSHA)))}
+		}
+	}
+	// What each pull request touches, from the commits themselves: GitHub's
+	// file list stops at 3000 files without an error.
+	for i := range prs {
+		files, err := touchedPaths(ctx, g, dir, base, prs[i].HeadSHA)
+		if err != nil {
+			return exitError{2, withClean(err)}
+		}
+		prs[i].Files, prs[i].Truncated = files, false
+	}
+	if err := checkLot(prs, *allowFork); err != nil {
+		return exitError{2, withClean(err)}
+	}
+	empty := filepath.Join(root, "empty")
+	if err := os.MkdirAll(empty, 0o700); err != nil {
+		return exitError{2, withClean(err)}
+	}
+	t := &Train{
+		ID: *id, Dir: dir, Root: root, Git: g, Log: stderr, MaxEject: *maxEject, AllowFork: *allowFork,
+		Gate:  scriptGate{Log: stderr, EmptyDir: empty},
+		Regen: commandRegen{Commands: defaultGenerators, Log: stderr, EmptyDir: empty},
+	}
+	if *accept != "" {
+		t.AcceptBaseRed = strings.Split(*accept, ",")
+	}
+	if *setup != "" {
+		t.Setup = func(ctx context.Context, dir string) error {
+			cmd := exec.CommandContext(ctx, "bash", "-c", *setup)
+			cmd.Dir = dir
+			cmd.Env = prCodeEnv(empty, "COREPACK_HOME="+filepath.Join(root, "corepack"))
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				return fmt.Errorf("%s: %w: %s", *setup, err, tail(string(out), 20))
+			}
+			return nil
+		}
+	}
+	rep, runErr := t.Run(ctx, base, prs)
+	if rep != nil {
+		if err := writeReport(filepath.Join(root, "lot.json"), rep); err != nil {
+			return exitError{2, withClean(errors.Join(runErr, err))}
+		}
+		printSummary(stdout, rep, checkout)
+	}
+	if runErr != nil {
+		code := 1
+		if rep == nil || rep.Verdict == verdictRefused || rep.Verdict == verdictIncomplete || rep.Verdict == "" {
+			code = 2
+		}
+		return exitError{code, withClean(runErr)}
+	}
+	if rep.Verdict != verdictGreen {
+		return exitError{1, withClean(fmt.Errorf("verdict %s: nothing to land", rep.Verdict))}
+	}
+	return nil
+}
+
+// printSummary writes a run's report. A green run's last line is the command
+// that lands the lot, run from the main checkout as the clean advice is: the
+// summary is often read from a journal, in no particular directory.
+func printSummary(w io.Writer, rep *Report, checkout string) {
+	fmt.Fprintf(w, "train %s on %s: %s\n", rep.ID, short(rep.Base), rep.Verdict)
+	for _, s := range rep.Steps {
+		fmt.Fprintf(w, "  land  #%d %s%s\n", s.PR.Number, s.PR.Title, regenNote(s.Regenerated))
+	}
+	for _, e := range rep.Ejected {
+		fmt.Fprintf(w, "  eject #%d: %s\n", e.PR, e.Reason)
+	}
+	if len(rep.Flakes) > 0 {
+		fmt.Fprintf(w, "  flakes: %s\n", strings.Join(rep.Flakes, ", "))
+	}
+	if len(rep.BaseRed) > 0 {
+		fmt.Fprintf(w, "  red on main too, accepted: %s\n", strings.Join(rep.BaseRed, ", "))
+	}
+	fmt.Fprintf(w, "  evidence: %s\n", rep.Evidence)
+	if rep.Verdict == verdictGreen {
+		fmt.Fprintf(w, "  next: (cd %s && task ci:train -- land -id %s) (while main is still the train's base)\n", shellQuote(checkout), shellQuote(rep.ID))
+	}
+}
+
+func cmdLand(ctx context.Context, args []string, stderr io.Writer) error {
+	fs := flag.NewFlagSet("land", flag.ContinueOnError)
+	repo := fs.String("repo", "iterion-cloud/iterion", "owner/name")
+	remote := fs.String("remote", "origin", "the git remote of -repo")
+	id := fs.String("id", "", "the train to land")
+	dry := fs.Bool("dry-run", false, "check everything and simulate the landing locally; push nothing, merge nothing")
+	keep := fs.Bool("keep-worktree", false, "keep the train's worktree after a landing")
+	override := &overrideReason{fs: fs}
+	fs.Var(override, "override-review", "the reason to land pull requests with no review evidence (no green revi/review on the gated head, no recorded local loop); each such landing records it — one quoted argument, given once")
+	fs.SetOutput(stderr)
+	if err := fs.Parse(args); err != nil {
+		return exitError{2, err}
+	}
+	// Parsing stops at the first argument that is not a flag: in
+	// `-override-review revi down -dry-run` the reason is "revi" and
+	// "down -dry-run" is left over, -dry-run unread. land takes no
+	// positional argument, so anything left is a mistake.
+	if fs.NArg() > 0 {
+		return exitError{2, fmt.Errorf("land takes no positional argument, got %q: quote a reason of several words, -override-review \"<reason>\"; every flag after the first unquoted word was not read", fs.Args())}
+	}
+	if err := validID(*id); err != nil {
+		return exitError{2, err}
+	}
+	g := &gitRunner{}
+	root, err := trainRoot(*id)
+	if err != nil {
+		return exitError{2, err}
+	}
+	lotPath := filepath.Join(root, "lot.json")
+	rep, err := readReport(lotPath)
+	if err != nil {
+		return exitError{2, err}
+	}
+	lock, err := lockLanding(filepath.Join(root, "land.lock"))
+	if err != nil {
+		return exitError{1, err}
+	}
+	defer lock.Close()
+	l := &Lander{
+		Dir: filepath.Join(root, "tree"), Remote: *remote, Git: g, GH: ghCLI{Repo: *repo}, Log: stderr, DryRun: *dry, ReviewOverride: override.reason,
+		Save: func(r *Report) error { return writeReport(lotPath, r) },
+	}
+	if err := l.Land(ctx, rep); err != nil {
+		if errors.Is(err, errPartial) {
+			return exitError{3, err}
+		}
+		return exitError{1, err}
+	}
+	if *dry || *keep {
+		return nil
+	}
+	return cleanupAfterLanding(ctx, g, root, *id, stderr)
+}
+
+// overrideReason is -override-review's value. The flag package takes the
+// next argument as a flag's value whatever it is, and keeps the last value of
+// a repeated flag: `-override-review -dry-run` would read "-dry-run" as the
+// reason, and `-override-review -dry-run -override-review "revi down"` would
+// keep only "revi down" — both turn a dry run into a real landing. Set
+// refuses a value that reads as a flag, a reason carrying one of land's own
+// flags as a word, and a second occurrence.
+type overrideReason struct {
+	fs     *flag.FlagSet
+	reason string
+	set    bool
+}
+
+func (o *overrideReason) String() string {
+	if o == nil {
+		return ""
+	}
+	return o.reason
+}
+
+func (o *overrideReason) Set(v string) error {
+	if o.set {
+		return fmt.Errorf("given twice (%q, then %q): give one reason, once", o.reason, v)
+	}
+	o.set = true
+	if looksLikeFlag(v) {
+		return fmt.Errorf("%q looks like a flag, not a reason: give the reason right after -override-review", v)
+	}
+	for _, w := range strings.Fields(v) {
+		if name := flagName(w); name != "" && o.fs.Lookup(name) != nil {
+			return fmt.Errorf("the reason %q carries %s, a flag of land that is not read there: quote the reason alone", v, w)
+		}
+	}
+	o.reason = v
+	return nil
+}
+
+// looksLikeFlag reports whether v, trimmed, opens with a dash that a
+// non-space follows: "-dry-run", "--id", "-". A dash and a space ("- revi
+// down") is text — no flag has a space after its dash.
+func looksLikeFlag(v string) bool {
+	v = strings.TrimSpace(v)
+	rest, ok := strings.CutPrefix(v, "-")
+	if !ok {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(rest)
+	return rest == "" || !unicode.IsSpace(r)
+}
+
+// flagName returns the name w would set as a flag ("-dry-run", "--id=x"),
+// or "" for a word that is not flag-shaped.
+func flagName(w string) string {
+	if !strings.HasPrefix(w, "-") {
+		return ""
+	}
+	name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(w, "-"), "-"), "=")
+	return name
+}
+
+// cleanupAfterLanding removes a landed train's worktree. Its failure is a
+// warning, never the exit code: main already carries the whole lot, and an
+// exit 2 ("no verdict") would tell a script nothing landed.
+func cleanupAfterLanding(ctx context.Context, g *gitRunner, root, id string, stderr io.Writer) error {
+	if _, err := removeWorktree(ctx, g, root); err != nil {
+		fmt.Fprintf(stderr, "ci:train: landed, but its worktree stays: %v — drop it with `task ci:train -- clean -id %s`\n", err, shellQuote(id))
+	}
+	return nil
+}
+
+func cmdClean(ctx context.Context, args []string, stderr io.Writer) error {
+	fs := flag.NewFlagSet("clean", flag.ContinueOnError)
+	id := fs.String("id", "", "the train whose worktree to remove")
+	if err := fs.Parse(args); err != nil {
+		return exitError{2, err}
+	}
+	if err := validID(*id); err != nil {
+		return exitError{2, err}
+	}
+	g := &gitRunner{}
+	root, err := trainRoot(*id)
+	if err != nil {
+		return exitError{2, err}
+	}
+	removed, err := removeWorktree(ctx, g, root)
+	if err != nil {
+		return exitError{2, err}
+	}
+	if _, err := os.Stat(root); os.IsNotExist(err) {
+		// A base moved away keeps the train's evidence at a place clean
+		// does not know: it says what it saw, nothing more.
+		fmt.Fprintf(stderr, "ci:train: worktree of %s removed (%s); %s does not exist: no evidence there\n", *id, removed, root)
+	} else {
+		fmt.Fprintf(stderr, "ci:train: worktree of %s removed (%s); evidence kept in %s\n", *id, removed, root)
+	}
+	return nil
+}
+
+// removeWorktree deregisters and removes the train's tree, and nothing else:
+// a registered worktree costs every sandboxed session a deny path, so a
+// finished train does not leave one. The tree is the registration git holds
+// at <root>/tree, every symlink above it resolved — or, when that path no
+// longer leads to it, the one registration the train can tell is its own. It
+// returns the path git held the tree under.
+func removeWorktree(ctx context.Context, g *gitRunner, root string) (string, error) {
+	// root is a directory the train made, never a symlink: one that points
+	// to another train's directory would hand over that train's tree. Any
+	// other error refuses too: past the kernel's 40 links, lstat says ELOOP
+	// while EvalSymlinks, below, would still follow up to 255.
+	if fi, err := os.Lstat(root); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+		return "", fmt.Errorf("%s is a symlink: a train's directory is one the train made — refusing to remove what it points to", root)
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	// git lists a worktree under the physical path it was added at. The
+	// directories above the tree may be reached through a symlink
+	// ($XDG_STATE_HOME, $HOME, a component pointed at another disk), or be
+	// gone with the tree while the registration stays: the path is matched
+	// with every symlink above the tree resolved out of it, one that dangles
+	// through its link text. The tree itself is never followed: a symlink
+	// there names a worktree that is not the train's, and git does not list
+	// it under the train's path.
+	parent, err := physicalParent(filepath.Join(root, "tree"))
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(parent, "tree")
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	trees, err := registeredWorktrees(ctx, g, wd)
+	if err != nil {
+		return "", err
+	}
+	if slices.ContainsFunc(trees, func(w worktreeEntry) bool { return w.path == dir }) {
+		_, err = g.run(ctx, wd, "worktree", "remove", "--force", dir)
+		return dir, err
+	}
+	// A symlink that led there and now points elsewhere, or is gone, leaves
+	// nothing to follow. A registration that ends with the train's own path
+	// is the train's when it is the only one, nothing is at its path any more
+	// (git also calls prunable a directory left without its .git) and it is
+	// not locked: it is removed, and only git's record of it goes. Any other
+	// is named with what stands in the way, never guessed at — and so is a
+	// gone registration ending with <id>/tree alone, the path of a train
+	// whose ci-train or iterion component was a symlink.
+	id := filepath.Base(root)
+	own := string(filepath.Separator) + filepath.Join("iterion", "ci-train", id, "tree")
+	var same []worktreeEntry
+	for _, w := range trees {
+		if strings.HasSuffix(w.path, own) {
+			same = append(same, w)
+		}
+	}
+	if len(same) == 1 && same[0].prunable && !same[0].locked && nothingAt(same[0].path) {
+		_, err = g.run(ctx, wd, "worktree", "remove", "--force", same[0].path)
+		return same[0].path, err
+	}
+	if len(same) == 0 {
+		idTree := string(filepath.Separator) + filepath.Join(id, "tree")
+		for _, w := range trees {
+			if strings.HasSuffix(w.path, idTree) && w.prunable && nothingAt(w.path) {
+				same = append(same, w)
+			}
+		}
+	}
+	if len(same) > 0 {
+		var named []string
+		for _, w := range same {
+			named = append(named, w.path+" ("+standingInTheWay(w)+")")
+		}
+		return "", fmt.Errorf("%s is not a registered worktree; git holds %s — not removed: clean cannot tell which, if any, is this train's tree. If one is, `git worktree remove --force <path>` removes it once nothing stands in the way", dir, strings.Join(named, ", "))
+	}
+	return "", fmt.Errorf("%s is not a registered worktree", dir)
+}
+
+// nothingAt reports whether nothing is at path: no file, directory or link.
+// An error other than its absence keeps whatever is there.
+func nothingAt(path string) bool {
+	_, err := os.Lstat(path)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// standingInTheWay says, for a registration clean names, what keeps it from
+// being removed, and what unblocks it. The advice is a command line: the
+// path in it is quoted for a shell.
+func standingInTheWay(w worktreeEntry) string {
+	if w.locked {
+		return "locked: `git worktree unlock " + shellQuote(w.path) + "` first"
+	}
+	switch _, err := os.Lstat(w.path); {
+	case errors.Is(err, fs.ErrNotExist):
+		return "gone"
+	case err != nil:
+		return "cannot be read: " + err.Error()
+	default:
+		return "something is at its path"
+	}
+}
+
+// shellQuote quotes s as one word for a POSIX shell, and leaves a plain word
+// — letters, digits and /._-:@+, only — as it is.
+func shellQuote(s string) string {
+	plain := s != ""
+	for _, r := range s {
+		letter := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z'
+		digit := r >= '0' && r <= '9'
+		if !letter && !digit && !strings.ContainsRune("/._-:@+,", r) {
+			plain = false
+			break
+		}
+	}
+	if plain {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// worktreeEntry is one worktree of `git worktree list --porcelain -z`: its
+// path as git holds it, and whether git calls it prunable (its directory is
+// gone) or locked.
+type worktreeEntry struct {
+	path     string
+	prunable bool
+	locked   bool
+}
+
+// registeredWorktrees lists the repository's worktrees. -z keeps a path
+// whole whatever it holds, a newline included.
+func registeredWorktrees(ctx context.Context, g *gitRunner, wd string) ([]worktreeEntry, error) {
+	out, err := g.run(ctx, wd, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return nil, err
+	}
+	var trees []worktreeEntry
+	for _, line := range strings.Split(out, "\x00") {
+		switch {
+		case strings.HasPrefix(line, "worktree "):
+			trees = append(trees, worktreeEntry{path: strings.TrimPrefix(line, "worktree ")})
+		case len(trees) == 0:
+		case line == "prunable" || strings.HasPrefix(line, "prunable "):
+			trees[len(trees)-1].prunable = true
+		case line == "locked" || strings.HasPrefix(line, "locked "):
+			trees[len(trees)-1].locked = true
+		}
+	}
+	return trees, nil
+}
+
+// physicalParent is Dir(p) under the name git registered it: every symlink
+// resolved — one that dangles through its link text, which names where it led
+// when it resolved — and the components past the first missing one kept as
+// written. A `..` in a link text is resolved through what precedes it, which
+// may be a symlink, as the kernel does — never lexically, which names another
+// place. A text whose climb cannot be resolved any more is not followed: the
+// link then reads as a name, which git does not list, and removeWorktree
+// names what it finds instead of removing it.
+func physicalParent(p string) (string, error) {
+	dir := filepath.Dir(p)
+	var missing []string
+	for hops := 0; ; {
+		real, err := filepath.EvalSymlinks(dir)
+		if err == nil {
+			return filepath.Join(append([]string{real}, missing...)...), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		// Readlink answers only when every directory above dir resolves:
+		// dir is then a link to nothing, and its text names where it led.
+		if target, lerr := os.Readlink(dir); lerr == nil {
+			if !filepath.IsAbs(target) {
+				// A relative link is read from the directory that holds it.
+				// The text is kept as written, its `..` included: the
+				// directory is resolved with it, below.
+				target = filepath.Dir(dir) + string(filepath.Separator) + target
+			}
+			followed := true
+			if head, tail, ok := cutAfterLastDotDot(target); ok {
+				// EvalSymlinks resolves each `..` through what precedes it;
+				// what follows the last one is names.
+				if r, err := filepath.EvalSymlinks(head); err == nil {
+					target = filepath.Join(r, tail)
+				} else {
+					followed = false
+				}
+			}
+			if followed {
+				if hops++; hops > 40 {
+					return "", fmt.Errorf("%s: too many levels of symbolic links", dir)
+				}
+				// Cleaned: a trailing slash, as ln -s keeps from a completed
+				// target, does not repeat the last name.
+				dir = filepath.Clean(target)
+				continue
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", err
+		}
+		missing = append([]string{filepath.Base(dir)}, missing...)
+		dir = parent
+	}
+}
+
+// cutAfterLastDotDot splits a path after its last `..` element: head ends
+// with it, tail holds only names. It reports whether there is one.
+func cutAfterLastDotDot(path string) (head, tail string, ok bool) {
+	elems := strings.Split(path, string(filepath.Separator))
+	for i := len(elems) - 1; i >= 0; i-- {
+		if elems[i] == ".." {
+			return strings.Join(elems[:i+1], string(filepath.Separator)), strings.Join(elems[i+1:], string(filepath.Separator)), true
+		}
+	}
+	return "", "", false
+}

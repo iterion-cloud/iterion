@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // patchSecurityRead drives the real handler for one connection.
@@ -21,7 +21,7 @@ func patchSecurityRead(t *testing.T, s *Server, connID string, enable bool) *htt
 	if enable {
 		body = `{"security_read_enabled":true}`
 	}
-	req := forgeReq(superAdminCtx(), "PATCH", "/api/teams/t1/forge/connections/"+connID, body, "t1")
+	req := forgeReq(liveSuperAdminCtx(t, s), "PATCH", "/api/teams/t1/forge/connections/"+connID, body, "t1")
 	req.SetPathValue("conn_id", connID)
 	w := httptest.NewRecorder()
 	s.handlePatchForgeConnection(w, req)
@@ -164,8 +164,19 @@ func TestSecurityReadPatch_RollsBackWhenThePersistFails(t *testing.T) {
 		return "ghs_minted", time.Time{}, nil
 	}
 	s.forgeConnections = failingUpdateConnStore{s.forgeConnections}
+	revocations := 0
+	s.forgeHTTPClient().Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodDelete || r.URL.Host != "api.github.com" || r.URL.Path != "/installation/token" {
+			t.Fatal("unexpected cleanup request")
+		}
+		revocations++
+		return &http.Response{Request: r, StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+	})
 
 	w := patchSecurityRead(t, s, "c1", true)
+	if revocations != 1 {
+		t.Fatal("failed persistence did not revoke the unused grant exactly once")
+	}
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("code=%d, want 500", w.Code)
 	}

@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 )
 
 // Capabilities expose les caractéristiques optionnelles d'un backend
@@ -47,13 +50,23 @@ type RunStore interface {
 	// SaveRun creates a version-zero document or replaces the loaded version.
 	// A successful save advances r.CASVersion. ErrRunConflict means another
 	// writer won; reload and reapply the edit rather than retrying the copy.
+	// Of the store-owned identity it hands back r.CASVersion and r.BirthID,
+	// never the execution epoch: the store mints one at a birth and renews
+	// it on a status change or on a queued run's new queued_at without
+	// reflecting it on r, so reload the run before building a
+	// RunExecutionExpectation or RunOutcomeExpectation from it. Other fields
+	// of r change in place: both twins clear what r's status does not carry
+	// (failure code, end reason, pause pointer, await-answer waits), and
+	// Mongo also restamps updated_at, the tenant and the format stamps and
+	// adopts a live merge claim. Reload for the stored document.
 	SaveRun(ctx context.Context, r *Run) error
 	// ListRuns returns every run id in the store, oldest first. It is a
 	// FULL SCAN on every backend — its cost follows the size of the store,
-	// not the size of the answer (on Mongo: a collection scan and an
-	// in-memory sort, seconds of mongod CPU at ten thousand runs) — so it
-	// serves operator-driven one-offs (inspect, migrate, bench), boot-time
-	// rebuilds, and the rare request path that has no indexed question yet.
+	// not the size of the answer (on Mongo: every run document read, seconds
+	// of mongod CPU at ten thousand runs) — so it serves operator-driven
+	// one-offs (inspect, migrate, bench), boot-time rebuilds, and the rare
+	// request path that has no indexed question yet. The run listings have
+	// one: they ask RunWindowObservingStore where the store implements it.
 	// A periodic worker does not run it on its tick: it asks the store the
 	// question it has (ListRunsBySourceIssue, ListDeliverableWatchers, …),
 	// which an index answers; the two workers that still reach it do so on
@@ -292,14 +305,18 @@ type RunStore interface {
 	// MergeClaimedAt stamp written — pass it as ExpectClaimedAt on
 	// every exit so a stolen claim cannot consume its successor's), and
 	// claimed=false (with the current status) when someone else holds a
-	// fresh claim or the run is already merged.
-	ClaimMerge(ctx context.Context, id string, staleBefore time.Time) (claimed bool, prior MergeStatus, claimToken time.Time, err error)
+	// fresh claim or the run is already merged. expect anchors the claim
+	// to the run its caller loaded: a successor recreated under the same
+	// ID is never claimed — (false, "", zero, ErrRunDataIdentityChanged).
+	// A zero expect skips the check.
+	ClaimMerge(ctx context.Context, id string, staleBefore time.Time, expect ExpectedBirth) (claimed bool, prior MergeStatus, claimToken time.Time, err error)
 	// UpdateRunMergeIf is the compare-and-set exit from the merge state
 	// machine: it persists upd's merge fields iff the current
 	// MergeStatus is in expectedFrom (empty string matches an unset
 	// field). Returns changed=false when the state drifted — the caller
 	// lost its claim or raced another writer — in which case nothing
-	// was written.
+	// was written. A checked upd.ExpectBirth that differs from the stored
+	// birth answers ErrRunDataIdentityChanged and writes nothing.
 	UpdateRunMergeIf(ctx context.Context, id string, upd RunMergeUpdate, expectedFrom []MergeStatus) (changed bool, err error)
 	SaveCheckpoint(ctx context.Context, id string, cp *Checkpoint) error
 	PauseRun(ctx context.Context, id string, cp *Checkpoint) error
@@ -366,7 +383,9 @@ type RunStore interface {
 	// document, events, seq counter, interactions, queued user-messages,
 	// artifacts and attachments). Backs the DELETE /api/runs/{id} admin
 	// action. Idempotent: deleting an already-gone run is a no-op, not an
-	// error. Tenant-scoped when the ctx carries a tenant.
+	// error. A deletion whose cleanup another call still holds is not gone
+	// yet: a store that claims its cleanups answers ErrRunDeletionHeld and
+	// sweeps nothing. Tenant-scoped when the ctx carries a tenant.
 	DeleteRun(ctx context.Context, id string) error
 
 	// Capabilities — déclarées par chaque impl pour que les
@@ -444,8 +463,9 @@ type QueuedFlip struct {
 // QueuedFlipPrior is what a flip to queued, and the resume behind it,
 // replace on a run: its status, the previous attempt's marker, the outcome
 // bookkeeping of the state it leaves — the failure, its code and end reason,
-// the episode, the continuation, the end time — and the recorded source the
-// resume stamps before its publication (the rewind baseline).
+// the episode, the continuation and its transit instant, the end time — and
+// the recorded source the resume stamps before its publication (the rewind
+// baseline).
 type QueuedFlipPrior struct {
 	Status            RunStatus
 	QueuedAt          *time.Time
@@ -454,6 +474,7 @@ type QueuedFlipPrior struct {
 	EndReason         RunEndReason
 	OutcomeSeq        int64
 	ContinuationState ContinuationState
+	ContinuationUntil *time.Time
 	FinishedAt        *time.Time
 	WorkflowSource    string
 	WorkflowSources   []WorkflowSourceFile
@@ -479,6 +500,35 @@ func NextQueuedAt(at time.Time, prior *time.Time) time.Time {
 		}
 	}
 	return m
+}
+
+// RetiringQueuedAt is the marker a completion of an earlier attempt's run
+// takes: two milliseconds past the later of now's millisecond and prior's.
+// An earlier delivery is stamped at most one millisecond past either:
+// PublishAt floors a publication to the millisecond after its marker or
+// after the lease its grant opened, and a lease, a publication and a prior
+// marker minted here all precede now or sit within prior's floor. Every
+// delivery published up to now — a chained completion's included, whose
+// marker is itself ahead of the clock — is then strictly older than the
+// marker at the precision every store keeps, so it is retired
+// (queue.Superseded, ClaimQueuedRunIfAttempt); and the marker stays after
+// prior's millisecond (NextQueuedAt). The completion's own delivery is
+// published after it: PublishAt never stamps a publication inside its
+// marker's millisecond.
+func RetiringQueuedAt(now time.Time, prior *time.Time) time.Time {
+	m := QueuedFlipAt(now)
+	if prior != nil {
+		if p := prior.Truncate(time.Millisecond); p.After(m) {
+			m = p
+		}
+	}
+	return m.Add(2 * time.Millisecond)
+}
+
+// MatchesExactQueuedAt tests an optional exact attempt fence. The precision
+// check keeps sub-millisecond inputs from matching only on Mongo.
+func MatchesExactQueuedAt(stored *time.Time, exact time.Time) bool {
+	return exact.IsZero() || (exact.Equal(QueuedFlipAt(exact)) && stored != nil && stored.Equal(exact))
 }
 
 // PublishAt is a message's published_at for an attempt whose identity
@@ -516,6 +566,72 @@ type QueuedFlipper interface {
 	RevertQueuedFlip(ctx context.Context, id string, flip QueuedFlip, runErr string) (changed bool, err error)
 }
 
+// LaunchAttemptFailer ends a launch's attempt — that one only — when the
+// launch fails after it persisted the run.
+type LaunchAttemptFailer interface {
+	// FailLaunchAttempt moves the run to failed under FailureLaunchFailed with
+	// runErr, the transition UpdateRunStatusIfCoded writes, only while its
+	// status is one of from and its queued_at is queuedAt, the marker the
+	// launch persisted, matched as RevertQueuedFlip matches its flip's: a run
+	// claimed, parked or cancelled since, or queued again by a later attempt
+	// (a keyed submission's completion, a resume's flip), is left alone. The
+	// match and the write are one atomic operation. changed reports whether
+	// the run was ended. A zero queuedAt or an empty from is a caller error.
+	//
+	// queuedAt is the marker as the launch holds it, compared at the
+	// precision the store keeps: a store's own mint may carry its clock
+	// below the millisecond, and the launch that persisted it still ends its
+	// run. A store that keeps the millisecond (Mongo) tells apart only
+	// attempts minted in different milliseconds, which NextQueuedAt
+	// guarantees an attempt minted after another: a completion, legacy or
+	// Exact (LaunchCompletionOf), and a resume's flip.
+	FailLaunchAttempt(ctx context.Context, id string, queuedAt time.Time, runErr string, from []RunStatus) (changed bool, err error)
+}
+
+// AsLaunchAttemptFailer returns the attempt-conditioned launch failure, or
+// nil for a store that has none.
+func AsLaunchAttemptFailer(s RunStore) LaunchAttemptFailer {
+	return capability[LaunchAttemptFailer](s)
+}
+
+// LaunchAttemptParker parks a launch's attempt — that one only — on a store
+// that hosts no capacity park (CapacityParker): the status half of the park
+// of a launch persisted queued whose credential slot is gone and none free,
+// its retry armed after it.
+type LaunchAttemptParker interface {
+	// ParkLaunchAttempt moves the run from queued to failed_resumable under
+	// code with runErr, the transition UpdateRunOutcome writes, only while
+	// its queued_at is queuedAt, the marker the launch persisted, matched as
+	// FailLaunchAttempt matches it: a run claimed since, or queued again by
+	// a later attempt (a keyed submission's completion), is left alone. The
+	// match and the write are one atomic operation. changed reports whether
+	// the run was parked. A zero queuedAt or an empty code is a caller
+	// error.
+	ParkLaunchAttempt(ctx context.Context, id string, queuedAt time.Time, runErr string, code FailureCode) (changed bool, err error)
+}
+
+// AsLaunchAttemptParker returns the attempt-conditioned launch park, or nil
+// for a store that has none.
+func AsLaunchAttemptParker(s RunStore) LaunchAttemptParker {
+	return capability[LaunchAttemptParker](s)
+}
+
+// RevisionQueuedFlipper binds a queue transition to the exact run revision
+// whose pending interaction the publisher validated.
+type RevisionQueuedFlipper interface {
+	QueuedFlipper
+	FlipRevisionToQueued(ctx context.Context, id string, from RunStatus, at time.Time, version int64) (QueuedFlip, bool, error)
+	// FlipAcknowledgedRevisionToQueued is the forced-resume variant: the
+	// operator has acknowledged possible replay after cancellation or an
+	// unresolved approved dispatch, so the
+	// stale marker does not hold the flip. The revision CAS still does.
+	FlipAcknowledgedRevisionToQueued(ctx context.Context, id string, from RunStatus, at time.Time, version int64) (QueuedFlip, bool, error)
+}
+
+func AsRevisionQueuedFlipper(s RunStore) RevisionQueuedFlipper {
+	return capability[RevisionQueuedFlipper](s)
+}
+
 // AsQueuedFlipper returns the flip capability, or nil for a store that has
 // none.
 func AsQueuedFlipper(s RunStore) QueuedFlipper {
@@ -539,6 +655,50 @@ func AsQueuedAttemptClaimer(s RunStore) QueuedAttemptClaimer {
 	return capability[QueuedAttemptClaimer](s)
 }
 
+// CodemodeQuotaResumeClaim pins a direct resume to its observed row or a
+// queued resume to the publication's exact attempt marker.
+type CodemodeQuotaResumeClaim struct {
+	ExpectedStatus  RunStatus
+	ExpectedVersion int64
+	QueuedAt        time.Time
+	PauseHandoff    *ResumePauseHandoff
+}
+
+func (c CodemodeQuotaResumeClaim) Validate(quota CodemodeScratchLimits) error {
+	replay := quota == (CodemodeScratchLimits{})
+	if quota.Entries < 0 || quota.Bytes < 0 {
+		return fmt.Errorf("invalid codemode resume quota (entries=%d, bytes=%d)", quota.Entries, quota.Bytes)
+	}
+	if c.ExpectedStatus == RunStatusQueued || replay {
+		if c.QueuedAt.IsZero() || !c.QueuedAt.Equal(QueuedFlipAt(c.QueuedAt)) {
+			return fmt.Errorf("queued codemode resume requires an exact queue marker at millisecond precision")
+		}
+	} else if !c.QueuedAt.IsZero() {
+		return fmt.Errorf("direct codemode resume claim must not carry a queue marker")
+	}
+	if c.ExpectedStatus == RunStatusQueued {
+		if replay {
+			return fmt.Errorf("queued codemode resume requires at least one positive quota dimension")
+		}
+	} else if !c.ExpectedStatus.CanOperatorResume() || c.ExpectedVersion < 0 {
+		return fmt.Errorf("invalid codemode resume claim (status=%q, version=%d)", c.ExpectedStatus, c.ExpectedVersion)
+	}
+	return nil
+}
+
+// CodemodeQuotaResumeClaimer restates the nonzero quota dimensions in the
+// same CAS that claims the run and consumes any persisted pause pointer.
+// A nil result and nil error means the claim lost without changing the row.
+// A winning claim returns the merged durable bounds.
+type CodemodeQuotaResumeClaimer interface {
+	ClaimResumeWithCodemodeQuota(ctx context.Context, id string, claim CodemodeQuotaResumeClaim, quota CodemodeScratchLimits) (*scripthost.Limits, error)
+}
+
+// AsCodemodeQuotaResumeClaimer finds the atomic quota claim through decorators.
+func AsCodemodeQuotaResumeClaimer(s RunStore) CodemodeQuotaResumeClaimer {
+	return capability[CodemodeQuotaResumeClaimer](s)
+}
+
 // PIDStore is an optional interface implemented only by
 // FilesystemRunStore (Capabilities.PIDFile == true). Cloud (Mongo)
 // stores deliberately do not implement it: detached/reattach is a
@@ -558,26 +718,21 @@ func AsPIDStore(s RunStore) PIDStore {
 	return capability[PIDStore](s)
 }
 
-// QueuedRunCreator is the optional interface for stores that can persist
-// a run document directly in the `queued` state (so it surfaces on the
-// pipeline board's TODO lane while it waits for a local concurrency
-// slot). Cloud stores already create runs queued via CreateRun; only the
-// filesystem store — which creates runs `running` — needs this extra
-// entry point. The local pipeline-concurrency queue reaches it through
-// AsQueuedRunCreator, so a store that does not implement it cleanly
-// disables the persisted-queue behaviour (the run then starts eagerly).
-type QueuedRunCreator interface {
-	// CreateQueuedRun persists a new run with status "queued", stamping
-	// the file path + bot id so the board can render it and the local
-	// scheduler can start it later via the engine's queued→running
-	// pickup. No-clobber, like CreateRun.
-	CreateQueuedRun(ctx context.Context, id, workflowName, filePath, botID string, inputs map[string]any) (*Run, error)
+// ContextPIDStore supplies PID operations for an existing bound invocation.
+// Every method requires its original format in ctx and compares it under the
+// metadata lock. It does not grant execution authority. Legacy PIDStore remains
+// available for historical orphan-sidecar callers. Cloud stores have neither.
+type ContextPIDStore interface {
+	WritePIDFileContext(context.Context, string, int) error
+	ReadPIDFileContext(context.Context, string) (int, error)
+	RemovePIDFileContext(context.Context, string) error
+	RemovePIDFileIfContext(context.Context, string, int) (bool, error)
 }
 
-// AsQueuedRunCreator returns s as QueuedRunCreator when the backend can
-// persist queued run docs, or nil otherwise. Check for nil before use.
-func AsQueuedRunCreator(s RunStore) QueuedRunCreator {
-	return capability[QueuedRunCreator](s)
+// AsContextPIDStore discovers the contextual capability through decorators.
+// A bound invocation must not fall back to PIDStore when it is absent.
+func AsContextPIDStore(s RunStore) ContextPIDStore {
+	return capability[ContextPIDStore](s)
 }
 
 // ParentedRunCreator is the optional interface for stores that can persist

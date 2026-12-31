@@ -4,9 +4,9 @@ import (
 	"context"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/botregistry"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 // openLocalTriggerStore opens the local subscription journal under storeDir

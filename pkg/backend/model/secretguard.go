@@ -7,11 +7,24 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
+
+// CloneCredentialGuardName is the name the run's clone credential (and each
+// of its mid-run rotations) is registered under on the run's secret guard.
+const CloneCredentialGuardName = "clone_git_credential"
+
+// cloneCredentialHosts is the clone credential's egress scope on the guard:
+// one pattern no destination matches (an empty pattern matches no host), so
+// the egress gate (Guard.ExfiltratesTo) refuses the token toward every host —
+// its bound origins included. Host-side git presents it; nothing the run
+// sends through the egress proxy legitimately carries it. A rotation
+// registered under the same name keeps the scope (the guard carries a name's
+// attributes onto its new value).
+var cloneCredentialHosts = []string{""}
 
 // BuildSecretGuard assembles the per-run secret guard (Layer 0/1/2)
 // from every value iterion can already see as sensitive:
@@ -59,6 +72,20 @@ func BuildSecretGuard(ctx context.Context, wf *ir.Workflow, vars map[string]stri
 		}
 		genericSecrets = creds.Generic
 		genericHosts = creds.GenericHosts
+		// The clone credential: the forge token host-side git presents,
+		// never mounted, never materialised — scrubbed from every sink so
+		// a token git echoes into an error cannot leave verbatim, and
+		// refused by the egress gate toward every host
+		// (cloneCredentialHosts). Its mid-run rotations register under the
+		// same name (runner.refreshGitCredentialsOnce).
+		if c := creds.Clone; c != nil && strings.TrimSpace(c.Token) != "" {
+			known = append(known, secretguard.Secret{
+				Name:       CloneCredentialGuardName,
+				Value:      c.Token,
+				RedactOnly: true,
+				Hosts:      cloneCredentialHosts,
+			})
+		}
 	}
 
 	// 2. Sensitive host env vars (local runs, where keys come from the
@@ -241,7 +268,7 @@ func declaredWorkflowSecrets(wf *ir.Workflow, vars map[string]string, generic ma
 		s := wf.Secrets[name]
 		val := ""
 		if s.HasInlineValue() {
-			val = resolveSecretValue(s.Value, vars)
+			val = ResolveInlineSecretValue(s.Value, vars)
 		} else if generic != nil {
 			val = generic[name]
 		}
@@ -258,10 +285,9 @@ func declaredWorkflowSecrets(wf *ir.Workflow, vars map[string]string, generic ma
 			Placeholder: secretguard.PlaceholderForName(name),
 			FilePath:    filePath,
 			Env:         s.Env,
-			// A bot-secret binding may NARROW egress for this secret.
-			// effectiveSecretHosts intersects the workflow's declared hosts
-			// with the binding's allowed hosts; a binding can only restrict,
-			// never broaden.
+			// The credential's hosts (the secret's lock, narrowed by any
+			// binding) may only NARROW the workflow's declared hosts:
+			// effectiveSecretHosts keeps the hosts both name.
 			Hosts: effectiveSecretHosts(s.Hosts, genericHosts[name]),
 			// The declaration's sink grants, carried as declared: the guard
 			// honours the two the compiler cannot see (ADR-146).
@@ -272,43 +298,42 @@ func declaredWorkflowSecrets(wf *ir.Workflow, vars map[string]string, generic ma
 }
 
 // effectiveSecretHosts computes the egress host allowlist for a secret
-// from the workflow's declared hosts and a bot-secret binding's allowed
-// hosts. Empty on either side means "that side imposes no restriction".
-// A binding can only NARROW, never broaden:
-//   - binding empty            -> the workflow's hosts (unchanged)
-//   - workflow empty, binding set -> the binding's hosts (narrows from any)
-//   - both set, overlapping     -> their intersection (narrowest)
-//   - both set, disjoint        -> deny-all ([""], an unmatchable host —
-//     secretguard.hostMatch returns false for the empty pattern, so the
-//     secret is never materialised toward any host; this is distinct from
-//     a nil list, which means allow-any).
+// from the workflow's declared hosts and the hosts the run's credential
+// carries (the stored secret's own lock narrowed by a bot-secret binding's
+// allowed hosts, secrets.IntersectHosts). Empty on either side means "that
+// side imposes no restriction"; a host is admitted only when BOTH sides
+// name it (secrethost.Intersect), and sides that share no host answer
+// secrethost.DenyAll ([""], which matches no host) — never the empty list,
+// which the guard reads as allow-any.
 func effectiveSecretHosts(workflow, binding []string) []string {
-	if len(binding) == 0 {
-		return workflow
-	}
-	if len(workflow) == 0 {
-		return binding
-	}
-	isect := secrets.IntersectHosts(workflow, binding)
-	if len(isect) == 0 {
-		return []string{""}
-	}
-	return isect
+	return secrets.IntersectHosts(workflow, binding)
 }
 
-// resolveSecretValue resolves a declared secret's value expression:
-// ${ENV} / ${ENV:-default} via the shared IR expander, or a single
-// {{vars.NAME}} reference against the run's vars. A plain literal is
-// returned unchanged.
-func resolveSecretValue(expr string, vars map[string]string) string {
-	expr = strings.TrimSpace(expr)
-	if strings.HasPrefix(expr, "{{") && strings.HasSuffix(expr, "}}") {
-		inner := strings.TrimSpace(expr[2 : len(expr)-2])
-		if rest, ok := strings.CutPrefix(inner, "vars."); ok {
-			return vars[strings.TrimSpace(rest)]
-		}
+// ResolveInlineSecretValue resolves a declared secret's inline value
+// expression the way the guard materialises it: a single {{vars.NAME}}
+// reference against the run's launch vars, as given, or ${ENV} /
+// ${ENV:-default} via the shared IR expander. A plain literal is returned
+// unchanged.
+func ResolveInlineSecretValue(expr string, vars map[string]string) string {
+	if key, ok := InlineSecretVarRef(expr); ok {
+		return vars[key]
 	}
-	return ir.ExpandEnvWithDefault(expr)
+	return ir.ExpandEnvWithDefault(strings.TrimSpace(expr))
+}
+
+// InlineSecretVarRef reports the var an inline secret value expression of the
+// form {{vars.NAME}} names. Both readers of an inline value — the guard's
+// (ResolveInlineSecretValue) and the sandbox file mount's — parse it here.
+func InlineSecretVarRef(expr string) (string, bool) {
+	expr = strings.TrimSpace(expr)
+	if !strings.HasPrefix(expr, "{{") || !strings.HasSuffix(expr, "}}") {
+		return "", false
+	}
+	rest, ok := strings.CutPrefix(strings.TrimSpace(expr[2:len(expr)-2]), "vars.")
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSpace(rest), true
 }
 
 // secretGuardConfigFromEnv resolves the guard's tunables from the

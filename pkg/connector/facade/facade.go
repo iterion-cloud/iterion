@@ -19,13 +19,15 @@
 package facade
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
 )
 
 // ConnArg is the reserved argument every tool carries: the alias of the
@@ -429,8 +431,15 @@ func paramsFrom(raw json.RawMessage) (map[string]any, error) {
 		return map[string]any{}, nil
 	}
 	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
+	// Keep integer IDs and decimal spellings intact until the server can
+	// narrow each argument against the operation it actually resolved.
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&m); err != nil {
 		return nil, fmt.Errorf("arguments must be an object: %w", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("arguments must be a single JSON object")
 	}
 	if m == nil {
 		m = map[string]any{}

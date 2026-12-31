@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // skillsOnlyBundle writes a bundle marked by skills/ ALONE — no manifest,

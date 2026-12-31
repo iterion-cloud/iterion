@@ -11,13 +11,13 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/mcp"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	"github.com/SocialGouv/iterion/pkg/dsl/unit"
-	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/mcp"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit"
+	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ErrInlineImport is the refusal of an inline source that imports: text
@@ -176,21 +176,51 @@ func CompileBundleWorkflow(path string, b *bundle.Bundle, workspace string, trus
 // they live anywhere inside a directory bundle, including workflows/ exports.
 // workspace is the directory the CHILD's engine roots at — the parent's
 // effective workdir, never assumed from the child .bot's directory (#1800).
+//
+// Its refusals keep the absolute names: the CLI's and the dispatcher's
+// runners compile children here, and the bot setup route, which redacts
+// the absolute paths of what it answers (setupUnknown). The studio's
+// in-process runner shows its refusal on the run console and compiles
+// through compileSubbotChild.
 func CompileSubbotWorkflow(path string, resolvedBundle *bundle.Bundle, workspace string, trust store.RunTrust) (*ir.Workflow, string, *bundle.Bundle, error) {
+	wf, hash, b, _, err := compileSubbotUncut(path, resolvedBundle, workspace, trust)
+	return wf, hash, b, err
+}
+
+// compileSubbotChild is CompileSubbotWorkflow with its refusal cut the way
+// a launch's is (relLaunchError): the child's own directory, the directory
+// the bundle walk met its error at, and the bundle the child compiled in
+// read relative to the child's file, the OS error kept in the text and in
+// the chain — so runtime.SubbotChildRefusal still reads a transient errno
+// as one.
+func compileSubbotChild(path string, resolvedBundle *bundle.Bundle, workspace string, trust store.RunTrust) (*ir.Workflow, string, *bundle.Bundle, error) {
+	wf, hash, b, u, err := compileSubbotUncut(path, resolvedBundle, workspace, trust)
+	if err != nil {
+		openedDir := ""
+		if b != nil {
+			openedDir = b.Dir
+		}
+		err = relLaunchError(path, "", openedDir, u, err)
+	}
+	return wf, hash, b, err
+}
+
+// compileSubbotUncut is CompileSubbotWorkflow with the loaded unit (nil when
+// the refusal predates the load), for compileSubbotChild's cut.
+func compileSubbotUncut(path string, resolvedBundle *bundle.Bundle, workspace string, trust store.RunTrust) (*ir.Workflow, string, *bundle.Bundle, *unit.Unit, error) {
 	b := resolvedBundle
 	if b == nil {
 		var err error
 		b, err = bundle.OpenForWorkflow(path)
 		if err != nil {
-			return nil, "", nil, err
+			return nil, "", nil, nil, err
 		}
 	}
-	if b != nil {
-		wf, hash, err := CompileBundleWorkflow(path, b, workspace, trust)
-		return wf, hash, b, err
+	wf, cs, u, err := compileUnit(path, "", true, b, workspace, trust)
+	if err != nil {
+		return nil, "", b, u, err
 	}
-	wf, hash, err := CompileWorkflowWithHash(path, workspace, trust)
-	return wf, hash, nil, err
+	return wf, cs.Hash, b, u, nil
 }
 
 // CompileWorkflowFromSource is the cloud-mode entry point: the workflow
@@ -236,7 +266,11 @@ func CompileWorkflowFromSource(path, source, workspace string, trust store.RunTr
 // nothing passes "" (#1800).
 func compileForLaunch(path, source, bundleDir, bundleEntry, workspace string, trust store.RunTrust) (*ir.Workflow, *CompiledSource, *bundle.Bundle, error) {
 	wf, cs, b, u, err := compileForLaunchUncut(path, source, bundleDir, bundleEntry, workspace, trust)
-	return wf, cs, b, relLaunchError(path, bundleDir, u, err)
+	openedDir := ""
+	if bundleDir == "" && b != nil {
+		openedDir = b.Dir
+	}
+	return wf, cs, b, relLaunchError(path, bundleDir, openedDir, u, err)
 }
 
 func compileForLaunchUncut(path, source, bundleDir, bundleEntry, workspace string, trust store.RunTrust) (*ir.Workflow, *CompiledSource, *bundle.Bundle, *unit.Unit, error) {
@@ -264,6 +298,50 @@ func compileForLaunchUncut(path, source, bundleDir, bundleEntry, workspace strin
 	return wf, cs, b, u, err
 }
 
+// ErrProgramChanged reports a pinned launch (LaunchSpec.ExpectProgramHash)
+// whose compile read another program than the one the pin names: a file of
+// the bot — its main, a prompt, a preset, a fragment, an included file —
+// changed since the caller read it. Nothing was persisted or published.
+var ErrProgramChanged = errors.New("runview: the program is not the one the launch was pinned to")
+
+// ErrLaunchPinUnsupported reports a pinned launch (LaunchSpec.ExpectProgramHash)
+// on a lane that cannot hold a pin. A pin is held where the launch is
+// published with the program its compile read — the publisher lane, whose
+// runner executes the frozen collection the message carries. Every other
+// lane reads the bot again after the launch is accepted: the in-process
+// engine merges the bundle's presets from disk, a detached runner compiles
+// its own copy, and a launch parked behind the pipeline cap compiles when
+// its slot frees, or from a rebuilt spec after a restart. A pin compared
+// there would be outrun by the next read, so it is refused instead.
+var ErrLaunchPinUnsupported = errors.New("runview: a pinned launch is the cloud lane's guarantee — only a launch published with its frozen program runs the bytes its pin was compared with, and this lane reads the bot's files again after the launch is accepted")
+
+// checkPinnedProgram holds a pinned launch to its pin, at the compile whose
+// result is published: cs is what that compile consumed, and the runner
+// executes the frozen collection it was read from. A compile that answered
+// no identity cannot honour a pin, and refuses it.
+func checkPinnedProgram(spec LaunchSpec, cs *CompiledSource) error {
+	if spec.ExpectProgramHash == "" {
+		return nil
+	}
+	if cs == nil || cs.Hash != spec.ExpectProgramHash {
+		return ErrProgramChanged
+	}
+	return nil
+}
+
+// LaunchProgramHash is the workflow identity a launch of these four
+// LaunchSpec fields compiles (CompiledSource.Hash): what a caller reads to pin
+// a later launch of the same program (LaunchSpec.ExpectProgramHash). It goes
+// through the launch's own compile, so a program a launch would refuse is
+// refused here by the same sentence, and it executes nothing.
+func LaunchProgramHash(path, source, bundleDir, bundleEntry string) (string, error) {
+	_, cs, _, err := compileForLaunch(path, source, bundleDir, bundleEntry, "", AnalysisTrust)
+	if err != nil {
+		return "", err
+	}
+	return cs.Hash, nil
+}
+
 // relLaunchError is the #1934 root cut for the launch path's refusals
 // (#1970): the run console answers them verbatim — 400 "launch: %v" — and
 // a refusal of a disk read names the server's paths. The cut is the launch
@@ -271,43 +349,145 @@ func compileForLaunchUncut(path, source, bundleDir, bundleEntry, workspace strin
 // keep their absolute names: the operator typed them). The loaded unit's
 // root goes first — the cut the diagnostics get, for the errors that ride
 // no diagnostic — then the roots an error can name BEFORE the unit exists
-// or beside it: the stamped bundle dir, and the directory of the file the
+// or beside it: the stamped bundle dir, the directory of the file the
 // launch named (a `cannot read file`, an entrypoint's manifest, the
-// materialised copy an inline-import refusal names). Only a text the cut
-// rewrites is re-wrapped; anything else — an inline source's map has no
-// root — comes back chain-intact.
-func relLaunchError(path, bundleDir string, u *unit.Unit, err error) error {
+// materialised copy an inline-import refusal names), the directory the
+// bundle walk met its error at (*bundle.WalkError), and openedDir, the
+// directory of the bundle the walk opened for path (its prompts, its
+// includes) — each the file's own directory or an ancestor of it, whose
+// names read relative to the file (walkTextRoot). A text the
+// cut rewrites keeps its chain (launchCutError), so an OS error under it
+// stays readable by errors.Is; anything else — an inline source's map has
+// no root — comes back as it was.
+func relLaunchError(path, bundleDir, openedDir string, u *unit.Unit, err error) error {
 	if err == nil {
 		return nil
 	}
-	text := err.Error()
+	var roots []unit.TextRoot
 	if u != nil {
-		text = u.RelText(text)
+		roots = append(roots, unit.TextRoot{Dir: u.Root})
 	}
 	var short *unit.ShortError
 	if errors.As(err, &short) {
 		// A load cut short hands no unit over: its root rides the refusal.
-		text = unit.RelTextRoot(short.Root(), text)
+		roots = append(roots, unit.TextRoot{Dir: short.Root()})
 	}
 	if bundleDir != "" {
-		text = unit.RelTextRoot(bundleDir, text)
+		roots = append(roots, unit.TextRoot{Dir: bundleDir})
 	}
 	if path != "" {
 		if abs, aerr := filepath.Abs(path); aerr == nil {
-			text = unit.RelTextRoot(filepath.Dir(abs), text)
+			own := filepath.Dir(abs)
+			roots = append(roots, unit.TextRoot{Dir: own})
+			var walk *bundle.WalkError
+			if errors.As(err, &walk) {
+				roots = append(roots, walkTextRoot(own, walk.Dir))
+			}
+			roots = append(roots, walkTextRoot(own, openedDir))
 		}
 	}
+	text := unit.RelTextRoots(err.Error(), roots...)
 	if text != err.Error() {
-		err = errors.New(text)
+		err = &launchCutError{text: text, err: err}
 	}
 	if u != nil && u.RootCutRefused() {
 		// The unit's own root cut was refused (#2047): this body keeps
 		// absolute names, so it also says why — the boundary serves an error
-		// TEXT, never the diagnostics list the E048 warning rides. The %w
-		// keeps the refusal's chain.
-		return fmt.Errorf("%w (file names not cut: the unit's root is the filesystem root)", err)
+		// TEXT, never the diagnostics list the E048 warning rides. The note
+		// goes BEFORE the refusal: an errno a read error prints at the end
+		// of the text stays its last words, where runtime.SubbotChildRefusal
+		// reads a transient one. The %w keeps the refusal's chain.
+		return fmt.Errorf("file names not cut, the unit's root is the filesystem root: %w", err)
 	}
 	return err
+}
+
+// CutLaunchRefusal is the launch path's cut (relLaunchError) for a refusal
+// about the workflow at path that a surface outside compileForLaunch shows
+// to a client: a delegated launch's guard compile, the bundle walk a run's
+// bot origin is inferred from. bundleDir is the stored bot bundle the
+// compile opened ("" when none); the directory a bundle walk met its error
+// at rides err (*bundle.WalkError). The text keeps the OS error, the chain
+// keeps err. The CLI never calls it: its names are the ones the operator
+// typed.
+func CutLaunchRefusal(path, bundleDir string, err error) error {
+	return relLaunchError(path, bundleDir, "", nil, err)
+}
+
+// cutBotSourceRefusal is the cut for the in-process resolve of a subbot's
+// `bot://` source, whose refusal names files under two roots: the parent
+// workflow's directory (the consumer bundle, and the directory its walk
+// met an error at) and the work dir the source resolves out of (its
+// bots.lock, its .botz/ tree). Files under both read relative to the
+// parent. A sibling that extends the parent's spelling is a separate
+// root even when the next character looks like the end of a name.
+// The text keeps the OS error, the chain keeps err.
+func cutBotSourceRefusal(parentPath, workDir string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var roots []unit.TextRoot
+	if abs, aerr := filepath.Abs(parentPath); parentPath != "" && aerr == nil {
+		own := filepath.Dir(abs)
+		roots = append(roots, walkTextRoot(own, own))
+		var walk *bundle.WalkError
+		if errors.As(err, &walk) {
+			roots = append(roots, walkTextRoot(own, walk.Dir))
+		}
+	}
+	if wd := absDir(workDir); wd != "" {
+		roots = append(roots, walkTextRoot(wd, wd))
+	}
+	text := unit.RelTextRoots(err.Error(), roots...)
+	if text == err.Error() {
+		return err
+	}
+	return &launchCutError{text: text, err: err}
+}
+
+// absDir is a work dir made absolute, the spelling a `bot://` resolve
+// names its files by (subbotsource makes it absolute the same way); ""
+// when dir is "" or its Abs fails — the resolver's own Abs of it failed
+// then too, so no name under it reached the refusal to cut.
+func absDir(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	return abs
+}
+
+// launchCutError is a launch refusal whose text relLaunchError cut: the
+// cut text, and the refusal it was cut from as its chain.
+type launchCutError struct {
+	text string
+	err  error
+}
+
+func (e *launchCutError) Error() string { return e.text }
+
+func (e *launchCutError) Unwrap() error { return e.err }
+
+// walkTextRoot makes the walk's directory relative to the launched
+// file. Only own and its ancestors can belong to that walk. The
+// filesystem root is never a directory we cut (#2047).
+func walkTextRoot(own, dir string) unit.TextRoot {
+	if dir == "" || filepath.Dir(dir) == dir {
+		return unit.TextRoot{}
+	}
+	up, err := filepath.Rel(own, dir)
+	if err != nil {
+		return unit.TextRoot{}
+	}
+	for _, part := range strings.Split(up, string(filepath.Separator)) {
+		if part != ".." && part != "." {
+			return unit.TextRoot{}
+		}
+	}
+	return unit.TextRoot{Dir: dir, Rel: up}
 }
 
 // insideDir reports whether path lies under dir (both absolute), symlinks
@@ -384,7 +564,11 @@ func bundleForPath(path string) (*bundle.Bundle, error) {
 // fall-through to the bare file: the same state `iterion validate <dir>`
 // refuses, so the file and directory forms give one verdict, and a run
 // never quietly starts without its prompts and skills. What counts as a
-// bundle is pkg/bundle's to decide (DirForMainBot, DirForEntry).
+// bundle is pkg/bundle's to decide (ProbeDirForMainBot, ProbeDirForEntry),
+// and a probe that cannot decide — a manifest that cannot be read, a marker
+// whose stat fails for another reason than absence — is an error too,
+// wrapped, so a transient errno (EMFILE, EIO) stays in the chain the retry
+// layers read instead of compiling the bundle's entry alone.
 //
 // Mirrors the auto-promotion the CLI does in pkg/cli/run.go (F-NEW-4).
 // Without this, studio launches of `iterion run bots/whats-next/main.bot`
@@ -394,14 +578,22 @@ func ResolveBundleFromFilePath(filePath string) (*bundle.Bundle, error) {
 	if filePath == "" {
 		return nil, nil
 	}
-	if dir := bundle.DirForMainBot(filePath); dir != "" {
+	dir, err := bundle.ProbeDirForMainBot(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("find the bundle of %s: %w", filePath, err)
+	}
+	if dir != "" {
 		b, err := bundle.OpenDir(dir)
 		if err != nil {
 			return nil, EntrypointBundleError(filePath+" is", dir, err)
 		}
 		return b, nil
 	}
-	if dir := bundle.DirForEntry(filePath); dir != "" {
+	dir, err = bundle.ProbeDirForEntry(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("find the bundle of %s: %w", filePath, err)
+	}
+	if dir != "" {
 		b, err := bundle.OpenDirWithMain(dir, filePath)
 		if err != nil {
 			return nil, EntryBundleError(filePath+" is", dir, err)
@@ -695,14 +887,31 @@ func BundleNameForPath(filePath string) string {
 // placeholders expand against; the launching surface passes the workdir its
 // engine roots at, an analysis passes "" (#1800).
 func CompileWorkflowPath(path, workspace string, trust store.RunTrust) (*ir.Workflow, string, *bundle.Bundle, error) {
-	b, err := bundleForPath(path)
+	b, err := OpenWorkflowPathBundle(path)
 	if err != nil {
 		return nil, "", nil, err
 	}
+	wf, hash, err := CompileOpenedWorkflowPath(path, b, workspace, trust)
+	return wf, hash, b, err
+}
+
+// OpenWorkflowPathBundle is CompileWorkflowPath's first step: the bundle the
+// workflow at path compiles against (a root-level entry's own bundle, or the
+// nearest enclosing one), nil for a loose file, opened without compiling
+// anything. A caller that judges the bundle's manifest before the compile —
+// its engine floor, which a bot written for a newer engine needs read before
+// syntax this build cannot parse fails the compile — opens it here and
+// compiles with CompileOpenedWorkflowPath.
+func OpenWorkflowPathBundle(path string) (*bundle.Bundle, error) {
+	return bundleForPath(path)
+}
+
+// CompileOpenedWorkflowPath is CompileWorkflowPath's second step: the
+// workflow at path compiled in b, the bundle OpenWorkflowPathBundle opened
+// for the same path (nil for a loose file, which compiles alone).
+func CompileOpenedWorkflowPath(path string, b *bundle.Bundle, workspace string, trust store.RunTrust) (*ir.Workflow, string, error) {
 	if b != nil {
-		wf, hash, err := CompileBundleWorkflow(path, b, workspace, trust)
-		return wf, hash, b, err
+		return CompileBundleWorkflow(path, b, workspace, trust)
 	}
-	wf, hash, err := CompileWorkflowWithHash(path, workspace, trust)
-	return wf, hash, nil, err
+	return CompileWorkflowWithHash(path, workspace, trust)
 }

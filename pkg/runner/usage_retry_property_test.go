@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/retryprobetest"
-	"github.com/SocialGouv/iterion/pkg/cloud/metrics"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/retryprobetest"
+	"github.com/iterion-cloud/iterion/pkg/cloud/metrics"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The runner's half of the probe's guarantee, over random sequences.
@@ -80,7 +80,7 @@ func newProbeWorld() *probeWorld {
 	}
 	st := retryprobetest.New(run)
 	reg := metrics.New()
-	return &probeWorld{st: st, r: &Runner{cfg: Config{Store: st, Metrics: reg}}, reg: reg, runID: run.ID}
+	return &probeWorld{st: st, r: &Runner{cfg: Config{Store: probeDocStore{st}, Metrics: reg}}, reg: reg, runID: run.ID}
 }
 
 func (w *probeWorld) snapshot(t *testing.T) retryprobetest.Snapshot {
@@ -117,9 +117,9 @@ func (w *probeWorld) apply(step retryprobetest.Step, now time.Time) bool {
 	}
 	switch step.Kind {
 	case retryprobetest.StepParkDated, retryprobetest.StepParkAfterWorkDated:
-		w.r.armUsageWindowRetry(ctx, weeklyWindowErr(step.At), w.runID, step.Spend, quiet)
+		w.r.armUsageWindowRetry(ctx, weeklyWindowErr(step.At), usageMsg(w.runID), step.Spend, quiet)
 	case retryprobetest.StepParkBlind, retryprobetest.StepParkAfterWorkBlind:
-		w.r.armUsageWindowRetry(ctx, blindUsageWindowErr(), w.runID, step.Spend, quiet)
+		w.r.armUsageWindowRetry(ctx, blindUsageWindowErr(), usageMsg(w.runID), step.Spend, quiet)
 	case retryprobetest.StepParkRedated:
 		w.redatedParks++
 		w.redatedShape = w.redatedParks % 3
@@ -130,7 +130,7 @@ func (w *probeWorld) apply(step retryprobetest.Step, now time.Time) bool {
 		case 2:
 			refusal = facadeWindowErr(now)
 		}
-		w.r.armUsageWindowRetry(ctx, refusal, w.runID, step.Spend, quiet)
+		w.r.armUsageWindowRetry(ctx, refusal, usageMsg(w.runID), step.Spend, quiet)
 	case retryprobetest.StepSkippedSooner:
 		at := now.Add(45 * time.Minute)
 		w.st.Mutate(func(r *store.Run) { r.SkippedCredReopensAt = &at })

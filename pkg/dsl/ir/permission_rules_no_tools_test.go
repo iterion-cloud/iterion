@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
 )
 
 // C351: a node's own allow/ask/deny lists on a claw route that serves it no

@@ -7,14 +7,14 @@ import (
 	"strings"
 	"testing"
 
-	clawtools "github.com/SocialGouv/iterion/pkg/claw/pkg/api/tools"
+	clawtools "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools"
 
-	"github.com/SocialGouv/iterion/pkg/backend/tool/privacy"
-	"github.com/SocialGouv/iterion/pkg/backend/tool/privacy/detector"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native/boardops"
-	"github.com/SocialGouv/iterion/pkg/runops"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool/privacy"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool/privacy/detector"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native/boardops"
+	"github.com/iterion-cloud/iterion/pkg/runops"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // buildFullClawRegistry builds the registry a host wires for a run, with every
@@ -125,7 +125,10 @@ func TestSandboxPlacementCoversEveryRegisteredClawTool(t *testing.T) {
 
 	// And the other direction: a placement for a name nothing registers is a
 	// rule that will never fire, and an entry someone will trust.
-	registered := map[string]bool{}
+	// The memory tools are the claw backend's own, beside the registry's
+	// (model.memoryTools, which its TestMemoryToolsAreLauncherPlaced holds to
+	// this table).
+	registered := map[string]bool{"memory_read": true, "memory_list": true, "memory_write": true}
 	for _, td := range reg.List() {
 		registered[td.QualifiedName] = true
 	}

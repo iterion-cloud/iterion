@@ -7,11 +7,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/compatgw"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/enginefixture"
+	"github.com/iterion-cloud/iterion/pkg/backend/compatgw"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 func TestClawFailedRetriesBookEveryCall(t *testing.T) {
@@ -21,7 +22,7 @@ func TestClawFailedRetriesBookEveryCall(t *testing.T) {
 	t.Setenv("OPENAI_COMPATIBLE_API_KEY", "sk-test")
 	compatgw.ResetCatalogCaches()
 	t.Cleanup(compatgw.ResetCatalogCaches)
-	wf := compileBotText(t, `schema result:
+	wf := enginefixture.CompileBotText(t, `schema result:
   payload: string
 
 agent gw:
@@ -115,7 +116,7 @@ func TestRecoveryCumulativeCostLeavesBudgetForCorrection(t *testing.T) {
 		t.Fatal(loadErr)
 	}
 	cp := run.Checkpoint
-	if cp == nil || cp.BudgetTokensUsed != 210 || math.Abs(cp.BudgetCostUSD-1.7) > 1e-12 {
+	if cp == nil || cp.BudgetTokensUsed != 210 || cp.BudgetIterationsUsed != 1 || math.Abs(cp.BudgetCostUSD-1.7) > 1e-12 {
 		t.Fatalf("corrected retry must book 210 tokens and 1.7 USD: %+v", cp)
 	}
 }

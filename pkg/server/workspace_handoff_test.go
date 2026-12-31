@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/server/projects"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/server/projects"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func TestWorkspaceHandoffCompletionReturnsDurablyToExactSource(t *testing.T) {
@@ -120,7 +120,7 @@ func TestWorkspaceHandoffCompletionReturnsDurablyToExactSource(t *testing.T) {
 		t.Fatalf("bind = %d: %s", bound.Code, bound.Body.String())
 	}
 
-	receipt := `{"handoff_id":"` + creation.HandoffID + `","destination_run_id":"target-run","status":"completed","summary":"shared bot updated and verified","changed_files":["bots/shared/main.bot"],"commit_sha":"` + strings.Repeat("a", 40) + `","branch":"fix/shared-bot","pr_url":"https://github.com/SocialGouv/iterion/pull/1125"}`
+	receipt := `{"handoff_id":"` + creation.HandoffID + `","destination_run_id":"target-run","status":"completed","summary":"shared bot updated and verified","changed_files":["bots/shared/main.bot"],"commit_sha":"` + strings.Repeat("a", 40) + `","branch":"fix/shared-bot","pr_url":"https://github.com/iterion-cloud/iterion/pull/1125"}`
 	completed := request(http.MethodPost, "/x/target/api/workspace/handoffs/complete", receipt)
 	if completed.Code != http.StatusOK {
 		t.Fatalf("complete = %d: %s", completed.Code, completed.Body.String())

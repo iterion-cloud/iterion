@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
 )
 
 // StaticSource is a source whose answer is its params: nothing to fetch,
@@ -107,6 +107,9 @@ func unpricedFields(spec modelspecs.Spec) []string {
 	}
 	if spec.Temperature != nil {
 		stated = append(stated, "temperature")
+	}
+	if spec.ImageInput != nil {
+		stated = append(stated, "image_input")
 	}
 	return stated
 }

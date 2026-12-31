@@ -12,8 +12,8 @@ import OnePrompt from "./OnePrompt";
 import { LegalLinkItems } from "@/views/Legal/LegalLinks";
 import "./cloud-home.css";
 
-const GITHUB = "https://github.com/SocialGouv/iterion";
-const DOCS = "https://socialgouv.github.io/iterion/";
+const GITHUB = "https://github.com/iterion-cloud/iterion";
+const DOCS = "https://iterion-cloud.github.io/iterion/";
 
 function Brand() {
   return <Link href="/" className="ch-brand" aria-label="Iterion Cloud home"><BrandMark className="ch-brand-mark" /><span>iterion<span className="ch-cloud-label">cloud</span></span></Link>;

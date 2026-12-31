@@ -12,15 +12,17 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func (s *Server) registerAdminTeamRoutes() {
 	s.mux.Handle("PUT /api/admin/teams/{id}/runner-pool", s.requireSuperAdmin(http.HandlerFunc(s.handleAdminSetTeamRunnerPool)))
-	s.mux.Handle("PUT /api/admin/teams/{id}/llm-fallback", s.requireSuperAdmin(http.HandlerFunc(s.handleAdminSetTeamLLMFallback)))
+	s.mux.Handle("PUT /api/admin/teams/{id}/llm-fallback", s.requireSuperAdmin(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleAdminSetTeamLLMFallback))))
+	s.mux.Handle("PUT /api/admin/teams/{id}/caps-override", s.requireSuperAdmin(http.HandlerFunc(s.handleAdminSetTeamCapsOverride)))
 	s.registerRunnerPoolRoutes()
 }
 
@@ -125,7 +127,16 @@ func (s *Server) handleAdminSetTeamRunnerPool(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
-	updated, err := s.authStore().PatchTeam(r.Context(), teamID, identity.TeamPatch{RunnerPool: &pool})
+	var updated identity.Team
+	replayed, err := s.platformMutation(r.Context(), "set_runner_pool", []string{teamID, pool}, func(tx context.Context) error {
+		var err error
+		updated, err = s.authStore().PatchTeam(tx, teamID, identity.TeamPatch{RunnerPool: &pool})
+		return err
+	})
+	if replayed && err == nil {
+		actDone(w, r)
+		return
+	}
 	if err != nil {
 		// The store-level backstop (the partial unique index) spoke: name
 		// the holder the same way the pre-check would.
@@ -138,7 +149,7 @@ func (s *Server) handleAdminSetTeamRunnerPool(w http.ResponseWriter, r *http.Req
 			httpError(w, http.StatusConflict, "%s", err.Error())
 			return
 		}
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+		s.authError(w, r, err)
 		return
 	}
 	// A boundary field's trail must answer what the team WAS, not only what
@@ -153,7 +164,10 @@ func (s *Server) handleAdminSetTeamRunnerPool(w http.ResponseWriter, r *http.Req
 			"runner_pool": pool, "previous": cur.RunnerPool, "forced": forced, "alive_runs": aliveRuns,
 		})
 	}
-	writeJSON(w, toTeamSummaryView(updated))
+	writeJSON(w, struct {
+		teamSummaryView
+		ActID string `json:"act_id,omitempty"`
+	}{toTeamSummaryView(updated), auth.ActID(r.Context())})
 }
 
 // forkLanesNamingPool lists, sorted, the fork-lane webhook configs of every
@@ -223,9 +237,8 @@ func (s *Server) handleAdminSetTeamLLMFallback(w http.ResponseWriter, r *http.Re
 		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
 		return
 	}
-	updated, err := s.authStore().PatchTeam(r.Context(), teamID, identity.TeamPatch{LLMFallback: &policy})
-	if err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	updated, applied := s.patchTeam(w, r, teamID, identity.TeamPatch{LLMFallback: &policy}, true, true)
+	if !applied {
 		return
 	}
 	// Same dual-scope trail as the pool mapping: the tenant row keyed by the
@@ -238,6 +251,65 @@ func (s *Server) handleAdminSetTeamLLMFallback(w http.ResponseWriter, r *http.Re
 		s.auditOrg(r, cur.OrgID, "team.llm_fallback_set", "team", teamID, map[string]any{
 			"llm_fallback": policy, "previous": cur.LLMFallback,
 		})
+	}
+	writeJSON(w, toTeamSummaryView(updated))
+}
+
+// handleAdminSetTeamCapsOverride sets the platform's override of a team's
+// executor caps (#3753): the one writer of Team.MaxConcurrentRunsOverride
+// and Team.LaunchRatePerMinOverride, the one layer the resolver lets past
+// the platform default — the org admin's caps route never lifts a team
+// past it. Body: either field or both; 0 clears an override, -1 is
+// explicitly unbounded, a positive value is the cap. Audited on every
+// write.
+func (s *Server) handleAdminSetTeamCapsOverride(w http.ResponseWriter, r *http.Request) {
+	teamID := r.PathValue("id")
+	var req struct {
+		MaxConcurrentRunsOverride *int `json:"max_concurrent_runs_override"`
+		LaunchRatePerMinOverride  *int `json:"launch_rate_per_min_override"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.MaxConcurrentRunsOverride == nil && req.LaunchRatePerMinOverride == nil {
+		httpError(w, http.StatusBadRequest, "max_concurrent_runs_override or launch_rate_per_min_override is required (0 clears, -1 is unbounded, a positive value is the cap)")
+		return
+	}
+	for _, f := range []struct {
+		name string
+		v    *int
+	}{
+		{"max_concurrent_runs_override", req.MaxConcurrentRunsOverride},
+		{"launch_rate_per_min_override", req.LaunchRatePerMinOverride},
+	} {
+		if f.v != nil && *f.v < -1 {
+			httpError(w, http.StatusUnprocessableEntity, "%s %d invalid (want -1 for unbounded, 0 to clear, or a positive cap)", f.name, *f.v)
+			return
+		}
+	}
+	cur, err := s.authStore().GetTeam(r.Context(), teamID)
+	if err != nil {
+		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+		return
+	}
+	updated, applied := s.patchTeam(w, r, teamID, identity.TeamPatch{
+		MaxConcurrentRunsOverride: req.MaxConcurrentRunsOverride,
+		LaunchRatePerMinOverride:  req.LaunchRatePerMinOverride,
+	}, true, true)
+	if !applied {
+		return
+	}
+	detail := map[string]any{
+		"max_concurrent_runs_override": updated.MaxConcurrentRunsOverride,
+		"launch_rate_per_min_override": updated.LaunchRatePerMinOverride,
+		"previous": map[string]any{
+			"max_concurrent_runs_override": cur.MaxConcurrentRunsOverride,
+			"launch_rate_per_min_override": cur.LaunchRatePerMinOverride,
+		},
+	}
+	s.auditTenant(r, teamID, "team.caps_override_set", "team", teamID, detail)
+	if cur.OrgID != "" {
+		s.auditOrg(r, cur.OrgID, "team.caps_override_set", "team", teamID, detail)
 	}
 	writeJSON(w, toTeamSummaryView(updated))
 }
@@ -259,7 +331,7 @@ func (s *Server) handleAdminGetRunnerPools(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
-	writeJSON(w, runnerPoolRegistryView(rec))
+	writeJSON(w, runnerPoolRegistryView(rec, ""))
 }
 
 // handleAdminPutRunnerPools replaces the registry WHOLESALE — entries are
@@ -280,12 +352,17 @@ func (s *Server) handleAdminPutRunnerPools(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	rec.UpdatedBy = s.requestUserID(r)
-	if err := s.runnerPoolsStore.Put(r.Context(), rec); err != nil {
-		httpError(w, http.StatusInternalServerError, "%v", err)
+	replayed, err := s.platformMutation(r.Context(), "set_runner_pools", []string{rosterInput(req)}, func(tx context.Context) error { return s.runnerPoolsStore.Put(tx, rec) })
+	if replayed && err == nil {
+		actDone(w, r)
+		return
+	}
+	if err != nil {
+		s.authError(w, r, err)
 		return
 	}
 	s.auditPlatform(r, "", "platform.settings.runner_pools.updated", "platform_settings", platformcfg.FamilyRunnerPools, map[string]any{
 		"pools": len(rec.Pools),
 	})
-	writeJSON(w, runnerPoolRegistryView(&rec))
+	writeJSON(w, runnerPoolRegistryView(&rec, auth.ActID(r.Context())))
 }

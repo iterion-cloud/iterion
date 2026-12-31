@@ -18,102 +18,164 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-// Argon2id parameters. Sized so a single hash takes ~50ms on modern
-// server hardware. Tunable later via config without changing the
-// stored hash format (parameters are encoded inline).
+// Shape of the PHC strings this package writes. The cost parameters are
+// the PasswordHasher's (PasswordHashConfig); salt and key lengths are
+// fixed.
 const (
-	argonTimeCost    uint32 = 2
-	argonMemoryCost  uint32 = 64 * 1024 // 64 MiB
-	argonParallelism uint8  = 1
-	argonSaltLen     int    = 16
-	argonKeyLen      uint32 = 32
+	argonSaltLen int    = 16
+	argonKeyLen  uint32 = 32
 )
 
-// ErrInvalidPasswordHash is returned by VerifyPassword when the
-// stored hash is not in the encoded format produced by HashPassword.
+// Bounds a stored PHC string must respect before its parameters are
+// spent: a stored hash never chooses how much the server computes.
+const (
+	// maxStoredArgonTime bounds the passes a stored hash may ask for.
+	maxStoredArgonTime uint32 = 64
+	// minStoredArgonPart/maxStoredArgonPart bound the decoded salt and key
+	// lengths; argon2 allocates the key length it is asked for.
+	minStoredArgonPart = 8
+	maxStoredArgonPart = 64
+)
+
+// unsealedPHCPrefix starts every Argon2id PHC string, the format of an
+// unsealed stored hash.
+const unsealedPHCPrefix = "$argon2id$"
+
+// ErrInvalidPasswordHash is returned when a stored hash is not in a
+// format this package writes, or names parameters outside the bounds a
+// verification may spend.
 var ErrInvalidPasswordHash = errors.New("auth: invalid password hash")
 
-// HashPassword returns an argon2id PHC-style encoded hash of pw. The
-// returned string is safe to store as-is (contains the salt and all
-// parameters needed to verify later).
-//
-// Format: $argon2id$v=19$m=65536,t=2,p=1$<salt-b64>$<key-b64>
-func HashPassword(pw string) (string, error) {
+// argonParams are the cost parameters of one Argon2id computation.
+type argonParams struct {
+	memoryKiB uint32
+	time      uint32
+	threads   uint8
+}
+
+// phc is a parsed Argon2id PHC string.
+type phc struct {
+	params argonParams
+	salt   []byte
+	key    []byte
+}
+
+// argonDerive is one Argon2id computation: the only call into argon2 the
+// package makes, so a hasher can count them (PasswordHasher.derive).
+func argonDerive(pw string, salt []byte, p argonParams, keyLen uint32) []byte {
+	return argon2.IDKey([]byte(pw), salt, p.time, p.memoryKiB, p.threads, keyLen)
+}
+
+// newArgonSalt returns a fresh random salt.
+func newArgonSalt() ([]byte, error) {
 	salt := make([]byte, argonSaltLen)
 	if _, err := rand.Read(salt); err != nil {
-		return "", fmt.Errorf("auth: rand: %w", err)
+		return nil, fmt.Errorf("auth: rand: %w", err)
 	}
-	key := argon2.IDKey([]byte(pw), salt, argonTimeCost, argonMemoryCost, argonParallelism, argonKeyLen)
+	return salt, nil
+}
+
+// encodePHC encodes a derived key as a PHC string:
+// $argon2id$v=19$m=<KiB>,t=<passes>,p=<lanes>$<salt>$<key>.
+func encodePHC(p argonParams, salt, key []byte) string {
 	return fmt.Sprintf(
 		"$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
 		argon2.Version,
-		argonMemoryCost,
-		argonTimeCost,
-		argonParallelism,
+		p.memoryKiB,
+		p.time,
+		p.threads,
 		base64.RawStdEncoding.EncodeToString(salt),
 		base64.RawStdEncoding.EncodeToString(key),
-	), nil
+	)
 }
 
-// VerifyPassword reports whether pw matches the encoded hash. Uses
-// constant-time compare on the derived key to avoid timing leaks.
-func VerifyPassword(pw, encoded string) (bool, error) {
+// hashPHC derives pw under p with a fresh salt and encodes it as a PHC
+// string, outside any hasher's budget: what a test seeds a store with.
+func hashPHC(pw string, p argonParams) (string, error) {
+	salt, err := newArgonSalt()
+	if err != nil {
+		return "", err
+	}
+	return encodePHC(p, salt, argonDerive(pw, salt, p, argonKeyLen)), nil
+}
+
+// parsePHC decodes an Argon2id PHC string. Every malformed input answers
+// ErrInvalidPasswordHash; the parameter bounds are the caller's.
+func parsePHC(encoded string) (phc, error) {
 	parts := strings.Split(encoded, "$")
-	// Expected: ["", "argon2id", "v=19", "m=65536,t=2,p=1", salt, key]
-	if len(parts) != 6 || parts[1] != "argon2id" {
-		return false, ErrInvalidPasswordHash
+	// Expected: ["", "argon2id", "v=19", "m=65536,t=3,p=4", salt, key]
+	if len(parts) != 6 || parts[0] != "" || parts[1] != "argon2id" {
+		return phc{}, fmt.Errorf("%w: not an argon2id PHC string", ErrInvalidPasswordHash)
 	}
 	var version int
 	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil || version != argon2.Version {
-		return false, ErrInvalidPasswordHash
+		return phc{}, fmt.Errorf("%w: unsupported argon2 version %q", ErrInvalidPasswordHash, parts[2])
 	}
-	var memory, time uint32
-	var parallelism uint8
-	if err := parseArgonParams(parts[3], &memory, &time, &parallelism); err != nil {
-		return false, ErrInvalidPasswordHash
+	var out phc
+	if err := parseArgonParams(parts[3], &out.params); err != nil {
+		return phc{}, fmt.Errorf("%w: %v", ErrInvalidPasswordHash, err)
 	}
-	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
-	if err != nil {
-		return false, ErrInvalidPasswordHash
+	var err error
+	if out.salt, err = base64.RawStdEncoding.DecodeString(parts[4]); err != nil {
+		return phc{}, fmt.Errorf("%w: salt: %v", ErrInvalidPasswordHash, err)
 	}
-	want, err := base64.RawStdEncoding.DecodeString(parts[5])
-	if err != nil {
-		return false, ErrInvalidPasswordHash
+	if out.key, err = base64.RawStdEncoding.DecodeString(parts[5]); err != nil {
+		return phc{}, fmt.Errorf("%w: key: %v", ErrInvalidPasswordHash, err)
 	}
-	got := argon2.IDKey([]byte(pw), salt, time, memory, parallelism, uint32(len(want)))
-	if subtle.ConstantTimeCompare(got, want) == 1 {
-		return true, nil
+	for name, b := range map[string][]byte{"salt": out.salt, "key": out.key} {
+		if len(b) < minStoredArgonPart || len(b) > maxStoredArgonPart {
+			return phc{}, fmt.Errorf("%w: %s of %d bytes (want %d..%d)", ErrInvalidPasswordHash, name, len(b), minStoredArgonPart, maxStoredArgonPart)
+		}
 	}
-	return false, nil
+	return out, nil
 }
 
-// parseArgonParams parses the "m=N,t=N,p=N" fragment inline.
-func parseArgonParams(s string, m, t *uint32, p *uint8) error {
+// matches reports whether derived — pw derived under h's salt and
+// parameters — is h's key, in constant time.
+func (h phc) matches(derived []byte) bool {
+	return subtle.ConstantTimeCompare(derived, h.key) == 1
+}
+
+// parseArgonParams parses the "m=N,t=N,p=N" fragment: each key exactly
+// once, each value non-zero.
+func parseArgonParams(s string, out *argonParams) error {
+	seen := map[string]bool{}
 	for _, kv := range strings.Split(s, ",") {
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok {
 			return fmt.Errorf("invalid param %q", kv)
 		}
-		n, err := strconv.ParseUint(v, 10, 32)
+		if seen[k] {
+			return fmt.Errorf("param %q repeated", k)
+		}
+		seen[k] = true
+		bits := 32
+		if k == "p" {
+			bits = 8
+		}
+		n, err := strconv.ParseUint(v, 10, bits)
 		if err != nil {
 			return fmt.Errorf("invalid number for %s: %w", k, err)
 		}
 		switch k {
 		case "m":
-			*m = uint32(n)
+			out.memoryKiB = uint32(n)
 		case "t":
-			*t = uint32(n)
+			out.time = uint32(n)
 		case "p":
-			*p = uint8(n)
+			out.threads = uint8(n)
 		default:
 			return fmt.Errorf("unknown param %q", k)
 		}
 	}
+	if len(seen) != 3 {
+		return fmt.Errorf("want m, t and p, got %q", s)
+	}
 	// argon2.IDKey panics when time or threads is 0 (and memory must be
-	// non-zero too). A crafted encoded hash with t=0 / p=0 / m=0 would
-	// otherwise crash VerifyPassword instead of being rejected as malformed.
-	if *m == 0 || *t == 0 || *p == 0 {
-		return fmt.Errorf("argon2 params must be non-zero (m=%d, t=%d, p=%d)", *m, *t, *p)
+	// non-zero too): a crafted stored hash with t=0 / p=0 / m=0 is refused
+	// as malformed rather than crashing the verification.
+	if out.memoryKiB == 0 || out.time == 0 || out.threads == 0 {
+		return fmt.Errorf("argon2 params must be non-zero (m=%d, t=%d, p=%d)", out.memoryKiB, out.time, out.threads)
 	}
 	return nil
 }

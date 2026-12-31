@@ -1,6 +1,6 @@
 name: adr-rechallenge
-display_name: ReArchi
-icon: ⚖️
+display_name: White Elephant
+icon: 🐘
 version: 0.1.4
 ## 0.1.4 — commit_changes answers with its declared `commit_result`
 ## (`success`, `output: "committed <sha>"` or `"nothing to commit"`) and
@@ -26,6 +26,7 @@ when_to_use: |
   operator wants to revisit a specific decision.
 author: SocialGouv (devthejo) - adr-rechallenge/main.bot
 category: steer
+tier: beta
 tags: [architecture, human-in-the-loop]
 schema_version: 1
 
@@ -48,7 +49,7 @@ invocations:
   - kind: command
     mode: board
     args_var: scope_notes
-    command: { name: rearchi, aliases: [adr-rechallenge], scope: any, min_replier_role: maintainer }
+    command: { name: white-elephant, aliases: [rearchi, adr-rechallenge], scope: any, min_replier_role: maintainer }
   - kind: board
 
 ## Studio launch-form hierarchy: `primary` inputs render top-level in
@@ -61,5 +62,16 @@ launch:
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= 7.57.0"
+
+## The run writes its repository: an addendum the operator accepts at the gate
+## is committed in the run's workspace (commit_changes). The runner banks
+## those commits to refs/heads/iterion/run-<id>, so the run's per-run forge
+## token needs contents write; the bot pushes nothing through the git gateway.
+forge:
+  token_scopes:
+    repository: write

@@ -7,8 +7,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // InspectSection enumerates the per-node report buckets the caller can
@@ -86,8 +86,14 @@ func RunInspect(opts InspectOptions, p *Printer) error {
 		return runInspectNode(s, storeDir, opts, p)
 	}
 
-	// Load run.
-	r, err := s.LoadRun(context.Background(), opts.RunID)
+	// Load run through the read door (store.ObserveRun): the header is
+	// observed, bound, and the record loaded under that binding. The reads
+	// that follow on this run (events, interactions) are made under the
+	// bound context, so they reach the incarnation that was read. The
+	// command writes nothing to the run, so the header is observed without
+	// the run's write lock (store.LockFreeObservation): the bare read took
+	// none.
+	rctx, r, err := store.ObserveRun(context.Background(), s, opts.RunID, store.LockFreeObservation())
 	if err != nil {
 		return fmt.Errorf("cannot load run: %w", err)
 	}
@@ -97,17 +103,17 @@ func RunInspect(opts InspectOptions, p *Printer) error {
 			"run": store.RedactRunForOutput(r),
 		}
 		if opts.Events || opts.Full {
-			events, err := s.LoadEvents(context.Background(), opts.RunID)
+			events, err := s.LoadEvents(rctx, opts.RunID)
 			if err == nil {
 				result["events"] = events
 			}
 		}
 		if opts.Full {
-			interactions, _ := s.ListInteractions(context.Background(), opts.RunID)
+			interactions, _ := s.ListInteractions(rctx, opts.RunID)
 			if len(interactions) > 0 {
 				var ints []any
 				for _, id := range interactions {
-					inter, err := s.LoadInteraction(context.Background(), opts.RunID, id)
+					inter, err := s.LoadInteraction(rctx, opts.RunID, id)
 					if err == nil {
 						ints = append(ints, inter)
 					}
@@ -185,7 +191,7 @@ func RunInspect(opts InspectOptions, p *Printer) error {
 		// answers already travel in the queue message.
 		if r.Status.IsPaused() && r.Checkpoint.InteractionID != "" {
 			p.KV("Interaction", r.Checkpoint.InteractionID)
-			inter, err := s.LoadInteraction(context.Background(), opts.RunID, r.Checkpoint.InteractionID)
+			inter, err := s.LoadInteraction(rctx, opts.RunID, r.Checkpoint.InteractionID)
 			if err == nil && len(inter.Questions) > 0 {
 				p.Blank()
 				p.Line("  Questions:")
@@ -198,7 +204,7 @@ func RunInspect(opts InspectOptions, p *Printer) error {
 
 	// Events.
 	if opts.Events || opts.Full {
-		events, err := s.LoadEvents(context.Background(), opts.RunID)
+		events, err := s.LoadEvents(rctx, opts.RunID)
 		if err == nil && len(events) > 0 {
 			p.Blank()
 			p.Header("Events")
@@ -217,12 +223,12 @@ func RunInspect(opts InspectOptions, p *Printer) error {
 
 	// Interactions.
 	if opts.Full {
-		interIDs, _ := s.ListInteractions(context.Background(), opts.RunID)
+		interIDs, _ := s.ListInteractions(rctx, opts.RunID)
 		if len(interIDs) > 0 {
 			p.Blank()
 			p.Header("Interactions")
 			for _, id := range interIDs {
-				inter, err := s.LoadInteraction(context.Background(), opts.RunID, id)
+				inter, err := s.LoadInteraction(rctx, opts.RunID, id)
 				if err != nil {
 					continue
 				}
@@ -259,9 +265,9 @@ func listRuns(s store.RunStore, p *Printer) error {
 	if p.Format == OutputJSON {
 		var runs []any
 		for _, id := range ids {
-			r, err := s.LoadRun(context.Background(), id)
+			listed, err := store.ObserveListedRun(context.Background(), s, id)
 			if err == nil {
-				runs = append(runs, store.RedactRunForOutput(r))
+				runs = append(runs, store.RedactRunForOutput(listed.Run))
 			}
 		}
 		p.JSON(runs)
@@ -271,11 +277,12 @@ func listRuns(s store.RunStore, p *Printer) error {
 	p.Header("Runs")
 	rows := make([][]string, 0, len(ids))
 	for _, id := range ids {
-		r, err := s.LoadRun(context.Background(), id)
+		listed, err := store.ObserveListedRun(context.Background(), s, id)
 		if err != nil {
 			rows = append(rows, []string{"?", id, "?", "?", "?"})
 			continue
 		}
+		r := listed.Run
 		name := r.Name
 		if name == "" {
 			name = "—"

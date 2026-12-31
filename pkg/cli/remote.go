@@ -92,6 +92,15 @@ func ClearRemoteConfig() (string, error) {
 type RemoteClient struct {
 	cfg  RemoteConfig
 	http *http.Client
+	// gate caches the instance's version for the major gate (checkMajor).
+	gate           majorGate
+	respond        MFAResponder
+	confirmStep    func() error
+	step           *sessionStep // private to one interactive command
+	openLink       func(string) error
+	mfaWarnings    *Printer
+	reauthenticate func() (string, error)
+	resumeAct      string // set only on the short-lived client for one retry
 }
 
 func NewRemoteClient() (*RemoteClient, error) {
@@ -150,12 +159,12 @@ func (c *RemoteClient) do(ctx context.Context, method, path string, body []byte,
 	if body != nil {
 		contentType = "application/json"
 	}
-	return c.doRequest(ctx, method, path, body, bearer, contentType)
+	return c.doRequest(ctx, method, path, body, bearer, contentType, nil)
 }
 
 // doWithContentType is do with an explicit Content-Type (multipart uploads).
 func (c *RemoteClient) doWithContentType(ctx context.Context, method, path string, body []byte, contentType string) (int, []byte, error) {
-	return c.doRequest(ctx, method, path, body, "", contentType)
+	return c.doRequest(ctx, method, path, body, "", contentType, nil)
 }
 
 // errPathRetarget names a request whose path the server would rewrite.
@@ -231,7 +240,7 @@ func checkPathIsServed(rawPath string) error {
 	return nil
 }
 
-func (c *RemoteClient) doRequest(ctx context.Context, method, path string, body []byte, bearer, contentType string) (int, []byte, error) {
+func (c *RemoteClient) doRequest(ctx context.Context, method, path string, body []byte, bearer, contentType string, download io.Writer) (int, []byte, error) {
 	u := strings.TrimRight(c.cfg.BaseURL, "/")
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
@@ -256,16 +265,25 @@ func (c *RemoteClient) doRequest(ctx context.Context, method, path string, body 
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set(RemoteClientHeader, RawVersion())
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return 0, nil, err
+	// The major gate reads serverInfoPath through this same function, so
+	// that route is exempt: the probe never waits on itself.
+	if !isServerInfoPath(path) {
+		if err := c.checkMajor(ctx); err != nil {
+			return 0, nil, err
+		}
 	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	return resp.StatusCode, b, nil
+	status, b, err := c.sendAct(req, body, download)
+	if err != nil {
+		return status, nil, err
+	}
+	if err := c.afterResponse(ctx, method, path, status, b); err != nil {
+		return status, b, err
+	}
+	return status, b, nil
 }
 
 // API performs an authenticated request with the stored token.
@@ -287,23 +305,13 @@ func (c *RemoteClient) API(ctx context.Context, method, path string, body []byte
 // the slug this login takes. The RESOLVED id comes back, so the caller
 // persists the scope the token actually carries and not the argument as typed.
 func (c *RemoteClient) LoginWithPassword(ctx context.Context, email, password, patName, teamID string) (string, string, error) {
-	loginBody, _ := json.Marshal(map[string]string{"email": email, "password": password})
-	code, body, err := c.do(ctx, "POST", "/api/auth/login", loginBody, "")
+	accessToken, _, err := c.signIn(ctx, email, password)
 	if err != nil {
 		return "", "", err
 	}
-	if code/100 != 2 {
-		return "", "", fmt.Errorf("login failed (HTTP %d): %s", code, describeErrorBody(body))
-	}
-	var lr struct {
-		AccessToken string `json:"access_token"`
-	}
-	if err := json.Unmarshal(body, &lr); err != nil || lr.AccessToken == "" {
-		return "", "", fmt.Errorf("login succeeded but no access token was returned (cloud-mode instance required)")
-	}
 	patReq := map[string]any{"name": patName, "expires_in_days": 0}
 	if teamID != "" {
-		resolved, rerr := resolveRemoteTeamIDAs(ctx, c, lr.AccessToken, teamID)
+		resolved, rerr := resolveRemoteTeamIDAs(ctx, c, accessToken, teamID)
 		if rerr != nil {
 			return "", "", rerr
 		}
@@ -311,7 +319,7 @@ func (c *RemoteClient) LoginWithPassword(ctx context.Context, email, password, p
 		patReq["team_id"] = teamID
 	}
 	patBody, _ := json.Marshal(patReq)
-	code, body, err = c.do(ctx, "POST", "/api/me/tokens", patBody, lr.AccessToken)
+	code, body, err := c.sessionAct(ctx, email, "/api/me/tokens", patBody, accessToken)
 	if err != nil {
 		return "", "", err
 	}
@@ -321,13 +329,66 @@ func (c *RemoteClient) LoginWithPassword(ctx context.Context, email, password, p
 		}
 		return "", "", fmt.Errorf("could not mint a token (HTTP %d): %s", code, describeErrorBody(body))
 	}
-	var pr struct {
-		Token string `json:"token"`
-	}
-	if err := json.Unmarshal(body, &pr); err != nil || pr.Token == "" {
+	var pr remotePATMint
+	if err := json.Unmarshal(body, &pr); err != nil {
 		return "", "", fmt.Errorf("token endpoint returned no token")
 	}
+	if err := pr.deliveryError(); err != nil {
+		return "", "", err
+	}
 	return pr.Token, teamID, nil
+}
+
+// signIn exchanges email+password for the access token of a fresh session.
+// It never presents the stored token: a sign-in proves the password alone.
+// A refusal answers the HTTP status beside the error, so a caller can tell a
+// wrong password (401) from the rest.
+func (c *RemoteClient) signIn(ctx context.Context, email, password string) (string, int, error) {
+	return c.authenticate(ctx, email, password, false)
+}
+
+// ChangePassword changes the password of the account the stored token
+// belongs to. A personal access token never changes a credential of its own
+// account (the server's derivation chokepoint answers 403), so the change
+// rides a session the current password signs in, the studio's path: the
+// address is read from /api/auth/me (the account as it is now, not the
+// address the login was typed with), the sign-in proves the password, and
+// POST /api/me/password runs under that session's access token. The change
+// ends the account's other sessions, not its personal access tokens: the
+// stored token keeps working. The session's refresh token stays in a cookie
+// the CLI does not keep, as with `remote login --email`.
+func (c *RemoteClient) ChangePassword(ctx context.Context, current, next string) error {
+	code, body, err := c.do(ctx, "GET", "/api/auth/me", nil, "")
+	if err != nil {
+		return err
+	}
+	if code/100 != 2 {
+		return fmt.Errorf("read your account (HTTP %d): %s", code, describeErrorBody(body))
+	}
+	var me struct {
+		User struct {
+			Email string `json:"email"`
+		} `json:"user"`
+	}
+	if err := json.Unmarshal(body, &me); err != nil || me.User.Email == "" {
+		return fmt.Errorf("read your account: the answer names no email address")
+	}
+	accessToken, code, err := c.signIn(ctx, me.User.Email, current)
+	if err != nil {
+		if code == http.StatusUnauthorized {
+			return fmt.Errorf("sign in with the current password: %w (an account that signs in only through SSO has no password yet: set one with Forgot password on the sign-in page)", err)
+		}
+		return fmt.Errorf("sign in with the current password: %w", err)
+	}
+	change, _ := json.Marshal(map[string]string{"current_password": current, "new_password": next})
+	code, body, err = c.sessionAct(ctx, me.User.Email, "/api/me/password", change, accessToken)
+	if err != nil {
+		return err
+	}
+	if code/100 != 2 {
+		return fmt.Errorf("change the password (HTTP %d): %s", code, describeErrorBody(body))
+	}
+	return nil
 }
 
 // firstLine is a body's first line, made fit for a terminal and bounded

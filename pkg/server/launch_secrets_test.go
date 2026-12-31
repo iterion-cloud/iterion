@@ -13,14 +13,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	natsq "github.com/SocialGouv/iterion/pkg/queue/nats"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	natsq "github.com/iterion-cloud/iterion/pkg/queue/nats"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // publishGrantSentinel stands in for a minted forge publish grant: a value no
@@ -355,6 +355,30 @@ func TestDLQPeek_NeverHandsOutThePublishGrant(t *testing.T) {
 		}
 		if msg.Vars["note"] != "<a & b>" {
 			t.Errorf("vars.note = %v, want it as parked", msg.Vars["note"])
+		}
+	})
+
+	t.Run("a run message whose vars are an exact-value frame is withheld", func(t *testing.T) {
+		payload, err := queue.EncodeRunMessage(t.Context(), &queue.RunMessage{
+			V: queue.ExactSchemaVersion, RunID: "run-framed", WorkflowName: "review", TenantID: "team-1",
+			RunData: &queue.RunDataHeader{Format: store.ExactValueFormat, Protocol: store.IncarnationRunData, BirthID: "birth-framed"},
+			Vars:    map[string]any{"pr_url": "https://github.com/o/r/pull/7", store.ForgePublishTokenVar: publishGrantSentinel},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(payload, []byte(publishGrantSentinel)) {
+			t.Fatalf("the parked frame does not carry the grant, the case proves nothing: %s", payload)
+		}
+		w.seedRun(t, "run-framed", store.RunStatusQueued)
+		w.q.parkPayload(24, "run-framed", payload)
+
+		var note string
+		if err := json.Unmarshal(peek(t, 24), &note); err != nil {
+			t.Fatalf("the payload is not the withheld notice: %v", err)
+		}
+		if !strings.HasPrefix(note, "payload withheld") {
+			t.Errorf("payload = %q, want the withheld notice", note)
 		}
 	})
 

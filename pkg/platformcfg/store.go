@@ -4,14 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"sync"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
+	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
 
-	"github.com/SocialGouv/iterion/pkg/budgetfloor"
+	"github.com/iterion-cloud/iterion/pkg/budgetfloor"
 )
 
 // colPlatformSettings is the shared one-doc-per-family collection —
@@ -43,6 +46,8 @@ const (
 	// the credential walk both consult, so they belong beside the type
 	// rather than in a settings package. Only the storage is generic here.
 	FamilyBudgetFloor = "budget_floor"
+	// FamilyLLMGateway records that an LLM gateway was connected.
+	FamilyLLMGateway = "llm_gateway"
 )
 
 // MongoStore is the cloud Store for one family: the single document every
@@ -91,6 +96,14 @@ func NewMongoBudgetFloor(db *mongo.Database) *MongoStore[budgetfloor.Policy] {
 	return &MongoStore[budgetfloor.Policy]{col: db.Collection(colPlatformSettings), docID: FamilyBudgetFloor}
 }
 
+// NewMongoLLMGateway binds the LLM gateway's mark to a database, whatever the
+// client's own concerns: a mark that an election took back would leave keys that
+// iterion does not know of.
+func NewMongoLLMGateway(db *mongo.Database) *MongoStore[LLMGateway] {
+	return &MongoStore[LLMGateway]{docID: FamilyLLMGateway, col: db.Collection(colPlatformSettings,
+		options.Collection().SetWriteConcern(writeconcern.Majority()).SetReadPreference(readpref.Primary()))}
+}
+
 func (s *MongoStore[T]) Get(ctx context.Context) (*T, error) {
 	var out T
 	if err := s.col.FindOne(ctx, bson.M{"_id": s.docID}).Decode(&out); err != nil {
@@ -136,7 +149,11 @@ func updatedAtOf[T any](rec *T) time.Time {
 		return v.UpdatedAt
 	case *RunnerPools:
 		return v.UpdatedAt
+	case *LLMGateway:
+		return v.UpdatedAt
 	case *RoutingPolicyRecord:
+		return v.UpdatedAt
+	case *RunPolicyRecord:
 		return v.UpdatedAt
 	case *budgetfloor.Policy:
 		return v.UpdatedAt
@@ -225,15 +242,17 @@ func (s *MongoStore[T]) DeleteIfUnchanged(ctx context.Context, prevUpdatedAt tim
 
 // MemoryStore is the in-process Store for tests and single-process wiring.
 type MemoryStore[T any] struct {
-	mu  sync.Mutex
 	rec *T
 }
 
 func NewMemoryStore[T any]() *MemoryStore[T] { return &MemoryStore[T]{} }
 
-func (m *MemoryStore[T]) Get(context.Context) (*T, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore[T]) Get(ctx context.Context) (*T, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if m.rec == nil {
 		return nil, nil
 	}
@@ -241,19 +260,25 @@ func (m *MemoryStore[T]) Get(context.Context) (*T, error) {
 	return &cp, nil
 }
 
-func (m *MemoryStore[T]) Put(_ context.Context, rec T) error {
+func (m *MemoryStore[T]) Put(ctx context.Context, rec T) error {
 	stampUpdatedAt(&rec)
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	m.rec = &rec
 	return nil
 }
 
 // PutIfUnchanged is the MemoryStore mirror of the Mongo CAS write.
-func (m *MemoryStore[T]) PutIfUnchanged(_ context.Context, rec T, prevUpdatedAt time.Time) (bool, error) {
+func (m *MemoryStore[T]) PutIfUnchanged(ctx context.Context, rec T, prevUpdatedAt time.Time) (bool, error) {
 	stampUpdatedAt(&rec)
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	switch {
 	case m.rec == nil:
 		if !prevUpdatedAt.IsZero() {
@@ -267,17 +292,23 @@ func (m *MemoryStore[T]) PutIfUnchanged(_ context.Context, rec T, prevUpdatedAt 
 }
 
 // Delete is the MemoryStore mirror of the Mongo clear-outright write.
-func (m *MemoryStore[T]) Delete(context.Context) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore[T]) Delete(ctx context.Context) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	m.rec = nil
 	return nil
 }
 
 // DeleteIfUnchanged is the MemoryStore mirror of the Mongo CAS clear.
-func (m *MemoryStore[T]) DeleteIfUnchanged(_ context.Context, prevUpdatedAt time.Time) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore[T]) DeleteIfUnchanged(ctx context.Context, prevUpdatedAt time.Time) (bool, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	switch {
 	case m.rec == nil:
 		if !prevUpdatedAt.IsZero() {
@@ -326,7 +357,11 @@ func stampUpdatedAt[T any](rec *T) {
 		v.UpdatedAt = time.Now().UTC()
 	case *RunnerPools:
 		v.UpdatedAt = time.Now().UTC()
+	case *LLMGateway:
+		v.UpdatedAt = time.Now().UTC()
 	case *RoutingPolicyRecord:
+		v.UpdatedAt = time.Now().UTC()
+	case *RunPolicyRecord:
 		v.UpdatedAt = time.Now().UTC()
 	case *budgetfloor.Policy:
 		v.UpdatedAt = time.Now().UTC()
@@ -404,22 +439,33 @@ func NewResolverFunc[T any](fetch func(ctx context.Context) (*T, error), warn fu
 // Get returns the family record, nil when none is stored (inherit
 // defaults). Never errors: a store failure serves the last-known value.
 func (r *Resolver[T]) Get(ctx context.Context) *T {
+	v, _ := r.Resolve(ctx)
+	return v
+}
+
+// Resolve is Get, also reporting whether the value served is one the store
+// answered. read is false while no read has succeeded since the resolver was
+// built — its first read failed, or the caller's context ended while that
+// read was in flight — and the nil served then is not "nothing stored" but
+// "nothing known". A caller that admits on that nil is failing open, and
+// says so. A resolver with no store reads nothing and reports read.
+func (r *Resolver[T]) Resolve(ctx context.Context) (v *T, read bool) {
 	if r == nil || r.store == nil {
-		return nil
+		return nil, true
 	}
 	for {
 		r.mu.Lock()
 		if !r.fetchedAt.IsZero() && r.now().Sub(r.fetchedAt) < r.ttl {
-			v := r.cached
+			v, read := r.cached, r.ready
 			r.mu.Unlock()
-			return v
+			return v, read
 		}
 		if r.refreshing {
 			if r.ready {
 				// Serve stale rather than queue behind the refresh.
 				v := r.cached
 				r.mu.Unlock()
-				return v
+				return v, true
 			}
 			// Cold start: no value has ever resolved — wait for the
 			// in-flight first read (it is bounded by fetchTimeout) rather
@@ -430,7 +476,7 @@ func (r *Resolver[T]) Get(ctx context.Context) *T {
 			case <-ch:
 				continue // re-evaluate: the refresh committed (or failed)
 			case <-ctx.Done():
-				return nil
+				return nil, false
 			}
 		}
 		r.refreshing = true
@@ -477,9 +523,9 @@ func (r *Resolver[T]) Get(ctx context.Context) *T {
 			r.fetchedAt = r.now()
 			r.ready = true
 		}
-		v := r.cached
+		v, read := r.cached, r.ready
 		r.mu.Unlock()
-		return v
+		return v, read
 	}
 }
 
@@ -503,4 +549,10 @@ func (r *Resolver[T]) Invalidate() {
 // NewMongoRunnerPools is the sovereign-pool registry store (#2029).
 func NewMongoRunnerPools(db *mongo.Database) *MongoStore[RunnerPools] {
 	return &MongoStore[RunnerPools]{col: db.Collection(colPlatformSettings), docID: FamilyRunnerPools}
+}
+
+func (m *MemoryStore[T]) view(ctx context.Context) (*MemoryStore[T], func(), error) {
+	return credentialtx.ViewContext(ctx, credentialtx.SharedMemory(), m, func() *MemoryStore[T] {
+		return &MemoryStore[T]{rec: m.rec}
+	}, func(v *MemoryStore[T]) { m.rec = v.rec })
 }

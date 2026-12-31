@@ -154,6 +154,16 @@ script body: the single-quoted form the command path swaps is shell, and each
 interpreter's env read is its own expression, python's needing an import the
 body may not have). One form keeps the value in the text, by
 the author's own choice: the raw `{{!vars.x}}` form, whose quoting is theirs.
+
+The env-only narrowing holds on **every attempt** of a run. A resume carries
+no launch vars: the cloud runner builds the resumed executor from a message
+that has none, and `iterion resume` and the studio's in-process resume pass
+none. Each replays the run's minted launch vars from its record
+(`store.MintedLaunchVarsOfRun`), so the guard is built with the bearer and its
+endpoints as it is at launch. Without that read a resumed cloud run posts its
+verdict comment and cannot post its gate status, and a resumed local run puts
+the bearer on the tool's command line: its executor is seeded with the run's
+stored inputs only after the guard is built (#3909).
 The compiler says it first: `C331` warns on that reference at authoring time
 (`iterion validate`, the studio's badge), where the run would only refuse it
 mid-node, after the spend upstream — a warning and not a refusal, because the
@@ -226,6 +236,45 @@ secrets:
     value: "${DEPLOY_KEY}"
     hosts: ["api.github.com", "github.com"] # egress scoping (Layer 2)
 ```
+
+### The host rule
+
+A `hosts:` entry names hosts **exactly**, and every list that scopes a
+secret reads it the same way ([`pkg/dsl/secrethost`](../pkg/dsl/secrethost/secrethost.go)):
+the declaration's `hosts:`, a stored secret's `allowed_hosts`
+(`iterion secret set --hosts`, a forge connection's managed token), a
+bot-secret binding's `allowed_hosts`, and the egress table of a crossing
+LLM credential.
+
+| entry | matches | does not match |
+|---|---|---|
+| `example.org` | `example.org` | `api.example.org`, `example.org.evil` |
+| `*.example.org` | `api.example.org` | `example.org`, `a.b.example.org` |
+| `**.example.org` | `api.example.org`, `a.b.example.org` | `example.org` |
+| `192.0.2.1`, `::1` | that address | any name |
+
+A subdomain is not owned by its parent domain's owner — user pages,
+review apps and tenant subdomains live under domains a credential trusts —
+so the wildcard is the explicit opt-in for the subdomains the vendor does
+control; list the apex beside it when both are wanted. The `*.` and `**.`
+forms mean what they mean in the sandbox network allowlist. Case, a
+trailing dot and the destination's `:port` do not take part in the match.
+
+An entry that is not a host pattern is refused where it is written, naming
+it: the compiler (C092), `iterion secret set --hosts`, the local secrets
+API and a binding's write answer an error for an empty entry, a scheme, a
+path, a port, a bare `*` or `**`, a wildcard that is not a whole leading
+label (`a*.example.org`, `api.*.example.org`), and a wildcard over a single
+label (`*.com`). No public-suffix list ships in this tree, so a two-label
+public suffix (`*.co.uk`) is not detected. An invalid entry that reaches the
+guard anyway — a record written before the rule — matches nothing.
+
+A managed forge token is pinned to its forge's exact hosts: `github.com`,
+`api.github.com`, `codeload.github.com` and `uploads.github.com` for
+github.com, the forge host alone for a self-hosted forge (its API is a path
+of that host). Every rewrite of the token — a refresh, a re-authorise, a PAT
+replacement, a project-bot rotation — re-pins that list into the stored
+lock, keeping the operator's own entries.
 
 Reference as `{{secrets.deploy_key}}` in prompts and tool/shell commands —
 at the sinks the declaration grants ([sinks](#sinks--where-a-declared-secret-may-be-materialised)).
@@ -377,11 +426,33 @@ form in every hook/log:
 - **The model boundary.** What a model READS goes out in placeholder form
   whatever produced it: the rendered system and user prompts, the user
   content blocks, the auto-memory section, the calibration fragments, the
-  skill hints and the preset focus of every task cross into a backend
-  through one seam (`ClawExecutor.executeDelegate`, `Guard.RedactForModel`),
-  which turns every known value back into its placeholder — a value an
-  upstream node printed and a prompt reads through `{{outputs.A.x}}`, an
-  input an edge mapped from it, a `{{vars.x}}` holding one. The crossing
+  skill hints, the preset focus and every tool definition's description and
+  input schema (for an MCP tool, a remote server's text) of every task
+  cross into a backend through one seam (`ClawExecutor.executeDelegate`,
+  `Guard.RedactForModel`), which turns every known value back into its
+  placeholder — a value an upstream node printed and a prompt reads through
+  `{{outputs.A.x}}`, an input an edge mapped from it, a `{{vars.x}}` holding
+  one. The description and the schema reach the model three ways downstream
+  of the seam — the wire schema the request encodes, the codemode catalogue
+  and its description index (whose 120-rune summary would split a value a
+  wire-side pass could no longer recognise, which is why the screen sits at
+  the task seam), and the `IOTask` wire a sandboxed runner receives — so the
+  definitions its in-container model reads were screened on the host before
+  the hop. Two bounds of that pass are deliberate: a tool's name and a
+  schema property's name stay as written, since they are the keys a call is
+  dispatched, gated and validated by (the tool map, the permission gate, the
+  hooks, the sandbox placement and the input validators read them), and a
+  schema that does not decode is left as is — buildRequest refuses it and
+  the catalogue omits it, so an unreadable document is never served to a
+  model. Only the keys of the schema stay as written: every string value is
+  screened, the structural ones included (a `required` member, a `type`, a
+  `$ref`), so a declared value contained in a property name or equal to a
+  keyword leaves that `required` entry or keyword as its placeholder and the
+  schema the model reads can turn inconsistent. Only a low-entropy declared
+  value can do that; the pass accepts it so that no value is ever left
+  unscreened in instance data (`default`, `enum`, `examples`) or a vendor
+  extension, where a string under a key named `type` or `required` is
+  arbitrary data. The crossing
   itself keeps the real values: the live output map still feeds the nodes
   downstream and the resume checkpoint, so a tool node of B can spend what
   A obtained while B's model only reads the placeholder (ADR-146, axis 1a).
@@ -441,7 +512,8 @@ form in every hook/log:
   wire, which carries no closure by design (secret materialisation stays on
   the parent side), and the container builds no guard of its own — so the
   instruction-file block it composes in there is screened by nothing, while
-  the prompts it receives were screened on the host before the hop. Closing
+  the prompts and the tool definitions it receives were screened on the
+  host before the hop. Closing
   it means either composing that block on the host or giving the runner a
   guard; until then a declared secret written into a workspace instruction
   file is readable by the next sandboxed node on that workspace.
@@ -532,8 +604,8 @@ secrets:
 `sinks: [prompt, egress]` keeps a token out of every command line and every
 container: the agent's `curl` carries the placeholder, the proxy substitutes
 it toward the approved host, and nothing in the workspace ever holds the
-value — a cloud run's clone credential needs the `file` sink and refuses the
-run without it, below. `sinks: [command]` keeps a password off the model's
+value — a cloud run's clone credential included: the runner presents it from
+its own git, never from the workspace, below. `sinks: [command]` keeps a password off the model's
 path entirely: the placeholder a model would emit is left as written. One a
 model wrote into DATA — an output a prompt or an edge carries into a tool body
 through `{{outputs.x}}`, `{{input.x}}`, `{{vars.x}}` — is resolved by no
@@ -554,25 +626,146 @@ still do. `sinks: []` reads as no list — every
 sink — since the printers and the JSON transport drop an empty list, and a
 meaning they could not keep would change on the way.
 
-**The clone credential of a cloud run is governed, and it needs `file`.** A
-repo-targeted run clones with the first of `forge_token`, `gitlab_token`,
-`github_token` its bundle carries a value for, and the runner keeps THAT
-token in the clone's own credential store (`.git/iterion-credentials`,
-rewritten on every rotation) so the agent's late `git push` re-reads a live
-one. That store is a file the workspace holds, so the clone credential
-spends the `file` sink: a declaration that withholds it fails the run,
-typed (`CAPABILITY_UNSUPPORTED`, cause `runtime.SecretGrantUnservableError`)
-before the clone, naming the secret and both remedies — grant it `file`, or
-declare the withheld value under a name the runner never clones with. The
-verdict reads the compiled workflow and the sealed bundle, both in hand
-before any workspace exists, so a refused run spends no clone, no workspace
-and no forge connection, and its token is never written anywhere. Only an
-accepted workspace keeps its clone: every other end of the preparation — a
-refusal, or a failure after the clone — removes the run's clone directory,
-so no failed run leaves a token-bearing tree in the runner's workdir. The
-secret the rotation refreshes is the one the clone authenticated with, never
-another name of the precedence. A secret with no `sinks:` grants every sink
-and is never refused here.
+**On GitHub a cloud run receives no personal token.** Before anything is
+sealed the server vets every workflow secret a run resolved: the managed
+secret of a GitHub PAT or OAuth connection, the managed copy of a stored PAT
+of a refused kind, and a hand-entered clone credential (a stored
+`forge_token` / `gitlab_token` / `github_token` the server resolves for the
+run) carrying a GitHub token prefix, on a GitHub lane or cloning a
+GitHub forge refuse the launch (`cloudpublisher.ErrRunForgeCredentialRefused`),
+naming the remedy: a GitHub App connection, whose installation token is the
+only GitHub credential a run receives. A GitLab OAuth connection's own token
+is served with a launch warning
+([forge-integrations.md](forge-integrations.md#github-only-app-connections-serve-runs)).
+
+**A cloud run receives no forge token iterion did not provide.** The same
+vetter judges every resolved secret, whatever its name:
+
+- a value carrying a GitHub- or GitLab-issued token — the whole value, any
+  string of a JSON document (an `{org: token}` map), or a token-shaped run
+  inside a longer value (a `.netrc` line, a credential URL) — is refused,
+  unless iterion provides it: a forge connection's managed secret resolved
+  as the clone credential (`forge_token`, `gitlab_token`, `github_token`),
+  or the `dependabot_tokens` map below. A GitLab token pasted as a
+  `forge_token` is refused too: connect the forge instead. Forgejo tokens
+  carry no prefix and are not recognised;
+- `dependabot_tokens`, `tracker_token` and `registry_token`
+  (`secrets.ModelReachCredentialNames`) are refused to a workflow holding a
+  node a model drives (`ir.Workflow.UsesLLM`: an agent, a judge, an LLM
+  router, a subbot, a supervisor): such a node may hold a shell, and a shell
+  reads every secret the run mounts — an `as: file` secret is mounted for
+  the whole run. A tool-only workflow keeps them;
+- `dependabot_tokens` is served only as the team map iterion's security-read
+  flow maintains (created by it, team-scoped, resolved at team tier): a
+  hand-set map, or a user-scoped secret of that name, is refused
+  ([forge-security-read.md](forge-security-read.md)).
+
+Each refusal is `cloudpublisher.ErrRunForgeCredentialRefused`, names the
+secret, its record and the remedy, and never the value.
+
+The vetter sees only the secrets the publisher resolves; two channels reach
+a run without passing it, and each is judged where its value exists:
+
+- **launch vars.** The cloud publisher refuses a launch whose vars carry a
+  GitHub- or GitLab-issued token (the same detection), before anything
+  persists, and judges the run's stored inputs again on every resume — a
+  fork's supplied values and a run stored before the rule reach the runner
+  through there. A launch var reaches the run whatever the workflow does
+  with it: a prompt, a tool command, an inline secret's `{{vars.x}}`. The
+  refusal wraps `ErrRunForgeCredentialRefused` and
+  `connection.ErrRunValueForgeToken`;
+- **inline `value:` secrets**, resolved by the run itself. A cloud server
+  and runner arm `runtime.SetCloudInlineSecretPolicy` at boot: an inline
+  value must not read the process environment — its own `$NAME` /
+  `${NAME}` forms, nor the launch value or declared default of the var a
+  `{{vars.x}}` value names (the runner's environment holds the platform's
+  credentials, never a tenant's secret; the engine-supplied `${PROJECT_DIR}`
+  family is run state and admitted) — and its resolved value must not carry
+  a forge token. The runner judges it twice, each time on the value its
+  channel delivers: at the executor build, before the engine (the value the
+  secret guard materialises), and at the sandbox file mount, before the
+  file is written. The refusal is `CAPABILITY_UNSUPPORTED` (cause
+  `runtime.ErrInlineSecretReadsProcessEnv` or
+  `connection.ErrRunValueForgeToken`), deterministic: the delivery is not
+  redelivered. A local process leaves the policy off — there the
+  environment and the tokens are the operator's own.
+
+A resume refused for a forge credential (`ErrRunForgeCredentialRefused`,
+the stored launch vars or a resolved secret) is final for automation: the
+retry sweeper abandons the retry with the refusal as its reason instead of
+re-arming it, as it does for a required secret that resolves to nothing.
+
+The vetter judges the values it seals. Every later re-read of a secret's
+store record — the claim-time refresh of a redelivered bundle, the mid-run
+refresh of a file secret (in the pod or in the sandbox), the refresh of the
+clone's credential — is judged by the runner before the value reaches the
+run (`connection.RefreshedValueForgeTokenRefusal`): a value carrying a
+GitHub- or GitLab-issued token of a kind (an issuer prefix) the launch value
+did not carry is not delivered. The forge credential iterion provides keeps
+its kind when the server re-mints it (an App installation token stays
+`ghs_`); a token in a secret that carried none, or the managed copy of a
+connection's token replaced by a token of another kind, is refused. The run
+keeps the value it holds, the pod log says why, and the run's timeline
+records a `secret_refresh_refused` event (secret, stage, reason — never the
+value), once per refused value.
+
+**The clone credential of a cloud run never enters the workspace.** The
+server resolves a repo-targeted run's clone credential itself — the first of
+`forge_token`, `gitlab_token`, `github_token` that resolves over the launch's
+pins, the bot's bindings, the owner's and the team's records — and seals it
+in the bundle's `clone_credential` field only, never among the generic
+secrets: it is never mounted as a file or an env var. A workflow that
+declares any of those names is refused at launch
+(`secrets.ErrCloneCredentialDeclared`, bundle diagnostic C216), and a runner
+refuses at claim a bundle that carries one as a generic secret. A run whose
+push allowance writes the repository (a push mode other than `none`, or
+repository write) and for which none resolves is refused at launch; any other
+repo-targeted run clones anonymously. The run's secret guard registers the
+token redaction-only. The runner holds THAT token in
+memory, refreshed on every rotation, and presents it only from its own git on
+the runner host — the clone, the fetches, the LFS smudges, the bank's pushes,
+the LFS upload and the workspace checkpoint — as a header in git's
+environment, bound to the forge's origin. The clone keeps no credential: no
+credential store, no `credential.helper`, no token in `.git/config`. The
+agent's own `git` reaches the repository through the run's git gateway, with
+a per-run bearer instead of the token. The clone credential therefore spends
+no sink of the workspace. Only an accepted workspace keeps its clone: every other end of the
+preparation — a refusal, or a failure after the clone — removes the run's
+clone directory. The record the rotation refreshes is the clone credential's
+own (`clone_credential.ref`).
+
+**The clone credential is bound to its forge's origins.** The publisher seals
+that token in the bundle's own `clone_credential` field, with the exact
+origins (`scheme://host[:port]`) the server binds the secret to from its
+provenance — the same binding as every server-side presentation of it
+(`docs/forge-integrations.md`, the egress chokepoint): a secret a forge
+connection or a repository integration manages reaches that connection's
+base; any other secret reaches the SaaS origin of the launching lane's forge
+and the hosts `ITERION_WEBHOOK_FORGE_HOSTS` lists for it; a bot binding's
+`allowed_hosts` only narrow. The lane's forge is the webhook's provider, the
+card's or the schedule's repository integration's, the manual launch's
+connection's, or the connection a trigger plan's managed pin names; the run
+stores it (`clone_forge_provider`, write-once) and every resume binds under
+it. A lane that names none — a trigger or connector event without a managed
+pin, a card or schedule without an integration, a run launched before the
+field existed — binds to every forge's SaaS origin. A launch whose repository URL is on
+none of those origins — a payload clone URL on another host, an ssh remote —
+is refused before anything is sealed or published, and the runner refuses
+the clone again, before git runs, on the same origins. The run's
+`forge_base_url` var on a pinned webhook is the pin in that canonical form.
+
+**A GitHub App connection's clone credential is the run's own token.** When
+the resolved secret is a GitHub App connection's managed secret, the sealed
+`clone_credential` is not the stored connection-wide token: the server mints
+an installation token for the run's one repository, with `contents: read`
+(or `contents: write` when the run's push allowance lets it push, or the
+trusted run's bot declares `forge.token_scopes.repository: write` or its
+workflow declares `worktree: auto` — its runner banks host-side) and
+`metadata: read` only, and records it in a per-run record its `ref` names. The
+runner's claim re-read and its 5-minute refresh read that record; the server
+re-mints it while the run is live and revokes it once the run ends
+([forge-integrations.md](forge-integrations.md), *Per-run clone token*). A
+mint that fails refuses the launch.
 
 Two things the grants do NOT govern, said here rather than discovered:
 `ITERION_SECRETS_PLACEHOLDERS=off` renders a declared secret's VALUE
@@ -682,16 +875,14 @@ that only needs the credential on *some* runs:
 
 ```iter fragment
 secrets:
-  forge_token:
+  deploy_token:
     as: file
     optional: true   # mounted when bound/resolved; skipped otherwise
 ```
 
-This is how a forge-agnostic reviewer (Revi) accepts an org's posting
-token on an unattended webhook launch (the org binds its credential to
-`forge_token`) while still running locally with host CLI auth when it
-isn't provided. The agent reads the file path/env only — never the
-contents.
+A forge credential is never declared this way: the server resolves a
+repo-targeted run's clone credential itself and refuses a workflow that
+declares `forge_token`, `gitlab_token` or `github_token`.
 
 #### Recipe: deploy to a real test instance + e2e loop
 
@@ -739,11 +930,109 @@ Cloud setup API:
 - `PATCH/DELETE /api/teams/{id}/secrets/{secret_id}`
 
 Responses never include plaintext, only metadata (`name`, `last4`,
-`fingerprint`, timestamps, scope). At publish time the cloud publisher
+`fingerprint`, timestamps, scope).
+
+#### Credential descriptors
+
+`last4` and `fingerprint`
+identify a value without being it: anyone holding a token elsewhere can
+compute both and confirm it is stored here. Every view that can carry them —
+generic secrets, BYOK keys, OAuth connections, webhooks, config shares,
+per-credential usage, a run's `cred_fingerprints` and the
+`credential_fingerprint` keys of its events (REST and WebSocket) — serves them
+to the administrators of the credential's scope (team admin/owner, admin/owner
+of the team's org, org admin/owner for an org-tier credential, super-admin)
+and to the owner of a personal record. Below that rank the fields are
+**absent** from the answer, never blanked with a placeholder
+(`credentialDescriptorsFor` in `pkg/server/credential_descriptors.go`).
+
+A fingerprint belongs to the scope that **holds** the credential, not to the
+team that spent it:
+
+- Per-credential usage rows are judged by their tier: a team's own key by the
+  team's administrators, an org-tier key by the administrators of the spending
+  team's org, a platform or pool (donor) credential by super-admins only
+  (`credentialUsageDescriptors`).
+- A run's stamp does not record which fingerprint came from which tier. A
+  run's `cred_fingerprints` and the `credential_fingerprint` keys of its events
+  go to an administrator of the run's team only when every tier in
+  `credential_tiers` is one they administer as well (`byok`/`oauth-forfait`:
+  the team's; `org`: the team's org). A run funded by the pool or the
+  platform, or whose tiers are unknown, shows them to super-admins only. An
+  event fingerprint outside the current stamp (an earlier attempt's
+  credential, the pod's ambient one) goes to super-admins only
+  (`runCredentialsFor`). An open run WebSocket re-takes this verdict on every
+  standing tick.
+- A delegate session label of the ambient family carries the digest of the
+  deployment's inherited credential (`anthropic-env:<fingerprint>[:<base>]`);
+  below super-admin it is reduced to its family (`anthropic-env[:<base>]`)
+  wherever a run's snapshot or events carry it.
+- A capacity park names the capped key under `credential_fingerprint` only,
+  never in the run's error text; the credential-probe audit rows name no
+  credential window.
+- Run errors and audit rows already stored with a key — parked before the
+  runners stopped naming it, or restored from a backup — are masked at read
+  (`store.WithoutParkedCapacityFingerprints`): the run's snapshot, events and
+  WebSocket judge the key like the run's stamp; run listings, child runs,
+  board cards, outcome records, forge comments and statuses, completion
+  callbacks and every assistant read (`runs.read`, the run context) serve it
+  unnamed (`store.WithoutCredentialIdentities`). A team audit trail drops a
+  stored `credential_window` below super-admin.
+- The copy of a run's error on a schedule, a trigger subscription, a webhook
+  delivery and a board card (`last_run_error`) carries no credential stamp to
+  judge, so every surface serving it reads it unnamed, a super-admin
+  included: one helper per record (`cloudsched.ScheduleForRead`,
+  `trigger.SubscriptionForRead`, `webhooks.DeliveryForRead`,
+  `native.IssueForRead`) behind the REST routes, the board tools, `iterion
+  issue` and the schedule-stall alert. The stored row is never rewritten.
+- An OAuth connection's provider-verified `account_email`, and an
+  `account_label` that only repeats it, follow the fingerprint's verdict;
+  `same_account_ranks` stays for every reader (it names no account).
+
+#### Publish-time resolution
+
+At publish time the cloud publisher
 resolves declared secrets whose `value` is empty by name, seals them into
 the per-run bundle, and the runner injects them into the sandbox runtime.
 Secret names must be DSL identifiers (`[A-Za-z_][A-Za-z0-9_]*`) so they
 can be referenced from `secrets:`.
+
+### Studio — bot secret origins
+
+**Integrations → Bot secrets** shows the externally supplied secrets the bot
+declares (required and optional). A same-name team secret appears as
+**Inherited from team**, even without an explicit binding: Vigie's `webhooks`
+is one example. An explicit binding is the team default ahead of that fallback.
+Expandable alternatives name the caller's personal secret and the overrides
+configured for individual repositories, webhooks and trigger subscriptions.
+Personal sources concern only the caller's launches; each other exception
+applies only to its own launch context. Launch overrides precede personal
+secrets, then bot bindings, then same-name team secrets.
+
+This is a configuration inventory, not a run's credential preview: it reads
+metadata without decryption, so it does not certify decryptability or select
+one source for an unspecified launch. It reuses the bot setup read model's
+`secrets.sources`; the setup coverage verdict remains unchanged. A missing
+or failed inventory is reported as unavailable, never as an empty inventory.
+Values, suffixes and fingerprints are not displayed here, including in the
+binding dialogs. **Advanced settings** retains explicit secret/context
+bindings, host restrictions and their existing permissions. Removing a binding
+does not delete its stored secret and may restore a same-name team fallback.
+
+The bot's setup step and its secrets/context card reuse that same presentation.
+Management links preserve the bot (`/integrations?tab=bindings&bot=<slug>`),
+including navigation back to Bot secrets from the stored-secret list. An
+unknown bot stays explicit and offers no mutation of another bot. The legacy
+`?bot=<slug>` / `tab=forges` link still opens the add-to-repository flow.
+
+**Integrations → Secrets** separates team records from personal records visible
+to the caller. Personal inventory errors are shown, not replaced with an empty
+list; this screen and the setup pickers also omit suffixes and fingerprints.
+Personal records cannot be selected as team bindings. Caller-scoped caches and
+form remounts keep account/team/bot changes from carrying over a previous
+selection. Secret mutations invalidate setup coverage, catalog indicators and
+binding views together; deleting a stored secret may expose a fallback, and
+does not promise to erase a secret already supplied to an existing run.
 
 ## Layer 2 — TLS-inspection egress (default on for sandboxed runs)
 
@@ -768,8 +1057,9 @@ rewrite the plaintext request (Deno-parity secret handling):
   injected into the sandbox so in-container clients trust the leaves.
 - **Substitution** ([`inspect.go`](../pkg/sandbox/netproxy/inspect.go)):
   `MaterializeForHostWithin` swaps placeholder→value, but only toward a
-  secret's approved `hosts:` (a secret that declares none goes toward any
-  host), and within the inspection bound.
+  secret's approved `hosts:`, matched exactly ([the host rule](#the-host-rule);
+  a secret that declares none goes toward any host), and within the
+  inspection bound.
 - **Content DLP**: `ExfiltratesTo` blocks (403) a real secret value bound
   for a host it isn't scoped to — defeats domain-fronting the host
   allowlist can't see.

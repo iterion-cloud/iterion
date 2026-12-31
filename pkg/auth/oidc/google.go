@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 )
 
 // GoogleConnector implements Connector against Google's OIDC
@@ -31,7 +30,7 @@ func NewGoogleConnector(clientID, clientSecret, display string) *GoogleConnector
 		clientID:     clientID,
 		clientSecret: clientSecret,
 		display:      display,
-		httpClient:   &http.Client{Timeout: 10 * time.Second},
+		httpClient:   policyClient(nil),
 	}
 }
 

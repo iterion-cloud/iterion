@@ -33,6 +33,7 @@ export const ROUTE_TITLES: readonly RouteTitle[] = [
   { pattern: "/runs/:id", title: "Run" },
   { pattern: "/runs", title: "Runs" },
   { pattern: "/bots/new", title: "New bot" },
+  { pattern: "/bots/:name/workspace", title: "Bot workspace" },
   // Derived: the catalog name is in the URL itself.
   { pattern: "/bots/:name" },
   { pattern: "/bots", title: "Bots" },
@@ -40,7 +41,6 @@ export const ROUTE_TITLES: readonly RouteTitle[] = [
   { pattern: "/board/labels", title: "Board labels" },
   { pattern: "/board/fields", title: "Board fields" },
   { pattern: "/pipelines", title: "Pipelines" },
-  // Routed inside the pipelines view, not by an App.tsx <Route> literal.
   { pattern: "/pipelines/cards/:kind/:id", title: "Pipeline card" },
   { pattern: "/dispatcher", title: "Dispatcher" },
   { pattern: "/insights", title: "Insights" },
@@ -53,13 +53,15 @@ export const ROUTE_TITLES: readonly RouteTitle[] = [
   { pattern: "/skills", title: "Skills" },
   { pattern: "/secrets", title: "Secrets" },
   { pattern: "/integrations", title: "Integrations" },
+  { pattern: "/integrations/bind", title: "Add a bot to repositories" },
   { pattern: "/integrations/connect", title: "Connect a repository" },
-  { pattern: "/integrations/bind", title: "Bind a bot" },
   { pattern: "/account", title: "Account" },
+  { pattern: "/gateway", title: "LLM gateway" },
   { pattern: "/orgs/:id", title: "Organization" },
   { pattern: "/teams/:id", title: "Team" },
   { pattern: "/repos/:key", title: "Repository" },
   { pattern: "/sitemap", title: "Sitemap" },
+  { pattern: "/veilles", title: "Mes veilles" },
   { pattern: "/config-editor", title: "Config editor" },
 ];
 

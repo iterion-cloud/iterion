@@ -3,12 +3,12 @@ package server
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/webhooks"
-	"github.com/SocialGouv/iterion/pkg/webhooks/prforge"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/webhooks/prforge"
 )
 
 // TestReviewPRVars_LaunchVarsCarryReviewTier pins the per-repo pin half of
-// SocialGouv/iterion#685: `review_tier` is an ORDINARY launch var, so a
+// iterion-cloud/iterion#685: `review_tier` is an ORDINARY launch var, so a
 // repo's integration pinning `launch_vars: {"review_tier": "glance"}`
 // (durable across re-provisioning — forge.RepoIntegration.LaunchVars) must
 // reach the launched run's vars through the SAME generic pass-through every

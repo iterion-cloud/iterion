@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/docfences"
+	"github.com/iterion-cloud/iterion/pkg/dsl/docfences"
 )
 
 // The extractor must see a fence wherever markdown allows one — indented

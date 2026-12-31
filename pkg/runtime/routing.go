@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ---------------------------------------------------------------------------
@@ -33,7 +33,6 @@ func (e *Engine) execRoundRobin(ctx context.Context, rs *runState, routerNodeID 
 	// Cyclical selection: counter % len(edges).
 	counter := rs.roundRobinCounters[routerNodeID]
 	selected := edges[counter%len(edges)]
-	rs.roundRobinCounters[routerNodeID] = counter + 1
 
 	// Clear stale outputs from sibling targets not selected this round.
 	// Without this, buildNodeInput would pick up with-mappings from edges
@@ -77,6 +76,9 @@ func (e *Engine) execRoundRobin(ctx context.Context, rs *runState, routerNodeID 
 		return "", err
 	}
 
+	// The rotation turns with the crossing: a stop before it leaves the target
+	// this turn chose to the resume.
+	rs.roundRobinCounters[routerNodeID] = counter + 1
 	rs.setIncoming(selected)
 	return selected.To, nil
 }
@@ -156,16 +158,18 @@ func (e *Engine) execLLMRouter(ctx context.Context, rs *runState, routerNodeID s
 		return "", fmt.Errorf("llm router %q: %w", routerNodeID, err)
 	}
 
+	// Record budget usage and check limits before the output is committed,
+	// as the standard node path does: a booking that fails the run leaves no
+	// output of this attempt in the checkpoint it writes.
+	if err := e.recordAndCheckBudget(rs, routerNodeID, output); err != nil {
+		return "", err
+	}
+
 	// Overlay the selection onto the payload the router received so
 	// {{input.x}} on an outgoing with-mapping sees the same pass-through
 	// namespace as every other router mode. Selection keys win on a
 	// clash. _route_candidates is executor-only, not payload.
 	rs.outputs[routerNodeID] = mergeRouterPassThrough(routerInput, output)
-
-	// Record budget usage and check limits.
-	if err := e.recordAndCheckBudget(rs, routerNodeID, output); err != nil {
-		return "", err
-	}
 
 	// Dispatch based on single/multi mode.
 	if rn.RouterMulti {
@@ -235,7 +239,9 @@ func (e *Engine) execLLMRouterSingle(rs *runState, routerNodeID string, output m
 		"from": routerNodeID,
 		"to":   selected,
 	}); err != nil {
-		return "", err
+		// The answer is recorded: the crossing holds, and the loop records a
+		// stop at its target rather than asking the model again.
+		e.logger.Warn("failed to emit edge_selected: %v", err)
 	}
 
 	rs.setIncoming(e.firstEdge(routerNodeID, selected))
@@ -332,8 +338,6 @@ func (e *Engine) execLLMRouterMulti(ctx context.Context, rs *runState, routerNod
 	if err != nil {
 		return "", err
 	}
-	branchCtx, cancelBranches := context.WithCancel(ctx)
-	defer cancelBranches()
 	starts := make(map[string]string, len(plan.edges))
 	for _, edge := range plan.edges {
 		starts[fmt.Sprintf("branch_%s_%s", routerNodeID, edge.To)] = edge.To
@@ -342,11 +346,20 @@ func (e *Engine) execLLMRouterMulti(ctx context.Context, rs *runState, routerNod
 	if err != nil {
 		return "", err
 	}
+	branchCtx, cancelBranches := parallel.branchContext(ctx)
+	defer cancelBranches()
 	resultsCh := e.launchBranches(branchCtx, cancelBranches, rs, routerNodeID, plan, parallel)
 	results, ctxErr := e.collectBranches(ctx, branchCtx, cancelBranches, resultsCh, plan.branchIDs(routerNodeID), rs, routerNodeID, "llm_router_multi")
-	parallel.retire()
+	if parallel.retire() {
+		return "", errCorrectionOwnershipLost
+	}
 	if ctxErr != nil {
 		return "", e.wrapContextErr(ctxErr)
+	}
+	// As execFanOut: a spend refused in any selected branch ends the run on
+	// the router.
+	if stop := rs.spendRefusalStop(routerNodeID); stop != nil {
+		return "", stop
 	}
 	if err := pausedBranchError(results); err != nil {
 		return "", err

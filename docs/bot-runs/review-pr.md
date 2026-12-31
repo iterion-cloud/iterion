@@ -10,9 +10,9 @@ commit-status gate. Never edits or commits. See
 
 ## 2026-11-04 — Codex fallback reaches the forge gate (run `01a1a567-5f2d`)
 
-- Status: **validated** on [PR #3007](https://github.com/SocialGouv/iterion/pull/3007).
+- Status: **validated** on [PR #3007](https://github.com/iterion-cloud/iterion/pull/3007).
   Run `01a1a567-5f2d-7048-9f9a-a4b9605c5789` finished; its
-  [published review](https://github.com/SocialGouv/iterion/pull/3007#pullrequestreview-5764804351)
+  [published review](https://github.com/iterion-cloud/iterion/pull/3007#pullrequestreview-5764804351)
   and GitHub's status API both confirm `revi/review=success` on
   `30cd774cc9da061ba3b14ec2fd2a0cb4b8ac6cab`, with zero findings.
 - Versions: production iterion **v4.7.1 / `53799d4cb0d2`**, Codex CLI
@@ -318,7 +318,7 @@ weakened.
 
 ## 2026-09-14 — #1207: aliases, release admission and a missed identity collision
 
-- Status: **review published, delivery blocked** — [review 5194520777](https://github.com/SocialGouv/iterion/pull/1207#pullrequestreview-5194520777), run
+- Status: **review published, delivery blocked** — [review 5194520777](https://github.com/iterion-cloud/iterion/pull/1207#pullrequestreview-5194520777), run
   [01a09e8e-c39f-73c1-8ac6-b7808b16ed0f](https://iterion.cloud/runs/01a09e8e-c39f-73c1-8ac6-b7808b16ed0f),
   head `3a434c2e729f3784ff845e8aa84f67f81a14e117`. The PR stays draft.
 - Method: manual `/revi` on the draft. The effective reviewer and synthesis
@@ -345,8 +345,8 @@ weakened.
   new `Publisher.SubmitLaunch` to old `Runner.executeRun` probe, using an
   immutable bundle snapshot and old code `882c76afbb` (3.143.0): queue schema
   and AST decode, then admission rejects `BOT_REQUIRES_NEWER_ENGINE` before
-  backend execution. Reproduction instructions live in
-  [scripts/compat/tool-aliases/](../../scripts/compat/tool-aliases/).
+  backend execution. The reproduction instructions left the tree with the
+  temporary harnesses (#3560): `git show 25f74bf34:scripts/compat/tool-aliases/README.md`.
 - Billy: the red gate launched run `01a09e96-bcc7-7414-8108-5fc3b5aa5988`,
   blocked before execution by the hard seven-day cap at 99%. It was cancelled
   before any manual push; see the [Billy bilan](branch-improve-loop.md).
@@ -356,7 +356,7 @@ weakened.
 
 ## 2026-09-14 — #1212: verified account meters and credential preview (#945)
 
-- **Result:** automatic [Revi run `01a09ec6-b5b3-7660-8ef1-295031b7260d`](https://iterion.cloud/runs/01a09ec6-b5b3-7660-8ef1-295031b7260d) finished and published [review 5195055206](https://github.com/SocialGouv/iterion/pull/1212#pullrequestreview-5195055206) at 07:37:30 UTC: zero findings, `revi/review=success` on `fdca64e5d9c95da493ccb9740f51ffd83541d9b8`. No manual `/revi` or Billy launch. The run list since before PR creation contained only two completed Revi runs; the other belongs to #1211, with no Billy on #1212.
+- **Result:** automatic [Revi run `01a09ec6-b5b3-7660-8ef1-295031b7260d`](https://iterion.cloud/runs/01a09ec6-b5b3-7660-8ef1-295031b7260d) finished and published [review 5195055206](https://github.com/iterion-cloud/iterion/pull/1212#pullrequestreview-5195055206) at 07:37:30 UTC: zero findings, `revi/review=success` on `fdca64e5d9c95da493ccb9740f51ffd83541d9b8`. No manual `/revi` or Billy launch. The run list since before PR creation contained only two completed Revi runs; the other belongs to #1211, with no Billy on #1212.
 - **Provenance:** runtime event identifies engine `v3.132.0`; this is not the PR/main version. `delegate_started` names claw with `openai/gpt-5.6-sol`; actual `llm_request` events name the same GPT model family. Published reviewer effort high (3,982,111 cumulative tokens), convergence medium (26,073), total 4,008,184. The input `mono_family=claude` is not the effective route. Lifecycle `effective_model` is absent, so provenance rests on the actual request events plus publication metadata, not that optional field.
 - **Observed work:** successful read-file events include OAuth/secrets routes and tests, credential preview, pool broker, Studio connections, webhook types and authz. Completed tool events include bash 36, grep 21, read_file 13, glob 2 and the publication tools (event counts are not guaranteed unique logical actions). Six targeted test commands returned `ok`: cloudpublisher 0.063s, server 0.107s, CLI 0.089s, secrets 0.017s, usagecap 0.009s, credpool 0.008s. `DIFF_CHECK_PASS` at seq 256.
 - **Limits/frictions:** Revi's broad race command failed because its runtime had cgo disabled; four broader commands hit the 30s tool timeout. Reading a test log outside the workspace failed for grep/read_file; another bash command exited 1 without a detailed output. Convergence's todo_write was denied by its policy. Ambient Sentry MCP failed initialization with EOF (already tracked by #1208). The reviewer recovered with targeted tests; this run did not establish a full-suite or full-race pass. The separate developer/CI checks provide that evidence.
@@ -365,7 +365,7 @@ weakened.
 
 ## 2026-09-14 — safe MCP startup diagnostics (run 01a09eab, PR #1210)
 
-- Status: **review validated** — [published review](https://github.com/SocialGouv/iterion/pull/1210#pullrequestreview-5194770789), run [01a09eab-4a83-7418-ae51-3ca32edaf9fb](https://iterion.cloud/runs/01a09eab-4a83-7418-ae51-3ca32edaf9fb), exact head `7906726adfa2572992f0256d6e8b69100b8ba121`. Zero findings; security, concurrency, error handling, tests, documentation and #1208/#1203 conformance are included in the stated review scope.
+- Status: **review validated** — [published review](https://github.com/iterion-cloud/iterion/pull/1210#pullrequestreview-5194770789), run [01a09eab-4a83-7418-ae51-3ca32edaf9fb](https://iterion.cloud/runs/01a09eab-4a83-7418-ae51-3ca32edaf9fb), exact head `7906726adfa2572992f0256d6e8b69100b8ba121`. Zero findings; security, concurrency, error handling, tests, documentation and #1208/#1203 conformance are included in the stated review scope.
 - Versions and method: source base `8fdbd3de19` (3.143.0), live review-pr platform override, PR-open webhook launch. The run's provenance reports executing engine **v3.132.0 / `505c54c16b60e8bfbda3e758079abbe451fb7c6e`**, launched by **v3.142.1+f1230b15956f**. These are distinct from the PR build. Actual LLM routes: **openai/gpt-5.6-sol / claw**, high effort for review, medium for synthesis.
 - Result: 2026-09-14 06:47:01–06:54:56 UTC. Reviewer 503,338 tokens + synthesis 25,464 = **528,802** at publication. No finding required Billy; no deployment or merge was performed.
 - Tool evidence: reviewer 15 model requests and 24 successful tool calls (16 bash, 5 todo_write, 2 read_file, 1 grep). It ran MCP tests successfully with three `ok` package results (7.074s, 0.654s, 10.905s). Its attempted `-race` validation could not run in the sandbox: CGO was disabled and gcc absent. Several shell calls reached the declared 30s limit; grep rejected an out-of-workspace module-cache path and reported an absent path. Synthesis denied todo_write under its own phase policy. These were explicit failures, not empty successful tool results.
@@ -374,21 +374,21 @@ weakened.
 
 ## 2026-09-14 — #1207: corrected policy identity re-reviewed, release floor still open
 
-- Status: **correction reviewed; delivery remains blocked**. [Review 5194648699](https://github.com/SocialGouv/iterion/pull/1207#pullrequestreview-5194648699), run [01a09e9c-461e-786c-9c8d-9d349feff5b6](https://iterion.cloud/runs/01a09e9c-461e-786c-9c8d-9d349feff5b6), head `ea720e91d410c88c416e7dd38808c0c15b83671e`. All GitHub CI checks passed, including test, race, cloud-e2e and both conformance suites.
+- Status: **correction reviewed; delivery remains blocked**. [Review 5194648699](https://github.com/iterion-cloud/iterion/pull/1207#pullrequestreview-5194648699), run [01a09e9c-461e-786c-9c8d-9d349feff5b6](https://iterion.cloud/runs/01a09e9c-461e-786c-9c8d-9d349feff5b6), head `ea720e91d410c88c416e7dd38808c0c15b83671e`. All GitHub CI checks passed, including test, race, cloud-e2e and both conformance suites.
 - Result: one high finding **R85d46f**, the same release-floor condition as **Rda4616** on the prior head. No other finding. The registry-identity policy correction and its red-to-green regression test were included in this review. PR #1207 stays draft until `ToolAliasesSince` is aligned with the actual first release containing the resolver and the preceding-release compatibility probe is rerun. No gate override or merge was requested.
 - Telemetry: effective `openai/gpt-5.6-sol` through `claw`, reviewer high 1,184,468 tokens + synthesis medium 21,702 = **1,206,170 accumulated tokens**. This is one follow-up review, not an assertion of perfect recall; the policy counterexample missed in the first review remains documented in that bilan.
 - Billy: the red gate auto-launched [01a09ea5-4156-7103-afd0-f7b484947441](https://iterion.cloud/runs/01a09ea5-4156-7103-afd0-f7b484947441), rejected before any node execution by the hard seven-day quota at 99% (threshold 95%, reset 2026-09-15 21:00 UTC). The session confirmed its PR/head, cancelled the scheduled retry, and verified `cancelled`, with no final commit or branch. No new manual fix or third review is needed for the already-known release condition. Quotas were unchanged.
 
 ## 2026-09-14 — catalogue DSL 2 first lot, final-head re-review (run 01a09e90)
 
-- Status: **validated review, draft preparation only** — [published review](https://github.com/SocialGouv/iterion/pull/1206#pullrequestreview-5194515720), run [01a09e90-c572-7152-828a-1378588914ad](https://iterion.cloud/runs/01a09e90-c572-7152-828a-1378588914ad), exact PR1206 head `c0fe9eabd2224623fb822c279da530b631f93ca1`. Zero findings; #1159 remains explicitly partial.
+- Status: **validated review, draft preparation only** — [published review](https://github.com/iterion-cloud/iterion/pull/1206#pullrequestreview-5194515720), run [01a09e90-c572-7152-828a-1378588914ad](https://iterion.cloud/runs/01a09e90-c572-7152-828a-1378588914ad), exact PR1206 head `c0fe9eabd2224623fb822c279da530b631f93ca1`. Zero findings; #1159 remains explicitly partial.
 - Versions and method: source base `882c76afbb` (3.143.0), observed server v3.142.1 / `f1230b15956f0cbd45da2d8945b87475cbeb5382`; live platform review override. An explicit `/revi` comment re-reviewed the draft after the fixture and first-run bilan changes. The published telemetry confirms **openai/gpt-5.6-sol / claw**, high effort for review and medium for synthesis.
 - Result: reviewer 432,204 tokens + synthesis 25,505 = **457,709** at publication. The reviewed scope covers both workflow headers, manifest floors, full-IR equivalence, real request captures, prompt goldens, convergence truth tables, mixed-profile corpus checks and the documented activation prerequisites. The review also reports focused bots/migration/bundlelint/botreplay verification and whitespace validation.
 - Value and follow-up: the final head preserves explicit empty-scope rendering coverage without trimming prompt bytes, alongside the readable nonempty checked-in example. No findings required Billy. The first run's phase-specific policy refusal and declared shell timeout are not themselves tool-wiring defects; the separate ambient Sentry degradation was investigated in audit #1203. No deployment, platform catalogue push, migration of an active campaign or merge was performed.
 - Lesson: a clean exact-head review validates this small preparation scope. It does not satisfy the remaining catalogue migration, actual release-floor record, fleet verification or deployment-wide campaign check, which stay open in #1159.
 ## 2026-09-14 — #1211: connector identity history, clean review and one independent counterexample
 
-- Status: **first review published, initial CI green** — [review 5194884352](https://github.com/SocialGouv/iterion/pull/1211#pullrequestreview-5194884352),
+- Status: **first review published, initial CI green** — [review 5194884352](https://github.com/iterion-cloud/iterion/pull/1211#pullrequestreview-5194884352),
   run [01a09eb5-b298-7543-b45a-9de9e37044a7](https://iterion.cloud/runs/01a09eb5-b298-7543-b45a-9de9e37044a7),
   head `7553c416eb9524e5ab330503e6be11ca9c95d6d1`. All CI checks passed,
   including test, race, cloud-e2e and both conformance suites.
@@ -420,7 +420,7 @@ weakened.
   run only, not that later verdict.
 ## 2026-09-14 — falsifiable Claw / GPT review proof (#1203)
 
-- Status: **validated end to end on both controls**. The isolated draft [PR #1204](https://github.com/SocialGouv/iterion/pull/1204)
+- Status: **validated end to end on both controls**. The isolated draft [PR #1204](https://github.com/iterion-cloud/iterion/pull/1204)
   is closed, unmerged and still draft. Its base contains a small
   standard-library Python module, its contract and four tests; the reviewed
   diff changes only the source. Expected defects were recorded before the
@@ -445,9 +445,9 @@ weakened.
   discovers and reads `CONTRACT.md` and `test_access.py` outside the diff. Its
   own `bash` test execution reports `FAILED (failures=2)` and `UNITTEST_EXIT=1`
   at event 73. These are tool results, not statements inferred from a finished
-  run or the model's summary. The [published review](https://github.com/SocialGouv/iterion/pull/1204#pullrequestreview-5194327519)
-  retains exactly two findings: [R36090a, high, line 27](https://github.com/SocialGouv/iterion/pull/1204#discussion_r4002544764)
-  and [R467bfc, medium, line 19](https://github.com/SocialGouv/iterion/pull/1204#discussion_r4002544781),
+  run or the model's summary. The [published review](https://github.com/iterion-cloud/iterion/pull/1204#pullrequestreview-5194327519)
+  retains exactly two findings: [R36090a, high, line 27](https://github.com/iterion-cloud/iterion/pull/1204#discussion_r4002544764)
+  and [R467bfc, medium, line 19](https://github.com/iterion-cloud/iterion/pull/1204#discussion_r4002544781),
   with correct suggested replacements. Both anchor to the reviewed head;
   neither expected defect was missed and no additional finding was invented.
 - Corrected control: head `949edb2b82c93db2ac22497efba549a91aa744b7`
@@ -455,7 +455,7 @@ weakened.
   fixture base, so the empty-diff short circuit cannot explain a clean result.
   [Run 01a09e7f-c697-7f11-9846-36c681ad0fb2](https://iterion.cloud/runs/01a09e7f-c697-7f11-9846-36c681ad0fb2)
   uses exactly the same launch settings and independently reruns all four
-  checks: event 73 reports `Ran 4 tests` / `OK`. Its [published clean review](https://github.com/SocialGouv/iterion/pull/1204#pullrequestreview-5194358316)
+  checks: event 73 reports `Ran 4 tests` / `OK`. Its [published clean review](https://github.com/iterion-cloud/iterion/pull/1204#pullrequestreview-5194358316)
   names the corrected head. No stale or additional inline finding is posted.
 - Validation: assertions over the retrieved run events and GitHub responses
   verify both terminal states, exact commits, GPT/Claw request metadata,
@@ -470,9 +470,9 @@ weakened.
 ### Earlier clean reviews were often the second pass
 
 The same deployed GPT/Claw route had already published concrete findings:
-[PR #1191](https://github.com/SocialGouv/iterion/pull/1191) received three on
-`b418765b` and another on `2672578d`; [PR #1199](https://github.com/SocialGouv/iterion/pull/1199)
-received two on `ed30f3d4`; [PR #1201](https://github.com/SocialGouv/iterion/pull/1201)
+[PR #1191](https://github.com/iterion-cloud/iterion/pull/1191) received three on
+`b418765b` and another on `2672578d`; [PR #1199](https://github.com/iterion-cloud/iterion/pull/1199)
+received two on `ed30f3d4`; [PR #1201](https://github.com/iterion-cloud/iterion/pull/1201)
 received `R9f2eac` on `abbce695` before the clean review of corrected
 `cc75aa83`. That last clean run,
 [01a09c8c-102e-707d-bc10-a2a752c841ce](https://iterion.cloud/runs/01a09c8c-102e-707d-bc10-a2a752c841ce),
@@ -502,7 +502,7 @@ usage, not proof of source access or test coverage.
 
 ## 2026-09-13 — concise review and linked run ID (#1172)
 
-- Status: **validated in production** — [published review](https://github.com/SocialGouv/iterion/pull/1122#pullrequestreview-5190500941), `published=true`, `revi/review=success` on `929f4197541390901737f356b7caa800929a6e4e`; run [01a09a7d-9d70-79aa-b5e7-b198118c9ebc](https://iterion.cloud/runs/01a09a7d-9d70-79aa-b5e7-b198118c9ebc).
+- Status: **validated in production** — [published review](https://github.com/iterion-cloud/iterion/pull/1122#pullrequestreview-5190500941), `published=true`, `revi/review=success` on `929f4197541390901737f356b7caa800929a6e4e`; run [01a09a7d-9d70-79aa-b5e7-b198118c9ebc](https://iterion.cloud/runs/01a09a7d-9d70-79aa-b5e7-b198118c9ebc).
 - Versions: catalog 0.9.2; production override 0.9.2-codex-claw.3 (platform v8). All LLM nodes remain on `openai/gpt-5.6-sol` / `claw`, using the Codex subscription. Model routes, permissions, tools and budgets match the previously deployed override.
 - Method: launch through the Iterion CLI's `POST /api/runs`, with repository checkout, forge connection, pinned PR head, mono GPT and `post_to_board=false`. Read run outputs and events through the Iterion MCP, then fetch the actual GitHub review and inspect its rendered details/link.
 - Result: 0 findings, 0 questions. Exactly one visible sentence precedes the collapsed details. The published ID links to the ordinary `/runs/{id}` page on the executing instance; no callback credential, query or fragment is included. Clicking it reaches that route. The browser used for this check was signed out and showed the cloud sign-in landing; authenticated run access was verified through MCP. Existing login and access controls remain in force.
@@ -514,7 +514,7 @@ usage, not proof of source access or test coverage.
 
 ## 2026-09-13 — collapsed AI run details (run 01a099f1, #1166)
 
-- Status: **validated after publication recovery** — GitHub initially returned HTTP 500, so the run finished at 08:48:49 UTC with `published=false`. Retrying only the deterministic publication with the original run grant and results eventually succeeded, with the original HTML unchanged: [published review](https://github.com/SocialGouv/iterion/pull/1122#pullrequestreview-5190269102), `revi/review=success` on `929f4197541390901737f356b7caa800929a6e4e`. No extra LLM call was needed for the recovery. The collapsed control, expanded table and small text were checked in GitHub.
+- Status: **validated after publication recovery** — GitHub initially returned HTTP 500, so the run finished at 08:48:49 UTC with `published=false`. Retrying only the deterministic publication with the original run grant and results eventually succeeded, with the original HTML unchanged: [published review](https://github.com/iterion-cloud/iterion/pull/1122#pullrequestreview-5190269102), `revi/review=success` on `929f4197541390901737f356b7caa800929a6e4e`. No extra LLM call was needed for the recovery. The collapsed control, expanded table and small text were checked in GitHub.
 - Versions: catalog bot 0.9.1; production Codex/Claw override 0.9.1-codex-claw.1 (platform v5).
 - Method: a real `/revi` webhook on PR #1122; GPT-only platform graph, `claw` + `openai/gpt-5.6-sol`, requested effort high for review and medium for synthesis; `post_to_board=false`.
 - Result: review `high` / 204,292 tokens + synthesis `medium` / 25,538 tokens = 229,830 run tokens. Both stages report `openai/gpt-5.6-sol` via `claw`; the published values were compared to the engine events.
@@ -820,7 +820,7 @@ disabled and diff the two finding sets.
   nodes in the run's checkpoint outputs). That check is what turned this
   window's apparent version straddle into a homogeneous dataset.
 
-## 2026-09-05 — review tiers shipped (0.8.0, SocialGouv/iterion#685) — design note, live measurement pending
+## 2026-09-05 — review tiers shipped (0.8.0, iterion-cloud/iterion#685) — design note, live measurement pending
 - Status: implemented + covered by DSL-level tests (stub executor + expr-level
   unit tests); **not yet dogfooded live** — no LLM credentials in this
   session, so the cost/quality claims below are the design's PREDICTION,
@@ -828,7 +828,7 @@ disabled and diff the two finding sets.
   a real glance-tier run on a small PR is measured against the guard-tier
   baseline documented in the 2026-09-03/04 entry below.
 - Versions: bot 0.7.0 → 0.8.0 · iterion `c6f8bac0f` (v3.102.1) at write time
-- Landed: SocialGouv/iterion#742 (merged 2026-09-05 11:54Z, in v3.102.6);
+- Landed: iterion-cloud/iterion#742 (merged 2026-09-05 11:54Z, in v3.102.6);
   prod runners carry the ENGINE since 12:25Z (`edd5b9dcf`).
 - **Correction (2026-09-06 16:50Z): the tiers did not serve a single
   production review for the first 29 hours.** Carrying the engine is not
@@ -1043,7 +1043,7 @@ disabled and diff the two finding sets.
   on the re-request-review + gate-opt-out engine work (PR #604, follow-up
   PR #608).
 - Versions: iterion cloud prod v3.83.1→v3.84.0 · bot `review-pr` (webhook
-  lane on github.com/SocialGouv/iterion, mono topology, `revi/review`
+  lane on github.com/iterion-cloud/iterion, mono topology, `revi/review`
   required by the merge queue).
 - Method: the PRs went through 3 parallel adversarial subagents + 1
   verification agent BEFORE each Revi pass; Revi reviewed what that
@@ -1385,7 +1385,7 @@ way to perform. Mono now says so in as many words.
 
 ### Guards added
 
-- `bots/catalog_command_refs_test.go` — catalog-wide: **no** `{{outputs.…}}` in
+- `internal/sweep/catalogcorpus/catalog_command_refs_test.go` — catalog-wide: **no** `{{outputs.…}}` in
   any tool `command:`/`script:`/`postcondition:`, walking every `.bot`. The
   class, not the instance: the same silent no-op was available to every bot in
   the catalog.

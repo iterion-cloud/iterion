@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/deeplink"
+	"github.com/iterion-cloud/iterion/pkg/deeplink"
 )
 
 func TestReviewPRRunDetails(t *testing.T) {
@@ -154,7 +154,7 @@ func TestReviewPRRunDetails(t *testing.T) {
 				"input.ai_reviewer_alternate_model": "claude-opus-5-5",
 				"input.ai_reviewer_model":           "openai/gpt-6-astra",
 			},
-			want: []string{"Revue à deux relecteurs ; 0 finding(s) cross-confirmed by both reviewers."},
+			want: []string{"Revue à deux relecteurs ; 0 finding(s) reported by both reviewers."},
 		},
 		{
 			name: "both reviewers and a measured zero",

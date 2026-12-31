@@ -45,11 +45,21 @@ type Connector interface {
 	SupportsPKCE() bool
 }
 
+// FreshConnector can request a new authentication and verify its time.
+// Userinfo-only connectors are ineligible for timed proofs.
+type FreshConnector interface {
+	Connector
+	AuthorizeFreshURL(ctx context.Context, redirectURI, state, codeVerifier string, maximumAge time.Duration) (string, error)
+}
+
 // ExternalUser is the post-exchange identity returned by every
 // connector. The Subject is the provider's stable per-account
 // identifier; we never use Email as a key because providers let
 // users change their email.
 type ExternalUser struct {
+	// AuthTime is present only for a verified ID token whose subject
+	// matches the profile. A callback timestamp is never asserted time.
+	AuthTime time.Time
 	Provider string
 	Subject  string
 	Email    string
@@ -60,6 +70,41 @@ type ExternalUser struct {
 	// providers that don't surface groups (Google). A future OIDC group-claim
 	// mapping can populate the same field.
 	Groups []string
+	// Proof is what the verified ID token proves, nil when the exchange
+	// verified none (Google, GitHub, and a non-strict exchange without an
+	// id_token).
+	Proof *IDProof
+}
+
+// IDProof is a verified ID token's proof: its verified issuer and subject,
+// its authentication time, the methods and context it asserts, and the key
+// that verified it. Whether a method counts is decided later, against the
+// provider's trust; nothing here refuses a sign-in.
+type IDProof struct {
+	Issuer   string
+	Subject  string
+	AuthTime time.Time
+	// AMR is deduplicated and sorted. AMRMalformed holds when the amr or
+	// the acr was not of its type: AMR is then nil, and no method counts.
+	AMR          []string
+	AMRMalformed bool
+	ACR          string
+	Key          VerifiedKey
+	// Binding is the provider's binding the exchange observed, its JWKS the
+	// location the token was verified against; zero when no binding can
+	// be made on the issuer.
+	Binding Binding
+	// ExchangeHTTPS says the document the exchange used advertises https
+	// authorization, token and userinfo endpoints. For the authorization
+	// endpoint it is the advertised scheme of the first URL the browser is
+	// sent to, never its journey (A1). A connector that fetched again
+	// between the sign-in's start and its exchange (its cached document
+	// expired or was never observed) judges the later document: only the
+	// provider itself serves the two.
+	ExchangeHTTPS bool
+	// Generation is the trust record's generation read before the token
+	// was verified.
+	Generation TrustGeneration
 }
 
 // Sentinel errors raised by connectors. The HTTP layer maps them.
@@ -80,9 +125,29 @@ var (
 	ErrProviderUnavailable = errors.New("oidc: provider is unavailable")
 )
 
+// LinkAnswer binds a browser state to a server-side MFA challenge.
+// The opaque digest is never accepted at a public endpoint.
+type LinkAnswer struct {
+	Challenge, Factor, Provider string
+	// Only a step-up has a provider request clock. Opening answers are
+	// deliberately unable to consume a challenge with this binding.
+	StartedAt  time.Time
+	MaximumAge time.Duration
+}
+
 // PendingAuth captures the per-flow state held server-side between
 // /start and /callback. Stored in a StateStore (memory by default).
+// LinkStart distinguishes a generation-zero link from an older writer's
+// incomplete state. It contains no copy of the initiating credential.
+type LinkStart struct {
+	Version       int
+	StandingStamp int64
+	AccessExpires time.Time
+}
+
 type PendingAuth struct {
+	LinkStart    LinkStart
+	Answer       *LinkAnswer
 	Provider     string
 	State        string
 	CodeVerifier string
@@ -121,8 +186,7 @@ type PendingAuth struct {
 	// LinkSessionLineage and LinkSessionGeneration name the session whose
 	// access token started the link flow (the token's lineage and the
 	// account session generation it was born under): the callback links
-	// only while that session is still live. Empty for a sign-in flow, and
-	// for an access token that names no session.
+	// only while that session is still live. Empty for a sign-in flow.
 	LinkSessionLineage    string
 	LinkSessionGeneration int64
 
@@ -162,6 +226,10 @@ func NewMemoryStateStore(ttl time.Duration) *MemoryStateStore {
 func (s *MemoryStateStore) Put(_ context.Context, p PendingAuth) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if p.Answer != nil {
+		answer := *p.Answer
+		p.Answer = &answer
+	}
 	s.m[p.State] = p
 	return nil
 }

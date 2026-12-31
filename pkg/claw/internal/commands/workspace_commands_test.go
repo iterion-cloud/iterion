@@ -102,8 +102,8 @@ func TestLookupWorkspaceMapsNamespaceToDirectory(t *testing.T) {
 }
 
 // The workspace is a checkout the caller does not control; resolution must
-// not climb out of it. Mutation: re-introduce the ancestor walk that
-// LoadDirCommands uses and the parent's command resolves from the child.
+// not climb out of it. Mutation: resolve the name by walking up from workDir
+// to its ancestors and the parent's command resolves from the child.
 func TestLookupWorkspaceDoesNotWalkAncestors(t *testing.T) {
 	parent := t.TempDir()
 	writeCommand(t, parent, "outside.md", "must not be reachable\n")
@@ -422,8 +422,8 @@ func TestHasWorkspaceCommands(t *testing.T) {
 	}
 }
 
-// Frontmatter is stripped from the body and feeds the description — the
-// same contract LoadDirCommands applies, through the same helper.
+// Frontmatter is stripped from the body and feeds the description, through
+// stripFrontmatter.
 func TestLookupWorkspaceStripsFrontmatter(t *testing.T) {
 	dir := t.TempDir()
 	writeCommand(t, dir, "ship.md", "---\ndescription: ship the change\n---\nRun tests then commit.\n")

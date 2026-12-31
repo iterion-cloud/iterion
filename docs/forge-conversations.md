@@ -14,9 +14,11 @@ transcript as `thread_context`) and A5 (`revi-converse`) are shipped —
 on **GitLab** (notes) and on **GitHub** (review threads, below).
 A4 (`forge.reply` capability) is the remaining deferred step. Until then
 the reply is posted by a deterministic node of the bot, never by its
-model: `converse_agent` drafts the answer, `publish_reply` posts it with
-the mounted `forge_token` and re-reads the created note by its id, and
-`converse_health` gates the result
+model: `converse_agent` drafts the answer, `publish_reply` posts it
+through the server's `pr-thread-reply` endpoint with the run's grant
+(`pr_thread_reply`, [forge-integrations.md](forge-integrations.md)) and
+re-reads the created note by its id, and `converse_health` gates the
+result
 ([bots/revi-converse](../bots/revi-converse/README.md)). Whether an answer
 lands no longer depends on how many tool steps the model spent reading.
 
@@ -203,13 +205,15 @@ because it is short and security-sensitive.)
 ## A5 — The conversational bot
 
 Shipped as the `revi-converse` bot: its agent reads the thread
-(`thread_context`) + the diff and drafts the answer to the user's note;
-a deterministic `publish_reply` node posts it in the thread — a reply
+(`thread_context`, or the thread its deterministic `thread_read` step read
+through the server's `pr-thread` endpoint when the webhook carried none) +
+the diff and drafts the answer to the user's note; a deterministic
+`publish_reply` node posts it in the thread through the server's
+`pr-thread-reply` endpoint — a reply
 in the GitHub review thread or the GitLab discussion, a PR comment or
 MR note when no thread id is set — with the anti-trigger and GitLab
-quick-action guards and the run footer, then re-reads it by id. A bare
-`/revi` still re-reviews (`review-pr`). The A4 capability would move
-that node's call into the server.
+quick-action guards and the run footer, then re-reads it by id. No step
+holds a forge credential. A bare `/revi` still re-reviews (`review-pr`).
 
 ## Build order
 

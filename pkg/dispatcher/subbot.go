@@ -6,16 +6,16 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runtime/recovery"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/subbotcontracts"
-	"github.com/SocialGouv/iterion/pkg/subbotsource"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runtime/recovery"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/subbotcontracts"
+	"github.com/iterion-cloud/iterion/pkg/subbotsource"
 )
 
 // maxSubbotDepth bounds nested subbot recursion so a child that (directly or
@@ -53,10 +53,14 @@ func subbotRunnerForDispatch(parentPath, storeDir, workDir string, s store.RunSt
 	if len(runEnv) > 0 {
 		projectEnv = runEnv[0]
 	}
-	return func(ctx context.Context, req runtime.SubbotRequest) (map[string]any, error) {
+	return func(ctx context.Context, req runtime.SubbotRequest) (_ map[string]any, retErr error) {
 		depth, _ := ctx.Value(subbotDepthKey{}).(int)
 		if depth >= maxSubbotDepth {
-			return nil, fmt.Errorf("subbot recursion too deep (>%d) at %q — possible cycle", maxSubbotDepth, req.Source)
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("subbot recursion too deep (>%d) at %q — possible cycle", maxSubbotDepth, req.Source), nil)
+		}
+		// A child keeps the parent's original intention; a reload is not its source.
+		if err := store.RequireRunValueFormat(ctx, req.ParentRunID); err != nil {
+			return nil, err
 		}
 
 		// Le workDir EFFECTIF du parent prime : sous `worktree: auto` le moteur a
@@ -77,18 +81,24 @@ func subbotRunnerForDispatch(parentPath, storeDir, workDir string, s store.RunSt
 		resolver := subbotsource.NewResolver(subbotsource.ResolverOptions{WorkDir: workDir, Trust: trust})
 		resolvedSource, err := resolver.Resolve(ctx, parentPath, req.Source)
 		if err != nil {
-			return nil, fmt.Errorf("resolve child %q: %w", req.Source, err)
+			return nil, runview.UnresolvedSubbotChild(req.Source, err)
 		}
 		if out, aerr, handled := runview.ReattachSubbotChild(ctx, s, req, logger); handled {
 			return out, aerr
 		}
+		// Only a fresh child needs a birth capability; existing-child reads
+		// remain available to an exact parent with its original binding.
+		if _, err := runview.CheckSubbotBirthInvocation(ctx, s, req.ParentRunID); err != nil {
+			return nil, err
+		}
+
 		childPath := resolvedSource.Path
 		// The child's {{workspace}} is the tree its engine roots at — the
 		// effective childWorkDir resolved above, never the child .bot's
 		// directory (#1800).
 		childWf, hash, childBundle, err := runview.CompileSubbotWorkflow(childPath, resolvedSource.Bundle, childWorkDir, trust)
 		if err != nil {
-			return nil, fmt.Errorf("compile child %q: %w", req.Source, err)
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("compile child %q", req.Source), err)
 		}
 		// A landing intent the child cannot act on never fires — its own
 		// `worktree: none` declaration, a parent sandbox it would adopt (the
@@ -97,97 +107,34 @@ func subbotRunnerForDispatch(parentPath, storeDir, workDir string, s store.RunSt
 		// recorded — the class C329 closes at the parent's compile, one
 		// level down.
 		if err := runtime.RefuseUnlandableSubbotLanding(req, childWf.Worktree, s.Root()); err != nil {
-			return nil, err
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("subbot %q", req.Source), err)
 		}
 		childRunID, err := store.GenerateRunID()
 		if err != nil {
 			return nil, err
 		}
-		// Record the child on the parent BEFORE running it, so a restart while
-		// parked below re-attaches instead of spawning fresh.
-		runview.RecordSubbotChild(ctx, s, req, childRunID, logger)
-
-		// Hold the CHILD's run flock for its active pass. runview's orphan reaper
-		// uses LockRun as its liveness probe, and a dispatcher-spawned child is
-		// neither in runview's Manager (the studio's runner registers one; there
-		// is nothing here to register with) nor a detached-.pid runner — so
-		// without this a reconcile tick reads an unlocked `running` child as dead
-		// and flips it to failed_resumable WHILE its engine and delegate
-		// subprocesses are still working. Observed on the first dispatched run
-		// that reached a subbot: the child was reaped 2.5 minutes in and only
-		// survived because its human-gate write landed 16 seconds later and won.
-		// A long child — a Blender render, a video generation — has no such luck.
-		// Released as soon as the active pass returns (see below), never held
-		// across the park.
-		var releaseLock func()
-		if lock, lerr := s.LockRun(ctx, childRunID); lerr == nil {
-			releaseLock = func() { _ = lock.Unlock() }
-		} else {
-			releaseLock = func() {}
-			logger.Warn("subbot child %s: run lock unavailable (%v) — the orphan reaper may misjudge it as dead mid-flight", childRunID, lerr)
+		// The parent is read once more before its child is born, through the
+		// read door with its default observation: the launch writes the parent
+		// next (its child record). A parent whose deletion has begun is an
+		// error, not an absence: its engine is still running this node, and a
+		// child born now would outlive it.
+		parentCtx, parent, err := store.ObserveRunFrom(ctx, s, req.ParentRunID)
+		switch {
+		case err == nil:
+			if ctx, err = runExecutionContext(ctx, parentCtx, parent); err != nil {
+				return nil, err
+			}
+		case errors.Is(err, store.ErrRunDeleted):
+			return nil, fmt.Errorf("subbot %s: parent run %s is being deleted, no child is launched: %w", req.Source, req.ParentRunID, err)
+		case !errors.Is(err, store.ErrRunNotFound):
+			return nil, err
 		}
 
-		childBotID, _ := runview.SubbotChildBotIdentity(childPath, childBundle)
 		// A subbot is a run of its own, with its own guard: BuildExecutor
 		// installs it on the handle it is given, so the child owes a fork —
 		// on the parent's handle the child's matcher would replace the
 		// parent's, which holds other values (iterion#2822).
 		childLogger := logger.WithOwnRedactor()
-		execSpec := runview.ExecutorSpec{
-			Ctx:      ctx,
-			Workflow: childWf,
-			Store:    s,
-			// Same as the dispatcher's own runs: no tier is set on the
-			// child's engine, so the child workflow's block decides.
-			SandboxTiersKnown: true,
-			RunID:             childRunID,
-			ParentRunID:       req.ParentRunID,
-			Logger:            childLogger,
-			StoreDir:          storeDir,
-			WorkDir:           childWorkDir,
-			// A subbot is a DIFFERENT bot from its parent, so it keys its own
-			// bot-scoped memory — derived from the CHILD's path, exactly as the
-			// CLI and studio runners do. Without it the executor falls back to
-			// the child workflow's name and the same subbot ends up with two
-			// memory spaces depending on which surface launched the parent.
-			BotID: childBotID,
-			// Sans ce liant, un message adressé à l'enfant depuis le board est
-			// accepté, persisté `queued`, et jamais délivré : un silence, pas
-			// une erreur. Le parent le câble, le studio aussi.
-			Inbox: &model.StoreInboxBinder{Store: s},
-		}
-		// Local secret injection, gated on the CHILD's own declaration: a
-		// child that declares `secrets:` needs them resolved even when the
-		// parent declared none, and a secretless child never touches the store.
-		if len(childWf.Secrets) > 0 {
-			lstore, lerr := secrets.LocalStoreForProject(storeDir)
-			if lerr != nil {
-				releaseLock()
-				return nil, fmt.Errorf("engine runner: local secrets store for child %q: %w", req.Source, lerr)
-			}
-			execSpec.LocalSecrets = lstore
-			execSpec.LocalSealer = sealer
-		}
-		// The child resolves its OWN `action:` nodes, through the run's
-		// workspace — the same catalog the parent reads, and the same one the
-		// CLI would have given it.
-		// The child's trust is its parent's, read off the parent's document
-		// above for its compile: one value for the child's catalog and its
-		// connectors.
-		childConnectors, childConnectorClient, cerr := runview.LocalConnectors(childWf, workDir, storeDir, sealer, connection.TrustOfRun(trust))
-		if cerr != nil {
-			releaseLock()
-			return nil, fmt.Errorf("engine runner: connector catalog for child %q: %w", req.Source, cerr)
-		}
-		execSpec.Connectors = childConnectors
-		execSpec.ConnectorClient = childConnectorClient
-		childExec, err := runview.BuildExecutor(execSpec)
-		if err != nil {
-			releaseLock()
-			return nil, err
-		}
-		childExec.SetRunExtraEnv(projectEnv)
-
 		// Capture what the child emits — the terminal-node output (the last
 		// node before Done) a contractless subbot returns, plus the per-node
 		// outputs a contract's projection reads (#1280). The callback fires
@@ -251,14 +198,120 @@ func subbotRunnerForDispatch(parentPath, storeDir, workDir string, s store.RunSt
 		if dailyCap != nil {
 			opts = append(opts, runtime.WithDailyCap(dailyCap))
 		}
+		// The child is born from the launch preimage of the engine built
+		// below with these options (ADR-181 D3), its binding its parent's
+		// (D4): an Exact parent's child starts on a birth its stamp finds
+		// equal, a legacy child stamps and saves as it always has.
+		childLaunch, err := runtime.LaunchPreimageOf(ctx, childWf, s, store.Run{ID: childRunID, ParentRunID: req.ParentRunID, Inputs: req.Vars, Status: store.RunStatusRunning}, opts...)
+		if err != nil {
+			return nil, fmt.Errorf("subbot %q: launch preimage of child run %s: %w", req.Source, childRunID, err)
+		}
+		// Record the child on the parent BEFORE running it, so a restart while
+		// parked below re-attaches instead of spawning fresh.
+		lease, err := runview.AcquireSubbotLease(ctx, s, req.ParentRunID, childRunID, runview.SubbotLeaseOptions{})
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = lease.Release() }()
+		childInvocation, err := lease.PrepareInvocation(lease.Context, s, childLaunch)
+		childValueCtx := ctx
+		if childInvocation.Context != nil {
+			childValueCtx = childInvocation.Context
+		}
+		if err != nil {
+			return nil, runtime.RetirePreparedRun(childValueCtx, s, childInvocation, err)
+		}
+		engineHandoff := false
+		defer func() {
+			if !engineHandoff {
+				retErr = runtime.RetirePreparedRun(childValueCtx, s, childInvocation, retErr)
+			}
+		}()
+		runview.RecordSubbotChild(ctx, s, req, childRunID, logger)
+
+		parkCtx, err := runview.SubbotParkContext(ctx, childInvocation)
+		if err != nil {
+			return nil, err
+		}
+
+		releaseLock := func() { _ = lease.Release() }
+
+		childBotID, _ := runview.SubbotChildBotIdentity(childPath, childBundle)
+		execSpec := runview.ExecutorSpec{
+			Ctx:      childValueCtx,
+			Workflow: childWf,
+			Store:    s,
+			// Same as the dispatcher's own runs: no tier is set on the
+			// child's engine, so the child workflow's block decides.
+			SandboxTiersKnown: true,
+			RunID:             childRunID,
+			ParentRunID:       req.ParentRunID,
+			Logger:            childLogger,
+			StoreDir:          storeDir,
+			WorkDir:           childWorkDir,
+			// A subbot is a DIFFERENT bot from its parent, so it keys its own
+			// bot-scoped memory — derived from the CHILD's path, exactly as the
+			// CLI and studio runners do. Without it the executor falls back to
+			// the child workflow's name and the same subbot ends up with two
+			// memory spaces depending on which surface launched the parent.
+			BotID: childBotID,
+			// Sans ce liant, un message adressé à l'enfant depuis le board est
+			// accepté, persisté `queued`, et jamais délivré : un silence, pas
+			// une erreur. Le parent le câble, le studio aussi.
+			Inbox: &model.StoreInboxBinder{Store: s},
+		}
+		// Local secret injection, gated on the CHILD's own declaration: a
+		// child that declares `secrets:` needs them resolved even when the
+		// parent declared none, and a secretless child never touches the store.
+		if len(childWf.Secrets) > 0 {
+			lstore, lerr := secrets.LocalStoreForProject(storeDir)
+			if lerr != nil {
+				return nil, fmt.Errorf("engine runner: local secrets store for child %q: %w", req.Source, lerr)
+			}
+			execSpec.LocalSecrets = lstore
+			execSpec.LocalSealer = sealer
+		}
+		// The child resolves its OWN `action:` nodes, through the run's
+		// workspace — the same catalog the parent reads, and the same one the
+		// CLI would have given it.
+		// The child's trust is its parent's, read off the parent's document
+		// above for its compile: one value for the child's catalog and its
+		// connectors.
+		childConnectors, childConnectorClient, cerr := runview.LocalConnectors(childWf, workDir, storeDir, sealer, connection.TrustOfRun(trust))
+		if cerr != nil {
+			return nil, fmt.Errorf("engine runner: connector catalog for child %q: %w", req.Source, cerr)
+		}
+		execSpec.Connectors = childConnectors
+		execSpec.ConnectorClient = childConnectorClient
+		childExec, err := runview.BuildExecutor(execSpec)
+		if err != nil {
+			return nil, err
+		}
+
+		childClosed := false
+		closeChild := func() {
+			if childClosed {
+				return
+			}
+			childClosed = true
+			if c, ok := any(childExec).(io.Closer); ok {
+				_ = c.Close()
+			}
+		}
+		defer closeChild()
+
+		childExec.SetRunExtraEnv(projectEnv)
+
 		childEng := runtime.New(childWf, s, childExec, opts...)
-		childCtx := context.WithValue(ctx, subbotDepthKey{}, depth+1)
-		runErr := childEng.Run(childCtx, childRunID, req.Vars)
+		childCtx := context.WithValue(childValueCtx, subbotDepthKey{}, depth+1)
+		engineHandoff = true
+		runErr := childEng.RunPrepared(childCtx, childRunID, req.Vars, childInvocation)
 		// Release the flock the moment the ACTIVE pass returns — before the park
 		// below, which can last hours. A parked child is paused, so the reaper
 		// leaves it alone, and an external `iterion resume` of it must be able to
 		// take the lock itself. Holding it across the park would block that
 		// resume — the very thing the park is waiting for.
+		closeChild()
 		releaseLock()
 		// Close promptly — BEFORE a potentially hours-long human wait below — so
 		// per-child MCP servers / board-store watchers don't accumulate under
@@ -266,16 +319,14 @@ func subbotRunnerForDispatch(parentPath, storeDir, workDir string, s store.RunSt
 		// studio). A `defer` here would hold all N of them open for the whole
 		// park, and this path is the fan-out-heavy one: a chapter bot dispatches
 		// N identity subbots at once and every one of them parks on its gate.
-		if c, ok := any(childExec).(io.Closer); ok {
-			_ = c.Close()
-		}
+		closeChild()
 		if runErr != nil {
 			// A human gate inside the child pauses the CHILD run; that is not a
 			// parent failure. Park this subbot node until the operator answers
 			// the child's review and it reaches a terminal state, then pick up
 			// its output from the store.
 			if errors.Is(runErr, runtime.ErrRunPaused) || errors.Is(runErr, runtime.ErrRunPausedOperator) {
-				out, aerr := runview.AwaitSubbotTerminal(childCtx, s, childRunID, logger)
+				out, aerr := runview.AwaitSubbotTerminal(parkCtx, s, childRunID, logger)
 				if aerr == nil {
 					// Consumed — tidy the record. On error (shutdown mid-park or
 					// a failed child) LEAVE it for the resume-time re-attach.

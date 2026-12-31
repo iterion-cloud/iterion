@@ -2,16 +2,17 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"time"
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/knowledge"
-	"github.com/SocialGouv/iterion/pkg/orgusage"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/knowledge"
+	"github.com/iterion-cloud/iterion/pkg/orgusage"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // registerAdminOrgRoutes wires the super-admin Organization console.
@@ -35,11 +36,17 @@ func (s *Server) registerAdminOrgRoutes() {
 // ---- views / requests ----
 
 type orgView struct {
-	ID                string  `json:"id"`
-	Name              string  `json:"name"`
-	Slug              string  `json:"slug"`
-	Status            string  `json:"status"`
-	Personal          bool    `json:"personal,omitempty"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Slug     string `json:"slug"`
+	Status   string `json:"status"`
+	Personal bool   `json:"personal,omitempty"`
+	// DisplayName is how a personal organization reads to the caller; empty
+	// for any other one, whose Name is what is shown.
+	DisplayName string `json:"display_name,omitempty"`
+	// OwnerEmail tells two personal organizations of the same name apart. The
+	// platform's administrators alone read it.
+	OwnerEmail        string  `json:"owner_email,omitempty"`
 	MonthlyRunQuota   int     `json:"monthly_run_quota,omitempty"`
 	MemoryQuotaBytes  int64   `json:"memory_quota_bytes,omitempty"`
 	MonthlyCostCapUSD float64 `json:"monthly_cost_cap_usd,omitempty"`
@@ -85,6 +92,14 @@ type teamSummaryView struct {
 	Personal          bool   `json:"personal,omitempty"`
 	MaxConcurrentRuns int    `json:"max_concurrent_runs,omitempty"`
 	LaunchRatePerMin  int    `json:"launch_rate_per_min,omitempty"`
+	// The platform's override of the two executor caps above (#3753): when
+	// set, it is the cap, whatever the team's own value.
+	MaxConcurrentRunsOverride int `json:"max_concurrent_runs_override,omitempty"`
+	LaunchRatePerMinOverride  int `json:"launch_rate_per_min_override,omitempty"`
+	// MonthlyRunQuota and MonthlyCostCapUSD are the team's ceilings under
+	// its org's month (ADR-175 D2), as stored: 0 none, -1 explicitly none.
+	MonthlyRunQuota   int     `json:"monthly_run_quota,omitempty"`
+	MonthlyCostCapUSD float64 `json:"monthly_cost_cap_usd,omitempty"`
 	// RunnerPool is the team's sovereign-pool mapping (#2029) — a boundary
 	// an operator sets through the admin route; reading it back is how the
 	// write is confirmed and audited.
@@ -108,10 +123,15 @@ func toTeamSummaryView(t identity.Team) teamSummaryView {
 		Personal:          t.Personal,
 		MaxConcurrentRuns: t.MaxConcurrentRuns,
 		LaunchRatePerMin:  t.LaunchRatePerMin,
-		RunnerPool:        t.RunnerPool,
-		LLMFallback:       t.LLMFallback,
-		RunVisibility:     t.RunVisibility,
-		CreatedAt:         t.CreatedAt.Format(time.RFC3339),
+
+		MaxConcurrentRunsOverride: t.MaxConcurrentRunsOverride,
+		LaunchRatePerMinOverride:  t.LaunchRatePerMinOverride,
+		MonthlyRunQuota:           t.MonthlyRunQuota,
+		MonthlyCostCapUSD:         t.MonthlyCostCapUSD,
+		RunnerPool:                t.RunnerPool,
+		LLMFallback:               t.LLMFallback,
+		RunVisibility:             t.RunVisibility,
+		CreatedAt:                 t.CreatedAt.Format(time.RFC3339),
 	}
 }
 
@@ -150,6 +170,44 @@ type orgUsageView struct {
 	GenericSecretCount    int   `json:"generic_secret_count"`
 	BotBindingCount       int   `json:"bot_binding_count"`
 	WebhookCount          int   `json:"webhook_count"`
+
+	// TeamUsage is each team's month against its own ceilings (ADR-175
+	// D2), in the order the store lists the org's teams (by creation).
+	TeamUsage []teamUsageView `json:"team_usage"`
+	// TeamsError says the org's teams could not be listed: Teams, the
+	// per-team sums and TeamUsage are then incomplete, not empty.
+	TeamsError string `json:"teams_error,omitempty"`
+	// ReadErrors names the org's own reads that failed — its members, its
+	// month, its webhook calls — in a stable order: the field it feeds is
+	// then partial, not zero. A team's reads that failed are on that
+	// team's row (teamUsageView.CountErrors).
+	ReadErrors []string `json:"read_errors,omitempty"`
+}
+
+// teamUsageView is one team's month as the gate charges it on the team's
+// subject — runs at admission, dollars and tokens by the runner — beside
+// the ceilings the gate enforces on it. Without it an org admin sets a
+// team's ceiling blind.
+type teamUsageView struct {
+	TeamID           string  `json:"team_id"`
+	Name             string  `json:"name"`
+	RunsThisMonth    int     `json:"runs_this_month"`
+	CostUSDThisMonth float64 `json:"cost_usd_this_month"`
+	InputTokens      int64   `json:"input_tokens_this_month"`
+	OutputTokens     int64   `json:"output_tokens_this_month"`
+	AggregateTokens  int64   `json:"aggregate_tokens_this_month"`
+	// MonthlyRunQuota and MonthlyCostCapUSD are the team's own ceilings as
+	// the gate resolves them; 0 is none of its own, the org's limit alone.
+	MonthlyRunQuota   int     `json:"monthly_run_quota"`
+	MonthlyCostCapUSD float64 `json:"monthly_cost_cap_usd"`
+	// UsageError says the team's month could not be read: the counters
+	// above are then unknown, not zero.
+	UsageError string `json:"usage_error,omitempty"`
+	// CountErrors names the team's other reads that failed — its active
+	// runs, memory, api keys, secrets, bot bindings, webhooks — in a
+	// stable order: the org's sums they feed are then partial, not zero.
+	// They ride the row, so they reach only whom the row reaches.
+	CountErrors []string `json:"count_errors,omitempty"`
 }
 
 type createOrgReq struct {
@@ -229,12 +287,12 @@ func applyNonNegative[T int | int64 | float64](w http.ResponseWriter, p *T, dst 
 	return true
 }
 
-// applyForkAuthorBound is applyNonNegative's fork-lane sibling: the bound's
-// ladder reads a NEGATIVE value as the explicit `unbounded` escape hatch
-// (ADR-162 Q4), so it accepts -1 (normalising any negative to -1) where the
-// org's own quotas reject every negative. 0 keeps its inherit-the-default
-// meaning on both.
-func applyForkAuthorBound[T int | float64](w http.ResponseWriter, p *T, dst *T, field string) bool {
+// applyTenantLimit writes one tenant limit in the resolver's convention
+// (ADR-175 D0): a NEGATIVE value is the explicit `unbounded` escape hatch,
+// normalised to -1; 0 inherits the next layer; a positive value is the
+// limit. It is the writer of every org and team limit field, the fork
+// lane's bound included (ADR-162 Q4).
+func applyTenantLimit[T int | float64](w http.ResponseWriter, p *T, dst *T, field string) bool {
 	if p == nil {
 		return true
 	}
@@ -246,19 +304,19 @@ func applyForkAuthorBound[T int | float64](w http.ResponseWriter, p *T, dst *T, 
 	return true
 }
 
-// applyForkAuthorCostCap is applyForkAuthorBound for the dollar cap, which
-// also refuses — 400, nothing written — a positive value the counter cannot
+// applyTenantCostLimit is applyTenantLimit for a dollar limit, which also
+// refuses — 400, nothing written — a positive value the counter cannot
 // enforce as a cap (orgusage.CostCapMillis): one that rounds to no
 // millidollar, or one past int64 millidollars, reaches AllowRun as "no cap",
 // a second spelling of the `unbounded` hatch the operator did not write.
-func applyForkAuthorCostCap(w http.ResponseWriter, p *float64, dst *float64, field string) bool {
+func applyTenantCostLimit(w http.ResponseWriter, p *float64, dst *float64, field string) bool {
 	if p != nil && *p > 0 {
 		if _, ok := orgusage.CostCapMillis(*p); !ok {
-			httpError(w, http.StatusBadRequest, "%s %v is not a cap the usage counter can enforce (it rounds to no millidollar, or past what it holds) — set at least 0.001, 0 to inherit the platform default, or -1 for unbounded", field, *p)
+			httpError(w, http.StatusBadRequest, "%s %v is not a cap the usage counter can enforce (it rounds to no millidollar, or past what it holds) — set at least 0.001, 0 to inherit, or -1 for unbounded", field, *p)
 			return false
 		}
 	}
-	return applyForkAuthorBound(w, p, dst, field)
+	return applyTenantLimit(w, p, dst, field)
 }
 
 // ---- handlers ----
@@ -273,13 +331,9 @@ func (s *Server) handleAdminListOrgs(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	views := make([]orgView, 0, len(orgs))
-	for _, o := range orgs {
-		views = append(views, toOrgView(o))
-	}
 	writeJSON(w, struct {
 		Orgs []orgView `json:"orgs"`
-	}{Orgs: views})
+	}{Orgs: s.adminOrgViews(r.Context(), orgs...)})
 }
 
 func (s *Server) handleAdminCreateOrg(w http.ResponseWriter, r *http.Request) {
@@ -305,13 +359,16 @@ func (s *Server) handleAdminCreateOrg(w http.ResponseWriter, r *http.Request) {
 		}
 		ownerID = u.ID
 	}
-	o, err := s.authSvc.CreateOrgFor(r.Context(), ownerID, req.Name, req.Slug)
-	if err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	var o identity.Org
+	if !s.memberWrite(w, r, auth.GrantChange{Kind: "create_org", PlatformOnly: true, BindingFields: []string{ownerID, req.Name, req.Slug}}, func(tx context.Context) error {
+		var err error
+		o, err = s.authSvc.CreateOrgFor(tx, ownerID, req.Name, req.Slug)
+		return err
+	}) {
 		return
 	}
 	s.auditPlatform(r, o.ID, "org.created", "org", o.ID, map[string]any{"name": o.Name, "owner": ownerID})
-	writeJSON(w, toOrgView(o))
+	writeJSON(w, s.adminOrgViews(r.Context(), o)[0])
 }
 
 // orgDeletionGrace is how long a soft-deleted org sits restorable before the
@@ -334,15 +391,18 @@ func (s *Server) handleAdminDeleteOrg(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusConflict, "cannot delete your active organization — switch to another org first")
 		return
 	}
-	o, err := s.authSvc.MarkOrgForDeletion(r.Context(), orgID, orgDeletionGrace)
-	if err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	var o identity.Org
+	if !s.memberWrite(w, r, auth.GrantChange{Kind: "delete_org", PlatformOnly: true, BindingFields: []string{orgID}}, func(tx context.Context) error {
+		var err error
+		o, err = s.authSvc.MarkOrgForDeletion(tx, orgID, orgDeletionGrace)
+		return err
+	}) {
 		return
 	}
 	s.auditPlatform(r, orgID, "org.deletion_scheduled", "org", orgID, map[string]any{
 		"name": o.Name, "purge_after": o.PurgeAfter,
 	})
-	writeJSON(w, toOrgView(o))
+	writeJSON(w, s.adminOrgViews(r.Context(), o)[0])
 }
 
 // handleAdminRestoreOrg cancels a pending org deletion (within the grace
@@ -353,13 +413,16 @@ func (s *Server) handleAdminRestoreOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orgID := r.PathValue("id")
-	o, err := s.authSvc.RestoreOrg(r.Context(), orgID)
-	if err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	var o identity.Org
+	if !s.memberWrite(w, r, auth.GrantChange{Kind: "restore_org", PlatformOnly: true, BindingFields: []string{orgID}}, func(tx context.Context) error {
+		var err error
+		o, err = s.authSvc.RestoreOrg(tx, orgID)
+		return err
+	}) {
 		return
 	}
 	s.auditPlatform(r, orgID, "org.deletion_canceled", "org", orgID, map[string]any{"name": o.Name})
-	writeJSON(w, toOrgView(o))
+	writeJSON(w, s.adminOrgViews(r.Context(), o)[0])
 }
 
 func (s *Server) handleAdminGetOrg(w http.ResponseWriter, r *http.Request) {
@@ -367,7 +430,7 @@ func (s *Server) handleAdminGetOrg(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, toOrgView(o))
+	writeJSON(w, s.adminOrgViews(r.Context(), o)[0])
 }
 
 func (s *Server) handleAdminUpdateOrg(w http.ResponseWriter, r *http.Request) {
@@ -385,56 +448,58 @@ func (s *Server) handleAdminUpdateOrg(w http.ResponseWriter, r *http.Request) {
 	if req.Slug != nil {
 		o.Slug = *req.Slug
 	}
-	if !applyNonNegative(w, req.MonthlyRunQuota, &o.MonthlyRunQuota, "monthly_run_quota") {
+	// The org's limits read the resolver's convention (ADR-175 D0): -1 is
+	// the explicit `unbounded` escape hatch, distinct from 0, which inherits
+	// the platform default. For the fork review lane's per-contributor
+	// bound (ADR-162 Q4) the distinction is a perimeter: the bound guards
+	// against an outside party, so "unset" can never mean "open".
+	if !applyTenantLimit(w, req.MonthlyRunQuota, &o.MonthlyRunQuota, "monthly_run_quota") {
 		return
 	}
 	if !applyNonNegative(w, req.MemoryQuotaBytes, &o.MemoryQuotaBytes, "memory_quota_bytes") {
 		return
 	}
-	if !applyNonNegative(w, req.MonthlyCostCapUSD, &o.MonthlyCostCapUSD, "monthly_cost_cap_usd") {
+	if !applyTenantCostLimit(w, req.MonthlyCostCapUSD, &o.MonthlyCostCapUSD, "monthly_cost_cap_usd") {
 		return
 	}
-	// The fork review lane's per-contributor bound (ADR-162 Q4). Unlike the
-	// rows above it accepts NEGATIVE values: -1 is the explicit
-	// `unbounded` escape hatch, distinct from 0, which inherits the
-	// platform default — the bound is a perimeter against an outside
-	// party, so "unset" can never mean "open".
-	if !applyForkAuthorBound(w, req.ForkAuthorRunQuota, &o.ForkAuthorRunQuota, "fork_author_run_quota") {
+	if !applyTenantLimit(w, req.ForkAuthorRunQuota, &o.ForkAuthorRunQuota, "fork_author_run_quota") {
 		return
 	}
-	if !applyForkAuthorCostCap(w, req.ForkAuthorCostCapUSD, &o.ForkAuthorCostCapUSD, "fork_author_cost_cap_usd") {
+	if !applyTenantCostLimit(w, req.ForkAuthorCostCapUSD, &o.ForkAuthorCostCapUSD, "fork_author_cost_cap_usd") {
 		return
 	}
 	o.UpdatedAt = time.Now().UTC()
-	if err := store.UpdateOrg(r.Context(), o); err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
-		return
-	}
-	// Propagate a memory-quota change to the counter the CAS actually
-	// enforces. The memory store is keyed per-team-tenant, so the org's
-	// ceiling is pushed onto each of its teams. No-op for the FS store.
-	if req.MemoryQuotaBytes != nil {
-		if setter, ok := s.memoryStore().(tenantMemoryQuotaSetter); ok {
-			quota := effectiveOrgMemoryQuota(o)
-			teams, err := store.ListTeamsByOrg(r.Context(), o.ID)
-			if err != nil {
-				s.httpErrorFor(w, r, http.StatusInternalServerError, "admin: list teams to propagate memory quota for org %s: %v", o.ID, err)
-				return
-			}
-			for _, t := range teams {
-				if err := setter.SetTenantQuota(r.Context(), t.ID, quota); err != nil {
-					s.httpErrorFor(w, r, http.StatusInternalServerError, "admin: propagate memory quota for org %s team %s: %v", o.ID, t.ID, err)
-					return
-				}
+	if !s.memberWrite(w, r, auth.GrantChange{Kind: "update_org", PlatformOnly: true, OrgID: o.ID, BindingFields: []string{rosterInput(req)}}, func(tx context.Context) error {
+		if err := store.UpdateOrg(tx, o); err != nil {
+			return err
+		}
+		if req.MemoryQuotaBytes == nil {
+			return nil
+		}
+		setter, ok := s.memoryStore().(tenantMemoryQuotaSetter)
+		if !ok {
+			return nil
+		}
+		quota := effectiveOrgMemoryQuota(o)
+		teams, err := store.ListTeamsByOrg(tx, o.ID)
+		if err != nil {
+			return fmt.Errorf("admin: list teams to propagate memory quota for org %s: %w", o.ID, err)
+		}
+		for _, t := range teams {
+			if err := setter.SetTenantQuota(tx, t.ID, quota); err != nil {
+				return fmt.Errorf("admin: propagate memory quota for org %s team %s: %w", o.ID, t.ID, err)
 			}
 		}
+		return nil
+	}) {
+		return
 	}
 	s.auditPlatform(r, o.ID, "org.updated", "org", o.ID, map[string]any{
 		"monthly_run_quota": o.MonthlyRunQuota, "memory_quota_bytes": o.MemoryQuotaBytes,
 		"monthly_cost_cap_usd":  o.MonthlyCostCapUSD,
 		"fork_author_run_quota": o.ForkAuthorRunQuota, "fork_author_cost_cap_usd": o.ForkAuthorCostCapUSD,
 	})
-	writeJSON(w, toOrgView(o))
+	writeJSON(w, s.adminOrgViews(r.Context(), o)[0])
 }
 
 // tenantMemoryQuotaSetter is the capability the cloud (Mongo) memory
@@ -471,15 +536,16 @@ func (s *Server) handleAdminSetOrgStatus(w http.ResponseWriter, r *http.Request)
 		o.SuspendReason = ""
 	}
 	o.UpdatedAt = time.Now().UTC()
-	if err := store.UpdateOrg(r.Context(), o); err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	if !s.memberWrite(w, r, auth.GrantChange{Kind: "set_org_status", PlatformOnly: true, OrgID: o.ID, BindingFields: []string{rosterInput(req)}}, func(tx context.Context) error {
+		return store.UpdateOrg(tx, o)
+	}) {
 		return
 	}
 	if s.logger != nil {
 		s.logger.Info("admin: org %s status -> %s by %s", o.ID, st, id.UserID)
 	}
 	s.auditPlatform(r, o.ID, "org.status_changed", "org", o.ID, map[string]any{"status": string(st), "reason": req.Reason})
-	writeJSON(w, toOrgView(o))
+	writeJSON(w, s.adminOrgViews(r.Context(), o)[0])
 }
 
 func (s *Server) handleAdminOrgUsage(w http.ResponseWriter, r *http.Request) {
@@ -519,24 +585,35 @@ type tenantMemoryUsageReader interface {
 // buildOrgUsageView assembles the usage snapshot for one org. The
 // monthly run/cost counters are ORG-keyed (the single source of truth);
 // the resource counts are summed across every team in the org. Each
-// sub-read is best-effort: a missing store or transient error leaves
-// its field at zero rather than failing the whole view.
+// sub-read is best-effort and never fails the whole view: a store not
+// wired leaves its field at zero, and a read that fails is named — the
+// org's in ReadErrors, a team's on its row (UsageError, CountErrors),
+// TeamsError for the listing — so a partial view never reads as a
+// complete one.
 func (s *Server) buildOrgUsageView(ctx context.Context, st identity.Store, o identity.Org) orgUsageView {
-	teams, _ := st.ListTeamsByOrg(ctx, o.ID)
-	orgMembers, _ := st.ListOrgMembershipsByOrg(ctx, o.ID)
+	teams, teamsErr := st.ListTeamsByOrg(ctx, o.ID)
+	orgMembers, membersErr := st.ListOrgMembershipsByOrg(ctx, o.ID)
 	v := orgUsageView{
 		Org:                       toOrgView(o),
 		Members:                   len(orgMembers),
 		Teams:                     len(teams),
 		EffectiveMemoryQuotaBytes: effectiveOrgMemoryQuota(o),
-		MonthlyRunQuota:           orValue(o.MonthlyRunQuota, s.orgDefaults.MonthlyRunQuota),
-		MonthlyCostCapUSD:         orValue(o.MonthlyCostCapUSD, s.orgDefaults.MonthlyCostCapUSD),
+		MonthlyRunQuota:           s.resolveLimit(limitOrgMonthlyRuns, o, identity.Team{}).runs(),
+		MonthlyCostCapUSD:         s.resolveLimit(limitOrgMonthlyCostUSD, o, identity.Team{}).usd(),
+	}
+	if teamsErr != nil {
+		v.TeamsError = fmt.Sprintf("the org's teams could not be listed: %v", teamsErr)
+	}
+	if membersErr != nil {
+		v.ReadErrors = append(v.ReadErrors, fmt.Sprintf("the org's members could not be listed: %v", membersErr))
 	}
 	now := time.Now().UTC()
 
 	// Org-keyed monthly counters: one read, keyed by org.ID.
 	if s.orgUsage != nil {
-		if u, err := s.orgUsage.Usage(ctx, orgusage.OrgSubject(o.ID), now); err == nil {
+		if u, err := s.orgUsage.Usage(ctx, orgusage.OrgSubject(o.ID), now); err != nil {
+			v.ReadErrors = append(v.ReadErrors, fmt.Sprintf("the org's month could not be read: %v", err))
+		} else {
 			v.RunsThisMonth = u.Runs
 			v.CostUSDThisMonth = u.CostUSD
 			v.InputTokens = u.InputTokens
@@ -545,7 +622,9 @@ func (s *Server) buildOrgUsageView(ctx context.Context, st identity.Store, o ide
 		}
 	}
 	if s.webhookCounter != nil {
-		if n, err := s.webhookCounter.OrgCount(ctx, o.ID, now); err == nil {
+		if n, err := s.webhookCounter.OrgCount(ctx, o.ID, now); err != nil {
+			v.ReadErrors = append(v.ReadErrors, fmt.Sprintf("the org's webhook calls could not be read: %v", err))
+		} else {
 			v.WebhookCallsThisMonth = n
 		}
 	}
@@ -557,49 +636,69 @@ func (s *Server) buildOrgUsageView(ctx context.Context, st identity.Store, o ide
 	type teamCounts struct {
 		active, apiKeys, genericSecrets, botBindings, webhooks int
 		memoryUsed                                             int64
+		errs                                                   []string
 	}
 	counts := make([]teamCounts, len(teams))
+	v.TeamUsage = make([]teamUsageView, len(teams))
 	g, _ := errgroup.WithContext(ctx)
 	for i := range teams {
 		i := i
 		t := teams[i]
 		tctx := store.WithIdentity(ctx, t.ID, id.UserID)
 		g.Go(func() error {
+			v.TeamUsage[i] = s.teamUsage(ctx, o, t, now)
+			c := &counts[i]
+			failed := func(what string, err error) {
+				c.errs = append(c.errs, fmt.Sprintf("%s could not be read: %v", what, err))
+			}
 			if counter, ok := s.cfg.Store.(activeRunCounter); ok {
-				if n, err := counter.CountActiveRunsByTenant(tctx, t.ID); err == nil {
-					counts[i].active = n
+				if n, err := counter.CountActiveRunsByTenant(tctx, t.ID); err != nil {
+					failed("active runs", err)
+				} else {
+					c.active = n
 				}
 			}
 			if reader, ok := s.memoryStore().(tenantMemoryUsageReader); ok {
-				if n, err := reader.TenantUsedBytes(tctx, t.ID); err == nil {
-					counts[i].memoryUsed = n
+				if n, err := reader.TenantUsedBytes(tctx, t.ID); err != nil {
+					failed("memory used", err)
+				} else {
+					c.memoryUsed = n
 				}
 			}
 			if s.apiKeys != nil {
-				if keys, err := s.apiKeys.ListByTeam(tctx, t.ID, ""); err == nil {
-					counts[i].apiKeys = len(keys)
+				if keys, err := s.apiKeys.ListByTeam(tctx, t.ID, ""); err != nil {
+					failed("api keys", err)
+				} else {
+					c.apiKeys = len(keys)
 				}
 			}
 			if s.genericSecrets != nil {
-				if secs, err := s.genericSecrets.ListByTeam(tctx, t.ID, ""); err == nil {
-					counts[i].genericSecrets = len(secs)
+				if secs, err := s.genericSecrets.ListByTeam(tctx, t.ID, ""); err != nil {
+					failed("secrets", err)
+				} else {
+					c.genericSecrets = len(secs)
 				}
 			}
 			if s.botBindings != nil {
-				if bs, err := s.botBindings.ListByTenant(tctx, t.ID); err == nil {
-					counts[i].botBindings = len(bs)
+				if bs, err := s.botBindings.ListByTenant(tctx, t.ID); err != nil {
+					failed("bot bindings", err)
+				} else {
+					c.botBindings = len(bs)
 				}
 			}
 			if s.webhookConfigs != nil {
-				if whs, err := s.webhookConfigs.ListByTenant(tctx, t.ID); err == nil {
-					counts[i].webhooks = len(whs)
+				if whs, err := s.webhookConfigs.ListByTenant(tctx, t.ID); err != nil {
+					failed("webhooks", err)
+				} else {
+					c.webhooks = len(whs)
 				}
 			}
 			return nil
 		})
 	}
 	_ = g.Wait()
-	for _, c := range counts {
+	for i, c := range counts {
+		v.TeamUsage[i].CountErrors = c.errs
 		v.ActiveRuns += c.active
 		v.APIKeyCount += c.apiKeys
 		v.GenericSecretCount += c.genericSecrets
@@ -608,4 +707,31 @@ func (s *Server) buildOrgUsageView(ctx context.Context, st identity.Store, o ide
 		v.MemoryUsedBytes += c.memoryUsed
 	}
 	return v
+}
+
+// teamUsage reads team t's month on the subject the gate charges
+// (orgusage.TeamSubject) and resolves its ceilings as the gate does. A
+// failed read is reported on the row, never served as a zero month.
+func (s *Server) teamUsage(ctx context.Context, o identity.Org, t identity.Team, now time.Time) teamUsageView {
+	tu := teamUsageView{
+		TeamID:            t.ID,
+		Name:              t.Name,
+		MonthlyRunQuota:   s.resolveLimit(limitTeamMonthlyRuns, o, t).runs(),
+		MonthlyCostCapUSD: s.resolveLimit(limitTeamMonthlyCostUSD, o, t).usd(),
+	}
+	subject, ok := orgusage.TeamSubject(t.OrgID, t.ID)
+	if !ok || s.orgUsage == nil {
+		return tu
+	}
+	u, err := s.orgUsage.Usage(ctx, subject, now)
+	if err != nil {
+		tu.UsageError = fmt.Sprintf("the team's month could not be read: %v", err)
+		return tu
+	}
+	tu.RunsThisMonth = u.Runs
+	tu.CostUSDThisMonth = u.CostUSD
+	tu.InputTokens = u.InputTokens
+	tu.OutputTokens = u.OutputTokens
+	tu.AggregateTokens = u.AggregateTokens
+	return tu
 }

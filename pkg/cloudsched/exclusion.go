@@ -2,15 +2,18 @@ package cloudsched
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/lease"
-	"github.com/SocialGouv/iterion/pkg/schedgate"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/lease"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
+	"github.com/iterion-cloud/iterion/pkg/store"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 )
 
 // The renewable lease covers the slow guard/compile/resolve path. The lease
@@ -31,9 +34,13 @@ func (s *MongoStore) WithSchedule(ctx context.Context, id string, fn func(contex
 		ctx = store.WithLaunchPersistenceGuard(ctx, func(ctx context.Context, write func(context.Context) error) error {
 			session, err := db.Client().StartSession()
 			if err != nil {
-				return fmt.Errorf("%w: schedule transaction: %v", schedgate.ErrMaintenanceHold, err)
+				return fmt.Errorf("%w: schedule transaction: %w", schedgate.ErrLaunchNotPersisted, err)
 			}
 			defer session.EndSession(context.WithoutCancel(ctx))
+			// The transaction reads on the primary, whatever the URI prefers:
+			// the write's insert reads in it (the birth policy, the parent,
+			// an exact birth's namespace), and a read in a transaction under
+			// any other preference fails.
 			_, err = session.WithTransaction(ctx, func(ctx context.Context) (any, error) {
 				// Writing this document conflicts with takeover. Checking the token in
 				// a separate read would reopen the very read/persistence race we fence.
@@ -44,12 +51,20 @@ func (s *MongoStore) WithSchedule(ctx context.Context, id string, fn func(contex
 					return nil, err
 				}
 				if res.MatchedCount != 1 {
-					return nil, schedgate.ErrMaintenanceHold
+					return nil, schedgate.ErrScheduleLeaseLost
 				}
-				return nil, write(ctx)
-			})
+				// The write runs in this guard's own transaction: a launch
+				// birth's insert joins it only under this mark.
+				return nil, write(store.WithLaunchTransaction(ctx))
+			}, options.Transaction().SetReadPreference(readpref.Primary()))
+			// A lost lease keeps its own hold: the successor owns the slot,
+			// so the scheduler records no verdict for this launch. Any other
+			// failure is a run that could not be persisted.
+			if errors.Is(err, schedgate.ErrScheduleLeaseLost) {
+				return fmt.Errorf("schedule persistence: %w", err)
+			}
 			if err != nil {
-				return fmt.Errorf("%w: schedule persistence: %v", schedgate.ErrMaintenanceHold, err)
+				return fmt.Errorf("%w: schedule persistence: %w", schedgate.ErrLaunchNotPersisted, err)
 			}
 			return nil
 		})
@@ -77,7 +92,7 @@ func (s *MemoryStore) WithSchedule(ctx context.Context, id string, fn func(conte
 		s.scopeMu.Lock()
 		defer s.scopeMu.Unlock()
 		if s.scopes[id] != token {
-			return schedgate.ErrMaintenanceHold
+			return schedgate.ErrScheduleLeaseLost
 		}
 		return write(ctx)
 	})

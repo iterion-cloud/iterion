@@ -25,6 +25,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // PluginSource binds a team to a plugin hosted in a git repository.
@@ -90,10 +92,12 @@ var (
 	ErrNameConflict  = errors.New("pluginsource: a source with this name already exists for the team")
 )
 
-// Validate checks a source before it is persisted. Errors are explicit —
-// a malformed source must fail at write time, not silently contribute nothing
-// at launch time.
+// Validate checks a source before it is persisted, after normalising its
+// git URL and ref in place to the form Fetch uses (Normalized): what passes
+// here is what the fetch receives. Errors are explicit — a malformed source
+// must fail at write time, not silently contribute nothing at launch time.
 func (s *PluginSource) Validate() error {
+	*s = s.Normalized()
 	if s.TenantID == "" {
 		return ErrTenantMissing
 	}
@@ -108,6 +112,9 @@ func (s *PluginSource) Validate() error {
 	}
 	if s.Ref == "" {
 		return fmt.Errorf("pluginsource: ref is required (pin a tag or sha)")
+	}
+	if strings.HasPrefix(s.Ref, "-") {
+		return fmt.Errorf("pluginsource: ref %q must not start with '-' (it would read as a git option)", s.Ref)
 	}
 	return nil
 }
@@ -141,10 +148,24 @@ func isHex(s string) bool {
 }
 
 func isSupportedGitURL(u string) bool {
-	return strings.HasPrefix(u, "https://") ||
-		strings.HasPrefix(u, "http://") ||
-		strings.HasPrefix(u, "ssh://") ||
-		(strings.Contains(u, "@") && strings.Contains(u, ":"))
+	return gitlib.ValidateFetchURL(u) == nil
+}
+
+// Normalized returns s with its git URL and ref in the form a fetch hands
+// to git: surrounding space trimmed, and the URL's scheme lower-cased (git
+// picks a transport by the scheme exactly as written, while the validators
+// read it case-insensitively). Validate and Fetch both apply it, so the
+// source a write accepts is the source a fetch uses.
+func (s PluginSource) Normalized() PluginSource {
+	s.GitURL = NormalizeGitURL(s.GitURL)
+	s.Ref = strings.TrimSpace(s.Ref)
+	return s
+}
+
+// NormalizeGitURL trims raw and lower-cases its scheme, if it has one: the
+// form every clone hands git (gitlib.NormalizeSource).
+func NormalizeGitURL(raw string) string {
+	return gitlib.NormalizeSource(raw)
 }
 
 // ValidName mirrors the plugin registry's naming rule so a source cannot

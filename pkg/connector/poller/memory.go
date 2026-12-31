@@ -3,15 +3,16 @@ package poller
 import (
 	"context"
 	"fmt"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	"github.com/iterion-cloud/iterion/pkg/internal/storekit"
 	"sort"
-	"sync"
+
 	"time"
 )
 
 // MemoryStore is the in-process Store: the test twin, and the state the file
 // store loads, mutates and writes back under its lock.
 type MemoryStore struct {
-	mu      sync.Mutex
 	pollers map[string]*Poller
 	seen    map[string]*seenRow
 }
@@ -36,13 +37,13 @@ func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{pollers: map[string]*Poller{}, seen: map[string]*seenRow{}}
 }
 
-func (m *MemoryStore) Ensure(_ context.Context, p Poller) (Poller, bool, error) {
+func (m *MemoryStore) Ensure(ctx context.Context, p Poller) (Poller, bool, error) {
 	p, err := preparePoller(p)
 	if err != nil {
 		return Poller{}, false, err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	if cur, ok := m.pollers[p.ID]; ok {
 		return copyPoller(*cur), false, nil
 	}
@@ -51,9 +52,9 @@ func (m *MemoryStore) Ensure(_ context.Context, p Poller) (Poller, bool, error) 
 	return copyPoller(stored), true, nil
 }
 
-func (m *MemoryStore) Get(_ context.Context, tenantID, id string) (Poller, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) Get(ctx context.Context, tenantID, id string) (Poller, error) {
+	m, release := m.actionView(ctx)
+	defer release()
 	p, ok := m.pollers[id]
 	if !ok || p.TenantID != tenantID {
 		return Poller{}, fmt.Errorf("%w: poller %s", ErrNotFound, id)
@@ -61,9 +62,9 @@ func (m *MemoryStore) Get(_ context.Context, tenantID, id string) (Poller, error
 	return copyPoller(*p), nil
 }
 
-func (m *MemoryStore) List(_ context.Context, tenantID string) ([]Poller, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) List(ctx context.Context, tenantID string) ([]Poller, error) {
+	m, release := m.actionView(ctx)
+	defer release()
 	var out []Poller
 	for _, p := range m.pollers {
 		if p.TenantID == tenantID {
@@ -74,10 +75,10 @@ func (m *MemoryStore) List(_ context.Context, tenantID string) ([]Poller, error)
 	return out, nil
 }
 
-func (m *MemoryStore) ListDue(_ context.Context, now time.Time, limit int) ([]Poller, error) {
+func (m *MemoryStore) ListDue(ctx context.Context, now time.Time, limit int) ([]Poller, error) {
 	now = stamp(now)
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	var out []Poller
 	for _, p := range m.pollers {
 		if !p.NextTickAt.After(now) {
@@ -108,12 +109,12 @@ func (m *MemoryStore) fenced(id string, generation int64) (*Poller, error) {
 	return p, nil
 }
 
-func (m *MemoryStore) Acquire(_ context.Context, id string, generation int64, owner string, now time.Time) (Poller, error) {
+func (m *MemoryStore) Acquire(ctx context.Context, id string, generation int64, owner string, now time.Time) (Poller, error) {
 	if err := checkOwner(owner); err != nil {
 		return Poller{}, err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	p, err := m.fenced(id, generation)
 	if err != nil {
 		return Poller{}, err
@@ -124,10 +125,10 @@ func (m *MemoryStore) Acquire(_ context.Context, id string, generation int64, ow
 	return copyPoller(*p), nil
 }
 
-func (m *MemoryStore) Wake(_ context.Context, tenantID, id string, at time.Time) error {
+func (m *MemoryStore) Wake(ctx context.Context, tenantID, id string, at time.Time) error {
 	at = stamp(at)
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	p, ok := m.pollers[id]
 	if !ok || p.TenantID != tenantID {
 		return fmt.Errorf("%w: poller %s", ErrNotFound, id)
@@ -139,12 +140,12 @@ func (m *MemoryStore) Wake(_ context.Context, tenantID, id string, at time.Time)
 	return nil
 }
 
-func (m *MemoryStore) Reserve(_ context.Context, id string, generation int64, n int) (int64, error) {
+func (m *MemoryStore) Reserve(ctx context.Context, id string, generation int64, n int) (int64, error) {
 	if n <= 0 {
 		return 0, fmt.Errorf("%w: reserve %d sequence numbers", ErrInvalid, n)
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	p, err := m.fenced(id, generation)
 	if err != nil {
 		return 0, err
@@ -154,13 +155,13 @@ func (m *MemoryStore) Reserve(_ context.Context, id string, generation int64, n 
 	return first, nil
 }
 
-func (m *MemoryStore) Complete(_ context.Context, id string, generation int64, t Tick) error {
+func (m *MemoryStore) Complete(ctx context.Context, id string, generation int64, t Tick) error {
 	t, err := checkTick(t)
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	p, err := m.fenced(id, generation)
 	if err != nil {
 		return err
@@ -191,9 +192,9 @@ func applyTick(p *Poller, t Tick) {
 	p.UpdatedAt = t.At
 }
 
-func (m *MemoryStore) Seen(_ context.Context, pollerID string, keys []ItemKey) (map[ItemKey]bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) Seen(ctx context.Context, pollerID string, keys []ItemKey) (map[ItemKey]bool, error) {
+	m, release := m.actionView(ctx)
+	defer release()
 	out := map[ItemKey]bool{}
 	for _, k := range keys {
 		if _, ok := m.seen[seenID(pollerID, k)]; ok {
@@ -203,13 +204,13 @@ func (m *MemoryStore) Seen(_ context.Context, pollerID string, keys []ItemKey) (
 	return out, nil
 }
 
-func (m *MemoryStore) MarkSeen(_ context.Context, tenantID, pollerID string, keys []ItemKey, at time.Time) error {
+func (m *MemoryStore) MarkSeen(ctx context.Context, tenantID, pollerID string, keys []ItemKey, at time.Time) error {
 	if tenantID == "" || pollerID == "" || at.IsZero() {
 		return fmt.Errorf("%w: mark seen without a tenant, a poller or an instant", ErrInvalid)
 	}
 	at = stamp(at)
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	for _, k := range keys {
 		id := seenID(pollerID, k)
 		if row, ok := m.seen[id]; ok {
@@ -223,10 +224,10 @@ func (m *MemoryStore) MarkSeen(_ context.Context, tenantID, pollerID string, key
 	return nil
 }
 
-func (m *MemoryStore) PruneSeen(_ context.Context, pollerID string, before time.Time) (int, error) {
+func (m *MemoryStore) PruneSeen(ctx context.Context, pollerID string, before time.Time) (int, error) {
 	before = stamp(before)
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	n := 0
 	for id, row := range m.seen {
 		if row.PollerID == pollerID && row.LastObservedAt.Before(before) {
@@ -263,4 +264,13 @@ func copyCheckpoint(c *Checkpoint) *Checkpoint {
 		out.At = &t
 	}
 	return &out
+}
+
+func (m *MemoryStore) actionView(ctx context.Context) (*MemoryStore, func()) {
+	return credentialtx.View(ctx, credentialtx.SharedMemory(), m, func() *MemoryStore {
+		return &MemoryStore{pollers: storekit.Snapshot(m.pollers), seen: storekit.Snapshot(m.seen)}
+	}, func(v *MemoryStore) {
+		m.pollers = v.pollers
+		m.seen = v.seen
+	})
 }

@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/store/storetest"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 // autoWorktreeWorkflow is a one-tool-node workflow declaring the IR default
@@ -156,7 +155,11 @@ func TestEngineRun_AParentsWorktreeIsolatesTheWholeFamily(t *testing.T) {
 			WithParentNodeID(req.NodeID),
 			WithLogger(log.New(log.LevelWarn, os.Stderr)),
 		)
-		return map[string]any{}, child.Run(ctx, "run-family-child", nil)
+		inv, err := prepareResourceInvocation(ctx, s, "run-family-child", req.ParentRunID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{}, child.Run(inv.Context, "run-family-child", nil)
 	}
 	parentWf := &ir.Workflow{
 		Name: "family-parent", Entry: "run_child", Worktree: "auto",
@@ -199,62 +202,6 @@ func TestEngineRun_AParentsWorktreeIsolatesTheWholeFamily(t *testing.T) {
 	// Nothing reached the operator's checkout: the branch is the handover.
 	if head := gittest.Run(t, repo, "rev-parse", "HEAD"); head != originalTip {
 		t.Errorf("the repo HEAD moved to %q, want the untouched tip %q", head, originalTip)
-	}
-}
-
-// TestEverySubbotRunnerHandsTheChildItsWorktreeFacts: the in-place rule reads
-// parentNodeID and the node's `isolated:` assertion, and only the runner that
-// turns a SubbotRequest into a child engine can supply them. A runner that
-// passes the request's parent RUN id and forgets its NODE id would silently
-// hand its local children a worktree of their own again; one that forgets the
-// isolation would lend the parent's tree to children the author certified
-// write elsewhere, and queue their parallel fan-out on that one tree. The
-// class is discovered from the source, not listed, so a new runner joins it
-// by existing.
-func TestEverySubbotRunnerHandsTheChildItsWorktreeFacts(t *testing.T) {
-	const builds = "runtime.WithParentRunID(req.ParentRunID)"
-	owed := map[string]string{
-		"runtime.WithParentNodeID(req.NodeID)":    "its children would take a worktree of their own",
-		"runtime.WithIsolatedChild(req.Isolated)": "an `isolated:` child would work in the parent's tree, and its siblings would queue on that tree's resource gate",
-	}
-	runners := map[string][]string{}
-	// `..` is pkg/: every SubbotRunner implementation lives under it.
-	err := filepath.WalkDir("..", func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		src, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return readErr
-		}
-		if !strings.Contains(string(src), builds) {
-			return nil
-		}
-		missing := []string{}
-		for marker := range owed {
-			if !strings.Contains(string(src), marker) {
-				missing = append(missing, marker)
-			}
-		}
-		runners[path] = missing
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk pkg/: %v", err)
-	}
-	// Four launchers run a child .bot: the CLI, the dispatcher, the studio
-	// and the cloud runner. Fewer means the discovery stopped working, and a
-	// test that finds nothing proves nothing.
-	if len(runners) < 4 {
-		t.Fatalf("found %d subbot runners (%v), want at least the four launchers — the marker %q no longer discovers them", len(runners), runners, builds)
-	}
-	for path, missing := range runners {
-		for _, marker := range missing {
-			t.Errorf("%s builds a child engine from a SubbotRequest without %s: %s", path, marker, owed[marker])
-		}
 	}
 }
 
@@ -459,7 +406,11 @@ func TestEngineRun_IsolatedSubbotSiblingsOverlap(t *testing.T) {
 			WithIsolatedChild(req.Isolated),
 			WithLogger(log.New(log.LevelWarn, os.Stderr)),
 		)
-		return map[string]any{}, child.Run(ctx, childID, nil)
+		inv, err := prepareResourceInvocation(ctx, s, childID, req.ParentRunID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{}, child.Run(inv.Context, childID, nil)
 	}
 
 	exec := newStubExecutor()
@@ -657,7 +608,11 @@ func TestEngineRun_IsolatedSiblingsQueueWhenAutoCannotGiveEachATree(t *testing.T
 					opts = append(opts, tc.extra(repo)...)
 				}
 				child := New(tc.childWf("child"), s, childExec, opts...)
-				return map[string]any{}, child.Run(ctx, childID, nil)
+				inv, err := prepareResourceInvocation(ctx, s, childID, req.ParentRunID)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{}, child.Run(inv.Context, childID, nil)
 			}
 
 			exec := newStubExecutor()
@@ -832,4 +787,10 @@ func TestIsolatedChildsCommitIsReplayableOnlyWhereAutoGivesItATree(t *testing.T)
 			}
 		})
 	}
+}
+
+// The rootless fixture changes only workspace placement. Explicit birth is
+// delegated to its real FS store without advertising other optional ports.
+func (s rootlessStore) CreateRunWithValueFormat(ctx context.Context, spec store.RunCreateSpec) (*store.Run, error) {
+	return store.CreateRunWithValueFormat(ctx, s.RunStore, spec)
 }

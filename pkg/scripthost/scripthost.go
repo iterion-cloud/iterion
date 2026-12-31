@@ -6,7 +6,7 @@
 // purpose — nothing a node declares is reachable from a script, so the whole
 // content of this package is what a compromised script CANNOT do. The binding
 // that makes it useful arrives behind
-// [github.com/SocialGouv/iterion/pkg/backend/model] tool dispatcher, in its
+// [github.com/iterion-cloud/iterion/pkg/backend/model] tool dispatcher, in its
 // own change.
 //
 // Three measurements shape the design, and each contradicts something the
@@ -38,7 +38,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/scripthost/toolindex"
+	"github.com/iterion-cloud/iterion/pkg/scripthost/toolindex"
 )
 
 // Subcommand is the hidden iterion sub-command that IS the child. It follows
@@ -104,6 +104,57 @@ const (
 // no way to bound the child. It carries [RefusalUnavailable].
 var ErrConfinementUnsupported = errors.New("scripthost: this platform cannot confine a script host child")
 
+// SubagentReserve is the node-level budget a program's sub-agent calls draw
+// against: a FINITE reserve booked before a child runs, settled with the
+// child's actual usage when it returns (CM-13, ADR-165 — "a scriptable
+// tools.agent requires a finite reserve, booked before the child runs rather
+// than recorded when it returns"). It is node-wide, not per-program: several
+// programs of one node spend the one reserve, which is why it is not a
+// Limits field.
+//
+// Declaring any of it through the DSL arms the reserve; a node that declares
+// no `subagents_tokens` keeps the agent tool withheld from its scripts. A
+// declared value is admission control, not durable accounting — a reserve
+// lives as long as the node execution that declared it, and the durable
+// reservation machinery (ADR-155) is a different, credential-sized lane.
+//
+// Zero means UNSET on every field, exactly like Limits: TokensPerAgent unset
+// reads as "one child may draw the whole reserve", Concurrent unset reads as
+// one child in flight, StepsPerAgent unset reads as the node's own step
+// budget. Tokens itself is the arming field and must be positive to mean
+// anything — the compile side refuses a per-agent bound that names no reserve
+// at all (C356), because a reserve without a size is not finite.
+type SubagentReserve struct {
+	// Tokens is the node's whole reserve, in tokens, its children draw
+	// against: the sum of holds in flight can never pass it, and each child
+	// settles its hold with the usage it actually burned.
+	Tokens int64 `json:"tokens,omitempty"`
+	// TokensPerAgent is one child's hold — the estimate its admission books.
+	// Settled against the child's real usage, whatever it turns out to be.
+	TokensPerAgent int64 `json:"tokens_per_agent,omitempty"`
+	// Concurrent is how many children of this node may be in flight at once.
+	// A hold occupies one slot from admission to settlement, success, error
+	// or sweep.
+	Concurrent int64 `json:"concurrent,omitempty"`
+	// StepsPerAgent caps one child's tool loop. Zero inherits the node's own
+	// step budget — the behaviour the direct (non-script) agent tool already
+	// has.
+	StepsPerAgent int64 `json:"steps_per_agent,omitempty"`
+}
+
+// SubagentCeiling is the platform bound a tenant cannot raise, the twin of
+// [Ceiling] for the reserve. Concurrent shares the batch ceiling: a node
+// whose children run wider than its own tool batches would is a bound the
+// dispatcher could not honour anyway.
+func SubagentCeiling() SubagentReserve {
+	return SubagentReserve{
+		Tokens:         4_000_000,
+		TokensPerAgent: 1_000_000,
+		Concurrent:     MaxParallelBatch,
+		StepsPerAgent:  64,
+	}
+}
+
 // Limits are the bounds a script runs under. Every field has a platform
 // ceiling in [Ceiling] that a tenant cannot raise, and a default in
 // [DefaultLimits] that an operator can lower or raise up to that ceiling —
@@ -154,6 +205,12 @@ type Limits struct {
 	// what an operator meets as latency and spend long before it is a refusal.
 	ToolCalls int64 `json:"tool_calls"`
 
+	// ConcurrentToolCalls caps the number of tools executing in a script batch.
+	ConcurrentToolCalls int64 `json:"concurrent_tool_calls,omitempty"`
+	// StoreEntries and StoreBytes bound the durable run bank.
+	StoreEntries int64 `json:"store_entries,omitempty"`
+	StoreBytes   int64 `json:"store_bytes,omitempty"`
+
 	// ToolResultBytes caps ONE tool result handed back to a script, cut on a
 	// rune boundary and flagged as cut.
 	//
@@ -178,8 +235,11 @@ func DefaultLimits() Limits {
 		// Sixty-four calls is what a loop over a page of results costs, and
 		// well under where the per-dispatch hook and policy cost becomes the
 		// thing an operator notices.
-		ToolCalls:       64,
-		ToolResultBytes: 64 << 10,
+		ToolCalls:           64,
+		ConcurrentToolCalls: 1,
+		StoreEntries:        DefaultStoreEntries,
+		StoreBytes:          DefaultStoreBytes,
+		ToolResultBytes:     64 << 10,
 	}
 }
 
@@ -210,13 +270,16 @@ func MemoryFloor() Limits {
 // a value only the deployment may set.
 func Ceiling() Limits {
 	return Limits{
-		Wall:            10 * time.Minute,
-		CPU:             5 * time.Minute,
-		Memory:          2 << 30,
-		ScriptBytes:     4 << 20,
-		ResultBytes:     8 << 20,
-		ToolCalls:       4096,
-		ToolResultBytes: 1 << 20,
+		Wall:                10 * time.Minute,
+		CPU:                 5 * time.Minute,
+		Memory:              2 << 30,
+		ScriptBytes:         4 << 20,
+		ResultBytes:         8 << 20,
+		ToolCalls:           4096,
+		ConcurrentToolCalls: MaxParallelBatch,
+		StoreEntries:        MaxStoreEntries,
+		StoreBytes:          MaxStoreBytes,
+		ToolResultBytes:     1 << 20,
 	}
 }
 
@@ -276,8 +339,11 @@ func (l Limits) Clamp() (Limits, bool) {
 		ScriptBytes: clampInt(l.ScriptBytes, def.ScriptBytes, ceil.ScriptBytes),
 		ResultBytes: clampInt(l.ResultBytes, def.ResultBytes, ceil.ResultBytes),
 
-		ToolCalls:       clampInt(l.ToolCalls, def.ToolCalls, ceil.ToolCalls),
-		ToolResultBytes: clampInt(l.ToolResultBytes, def.ToolResultBytes, ceil.ToolResultBytes),
+		ToolCalls:           clampInt(l.ToolCalls, def.ToolCalls, ceil.ToolCalls),
+		ConcurrentToolCalls: clampInt(l.ConcurrentToolCalls, def.ConcurrentToolCalls, ceil.ConcurrentToolCalls),
+		StoreEntries:        clampInt(l.StoreEntries, def.StoreEntries, ceil.StoreEntries),
+		StoreBytes:          clampInt(l.StoreBytes, def.StoreBytes, ceil.StoreBytes),
+		ToolResultBytes:     clampInt(l.ToolResultBytes, def.ToolResultBytes, ceil.ToolResultBytes),
 	}, clamped
 }
 
@@ -388,10 +454,12 @@ type Request struct {
 	// child's environment is empty by construction.
 	ToolChannel bool `json:"tool_channel,omitempty"`
 
-	// Proto is the tool-channel protocol version, meaningful only with
-	// ToolChannel. A child that does not know the number refuses rather than
-	// running a script whose capability it cannot serve: see [Proto] for the
-	// half of the handshake this cannot cover.
+	// Proto is the protocol version, refused by the child on a mismatch only
+	// with ToolChannel: a child that does not know the number refuses rather
+	// than running a script whose capability it cannot serve. See [Proto]
+	// for the half of the handshake this cannot cover. Without the channel
+	// it still tells the child what the parent reads on stdout: from 6, an
+	// early confinement document before the verdict.
 	Proto int `json:"proto,omitempty"`
 
 	// Catalog is what `call.describe` and `call.search` answer from (CM-3),
@@ -421,6 +489,14 @@ type Response struct {
 	// bounds covered the process or one thread reads it here; it is absent
 	// only when no child ran.
 	Confinement *Applied `json:"confinement,omitempty"`
+
+	// Calls is the PARENT's account of the program's tool channel, filled by
+	// [Host.Run] after the child is gone and never decoded from the child's
+	// document: the child is what the call budget bounds, so a count it wrote
+	// would be a count it chose. `json:"-"` is what keeps the field off the
+	// wire, which is also why it moves no [Proto] — the document a child
+	// writes is unchanged.
+	Calls CallStats `json:"-"`
 }
 
 // Refuse builds a refusal response.

@@ -3,9 +3,9 @@ package runtime
 import (
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // SnapshotBudgetForPersist projects the EFFECTIVE ir.Budget onto the
@@ -149,6 +149,15 @@ func MergeResumeBudgetAsk(fromSpec *ir.BudgetOverrides, fromDoc *store.RunBudget
 		base.CapImposed = true
 	}
 	return base
+}
+
+// ResumeReplaysDuration reports whether the max_duration MergeResumeBudgetAsk
+// returns for fromSpec over fromDoc is the record's ask replayed: the record
+// carries one and this resume asks none. The record's ask is the launch's,
+// or an earlier resume's that asked its own (a resume persists its merged
+// ask); the record keeps no trace of which.
+func ResumeReplaysDuration(fromSpec *ir.BudgetOverrides, fromDoc *store.RunBudgetOverrides) bool {
+	return fromDoc != nil && fromDoc.MaxDuration != "" && (fromSpec == nil || fromSpec.MaxDuration == "")
 }
 
 // EffectiveBudgetSnapshot projects what a run's caps become once ask is

@@ -1,12 +1,13 @@
 package connection
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // The forge credential half of the #2760 contract: the token blob sealed on
@@ -78,14 +79,61 @@ func SealForgeOAuthTokens(sealer secrets.Sealer, connID, accessToken, refreshTok
 }
 
 // ForgeAdminToken opens a connection's sealed payload and returns the token
-// its admin client should authenticate with (PAT or access token). Used by
-// the server's admin-client factory.
-func ForgeAdminToken(sealer secrets.Sealer, conn ForgeConnection) (string, error) {
+// its admin client should authenticate with (PAT or access token). It is the
+// opener of a connection's token for use — the server's admin-client
+// factory, the orchestrator's managed secret — so it is where a pat
+// connection holding a token the pasted-token policy refuses
+// (PATPrefixRefusal) stops being served: the error wraps
+// ErrStoredPATRefused and names the connection and the remedy.
+//
+// A served token records the connection's use (last_used_at, through uses);
+// a refused one hands nothing out and records nothing.
+func ForgeAdminToken(ctx context.Context, uses secrets.UseRecorder, sealer secrets.Sealer, conn ForgeConnection) (string, error) {
+	if err := secrets.CheckUseRecorder(uses, secrets.CredentialForgeConn, conn.ID); err != nil {
+		return "", err
+	}
 	sec, err := OpenForgeCredential(sealer, conn.ID, conn.SealedPayload)
 	if err != nil {
 		return "", err
 	}
-	return sec.AdminToken(), nil
+	token := sec.AdminToken()
+	if err := StoredPATRefusal(conn, token); err != nil {
+		return "", err
+	}
+	uses.RecordUse(ctx, forgeConnUse(conn))
+	return token, nil
+}
+
+// UseForgeCredential opens a connection's whole credential (access and
+// refresh tokens) for use — the refresh worker's opener — and records the
+// connection's use.
+func UseForgeCredential(ctx context.Context, uses secrets.UseRecorder, sealer secrets.Sealer, conn ForgeConnection) (ForgeCredential, error) {
+	if err := secrets.CheckUseRecorder(uses, secrets.CredentialForgeConn, conn.ID); err != nil {
+		return ForgeCredential{}, err
+	}
+	cred, err := OpenForgeCredential(sealer, conn.ID, conn.SealedPayload)
+	if err != nil {
+		return ForgeCredential{}, err
+	}
+	uses.RecordUse(ctx, forgeConnUse(conn))
+	return cred, nil
+}
+
+func forgeConnUse(conn ForgeConnection) secrets.CredentialUse {
+	return secrets.CredentialUse{Kind: secrets.CredentialForgeConn, ID: conn.ID, TenantID: conn.TenantID}
+}
+
+// ForgeConnUseMarker writes a forge connection's last_used_at through st,
+// under the connection's own tenant. A connection deleted since it was read
+// is not an error.
+func ForgeConnUseMarker(st ForgeStore) secrets.UseMarker {
+	return func(ctx context.Context, use secrets.CredentialUse, at time.Time) error {
+		err := st.MarkUsed(ctx, use.TenantID, use.ID, at)
+		if errors.Is(err, ErrForgeConnectionNotFound) {
+			return nil
+		}
+		return err
+	}
 }
 
 // forgeConnAAD binds a sealed connection blob to its record id so a sealed
@@ -114,6 +162,8 @@ func SealForgeCredential(sealer secrets.Sealer, connID string, cred ForgeCredent
 
 // OpenForgeCredential opens a sealed connection blob. A payload sealed under
 // a different id fails here — the AAD is what makes a transplant visible.
+// It is the raw opener and records nothing: production code opens through
+// ForgeAdminToken or UseForgeCredential (internal/sweep/forgeegress).
 func OpenForgeCredential(sealer secrets.Sealer, connID string, sealed []byte) (ForgeCredential, error) {
 	if sealer == nil {
 		return ForgeCredential{}, errNilForgeSealer

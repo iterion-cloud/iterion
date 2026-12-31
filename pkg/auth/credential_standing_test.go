@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth/oidc"
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // TestCheckDerivation_APersonalAccessTokenStandsOnItsRow: a personal access
@@ -55,11 +55,11 @@ func TestCheckDerivation_APersonalAccessTokenStandsOnItsRow(t *testing.T) {
 	}
 }
 
-// TestCheckDerivation_AnAccessTokenNamingNoSessionLinksNoSSOIdentity: an
-// access token minted before access tokens named their session is checked
-// for its account alone and bounded by its own expiry — but an SSO link has
-// no expiry, so it links none; everything else it may still do.
-func TestCheckDerivation_AnAccessTokenNamingNoSessionLinksNoSSOIdentity(t *testing.T) {
+// TestCheckDerivation_AnAccessTokenNamingNoSessionDerivesNothing: an access
+// token that names no session stands on nothing a revocation, a sign-out or
+// a purge could end, so it is refused whatever it asks — every mint, and its
+// standing alone — even while the account and the token's expiry are fine.
+func TestCheckDerivation_AnAccessTokenNamingNoSessionDerivesNothing(t *testing.T) {
 	ctx := context.Background()
 	f := newRotationFixture(t, errStoreUnreachable)
 	login, err := f.svc.Login(ctx, "rotation@example.org", "correct-horse-9", "ua", "ip")
@@ -67,17 +67,13 @@ func TestCheckDerivation_AnAccessTokenNamingNoSessionLinksNoSSOIdentity(t *testi
 		t.Fatalf("Login: %v", err)
 	}
 	access := presentedAccess(t, f.svc, login.AccessToken)
+	if _, err := f.svc.CheckStanding(ctx, access); err != nil {
+		t.Fatalf("the access token of a live login: %v", err)
+	}
 	access.SessionLineage, access.SessionGeneration = "", 0
 	for _, mint := range everyMint {
-		_, err := f.svc.CheckDerivation(ctx, access, mint)
-		if mint == MintSSOLink {
-			if !errors.Is(err, ErrNotDerivable) {
-				t.Fatalf("an access token naming no session linking an SSO identity: got %v, want ErrNotDerivable", err)
-			}
-			continue
-		}
-		if err != nil {
-			t.Fatalf("an access token naming no session asking for %s: %v", mint, err)
+		if _, err := f.svc.CheckDerivation(ctx, access, mint); !errors.Is(err, ErrTokenInvalid) {
+			t.Fatalf("an access token naming no session asking for %s: got %v, want ErrTokenInvalid", mint, err)
 		}
 	}
 }
@@ -133,7 +129,7 @@ func TestSSOLinks_WhatASessionWroteEndsWithTheCompromiseResponse(t *testing.T) {
 	}
 	link := func(subject, lineage string) {
 		t.Helper()
-		created, err := f.svc.LinkExternalToUser(ctx, oidc.ExternalUser{Provider: "github", Subject: subject, Email: "rotation@example.org"}, f.userID, lineage)
+		created, err := f.svc.LinkExternalToUser(ctx, oidc.ExternalUser{Provider: "github", Subject: subject, Email: "rotation@example.org"}, f.userID, lineage, 0)
 		if err != nil || !created {
 			t.Fatalf("link %s from lineage %s: created=%v err=%v", subject, lineage, created, err)
 		}

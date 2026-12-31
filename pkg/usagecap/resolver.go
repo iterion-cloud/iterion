@@ -77,16 +77,6 @@ type Resolver struct {
 // ResolverOption tunes a Resolver.
 type ResolverOption func(*Resolver)
 
-// WithSettingsTTL overrides the cache TTL (tests use a tiny one; zero or
-// negative keeps the default).
-func WithSettingsTTL(ttl time.Duration) ResolverOption {
-	return func(r *Resolver) {
-		if ttl > 0 {
-			r.ttl = ttl
-		}
-	}
-}
-
 // WithClock injects a clock for deterministic TTL tests.
 func WithClock(now func() time.Time) ResolverOption {
 	return func(r *Resolver) {

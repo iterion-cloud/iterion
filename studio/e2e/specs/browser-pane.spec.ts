@@ -23,16 +23,12 @@ test("a workflow-published preview URL reveals the Browser pane", async ({
   await expect(tab).toHaveAttribute("aria-selected", "true");
 
   // The URL bar holds exactly what the workflow published…
-  await expect(
-    page.getByRole("textbox", {
-      name: "Enter URL or wait for the workflow to publish one",
-    }),
-  ).toHaveValue(previewUrl);
-  // …and the escape-hatch link points at the same place.
-  await expect(page.getByRole("link", { name: "open ↗" })).toHaveAttribute(
-    "href",
-    previewUrl,
-  );
+  await expect(page.getByRole("textbox", { name: "Browser URL" })).toHaveValue(previewUrl);
+  // …and the escape-hatch link, named by its destination, points at the
+  // same place.
+  const open = page.getByRole("link", { name: `Open ${previewUrl} in a new tab` });
+  await expect(open).toHaveText("open ↗");
+  await expect(open).toHaveAttribute("href", previewUrl);
 });
 
 test("a run that published no preview URL has no Browser pane", async ({
@@ -71,9 +67,7 @@ test("an external-scope pane may iframe a cross-origin URL", async ({ page }) =>
   });
 
   await page.goto(`${studio()}/runs/${previewRunId}`);
-  const url = page.getByRole("textbox", {
-    name: "Enter URL or wait for the workflow to publish one",
-  });
+  const url = page.getByRole("textbox", { name: "Browser URL" });
   await expect(url).toBeVisible();
 
   // A different port is a different origin, which is the whole point.

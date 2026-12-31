@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/forge"
 )
 
 // forgeAgentBindingCookie is the per-flow CSRF-binding cookie for the
@@ -20,6 +20,8 @@ const forgeAgentBindingCookie = "iterion_forge_agent"
 // forge base URL, because the callback (a public IdP redirect) resolves
 // the team from the signed state, not from a path or JWT.
 type forgePending struct {
+	Purpose      string
+	Origin       *forgeFlowOrigin
 	State        string
 	CodeVerifier string
 	Provider     forge.Provider
@@ -80,10 +82,15 @@ func newForgeStateStore(ttl time.Duration) *forgeStateStore {
 	return &forgeStateStore{m: make(map[string]forgePending), ttl: ttl}
 }
 
+func (p forgePending) live(ttl time.Duration) bool {
+	age := time.Since(p.IssuedAt)
+	return !p.IssuedAt.IsZero() && age >= 0 && age < ttl
+}
+
 func (s *forgeStateStore) put(p forgePending) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.m[p.State] = p
+	s.m[p.State] = p.clone()
 	return nil
 }
 
@@ -95,7 +102,7 @@ func (s *forgeStateStore) take(state string) (forgePending, bool) {
 		return forgePending{}, false
 	}
 	delete(s.m, state)
-	if time.Since(p.IssuedAt) > s.ttl {
+	if p.State != state || !p.live(s.ttl) {
 		return forgePending{}, false
 	}
 	return p, true
@@ -159,27 +166,11 @@ func clearForgeAgentBindingCookie(w http.ResponseWriter, domain string, secure b
 	})
 }
 
-// canonicalForgeBaseURL normalises an operator-supplied forge base URL to
-// scheme+host (https assumed when no scheme), or returns the provider's
-// canonical SaaS host when empty.
-func canonicalForgeBaseURL(raw string, provider forge.Provider) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return forge.DefaultBaseURL(provider)
-	}
-	if !strings.Contains(s, "://") {
-		s = "https://" + s
-	}
-	s = strings.TrimRight(s, "/")
-	return s
-}
-
 // canonicalWebhookBaseURL normalises the base a connection's inbound hook
 // URLs are built from. Empty means "clear the pin", handing the connection
 // back to the deployment's public URL.
 //
-// Unlike canonicalForgeBaseURL it REFUSES what it cannot make sense of
-// rather than guessing: this value is handed to a forge as the address to
+// It REFUSES what it cannot make sense of rather than guessing: this value is handed to a forge as the address to
 // deliver to, so a wrong one does not fail here — it fails much later, as
 // hooks that were registered successfully and never arrive. A scheme is
 // required for the same reason (assuming https for a host that only speaks

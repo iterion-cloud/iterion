@@ -1,5 +1,5 @@
 ## ─────────────────────────────────────────────────────────────────
-## review_pr — "Revi", a read-only cross-family code reviewer.
+## review_pr — "Revi", a read-only model-agnostic code reviewer.
 ##
 ## Revi reviews the changes on the current branch and PUBLISHES the
 ## findings — it never edits, fixes, or commits code. That mutation
@@ -28,8 +28,8 @@
 ##     ├─ single, glance tier          -> reviewer_glance (cheaper model)
 ##     └─ paired (review_mode=paired, or audit tier which forces it)
 ##                       -> fan (fan_out_all)
-##                            ├─ reviewer            (claw + openai/*, read-only)
-##                            └─ reviewer_alternate  (claude_code)
+##                            ├─ reviewer            (claw, routed model, read-only)
+##                            └─ reviewer_alternate  (claw, routed second opinion)
 ##   reviewer* -> merge_reviews -> converge    (await: wait_all)
 ##                 board + markdown report
 ##   converge -> pr_gate   (deterministic: was a pr_url given?)
@@ -81,19 +81,21 @@
 ## creates board issues over MCP; it runs after the parallel reviewers
 ## converge, so the one-mutating-branch workspace rule holds.
 ##
-## TICKET CONFORMANCE (v0.6.0 — opt-in, tracker-agnostic): when
-## `tracker_api_base` is set (typically pinned per repo via the
-## integration's launch_vars) and a `tracker_token` secret is bound,
-## the reviewers ALSO fetch the ticket(s) the PR references (explicit
-## `ticket_refs`, or extracted from the PR title/body + branch name)
-## and verify the diff answers the demand. Gaps are findings of
-## category "requirements" (they gate like any finding); a per-ticket
-## verdict (covered / partial / not covered / unverifiable) lands in
-## the markdown report AND the PR review summary. Tracker specifics
-## (Jira Cloud/DC, GitHub, GitLab, auth recipes) live in
-## skills/ticket-context.md — never in this DSL (universal-bots
-## doctrine). Fetch failure degrades to an explicit "unverifiable",
-## never a silent skip and never a failed review.
+## TICKET CONFORMANCE: the reviewers check the diff against the issue(s)
+## the PR references — explicit `ticket_refs`, the issues the forge says
+## the PR closes, the `#N` refs of the PR title/body and branch name. A
+## deterministic step (`ticket_fetch`) reads them BEFORE the reviewers
+## run, through the iterion server's read-issues endpoint with the run's
+## grant (`issues_read`, minted from the manifest's `issues: read` scope):
+## no agent holds a forge or tracker credential, and the reviewers receive
+## the tickets as data. Gaps are findings of category "requirements"
+## (they gate like any finding); a per-ticket verdict (covered / partial
+## / not covered / unverifiable) lands in the markdown report AND the PR
+## review summary. An EXTERNAL tracker (`tracker_api_base`, Jira & co) is
+## not read: iterion serves a run no external-tracker read, so its tickets
+## are reported "unverifiable" with that reason. A failed read degrades to
+## an explicit "unverifiable", never a silent skip and never a failed
+## review. How to judge lives in skills/ticket-context.md.
 ##
 ## v2 opportunity: very large diffs can overflow a reviewer's context.
 ## The loop bots solve this with a deterministic `plan_chunks` shard
@@ -185,39 +187,29 @@ vars:
   ## is NOT an instruction to drop it — a wrong argument must be answered, and
   ## a finding that is still real still counts against the gate.
   prior_pushback: string = ""
-  ## TICKET CONFORMANCE (v0.6.0). Base URL of the issue-tracker API the
-  ## PR's tickets live on (e.g. "https://jira.example.org" or
-  ## "https://myorg.atlassian.net"). Empty (default) = the feature is OFF
-  ## and reviews behave exactly as before. When set, the reviewers fetch
-  ## the referenced ticket(s) (see skills/ticket-context.md) and verify
-  ## the diff actually answers the demand — gaps surface as findings of
-  ## category "requirements" and a per-ticket verdict lands in the report
-  ## and the PR review summary. Typically pinned per repo via the
-  ## integration's launch_vars, not per run.
+  ## Base URL of the EXTERNAL issue tracker the PR's tickets live on (e.g.
+  ## "https://jira.example.org"). Typically pinned per repo via the
+  ## integration's launch_vars. When set, the tickets are the tracker's,
+  ## and ticket_fetch reports each one "unverifiable": iterion serves a run
+  ## no external-tracker read, and a run whose workflow a model drives is
+  ## refused a tracker credential (docs/secrets.md), so nothing here can
+  ## read the tracker. The reviewers still review the diff.
   tracker_api_base: string = ""
-  ## Tracker auth mode hint. Empty = send the token as a Bearer header
-  ## (Jira Server/DC personal access tokens, most REST APIs). Non-empty =
-  ## HTTP Basic with this value as the username and the token as the
-  ## password (Jira Cloud API tokens use the service account's email).
-  ## Only meaningful when tracker_api_base is set.
+  ## Accepted for the launch vars that still pin it; nothing reads it (the
+  ## external tracker is not read, see tracker_api_base).
   tracker_user: string = ""
-  ## Explicit ticket references to check, space-separated (e.g.
-  ## "PROJ-123 PROJ-456"). Empty = the reviewers extract references
-  ## themselves from the PR title/body (scope_notes) and the source
-  ## branch name, per skills/ticket-context.md.
+  ## Explicit ticket references to check, separated by spaces or commas
+  ## (e.g. "#123 #456", or "PROJ-123" with an external tracker). Empty =
+  ## ticket_fetch extracts them from the PR title/body (scope_notes) and
+  ## the source branch name, and asks the forge which issues the PR closes.
   ticket_refs: string = ""
-  ## The ticket-conformance switch (v0.9.0). "auto" (default) checks the
-  ## PR against its ticket(s) whenever they are readable:
-  ##   - an EXTERNAL tracker when `tracker_api_base` is set (Jira & co),
-  ##   - else the FORGE'S OWN issues, with no configuration at all: the
-  ##     API base is derived from `pr_url` and the run already carries a
-  ##     forge credential (`forge_token`, bound automatically when the
-  ##     repo was provisioned).
-  ## Requiring a per-repo var to read an issue that sits on the very
-  ## forge the run is already authenticated against was an artificial
-  ## limit — a bot that reviews a PR saying "Fixes #123" should read #123.
-  ## Set "off" to skip the check entirely (cost, or a repo whose issues
-  ## are noise).
+  ## The ticket-conformance switch. "auto" (default) checks the PR against
+  ## its ticket(s): the FORGE'S OWN issues, read by ticket_fetch through
+  ## the server's read-issues endpoint with the run's grant — no
+  ## configuration, a bot that reviews a PR saying "Fixes #123" reads #123
+  ## — or, when `tracker_api_base` is set, an external tracker's, reported
+  ## unverifiable. Set "off" to skip the check entirely (cost, or a repo
+  ## whose issues are noise).
   ticket_context: string [enum: "auto", "off"] = "auto"
   ## The PR's head branch name — a GENERIC PR-context var the iterion
   ## webhook lanes inject on every PR launch (empty on a bare CLI run).
@@ -389,6 +381,11 @@ vars:
   ## workspace credentials.
   forge_publish_url: string = ""
   forge_publish_token: string = ""
+  ## The server's read-issues endpoint for this run's grant, injected with
+  ## forge_publish_token when the bot's `issues: read` scope minted
+  ## issues_read; ticket_fetch reads the PR's tickets there. Empty: the
+  ## tickets are reported unverifiable, with that reason.
+  forge_read_issues_url: string = ""
   ## EVALUATION MODE. "" (the default) publishes as above. "off" runs the
   ## whole review — reviewers, merge, the merge floor, the request
   ## publish_review builds and the gate verdict it would carry — and sends
@@ -410,33 +407,6 @@ vars:
   ## contract of the reviewers and the merge step stays prompt-enforced in
   ## this mode (docs/merge-gate.md).
   publish_mode: string [enum: "", "off"] = ""
-
-secrets:
-  ## Forge API token for OTHER forge uses (e.g. cloning a private repo on
-  ## a cloud runner). NOT used by the publish path any more: since
-  ## v0.3.0 the review is posted by the DETERMINISTIC publish_review
-  ## node through the iterion server's forge-publish endpoint, which
-  ## uses the team connection's live client — a workspace-mounted token
-  ## freezes at launch (a GitHub App installation token lives ~1h) and
-  ## must never be the posting credential. Mounted read-only as a FILE
-  ## (path/env only, never read into a prompt); `optional: true` so
-  ## runs without a binding are unaffected.
-  forge_token:
-    as: file
-    optional: true
-  ## Issue-tracker API credential for TICKET CONFORMANCE (v0.6.0): a
-  ## read-only token the reviewers use to fetch the ticket(s) a PR claims
-  ## to implement (Jira, GitHub/GitLab issues, ... — tracker knowledge
-  ## lives in skills/ticket-context.md, never in this DSL). Mounted as a
-  ## FILE: the agent passes the PATH to curl (`$(cat ...)` inside its own
-  ## shell), the value never enters a prompt, and the egress guard keeps
-  ## it from leaving toward any host but the binding's AllowedHosts (bind
-  ## it with AllowedHosts = the tracker instance host). `optional: true`:
-  ## teams without a tracker binding are unaffected — the whole feature
-  ## stays dormant unless `tracker_api_base` is also set.
-  tracker_token:
-    as: file
-    optional: true
 
 prompt pacer_policy:
   You pace a READ-ONLY code reviewer that has a hard cost budget. Its
@@ -479,7 +449,7 @@ prompt pacer_policy:
 ## single "wrap up now" steering message the reviewer picks up at its
 ## next turn. It never judges code and never adds findings. Cost is
 ## bounded by design: ≤12 evals per pacer on a 6m cooldown, on the model
-## each declares — so ≤24 over the two coordinators on a cross-family
+## each resolves — so ≤24 over the two coordinators on a paired
 ## review, where both watch sets arm (`review_tier: audit`, or `--var
 ## review_mode=paired`). A window that still exists when spend nears the
 ## wall: with 4 evals on 5m the coordinator refused every wake ("eval
@@ -489,17 +459,11 @@ prompt pacer_policy:
 ## samples (plus budget_warning), so it fires WHILE the review runs —
 ## the cooldown wakes cover pacing between samples.
 ##
-## ONE PACER PER FAMILY (#2467): a supervisor's `model:` is resolved per
-## declaration, so a single pacer watching both reviewers has one route —
-## and on a run whose reviewer is served by another family, that route was
-## the Anthropic wire. Split, each pacer rides the family it watches, and a
-## coordinator evaluates nothing unless one of ITS watched nodes is active
-## (supervise.Coordinator.armed): the other family's pacer spends nothing,
-## which is also what keeps the usage-cap pre-flight from parking the run
-## for it (runner.preflightSupervisors).
+## One pacer per review role. Model selection belongs to deployment routing;
+## gateway routes need explicit supervisor selectors. Node wildcards do not
+## configure these supervisors. Each only evaluates while its watched role runs.
 supervisor pacer:
   watches: [reviewer_alternate]
-  model: "anthropic/claude-opus-5-5"
   system: pacer_policy
   cooldown: "6m"
   max_evals: 12
@@ -509,18 +473,33 @@ supervisor pacer:
   ## and is silent by the time spend nears the real wall.
   monitors: ["cost_gt=32"]
 
-## The same pacer on the GPT family — same policy prompt by name, same
-## cooldown, budget and trigger; only the route differs, and each pacer
-## takes its own routing cell (`review-pr/supervisor:pacer_gpt` here,
-## `review-pr/supervisor:pacer` for the claude one). The model is this
-## bundle's OpenAI supervisor spec, the merge twin's.
+## Primary-review pacer; keep the historical id for stored routing policies.
+## Configure review-pr/supervisor:pacer_gpt independently of the reviewer.
 supervisor pacer_gpt:
   watches: [reviewer]
-  model: "openai/gpt-6-sol"
   system: pacer_policy
   cooldown: "6m"
   max_evals: 12
   monitors: ["cost_gt=32"]
+
+## A run that held the merge-gate claim and did not answer it, typed on the
+## RUN: the run list, the studio and the server's gate reconciler read
+## `failure_code`, and a run that ended `finished` read as a review that
+## answered. The reconciler answers the claim with a status that says the
+## verdict is on the pull request, then relaunches the review once for the
+## head. Terminal: a resume re-reads the same publish answer.
+fail gate_status_not_posted:
+  description: "the review landed on the pull request, but its merge-gate status did not"
+  code: GATE_STATUS_NOT_POSTED
+  message: "{{outputs.publish_health.gate_reason}}"
+
+## Neither the review nor the status reached the pull request: the reviewers
+## ran and nobody can read their answer. The reconciler's generic "review
+## died" status, quoting this reason, is true here.
+fail verdict_not_published:
+  description: "neither the review nor the merge-gate status reached the pull request"
+  code: VERDICT_NOT_PUBLISHED
+  message: "{{outputs.publish_health.gate_reason}}"
 
 ## ─── Workflow ───────────────────────────────────────────────────
 workflow review_pr:
@@ -587,7 +566,11 @@ workflow review_pr:
 
   ## REVIEW TIERS (#685): resolve severity_threshold / max_findings /
   ## post_to_board / effective_review_mode before topology routes.
-  tier_expand -> topology
+  tier_expand -> ticket_fetch
+
+  ## TICKETS: read once, deterministically, before any reviewer runs — the
+  ## reviewers receive them as data and hold no credential to read them.
+  ticket_fetch -> topology
 
   ## TOPOLOGY (ADR-052 + review tiers). `effective_review_mode` (audit
   ## forces it regardless of review_mode) takes the fan-out and runs both
@@ -608,7 +591,7 @@ workflow review_pr:
   fan -> reviewer
 
   ## Converge on emit (await: wait_all). emit reads outputs.merge_reviews
-  ## (normalised per role, `claude_*` / `gpt_*` by family) directly, so the
+  ## (legacy transport keys: `claude_*` alternate / `gpt_*` primary) directly, so the
   ## edges carry no data mapping.
   reviewer_alternate -> merge_reviews
 
@@ -743,7 +726,14 @@ workflow review_pr:
     gate_requested: "{{outputs.publish_review.gate_requested}}",
     gate_posted: "{{outputs.publish_review.gate_posted}}",
     gate_skipped_reason: "{{outputs.publish_review.gate_skipped_reason}}",
+    gate_disposition: "{{outputs.publish_review.gate_disposition}}",
     evaluation: "{{outputs.publish_review.evaluation}}",
   }
+
+  ## The gate claim left unanswered, typed on the run (publish_health says
+  ## which). Everything else ends as before.
+  publish_health -> gate_status_not_posted when "outputs.publish_health.gate_outcome == 'status_not_posted'"
+
+  publish_health -> verdict_not_published when "outputs.publish_health.gate_outcome == 'nothing_published'"
 
   publish_health -> done

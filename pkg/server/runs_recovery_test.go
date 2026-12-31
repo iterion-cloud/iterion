@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // An orphaned pod can leave no final bank or baseline but a successful
@@ -112,6 +112,15 @@ type recoveryReadStore struct {
 	store.RunStore
 	scanErr error
 	scans   int
+}
+
+// ObserveRunDataHeader is the read door's header observation, under the
+// tenant boundary LoadRun holds: another tenant observes no run.
+func (s *recoveryReadStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	if tid, _ := store.TenantFromContext(ctx); tid != "tenant-a" {
+		return store.RunDataHeader{}, store.ErrRunNotFound
+	}
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
 }
 
 func (s *recoveryReadStore) LoadRun(ctx context.Context, id string) (*store.Run, error) {

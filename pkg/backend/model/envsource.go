@@ -3,7 +3,7 @@ package model
 import (
 	"context"
 
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
 )
 
 // The env seam (#2808): every environment read of this package goes

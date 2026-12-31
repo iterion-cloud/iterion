@@ -3,7 +3,7 @@ package worker
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/runtime/trust"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/runtime/trust"
 	"os"
 	"path/filepath"
 	"time"

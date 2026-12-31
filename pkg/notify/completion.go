@@ -26,9 +26,9 @@ import (
 	"sort"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/secure/httpdial"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // PayloadVersion is the schema version of CompletionPayload. Bumped on
@@ -151,7 +151,7 @@ func (n *Notifier) FireForRun(ctx context.Context, st store.RunStore, runID stri
 		WorkflowName:  run.WorkflowName,
 		FinalAnswer:   answer,
 		FinalAnswerN:  node,
-		Error:         run.Error,
+		Error:         store.WithoutCredentialIdentities(run.Error),
 		CallbackToken: run.CallbackToken,
 	}
 	n.deliver(ctx, run.CallbackURL, payload)

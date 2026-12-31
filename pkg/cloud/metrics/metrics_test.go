@@ -27,6 +27,9 @@ func TestNew_registersAllMetrics(t *testing.T) {
 	r.BotOverrideShadowsNewer.WithLabelValues("review-pr").Set(1)
 	r.BotShadowCheckUnavailable.Set(0)
 	r.BotOverrideUnorderableVersion.WithLabelValues("review-pr").Set(1)
+	r.LaunchGateFailOpenTotal.WithLabelValues("team_read").Inc()
+	r.RateLimitFailOpenTotal.WithLabelValues("login").Inc()
+	r.RateLimitDeniedTotal.WithLabelValues("login").Inc()
 }
 
 func TestHandler_servesPrometheusText(t *testing.T) {
@@ -38,6 +41,9 @@ func TestHandler_servesPrometheusText(t *testing.T) {
 	r.BotOverrideShadowsNewer.WithLabelValues("review-pr").Set(1)
 	r.BotShadowCheckUnavailable.Set(1)
 	r.BotOverrideUnorderableVersion.WithLabelValues("review-pr").Set(1)
+	r.GatewayAliveRuns.Replace(map[string]float64{"gw.example": 1})
+	r.GatewayAliveRunsUnavailable.Set(0)
+	r.PasswordHashUnsealedAfterArming.Inc()
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
@@ -54,6 +60,9 @@ func TestHandler_servesPrometheusText(t *testing.T) {
 		"iterion_bot_override_shadows_newer",
 		"iterion_bot_shadow_check_unavailable",
 		"iterion_bot_override_unorderable_version",
+		"iterion_gateway_alive_runs{",
+		"iterion_gateway_alive_runs_unavailable",
+		"iterion_password_hash_unsealed_after_arming_total",
 	} {
 		if !strings.Contains(string(body), name) {
 			t.Errorf("/metrics body missing %s (registered?):\n%s", name, string(body))
@@ -97,4 +106,127 @@ func TestStartServer_bindFailure_returnsErrSync(t *testing.T) {
 	if err == nil {
 		t.Fatal("StartServer must surface bind errors synchronously")
 	}
+}
+
+// A process that never samples the gateway gauge — a runner pod serving the
+// same registry — publishes no availability for it: a registered zero would
+// read as a reading nobody took. The first Set publishes the series.
+func TestGatewayAliveRunsUnavailable_NoSeriesUntilSampled(t *testing.T) {
+	r := New()
+	scrape := func() string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		r.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		return rec.Body.String()
+	}
+	if body := scrape(); strings.Contains(body, "iterion_gateway_alive_runs_unavailable") {
+		t.Fatalf("a registry nobody sampled publishes iterion_gateway_alive_runs_unavailable:\n%s", body)
+	}
+	r.GatewayAliveRunsUnavailable.Set(1)
+	if body := scrape(); !strings.Contains(body, "iterion_gateway_alive_runs_unavailable 1") {
+		t.Fatalf("the sampler's first Set did not publish the series:\n%s", body)
+	}
+}
+
+// bootChildren is every child of the named family a fresh registry serves,
+// keyed by its labels in name order ("k=v,k=v"), with its value.
+func bootChildren(t *testing.T, r *Registry, name string) map[string]float64 {
+	t.Helper()
+	fams, err := r.reg.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	out := map[string]float64{}
+	for _, f := range fams {
+		if f.GetName() != name {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			var kv []string
+			for _, l := range m.GetLabel() {
+				kv = append(kv, l.GetName()+"="+l.GetValue())
+			}
+			out[strings.Join(kv, ",")] = m.GetCounter().GetValue()
+		}
+	}
+	return out
+}
+
+// Every child a chart rule reads through increase() or rate() is served at 0
+// by a fresh registry, before any event: a child born by its first Inc is
+// first scraped at 1, and increase() never sees that event — one freeze
+// failure would not page, one legacy resume per pod would record 0. Red when
+// a child is left to its first Inc.
+func TestNew_ServesEveryChildARuleReadsAtZero(t *testing.T) {
+	r := New()
+	want := map[string][]string{
+		"iterion_capacity_frozen_program_total": {
+			"outcome=freeze_failed,source=capacity",
+			"outcome=hash_mismatch,source=capacity",
+			"outcome=freeze_failed,source=usage_window",
+			"outcome=hash_mismatch,source=usage_window",
+		},
+		"iterion_capacity_reassert_total": {
+			"kind=key,outcome=error,stage=delivery",
+			"kind=gateway,outcome=error,stage=delivery",
+			"kind=key,outcome=error,stage=pre_engine",
+			"kind=gateway,outcome=error,stage=pre_engine",
+			"kind=key,outcome=error,stage=claim",
+			"kind=gateway,outcome=error,stage=claim",
+			"kind=none,outcome=legacy,stage=delivery",
+		},
+		"iterion_capacity_launch_reassert_total": {"outcome=error"},
+	}
+	for _, reason := range launchDeniedReasons {
+		want["iterion_launch_denied_total"] = append(want["iterion_launch_denied_total"], "reason="+reason)
+	}
+	for _, provider := range webhookProviders {
+		for _, reason := range []string{"backlog_full", "quota_exceeded", "rate_limited"} {
+			want["iterion_webhook_throttled_total"] = append(want["iterion_webhook_throttled_total"], "provider="+provider+",reason="+reason)
+		}
+	}
+	for _, arm := range launchGateFailOpenArms {
+		want["iterion_launch_gate_fail_open_total"] = append(want["iterion_launch_gate_fail_open_total"], "arm="+arm)
+	}
+	for _, bucket := range rateLimitBuckets {
+		want["iterion_ratelimit_fail_open_total"] = append(want["iterion_ratelimit_fail_open_total"], "bucket="+bucket)
+	}
+	for name, children := range want {
+		served := bootChildren(t, r, name)
+		for _, child := range children {
+			v, ok := served[child]
+			if !ok {
+				t.Errorf("a fresh registry does not serve %s{%s}: its first event would be invisible to increase()", name, child)
+				continue
+			}
+			if v != 0 {
+				t.Errorf("%s{%s} = %v at boot, want 0", name, child, v)
+			}
+		}
+	}
+	if len(launchDeniedReasons) == 0 || len(webhookProviders) == 0 || len(launchGateFailOpenArms) == 0 || len(rateLimitBuckets) == 0 {
+		t.Fatal("no launch-denial reason, webhook provider, fail-open arm or rate-limit bucket to create")
+	}
+}
+
+func TestAccessRemovalsOnlyExposeKind(t *testing.T) {
+	r := New()
+	r.AccessRemovalsNotDurableTotal.WithLabelValues("revoke_pat").Inc()
+	families, err := r.reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() == "iterion_access_removals_not_durable_total" {
+			m := family.Metric[0]
+			if len(m.Label) != 1 || m.Label[0].GetName() != "kind" || m.Label[0].GetValue() != "revoke_pat" || m.Counter.GetValue() != 1 {
+				t.Error("unexpected label set or count")
+			}
+			return
+		}
+	}
+	t.Fatal("missing removal counter")
 }

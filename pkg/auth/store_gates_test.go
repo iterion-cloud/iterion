@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // errStoreUnreachable is shaped like the error a real Mongo driver returns
@@ -358,13 +358,13 @@ func (s *gatedSessions) RotateSession(ctx context.Context, id string, rot Rotati
 	return s.MemorySessionStore.RotateSession(ctx, id, rot)
 }
 
-func (s *gatedSessions) RecordAccountRevocation(ctx context.Context, userID string, at time.Time) (int64, error) {
+func (s *gatedSessions) RecordAccountRevocation(ctx context.Context, userID string, at time.Time, floorLinks bool) (int64, error) {
 	s.record(ctx, "RecordAccountRevocation")
 	s.sleep()
 	if s.failRevokeAllArmed.CompareAndSwap(true, false) {
 		return 0, fmt.Errorf("auth: revoke user sessions: raise the session generation: %w", errStoreUnreachable)
 	}
-	return s.MemorySessionStore.RecordAccountRevocation(ctx, userID, at)
+	return s.MemorySessionStore.RecordAccountRevocation(ctx, userID, at, floorLinks)
 }
 
 func (s *gatedSessions) RecordLineageRevocation(ctx context.Context, userID, lineageID string, at time.Time) error {
@@ -421,6 +421,17 @@ func (s *gatedSessions) SessionGeneration(ctx context.Context, userID string) (i
 		return 0, fmt.Errorf("auth: read the session generation: %w", errStoreUnreachable)
 	}
 	return s.MemorySessionStore.SessionGeneration(ctx, userID)
+}
+
+// DurableSessionGeneration is gated and recorded as the local read: both
+// read the account's generation, and a test that counts or fails generation
+// reads means either.
+func (s *gatedSessions) DurableSessionGeneration(ctx context.Context, userID string) (int64, error) {
+	s.record(ctx, "SessionGeneration")
+	if s.failGeneration.Load() {
+		return 0, fmt.Errorf("auth: read the session generation: %w", errStoreUnreachable)
+	}
+	return s.MemorySessionStore.DurableSessionGeneration(ctx, userID)
 }
 
 func (s *gatedSessions) RevokeSession(ctx context.Context, id string, at time.Time) (Rotation, error) {

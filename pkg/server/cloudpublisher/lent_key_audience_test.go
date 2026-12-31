@@ -17,13 +17,13 @@ import (
 	"context"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // lentKeyShapes are the audience rows every lane is judged on: the launch is
@@ -128,7 +128,7 @@ func TestLentKey_ThePoolsLendAKeyOnlyToALaunchItsAudienceNames(t *testing.T) {
 						t.Fatalf("the preview lists no pool xai candidate: %+v", preview.Candidates)
 					}
 				}
-				creds, err := p.resolveAndSealCredentials(lentLaunchCtx(), "run-lent", poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, lane.att, boundaryDerived)
+				creds, err := p.resolveAndSealCredentials(lentLaunchCtx(), "run-lent", poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, lane.att, boundaryDerived, cloneTarget{})
 				if err != nil {
 					t.Fatalf("resolveAndSealCredentials: %v", err)
 				}
@@ -166,7 +166,7 @@ func TestLentKey_TheFallbackDoorLendsAKeyOnlyToALaunchItsAudienceNames(t *testin
 			var buf bytes.Buffer
 			p := &Publisher{apiKeys: keys, runSecrets: secrets.NewMemoryRunSecretsStore(), sealer: sealer, credPool: broker, logger: iterlog.New(iterlog.LevelInfo, &buf)}
 			wf := doorWf()
-			creds, err := p.resolveAndSealCredentials(lentLaunchCtx(), "run-lent-door", poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, doorPolicy(), nil, boundaryDerived)
+			creds, err := p.resolveAndSealCredentials(lentLaunchCtx(), "run-lent-door", poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, doorPolicy(), nil, boundaryDerived, cloneTarget{})
 			if err != nil {
 				t.Fatalf("resolveAndSealCredentials: %v", err)
 			}

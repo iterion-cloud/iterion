@@ -2,9 +2,9 @@ package runner
 
 import (
 	"context"
-	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runview"
 	"reflect"
 	"testing"
 )
@@ -17,7 +17,7 @@ func TestLoadWorkflowPreservesAttemptSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wf, err := loadWorkflow(context.Background(), &queue.RunMessage{RunID: "attempt", WorkflowName: "w", IRCompiled: body}, nil)
+	wf, err := loadWorkflow(context.Background(), &queue.RunMessage{RunID: "attempt", WorkflowName: "w", IRCompiled: body}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -107,7 +107,9 @@ The isolation chain, in the order a run meets it:
    pool boundary by construction.
 8. **Object storage reads are tenant-mediated**: an IR blob (or bundle
    snapshot) read resolves the run id embedded in its key and loads that
-   run under the caller's tenant filter before touching the bucket — a
+   run under the caller's tenant filter before touching the bucket (a cloud
+   launch refuses a caller-chosen run id that carries `-bundle-`, the infix
+   that ends the run id inside an IR blob id, or ends with `-bundle`) — a
    foreign tenant's key refuses with the same not-found a missing blob
    would return, and an unattributed caller fails closed. The S3
    credential remains deployment-wide (the accepted residual: the pods
@@ -139,7 +141,8 @@ The isolation chain, in the order a run meets it:
    holding the run verifies the stamp against the message it admitted
    before acting; a command of another tenant or pool, or with no
    stamp at all, is ignored with an error log. The subjects stay
-   shared (`iterion.cancel.<run_id>` / `iterion.steer.<run_id>`): the
+   shared (`iterion.cancel.<run_id>` / `iterion.steer.<run_id>` /
+   `iterion.warm.<run_id>`, ADR-183's answer to a run held warm): the
    guard lives at the pod, the one place that knows what it actually
    admitted, so a shared subject can deliver a foreign command but
    cannot make another pool's pod act on it. Fleet-mix window: a
@@ -235,7 +238,7 @@ more ([ADR-169](adr/169-a-run-reads-no-environment-and-the-catalogue-names-roles
 so neither a pool block nor the record routes those names. Review-pr,
 revi-converse, gitops-warden and modernize read no environment at all; the
 other bots that read them still read their own families
-(`bots/catalog_env_dial_floor_test.go` lists what each workflow still
+(`internal/sweep/catalogcorpus/catalog_env_dial_floor_test.go` lists what each workflow still
 reads), which a pool block keeps pinning. A pool re-targets a de-dialled
 route the way every tenant does, with `llmroute` override cells at the team
 or binding level naming the gateway route. For review-pr that is one cell
@@ -251,7 +254,7 @@ comments spell out:
 - the merge step runs on claw BY DEFAULT, and on claw the merge node
   writes no report file under `report_path` and files no board issue — it
   returns its merged findings, which is what the publish step consumes.
-- The authored rescue route (`glm-5.3`, `provider: zai`) is a vendor route
+- The authored rescue route (`glm-5.4`, `provider: zai`) is a vendor route
   a pool pod holds no credential for: without its cell it cannot serve,
   which is the design — a pool must fail rather than leak. A gateway outage
   fails the node.
@@ -277,7 +280,7 @@ iterion remote admin teams runner-pool TEAM --pool alpha
 iterion remote admin teams runner-pool TEAM --clear
 iterion remote admin teams llm-fallback TEAM --policy none
 iterion remote admin teams llm-fallback TEAM --clear
-iterion remote admin dlq list --pool alpha
+iterion remote admin dlq --pool alpha
 iterion remote admin dlq show 42 --pool alpha
 iterion remote admin dlq replay 42 --pool alpha
 iterion remote admin dlq delete 42 --pool alpha

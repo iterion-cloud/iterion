@@ -2,18 +2,18 @@ package botscaffold
 
 import (
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/dsl/unit/unittest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit/unittest"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/unit"
-	"github.com/SocialGouv/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit"
+	"github.com/iterion-cloud/iterion/pkg/runview"
 )
 
 // scaffoldedWorkflows compiles every workflow the scaffold WROTE, keyed by
@@ -92,7 +92,7 @@ func scaffoldedWorkflows(t *testing.T, spec Spec) map[string]*ir.Workflow {
 // `iterion new` copies from — the templates carry `readonly:` today and a
 // shape that grew a `tools:` list around it would reach every new bot with
 // nothing red. The bundle-side guard is
-// bots.TestNoShippedWorkflowDeclaresReadonlyWithAWritingTool; the two share
+// catalogcorpus.TestNoShippedWorkflowDeclaresReadonlyWithAWritingTool; the two share
 // the predicate, not the corpus.
 //
 // Read over EVERY workflow each shape writes (scaffoldedWorkflows), not its

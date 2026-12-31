@@ -6,15 +6,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/eventbus"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/knowledge"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/eventbus"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/knowledge"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // Auto-fix closes the review→fix loop without a human in it: a review leaves the
@@ -115,7 +115,12 @@ func (s *Server) autofixForRunID(ctx context.Context, runID, via string) error {
 		// whose panic has no recover above it.
 		return nil
 	}
-	run, err := s.cfg.Store.LoadRun(store.WithoutTenantFilter(ctx), runID)
+	// The run is read through the read door (store.ObserveRunFrom), so an
+	// Exact run is judged rather than refused. The lane writes nothing to the
+	// run it reads: the read takes no run write lock, and every later step
+	// keeps the handler's context, since the fixer it may launch is another
+	// run.
+	_, run, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), s.cfg.Store, runID, store.LockFreeObservation())
 	if err != nil || run == nil {
 		// Same accounting as the reconciler's offer: an unreadable run is an
 		// attempt that did none of its work, and the cause is the store's
@@ -332,6 +337,13 @@ func (s *Server) autofixForRunID(ctx context.Context, runID, via string) error {
 		return nil
 	}
 	if !cfg.AllowsBot(fixer) {
+		return nil
+	}
+	// Ingress's own liveness verdict: a disabled webhook, or one whose
+	// provisioning epoch was retired, launches nothing through this lane
+	// either.
+	if status, why := s.webhookLiveness(ctx, cfg); status != 0 {
+		s.logWarn("gate auto-fix: %s's webhook %s does not launch (%s) — not launching", repo, cfg.ID, why)
 		return nil
 	}
 	// The hold label is the operator's per-PR pause on ALL automation, and it is

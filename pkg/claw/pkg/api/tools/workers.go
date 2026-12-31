@@ -3,9 +3,9 @@ package tools
 import (
 	"context"
 
-	intl "github.com/SocialGouv/iterion/pkg/claw/internal/tools"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api/worker"
+	intl "github.com/iterion-cloud/iterion/pkg/claw/internal/tools"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api/worker"
 )
 
 // All worker_* tools share a single *worker.WorkerRegistry that

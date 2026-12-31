@@ -24,7 +24,7 @@ import (
 	"testing"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // realCLIRecorder is a loopback Anthropic-wire endpoint and HTTP proxy that

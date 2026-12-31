@@ -17,7 +17,7 @@ type StackItem = { name: string } & (
   | { mark: string; Icon?: never }
 );
 
-const DOCS = "https://socialgouv.github.io/iterion/";
+const DOCS = "https://iterion-cloud.github.io/iterion/";
 
 // Compatibility surfaces, not an exhaustive catalog of accepted model IDs.
 // Custom model endpoints use the engine's OpenAI-compatible API support.

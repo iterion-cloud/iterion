@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ---------------------------------------------------------------------------
@@ -21,6 +22,17 @@ import (
 // run is not held by this process — cross-process cancel is not
 // supported in the current design.
 func (s *Service) Cancel(runID string) error {
+	return s.CancelCtx(context.Background(), runID)
+}
+
+// CancelCtx is Cancel under ctx. A checked caller passes a context bound to
+// the run it admitted (store.BindRunObservation), detached from its request
+// (context.WithoutCancel: the flip is the cancel's record and outlives the
+// client). In cloud mode the publisher's load and status flip then refuse a
+// successor recreated under the ID, and its NATS cancel follows only a flip
+// that landed on the admitted run. In process the manager's cancel is keyed
+// by run ID: the caller's bound load is its pre-check.
+func (s *Service) CancelCtx(ctx context.Context, runID string) error {
 	if s.publisher != nil {
 		// Cloud-mode: the runner pool owns the lifecycle. The
 		// publisher flips the Mongo doc to cancelled so the
@@ -29,7 +41,7 @@ func (s *Service) Cancel(runID string) error {
 		// is currently holding the lease, the cancel subject
 		// `iterion.cancel.<run_id>` unwinds engine.Run via
 		// handleContextDoneWithCheckpoint.
-		return s.publisher.CancelRun(context.Background(), runID)
+		return s.publisher.CancelRun(ctx, runID)
 	}
 	return s.manager.Cancel(runID)
 }
@@ -52,8 +64,9 @@ func (s *Service) CancelWithReason(runID string, reason store.RunEndReason) erro
 // when the operator clicked Cancel on a paused_waiting_human or
 // failed_resumable run. Returns (cancelled, error): cancelled=true means
 // the status was actually flipped; false+nil means the run was already
-// terminal (no-op). Cross-process cancel of a held run is still not
-// supported — this only handles the case where no goroutine owns it.
+// terminal (no-op). A refused write returns false and the reason, including
+// AMBIGUOUS_EFFECT when the outcome of an earlier operation is still unknown.
+// This only handles the case where no goroutine owns the run.
 //
 // After flipping, RecoverFinalize fires so the studio's merge UI can act
 // on whatever commits the run produced before it stalled (counterpart to
@@ -85,11 +98,16 @@ func (s *Service) Pause(runID string) error {
 }
 
 // CancelInactiveCtx is the tenant-aware variant of CancelInactive.
+//
+// The run is read through the read door (store.ObserveRunFrom), and the
+// status flip, the re-read and the finalize recovery run under the binding
+// it observed: a successor born under the ID since the read is refused,
+// never cancelled.
 func (s *Service) CancelInactiveCtx(ctx context.Context, runID string) (bool, error) {
 	if runID == "" {
 		return false, errors.New("runview: run_id is required")
 	}
-	r, err := s.store.LoadRun(ctx, runID)
+	bound, r, err := store.ObserveRunFrom(ctx, s.store, runID)
 	if err != nil {
 		return false, fmt.Errorf("load run: %w", err)
 	}
@@ -132,18 +150,34 @@ func (s *Service) CancelInactiveCtx(ctx context.Context, runID string) (bool, er
 	}
 	// An operator cancel is the one server-side writer that KNOWS the
 	// continuation: nobody owns this run's future any more (final).
-	if _, err := s.store.UpdateRunOutcome(ctx, runID, store.RunStatusCancelled, reason,
-		store.RunOutcomeMeta{Code: store.FailureCancelled, Continuation: store.ContinuationFinal}, nil); err != nil {
+	// Only cancel from the observed status. The run can resume or finish
+	// between the read and the write.
+	changed, err := s.store.UpdateRunOutcome(bound, runID, store.RunStatusCancelled, reason,
+		store.RunOutcomeMeta{Code: store.FailureCancelled, Continuation: store.ContinuationFinal}, []store.RunStatus{r.Status})
+	if err != nil {
 		return false, fmt.Errorf("update status: %w", err)
 	}
-	// Re-load post-flip so RecoverFinalize sees the new status.
-	r, err = s.store.LoadRun(ctx, runID)
+	// An ambiguous effect can land after the initial read. Re-read under
+	// the same binding to explain a refusal or finalize a successful flip.
+	bound, r, err = store.ObserveRunFrom(bound, s.store, runID)
+	if !changed {
+		if err != nil {
+			return false, fmt.Errorf("reload run after cancellation was refused: %w", err)
+		}
+		if r.FailureCode == store.FailureAmbiguousEffect {
+			return false, &runtime.RuntimeError{
+				Code:    runtime.ErrCodeAmbiguousEffect,
+				Message: "cancellation refused because an operation may have taken effect. Verify its outcome before resuming",
+			}
+		}
+		return false, errors.New("runview: store refused cancellation, check the current run state")
+	}
 	if err == nil {
 		// The RUN's logger, which carries its secret matcher when this
 		// process holds the run: RecoverFinalize logs git output on the
 		// handle it is given (iterion#2822).
 		rl := s.runLoggerFor(runID)
-		if recErr := runtime.RecoverFinalize(ctx, s.store, r, rl); recErr != nil && rl != nil {
+		if recErr := runtime.RecoverFinalize(bound, s.store, r, rl); recErr != nil && rl != nil {
 			rl.Warn("runview: post-cancel-inactive finalize for %s: %v", runID, recErr)
 		}
 	}
@@ -161,6 +195,10 @@ func (s *Service) CancelInactiveCtx(ctx context.Context, runID string) (bool, er
 // (between agent-loop iterations for claw, at the next human pause
 // for claude_code / codex) — there is no preemption of the running
 // agent.
+//
+// The run is read through the read door (store.ObserveRunFrom), and the
+// message is appended and announced under the binding it observed: a
+// message judged for one run never lands on a successor born under its ID.
 func (s *Service) QueueMessage(ctx context.Context, runID, text string, opts ...QueueMessageOption) (*store.QueuedUserMessage, error) {
 	if runID == "" {
 		return nil, errors.New("runview: run_id is required")
@@ -168,7 +206,7 @@ func (s *Service) QueueMessage(ctx context.Context, runID, text string, opts ...
 	if text == "" {
 		return nil, errors.New("runview: message text is required")
 	}
-	r, err := s.store.LoadRun(ctx, runID)
+	ctx, r, err := store.ObserveRunFrom(ctx, s.store, runID)
 	if err != nil {
 		return nil, fmt.Errorf("load run: %w", err)
 	}
@@ -332,6 +370,10 @@ type MergeRequest struct {
 	// "merge" strategy. Empty falls back to a generated message that
 	// lists each squashed commit.
 	CommitMessage string
+	// ExpectBirth, when it checks, is the birth of the run its caller
+	// decided on: a successor recreated under the ID since answers
+	// ErrRunDataIdentityChanged before any claim. Zero skips the check.
+	ExpectBirth store.ExpectedBirth
 }
 
 // MergeResponse mirrors the persisted Run fields after a successful
@@ -362,7 +404,8 @@ const mergeClaimStaleAfter = 30 * time.Minute
 // mergeUpdateFromRun snapshots r's current merge bookkeeping into a
 // RunMergeUpdate, so a transition writes the fields it changes and
 // carries the rest unchanged (the same shape a full SaveRun of the
-// mutated r would have produced).
+// mutated r would have produced). The update expects r's birth: a
+// successor recreated under the same ID since r was loaded refuses it.
 func mergeUpdateFromRun(r *store.Run) store.RunMergeUpdate {
 	return store.RunMergeUpdate{
 		Status:              r.MergeStatus,
@@ -371,6 +414,7 @@ func mergeUpdateFromRun(r *store.Run) store.RunMergeUpdate {
 		MergeStrategy:       r.MergeStrategy,
 		PendingMergeMessage: r.PendingMergeMessage,
 		PendingMergeInto:    r.PendingMergeInto,
+		ExpectBirth:         store.ExpectBirthOf(r),
 	}
 }
 
@@ -387,13 +431,72 @@ func (s *Service) PerformMerge(runID string, req MergeRequest) (*MergeResponse, 
 	return s.PerformMergeCtx(context.Background(), runID, req)
 }
 
+// ErrMergeRequestOverBound is a merge request whose commit message or
+// target exceeds what a run records of it (checkMergeRequestBounds): it is
+// refused before any claim, never cut.
+var ErrMergeRequestOverBound = errors.New("runview: a merge request field exceeds its bound")
+
+// maxMergeTargetBytes bounds a merge request's target branch name — a
+// path's length (PATH_MAX) — which a conflicted merge records and every
+// conflict listing serves back.
+const maxMergeTargetBytes = 4096
+
+// maxPendingMergeMessageBytes is the longest pending message a run holds:
+// a request's own message or the one the server builds, both within
+// runtime.MaxSquashMessageBytes (the server's, its truncation note
+// included).
+const maxPendingMergeMessageBytes = runtime.MaxSquashMessageBytes
+
+// ErrPendingMergeOverBound is a conflicted run whose recorded pending
+// message or target is longer than a merge records today — a record
+// written before the bounds. Every conflict route refuses it before it
+// lists, stages or asks a model anything: the merge is aborted and made
+// again.
+var ErrPendingMergeOverBound = errors.New("runview: a conflicted run's pending merge exceeds its bound")
+
+// checkPendingMergeBounds refuses r when its pending message or target is
+// longer than a merge records (ErrPendingMergeOverBound).
+func checkPendingMergeBounds(r *store.Run) error {
+	if n := len(r.PendingMergeMessage); n > maxPendingMergeMessageBytes {
+		return fmt.Errorf("%w: run %q holds a pending commit message of %d bytes, over the %d a merge records — abort the merge and merge again with a shorter message", ErrPendingMergeOverBound, r.ID, n, maxPendingMergeMessageBytes)
+	}
+	if n := len(r.PendingMergeInto); n > maxMergeTargetBytes {
+		return fmt.Errorf("%w: run %q holds a pending merge target of %d bytes, over the %d a merge records — abort the merge and merge again", ErrPendingMergeOverBound, r.ID, n, maxMergeTargetBytes)
+	}
+	return nil
+}
+
+// checkMergeRequestBounds refuses a merge request whose commit message is
+// longer than runtime.MaxSquashMessageBytes or whose target is longer than
+// maxMergeTargetBytes: a conflicted merge records both on the run, and
+// every conflict listing serves them back.
+func checkMergeRequestBounds(req MergeRequest) error {
+	if n := len(req.CommitMessage); n > runtime.MaxSquashMessageBytes {
+		return fmt.Errorf("%w: commit_message is %d bytes, over the %d a merge records", ErrMergeRequestOverBound, n, runtime.MaxSquashMessageBytes)
+	}
+	if n := len(req.MergeInto); n > maxMergeTargetBytes {
+		return fmt.Errorf("%w: merge_into is %d bytes, over the %d a target branch name takes", ErrMergeRequestOverBound, n, maxMergeTargetBytes)
+	}
+	return nil
+}
+
 // PerformMergeCtx is the tenant-aware variant of PerformMerge.
 func (s *Service) PerformMergeCtx(ctx context.Context, runID string, req MergeRequest) (*MergeResponse, error) {
 	if runID == "" {
 		return nil, errors.New("runview: run_id is required")
 	}
-	r, err := s.store.LoadRun(ctx, runID)
+	if err := checkMergeRequestBounds(req); err != nil {
+		return nil, err
+	}
+	// The run is read through the read door (store.ObserveRunFrom), and
+	// every run write below (the claim, its release, the outcome) is made
+	// under the binding it observed. The forge, the clone and the git work
+	// take the caller's context: they write no run.
+	bound, r, err := store.ObserveRunFrom(ctx, s.store, runID)
 	if err != nil {
+		return nil, err
+	}
+	if err := req.ExpectBirth.Verify(runID, r.BirthID); err != nil {
 		return nil, err
 	}
 	if r.FinalCommit == "" || r.FinalBranch == "" {
@@ -407,8 +510,10 @@ func (s *Service) PerformMergeCtx(ctx context.Context, runID string, req MergeRe
 	// "merging", so two replicas (or two operator clicks) cannot both
 	// build a squash for the same run — the loser stops HERE, before
 	// any clone or push. The claim is released on every early exit and
-	// consumed by exactly one conditional persist below.
-	claimed, prior, claimToken, err := s.store.ClaimMerge(ctx, runID, time.Now().Add(-mergeClaimStaleAfter))
+	// consumed by exactly one conditional persist below. It expects the
+	// birth loaded above: a successor recreated under the same ID since
+	// is never claimed, so no exit below can wedge it in "merging".
+	claimed, prior, claimToken, err := s.store.ClaimMerge(bound, runID, time.Now().Add(-mergeClaimStaleAfter), store.ExpectBirthOf(r))
 	if err != nil {
 		return nil, err
 	}
@@ -427,7 +532,7 @@ func (s *Service) PerformMergeCtx(ctx context.Context, runID string, req MergeRe
 	// disconnect or ingress timeout must not be able to leak the claim
 	// or lose the outcome — a cancelled release would wedge the run in
 	// "merging" for the whole staleness window.
-	wctx := context.WithoutCancel(ctx)
+	wctx := context.WithoutCancel(bound)
 	r.MergeStatus = store.MergeStatusMerging
 	// Until an outcome is persisted, every exit restores the pre-claim
 	// state so an aborted attempt (bad token, unreachable repo) leaves
@@ -565,7 +670,7 @@ func (s *Service) PerformMergeCtx(ctx context.Context, runID string, req MergeRe
 	// Success. A repo-targeted merge only exists once the forge has it:
 	// push first, persist after, then drop the re-creatable clone.
 	if remote {
-		if pushErr := s.pushRepoTargetedMerge(ctx, repoRoot, token, res.MergedInto); pushErr != nil {
+		if pushErr := s.pushRepoTargetedMerge(ctx, repoRoot, r.RepoURL, token, res.MergedInto); pushErr != nil {
 			r.MergeStatus = store.MergeStatusFailed
 			upd := mergeUpdateFromRun(r)
 			upd.ExpectClaimedAt = claimToken
@@ -685,10 +790,14 @@ func (s *Service) CommitAndFinalizeCtx(ctx context.Context, runID, message strin
 	if runID == "" {
 		return nil, errors.New("runview: run_id is required")
 	}
-	r, err := s.store.LoadRun(ctx, runID)
+	// The run is read through the read door (store.ObserveRunFrom); the
+	// commit's finalize, the re-read and the merge flip run under the
+	// binding it observed.
+	ctx, r, err := store.ObserveRunFrom(ctx, s.store, runID)
 	if err != nil {
 		return nil, err
 	}
+	acted := store.ExpectBirthOf(r)
 	// The RUN's logger: the commit + promote this helper drives logs git
 	// output on the handle it is given (iterion#2822).
 	if err := runtime.CommitUncommittedAndFinalize(ctx, s.store, r, message, s.runLoggerFor(runID)); err != nil {
@@ -696,9 +805,14 @@ func (s *Service) CommitAndFinalizeCtx(ctx context.Context, runID, message strin
 	}
 	// Re-read so we return the just-persisted state (RecoverFinalize
 	// writes via SaveRun under its own context; we want the canonical
-	// post-write snapshot to send back).
-	r, err = s.store.LoadRun(ctx, runID)
+	// post-write snapshot to send back). The re-read must still be the run
+	// just finalized: a successor recreated under the ID since answers
+	// ErrRunDataIdentityChanged and never receives the flip below.
+	_, r, err = store.ObserveRunFrom(ctx, s.store, runID)
 	if err != nil {
+		return nil, err
+	}
+	if err := acted.Verify(runID, r.BirthID); err != nil {
 		return nil, err
 	}
 	// RecoverFinalize promotes the worktree HEAD with mergeInto:"none",
@@ -778,6 +892,160 @@ type MergeConflictsResponse struct {
 	// PendingMergeInto is the target branch the original merge
 	// targeted; finalize must run with the same target.
 	PendingMergeInto string `json:"pending_merge_into,omitempty"`
+	// AgentSkipped lists, on an agent's resolution, each conflicted file
+	// the resolver left conflicted and why: unreadable, past its prompt's
+	// bound, or answered with no resolution.
+	AgentSkipped []AgentSkippedFile `json:"agent_skipped,omitempty"`
+}
+
+// AgentSkippedFile is a conflicted file an agent's resolution left
+// conflicted, with the reason.
+type AgentSkippedFile struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+// The JSON MergeConflictsResponse writes around its fields.
+const (
+	conflictsResponseFilesKey   = `{"files":`
+	conflictsResponseMessageKey = `,"pending_message":`
+	conflictsResponseIntoKey    = `,"pending_merge_into":`
+	conflictsResponseSkippedKey = `,"agent_skipped":`
+	agentSkippedPathKey         = `{"path":`
+	agentSkippedReasonKey       = `,"reason":`
+)
+
+// JSONLen is the length of r as encoding/json encodes it, computed without
+// encoding it: what AppendJSON writes.
+func (r *MergeConflictsResponse) JSONLen() int64 {
+	n := int64(len(conflictsResponseFilesKey)) + runtime.ConflictFilesJSONLen(r.Files) + 1
+	if r.PendingMessage != "" {
+		n += int64(len(conflictsResponseMessageKey)) + runtime.JSONStringLen(r.PendingMessage)
+	}
+	if r.PendingMergeInto != "" {
+		n += int64(len(conflictsResponseIntoKey)) + runtime.JSONStringLen(r.PendingMergeInto)
+	}
+	if len(r.AgentSkipped) > 0 {
+		n += int64(len(conflictsResponseSkippedKey)) + agentSkippedJSONLen(r.AgentSkipped)
+	}
+	return n
+}
+
+// agentSkippedJSONLen is the encoded length of a non-empty skipped list.
+func agentSkippedJSONLen(skipped []AgentSkippedFile) int64 {
+	n := int64(2)
+	for i, f := range skipped {
+		if i > 0 {
+			n++
+		}
+		n += int64(len(agentSkippedPathKey)+len(agentSkippedReasonKey)+1) + runtime.JSONStringLen(f.Path) + runtime.JSONStringLen(f.Reason)
+	}
+	return n
+}
+
+// AppendJSON appends r to dst as encoding/json encodes it, byte for byte,
+// writing JSONLen bytes: sized with JSONLen, the response is encoded in one
+// allocation of its own length.
+func (r *MergeConflictsResponse) AppendJSON(dst []byte) []byte {
+	dst = append(dst, conflictsResponseFilesKey...)
+	dst = runtime.AppendConflictFilesJSON(dst, r.Files)
+	if r.PendingMessage != "" {
+		dst = append(dst, conflictsResponseMessageKey...)
+		dst = runtime.AppendJSONString(dst, r.PendingMessage)
+	}
+	if r.PendingMergeInto != "" {
+		dst = append(dst, conflictsResponseIntoKey...)
+		dst = runtime.AppendJSONString(dst, r.PendingMergeInto)
+	}
+	if len(r.AgentSkipped) > 0 {
+		dst = append(dst, conflictsResponseSkippedKey...)
+		dst = append(dst, '[')
+		for i, f := range r.AgentSkipped {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			dst = append(dst, agentSkippedPathKey...)
+			dst = runtime.AppendJSONString(dst, f.Path)
+			dst = append(dst, agentSkippedReasonKey...)
+			dst = runtime.AppendJSONString(dst, f.Reason)
+			dst = append(dst, '}')
+		}
+		dst = append(dst, ']')
+	}
+	return append(dst, '}')
+}
+
+// pendingMergeFieldsJSONMax is the most a response's pending message and
+// target encode to, keys included: six bytes a byte at worst (a \u escape).
+const pendingMergeFieldsJSONMax = int64(len(conflictsResponseMessageKey)+len(conflictsResponseIntoKey)) +
+	6*(maxPendingMergeMessageBytes+maxMergeTargetBytes) + 4
+
+// conflictsResponse is the response serving files for r: its pending
+// message and target, refused when longer than a merge records
+// (checkMergeRequestBounds) — a record written before the bound, which no
+// response of the weight MergeConflictsWeight admits could carry.
+func conflictsResponse(r *store.Run, files []runtime.ConflictFile) (*MergeConflictsResponse, error) {
+	if err := checkPendingMergeBounds(r); err != nil {
+		return nil, err
+	}
+	return &MergeConflictsResponse{
+		Files:            files,
+		PendingMessage:   r.PendingMergeMessage,
+		PendingMergeInto: r.PendingMergeInto,
+	}, nil
+}
+
+// MergeConflictsWeight is the memory, in bytes, a request that lists a
+// run's merge conflicts and answers with one listing may take under the
+// current conflict bounds: what its listings allocate
+// (runtime.ConflictListingBounds, Hold each) and the response AppendJSON
+// fills, at its allocated size: the listing's files, the pending message and
+// target at their bounds. The agent's resolution holds it, with its prompt,
+// in its first phase (MergeConflictsAgentWeight), then resizes its share to
+// each later one (ConflictHold).
+// The arithmetic saturates: the bounds are capped (1 TiB each), so it
+// never wraps. A malformed bound is an error naming its variable.
+func MergeConflictsWeight(listings int64) (int64, error) {
+	b, err := runtime.ConflictListingBounds()
+	if err != nil {
+		return 0, err
+	}
+	return satAdd(satMul(listings, b.Hold), runtime.AllocSize(b.FilesJSON+pendingMergeFieldsJSONMax+64)), nil
+}
+
+// MergeConflictsAgentWeight is what an agent's resolution is admitted for:
+// its first phase, the listing it reads (MergeConflictsWeight of one) and
+// the prompt it builds from it (EnvConflictAgentPromptMB, twice over for
+// the builder's growth). The resolution then resizes its share to each
+// later phase through the ConflictHold its context carries: the model call
+// (agentModelCallWeight), then the staging and the listing it answers with
+// (agentStageWeight).
+func MergeConflictsAgentWeight() (int64, error) {
+	w, err := MergeConflictsWeight(1)
+	if err != nil {
+		return 0, err
+	}
+	prompt, err := conflictAgentPromptMax()
+	if err != nil {
+		return 0, err
+	}
+	return satAdd(w, runtime.AllocSize(2*prompt)), nil
+}
+
+// satAdd and satMul are a+b and a*b for non-negative operands, held at
+// math.MaxInt64 instead of wrapping.
+func satAdd(a, b int64) int64 {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
+}
+
+func satMul(a, b int64) int64 {
+	if a != 0 && b > math.MaxInt64/a {
+		return math.MaxInt64
+	}
+	return a * b
 }
 
 // GetMergeConflicts inspects the worktree associated with runID and
@@ -785,11 +1053,11 @@ type MergeConflictsResponse struct {
 // run's merge_status is not "conflicted" — callers should treat that
 // as "no conflicts pending".
 func (s *Service) GetMergeConflicts(ctx context.Context, runID string) (*MergeConflictsResponse, error) {
-	r, repoRoot, err := s.loadRunForMerge(ctx, runID)
+	_, r, repoRoot, err := s.loadRunForMerge(ctx, runID, store.LockFreeObservation())
 	if err != nil {
 		return nil, err
 	}
-	det, err := runtime.ParseConflicts(repoRoot)
+	det, err := runtime.ParseConflictsCtx(ctx, repoRoot)
 	if err != nil {
 		return nil, fmt.Errorf("parse conflicts: %w", err)
 	}
@@ -799,11 +1067,7 @@ func (s *Service) GetMergeConflicts(ctx context.Context, runID string) (*MergeCo
 	// deliberately don't auto-finalize run.json: the operator may not
 	// have run `git commit` yet. Surface the empty list below and let
 	// the UI drive the finalize.
-	return &MergeConflictsResponse{
-		Files:            det.Files,
-		PendingMessage:   r.PendingMergeMessage,
-		PendingMergeInto: r.PendingMergeInto,
-	}, nil
+	return conflictsResponse(r, det.Files)
 }
 
 // ResolveMergeConflictFile writes resolved content for one conflicted
@@ -817,19 +1081,26 @@ func (s *Service) ResolveMergeConflictFile(ctx context.Context, runID, path, con
 	if path == "" {
 		return errors.New("runview: path is required")
 	}
-	r, err := s.store.LoadRun(ctx, runID)
+	// The run is read through the read door; the staging writes the
+	// worktree, never the run, so the read takes no run write lock.
+	_, r, err := store.ObserveRunFrom(ctx, s.store, runID, store.LockFreeObservation())
 	if err != nil {
 		return err
 	}
 	if err := requireConflict(r, runID); err != nil {
 		return err
 	}
-	repoRoot := mergeRepoRoot(r)
-	if repoRoot == "" {
-		return fmt.Errorf("run %q has no resolvable repo root", runID)
+	// The response this resolution answers with serves the pending merge
+	// back: a record over its bound is refused before anything is staged.
+	if err := checkPendingMergeBounds(r); err != nil {
+		return err
+	}
+	repoRoot, err := s.mergeRootOf(r)
+	if err != nil {
+		return err
 	}
 	return s.underRepository(ctx, repoRoot, func() error {
-		paths, err := runtime.UnmergedPaths(repoRoot)
+		paths, err := runtime.UnmergedPathsCtx(ctx, repoRoot)
 		if err != nil {
 			return fmt.Errorf("list unmerged: %w", err)
 		}
@@ -861,12 +1132,17 @@ func storedLandingVerdict(r *store.Run) *runtime.LandingVerdict {
 	return nil
 }
 
+// finalizeUnresolvedNamed is how many still-unmerged paths a refused
+// finalize names: it only needs to know whether one is left, so it holds
+// no more than these and stops git at the next.
+const finalizeUnresolvedNamed = 20
+
 // FinalizeMergeAfterConflict commits the squash merge once every
 // conflicted file has been staged. Reuses the pending message stored
 // on the run unless the caller supplies an override. On success the
 // run.json is updated the same way the conflict-free path would.
 func (s *Service) FinalizeMergeAfterConflict(ctx context.Context, runID, messageOverride string) (*MergeResponse, error) {
-	r, repoRoot, err := s.loadRunForMerge(ctx, runID)
+	bound, r, repoRoot, err := s.loadRunForMerge(ctx, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -875,9 +1151,12 @@ func (s *Service) FinalizeMergeAfterConflict(ctx context.Context, runID, message
 	}
 	var sha string
 	if err := s.underRepository(ctx, repoRoot, func() error {
-		remaining, err := runtime.UnmergedPaths(repoRoot)
+		remaining, more, err := runtime.UnmergedPathsUpTo(ctx, repoRoot, finalizeUnresolvedNamed)
 		if err != nil {
 			return fmt.Errorf("list unmerged: %w", err)
+		}
+		if more {
+			return fmt.Errorf("still unresolved: %v and more", remaining)
 		}
 		if len(remaining) > 0 {
 			return fmt.Errorf("still unresolved: %v", remaining)
@@ -909,23 +1188,23 @@ func (s *Service) FinalizeMergeAfterConflict(ctx context.Context, runID, message
 				return nil, fmt.Errorf("forge token for the merge of %s: %w", runID, err)
 			}
 		}
-		if pushErr := s.pushRepoTargetedMerge(ctx, repoRoot, token, target); pushErr != nil {
+		if pushErr := s.pushRepoTargetedMerge(ctx, repoRoot, r.RepoURL, token, target); pushErr != nil {
 			return nil, fmt.Errorf("conflict resolved and committed in the server-side clone but the push failed — %s does NOT carry the merge: %w", target, pushErr)
 		}
-		resp, perr := s.persistMergeSuccess(ctx, r, sha, target, store.MergeStrategySquash, []store.MergeStatus{store.MergeStatusConflicted}, time.Time{})
+		resp, perr := s.persistMergeSuccess(bound, r, sha, target, store.MergeStrategySquash, []store.MergeStatus{store.MergeStatusConflicted}, time.Time{})
 		if perr == nil {
 			s.removeRepoTargetedMergeRoot(r.ID)
 		}
 		return resp, perr
 	}
-	return s.persistMergeSuccess(ctx, r, sha, target, store.MergeStrategySquash, []store.MergeStatus{store.MergeStatusConflicted}, time.Time{})
+	return s.persistMergeSuccess(bound, r, sha, target, store.MergeStrategySquash, []store.MergeStatus{store.MergeStatusConflicted}, time.Time{})
 }
 
 // AbortMergeConflict discards the in-progress squash merge: runs
 // `git reset --merge` on the repo root and flips merge_status back to
 // "failed" so the operator can decide what to do next.
 func (s *Service) AbortMergeConflict(ctx context.Context, runID string) error {
-	r, repoRoot, err := s.loadRunForMerge(ctx, runID)
+	bound, r, repoRoot, err := s.loadRunForMerge(ctx, runID)
 	if err != nil {
 		return err
 	}
@@ -938,7 +1217,7 @@ func (s *Service) AbortMergeConflict(ctx context.Context, runID string) error {
 	r.MergeStatus = store.MergeStatusFailed
 	r.PendingMergeMessage = ""
 	r.PendingMergeInto = ""
-	changed, err := s.store.UpdateRunMergeIf(ctx, r.ID, mergeUpdateFromRun(r), []store.MergeStatus{store.MergeStatusConflicted})
+	changed, err := s.store.UpdateRunMergeIf(bound, r.ID, mergeUpdateFromRun(r), []store.MergeStatus{store.MergeStatusConflicted})
 	if mergeRepoRoot(r) == "" && r.RepoURL != "" {
 		// Repo-targeted run: the server-side clone is disposable — drop
 		// it so a retried merge starts from a fresh checkout. Done even
@@ -967,28 +1246,43 @@ func mergeRepoRoot(r *store.Run) string {
 }
 
 // loadRunForMerge fuses the three-step preamble shared by every
-// merge-side method: empty-runID rejection, LoadRun, and repo-root
-// resolution (with the empty-root rejection). Returns the resolved
-// repo root alongside the run so callers don't re-derive it. Error
-// values match what each call site previously returned inline.
-func (s *Service) loadRunForMerge(ctx context.Context, runID string) (*store.Run, string, error) {
+// merge-side method: empty-runID rejection, the run's read, and repo-root
+// resolution (mergeRootOf). Returns the resolved repo root alongside the
+// run so callers don't re-derive it.
+//
+// The run is read through the read door (store.ObserveRunFrom, with opts),
+// and the returned context carries the binding it observed: a caller that
+// writes the run writes it under that context, so a successor born under
+// the ID since the read is refused. A caller that writes no run passes
+// store.LockFreeObservation.
+func (s *Service) loadRunForMerge(ctx context.Context, runID string, opts ...store.ObserveRunOption) (context.Context, *store.Run, string, error) {
 	if runID == "" {
-		return nil, "", errors.New("runview: run_id is required")
+		return nil, nil, "", errors.New("runview: run_id is required")
 	}
-	r, err := s.store.LoadRun(ctx, runID)
+	bound, r, err := store.ObserveRunFrom(ctx, s.store, runID, opts...)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
+	repoRoot, err := s.mergeRootOf(r)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return bound, r, repoRoot, nil
+}
+
+// mergeRootOf is the working tree every conflict method of r acts on: the
+// run's repository (mergeRepoRoot), or, for a repo-targeted run mid-conflict,
+// the server-side merge clone PerformMergeCtx materialised. A run with
+// neither is refused.
+func (s *Service) mergeRootOf(r *store.Run) (string, error) {
 	repoRoot := mergeRepoRoot(r)
 	if repoRoot == "" && r.RepoURL != "" && s.hasRepoTargetedMergeRoot(r.ID) {
-		// Repo-targeted run mid-conflict: the server-side merge clone
-		// (materialised by PerformMergeCtx) is the working tree.
 		repoRoot = s.repoTargetedMergeRoot(r.ID)
 	}
 	if repoRoot == "" {
-		return nil, "", fmt.Errorf("run %q has no resolvable repo root", runID)
+		return "", fmt.Errorf("run %q has no resolvable repo root", r.ID)
 	}
-	return r, repoRoot, nil
+	return repoRoot, nil
 }
 
 // requireConflict guards the three conflict-resolution methods

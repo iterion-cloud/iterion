@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/pat"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/pat"
 )
 
 // A personal access token exists for ONE promise: `iterion remote …`, a CI
@@ -111,7 +111,7 @@ func newPATE2E(t *testing.T) *patE2E {
 	hs := httptest.NewServer(s.handler)
 	t.Cleanup(hs.Close)
 
-	access, _, err := signer.IssueAccess(auth.Identity{
+	access, _, err := issueLive(t, s, auth.Identity{
 		UserID: "u1", Email: "u1@x", TeamID: "t1", Role: identity.RoleMember,
 	})
 	if err != nil {

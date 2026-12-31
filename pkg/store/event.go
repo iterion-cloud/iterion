@@ -74,9 +74,29 @@ const (
 	// NON-BLOCKING async question (ADR-081) — see IsAsyncHumanInput.
 	asyncEventDataKey           = "async"
 	EventRunResumed   EventType = "run_resumed"
+	// EventRunWarmHeld marks a run paused at a human gate that its runner
+	// keeps warm (ADR-183): sandbox and slot up, so an answer continues it in
+	// place. Data:
+	//   - until: RFC3339 end of the window, when the run is parked
+	//   - node_id, interaction_id: the pause it waits on
+	//   - pool: the runner pool whose capacity it takes ("" = default)
+	EventRunWarmHeld EventType = "run_warm_held"
+	// EventRunWarmReleased ends a warm hold. Data:
+	//   - outcome: continued (the answer resumed it in place) | expired |
+	//     evicted (a launch waited for capacity) | drained (its runner
+	//     stopped) | superseded (the run moved: a cold resume, a rewind) |
+	//     cancelled | refused (the continuation was refused before any
+	//     write)
+	//   - held_ms: how long it was held
+	// Every outcome but continued parks the run as a pause did before
+	// ADR-183: scratch banked, sandbox and slot freed; the answer then
+	// resumes it cold.
+	EventRunWarmReleased EventType = "run_warm_released"
 	// EventRunResumeOverride is the audit marker for an explicit --force
-	// resume that accepted changed workflow or shared-bundle identity.
-	// Data: workflow_changed, bundle_changed, previous/current hashes.
+	// resume that accepted changed workflow or shared-bundle identity, or the
+	// replay of steps that may already have run (the claim erases the run's own
+	// mark of it). Data: workflow_changed, bundle_changed, replay_accepted,
+	// previous/current hashes.
 	EventRunResumeOverride EventType = "run_resume_override"
 	// EventRunSteered marks a live-steering intervention on a RUNNING
 	// run (bump_loop / raise_budget), emitted by the engine goroutine
@@ -149,11 +169,12 @@ const (
 	//   - stopped: whether THIS run was ended by the cap
 	//   - resets_at: RFC3339 instant the window reopens, when known
 	EventUsageCap EventType = "usage_cap"
-	// EventRunWorkspaceReset marks a repo-backed run RE-EXECUTING from a
-	// FRESH clone. The runner deletes the per-run repo dir when a run
-	// returns and re-clones on every claim, so a second attempt never
-	// inherits the first one's working tree: whatever an earlier node edited
-	// but did not commit is gone. The checkpoint restores node OUTPUTS, so a
+	// EventRunWorkspaceReset marks a run RE-EXECUTING in a FRESH workspace:
+	// a new clone, or an empty directory for a run without a repository. The
+	// runner deletes the per-run dir when a run returns and makes it again on
+	// every claim, so a second attempt never inherits the first one's working
+	// tree: whatever an earlier node wrote but did not commit is gone. The
+	// checkpoint restores node OUTPUTS, so a
 	// downstream node still reads "the alignment was applied" while the
 	// files that carried it no longer exist — a divergence that is otherwise
 	// completely silent.
@@ -166,8 +187,35 @@ const (
 	// engine also emits per attempt. Data:
 	//   - reason: which fact made this a re-execution — "resume" (an explicit
 	//     resume publish) or "redelivery" (a checkpoint with no resume spec)
-	//   - repo_url / repo_sha: what the clone was re-anchored on
+	//   - repo_url / repo_sha: what the clone was re-anchored on; absent for a
+	//     run without a repository
 	EventRunWorkspaceReset EventType = "run_workspace_reset"
+	// EventGitGatewayRefused records a push the run's git gateway refused
+	// (pkg/gitgateway): the forge received nothing of it. Data:
+	//   - ref / old / new: the refused command; empty when the refusal
+	//     concerns the whole push service (a none allowance)
+	//   - reason: why, as the agent's git printed it after "iterion gateway:"
+	EventGitGatewayRefused EventType = "git_gateway_refused"
+	// EventGitGatewayPushed records a ref the run's git gateway forwarded to
+	// the forge after its policy and fast-forward proof, and the forge
+	// confirmed (`ok <ref>` in its status report). Data: ref / old / new, and
+	// status — the forge's HTTP status for the push.
+	EventGitGatewayPushed EventType = "git_gateway_pushed"
+	// EventGitGatewayNotPushed records a ref the run's git gateway forwarded
+	// to the forge that the forge did not confirm. Data: ref / old / new,
+	// status, and reason — the forge's own refusal (`ng`), a failed unpack,
+	// another HTTP status, or a status report the gateway could not read.
+	EventGitGatewayNotPushed EventType = "git_gateway_not_pushed"
+	// EventSecretRefreshRefused records a re-read of a run's secret from its
+	// store record — at claim, or mid-run — whose value the runner did not
+	// deliver: it carries a GitHub- or GitLab-issued token of a kind the
+	// launch value, which the run vetter judged, did not carry. The run keeps
+	// the value it holds. Data:
+	//   - secret: the secret's name
+	//   - stage: claim, file, sandbox_file or git_credential
+	//   - reason: the refusal, naming the issuer and the token's prefix,
+	//     never the value
+	EventSecretRefreshRefused EventType = "secret_refresh_refused"
 	// EventRunWorkspaceBankRestored marks a re-executing repo-backed run being
 	// put back on the commits its earlier attempt banked (the storage branch
 	// on the run doc) or parked (a run_bank_attempt ref), instead of starting
@@ -1051,6 +1099,10 @@ const (
 	// closes the CDP WS and falls back to viewer mode. Data:
 	//   - session_id: matches the prior _started event
 	EventBrowserSessionEnded EventType = "browser_session_ended"
+	// EventInboxUnbound marks a task running without an inbox: its identities
+	// disagree, or its sandboxed runner did not announce the relay in time.
+	EventInboxUnbound EventType = "inbox_unbound"
+
 	// EventUserMessageQueued is emitted when an operator enqueues a
 	// chat message against a running run via POST /api/runs/{id}/
 	// queue-message (or WS queue_message). The engine drains queued
@@ -1112,6 +1164,8 @@ const (
 // time field) + run_id partition key. The Mongo backend assigns _id
 // itself (ObjectId), so we don't expose one here.
 type Event struct {
+	observation RunObservation
+
 	Seq       int64          `json:"seq" bson:"seq"`      // monotonic sequence within the run
 	Timestamp time.Time      `json:"timestamp" bson:"ts"` // wall-clock time
 	Type      EventType      `json:"type" bson:"type"`

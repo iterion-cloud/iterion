@@ -81,7 +81,7 @@ These packages are wired into [.devcontainer/devcontainer.json](../.devcontainer
 ### macOS
 
 Xcode Command Line Tools provide everything Wails needs (WebKit lives in the
-SDK, no extra brew formulas required). The CI runs `macos-14` (Apple
+SDK, no extra brew formulas required). The CI runs `macos-latest` (Apple
 Silicon) and produces a single `darwin/universal` .app via Wails'
 `-platform darwin/universal` (lipo'd amd64 + arm64).
 
@@ -255,11 +255,15 @@ generally don't work. Each target must be built on a matching host:
 |-------------------|------------------|
 | `linux/amd64`     | any Linux x86_64 (devcontainer OK) |
 | `linux/arm64`     | Linux aarch64 (CI uses `ubuntu-24.04-arm`) |
-| `darwin/universal`| macOS — single .app for Intel + Apple Silicon (CI uses `macos-14`; lipo via `-platform darwin/universal`) |
+| `darwin/universal`| macOS — single .app for Intel + Apple Silicon (CI uses `macos-latest`; lipo via `-platform darwin/universal`) |
 | `windows/amd64`   | Windows x64 (CI uses `windows-latest`) |
 | `windows/arm64`   | Windows x64 cross to arm64 (Wails handles this) |
 
 ## CI flow (`.github/workflows/desktop-release.yml`)
+
+The workflow runs on `workflow_dispatch` only until its builds publish again
+([#3740](https://github.com/iterion-cloud/iterion/issues/3740)): dispatch it on
+the release tag with `gh workflow run desktop-release.yml --ref v<X.Y.Z>`.
 
 1. `actions/setup-go` + `actions/setup-node`.
 2. `go install wails@latest` and `go install task@latest`; both end up in
@@ -271,7 +275,8 @@ generally don't work. Each target must be built on a matching host:
 5. `task desktop:build:<os>:<arch>` per matrix entry.
 6. Per-package step (zip / nsis-portable / appimage).
 7. `readelf` smoke-check on the AppImage to confirm the runtime header arch.
-8. Ed25519 signing + manifest publication via
+8. In the `publish` job, on a verified release tag and under the
+   `desktop-release` Environment: ECDSA P-384 signing + manifest publication via
    [scripts/desktop/sign-release.sh](../scripts/desktop/sign-release.sh) and
    [scripts/desktop/generate-manifest.sh](../scripts/desktop/generate-manifest.sh).
 
@@ -282,6 +287,6 @@ generally don't work. Each target must be built on a matching host:
   editor, can run a `.bot` workflow end-to-end.
 - The AppImage produced by `task desktop:package:linux:amd64` runs on a
   freshly-installed Debian or Ubuntu without devbox installed.
-- Drop a `v*` tag → `desktop-release.yml` job is green for all five matrix
+- Dispatch `desktop-release.yml` on the `v*` tag → the job is green for all five matrix
   entries (darwin/universal, windows/amd64, windows/arm64, linux/amd64,
   linux/arm64 — the two macOS jobs are collapsed into one universal build).

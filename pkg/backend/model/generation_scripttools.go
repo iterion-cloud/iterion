@@ -2,34 +2,32 @@ package model
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
-	"sync/atomic"
 
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	"github.com/SocialGouv/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 )
 
 // ---------------------------------------------------------------------------
 // The script host's tool server: a nested call IS a direct call.
 // ---------------------------------------------------------------------------
 
-// ScriptHostToolName is the name the codemode tool will carry when a later
-// slice registers it on a node.
+// ScriptHostToolName is the name the codemode tool carries on a node.
 //
-// Declared now, and already honoured by [keepsPlaceholders] and by the
-// withheld class, because the two defects it guards are both the kind that
-// pass unnoticed: a materialised secret in the script source, and a script
-// nesting another script host. Naming it here means the slice that registers
-// the tool inherits both rather than rediscovering them — and a constant one
-// `grep` finds beats a string literal in three files.
-//
-// No tool answers to it yet. CM-1b is driven by tests, which is why nothing
-// model-facing opens with it.
-const ScriptHostToolName = "codemode"
+// It is honoured by [keepsPlaceholders] and by the withheld class, because the
+// two defects it guards are both the kind that pass unnoticed: a materialised
+// secret in the script source, and a script nesting another script host. It
+// IS the compiler's ir.CodemodeToolName, so the tool the C358 warning asks the
+// permission gate about is the one the dispatcher gates.
+const ScriptHostToolName = ir.CodemodeToolName
 
 // scriptToolServer answers a script's tool call by dispatching it through the
 // NODE'S OWN DOOR.
@@ -50,18 +48,39 @@ const ScriptHostToolName = "codemode"
 // the funnel. A broker outside would need the funnel widened, which is the
 // same thing as giving the funnel a second door.
 type scriptToolServer struct {
-	d   *toolDispatcher
-	ctx context.Context
+	d     *toolDispatcher
+	ctx   context.Context
+	state CodemodeState
+
+	// budget is the script's per-result bound ([scripthost.Limits.ToolResultBytes],
+	// already clamped), armed on every nested call's context so a tool that
+	// caps its own output can re-cap to what the script may receive (CM-8).
+	// Zero means the arming caller had no budget to give — reachable only
+	// from tests that build a server by hand, since the codemode tool always
+	// clamps `want` at install.
+	budget int64
 
 	// withheld is the tool the script host itself is bound to, withheld so a
 	// script cannot nest another script host. Empty while no DSL attribute
 	// exists, which is CM-1b's deliberate state.
 	withheld string
 
-	// seq mints the tool_use id. Atomic because the field is read by the pump
-	// goroutine; the counter is per-script, so the ids a run's events carry
-	// say which call of which script they belong to.
-	seq atomic.Int64
+	// A nested call's tool_use id is idPrefix, unique per program so two
+	// programs cannot collide in the run-wide event sinks, then the call's
+	// frame ID — program order, as the child minted it, never the order
+	// workers reached this server in.
+	idPrefix string
+
+	// parent is the tool_use id of the codemode call this program runs
+	// under, which every nested call's events name. Empty when the program
+	// was not started through the door, and its calls then read as
+	// top-level ones.
+	parent string
+
+	// subagentsArmed mirrors the node's armed reserve at server build time:
+	// the one fact the withhold verdict, the concurrency answer and the
+	// catalogue all read, snapshotted before any worker starts.
+	subagentsArmed bool
 }
 
 // newScriptToolServer takes the dispatcher and the context from the ctx of the
@@ -89,65 +108,187 @@ func newScriptToolServer(ctx context.Context, withheld string) (*scriptToolServe
 			"model: a script host can only borrow a node's tool door from the context of that node's own tool call; " +
 				"this context carries none")
 	}
-	s := &scriptToolServer{d: d, withheld: strings.TrimSpace(withheld)}
+	s := &scriptToolServer{
+		d:        d,
+		withheld: strings.TrimSpace(withheld),
+		idPrefix: "codemode_" + rand.Text(),
+		parent:   executingToolUseIDFrom(ctx),
+		// The reserve arms the script route of the agent tool (CM-13): read
+		// from the node's spend accumulator on this dispatch context, so a
+		// server built for an unarmed node keeps the tool withheld, whatever
+		// `withheld` names.
+		subagentsArmed: func() bool {
+			spend := SubagentSpendFromContext(ctx)
+			if spend == nil {
+				return false
+			}
+			_, armed := spend.ArmedSubagentReserve()
+			return armed
+		}(),
+	}
 
-	// The narrowing is declared ONCE, on the ctx every nested dispatch
-	// carries, so the set tool_search answers from is the set this server
-	// will actually serve. Derived from the same predicate that refuses —
-	// not a second list — so the two cannot drift: a tool added to the
-	// withheld class disappears from discovery in the same edit.
-	// withAsksDenied is the OTHER half of the rule, and round 5 shipped only
-	// the first. Withholding the ask TOOLS stops a program from asking on
-	// purpose; it does nothing about the ask VERDICT, which an ordinary tool
-	// raises from inside a program when a permission rule matches it. An
-	// adversarial round drove exactly that: `call("Bash", …)` under an `ask`
-	// policy tore the program down mid-flight — with its earlier calls
-	// already committed — and paused the whole run on the codemode tool_use.
-	//
-	// The degradation is the one subagent.go states for the identical
-	// problem (#2877): the gate answers a refusal tool_result the program can
-	// catch, instead of raising ErrAskUser from a place no resume can return
-	// to. A program is the node's own turn, so there is no parent to carry
-	// the question — which is why the only honest answer is "call it
-	// directly".
+	// Snapshot any inherited narrowing before workers start. Dispatch pins
+	// its actual table through this same filter; Ask verdicts refuse rather
+	// than pausing a script the operator could not resume.
+	inherit, narrowed := tool.ExecutableToolFilterFrom(ctx)
+	allowed := make(map[string]bool, len(d.toolMap))
+	for name := range d.toolMap {
+		if _, denied := s.withhold(name); !denied && (!narrowed || inherit(name)) {
+			allowed[name] = true
+		}
+	}
 	s.ctx = tool.WithExecutableToolFilter(withAsksDenied(ctx), func(name string) bool {
-		_, withheldHere := s.withhold(name)
-		return !withheldHere
+		return allowed[name]
 	})
+	// The script admission lives HERE and nowhere else (CM-13): nested
+	// dispatches derive from this context, so a program's agent call admits
+	// against the reserve, while a DIRECT agent call from the model's own
+	// turn — dispatched from a context this server never touches — stays on
+	// today's route (ADR-161).
+	if spend := SubagentSpendFromContext(ctx); spend != nil {
+		if _, armed := spend.ArmedSubagentReserve(); armed {
+			s.ctx = WithSubagentScriptAdmission(s.ctx, spend)
+		}
+	}
 	return s, nil
 }
 
-// CallTool implements [scripthost.ToolServer].
-//
-// The ctx argument is the PUMP's, which carries the parent's script deadline;
-// the dispatch uses the NODE's, because that is the one the door vouches for.
-// Both matter: the pump's ending is what stops the serving loop, and the
-// node's is what the tool runs under. Swapping them would either make every
-// call refuse (a ctx the door cannot vouch for) or let a call outlive the
-// script's wall bound.
-func (s *scriptToolServer) CallTool(_ context.Context, name string, input json.RawMessage) (scripthost.ToolOutcome, error) {
+// ConcurrentSafe answers from the same frozen definition dispatch executes.
+// A false verdict is an exclusive barrier, not just a lower pool priority.
+func (s *scriptToolServer) ConcurrentSafe(name string) bool {
+	if !s.d.parallel {
+		return false
+	}
+	if s.subagentsArmed && isAgentTool(name) {
+		// A scripted child is a long synchronous call with no shared state
+		// outside the mutex'd spend accumulator; the reserve's Concurrent
+		// cap, enforced at admission, is the real width bound — wider here
+		// would only queue refusals past it.
+		return true
+	}
+	if _, denied := s.withhold(name); denied {
+		return false
+	}
+	key := generationToolKey(s.d.toolMap, name)
+	def, known := s.d.toolMap[key]
+	keep, narrowed := tool.ExecutableToolFilterFrom(s.ctx)
+	return known && def.concurrentSafe && (!narrowed || keep(key))
+}
+
+// CallTool implements [scripthost.ToolServer]. The worker supplies a
+// deadline, cancellation and the call's frame. Values always descend from the
+// attested node.
+func (s *scriptToolServer) CallTool(worker context.Context, name string, input json.RawMessage) (scripthost.ToolOutcome, error) {
+	if err := worker.Err(); err != nil {
+		return scripthost.ToolOutcome{}, err
+	}
+	// The id is minted FIRST, before any verdict: a call the server refuses
+	// is still a call the program made, and its refusal is reported under
+	// the same id and parent as a call that ran.
+	//
+	// The frame is the pump's (scripthost.WithCallFrame). A context without
+	// one did not come from a program, and is refused rather than numbered
+	// from a counter: a number minted here would be goroutine order
+	// presented as program order.
+	frame, ok := scripthost.CallFrameFrom(worker)
+	if !ok {
+		return scripthost.ToolOutcome{}, fmt.Errorf("model: the script host served call %q without its call frame; "+
+			"a nested call is dispatched by the script host's tool channel only", name)
+	}
+	tu := s.nestedToolUse(frame, name, input)
 	if refusal, ok := s.withhold(name); ok {
-		return scripthost.ToolOutcome{Text: refusal, IsError: true}, nil
+		block := refusalOutcome(refusal, tu, s.d.onToolCall)
+		return scripthost.ToolOutcome{Text: toolResultText(*block), IsError: true}, nil
 	}
 
-	// A tool_use id a reader can attribute: the run's events carry it, so a
-	// nested call is visible as what it is rather than as an unexplained extra
-	// call on the step.
-	tu := toolUseBlock{
-		ID:          fmt.Sprintf("codemode_%d", s.seq.Add(1)),
-		Name:        name,
-		PartialJSON: string(normaliseInput(input)),
+	parent := s.ctx
+	if deadline, ok := worker.Deadline(); ok {
+		var cancelDeadline context.CancelFunc
+		parent, cancelDeadline = context.WithDeadline(parent, deadline)
+		defer cancelDeadline()
 	}
-
-	block, abort := s.d.dispatch(s.ctx, tu)
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+	stop := context.AfterFunc(worker, func() { cancel(context.Cause(worker)) })
+	defer stop()
+	// AfterFunc starts asynchronously, even when the worker is already done.
+	if err := worker.Err(); err != nil {
+		return scripthost.ToolOutcome{}, err
+	}
+	// The rich-result sink (CM-7) and the script's own result budget (CM-8)
+	// are armed on the PER-CALL context, not on the server's: two calls of
+	// one batch derive two contexts here, so parallel workers never share a
+	// sink and the budget arms exactly where a tool reads it. After dispatch
+	// returns, the sink holds the call's structured content — the Read
+	// auto-retry's overwrite semantics live in the sink — and the outcome
+	// carries it beside the text.
+	sink := tool.NewRichResultSink()
+	ctx = tool.WithRichResultSink(ctx, sink)
+	if s.budget > 0 {
+		ctx = scripthost.WithScriptResultBudget(ctx, s.budget)
+	}
+	// A program reads text only: an image tool's result reaches it as its
+	// description and the image-omitted marker, never as image bytes the
+	// route's image bounds would weigh.
+	block, abort := s.d.dispatchTextOnly(ctx, tu)
 	if abort != nil {
+		if err := worker.Err(); err != nil && errors.Is(abort, ctx.Err()) {
+			return scripthost.ToolOutcome{}, err
+		}
 		// The funnel's abort contract, unchanged: today the only case is a
 		// tool whose verdict needs the operator. A script cannot wait for an
 		// answer, so the abort travels OUT to the caller of Host.Run rather
 		// than becoming a refusal the script could retry in a loop.
 		return scripthost.ToolOutcome{}, abort
 	}
-	return scripthost.ToolOutcome{Text: toolResultText(block), IsError: block.IsError}, nil
+	if err := worker.Err(); err != nil {
+		return scripthost.ToolOutcome{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return scripthost.ToolOutcome{}, err
+	}
+	out := scripthost.ToolOutcome{Text: toolResultText(block), IsError: block.IsError}
+	if raw, ok := sink.Result(); ok {
+		// An Exact run's structured result crosses into the program only
+		// when the program's binary64 numbers carry it exactly (ADR-181
+		// P9b): otherwise the call is refused, as the script host refuses a
+		// call — a result the program must catch, never a payload it reads
+		// rounded. The tool ran: the refusal says so, so a program does not
+		// read it as a call it may simply retry.
+		if delegate.ValueContractFrom(s.ctx).Exact() {
+			if err := scripthost.CarriesExactly(ctx, raw); err != nil {
+				if errors.Is(err, scripthost.ErrInexactValue) {
+					return scripthost.ToolOutcome{IsError: true, Text: fmt.Sprintf(
+						"refused: tool %q ran, and its structured result cannot reach this program in an Exact run: %v. Read the call from the node's own turn instead, where the value keeps its lexeme", name, err)}, nil
+				}
+				return scripthost.ToolOutcome{}, err
+			}
+		}
+		out.Structured = raw
+	}
+	return out, nil
+}
+
+// RefusedOnBudget implements [scripthost.BudgetRefusalObserver]: a call the
+// parent refused on the spent budget was never dispatched, and is reported
+// here as the refusal it is, under its own id and parent.
+func (s *scriptToolServer) RefusedOnBudget(frame scripthost.CallFrame, name string, input json.RawMessage, text string) {
+	refusalOutcome(text, s.nestedToolUse(frame, name, input), s.d.onToolCall)
+}
+
+// nestedToolUse is a program's call as the tool_use block the door
+// dispatches: an id a reader can attribute — the run's events carry it, so a
+// nested call is visible as what it is rather than as an unexplained extra
+// call on the step — the program's call as its parent, and the batch slot it
+// came in.
+func (s *scriptToolServer) nestedToolUse(frame scripthost.CallFrame, name string, input json.RawMessage) toolUseBlock {
+	return toolUseBlock{
+		ID:          fmt.Sprintf("%s_%d", s.idPrefix, frame.ID),
+		Name:        name,
+		PartialJSON: string(normaliseInput(input)),
+		Parent:      s.parent,
+		Batch:       frame.Batch,
+	}
 }
 
 // withhold reports the tools a script may not call, by CLASS and not by a list
@@ -178,6 +319,11 @@ func (s *scriptToolServer) CallTool(_ context.Context, name string, input json.R
 //     quota.
 //   - the script host's own tool, so a script cannot nest another.
 func (s *scriptToolServer) withhold(name string) (string, bool) {
+	if s.subagentsArmed && isAgentTool(name) {
+		// The reserve is armed: the script route exists, the tool is served
+		// and admitted against the node's reserve by its own executor.
+		return "", false
+	}
 	return scriptWithheld(name, s.withheld)
 }
 
@@ -239,20 +385,29 @@ func isAgentTool(name string) bool {
 //
 // A block that carries several text parts is joined rather than truncated to
 // the first: "the first one wins" is a verdict reconstructed from order, which
-// this repo has paid for.
+// this repo has paid for. A program receives text only, so an image block
+// (read_image, screenshot) becomes an explicit marker: a bare success would
+// let the program — and the model reading its result — believe it saw an
+// image it never received.
 func toolResultText(block api.ContentBlock) string {
 	if len(block.Content) == 0 {
 		return ""
 	}
-	if len(block.Content) == 1 {
-		return block.Content[0].Text
-	}
 	parts := make([]string, 0, len(block.Content))
 	for _, c := range block.Content {
+		if c.Type == "image" {
+			parts = append(parts, scriptImageOmitted)
+			continue
+		}
 		parts = append(parts, c.Text)
 	}
 	return strings.Join(parts, "\n")
 }
+
+// scriptImageOmitted stands for an image block in a tool result a program
+// receives — the marker the text-only door already puts in place of a tool's
+// images.
+const scriptImageOmitted = tool.TextOnlyImageMarker
 
 // normaliseInput makes an empty or absent input the empty object.
 //

@@ -93,7 +93,10 @@ A repo's **first** enable mints its `iwh_` webhook token, which a stored
 personal access token may not do (403, [cloud-cli](cloud-cli.md#tenant-scope-teams--orgs)):
 run this step from the studio (Team → Integrations) or from a CLI holding a
 session credential. The later `repo-bots update` that re-pins a launch var
-reuses the sealed secret and needs neither.
+reuses the sealed secret and needs neither. When the org requires provisioning
+approval, the request is parked, and the org admin's approval replays its bots,
+routing and pool: it takes a live session (the studio), new
+repo or update alike, and a personal access token is refused (`403`).
 
 ```sh
 iterion remote forge repo-bots create --team <team-id> --data '{
@@ -132,6 +135,11 @@ iterion remote webhooks update <webhook-id> --team <team-id> --data '{
 
 iterion remote webhooks get <webhook-id> --team <team-id>
 ```
+
+`webhooks update` re-aims the channel the webhook's token opened, so it takes a
+live session, as `create` and `rotate` do: from the personal access token the
+CLI stores, the instance answers `403`. Run it from a CLI holding a session
+credential, or set the two fields in the studio (Team → Webhooks).
 
 The read-back must show `review_request_logins` containing exactly the intended
 GitHub User login (`iterion-bot` here) and `review_on_sync: true`. These settings

@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/plugins"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/plugins"
 )
 
 // Default size cap for marketplace metadata documents (index.json,

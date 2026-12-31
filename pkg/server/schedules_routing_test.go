@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/cloudsched"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/cloudsched"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
 )
 
 // The schedule's binding-level routing block: validated on create, and on
@@ -17,7 +17,7 @@ import (
 // `null` clears it, an object replaces it wholesale.
 func TestSchedule_RoutingBlockLifecycle(t *testing.T) {
 	s := newScheduleTestServer(t)
-	ctx := superAdminCtx()
+	ctx := liveSuperAdminCtx(t, s)
 	create := func(body string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		s.handleCreateSchedule(w, scheduleReq(ctx, "POST", "/api/teams/t1/schedules", body, "t1", ""))

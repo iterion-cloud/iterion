@@ -5,10 +5,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // TestBuildTask_TheHTTPHostTransportIsNotMintedOnAnUntrustedWorkspace.
@@ -150,6 +150,22 @@ func TestEffectiveToolNames_ReadsTheSameResolver(t *testing.T) {
 		board := slices.ContainsFunc(names, func(n string) bool { return delegate.IsIterionMCPTool(n) })
 		if want := trust == store.RunTrustDefault; board != want {
 			t.Errorf("trust=%q: board tools in the admission surface = %v, want %v (%v)", trust, board, want, names)
+		}
+	}
+}
+
+// TestBuildTaskSaysTheBoardIsTheHosts carries to every backend that the run's
+// board is not the file store its own transport would open.
+func TestBuildTaskSaysTheBoardIsTheHosts(t *testing.T) {
+	t.Parallel()
+	for _, host := range []bool{false, true} {
+		e := &ClawExecutor{logger: iterlog.Nop()}
+		WithHostBoard(host)(e)
+		node := &ir.AgentNode{}
+		node.ID = "n"
+		task, err := e.buildTask(context.Background(), node, backendFields{id: "n"}, map[string]any{}, delegate.BackendClaudeCode, &nodeBuildSession{})
+		if err != nil || task.HostBoard != host {
+			t.Errorf("host board %v: the task says %v (%v)", host, task.HostBoard, err)
 		}
 	}
 }

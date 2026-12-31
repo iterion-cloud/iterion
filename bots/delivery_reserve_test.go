@@ -7,7 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // The delivery reserve only works if the campaign is TOLD about it. The
@@ -23,7 +24,7 @@ import (
 // straight back.
 func TestBillyCampaignIsToldItsWorkingWindow(t *testing.T) {
 	const bot = "branch-improve-loop/main.bot"
-	raw, err := botUnitSource(bot)
+	raw, err := catalogtest.BotUnitSource(bot)
 	if err != nil {
 		t.Fatalf("read %s: %v", bot, err)
 	}

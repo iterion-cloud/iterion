@@ -5,23 +5,24 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
-	"github.com/SocialGouv/iterion/pkg/internal/strutil"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/secure/httpdial"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/internal/strutil"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secure/gitproxy"
+	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // recordRunGitMeta computes the run's commit/file metadata from the clone
@@ -67,10 +68,16 @@ func (r *Runner) recordRunGitMeta(ctx context.Context, msg *queue.RunMessage, wo
 		}
 		return
 	}
-	// Flush on a background ctx carrying the run's tenant identity — NOT the
-	// run ctx — so a cancelled/timed-out run still persists its final view
-	// (mirrors the run-log writer's flush-ctx rationale).
-	idCtx := store.WithIdentity(context.Background(), msg.TenantID, msg.OwnerID)
+	// Flush on a background ctx carrying the run's tenant identity and the
+	// binding its delivery picked up (detachedRunContext) — NOT the run ctx —
+	// so a cancelled/timed-out run still persists its final view (mirrors the
+	// run-log writer's flush-ctx rationale).
+	flushCtx, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		r.cfg.Logger.Warn("runner: run %s: persist git meta: %v", msg.RunID, err)
+		return
+	}
+	idCtx := store.WithIdentity(flushCtx, msg.TenantID, msg.OwnerID)
 	// An empty range never overwrites a recorded one. A resumed attempt runs
 	// on a FRESH pod that clones at RepoSHA, so its base is that clone's HEAD
 	// and its range is empty until it commits something of its own — and the
@@ -137,7 +144,7 @@ func (r *Runner) reExecutionReason(ctx context.Context, msg *queue.RunMessage) s
 	if msg.Resume != nil {
 		return "resume"
 	}
-	run, err := r.cfg.Store.LoadRun(ctx, msg.RunID)
+	run, err := readRun(ctx, r.cfg.Store, msg.RunID)
 	if err != nil {
 		// Say so rather than let "could not tell" read as "first attempt":
 		// silence here is the exact failure this marker exists to end.
@@ -150,8 +157,8 @@ func (r *Runner) reExecutionReason(ctx context.Context, msg *queue.RunMessage) s
 	return ""
 }
 
-// recordWorkspaceReset puts the fresh-clone fact on a re-executing run's
-// timeline.
+// recordWorkspaceReset puts the fresh-workspace fact on a re-executing run's
+// timeline: a new clone, or an empty directory for a run without a repository.
 //
 // It is observational, so a store that refuses the append must not sink the
 // run — but it is NOT decorative: it is the only trace that a node's
@@ -161,24 +168,23 @@ func (r *Runner) reExecutionReason(ctx context.Context, msg *queue.RunMessage) s
 // it too, and carries it FIRST: the append is precisely what fails when the
 // timeline is going to be missing the fact.
 func (r *Runner) recordWorkspaceReset(ctx context.Context, msg *queue.RunMessage, reason string) {
-	r.cfg.Logger.Warn("runner: run %s re-executing (%s) on a FRESH clone of %s — any file an earlier node edited but did not commit is gone (node outputs are restored from the checkpoint, the working tree is not)",
-		msg.RunID, reason, strutil.FirstNonBlank(msg.RepoSHA, msg.RepoURL))
-	if _, err := r.cfg.Store.AppendEvent(ctx, msg.RunID, store.Event{
-		Type: store.EventRunWorkspaceReset,
-		Data: map[string]any{
-			"reason":   reason,
-			"repo_url": msg.RepoURL,
-			"repo_sha": msg.RepoSHA,
-		},
-	}); err != nil {
+	data := map[string]any{"reason": reason}
+	workspace := "in an EMPTY workspace — any file an earlier node wrote there is gone"
+	if msg.RepoURL != "" {
+		source := strutil.FirstNonBlank(msg.RepoSHA, msg.RepoURL)
+		data["repo_url"], data["repo_sha"] = msg.RepoURL, msg.RepoSHA
+		workspace = "on a FRESH clone of " + source + " — any file an earlier node edited but did not commit is gone"
+	}
+	r.cfg.Logger.Warn("runner: run %s re-executing (%s) %s (node outputs are restored from the checkpoint, the working tree is not)", msg.RunID, reason, workspace)
+	if _, err := r.cfg.Store.AppendEvent(ctx, msg.RunID, store.Event{Type: store.EventRunWorkspaceReset, Data: data}); err != nil {
 		r.cfg.Logger.Warn("runner: run %s: could not emit run_workspace_reset: %v", msg.RunID, err)
 	}
 }
 
 // prepareRepoWorkspace clones the run's RepoURL@RepoSHA into a fresh per-run
 // directory and returns its path. For a private repo it authenticates the
-// HTTPS clone with the bound forge token (forge_token / gitlab_token /
-// github_token from the sealed bundle). The default branch is cloned first so
+// HTTPS clone with the sealed bundle's clone credential (the forge token the
+// server resolved and bound to its origins). The default branch is cloned first so
 // the review base (typically `main`) is present, then the run's ref is fetched
 // and checked out so merge-base diffs resolve.
 //
@@ -186,13 +192,19 @@ func (r *Runner) recordWorkspaceReset(ctx context.Context, msg *queue.RunMessage
 // parked on the forge (restoreBankedChain). The second return value is the
 // baseline the run's work is measured against: the restored chain's own base
 // when a chain was restored, "" when the clone's HEAD is the baseline.
-// wf is the run's compiled workflow, never nil: the clone credential's own
-// declaration is read from it (refuseUngrantedCloneCredential) before the
-// clone, so a run whose forge secret withholds the `file` sink the
-// credential store needs is refused without spending a clone — and a run
-// that holds a credential with no workflow to read is refused too, never
-// served on grants nobody read.
-func (r *Runner) prepareRepoWorkspace(ctx context.Context, wf *ir.Workflow, msg *queue.RunMessage) (string, string, error) {
+//
+// The clone holds no credential: no credential store, no credential.helper,
+// no token in .git/config. Every git operation of the preparation that
+// reaches the forge — the clone, the fetches, and the checkouts and merge
+// whose LFS smudge downloads objects — authenticates through git's
+// environment (runGitAuthEnv), which dies with the process.
+func (r *Runner) prepareRepoWorkspace(ctx context.Context, msg *queue.RunMessage) (string, string, error) {
+	// Every git call of the run — the clone and fetches here, the bank and
+	// the pushes later — reads msg.RepoURL: it holds the form the
+	// validation below judges and git can use (gitlib.NormalizeSource),
+	// never a scheme spelled in upper case or a padded URL git would refuse
+	// after it validated.
+	msg.RepoURL = gitlib.NormalizeSource(msg.RepoURL)
 	// A pin with no ref to fetch would never be compared: verifyFetchedCommit
 	// is reached only from inside the `RepoSHA != ""` block below, so such a
 	// message would run the clone's DEFAULT BRANCH while the run document
@@ -216,13 +228,12 @@ func (r *Runner) prepareRepoWorkspace(ctx context.Context, wf *ir.Workflow, msg 
 		return "", "", fmt.Errorf("runner: run %s: admitted for commit %s but carries no ref to fetch — refusing rather than running the clone's default branch with the pin unenforced",
 			msg.RunID, msg.RepoSHAExpected)
 	}
-	// The run's clone dir holds the forge token from the clone on (in the
-	// clone URL git persists in .git/config, then in the credential store),
-	// and only an accepted workspace keeps it: executeRun removes that one
-	// when the run returns. Every other return from here on removes the
+	// Only an accepted workspace keeps its clone: executeRun removes that
+	// one when the run returns. Every other return from here on removes the
 	// dir — a refusal, which then leaves no tree an earlier attempt left on
 	// this pod (a process killed mid-preparation), and a preparation that
 	// fails after the clone, which leaves no clone behind.
+	isolateRunClones(r.cfg.WorkDir)
 	dir := filepath.Join(r.cfg.WorkDir, "repos", msg.RunID)
 	accepted := false
 	defer func() {
@@ -233,12 +244,7 @@ func (r *Runner) prepareRepoWorkspace(ctx context.Context, wf *ir.Workflow, msg 
 			r.cfg.Logger.Warn("runner: run %s: the failed workspace preparation could not remove its clone %s, which keeps the credential it was cloned with: %v", msg.RunID, dir, err)
 		}
 	}()
-	// The clone credential's grants are judged before anything is spent on
-	// it: a run whose forge secret withholds the `file` sink the credential
-	// store needs is refused here, ahead of the DNS check, the workspace
-	// directory and the clone, so its token reaches neither the clone URL
-	// git persists nor the store (ADR-146's clone-credential follow-up).
-	if err := refuseUngrantedCloneCredential(ctx, wf, msg.RunID); err != nil {
+	if err := refuseCloneOutsideCredentialHosts(ctx, msg.RepoURL); err != nil {
 		return "", "", err
 	}
 	// RepoURL/RepoSHA arrive from a webhook payload (the generic webhook
@@ -283,16 +289,21 @@ func (r *Runner) prepareRepoWorkspace(ctx context.Context, wf *ir.Workflow, msg 
 			r.cfg.Logger.Warn("runner: SSRF IP-pin skipped for %s→%s (%v); the clone-guard proxy is the connect-time control", host, pinnedIP, perr)
 		}
 	}
-	// git honours HTTPS_PROXY for http(s) transports only; ssh remotes keep
-	// the pre-check + hosts pin + pod egress policy as their guard.
+	// The clone-guard proxy (gitproxy.Start) is the connect-time control: it
+	// admits the repo host alone and dials only the address the SSRF guard
+	// admits at the moment of the connect, so a DNS-rebinding answer between
+	// the pre-check and git's connect meets the guard again, on non-root pods
+	// too (kubelet-owned hosts file). git honours the proxy variables for
+	// http(s) transports only; ssh remotes keep the pre-check + hosts pin +
+	// pod egress policy as their guard.
 	var gitEnv []string
 	if hostErr == nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(msg.RepoURL)), "https://") {
-		endpoint, stopProxy, perr := startCloneGuardProxy(host, !cloneAllowPrivate())
+		endpoint, stopProxy, perr := gitproxy.Start(host, gitproxy.Options{Strict: !cloneAllowPrivate()})
 		if perr != nil {
 			return "", "", fmt.Errorf("runner: %w", perr)
 		}
 		defer stopProxy()
-		gitEnv = cloneGuardEnv(endpoint)
+		gitEnv = gitproxy.Env(endpoint)
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return "", "", fmt.Errorf("clean repo dir: %w", err)
@@ -311,33 +322,33 @@ func (r *Runner) prepareRepoWorkspace(ctx context.Context, wf *ir.Workflow, msg 
 		return "", "", fmt.Errorf("mkdir repo parent: %w", err)
 	}
 
-	cloneURL, appBotLogin := msg.RepoURL, ""
-	_, tok := cloneCredentialToken(ctx)
+	appBotLogin := ""
+	credName, tok := cloneCredentialToken(ctx)
 	if creds, ok := secrets.CredentialsFromContext(ctx); ok {
 		appBotLogin = creds.ForgeAppBotLogin
 	}
-	if tok != "" {
-		cloneURL = injectGitToken(msg.RepoURL, tok)
-	}
 
+	// The clone URL stays the bare msg.RepoURL: the token authenticates
+	// through git's environment (runGitAuthEnv), as a header bound to the
+	// forge origin, so it reaches neither git's argv, nor the
+	// remote.origin.url git persists in .git/config, nor any host other than
+	// the forge's.
 	// -c http.followRedirects=false closes SSRF vector (b): a 302 from the
 	// validated canonical https host to an internal address must not be
 	// auto-followed by git.
-	if err := r.runGitEnv(ctx, "", tok, gitEnv, "-c", "http.followRedirects=false", "clone", "--no-tags", "--quiet", cloneURL, dir); err != nil {
+	if err := r.runGitAuthEnv(ctx, "", tok, msg.RepoURL, gitEnv, "-c", "http.followRedirects=false", "clone", "--no-tags", "--quiet", "--", msg.RepoURL, dir); err != nil {
 		if tok == "" {
-			// The clone ran with NO forge credential in the run's bundle —
+			// The clone ran with NO clone credential in the run's bundle —
 			// for a private repo that fails on symptoms that never name this
-			// cause ("could not read Username…"). The usual reason: the
-			// workflow declares no forge_token secret, so the repo-targeted
-			// launch's SecretOverrides had nothing to fill (overrides only
-			// populate DECLARED secrets).
-			return "", "", fmt.Errorf("%w (clone ran credential-less: no forge_token/gitlab_token/github_token in the run's sealed bundle — a private repo needs the workflow to declare a forge_token secret for the launch override to fill)", err)
+			// cause ("could not read Username…"): the server resolved no
+			// forge_token/gitlab_token/github_token for the run.
+			return "", "", fmt.Errorf("%w (%s)", err, credentialLessCloneRemedy)
 		}
-		return "", "", err
+		return "", "", forgeCredentialRefused(err, credName)
 	}
 	if ref := strings.TrimSpace(msg.RepoSHA); ref != "" {
-		if err := r.runGitEnv(ctx, dir, tok, gitEnv, "-c", "http.followRedirects=false", "fetch", "--no-tags", "--quiet", "origin", ref); err != nil {
-			return "", "", err
+		if err := r.runGitAuthEnv(ctx, dir, tok, msg.RepoURL, gitEnv, "-c", "http.followRedirects=false", "fetch", "--no-tags", "--quiet", "origin", ref); err != nil {
+			return "", "", forgeCredentialRefused(err, credName)
 		}
 		// What arrived is whatever the remote points that NAME at, at fetch
 		// time — and the fetch happens minutes to hours after the launch
@@ -353,7 +364,12 @@ func (r *Runner) prepareRepoWorkspace(ctx context.Context, wf *ir.Workflow, msg 
 		if err := r.verifyFetchedCommit(ctx, dir, msg); err != nil {
 			return "", "", err
 		}
-		if err := r.runGit(ctx, dir, tok, "checkout", "--quiet", "-B", ref, "FETCH_HEAD"); err != nil {
+		// The checkout smudges the LFS objects the ref carries: git-lfs
+		// downloads them with the forge header git's environment carries,
+		// and from the storage host the batch API names, which the
+		// clone-guard proxy's single-host allowlist would refuse — so no
+		// proxy here.
+		if err := r.runGitAuthEnv(ctx, dir, tok, msg.RepoURL, nil, "checkout", "--quiet", "-B", ref, "FETCH_HEAD"); err != nil {
 			return "", "", err
 		}
 	}
@@ -363,7 +379,11 @@ func (r *Runner) prepareRepoWorkspace(ctx context.Context, wf *ir.Workflow, msg 
 	// nodes must find it in the tree, not only in the checkpoint's outputs.
 	baseline := ""
 	if reason != "" {
-		baseline = r.restoreBankedChain(ctx, msg, dir, tok, gitEnv)
+		restored, err := r.restoreBankedChain(ctx, msg, dir, tok, gitEnv)
+		if err != nil {
+			return "", "", err
+		}
+		baseline = restored
 	}
 	// Cloud sandboxes have no ~/.gitconfig (the host bind-mount is dropped on
 	// kubernetes and the runner pod has none of its own), so seed an
@@ -394,13 +414,6 @@ func (r *Runner) prepareRepoWorkspace(ctx context.Context, wf *ir.Workflow, msg 
 	}
 	if err := r.runGit(ctx, dir, "", "config", "user.email", authorEmail); err != nil {
 		return "", "", fmt.Errorf("runner: seed git author email in %s: %w", dir, err)
-	}
-	if err := r.installGitCredentialStore(ctx, dir, msg.RepoURL, tok); err != nil {
-		// Fail the clone rather than proceed: the alternative is a workspace
-		// whose only credential is the frozen one in remote.origin.url, which
-		// works now and 403s hours later at push time — the exact failure this
-		// removes, and the hardest kind to attribute.
-		return "", "", fmt.Errorf("runner: wire git credentials for %s: %w", msg.RunID, err)
 	}
 	seedRunScratchIgnore(dir)
 	r.cfg.Logger.Info("runner: cloned %s@%s for run %s", msg.RepoURL, msg.RepoSHA, msg.RunID)
@@ -462,7 +475,7 @@ func (r *Runner) ensureBaseRef(ctx context.Context, dir, tok string, gitEnv []st
 	// makes `origin/<base>` resolve (the shape the review scope anchors on).
 	// The local ref is fetched WITHOUT `+`, so a divergence is refused
 	// instead of silently rewritten.
-	if err := r.runGitEnv(ctx, dir, tok, gitEnv,
+	if err := r.runGitAuthEnv(ctx, dir, tok, msg.RepoURL, gitEnv,
 		"-c", "http.followRedirects=false", "fetch", "--no-tags", "--quiet", "origin",
 		base+":refs/heads/"+base,
 		"+"+base+":refs/remotes/origin/"+base,
@@ -500,11 +513,20 @@ func gitAuthorEmail() string {
 // .claude/ dir (mirrored skills + claude_code's plan.md) — from the cloned
 // repo, so a bot's `git add -A` (which stages new files so the reviewers'
 // `git diff HEAD` can see them) doesn't drag that scratch into the review
-// diff. Writes .git/info/exclude (local, never committed or pushed);
-// best-effort, so a read-only or unusual .git layout simply no-ops.
+// diff. Writes .git/info/exclude (local, never committed or pushed),
+// creating it when the clone has none: the runner's clone copies no
+// template (newGitCmd), and git's default template is what used to create
+// it. A directory with no .git directory is left alone; best-effort, so a
+// read-only or unusual .git layout simply no-ops.
 func seedRunScratchIgnore(dir string) {
-	p := filepath.Join(dir, ".git", "info", "exclude")
-	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o644)
+	dotGit := filepath.Join(dir, ".git")
+	if fi, err := os.Stat(dotGit); err != nil || !fi.IsDir() {
+		return
+	}
+	if err := os.MkdirAll(filepath.Join(dotGit, "info"), 0o755); err != nil {
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(dotGit, "info", "exclude"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return
 	}
@@ -584,7 +606,7 @@ func validateRepoTarget(ctx context.Context, repoURL, repoSHA string) (net.IP, e
 	// spawns, and feed the resolved IP to the /etc/hosts pin. On its own this
 	// would be TOCTOU-incomplete (git re-resolves the hostname at connect
 	// time); the enforcing layer is the clone-guard CONNECT proxy
-	// (startCloneGuardProxy) prepareRepoWorkspace routes https git through,
+	// (gitproxy.Start) prepareRepoWorkspace routes https git through,
 	// which re-validates and pins the resolved IP at the moment of the dial.
 	// ssh remotes are not proxied — for them this pre-check, the hosts pin and
 	// the pod egress policy remain the guard.
@@ -636,9 +658,13 @@ func defaultGitOpTimeout() time.Duration {
 	return gitOpTimeoutDefault
 }
 
-// runGit runs a git subprocess, redacting tok from any error output so an
-// authed clone URL never leaks into logs. Each invocation is bounded by
-// gitOpTimeout on top of the caller's ctx.
+// runGit runs a git subprocess, redacting tok from any error output so a
+// token git echoes never leaks into logs. tok only redacts here: runGit
+// presents no credential, so it serves the commands that stay in the clone;
+// every command that reaches the forge goes through runGitAuthEnv (the
+// fresh clone's preparation) or the runner-owned repository's
+// runForgeAuthEnv / runForgeAuthOut (after the run). Each invocation is
+// bounded by gitOpTimeout on top of the caller's ctx.
 func (r *Runner) runGit(ctx context.Context, dir, tok string, args ...string) error {
 	return r.runGitEnv(ctx, dir, tok, nil, args...)
 }
@@ -651,6 +677,65 @@ func (r *Runner) runGitEnv(ctx context.Context, dir, tok string, extraEnv []stri
 	return err
 }
 
+// runGitAuthEnv is runGitEnv that also AUTHENTICATES with tok, as an
+// extraHeader bound to remoteURL's origin and carried in git's environment
+// (gitlib.AuthEnv). It is the one way a host-side git command reaches the
+// forge: the clone keeps no credential of its own, so the clone, the
+// preparation's fetches and LFS smudges, the bank's pushes and fetches, the
+// LFS upload and the workspace checkpoint each present the token their
+// caller passes — read from hostGitToken once the workspace is prepared, so
+// a command run hours after the clone presents the rotated token.
+func (r *Runner) runGitAuthEnv(ctx context.Context, dir, tok, remoteURL string, extraEnv []string, args ...string) error {
+	_, err := r.runGitCmd(ctx, dir, tok, tok, remoteURL, extraEnv, args...)
+	return err
+}
+
+// hostGitTokenKey carries the run's live clone-credential holder on its
+// context (withHostGitToken).
+type hostGitTokenKey struct{}
+
+// withHostGitToken attaches h — the run's clone credential as the mid-run
+// rotation keeps it (refreshGitCredentialsLoop) — to ctx, so every host-side
+// git command that reaches the forge after the preparation reads the live
+// token through hostGitToken. A nil h leaves ctx unchanged.
+func withHostGitToken(ctx context.Context, h *gitTokenHolder) context.Context {
+	if h == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, hostGitTokenKey{}, h)
+}
+
+// credentialLessCloneRemedy is what a failed clone that ran without a clone
+// credential tells the operator.
+const credentialLessCloneRemedy = "clone ran credential-less: the server resolved no clone credential for this run — " +
+	"a private repository needs the forge connected (a forge connection) or forge_token pinned for this bot"
+
+// hostGitToken is the token a host-side git command presents to the forge:
+// the current value of the holder executeRun attaches (withHostGitToken), so
+// a bank pushed hours after the clone presents the rotated token, never the
+// launch-time one. With no holder attached it is the bundle's clone
+// credential (cloneCredentialToken): executeRun attaches one whenever the
+// run carries a clone credential, so that answer serves the callers driven
+// outside executeRun, where nothing rotates.
+func hostGitToken(ctx context.Context) string {
+	if h, ok := ctx.Value(hostGitTokenKey{}).(*gitTokenHolder); ok {
+		if p := h.v.Load(); p != nil {
+			return *p
+		}
+	}
+	_, tok := cloneCredentialToken(ctx)
+	return tok
+}
+
+// hostGitTokenHolder seeds the run's host-side token holder from the bundle's
+// clone credential, nil when the run carries none.
+func hostGitTokenHolder(ctx context.Context) *gitTokenHolder {
+	if _, tok := cloneCredentialToken(ctx); tok != "" {
+		return newGitTokenHolder(tok)
+	}
+	return nil
+}
+
 // gitDrainBound is this site's default bound on the wait for a git helper
 // that still holds the output pipes (git-remote-https inherits them), once
 // git itself has gone. Overridable through [proc.WaitDelayEnv]; it is the
@@ -660,42 +745,32 @@ const gitDrainBound = 10 * time.Second
 // runGitOutEnv is runGitEnv returning the command's combined output —
 // for the callers that need to READ git (ls-remote, rev-list), with the
 // same timeout, cancellation hardening and token redaction.
-//
-// It is the ONE place this package builds a git subprocess, so the
-// guarantees below hold for every git command the runner runs.
-// NoRunHooks: the per-run clone is the run's tree, its hooks directory and
-// its config the run's to write; a hook there would run inside the bank's
-// push, after every verdict the run's bots took, free to refuse it.
-// NoAutoMaintenance is what makes the return of this function the END of
-// the command: a `git fetch` otherwise detaches `git maintenance run
-// --auto`, which closes its descriptors — the very thing CombinedOutput
-// waits on — and keeps writing under `.git/objects` of the per-run clone.
-// That clone is deleted when the run returns (and again at the next
-// attempt), so the removal would race a process nothing here can wait for,
-// and gitOpTimeout would bound nothing that escaped it.
 func (r *Runner) runGitOutEnv(ctx context.Context, dir, tok string, extraEnv []string, args ...string) (string, error) {
+	return r.runGitCmd(ctx, dir, tok, "", "", extraEnv, args...)
+}
+
+// runGitCmd runs one git command built by newGitCmd and returns its
+// combined output, redacting tok from what it reports. authTok, when set,
+// is the forge token the command authenticates with toward remoteURL's
+// origin (runGitAuthEnv).
+func (r *Runner) runGitCmd(ctx context.Context, dir, tok, authTok, remoteURL string, extraEnv []string, args ...string) (string, error) {
+	return r.runGitCmdIn(ctx, dir, true, tok, authTok, remoteURL, extraEnv, args...)
+}
+
+// runGitCmdIn is runGitCmd; pinCommonDir false is for a repository the
+// runner owns (newForgeRepo): no GIT_COMMON_DIR pin (see newGitCmdIn).
+func (r *Runner) runGitCmdIn(ctx context.Context, dir string, pinCommonDir bool, tok, authTok, remoteURL string, extraEnv []string, args ...string) (string, error) {
 	parentCtx := ctx
 	if gitOpTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, gitOpTimeout)
 		defer cancel()
 	}
-	cmd := exec.CommandContext(ctx, "git", gitlib.NoAutoMaintenance(gitlib.NoRunHooks(args...)...)...)
-	if dir != "" {
-		cmd.Dir = dir
+	cmd, drainBound, cleanup, err := newGitCmdIn(ctx, dir, pinCommonDir, authTok, remoteURL, extraEnv, args...)
+	if err != nil {
+		return "", err
 	}
-	// Cancellation must reach git's helper processes (git-remote-https
-	// inherits our output pipes — killing only the parent leaves
-	// CombinedOutput blocked on the helper's copy), and WaitDelay is the
-	// final unblock if a helper still holds them after the group kill.
-	proc.TerminateGroupOnCancel(cmd)
-	drainBound := proc.SetWaitDelay(cmd, gitDrainBound)
-	// Never prompt for credentials (fail fast instead of hanging), and ignore
-	// any host-level git config in the runner image.
-	// SanitizeEnv drops the variables that would override which repository,
-	// index or object store this runs against — the clone dir is chosen here.
-	cmd.Env = append(gitlib.SanitizeEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1")
-	cmd.Env = append(cmd.Env, extraEnv...)
+	defer cleanup()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		detail, shown := strings.TrimSpace(string(out)), strings.Join(args, " ")
@@ -727,86 +802,276 @@ func (r *Runner) runGitOutEnv(ctx context.Context, dir, tok string, extraEnv []s
 	return string(out), nil
 }
 
-// gitCredentialFile is where the clone's live forge token lives, in git's
-// credential-store format. It sits under .git/ (not the worktree) so a bot's
-// `git add -A` can never stage it. The name comes from gitlib because the
-// readers that must refuse the file match on it (the claw workspace tools);
-// a rename has to move both ends or the refusal stops covering it.
-const gitCredentialFile = gitlib.CredentialStoreFile
-
-// installGitCredentialStore detaches the clone from the token it was cloned
-// with and points git at a credential FILE instead.
-//
-// The clone URL has to carry the token for the initial fetch to authenticate,
-// but git persists remote.origin.url verbatim — which freezes that credential
-// into .git/config. A GitHub App installation token lives ONE HOUR, while an
-// app-building run takes several, so the agent's `git push` at the end of the
-// run would authenticate with a long-dead token and fail 403. Writing the
-// credential to a file that the mid-run refresher rewrites means every later
-// git operation re-reads a LIVE token. It also keeps the secret out of
-// .git/config, where the agent (and anything that dumps config) could read it.
-func (r *Runner) installGitCredentialStore(ctx context.Context, dir, repoURL, token string) error {
-	if token == "" {
-		return nil
-	}
-	if err := r.runGit(ctx, dir, token, "remote", "set-url", "origin", repoURL); err != nil {
-		return fmt.Errorf("clean token out of the origin URL: %w", err)
-	}
-	path := filepath.Join(dir, ".git", gitCredentialFile)
-	if err := writeGitCredentials(path, repoURL, token); err != nil {
-		return err
-	}
-	// --file keeps the store local to this run; git's default would be the
-	// pod-global ~/.git-credentials, which a later run could read.
-	if err := r.runGit(ctx, dir, "", "config", "credential.helper", "store --file="+path); err != nil {
-		return fmt.Errorf("configure credential helper: %w", err)
-	}
-	return nil
+// isolateRunClones registers the directory the runner clones its runs'
+// repositories under (<workDir>/repos) with gitlib.IsolateRoot: the git
+// commands the engine (pkg/runtime) and pkg/git run there on the runner's
+// behalf — the commit of a run's leftover changes, a HEAD, a merge base, a
+// log — read no git config file of the host and no host template, as the
+// runner's own (newGitCmd), with the Git LFS filters when git-lfs is on
+// PATH. They are local commands: no HOME of their own is needed for them.
+func isolateRunClones(workDir string) {
+	gitlib.IsolateRoot(filepath.Join(workDir, "repos"), gitlib.HostIsolation{
+		Env:    gitlib.NoHostConfigFilesEnv(),
+		Config: gitlib.LFSFilterConfig(),
+	})
 }
 
-// renderGitCredentialLine renders the single credential-store line
-// (https://oauth2:<token>@host) for a repo's canonical host. Shared by
-// the host file write below and the sandbox workspace write-through
-// (sandbox_registry.go) so both locations always carry the same shape.
-func renderGitCredentialLine(repoURL, token string) (string, error) {
-	u, err := url.Parse(repoURL)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return "", fmt.Errorf("credential store: unusable repo URL %q", repoURL)
-	}
-	return (&url.URL{Scheme: u.Scheme, Host: u.Host, User: url.UserPassword("oauth2", token)}).String() + "\n", nil
+// newGitCmd builds one git subprocess of the runner without running it.
+// It is the ONE place this package builds a git subprocess, so the
+// guarantees below hold for every git command the runner runs.
+// NoRunHooks: the per-run clone is the run's tree, its hooks directory and
+// its config the run's to write; a hook there would run inside the bank's
+// push, after every verdict the run's bots took, free to refuse it.
+// NoAutoMaintenance is what makes the return of this function the END of
+// the command: a `git fetch` otherwise detaches `git maintenance run
+// --auto`, which closes its descriptors — the very thing CombinedOutput
+// waits on — and keeps writing under `.git/objects` of the per-run clone.
+// That clone is deleted when the run returns (and again at the next
+// attempt), so the removal would race a process nothing here can wait for,
+// and gitOpTimeout would bound nothing that escaped it.
+// authTok, when set, rides the environment as an extraHeader bound to
+// remoteURL's origin (gitlib.AuthEnv), never argv: argv is world-readable
+// through /proc/<pid>/cmdline while the command runs.
+// No git config FILE of the host applies (gitlib.NoHostConfigFilesEnv): the
+// runner user's global config, the XDG config and the system config are
+// files a run executing on this host as the same user (the noop driver)
+// can write, and a filter, a driver or a program they define would run on
+// the next run's repository — the one its .gitattributes selects, during
+// the clone, with that run's token in the environment. Neither does the
+// host's template directory, nor anything under the runner user's HOME
+// (a fresh empty HOME per command, gitlib.ScratchHomeEnv; cleanup removes
+// it once the command has ended). The config the runner's own process
+// environment carries (GIT_CONFIG_COUNT, an operator's insteadOf) still
+// applies: a run cannot write it. The Git LFS filters `git lfs install`
+// would have written are handed to git when git-lfs is on PATH
+// (gitlib.LFSFilterConfig), so LFS paths are still smudged and uploaded.
+func newGitCmd(ctx context.Context, dir, authTok, remoteURL string, extraEnv []string, args ...string) (*exec.Cmd, time.Duration, func(), error) {
+	return newGitCmdIn(ctx, dir, true, authTok, remoteURL, extraEnv, args...)
 }
 
-// writeGitCredentials renders one credential-store line
-// (https://oauth2:<token>@host) and replaces the file atomically, so a
-// concurrent git read never sees a torn line.
-func writeGitCredentials(path, repoURL, token string) error {
-	line, err := renderGitCredentialLine(repoURL, token)
+// newGitCmdIn is newGitCmd. pinCommonDir false is for a repository the
+// runner owns (newForgeRepo): the GIT_COMMON_DIR pin is skipped — the
+// repository is the runner's, with no commondir file to redirect, and
+// keeping GIT_COMMON_DIR out of the environment lets git-lfs's standalone
+// file agent (a local remote) read its endpoint's configuration from the
+// endpoint's own git dir: with the variable set, git-lfs reads the clone's
+// lfs.storage and skips the upload as already present.
+func newGitCmdIn(ctx context.Context, dir string, pinCommonDir bool, authTok, remoteURL string, extraEnv []string, args ...string) (*exec.Cmd, time.Duration, func(), error) {
+	cmd := exec.CommandContext(ctx, "git", gitlib.NoAutoMaintenance(gitlib.NoRunHooks(ownRemotePrograms(args)...)...)...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	// Cancellation must reach git's helper processes (git-remote-https
+	// inherits our output pipes — killing only the parent leaves
+	// CombinedOutput blocked on the helper's copy), and WaitDelay is the
+	// final unblock if a helper still holds them after the group kill.
+	proc.TerminateGroupOnCancel(cmd)
+	drainBound := proc.SetWaitDelay(cmd, gitDrainBound)
+	// SanitizeEnv drops the variables that would override which repository,
+	// index or object store this runs against — the clone dir is chosen here.
+	// Never prompt for credentials (fail fast instead of hanging).
+	home, cleanup, err := gitlib.ScratchHomeEnv()
 	if err != nil {
-		return err
+		return nil, 0, nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(line), 0o600); err != nil {
-		return fmt.Errorf("credential store: write: %w", err)
+	env := append(append(gitlib.SanitizeEnv(os.Environ()), home...), gitlib.NoHostConfigFilesEnv()...)
+	env, err = gitlib.AppendConfigEnv(env, gitlib.LFSFilterConfig()...)
+	if err == nil {
+		pinDir := dir
+		if !pinCommonDir {
+			pinDir = ""
+		}
+		env, err = clonePins(append(env, extraEnv...), pinDir, remoteURL)
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("credential store: replace: %w", err)
+	if err == nil {
+		env, err = gitlib.AuthEnv(env, remoteURL, authTok)
 	}
-	return nil
+	if err != nil {
+		cleanup()
+		return nil, 0, nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+	}
+	cmd.Env = env
+	return cmd, drainBound, cleanup, nil
 }
 
-// injectGitToken rewrites an https clone URL to carry an oauth2 token in its
-// userinfo (works for GitLab project/personal access tokens and GitHub PATs).
-func injectGitToken(rawURL, token string) string {
-	if token == "" {
-		return rawURL
+// clonePins keeps a git command the runner runs on a run's clone on that
+// clone's own repository and on the remote the runner validated, whatever
+// the clone's configuration — which the run writes — says:
+//   - GIT_COMMON_DIR is the clone's own .git, so no commondir file names a
+//     directory whose configuration git would read instead; a .git that is
+//     not a directory is refused;
+//   - GIT_ALLOW_PROTOCOL lets a command that reaches remoteURL use its
+//     transport, and the transport of an operator's env-carried rewrite of
+//     it, and no other (an operator's own GIT_ALLOW_PROTOCOL can only narrow
+//     the list);
+//   - GIT_NO_REPLACE_OBJECTS is set, so no replace ref the run wrote makes
+//     git answer an object id with another object's bytes — whether or not
+//     the command also carries gitlib.NoRunHooks;
+//   - credential.helper is reset, so no helper a configuration names runs;
+//   - GIT_ASKPASS is empty unless the runner's environment sets it, so git
+//     runs no core.askPass a configuration names (git reads the variable
+//     before the key, an empty value meaning no askpass; an operator's own
+//     GIT_ASKPASS is the runner's, not the run's, and is kept);
+//   - GIT_SSH_COMMAND, unless the runner's environment sets GIT_SSH_COMMAND
+//     or GIT_SSH, is ssh with no configuration file and no known_hosts when
+//     the allowed transports include ssh and false otherwise: git and
+//     git-lfs read the variable before core.sshCommand, so no ssh command a
+//     configuration names runs, and ssh reads the passwd home's
+//     ~/.ssh/config and known_hosts (a scratch HOME does not reach them:
+//     OpenSSH resolves ~ through the passwd database);
+//   - lfs.standalonetransferagent is git-lfs's built-in local agent when
+//     the remote (as the operator's env-carried rewrites leave it) is a
+//     local path, and empty otherwise, so git-lfs selects no transfer agent
+//     of the configuration's;
+//   - core.alternateRefsCommand / core.alternateRefsPrefixes are empty, so
+//     no command a configuration names lists an alternate's refs;
+//   - push.gpgSign is false, so a push signs no certificate through a
+//     gpg.program a configuration names.
+//
+// The entries are numbered after those env carries, and the token header
+// AuthEnv adds comes after them.
+func clonePins(env []string, dir, remoteURL string) ([]string, error) {
+	if dir != "" {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return nil, fmt.Errorf("resolve %s: %w", dir, err)
+		}
+		gitDir := filepath.Join(abs, ".git")
+		info, err := os.Lstat(gitDir)
+		switch {
+		case err == nil && info.IsDir():
+			env = append(env, "GIT_COMMON_DIR="+gitDir)
+		case err == nil:
+			return nil, fmt.Errorf("the clone's %s is not a directory, so git would read the repository it names", gitDir)
+		case !os.IsNotExist(err):
+			return nil, fmt.Errorf("inspect %s: %w", gitDir, err)
+		}
 	}
-	u, err := url.Parse(rawURL)
-	if err != nil || u.Scheme != "https" {
-		return rawURL
+	sshAllowed, lfsAgent := false, ""
+	if remoteURL != "" {
+		allowed, err := gitlib.AllowedProtocols(env, remoteURL)
+		if err != nil {
+			return nil, err
+		}
+		if operator := lastEnv(env, "GIT_ALLOW_PROTOCOL"); operator != "" {
+			allowed = narrowProtocols(allowed, operator)
+			if allowed == "" {
+				return nil, fmt.Errorf("GIT_ALLOW_PROTOCOL=%q allows none of the transports this remote needs", operator)
+			}
+		}
+		env = append(env, "GIT_ALLOW_PROTOCOL="+allowed)
+		sshAllowed = slices.Contains(strings.Split(allowed, ":"), "ssh")
+		rewritten, err := gitlib.RewrittenProtocol(env, remoteURL)
+		if err != nil {
+			return nil, err
+		}
+		if rewritten == "file" {
+			lfsAgent = "lfs-standalone-file"
+		}
 	}
-	u.User = url.UserPassword("oauth2", token)
-	return u.String()
+	env = append(env, "GIT_NO_REPLACE_OBJECTS=1")
+	if !hasEnv(env, "GIT_ASKPASS") {
+		env = append(env, "GIT_ASKPASS=")
+	}
+	if !hasEnv(env, "GIT_SSH_COMMAND") && !hasEnv(env, "GIT_SSH") {
+		if sshAllowed {
+			env = append(env, "GIT_SSH_COMMAND=ssh -F none -o UserKnownHostsFile=/dev/null")
+		} else {
+			env = append(env, "GIT_SSH_COMMAND=false")
+		}
+	}
+	for _, kv := range [][2]string{
+		{"credential.helper", ""},
+		{"lfs.standalonetransferagent", lfsAgent},
+		{"core.alternateRefsCommand", ""},
+		{"core.alternateRefsPrefixes", ""},
+		{"push.gpgSign", "false"},
+	} {
+		var err error
+		if env, err = gitlib.AppendConfigEnv(env, gitlib.ConfigEntry{Key: kv[0], Value: kv[1]}); err != nil {
+			return nil, err
+		}
+	}
+	return env, nil
+}
+
+// ownRemotePrograms names git's own programs for the remote side of a
+// fetch, ls-remote, clone or pull (--upload-pack) and of a push
+// (--receive-pack), right after the subcommand: a local or ssh transport
+// otherwise runs the remote.<name>.uploadpack / receivepack a configuration
+// names, and git keeps the FIRST such value it reads — the repository's,
+// before any env-carried entry — so only the command line decides.
+func ownRemotePrograms(args []string) []string {
+	i := 0
+	for i < len(args) && strings.HasPrefix(args[i], "-") {
+		if args[i] == "-c" || args[i] == "-C" {
+			i++
+		}
+		i++
+	}
+	if i >= len(args) {
+		return args
+	}
+	var opt string
+	switch args[i] {
+	case "fetch", "ls-remote", "clone", "pull":
+		opt = "--upload-pack=" + remoteProgramEnv("ITERION_RUNNER_GIT_UPLOAD_PACK", "git-upload-pack")
+	case "push":
+		opt = "--receive-pack=" + remoteProgramEnv("ITERION_RUNNER_GIT_RECEIVE_PACK", "git-receive-pack")
+	default:
+		return args
+	}
+	out := make([]string, 0, len(args)+1)
+	out = append(out, args[:i+1]...)
+	out = append(out, opt)
+	return append(out, args[i+1:]...)
+}
+
+// remoteProgramEnv returns the value of the runner's environment variable
+// name, or def when unset: the operator's escape hatch for a forge whose
+// custom upload-pack or receive-pack path the runner's own argv must name
+// (the clone's configuration is never read for it). The runner's
+// environment is the operator's; a run cannot write it.
+func remoteProgramEnv(name, def string) string {
+	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+		return v
+	}
+	return def
+}
+
+// hasEnv reports whether env carries key, whatever its value.
+func hasEnv(env []string, key string) bool {
+	for _, kv := range env {
+		if k, _, ok := strings.Cut(kv, "="); ok && k == key {
+			return true
+		}
+	}
+	return false
+}
+
+// lastEnv returns the value of the last key=... entry of env, as a child
+// process sees it.
+func lastEnv(env []string, key string) string {
+	value := ""
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok && k == key {
+			value = v
+		}
+	}
+	return value
+}
+
+// narrowProtocols keeps the protocols of the colon-separated list want that
+// the colon-separated list allowed names too.
+func narrowProtocols(want, allowed string) string {
+	keep := []string{}
+	permitted := strings.Split(allowed, ":")
+	for _, p := range strings.Split(want, ":") {
+		if slices.Contains(permitted, p) {
+			keep = append(keep, p)
+		}
+	}
+	return strings.Join(keep, ":")
 }
 
 // bankRepoWorkspace pushes a repo-targeted run's work to the forge as a
@@ -835,14 +1100,14 @@ func injectGitToken(rawURL, token string) string {
 func (r *Runner) bankRepoWorkspace(ctx context.Context, msg *queue.RunMessage, workDir, base string, integ runtime.WorkspaceIntegrity, finalStatus string) {
 	head, refusal := r.resolveBankHead(ctx, msg.RunID, workDir, base, integ)
 	if refusal != "" {
-		r.recordBankFailure(msg, refusal)
+		r.recordBankFailure(ctx, msg, refusal)
 		return
 	}
 	if head == "" {
 		return
 	}
 	if refusal := r.pushLFSObjects(ctx, msg, workDir, head); refusal != "" {
-		r.recordBankFailure(msg, refusal)
+		r.recordBankFailure(ctx, msg, refusal)
 		return
 	}
 	r.pushBank(ctx, msg, workDir, head, finalStatus)
@@ -908,13 +1173,32 @@ func (r *Runner) pushLFSObjects(ctx context.Context, msg *queue.RunMessage, work
 		return "" // nothing in the tree is LFS-tracked: the push carries no pointer
 	}
 	branch := "iterion/run-" + msg.RunID
-	_, tok := cloneCredentialToken(ctx)
+	// git runs `git lfs` as the git-lfs program when one is on PATH and, only
+	// when none is, as an `lfs` alias a configuration defines: with no git-lfs
+	// on the runner the upload is refused by name and git is not asked. The
+	// lookup goes through envtrust, so a planted PATH names no program either.
+	if _, err := envtrust.LookPath("git-lfs"); err != nil {
+		return fmt.Sprintf("bank refused: the run's tree carries Git LFS paths (first: %s) and git-lfs is not installed on the runner (%v), so no upload can carry their objects — install git-lfs on the runner or land by hand", lfsPath, err)
+	}
+	tok := hostGitToken(ctx)
 	// A bare sha: git-lfs cannot resolve a `<sha>:<refspec>` argument, and a
 	// push of that shape exits 0 having uploaded nothing.
 	// lfs.allowincompletepush is a config VALUE the run can write in its own
 	// clone: true makes this push exit 0 with objects missing (measured with
 	// git-lfs 3.4.1) — pinned off for the one upload the bank makes.
-	if err := r.runGit(ctx, workDir, tok, "-c", "lfs.allowincompletepush=false",
+	fr, ferr := r.newForgeRepo(ctx, workDir, msg.RepoURL)
+	if ferr != nil {
+		return fmt.Sprintf("bank refused: %v", ferr)
+	}
+	defer fr.close()
+	// git-lfs enumerates the repository's local refs before it uploads: a
+	// commit with no ref beside it answers "Error getting local refs". The
+	// ref lives in the runner's own repository and names the commit the
+	// upload covers.
+	if err := r.runGit(ctx, fr.dir, "", "update-ref", "refs/heads/iterion-bank", head); err != nil {
+		return fmt.Sprintf("bank refused: the run's tree carries Git LFS paths (first: %s) and the runner could not name the commit to upload: %v", lfsPath, err)
+	}
+	if err := r.runForgeAuthEnv(ctx, fr, tok, msg.RepoURL, nil, "-c", "lfs.allowincompletepush=false",
 		"lfs", "push", "origin", head); err != nil {
 		return fmt.Sprintf("bank refused: the run's tree carries Git LFS paths (first: %s) and uploading their objects failed: %v — "+
 			"the bank's push runs no hook, so git-lfs never uploads from it; install git-lfs on the runner or land by hand", lfsPath, err)
@@ -1020,13 +1304,16 @@ func (r *Runner) resolveBankHead(ctx context.Context, runID, workDir, base strin
 // existing ANCESTOR is fast-forwarded (contained in the new chain —
 // nothing lost), and a divergent squatter — a 12-hex prefix collision —
 // is refused by git and reported, never overwritten.
-func (r *Runner) bankAttemptRef(msg *queue.RunMessage, workDir, base string, integ runtime.WorkspaceIntegrity, cause string) {
+func (r *Runner) bankAttemptRef(parent context.Context, msg *queue.RunMessage, workDir, base string, integ runtime.WorkspaceIntegrity, cause string) {
 	ctx, cancel := attemptBankContext()
 	defer cancel()
+	// The park's own deadline, and the binding the delivery's pickup
+	// observed: the doc re-read below reads the run this delivery picked up.
+	ctx = carryPickedRun(ctx, parent)
 	head, refusal := r.resolveBankHead(ctx, msg.RunID, workDir, base, integ)
 	if refusal != "" {
 		r.cfg.Logger.Error("runner: run %s: attempt ref not parked (%s): %s", msg.RunID, cause, refusal)
-		r.recordBankAttempt(msg, map[string]any{"cause": cause, "error": refusal})
+		r.recordBankAttempt(ctx, msg, map[string]any{"cause": cause, "error": refusal})
 		return
 	}
 	if head == "" {
@@ -1036,7 +1323,7 @@ func (r *Runner) bankAttemptRef(msg *queue.RunMessage, workDir, base string, int
 		// refusals land on FinalBranchError, a field this path never
 		// touches.)
 		if _, err := gitlib.RevParseHead(workDir); err != nil {
-			r.recordBankAttempt(msg, map[string]any{"cause": cause,
+			r.recordBankAttempt(ctx, msg, map[string]any{"cause": cause,
 				"error": "workspace HEAD unreadable — nothing parked, the work stays in the git-meta snapshot: " + err.Error()})
 		}
 		return
@@ -1057,22 +1344,49 @@ func (r *Runner) bankAttemptRef(msg *queue.RunMessage, workDir, base string, int
 	// this rode the doc pair's bound). Past it, the documented
 	// preservation-wins residue applies.
 	rctx, rcancel := context.WithTimeout(ctx, parkDocReadTimeout)
-	run, lerr := r.cfg.Store.LoadRun(store.WithIdentity(rctx, msg.TenantID, msg.OwnerID), msg.RunID)
+	run, lerr := readRun(store.WithIdentity(rctx, msg.TenantID, msg.OwnerID), r.cfg.Store, msg.RunID)
 	rcancel()
+	record := r.recordBankAttempt
+	if identityRefused(lerr) {
+		// A rebirth confirmed (confirmRebirth): the run this delivery picked
+		// up is gone, its work parks nowhere, and nothing lands on the
+		// successor's timeline. A refusal nothing confirms is a read failure
+		// like any other: the park goes on, and its event goes on the run's
+		// timeline only when the header names the birth this delivery picked
+		// up (onPickedBirth) — the log alone says it otherwise.
+		if lerr = r.confirmRebirth(ctx, msg, lerr); incarnationChanged(lerr) {
+			r.cfg.Logger.Warn("runner: run %s: NOT parking (%s): %v", msg.RunID, cause, lerr)
+			return
+		}
+		if !onPickedBirth(lerr) {
+			record = func(_ context.Context, msg *queue.RunMessage, data map[string]any) {
+				r.cfg.Logger.Warn("runner: run %s: run_bank_attempt %v NOT recorded on the run's timeline: %v", msg.RunID, data, lerr)
+			}
+		}
+	}
 	if lerr == nil && run != nil && run.Status == store.RunStatusCancelled {
 		r.cfg.Logger.Warn("runner: run %s: NOT parking (%s) — the run doc reads cancelled; the operator refused the work.", msg.RunID, cause)
-		r.recordBankAttempt(msg, map[string]any{"cause": cause, "head": head,
+		record(ctx, msg, map[string]any{"cause": cause, "head": head,
 			"error": "not parked — the run doc reads cancelled (the work stays in the git-meta snapshot)"})
 		return
 	}
 	ref := "iterion/run-" + msg.RunID + "-parked-" + shortSHA(head)
-	if err := r.runGit(ctx, workDir, "", "push", "origin", head+":refs/heads/"+ref); err != nil {
+	// The park reads the token from the run's own context: ctx above is the
+	// park's fresh deadline, carrying only the picked run.
+	fr, ferr := r.newForgeRepo(ctx, workDir, msg.RepoURL)
+	if ferr != nil {
+		r.cfg.Logger.Error("runner: run %s: attempt ref push %s FAILED — %v", msg.RunID, ref, ferr)
+		record(ctx, msg, map[string]any{"cause": cause, "error": fmt.Sprintf("push %s: %v", ref, ferr)})
+		return
+	}
+	defer fr.close()
+	if err := r.runForgeAuthEnv(ctx, fr, hostGitToken(parent), msg.RepoURL, nil, "push", "origin", head+":refs/heads/"+ref); err != nil {
 		r.cfg.Logger.Error("runner: run %s: attempt ref push %s FAILED — the work exists only in this pod's clone and the git-meta snapshot: %v", msg.RunID, ref, err)
-		r.recordBankAttempt(msg, map[string]any{"cause": cause, "error": fmt.Sprintf("push %s: %v", ref, err)})
+		record(ctx, msg, map[string]any{"cause": cause, "error": fmt.Sprintf("push %s: %v", ref, err)})
 		return
 	}
 	r.cfg.Logger.Info("runner: run %s: attempt work parked at %s @ %.12s (%s)", msg.RunID, ref, head, cause)
-	r.recordBankAttempt(msg, map[string]any{"cause": cause, "ref": ref, "head": head})
+	record(ctx, msg, map[string]any{"cause": cause, "ref": ref, "head": head})
 }
 
 // attemptBankBudget bounds the park's GIT work end to end; each store
@@ -1121,9 +1435,16 @@ const parkDocReadTimeout = 10 * time.Second
 // starves the save, and a save that dies after the push loses the
 // merge truth the pair exists to record (proven: 28s load, 3s save
 // that would have fit its own bound, branch orphaned on the forge).
-func bankStoreCtx(msg *queue.RunMessage) (context.Context, context.CancelFunc) {
-	wctx, cancel := context.WithTimeout(context.Background(), bankDocOpTimeout)
-	return store.WithIdentity(wctx, msg.TenantID, msg.OwnerID), cancel
+//
+// It carries the binding ctx's delivery picked up (detachedRunContext): the
+// load reads that birth, and the save of a protocol-1 run reaches it or none.
+func bankStoreCtx(ctx context.Context, msg *queue.RunMessage) (context.Context, context.CancelFunc, error) {
+	base, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	wctx, cancel := context.WithTimeout(base, bankDocOpTimeout)
+	return store.WithIdentity(wctx, msg.TenantID, msg.OwnerID), cancel, nil
 }
 
 // attemptBankContext builds the park's detached context — ALWAYS
@@ -1145,8 +1466,13 @@ func attemptBankContext() (context.Context, context.CancelFunc) {
 // rides its OWN detached short bound, not the park budget: the event
 // must land precisely when the push just died on that budget, and a
 // wedged store must not pin the pod either way.
-func (r *Runner) recordBankAttempt(msg *queue.RunMessage, data map[string]any) {
-	wctx, cancel := context.WithTimeout(context.Background(), parkStoreOpTimeout)
+func (r *Runner) recordBankAttempt(ctx context.Context, msg *queue.RunMessage, data map[string]any) {
+	base, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		r.cfg.Logger.Warn("runner: run %s: could not emit run_bank_attempt: %v", msg.RunID, err)
+		return
+	}
+	wctx, cancel := context.WithTimeout(base, parkStoreOpTimeout)
 	defer cancel()
 	idCtx := store.WithIdentity(wctx, msg.TenantID, msg.OwnerID)
 	if _, err := r.cfg.Store.AppendEvent(idCtx, msg.RunID, store.Event{
@@ -1170,7 +1496,7 @@ func (r *Runner) hostHasCommit(ctx context.Context, workDir, sha string) bool {
 // recovery banks the pod-side commit directly.
 func (r *Runner) pushBank(ctx context.Context, msg *queue.RunMessage, workDir, head, finalStatus string) {
 	branch := "iterion/run-" + msg.RunID
-	_, tok := cloneCredentialToken(ctx)
+	tok := hostGitToken(ctx)
 	attempts, allowed, pushErr := r.pushBankWithRetry(ctx, msg, workDir, tok, branch, head, finalStatus)
 	if !allowed {
 		return // the richer-chain guard recorded its own refusal
@@ -1183,14 +1509,26 @@ func (r *Runner) pushBank(ctx context.Context, msg *queue.RunMessage, workDir, h
 	// this point that leaves the pushed branch unrecorded goes on the
 	// timeline: the doc is what `runs merge` trusts, and a branch the
 	// doc does not name is invisible everywhere but the pod log.
-	lctx, lcancel := bankStoreCtx(msg)
-	run, lerr := r.cfg.Store.LoadRun(lctx, msg.RunID)
+	var run *store.Run
+	lctx, lcancel, lerr := bankStoreCtx(ctx, msg)
+	if lerr == nil {
+		run, lerr = readRun(lctx, r.cfg.Store, msg.RunID)
+	}
 	lcancel()
+	if identityRefused(lerr) {
+		// Recorded, as a read failure, only on the birth this delivery
+		// picked up (onPickedBirth): a rebirth, or a refusal whose header
+		// could not be read, leaves the run's timeline untouched.
+		if lerr = r.confirmRebirth(ctx, msg, lerr); !onPickedBirth(lerr) {
+			r.cfg.Logger.Error("runner: run %s: bank: branch %s pushed, NOT recorded: %v", msg.RunID, branch, lerr)
+			return
+		}
+	}
 	if lerr != nil || run == nil {
 		r.cfg.Logger.Error("runner: run %s: bank: load run to record branch: %v", msg.RunID, lerr)
 		data := bankExitData(branch, head, "doc_load_failed", pushErr)
 		data["error"] = fmt.Sprintf("the doc read died, nothing recorded: %v", lerr)
-		r.recordBankRefused(msg, data)
+		r.recordBankRefused(ctx, msg, data)
 		return
 	}
 	// Re-read just before the write: an operator cancel that landed while
@@ -1200,14 +1538,14 @@ func (r *Runner) pushBank(ctx context.Context, msg *queue.RunMessage, workDir, h
 	// work.
 	if run.Status == store.RunStatusCancelled {
 		r.cfg.Logger.Warn("runner: run %s: bank: run was cancelled while banking — leaving FinalBranch unset (branch %s pushed but not recorded)", msg.RunID, branch)
-		r.recordBankRefused(msg, bankExitData(branch, head, "cancelled_while_banking", pushErr))
+		r.recordBankRefused(ctx, msg, bankExitData(branch, head, "cancelled_while_banking", pushErr))
 		return
 	}
 	// The three fields must stay mutually consistent ACROSS ATTEMPTS. A
 	// bankable death naks, so the redelivered attempt banks into this same
 	// doc — and `runs merge` reads FinalBranch and FinalCommit TOGETHER
 	// (PerformDeferredMerge takes BranchToMerge + FinalSHA, and
-	// BuildSquashMessage resolves FinalCommit in a clone that only fetched
+	// BuildSquashMessageForMerge resolves FinalCommit in a clone that only fetched
 	// the branch).
 	if pushErr != nil {
 		// This attempt's head is NOT on the forge. When an earlier attempt
@@ -1220,7 +1558,7 @@ func (r *Runner) pushBank(ctx context.Context, msg *queue.RunMessage, workDir, h
 		// branch that exists.
 		if run.FinalBranch != "" {
 			r.cfg.Logger.Error("runner: run %s: bank push %s FAILED — keeping the earlier attempt's banked pair (%s @ %.12s): %v", msg.RunID, branch, run.FinalBranch, run.FinalCommit, pushErr)
-			r.recordBankRefused(msg, map[string]any{
+			r.recordBankRefused(ctx, msg, map[string]any{
 				"branch":    branch,
 				"kept_head": run.FinalCommit,
 				"reason":    "push_failed",
@@ -1240,21 +1578,23 @@ func (r *Runner) pushBank(ctx context.Context, msg *queue.RunMessage, workDir, h
 		run.FinalBranchError = ""
 		r.cfg.Logger.Info("runner: run %s banked: %s @ %.12s", msg.RunID, branch, head)
 	}
-	sctx, scancel := bankStoreCtx(msg)
+	sctx, scancel, saveErr := bankStoreCtx(ctx, msg)
 	defer scancel()
-	saveErr := r.cfg.Store.SaveRun(sctx, run)
+	if saveErr == nil {
+		saveErr = r.cfg.Store.SaveRun(sctx, run)
+	}
 	if saveErr != nil {
 		r.cfg.Logger.Error("runner: run %s: bank: persist FinalBranch: %v", msg.RunID, saveErr)
 		data := bankExitData(branch, head, "doc_save_failed", pushErr)
 		data["error"] = saveErr.Error()
-		r.recordBankRefused(msg, data)
+		r.recordBankRefused(ctx, msg, data)
 	}
 	if pushErr != nil {
 		data := bankPushErrorData(branch, head, pushErr)
 		data["bank_state"] = string(store.BankStateFailed)
 		data["attempts"] = attempts
 		data["recorded"] = saveErr == nil
-		r.recordBankEvent(msg, store.EventRunBankFailed, data)
+		r.recordBankEvent(ctx, msg, store.EventRunBankFailed, data)
 	}
 
 }
@@ -1301,8 +1641,8 @@ func bankPushArgs(branch, head, oldHead string) []string {
 // branch ("" when the branch does not exist, or when the read itself
 // fails — an unreadable remote must not block the bank, it degrades to
 // the pre-check-less push).
-func (r *Runner) bankedBranchHead(ctx context.Context, workDir, tok, branch string) string {
-	head, err := r.readBankedBranchHead(ctx, workDir, tok, branch)
+func (r *Runner) bankedBranchHead(ctx context.Context, fr *forgeRepo, tok, repoURL, branch string) string {
+	head, err := r.readBankedBranchHead(ctx, fr, tok, repoURL, branch)
 	if err != nil {
 		r.cfg.Logger.Warn("runner: bank: ls-remote %s: %v — pushing without the prior-attempt check", branch, err)
 	}
@@ -1345,26 +1685,28 @@ func parseLsRemoteHead(out, branch string) string {
 // git-meta snapshot — pricier, but not gone. It is never silent either:
 // the divergence always lands on the run's timeline as
 // run_bank_superseded, carrying either the archive ref or the error.
-func (r *Runner) preserveSupersededChain(ctx context.Context, msg *queue.RunMessage, workDir, tok, branch, oldHead, head string) {
+func (r *Runner) preserveSupersededChain(ctx context.Context, msg *queue.RunMessage, fr *forgeRepo, workDir, tok, branch, oldHead, head string) {
 	// The banked head came from ls-remote; the finished clone has no
 	// reason to carry it. Fetch before any ancestry test or archive push
-	// — both need the object locally.
-	if err := r.runGit(ctx, workDir, tok, "fetch", "origin", oldHead); err != nil {
+	// — both need the object locally. The fetch runs in the runner's
+	// repository and lands in the clone's object store; the ancestry
+	// test reads the clone.
+	if err := r.runForgeAuthEnv(ctx, fr, tok, msg.RepoURL, nil, "fetch", "origin", oldHead); err != nil {
 		r.cfg.Logger.Error("runner: run %s: bank: cannot fetch superseded head %.12s to archive it — the finished push drops it from %s (still recoverable from the git-meta snapshot): %v", msg.RunID, oldHead, branch, err)
-		r.recordBankSuperseded(msg, branch, oldHead, head, "", "fetch superseded head: "+err.Error())
+		r.recordBankSuperseded(ctx, msg, branch, oldHead, head, "", "fetch superseded head: "+err.Error())
 		return
 	}
 	if r.runGit(ctx, workDir, "", "merge-base", "--is-ancestor", oldHead, head) == nil {
 		return // contained in the finished chain — nothing to lose
 	}
 	archive := branch + "-attempt-" + shortSHA(oldHead)
-	if err := r.runGit(ctx, workDir, tok, "push", "origin", oldHead+":refs/heads/"+archive); err != nil {
+	if err := r.runForgeAuthEnv(ctx, fr, tok, msg.RepoURL, nil, "push", "origin", oldHead+":refs/heads/"+archive); err != nil {
 		r.cfg.Logger.Error("runner: run %s: bank: archive push %s FAILED — the finished push drops %.12s from %s (still recoverable from the git-meta snapshot): %v", msg.RunID, archive, oldHead, branch, err)
-		r.recordBankSuperseded(msg, branch, oldHead, head, "", "archive push: "+err.Error())
+		r.recordBankSuperseded(ctx, msg, branch, oldHead, head, "", "archive push: "+err.Error())
 		return
 	}
 	r.cfg.Logger.Info("runner: run %s: bank: superseded chain archived at %s @ %.12s", msg.RunID, archive, oldHead)
-	r.recordBankSuperseded(msg, branch, oldHead, head, archive, "")
+	r.recordBankSuperseded(ctx, msg, branch, oldHead, head, archive, "")
 }
 
 // shortSHA is the 12-hex abbreviation used in archive ref names —
@@ -1380,7 +1722,7 @@ func shortSHA(sha string) string {
 // recordBankSuperseded puts a finished outcome's takeover of an earlier
 // attempt's diverging banked chain on the run's timeline. Exactly one of
 // archivedRef / archiveErr is non-empty.
-func (r *Runner) recordBankSuperseded(msg *queue.RunMessage, branch, oldHead, newHead, archivedRef, archiveErr string) {
+func (r *Runner) recordBankSuperseded(ctx context.Context, msg *queue.RunMessage, branch, oldHead, newHead, archivedRef, archiveErr string) {
 	data := map[string]any{
 		"branch":          branch,
 		"superseded_head": oldHead,
@@ -1394,7 +1736,12 @@ func (r *Runner) recordBankSuperseded(msg *queue.RunMessage, branch, oldHead, ne
 	}
 	// Bounded like every best-effort timeline write on a teardown path
 	// (parkStoreOpTimeout): a wedged store must not pin the pod.
-	wctx, cancel := context.WithTimeout(context.Background(), parkStoreOpTimeout)
+	base, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		r.cfg.Logger.Warn("runner: run %s: could not emit run_bank_superseded: %v", msg.RunID, err)
+		return
+	}
+	wctx, cancel := context.WithTimeout(base, parkStoreOpTimeout)
 	defer cancel()
 	idCtx := store.WithIdentity(wctx, msg.TenantID, msg.OwnerID)
 	if _, err := r.cfg.Store.AppendEvent(idCtx, msg.RunID, store.Event{
@@ -1415,9 +1762,9 @@ func (r *Runner) recordBankSuperseded(msg *queue.RunMessage, branch, oldHead, ne
 // the chain comparison is skipped, but the push still carries
 // bankPushArgs' lease on the head that was read, so "unverifiable" costs
 // the comparison and never the anti-clobber guarantee.
-func (r *Runner) bankSupersedes(ctx context.Context, msg *queue.RunMessage, workDir, tok, branch, oldHead, head string) bool {
+func (r *Runner) bankSupersedes(ctx context.Context, msg *queue.RunMessage, fr *forgeRepo, workDir, tok, branch, oldHead, head string) bool {
 	runID := msg.RunID
-	if err := r.runGit(ctx, workDir, tok, "fetch", "origin", oldHead); err != nil {
+	if err := r.runForgeAuthEnv(ctx, fr, tok, msg.RepoURL, nil, "fetch", "origin", oldHead); err != nil {
 		r.cfg.Logger.Warn("runner: run %s: bank: fetch prior banked head %.12s: %v — pushing without the comparison", runID, oldHead, err)
 		return true
 	}
@@ -1437,7 +1784,7 @@ func (r *Runner) bankSupersedes(ctx context.Context, msg *queue.RunMessage, work
 	}
 	r.cfg.Logger.Warn("runner: run %s: bank REFUSED: an earlier attempt banked a richer chain at %s (%.12s, %d exclusive commits) than this outcome carries (%.12s, %d) — keeping the richer branch",
 		runID, branch, oldHead, oldCount, head, newCount)
-	r.recordBankRefused(msg, map[string]any{
+	r.recordBankRefused(ctx, msg, map[string]any{
 		"branch":          branch,
 		"kept_head":       oldHead,
 		"kept_commits":    oldCount,
@@ -1465,8 +1812,8 @@ func (r *Runner) bankSupersedes(ctx context.Context, msg *queue.RunMessage, work
 // Best-effort, on the identity ctx rather than the run ctx (which may
 // already be dead): a store that refuses the append must never change
 // the run's outcome.
-func (r *Runner) recordBankRefused(msg *queue.RunMessage, data map[string]any) {
-	r.recordBankEvent(msg, store.EventRunBankRefused, data)
+func (r *Runner) recordBankRefused(ctx context.Context, msg *queue.RunMessage, data map[string]any) {
+	r.recordBankEvent(ctx, msg, store.EventRunBankRefused, data)
 }
 
 // recordBankFailure persists why a run's work could NOT be banked into
@@ -1484,17 +1831,29 @@ func (r *Runner) recordBankRefused(msg *queue.RunMessage, data map[string]any) {
 // forge-backed, mergeable pair the earlier attempt left, and make this
 // function's own "FinalBranch stays empty" false. The refusal is still
 // recorded, on the timeline, exactly like a refused chain comparison.
-func (r *Runner) recordBankFailure(msg *queue.RunMessage, cause string) {
+func (r *Runner) recordBankFailure(ctx context.Context, msg *queue.RunMessage, cause string) {
 	r.cfg.Logger.Error("runner: run %s: %s", msg.RunID, cause)
-	lctx, lcancel := bankStoreCtx(msg)
-	run, lerr := r.cfg.Store.LoadRun(lctx, msg.RunID)
+	var run *store.Run
+	lctx, lcancel, lerr := bankStoreCtx(ctx, msg)
+	if lerr == nil {
+		run, lerr = readRun(lctx, r.cfg.Store, msg.RunID)
+	}
 	lcancel()
+	if identityRefused(lerr) {
+		// Recorded, as a read failure, only on the birth this delivery
+		// picked up (onPickedBirth): a rebirth, or a refusal whose header
+		// could not be read, leaves the run's timeline untouched.
+		if lerr = r.confirmRebirth(ctx, msg, lerr); !onPickedBirth(lerr) {
+			r.cfg.Logger.Error("runner: run %s: bank refusal NOT recorded: %v", msg.RunID, lerr)
+			return
+		}
+	}
 	if lerr != nil || run == nil {
 		// The refusal is often the ONLY information the run leaves (an
 		// export mismatch has no branch) — a dead doc read must not
 		// erase it; the timeline carries it instead.
 		r.cfg.Logger.Error("runner: run %s: bank: load run to record refusal: %v", msg.RunID, lerr)
-		r.recordBankRefused(msg, map[string]any{
+		r.recordBankRefused(ctx, msg, map[string]any{
 			"cause":  cause,
 			"reason": "doc_load_failed",
 			"error":  fmt.Sprintf("%v", lerr),
@@ -1504,7 +1863,7 @@ func (r *Runner) recordBankFailure(msg *queue.RunMessage, cause string) {
 	if run.FinalBranch != "" {
 		r.cfg.Logger.Error("runner: run %s: bank refused for THIS attempt while the doc keeps an earlier attempt's branch %s @ %.12s — not overwriting a valid pair with this refusal: %s",
 			msg.RunID, run.FinalBranch, run.FinalCommit, cause)
-		r.recordBankRefused(msg, map[string]any{
+		r.recordBankRefused(ctx, msg, map[string]any{
 			"branch":    run.FinalBranch,
 			"kept_head": run.FinalCommit,
 			"cause":     cause,
@@ -1512,18 +1871,20 @@ func (r *Runner) recordBankFailure(msg *queue.RunMessage, cause string) {
 		return
 	}
 	run.FinalBranchError = cause
-	sctx, scancel := bankStoreCtx(msg)
+	sctx, scancel, saveErr := bankStoreCtx(ctx, msg)
 	defer scancel()
-	saveErr := r.cfg.Store.SaveRun(sctx, run)
+	if saveErr == nil {
+		saveErr = r.cfg.Store.SaveRun(sctx, run)
+	}
 	if saveErr != nil {
 		r.cfg.Logger.Error("runner: run %s: bank: persist FinalBranchError: %v", msg.RunID, saveErr)
-		r.recordBankRefused(msg, map[string]any{
+		r.recordBankRefused(ctx, msg, map[string]any{
 			"cause":  cause,
 			"reason": "doc_save_failed",
 			"error":  saveErr.Error(),
 		})
 	}
-	r.recordBankEvent(msg, store.EventRunBankFailed, map[string]any{
+	r.recordBankEvent(ctx, msg, store.EventRunBankFailed, map[string]any{
 		"bank_state": string(store.BankStateFailed), "reason": "bank_refused",
 		"error": cause, "recorded": saveErr == nil,
 	})

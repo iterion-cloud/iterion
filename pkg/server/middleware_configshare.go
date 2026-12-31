@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/configshare"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/configshare"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 type configShareCtxKey struct{}
@@ -52,7 +52,7 @@ func (s *Server) configShareAuth(next http.Handler) http.Handler {
 		// Per-IP guard BEFORE any store lookup — bounds id-guessing + flooding
 		// cheaply (a miss costs only this check, not a DB round-trip).
 		if s.authLimiter != nil {
-			if ok, _ := s.authLimiter.allow("csip:"+s.rateBucket(r), configShareRateBucket); !ok {
+			if ok, _, _ := s.rateLimit("csip", "csip:"+s.rateBucket(r), configShareRateBucket); !ok {
 				httpError(w, http.StatusTooManyRequests, "rate limited")
 				return
 			}
@@ -72,7 +72,7 @@ func (s *Server) configShareAuth(next http.Handler) http.Handler {
 		// Per-share guard once the token is proven — bounds a leaked token's
 		// commit spam / forge-rate burn.
 		if s.authLimiter != nil {
-			if ok, _ := s.authLimiter.allow("cs:"+sh.ID, configShareRateBucket); !ok {
+			if ok, _, _ := s.rateLimit("cs", "cs:"+sh.ID, configShareRateBucket); !ok {
 				httpError(w, http.StatusTooManyRequests, "rate limited")
 				return
 			}
@@ -85,8 +85,9 @@ func (s *Server) configShareAuth(next http.Handler) http.Handler {
 		ctx = store.WithTenant(ctx, sh.TenantID)
 		ctx = context.WithValue(ctx, configShareCtxKey{}, sh)
 
+		shares := s.configShares
 		s.goSafe("configshare-touch", func() {
-			_ = s.configShares.Touch(context.Background(), sh.ID, time.Now().UTC())
+			_ = shares.Touch(context.Background(), sh.ID, time.Now().UTC())
 		})
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

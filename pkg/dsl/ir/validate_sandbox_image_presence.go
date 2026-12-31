@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/backendcaps"
+	"github.com/iterion-cloud/iterion/pkg/backend/backendcaps"
 )
 
 // SandboxImageGap is one node whose backend runs a CLI NO image iterion

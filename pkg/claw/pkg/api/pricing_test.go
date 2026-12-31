@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/apikit"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/apikit"
 )
 
 // TestLookupModelPricing_FromLiveCache covers the live-cache-hit path:

@@ -11,6 +11,9 @@ vi.mock("@/views/admin/OrgsAdminPage", () => ({ default: () => <div>page:/orgs</
 vi.mock("@/views/admin/UsersAdminPage", () => ({ default: () => <div>page:/users</div> }));
 vi.mock("@/views/admin/AuditAdminPage", () => ({ default: () => <div>page:/audit</div> }));
 vi.mock("@/views/admin/DLQAdminPage", () => ({ default: () => <div>page:/dlq</div> }));
+vi.mock("@/views/admin/GatewayAdminPage", () => ({
+  default: () => <div>page:/gateway</div>,
+}));
 vi.mock("@/views/admin/PlatformLlmCredsPage", () => ({
   default: () => <div>page:/llm-credentials</div>,
 }));
@@ -26,6 +29,12 @@ vi.mock("@/views/admin/settings/BotRolesPage", () => ({
 }));
 vi.mock("@/views/admin/settings/SandboxPage", () => ({
   default: () => <div>page:/settings/sandbox</div>,
+}));
+vi.mock("@/views/admin/settings/MfaPolicyPage", () => ({
+  default: () => <div>page:/settings/mfa-policy</div>,
+}));
+vi.mock("@/views/admin/settings/RunPolicyPage", () => ({
+  default: () => <div>page:/settings/run-policy</div>,
 }));
 vi.mock("@/views/admin/settings/BotVarsPage", () => ({
   default: () => <div>page:/settings/bot-vars</div>,

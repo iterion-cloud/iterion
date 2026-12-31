@@ -6,7 +6,7 @@ It covers prerequisites, secret + token lifecycle, NetworkPolicy
 egress, observability, resume, and migration from a filesystem store.
 
 The Helm chart is published to GHCR as an OCI artifact at
-`oci://ghcr.io/socialgouv/charts/iterion` (sources in
+`oci://ghcr.io/iterion-cloud/charts/iterion` (sources in
 [charts/iterion/](../charts/iterion/)). It renders the full stack;
 values-dev.yaml brings up an in-cluster Mongo, NATS and SeaweedFS for
 smoke tests, values-prod.yaml expects external dependencies.
@@ -14,13 +14,13 @@ smoke tests, values-prod.yaml expects external dependencies.
 ## Install
 
 ```bash
-helm install iterion oci://ghcr.io/socialgouv/charts/iterion \
+helm install iterion oci://ghcr.io/iterion-cloud/charts/iterion \
   --version <semver> \
   --namespace iterion --create-namespace \
   -f values.yaml
 ```
 
-Pick `<semver>` from the [iterion releases](https://github.com/SocialGouv/iterion/releases);
+Pick `<semver>` from the [iterion releases](https://github.com/iterion-cloud/iterion/releases);
 the chart `version` is kept in lock-step with the binary `appVersion`,
 so `helm install --version 0.5.3` deploys the iterion 0.5.3 image.
 
@@ -28,7 +28,7 @@ OCI registries do not expose a `helm search repo` index; to inspect a
 chart before installing, pull it explicitly:
 
 ```bash
-helm pull oci://ghcr.io/socialgouv/charts/iterion --version <semver>
+helm pull oci://ghcr.io/iterion-cloud/charts/iterion --version <semver>
 tar -tzf iterion-<semver>.tgz | head
 ```
 
@@ -122,6 +122,36 @@ For the fuller control-plane / data-plane view, see [cloud-architecture.md](clou
 - **runner** pulls RunMessages, claims a NATS-KV lease, executes the
   workflow, and writes events + artifacts to Mongo + S3.
 
+**Every cloud run executes in a sandbox pod.** The runner refuses, typed
+at admission (`cloud_without_sandbox`), any run whose sandbox does not
+resolve to a real container, whatever its trust or its bot's `sandbox:`
+declaration: without one the run's code would execute inside the runner
+pod, beside the platform's secrets and every other run's workspace. A
+runner whose configuration would refuse every run — the chart's default
+`runner.sandbox.enabled: false` (it renders `ITERION_SANDBOX_OVERRIDE=none`),
+or no kubernetes driver usable from the pod — refuses to start, naming the
+remedy: set `runner.sandbox.enabled: true` (or a pool's own
+`sandbox.enabled`). A development install with no sandbox driver sets
+`config.extraEnv.ITERION_SANDBOX_CLOUD_REQUIRED: "off"`, as
+`values-dev.yaml` and `docker-compose.cloud.yml` do — never production.
+See [sandbox.md](sandbox.md) ("In cloud, every run executes in a container
+sandbox").
+
+**A sandbox pod mounts no object of the runner's namespace the operator has
+not listed.** The sandbox pod lives in the runner's namespace, beside the
+platform's own Secrets and data PVCs, and the kubelet mounts whatever a pod
+spec names. So a `type=secret`, `type=pvc` or `type=configmap` entry of
+`sandbox.mounts` — a tenant's workflow or a repository's devcontainer — is
+refused (at admission, `cloud_mount_refused`, and by the driver when it builds
+the pod) unless its exact pair is listed on the runner, e.g.
+`config.extraEnv.ITERION_SANDBOX_CLOUD_MOUNT_SOURCES: "pvc:cargo-cache,configmap:app-cfg"`.
+List only objects meant for every tenant whose runs land on that runner: an
+entry admits the object into any pod that asks for it — a listed `pvc`
+writable unless the mount line says `readonly`, a listed `secret` or
+`configmap` readable (the kubelet mounts those read-only). Unset, every such mount
+is refused; a malformed entry stops the runner at boot. See
+[sandbox.md](sandbox.md) (`sandbox.mounts` in the cloud section).
+
 ### Sovereign runner pools
 
 `runnerPools[]` renders one runner Deployment per sovereign pool
@@ -196,13 +226,18 @@ the shared ConfigMap: an empty `ITERION_SANDBOX_OVERRIDE`,
 `ITERION_SANDBOX_HOST_STATE=none` and `ITERION_SANDBOX_DEFAULT=auto` (a bot
 declaring no `sandbox:` block — `review-pr` declares none — resolves
 through that tier) to opt in; `ITERION_SANDBOX_OVERRIDE=none` and
-`automountServiceAccountToken: false` to opt out — the opted-out pool runs
-every job in its own pod while the release binds the shared ServiceAccount
+`automountServiceAccountToken: false` to opt out — the opted-out pool's
+runner refuses to start unless its env sets
+`ITERION_SANDBOX_CLOUD_REQUIRED=off` (then it runs every job in its own pod,
+beside the pool's secrets) while the release binds the shared ServiceAccount
 to the sandbox Role, and nothing on it calls the API (the override disables
 the driver and its orphan reaper). The pool's env block cannot spell the
 names its flag owns. The `sandbox` key takes `enabled` alone: any other key,
 or a value that is not a map, fails the render rather than leaving the pool
-on the release's posture.
+on the release's posture. Under `runner.acp.enabled` the shared account is
+also bound to the ACP guest-namespace verbs, and only the shared runner
+carries the placement flags: a pool that resolves no sandbox then mounts
+no token either ([acp-runner.md](acp-runner.md#avec-le-chart-helm)).
 
 Until ADR-154's pool shape lands (#2965: the pool's own ServiceAccount and
 Role, the `iterion.io/runner-pool` label on its siblings, its standing
@@ -223,11 +258,17 @@ this flag's alone.
   hands them to **every pod of the release that mounts it**: the shared
   runner, which under a release-wide `runner.sandbox.enabled: false` runs
   EVERY trusted run in its own pod, and every other pool. Each of those
-  runs then holds a token that lists and reads every Secret of the
+  runs then holds a token that can overwrite, delete and — through the
+  object a write or a delete answers with — read every Secret of the
   namespace (the auth ring, the platform LLM keys, every pool's gateway
-  Secret), execs into any pod (the fork run's sandbox included) and
-  deletes NetworkPolicies (a fork run's per-run policy, after its start
-  probe passed). That is wider than sandboxing the whole release
+  Secret: the Role holds no `get`, `list` or `watch` on secrets, but a
+  `patch` or `delete` returns the whole Secret), execs into any pod (the
+  fork run's sandbox included) and deletes NetworkPolicies (a fork run's
+  per-run policy, after its start probe passed). The chart's admission
+  policy, which confines those verbs to the runs' own per-run Secrets and
+  sandbox pods, renders only with the chart's own ServiceAccount: an
+  interim binding the grants by hand brings it too or keeps that reach
+  ([sandbox.md § Upgrading a sandbox Role](sandbox.md#upgrading-a-sandbox-role)). That is wider than sandboxing the whole release
   (`runner.sandbox.enabled`, Q3's rejected option B), whose runs execute
   in siblings that mount no token — it is not ADR-154's measured residual,
   which was measured on a release that sandboxes its runs. Prefer leaving
@@ -275,6 +316,17 @@ kubectl create secret generic iterion-auth \
   --namespace iterion
 ```
 
+The Secret is not the only copy of the key ring you may keep: store the
+current `ITERION_SECRETS_KEY` (later, every key of `ITERION_SECRETS_KEYS`)
+**outside the cluster** too — a password manager or a KMS — and update that
+copy at every rotation. A lost cluster takes the Secret with it, and a Mongo
+archive restored without the ring that sealed it loses every account
+password and every sealed credential
+([cloud-backup.md](cloud-backup.md#things-that-are-not-backed-up-by-this-runbook)).
+Generating the key straight into the Secret, as above, leaves no other copy:
+read it back once, into the off-cluster store, through the private-file
+export of [cloud-admin.md §2](cloud-admin.md#2-required-secrets-at-boot).
+
 Reference it from values-prod.yaml:
 
 ```yaml
@@ -282,6 +334,25 @@ secrets:
   auth:
     existingSecret: iterion-auth
 ```
+
+The same key seals the account password hashes, once the rollout is done:
+with every server and runner on the new release, apply the
+`password-hash-sealing` step from a pod with the server's environment —
+`iterion migrate epoch --census --step password-hash-sealing`, then
+`iterion migrate epoch --apply --step password-hash-sealing` (by name: the
+epoch holds other steps) —
+and every server arms within one arm poll
+([cloud-admin.md §2](cloud-admin.md#2-required-secrets-at-boot)). The first
+server to boot pins the key to its id (`default` for a bare
+`ITERION_SECRETS_KEY`): a different key later takes a **new id** through the
+ring — `ITERION_SECRETS_KEYS="<new id>=<key>"` with
+`ITERION_SECRETS_KEY_ID=<new id>`, the old key alongside when it is still
+held — never a new bare `ITERION_SECRETS_KEY`, which every server refuses at
+boot ([secrets-reference.md](secrets-reference.md#the-key-id-pins)). A key
+believed lost is first read back from any server pod (or main-deployment
+runner pod; pool runner pods hold no key ring) still running, before
+anything restarts
+([cloud-admin.md §2](cloud-admin.md#2-required-secrets-at-boot)).
 
 On the first boot of an empty users collection,
 `ITERION_BOOTSTRAP_ADMIN_EMAIL` creates a super-admin account with a
@@ -330,8 +401,10 @@ default).
 | `ITERION_NATS_MAX_ACK_PENDING` | Fleet-wide in-flight (delivered-unacked) ceiling on the durable consumer |
 | `ITERION_NATS_MAX_DELIVER` | Redelivery budget before a message parks on the DLQ (default 8) |
 | `ITERION_NATS_ACK_WAIT` | Per-message ack deadline, refreshed by runner heartbeats |
-| `ITERION_NATS_MAX_AGE` / `ITERION_NATS_DLQ_MAX_AGE` | Runs-stream / DLQ retention |
-| `ITERION_NATS_MAX_PAYLOAD` | Max message size |
+| `ITERION_NATS_MAX_AGE` / `ITERION_NATS_DLQ_MAX_AGE` | Runs-stream / DLQ retention. Their sum, plus a day, is also how long an offloaded IR copy outlives the last message that names it (ADR-186). |
+| `ITERION_NATS_MAX_PAYLOAD` | Max message size. A run message above it carries its compiled IR as an out-of-band copy in the bucket (ADR-075). |
+| `ITERION_IR_COPY_RETENTION` | How long after the last message that names it an offloaded IR copy is reclaimed (default: `ITERION_NATS_MAX_AGE` + `ITERION_NATS_DLQ_MAX_AGE` + 24h, 9 days with the defaults). A value shorter than the two queue windows is kept and warned about: a message still deliverable may then find its copy gone and fail `IR_UNLOADABLE` (ADR-186). |
+| `ITERION_IR_COPY_REAPER` | `off` stops the elected IR copy reaper (lease `ir-copy-reaper`); the ledger keeps recording every copy, so turning it back on reclaims the backlog. Default on. |
 
 **A broker that is not up yet is waited for, bounded.** On a fresh cluster the
 queue pod routinely starts after the processes that need it — the kubelet
@@ -597,6 +670,8 @@ populated at runtime:
 | `iterion_bot_override_shadows_newer{slug}` | server | 1 while a platform bot override shadows a newer baked bundle (polled every five minutes, platform tier) |
 | `iterion_bot_shadow_check_unavailable` | server | 1 when that check could not run — no readable bot root included; the per-slug gauges hold their last values |
 | `iterion_bot_override_unorderable_version{slug}` | server | 1 for an override whose version cannot be ordered against the bundle below it; informational, unalerted |
+| `iterion_gateway_alive_runs{host}` | server | Alive subbot trees holding each shared gateway's `gw:<host>` subject, sampled every minute; every replica samples the same listing, so aggregate with `max` over the replicas that can read it — `max by (host) (iterion_gateway_alive_runs and on(namespace, pod) (iterion_gateway_alive_runs_unavailable == 0))` — and a host with none has no series, which reads 0 only while some replica's `_unavailable` is 0: per host, `… or (vector(0) and on() (min(iterion_gateway_alive_runs_unavailable) == 0))`, never a bare `or vector(0)`, which reads a fleet that cannot see as a quiet one |
+| `iterion_gateway_alive_runs_unavailable` | server | 1 until that sample succeeds and after any failed or timed-out read; the per-host series hold their last values. No series on a runner pod, which serves the registry without sampling |
 
 Wire a Prometheus PodMonitor:
 
@@ -701,6 +776,23 @@ them:
 > `MinSchemaVersion` alone additionally allows runner-first, which rejects
 > nothing and needs neither a drained queue nor a resume of parked runs.
 
+> **Writers before birth identities.** A server compares the run's birth
+> identity: its run socket, and every run-addressed request that names the
+> birth it expects (the studio's). A released v6.0.x runner, dispatcher or CLI
+> drops `birth_id` when it rewrites a run, so during a mixed-version window a
+> newer server reads that same run as replaced: its socket answers
+> `snapshot_failed` or `run_origin_lost` and closes `scope_lost`, a request
+> answers HTTP 409 `run_origin_lost`, and a reload recovers. Roll writers no
+> later than servers, and keep no pre-birth writer on a shared store
+> ([run origin](agents/engine/run-ws-origin.md)). `ITERION_RUN_BIRTH_CHECK=0`
+> on the server admits every HTTP and body expectation unchecked — it ends the
+> 409s of such a window, not the rest: a run socket stays bound to the birth it
+> opened on and still closes `scope_lost` when a writer drops it, and the
+> studio still marks a run lost when a snapshot shows another birth. Only
+> rolling the writers ends those. Keep the Mongo URI's read preference
+> primary: the check reads through it, and the server warns at startup
+> otherwise.
+
 ### Pinning the image
 
 `image.tag` accepts a **moving** tag (`edge`, `main`, `latest`) and many
@@ -732,26 +824,113 @@ that makes that true:
 
 ```yaml
 image:
-  repository: ghcr.io/socialgouv/iterion
+  repository: ghcr.io/iterion-cloud/iterion
   digest: sha256:…        # wins over `tag`
 ```
 
+**Charts released up to v7.55.0.** Their `values.yaml` defaults
+`image.repository` to `ghcr.io/socialgouv/iterion`, a namespace that is no <!-- repoint-ghcr:keep -->
+longer this project's; their comments suggest `ghcr.io/socialgouv/iterion-runner-devbox` <!-- repoint-ghcr:keep -->
+for `runner.image` and `runnerPools[].image`, and a GitOps source of
+`oci://ghcr.io/socialgouv/charts/iterion` pulls the chart from it too. The <!-- repoint-ghcr:keep -->
+chart and the images exist under `ghcr.io/iterion-cloud` from the first
+release published there, and upgrading to that release is the way out.
+Until then, the operator pins what the deployment already runs by digest —
+`image.digest`, and a `…@sha256:…` `runner.image` and `runnerPools[].image`
+— and renders the chart copy it already holds instead of pulling it from
+that source again; never a tag in the former namespace, which names
+whatever that namespace serves. A digest pin still carries the former
+repository's name: content addressing stops a substitution, but a node
+without the image cached pulls it from that name, where the packages no
+longer live (they moved to `ghcr.io/socialgouv-historique`), so a pod <!-- repoint-ghcr:keep -->
+rescheduled there fails closed. The operator either copies the digest it
+runs into a registry it controls and pins that copy, or accepts that only
+the nodes holding the image start it; on upgrade, those pinned sources are
+repointed too, since the image policy of later releases refuses a
+repository outside its allow-list. The binary such a chart ships has no image
+policy and names the former namespace for its `sandbox: auto` default and
+its class images: with `runner.sandbox.enabled`, the operator pins
+`config.extraEnv.ITERION_SANDBOX_DEFAULT_IMAGE` (or a pool's
+`env.ITERION_SANDBOX_DEFAULT_IMAGE`) the same way and replaces every other
+source [sandbox § Default image](sandbox.md#default-image) lists.
+
+Before a release image is pinned, its digest is verified: from a checkout
+of this repository, with `gh` 2.57 or later authenticated (`gh auth login`;
+the repository is public, but an unauthenticated API read errors, and the
+script refuses it; an older `gh` refuses `auth status --active`, and the
+script prints what it said), `docker` and `cosign` on the PATH:
+
 ```sh
-# resolve a tag to the digest it points at — the signed release tag for prod,
-# the moving tag for a dev install
-gh api /orgs/SocialGouv/packages/container/iterion/versions \
-  --jq '[.[]|select(.metadata.container.tags|index("v4.7.1"))][0].name'
-# the release tags are cosign-signed (keyless, SBOM attested): verify the
-# digest you are about to commit against the workflow identity that built
-# it — the identity is the reusable workflow AT a release tag ref, so a
-# signature the same workflow issued on another ref does not pass. The
-# registry path is lowercase (`socialgouv`); the identity is the repository's
-# own, case-sensitive spelling (`SocialGouv`)
-cosign verify ghcr.io/socialgouv/iterion@sha256:… \
-  --certificate-identity-regexp \
-    '^https://github\.com/SocialGouv/iterion/\.github/workflows/_build-image\.yml@refs/tags/v[0-9]' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+# the same command serves each package: iterion, iterion-runner-devbox,
+# iterion-sandbox-slim|full|sec|browser|rgaa
+TAG=vX.Y.Z
+PACKAGE=iterion
+# prints ghcr.io/iterion-cloud/${PACKAGE}@sha256:… once cosign has verified
+# that digest: the values pin THAT digest, never the tag
+scripts/ci/verify-release-image.sh "$TAG" "$PACKAGE"
 ```
+
+[`verify-release-image.sh`](../scripts/ci/verify-release-image.sh) resolves
+the tag to the digest the registry serves (`docker buildx imagetools
+inspect`) and to its commit (an annotated tag peeled), requires that commit
+to be the release commit of the tag's version on a release line (`main`, or
+a `release/vX` the script lists; one parent, the subject `chore: release
+vX.Y.Z`, `package.json` at that version, brought by no merged pull request:
+whoever creates a `v*` tag chooses the commit whose workflow signs, #4427),
+reads `_build-image.yml` at that
+commit, and runs one `cosign verify` of that digest. Every verify pins the issuer, the certificate's repository
+(`iterion-cloud/iterion`), workflow SHA (the tag's commit, or the original a
+re-signed copy names, [release images](agents/workflow/release-images.md)) and workflow ref
+(`refs/tags/<tag>`): a public reusable workflow can be called from another
+repository, and the identity alone does not name the caller. Every read
+that fails (gh unauthenticated, an API error or rate limit, a content
+outside the base64 alphabet or a base64 error, a value that is not a full
+digest or sha) stops the script before cosign
+runs: a failed read is never taken as an answer, and no pin is ever empty.
+cosign runs on an environment of its own (`env -i`: PATH, a fresh HOME, the
+proxy variables) and pulls anonymously, since the packages are public; a
+`COSIGN_*`, `SIGSTORE_*` or `TUF_*` variable in your shell stops the script,
+because cosign would read it as one of its flags or roots.
+
+**Which identity a release's images carry is decided by its tag's tree, not
+by its version number**, and the script decides it, never the operator:
+
+- `_build-image.yml` at the tag has a `uses:` line calling
+  `./.github/workflows/_sign-image.yml`: only the signer's identity,
+  `_sign-image.yml@refs/tags/<tag>`, is valid for that tag's images. A
+  signature issued on another ref, or by any other workflow of the
+  repository, does not pass.
+- `_build-image.yml` exists and does not call the signer: the release
+  predates it (v7.56.3, for example) and its images were signed by the build
+  workflow itself, under the `_build-image.yml` identity, for that tag
+  alone, with every pin. That identity needs positive evidence: a workflow
+  with a top-level `jobs:` key that never names `_sign-image` and runs
+  `cosign sign ` itself, outside a comment (v7.55.0 to v7.56.3 do). A file
+  that names the signer without a `uses:` line the script reads as its call,
+  that calls it in a form YAML decodes but the script does not spell out (an
+  escaped path, an alias, a nested workflow) without signing itself, or that
+  it cannot read as a workflow, is refused.
+- `_build-image.yml` is missing (v0.1.0 to v0.24.0, signed in `image.yml`):
+  the script refuses the tag; it does not verify those releases. Any other
+  failed read of the file, another 404 included, is refused too.
+
+The script refuses the releases built under SocialGouv, v7.55.0 and
+before: their certificates name the repository as it was then,
+`SocialGouv/iterion`, and the repository pin refuses them.
+
+The `_build-image.yml` identity is valid only for a tag whose
+`_build-image.yml` does not call the signer, never for a later tag, whatever
+fails: any job of that workflow can request it, the amd64 build leg
+included, which is why the signer exists. A release whose build calls the
+signer and whose image does not verify is not deployed; it is an incident,
+not a reason to fall back.
+
+What this flow guarantees is what this verify accepts, not which tags exist:
+the build jobs can write tags, and `_sign-image.yml` moves the final tags
+only once it has signed and verified the candidate digest
+([release-images](agents/workflow/release-images.md)). A digest that passes
+the script is one the signer signed for this repository, at this tag and its
+commit; a tag that names another digest fails it.
 
 The trade-off is real and yours: a digest turns each deploy into an explicit
 bump instead of a `rollout restart`. That bump is the deploy gesture of
@@ -805,10 +984,15 @@ One sibling of that env sits outside the render guard: the platform setting
 `sandbox.default_image` (`iterion remote admin sandbox set --default-image`,
 [platform bots § sandbox](platform-bots.md)) overrides
 `ITERION_SANDBOX_DEFAULT_IMAGE` at publish time from the DB, with no chart in
-the path. The server accepts any non-blank reference there and warns — in
-its log and in the response the CLI prints — when the value is not
-`repo@sha256:…`; on a digest-pinned install keep it unset or a digest
-reference.
+the path. The sandbox image policy holds it instead: the server refuses
+(400 `sandbox_image_refused`) a value that is not `repo@sha256:…` or whose
+repository is outside `ITERION_SANDBOX_IMAGE_ALLOW`, and the runner refuses
+(`SANDBOX_IMAGE_REFUSED`) a run pinned to such a value stored before the rule.
+The same policy holds a workflow's `sandbox.image` / `build:` and a target
+repository's devcontainer image. Set the allow-list on every server and runner
+pod, e.g. `config.extraEnv.ITERION_SANDBOX_IMAGE_ALLOW: "ghcr.io/iterion-cloud"`:
+unset in cloud, every such image is refused (`*` admits every repository on
+purpose, still by digest) — [sandbox § Image policy](sandbox.md#image-policy-iterion_sandbox_image_allow).
 
 ### Verifying that an infra-apps push landed (ArgoCD sync liveness)
 
@@ -839,7 +1023,7 @@ kubectl -n iterion get deploy iterion iterion-runner \
   digest bump reached them.
 
 A scheduled sync-liveness probe (config-repo HEAD vs the app's
-`status.sync.revision` age) is tracked in SocialGouv/iterion#733.
+`status.sync.revision` age) is tracked in iterion-cloud/iterion#733.
 
 ### Bumping the chart dependency (a template change reaches a deployment)
 
@@ -1040,7 +1224,10 @@ live run.
 `schema_version` / `min_schema_version`, the local run format and Mongo run
 schema versions, and its build. It opens no connection and disables telemetry
 initialization. `pkg/store` has no compiled migration registry; the probe says
-so explicitly. Server/runner build skew is **unknown** from one executable:
+so explicitly. `migrate_epoch` lists the data-migration steps
+(`pkg/migrate/epoch`) and the capabilities the binary compiles in — what the
+boot floor of a store `iterion migrate epoch` migrated asks of it
+(`password-hash-sealing` today). Server/runner build skew is **unknown** from one executable:
 compare the output of the two deployed binaries offline, not a pod count.
 
 A super-admin can read or replace the `maintenance` record in the existing
@@ -1049,13 +1236,25 @@ A super-admin can read or replace the `maintenance` record in the existing
 read-only and refresh every ten seconds. To stop new launches:
 
 ```sh
+iterion remote admin maintenance fence --reason "Queue schema rollout, change CHG-123"
+iterion remote admin maintenance status
+iterion remote admin maintenance lift --reason "Rollout done, change CHG-123"
+```
+
+The CLI sends the same `PUT` as this request, which any HTTP client can send:
+
+```sh
 curl -X PUT "$ITERION_URL/api/admin/settings/maintenance" \
   -H "Authorization: Bearer $ITERION_ACCESS_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"fence_launches":true,"reason":"Queue schema rollout, change CHG-123"}'
 ```
 
-Both fields are required on each PUT. The server stamps `updated_at` and
+While the fence is armed, every signed-in user sees a banner in Studio saying
+that new launches are paused, with the reason. It reads
+`GET /api/me/maintenance`. That route is open to any signed-in user, a
+caller with no active team included, and returns `fence_launches`, plus
+`since` and `reason` only while the fence is armed, never who set it. Both fields are required on each PUT. The server stamps `updated_at` and
 `updated_by`; disarm with `fence_launches:false` and an explanatory reason.
 An absent record defaults to false. Every new launch admission reads the
 shared record directly (no TTL cache), including HTTP, board dispatcher,

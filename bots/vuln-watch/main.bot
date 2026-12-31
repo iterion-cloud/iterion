@@ -10,7 +10,8 @@
 ##     plan             (tool) read + validate the workspace config and
 ##                             the technology inventory; fail loudly
 ##                             BEFORE any network work
-##     poll_dependabot  (tool) GitHub org Dependabot alerts (lane A):
+##     poll_dependabot  (tool) GitHub org Dependabot alerts (lane A),
+##                             read through the server (org_alerts):
 ##                             new alerts since the per-org cursor,
 ##                             grouped by advisory
 ##     poll_advisories  (tool) advisory feeds (lane B, CERT-FR-style):
@@ -30,8 +31,9 @@
 ##                             silent for too long
 ##     commit_state     (tool) persist the new state under flock and —
 ##                             with state_commit=true — commit+push it
+##                             to the branch iterion/state/vuln-watch
 ##                             (git as the state store, required on
-##                             ephemeral cloud runners)
+##                             ephemeral cloud runners; plan loads it)
 ##
 ## Alert policy (the anti-noise core): a matched vulnerability alerts
 ## immediately ONLY on an exploitation signal — a CISA KEV entry, an
@@ -48,8 +50,9 @@
 ##
 ## Universal by design: no org, feed, webhook, techno or language is
 ## baked in — everything comes from the workspace config
-## (vuln-watch.json) + inventory (inventory.json) + the `webhooks` and
-## `dependabot_tokens` secrets. The KEV/EPSS defaults point at the
+## (vuln-watch.json) + inventory (inventory.json) + the `webhooks`
+## secret; the org alerts come through the server under the run's grant
+## (manifest security_alerts_org: read). The KEV/EPSS defaults point at the
 ## public CISA/FIRST endpoints (neutral standards infrastructure) and
 ## are overridable. Requires python3 (stdlib only) on the execution
 ## host. See skills/senti-config.md.
@@ -68,14 +71,18 @@ vars:
   ## match keywords + projects; projects → repos. Overridable from the
   ## config's own `inventory_path` field; this var is the fallback.
   inventory_path: string = "inventory.json"
-  ## Workspace-relative state root (gitignore it, or set
-  ## state_commit=true to version it — required on ephemeral runners).
+  ## Workspace-relative state root. With state_commit=true its files live
+  ## on the branch iterion/state/vuln-watch (required on ephemeral runners);
+  ## otherwise gitignore it.
   state_dir: string = ".vuln-watch"
   ## Prepare + print every message and payload, deliver nothing, persist
   ## nothing (the next real run recomputes the same alerts).
   dry_run: bool = false
-  ## Commit (and push) the state dir after each mutation. Needs the
-  ## state_dir NOT gitignored and push credentials on the workspace.
+  ## Load the state dir from the branch iterion/state/vuln-watch at the
+  ## start of a tick and commit + push it there after each mutation. The
+  ## workspace's own branch, index and HEAD are never touched; on a cloud
+  ## run the push goes through the run's git gateway, which allows that one
+  ## ref (manifest forge.push: state_ref).
   state_commit: bool = false
   ## Ceiling on advisory + Dependabot lookups the version confirmation may
   ## spend in one run. The confirmation is a precision nicety: it must never
@@ -118,6 +125,15 @@ vars:
   source_stale_hours: int = 24
   ## Out-of-tree scratch for the inter-node handoff files.
   scratch_dir: string = "${PROJECT_SCRATCH_DIR}/vuln-watch"
+  ## The repository the schedule is bound to, owner/name, which every
+  ## security-alerts request names. Empty reads it from the checkout's origin.
+  repo: string = ""
+  ## Minted by the server with the run's publish grant: a repo-bound
+  ## schedule of this bot (manifest security_alerts_org: read) reads each
+  ## configured org's Dependabot alerts through forge_security_alerts_url,
+  ## with this bearer as X-Iterion-Run. Empty means no grant was minted.
+  forge_publish_token: string = ""
+  forge_security_alerts_url: string = ""
 
 secrets:
   ## JSON map of webhook name → incoming-webhook URL (same contract as
@@ -126,31 +142,16 @@ secrets:
   webhooks:
     as: file
     optional: true
-  ## JSON map of github org login (lowercase) → API token able to read
-  ## that org's Dependabot alerts. On an iterion cloud deployment the
-  ## forge refresh worker maintains this secret from the GitHub App
-  ## (connection security_read_enabled — see docs/forge-security-read.md);
-  ## anywhere else, set it by hand with fine-grained PATs
-  ## ("Dependabot alerts: read"). Mounted read-only as a FILE, read only
-  ## by the poll step — never into a prompt (there is no prompt).
-  ## Optional so feed/KEV-only deployments run with no binding; a
-  ## CONFIGURED org with no usable token FAILS the run explicitly.
-  dependabot_tokens:
-    as: file
-    optional: true
-  ## Forge API token, mounted read-only as a FILE (path/env only). Used
-  ## by state_commit=true runs so the cloud runner injects it into the
-  ## clone URL and the bot's `git push` of the state dir authenticates.
-  ## optional: true — a local/host run authenticates git via the host.
-  forge_token:
-    as: file
-    optional: true
 
 ## ─── Schemas ────────────────────────────────────────────────────
 schema plan_output:
   ## Normalized config, ready for the poll/match nodes.
   github_orgs: string[]
+  ## The public advisory database's API (confirm_versions); the org
+  ## alerts are read through the server, never here.
   github_api_base: string
+  ## owner/name of the grant's repository (the repo var, else origin).
+  repo: string
   ## [{url, kind}] — kind: "alert" (exploitation signal by itself,
   ## e.g. CERT-FR alerte) or "advisory" (observe by default).
   advisory_feeds: json
@@ -172,10 +173,9 @@ schema plan_output:
 
 schema dependabot_input:
   orgs: string[]
-  api_base: string
+  repo: string
   timeout_secs: int
   scratch_dir: string
-  allow_private: bool
   workspace: string
   state_dir: string
 
@@ -265,6 +265,8 @@ schema confirm_input:
   ## The alerts match_policy decided to post, enriched in place.
   alerts: json
   github_orgs: string[]
+  ## owner/name of the grant's repository, named by the org alert reads.
+  repo: string
   github_api_base: string
   timeout_secs: int
   allow_private: bool
@@ -330,11 +332,15 @@ schema commit_output:
 ## before any network work.
 tool plan:
   script: |
-    import json, os
+    import fcntl, json, os, re, shutil, subprocess, sys, tempfile
+    null = None; true = True; false = False  # the JSON literals a var renders as
     ws = {{vars.workspace_dir}}
     cfg_path = {{vars.config_path}}
     inv_fallback = {{vars.inventory_path}}
     mode = {{vars.mode}}
+    state_commit = {{vars.state_commit}}
+    state_dir = {{vars.state_dir}}
+    repo = {{vars.repo}}
     os.chdir(ws)
     if mode != 'watch':
         raise SystemExit('vuln-watch: invalid mode ' + repr(mode) + ' -- only mode=watch exists')
@@ -429,11 +435,160 @@ tool plan:
         if k in labels and isinstance(v, str) and v:
             labels[k] = v
 
+    ## ── The state branch ──────────────────────────────────────────
+    ## The state lives on the bot's own branch, STATE_REF, never on the
+    ## branch the run checked out: the run's git gateway lets this bot push
+    ## that one ref and nothing else (manifest `forge.push: state_ref`). A
+    ## private repository in a temporary directory holds the branch, so the
+    ## workspace's index, HEAD and branches are never touched (the operator's
+    ## own checkout under `worktree: none`); the state sits on the branch at
+    ## the state dir's own repository path.
+    STATE_REF = 'refs/heads/iterion/state/vuln-watch'
+
+    def _sgit(repo, *args):
+        return subprocess.run(['git', '-C', repo] + list(args), capture_output=True, text=True)
+
+    def _said(p):
+        return ((p.stderr or p.stdout or '')[-400:]).strip()
+
+    def _state_rel(sdir):
+        ## The state dir in the repository's frame, the way git spells it.
+        top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
+        if top.returncode != 0:
+            raise SystemExit('vuln-watch: state_commit=true keeps the state on ' + STATE_REF +
+                             ' -- the workspace is not a git checkout. git said: ' + _said(top))
+        rel = os.path.relpath(os.path.realpath(sdir), os.path.realpath(top.stdout.strip()))
+        parts = rel.split(os.sep)
+        if rel == '.' or parts[0] in ('..', '.git'):
+            raise SystemExit('vuln-watch: the state dir ' + repr(sdir) + ' must sit strictly inside the repository '
+                             'and outside .git to be kept on ' + STATE_REF + ' (it resolves to ' + repr(rel) + ')')
+        return '/'.join(parts)
+
+    def _state_open(base=None):
+        ## A fresh repository holding the state branch as origin has it,
+        ## checked out at `base`: None is the branch's tip, '' an empty
+        ## history (the branch did not exist when the state was loaded), a
+        ## sha the commit the workspace's state dir was loaded from. An absent
+        ## branch is the empty state of a first run (the workspace's own copy,
+        ## if any, seeds it); a remote git cannot read is refused, never taken
+        ## for an absent branch.
+        url = subprocess.run(['git', 'config', '--get', 'remote.origin.url'], capture_output=True, text=True).stdout.strip()
+        if not url:
+            raise SystemExit('vuln-watch: state_commit=true keeps the state on origin ' + STATE_REF +
+                             ', and the workspace has no origin remote')
+        ident = [(k, subprocess.run(['git', 'config', '--get', k], capture_output=True, text=True).stdout.strip())
+                 for k in ('user.name', 'user.email')]
+        repo = tempfile.mkdtemp(prefix='vuln-watch-state-')
+        for args in [('init', '-q'), ('remote', 'add', 'origin', url)] + [('config', k, v) for k, v in ident if v]:
+            p = _sgit(repo, *args)
+            if p.returncode != 0:
+                raise SystemExit('vuln-watch: preparing the state repository failed (git ' + args[0] + '): ' + _said(p))
+        ls = _sgit(repo, 'ls-remote', 'origin', STATE_REF)
+        if ls.returncode != 0:
+            raise SystemExit('vuln-watch: could not tell whether ' + STATE_REF + ' exists on origin -- an unreadable '
+                             'remote is never read as an empty state. git said: ' + _said(ls))
+        tip = ls.stdout.strip()
+        if tip:
+            p = _sgit(repo, 'fetch', '-q', 'origin', '+' + STATE_REF + ':refs/remotes/origin/state')
+            if p.returncode != 0:
+                raise SystemExit('vuln-watch: reading ' + STATE_REF + ' failed (git fetch): ' + _said(p))
+        start = 'refs/remotes/origin/state' if base is None and tip else base
+        if not start:
+            p = _sgit(repo, 'symbolic-ref', 'HEAD', 'refs/heads/state')
+            if p.returncode != 0:
+                raise SystemExit('vuln-watch: preparing the first state commit failed: ' + _said(p))
+            return repo
+        if base and _sgit(repo, 'merge-base', '--is-ancestor', base, 'refs/remotes/origin/state').returncode != 0:
+            raise SystemExit('vuln-watch: the state dir was loaded from ' + base[:12] + ', which ' + STATE_REF +
+                             ' no longer holds (rewritten or deleted) -- refusing to push over it; the next run reloads')
+        p = _sgit(repo, 'checkout', '-q', '-B', 'state', start)
+        if p.returncode != 0:
+            raise SystemExit('vuln-watch: checking out ' + STATE_REF + ' failed: ' + _said(p))
+        return repo
+
+    def _state_base(sdir, sha=None):
+        ## The commit of STATE_REF the workspace's state dir holds: written by
+        ## the load and by every push, read by the next push, which commits on
+        ## top of it so that a concurrent writer's change is rebased in rather
+        ## than reverted. None (no load yet) reads as an empty history.
+        path = os.path.join(sdir, '.state-base')
+        if sha is None:
+            return open(path, encoding='utf-8').read().strip() if os.path.exists(path) else ''
+        os.makedirs(sdir, exist_ok=True)
+        with open(path + '.tmp', 'w', encoding='utf-8') as fh:
+            fh.write(sha + chr(10))
+        os.replace(path + '.tmp', path)
+
+    def _state_close(repo):
+        try:
+            shutil.rmtree(repo)
+        except OSError as e:
+            print('vuln-watch: could not remove the state repository ' + repo + ': ' + str(e), file=sys.stderr)
+
+    def _state_tracked(repo, rel):
+        ## The state dir's files on the branch, relative to it. A symlink or
+        ## a submodule there is refused: copied out, it would carry whatever
+        ## it points at into the workspace, and from there onto the branch.
+        p = _sgit(repo, 'ls-files', '-s', '-z', '--', ':(literal)' + rel)
+        if p.returncode != 0:
+            raise SystemExit('vuln-watch: listing the state on ' + STATE_REF + ' failed: ' + _said(p))
+        out = []
+        for entry in p.stdout.split(chr(0)):
+            if not entry:
+                continue
+            meta, path = entry.split(chr(9), 1)
+            if meta.split()[0] not in ('100644', '100755'):
+                raise SystemExit('vuln-watch: ' + STATE_REF + ' holds ' + repr(path) + ', which is not a regular file -- refusing to read it')
+            out.append(path[len(rel) + 1:])
+        return out
+
+    def _state_copy(src, dst):
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        tmp = dst + '.state-copy'
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dst)
+
+    def _state_pull(repo, rel, sdir):
+        ## The branch's files over the workspace's: the branch is the state.
+        subs = _state_tracked(repo, rel)
+        for sub in subs:
+            _state_copy(os.path.join(repo, rel, sub), os.path.join(sdir, sub))
+        return len(subs)
+
+    def _state_load(sdir):
+        ## Brings the workspace's state dir to what STATE_REF holds, before
+        ## any node reads it. Returns how many files the branch held.
+        rel = _state_rel(sdir)
+        repo = _state_open()
+        try:
+            head = _sgit(repo, 'rev-parse', '-q', '--verify', 'HEAD').stdout.strip()
+            n = _state_pull(repo, rel, os.path.abspath(sdir)) if head else 0
+            _state_base(sdir, head)
+            return n
+        finally:
+            _state_close(repo)
+
+    ## The state the polls read is the branch's: loaded here, before any
+    ## node reads the state dir, under the lock commit_state takes.
+    loaded = ''
+    if state_commit:
+        os.makedirs(state_dir, exist_ok=True)
+        with open(os.path.join(state_dir, '.lock'), 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            loaded = ', state loaded from ' + STATE_REF + ' (' + str(_state_load(state_dir)) + ' file(s))'
+
+    ## The grant's repository, which every security-alerts request names:
+    ## the var, else the checkout's origin.
+    if not repo:
+        origin = subprocess.run(['git', 'config', '--get', 'remote.origin.url'], capture_output=True, text=True).stdout.strip()
+        m = re.search(r'[:/]([^/:]+/[^/]+?)(?:\.git)?/?$', origin)
+        repo = m.group(1) if m else ''
+
     sinks = cfg.get('sinks') or []
     summary = ('watch: ' + str(len(orgs)) + ' org(s), ' + str(len(feeds)) + ' feed(s), KEV ' +
                ('on' if kev_url else 'off') + ', EPSS ' + (('>=' + str(thr)) if thr >= 0 else 'off') +
-               ', floor=' + floor + ', ' + str(len(techs)) + ' technologies / ' + str(len(projects)) + ' projects')
-    print(json.dumps({'github_orgs': orgs,
+               ', floor=' + floor + ', ' + str(len(techs)) + ' technologies / ' + str(len(projects)) + ' projects' + loaded)
+    print(json.dumps({'github_orgs': orgs, 'repo': repo,
                       'github_api_base': (cfg.get('github_api_base') or 'https://api.github.com').rstrip('/'),
                       'advisory_feeds': feeds, 'kev_url': kev_url, 'epss_url': epss_url,
                       'epss_threshold': thr, 'dependabot_alert_floor': floor, 'certfr_avis': avis,
@@ -443,27 +598,32 @@ tool plan:
   language: py
   output: plan_output
 
-## Lane A: GitHub org Dependabot alerts. Walks each org's open alerts
-## (sorted created desc) until the per-org cursor from the state; the
-## cursor itself only advances in commit_state, after delivery. A
-## configured org with no usable token, or a 401/403, HARD-FAILS the
-## run (credential problems are actionable now, and a silent skip would
-## be a zero-alert façade). Transient failures (5xx, timeout) are
-## collected per org; the health net announces a source silent >24h.
+## Lane A: GitHub org Dependabot alerts, read through the server: the
+## run's grant (manifest security_alerts_org: read) lets it ask
+## forge_security_alerts_url for an org's alerts, and the server reads
+## them with a token it mints for that call and keeps (kind org_alerts,
+## docs/forge-security-alerts.md). The read starts at the per-org cursor
+## from the state; the cursor itself only advances in commit_state, after
+## delivery. A configured org the grant cannot read (no endpoint bound,
+## no capability, no security-read connection on that org, a missing
+## permission) HARD-FAILS the run (actionable now, and a silent skip
+## would be a zero-alert façade). Transient failures (rate limit, an
+## incomplete read, a forge error) are collected per org and hold its
+## cursor; the health net announces a source silent >24h.
 tool poll_dependabot:
   script: |
-    import json, os, socket, ipaddress, time
+    import json, os
     import urllib.request, urllib.error
-    from urllib.parse import urlsplit
     null = None; true = True; false = False  # JSON-literal shim for missing refs
     orgs = {{input.orgs}} or []
-    api_base = {{input.api_base}}
+    repo = {{input.repo}}
     timeout = {{input.timeout_secs}}
     scratch = {{input.scratch_dir}}
-    allow_private = {{input.allow_private}}
     ws = {{input.workspace}}
     state_dir = {{input.state_dir}}
-    tokens_file = {{secrets.dependabot_tokens.path}}
+    url = {{vars.forge_security_alerts_url}}
+    tok = os.environ.get('__ITERION_SECRET_forge_publish_token__', '')
+    run_id = {{run.id}}
     os.makedirs(scratch, exist_ok=True)
     out_path = os.path.join(scratch, 'dependabot.json')
 
@@ -473,58 +633,49 @@ tool poll_dependabot:
         print(json.dumps({'alerts_file': out_path, 'new_alerts': 0, 'orgs_ok': 0, 'orgs_failed': 0, 'errors': []}))
         raise SystemExit(0)
 
-    tokens = {}
-    if tokens_file and os.path.exists(tokens_file):
+    if not str(url).strip() or not str(tok).strip():
+        raise SystemExit('vuln-watch: github_orgs ' + ', '.join(orgs) + ' are configured and no security-alerts '
+                         'endpoint was bound to this run -- the server mints one for a repo-bound schedule of a bot '
+                         'declaring forge.token_scopes security_alerts_org: read (docs/forge-security-alerts.md)')
+    if not repo:
+        raise SystemExit('vuln-watch: the repo var is empty and the checkout has no readable origin remote -- '
+                         'set repo to the owner/name the schedule is bound to')
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        ## The bearer rides in a header urllib would copy onto any hop.
+        def redirect_request(self, *a, **k):
+            return None
+
+    _opener = urllib.request.build_opener(_NoRedirect())
+
+    ## Answers that are the deployment's to fix, not a blip to retry (a
+    ## 401 too: the run's bearer was refused).
+    FATAL = ('security_alerts_no_capability', 'security_alerts_org_not_enabled', 'security_alerts_org_ambiguous',
+             'security_alerts_permission_missing', 'security_alerts_unsupported', 'security_alerts_credential_unavailable')
+
+    def ask(org, since):
+        body = {'run_id': run_id, 'repo': repo, 'kind': 'org_alerts', 'org': org, 'states': ['open'], 'max_pages': 100}
+        if since:
+            body['updated_since'] = since
+        req = urllib.request.Request(url, data=json.dumps(body).encode(), method='POST',
+                                     headers={'Content-Type': 'application/json', 'X-Iterion-Run': tok})
         try:
-            raw = open(tokens_file, encoding='utf-8').read().strip()
-            tokens = json.loads(raw) if raw else {}
-        except ValueError:
-            raise SystemExit('vuln-watch: the dependabot_tokens secret is not a JSON map of org->token')
-    missing = [o for o in orgs if not (tokens.get(o) or tokens.get('*'))]
-    if missing:
-        raise SystemExit('vuln-watch: no Dependabot token for configured org(s) ' + ', '.join(missing) +
-                         ' -- enable security_read on the GitHub App connection (docs/forge-security-read.md)'
-                         ' or set the dependabot_tokens secret to a JSON map {org: fine-grained PAT}')
-
-    def _addr_ok(ip):
-        if allow_private:
-            return True
-        try:
-            a = ipaddress.ip_address(ip)
-        except ValueError:
-            return False
-        if a.version == 6 and a.ipv4_mapped is not None:
-            a = a.ipv4_mapped
-        return (a.is_global and not (a.is_private or a.is_loopback or a.is_link_local or
-                a.is_reserved or a.is_multicast or a.is_unspecified))
-    def _validate_host(host):
-        if allow_private or not host:
-            return
-        ## No proxy exemption: the TARGET host is what is validated here, whatever an egress proxy in the environment says.
-        infos = socket.getaddrinfo(host, None)
-        for info in infos:
-            if not _addr_ok(info[4][0]):
-                raise OSError('SSRF-unsafe address ' + str(info[4][0]) + ' for host ' + str(host))
-
-    class _SafeRedirect(urllib.request.HTTPRedirectHandler):
-        ## The API call carries the org's Dependabot token in an
-        ## Authorization header, and urllib KEEPS that header across a
-        ## cross-host redirect — a 302 from the API host would hand the
-        ## token to whoever answers. Refuse any hop off the configured API
-        ## host (and any non-http(s) scheme), and validate its address.
-        def redirect_request(self, req, fp, code, msg, headers, newurl):
-            parts = urlsplit(newurl)
-            if parts.scheme not in ('http', 'https'):
-                return None
-            if (parts.hostname or '') != base_host:
-                raise OSError('refusing redirect off the configured API host: ' + str(newurl)[:200])
-            _validate_host(parts.hostname or '')
-            return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-    _opener = urllib.request.build_opener(_SafeRedirect())
+            with _opener.open(req, timeout=max(timeout, 120)) as r:
+                return 200, json.loads(r.read(32 * 1024 * 1024).decode('utf-8') or '{}')
+        except urllib.error.HTTPError as e:
+            raw = (e.read() or b'')[:4000].decode('utf-8', 'replace')
+            try:
+                ans = json.loads(raw)
+            except ValueError:
+                ans = {}
+            if not isinstance(ans, dict):
+                ans = {}
+            ans.setdefault('code', 'HTTP_' + str(e.code))
+            ans.setdefault('reason', raw[:300])
+            return e.code, ans
 
     ## Read-only peek at the state for the per-org cursor (advancing it
-    ## stays commit_state's job). Missing state = bootstrap: page 1 only.
+    ## stays commit_state's job). Missing state = bootstrap.
     cursors = {}
     spath = os.path.join(ws, state_dir, 'state.json')
     if os.path.exists(spath):
@@ -533,118 +684,57 @@ tool poll_dependabot:
         except ValueError:
             raise SystemExit('vuln-watch: state file ' + spath + ' is not valid JSON -- repair or remove it')
 
-    ## The org token rides on this base as a bearer credential, so the
-    ## scheme is part of the guard: an http:// (or file://) base would send
-    ## it in clear, or somewhere it has no business going.
-    _base_parts = urlsplit(api_base)
-    if _base_parts.scheme != 'https' and not allow_private:
-        raise SystemExit('vuln-watch: github_api_base must be an https:// URL (got ' +
-                         repr(api_base) + ') -- the Dependabot token is sent to it as a bearer credential')
-    if _base_parts.scheme not in ('http', 'https'):
-        raise SystemExit('vuln-watch: github_api_base must be an http(s) URL, got ' + repr(api_base))
-    base_host = _base_parts.hostname or ''
-    _validate_host(base_host)
-
-    def get(url, token):
-        req = urllib.request.Request(url, headers={
-            'Authorization': 'Bearer ' + token,
-            'Accept': 'application/vnd.github+json',
-            'X-GitHub-Api-Version': '2022-11-28',
-            'User-Agent': 'vuln-watch/0.1 (iterion; +https://github.com/SocialGouv/iterion)'})
-        last = None
-        for attempt in (0, 1):
-            if attempt:
-                time.sleep(2)
-            try:
-                with _opener.open(req, timeout=timeout) as r:
-                    return json.loads(r.read(8 * 1024 * 1024).decode('utf-8')), (r.headers.get('Link') or '')
-            except urllib.error.HTTPError as e:
-                ## GitHub answers 403 for BOTH "you may not read this" and
-                ## "slow down" (secondary rate limit / abuse detection). Only
-                ## the first is a credential problem worth failing an hourly
-                ## run over; a rate limit is transient and must be retried,
-                ## then reported as a source error like any other blip.
-                body = ''
-                try:
-                    body = (e.read() or b'')[:500].decode('utf-8', 'replace').lower()
-                except Exception:
-                    pass
-                rate_limited = (e.code == 403 and (
-                    'rate limit' in body or 'abuse' in body or
-                    (e.headers or {}).get('Retry-After') is not None or
-                    (e.headers or {}).get('X-RateLimit-Remaining') == '0'))
-                if e.code == 401 or (e.code == 403 and not rate_limited):
-                    raise SystemExit('vuln-watch: GitHub rejected the Dependabot token (HTTP ' + str(e.code) +
-                                     ') on ' + url.split('?')[0] + ' -- the token lacks Dependabot-alerts read'
-                                     ' access, the org has Dependabot alerts disabled, or the token expired;'
-                                     ' check the connection health (docs/forge-security-read.md). GitHub said: ' +
-                                     body[:200])
-                last = e
-                if e.code < 500 and not rate_limited:
-                    raise
-            except (TimeoutError, socket.timeout, urllib.error.URLError) as e:
-                last = e
-        raise last
-
-    def next_link(link_header):
-        ## The pagination URL is server-supplied and re-requested WITH the
-        ## Authorization header — so it is only followed when it stays on
-        ## the configured API host (a rewritten Link header would otherwise
-        ## exfiltrate the token in one hop).
-        for part in (link_header or '').split(','):
-            if 'rel="next"' in part:
-                s = part.find('<'); e = part.find('>')
-                if 0 <= s < e:
-                    url = part[s + 1:e]
-                    parts = urlsplit(url)
-                    if parts.scheme not in ('http', 'https') or (parts.hostname or '') != base_host:
-                        raise OSError('refusing an off-host pagination Link: ' + url[:200])
-                    return url
-        return ''
-
     by_org, errors, ok, total = {}, [], 0, 0
-    MAX_PAGES = 10  # bounded walk; truncation is REPORTED, never silent
     for org in orgs:
-        token = tokens.get(org) or tokens.get('*')
         cursor = cursors.get(org) or ''
-        url = api_base + '/orgs/' + org + '/dependabot/alerts?state=open&sort=created&direction=desc&per_page=100'
-        fresh, pages, truncated = [], 0, False
+        ## The server walks the org's alerts newest-UPDATED first down to
+        ## `updated_since`, whole or refused. An alert created since the
+        ## cursor was updated since it too, so the cursor bounds the walk;
+        ## the created_at filter below keeps the lane's own semantics.
+        ## Bootstrap (no cursor) reads the open backlog once: match_policy
+        ## observes it as history and arms the cursor on its newest alert.
+        ## A backlog past the server's page bound is refused, reported as
+        ## this org's error, and retried next tick (the cursor stays unarmed).
         try:
-            while url:
-                data, link = get(url, token)
-                pages += 1
-                stop = False
-                for a in data:
-                    created = a.get('created_at') or ''
-                    ## STRICT: Dependabot bulk-creates one advisory's alerts
-                    ## across many repos within the same second, so an
-                    ## inclusive comparison drops whichever of them the
-                    ## previous snapshot missed — and breaks the page walk
-                    ## on top. Re-emitting the boundary alert is harmless
-                    ## (the suppression predicate dedups it).
-                    if cursor and created < cursor:
-                        stop = True
-                        break
-                    fresh.append(a)
-                ## Bootstrap (no cursor): page 1 is enough — the whole open
-                ## backlog is not news, only the newest created_at matters
-                ## (it arms the cursor). Walking further would page through
-                ## thousands of historical alerts for nothing.
-                if stop or not data or not cursor:
-                    break
-                url = next_link(link)
-                if pages >= MAX_PAGES and url:
-                    truncated = True
-                    break
-            by_org[org] = {'alerts': fresh, 'bootstrap': not cursor, 'truncated': truncated}
-            ok += 1
-            total += len(fresh)
-            if truncated:
-                errors.append({'org': org, 'error': 'more than ' + str(MAX_PAGES) + ' pages of new alerts; oldest not scanned this run'})
-        except SystemExit:
-            raise
+            status, ans = ask(org, cursor)
         except Exception as e:
             errors.append({'org': org, 'error': type(e).__name__ + ': ' + str(e)[:300]})
+            continue
+        code = str(ans.get('code') or '')
+        if status != 200 or not isinstance(ans.get('alerts'), list):
+            if code in FATAL or status == 401:
+                raise SystemExit('vuln-watch: the server refused to read org ' + org + "'s Dependabot alerts (HTTP " +
+                                 str(status) + ' ' + code + '): ' + str(ans.get('reason') or '')[:300] +
+                                 ' -- check the security-read connection (docs/forge-security-read.md)')
+            errors.append({'org': org, 'error': (code or 'HTTP_' + str(status)) + ': ' + str(ans.get('reason') or '')[:300]})
+            continue
+        fresh = []
+        for a in ans['alerts']:
+            created = a.get('created_at') or ''
+            ## STRICT on the boundary: Dependabot bulk-creates one advisory's
+            ## alerts across many repos within the same second, so the
+            ## boundary alert is re-emitted (the suppression predicate
+            ## dedups it) rather than dropping its siblings.
+            if cursor and created < cursor:
+                continue
+            ids = a.get('advisory_ids') or []
+            pkg = a.get('package') or {}
+            ## The shape match_policy reads: GitHub's own alert document.
+            fresh.append({
+                'created_at': created,
+                'repository': {'full_name': a.get('repository') or ''},
+                'dependency': {'package': {'name': pkg.get('name') or '', 'ecosystem': pkg.get('ecosystem') or ''}},
+                'security_advisory': {
+                    'ghsa_id': a.get('rule_id') or next((i for i in ids if i.startswith('GHSA-')), ''),
+                    'cve_id': next((i for i in ids if i.startswith('CVE-')), ''),
+                    'summary': a.get('summary') or '',
+                    'severity': a.get('security_severity') or '',
+                    'vulnerabilities': [{'first_patched_version': {'identifier': pkg.get('first_patched') or ''}}],
+                },
+            })
+        by_org[org] = {'alerts': fresh, 'bootstrap': not cursor, 'truncated': False}
+        ok += 1
+        total += len(fresh)
     if orgs and ok == 0:
         raise SystemExit('vuln-watch: every org poll failed: ' + json.dumps(errors)[:1500])
     with open(out_path, 'w', encoding='utf-8') as fh:
@@ -769,7 +859,7 @@ tool poll_advisories:
                 raise ValueError('URL has no host')
             _validate_host(parts.hostname)
         req = urllib.request.Request(url, headers={
-            'User-Agent': 'vuln-watch/0.1 (iterion; +https://github.com/SocialGouv/iterion)',
+            'User-Agent': 'vuln-watch/0.1 (iterion; +https://github.com/iterion-cloud/iterion)',
             'Accept': 'application/rss+xml, application/atom+xml, application/xml, application/json, text/xml, */*',
             'Accept-Encoding': 'gzip, identity'})
         last = None
@@ -1000,7 +1090,7 @@ tool poll_exploit:
         if parts.scheme in ('http', 'https'):
             _validate_host(parts.hostname or '')
         req = urllib.request.Request(kev_url, headers={
-            'User-Agent': 'vuln-watch/0.1 (iterion; +https://github.com/SocialGouv/iterion)',
+            'User-Agent': 'vuln-watch/0.1 (iterion; +https://github.com/iterion-cloud/iterion)',
             'Accept': 'application/json', 'Accept-Encoding': 'gzip, identity'})
         last = None
         for attempt in (0, 1):
@@ -1294,7 +1384,7 @@ tool match_policy:
             for i in range(0, len(cand), 100):
                 q = epss_url + ('&' if '?' in epss_url else '?') + 'cve=' + quote(','.join(cand[i:i + 100]))
                 req = urllib.request.Request(q, headers={
-                    'User-Agent': 'vuln-watch/0.1 (iterion; +https://github.com/SocialGouv/iterion)',
+                    'User-Agent': 'vuln-watch/0.1 (iterion; +https://github.com/iterion-cloud/iterion)',
                     'Accept': 'application/json'})
                 with _epss_opener.open(req, timeout=timeout) as r:
                     for row in (json.loads(r.read(8 * 1024 * 1024).decode('utf-8')).get('data') or []):
@@ -1431,6 +1521,16 @@ tool match_policy:
             ## precisely what this bot exists to announce. Those fire now,
             ## bounded by the per-run cap and its deferral path; the rest
             ## are observed and re-fire the day their signal lights up.
+            ## A Dependabot unit already under observation that comes back
+            ## (the lane re-emits the alerts at its cursor, and the org read
+            ## answers in its own order) is the observed unit, not news: its
+            ## repos join the observation, and the re-fire below decides on
+            ## its signal against the baseline taken when silence was chosen.
+            known = st_units.get(u['id'])
+            if u.get('kind') == 'dependabot' and known is not None and known.get('alerted_at') is None:
+                observed_new += 1
+                known['repos'] = sorted(set(known.get('repos') or []) | set(u.get('repos') or []))
+                continue
             if alert_decision(u, sig) and (sig or not u.get('backlog')):
                 alerts.append(render_fields(u, sig))
             else:
@@ -1716,7 +1816,7 @@ tool match_policy:
 tool confirm_versions:
   script: |
     import json, os, socket, time, ipaddress
-    import urllib.request
+    import urllib.request, urllib.error
     from urllib.parse import urlsplit, quote
     null = None; true = True; false = False  # JSON-literal shim for missing refs
     alerts = {{input.alerts}} or []
@@ -1726,18 +1826,15 @@ tool confirm_versions:
     allow_private = {{input.allow_private}}
     max_lookups = int({{input.max_lookups}} or 40)
     max_seconds = int({{input.max_seconds}} or 0)
+    repo = {{input.repo}}
     ## MONOTONIC, not wall time: a clock step must not extend or collapse the
     ## window this node is allowed to spend.
     deadline = (time.monotonic() + max_seconds) if max_seconds > 0 else None
-    tokens_file = {{secrets.dependabot_tokens.path}}
-
-    tokens = {}
-    if tokens_file and os.path.exists(tokens_file):
-        try:
-            raw = open(tokens_file, encoding='utf-8').read().strip()
-            tokens = json.loads(raw) if raw else {}
-        except ValueError:
-            tokens = {}
+    ## The org alerts come from the server (kind org_alerts), which reads
+    ## them with a token it mints and keeps; this node holds none.
+    alerts_url = {{vars.forge_security_alerts_url}}
+    run_tok = os.environ.get('__ITERION_SECRET_forge_publish_token__', '')
+    run_id = {{run.id}}
 
     _base_parts = urlsplit(api_base)
     base_host = (_base_parts.hostname or '')
@@ -1753,10 +1850,9 @@ tool confirm_versions:
         return allow_private or a.is_global
 
     def _origin_ok(parts):
-        ## The token is a bearer credential: what may carry it is an ORIGIN,
-        ## not a hostname. Pinning the host alone would still allow an
-        ## https -> http hop on the same name (the token in clear on the
-        ## wire) or a hop to another service on a different port.
+        ## What this node may read is an ORIGIN, not a hostname: pinning the
+        ## host alone would still allow an https -> http hop on the same name
+        ## or a hop to another service on a different port.
         return (parts.scheme in ('http', 'https') and parts.scheme == base_scheme
                 and (parts.hostname or '') == base_host and _port_of(parts) == base_port)
 
@@ -1766,12 +1862,10 @@ tool confirm_versions:
                 raise OSError('refusing a non-public address for ' + str(parts.hostname))
 
     class _SafeRedirect(urllib.request.HTTPRedirectHandler):
-        ## urllib's default opener copies EVERY header (bar content-*) onto a
-        ## redirected request and compares no hosts — so a 30x answered by the
-        ## API origin would hand the org's Dependabot token to whoever the
-        ## Location names, with the pre-flight address check never re-run.
-        ## The polling lanes carry the same guard; this one also pins the
-        ## scheme and port, so an https -> http downgrade cannot slip through.
+        ## urllib's default opener follows a 30x anywhere and compares no
+        ## hosts, with the pre-flight address check never re-run: the hop is
+        ## pinned to the configured origin (scheme and port included) and its
+        ## address re-validated.
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             parts = urlsplit(newurl)
             if not _origin_ok(parts):
@@ -1781,25 +1875,21 @@ tool confirm_versions:
 
     _opener = urllib.request.build_opener(_SafeRedirect())
 
-    def get(url, token):
+    def get(url):
         ## Same egress discipline as the polling lanes: the origin is pinned to
         ## the configured API base, and a resolved address must be public
-        ## unless the operator opted into private ranges.
+        ## unless the operator opted into private ranges. No credential rides
+        ## on it: the advisory database answers anonymously.
         parts = urlsplit(url)
         if not _origin_ok(parts):
             raise OSError('refusing an off-origin request: ' + url[:200])
-        ## Same guard as the polling lanes: the token rides as a bearer, so
-        ## plaintext is refused unless the operator opted into private
-        ## sources (which is also what a test harness uses).
         if parts.scheme != 'https' and not allow_private:
-            raise OSError('refusing a plaintext request carrying a token: ' + url[:200])
+            raise OSError('refusing a plaintext request: ' + url[:200])
         _addrs_ok(parts)
         req = urllib.request.Request(url, headers={
             'Accept': 'application/vnd.github+json',
             'X-GitHub-Api-Version': '2022-11-28',
             'User-Agent': 'iterion-vuln-watch'})
-        if token:
-            req.add_header('Authorization', 'Bearer ' + token)
         ## Clamp the per-request timeout to what is left of the node's window,
         ## so one hung read cannot overshoot the deadline by a whole timeout.
         t = timeout if deadline is None else max(1, min(timeout, int(deadline - time.monotonic())))
@@ -1810,21 +1900,6 @@ tool confirm_versions:
             ## not even OBSERVABLE from here, let alone walked.
             return (json.loads(r.read(8 * 1024 * 1024).decode('utf-8') or '[]'),
                     (r.headers.get('Link') or ''))
-
-    def next_link(link_header):
-        ## The pagination URL is server-supplied and re-requested WITH the
-        ## Authorization header, so it is followed only while it stays on the
-        ## configured origin — a rewritten Link header would otherwise
-        ## exfiltrate the token in one hop, exactly as a 30x would.
-        for part in (link_header or '').split(','):
-            if 'rel="next"' in part:
-                s, e = part.find('<'), part.find('>')
-                if 0 <= s < e:
-                    url = part[s + 1:e]
-                    if not _origin_ok(urlsplit(url)):
-                        raise OSError('refusing an off-origin pagination Link: ' + url[:200])
-                    return url
-        return ''
 
     lookups = [0]
     errors = []
@@ -1853,7 +1928,6 @@ tool confirm_versions:
             return None
 
     adv_cache = {}
-    MAX_PAGES = 10  # bounded walk; truncation is REPORTED, never silent
 
     def packages_for(cve):
         ## The advisory database is the authority on WHICH packages a CVE
@@ -1871,26 +1945,9 @@ tool confirm_versions:
             return adv_cache[cve]
         url = api_base + '/advisories?cve_id=' + quote(cve, safe='')
 
-        def fetch_advisory():
-            ## /advisories is a PUBLIC endpoint — it answers unauthenticated
-            ## (verified against the live API). A token is sent only to buy the
-            ## authenticated rate limit, and the one available here is some
-            ## org's Dependabot credential: in production a watch-only GitHub
-            ## App installation token whose manifest permissions were REPLACED
-            ## by metadata + vulnerability_alerts read (docs/forge-security-read.md),
-            ## which this endpoint has no reason to accept. If it is rejected,
-            ## the advisory lane must not go dark — every unit would render as
-            ## unverified and the whole confirmation would quietly stop working
-            ## — so fall back to the unauthenticated read it does not need.
-            tok = tokens.get('*') or next(iter(tokens.values()), '')
-            if not tok:
-                return get(url, '')
-            try:
-                return get(url, tok)
-            except Exception:
-                return get(url, '')
-
-        got = budgeted(fetch_advisory, 'advisory ' + cve)
+        ## /advisories is a PUBLIC endpoint — it answers unauthenticated
+        ## (verified against the live API), so no credential is sent to it.
+        got = budgeted(lambda: get(url), 'advisory ' + cve)
         ## A cve_id query returns at most one advisory, so there is no page to
         ## walk here — only the alerts lane needs that.
         data = got[0] if got else None
@@ -1913,55 +1970,71 @@ tool confirm_versions:
         adv_cache[cve] = res
         return res
 
-    def alerts_for(org, names):
-        ## Returns (alerts, checked). `checked` is False whenever NO answer was
-        ## obtained — no token for the org, no budget left, an HTTP error. An
-        ## org that was never asked is not an org where nothing was found, and
-        ## only this flag can tell the two apart downstream.
-        ##
-        ## NO `ecosystem` parameter, deliberately: the advisory database's
-        ## vocabulary is WIDER than this endpoint's (it returns `actions`,
-        ## `erlang`, `other`, `swift`, none of which the alerts endpoint
-        ## accepts), so forwarding one verbatim 422s — and a swallowed 422
-        ## reads as an all-clear. The `package` filter narrows server-side on
-        ## its own (measured: `package=uuid` -> 78), one request per org
-        ## instead of one per ecosystem, and the (ecosystem, name) pair is
-        ## re-checked on the way back so nothing is lost by dropping it.
-        ##
-        ## `state=open,fixed` — NEVER `state=all`; see the GOTCHA in this
-        ## node's header for why the latter silently matches nothing.
-        token = tokens.get(org) or tokens.get('*')
-        if not token:
-            return ([], False)
-        url = (api_base + '/orgs/' + quote(org, safe='') + '/dependabot/alerts?per_page=100&state=' +
-               quote('open,fixed', safe=',') + '&package=' + quote(','.join(sorted(names)), safe=','))
-        ## One page of 100 is NOT the answer. A single package already yielded
-        ## 78 alerts in one org on the first live tick, and an advisory naming
-        ## several packages across a 388-repo org exceeds 100 routinely — so
-        ## page 2 onwards would vanish precisely on the biggest, most urgent
-        ## advisories, which is the under-reporting this node exists to fix.
-        ## Bounded like the sibling lane, and truncation is REPORTED: a walk
-        ## that stopped early returns checked=False, so the unit reads
-        ## "not verified" rather than as a complete answer.
-        out, pages = [], 0
-        while url:
-            got = budgeted(lambda u=url: get(u, token), 'alerts ' + org)
-            if got is None or not isinstance(got[0], list):
-                return (out, False)
-            out.extend(got[0])
-            pages += 1
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        ## The run's bearer rides in a header urllib would copy onto any hop.
+        def redirect_request(self, *a, **k):
+            return None
+
+    org_cache = {}
+
+    def org_alerts(org):
+        ## Every open and fixed Dependabot alert of the org, read ONCE per run
+        ## through the server (kind org_alerts) and filtered here. The server
+        ## answers the whole list or refuses it, never a partial one.
+        ## `open,fixed` — a dismissal is a decision, not an exposure — and
+        ## never `all`, which GitHub's alert list reads as no state at all.
+        ## Returns (alerts, checked): `checked` is False whenever NO complete
+        ## answer was obtained — no grant, no budget left, a refusal — and only
+        ## that flag tells "never asked" from "nothing found" downstream.
+        if org in org_cache:
+            return org_cache[org]
+        if not str(alerts_url).strip() or not str(run_tok).strip() or not repo:
+            errors.append({'what': 'alerts ' + org, 'error': 'no security-alerts endpoint was bound to this run'})
+            org_cache[org] = ([], False)
+            return org_cache[org]
+
+        def ask():
+            body = {'run_id': run_id, 'repo': repo, 'kind': 'org_alerts', 'org': org,
+                    'states': ['open', 'fixed'], 'max_pages': 100}
+            req = urllib.request.Request(alerts_url, data=json.dumps(body).encode(), method='POST',
+                                         headers={'Content-Type': 'application/json', 'X-Iterion-Run': run_tok})
+            t = max(timeout, 120) if deadline is None else max(1, min(max(timeout, 120), int(deadline - time.monotonic())))
             try:
-                url = next_link(got[1])
-            except Exception as e:
-                errors.append({'what': 'alerts ' + org + ' pagination',
-                               'error': type(e).__name__ + ': ' + str(e)[:200]})
-                return (out, False)
-            if url and pages >= MAX_PAGES:
-                errors.append({'what': 'alerts ' + org,
-                               'error': 'more than ' + str(MAX_PAGES) + ' pages of matching alerts;'
-                                        ' the remainder was not scanned'})
-                return (out, False)
-        return (out, True)
+                with urllib.request.build_opener(_NoRedirect()).open(req, timeout=t) as r:
+                    ans = json.loads(r.read(32 * 1024 * 1024).decode('utf-8') or '{}')
+            except urllib.error.HTTPError as e:
+                raw = (e.read() or b'')[:2000].decode('utf-8', 'replace')
+                raise OSError('the server refused (HTTP ' + str(e.code) + '): ' + raw[:300])
+            if not isinstance(ans.get('alerts'), list):
+                raise OSError('the server answered no alert list: ' + str(ans)[:200])
+            return ans['alerts']
+
+        got = budgeted(ask, 'alerts ' + org)
+        if got is None:
+            org_cache[org] = ([], False)
+            return org_cache[org]
+        out = []
+        for a in got:
+            if not isinstance(a, dict):
+                continue
+            ids = a.get('advisory_ids') or []
+            pkg = a.get('package') or {}
+            ## The shape the match below reads: GitHub's own alert document.
+            out.append({'state': a.get('state') or '', 'created_at': a.get('created_at') or '',
+                        'fixed_at': a.get('fixed_at') or '',
+                        'repository': {'full_name': a.get('repository') or ''},
+                        'dependency': {'package': {'name': pkg.get('name') or '', 'ecosystem': pkg.get('ecosystem') or ''}},
+                        'security_advisory': {'cve_id': next((i for i in ids if i.startswith('CVE-')), '')},
+                        'security_vulnerability': {'first_patched_version': {'identifier': pkg.get('first_patched') or ''}}})
+        org_cache[org] = (out, True)
+        return org_cache[org]
+
+    def alerts_for(org, names):
+        ## The org's alerts on one of `names`. The (ecosystem, name) pair is
+        ## re-checked by the caller: a package name can collide across
+        ## ecosystems.
+        got, ok = org_alerts(org)
+        return ([al for al in got if ((al.get('dependency') or {}).get('package') or {}).get('name') in names], ok)
 
     confirmable = 0
     confirmed = 0
@@ -2084,7 +2157,7 @@ tool confirm_versions:
             confirmed += 1
         else:
             ## An empty result is an ALL-CLEAR only where a check actually ran
-            ## to completion. No org configured, no token for one, a spent
+            ## to completion. No org configured, no grant to read one, a spent
             ## budget, an HTTP error, a partial advisory resolution — every one
             ## of them yields the same empty set, and rendering that as "no
             ## vulnerable dependency found in the watched orgs" is a false
@@ -2114,9 +2187,11 @@ tool confirm_versions:
   ## An alert that over-names by 53x is the kind operators stop reading,
   ## which is the failure this whole bot exists to avoid.
   ##
-  ## Two GitHub reads per alerted unit, both server-side filtered:
+  ## Two reads per alerted unit:
   ##   1. /advisories?cve_id=...  -> the packages the advisory actually names
-  ##   2. /orgs/{org}/dependabot/alerts?package=...  -> who runs them
+  ##      (GitHub's public advisory database, anonymous)
+  ##   2. the org's open and fixed Dependabot alerts, through the server
+  ##      (kind org_alerts, once per org and run)  -> who runs them
   ##
   ## GOTCHA, paid for: `state=all` is NOT a valid value for that endpoint,
   ## and GitHub answers 200 with an EMPTY list instead of an error — the
@@ -2400,12 +2475,13 @@ tool notify:
 
 ## Persist the staged state under flock: write state.json, append the
 ## alert log, and — with state_commit=true — commit+push the state dir
-## with the rebase-retry discipline (ephemeral cloud runners share the
-## branch). Runs ONLY after delivery succeeded (or nothing needed
+## to the branch iterion/state/vuln-watch with the rebase-retry
+## discipline (ephemeral cloud runners share the branch). Runs ONLY
+## after delivery succeeded (or nothing needed
 ## delivering): a failed post replays next run instead of losing alerts.
 tool commit_state:
   script: |
-    import json, os, fcntl, subprocess
+    import json, os, fcntl, shutil, subprocess, sys, tempfile
     null = None; true = True; false = False  # JSON-literal shim for missing refs
     state_next = {{input.state_next_file}}
     alertlog_delta = {{input.alertlog_file}}
@@ -2414,89 +2490,223 @@ tool commit_state:
     state_dir = {{input.state_dir}}
     os.chdir(ws)
 
-    def _commit_push_state(sdir, msg):
-        ## Every git call captures its streams: the engine parses this
-        ## node's WHOLE stdout as one JSON object, and `git commit`'s
-        ## "[branch sha] msg" summary would silently corrupt the output.
+    ## ── The state branch ──────────────────────────────────────────
+    ## The state lives on the bot's own branch, STATE_REF, never on the
+    ## branch the run checked out: the run's git gateway lets this bot push
+    ## that one ref and nothing else (manifest `forge.push: state_ref`). A
+    ## private repository in a temporary directory holds the branch, so the
+    ## workspace's index, HEAD and branches are never touched (the operator's
+    ## own checkout under `worktree: none`); the state sits on the branch at
+    ## the state dir's own repository path.
+    STATE_REF = 'refs/heads/iterion/state/vuln-watch'
+
+    def _sgit(repo, *args):
+        return subprocess.run(['git', '-C', repo] + list(args), capture_output=True, text=True)
+
+    def _said(p):
+        return ((p.stderr or p.stdout or '')[-400:]).strip()
+
+    def _state_rel(sdir):
+        ## The state dir in the repository's frame, the way git spells it.
+        top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
+        if top.returncode != 0:
+            raise SystemExit('vuln-watch: state_commit=true keeps the state on ' + STATE_REF +
+                             ' -- the workspace is not a git checkout. git said: ' + _said(top))
+        rel = os.path.relpath(os.path.realpath(sdir), os.path.realpath(top.stdout.strip()))
+        parts = rel.split(os.sep)
+        if rel == '.' or parts[0] in ('..', '.git'):
+            raise SystemExit('vuln-watch: the state dir ' + repr(sdir) + ' must sit strictly inside the repository '
+                             'and outside .git to be kept on ' + STATE_REF + ' (it resolves to ' + repr(rel) + ')')
+        return '/'.join(parts)
+
+    def _state_open(base=None):
+        ## A fresh repository holding the state branch as origin has it,
+        ## checked out at `base`: None is the branch's tip, '' an empty
+        ## history (the branch did not exist when the state was loaded), a
+        ## sha the commit the workspace's state dir was loaded from. An absent
+        ## branch is the empty state of a first run (the workspace's own copy,
+        ## if any, seeds it); a remote git cannot read is refused, never taken
+        ## for an absent branch.
+        url = subprocess.run(['git', 'config', '--get', 'remote.origin.url'], capture_output=True, text=True).stdout.strip()
+        if not url:
+            raise SystemExit('vuln-watch: state_commit=true keeps the state on origin ' + STATE_REF +
+                             ', and the workspace has no origin remote')
+        ident = [(k, subprocess.run(['git', 'config', '--get', k], capture_output=True, text=True).stdout.strip())
+                 for k in ('user.name', 'user.email')]
+        repo = tempfile.mkdtemp(prefix='vuln-watch-state-')
+        for args in [('init', '-q'), ('remote', 'add', 'origin', url)] + [('config', k, v) for k, v in ident if v]:
+            p = _sgit(repo, *args)
+            if p.returncode != 0:
+                raise SystemExit('vuln-watch: preparing the state repository failed (git ' + args[0] + '): ' + _said(p))
+        ls = _sgit(repo, 'ls-remote', 'origin', STATE_REF)
+        if ls.returncode != 0:
+            raise SystemExit('vuln-watch: could not tell whether ' + STATE_REF + ' exists on origin -- an unreadable '
+                             'remote is never read as an empty state. git said: ' + _said(ls))
+        tip = ls.stdout.strip()
+        if tip:
+            p = _sgit(repo, 'fetch', '-q', 'origin', '+' + STATE_REF + ':refs/remotes/origin/state')
+            if p.returncode != 0:
+                raise SystemExit('vuln-watch: reading ' + STATE_REF + ' failed (git fetch): ' + _said(p))
+        start = 'refs/remotes/origin/state' if base is None and tip else base
+        if not start:
+            p = _sgit(repo, 'symbolic-ref', 'HEAD', 'refs/heads/state')
+            if p.returncode != 0:
+                raise SystemExit('vuln-watch: preparing the first state commit failed: ' + _said(p))
+            return repo
+        if base and _sgit(repo, 'merge-base', '--is-ancestor', base, 'refs/remotes/origin/state').returncode != 0:
+            raise SystemExit('vuln-watch: the state dir was loaded from ' + base[:12] + ', which ' + STATE_REF +
+                             ' no longer holds (rewritten or deleted) -- refusing to push over it; the next run reloads')
+        p = _sgit(repo, 'checkout', '-q', '-B', 'state', start)
+        if p.returncode != 0:
+            raise SystemExit('vuln-watch: checking out ' + STATE_REF + ' failed: ' + _said(p))
+        return repo
+
+    def _state_base(sdir, sha=None):
+        ## The commit of STATE_REF the workspace's state dir holds: written by
+        ## the load and by every push, read by the next push, which commits on
+        ## top of it so that a concurrent writer's change is rebased in rather
+        ## than reverted. None (no load yet) reads as an empty history.
+        path = os.path.join(sdir, '.state-base')
+        if sha is None:
+            return open(path, encoding='utf-8').read().strip() if os.path.exists(path) else ''
+        os.makedirs(sdir, exist_ok=True)
+        with open(path + '.tmp', 'w', encoding='utf-8') as fh:
+            fh.write(sha + chr(10))
+        os.replace(path + '.tmp', path)
+
+    def _state_close(repo):
+        try:
+            shutil.rmtree(repo)
+        except OSError as e:
+            print('vuln-watch: could not remove the state repository ' + repo + ': ' + str(e), file=sys.stderr)
+
+    def _state_tracked(repo, rel):
+        ## The state dir's files on the branch, relative to it. A symlink or
+        ## a submodule there is refused: copied out, it would carry whatever
+        ## it points at into the workspace, and from there onto the branch.
+        p = _sgit(repo, 'ls-files', '-s', '-z', '--', ':(literal)' + rel)
+        if p.returncode != 0:
+            raise SystemExit('vuln-watch: listing the state on ' + STATE_REF + ' failed: ' + _said(p))
+        out = []
+        for entry in p.stdout.split(chr(0)):
+            if not entry:
+                continue
+            meta, path = entry.split(chr(9), 1)
+            if meta.split()[0] not in ('100644', '100755'):
+                raise SystemExit('vuln-watch: ' + STATE_REF + ' holds ' + repr(path) + ', which is not a regular file -- refusing to read it')
+            out.append(path[len(rel) + 1:])
+        return out
+
+    def _state_copy(src, dst):
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        tmp = dst + '.state-copy'
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dst)
+
+    def _state_files(sdir):
+        ## Every file of the state dir, relative to it, but the lock and the
+        ## base record: they belong to this workspace and are never state.
+        out = []
+        for d, dirs, files in os.walk(sdir):
+            for fn in files:
+                sub = os.path.relpath(os.path.join(d, fn), sdir)
+                if sub not in ('.lock', '.state-base', '.state-base.tmp'):
+                    out.append(sub)
+        return out
+
+    def _state_pull(repo, rel, sdir):
+        ## The branch's files over the workspace's: the branch is the state.
+        subs = _state_tracked(repo, rel)
+        for sub in subs:
+            _state_copy(os.path.join(repo, rel, sub), os.path.join(sdir, sub))
+        return len(subs)
+
+    def _state_load(sdir):
+        ## Brings the workspace's state dir to what STATE_REF holds, before
+        ## any node reads it. Returns how many files the branch held.
+        rel = _state_rel(sdir)
+        repo = _state_open()
+        try:
+            head = _sgit(repo, 'rev-parse', '-q', '--verify', 'HEAD').stdout.strip()
+            n = _state_pull(repo, rel, os.path.abspath(sdir)) if head else 0
+            _state_base(sdir, head)
+            return n
+        finally:
+            _state_close(repo)
+
+    def _state_outside(rel):
         ## DELIVERY_OWNED_PATHS — the whole pathspec this bot's push may
         ## carry, and the reason it owes no delivery-permission preflight: a
         ## .github/workflows/** path cannot be inside the state dir, so the
         ## App-token restriction that refuses such a push is never reached.
-        ## The staging and the refusal below read this tuple and nothing
-        ## else, so narrowing it narrows the delivery, and dropping it breaks
-        ## the push rather than the prose (bots/forge_delivery_class_test.go).
-        DELIVERY_OWNED_PATHS = (sdir,)
-        subprocess.run(['git', 'add'] + list(DELIVERY_OWNED_PATHS), check=True, capture_output=True)
-        ## `git diff --cached --name-only` prints REPO-ROOT-relative paths
-        ## while the owned paths are relative to the workspace. When the
-        ## workspace is a subdirectory of the repo, comparing the two makes
-        ## every one of the bot's own files look to be outside the paths it
-        ## owns and the guard fires on itself, every tick. Compare in the
-        ## repo's own frame.
-        prefix = subprocess.run(['git', 'rev-parse', '--show-prefix'],
-                                capture_output=True, text=True).stdout.strip()
-        owned = [(prefix + q.rstrip('/')).lstrip('/') for q in DELIVERY_OWNED_PATHS]
-        ## Guard: the bot may ONLY ever commit the paths it owns. A staged
-        ## path outside them (vuln-watch.json, inventory.json, .github/**)
-        ## would be a bug or an injection — hard-fail before the push rather
-        ## than persisting it under the bot's identity.
-        staged = subprocess.run(['git', 'diff', '--cached', '--name-only'],
-                                capture_output=True, text=True).stdout.split(chr(10))
-        outside = [p for p in staged if p.strip()
-                   and not any(p == o or p.startswith(o + '/') for o in owned)]
-        if outside:
-            raise SystemExit('vuln-watch: refusing to commit path(s) outside the paths it owns ' +
-                             repr(owned) + ': ' + ', '.join(outside[:10]))
-        if subprocess.run(['git', 'diff', '--cached', '--quiet']).returncode == 0:
-            return False
-        ## Remember where we were: on a failed rebase we drop OUR commit and
-        ## nothing else. `reset --hard origin/<branch>` would also destroy
-        ## the operator's uncommitted work and unpushed commits — this bot
-        ## runs with `worktree: none`, i.e. directly in their checkout.
-        before = subprocess.run(['git', 'rev-parse', 'HEAD'],
-                                capture_output=True, text=True).stdout.strip()
-        committed = subprocess.run(['git', 'commit', '-m', msg], capture_output=True, text=True)
-        if committed.returncode != 0:
-            ## Name the cause instead of dying on a CalledProcessError
-            ## traceback: the usual one is a runner with no git identity,
-            ## which is a one-line fix the message should hand over.
-            raise SystemExit('vuln-watch: git commit of the state dir failed -- ' +
-                             'if git reports an unknown identity, set user.email/user.name on the '
-                             'workspace clone (or in the runner image). git said: ' +
-                             ((committed.stderr or committed.stdout or '')[-400:]).strip())
-        br = subprocess.run(['git', 'rev-parse', '--abbrev-ref', 'HEAD'],
-                            capture_output=True, text=True).stdout.strip() or 'HEAD'
-        for _ in range(5):
-            pushed = subprocess.run(['git', 'push', 'origin', 'HEAD'],
-                                    capture_output=True, text=True)
-            if pushed.returncode == 0:
-                return True
-            err = (pushed.stderr or '')[-400:]
-            if 'could not read Username' in err or 'Authentication failed' in err \
-                    or 'terminal prompts disabled' in err or 'Permission denied' in err:
-                raise SystemExit('vuln-watch: git push was refused for lack of credentials -- '
-                                 'the state was committed locally and is NOT pushed, so alerts may '
-                                 'replay next run. Bind the forge_token secret (or run with '
-                                 'state_commit=false). git said: ' + err.strip())
-            rebased = subprocess.run(['git', 'pull', '--rebase', '--autostash', 'origin', br],
-                                     capture_output=True, text=True)
-            if rebased.returncode != 0:
-                subprocess.run(['git', 'rebase', '--abort'], capture_output=True)
-                ## Drop OUR commit instead of stacking it: a retained
-                ## conflicting commit replays the SAME conflict on every
-                ## later tick, so the branch never converges again. Scoped
-                ## to the commit we made (`before`), never to origin — the
-                ## operator's own work in this checkout is not ours to
-                ## discard. `--soft` keeps their files untouched; only the
-                ## commit pointer moves, and our state files stay on disk
-                ## (the run raises, so nothing is consumed and the next tick
-                ## recomputes from a fresh clone or re-commits here).
-                if before:
-                    subprocess.run(['git', 'reset', '--soft', before], capture_output=True)
-                raise SystemExit('vuln-watch: could not rebase onto origin/' + br +
-                                 ' to retry the push -- aborting. git said: ' +
-                                 (rebased.stderr or '')[-400:].strip())
-        raise SystemExit('vuln-watch: git push failed after 5 retries (non-fast-forward or network)')
+        ## Run inside the state repository, this reads the commit about to be
+        ## pushed and returns every staged path outside the tuple, so
+        ## narrowing it narrows the delivery (bots/forge_delivery_class_test.go).
+        DELIVERY_OWNED_PATHS = (rel,)
+        staged = subprocess.run(['git', 'diff', '--cached', '--name-only', '--no-relative', '-z'],
+                                capture_output=True, text=True).stdout.split(chr(0))
+        return [q for q in staged if q.strip()
+                and not any(q == o or q.startswith(o + '/') for o in DELIVERY_OWNED_PATHS)]
+
+    def _state_push(sdir, subs, msg):
+        ## Commits `subs` (paths relative to the state dir; None = the whole
+        ## dir, as the workspace now holds it) onto STATE_REF and pushes it:
+        ## one present in the workspace is taken as it is there, one absent
+        ## is dropped from the branch. A push the remote refuses
+        ## as behind is rebased onto the branch and retried; any other refusal
+        ## (the gateway's allowance, the forge) ends the node with git's words.
+        rel = _state_rel(sdir)
+        sdir = os.path.abspath(sdir)
+        here = os.getcwd()
+        repo = _state_open(_state_base(sdir))
+        try:
+            os.chdir(repo)
+            if subs is None:
+                subs = _state_files(sdir) + _state_tracked(repo, rel)
+            for sub in sorted(set(subs)):
+                src, path = os.path.join(sdir, sub), rel + '/' + sub
+                if os.path.lexists(src):
+                    if os.path.islink(src) or not os.path.isfile(src):
+                        raise SystemExit('vuln-watch: refusing to carry ' + repr(src) + ' onto ' + STATE_REF + ': not a regular file')
+                    _state_copy(src, os.path.join(repo, path))
+                    p = _sgit(repo, 'add', '-f', '--', ':(literal)' + path)
+                else:
+                    p = _sgit(repo, 'rm', '-q', '-f', '--ignore-unmatch', '--', ':(literal)' + path)
+                if p.returncode != 0:
+                    raise SystemExit('vuln-watch: staging ' + path + ' for ' + STATE_REF + ' failed: ' + _said(p))
+            outside = _state_outside(rel)
+            if outside:
+                raise SystemExit('vuln-watch: refusing to commit path(s) outside the state dir ' + repr(rel) + ': ' + ', '.join(outside[:10]))
+            if _sgit(repo, 'diff', '--cached', '--quiet').returncode == 0:
+                return False
+            c = _sgit(repo, 'commit', '-q', '-m', msg)
+            if c.returncode != 0:
+                raise SystemExit('vuln-watch: git commit of the state failed -- if git reports an unknown identity, set '
+                                 'user.email/user.name on the workspace clone (or in the runner image). git said: ' + _said(c))
+            rebased = False
+            for _ in range(5):
+                pushed = subprocess.run(['git', 'push', '-q', 'origin', 'HEAD:' + STATE_REF], capture_output=True, text=True)
+                if pushed.returncode == 0:
+                    if rebased:
+                        _state_pull(repo, rel, sdir)
+                    _state_base(sdir, _sgit(repo, 'rev-parse', 'HEAD').stdout.strip())
+                    return True
+                ## The whole of git's answer: its hints push the `[rejected]`
+                ## line out of the quoted tail.
+                err = _said(pushed)
+                if not any(s in (pushed.stderr or '') for s in ('non-fast-forward', 'fetch first', 'stale info', 'is not an ancestor')):
+                    raise SystemExit('vuln-watch: the push of the state to ' + STATE_REF + ' was refused -- the state is NOT '
+                                     'pushed, so this tick may replay next run. git said: ' + err)
+                r = _sgit(repo, 'pull', '-q', '--rebase', 'origin', STATE_REF)
+                if r.returncode != 0:
+                    _sgit(repo, 'rebase', '--abort')
+                    raise SystemExit('vuln-watch: could not rebase onto ' + STATE_REF + ' to retry the push -- aborting; '
+                                     'this tick replays. git said: ' + _said(r))
+                rebased = True
+            raise SystemExit('vuln-watch: the push to ' + STATE_REF + ' failed after 5 retries (non-fast-forward)')
+        finally:
+            os.chdir(here)
+            _state_close(repo)
 
     os.makedirs(state_dir, exist_ok=True)
     ## alertlog.jsonl is append-only from several runners onto one branch:
@@ -2528,7 +2738,7 @@ tool commit_state:
             appended = len(delta)
     committed = False
     if state_commit:
-        committed = _commit_push_state(state_dir, 'chore(vuln-watch): watch tick, ' + str(appended) + ' alert(s)')
+        committed = _state_push(state_dir, None, 'chore(vuln-watch): watch tick, ' + str(appended) + ' alert(s)')
     print(json.dumps({'committed': committed,
                       'summary': 'state persisted (' + str(appended) + ' alert(s) logged)' +
                                  (', pushed' if committed else '')}, ensure_ascii=False))
@@ -2558,10 +2768,9 @@ workflow vuln_watch:
 
   plan -> poll_dependabot with {
     orgs: "{{outputs.plan.github_orgs}}",
-    api_base: "{{outputs.plan.github_api_base}}",
+    repo: "{{outputs.plan.repo}}",
     timeout_secs: "{{vars.fetch_timeout_secs}}",
     scratch_dir: "{{vars.scratch_dir}}",
-    allow_private: "{{vars.allow_private_sources}}",
     workspace: "{{vars.workspace_dir}}",
     state_dir: "{{vars.state_dir}}",
   }
@@ -2611,6 +2820,7 @@ workflow vuln_watch:
   match_policy -> confirm_versions with {
     alerts: "{{outputs.match_policy.alerts}}",
     github_orgs: "{{outputs.plan.github_orgs}}",
+    repo: "{{outputs.plan.repo}}",
     github_api_base: "{{outputs.plan.github_api_base}}",
     timeout_secs: "{{vars.fetch_timeout_secs}}",
     allow_private: "{{vars.allow_private_sources}}",

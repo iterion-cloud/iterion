@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/SocialGouv/iterion/internal/httpx"
+	"github.com/iterion-cloud/iterion/internal/httpx"
 )
 
 // DefaultPath is the URL path the engine binds the per-run ask-user

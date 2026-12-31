@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 const EnvOutputCorrectionBudget = "ITERION_OUTPUT_CORRECTION_BUDGET"
@@ -30,11 +30,15 @@ func DefaultOutputCorrectionBudget() int {
 // OutputSchemaError marks exhausted corrections or an unchanged invalid answer.
 // Generic execution recovery must not repeat the business task.
 type OutputSchemaError struct {
+	Stopped   bool
 	Unchanged bool
 	Cause     error
 }
 
 func (e *OutputSchemaError) Error() string {
+	if e.Stopped {
+		return fmt.Sprintf("structured output correction stopped: %v", e.Cause)
+	}
 	if e.Unchanged {
 		return fmt.Sprintf("structured output invalid: correction returned an unchanged answer: %v", e.Cause)
 	}

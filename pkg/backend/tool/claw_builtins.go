@@ -4,24 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	clawlsp "github.com/SocialGouv/iterion/pkg/claw/pkg/api/lsp"
-	clawmcp "github.com/SocialGouv/iterion/pkg/claw/pkg/api/mcp"
-	clawtask "github.com/SocialGouv/iterion/pkg/claw/pkg/api/task"
-	clawteam "github.com/SocialGouv/iterion/pkg/claw/pkg/api/team"
-	clawtools "github.com/SocialGouv/iterion/pkg/claw/pkg/api/tools"
-	clawworker "github.com/SocialGouv/iterion/pkg/claw/pkg/api/worker"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	clawlsp "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/lsp"
+	clawmcp "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/mcp"
+	clawtask "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/task"
+	clawteam "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/team"
+	clawtools "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools"
+	clawworker "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/worker"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/rewrite"
-	"github.com/SocialGouv/iterion/pkg/backend/tool/privacy"
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
-	"github.com/SocialGouv/iterion/pkg/internal/shellquote"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/rewrite"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool/privacy"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/internal/shellquote"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ctxKeyBashExtraEnv carries per-task env additions (KEY=value entries)
@@ -115,7 +116,7 @@ func RegisterClawBuiltinsWithScope(reg *Registry, scope *ReadScope, bashExtraEnv
 		{tool: clawtools.WriteFileTool(), exec: func(ctx context.Context, input map[string]any) (string, error) {
 			return clawtools.ExecuteWriteFile(ctx, clawWorkspaceFileInput(input, workspace(), "path"))
 		}},
-		{tool: workspaceGlobTool(), exec: func(ctx context.Context, input map[string]any) (string, error) {
+		{tool: workspaceGlobTool(), concurrentSafe: true, exec: func(ctx context.Context, input map[string]any) (string, error) {
 			return executeWorkspaceGlob(ctx, input, scope)
 		}},
 		{tool: clawtools.GrepTool(), exec: func(ctx context.Context, input map[string]any) (string, error) {
@@ -171,7 +172,7 @@ func RegisterClawWorkspaceDiagnosticsWithScope(reg *Registry, scope *ReadScope, 
 		return executeWorkspaceBash(ctx, input, workspace(), bashExtraEnv)
 	}
 	return registerClawSpecs(reg, []clawBuiltinSpec{
-		{tool: workspaceGrepTool(), exec: func(ctx context.Context, input map[string]any) (string, error) {
+		{tool: workspaceGrepTool(), concurrentSafe: true, exec: func(ctx context.Context, input map[string]any) (string, error) {
 			return executeWorkspaceGrep(ctx, input, scope)
 		}},
 		{tool: diagnosticShellTool(), exec: bashExec},
@@ -223,7 +224,7 @@ func executeWorkspaceBash(ctx context.Context, input map[string]any, workspace s
 // extraction.
 func registerClawSpecs(reg *Registry, specs []clawBuiltinSpec) error {
 	for _, s := range specs {
-		if err := RegisterClawTool(reg, s.tool, s.exec); err != nil {
+		if err := registerClawTool(reg, s); err != nil {
 			return fmt.Errorf("register %q: %w", s.tool.Name, err)
 		}
 	}
@@ -244,12 +245,13 @@ func registerClawSpecs(reg *Registry, specs []clawBuiltinSpec) error {
 // keeps the underlying tool's own transport guards (https-only, no
 // redirect downgrade).
 func RegisterClawReadImage(reg *Registry, scope *ReadScope) error {
-	return RegisterClawTool(reg,
-		clawtools.ReadImageTool(),
-		clawComputerUseAdapter(func(ctx context.Context, input map[string]any) (clawtools.ReadImageResult, error) {
+	return registerClawTool(reg, clawBuiltinSpec{
+		tool: clawtools.ReadImageTool(),
+		exec: clawImageResultAdapter(func(ctx context.Context, input map[string]any) (clawtools.ReadImageResult, error) {
 			return executeScopedReadImage(ctx, input, scope)
 		}),
-	)
+		imageResult: true,
+	})
 }
 
 // executeScopedReadImage gates read_image's `path` input on the read
@@ -293,8 +295,8 @@ func executeScopedReadImage(ctx context.Context, input map[string]any, scope *Re
 // strings.
 func RegisterClawComputerUse(reg *Registry) error {
 	return registerClawSpecs(reg, []clawBuiltinSpec{
-		{tool: clawtools.ScreenshotTool(), exec: clawComputerUseAdapter(clawtools.ExecuteScreenshot)},
-		{tool: clawtools.ComputerUseTool(), exec: clawComputerUseAdapter(clawtools.ExecuteComputerUse)},
+		{tool: clawtools.ScreenshotTool(), exec: clawImageResultAdapter(clawtools.ExecuteScreenshot), imageResult: true},
+		{tool: clawtools.ComputerUseTool(), exec: clawImageResultAdapter(clawtools.ExecuteComputerUse), imageResult: true},
 	})
 }
 
@@ -312,13 +314,14 @@ func RegisterClawConfig(reg *Registry, configMap map[string]any) error {
 	return RegisterClawTool(reg, clawtools.ConfigTool(), exec)
 }
 
-// clawComputerUseAdapter wraps a (ctx, input) → (ReadImageResult, error)
+// clawImageResultAdapter wraps a (ctx, input) → (ReadImageResult, error)
 // function into the (ctx, input) → (string, error) signature the
-// iterion tool registry expects. The result is JSON-encoded so
-// downstream agents see the description + blocks structure verbatim.
-// Works for ReadImageResult and ComputerUseResult alike — claw declares
-// them as a type alias.
-func clawComputerUseAdapter(fn func(context.Context, map[string]any) (clawtools.ReadImageResult, error)) func(context.Context, map[string]any) (string, error) {
+// iterion tool registry expects. The result is JSON-encoded; a tool
+// registered with imageResult has the tool loop decode it back
+// (ImageResultContent), so the model receives the image blocks, not their
+// base64 as text. Works for ReadImageResult and ComputerUseResult alike —
+// claw declares them as a type alias.
+func clawImageResultAdapter(fn func(context.Context, map[string]any) (clawtools.ReadImageResult, error)) func(context.Context, map[string]any) (string, error) {
 	return func(ctx context.Context, input map[string]any) (string, error) {
 		res, err := fn(ctx, input)
 		if err != nil {
@@ -334,30 +337,102 @@ func clawComputerUseAdapter(fn func(context.Context, map[string]any) (clawtools.
 
 // RegisterClawTool registers a single claw-code-go tool against the
 // registry. Use this to add specialised tools that RegisterClawBuiltins
-// does not include by default.
+// does not include by default. A name on toolcatalog's refused list is
+// refused even here: exec is replaced by the typed refusal and never called.
 func RegisterClawTool(reg *Registry, t api.Tool, exec func(ctx context.Context, input map[string]any) (string, error)) error {
-	schemaJSON, err := json.Marshal(t.InputSchema)
+	return registerClawTool(reg, clawBuiltinSpec{tool: t, exec: exec})
+}
+
+func registerClawTool(reg *Registry, spec clawBuiltinSpec) error {
+	if refusal, refused := toolcatalog.ClawRefusesBuiltin(spec.tool.Name); refused {
+		spec = refusedClawSpec(spec, refusal)
+	}
+	schemaJSON, err := json.Marshal(spec.tool.InputSchema)
 	if err != nil {
 		return fmt.Errorf("marshal schema: %w", err)
 	}
 	wrapped := func(ctx context.Context, input json.RawMessage) (string, error) {
+		if spec.refuses {
+			// The refusal answers before decoding: malformed input to a tool
+			// that cannot run earns the refusal, not a decode error.
+			return spec.exec(ctx, nil)
+		}
 		var args map[string]any
 		if len(input) > 0 {
-			if jerr := json.Unmarshal(input, &args); jerr != nil {
+			if contract := delegate.ValueContractFrom(ctx); spec.forwardsArguments && contract.Exact() {
+				object, ok, derr := contract.DecodeObject(ctx, input)
+				if derr != nil {
+					return "", fmt.Errorf("decode tool input: %w", derr)
+				}
+				if !ok {
+					return "", fmt.Errorf("decode tool input: the %s arguments are not a JSON object", spec.tool.Name)
+				}
+				args = object
+			} else if jerr := json.Unmarshal(input, &args); jerr != nil {
 				return "", fmt.Errorf("decode tool input: %w", jerr)
 			}
 		}
 		if args == nil {
 			args = map[string]any{}
 		}
-		return exec(ctx, args)
+		return spec.exec(ctx, args)
 	}
-	return reg.RegisterBuiltin(t.Name, t.Description, schemaJSON, wrapped)
+	return reg.registerBuiltin(spec.tool.Name, spec.tool.Description, schemaJSON, wrapped, builtinTraits{concurrentSafe: spec.concurrentSafe, imageResult: spec.imageResult})
+}
+
+// refusedClawSpec turns a claw built-in on toolcatalog's refused list into
+// its typed refusal. Every claw registration crosses registerClawTool, so the
+// list C159 warns from at compile time is the list refused here at run time:
+// no registrar can keep serving a listed name, and no listed name can be
+// refused with words other than the ones the compiler quoted.
+//
+// The tool stays registered — the name resolves, so a declaring node builds
+// and the model reads why it cannot use it — and one refusal feeds both the
+// advertised description, the first surface the model reads, and the error a
+// call earns. Both open on toolcatalog.ClawRefusedToolHeadline, the phrase the
+// ultracode grant conditions "that refusal is final, do not retry" on
+// (delegate.ultracodeOrchestrationInstruction). The input schema is kept, so
+// a provider that validates tool calls against it sees the tool claw ships.
+func refusedClawSpec(spec clawBuiltinSpec, refusal toolcatalog.ClawRefusal) clawBuiltinSpec {
+	name := spec.tool.Name
+	unavailable := "The " + name + " tool is " + toolcatalog.ClawRefusedToolHeadline
+	spec.tool.Description = unavailable +
+		" and every call to it returns an error: " + refusal.Reason + ". " + refusal.Remedy + "."
+	spec.exec = func(context.Context, map[string]any) (string, error) {
+		// spec.refuses: the input is neither decoded nor validated. The
+		// error reaches the model as its tool result and the run log through
+		// the tool-call hook.
+		return "", &delegate.ErrCapabilityUnsupported{
+			Backend:    toolcatalog.ClawBackend,
+			Capability: "the " + name + " tool",
+			Remedy:     unavailable + ". " + refusal.String(),
+		}
+	}
+	spec.refuses = true
+	return spec
 }
 
 type clawBuiltinSpec struct {
-	tool api.Tool
-	exec func(ctx context.Context, input map[string]any) (string, error)
+	tool           api.Tool
+	exec           func(ctx context.Context, input map[string]any) (string, error)
+	concurrentSafe bool
+	// imageResult: exec is a clawImageResultAdapter, its output a claw image
+	// result the tool loop hands the model as image blocks.
+	imageResult bool
+	// refuses marks an exec that answers a typed refusal whatever the input.
+	// registerClawTool then calls it with nil args WITHOUT decoding the input:
+	// the capability is missing whatever the model wrote, and a decode error
+	// would send it rewriting arguments for a tool that cannot run.
+	refuses bool
+	// forwardsArguments marks a built-in whose arguments cross, as values,
+	// into its result or an outbound request: structured_output echoes its
+	// payload, remote_trigger posts its json body. registerClawTool decodes
+	// them under the run's value contract (delegate.ValueContract), so in an
+	// Exact run every number reaches the result or the remote as written.
+	// Every other built-in consumes its arguments (a path, a pattern, a line
+	// count) and reads them as a legacy run always has: its numeric readers
+	// take a float64, and a json.Number would fail them.
+	forwardsArguments bool
 }
 
 // RegisterClawSimple registers the no-dependency claw tools that don't
@@ -369,12 +444,30 @@ type clawBuiltinSpec struct {
 func RegisterClawSimple(reg *Registry) error {
 	return registerClawSpecs(reg, []clawBuiltinSpec{
 		{tool: clawtools.SendUserMessageTool(), exec: clawtools.ExecuteSendUserMessage},
-		{tool: clawtools.RemoteTriggerTool(), exec: clawtools.ExecuteRemoteTrigger},
+		{tool: clawtools.RemoteTriggerTool(), exec: executeRemoteTrigger, forwardsArguments: true},
 		{tool: clawtools.SleepTool(), exec: clawtools.ExecuteSleep},
 		{tool: clawtools.NotebookEditTool(), exec: clawtools.ExecuteNotebookEdit},
 		{tool: clawtools.REPLTool(), exec: clawtools.ExecuteREPL},
-		{tool: clawtools.StructuredOutputTool(), exec: clawtools.ExecuteStructuredOutput},
+		{tool: clawtools.StructuredOutputTool(), exec: clawtools.ExecuteStructuredOutput, forwardsArguments: true},
 	})
+}
+
+// executeRemoteTrigger runs claw's remote_trigger on arguments decoded under
+// the run's value contract (forwardsArguments): the json body keeps every
+// number as written. timeout_seconds is the one number the tool consumes, and
+// its parser takes a float64, so a json.Number there is handed over as the
+// float64 a legacy decode reads (strconv.ParseFloat, bit for bit); one that
+// binary64 cannot hold (1e400) is refused, as a legacy decode refuses it.
+func executeRemoteTrigger(ctx context.Context, input map[string]any) (string, error) {
+	if n, ok := input["timeout_seconds"].(json.Number); ok {
+		secs, err := n.Float64()
+		if err != nil {
+			return "", fmt.Errorf("remote_trigger: timeout_seconds: %w", err)
+		}
+		input = maps.Clone(input)
+		input["timeout_seconds"] = secs
+	}
+	return clawtools.ExecuteRemoteTrigger(ctx, input)
 }
 
 // RegisterClawTodo registers the `todo_write` tool for read/write of the
@@ -382,8 +475,35 @@ func RegisterClawSimple(reg *Registry) error {
 // (~/.claw-code/todos/<workspace-fingerprint>.json, CLAW_TODOS_DIR override)
 // so agent runs never dirty git status/diff — each iterion worktree run gets
 // its own file via its worktree path's fingerprint. No dependency.
+//
+// The workspace fingerprint alone is not a session: the parallel branches of
+// a fan-out share one worktree, and so do the rounds of a loop and two runs
+// on one checkout. Keyed by it alone they read and overwrite one checklist —
+// an rgaa-audit adjudicator "reconciled" another batch's todo list and ruled
+// on that batch's criteria instead of its own (#3746). The executor stamps
+// the delegation's own scope on the context (WithTodoScope) and the list is
+// keyed by it; a context with no scope keeps the per-workspace file.
 func RegisterClawTodo(reg *Registry) error {
-	return RegisterClawTool(reg, clawtools.TodoWriteTool(), clawtools.ExecuteTodoWrite)
+	return RegisterClawTool(reg, clawtools.TodoWriteTool(), func(ctx context.Context, input map[string]any) (string, error) {
+		return clawtools.ExecuteTodoWriteScoped(ctx, input, TodoScopeFromContext(ctx))
+	})
+}
+
+type todoScopeKey struct{}
+
+// WithTodoScope returns a derived ctx whose todo_write calls read and write
+// the checklist of scope — one per delegation. Empty scope is a no-op.
+func WithTodoScope(ctx context.Context, scope string) context.Context {
+	if scope == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, todoScopeKey{}, scope)
+}
+
+// TodoScopeFromContext returns the scope set by WithTodoScope, or "".
+func TodoScopeFromContext(ctx context.Context) string {
+	s, _ := ctx.Value(todoScopeKey{}).(string)
+	return s
 }
 
 // AskUserHandler is invoked when the LLM calls ask_user. Returning an
@@ -471,17 +591,16 @@ func RegisterClawSubagents(reg *Registry, runner SubagentRunner) error {
 	// looking for subagents lands on the explanation rather than on nothing.
 	t.Description = unavailable +
 		" and every call to this tool returns an error: " + refusal.Reason + ". " + refusal.Remedy + "."
-	return RegisterClawTool(reg, t, func(context.Context, map[string]any) (string, error) {
-		// The input is not validated first: the capability is missing whatever
-		// the model wrote, and a schema complaint would send it rewriting
-		// arguments for a tool that cannot run. The error reaches the model as
-		// its tool result and the run log through the tool-call hook.
+	return registerClawTool(reg, clawBuiltinSpec{tool: t, refuses: true, exec: func(context.Context, map[string]any) (string, error) {
+		// spec.refuses: the input is neither decoded nor validated. The
+		// error reaches the model as its tool result and the run log through
+		// the tool-call hook.
 		return "", &delegate.ErrCapabilityUnsupported{
 			Backend:    toolcatalog.ClawBackend,
 			Capability: "the agent tool (subagents)",
 			Remedy:     unavailable + ". " + refusal.String(),
 		}
-	})
+	}})
 }
 
 // RegisterClawWebSearch registers the `web_search` tool. Reads
@@ -571,7 +690,8 @@ func RegisterClawToolSearch(reg *Registry, snapshot ToolSnapshot) error {
 			return "", err
 		}
 		if executable, ok := NodeExecutableToolsFrom(ctx); ok {
-			return enrichToolSearchResult(raw, tools, executable)
+			catalogueOnly, deferred := CatalogueOnlyToolsFrom(ctx)
+			return enrichToolSearchResult(raw, tools, executable, catalogueOnly, deferred)
 		}
 		return raw, nil
 	}
@@ -669,7 +789,10 @@ func RegisterClawWorkers(reg *Registry, workerReg *clawworker.WorkerRegistry) er
 }
 
 // RegisterClawTeams registers the four team_* tools that share a
-// *team.TeamRegistry. Teams are named groupings of task IDs.
+// *team.TeamRegistry. Teams are named groupings of task IDs. Nothing in
+// iterion reads the registry back, so the four names are on toolcatalog's
+// refused list and registerClawTool answers every call with the typed
+// refusal; the registry stays a parameter for claw's own executors.
 func RegisterClawTeams(reg *Registry, teamReg *clawteam.TeamRegistry) error {
 	if teamReg == nil {
 		return fmt.Errorf("register teams: team registry is nil")
@@ -691,7 +814,9 @@ func RegisterClawTeams(reg *Registry, teamReg *clawteam.TeamRegistry) error {
 }
 
 // RegisterClawCron registers the four cron_* tools that share a
-// *team.CronRegistry. Cron entries hold scheduled task prompts.
+// *team.CronRegistry. Cron entries hold scheduled task prompts. No scheduler
+// ever fires them, so the four names are on toolcatalog's refused list and
+// registerClawTool answers every call with the typed refusal.
 func RegisterClawCron(reg *Registry, cronReg *clawteam.CronRegistry) error {
 	if cronReg == nil {
 		return fmt.Errorf("register cron: cron registry is nil")
@@ -832,7 +957,9 @@ type ClawDefaults struct {
 
 	// Tasks, Workers, Teams, Crons, LSP hold the registries each tool
 	// family needs. Leave nil to have RegisterClawAll allocate a fresh
-	// empty registry.
+	// empty registry. Teams, Crons and LSP are accepted but inert: their
+	// tools are on toolcatalog's refused list, and registerClawTool answers
+	// every call with the typed refusal whatever registry is passed here.
 	Tasks   *clawtask.Registry
 	Workers *clawworker.WorkerRegistry
 	Teams   *clawteam.TeamRegistry
@@ -1076,7 +1203,9 @@ func registrySnapshot(reg *Registry) []api.Tool {
 
 // RegisterClawLSP registers the `lsp` action-dispatcher tool. The
 // lsp.Registry tracks connected language servers; build it once via
-// clawlsp.NewRegistry().
+// clawlsp.NewRegistry(). iterion registers no server into it and sets no
+// transport, so `lsp` is on toolcatalog's refused list and registerClawTool
+// answers every call with the typed refusal.
 func RegisterClawLSP(reg *Registry, lspReg *clawlsp.Registry) error {
 	if lspReg == nil {
 		return fmt.Errorf("register lsp: lsp registry is nil")

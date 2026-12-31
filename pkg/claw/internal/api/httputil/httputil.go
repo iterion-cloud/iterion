@@ -7,7 +7,7 @@ package httputil
 import (
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 )
 
 // Truncation budgets used across providers. They are exported so callers can

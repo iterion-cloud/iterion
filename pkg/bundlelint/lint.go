@@ -25,13 +25,14 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/backendcaps"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/backend/backendcaps"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // Code identifies a bundle-consistency diagnostic (C2xx family).
@@ -89,12 +90,15 @@ const (
 	// build that will honour the mode.
 	DiagInvocationModeUnsupported Code = "C215"
 
-	// DiagForgeSecretUnknown: the forge secret name the bot expects to be
-	// bound has no matching declaration in the main.bot secrets: block.
-	DiagForgeSecretUnknown Code = "C210"
-	// DiagForgeSecretNotFile: the forge secret is declared but not as a file
-	// mount (`as: file`), the form managed forge tokens are bound under.
-	DiagForgeSecretNotFile Code = "C211"
+	// C210 and C211 are retired (docs/references/diagnostics.md): they asked
+	// a forge-active bot to declare its forge secret as a file, the opposite
+	// of DiagCloneCredentialDeclared. The numbers are never reallocated.
+
+	// DiagCloneCredentialDeclared: the workflow declares a secret under a
+	// clone credential name (secrets.CloneCredentialNames). The server
+	// refuses the launch: it seals a repo-targeted run's forge token itself,
+	// as the run's clone credential, and never mounts it.
+	DiagCloneCredentialDeclared Code = "C216"
 
 	// DiagManifestCapNotInWorkflow: a manifest capability is granted by no
 	// workflow-level or node-level capabilities: list.
@@ -180,9 +184,9 @@ const (
 	// the push admission refuses it (bundle.SyntaxRequirements.Short).
 	DiagProfileSourceShort Code = "C256"
 
-	// Bot navigation vocabulary (C270–C271 — the C2xx bands below 270 are
-	// claimed by ir and by the manifest/workflow checks above; these start
-	// the next free band). Both are warnings, never errors: a category or
+	// Bot navigation vocabulary (C272–C273 — C270 and C271 are ir's, and
+	// the C2xx bands below them are claimed by ir and by the
+	// manifest/workflow checks above). Both are warnings, never errors: a category or
 	// tag this build does not know stays declared and the bot stays
 	// visible (grouped under Uncategorized) — the spine is curated, but an
 	// operator's explicit choice is never silently replaced. What the lint
@@ -196,6 +200,13 @@ const (
 	// seed (bundle.KnownBotTags). The set is open on purpose; the warning
 	// exists so a new facet is a deliberate act, not a drift.
 	DiagBotTagUnknown Code = "C273"
+
+	// DiagBotTierMissing: the manifest declares no `tier:`. A warning, never
+	// an error: the bundle loads and runs, but every roster, filter and
+	// catalogue badge reads the bot's maturity from that one key, so a bot
+	// without it is in none of them. An UNKNOWN tier never reaches the lint:
+	// the manifest decoder refuses it (bundle.UnknownTierError).
+	DiagBotTierMissing Code = "C275"
 
 	// Durable memory (C274). A warning, never an error: a skill teaching a
 	// write the bundle cannot perform is an authoring gap, and `iterion
@@ -357,12 +368,12 @@ func CheckConsistency(in Input) []Diag {
 	// and its main.bot alone is owed the same answer.
 	checkDurableMemoryPromises(&diags, in.Skills, in.Workflow)
 	checkPresets(&diags, in.Presets, in.launchedWorkflow())
+	checkCloneCredentialDeclared(&diags, in.Workflow)
 	if m != nil {
 		checkContractManifest(&diags, m, in.Workflow)
 		checkVarMaps(&diags, m, in.Workflow)
 		checkInvocationModes(&diags, m)
 		checkChatSurface(&diags, m, in.Workflow)
-		checkForgeSecret(&diags, m, in.Workflow)
 		checkCapabilities(&diags, m, in.Workflow, in.Frontmatter)
 		checkBundleNameStability(&diags, m, in.Workflow, in.DirName)
 		checkSkills(&diags, in.Skills)
@@ -380,10 +391,20 @@ func CheckConsistency(in Input) []Diag {
 }
 
 // checkBotTaxonomy holds the manifest's declared category and tags against
-// the navigation vocabulary (C270, C271). Warnings only: an unknown value
-// stays declared and the bot stays visible — the check names the known set
-// so the fix is a one-glance edit, never a silent rewrite.
+// the navigation vocabulary (C272, C273), and asks for the tier (C275).
+// Warnings only: an unknown category or tag stays declared and the bot stays
+// visible — the check names the known set so the fix is a one-glance edit,
+// never a silent rewrite.
 func checkBotTaxonomy(diags *[]Diag, m *bundle.Manifest) {
+	if m.Tier == "" {
+		*diags = append(*diags, Diag{
+			Code:     DiagBotTierMissing,
+			Severity: SeverityWarning,
+			Field:    "tier",
+			Message:  "the manifest declares no tier — the bot is in no tier's roster, filter or badge",
+			Hint:     "declare `tier:` — one of " + bundle.KnownBotTiersJoined(),
+		})
+	}
 	if m.Category != "" {
 		if _, ok := bundle.BotCategoryBySlug(m.Category); !ok {
 			*diags = append(*diags, Diag{
@@ -600,42 +621,25 @@ func checkVarMap(diags *[]Diag, w *ir.Workflow, vars map[string]string, code Cod
 	}
 }
 
-// checkForgeSecret fulfils the cross-reference the manifest parser documents
-// but cannot perform (it never sees main.bot): the forge secret the bot
-// expects must be declared, and as a file mount.
-func checkForgeSecret(diags *[]Diag, m *bundle.Manifest, w *ir.Workflow) {
+// checkCloneCredentialDeclared reports, as an error, every secret the
+// workflow declares under a clone credential name, whatever the declaration
+// says (file or env, optional or required, inline or not): the server
+// refuses such a launch (secrets.RefuseDeclaredCloneCredentials). Manifest-
+// free: a forge-active bot and any other are refused alike.
+func checkCloneCredentialDeclared(diags *[]Diag, w *ir.Workflow) {
 	if w == nil {
 		return
 	}
-	forgeActive := m.Forge != nil && len(m.Forge.Events) > 0
-	for _, inv := range m.Invocations {
-		if inv.Kind == bundle.InvocationKindForge {
-			forgeActive = true
-			break
+	for _, name := range secrets.CloneCredentialNames {
+		if _, ok := w.Secrets[name]; !ok {
+			continue
 		}
-	}
-	if !forgeActive {
-		return
-	}
-	name := m.Forge.SecretName() // nil-safe: returns DefaultForgeSecretName
-	sec, ok := w.Secrets[name]
-	if !ok {
 		*diags = append(*diags, Diag{
-			Code:     DiagForgeSecretUnknown,
-			Severity: SeverityWarning,
-			Field:    "forge.secret",
-			Message:  fmt.Sprintf("forge secret %q has no matching declaration in the workflow secrets: block; the managed forge token would be unbound at runtime", name),
-			Hint:     "declare `secrets: { " + name + ": { as: file, optional: true } }` in main.bot, or set forge.secret to an existing secret name",
-		})
-		return
-	}
-	if !sec.IsFile() {
-		*diags = append(*diags, Diag{
-			Code:     DiagForgeSecretNotFile,
-			Severity: SeverityWarning,
-			Field:    "forge.secret",
-			Message:  fmt.Sprintf("forge secret %q is declared as %q, but managed forge tokens are bound as a file mount (as: file)", name, sec.As),
-			Hint:     "set `as: file` on the secret declaration in main.bot",
+			Code:     DiagCloneCredentialDeclared,
+			Severity: SeverityError,
+			Field:    "secrets." + name,
+			Message:  fmt.Sprintf("the workflow declares secret %q, a clone credential name: the server refuses the launch — it seals a repo-targeted run's forge token itself and never mounts it", name),
+			Hint:     "remove the declaration; forge reads and writes go through the run's capabilities",
 		})
 	}
 }
@@ -858,7 +862,7 @@ func checkPresets(diags *[]Diag, presets []PresetDoc, w *ir.Workflow) {
 // a `memory:` block on a backend that cannot serve it, and a permission mode
 // no gate can parse, are ir's own diagnostics, and a warning speaking over
 // them would name the wrong fix.
-// bots.TestABundleSellsADurableBriefOnlyWhereItCanWriteOne is the corpus
+// catalogcorpus.TestABundleSellsADurableBriefOnlyWhereItCanWriteOne is the corpus
 // twin, which asks THIS package's capability predicate (NodeDurableWriter)
 // for the same node, so the two readers of the question cannot drift apart
 // again (iterion#2881: the twin's dispatch-posture route reading against
@@ -920,7 +924,7 @@ func checkDurableMemoryPromises(diags *[]Diag, skills []SkillDoc, w *ir.Workflow
 // something that is NOT a tool. A store builtin is a tool identifier and
 // nothing else, which is what makes a reference check precise here;
 // TestAPageNamingAWorkspaceWriterPromisesNoDurableMemory and the catalogue
-// gate (bots.TestCatalogBotsBundleConsistencyClean) are what keep it so.
+// gate (catalogcorpus.TestCatalogBotsBundleConsistencyClean) are what keep it so.
 func durableMemoryWriteTools() []string {
 	rows := toolcatalog.CanonicalRows()
 	var out []string
@@ -982,7 +986,7 @@ func anyNodeCanWriteDurably(w *ir.Workflow, ids []string) bool {
 //
 // It is THE asking of the durable-memory capability question, exported so the
 // warning (C274, through anyNodeCanWriteDurably) and its corpus twin
-// (bots.TestABundleSellsADurableBriefOnlyWhereItCanWriteOne) read ONE answer
+// (catalogcorpus.TestABundleSellsADurableBriefOnlyWhereItCanWriteOne) read ONE answer
 // by construction: the twin's own route reading was dispatch's posture while
 // this one is the walk's, and the two readers of the same question answered
 // one bundle oppositely (iterion#2881).
@@ -1151,7 +1155,7 @@ func readonlySurvivors(llm ir.LLMNode, route string, names []string) []string {
 // bounds what runs, independently of what exists, so every reader asking
 // "can this node reach a writer" must ask it — bundlelint's durable-memory
 // check and its corpus twin
-// (bots.TestABundleSellsADurableBriefOnlyWhereItCanWriteOne) read the
+// (catalogcorpus.TestABundleSellsADurableBriefOnlyWhereItCanWriteOne) read the
 // predicates of this family, exported so the two cannot drift.
 //
 // The spellings are the UNION of every route's (gateSpellings): the right

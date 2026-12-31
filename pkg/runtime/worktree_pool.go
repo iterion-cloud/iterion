@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/worktreepool"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/worktreepool"
 )
 
 // boundWorktreePool keeps `<store>/worktrees/` from growing without end.

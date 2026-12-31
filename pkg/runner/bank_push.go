@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func (r *Runner) bankPushPolicy() (int, time.Duration) {
@@ -40,6 +40,14 @@ func (r *Runner) bankPushPolicy() (int, time.Duration) {
 // the earlier banked pair untouched.
 func (r *Runner) pushBankWithRetry(ctx context.Context, msg *queue.RunMessage, workDir, tok, branch, head, finalStatus string) (attempts int, allowed bool, pushErr error) {
 	maxAttempts, delay := r.bankPushPolicy()
+	// The forge-facing commands run in a repository the runner owns, on the
+	// clone's objects: the run may have written its clone's configuration,
+	// and none of it is read there (newForgeRepo).
+	fr, ferr := r.newForgeRepo(ctx, workDir, msg.RepoURL)
+	if ferr != nil {
+		return attempts, true, fmt.Errorf("bank: %w", ferr)
+	}
+	defer fr.close()
 	// The tip this call already archived and compared. A failed push leaves
 	// the remote untouched, so without this the retry re-fetches, re-archives
 	// and emits a SECOND run_bank_superseded — against the very forge that
@@ -49,10 +57,10 @@ func (r *Runner) pushBankWithRetry(ctx context.Context, msg *queue.RunMessage, w
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		var oldHead string
 		if attempt == 1 {
-			oldHead = r.bankedBranchHead(ctx, workDir, tok, branch)
+			oldHead = r.bankedBranchHead(ctx, fr, tok, msg.RepoURL, branch)
 		} else {
 			var err error
-			oldHead, err = r.readBankedBranchHead(ctx, workDir, tok, branch)
+			oldHead, err = r.readBankedBranchHead(ctx, fr, tok, msg.RepoURL, branch)
 			if err != nil {
 				return attempts, true, fmt.Errorf("bank retry inspection failed: %w", errors.Join(pushErr, err))
 			}
@@ -64,8 +72,8 @@ func (r *Runner) pushBankWithRetry(ctx context.Context, msg *queue.RunMessage, w
 			if finalStatus == "finished" {
 				// A finished chain may be shorter than a dead attempt's;
 				// preserve its old commits before superseding it, as before.
-				r.preserveSupersededChain(ctx, msg, workDir, tok, branch, oldHead, head)
-			} else if !r.bankSupersedes(ctx, msg, workDir, tok, branch, oldHead, head) {
+				r.preserveSupersededChain(ctx, msg, fr, workDir, tok, branch, oldHead, head)
+			} else if !r.bankSupersedes(ctx, msg, fr, workDir, tok, branch, oldHead, head) {
 				return attempts, false, nil
 			}
 			guarded = oldHead
@@ -76,16 +84,16 @@ func (r *Runner) pushBankWithRetry(ctx context.Context, msg *queue.RunMessage, w
 			// so a concurrent first banker cannot be overwritten in the gap.
 			args = []string{"push", "--force-with-lease=refs/heads/" + branch + ":", "origin", head + ":refs/heads/" + branch}
 		}
-		// origin reads the clone's live credential store on each attempt;
-		// tok is only the redaction key, never a frozen push credential.
-		pushErr = r.runGit(ctx, workDir, tok, args...)
+		// tok is the run's live clone credential (hostGitToken), presented
+		// through git's environment: the clone keeps no credential.
+		pushErr = r.runForgeAuthEnv(ctx, fr, tok, msg.RepoURL, nil, args...)
 		attempts++
 		if pushErr == nil || attempt == maxAttempts || ctx.Err() != nil {
 			return attempts, true, pushErr
 		}
 		data := bankPushErrorData(branch, head, pushErr)
 		data["attempt"], data["max_attempts"], data["delay_ms"] = attempt, maxAttempts, delay.Milliseconds()
-		r.recordBankEvent(msg, store.EventRunBankRetry, data)
+		r.recordBankEvent(ctx, msg, store.EventRunBankRetry, data)
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
@@ -97,8 +105,8 @@ func (r *Runner) pushBankWithRetry(ctx context.Context, msg *queue.RunMessage, w
 	return attempts, true, pushErr
 }
 
-func (r *Runner) readBankedBranchHead(ctx context.Context, workDir, tok, branch string) (string, error) {
-	out, err := r.runGitOutEnv(ctx, workDir, tok, nil, "ls-remote", "origin", "refs/heads/"+branch)
+func (r *Runner) readBankedBranchHead(ctx context.Context, fr *forgeRepo, tok, repoURL, branch string) (string, error) {
+	out, err := r.runForgeAuthOut(ctx, fr, tok, repoURL, nil, "ls-remote", "origin", "refs/heads/"+branch)
 	if err != nil {
 		return "", err
 	}
@@ -122,8 +130,16 @@ func bankPushErrorData(branch, head string, err error) map[string]any {
 	return data
 }
 
-func (r *Runner) recordBankEvent(msg *queue.RunMessage, kind store.EventType, data map[string]any) {
-	wctx, cancel := context.WithTimeout(context.Background(), parkStoreOpTimeout)
+// recordBankEvent puts a bank outcome on the run's timeline, detached from
+// ctx's cancellation and under the binding its delivery picked up
+// (detachedRunContext).
+func (r *Runner) recordBankEvent(ctx context.Context, msg *queue.RunMessage, kind store.EventType, data map[string]any) {
+	base, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		r.cfg.Logger.Warn("runner: run %s: could not emit %s: %v", msg.RunID, kind, err)
+		return
+	}
+	wctx, cancel := context.WithTimeout(base, parkStoreOpTimeout)
 	defer cancel()
 	idCtx := store.WithIdentity(wctx, msg.TenantID, msg.OwnerID)
 	if _, err := r.cfg.Store.AppendEvent(idCtx, msg.RunID, store.Event{Type: kind, Data: data}); err != nil {

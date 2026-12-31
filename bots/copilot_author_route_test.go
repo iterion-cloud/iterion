@@ -1,15 +1,16 @@
 package bots
 
 import (
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
 )
 
 func TestCopilotPersistedAuthorsUseClawWithClaudeFallback(t *testing.T) {
-	raw, err := botUnitSource("copilot/main.bot")
+	raw, err := catalogtest.BotUnitSource("copilot/main.bot")
 	if err != nil {
 		t.Fatalf("read copilot: %v", err)
 	}

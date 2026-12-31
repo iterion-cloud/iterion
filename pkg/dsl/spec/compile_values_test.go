@@ -2,13 +2,13 @@ package spec_test
 
 import (
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/spec"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/spec"
 )
 
 // compileProbes is, for every property whose listed values are the
@@ -78,6 +78,11 @@ var hostCompileProbes = map[string]map[string]map[string]string{
 			"workflow": "agent a:\n  model: \"m\"\nworkflow w:\n  entry: a\n  codemode:\n    mode: %s\n    tool_calls: 128\n  a -> done\n",
 			"agent":    "agent a:\n  model: \"m\"\n  backend: \"claw\"\n  codemode:\n    mode: %s\n    tool_calls: 128\nworkflow w:\n  entry: a\n  a -> done\n",
 			"judge":    "judge a:\n  model: \"m\"\n  backend: \"claw\"\n  codemode:\n    mode: %s\n    tool_calls: 128\nworkflow w:\n  entry: a\n  a -> done\n",
+		},
+		"defer": {
+			"workflow": "agent a:\n  model: \"m\"\nworkflow w:\n  entry: a\n  codemode:\n    defer: %s\n    tool_calls: 128\n  a -> done\n",
+			"agent":    "agent a:\n  model: \"m\"\n  backend: \"claw\"\n  codemode:\n    defer: %s\n    tool_calls: 128\nworkflow w:\n  entry: a\n  a -> done\n",
+			"judge":    "judge a:\n  model: \"m\"\n  backend: \"claw\"\n  codemode:\n    defer: %s\n    tool_calls: 128\nworkflow w:\n  entry: a\n  a -> done\n",
 		},
 	},
 	"sandbox": {

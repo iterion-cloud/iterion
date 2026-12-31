@@ -1,6 +1,6 @@
 package retrypolicy
 
-import "github.com/SocialGouv/iterion/pkg/store"
+import "github.com/iterion-cloud/iterion/pkg/store"
 
 // ---------------------------------------------------------------------------
 // The automatic-resume classification.
@@ -194,12 +194,22 @@ var classification = map[store.FailureCode]Disposition{
 	// a policy-holding driver), never a retry.
 	store.FailureSandboxCrossingRefused: DispositionDeterministic,
 	store.FailureSandboxNetworkRefused:  DispositionDeterministic,
+	// The image policy refuses the image the run names: a redelivery
+	// meets the same image and the same allow-list — the cure is the
+	// author's (pin it, use an allowed repository) or the operator's.
+	store.FailureSandboxImageRefused: DispositionDeterministic,
 	// The driver can neither bind nor copy the run's attachments: a
 	// redelivery meets the same driver.
 	store.FailureAttachmentsUndeliverable: DispositionDeterministic,
 	// The node names an attachment path the run cannot hand it: the same
 	// on every redelivery.
 	store.FailureAttachmentPathUnavailable: DispositionDeterministic,
+	// A spend no budget counter can hold: the same output — or the same
+	// provider report — is refused identically on every attempt, and a
+	// redelivery that passed a one-off would finish past a figure no cap
+	// saw. An operator who fixed the node, or who reads the provider's
+	// report as a glitch, resumes by hand.
+	store.FailureSpendRefused: DispositionDeterministic,
 }
 
 // Classify reports what an automatic resume can achieve for this code.

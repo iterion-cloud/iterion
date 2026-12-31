@@ -10,9 +10,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/SocialGouv/iterion/connectors"
-	"github.com/SocialGouv/iterion/pkg/connector/overlay"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/connectors"
+	"github.com/iterion-cloud/iterion/pkg/connector/overlay"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
 )
 
 // errNoSuchConnector marks the ONE catalog failure a layered lookup may fall

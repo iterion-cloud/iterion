@@ -1,5 +1,5 @@
 import { errorMessage } from "@/lib/errorHints";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { InlineBanner } from "@/components/ui/InlineBanner";
 import { Button } from "@/components/ui/Button";
@@ -11,13 +11,18 @@ import {
   ApiError,
   acceptInvitationLoggedIn,
   lookupInvitation,
+  teamOfOwnAcceptedInvitation,
 } from "@/api/auth";
+import { signOutInProgress } from "@/api/client";
+import { attemptSignal } from "@/api/actNotices";
 import { useAuth } from "@/auth/AuthContext";
 import { STUDIO_BASE } from "@/lib/scope";
 
 // AcceptInvitation handles /invitations/accept?token=…:
 //   anonymous → bounce to /login?invite=TOKEN&next=/invitations/accept?token=…
 //   authed    → lookup → accept → reload identity → switch to the new team → /teams/{id}
+//   authed, invitation already accepted → ask the accept whether THIS account
+//             accepted it: if so, land on its team; otherwise say so.
 //
 // The Login view already handles the `?invite=` query for the register
 // flow; we add `?next=` so a fresh login lands back here to finish.
@@ -28,6 +33,16 @@ export default function AcceptInvitation() {
   const [pasted, setPasted] = useState("");
   const [acceptErr, setAcceptErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [joinedTeam, setJoinedTeam] = useState<{ id: string; scope: AbortSignal }>();
+  const here = useRef(false);
+  useEffect(() => {
+    here.current = true;
+    return () => { here.current = false; };
+  }, []);
+  // ownCheck is the answer to "did this account accept it?" for an
+  // invitation the lookup reports already accepted; it is asked once.
+  const ownCheckAsked = useRef(false);
+  const [ownCheckErr, setOwnCheckErr] = useState<string | null>(null);
 
   // Parse the token once.
   useEffect(() => {
@@ -43,14 +58,19 @@ export default function AcceptInvitation() {
     enabled: token !== "",
   });
   const info = lookupQuery.data ?? null;
-  const lookupErr = lookupQuery.error
+  // The lookup is anonymous: its 409 says the invitation was accepted, not by
+  // whom. A signed-in visitor asks the accept, which names the team to the
+  // account that accepted it and to nobody else.
+  const alreadyAccepted =
+    status === "authenticated" && lookupQuery.error instanceof ApiError && lookupQuery.error.status === 409;
+  const lookupErr = lookupQuery.error && !alreadyAccepted
     ? lookupQuery.error instanceof ApiError
       ? lookupQuery.error.message
       : errorMessage(lookupQuery.error)
     : null;
   // An accept failure replaces the lookup result display, like the old
   // shared error slot did.
-  const err = acceptErr ?? lookupErr;
+  const err = acceptErr ?? ownCheckErr ?? lookupErr;
 
   // Anonymous → bounce to /login with the invite + return URL.
   useEffect(() => {
@@ -64,19 +84,71 @@ export default function AcceptInvitation() {
     }
   }, [status, token, navigate]);
 
+  // Joining and opening are separate outcomes. After a successful join only
+  // the team switch can be retried, even when the lookup refetches a 409.
+  const landOn = useCallback(
+    async (teamID: string, scope: AbortSignal) => {
+      // The identity read can itself discover a new account in this browser.
+      // Keep the original account scope through the switch and its retry.
+      const current = () => {
+        if (!here.current || signOutInProgress()) return false;
+        if (!scope.aborted) return true;
+        setJoinedTeam(undefined);
+        setAcceptErr("Your session or account changed. Reopen this invitation with the original account.");
+        return false;
+      };
+      ownCheckAsked.current = true;
+      if (!current()) return;
+      setBusy(true);
+      try {
+        await reloadIdentity();
+        if (!current()) return;
+        await selectTeam(teamID);
+        if (current()) navigate(`${STUDIO_BASE}/teams/${encodeURIComponent(teamID)}`, { replace: true });
+      } catch {
+        if (current()) setJoinedTeam({ id: teamID, scope });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [navigate, reloadIdentity, selectTeam],
+  );
+
+  useEffect(() => {
+    if (!alreadyAccepted || busy || ownCheckAsked.current) return;
+    const scope = attemptSignal(true);
+    ownCheckAsked.current = true;
+    // An accepted invitation grants nothing more: the accept refuses before
+    // any write, and its refusal is what names the acceptee's team.
+    acceptInvitationLoggedIn(token).then(
+      (mb) => landOn(mb.team_id, scope),
+      (e: unknown) => {
+        const team = teamOfOwnAcceptedInvitation(e);
+        if (team) return landOn(team, scope);
+        setOwnCheckErr(
+          e instanceof ApiError && e.status === 409
+            ? "This invitation has already been accepted, and not by this account — or the access it gave was removed since. Ask the person who invited you for a new invitation."
+            : e instanceof ApiError
+              ? e.message
+              : errorMessage(e),
+        );
+      },
+    );
+  }, [alreadyAccepted, busy, token, landOn]);
+
   const accept = async () => {
+    const scope = attemptSignal(true);
     setBusy(true);
     setAcceptErr(null);
     try {
       const mb = await acceptInvitationLoggedIn(token);
-      await reloadIdentity();
-      try {
-        await selectTeam(mb.team_id);
-      } catch {
-        // Ignore — reloadIdentity may have already picked the team.
-      }
-      navigate(`/teams/${mb.team_id}`, { replace: true });
+      await landOn(mb.team_id, scope);
     } catch (e) {
+      const team = teamOfOwnAcceptedInvitation(e);
+      if (team) {
+        await landOn(team, scope);
+        return;
+      }
       const msg = e instanceof ApiError ? e.message : errorMessage(e);
       setAcceptErr(msg);
     } finally {
@@ -147,12 +219,20 @@ export default function AcceptInvitation() {
             </Button>
           </form>
         )}
-        {err && (
+        {joinedTeam && (
+          <div className="space-y-2">
+            <InlineBanner tone="warning" layout="inline">
+              You joined the team, but we could not open it. Try selecting it again.
+            </InlineBanner>
+            <Button loading={busy} onClick={() => void landOn(joinedTeam.id, joinedTeam.scope)}>Open joined team</Button>
+          </div>
+        )}
+        {err && !joinedTeam && (
           <InlineBanner tone="danger" layout="inline">
             {err}
           </InlineBanner>
         )}
-        {token && !info && !err && (
+        {token && !info && !err && !joinedTeam && (
           <div
             className="flex items-center gap-2 text-sm text-fg-muted"
             aria-live="polite"
@@ -161,16 +241,34 @@ export default function AcceptInvitation() {
             <span>Checking your invitation…</span>
           </div>
         )}
-        {info && !err && (
+        {info && !err && !joinedTeam && (
           <div className="space-y-2 text-sm">
             <div>
               <span className="text-fg-muted">Team:</span>{" "}
               <span className="font-medium">{info.team_name}</span>
             </div>
+            {info.org_name && (
+              <div>
+                <span className="text-fg-muted">Organization:</span>{" "}
+                <span className="font-medium">{info.org_name}</span>
+              </div>
+            )}
             <div>
               <span className="text-fg-muted">Role:</span>{" "}
               <span className="font-medium">{info.role}</span>
             </div>
+            {info.org_role && (
+              <div>
+                <span className="text-fg-muted">Organization role:</span>{" "}
+                <span className="font-medium">{info.org_role}</span>
+              </div>
+            )}
+            {info.invited_by && (
+              <div>
+                <span className="text-fg-muted">Invited by:</span>{" "}
+                <span className="font-mono text-xs">{info.invited_by}</span>
+              </div>
+            )}
             <div>
               <span className="text-fg-muted">Invited email:</span>{" "}
               <span className="font-mono text-xs">{info.email}</span>

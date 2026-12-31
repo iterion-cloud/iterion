@@ -8,32 +8,49 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	"github.com/SocialGouv/iterion/pkg/backend/tool/privacy"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool/privacy"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // ---------------------------------------------------------------------------
 // Template resolution
 // ---------------------------------------------------------------------------
 
+// Bind the schema to one prompt render. A shared prompt can serve nodes
+// with different inputs, and the same task may render non-prompt paths.
+type promptContext struct {
+	resolver *TemplateResolver
+	input    map[string]any
+	td       *TemplateData
+}
+
+func (e *ClawExecutor) promptContext(node ir.Node, input map[string]any, td *TemplateData) promptContext {
+	r := e.templateResolver()
+	r.InputSchema = e.schemas[ir.NodeInputSchema(node)]
+	return promptContext{resolver: r, input: input, td: td}
+}
+
+func (pc promptContext) render(body string) string {
+	return pc.resolver.Resolve(body, pc.input, pc.td)
+}
+
 // buildUserMessage constructs the user message for an LLM call.
 // userPrompt is the prompt reference name from the node (empty if not set).
-// td carries the runtime state for cross-namespace refs (`outputs.*`,
-// `loop.*`, `artifacts.*`, `run.*`); pass nil to skip those.
-func (e *ClawExecutor) buildUserMessage(userPrompt string, input map[string]any, td *TemplateData) string {
+func (e *ClawExecutor) buildUserMessage(userPrompt string, pc promptContext) string {
 	// If the node has a user prompt template, resolve it.
 	if userPrompt != "" {
 		if p, ok := e.prompts[userPrompt]; ok {
-			return e.resolveTemplate(p.Body, input, td)
+			return pc.render(p.Body)
 		}
 	}
 
 	// Fallback: serialize input as the user message. The leaves take the
 	// model-boundary pass BEFORE the marshal: a value holding a quote or a
 	// backslash comes out escaped twice, a form the matcher does not register.
+	input := pc.input
 	if len(input) == 0 {
 		return ""
 	}
@@ -62,16 +79,16 @@ func (e *ClawExecutor) buildUserMessage(userPrompt string, input map[string]any,
 // UserPrompt without bothering with multimodal wrapping.
 func (e *ClawExecutor) buildUserContent(
 	userPrompt string,
-	input map[string]any,
-	td *TemplateData,
+	pc promptContext,
 	imageAttachments map[string]bool,
 ) (string, []delegate.ContentBlock) {
+	td := pc.td
 	if userPrompt == "" || td == nil || len(td.Attachments) == 0 || len(imageAttachments) == 0 {
-		return e.buildUserMessage(userPrompt, input, td), nil
+		return e.buildUserMessage(userPrompt, pc), nil
 	}
 	p, ok := e.prompts[userPrompt]
 	if !ok {
-		return e.buildUserMessage(userPrompt, input, td), nil
+		return e.buildUserMessage(userPrompt, pc), nil
 	}
 
 	var (
@@ -128,7 +145,7 @@ func (e *ClawExecutor) buildUserContent(
 				continue
 			}
 		}
-		val, resolved := e.resolveTemplateRef(ref, input, td)
+		val, resolved := pc.resolver.ResolveRef(ref, pc.input, td)
 		if resolved {
 			text.WriteString(val)
 			buf.WriteString(val)
@@ -242,8 +259,7 @@ const maxTemplateExpansionSize = 5 * 1024 * 1024 // 5 MB
 
 // templateResolver is the executor's view of the shared renderer: its
 // vars, its secret guard when one is wired, its logger for the expansion
-// warning. Unresolved references stay silent here — the model reads the
-// placeholder — a dry run listens to them (TemplateResolver.Unresolved).
+// warning. Only a dry run listens for unresolved references.
 func (e *ClawExecutor) templateResolver() *TemplateResolver {
 	r := &TemplateResolver{Vars: e.vars, Warn: func(format string, args ...any) {
 		if e.logger != nil {
@@ -263,15 +279,9 @@ func (e *ClawExecutor) resolveTemplate(body string, input map[string]any, td *Te
 	return e.templateResolver().Resolve(body, input, td)
 }
 
-// resolveTemplateRef resolves a single "namespace.path" reference —
-// TemplateResolver.ResolveRef with the executor's vars and secret guard.
-func (e *ClawExecutor) resolveTemplateRef(ref string, input map[string]any, td *TemplateData) (string, bool) {
-	return e.templateResolver().ResolveRef(ref, input, td)
-}
-
 // outputsTemplateValue resolves one `outputs.<node>[.<field>…]` reference to
 // its RAW value from the template snapshot — the single lookup behind the
-// prompt path (resolveTemplateRef, which formats it) and the tool command /
+// prompt path (ResolveRef, which formats it) and the tool command /
 // script / postcondition path (resolveTemplateWith, which shell-escapes or
 // JSON-encodes it), so an output a prompt can read cannot stay a literal in
 // a command. Unresolved — no snapshot, a node that has not produced, a field
@@ -377,7 +387,7 @@ func runNamespaceValue(ctxRunID string, td *TemplateData, member string) (any, b
 
 // drillTemplatePath walks a dotted path through nested maps. Returns
 // the leaf value and true on success, or (nil, false) when any segment
-// can't be resolved. Used by resolveTemplateRef to drill into
+// can't be resolved. Used by ResolveRef to drill into
 // outputs.<node>.<field>, loop.<name>.previous_output.<field>, etc.
 func drillTemplatePath(root map[string]any, path []string) (any, bool) {
 	if len(path) == 0 {

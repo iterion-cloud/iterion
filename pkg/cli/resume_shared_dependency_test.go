@@ -8,12 +8,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/cli"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/clitest"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // TestResume_aSharedDependencyChangeComesAfterTheScratchLoss: `iterion
@@ -99,7 +100,7 @@ func TestResume_aSharedDependencyChangeComesAfterTheScratchLoss(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			p, _ := newTestPrinter(cli.OutputHuman)
+			p, _ := clitest.NewTestPrinter(cli.OutputHuman)
 			err = cli.RunResumeWithFile(ctx, child, cli.ResumeOptions{RunID: r.ID, StoreDir: storeDir}, p)
 			if tc.lost {
 				var rt *runtime.RuntimeError

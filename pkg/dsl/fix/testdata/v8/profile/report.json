@@ -1,0 +1,35 @@
+[
+  {
+    "file": "flow.bot",
+    "changed": true,
+    "profile_moved": true,
+    "rewrites": [
+      {
+        "construct": "dsl:1",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#syntax-profile-1-dsl1",
+        "line": 4,
+        "to": "dsl: 2"
+      },
+      {
+        "construct": "dsl:1",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#syntax-profile-1-dsl1",
+        "line": 2,
+        "from": "## strict-escape: on"
+      },
+      {
+        "construct": "dsl:1",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#syntax-profile-1-dsl1",
+        "line": 10,
+        "from": "\"printf 'a\\nb'\"",
+        "to": "\"printf 'a\\nb'\""
+      }
+    ],
+    "prompts": [
+      {
+        "Name": "brief",
+        "Line": 4,
+        "BlankLines": 1
+      }
+    ]
+  }
+]

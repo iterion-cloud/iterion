@@ -13,14 +13,15 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/pkg/botinstall"
-	"github.com/SocialGouv/iterion/pkg/botlock"
-	"github.com/SocialGouv/iterion/pkg/botregistry"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/server/projects"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/subbotsource"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/hometest"
+	"github.com/iterion-cloud/iterion/pkg/botinstall"
+	"github.com/iterion-cloud/iterion/pkg/botlock"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/server/projects"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/subbotsource"
 )
 
 type dependencyTransactionFixture struct {
@@ -741,7 +742,7 @@ func TestAssistantDependencyOriginDelegation(t *testing.T) {
 	if os.Getenv("ITERION_DEPENDENCY_ORIGIN_TEST_CHILD") == "" {
 		privateConfig := t.TempDir()
 		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestAssistantDependencyOriginDelegation$")
-		cmd.Env = append(os.Environ(), "ITERION_DEPENDENCY_ORIGIN_TEST_CHILD=1", "XDG_CONFIG_HOME="+privateConfig, "HOME="+privateConfig, "APPDATA="+privateConfig)
+		cmd.Env = append(os.Environ(), hometest.ChildHomeEnv(t), "ITERION_DEPENDENCY_ORIGIN_TEST_CHILD=1", "XDG_CONFIG_HOME="+privateConfig, "HOME="+privateConfig, "APPDATA="+privateConfig)
 		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("isolated provenance test: %v\n%s", err, output)
 		}

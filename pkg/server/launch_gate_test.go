@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/orgusage"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/orgusage"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // fakeActiveStore satisfies the activeRunCounter capability the
@@ -39,6 +39,9 @@ func (erroringCounter) ReleaseRun(context.Context, orgusage.Subject, time.Time) 
 }
 func (erroringCounter) Usage(context.Context, orgusage.Subject, time.Time) (orgusage.MonthlyUsage, error) {
 	return orgusage.MonthlyUsage{}, context.DeadlineExceeded
+}
+func (erroringCounter) PurgeSubject(context.Context, orgusage.Subject) error {
+	return context.DeadlineExceeded
 }
 
 // gateSpec describes one org+team to seed for a launch-gate test. The

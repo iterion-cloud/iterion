@@ -8,12 +8,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/deeplink"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
-	"github.com/SocialGouv/iterion/pkg/usernotify"
+	"github.com/iterion-cloud/iterion/pkg/deeplink"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/usernotify"
 )
 
 // OpsDispatcher is the CLOUD twin of the in-process Manager for run-outcome
@@ -265,9 +266,13 @@ func (d *OpsDispatcher) stampSeen(ctx context.Context, evKey string) {
 
 // classify maps the persisted run onto an operator alert. failed_resumable
 // is the interesting one — the status the in-process Manager never alerted
-// on and the one that goes quiet for DAYS when nobody is told.
+// on and the one that goes quiet for DAYS when nobody is told. The run is
+// read through the read door (store.ObserveRunFrom): the run read is the
+// event's, whatever run the caller's context belongs to. The dispatcher
+// writes nothing to the run, so the header is observed without the run's
+// write lock (store.LockFreeObservation).
 func (d *OpsDispatcher) classify(ctx context.Context, ev trigger.Event) (Alert, *store.Run, bool) {
-	run, err := d.Runs.LoadRun(store.WithoutTenantFilter(ctx), ev.Subject.ID)
+	_, run, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), d.Runs, ev.Subject.ID, store.LockFreeObservation())
 	if err != nil || run == nil {
 		return Alert{}, nil, false
 	}
@@ -297,13 +302,13 @@ func (d *OpsDispatcher) classify(ctx context.Context, ev trigger.Event) (Alert, 
 			a.Reason = "no automatic retry armed — needs an operator resume"
 		}
 		if run.Error != "" {
-			a.Reason += " · " + truncate(run.Error, 200)
+			a.Reason += " · " + textclip.Clip(run.Error, 200, "…")
 		}
 		a.FailureCode = string(run.FailureCode)
 		return a, run, true
 	case store.RunStatusFailed:
 		a.Kind = KindRunFailed
-		a.Reason = truncate(run.Error, 200)
+		a.Reason = textclip.Clip(run.Error, 200, "…")
 		a.FailureCode = string(run.FailureCode)
 		return a, run, true
 	default:
@@ -425,11 +430,4 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }

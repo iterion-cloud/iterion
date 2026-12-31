@@ -7,7 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/internal/clitest"
+	"github.com/iterion-cloud/iterion/pkg/cli"
 )
 
 // `iterion validate main.bot` run from the bot's own directory: the include
@@ -21,7 +22,7 @@ func TestValidate_ResolvesAnIncludeBesideARelativePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(dir)
-	p, buf := newTestPrinter(cli.OutputJSON)
+	p, buf := clitest.NewTestPrinter(cli.OutputJSON)
 	_ = cli.RunValidate("main.bot", p)
 	var result cli.ValidateResult
 	if err := json.Unmarshal(buf.Bytes(), &result); err != nil {

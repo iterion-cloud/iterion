@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
 // WITNESSES (ADR-162 U5): the `.git` floor on the kubernetes driver — the
@@ -35,8 +35,9 @@ import (
 // fourth.
 
 // untrustedCloneFixture builds a real clone shaped like the runner's: a
-// committed working tree plus the live credential store the runner writes
-// at .git/iterion-credentials (installGitCredentialStore).
+// committed working tree plus a credential store at .git/iterion-credentials
+// — the runner writes none any more, and the floor holds whatever the clone
+// carries.
 func untrustedCloneFixture(t *testing.T) string {
 	t.Helper()
 	isolateExecEnvironment(t)

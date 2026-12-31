@@ -12,8 +12,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongoutil"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // Collection names.
@@ -1001,6 +1001,16 @@ func (s *MongoAttachmentStore) Put(ctx context.Context, a Attachment) error {
 		return fmt.Errorf("credpool: put attachment: %w", err)
 	}
 	return nil
+}
+
+func (s *MongoAttachmentStore) PutIfAbsent(ctx context.Context, a Attachment) (bool, error) {
+	a.CreatedAt = time.Now().UTC()
+	a.UpdatedAt = a.CreatedAt
+	_, err := s.col.InsertOne(ctx, a)
+	if mongo.IsDuplicateKeyError(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (s *MongoAttachmentStore) PutIfUnchanged(ctx context.Context, a Attachment, expected time.Time) (bool, error) {

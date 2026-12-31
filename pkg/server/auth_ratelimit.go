@@ -12,15 +12,19 @@ import (
 	"time"
 )
 
-// peekJSONField reads a single string field from a JSON request body
-// without consuming it for downstream handlers. Used by the auth
-// rate-limiter to extract `email` for the per-account tier without
-// breaking the standard json.Unmarshal in handleLogin.
+// peekJSONEmail reads the `email` of a JSON request body without
+// consuming it for downstream handlers. Used by the auth rate-limiter to
+// key its per-account tier. The body is decoded exactly as the handlers
+// decode it — json.Unmarshal into a struct field tagged "email" — so the
+// key names the address the handler acts on: the field name matches
+// case-insensitively ("Email", "EMAIL") and the last duplicate wins, as
+// for the handler; a decoy under the exact key followed by the target
+// under another spelling keys the target.
 //
 // Cheap: reads at most ~4 KB; restores the body before returning.
-// Returns "" on any parse failure — the downstream handler will
-// surface the real 400 / 401 to the caller.
-func peekJSONField(r *http.Request, field string) string {
+// Returns "" on any parse failure — the downstream handler will surface
+// the real 400 / 401 to the caller.
+func peekJSONEmail(r *http.Request) string {
 	if r.Body == nil {
 		return ""
 	}
@@ -31,20 +35,25 @@ func peekJSONField(r *http.Request, field string) string {
 	}
 	// Restore the body so the downstream handler reads the same bytes.
 	r.Body = io.NopCloser(bytes.NewReader(buf))
-	var m map[string]any
-	if err := json.Unmarshal(buf, &m); err != nil {
+	var body struct {
+		Email string `json:"email"`
+	}
+	if err := json.Unmarshal(buf, &body); err != nil {
 		return ""
 	}
-	v, _ := m[field].(string)
-	return v
+	return body.Email
 }
 
 // authRateLimiterBackend is the token-bucket rate limiter. The in-memory impl
 // (authRateLimiter) is per-pod (with replicas the effective limit is N× — an
 // acceptable soft defense); the Valkey impl (valkey_stores.go) makes it exact
 // across replicas via an atomic Lua token-bucket.
+//
+// allow returns the backend's error instead of deciding on it: whether a
+// request passes a limiter that did not answer is the caller's policy, and
+// Server.rateLimit — the one caller — admits it, logs it and counts it.
 type authRateLimiterBackend interface {
-	allow(key string, cfg authBucketCfg) (bool, time.Duration)
+	allow(key string, cfg authBucketCfg) (bool, time.Duration, error)
 	// refund gives one token back to the named bucket, capped at burst —
 	// the undo of an allow a caller did not keep (#1726). A key the limiter
 	// no longer holds (evicted under the LRU cap, or the Valkey key
@@ -94,8 +103,9 @@ func newAuthRateLimiter() *authRateLimiter {
 }
 
 // allow decrements one token from the named bucket if available.
-// Returns (true, 0) on success, (false, retryAfter) when throttled.
-func (r *authRateLimiter) allow(key string, cfg authBucketCfg) (bool, time.Duration) {
+// Returns (true, 0) on success, (false, retryAfter) when throttled; the
+// in-process buckets never fail, so the error is always nil.
+func (r *authRateLimiter) allow(key string, cfg authBucketCfg) (bool, time.Duration, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
@@ -130,10 +140,10 @@ func (r *authRateLimiter) allow(key string, cfg authBucketCfg) (bool, time.Durat
 		// Compute retry-after in seconds-to-1-token at rate.
 		need := 1 - b.tokens
 		retry := time.Duration(need/cfg.rate*float64(time.Second)) + 100*time.Millisecond
-		return false, retry
+		return false, retry, nil
 	}
 	b.tokens--
-	return true, 0
+	return true, 0, nil
 }
 
 // refund returns one token to the named bucket, capped at burst. An
@@ -229,7 +239,7 @@ func (s *Server) limitRoute(tier string, cfg authBucketCfg, keyExtra func(*http.
 				}
 			}
 			for _, k := range keys {
-				if ok, retry := s.authLimiter.allow(k, cfg); !ok {
+				if ok, retry, _ := s.rateLimit(tier, k, cfg); !ok {
 					w.Header().Set("Retry-After", retrySeconds(retry))
 					httpError(w, http.StatusTooManyRequests, "rate limit exceeded; retry in %s", retry.Truncate(time.Second))
 					if s.logger != nil {
@@ -241,6 +251,69 @@ func (s *Server) limitRoute(tier string, cfg authBucketCfg, keyExtra func(*http.
 			next(w, r)
 		}
 	}
+}
+
+// rateLimitErrLogEvery is how often one bucket logs that its limiter did not
+// answer. Every request on a limited route asks the limiter, so an outage
+// logged per request would bury the log; the counter keeps the exact count.
+const rateLimitErrLogEvery = time.Minute
+
+// rateLimitErrLog throttles rateLimit's log to one line per bucket per
+// rateLimitErrLogEvery, naming how many errors the silence held.
+type rateLimitErrLog struct {
+	mu         sync.Mutex
+	last       map[string]time.Time
+	suppressed map[string]int
+}
+
+// due reports whether bucket logs now, and how many errors it held back
+// since its last line.
+func (l *rateLimitErrLog) due(bucket string, now time.Time) (bool, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.last == nil {
+		l.last, l.suppressed = map[string]time.Time{}, map[string]int{}
+	}
+	if last, ok := l.last[bucket]; ok && now.Sub(last) < rateLimitErrLogEvery {
+		l.suppressed[bucket]++
+		return false, 0
+	}
+	held := l.suppressed[bucket]
+	l.last[bucket], l.suppressed[bucket] = now, 0
+	return true, held
+}
+
+// rateLimit is the one way the server asks its rate limiter for a token:
+// every site goes through it, so every refusal is counted on
+// iterion_ratelimit_denied_total and every limiter error on
+// iterion_ratelimit_fail_open_total, by bucket — one per tier asked, so a
+// route with an account tier asks twice per request. bucket names the
+// limited route or surface — the namespace of its IP-keyed tier; an account
+// tier (`email:`, `user:`) is counted under its route's bucket — a literal
+// at each call site (a server test pins the set to the series the registry
+// creates); key is the full bucket key.
+//
+// A limiter that does not answer ADMITS: a Valkey blip must not lock every
+// client out of login or wedge every launch (ADR-033). failedOpen tells the
+// caller it was admitted that way, so a caller with its own fail-open series
+// (the launch gate) counts it there too.
+func (s *Server) rateLimit(bucket, key string, cfg authBucketCfg) (allowed bool, retry time.Duration, failedOpen bool) {
+	ok, retry, err := s.authLimiter.allow(key, cfg)
+	if err != nil {
+		if s.cfg.Metrics != nil {
+			s.cfg.Metrics.RateLimitFailOpenTotal.WithLabelValues(bucket).Inc()
+		}
+		if s.logger != nil {
+			if log, held := s.rateLimitErrLog.due(bucket, time.Now()); log {
+				s.logger.Warn("rate limit: bucket %s: the limiter did not answer (%v) — this tier passes its requests unchecked (%d more such errors since the last line)", bucket, err, held)
+			}
+		}
+		return true, 0, true
+	}
+	if !ok && s.cfg.Metrics != nil {
+		s.cfg.Metrics.RateLimitDeniedTotal.WithLabelValues(bucket).Inc()
+	}
+	return ok, retry, false
 }
 
 func retrySeconds(d time.Duration) string {

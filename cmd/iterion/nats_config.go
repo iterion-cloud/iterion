@@ -1,10 +1,10 @@
 package main
 
 import (
-	iterconfig "github.com/SocialGouv/iterion/pkg/config"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	natsq "github.com/SocialGouv/iterion/pkg/queue/nats"
-	"github.com/SocialGouv/iterion/pkg/runner"
+	iterconfig "github.com/iterion-cloud/iterion/pkg/config"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	natsq "github.com/iterion-cloud/iterion/pkg/queue/nats"
+	"github.com/iterion-cloud/iterion/pkg/runner"
 )
 
 // natsConfig is the queue connection the server and the runner both open.

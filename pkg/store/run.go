@@ -13,7 +13,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
-	"github.com/SocialGouv/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 )
 
 // ErrRunNotFound is the sentinel every RunStore.LoadRun implementation
@@ -207,9 +207,8 @@ const (
 	// outside the tenant — today, the head of a fork pull request served by
 	// the opt-in fork review lane. It WITHDRAWS, wherever it is read:
 	// the forge publish grant (no status, no review, no comment), the
-	// tenant's workflow/generic secrets (no forge_token in the run's
-	// credential bundle, hence none written into the workspace's git
-	// credential store), the tenant's bound connector connections for any
+	// tenant's workflow/generic secrets and the run's clone credential
+	// (none in the run's credential bundle), the tenant's bound connector connections for any
 	// MUTATING `action:` operation (refused where the credential is produced,
 	// pkg/connection's resolution; reads still resolve, which is what a review
 	// lane needs), and any mutating bot. It does NOT withdraw the LLM
@@ -290,12 +289,23 @@ var ErrChildParentUnreadable = errors.New("store: the parent run cannot be read,
 // untrusted parent would run the parent's checkout with every floor off. The
 // stores stamp it at creation (CreateChildRun) because the store is the one
 // place every launcher of a child crosses.
+//
+// The child also inherits the parent's push allowance and the lane's forge
+// provider, as stored: it executes in the parent's workspace and sandbox,
+// whose git gateway enforces the parent's allowance, so a resume or a fork of
+// the child re-seals what the parent was granted — never nothing, never a
+// re-derivation.
 func ChildTrustFromParent(child, parent *Run) {
 	if child == nil || parent == nil {
 		return
 	}
 	InheritTrustAndAuthor(child, parent)
 	child.RepoSHAExpected = parent.RepoSHAExpected
+	if parent.GitPush != nil {
+		gp := *parent.GitPush
+		child.GitPush = &gp
+	}
+	child.CloneForgeProvider = parent.CloneForgeProvider
 }
 
 // InheritTrustAndAuthor gives a run built from another the two facts it
@@ -305,9 +315,12 @@ func ChildTrustFromParent(child, parent *Run) {
 // without the other: a child reading untrusted with no subject is refused on
 // every gated resume (no author to meter) and skips the runner's second
 // charge on every ungated one. Every constructor of a run from a parent run
-// calls it — CreateChildRun through ChildTrustFromParent, and runview's Fork,
-// which places the commit pin itself (only the arm that re-clones has a fetch
-// for the pin to certify).
+// calls it — CreateChildRun through ChildTrustFromParent, and runview's Fork.
+// The commit pin is not its: on a store that births legacy the Fork places
+// it on the arm that re-clones (the only one with a fetch for the pin to
+// certify); on a store that births Exact the store gives the child its
+// parent's pin at the birth (ChildTrustFromParent), and the Fork refuses a
+// pinned parent whose fork re-executes without a clone.
 func InheritTrustAndAuthor(child, parent *Run) {
 	if child == nil || parent == nil {
 		return
@@ -1065,20 +1078,27 @@ func (s *RunRetryState) ProbeInFlight(now time.Time) bool {
 // raises the run budget; it does not consume another correction attempt by
 // itself.
 type OutputCorrectionEpisode struct {
-	EpisodeID                string     `json:"episode_id,omitempty" bson:"episode_id,omitempty"`
-	InvocationID             string     `json:"invocation_id,omitempty" bson:"invocation_id,omitempty"`
-	NodeID                   string     `json:"node_id,omitempty" bson:"node_id,omitempty"`
-	Budget                   int        `json:"budget,omitempty" bson:"budget,omitempty"`
-	Attempts                 int        `json:"attempts,omitempty" bson:"attempts,omitempty"`
-	Status                   string     `json:"status,omitempty" bson:"status,omitempty"`
-	InputFingerprint         string     `json:"input_fingerprint,omitempty" bson:"input_fingerprint,omitempty"`
-	LastOutputFingerprint    string     `json:"last_output_fingerprint,omitempty" bson:"last_output_fingerprint,omitempty"`
-	LastViolationFingerprint string     `json:"last_violation_fingerprint,omitempty" bson:"last_violation_fingerprint,omitempty"`
-	LastError                string     `json:"last_error,omitempty" bson:"last_error,omitempty"`
-	StartedAt                time.Time  `json:"started_at,omitempty" bson:"started_at,omitempty"`
-	UpdatedAt                time.Time  `json:"updated_at,omitempty" bson:"updated_at,omitempty"`
-	RetiredAt                *time.Time `json:"retired_at,omitempty" bson:"retired_at,omitempty"`
-	RetiredReason            string     `json:"retired_reason,omitempty" bson:"retired_reason,omitempty"`
+	Generation               string                        `json:"generation,omitempty" bson:"generation,omitempty"`
+	Revision                 int64                         `json:"revision,omitempty" bson:"revision,omitempty"`
+	LedgerKey                string                        `json:"ledger_key,omitempty" bson:"ledger_key,omitempty"`
+	Reservations             []OutputCorrectionReservation `json:"reservations,omitempty" bson:"reservations,omitempty"`
+	Usage                    OutputCorrectionUsage         `json:"usage,omitempty" bson:"usage,omitempty"`
+	TerminalKind             string                        `json:"terminal_kind,omitempty" bson:"terminal_kind,omitempty"`
+	Cause                    *OutputCorrectionCause        `json:"cause,omitempty" bson:"cause,omitempty"`
+	EpisodeID                string                        `json:"episode_id,omitempty" bson:"episode_id,omitempty"`
+	InvocationID             string                        `json:"invocation_id,omitempty" bson:"invocation_id,omitempty"`
+	NodeID                   string                        `json:"node_id,omitempty" bson:"node_id,omitempty"`
+	Budget                   int                           `json:"budget,omitempty" bson:"budget,omitempty"`
+	Attempts                 int                           `json:"attempts,omitempty" bson:"attempts,omitempty"`
+	Status                   string                        `json:"status,omitempty" bson:"status,omitempty"`
+	InputFingerprint         string                        `json:"input_fingerprint,omitempty" bson:"input_fingerprint,omitempty"`
+	LastOutputFingerprint    string                        `json:"last_output_fingerprint,omitempty" bson:"last_output_fingerprint,omitempty"`
+	LastViolationFingerprint string                        `json:"last_violation_fingerprint,omitempty" bson:"last_violation_fingerprint,omitempty"`
+	LastError                string                        `json:"last_error,omitempty" bson:"last_error,omitempty"`
+	StartedAt                time.Time                     `json:"started_at,omitempty" bson:"started_at,omitempty"`
+	UpdatedAt                time.Time                     `json:"updated_at,omitempty" bson:"updated_at,omitempty"`
+	RetiredAt                *time.Time                    `json:"retired_at,omitempty" bson:"retired_at,omitempty"`
+	RetiredReason            string                        `json:"retired_reason,omitempty" bson:"retired_reason,omitempty"`
 }
 
 // WatcherCursor is the durable anti-loop cursor for a supervisor/watch
@@ -1125,6 +1145,11 @@ type RunCredStamp struct {
 	// terms: a re-resolution that sealed no gateway key holds no gateway
 	// slot.
 	CapacitySubjects []string
+	// CapacityStamped says the resolution read CapacitySubjects off the
+	// bundle it sealed, so that an empty list says the run seals no gateway
+	// key. It replaces Run.CapacityStampedFor: the marker of this stamp's
+	// two lists when true (CapacityStampedFor), cleared when false.
+	CapacityStamped bool
 	// Tiers replaces Run.CredentialTiers wholesale, on the same terms.
 	Tiers []string
 	// SkippedReopensAt replaces Run.SkippedCredReopensAt; nil clears it.
@@ -1139,9 +1164,54 @@ type RunCredStamp struct {
 func (s RunCredStamp) Apply(r *Run) {
 	r.CredFingerprints = s.Fingerprints
 	r.CapacitySubjects = s.CapacitySubjects
+	r.CapacityStampedFor = s.CapacityStampedFor()
 	r.CredentialTiers = s.Tiers
 	r.SkippedCredReopensAt = s.SkippedReopensAt
 	r.LLMIdleSince = nil
+}
+
+// CapacityStampedFor is the Run.CapacityStampedFor value this stamp writes:
+// CapacityStampDigest of its fingerprints and subjects when its resolution
+// read the subjects (CapacityStamped), "" — the field cleared — otherwise.
+// Both twins of SetRunCredStamp write it through here.
+func (s RunCredStamp) CapacityStampedFor() string {
+	if !s.CapacityStamped {
+		return ""
+	}
+	return CapacityStampDigest(s.Fingerprints, s.CapacitySubjects)
+}
+
+// CapacityStampDigest is the marker of a stamp that read its capacity
+// subjects (Run.CapacityStampedFor): a digest of the stamp's fingerprints and
+// subjects, each list sorted and each value length-prefixed, so the order a
+// store keeps does not change it and no value can pass for its neighbours or
+// for the other list's. Never empty, the empty stamp's included: a resolution
+// that sealed nothing read its subjects too.
+func CapacityStampDigest(fingerprints, subjects []string) string {
+	h := sha256.New()
+	for _, list := range [][]string{fingerprints, subjects} {
+		for _, v := range slices.Sorted(slices.Values(list)) {
+			fmt.Fprintf(h, "%d:%s,", len(v), v)
+		}
+		fmt.Fprint(h, ";")
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil))
+}
+
+// CapacitySubjectsRead reports whether r's CapacitySubjects are exactly the
+// gateways its latest resolution sealed a key on, an empty list meaning none:
+// the latest stamp read them off its bundle, and its marker
+// (CapacityStampedFor) still qualifies the fingerprints and subjects on the
+// document. False on a run whose latest stamp was written without the
+// subjects, and on one a writer that does not know the marker re-stamped —
+// its empty CapacitySubjects then says nothing about the gateway it dials,
+// and the gateway status route reads its host off its key row, or counts it
+// unresolved.
+func (r *Run) CapacitySubjectsRead() bool {
+	if r == nil || r.CapacityStampedFor == "" {
+		return false
+	}
+	return r.CapacityStampedFor == CapacityStampDigest(r.CredFingerprints, r.CapacitySubjects)
 }
 
 // RunContentBoundary identifies the tenant gateway credential a run is
@@ -1176,8 +1246,29 @@ const (
 )
 
 type Run struct {
-	FormatVersion int    `json:"format_version" bson:"format_version"`
-	ID            string `json:"id" bson:"_id"`
+	InitialUsageReservations map[string]OutputCorrectionReservation `json:"initial_usage_reservations,omitempty" bson:"initial_usage_reservations,omitempty"`
+	UsageSessionMarks        map[string]float64                     `json:"usage_session_marks,omitempty" bson:"usage_session_marks,omitempty"`
+
+	// BirthID identifies one durable birth, independently of execution claims.
+	// The store assigns it once; metadata and pause/resume preserve it. Empty
+	// means a historical row without an established birth identity.
+	BirthID string `json:"birth_id,omitempty" bson:"birth_id,omitempty"`
+
+	// DataProtocol selects payload ownership independently of numeric format.
+	// Zero is historical; incarnation storage remains unavailable until all
+	// backend payload domains have qualified the new protocol.
+	DataProtocol RunDataProtocol `json:"data_protocol,omitempty" bson:"data_protocol,omitempty"`
+
+	// ExecutionEpoch is store-owned and assigned at birth. Empty is legacy,
+	// never a grant. Claims, status changes and queue publications renew it;
+	// metadata preserves it, including an existing legacy absence.
+	ExecutionEpoch string `json:"execution_epoch,omitempty" bson:"execution_epoch,omitempty"`
+	// ExecutionGrantEpoch identifies the execution that last acquired this
+	// run. Status changes keep it while rotating ExecutionEpoch; a revoked
+	// execution's hand-over of its checkpoint spends it.
+	ExecutionGrantEpoch string `json:"execution_grant_epoch,omitempty" bson:"execution_grant_epoch,omitempty"`
+	FormatVersion       int    `json:"format_version" bson:"format_version"`
+	ID                  string `json:"id" bson:"_id"`
 	// ExecutionContext is the versioned launch contract. It is optional so
 	// runs written before the reliability contract remain readable and keep
 	// their legacy behaviour on resume.
@@ -1238,14 +1329,31 @@ type Run struct {
 	// counted by the same predicate (SpendsCredential), so the run-admission
 	// ledger (CredSlotStore) holds, adopts and evicts a subject's holders on
 	// the rules it applies to a key's. The ledger reads it as a set: the
-	// stores keep the order the stamp gives. No resolution stamps a subject
-	// yet (ADR-167 slice T2 does): until then the field is empty on every
-	// run and changes no count.
+	// stores keep the order the stamp gives. Every resolution that seals a
+	// gateway key stamps its subject, read from the sealed bundle's two
+	// channels at launch and at every resume (cloudpublisher
+	// capacitySubjectsOf); no admission reserves one, so the field feeds the
+	// gateway readings (iterion_gateway_alive_runs, the gateway status
+	// route) and changes no admission.
 	//
 	// A field of its own, never folded into CredFingerprints: the run
 	// snapshot, a usage wait's wall credentials and the credential walk
 	// read those as the identities of credentials, and a subject is none.
 	CapacitySubjects []string `json:"capacity_subjects,omitempty" bson:"capacity_subjects,omitempty"`
+	// CapacityStampedFor marks the stamp whose resolution read the capacity
+	// subjects off the bundle it sealed (RunCredStamp.CapacityStamped;
+	// cloudpublisher's always does): the CapacityStampDigest of the
+	// CredFingerprints and CapacitySubjects it wrote, empty when the latest
+	// stamp did not read them. Written only through RunCredStamp, with the
+	// two lists it qualifies; read only through CapacitySubjectsRead.
+	//
+	// A digest of the pair rather than a flag, because a writer that does not
+	// know the field leaves it in place while it rewrites the stamp: a T1 or
+	// pre-T1 replica's SetRunCredStamp, during a rolling deploy, writes new
+	// fingerprints and clears (T1) or keeps (pre-T1) the subjects. The digest
+	// then no longer matches the lists on the document, and the marker reads
+	// unset — a flag would go on saying that a cleared list was read.
+	CapacityStampedFor string `json:"capacity_stamped_for,omitempty" bson:"capacity_stamped_for,omitempty"`
 	// CredentialTiers names which resolution tiers funded this run
 	// (CredentialTier* above), sorted and deduplicated. Stamped with
 	// CredFingerprints, as one unit, at launch and at every resume —
@@ -1308,6 +1416,12 @@ type Run struct {
 	// AwaitAnswersWaits contains only nodes currently parked at await_answers.
 	// Expiry bounds stale markers; a state transition ends their execution.
 	AwaitAnswersWaits map[string]AwaitAnswersWait `json:"await_answers_waits,omitempty" bson:"await_answers_waits,omitempty"`
+
+	// WarmHold is set while a runner keeps this run, paused at a human gate,
+	// warm (ADR-183). A state transition ends it; read it through
+	// Run.WarmHoldLive, which honours it only on a paused run within its
+	// window.
+	WarmHold *WarmHold `json:"warm_hold,omitempty" bson:"warm_hold,omitempty"`
 
 	WorkflowName string       `json:"workflow_name" bson:"workflow_name"`
 	Attempts     []RunAttempt `json:"attempts,omitempty" bson:"attempts,omitempty"`
@@ -1403,6 +1517,10 @@ type Run struct {
 	// the launch did not choose.
 	CodemodeOverride       string             `json:"codemode_override,omitempty" bson:"codemode_override,omitempty"`
 	CodemodeBoundsOverride *scripthost.Limits `json:"codemode_bounds_override,omitempty" bson:"codemode_bounds_override,omitempty"`
+	// CodemodeQuotaClaimedAt is the publication whose queued quota claim won.
+	// A parked delivery with the same QueuedAt may not have claimed at all.
+	CodemodeQuotaClaimedAt *time.Time          `json:"codemode_quota_claimed_at,omitempty" bson:"codemode_quota_claimed_at,omitempty"`
+	ResumePauseHandoff     *ResumePauseHandoff `json:"resume_pause_handoff,omitempty" bson:"resume_pause_handoff,omitempty"`
 	// SandboxOverride is the operator's launch-time --sandbox choice
 	// ("none", "auto", explicit driver name). Persisted verbatim so
 	// resume/rewind replay the isolation decision the launch took: a run
@@ -1469,6 +1587,14 @@ type Run struct {
 	// budget meters with a denominator. Nil when the workflow declares
 	// no budget: block and no overrides applied. See RunBudget.
 	Budget *RunBudget `json:"budget,omitempty" bson:"budget,omitempty"`
+	// BirthBudget is the budget an Exact run was born with (ADR-181 D3):
+	// the effective caps of its launch preimage, frozen at phase 0, empty
+	// when the birth grants no cap. Every start and resume rewrites Budget
+	// to the caps it enforces; the start of an Exact run judges a looser
+	// cap against BirthBudget instead. Nil on every other run: the seal of
+	// a binding other than Exact × Incarnation drops it
+	// (LaunchResolution.Mint).
+	BirthBudget *RunBudget `json:"birth_budget,omitempty" bson:"birth_budget,omitempty"`
 	// BudgetOverrides is the launch-time budget ask persisted verbatim —
 	// the resume path's replay source (see RunBudgetOverrides). Nil for
 	// launches that declared none and for legacy runs.
@@ -1500,6 +1626,25 @@ type Run struct {
 	// `permission: deny` made the gate a hard block, so an approval given
 	// on a permissive node would silently unlock a strict one.
 	PermissionGrants map[string][]string `json:"permission_grants,omitempty" bson:"permission_grants,omitempty"`
+
+	// SpentToolApprovals records interaction IDs consumed before dispatch.
+	// Only SpendToolApproval can append; metadata saves preserve the ledger.
+	SpentToolApprovals []string `json:"spent_tool_approvals,omitempty" bson:"spent_tool_approvals,omitempty"`
+	// ToolApprovalClaim binds one paused interaction to its active resume.
+	ToolApprovalClaim *ToolApprovalClaim `json:"tool_approval_claim,omitempty" bson:"tool_approval_claim,omitempty"`
+	// CancelledActiveExecution records a publisher cancellation that revoked
+	// a live grant before the engine could confirm its final checkpoint, or
+	// that stopped a run whose checkpoint owes a replay (Checkpoint.ReplayOwed).
+	// That engine's hand-over (CancelledCheckpointStore) clears the mark, or
+	// keeps it for the node the cancel cut.
+	CancelledActiveExecution bool `json:"cancelled_active_execution,omitempty" bson:"cancelled_active_execution,omitempty"`
+	// UnresolvedToolApproval survives attempt loss until a durable continuation
+	// proves the approved invocation does not need to be replayed, or an
+	// acknowledged resume accepts its replay.
+	UnresolvedToolApproval string `json:"unresolved_tool_approval,omitempty" bson:"unresolved_tool_approval,omitempty"`
+	// PendingModelEffects records opaque, independent reservations for model
+	// work without a durable continuation. Only the store may mutate this set.
+	PendingModelEffects map[string]bool `json:"pending_model_effects,omitempty" bson:"pending_model_effects,omitempty"`
 	// RetryPolicy is the retry contract RESOLVED AT LAUNCH from every
 	// layer that can own one (per-run override → launch surface → bot
 	// manifest → machine default, then clamped by the platform ceiling).
@@ -1524,6 +1669,11 @@ type Run struct {
 	// The resume replays it: the pool and the strategy freeze, the entry
 	// choice re-resolves per attempt.
 	PoolAttachment *RunPoolAttachment `json:"pool_attachment,omitempty" bson:"pool_attachment,omitempty"`
+	// RunPolicy is the run policy (pkg/runpolicy) resolved for this run at
+	// its launch, like RetryPolicy. Nil for runs launched before it
+	// existed: they keep the behaviour they were launched with (a pause
+	// parks at once).
+	RunPolicy *RunPolicySnapshot `json:"run_policy,omitempty" bson:"run_policy,omitempty"`
 	// RetryState is the live retry bookkeeping for this run (cloud only).
 	// Nil until a retryable failure arms one. See RunRetryState.
 	RetryState *RunRetryState `json:"retry_state,omitempty" bson:"retry_state,omitempty"`
@@ -1608,7 +1758,9 @@ type Run struct {
 	EndReason     RunEndReason   `json:"end_reason,omitempty" bson:"end_reason,omitempty"`
 	Checkpoint    *Checkpoint    `json:"checkpoint,omitempty" bson:"checkpoint,omitempty"`
 	ArtifactIndex map[string]int `json:"artifact_index,omitempty" bson:"artifact_index,omitempty"` // node_id → latest version written
-	// ResumeRequiresExplicit is set by a successful rewind. It keeps the run
+	// ResumeRequiresExplicit is set by a rewind as it claims the run, which
+	// shuts out a cancelled execution's checkpoint (CancelledCheckpointStore),
+	// and kept once it succeeds. It keeps the run
 	// visibly paused while preventing a stale cloud launch delivery from
 	// synthesizing an automatic resume before an operator (or a deliberately
 	// authorized automation) asks to continue. The flag is consumed by the
@@ -1691,6 +1843,13 @@ type Run struct {
 	// must not act — resume, relaunch, route — while a continuation is
 	// pending; until now it had to GUESS from the error prose.
 	ContinuationState ContinuationState `json:"continuation_state,omitempty" bson:"continuation_state,omitempty"`
+	// ContinuationUntil is the instant a redelivery_pending run stops
+	// holding the capacity its last admission reserved (InCapacityTransit):
+	// written with the continuation by the runner that hands the delivery
+	// back, at its own clock plus the redelivery hold TTL, and removed with
+	// any other continuation. Read only beside ContinuationState: an instant
+	// next to another continuation holds nothing.
+	ContinuationUntil *time.Time `json:"continuation_until,omitempty" bson:"continuation_until,omitempty"`
 	// MergedInto is the branch the engine fast-forwarded to FinalCommit
 	// after the run, or empty when the FF was skipped (dirty main,
 	// non-FF, branch divergence, opt-out, or detached HEAD at start).
@@ -1724,7 +1883,7 @@ type Run struct {
 	// the deferred merge hit content conflicts. Preserved so the
 	// conflict-resolver UI can finalize with the same message the
 	// original attempt was going to use, without recomputing (the
-	// upstream `git log` walk that BuildSquashMessage runs is
+	// upstream `git log` walk that BuildSquashMessageForMerge runs is
 	// non-trivial). Cleared on merge success or abort.
 	PendingMergeMessage string `json:"pending_merge_message,omitempty" bson:"pending_merge_message,omitempty"`
 	// PendingMergeInto is the target branch the original merge attempt
@@ -1747,6 +1906,13 @@ type Run struct {
 	// CreateRun time; zero in local mode. Used to compute
 	// queue-position aggregates and queue-wait duration metrics.
 	QueuedAt *time.Time `json:"queued_at,omitempty" bson:"queued_at,omitempty"`
+	// FrozenProgram is the program a park froze for the retry sweeper's
+	// re-admission (frozen_program.go), bound to the QueuedAt of the attempt
+	// it parked. Written only by a capacity park's single write and by a
+	// usage-window park's FrozenProgramWriter (Mongo only: the filesystem
+	// store hosts no durable retry); a whole-document save keeps the stored
+	// one. Never on the wire or in the studio's JSON.
+	FrozenProgram *FrozenProgram `json:"-" bson:"frozen_program,omitempty"`
 	// SubmissionAttemptAt is the QueuedAt of the queue attempt the launch
 	// path itself made for an idempotent submission — its first launch, or a
 	// completion (runview/submission.go). While QueuedAt still equals it and
@@ -1788,6 +1954,18 @@ type Run struct {
 	// and mirrored onto the queue message so the runner's recordOrgSpend
 	// charges the author's dollars beside the org's.
 	ForkAuthorSubject string `json:"fork_author_subject,omitempty" bson:"fork_author_subject,omitempty"`
+	// GitPush is what the run may push to RepoURL through the runner's git
+	// gateway, as the server decided it at launch from the bot's manifest,
+	// the lane's own facts and the run's trust. Write-once like Trust: every
+	// resume and retry re-seals THIS value, never a re-derivation from a
+	// source that may have moved. Nil pushes nothing.
+	GitPush *RunGitPush `json:"git_push,omitempty" bson:"git_push,omitempty"`
+	// CloneForgeProvider is the forge provider (github, gitlab, forgejo) of
+	// the lane that named RepoURL, when that lane knew it: the publisher binds
+	// a hand-entered forge credential to that provider's origins alone, on the
+	// launch and on every resume. Empty binds it to every provider's. Write-
+	// once like Trust.
+	CloneForgeProvider string `json:"clone_forge_provider,omitempty" bson:"clone_forge_provider,omitempty"`
 	// ProjectPath is the stable forge slug ("group/project" on GitLab,
 	// "owner/repo" on GitHub/Forgejo) the run targets. Distinct from the
 	// raw RepoURL clone URL: it is the normalized, human-meaningful
@@ -1976,6 +2154,27 @@ type Run struct {
 	CallbackAnswerNode string `json:"callback_answer_node,omitempty" bson:"callback_answer_node,omitempty"`
 }
 
+// RunGitPush is the push allowance a run stores (Run.GitPush): the data of
+// secrets.GitPushAllowance, which owns its vocabulary and validation.
+type RunGitPush struct {
+	// Mode is none, branches, pr_head or state_ref.
+	Mode string `json:"mode" bson:"mode"`
+	// Ref is the exact refs/heads/<branch> a pr_head or state_ref allowance
+	// names; empty otherwise.
+	Ref string `json:"ref,omitempty" bson:"ref,omitempty"`
+	// DefaultBranch is the repository's default branch as the lane knew it;
+	// empty when it did not.
+	DefaultBranch string `json:"default_branch,omitempty" bson:"default_branch,omitempty"`
+	// RepositoryWrite reports that the run is trusted and its bot writes
+	// the repository: the served manifest declares
+	// forge.token_scopes.repository at write (or admin), or the served
+	// workflow declares `worktree: auto` (it commits in stride). The run's
+	// host-side clone credential may then write the repository's contents,
+	// which the runner's bank (refs/heads/iterion/run-<id>) needs. The
+	// agent's own pushes stay bounded by Mode at the git gateway.
+	RepositoryWrite bool `json:"repository_write,omitempty" bson:"repository_write,omitempty"`
+}
+
 // BotOrigin is the durable provenance of the bot/workflow code executed by a
 // run. RepoRoot is local-only host state; RepoURL/ProjectID are portable cloud
 // identities. WorkflowPath and Package are relative/logical labels.
@@ -2105,6 +2304,12 @@ type RunSource struct {
 	// ScheduleName is the human label of the schedule when it differs
 	// from ScheduleID (display only).
 	ScheduleName string `json:"schedule_name,omitempty" bson:"schedule_name,omitempty"`
+	// RepoBindingKind/ID snapshot the installation attached at launch, not
+	// the repository cloned to execute or persist state. Empty kind means
+	// unknown legacy provenance; explicit "none" is a known absence.
+	// Scalars deliberately survive the source's value-copy handoffs.
+	RepoBindingKind string `json:"repo_binding_kind,omitempty" bson:"repo_binding_kind,omitempty"`
+	RepoBindingID   string `json:"repo_binding_id,omitempty" bson:"repo_binding_id,omitempty"`
 	// ClientID and ConversationID identify one browser profile's durable chat
 	// tab when Kind == studio_chat. They are launch provenance only: the engine
 	// treats them as opaque metadata, while the Studio uses them to recover a
@@ -2251,8 +2456,20 @@ const (
 // persist code only (continuation stays unknown until the runner
 // promotes it at the actual NAK / retry-arm / park).
 type RunOutcomeMeta struct {
-	Code         FailureCode
-	Continuation ContinuationState
+	// PublisherCancel revokes execution without waiting for the engine's
+	// checkpoint. It is independent of the optional end reason.
+	PublisherCancel bool
+	// ExactQueuedAt optionally fences the transition to a publication's
+	// marker (also on statuses past queued). It is not outcome data.
+	ExactQueuedAt time.Time
+	Code          FailureCode
+	Continuation  ContinuationState
+	// ContinuationUntil is written with a redelivery_pending Continuation
+	// (Run.ContinuationUntil): the end of the run's capacity transit. A
+	// stated continuation without it, or any other continuation, removes
+	// the persisted instant; a transition that states none clears it with
+	// the continuation.
+	ContinuationUntil time.Time
 	// EndReason is the typed WHY the run ended. It follows the FailureCode
 	// discipline exactly — persisted only on the statuses that carry an
 	// outcome (RunStatus.CarriesFailureCode), cleared by every transition
@@ -2310,6 +2527,34 @@ type RunMergeUpdate struct {
 	// took over. Zero skips the check (exits from non-merging states,
 	// which carry no claim).
 	ExpectClaimedAt time.Time
+	// ExpectBirth anchors the exit to the run its caller loaded: a
+	// successor recreated under the same ID answers
+	// ErrRunDataIdentityChanged instead of receiving the original's
+	// outcome. Zero skips the check.
+	ExpectBirth ExpectedBirth
+}
+
+// ExpectedBirth is the birth a merge compare-and-set expects to find. When
+// Check, the CAS also requires the stored birth to equal ID — "" is the
+// historical empty birth, not "unset"; a different birth answers
+// ErrRunDataIdentityChanged. The zero value skips the check.
+type ExpectedBirth struct {
+	ID    string
+	Check bool
+}
+
+// ExpectBirthOf is the expectation of r's own birth; r must be non-nil.
+func ExpectBirthOf(r *Run) ExpectedBirth {
+	return ExpectedBirth{ID: r.BirthID, Check: true}
+}
+
+// Verify answers ErrRunDataIdentityChanged when e checks and the birth
+// stored under runID differs from the expected one.
+func (e ExpectedBirth) Verify(runID, stored string) error {
+	if !e.Check || stored == e.ID {
+		return nil
+	}
+	return fmt.Errorf("store: run %s holds birth %q, expected %q: %w", runID, stored, e.ID, ErrRunDataIdentityChanged)
 }
 
 // NodeSessionSlot is the durable persist slot for one LLM node (ADR-089).
@@ -2349,8 +2594,16 @@ type NodeFailureStreak struct {
 // event replay. The separate interaction file (interactions/<id>.json) is a
 // convenience for tooling; InteractionQuestions is embedded here for resilience.
 type Checkpoint struct {
-	NodeID             string                    `json:"node_id" bson:"node_id"`                                               // the node where we paused
-	InteractionID      string                    `json:"interaction_id" bson:"interaction_id,omitempty"`                       // pending interaction ID
+	// EdgesPending resumes selection from the finished node’s stored output.
+	EdgesPending  bool   `json:"edges_pending,omitempty" bson:"edges_pending,omitempty"`
+	NodeID        string `json:"node_id" bson:"node_id"`                         // the node where we paused
+	InteractionID string `json:"interaction_id" bson:"interaction_id,omitempty"` // pending interaction ID
+	// VisitInteractionID is the interaction this visit of the gate NodeID asked
+	// its human with. It outlives InteractionID, which the claim of a resume
+	// consumes, and leaves with the gate: another visit of it can carry the
+	// same interaction ID and still owe its own question. A resumable fail node
+	// NodeID the gate routed to carries it as well: it hands the run back.
+	VisitInteractionID string                    `json:"visit_interaction_id,omitempty" bson:"visit_interaction_id,omitempty"`
 	Outputs            map[string]map[string]any `json:"outputs" bson:"outputs"`                                               // per-node outputs accumulated so far
 	LoopCounters       map[string]int            `json:"loop_counters" bson:"loop_counters"`                                   // current loop iteration counts
 	RoundRobinCounters map[string]int            `json:"round_robin_counters,omitempty" bson:"round_robin_counters,omitempty"` // round-robin router counters (keyed by router node ID)
@@ -2432,6 +2685,9 @@ type Checkpoint struct {
 	// InteractionQuestions embeds the questions from the interaction record
 	// so that resume is self-sufficient even if the interaction file is deleted.
 	InteractionQuestions map[string]any `json:"interaction_questions,omitempty" bson:"interaction_questions,omitempty"`
+	// PausedAt is when the run paused at this checkpoint's gate — written by
+	// the pause, read by the resume that closes the gap (ADR-184).
+	PausedAt *time.Time `json:"paused_at,omitempty" bson:"paused_at,omitempty"`
 	// BackendSessionID is the session ID of a blocked backend, enabling
 	// re-invocation with session: inherit on resume.
 	BackendSessionID string `json:"backend_session_id,omitempty" bson:"backend_session_id,omitempty"`
@@ -2455,11 +2711,20 @@ type Checkpoint struct {
 	// conversation captured at the moment of an ask_user pause. On
 	// resume, the backend rehydrates from this blob (claw: []api.Message)
 	// and appends a tool_result block answering BackendPendingToolUseID,
-	// avoiding a stateless restart from system+user prompts.
+	// avoiding a stateless restart from system+user prompts. A run fork
+	// pins here the conversation of the captured tool round it anchors on,
+	// with no BackendPendingToolUseID: nothing in it awaits an answer, and
+	// the child's first call replays it as it stands.
 	BackendConversation json.RawMessage `json:"backend_conversation,omitempty" bson:"backend_conversation,omitempty"`
+	// BackendModelEffect identifies a guarded conversation. Claiming its
+	// pause must reserve the next invocation before spending an approval.
+	BackendModelEffect bool `json:"backend_model_effect,omitempty" bson:"backend_model_effect,omitempty"`
+	// BackendPermissionInput carries the validated argument object from the gate.
+	BackendPermissionInput json.RawMessage `json:"backend_permission_input,omitempty" bson:"backend_permission_input,omitempty"`
 	// BackendPendingToolUseID is the ID of the tool_use block awaiting
 	// an answer in BackendConversation. Required when BackendConversation
-	// is non-nil.
+	// is non-nil, except on a run fork's checkpoint, whose conversation
+	// awaits no answer.
 	BackendPendingToolUseID string `json:"backend_pending_tool_use_id,omitempty" bson:"backend_pending_tool_use_id,omitempty"`
 	// BackendCommandNarrowing is the workspace-command `allowed-tools:`
 	// narrowing the paused generation held (#1717), marshalled
@@ -2517,8 +2782,9 @@ type Checkpoint struct {
 	// failure) could spend an unbounded multiple of its declared budget, and
 	// the max_iterations runaway-loop guard would reset on every resume.
 	// Zero/omitted on legacy checkpoints (a fresh budget — the prior behaviour).
-	BudgetTokensUsed int     `json:"budget_tokens_used,omitempty" bson:"budget_tokens_used,omitempty"`
-	BudgetCostUSD    float64 `json:"budget_cost_usd,omitempty" bson:"budget_cost_usd,omitempty"`
+	ResumePauseCostReadings []ResumePauseCostReading `json:"resume_pause_cost_readings,omitempty" bson:"resume_pause_cost_readings,omitempty"`
+	BudgetTokensUsed        int                      `json:"budget_tokens_used,omitempty" bson:"budget_tokens_used,omitempty"`
+	BudgetCostUSD           float64                  `json:"budget_cost_usd,omitempty" bson:"budget_cost_usd,omitempty"`
 	// BudgetUnpricedTokens / BudgetUnpricedNodes carry the volume the cost
 	// axis could not price. Absent from checkpoints written before they
 	// existed, which restores as zero — the prior behaviour.
@@ -2535,11 +2801,20 @@ type Checkpoint struct {
 	// the per-run cumulative) keeps climbing after a resume instead of
 	// restarting from 0 — otherwise post-resume spend stays invisible to the
 	// cap until it re-exceeds the pre-pause peak.
-	CostUSDTotal float64 `json:"cost_usd_total,omitempty" bson:"cost_usd_total,omitempty"`
+	CostUSDTotal         float64               `json:"cost_usd_total,omitempty" bson:"cost_usd_total,omitempty"`
+	CorrectionAccounting *CorrectionAccounting `json:"correction_accounting,omitempty" bson:"correction_accounting,omitempty"`
 	// FiredEvents is the sticky run-scoped emit/wait registry. Persisting it
 	// prevents a resumed branch from waiting forever on an event emitted by a
 	// sibling whose durable cursor is already Completed and will not replay.
 	FiredEvents map[string]map[string]any `json:"fired_events,omitempty" bson:"fired_events,omitempty"`
+
+	// ReplayOwed names the nodes a cancel cut and no execution has begun again,
+	// by the scope they stand in: a fan-out branch's ID, or ReplayOwedTrunk.
+	// ReplayOwedUnknown says that a cancelled execution handed nothing over: any
+	// node since the checkpoint it left may be one. Every checkpoint carries
+	// it until the node begins again, so that a cancel asks for its replay
+	// whatever ended the executions between (Run.CancelledActiveExecution).
+	ReplayOwed map[string]string `json:"replay_owed,omitempty" bson:"replay_owed,omitempty"`
 
 	// Parallel captures an in-flight fan-out invocation. The router remains
 	// the trunk checkpoint NodeID; each branch carries its own cursor and loop
@@ -2574,6 +2849,11 @@ type ParallelCheckpoint struct {
 	PendingNodeID               string         `json:"pending_node_id,omitempty" bson:"pending_node_id,omitempty"`
 	PendingInteractionID        string         `json:"pending_interaction_id,omitempty" bson:"pending_interaction_id,omitempty"`
 	PendingInteractionQuestions map[string]any `json:"pending_interaction_questions,omitempty" bson:"pending_interaction_questions,omitempty"`
+	// PendingPausedAt is when the pending interaction paused the run (whole
+	// milliseconds): every checkpoint a sibling branch writes carries it to
+	// Checkpoint.PausedAt with the pointer, so the resume's cause reads the
+	// pause it closes (ADR-184).
+	PendingPausedAt *time.Time `json:"pending_paused_at,omitempty" bson:"pending_paused_at,omitempty"`
 	// Artifact allocations make a branch execution key idempotent across a
 	// restart. NextArtifactVersion is the allocator cursor per publishing node.
 	ArtifactAllocations map[string]int `json:"artifact_allocations,omitempty" bson:"artifact_allocations,omitempty"`
@@ -2584,6 +2864,8 @@ type ParallelCheckpoint struct {
 // values produced inside the branch; the immutable parent snapshot is rebuilt
 // by the router when the invocation resumes.
 type BranchCheckpoint struct {
+	// EdgesPending resumes selection from the finished node’s stored output.
+	EdgesPending       bool                           `json:"edges_pending,omitempty" bson:"edges_pending,omitempty"`
 	BranchID           string                         `json:"branch_id" bson:"branch_id"`
 	StartNodeID        string                         `json:"start_node_id" bson:"start_node_id"`
 	CurrentNodeID      string                         `json:"current_node_id,omitempty" bson:"current_node_id,omitempty"`
@@ -2742,9 +3024,19 @@ type AttachmentRecord struct {
 	// before the server normalised it. Preserved so the resolved
 	// path stays human-readable to agents inspecting the file.
 	OriginalFilename string `json:"original_filename" bson:"original_filename"`
-	// MIME is the validated content type after server-side sniff
-	// (http.DetectContentType on the first 512 bytes).
+	// MIME is the content type mimesniff.Detect reads from the bytes for
+	// an upload, a CLI file answer from a regular file, a bundle default
+	// or a context binding. A CLI answer that is not a regular file takes
+	// its extension's type; a file a tool declares carries its declared
+	// type, else its extension's, else Detect's. The serve route sends an
+	// executable type (mimesniff.IsActive) as a download, whatever this
+	// field says.
 	MIME string `json:"mime" bson:"mime"`
+	// Sniffed is the type http.DetectContentType gives the same bytes, when
+	// mimesniff.Detect named them further (application/zip for a .docx,
+	// text/plain for a .md): an accept_mime written for that name matches
+	// it. Empty when the producer read no bytes.
+	Sniffed string `json:"sniffed,omitempty" bson:"sniffed,omitempty"`
 	// Size is the byte length of the upload as stored.
 	Size int64 `json:"size" bson:"size"`
 	// SHA256 is the hex-encoded SHA-256 of the upload, computed

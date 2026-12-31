@@ -3,7 +3,8 @@ package runtime
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // TestToolSurfaceWriteReasonNamesTheArmThatDecided pins the MESSAGE to the arm
@@ -254,11 +255,11 @@ func TestToolSurfaceWriteReasonNamesTheArmThatDecided(t *testing.T) {
 			want: "",
 		},
 	} {
-		got := ToolSurfaceWriteReason(tc.node, tc.dflt, authoredDefaults)
+		got := ToolSurfaceWriteReason(tc.node, tc.dflt, catalogtest.AuthoredDefaults)
 		if got != tc.want {
 			t.Errorf("%s:\n got  %q\n want %q", tc.name, got, tc.want)
 		}
-		if canWrite := ToolSurfaceCanWrite(tc.node, tc.dflt, authoredDefaults); canWrite != (tc.want != "") {
+		if canWrite := ToolSurfaceCanWrite(tc.node, tc.dflt, catalogtest.AuthoredDefaults); canWrite != (tc.want != "") {
 			t.Errorf("%s: ToolSurfaceCanWrite = %v but the reason is %q — the verdict and its cause come out of one walk", tc.name, canWrite, got)
 		}
 	}

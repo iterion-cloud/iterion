@@ -211,6 +211,19 @@ func TestParseCloudErrorBody(t *testing.T) {
 	}
 }
 
+// The prose excerpt is cut on a rune boundary (#4466): a multi-byte character
+// at the cut used to leave half of itself in the user-facing message. This
+// excerpt carries no marker: the cut is the bound.
+func TestParseCloudErrorBodyCutsProseOnARuneBoundary(t *testing.T) {
+	// "a" then 200 × "é": byte 200 is the second byte of the 100th é.
+	if got, want := parseCloudErrorBody([]byte("a"+strings.Repeat("é", 200))), "a"+strings.Repeat("é", 99); got != want {
+		t.Errorf("parseCloudErrorBody = %q (%d bytes), want the 199 bytes before the straddling é", got, len(got))
+	}
+	if got, want := parseCloudErrorBody([]byte(strings.Repeat("y", 500))), strings.Repeat("y", 200); got != want {
+		t.Errorf("parseCloudErrorBody of 500 ASCII bytes kept %d, want 200", len(got))
+	}
+}
+
 func TestCloudLogin_Success(t *testing.T) {
 	f := &fakeCloud{}
 	srv := httptest.NewServer(f.handler())

@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The sessionboard twin of supervise's ErrGatewayWatchNeedsPin (#2099): a

@@ -6,10 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/reliability"
-	"github.com/SocialGouv/iterion/pkg/store"
-	mongostore "github.com/SocialGouv/iterion/pkg/store/mongo"
+	"github.com/iterion-cloud/iterion/pkg/reliability"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
 )
 
 // ReliabilityOptions configures `iterion reliability report|rollback`.
@@ -73,9 +74,12 @@ func (f filesystemReliabilitySource) CandidateRunIDs(ctx context.Context) ([]str
 // executed — and the listing load leaves that text in the store (#1351).
 // On a cloud store that is the difference between a report and a
 // document-per-run transfer of recorded sources; here it is the same rule
-// stated once, in both backends.
+// stated once, in both backends. The run is read as a listed record
+// (store.ObserveListedRun), so a protocol-1 run is measured, not named
+// unreadable.
 func (f filesystemReliabilitySource) LoadRun(ctx context.Context, id string) (*store.Run, error) {
-	return f.store.LoadRunForListing(ctx, id)
+	listed, err := store.ObserveListedRun(ctx, f.store, id, store.ListingProjection())
+	return listed.Run, err
 }
 
 // ReliabilityReport is the payload of `iterion reliability report`, in
@@ -105,10 +109,21 @@ type ReliabilityReport struct {
 	// so the honest answer is per-run — watcher_cursor_count on a run's own
 	// report and runs_with_watcher_cursors in the baseline — never a global
 	// flag an operator would read as "on everywhere".
-	Mode                  string `json:"mode"`
-	ContextPolicy         string `json:"context_policy"`
-	RetryCircuitThreshold int    `json:"retry_circuit_threshold"`
-	RetryCircuitCooldown  string `json:"retry_circuit_cooldown"`
+	Mode          string `json:"mode"`
+	ContextPolicy string `json:"context_policy"`
+	// LegacyTenants is the canonical form of
+	// ITERION_RELIABILITY_LEGACY_TENANTS as THIS process resolves it: the
+	// tenants the tenant-scoped legacy cap still holds back while the rest
+	// of the deployment applies the resolved mode. Like Mode and
+	// ContextPolicy above, it is read from this process's environment — a
+	// --cloud report still shows the launching CLI's list, not the
+	// deployment's active one (the deployment's values live on its server
+	// pods, per the migration note in docs/workflow-reliability-1006.md).
+	// The promotion decision names the escape hatch that is active; omitted
+	// when the list is unset.
+	LegacyTenants         []string `json:"legacy_tenants,omitempty"`
+	RetryCircuitThreshold int      `json:"retry_circuit_threshold"`
+	RetryCircuitCooldown  string   `json:"retry_circuit_cooldown"`
 
 	Baseline *reliability.Baseline            `json:"baseline,omitempty"`
 	Run      *reliability.CompatibilityReport `json:"run,omitempty"`
@@ -130,6 +145,7 @@ func RunReliabilityReport(ctx context.Context, opts ReliabilityOptions, p *Print
 	out := ReliabilityReport{
 		Mode:                  string(cfg.Mode),
 		ContextPolicy:         string(cfg.ContextPolicy()),
+		LegacyTenants:         cfg.LegacyTenants,
 		RetryCircuitThreshold: cfg.RetryCircuitThreshold,
 		RetryCircuitCooldown:  cfg.RetryCircuitCooldown.String(),
 	}
@@ -229,6 +245,9 @@ func emitReliabilityReport(out ReliabilityReport, p *Printer) error {
 	p.KV("store", out.Source)
 	p.KV("mode", out.Mode)
 	p.KV("context policy", out.ContextPolicy)
+	if len(out.LegacyTenants) > 0 {
+		p.KV("legacy tenants", strings.Join(out.LegacyTenants, ", "))
+	}
 	p.KV("retry circuit", fmt.Sprintf("threshold %d, cooldown %s", out.RetryCircuitThreshold, out.RetryCircuitCooldown))
 
 	if r := out.Run; r != nil {
@@ -256,15 +275,20 @@ func emitReliabilityReport(out ReliabilityReport, p *Printer) error {
 			}},
 		)
 		p.Blank()
-		// The admission row is printed separately, and denials are stated
+		// The admission rows are printed separately, and denials are stated
 		// out of how many decisions were recorded: the pilot criterion is
-		// that a report cannot hide blocked admissions, and "0 denied"
-		// over a population the gate never visited would do exactly that.
+		// that a report cannot hide blocked admissions, and "0 denied" over
+		// a population the gate never visited would do exactly that. The
+		// would-deny census sits beside them: it is what the admission gate
+		// SAW and did not refuse — the admission-gate violations a promotion
+		// to enforce turns into denials (resume-time artifact-contract
+		// refusals are a separate class, recorded as events under report) —
+		// so it is read before the roll, not discovered after.
 		p.Table(
-			[]string{"ADMISSIONS_RECORDED", "ADMISSIONS_DENIED", "LEGACY_CONTEXT_RUNS"},
+			[]string{"ADMISSIONS_RECORDED", "ADMISSIONS_DENIED", "ADMISSIONS_WOULD_DENY", "LEGACY_CONTEXT_RUNS"},
 			[][]string{{
 				strconv.Itoa(b.AdmissionsRecorded), strconv.Itoa(b.AdmissionsDenied),
-				strconv.Itoa(b.LegacyContextRuns),
+				strconv.Itoa(b.AdmissionsWouldDeny), strconv.Itoa(b.LegacyContextRuns),
 			}},
 		)
 	}
@@ -351,11 +375,13 @@ func (m mongoReliabilitySource) CandidateRunIDs(ctx context.Context) ([]string, 
 	return m.store.ListRuns(m.scoped(ctx))
 }
 
-// LoadRun asks for the listing projection, for the reason spelled out on
-// the filesystem source: the recorded workflow source is the largest
-// field on a run document and the baseline reads none of it.
+// LoadRun asks for the listing projection of a listed record
+// (store.ObserveListedRun), for the reasons spelled out on the filesystem
+// source: the recorded workflow source is the largest field on a run
+// document and the baseline reads none of it.
 func (m mongoReliabilitySource) LoadRun(ctx context.Context, id string) (*store.Run, error) {
-	return m.store.LoadRunForListing(m.scoped(ctx), id)
+	listed, err := store.ObserveListedRun(m.scoped(ctx), m.store, id, store.ListingProjection())
+	return listed.Run, err
 }
 
 // scoped carries the tenant the way every cloud caller does — on the

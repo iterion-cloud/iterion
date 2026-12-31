@@ -1,119 +1,123 @@
 #!/usr/bin/env bash
 #
-# Build the desktop release manifest from a directory of artefacts. Each
-# entry's URL is the github releases /download/v<VERSION>/<filename> path
-# (assembled from VERSION + the filename), and the script signs the
-# manifest itself with the same Ed25519 key sign-release.sh used.
+# Build the desktop release manifest from a directory of artefacts, then
+# sign it, the one signed object of a release (sign-release.sh). Each entry
+# names one of the exact files below, its URL under the release's download
+# path, its size and its sha256; the manifest's signature covers them, so the
+# artefacts themselves are not signed.
+#
+# The directory holds what the build jobs uploaded, which this script does
+# not trust: only the exact names below are read, any other iterion-desktop-*
+# entry (an unexpected name, a symlink, a directory, a pre-existing manifest
+# or signature) fails the run, and jq builds the JSON, so no value can
+# change its structure.
+#
+# released_at comes from RELEASED_AT (the release workflow passes the tagged
+# commit's time, so a replayed publish writes the same bytes and the
+# signature already attached still verifies them), else the current time.
 #
 # Usage:
-#   VERSION=v0.4.0 \
-#   UPDATER_ED25519_PRIVATE=$(cat ~/.iterion-keys/updater_ed25519.pem) \
+#   VERSION=v0.4.0 RELEASED_AT=2026-12-13T10:00:00Z \
+#   UPDATER_SIGNING_KEY="$(cat /path/to/updater-p384.pem)" \
 #     ./scripts/desktop/generate-manifest.sh path/to/artefacts/
 #
 # Outputs <dir>/iterion-desktop-manifest.json and .sig.
 
 set -euo pipefail
+# Byte semantics for every regex and glob below: under a UTF-8 locale, bash's
+# [0-9] and [A-Za-z] also match other scripts' digits and letters.
+export LC_ALL=C
 
 DIR="${1:?usage: generate-manifest.sh <dir>}"
 VERSION="${VERSION:?VERSION env var required}"
-RELEASE_BASE_URL="https://github.com/SocialGouv/iterion/releases/download/${VERSION}"
-MANIFEST="$DIR/iterion-desktop-manifest.json"
+MANIFEST_NAME=iterion-desktop-manifest.json
+MANIFEST="$DIR/$MANIFEST_NAME"
 
-# Map each artefact to its (GOOS/GOARCH) key in the manifest.
-declare -A artifacts
+if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+  echo "VERSION '$VERSION' is not a release tag vX.Y.Z" >&2
+  exit 1
+fi
+RELEASE_BASE_URL="https://github.com/iterion-cloud/iterion/releases/download/${VERSION}"
 
+# The files the auto-updater installs, each with its GOOS/GOARCH keys:
+# darwin's universal .app serves both Mac architectures, Windows takes the
+# portable .exe, Linux the AppImage (swapping a system-installed binary or an
+# apt-managed package would race the package manager).
+entries=(
+  "iterion-desktop-darwin-universal.zip darwin/amd64 darwin/arm64"
+  "iterion-desktop-windows-amd64.exe windows/amd64"
+  "iterion-desktop-windows-arm64.exe windows/arm64"
+  "iterion-desktop-linux-amd64.AppImage linux/amd64"
+  "iterion-desktop-linux-arm64.AppImage linux/arm64"
+)
+# The other files a release ships, outside the manifest.
+others=(
+  iterion-desktop-windows-amd64-installer.exe
+  iterion-desktop-windows-arm64-installer.exe
+  iterion-desktop-linux-amd64.tar.gz
+  iterion-desktop-linux-arm64.tar.gz
+  iterion-desktop-linux-amd64.deb
+  iterion-desktop-linux-arm64.deb
+)
+
+declare -A known=()
+for e in "${entries[@]}"; do known["${e%% *}"]=1; done
+for o in "${others[@]}"; do known["$o"]=1; done
+
+shopt -s nullglob dotglob
 for f in "$DIR"/iterion-desktop-*; do
-  base="$(basename "$f")"
-  case "$base" in
-    *.sig|*.sha256) continue ;;
-    *manifest*) continue ;;
-    # Linux ships an AppImage (the auto-updater target), a .tar.gz
-    # containing the raw binary, and a .deb for Debian/Ubuntu/Mint.
-    # Only the AppImage goes into the manifest — the auto-updater can
-    # swap an AppImage in place safely, but replacing a system-
-    # installed binary or apt-managed package would race against the
-    # local package manager.
-    iterion-desktop-linux-*.tar.gz) continue ;;
-    iterion-desktop-linux-*.deb)    continue ;;
-  esac
-  # The auto-updater looks up artefacts by `runtime.GOOS+"/"+runtime.GOARCH`.
-  # darwin/universal must be exposed under BOTH darwin/amd64 and
-  # darwin/arm64 so Intel Macs and Apple Silicon Macs each find a
-  # match — the same lipo'd .app file serves both.
-  keys=()
-  case "$base" in
-    iterion-desktop-darwin-universal*) keys=("darwin/amd64" "darwin/arm64") ;;
-    iterion-desktop-darwin-arm64*)     keys=("darwin/arm64") ;;
-    iterion-desktop-darwin-amd64*)     keys=("darwin/amd64") ;;
-    iterion-desktop-windows-amd64*)    keys=("windows/amd64") ;;
-    iterion-desktop-windows-arm64*)    keys=("windows/arm64") ;;
-    iterion-desktop-linux-amd64*)      keys=("linux/amd64") ;;
-    iterion-desktop-linux-arm64*)      keys=("linux/arm64") ;;
-  esac
-  if [ "${#keys[@]}" -eq 0 ]; then
-    continue
-  fi
-  size=$(stat -c%s "$f" 2>/dev/null || stat -f%z "$f")
-  sha=$(sha256sum "$f" 2>/dev/null | awk '{print $1}' || shasum -a 256 "$f" | awk '{print $1}')
-  sigfile="$f.sig"
-  if [ ! -f "$sigfile" ]; then
-    echo "Missing required signature for $f (expected $sigfile)" >&2
+  name="${f##*/}"
+  if [ -z "${known[$name]+x}" ]; then
+    echo "refusing $f: not a file this release ships (a pre-existing manifest or signature included)" >&2
     exit 1
   fi
-  # Strip every CR/LF defensively. A stray newline inside a JSON string
-  # value produces an invalid control character that the desktop
-  # auto-updater cannot parse — see the v0.8.0 incident.
-  sig=$(tr -d '\r\n' < "$sigfile")
-  if [ -z "$sig" ]; then
-    echo "Empty signature file for $f ($sigfile)" >&2
+  if [ -L "$f" ] || [ ! -f "$f" ]; then
+    echo "refusing $f: not a regular file" >&2
     exit 1
   fi
-  for key in "${keys[@]}"; do
-    artifacts[$key]=$(
-      printf '"%s":{"url":"%s/%s","size":%s,"sha256":"%s","ed25519":"%s"}' \
-        "$key" "$RELEASE_BASE_URL" "$base" "$size" "$sha" "$sig"
-    )
-  done
 done
 
-if [ "${#artifacts[@]}" -eq 0 ]; then
-  echo "No signed desktop artifacts found in $DIR" >&2
+released_at="${RELEASED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+if ! [[ "$released_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+  echo "RELEASED_AT '$released_at' is not a UTC time YYYY-MM-DDTHH:MM:SSZ" >&2
+  exit 1
+fi
+manifest="$(jq -n -c \
+  --arg version "$VERSION" \
+  --arg released_at "$released_at" \
+  --arg notes "https://github.com/iterion-cloud/iterion/releases/tag/${VERSION}" \
+  '{version: $version, released_at: $released_at, channel: "stable", artifacts: {}, release_notes_url: $notes}')"
+
+count=0
+for e in "${entries[@]}"; do
+  read -r name keys <<<"$e"
+  f="$DIR/$name"
+  [ -e "$f" ] || continue
+  size="$(stat -c%s "$f" 2>/dev/null || stat -f%z "$f")"
+  # Read from stdin: given a path holding a backslash, sha256sum escapes
+  # its output line and prefixes the sum with one.
+  sha="$( (sha256sum <"$f" 2>/dev/null || shasum -a 256 <"$f") | awk '{print $1}')"
+  if ! [[ "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "refusing $f: its sha256 '$sha' is not 64 lowercase hex digits" >&2
+    exit 1
+  fi
+  for key in $keys; do
+    manifest="$(jq -c \
+      --arg key "$key" \
+      --arg url "${RELEASE_BASE_URL}/${name}" \
+      --argjson size "$size" \
+      --arg sha "$sha" \
+      '.artifacts[$key] = {url: $url, size: $size, sha256: $sha}' <<<"$manifest")"
+  done
+  count=$((count + 1))
+done
+
+if [ "$count" -eq 0 ]; then
+  echo "No desktop artefacts found in $DIR" >&2
   exit 1
 fi
 
-released_at=$(date -u +%FT%TZ)
-
-{
-  printf '{'
-  printf '"version":"%s",' "$VERSION"
-  printf '"released_at":"%s",' "$released_at"
-  printf '"channel":"stable",'
-  printf '"artifacts":{'
-  first=1
-  for key in "${!artifacts[@]}"; do
-    [ $first -eq 1 ] || printf ','
-    printf '%s' "${artifacts[$key]}"
-    first=0
-  done
-  printf '},'
-  printf '"release_notes_url":"https://github.com/SocialGouv/iterion/releases/tag/%s"' "$VERSION"
-  printf '}'
-} > "$MANIFEST"
-
-# Sanity check: ensure the manifest is valid JSON before signing.
-# Catches future regressions in the signature pipeline before we
-# publish garbage. `jq` is available on every standard GitHub-hosted
-# runner; we skip if it's missing locally rather than block.
-if command -v jq >/dev/null 2>&1; then
-  if ! jq -e . "$MANIFEST" >/dev/null; then
-    echo "ERROR: manifest is not valid JSON: $MANIFEST" >&2
-    exit 1
-  fi
-else
-  echo "warning: jq not found; skipping manifest JSON validation" >&2
-fi
-
-# Sign the manifest with the same script used for artefacts.
+printf '%s' "$manifest" > "$MANIFEST"
 "$(dirname "$0")"/sign-release.sh "$MANIFEST"
 
 echo "Wrote $MANIFEST"

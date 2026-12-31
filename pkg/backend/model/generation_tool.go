@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api/hooks"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api/hooks"
 
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
 )
 
 // GenerationTool describes a tool available during direct generation.
@@ -25,10 +26,44 @@ type GenerationTool struct {
 
 	// Execute runs the tool with the given JSON input and returns the result text.
 	Execute func(ctx context.Context, input json.RawMessage) (string, error)
+
+	// concurrentSafe follows the actual native Execute closure.
+	concurrentSafe bool
+
+	// imageResult follows the ToolDef: Execute's output is a claw image
+	// result, which shapeToolOutcome hands the model as image blocks.
+	imageResult bool
+
+	// authorDeclared follows the ToolDef that resolved this tool: the entry
+	// came from the node's own `tools:` list, not from a runtime append.
+	// Set once at the conversion from ToolDefs, read once at the deferral
+	// marking; it has no reader after that.
+	authorDeclared bool
+
+	// catalogueOnly demotes the tool from the wire: buildRequest's tool loop
+	// skips it, so no request declares it to the model. Everything else —
+	// the tool map a direct call resolves against, the door a program
+	// reaches, the catalogue the description's index and call.search read —
+	// is built from the SAME slice, so the tool stays callable, searchable
+	// and describable; the flag's only reader is that one loop. Set when a
+	// deferring node installs codemode, by markCatalogueOnly — author-declared,
+	// kept whole by the catalogue bound (which also excludes the withheld
+	// classes), and never Ask-able under the node's policy; every other tool
+	// stays declared, and where the node does not defer no tool carries it,
+	// which is what keeps a deferred-off request byte-identical to today's.
+	catalogueOnly bool
 }
 
 // GenerationOptions configures a direct generation call.
 type GenerationOptions struct {
+	codemodeState CodemodeState
+	// images is the route's image policy, resolved from Model at the entry
+	// of a generation (withRouteImagePolicy); buildRequest bounds each
+	// request's images by it.
+	images tool.ImagePolicy
+	// operatorTurns records the turns Inbox delivers, for the retries of the
+	// Execute that owns it. Nil records nothing.
+	operatorTurns *operatorTurns
 	// Model is the routing spec the client was resolved from
 	// ("anthropic/claude-sonnet-4-6"). buildRequest strips its routing prefix
 	// exactly once: pass the spec, never an id already stripped — a model id
@@ -78,8 +113,17 @@ type GenerationOptions struct {
 	// exact failure that let a claw+gpt-5.5 reviewer produce an ungrounded
 	// verdict (0 tool calls) while claude_code read the files. No-op when
 	// Tools is empty. Set by the claw backend for tool-equipped agent/judge
-	// nodes; harmless for models that already use their tools.
+	// nodes; harmless for models that already use their tools. Where the
+	// forced choice cannot be sent — an always-thinking model, a gateway
+	// whose grammar engine refuses the tools' schemas — the loop asks for a
+	// tool in the conversation instead and fails the generation if none ran.
 	ForceInitialToolUse bool
+
+	// resumedToolResult marks the result completed by this invocation
+	// at resume (answered ask_user or successful exact dispatch), or the
+	// completed tool rounds of the conversation a run fork replays. It
+	// predates the new step budget but satisfies its grounding rule.
+	resumedToolResult bool
 
 	// SkipUserPromptSubmit suppresses the UserPromptSubmit hook fire for
 	// this call. Set by the claw backend on the harness's OWN re-ask
@@ -143,6 +187,9 @@ type GenerationOptions struct {
 	// runner, which carries no guard.
 	ScreenModelText func(string) string
 
+	// RedactApprovalText checks whether exact tool arguments can be displayed.
+	RedactApprovalText func(string) string
+
 	// NamesSecret, when non-nil, reports whether a tool call's input carries
 	// the placeholder of a secret that resolves at some sink — the proxy's
 	// on the wire included — so a workspace reader's output is turned back
@@ -186,7 +233,8 @@ type GenerationOptions struct {
 	OnToolStarted func(ToolCallInfo)
 
 	// OnToolCall is called after each tool execution.
-	OnToolCall func(ToolCallInfo)
+	OnToolCall           func(ToolCallInfo)
+	toolObserversAudited bool
 
 	// OnBeforeCompact fires only when in-loop compaction is about to
 	// shrink the history. The callback may return a modified slice
@@ -218,6 +266,13 @@ type GenerationOptions struct {
 	// Lets the backend surface the recovery as an llm_retry event.
 	OnContextCompactRetry func(attempt int, err error, afterMessages, targetTokens int)
 
+	// OnForcedToolChoiceRefused fires when the gateway refused to compile
+	// the forced initial tool_choice into a decoding grammar and the loop
+	// reacted by retrying the turn under an instruction plus the
+	// executed-tool check (ForceInitialToolUse). err is the refusal. Lets the
+	// backend surface the switch as an llm_retry event.
+	OnForcedToolChoiceRefused func(err error)
+
 	// Hooks, when non-nil, is consulted around tool execution and at
 	// session end. PreToolUse fires before each Execute and may Block
 	// (the tool returns a synthetic refusal). PostToolUse fires after
@@ -234,6 +289,14 @@ type GenerationOptions struct {
 	// mid-stream — mirroring Claude Code CLI's queued-message
 	// semantics. Nil disables the inbox plumbing.
 	Inbox InboxHook
+
+	// OnInboxFailure observes an inbox failure the loop does not end the
+	// turn on: an acknowledgement (Consume) the store refused, or a drain
+	// between tool rounds that could not read the inbox to the end. Both
+	// leave their rows pending for the next boundary; the end-of-turn
+	// drain does not close the turn on an unreadable inbox
+	// (InboxUndrainedError). Nil drops the observation.
+	OnInboxFailure func(err error)
 
 	// Permission, when enabled, is the tool-permission gate evaluated
 	// before each tool executes (the anti-prompt-injection boundary).

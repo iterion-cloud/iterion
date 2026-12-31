@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // unsettledGitLab accepts the first provision's hook create and then answers
@@ -26,6 +26,7 @@ type unsettledGitLab struct {
 
 func (m *unsettledGitLab) server() *httptest.Server {
 	mux := http.NewServeMux()
+	serveGitLabTokenSelf(mux)
 	mux.HandleFunc("/api/v4/user", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": 7, "username": "botuser"})
 	})

@@ -9,13 +9,15 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/connector/exec"
-	"github.com/SocialGouv/iterion/pkg/connector/facade"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connector/exec"
+	"github.com/iterion-cloud/iterion/pkg/connector/facade"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/hostmcp"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The connector MCP facade endpoint (ADR-098 §2, #2758): how an AGENT reaches
@@ -44,6 +46,9 @@ type ConnectorMCPDeps struct {
 	Sealer  secrets.Sealer
 	Client  *http.Client
 	Logger  *iterlog.Logger
+	// Uses records each connection credential a call opens. nil builds a
+	// ledger over Store.
+	Uses secrets.UseRecorder
 	// CatalogForRun builds the catalog ONE RUN's calls resolve through, from
 	// that run's own workspace and trust — the shape the node path already
 	// resolves through (runview.LocalConnectors). Wired by local launches;
@@ -64,7 +69,10 @@ type ConnectorMCPDeps struct {
 // RegisterConnectorMCPRoutes wires the facade endpoint onto mux — the
 // DEDICATED host-MCP mux of boardMCPServiceOption, never the authenticated
 // server mux: this handler's whole authorization is the run token.
-func RegisterConnectorMCPRoutes(mux *http.ServeMux, prefix string, deps ConnectorMCPDeps, reg BoardMCPTokenStore) {
+func RegisterConnectorMCPRoutes(mux hostmcp.RouteMux, prefix string, deps ConnectorMCPDeps, reg BoardMCPTokenStore) {
+	if deps.Uses == nil && deps.Store != nil {
+		deps.Uses = secrets.NewUseLedger(deps.Logger, map[secrets.CredentialKind]secrets.UseMarker{secrets.CredentialConnection: connection.ConnectionUseMarker(deps.Store)})
+	}
 	h := &connectorMCPHandler{deps: deps, registry: reg}
 	p := strings.TrimRight(prefix, "/")
 	mux.HandleFunc("POST "+p, h.serve)
@@ -337,6 +345,7 @@ func (h *connectorMCPHandler) resolverFor(grant boardMCPGrant, catalog connectio
 		Catalog:  catalog,
 		Store:    h.deps.Store,
 		Sealer:   h.deps.Sealer,
+		Uses:     h.deps.Uses,
 		TenantID: tenantID,
 		Trust:    trustOfGrant(grant),
 	}
@@ -351,6 +360,10 @@ func (h *connectorMCPHandler) execWith(resolver *connection.Resolver) facade.Exe
 			return nil, errors.New("the connection argument is required — it names which of the tenant's connections authenticates the call")
 		}
 		pkg, op, cred, baseURL, err := resolver.ResolveAgent(ctx, opID, alias)
+		if err != nil {
+			return nil, err
+		}
+		params, err = model.NarrowConnectorParams(op, params)
 		if err != nil {
 			return nil, err
 		}

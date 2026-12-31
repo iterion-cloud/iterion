@@ -6,11 +6,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/cloudsched"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/tracker"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/cloudsched"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // The run-outcome spine: ONE back-writer for every record that launches a
@@ -391,13 +391,15 @@ func (s *Server) stampRunOutcome(ctx context.Context, runID string, updatedBefor
 	}
 	// Load with the tenant filter OFF: the spine is a platform-level
 	// consumer (queue group "run-outcome-spine" on cloud), not scoped to
-	// any one tenant.
-	run, err := rs.LoadRun(store.WithoutTenantFilter(ctx), runID)
+	// any one tenant. The run is read through the read door
+	// (store.ObserveRunFrom), without its write lock: the spine marks the
+	// records the run reports to and writes nothing to the run.
+	_, run, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), rs, runID, store.LockFreeObservation())
 	if err != nil {
-		// A purged run is expected (retention window) and stays silent —
-		// the record's own dispatch fact survives. Any OTHER load error is
-		// an outage, not a purge.
-		if !errors.Is(err, store.ErrRunNotFound) {
+		// A purged or deleted run is expected (retention window, an
+		// operator's delete) and stays silent — the record's own dispatch
+		// fact survives. Any OTHER load error is an outage, not a purge.
+		if !store.RunAbsent(err) {
 			s.logWarn("server: run-outcome spine: load run %s: %v", runID, err)
 		}
 		return
@@ -417,7 +419,7 @@ func (s *Server) stampRunOutcome(ctx context.Context, runID string, updatedBefor
 	}
 	o := runOutcome{RunID: runID, Status: string(run.Status), At: run.UpdatedAt}
 	if run.Status != store.RunStatusFinished {
-		o.Error = run.Error
+		o.Error = store.WithoutCredentialIdentities(run.Error)
 		o.ErrorCode = string(run.FailureCode)
 	}
 	// Scope the write to the record's tenant (the run's TenantID, stamped

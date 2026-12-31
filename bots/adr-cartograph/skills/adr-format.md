@@ -57,11 +57,16 @@ The ADR opens with an H1 title, then a 4-item bullet list:
 
 ### Field rules
 
-- **Status** — for Adry-authored ADRs, default `Accepted` (Adry records
-  decisions the code already embodies; they are accepted by virtue of
-  being shipped). Other Nygard values (`Proposed`, `Deprecated`,
-  `Superseded by ADR-NNN`) are valid for hand-authored revisions but
-  Adry does not emit them.
+- **Status** — one word, one of `Proposed`, `Accepted`, `Deprecated`,
+  `Superseded` (the header grammar, `docs/adr/README.md`, refuses any
+  other value or spelling). `Superseded by ADR-NNN` is not a status value:
+  a record replaced whole has status `Superseded` **and** a relation line,
+  `- **Superseded by**: [ADR-NNN](NNN-slug.md)`, while the newer record
+  carries `- **Supersedes**: [ADR-NNN](NNN-slug.md)` back — relations are
+  reciprocal, and the map refuses one side without the other. For
+  Adry-authored ADRs, default `Accepted` (Adry records decisions the code
+  already embodies; they are accepted by virtue of being shipped); Adry
+  does not emit the other three.
 - **Date** — the date Adry observed the decision (today, ISO
   `YYYY-MM-DD`). NOT the date the code was first committed.
 - **Authors** — `Adry` for solo-authored ADRs. When a human revises an

@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/webhooks/prforge"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/webhooks/prforge"
 )
 
 // The publish and gate write paths reach GitHub through forgeAdminFor, whose
@@ -43,7 +43,7 @@ func TestReviewApproveServesAConnectionGrantedLessThanTheBaseline(t *testing.T) 
 	cfg.LaunchVars = map[string]string{gateContextVar: "revi/review"}
 
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
 	var resp map[string]string
 	_ = json.Unmarshal(w.Body.Bytes(), &resp)
 	if w.Code != http.StatusOK || resp["status"] != "revi-approved" {

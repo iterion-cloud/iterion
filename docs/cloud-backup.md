@@ -7,7 +7,7 @@ This runbook covers the durable state iterion owns in cloud-mode:
 | Run docs + checkpoints | Mongo (`runs` collection) | Authoritative for resume | Runs un-resumable; events orphan |
 | Events stream | Mongo (`events` collection, TTL) | Observability replay | Editor "run console" goes blank for affected runs |
 | Interactions | Mongo (`interactions`) | Pause/resume answers | Affected runs stuck at `paused_waiting_human` |
-| Identity + auth | Mongo (`users`/`teams`/`memberships`/`sessions`/`session_revocations`/`oidc_links`) | Login + RBAC | All users logged out, RBAC lost |
+| Identity + auth | Mongo (`users`/`teams`/`memberships`/`sessions`/`session_revocations`/`oidc_links`); password hashes sealed with `ITERION_SECRETS_KEY` once the sealing migration is applied | Login + RBAC | All users logged out, RBAC lost; every password lost if the secrets key is also lost |
 | Secrets (BYOK, OAuth, run secrets) | Mongo, encrypted with `ITERION_SECRETS_KEY` | Per-tenant credentials | Secrets unrecoverable if the secrets key is also lost |
 | Artifact bodies | S3 / blob | Versioned `artifacts/<run-id>/<node>/<v>.json` | Artifacts lost; checkpoints reference dead keys |
 
@@ -16,10 +16,49 @@ refresh-token hashes, and the desktop SSO ticket store
 (`desktop_sso_tickets`) rests no credential at all — a ticket's payload is
 the deferred login (account, lineage, landing team) keyed by the ticket's
 SHA-256, and the session is minted at redemption
-([#2635](https://github.com/SocialGouv/iterion/issues/2635);
+([#2635](https://github.com/iterion-cloud/iterion/issues/2635);
 [cloud-admin.md](cloud-admin.md) §2). The sealed BYOK/OAuth rows a dump does
-hold stay unreadable without `ITERION_SECRETS_KEY`. Store, restrict and
-destroy the archives accordingly.
+hold stay unreadable without `ITERION_SECRETS_KEY`, and so do the account
+password hashes once the `password-hash-sealing` migration is applied. A dump
+taken before it still holds bare Argon2id hashes, which can be guessed against
+offline: keep destroying those archives on schedule, they do not become safe
+when the migration runs. Hashes written unsealed in the window between the
+migration and the arming of every server are bare too, until a sign-in or
+`iterion migrate password-hashes --apply` seals them: an archive taken in
+that window holds them. A restore needs the key ring that sealed the hashes
+it holds: without the key, every restored password is lost (recovery:
+[cloud-admin.md](cloud-admin.md) §2 — first read the key back from any
+server pod (or main-deployment runner pod; pool runner pods hold no key
+ring) still running, before restarting anything
+(`iterion migrate password-hashes --export-key <id>` in the pod, redirected
+to a private file); only a key
+no pod holds is lost, and its replacement takes a new id
+through the ring, `ITERION_SECRETS_KEYS="<new id>=<key>"` with
+`ITERION_SECRETS_KEY_ID=<new id>`, never a new bare `ITERION_SECRETS_KEY`,
+whose id `default` stays pinned to the lost key). To restore an archive taken under
+another key ring, put every key that sealed it back in the ring
+**alongside** the current one (`ITERION_SECRETS_KEYS`, the current key
+unchanged — never an old key instead of the one that replaced it), then run
+`iterion migrate password-hashes --apply` to seal its hashes again under
+the current key; keep every retired key offline for as long as an archive
+sealed under it is retained (13 months in the cold tier below).
+`secrets_key_checks` and `secrets_key_pins` hold only key check values
+(HMAC-SHA-384 under each key, never the key). The two are restored
+differently. `secrets_key_checks` is the live servers' liveness records:
+the archived ones are the archived servers', not the restored ones', so
+the drill drops it after the restore and before any server starts (step
+3b). `mongorestore` cannot leave it out of an `--oplog` dump
+(`--nsExclude` is refused with `--oplogReplay`), hence the drop.
+`secrets_key_pins` is durable truth — the key each key id was first seen
+with ([secrets-reference.md](secrets-reference.md#the-key-id-pins)) — and
+is restored as it is: a server whose ring holds another key under a pinned
+id then refuses to boot. An archive taken before the `password-hash-sealing` step
+was applied restores a ledger without its apply and bare hashes: apply the
+step again (`iterion migrate epoch --census --step password-hash-sealing`,
+then `--apply --step password-hash-sealing`, servers up) before the
+restored deployment serves; the census also runs the epoch's other census
+items (the v8 run-store preflight), whatever `--step` names.
+Store, restrict and destroy the archives accordingly.
 
 **Critical invariant:** the bucket copy starts after the Mongo dump
 ends. A dump taken with `--oplog` restores the base as it stood when the
@@ -401,6 +440,23 @@ finding, not a formality.
        --drop \
        --oplogReplay   # only when the dump used --oplog
    ```
+   3b. **Drop the archived liveness records** before any server starts —
+   never `secrets_key_pins`, which is restored as it is:
+   ```sh
+   mongosh "${RESTORE_MONGO_URI}" --quiet \
+     --eval 'db.getSiblingDB("<db>").secrets_key_checks.drop()'
+   ```
+3c. **Put the archive's keys back into the ring** before any server
+   starts, every key fetched from the off-cluster copy of the ring (a
+   password manager or a KMS — never the cluster being restored, which
+   may be the one lost): the current ring as it is, and every key that
+   sealed the archive and is retired since back into
+   `ITERION_SECRETS_KEYS` under its own id, **alongside** the current
+   key (`ITERION_SECRETS_KEY_ID` unchanged — never an old key instead of
+   the one that replaced it); once the server runs (step 5),
+   `iterion migrate password-hashes --apply`, inside its pod, seals the
+   archive's hashes again under the current key, and the report must exit
+   0 before those keys leave the ring again.
 4. **Re-stamp the KMS key** if you rotate per-environment. Without it
    `pkg/secrets` cannot unseal stored BYOK / OAuth bundles and the
    per-tenant credentials path stays broken.
@@ -421,6 +477,21 @@ finding, not a formality.
      'db.orgs.updateOne({_id: "<org id>", status: "pending_deletion"}, {$set: {status: "active"}, $unset: {purge_after: ""}})'
    ```
    When the live side cannot answer, see the last item of step 6 first.
+
+   Also before the pod starts, empty the Agora relay, whether or not Agora
+   is on ([ADR-194](adr/194-the-agora-relay-numbers-ciphertext-and-judges-nothing.md), §5):
+   ```sh
+   mongosh "${RESTORE_MONGO_URI}" --eval \
+     '["agora_logs", "agora_entries", "agora_key_packages", "agora_key_handouts", "agora_volumes"].forEach(c => db[c].deleteMany({}))'
+   ```
+   Kept, a log would give to new entries numbers that some devices already
+   hold for others, a key package would be handed out a second time, and an
+   access list would let back in the accounts removed since the backup. The
+   history of each channel is on its members' devices, and what one of them
+   had not read yet is lost. Members open a new channel, in a new log. An
+   administrator of the organisation posts the directory again from their own
+   device.
+
    Then verify:
    - `/readyz` returns 200.
    - `kubectl exec` into the server pod and `curl -sf
@@ -467,9 +538,10 @@ finding, not a formality.
      below.
    - **Rotations cannot be replayed**: the new value exists only live. On
      the restored side, revoke or delete the stale credential (personal
-     access token, webhook token, config-share token, secret, BYOK or LLM
-     key) so the operator or the tenant sets it again, and force a password
-     reset for every user whose password was changed or reset.
+     access token, Agora device token, webhook token, config-share token,
+     secret, BYOK or LLM key) so the operator or the tenant sets it again,
+     and force a password reset for every user whose password was changed or
+     reset.
    - **Organisation erasures.** An admin schedules an organisation's
      deletion (`purge_after` = now + `orgDeletionGrace`, 24 h, in
      `pkg/server/admin_orgs_routes.go`), and the org-purge sweeper
@@ -514,10 +586,15 @@ finding, not a formality.
      backup are lost with it, and nothing names what to replay. The
      restore then fails closed, before any route opens:
      - every bearer credential the restore brings back is cut: revoke all
-       sessions, personal access tokens, webhook and config-share tokens,
-       and force a password reset for every account; tenants rotate their
-       BYOK and LLM keys at the provider, since a key revoked there after
-       the backup is unknowable here;
+       sessions, personal access tokens, Agora devices, webhook and
+       config-share tokens, and force a password reset for every account;
+       tenants rotate their BYOK and LLM keys at the provider, since a key
+       revoked there after the backup is unknowable here. No route revokes
+       every Agora device at once:
+       ```sh
+       mongosh "${RESTORE_MONGO_URI}" --eval \
+         'db.agora_devices.updateMany({revoked_at: {$exists: false}}, {$set: {revoked_at: new Date()}}); db.agora_device_grants.deleteMany({})'
+       ```
      - no organisation is purged on the dump's word: before step 5, push
        the `purge_after` of every `pending_deletion` org of the dump past
        the boot (`db.orgs.updateMany({status: "pending_deletion"},
@@ -560,8 +637,7 @@ above are published, not yet proven — and the next audit reads it as such.
 
 | Date | Target | Backup restored (Mongo dump + blob copy, timestamps; the copy before it, which opens the residue's window) | Duration | Anomalies |
 |---|---|---|---|---|
-
-No drill has run against this chart's copy yet.
+| 2026-12-17 | iterion.cloud production cluster, a throwaway namespace (egress denied outside it, destroyed afterwards) | the daily Mongo dump of 2026-12-15 (start 02:30:11Z, end 02:39:16Z, checksum verified) + the off-cluster copy of the same night (2026-12-15T02:45:58Z); the copy before it: 2026-12-14T02:45:25Z | step 1 → step 7: 1 h 02 min 31 s | handed to the operator |
 
 ---
 
@@ -581,6 +657,14 @@ No drill has run against this chart's copy yet.
 - **Dispatcher in-flight retry windows**: same as JetStream — restore
   re-creates the tracker view; in-flight retries restart from the
   tracker's source of truth (GitHub Issues, Forgejo, native kanban).
+- **The secrets key ring** (`ITERION_SECRETS_KEY`, `ITERION_SECRETS_KEYS`):
+  it lives in a Kubernetes Secret, which neither `mongodump` nor a blob
+  backup holds. Keep the current ring **outside the cluster** — a password
+  manager or a KMS — updated at every rotation: a dump restored without the
+  keys that sealed it loses every account password and every sealed
+  BYOK/OAuth credential, and a lost cluster takes the Secret with it (the
+  case the off-cluster archive exists for). The restore drill fetches the
+  ring from that copy (step 3c).
 
 ### What JetStream holds, and for how long
 
@@ -590,11 +674,13 @@ No drill has run against this chart's copy yet.
 | Dead-letter queue (shared, and one per pool) | `ITERION_RUNS_DLQ`, `ITERION_RUNS_POOL_<pool>_DLQ` | Limits, `MaxAge` 7 days | `DefaultDLQMaxAge` |
 | Run leases | KV `iterion-run-locks` | TTL 60 s, refreshed every 20 s by the holder | `DefaultLockTTL`; `HeartbeatInterval` in [pkg/runner/loop.go](../pkg/runner/loop.go) |
 | Runner-generation high-water mark | KV `iterion-runner-rollout` | No TTL; one integer, re-created at `config.rollout.runnerEpoch` by the first process that claims (the server, at reseed step 3) | [pkg/queue/nats/rollout.go](../pkg/queue/nats/rollout.go) |
+| Fleet registry | KV `iterion-fleet-presence` | TTL 60 s, every live server and runner rewrites its record every 15 s — nothing to restore, the fleet re-registers within one heartbeat | `DefaultPresenceTTL`, [pkg/queue/nats/presence.go](../pkg/queue/nats/presence.go) |
 
-Every stream and bucket is `CreateOrUpdate`d at boot: a shared connection
-(the server, a shared runner) creates the shared stream pair and both KV
+Every stream and bucket is `CreateOrUpdate`d at boot (the run-lease bucket
+is created, never retuned): a shared connection
+(the server, a shared runner) creates the shared stream pair and the three KV
 buckets (`EnsureSchema`); a pool runner's connection creates its pool's
-stream pair and both KV buckets; the server's runner-pool reconciler
+stream pair and the three KV buckets; the server's runner-pool reconciler
 creates the stream pair of every declared pool (`EnsurePoolSchema`). An
 empty JetStream is a valid starting state, and that is the whole reseed.
 

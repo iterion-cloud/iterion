@@ -6,15 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/connector/exec"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/connector/exec"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // Connector-action execution (ADR-098) — the third `tool` recipe.
@@ -78,6 +80,9 @@ func (e *ClawExecutor) executeToolNodeAction(ctx context.Context, node *ir.ToolN
 	if err := checkOperationUsable(node, pkg, op); err != nil {
 		return nil, err
 	}
+	if err := refuseInexactOutcomePredicate(ctx, node, pkg, op); err != nil {
+		return nil, err
+	}
 
 	params, err := e.renderActionParams(ctx, node, op, input, secretsMaterialized)
 	if err != nil {
@@ -100,7 +105,14 @@ func (e *ClawExecutor) executeToolNodeAction(ctx context.Context, node *ir.ToolN
 		defer cancel()
 	}
 
-	executor := &exec.Executor{Client: e.connectorClient, BaseURL: baseURL, UserAgent: connectorUserAgent}
+	// Under an Exact run's contract the answer's numbers decode as their
+	// lexemes (json.Number), so an id past 2^53 or a decimal such as 1.10
+	// reaches the node's output as the vendor wrote it (ADR-181 P9b); a
+	// legacy run reads binary64, as it always has.
+	executor := &exec.Executor{
+		Client: e.connectorClient, BaseURL: baseURL, UserAgent: connectorUserAgent,
+		PreciseNumbers: delegate.ValueContractFrom(ctx).Exact(),
+	}
 	start := time.Now()
 	e.emitToolNodeStarted(node.ID, actionToolName(node), len(params))
 
@@ -251,6 +263,30 @@ func checkOperationUsable(node *ir.ToolNode, pkg *spec.Package, op spec.Operatio
 		return fmt.Errorf("model: tool node %q: operation %q is at maturity %q, which promises nothing and may not be bound to a node", node.ID, op.ID, m)
 	}
 	return nil
+}
+
+// refuseInexactOutcomePredicate refuses an Exact run's call to an operation
+// whose success an outcome predicate (`success_when`) judges, before the
+// call runs. An Exact run reads the answer's numbers as their lexemes
+// (json.Number), and pkg/connector/exec evaluates the predicate with the
+// legacy numeric reading, where such a number compares unequal to the
+// literal it equals (`body.code == 0` reads false) or not at all (`>`): the
+// call would be judged on a misreading. Typed (ErrCapabilityUnsupported), as
+// a backend that cannot carry the run's values is refused.
+func refuseInexactOutcomePredicate(ctx context.Context, node *ir.ToolNode, pkg *spec.Package, op spec.Operation) error {
+	if !delegate.ValueContractFrom(ctx).Exact() {
+		return nil
+	}
+	policy := pkg.EffectiveOutcome(op)
+	if policy == nil || policy.SuccessWhen == "" {
+		return nil
+	}
+	return &delegate.ErrCapabilityUnsupported{
+		NodeID:     node.ID,
+		Backend:    pkg.Connector.ID + " (connector action)",
+		Capability: delegate.CapabilityExactValues,
+		Remedy:     fmt.Sprintf("operation %q judges its answer with the outcome predicate %q, which reads the answer's numbers with the legacy numeric reading, so an Exact run cannot call it", op.ID, policy.SuccessWhen),
+	}
 }
 
 // finishAction emits the finish hooks and turns a typed failure into the
@@ -554,7 +590,7 @@ func coerceParam(decl spec.Param, rendered string, typed bool, authored *authore
 		if decl.Type == "" || decl.Type == "string" {
 			text, refusedKey, ok := authored.leafText(rendered)
 			if !ok {
-				return nil, refuseSecretKey(decl.Key, -1, authored.shown(refusedKey))
+				return nil, paramRefusal(decl, refuseSecretKey(decl.Key, -1, authored.shown(refusedKey)))
 			}
 			return text, nil
 		}
@@ -596,6 +632,27 @@ func decodeJSONValue(text string) (any, bool) {
 	return decoded, true
 }
 
+// NarrowConnectorParams applies the action node's conversions to an agent's
+// decoded arguments. Only the resolved operation speaks for their types.
+// The executor still owns unknown keys, defaults and required parameters
+// (including JSON null, which means absent on both paths).
+func NarrowConnectorParams(op spec.Operation, params map[string]any) (map[string]any, error) {
+	out := maps.Clone(params)
+	// All strings come from data. No template was rendered, so even text
+	// spelling a secret reference is literal.
+	var authored authoredSecrets
+	for _, p := range op.Params {
+		if v := params[p.Key]; v != nil {
+			n, err := narrowParam(p, v, &authored)
+			if err != nil {
+				return nil, err
+			}
+			out[p.Key] = n
+		}
+	}
+	return out, nil
+}
+
 // narrowParam converts a value to the type the OPERATION declares for its
 // parameter, and REFUSES what cannot be converted.
 //
@@ -631,7 +688,24 @@ func decodeJSONValue(text string) (any, bool) {
 // `{{secrets.N}}` holding `12345` reaches an integer field over HTTP — and is
 // refused by a native transport, which never holds the value.
 func narrowParam(decl spec.Param, v any, authored *authoredSecrets) (any, error) {
-	return narrowValue(decl.Key, -1, decl.Type, decl.Items, v, authored)
+	out, err := narrowValue(decl.Key, -1, decl.Type, decl.Items, v, authored)
+	return out, paramRefusal(decl, err)
+}
+
+// A package can mark a whole parameter secret independently of any run
+// guard. Keep the error typed, but withhold its text even for an array
+// element: the MCP server sends the message straight back to the model.
+func paramRefusal(decl spec.Param, err error) error {
+	var refused *ActionParamError
+	if decl.Secret && errors.As(err, &refused) {
+		if refused.Text != "" {
+			refused.Text = "[redacted]"
+		}
+		if refused.SecretKey != "" {
+			refused.SecretKey = "[redacted]"
+		}
+	}
+	return err
 }
 
 // narrowValue is narrowParam for one value: the argument itself (item -1) or

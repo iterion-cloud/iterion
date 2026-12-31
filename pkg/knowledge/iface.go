@@ -87,12 +87,16 @@ type DocumentMeta struct {
 // DocumentInput is the payload for WriteDocument. ExpectedRev is an
 // optimistic-concurrency guard honoured by adapters that revision
 // documents (0 = "no expectation"); UpdatedBy attributes the write
-// (a user id, or "bot:<id>:run:<run_id>").
+// (a user id, or "bot:<id>:run:<run_id>"). CreateOnly requires an
+// exclusive create. After input validation (including the document
+// size limit), an occupied destination gives an error wrapping
+// fs.ErrExist. The existing document stays intact.
 type DocumentInput struct {
 	Path        string
 	Content     []byte
 	ExpectedRev int64
 	UpdatedBy   string
+	CreateOnly  bool
 }
 
 // IndexEntry summarises one Markdown document for the auto-index

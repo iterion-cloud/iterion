@@ -36,7 +36,7 @@ jobs:
       - name: Install iterion
         run: |
           # Replace with your preferred installation method:
-          # curl -fsSL https://github.com/SocialGouv/iterion/releases/latest/download/iterion-linux-amd64 -o /usr/local/bin/iterion
+          # curl -fsSL https://github.com/iterion-cloud/iterion/releases/latest/download/iterion-linux-amd64 -o /usr/local/bin/iterion
           # chmod +x /usr/local/bin/iterion
           go build -o /usr/local/bin/iterion ./cmd/iterion
 

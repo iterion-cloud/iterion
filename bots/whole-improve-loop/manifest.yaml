@@ -112,6 +112,7 @@ when_to_use: |
   at the tree instead — this bot needs an axis to sweep.
 author: SocialGouv (devthejo) — whole-improve-loop/main.bot
 category: harden
+tier: stable
 tags: [ships-code, code-review]
 schema_version: 1
 
@@ -129,13 +130,15 @@ dispatch_vars:
 
 ## Forge access for the PR push + creation + the issue back-link.
 ## The auto-provisioner requests these scopes and binds the connection
-## token under `forge_token` (cross-ref main.bot `secrets: { forge_token }`).
+## token under `forge_token`, the name the server resolves the run's clone
+## credential under (main.bot declares no secret for it).
 forge:
   events: [pull_request_comment]
   token_scopes:
     pull_requests: write     # open the PR
     repository: write         # push the branch
     issues: write             # post the PR URL back onto the source issue
+  push: branches  # the run pushes its own feature branch, never the default one
   secret: forge_token
 
 invocations:
@@ -155,5 +158,8 @@ launch:
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= 7.57.0"

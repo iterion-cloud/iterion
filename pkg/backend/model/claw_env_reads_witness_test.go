@@ -31,8 +31,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/internal/isolationenv"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/internal/isolationenv"
 )
 
 func direct() string    { return o.Getenv("ALIASED") }
@@ -193,7 +193,7 @@ func TestEnvReadsSeesEachImplicitReadAlone(t *testing.T) {
 		{`"os/exec"`, `_ = exec.Command("ls")`, []string{"PATH"}},
 		{`"os/exec"`, `_ = exec.CommandContext(nil, "ls")`, []string{"PATH"}},
 		{`"os/exec"`, `_, _ = exec.LookPath("ls")`, []string{"PATH"}},
-		{`"github.com/SocialGouv/iterion/internal/envtrust"`, `_, _ = envtrust.LookPath("ls")`, []string{"PATH"}},
+		{`"github.com/iterion-cloud/iterion/internal/envtrust"`, `_, _ = envtrust.LookPath("ls")`, []string{"PATH"}},
 	}
 	for i, c := range cases {
 		path := filepath.Join(t.TempDir(), "implicit.go")

@@ -43,7 +43,7 @@ import (
 const SchemaDialect = "https://json-schema.org/draft/2020-12/schema"
 
 // schemaIDBase is where the committed artefacts are served from.
-const schemaIDBase = "https://raw.githubusercontent.com/SocialGouv/iterion/main/docs/references/"
+const schemaIDBase = "https://raw.githubusercontent.com/iterion-cloud/iterion/main/docs/references/"
 
 // SchemaFile is the repository-relative path of one profile's author schema.
 func SchemaFile(profile int) string {
@@ -456,7 +456,11 @@ func stringsToAny(values []string) []any {
 func (b *schemaBuilder) entries(k Kind, e *Entries) obj {
 	description := strings.TrimSpace(k.Doc + " " + e.Doc)
 	if e.SequenceKey != "" {
-		item := b.entryObject(e, obj{e.SequenceKey: obj{"type": "string", "pattern": identPattern, "description": "The entry's name"}}, []string{e.SequenceKey})
+		name := obj{"type": "string", "description": "The entry's name"}
+		if e.Key == Ident || e.Key == "" {
+			name["pattern"] = identPattern
+		}
+		item := b.entryObject(e, obj{e.SequenceKey: name}, []string{e.SequenceKey})
 		return obj{"type": "array", "items": item, "description": description}
 	}
 	o := obj{"type": "object", "additionalProperties": b.entryValue(e), "description": description}

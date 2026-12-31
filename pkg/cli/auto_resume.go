@@ -9,12 +9,12 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/forfait"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/forfait"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ---------------------------------------------------------------------------
@@ -197,8 +197,9 @@ func usageLimitDelay(err error, pol retrypolicy.Policy, now time.Time) time.Dura
 	return delay
 }
 
-// autoResumeLoop drives the bounded run-level auto-resume. It re-uses eng (so
-// launch overrides carry over) and returns the final engine error. A no-op
+// autoResumeLoop drives the bounded run-level auto-resume. It reuses eng so
+// launch overrides carry over; the engine consumes any explicit resume quota
+// patch at its first successful claim. It returns the final engine error. A no-op
 // (returns err unchanged) when disabled, when err is nil/paused/cancelled, or
 // when the failure is not auto-recoverable.
 func autoResumeLoop(
@@ -210,7 +211,7 @@ func autoResumeLoop(
 	err error,
 	logger *iterlog.Logger,
 ) error {
-	if cfg.MaxAttempts <= 0 || err == nil {
+	if cfg.MaxAttempts <= 0 || err == nil || store.IsValueFormatRefusal(err) {
 		return err
 	}
 	// A paused (human) or cancelled (user Ctrl-C) exit is never auto-resumed.
@@ -223,8 +224,21 @@ func autoResumeLoop(
 		// The store status is the authoritative discriminator: only a
 		// failed_resumable run carries a checkpoint to resume from. FailNode
 		// (→ failed), paused, cancelled and finished all fall out here.
-		r, loadErr := s.LoadRun(ctx, runID)
+		// The run is read through the read door with its default observation:
+		// the attempt writes it next, under the context kept here. A run whose
+		// deletion has begun ends the loop at once, on the failure it had.
+		bound, r, loadErr := store.ObserveRunFrom(ctx, s, runID)
+		if loadErr == nil {
+			ctx, loadErr = runExecutionContext(ctx, bound, r)
+		}
 		if loadErr != nil {
+			if store.IsValueFormatRefusal(loadErr) {
+				return loadErr
+			}
+			if refusal := deletionBegun(s, runID, loadErr, "it is not resumed"); refusal != nil {
+				logger.Warn("auto-resume: %v", refusal)
+				return err
+			}
 			logger.Warn("auto-resume: load run %s: %v — stopping", runID, loadErr)
 			return err
 		}
@@ -280,15 +294,17 @@ func autoResumeLoop(
 			return ctx.Err()
 		}
 
-		// Re-use the engine; failed_resumable resumes need no answers.
-		err = eng.Resume(ctx, runID, nil)
+		// Re-use the engine; failed_resumable resumes need no answers. A
+		// re-drive of the park: its code names the attempt's cause, as a
+		// cloud redelivery's does (ADR-184).
+		err = eng.ResumePark(ctx, runID)
 		if err == nil {
 			logger.Info("auto-resume %d/%d: run %s recovered", attempt, cfg.MaxAttempts, runID)
 			return nil
 		}
 		// A resume that pauses for human input or is cancelled must not be
 		// re-driven — hand it back to the reporter.
-		if errors.Is(err, runtime.ErrRunPaused) || errors.Is(err, runtime.ErrRunCancelled) {
+		if errors.Is(err, runtime.ErrRunPaused) || errors.Is(err, runtime.ErrRunCancelled) || store.IsValueFormatRefusal(err) {
 			return err
 		}
 	}

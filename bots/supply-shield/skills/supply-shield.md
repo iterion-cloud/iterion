@@ -12,7 +12,7 @@ description: |
 A PR/push-driven, diff-scoped MALWARE gate. The static-signals →
 LLM-with-schema pattern from SocialGouv/no-package-malware, scoped to
 what a change adds, fed back onto the forge, and deduped through a
-shared cache. The CVE-focused sibling is `supply-shield-cve` (Vulny).
+shared cache. The CVE-focused sibling is `supply-shield-cve` (Code Red).
 
 ## Pipeline
 
@@ -42,10 +42,12 @@ shared cache. The CVE-focused sibling is `supply-shield-cve` (Vulny).
    scripts/entry points when inconclusive, emit verdicts, create kanban
    issues for MEDIUM+, write the findings report. `risk = max(heuristic,
    llm)`; a `checksum-mismatch` forces HIGH.
-10. **sarif_gen** (tool) — SARIF 2.1.0 from the verdicts.
-11. **forge_report** (claude_code) — post sticky comment + inline review +
-    code-scanning SARIF on the PR (native API — `[[forge-report]]`).
-    Degrades to local-only with no PR/token.
+10. **sarif_gen** (tool) — SARIF 2.1.0 from the verdicts, left in the
+    run's scratch (no code-scanning upload).
+11. **forge_report** (tool) — one review on the PR (summary + inline
+    comments on HIGH packages) through the server's publish-review run
+    grant — no forge token (`[[forge-report]]`). Stays local, and says
+    why, with no PR or no grant.
 12. **update_cache** (tool) — append one kind=malware line per analysed
     package.
 
@@ -72,9 +74,9 @@ shared cache. The CVE-focused sibling is `supply-shield-cve` (Vulny).
 
 - Board labels: `severity:<level>`, `type:<primary_signal_id>`,
   `ecosystem:<id>`, `source:supply-shield`.
-- Forge: a single sticky comment (marker `<!-- supply-shield -->`,
-  updated in place on re-runs), inline review on HIGH packages, SARIF to
-  code-scanning. See `[[forge-report]]`.
+- Forge: one review per run (marker `<!-- supply-shield -->`; a re-run
+  posts a new one, no capability edits the earlier), inline comments on
+  HIGH packages; the SARIF is not uploaded. See `[[forge-report]]`.
 
 ## Adding an ecosystem or analyzer
 

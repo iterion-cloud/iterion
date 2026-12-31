@@ -10,58 +10,61 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/backend/backendcaps"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/backend/backendcaps"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
-	"github.com/SocialGouv/iterion/pkg/backend/automemory"
-	"github.com/SocialGouv/iterion/pkg/backend/cost"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/mcp"
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
-	"github.com/SocialGouv/iterion/pkg/backend/rewrite"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
 	"github.com/google/uuid"
+	"github.com/iterion-cloud/iterion/pkg/backend/automemory"
+	"github.com/iterion-cloud/iterion/pkg/backend/cost"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/mcp"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/backend/rewrite"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // backendFields holds the common fields extracted from AgentNode or JudgeNode
 // for the executeBackend unified path.
 type backendFields struct {
-	id               string
-	kind             string // what the id names in an error subject: "" = "node", "llm router" for the router path
-	inChain          bool   // the correction runs inside the chain, before the attempt's own delegate event
-	model            string
-	backend          string
-	provider         string
-	command          string // node-level `command:` CLI binary override (honored by claude_code)
-	systemPrompt     string
-	userPrompt       string
-	reasoningEffort  string
-	outputSchema     string
-	tools            []string
-	toolMaxSteps     int
-	maxTokens        int
-	session          ir.SessionMode
-	sessionSlot      string
-	interaction      ir.InteractionMode
-	activeMCPServers []string
-	compaction       *ir.Compaction
-	memory           *ir.Memory
-	capabilities     []string
-	skills           []string
-	cursors          *ir.CursorInvocation
-	compress         string             // node-level `compress:` value ("" = unset)
-	autoMemory       string             // node-level `auto_memory:` value ("" = inherit workflow)
-	ambientContext   string             // node-level `ambient_context:` value ("" = inherit workflow)
-	codemode         string             // node-level `codemode:` value ("" = inherit workflow)
-	codemodeBounds   *ir.CodemodeBounds // node-level `codemode:` bounds (nil = inherit workflow, field by field)
-	permission       string             // node-level `permission:` mode override ("" = inherit)
+	id                string
+	kind              string // what the id names in an error subject: "" = "node", "llm router" for the router path
+	inChain           bool   // the correction runs inside the chain, before the attempt's own delegate event
+	model             string
+	backend           string
+	provider          string
+	command           string // node-level `command:` CLI binary override (honored by claude_code)
+	systemPrompt      string
+	userPrompt        string
+	reasoningEffort   string
+	outputSchema      string
+	tools             []string
+	toolMaxSteps      int
+	maxTokens         int
+	session           ir.SessionMode
+	sessionSlot       string
+	interaction       ir.InteractionMode
+	activeMCPServers  []string
+	compaction        *ir.Compaction
+	memory            *ir.Memory
+	capabilities      []string
+	skills            []string
+	cursors           *ir.CursorInvocation
+	compress          string                // node-level `compress:` value ("" = unset)
+	autoMemory        string                // node-level `auto_memory:` value ("" = inherit workflow)
+	ambientContext    string                // node-level `ambient_context:` value ("" = inherit workflow)
+	codemode          string                // node-level `codemode:` value ("" = inherit workflow)
+	codemodeDefer     string                // node-level `codemode:` defer value ("" = inherit workflow)
+	codemodeBounds    *ir.CodemodeBounds    // node-level `codemode:` bounds (nil = inherit workflow, field by field)
+	codemodeSubagents *ir.CodemodeSubagents // node-level `codemode:` subagents reserve (nil = inherit workflow, field by field)
+	permission        string                // node-level `permission:` mode override ("" = inherit)
 	// node-level `allow:`/`ask:`/`deny:` rule lists. A non-empty list
 	// REPLACES the workflow list of the same kind; see
 	// ir.EffectivePermissionRules, the single implementation of that rule.
@@ -99,29 +102,31 @@ func extractBackendFields(node ir.Node) (backendFields, error) {
 			systemPrompt: n.SystemPrompt, userPrompt: n.UserPrompt,
 			reasoningEffort: n.ReasoningEffort, outputSchema: n.OutputSchema,
 			tools: n.Tools, toolMaxSteps: n.ToolMaxSteps,
-			maxTokens:        n.MaxTokens,
-			session:          n.Session,
-			sessionSlot:      n.SessionSlot,
-			interaction:      n.Interaction,
-			activeMCPServers: n.ActiveMCPServers,
-			compaction:       n.Compaction,
-			memory:           n.Memory,
-			capabilities:     n.Capabilities,
-			skills:           n.Skills,
-			cursors:          n.Cursors,
-			compress:         n.Compress,
-			autoMemory:       n.AutoMemory,
-			ambientContext:   n.AmbientContext,
-			codemode:         n.Codemode,
-			codemodeBounds:   n.CodemodeBounds,
-			permission:       n.Permission,
-			permAllow:        n.PermissionAllow,
-			permAsk:          n.PermissionAsk,
-			permDeny:         n.PermissionDeny,
-			timeout:          n.Timeout,
-			readonly:         n.Readonly,
-			fullAccess:       n.FullAccess,
-			images:           n.Images,
+			maxTokens:         n.MaxTokens,
+			session:           n.Session,
+			sessionSlot:       n.SessionSlot,
+			interaction:       n.Interaction,
+			activeMCPServers:  n.ActiveMCPServers,
+			compaction:        n.Compaction,
+			memory:            n.Memory,
+			capabilities:      n.Capabilities,
+			skills:            n.Skills,
+			cursors:           n.Cursors,
+			compress:          n.Compress,
+			autoMemory:        n.AutoMemory,
+			ambientContext:    n.AmbientContext,
+			codemode:          n.Codemode,
+			codemodeDefer:     n.CodemodeDefer,
+			codemodeBounds:    n.CodemodeBounds,
+			codemodeSubagents: n.CodemodeSubagents,
+			permission:        n.Permission,
+			permAllow:         n.PermissionAllow,
+			permAsk:           n.PermissionAsk,
+			permDeny:          n.PermissionDeny,
+			timeout:           n.Timeout,
+			readonly:          n.Readonly,
+			fullAccess:        n.FullAccess,
+			images:            n.Images,
 		}, nil
 	case *ir.JudgeNode:
 		return backendFields{
@@ -130,29 +135,31 @@ func extractBackendFields(node ir.Node) (backendFields, error) {
 			systemPrompt: n.SystemPrompt, userPrompt: n.UserPrompt,
 			reasoningEffort: n.ReasoningEffort, outputSchema: n.OutputSchema,
 			tools: n.Tools, toolMaxSteps: n.ToolMaxSteps,
-			maxTokens:        n.MaxTokens,
-			session:          n.Session,
-			sessionSlot:      n.SessionSlot,
-			interaction:      n.Interaction,
-			activeMCPServers: n.ActiveMCPServers,
-			compaction:       n.Compaction,
-			memory:           n.Memory,
-			capabilities:     n.Capabilities,
-			skills:           n.Skills,
-			cursors:          n.Cursors,
-			compress:         n.Compress,
-			autoMemory:       n.AutoMemory,
-			ambientContext:   n.AmbientContext,
-			codemode:         n.Codemode,
-			codemodeBounds:   n.CodemodeBounds,
-			permission:       n.Permission,
-			permAllow:        n.PermissionAllow,
-			permAsk:          n.PermissionAsk,
-			permDeny:         n.PermissionDeny,
-			timeout:          n.Timeout,
-			readonly:         n.Readonly,
-			fullAccess:       n.FullAccess,
-			images:           n.Images,
+			maxTokens:         n.MaxTokens,
+			session:           n.Session,
+			sessionSlot:       n.SessionSlot,
+			interaction:       n.Interaction,
+			activeMCPServers:  n.ActiveMCPServers,
+			compaction:        n.Compaction,
+			memory:            n.Memory,
+			capabilities:      n.Capabilities,
+			skills:            n.Skills,
+			cursors:           n.Cursors,
+			compress:          n.Compress,
+			autoMemory:        n.AutoMemory,
+			ambientContext:    n.AmbientContext,
+			codemode:          n.Codemode,
+			codemodeDefer:     n.CodemodeDefer,
+			codemodeBounds:    n.CodemodeBounds,
+			codemodeSubagents: n.CodemodeSubagents,
+			permission:        n.Permission,
+			permAllow:         n.PermissionAllow,
+			permAsk:           n.PermissionAsk,
+			permDeny:          n.PermissionDeny,
+			timeout:           n.Timeout,
+			readonly:          n.Readonly,
+			fullAccess:        n.FullAccess,
+			images:            n.Images,
 		}, nil
 	default:
 		return backendFields{}, fmt.Errorf("model: extractBackendFields called with unsupported node type %T", node)
@@ -757,11 +764,15 @@ func (e *ClawExecutor) executeBackend(ctx context.Context, node ir.Node, input m
 	// context.DeadlineExceeded and fails the node cleanly. Compile-time
 	// validation (C122) already rejects malformed durations, so a parse
 	// error here is defensive: skip the bound rather than fail the node.
+	var correctionDeadline time.Time
+	var correctionTimeout time.Duration
 	if f.timeout != "" {
 		if d, derr := time.ParseDuration(ir.ExpandEnvWithDefault(f.timeout)); derr == nil && d > 0 {
+			correctionTimeout = d
+			correctionDeadline = time.Now().Add(d)
 			runCtx := ctx
 			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, d)
+			ctx, cancel = context.WithDeadline(ctx, correctionDeadline)
 			defer cancel()
 			nodeCtx := ctx
 			// This bound is the ENGINE's, so the cut it makes is named here
@@ -816,7 +827,13 @@ func (e *ClawExecutor) executeBackend(ctx context.Context, node ir.Node, input m
 	// return, its `timeout:` cut, a panic unwinding. Deferred before the task
 	// is built so a failure DURING the build cannot leave a minted token
 	// behind — boardTokenFor runs inside buildTask.
-	defer sess.revokeBoardToken(e.boardRevoke)
+	lifetime := &correctionLifetime{revoke: func() { sess.revokeBoardToken(e.boardRevoke) }}
+	transferred := false
+	defer func() {
+		if !transferred {
+			lifetime.release()
+		}
+	}()
 	task, err := e.buildTask(ctx, node, f, input, backendName, sess)
 	if err != nil {
 		return nil, err
@@ -845,9 +862,15 @@ func (e *ClawExecutor) executeBackend(ctx context.Context, node ir.Node, input m
 	// against the primary backend; fall-through elements inherit the dir
 	// below so a route change does not drop MEMORY.md mid-node.
 	syncAutoMemory := e.applyAutoMemory(ctx, &task, f, backendName)
-	defer syncAutoMemory()
+	lifetime.syncMemory = syncAutoMemory
 
 	chain := collapseHintOnlyChain(e.resolveChain(node), backendName)
+	if exactClawApprovalFrom(ctx) != nil {
+		if backendName != delegate.BackendClaw || len(chain) == 0 || (chain[0].Backend != "" && chain[0].Backend != delegate.BackendClaw) {
+			return nil, fmt.Errorf("model: node %q cannot resume an exact claw approval on another backend", f.id)
+		}
+		chain = chain[:1]
+	}
 	build := e.newElementBuilder(f.id, backendName, backend,
 		func(ctx context.Context, bn string) (*delegate.Task, error) {
 			// The base backend's task is already built above; only an
@@ -988,6 +1011,7 @@ func (e *ClawExecutor) executeBackend(ctx context.Context, node ir.Node, input m
 				// hand a claw conversation to claude_code.
 				Backend:          servingBackendName,
 				Conversation:     result.PendingConversation,
+				PermissionInput:  result.PendingPermissionInput,
 				PendingToolUseID: result.PendingToolUseID,
 				// The narrowing the paused generation held rides beside the
 				// conversation (#1717): the resume re-pins it, so the bound
@@ -1014,7 +1038,24 @@ func (e *ClawExecutor) executeBackend(ctx context.Context, node ir.Node, input m
 	// IR regression or a programmatic schema-map mutation.
 	if f.outputSchema != "" {
 		if schema, ok := e.schemas[f.outputSchema]; ok {
-			validated, err := e.validateAndRetry(ctx, f, servingBackendName, servingBackend, servingTask, result, schema)
+			failure, prepareErr := e.prepareOutputCorrection(ctx, node, f, servingBackendName, servingBackend, servingTask, result, schema, out, correctionDeadline, correctionTimeout, lifetime)
+			if prepareErr != nil {
+				return meteredFailureOutput(out, servingBackendName), prepareErr
+			}
+			if failure != nil {
+				output := meteredFailureOutput(out, servingBackendName)
+				transferred = true
+				return output, failure
+			}
+			// Ownership is an invocation contract, including an ineligible answer.
+			// Absence of a correction handle must not buy a legacy retry.
+			validated := result
+			var err error
+			if _, owned := OutputCorrectionOwnershipFromContext(ctx); owned {
+				err = ValidateOutputWithRegistry(result.Output, schema, e.schemas)
+			} else {
+				validated, err = e.validateAndRetry(ctx, f, servingBackendName, servingBackend, servingTask, result, schema)
+			}
 			if err != nil {
 				// The node failed AFTER the model answered and the call was
 				// paid for — often twice, since a retry-eligible failure
@@ -1057,14 +1098,37 @@ func textOf(output map[string]any) string {
 }
 
 func validateStructuredResult(result delegate.Result, schema *ir.Schema) error {
-	if result.ParseFallback {
-		detail := result.ParseError
-		if detail == "" {
-			detail = textOf(result.Output)
-		}
-		return fmt.Errorf("structured response could not be parsed: %s", iterlog.Truncate(detail, 2048))
+	err := ValidateOutput(result.Output, schema)
+	if !result.ParseFallback {
+		return err
 	}
-	return ValidateOutput(result.Output, schema)
+	// The parser may include rejected text in its error. Only the model
+	// should receive that detail, even when the retry budget is zero.
+	reason := "structured response could not be parsed"
+	if strings.Contains(result.ParseError, "malformed JSON") {
+		// Claw includes a raw excerpt after this diagnosis.
+		reason += " (malformed JSON)"
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", reason, err)
+	}
+	return errors.New(reason)
+}
+
+func structuredRetryFeedback(result delegate.Result, validation error) string {
+	if !result.ParseFallback {
+		return formatSchemaRetryFeedback(validation)
+	}
+	detail := result.ParseError
+	if detail == "" {
+		detail = textOf(result.Output)
+	}
+	parseErr := fmt.Errorf("structured response could not be parsed: %s", iterlog.Truncate(detail, 2048))
+	var schemaErr *OutputValidationError
+	if errors.As(validation, &schemaErr) {
+		return formatSchemaRetryFeedback(parseErr, schemaErr)
+	}
+	return formatSchemaRetryFeedback(parseErr)
 }
 
 func (e *ClawExecutor) validateAndRetry(
@@ -1087,15 +1151,17 @@ func (e *ClawExecutor) validateAndRetry(
 		if validationErr == nil {
 			return result, nil
 		}
-		if text := textOf(result.Output); strings.Contains(text, "API Error:") {
-			line := strings.SplitN(strings.TrimSpace(text), "\n", 2)[0]
-			return result, fmt.Errorf("model: %s: the backend produced no structured output — its result is the provider's own error: %s", f.subject(), line)
+		if exactClawApprovalFrom(ctx) != nil {
+			return result, validationErr
+		}
+		if err := schemaProviderError(f, result); err != nil {
+			return result, err
 		}
 		callCtx, cancelCall, err := policy.begin(ctx, result.Output, validationErr)
 		if err != nil {
 			return result, err
 		}
-		reask := e.planSchemaReask(ctx, backendName, task, result, formatSchemaRetryFeedback(validationErr))
+		reask := e.planSchemaReask(ctx, backendName, task, result, structuredRetryFeedback(result, validationErr))
 		e.logger.Warn("[%s#%d/%s] structured output validation failed, re-asking the model (%s): %v", f.id, task.Iteration, backendName, reask.label(), validationErr)
 		if e.hooks.OnDelegateRetry != nil {
 			di := delegateInfoFromResult(backendName, result)
@@ -1111,7 +1177,7 @@ func (e *ClawExecutor) validateAndRetry(
 		// attempt left, charged against the anchor its first attempt fixed.
 		var turnsAnchor toolTurnsAnchorCarry
 		retryResult, retryErr := e.retryDelegateLoopReask(callCtx, f.id, backendName, sharesSession(&retryTask), reask.mode, func() (delegate.Result, error) {
-			res, err := e.executeDelegate(callCtx, backend, turnsAnchor.attempt(retryTask))
+			res, err := e.executeDelegate(callCtx, backendName, backend, turnsAnchor.attempt(retryTask))
 			turnsAnchor.observe(res)
 			return res, err
 		})
@@ -1134,6 +1200,12 @@ func (e *ClawExecutor) validateAndRetry(
 		}
 		afterErr := policy.After(callCtx, result.Output, outcome)
 		cancelCall()
+		// The receipt above includes the correction's spend. Extracting an
+		// answer from earlier prose could hide its undecided effect, even
+		// when recording the receipt also failed.
+		if errtrack.IsAmbiguousEffect(retryErr) {
+			return result, schemaReaskFailure(f.subject(), validationErr, reask, errors.Join(retryErr, afterErr))
+		}
 		if afterErr != nil {
 			return result, afterErr
 		}
@@ -1153,7 +1225,7 @@ func (e *ClawExecutor) validateAndRetry(
 			e.emitExtractionOutcome(f.id, task.Model, spent, extractionErr)
 			if recoveryErr != nil {
 				var exhausted *OutputSchemaError
-				if retryErr != nil && errors.As(recoveryErr, &exhausted) {
+				if retryErr != nil && !errtrack.IsAmbiguousEffect(recoveryErr) && errors.As(recoveryErr, &exhausted) {
 					return foldSpend(spent, result, false), schemaReaskFailure(f.subject(), validationErr, reask, retryErr)
 				}
 				return foldSpend(spent, result, false), recoveryErr
@@ -1260,7 +1332,12 @@ func (e *ClawExecutor) extractStructuredViaClaw(
 	// deployment never asked for: the detector picks a vendor default,
 	// silently crossing the gateway node's spend to another provider — the
 	// leak #2028 exists to close. Skip, named.
-	if modelroute.Parse(task.Model).Gateway() {
+	route := modelroute.Parse(task.Model)
+	if route.Provider == modelroute.ACP {
+		e.logger.Warn("[%s] structured-output recovery skipped: the detector cannot authorize a different provider for an ACP turn", nodeID)
+		return delegate.Result{}, delegate.Result{}, false, nil
+	}
+	if route.Gateway() {
 		e.logger.Warn("[%s] structured-output recovery skipped: the node is served by the OpenAI-compatible gateway, and the recovery would spend a vendor default", nodeID)
 		return delegate.Result{}, delegate.Result{}, false, nil
 	}
@@ -1315,6 +1392,11 @@ func (e *ClawExecutor) extractStructuredViaClaw(
 		e.logger.Warn("[%s] structured-output recovery via claw (%s) failed: %v", nodeID, modelSpec, err)
 		spent := bill(objectUsage(obj))
 		persistErr := policy.After(callCtx, foldSpend(spent, primary, false).Output, err)
+		if errtrack.IsAmbiguousEffect(err) {
+			// Preserve the stop without assigning an auxiliary provider's
+			// credential or usage-window failure to the serving route.
+			return delegate.Result{}, spent, false, errors.Join(auxiliaryCorrectionStop(callCtx, err), persistErr)
+		}
 		return delegate.Result{}, spent, false, persistErr
 	}
 	out = primary
@@ -1355,13 +1437,27 @@ func fallbackText(output map[string]any) string {
 const schemaRetryFeedbackMarker = "[OUTPUT SCHEMA VALIDATION FAILED]"
 
 // formatSchemaRetryFeedback renders the delimited feedback block appended to
-// a retry prompt when structured output fails validation. err is the concrete
-// validation failure (missing field, parse fallback) so the model knows what
-// to fix.
-func formatSchemaRetryFeedback(err error) string {
+// a retry prompt. Format schema violations for the model before joining
+// them with a parse failure. The ordinary Error string omits output values.
+func formatSchemaRetryFeedback(errs ...error) string {
+	var details []string
+	for _, err := range errs {
+		if err == nil {
+			continue
+		}
+		if validation, ok := err.(*OutputValidationError); ok {
+			parts := make([]string, len(validation.Violations))
+			for i, v := range validation.Violations {
+				parts[i] = v.InternalDetail
+			}
+			details = append(details, strings.Join(parts, "; "))
+		} else {
+			details = append(details, err.Error())
+		}
+	}
 	return fmt.Sprintf(
 		"%s\n%s\nReturn a corrected response that matches the required output schema exactly. Output only the JSON object.",
-		schemaRetryFeedbackMarker, err.Error(),
+		schemaRetryFeedbackMarker, strings.Join(details, "\n"),
 	)
 }
 
@@ -1411,14 +1507,21 @@ func (e *ClawExecutor) buildTask(ctx context.Context, node ir.Node, f backendFie
 	if err != nil {
 		return delegate.Task{}, err
 	}
-	codemodePolicy, codemodeBounds, err := e.codemodePolicy(f, backendName)
+	codemodePolicy, codemodeBounds, subagentReserve, err := e.codemodePolicy(f, backendName)
 	if err != nil {
 		return delegate.Task{}, err
 	}
+	// The deferral is resolved beside the mode, over the same rungs, and
+	// lands on the task only where the capability is granted: without
+	// codemode there is no catalogue to defer to, and demoting tools on a
+	// codemode-off node would strand them behind a program the model has no
+	// way to run.
+	codemodeDefer := codemodePolicy.On && e.codemodeDeferOn(f)
 	td := TemplateDataFromContext(ctx)
 
-	systemText := e.resolveSystemPrompt(f.systemPrompt, input, td)
-	userText, userContent := e.buildUserPromptParts(ctx, f, input, td, backendName, sess)
+	pc := e.promptContext(node, input, td)
+	systemText := e.resolveSystemPrompt(f.systemPrompt, pc)
+	userText, userContent := e.buildUserPromptParts(ctx, f, pc, backendName, sess)
 
 	// Emit prompt content for observability — once per node execution,
 	// not once per chain element (see nodeBuildSession).
@@ -1476,7 +1579,9 @@ func (e *ClawExecutor) buildTask(ctx context.Context, node ir.Node, f backendFie
 		AmbientContext:        ambientPolicy,
 		AmbientContextSource:  ambientSource,
 		Codemode:              codemodePolicy.On,
+		CodemodeDefer:         codemodeDefer,
 		CodemodeBounds:        codemodeBounds,
+		SubagentReserve:       subagentReserve,
 		SourceIssueID:         e.sourceIssueID,
 		Iteration:             LoopIterationFromContext(ctx),
 		SystemPrompt:          systemText,
@@ -1491,6 +1596,7 @@ func (e *ClawExecutor) buildTask(ctx context.Context, node ir.Node, f backendFie
 		Images:                resolvedImages,
 		Capabilities:          effectiveCaps,
 		StoreDir:              e.storeDir,
+		HostBoard:             e.hostBoard,
 		RunStoreDir:           e.runStoreDir,
 		OutputSchema:          outputSchema,
 		Model:                 resolvedModel,
@@ -1526,7 +1632,7 @@ func (e *ClawExecutor) buildTask(ctx context.Context, node ir.Node, f backendFie
 		// ProviderHint is set per-attempt by dispatchWithProviderFallback
 		// as it walks the node's provider chain.
 		Hooks:      e.delegateHooksFor(f.id, backendName, LoopIterationFromContext(ctx)),
-		InboxDrain: e.bindInboxDrain(ctx),
+		InboxDrain: e.bindInboxDrain(ctx, f.id),
 	}
 	// The workspace and who wrote it, from the one stamp every task that
 	// names the workspace takes (stampWorkspace).
@@ -1547,6 +1653,7 @@ func (e *ClawExecutor) buildTask(ctx context.Context, node ir.Node, f backendFie
 	// which for a `worktree: auto` run is a fresh path every time: the space
 	// changed per run and the memory was always empty.
 	task.RepoRoot = e.RepoRoot()
+	task.ProjectDir = e.projectDir
 	// Command-output compression mode (precedence: run override > node DSL >
 	// workflow DSL > ITERION_COMPRESS env). Stored as a string so the delegate
 	// layer + IPC wire form stay decoupled from the rewrite enum; "" (off) is
@@ -1629,9 +1736,9 @@ func (e *ClawExecutor) buildTask(ctx context.Context, node ir.Node, f backendFie
 	}
 	task.SkillChannelRoot = e.SkillChannelRoot()
 	task.SharedStateDir = e.sharedStateDir
-	e.applyPresetFragment(&task, input, td)
+	e.applyPresetFragment(&task, pc)
 
-	effectiveTools := e.assembleEffectiveTools(f, backendName, effectiveCaps, ultracode)
+	effectiveTools, runtimeAppended := e.assembleEffectiveToolsAndAppends(f, backendName, effectiveCaps, ultracode)
 	if !sameStringSlice(effectiveTools, f.tools) {
 		task.AllowedTools = effectiveTools // CLI backends read this
 		task.HasTools = len(effectiveTools) > 0
@@ -1658,6 +1765,9 @@ func (e *ClawExecutor) buildTask(ctx context.Context, node ir.Node, f backendFie
 	// facts once the node is going to run on THIS route, and the last thing
 	// that can take that away is several statements below.
 	var degraded []mcpDegradeReport
+	// The grant families a prompt command's `allowed-tools:` left with no
+	// tool, reported once the task is built (see the Warn at the end).
+	var grantsNarrowedAway []string
 	if len(effectiveTools) > 0 && backendName == delegate.BackendClaw {
 		clawTools := effectiveTools
 		// Ambient plugin-MCP parity with claude_code (the claude_code branch
@@ -1769,7 +1879,7 @@ func (e *ClawExecutor) buildTask(ctx context.Context, node ir.Node, f backendFie
 				clawTools = append(clawTools, "mcp."+srv+".*")
 			}
 		}
-		toolDefs, refusedMCP, toolErr := e.resolveToolsForNode(ctx, node, clawTools)
+		toolDefs, refusedMCP, toolErr := e.resolveToolsForNode(ctx, node, clawTools, toolAuthorship{author: f.tools, runtime: runtimeAppended})
 		if toolErr != nil {
 			return delegate.Task{}, fmt.Errorf("model: node %q: %w", f.id, toolErr)
 		}
@@ -1783,6 +1893,8 @@ func (e *ClawExecutor) buildTask(ctx context.Context, node ir.Node, f backendFie
 		if sess != nil && sess.commandNarrowing != nil {
 			narrowed := tool.CommandNarrowedSet(sess.commandNarrowing)
 			declared := len(toolDefs)
+			// Cloned: the filter below reuses toolDefs' backing array.
+			before := slices.Clone(toolDefs)
 			kept := toolDefs[:0]
 			for _, td := range toolDefs {
 				if narrowed(td.Name) {
@@ -1794,6 +1906,7 @@ func (e *ClawExecutor) buildTask(ctx context.Context, node ir.Node, f backendFie
 				e.logger.Info("[%s#%d/claw] /%s allowed-tools narrows this node's tools to %d of %d",
 					f.id, LoopIterationFromContext(ctx), sess.commandNarrowingBy, len(toolDefs), declared)
 			}
+			grantsNarrowedAway = grantFamiliesNarrowedAway(before, toolDefs, effectiveCaps)
 		}
 		task.ToolDefs = toolDefs
 		// Carried, not raised. A build error aborts the node before its
@@ -1878,6 +1991,30 @@ func (e *ClawExecutor) buildTask(ctx context.Context, node ir.Node, f backendFie
 	// the tools is a question the timeline answers, with the fallback event
 	// beside this one.
 	e.reportMCPDegrades(f.id, degraded)
+	// Held to the same exit, for the same reason: it describes how THIS
+	// task runs, and a build that fails runs nothing. A deferring node that
+	// crosses a sandbox runs UNDEFERRED: the envelope carries no defer
+	// (ToIOTask, deliberately — no queue schema bump), so the in-container
+	// runner declares every tool. Safe — the same tools, on the wire — but
+	// a declaration the run does not honour, on exactly the routes the
+	// isolation floor sandboxes (non-operator sources: a cloud team's bots).
+	// Said once per node execution — the claim is taken here too, so a
+	// failed element of a `fallbacks:` chain does not spend it — through
+	// the logger the codemode family warns on, so the author's `defer: on`
+	// is never replaced in silence.
+	if codemodeDefer && task.Sandbox != nil && e.logger != nil && sess.claimWithdrawal("codemode-defer") {
+		e.logger.Warn("[%s] codemode: `defer: on` is not applied on this route — the node runs in a sandbox, and the sandboxed runner declares every tool to the model; the deferral applies only to unsandboxed execution", f.id)
+	}
+	// A capability grant whose every tool the prompt command's
+	// `allowed-tools:` narrowed away runs inert: the node keeps the grant
+	// and the model is offered none of its tools. The narrowing is the
+	// command author's explicit choice and stands; the Warn names it, once
+	// per node execution, taken here so a build that fails above does not
+	// spend it.
+	if len(grantsNarrowedAway) > 0 && e.logger != nil && sess.claimWithdrawal("grant-narrowed") {
+		e.logger.Warn("[%s#%d/claw] /%s allowed-tools narrows away every tool of the node's %s grant — the grant is held and none of its tools is offered; name them in the command's allowed-tools (mcp__iterion_board__* / mcp__iterion_runs__*) to serve it",
+			f.id, LoopIterationFromContext(ctx), sess.commandNarrowingBy, strings.Join(grantsNarrowedAway, " and "))
+	}
 	return task, nil
 }
 
@@ -1904,7 +2041,7 @@ var mcpForwardingBackends = backendcaps.Set(backendcaps.MCPForwarding)
 // resolveSystemPrompt returns the {{vars}}-resolved body of the named
 // prompt block, or "" when the name is empty or unknown. Kept as a
 // helper so buildTask's top reads as a flat assembly.
-func (e *ClawExecutor) resolveSystemPrompt(promptName string, input map[string]any, td *TemplateData) string {
+func (e *ClawExecutor) resolveSystemPrompt(promptName string, pc promptContext) string {
 	if promptName == "" {
 		return ""
 	}
@@ -1918,7 +2055,7 @@ func (e *ClawExecutor) resolveSystemPrompt(promptName string, input map[string]a
 		}
 		return ""
 	}
-	return e.resolveTemplate(p.Body, input, td)
+	return pc.render(p.Body)
 }
 
 // buildUserPromptParts assembles the user-side prompt: the rendered
@@ -1928,13 +2065,13 @@ func (e *ClawExecutor) resolveSystemPrompt(promptName string, input map[string]a
 // the (stateless) LLM doesn't lose the thread — without this, claw
 // would re-ask the same question because its conversation history isn't
 // persisted.
-func (e *ClawExecutor) buildUserPromptParts(ctx context.Context, f backendFields, input map[string]any, td *TemplateData, backendName string, sess *nodeBuildSession) (string, []delegate.ContentBlock) {
-	userText := e.buildUserMessage(f.userPrompt, input, td)
+func (e *ClawExecutor) buildUserPromptParts(ctx context.Context, f backendFields, pc promptContext, backendName string, sess *nodeBuildSession) (string, []delegate.ContentBlock) {
+	userText := e.buildUserMessage(f.userPrompt, pc)
 	// And the multimodal variant when this backend supports it AND the
 	// resolved prompt references at least one image attachment.
 	var userContent []delegate.ContentBlock
 	if backendName == delegate.BackendClaw {
-		_, userContent = e.buildUserContent(f.userPrompt, input, td, e.imageAttachs)
+		_, userContent = e.buildUserContent(f.userPrompt, pc, e.imageAttachs)
 	}
 
 	// A workspace `.claude/commands/` command, substituted for its
@@ -1969,7 +2106,7 @@ func (e *ClawExecutor) buildUserPromptParts(ctx context.Context, f backendFields
 	// records it as sent. That loses the operator's answer and the node
 	// re-asks the same question, which is the one thing this prepend
 	// exists to stop.
-	prior := prependPriorAskUser(userText, input)
+	prior := prependPriorAskUser(userText, pc.input)
 	if prefix, ok := strings.CutSuffix(prior, userText); ok && prefix != "" && len(userContent) > 0 {
 		userContent = append([]delegate.ContentBlock{{Type: "text", Text: prefix}}, userContent...)
 	}
@@ -2020,11 +2157,11 @@ func (e *ClawExecutor) applyMemorySpec(task *delegate.Task, m *ir.Memory) {
 // LLM node — and a "sous-bot" focus (e.g. Willy as improve-quality SRE)
 // shapes the reviewer and fixer alike without the author wiring it into
 // each prompt.
-func (e *ClawExecutor) applyPresetFragment(task *delegate.Task, input map[string]any, td *TemplateData) {
+func (e *ClawExecutor) applyPresetFragment(task *delegate.Task, pc promptContext) {
 	if e.presetPrompt == "" && len(e.presetSkills) == 0 {
 		return
 	}
-	frag := e.resolveTemplate(e.presetPrompt, input, td)
+	frag := pc.render(e.presetPrompt)
 	if len(e.presetSkills) > 0 {
 		if frag != "" {
 			frag += "\n\n"
@@ -2074,6 +2211,42 @@ func (e *ClawExecutor) resolveSkillHints(nodeSkills []string) []delegate.SkillHi
 // final union the CLI backends honour via AllowedTools and the claw
 // backend resolves into ToolDefs.
 func (e *ClawExecutor) assembleEffectiveTools(f backendFields, backendName string, effectiveCaps []string, ultracode bool) []string {
+	tools, _ := e.assembleEffectiveToolsAndAppends(f, backendName, effectiveCaps, ultracode)
+	return tools
+}
+
+// runtimeAppends is the set of names the runtime appends to a node's tool
+// list — the ONE record both the append site and the codemode deferral's
+// author marker read (resolveToolsForNode). A name is recorded whenever the
+// runtime asks for it, INCLUDING when the author already listed it and the
+// append is a no-op: that single entry then serves the runtime's posture
+// (the task-list reseed, the auto-memory instructions, the ask channel), so
+// it is never the author's alone to defer. Node-scoped rather than a fixed
+// name list because the appends are conditional — the memory trio
+// (read_file, write_file, glob) is the runtime's only where auto-memory is
+// on, and an author's read_file elsewhere is theirs to defer.
+type runtimeAppends map[string]bool
+
+// ensure is ensureToolPresent with the record: every runtime append of a
+// single name goes through it.
+func (r runtimeAppends) ensure(tools []string, name string) []string {
+	r[name] = true
+	return ensureToolPresent(tools, name)
+}
+
+// add is the family append (board, connectors, runs) with the record.
+func (r runtimeAppends) add(tools []string, names ...string) []string {
+	for _, name := range names {
+		r[name] = true
+	}
+	return append(tools, names...)
+}
+
+// assembleEffectiveToolsAndAppends is assembleEffectiveTools plus the
+// record of what the runtime contributed. Every append below goes through
+// the recorder (TestEveryRuntimeAppendIsRecorded holds it).
+func (e *ClawExecutor) assembleEffectiveToolsAndAppends(f backendFields, backendName string, effectiveCaps []string, ultracode bool) ([]string, runtimeAppends) {
+	appended := runtimeAppends{}
 	// When interaction is enabled, ensure `ask_user` is in the node's
 	// tool list so the LLM can natively escalate. We don't require the
 	// workflow author to declare it in their `tools:` field — the
@@ -2101,34 +2274,34 @@ func (e *ClawExecutor) assembleEffectiveTools(f backendFields, backendName strin
 	effectiveTools := f.tools
 	interactionGranted := len(effectiveTools) > 0 || backendName == delegate.BackendClaw
 	if f.interaction != ir.InteractionNone && interactionGranted {
-		effectiveTools = ensureToolPresent(effectiveTools, askUserToolName)
+		effectiveTools = appended.ensure(effectiveTools, askUserToolName)
 	}
 	// interaction: async (ADR-081) additionally grants the non-blocking
 	// pair; the blocking ask_user above stays available for hard stops.
 	if f.interaction == ir.InteractionAsync && interactionGranted {
-		effectiveTools = ensureToolPresent(effectiveTools, delegate.AskUserAsyncToolName)
-		effectiveTools = ensureToolPresent(effectiveTools, delegate.AwaitAnswersToolName)
+		effectiveTools = appended.ensure(effectiveTools, delegate.AskUserAsyncToolName)
+		effectiveTools = appended.ensure(effectiveTools, delegate.AwaitAnswersToolName)
 	}
 	// When board capabilities are granted and the node already restricts
 	// its tool set (non-empty tools:), append the board MCP tools so
 	// the CLI backend's allowlist exposes them. Empty tools: means "no
 	// restriction" — the MCP server is still registered and discoverable.
 	if delegate.HasBoardCapability(effectiveCaps) && len(effectiveTools) > 0 {
-		effectiveTools = append(effectiveTools, delegate.BoardToolsFor(effectiveCaps)...)
+		effectiveTools = appended.add(effectiveTools, delegate.BoardToolsFor(effectiveCaps)...)
 	}
 	// The connector facade's discovery pair (and the tool glob for its
 	// curated set) join a RESTRICTED tool set the same way: a node that
 	// names tools: and declares `connectors` must still be able to reach
 	// mcp__iterion_connectors__*.
 	if delegate.HasConnectorsCapability(effectiveCaps) && len(effectiveTools) > 0 {
-		effectiveTools = append(effectiveTools, delegate.ConnectorToolsFor(effectiveCaps)...)
+		effectiveTools = appended.add(effectiveTools, delegate.ConnectorToolsFor(effectiveCaps)...)
 	}
 	if delegate.HasRunsReadCapability(effectiveCaps) && len(effectiveTools) > 0 {
-		effectiveTools = append(effectiveTools, delegate.RunToolsFor(effectiveCaps)...)
+		effectiveTools = appended.add(effectiveTools, delegate.RunToolsFor(effectiveCaps)...)
 	}
 	// Ultracode grants standing consent to orchestrate subagents. On claw the
 	// orchestration surface is the `agent` subagent tool (claw's own
-	// `workflow` tool is not granted — see withClawOrchestrationTools); ensure
+	// `workflow` tool is not granted — see clawOrchestrationTool); ensure
 	// it is in the allowlist when the node holds a tool set (mirrors the
 	// board-tools append above). The guard reads the RUNNING UNION, not the
 	// author's declaration: appending to an EMPTY union would make `agent` the
@@ -2143,7 +2316,7 @@ func (e *ClawExecutor) assembleEffectiveTools(f backendFields, backendName strin
 	// A sandboxed node keeps the grant: the runner registers `agent` in the
 	// container.
 	if ultracode && backendName == delegate.BackendClaw && len(effectiveTools) > 0 {
-		effectiveTools = withClawOrchestrationTools(effectiveTools)
+		effectiveTools = appended.ensure(effectiveTools, clawOrchestrationTool)
 	}
 	// Keep the agent's task list available so the per-run Session board
 	// (Tasks tab) is populated whatever a node's `tools:` list names. Only
@@ -2154,7 +2327,7 @@ func (e *ClawExecutor) assembleEffectiveTools(f backendFields, backendName strin
 	// declared `interaction:` or a `tools:` list gets it. The posture nudge
 	// (agenticOperatingPosture) prompts claw to actually maintain it.
 	if backendName == delegate.BackendClaw && len(effectiveTools) > 0 {
-		effectiveTools = ensureToolPresent(effectiveTools, "todo_write")
+		effectiveTools = appended.ensure(effectiveTools, "todo_write")
 	}
 	// Auto-memory is maintained with ORDINARY FILE TOOLS — that is the whole
 	// mechanism, on both backends. claude_code always has its native toolset
@@ -2168,16 +2341,16 @@ func (e *ClawExecutor) assembleEffectiveTools(f backendFields, backendName strin
 	// path reads the SAME three names this appends instead of restating them.
 	if backendName == delegate.BackendClaw && len(effectiveTools) > 0 && e.autoMemoryMode(f).Enabled() {
 		for _, name := range automemory.ClawToolGrant() {
-			effectiveTools = ensureToolPresent(effectiveTools, name)
+			effectiveTools = appended.ensure(effectiveTools, name)
 		}
 	}
 	// CLI-based backends can't accept inline images on stdin: forward
 	// the image path via {{attachments.X}} text interpolation and
 	// auto-enable `read_image` so the agent can pull the bytes itself.
 	if backendName != delegate.BackendClaw && len(e.imageAttachs) > 0 && promptReferencesImage(f.userPrompt, e.prompts, e.imageAttachs) {
-		effectiveTools = ensureToolPresent(effectiveTools, "read_image")
+		effectiveTools = appended.ensure(effectiveTools, "read_image")
 	}
-	return effectiveTools
+	return effectiveTools, appended
 }
 
 // applyBoardEndpoint wires the per-run board MCP HTTP transport onto
@@ -2376,22 +2549,20 @@ func applyResumeContinuity(task *delegate.Task, input map[string]any) {
 	}
 }
 
-// withClawOrchestrationTools is what ultracode grants a claw node that
-// restricts its tools: the `agent` subagent tool. Idempotent: a tool already
-// listed is not listed twice.
+// clawOrchestrationTool is what ultracode grants a claw node that restricts
+// its tools: the `agent` subagent tool, appended once through the recorder
+// (runtimeAppends.ensure is idempotent like ensureToolPresent).
 //
-// Every name added here must be one iterion registers — the node's list is
-// resolved against the registry and an unknown name is an error, not a skip,
-// so a name granted without a registration kills the node at dispatch.
-// claw-code-go's own `workflow` tool is not among them: iterion builds its own
-// registry and registers `agent` alone. Until a host wires a subagent runner,
-// calling it earns the typed capability refusal naming claude_code's native
-// Agent tool (legacy name Task) as the way out
-// (pkg/backend/tool.RegisterClawSubagents) — the grant stands so the model is
-// told why the delegation it was invited to make cannot happen.
-func withClawOrchestrationTools(tools []string) []string {
-	return ensureToolPresent(tools, "agent")
-}
+// It must be a name iterion registers — the node's list is resolved against
+// the registry and an unknown name is an error, not a skip, so a name granted
+// without a registration kills the node at dispatch. claw-code-go's own
+// `workflow` tool is not granted: iterion builds its own registry and
+// registers `agent` alone. Until a host wires a subagent runner, calling it
+// earns the typed capability refusal naming claude_code's native Agent tool
+// (legacy name Task) as the way out (pkg/backend/tool.RegisterClawSubagents)
+// — the grant stands so the model is told why the delegation it was invited
+// to make cannot happen.
+const clawOrchestrationTool = "agent"
 
 // mcpDegradeReport is one held "this task's tool set lacks that server"
 // report, waiting for the task to actually be built.

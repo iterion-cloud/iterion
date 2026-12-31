@@ -7,9 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/enginefixture"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 const humanGateBranchBot = `prompt review_text:
@@ -67,7 +68,7 @@ workflow w:
 // human_input_requested event carries the questions and the instructions.
 func TestABranchHumanGatesEventIsScrubbed(t *testing.T) {
 	const secret = "hunter2-9f8e7d6c5b4a"
-	wf := compileBotText(t, humanGateBranchBot)
+	wf := enginefixture.CompileBotText(t, humanGateBranchBot)
 	ws := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, "creds.txt"), []byte("db_password: "+secret+"\n"), 0o600); err != nil {
 		t.Fatal(err)

@@ -15,6 +15,8 @@ erDiagram
         string status "queued|running|paused_waiting_human|paused_operator|finished|failed|failed_resumable|cancelled, plus the tombstone 'deleted'"
         int64 outcome_seq
         string continuation_state "redelivery_pending|retry_armed|final; empty means UNKNOWN"
+        datetime continuation_until "end of the capacity transit, beside redelivery_pending only"
+        object frozen_program "a park's frozen program (capacity or usage_window): key, digest, workflow_hash, queued_at, source, frozen_at"
         string failure_code
         object checkpoint
         int64 version
@@ -44,6 +46,51 @@ erDiagram
         int64 next_plan_seq
         int64 next_note_seq
     }
+    run_data_v1_events {
+        ObjectId _id PK "identity is unique (data_namespace, seq)"
+        string run_id FK "logical run ID; not full birth identity"
+        string data_namespace "run-data-v1/fFORMAT/run/birth/"
+        int64 seq
+        string type
+        map data
+        int64 log_offset
+        string tenant_id FK "team id"
+        datetime ts
+    }
+    run_data_v1_logs {
+        ObjectId _id PK "identity is unique (data_namespace, offset)"
+        string run_id FK "logical run ID; not full birth identity"
+        string data_namespace "run-data-v1/fFORMAT/run/birth/"
+        int64 offset
+        bytes data
+        string tenant_id FK "team id"
+        datetime ts
+    }
+    run_data_v1_plans {
+        ObjectId _id PK "identity is unique (data_namespace, seq)"
+        string run_id FK "logical run ID; not full birth identity"
+        string data_namespace "run-data-v1/fFORMAT/run/birth/"
+        int seq
+        object todos "an ARRAY of plan todos"
+        string tenant_id FK "team id"
+        datetime ts
+    }
+    run_data_v1_notes {
+        ObjectId _id PK "identity is unique (data_namespace, seq)"
+        string run_id FK "logical run ID; not full birth identity"
+        string data_namespace "run-data-v1/fFORMAT/run/birth/"
+        int seq
+        string author
+        string body
+        string tenant_id FK "team id"
+        datetime ts
+    }
+    run_data_v1_seq {
+        object _id PK "{tenant_id, data_namespace}"
+        int64 next_seq
+        int64 next_plan_seq
+        int64 next_note_seq
+    }
     interactions {
         object _id PK "{run_id, interaction_id}"
         string run_id FK "runs._id"
@@ -62,6 +109,16 @@ erDiagram
         string text
         string node_id
         string[] skill_refs
+        datetime queued_at
+        string tenant_id FK "team id"
+    }
+    run_data_v1_user_messages {
+        object _id PK "{run_id, message_id, namespace}"
+        string run_id FK "logical run ID; not full birth identity"
+        string data_namespace "run-data-v1/fFORMAT/run/birth/"
+        string interaction_id "logical interaction ID"
+        string status "queued|delivered|consumed|cancelled"
+        string text
         datetime queued_at
         string tenant_id FK "team id"
     }
@@ -100,11 +157,20 @@ erDiagram
     run_turns     }o--|| runs : "run_id"
     interactions  }o--|| runs : "run_id"
     user_messages }o--|| runs : "run_id"
+    run_data_v1_user_messages }o--o| runs : "logical run_id; namespace retains birth"
+    run_data_v1_events }o--o| runs : "logical run_id; namespace retains birth"
+    run_data_v1_logs }o--o| runs : "logical run_id; namespace retains birth"
+    run_data_v1_plans }o--o| runs : "logical run_id; namespace retains birth"
+    run_data_v1_notes }o--o| runs : "logical run_id; namespace retains birth"
+    run_data_v1_seq }o--o| runs : "_id.data_namespace retains run and birth"
     runs          |o--o| interactions : "checkpoint.interaction_id"
     user_messages }o--o| interactions : "interaction_id"
 ```
 
-- Every stream names its run with a top-level `run_id`. `run_seq` is the one exception — its run id lives *inside* the compound `_id`. The counter is one row per (tenant value, run), not one per run.
+- Payload streams name their logical run with a top-level `run_id`. Historical `run_seq` stores the run id inside compound `_id` and has one row per (tenant value, run). Staged `run_data_v1_seq` instead keys its three independent counters by `{tenant_id, data_namespace}`; the namespace retains the format, run and birth, with no top-level `run_id`.
+- `run_data_v1_user_messages` is the staged incarnation inbox; protocol-one admission remains closed. Its namespace also participates in reads, CAS and cleanup. Rows can outlive a published header, so the organization sweep removes all births by tenant, including orphan rows.
+- The five staged `run_data_v1_events`, `run_data_v1_logs`, `run_data_v1_plans`, `run_data_v1_notes` and `run_data_v1_seq` collections isolate stream data and counters by incarnation. Admission remains closed. Their logical relationships are optional because rows can outlive the parent header; tenant cleanup covers orphan births. Notes and counters have no TTL.
+- `run_turns`, `interactions`, `run_tags` (Block 2), `run_gitmeta` (Block 2) and `run_route_decisions` (Block 3) carry no data namespace under either data protocol: their reads key a run's rows by `run_id`, so what keeps a protocol-one successor born under the same run ID from its predecessor's rows is the store's lifecycle, not the read. `store.DeleteRun` purges these five by `run_id` in the transaction that completes the deletion, and the prune keeps the tombstone, and with it the ID, until that cleanup completes. A writer still bound to the deleted birth is refused by the run header read every writer crosses: `ErrRunDeleted` while the tombstone stands, `ErrRunNotFound` once it is reaped, `ErrRunDataIdentityChanged` once a successor is born. An unbound writer of an ID no run holds still leaves an orphan row; a protocol-one birth refuses an ID that holds a row in any of the five, under any tenant or none (`ErrInvalidValueFormat`, naming the collection and its row count): their unique keys ignore the tenant, a bound read under `WithoutTenantFilter` reads every tenant's rows, and the routing sweep (`ListRoutableRuns`) matches a decision by `run_id` alone. An exact birth refuses a preexisting `interactions` or `events` row of its tenant under either protocol. The filesystem twin keeps these domains under the birth's own `.run-data-v1` root and refuses an unbound read of a protocol-one run, so an orphan under `runs/<id>/` is never served and the birth is admitted beside it.
 - A gap in `seq` is normal.
 - `interactions` is the durable question/answer record and `runs.checkpoint.interaction_id` is only a pointer to the pending one.
 - `dev` is a tenant *value*, not a team. A server started with `DisableAuth` stamps the store ctx under the id `dev` for both tenant and owner, so every row written in that ctx — for example `events` — carries `tenant_id: dev`.
@@ -192,6 +258,13 @@ erDiagram
         string sha256
         datetime created_at "the staging sweep reaps after an hour"
     }
+    ir_copies {
+        string _id PK "the content id, <run>-bundle-ir-<digest>-<nonce>"
+        string run_id FK "runs._id"
+        string storage_key "the object's exact key, ir/<_id>.json"
+        datetime referenced_at "the last publication, DLQ park or replay that named the copy"
+        datetime reaping_at "set when the reaper claims the copy"
+    }
     run_gitmeta {
         ObjectId _id PK "the identity is the unique run_id"
         string run_id FK, UK "runs._id"
@@ -227,6 +300,7 @@ erDiagram
 - `source.schedule_id` may be a cloud `scheduled_bots._id`, a host-cron entry name or a trigger subscription id — polymorphic, hence the dotted edge here, where the automation page draws one solid edge per resolvable value — `scheduled_bots` for a cloud schedule id.
 - Every satellite here is optional.
 - `run_secrets._id` never appears on the run document: the publisher writes it into the queue message.
+- `run_tags` and `run_gitmeta` keep their `run_id` key under data protocol one: Block 1 says why a successor born under the same run ID never reads its predecessor's.
 
 ## Block 3 — assistant supervision and outcomes
 
@@ -288,7 +362,7 @@ erDiagram
         int64 lease_epoch
     }
     "S3: artifacts and backend sessions" {
-        string key PK "artifacts/<run>/<node>/<v>.json, attachments/<run>/<name>/<file>, tools/<run>/<toolUseID>/<kind>, ir/<run>.json, sessions/<run>/<ref>, runfiles/<run>/<path>, uploads/<upload>/<file>"
+        string key PK "artifacts/<run>/<node>/<v>.json, attachments/<run>/<name>/<file>, tools/<run>/<toolUseID>/<kind>, ir/<run>-bundle-ir-<digest>-<nonce>.json, sessions/<run>/<ref>, runfiles/<run>/<path>, uploads/<upload>/<file>"
     }
     "NATS KV: run locks" {
         string key PK "the run id"
@@ -305,11 +379,14 @@ erDiagram
     assistant_missions }o--|| assistant_run_watches : "watch_id"
     runs ||..o{ "S3: artifacts and backend sessions" : "key - the run id sits in its second path segment"
     staged_uploads ||..o| "S3: artifacts and backend sessions" : "key - uploads/<_id>/<original_filename>, before any run exists"
+    ir_copies }o..o| runs : "run_id"
+    ir_copies ||..o| "S3: artifacts and backend sessions" : "storage_key - ir/<_id>.json, recorded before the object is written"
     runs ||--o| "NATS KV: run locks" : "key - the run id; the claiming runner holds one lease per run"
 ```
 
 - One idempotence motif, three keys: `(run_id, outcome_seq)` settles a routing decision, `(watch_id, outcome_event_id)` settles a watch delivery, `(tenant_id, operator_id, invocation_key)` settles a mission. Each is a unique index.
 - The run locks in NATS KV are the runner's execution lease. They are not the `leases` collection, which is charted on the automation page.
+- `run_route_decisions` keeps its `(run_id, outcome_seq)` key under data protocol one: Block 1 says why a successor born under the same run ID never reads, or is suppressed by, its predecessor's decisions.
 
 ## Where a run's bytes live
 
@@ -320,7 +397,7 @@ Outside Mongo, a cloud run writes into six S3 key spaces of one bucket — besid
 | S3, bucket `iterion-artifacts` (the default name) | `artifacts/<run>/<node>/<version>.json` | one object per artifact revision of a node |
 | S3 | `attachments/<run>/<name>/<file>` | the attachment bodies `runs.attachments` indexes — plus the reserved name `__gitdiff`, where a per-file diff too large to inline is offloaded and deliberately left OUT of that index |
 | S3 | `tools/<run>/<toolUseID>/input` · `/output` | one object per tool call and direction |
-| S3 | `ir/<run>.json` · `ir/<run>-bundle-<digest>.json` | the compiled IR when it rides out of band, and the immutable bundle snapshot when it exceeds the queue payload — both deleted by `DeleteRunIR` |
+| S3 | `ir/<run>-bundle-ir-<digest>-<nonce>.json` · `ir/<run>-bundle-<digest>.json` · `ir/<run>.json` | the compiled IR when it rides out of band, under the SHA-256 of its bytes (the digest `ir_ref.digest` carries and the runner checks) and a nonce drawn for each publication; the immutable bundle snapshot when it exceeds the queue payload; and the legacy per-run IR key, read, not written — all deleted by `DeleteRunIR`. Each compiled-IR copy is also recorded in `ir_copies` before it is written, and reclaimed alone once no queue message can name it (ADR-186) |
 | S3 | `sessions/<run>/<ref>` | the backend conversation a resume reattaches to |
 | S3 | `runfiles/<run>/<rel path>` | tool-produced files |
 | S3 | `uploads/<upload>/<file>` | an upload a launch form staged and no run claimed yet — reached only through its `staged_uploads` record, read under the tenant filter, never presigned, swept after an hour (bytes, then record) |
@@ -354,7 +431,6 @@ stateDiagram-v2
     paused_waiting_human --> cancelled: operator cancel, or a rewind or restore claim
     paused_operator --> cancelled: operator cancel, or a rewind or restore claim
     failed_resumable --> cancelled: operator cancel, or a rewind or restore claim
-    failed_resumable --> failed: the runner's engine-floor refusal - BOT_REQUIRES_NEWER_ENGINE
     failed_resumable --> queued: cloud resume
     cancelled --> queued: cloud operator resume
 %% a local resume has no queue: it CASes to running from the four resumable statuses
@@ -377,6 +453,8 @@ stateDiagram-v2
 - `IsTerminal` is `finished`, `failed`, `failed_resumable`, `cancelled`. `failed_resumable` and `cancelled` are terminal *and* resumable.
 - A local resume has no queue and CASes from one of the four resumable statuses to `running` — on an answered human gate, `replayAnsweredGate` can first write `paused_waiting_human`, the status a replay that dies before its claim leaves.
 - `continuation_state` says who owns a terminal run's future: `redelivery_pending` (the queue still holds the message), `retry_armed` (a scheduled retry will resume it), `final` (acting on it is the consumer's decision).
+- `continuation_until` is written with `redelivery_pending` by the runner that hands the delivery back (its clock plus `ITERION_REDELIVERY_HOLD_TTL`): until then the run holds its capacity places (`Run.InCapacityTransit`, partial index `capacity_transit`). Any other continuation removes it; a transit the redelivery resumed nothing from is ended by that delivery, which puts back the continuation it replaced.
+- `frozen_program` is written only by a park of a run that started — the capacity park (`ParkRunOnCapacity`), in its own write, and the usage-window park (`SetRunFrozenProgram`), before it arms its retry, fenced to `failed_resumable` and the exact `queued_at` of the attempt it parks: the storage key of an envelope `ir/<run>-bundle-program-<digest>.json` holding the delivered IR and bundle reference, its digest, the workflow hash it derives, the document's own `queued_at` copied by that write, and the park's `source` (`capacity` or `usage_window`). It binds the run only while `queued_at` and `workflow_hash` still equal the run's (`Run.ReadmitFrozen`); a stale record is ignored, never cleared. A whole-document save keeps the stored record; a capacity park that froze nothing removes it, a usage-window park that froze nothing leaves it as it is. Never in the run's JSON.
 - `deleted` is written only by `DeleteRun`. A reader querying `runs` by status therefore meets a ninth value the enum does not declare.
 
 ## Collections
@@ -387,13 +465,20 @@ stateDiagram-v2
 | `events` | `pkg/store/mongo` | `store.Event` | `tenant_id` — team id | unique `(run_id, seq)`; TTL `ts` after `eventsTTLDays` | `file events.jsonl` |
 | `run_logs` | `pkg/store/mongo` | `runLogDoc` | `tenant_id` — team id | unique `(run_id, offset)`; TTL `ts` after `eventsTTLDays` | `file run.log` |
 | `run_seq` | `pkg/store/mongo` | `bson.M` literal, no Go struct | inside `_id` — `{tenant_id, run_id}`, team id | `_id` only; no TTL | `none (cloud-only)` |
+| `run_data_v1_events` | `pkg/store/mongo` | `store.Event` stamped with namespace | `tenant_id` — canonical parent tenant | unique `(data_namespace, seq)`; nonunique `(tenant_id, data_namespace, seq)`; TTL `ts` when `eventsTTLDays > 0` | staged file `.run-data-v1/f<format>/<run>/<birth>/events.jsonl` |
+| `run_data_v1_logs` | `pkg/store/mongo` | `runLogDoc` stamped with namespace | `tenant_id` — canonical parent tenant | unique `(data_namespace, offset)`; nonunique `(tenant_id, data_namespace, offset)`; TTL `ts` when `eventsTTLDays > 0` | staged file `.run-data-v1/f<format>/<run>/<birth>/run.log` |
+| `run_data_v1_plans` | `pkg/store/mongo` | `runPlanDoc` stamped with namespace | `tenant_id` — canonical parent tenant | unique `(data_namespace, seq)`; nonunique `(tenant_id, data_namespace, seq)`; TTL `ts` when `eventsTTLDays > 0` | staged file `.run-data-v1/f<format>/<run>/<birth>/plans/<NNNN>.json` |
+| `run_data_v1_notes` | `pkg/store/mongo` | `runNoteDoc` stamped with namespace | `tenant_id` — canonical parent tenant | unique `(data_namespace, seq)`; nonunique `(tenant_id, data_namespace, seq)`; no TTL | staged file `.run-data-v1/f<format>/<run>/<birth>/notes/<NNNN>.json` |
+| `run_data_v1_seq` | `pkg/store/mongo` | `bson.M` literal, no Go struct | inside `_id` — `{tenant_id, data_namespace}`, canonical parent tenant | `_id` only; no TTL | `none (cloud-only)` |
 | `interactions` | `pkg/store/mongo` | `interactionDoc` wrapping `store.Interaction` | `tenant_id` — team id | `_id` `{run_id, interaction_id}`; no TTL | `file interactions/<id>.json` |
 | `user_messages` | `pkg/store/mongo` | `userMessageDoc` wrapping `store.QueuedUserMessage` | `tenant_id` — team id | `_id` `{run_id, message_id}`; no TTL | `file user_messages.jsonl` |
+| `run_data_v1_user_messages` | `pkg/store/mongo` | `userMessageDoc` wrapping `store.QueuedUserMessage` | `tenant_id` — team id | `_id` `{run_id, message_id, namespace}`; nonunique `(data_namespace, run_id, queued_at)` and `(data_namespace, run_id, status, queued_at)`; no TTL | staged file `.run-data-v1/f<format>/<run>/<birth>/user_messages.jsonl` |
 | `run_plans` | `pkg/store/mongo` | `runPlanDoc` | `tenant_id` — team id | unique `(run_id, seq)`; TTL `ts` after `eventsTTLDays` | `file plans/<NNNN>.json` |
 | `run_notes` | `pkg/store/mongo` | `runNoteDoc` | `tenant_id` — team id | unique `(run_id, seq)`; no TTL | `file notes/<NNNN>.json` |
 | `run_turns` | `pkg/store/mongo` | `runTurnDoc` for `store.TurnCheckpoint` | `tenant_id` — team id | unique `(run_id, node_id, loop_iter, turn_index)`; TTL `ts` | `file turns/<node>/<iter>/<turn>.json` |
 | `run_tags` | `pkg/store/mongo` | `runTagsDoc` | `tenant_id` — team id | unique `run_id`; no TTL | `file tags.json` |
 | `staged_uploads` | `pkg/store/mongo` | `store.StagedUpload` | `tenant_id` — team id | `_id` is the upload id; index `created_at`; no TTL index — the staging sweep reaps after an hour, bytes then record | `file uploads/<id>/meta.json` |
+| `ir_copies` | `pkg/store/mongo` | `irCopyDoc` for `store.IRCopy` | none — platform-wide, a content id names its run | `_id` is the content id; index `referenced_at`; no TTL index — the elected reaper deletes the object past its retention, then the record (ADR-186); `DeleteRun` leaves the records, which the reaper forgets | in-memory twin `store.MemIRCopyLedger` (a filesystem store hosts no IR blobs) |
 | `run_gitmeta` | `pkg/store/mongo` | `runGitMetaDoc` | `tenant_id` — team id | unique `run_id`; no TTL | `file gitmeta.json` |
 | `run_route_decisions` | `pkg/store/mongo` | `store.RouteDecision` | `tenant_id` — team id; the watermark sentinel is untenanted | unique `(run_id, outcome_seq)`; no TTL | `file route_decisions.json` |
 | `retry_circuits` | `pkg/store/mongo` | `store.RetryCircuitState` | `tenant_id` — team id | unique `(tenant_id, key)`; TTL `updated_at` after 30 days | `none (cloud-only)` |

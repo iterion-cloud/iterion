@@ -13,8 +13,8 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // The server-wide admission control on DSL readings (#2693).
@@ -179,10 +179,8 @@ func (s *Server) admitDSLRead(w http.ResponseWriter, r *http.Request, inputBytes
 	if retryAfter < 1 {
 		retryAfter = 1
 	}
-	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-	s.httpErrorCode(w, r, http.StatusServiceUnavailable, "dsl_read_admission",
-		"the server's concurrent DSL readings are at their aggregate memory bound — retry in a few seconds (operators: %s, 0 disables; %s tunes the grace)",
-		EnvReadAdmissionMaxBytes, EnvReadAdmissionWait)
+	s.writeAdmissionRefusal(w, r, http.StatusServiceUnavailable, retryAfter, "dsl_read_admission",
+		"the server's concurrent DSL readings are at their aggregate memory bound — retry in a few seconds (operators: "+EnvReadAdmissionMaxBytes+", 0 disables; "+EnvReadAdmissionWait+" tunes the grace)")
 	if g.lastRefusalLog.swapIfOlder(time.Now(), 10*time.Second) {
 		s.logger.Warn("server: refusing DSL readings with 503 — the aggregate admission bound is reached (%s holds the ceiling)", EnvReadAdmissionMaxBytes)
 	}
@@ -213,7 +211,12 @@ func (s *Server) diskUnitBytes(path string) int64 {
 	if err != nil {
 		return 0
 	}
-	root := filepath.Dir(abs)
+	return workflowBytesUnder(filepath.Dir(abs))
+}
+
+// workflowBytesUnder sums the sizes of the workflow files under root — the
+// weight of a unit load from that directory — with diskUnitBytes' cap.
+func workflowBytesUnder(root string) int64 {
 	var total int64
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {

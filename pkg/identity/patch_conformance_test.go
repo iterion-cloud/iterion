@@ -12,7 +12,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongotest"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
 )
 
 // runPatchSuite exercises the PatchUser/PatchTeam/PatchOrg contract both
@@ -67,7 +67,7 @@ func runPatchSuite(t *testing.T, s Store) {
 		pending := UserStatusPendingPasswordChange
 		until := now.Add(time.Hour)
 		got, err := s.PatchUser(ctx, "pu1", UserPatch{
-			Name: &name, PasswordHash: &hash, Status: &pending, IsSuperAdmin: &super,
+			Name: &name, PasswordHash: &hash, Status: &pending, IsSuperAdmin: &super, GatewayAdmin: &super,
 			DefaultTeamID: &team, DefaultOrgID: &org, GitHubOrgs: &orgs,
 			LastLoginAt: &now,
 			Lockout:     &UserLockout{FailedLogins: 3, LockedUntil: &until},
@@ -84,6 +84,8 @@ func runPatchSuite(t *testing.T, s Store) {
 			t.Errorf("status not applied: %q", got.Status)
 		case !got.IsSuperAdmin:
 			t.Errorf("is_super_admin not applied: %+v", got)
+		case !got.GatewayAdmin:
+			t.Errorf("gateway_admin not applied: %+v", got)
 		case got.DefaultTeamID != "pt1" || got.DefaultOrgID != "po1":
 			t.Errorf("defaults not applied: %+v", got)
 		case len(got.GitHubOrgs) != 2 || got.GitHubOrgs[0] != "socialgouv":
@@ -372,6 +374,70 @@ func runPatchSuite(t *testing.T, s Store) {
 		}
 	})
 
+	t.Run("team: the limits round-trip, -1 included, and survive an unrelated patch", func(t *testing.T) {
+		runs, usd, conc, rate := 40, 12.5, -1, 7
+		got, err := s.PatchTeam(ctx, "pt1", TeamPatch{
+			MonthlyRunQuota: &runs, MonthlyCostCapUSD: &usd, MaxConcurrentRuns: &conc, LaunchRatePerMin: &rate,
+		})
+		if err != nil {
+			t.Fatalf("set limits: %v", err)
+		}
+		if got.MonthlyRunQuota != 40 || got.MonthlyCostCapUSD != 12.5 || got.MaxConcurrentRuns != -1 || got.LaunchRatePerMin != 7 {
+			t.Fatalf("limits not applied: %+v", got)
+		}
+		name := "Limits Kept"
+		if got, err = s.PatchTeam(ctx, "pt1", TeamPatch{Name: &name}); err != nil {
+			t.Fatalf("rename: %v", err)
+		}
+		if got.MonthlyRunQuota != 40 || got.MonthlyCostCapUSD != 12.5 {
+			t.Fatalf("an unrelated patch erased the ceilings: %+v", got)
+		}
+		if got, err = s.GetTeam(ctx, "pt1"); err != nil || got.MonthlyRunQuota != 40 || got.MonthlyCostCapUSD != 12.5 || got.MaxConcurrentRuns != -1 {
+			t.Fatalf("read back = %+v, %v; want the ceilings and the explicit unbounded", got, err)
+		}
+		// The ceilings alone are a write too, not an empty patch.
+		runsOnly := 25
+		if got, err = s.PatchTeam(ctx, "pt1", TeamPatch{MonthlyRunQuota: &runsOnly}); err != nil || got.MonthlyRunQuota != 25 {
+			t.Fatalf("a ceilings-only patch = %+v, %v; want the run ceiling at 25", got, err)
+		}
+		usdOnly := 3.0
+		if got, err = s.PatchTeam(ctx, "pt1", TeamPatch{MonthlyCostCapUSD: &usdOnly}); err != nil || got.MonthlyCostCapUSD != 3 {
+			t.Fatalf("a ceilings-only patch = %+v, %v; want the dollar ceiling at 3", got, err)
+		}
+		zero, zeroUSD := 0, 0.0
+		if got, err = s.PatchTeam(ctx, "pt1", TeamPatch{MonthlyRunQuota: &zero, MonthlyCostCapUSD: &zeroUSD, MaxConcurrentRuns: &zero}); err != nil {
+			t.Fatalf("clear: %v", err)
+		}
+		if got.MonthlyRunQuota != 0 || got.MonthlyCostCapUSD != 0 || got.MaxConcurrentRuns != 0 || got.LaunchRatePerMin != 7 {
+			t.Fatalf("0 did not clear only the fields it named: %+v", got)
+		}
+	})
+
+	t.Run("team: the platform overrides round-trip apart from the team's own caps", func(t *testing.T) {
+		own, conc, rate := 3, 500, -1
+		if _, err := s.PatchTeam(ctx, "pt1", TeamPatch{MaxConcurrentRuns: &own}); err != nil {
+			t.Fatalf("set the team's own cap: %v", err)
+		}
+		got, err := s.PatchTeam(ctx, "pt1", TeamPatch{MaxConcurrentRunsOverride: &conc, LaunchRatePerMinOverride: &rate})
+		if err != nil {
+			t.Fatalf("set the overrides: %v", err)
+		}
+		if got.MaxConcurrentRunsOverride != 500 || got.LaunchRatePerMinOverride != -1 || got.MaxConcurrentRuns != 3 {
+			t.Fatalf("overrides = %+v; want 500 and -1 beside the team's own 3", got)
+		}
+		name := "Overrides Kept"
+		if _, err = s.PatchTeam(ctx, "pt1", TeamPatch{Name: &name}); err != nil {
+			t.Fatalf("rename: %v", err)
+		}
+		if got, err = s.GetTeam(ctx, "pt1"); err != nil || got.MaxConcurrentRunsOverride != 500 || got.LaunchRatePerMinOverride != -1 {
+			t.Fatalf("read back after an unrelated patch = %+v, %v; want both overrides", got, err)
+		}
+		zero := 0
+		if got, err = s.PatchTeam(ctx, "pt1", TeamPatch{MaxConcurrentRunsOverride: &zero}); err != nil || got.MaxConcurrentRunsOverride != 0 || got.LaunchRatePerMinOverride != -1 || got.MaxConcurrentRuns != 3 {
+			t.Fatalf("clearing one override = %+v, %v; want it alone at 0", got, err)
+		}
+	})
+
 	t.Run("team: an empty patch reads back rather than erroring", func(t *testing.T) {
 		got, err := s.PatchTeam(ctx, "pt2", TeamPatch{})
 		if err != nil {
@@ -390,6 +456,7 @@ func runPatchSuite(t *testing.T, s Store) {
 		aud := CredentialAudience{Teams: []string{"pt1", "pt2"}}
 		got, err := s.PatchOrg(ctx, "po1", OrgPatch{
 			RequireProvisionApproval: &req,
+			AgoraEnabled:             &req,
 			ProvisionApprovalScope:   &scope,
 			CredentialAudience:       &aud,
 		})
@@ -398,6 +465,9 @@ func runPatchSuite(t *testing.T, s Store) {
 		}
 		if !got.RequireProvisionApproval {
 			t.Fatalf("require_provision_approval not applied: %+v", got)
+		}
+		if !got.AgoraEnabled {
+			t.Fatalf("agora_enabled not applied: %+v", got)
 		}
 		if got.ProvisionApprovalScope != ProvisionApprovalSharedCredentials {
 			t.Fatalf("scope not applied: %q", got.ProvisionApprovalScope)
@@ -417,9 +487,9 @@ func runPatchSuite(t *testing.T, s Store) {
 		if got.CredentialAudience.Allows("pt1") {
 			t.Fatalf("cleared audience still admits a team: %+v", got.CredentialAudience)
 		}
-		// And the neighbouring field it did not name stayed put.
-		if !got.RequireProvisionApproval {
-			t.Fatalf("audience patch clobbered require_provision_approval: %+v", got)
+		// And the neighbouring fields it did not name stayed put.
+		if !got.RequireProvisionApproval || !got.AgoraEnabled {
+			t.Fatalf("audience patch clobbered another setting: %+v", got)
 		}
 	})
 
@@ -427,6 +497,34 @@ func runPatchSuite(t *testing.T, s Store) {
 		taken := "patch-org-two"
 		if _, err := s.PatchOrg(ctx, "po1", OrgPatch{Slug: &taken}); !errors.Is(err, ErrOrgSlugAlreadyTaken) {
 			t.Fatalf("want ErrOrgSlugAlreadyTaken, got %v", err)
+		}
+	})
+
+	t.Run("user: a grant clears only its own revocation mark", func(t *testing.T) {
+		seedUser("gr1", "gr1@example.org", User{})
+		a, b, none := "grant-a", "grant-b", ""
+		// Grant a sets its mark over none; grant b replaces it, under a's.
+		if _, err := s.PatchUser(ctx, "gr1", UserPatch{GrantRevocationPending: &a, IfGrantRevocationPending: &none}); err != nil {
+			t.Fatalf("grant a's mark over none: %v", err)
+		}
+		if _, err := s.PatchUser(ctx, "gr1", UserPatch{GrantRevocationPending: &b, IfGrantRevocationPending: &none}); !errors.Is(err, ErrGrantRevocationMarkChanged) {
+			t.Fatalf("a mark set over none while a's stands: %v, want ErrGrantRevocationMarkChanged", err)
+		}
+		if _, err := s.PatchUser(ctx, "gr1", UserPatch{GrantRevocationPending: &b, IfGrantRevocationPending: &a}); err != nil {
+			t.Fatalf("grant b's mark over a's: %v", err)
+		}
+		// a's late clear does nothing: b's mark survives.
+		if _, err := s.PatchUser(ctx, "gr1", UserPatch{GrantRevocationPending: &none, IfGrantRevocationPending: &a}); !errors.Is(err, ErrGrantRevocationMarkChanged) {
+			t.Fatalf("grant a's late clear over b's mark: %v, want ErrGrantRevocationMarkChanged", err)
+		}
+		if u, err := s.GetUser(ctx, "gr1"); err != nil || u.GrantRevocationPending != b {
+			t.Fatalf("after a's late clear the mark is %q (%v), want b's", u.GrantRevocationPending, err)
+		}
+		if _, err := s.PatchUser(ctx, "gr1", UserPatch{GrantRevocationPending: &none, IfGrantRevocationPending: &b}); err != nil {
+			t.Fatalf("grant b's own clear: %v", err)
+		}
+		if u, err := s.GetUser(ctx, "gr1"); err != nil || u.GrantRevocationPending != "" {
+			t.Fatalf("after b's clear the mark is %q (%v), want none", u.GrantRevocationPending, err)
 		}
 	})
 

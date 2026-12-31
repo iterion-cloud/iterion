@@ -9,8 +9,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/SocialGouv/iterion/internal/dotenv"
-	"github.com/SocialGouv/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/internal/dotenv"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
 )
 
 // dotenvAppliedKeys tracks which keys were set into the process env by a

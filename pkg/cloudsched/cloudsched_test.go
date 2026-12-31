@@ -14,8 +14,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongotest"
-	"github.com/SocialGouv/iterion/pkg/schedgate"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
 )
 
 func TestCron(t *testing.T) {
@@ -360,6 +360,9 @@ func TestMongoStore_CAS(t *testing.T) {
 		t.Fatalf("EnsureSchema idempotent: %v", err)
 	}
 	store := NewMongoStore(db)
+	// First, on the still-empty collection: the contract asserts the exact
+	// listing.
+	assertListEnabledContract(t, store)
 
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	sb := ScheduledBot{ID: "sb-1", TenantID: "t1", RepoIntegrationID: "ri-1", BotID: "seki",
@@ -418,6 +421,7 @@ func TestMongoStore_CAS(t *testing.T) {
 	// mongo store so the two twins never drift.
 	assertMarkRunOutcomeContract(t, store, "sb-1", now)
 	assertIntentContract(t, store)
+	assertKeyOverridesContract(t, store)
 
 	if err := store.Delete(ctx, "sb-1"); err != nil {
 		t.Errorf("Delete: %v", err)

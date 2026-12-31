@@ -11,13 +11,13 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	anthropicprovider "github.com/SocialGouv/iterion/pkg/claw/pkg/api/providers/anthropic"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	anthropicprovider "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/providers/anthropic"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // effortRecord is the effort part of a node's output.

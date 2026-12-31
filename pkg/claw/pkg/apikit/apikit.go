@@ -4,7 +4,7 @@
 package apikit
 
 import (
-	"github.com/SocialGouv/iterion/pkg/claw/internal/apikit"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/apikit"
 )
 
 // SessionTracer records telemetry events scoped to a session.

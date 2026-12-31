@@ -6,10 +6,10 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Platform forge OAuth apps — a forge instance's OAuth application registered
@@ -96,8 +96,14 @@ func (s *Server) handleAdminRegisterForgeOAuthApp(w http.ResponseWriter, r *http
 		httpError(w, http.StatusBadRequest, "%v", err)
 		return
 	}
+	if !s.oauthAppHookBaseAdmitted(w, r, webhookBase) {
+		return
+	}
 	app, err := s.createForgeOAuthApp(r, secrets.PlatformTenantID, id.UserID, provider, req.ForgeBaseURL, clientID, clientSecret, "", false, "manual", githubAppFacts{WebhookBaseURL: webhookBase})
 	if err != nil {
+		if s.answeredPlatformWrite(w, r, err) {
+			return
+		}
 		s.writeForgeOAuthAppError(w, err)
 		return
 	}
@@ -133,7 +139,11 @@ func (s *Server) handleAdminDeleteForgeOAuthApp(w http.ResponseWriter, r *http.R
 			return
 		}
 	}
-	if err := s.forgeOAuthApps.Delete(ctx, appID); err != nil {
+	if s.authSvc.RecordsEnabled() {
+		if !s.platformWrite(w, r.WithContext(ctx), "platform-forge-delete", appID, func(tx context.Context) error { return s.forgeOAuthApps.Delete(tx, appID) }) {
+			return
+		}
+	} else if err := s.forgeOAuthApps.Delete(ctx, appID); err != nil {
 		if errors.Is(err, forge.ErrOAuthAppNotFound) {
 			httpError(w, http.StatusNotFound, "platform oauth app not found")
 			return
@@ -142,7 +152,7 @@ func (s *Server) handleAdminDeleteForgeOAuthApp(w http.ResponseWriter, r *http.R
 		return
 	}
 	s.auditPlatform(r, secrets.PlatformTenantID, "forge.oauth_app.deleted", "forge_oauth_app", appID, map[string]any{
-		"provider": app.Provider, "instance": app.ForgeBaseURL,
+		"provider": app.Provider, "instance": auditURL(app.ForgeBaseURL),
 	})
 	w.WriteHeader(http.StatusNoContent)
 }

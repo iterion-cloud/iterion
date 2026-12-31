@@ -16,15 +16,22 @@ import (
 	"mime"
 	"strings"
 	"time"
+
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // Message is one outbound transactional email. Both bodies are
 // provided; the MIME envelope is multipart/alternative.
 type Message struct {
-	To       string
-	Subject  string
-	TextBody string
-	HTMLBody string
+	MessageID string
+	To        string
+	Subject   string
+	TextBody  string
+	HTMLBody  string
+	// Confidential marks a body that must never be written anywhere but
+	// the recipient's mailbox (a one-time code): the log fallback withholds
+	// it.
+	Confidential bool
 }
 
 // Mailer sends transactional email.
@@ -50,6 +57,9 @@ type Config struct {
 	StartTLS bool
 	// Timeout bounds the whole SMTP conversation (default 10s).
 	Timeout time.Duration
+	// Logger records what does not fail a send: a QUIT refused after
+	// the relay took the message. Nil logs nothing.
+	Logger *iterlog.Logger
 }
 
 // buildMIME assembles a multipart/alternative envelope. Header values
@@ -64,6 +74,9 @@ func buildMIME(from string, m Message) []byte {
 	fmt.Fprintf(&b, "From: %s\r\n", clean(from))
 	fmt.Fprintf(&b, "To: %s\r\n", clean(m.To))
 	fmt.Fprintf(&b, "Subject: %s\r\n", mime.QEncoding.Encode("utf-8", clean(m.Subject)))
+	if m.MessageID != "" {
+		fmt.Fprintf(&b, "Message-ID: <%s>\r\n", clean(m.MessageID))
+	}
 	b.WriteString("MIME-Version: 1.0\r\n")
 	fmt.Fprintf(&b, "Content-Type: multipart/alternative; boundary=%q\r\n", boundary)
 	b.WriteString("\r\n")

@@ -1,7 +1,16 @@
 name: vuln-watch
 display_name: Senti
 icon: 🛡️
-version: 0.1.2
+version: 0.2.0
+## 0.2.0 — no forge token in the run. The state lives on the branch
+## iterion/state/vuln-watch (plan loads it, commit_state commits on top of
+## what was loaded and pushes that one ref through the run's git gateway);
+## the workspace's own branch, index and HEAD are never touched. The org
+## Dependabot alerts (lane A and the version confirmation) are read through
+## the server under the run's grant (security_alerts_org: read, kind
+## org_alerts); the `dependabot_tokens` secret is gone, and the public
+## advisory database is read anonymously. A state committed on the run
+## branch by an earlier version seeds the state branch on the first run.
 ## 0.1.2 — the state push declares the paths it owns (DELIVERY_OWNED_PATHS):
 ## the staging and the refusal read one tuple, so a path outside the state
 ## dir can never reach the push and the bot owes no delivery-permission
@@ -23,7 +32,8 @@ description: |
   Three detection lanes, all structured (no LLM anywhere — the
   compiled workflow contains no agent/judge node, so a run can neither
   spend a token nor show a project name to a model):
-  - GitHub org Dependabot alerts (library-level, per repo): new alerts
+  - GitHub org Dependabot alerts (library-level, per repo), read
+    through the iterion server under the run's grant: new alerts
     grouped by advisory, repos joined to inventory projects.
   - Advisory feeds (CERT-FR-style): new publications matched
     word-boundary against the inventory technologies; CERT-FR's
@@ -38,8 +48,9 @@ description: |
   Dedup is deterministic (CVE/GHSA alias sets in a seen state), alerts
   carry the affected projects/repos joined from the inventory, message
   wording is label-templated (any language via config), and source
-  failures are explicit: a configured org without a usable token fails
-  the run, a source silent for too long is announced on the sinks.
+  failures are explicit: a configured org the run's grant cannot read
+  fails the run, a source silent for too long is announced on the sinks.
+  The state lives on the repository's branch iterion/state/vuln-watch.
 when_to_use: |
   Use to watch published vulnerabilities (CVE/GHSA/CERT-style
   advisories) against a maintained inventory of the technologies and
@@ -52,6 +63,7 @@ when_to_use: |
   edits code.
 author: SocialGouv (devthejo) — bots/vuln-watch/main.bot
 category: operate
+tier: beta
 tags: [security, scheduled, ships-code]
 schema_version: 1
 
@@ -62,15 +74,27 @@ invocations:
     context_vars: { mode: watch }
     schedule: { suggested_cron: "17 * * * *" }
 
+## What a run may push through the runner's git gateway: only its own state branch, refs/heads/iterion/state/vuln-watch.
+## security_alerts_org mints the org Dependabot alert read on a repo-bound
+## schedule's grant (docs/forge-security-alerts.md, kind org_alerts).
+forge:
+  push: state_ref
+  token_scopes:
+    repository: write
+    security_alerts_org: read
+
 ## Studio launch-form hierarchy: `primary` inputs render top-level in
 ## the declared order; `hidden` vars are internal plumbing kept out of
 ## the form (still settable via --var / bot_args).
 launch:
   primary: [mode, dry_run]
-  hidden: [scratch_dir]
+  hidden: [scratch_dir, repo, forge_publish_token, forge_security_alerts_url]
 
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= 7.57.0"

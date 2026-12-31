@@ -11,12 +11,12 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/SocialGouv/iterion/pkg/artifactlabels"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/workspacetrack"
+	"github.com/iterion-cloud/iterion/pkg/artifactlabels"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/workspacetrack"
 )
 
 // execLoop is the shared execution loop used by both Run and Resume.
@@ -38,10 +38,18 @@ func (e *Engine) execLoop(ctx context.Context, rs *runState, startNodeID string)
 	currentNodeID := startNodeID
 
 	for {
+		rs.standAt(currentNodeID)
 		select {
 		case <-ctx.Done():
 			return e.handleContextDoneWithCheckpoint(rs, currentNodeID, ctx.Err())
 		default:
+		}
+		// A spend the run refused to book ends it before the next node runs
+		// — after a retry decided on a refused attempt, after a resume whose
+		// checkpoint carries an unbookable counter — and before a pause a
+		// resume would go on from.
+		if stop := rs.spendRefusalStop(currentNodeID); stop != nil {
+			return e.failRunErrWithCheckpoint(rs, currentNodeID, stop)
 		}
 		// Operator pause: when WithPauseSignal is wired and the channel
 		// is closed, save a checkpoint and return ErrRunPausedOperator.
@@ -73,6 +81,27 @@ func (e *Engine) execLoop(ctx context.Context, rs *runState, startNodeID string)
 			})
 		}
 
+		// A router other than `condition` chooses its own edges: under an edited
+		// source the id now names one, and the crossing left pending is not its.
+		if r, ok := node.(*ir.RouterNode); ok && r.RouterMode != ir.RouterCondition {
+			rs.edgesPending = false
+		}
+		// The node's output is durable. Retry only the interrupted crossing,
+		// before dispatching even a special node such as a subbot or gate.
+		// Without that output the marker is not this cursor's (a rewind by a
+		// binary that does not know the field moved it): the node runs.
+		output, recorded := rs.outputs[currentNodeID]
+		rs.edgesPending = rs.edgesPending && recorded
+		if rs.edgesPending {
+			next, err := e.selectEdgeRS(rs, currentNodeID, output)
+			if err != nil {
+				return e.failRunErrWithCheckpoint(rs, currentNodeID, err)
+			}
+			releaseRestartPin(rs, currentNodeID)
+			currentNodeID = next
+			continue
+		}
+
 		// A specially-dispatched node (fan-out, round-robin, LLM router,
 		// compute, review gate, subbot) is bracketed here rather than in
 		// execLoopAfterExec, which it never reaches. Two distinct needs:
@@ -89,8 +118,9 @@ func (e *Engine) execLoop(ctx context.Context, rs *runState, startNodeID string)
 		}
 		handled, terminate, next, err := e.execLoopDispatchSpecial(ctx, rs, currentNodeID, node)
 		if handled {
+			releaseRestartPin(rs, currentNodeID)
 			if terminate {
-				return err
+				return e.settleLoopPhaseError(rs, currentNodeID, err)
 			}
 			// A specially-dispatched node (fan-out, round-robin, LLM
 			// router, compute, review gate, subbot) never reaches
@@ -100,6 +130,9 @@ func (e *Engine) execLoop(ctx context.Context, rs *runState, startNodeID string)
 			// take a real capture instead of aliasing a state that predates
 			// that work. A wrong anchor is worse than an extra walk: it
 			// makes a later rewind delete files whose outputs it keeps.
+			if err := e.commitModelSuccessor(rs, next); err != nil {
+				return err
+			}
 			rs.lastSnapshotCommit = ""
 			rs.lastWorkspaceSnapshot = ""
 			currentNodeID = next
@@ -114,7 +147,7 @@ func (e *Engine) execLoop(ctx context.Context, rs *runState, startNodeID string)
 			return nil
 		}
 		if err != nil {
-			return err
+			return e.settleLoopPhaseError(rs, currentNodeID, err)
 		}
 		if retry {
 			continue
@@ -122,10 +155,31 @@ func (e *Engine) execLoop(ctx context.Context, rs *runState, startNodeID string)
 
 		nextNodeID, err := e.execLoopAfterExec(ctx, rs, currentNodeID, node, output)
 		if err != nil {
-			return err
+			return e.settleLoopPhaseError(rs, currentNodeID, err)
 		}
 		currentNodeID = nextNodeID
 	}
+}
+
+// settleLoopPhaseError routes only an unclassified context failure from the
+// active node's execution/persistence phases through the existing stop writer.
+// The stop is recorded at the node it met, a terminal or special one included:
+// left raw, the checkpoint names the node before it, which finished, and a
+// resume runs that node again.
+// A terminal verdict, ownership loss, format refusal or sibling cause remains
+// authoritative even when the request context has also ended.
+func (e *Engine) settleLoopPhaseError(rs *runState, nodeID string, err error) error {
+	if settledBy(rs, err) {
+		return err
+	}
+
+	if errors.Is(err, errCorrectionOwnershipLost) || store.IsValueFormatRefusal(err) {
+		return err
+	}
+	if rs.ctx != nil && rs.ctx.Err() != nil && simpleContextCause(err, rs.ctx.Err()) {
+		return e.handleContextDoneWithCheckpoint(rs, nodeID, rs.ctx.Err())
+	}
+	return e.settleSpendRefusal(rs, nodeID, err)
 }
 
 // execLoopDispatchSpecial handles terminal (Done/Fail), Human, Router,
@@ -243,6 +297,15 @@ func (e *Engine) execLoopDispatchSpecial(ctx context.Context, rs *runState, curr
 			if lErr != nil {
 				if errors.Is(lErr, ErrRunPaused) {
 					return true, true, "", ErrRunPaused
+				}
+				// The router's budget checks end the run through their own
+				// writers, as a standard node's do: a cap pause — the daily
+				// cap's, on_exceeded: pause before or after the call — has
+				// recorded paused_operator, a cap failure its failure. That
+				// verdict stands: a second writer would record a failure
+				// over the pause, or announce the failure twice.
+				if errors.Is(lErr, ErrRunPausedOperator) || settledBy(rs, lErr) {
+					return true, true, "", lErr
 				}
 				return true, true, "", e.failRunErrWithCheckpoint(rs, currentNodeID, lErr)
 			}
@@ -442,13 +505,20 @@ func (e *Engine) execLoopRunNode(ctx context.Context, rs *runState, currentNodeI
 	}
 
 	execStart := time.Now()
-	output, execErr := e.executeWithResources(spanCtx, rs, node, nodeInput)
+	output, execErr := e.executeCorrectionInvocation(spanCtx, rs, currentNodeID, rs.runID, node, nodeInput)
 	stampNodeDuration(output, execStart)
 	if execErr != nil {
 		span.RecordError(execErr)
 		span.SetStatus(codes.Error, execErr.Error())
+		// Before any exit writes a checkpoint (a stop, a budget deadline, a
+		// recovery action, the failure writer): a refused replay spends the
+		// pin wherever the run goes next.
+		dropRefusedRestartPin(rs, currentNodeID, execErr)
 	}
 	span.End()
+	if errors.Is(execErr, errCorrectionOwnershipLost) {
+		return nil, false, execErr
+	}
 	if execErr != nil {
 		// A failed call still spends. Recovery retries book each call's
 		// tokens and cost; recordBudgetOn deduplicates explicitly cumulative
@@ -484,23 +554,17 @@ func (e *Engine) execLoopRunNode(ctx context.Context, rs *runState, currentNodeI
 			e.recordFailedNodeSpend(rs, currentNodeID, output)
 			return nil, false, e.handleContextDoneWithCheckpoint(rs, currentNodeID, ctxErr)
 		}
-		// Check if the delegate needs user interaction.
+		// Check if the delegate needs user interaction. A question whose
+		// spend the run refused to book is not asked: the pause, or the
+		// re-invocation with an answer, ends the run on the latched refusal.
 		var needsInput *model.ErrNeedsInteraction
 		if errors.As(execErr, &needsInput) {
-			// NOT booked: the paused call resumes where it stopped, and its
-			// spend is the resumed call's to report.
-			//
-			// This interaction path assumes a resumed session's report
-			// includes the parked call's spend.
-			// claw never reads SessionID (it replays from the run's own
-			// store), and kimi/grok resume is not wired — on those the
-			// parked call's spend is DROPPED rather than deferred. The rule
-			// is the same conservative one: these totals are ENFORCEMENT, so
-			// an under-count is the safe error and a double-bill kills runs
-			// that still had budget. Booking here would double-bill every
-			// backend that does resume, which is the common case.
-			// TestFailedReInvocationBooksTheWholeSession pins the deferral's
-			// other half — that the resumed call books the whole session.
+			// Do not book the output a second time here. The execution
+			// collector has already observed claw's incremental bill for
+			// this pause. A cumulative backend instead defers its spend
+			// to the session total reported on resume.
+			// TestFailedReInvocationBooksTheWholeSession pins deferral,
+			// TestACPAsyncAskAwaitResume pins incremental settlement.
 			ierr := e.handleNeedsInteraction(ctx, rs, currentNodeID, node, needsInput, 0)
 			if ierr == nil {
 				// interaction: llm / llm_or_human auto-answered and
@@ -564,6 +628,15 @@ func (e *Engine) execLoopRunNode(ctx context.Context, rs *runState, currentNodeI
 				})
 			}
 		}
+		if rs.modelEffectPending() {
+			// A retry recipe would re-enter a node that can already have
+			// dispatched a tool. An interaction above has its own continuation.
+			e.recordFailedNodeSpend(rs, currentNodeID, output)
+			return nil, false, e.failRunErrWithCheckpoint(rs, currentNodeID, &RuntimeError{
+				Code: ErrCodeAmbiguousEffect, NodeID: currentNodeID, Cause: execErr,
+				Message: "model invocation ended without a durable continuation",
+			})
+		}
 		// Recovery dispatch (when wired via WithRecoveryDispatch):
 		// classify the error, look up a recipe, and either retry,
 		// pause, or fail terminally. Without a dispatcher, every
@@ -577,6 +650,20 @@ func (e *Engine) execLoopRunNode(ctx context.Context, rs *runState, currentNodeI
 		// the way out would be too late — the checkpoint a resume reads its
 		// budget carry from is already on disk by then, with this pass
 		// missing from it.
+		//
+		// The dispatch reads the latch first: a spend the run already
+		// refused — the accounting carrier's refusal of this attempt's
+		// usage — ends the run here, where a retry or a recovery pause would
+		// go on past it. The failure writer records the refusal.
+		if rs.spendRefusal() != nil {
+			e.recordFailedNodeSpend(rs, currentNodeID, output)
+			return nil, false, e.failRunErrWithCheckpoint(rs, currentNodeID, &RuntimeError{
+				Code:    nodeFailureCode(execErr),
+				NodeID:  currentNodeID,
+				Cause:   execErr,
+				Message: nodeExecutionFailedMessage(currentNodeID, execErr),
+			})
+		}
 		retry, code, recoveryErr := e.handleNodeFailure(execCtx, rs, currentNodeID, execErr, output)
 		if recoveryErr != nil {
 			return nil, false, recoveryErr
@@ -588,6 +675,8 @@ func (e *Engine) execLoopRunNode(ctx context.Context, rs *runState, currentNodeI
 			if rs.retrySessionCosts[currentNodeID] == nil {
 				rs.retrySessionCosts[currentNodeID] = make(map[retrySessionCostKey]float64)
 			}
+			// A spend the booking refuses is latched: the retry's re-entry
+			// ends the run on it (execLoop) instead of running the node again.
 			e.recordRetryNodeSpend(rs, currentNodeID, output)
 			return nil, true, nil
 		}
@@ -698,7 +787,9 @@ func (e *Engine) execLoopAfterExec(ctx context.Context, rs *runState, currentNod
 	output = validatedOutput
 	// Model spend is real even when validation/correction ultimately fails.
 	// Charge it before taking the failure path; the checkpoint then carries
-	// the consumed budget into any resume.
+	// the consumed budget into any resume. A spend the booking refuses is
+	// latched and returned: the loop's exit ends the run on it
+	// (settleSpendRefusal).
 	if err := e.recordAndDeferBudget(rs, currentNodeID, output); err != nil {
 		return "", err
 	}
@@ -715,7 +806,7 @@ func (e *Engine) execLoopAfterExec(ctx context.Context, rs *runState, currentNod
 	// it never reaches schema validation, downstream refs, or the store.
 	e.emitVerifiedActionIfPresent(rs, currentNodeID, output)
 
-	if err := e.commitPersistSlot(ctx, rs, node, output); err != nil {
+	if err := e.commitPersistSlot(ctx, rs, node, output, false); err != nil {
 		return "", err
 	}
 
@@ -734,10 +825,16 @@ func (e *Engine) execLoopAfterExec(ctx context.Context, rs *runState, currentNod
 	if e.onNodeFinished != nil {
 		e.onNodeFinished(rs.ctx, rs.runID, currentNodeID, output)
 	}
+	releaseRestartPin(rs, currentNodeID)
 
 	// Best-effort checkpoint for resume-from-failed.
-	if err := e.store.SaveCheckpoint(rs.ctx, rs.runID, buildCheckpoint(rs, currentNodeID)); err != nil {
-		e.logger.Error("failed to save checkpoint after node %q: %v", currentNodeID, err)
+	if !rs.modelEffectPending() {
+		if err := e.saveFinishedNode(rs, currentNodeID); err != nil {
+			if errors.Is(err, errCorrectionOwnershipLost) {
+				return "", err
+			}
+			e.logger.Error("failed to save checkpoint after node %q: %v", currentNodeID, err)
+		}
 	}
 
 	// Phase 2: snapshot the worktree at this node boundary so the
@@ -748,6 +845,11 @@ func (e *Engine) execLoopAfterExec(ctx context.Context, rs *runState, currentNod
 	e.snapshotAtNodeBoundary(rs, currentNodeID)
 
 	nextNodeID, edgeErr := e.selectEdgeRS(rs, currentNodeID, output)
+	if edgeErr == nil {
+		if err := e.commitModelSuccessor(rs, nextNodeID); err != nil {
+			return "", err
+		}
+	}
 
 	// A hard overrun measured after THIS node ends the run here, one edge
 	// later than the measurement — anchored on the node that has NOT run,
@@ -759,8 +861,10 @@ func (e *Engine) execLoopAfterExec(ctx context.Context, rs *runState, currentNod
 	// That error is what the cloud runner's terminal-ack carve-out
 	// matches; a naked NO_OUTGOING_EDGE goes back to JetStream and is
 	// redelivered onto the same spent budget. With no successor the run
-	// has nowhere to go, so it stops where it stands.
-	if rs.budget != nil {
+	// has nowhere to go, so it stops where it stands. A stop is no edge the
+	// node lacks: it is recorded as itself, and the checkpoint carries the
+	// spend the resume's preflight judges, grace included.
+	if rs.budget != nil && !contextStopped(rs.ctx, edgeErr) {
 		// Steering is drained HERE too, not only at the top of the loop: a
 		// raise_budget posted while the run is busy inside a long node lands
 		// in the channel during that node, and the node's own overrun is
@@ -970,6 +1074,9 @@ func (e *Engine) execSubbot(ctx context.Context, rs *runState, nodeID string, sn
 // `fix_loop -> outer_loop` or `loop_edge -> done`.
 func (e *Engine) selectEdgeRS(rs *runState, fromNodeID string, output map[string]any) (string, error) {
 	selected, capErr := e.evaluateEdgesWithLoopsRS(fromNodeID, "main", output, rs)
+	// Only a stop leaves the selection to a resume: a routing failure is the
+	// node's own, and a resume re-executes it.
+	rs.edgesPending = capErr != nil && contextStopped(rs.ctx, capErr) && !rs.modelEffectPending()
 	if capErr != nil {
 		return "", capErr
 	}
@@ -1089,6 +1196,17 @@ func (e *Engine) selectEdgeRS(rs *runState, fromNodeID string, output map[string
 	}
 
 	rs.setIncoming(selected)
+	if rs.gateVisit.nodeID == fromNodeID {
+		// The visit ends here: the next one asks its own question. Not at a
+		// resumable fail node, which hands the run back to the gate: the visit
+		// follows it there and back (failRunDeliberate).
+		if fail, ok := e.workflow.Nodes[selected.To].(*ir.FailNode); ok && fail.Resumable {
+			rs.gateVisit.nodeID = selected.To
+		} else {
+			rs.gateVisit = gateVisit{}
+		}
+	}
+	rs.standAt(selected.To)
 	return selected.To, nil
 }
 
@@ -1265,10 +1383,19 @@ func isSpecialDispatch(node ir.Node) bool {
 }
 
 // Preserve the ordinary terminal write policy while allowing resource scopes
-// to delay that terminal publication until their cleanup succeeds.
+// to delay that terminal publication until their cleanup succeeds. With an
+// execution grant the finish lands only on this execution's own document
+// (recordRunStatus): a run a successor holds or ended, or the publisher
+// cancelled, keeps its record, run_finished is not announced and the outcome
+// the document records is returned. A failed store write is retried.
 func (e *Engine) publishRunFinished(ctx context.Context, runID string) error {
-	if usErr := e.store.UpdateRunStatus(ctx, runID, store.RunStatusFinished, ""); usErr != nil && e.logger != nil {
-		e.logger.Warn("runtime: failed to persist run %s as finished: %v (run reached DoneNode — treating as success)", runID, usErr)
+	declined, usErr := e.recordRunStatus(ctx, runID, store.RunStatusFinished, fmt.Errorf("runtime: run %s reached its done node", runID))
+	if declined != nil {
+		return declined
 	}
-	return e.emit(ctx, runID, store.EventRunFinished, "", nil)
+	if usErr != nil {
+		return fmt.Errorf("runtime: persist run %s as finished: %w", runID, usErr)
+	}
+	e.announceLandedOutcome(runID, e.outcomeEvent(ctx, runID, store.EventRunFinished, "", nil))
+	return nil
 }

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterruntime "github.com/SocialGouv/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterruntime "github.com/iterion-cloud/iterion/pkg/runtime"
 )
 
 func writeRaw(path, body string) error {

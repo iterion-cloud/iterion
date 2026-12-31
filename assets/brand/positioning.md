@@ -68,8 +68,8 @@ The **GitHub repository description** lives outside the tree and cannot be
 guarded by a script. It is set by hand and read back:
 
 ```sh
-gh repo edit SocialGouv/iterion --description "Build, run and orchestrate agentic AI workflows. The control plane for AI agents — apps have Linux, the cloud has Kubernetes."
-gh api repos/SocialGouv/iterion --jq .description   # read it back
+gh repo edit iterion-cloud/iterion --description "Build, run and orchestrate agentic AI workflows. The control plane for AI agents — apps have Linux, the cloud has Kubernetes."
+gh api repos/iterion-cloud/iterion --jq .description   # read it back
 ```
 
 ## The SHORT form — guarded too

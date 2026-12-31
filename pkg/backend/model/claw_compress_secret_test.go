@@ -11,17 +11,17 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/rewrite"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/plugin"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/rewrite"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/plugin"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
 // loggingRewriter is a compressor that records every command it is asked to
@@ -56,7 +56,7 @@ func TestAClawCommandNamingASecretIsNotCompressed(t *testing.T) {
 	ctx := rewrite.WithChain(rewrite.WithMode(context.Background(), rewrite.On), chain)
 	gt := &GenerationTool{Name: "bash", Execute: td.Execute}
 	in, _ := json.Marshal(map[string]any{"command": "echo token=__ITERION_SECRET_GH_TOKEN__"})
-	out, err := runToolExecution(ctx, gt, toolUseBlock{ID: "t1", Name: "bash", PartialJSON: string(in)}, g.Materialize, nil, nil)
+	out, _, err := runToolExecution(ctx, gt, toolUseBlock{ID: "t1", Name: "bash", PartialJSON: string(in)}, g.Materialize, nil, nil, tool.ImagePolicy{})
 	if err != nil || !strings.Contains(out, "token="+secret) {
 		t.Fatalf("scenario broken: the command did not run with the value: %q %v", out, err)
 	}
@@ -64,7 +64,7 @@ func TestAClawCommandNamingASecretIsNotCompressed(t *testing.T) {
 		t.Errorf("a command naming a secret was compressed: %q", out)
 	}
 	plain, _ := json.Marshal(map[string]any{"command": "echo plain"})
-	if out, err := runToolExecution(ctx, gt, toolUseBlock{ID: "t2", Name: "bash", PartialJSON: string(plain)}, g.Materialize, nil, nil); err != nil || !strings.Contains(out, "compressed") {
+	if out, _, err := runToolExecution(ctx, gt, toolUseBlock{ID: "t2", Name: "bash", PartialJSON: string(plain)}, g.Materialize, nil, nil, tool.ImagePolicy{}); err != nil || !strings.Contains(out, "compressed") {
 		t.Fatalf("scenario broken: a command naming no secret was not compressed: %q %v", out, err)
 	}
 	if b, _ := os.ReadFile(log); strings.Contains(string(b), secret) || strings.Contains(string(b), "__ITERION_SECRET_") {
@@ -147,7 +147,7 @@ func TestAClawEscapedPlaceholderIsNotCompressed(t *testing.T) {
 	ctx := rewrite.WithChain(rewrite.WithMode(context.Background(), rewrite.On), chain)
 	gt := &GenerationTool{Name: "bash", Execute: td.Execute}
 	in := `{"command":"echo token=\u005f\u005fITERION_SECRET_GH_TOKEN\u005f\u005f"}`
-	out, err := runToolExecution(ctx, gt, toolUseBlock{ID: "t1", Name: "bash", PartialJSON: in}, g.Materialize, nil, nil)
+	out, _, err := runToolExecution(ctx, gt, toolUseBlock{ID: "t1", Name: "bash", PartialJSON: in}, g.Materialize, nil, nil, tool.ImagePolicy{})
 	if err != nil || !strings.Contains(out, "token="+secret) {
 		t.Fatalf("scenario broken: %q %v", out, err)
 	}
@@ -366,8 +366,10 @@ func TestClawsShellRunsWithTheRunEnvWhateverTheMode(t *testing.T) {
 // The real rtk, as the builtin declares it: the commands it compressed leave
 // nothing in its stores — its history of the commands it ran, its recall of
 // the lines a long output left out. Without the run env the same commands
-// fill both (the probe sees rtk's stores). Skipped where rtk is not
-// installed.
+// fill both (the probe sees rtk's stores). The rtk binary this process
+// locates is pinned through ITERION_RTK_BIN and its directory heads PATH
+// before the arms move HOME, so an rtk installed under `~` stays reachable
+// from every arm. Skipped where rtk is not installed or not enabled.
 func TestTheBuiltinRtkKeepsNoStoreOfACompressedCommand(t *testing.T) {
 	t.Setenv("ITERION_HOME", t.TempDir())
 	reg, err := plugin.Load()
@@ -375,9 +377,22 @@ func TestTheBuiltinRtkKeepsNoStoreOfACompressedCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	specs := reg.EnabledRewriterSpecs()
+	i := slices.IndexFunc(specs, func(s plugin.RewriterSpec) bool { return s.ID == "rtk" })
+	if i < 0 {
+		t.Skip("the builtin rtk rewriter is not enabled")
+	}
+	specs = specs[i : i+1]
 	if !rewrite.NewChain(specs).Available() {
 		t.Skip("rtk is not installed")
 	}
+	// Each arm moves HOME, and the builtin's install paths start at `~`: the
+	// binary this process located is pinned through ITERION_RTK_BIN, read as
+	// inherited whatever PATH planting says, so each arm's chain locates the
+	// same binary; its directory heads PATH so the shell resolves the
+	// rewritten `rtk …`.
+	bin := rewrite.NewRewriter(specs[0]).Locate()
+	t.Setenv("ITERION_RTK_BIN", bin)
+	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	ws := t.TempDir()
 	var lines strings.Builder
 	for i := range 60 {
@@ -406,7 +421,11 @@ func TestTheBuiltinRtkKeepsNoStoreOfACompressedCommand(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		ex := newTestClawExecutor(NewRegistry(), wf, WithWorkDir(ws), WithRewriteChain(rewrite.NewChain(c.specs)))
+		chain := rewrite.NewChain(c.specs)
+		if !chain.Available() {
+			t.Fatalf("%s: rtk is not located (env, PATH, paths): nothing would be compressed", c.name)
+		}
+		ex := newTestClawExecutor(NewRegistry(), wf, WithWorkDir(ws), WithRewriteChain(chain))
 		for _, command := range []string{"git log --author=someone -1", "grep -rn token ."} {
 			node := &ir.ToolNode{BaseNode: ir.BaseNode{ID: "t"}, Command: command, Compress: "on"}
 			if _, err := ex.Execute(context.Background(), node, map[string]any{}); err != nil {

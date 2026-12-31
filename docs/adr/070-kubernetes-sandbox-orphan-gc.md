@@ -1,6 +1,6 @@
 # ADR-070 — Garbage-collect orphaned kubernetes sandbox pods and their plaintext-credential Secrets
 
-- Status: accepted
+- **Status**: Accepted
 - Date: 2026-07-12
 - Deciders: jo (direction), Claude (analysis + implementation)
 
@@ -161,3 +161,86 @@ provable `errors.Is(err, store.ErrRunNotFound)` and **keeps** (fail safe,
 retry next tick) on any other error — so "gone" means *provably* gone, never
 "the store didn't answer". Only when the lease is absent AND the store proves
 the run terminal-or-not-found is a sandbox reaped.
+
+## 2026-12-14 — the Secrets are owned by the sandbox pod; the runner holds no read verb on secrets (#4315)
+
+The `list` (and `get`) on `secrets` that decision 3 and the client-side
+`kubectl apply` required cannot be scoped: RBAC has no label selector on a
+read, so the runner's ServiceAccount read **every** Secret of the namespace —
+the auth ring, the platform's LLM keys, every pool's gateway credential. The
+server pod mounted the same account's token.
+
+Alternative 2 (b) — the "extra `secrets/patch` RBAC we don't want to assume" —
+is the smaller grant once the read verbs are the cost, so it is now the shape:
+
+- **Order.** `Driver.Start` applies the sandbox pod first (still owned by the
+  runner pod), reads back its UID (`-o jsonpath={.metadata.uid}`; an empty UID
+  refuses the start), then writes both Secrets **owned by the sandbox pod**.
+  The pod spec names the Secrets; the kubelet retries the volume mount until
+  they exist, so the pod never starts without them. A failure after the pod
+  exists deletes the pod and both Secrets by name.
+- **Write.** Secrets are written by server-side apply only (`kubectl apply
+  --server-side --force-conflicts --field-manager=iterion-sandbox-<pod UID>`):
+  one PATCH the apiserver creates or merges, no GET. The mid-run refresh uses
+  the same call, the same sandbox-pod ownerReference and the same field
+  manager. The manager is per attempt (#4315): the refresh reads the live
+  pod's UID first, but a resume can replace the pod between that read and the
+  write. Server-side apply removes only the `ownerReferences` entries (a map
+  list keyed by `uid`) the writing manager owns, so a stale attempt's write
+  adds its dead owner beside the live one instead of replacing it, and the
+  garbage collector deletes an object only when ALL its owners are gone,
+  stripping a dangling reference while a live owner remains. Under one
+  shared manager the stale write replaced the live owner, and the collector
+  deleted the live attempt's Secret (measured on kind: ~12 s after a stale
+  refresh). The stale write can still overwrite the data keys it sets.
+- **Resume.** A resume reuses the pod name: `Start` deletes the stale pod and
+  the stale Secrets by name before creating the new pod, so the garbage
+  collector of the stale pod cannot delete a Secret this attempt re-owned.
+- **Reaper.** `reapKinds` lists pods and NetworkPolicies only. A per-run
+  Secret the driver writes is owned by its pod and goes with it (a Secret an
+  older runner wrote without an owner stays until an operator deletes it —
+  [docs/sandbox.md § Upgrading a sandbox Role](../sandbox.md#upgrading-a-sandbox-role));
+  the reaper deletes a reaped pod's
+  `<pod>-secret-files` and `<pod>-ca` by name without waiting for the garbage
+  collector.
+- **RBAC.** The chart's sandbox Role grants `secrets: create, patch, delete`
+  and nothing else; the server pod sets `automountServiceAccountToken: false`
+  (it never calls the Kubernetes API).
+
+Measured on kind (apiserver v1.33.1, `pause` image): with the Secret written
+0.2 s after its pod, the pod was Ready 1.3 s after its creation, within the
+0.9–1.9 s of pods whose Secret existed first. The kubelet's mount backoff
+shows only on a long gap: a Secret written 5.2 s after its pod left it Ready
+3.8 s later (four `FailedMount` events). Start writes the Secrets right after
+the pod, so the latency alternative 2 (a) feared does not apply.
+
+Dropping the read verbs does not stop every read: a PATCH (a server-side
+apply, `--dry-run=server` included) and a DELETE (a dry-run one with
+`propagationPolicy: Foreground` included) answer with the whole object, data
+and all; `create` admits a `kubernetes.io/service-account-token` Secret the
+token controller fills with a non-expiring token; `pods: create` mounts any
+Secret into a pod the account then execs into; `pods/exec` reaches every pod
+of the namespace, the server's environment included. RBAC scopes none of it
+by name, label or owner, so the chart confines the account by admission: a
+ValidatingAdmissionPolicy (`templates/runner-admission-policy.yaml`, matched
+on the sandbox ServiceAccount's username alone) admits
+
+- Secret writes named `iterion-run-<id>-secret-files` / `-ca`, `Opaque`,
+  labelled `iterion.io/managed=true` and owned by the v1 Pod they are named
+  after; updates and deletes of Secrets already labelled so; no dry-run
+  Secret request at all;
+- pods named `iterion-run-*`, mounting only emptyDir, their own per-run
+  Secrets and the sources listed in
+  `runner.sandbox.admissionPolicy.listedVolumeSources`, with no env from a
+  Secret or ConfigMap and `automountServiceAccountToken: false`; pod deletes
+  of `iterion-run-*` only;
+- exec, attach, port-forward and proxy into `iterion-run-*` pods only.
+
+What stays reachable is the runs' own material: the account can still write
+to (and so read back, by a traced non-dry-run write) any run's per-run
+Secret, as it can exec into any sandbox pod and read the files mounted there
+— every runner of a release shares the one account, so no rule can tell one
+run's runner from another's. The policy needs
+`admissionregistration.k8s.io/v1` (Kubernetes 1.30); an operator on an older
+cluster sets `runner.sandbox.admissionPolicy.enabled: false` and keeps the
+reach above over every Secret of the namespace, read by name.

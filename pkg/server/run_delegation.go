@@ -10,13 +10,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/botinstall"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/server/projects"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/botinstall"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/server/projects"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 const (
@@ -90,7 +90,9 @@ func inferRunBotOrigin(run *store.Run) (*store.BotOrigin, error) {
 	}
 	b, err := bundle.OpenForWorkflow(run.FilePath)
 	if err != nil {
-		return nil, fmt.Errorf("workflow bundle is unavailable: %w", err)
+		// Shown to a client: a delegated launch's 422, the assistant's
+		// Repair.Reason. The walk's paths read relative to the workflow.
+		return nil, fmt.Errorf("workflow bundle is unavailable: %w", runview.CutLaunchRefusal(run.FilePath, "", err))
 	}
 	if b != nil && b.SourcePath != "" {
 		if installed, ierr := botinstall.ReadOrigin(b.SourcePath); ierr == nil {
@@ -121,29 +123,12 @@ func inferRunBotOrigin(run *store.Run) (*store.BotOrigin, error) {
 // compileDelegatedWorker compiles a worker bot to GUARD its declaration
 // (worktree, vars) before a delegated launch — the callers that validate
 // discard the result, so no run roots here and the {{workspace}}
-// placeholders stay unresolved (#1800).
+// placeholders stay unresolved (#1800). Its refusal is the launch's 422,
+// cut like a launch's (runview.CutLaunchRefusal).
 func compileDelegatedWorker(filePath, source, bundleDir, bundleEntry string) (*ir.Workflow, error) {
-	var (
-		wf  *ir.Workflow
-		err error
-	)
-	if bundleDir != "" {
-		b, openErr := bundle.OpenDirEntry(bundleDir, bundleEntry)
-		if openErr != nil {
-			return nil, openErr
-		}
-		main := bundle.MainBotFile
-		if bundleEntry != "" {
-			main = bundleEntry
-		}
-		wf, _, err = runview.CompileBundleWorkflow(filepath.Join(bundleDir, main), b, "", runview.AnalysisTrust)
-	} else if source != "" {
-		wf, _, err = runview.CompileWorkflowFromSource(filePath, source, "", runview.AnalysisTrust)
-	} else {
-		wf, _, err = runview.CompileWorkflowWithHash(filePath, "", runview.AnalysisTrust)
-	}
+	wf, err := compileDelegatedWorkerUncut(filePath, source, bundleDir, bundleEntry)
 	if err != nil {
-		return nil, err
+		return nil, runview.CutLaunchRefusal(filePath, bundleDir, err)
 	}
 	if wf.Worktree != "auto" {
 		return nil, errors.New("delegated worker must declare worktree: auto")
@@ -157,20 +142,50 @@ func compileDelegatedWorker(filePath, source, bundleDir, bundleEntry string) (*i
 	return wf, nil
 }
 
+// compileDelegatedWorkerUncut is compileDelegatedWorker's compile, its
+// refusal as the compile gave it.
+func compileDelegatedWorkerUncut(filePath, source, bundleDir, bundleEntry string) (*ir.Workflow, error) {
+	if bundleDir != "" {
+		b, err := bundle.OpenDirEntry(bundleDir, bundleEntry)
+		if err != nil {
+			return nil, err
+		}
+		main := bundle.MainBotFile
+		if bundleEntry != "" {
+			main = bundleEntry
+		}
+		wf, _, err := runview.CompileBundleWorkflow(filepath.Join(bundleDir, main), b, "", runview.AnalysisTrust)
+		return wf, err
+	}
+	if source != "" {
+		wf, _, err := runview.CompileWorkflowFromSource(filePath, source, "", runview.AnalysisTrust)
+		return wf, err
+	}
+	wf, _, err := runview.CompileWorkflowWithHash(filePath, "", runview.AnalysisTrust)
+	return wf, err
+}
+
 func delegationRefName(fingerprint string) string {
 	sum := sha256.Sum256([]byte(fingerprint))
 	return hex.EncodeToString(sum[:12])
 }
 
-func (s *Server) prepareRunDelegation(ctx context.Context, sourceRunID, instructions string, vars map[string]string) (map[string]string, delegationLaunchTarget, string, *store.RunDelegation, error) {
+func (s *Server) prepareRunDelegation(ctx context.Context, sourceRunID, sourceRunBirth, instructions string, vars map[string]string) (map[string]string, delegationLaunchTarget, string, *store.RunDelegation, error) {
 	sourceRun, err := s.runs.LoadRunCtx(ctx, strings.TrimSpace(sourceRunID))
 	if err != nil {
 		return nil, delegationLaunchTarget{}, "", nil, fmt.Errorf("source run not found")
 	}
+	// A source the request did not expect is refused before anything is said
+	// of its status.
+	if err := checkCarriedBirth("source_run_birth", sourceRunBirth, sourceRun); err != nil {
+		return nil, delegationLaunchTarget{}, "", nil, err
+	}
 	if sourceRun.Status != store.RunStatusFailed && sourceRun.Status != store.RunStatusFailedResumable {
 		return nil, delegationLaunchTarget{}, "", nil, fmt.Errorf("source run must be failed, got %s", sourceRun.Status)
 	}
-	resolved, err := loadAssistantRun(ctx, sourceRun.ID, s.runs.RunStore())
+	// The envelope describes the run this load reads: the expectation is
+	// compared again on it, for a source replaced since the load above.
+	resolved, err := loadAssistantRunExpecting(ctx, sourceRun.ID, sourceRunBirth, s.runs.RunStore())
 	if err != nil {
 		return nil, delegationLaunchTarget{}, "", nil, err
 	}
@@ -181,7 +196,10 @@ func (s *Server) prepareRunDelegation(ctx context.Context, sourceRunID, instruct
 	}
 	attempt := 1
 	for _, id := range ids {
-		r, loadErr := s.runs.RunStore().LoadRun(ctx, id)
+		// Read through the read door (store.ObserveRunFrom), without its
+		// write lock: the count writes nothing to the runs it walks. Each is
+		// read from the launch's context, never one bound to another run.
+		_, r, loadErr := store.ObserveRunFrom(ctx, s.runs.RunStore(), id, store.LockFreeObservation())
 		if loadErr != nil || r.Delegation == nil || r.Delegation.SourceRunID != sourceRun.ID || r.Delegation.EpisodeFingerprint != fingerprint {
 			continue
 		}

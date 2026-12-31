@@ -3,7 +3,7 @@
 package lsp
 
 import (
-	lsppkg "github.com/SocialGouv/iterion/pkg/claw/internal/lsp"
+	lsppkg "github.com/iterion-cloud/iterion/pkg/claw/internal/lsp"
 )
 
 type (

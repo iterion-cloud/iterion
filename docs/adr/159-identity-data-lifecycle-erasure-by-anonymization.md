@@ -20,6 +20,9 @@
   (anonymisation)" action. Witnesses: `pkg/identity/erase_conformance_test.go`,
   `pkg/auth/erase_test.go`, the audit, session, secrets, run-note and
   config-share conformance suites, `pkg/server/admin_users_erase_test.go`.
+- **Amended by**: [ADR-185](185-an-account-email-changes-only-on-proof-of-the-new-mailbox.md)
+  — an account's address can change, every address it held stays its own,
+  and the erasure reaches all of them.
 - **Relates to**: [ADR-048](048-org-team-hierarchy.md) (the identity
   domain) · [cloud-admin-guide.md §1.11](../cloud-admin-guide.md) (the
   procedure) · [cloud-backup.md](../cloud-backup.md) (the remanence this
@@ -226,9 +229,9 @@ the row would leave those references pointing at nothing — the studio's
   one reading of "no sign-in on this status": the `erased` status is
   refused at every site the `disabled` one is, in `pkg/auth` and
   `pkg/server`, and a future status joins there, not at N sites.
-- An access token already minted is stateless until its own expiry (at
-  most the access TTL), as after a disable; what reads the account —
-  a mint, a switch, a refresh, a WebSocket ticket — refuses it at once.
+- An access token already minted is refused at its next request, as after
+  a disable: every request it authenticates reads the account
+  (`auth.Service.CheckStanding`, ADR-134 as amended on 2026-12-08).
   A write that would store personal data again under the pseudonym reads
   the account too: a push subscription is refused for an account that
   refuses sign-ins, checked before and after its write (one landing behind

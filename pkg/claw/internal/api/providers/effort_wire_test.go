@@ -7,11 +7,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/anthropic"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/bedrock"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/openai"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/zai"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/anthropic"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/bedrock"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/openai"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/zai"
 )
 
 // requestEffort reads the reasoning effort a request body carries, in the

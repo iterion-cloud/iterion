@@ -71,7 +71,7 @@ bug until you know it is a decision:
    (a card this board has never synchronized, so nothing has *changed*) both
    stay refused, and every machine writer — `SetState`, the CAS, the owned
    family, a bot's `board.move` — still meets the sink with no exemption.
-   Decision: [#839](https://github.com/SocialGouv/iterion/issues/839).
+   Decision: [#839](https://github.com/iterion-cloud/iterion/issues/839).
 3. **Unmapped states are inert.** A card in `review` or `waiting_deps` leaves
    the board showing the last true thing it was told, rather than being
    collapsed onto *In progress* — which the next pass would read back and undo.
@@ -103,8 +103,8 @@ address is right, the scope is what is missing.
 
 ```bash
 GH_TOKEN=… iterion issue import \
-  --forge github --repo SocialGouv/iterion \
-  --project SocialGouv/203 --token-env GH_TOKEN
+  --forge github --repo iterion-cloud/iterion \
+  --project iterion-cloud/1 --token-env GH_TOKEN
 ```
 
 Two passes in one command: the repo's issues become cards, then the board
@@ -123,9 +123,15 @@ iterion schedule add board-sync --cron "*/5 * * * *" \
 
 ```bash
 iterion remote forge connections            # find the connection id
-iterion remote board bind --project SocialGouv/203 --connection conn_123
+iterion remote board bind --project iterion-cloud/1 --connection conn_123
 iterion remote board show                   # the effective map + coverage
 ```
+
+`board bind` chooses which stored connection the sync worker writes through,
+and to which board, so it takes a live session: from the personal access token
+the CLI stores (what `remote login` keeps) the instance answers `403` — bind from
+a CLI holding a session credential, or from the studio. `board show` and
+`board unbind` stay open.
 
 From then on the server reconciles the board on its own (default every 2
 minutes; see [Reconciliation](#reconciliation)). Cards still have to exist, and
@@ -393,7 +399,7 @@ permanent divergence.
 - **Logs**: one line per pass.
 
 ```
-board sync: team=t_123 board=SocialGouv/203 items=214 moved=2 reopened_terminal=0 \
+board sync: team=t_123 board=iterion-cloud/1 items=214 moved=2 reopened_terminal=0 \
   reflected=1 labelled=3 conflicts=0 refused_terminal=0 reflect_failed=0 \
   reflect_no_column=0 reflect_machine=0 skipped_no_card=4 skipped_archived=3 \
   skipped=11 took=812ms

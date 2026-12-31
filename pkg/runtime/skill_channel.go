@@ -33,7 +33,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // skillChannelDirName is the directory under <workDir>/.claude/ the run's
@@ -48,12 +48,15 @@ func skillChannelRoot(workDir string) string {
 }
 
 // mirrorSkillChannel re-carries the owned skills into the channel root and
-// returns the root plus the pinned name → SKILL.md path allowlist. A
-// directory skill serves its <name>/SKILL.md, a flat <stem>.md serves the
-// file — the two shapes the workspace mirror writes. The FIRST owner of a
-// name wins: owned arrives in mirror precedence order (bundle, plugin,
-// library — ADR-059), and a collision the workspace mirror already decided
-// is not re-decided here.
+// returns the root plus the pinned name → SKILL.md path allowlist. The
+// producers emit two shapes: a directory (a bundle directory skill), which
+// serves its <name>/SKILL.md, and the file <name>/SKILL.md (a bundle flat
+// source, a plugin or a library skill), carried alone under its directory's
+// name. No producer emits a flat owned entry; the stem branch below names
+// one by its stem should it appear. The FIRST owner of a name wins: owned
+// arrives in mirror precedence order (bundle, plugin, library — ADR-059),
+// and a collision the workspace mirror already decided is not re-decided
+// here.
 //
 // The root is reset unconditionally: the checkout may carry a directory of
 // the same name, and reading any of it back is the failure the channel
@@ -95,10 +98,20 @@ func mirrorSkillChannel(workDir string, owned []string, pass *mirrorPass, logger
 			continue
 		}
 		stem := strings.TrimSuffix(name, filepath.Ext(name))
+		dst := filepath.Join(dest, name)
+		if strings.EqualFold(name, "SKILL.md") {
+			// The plugin and library tiers own the FILE <name>/SKILL.md (its
+			// directory may hold what the checkout planted): the skill is
+			// named after that directory, and only the file is carried.
+			stem = filepath.Base(filepath.Dir(ownedPath))
+			dst = filepath.Join(dest, stem, "SKILL.md")
+		}
 		if _, taken := allowlist[stem]; taken {
 			continue
 		}
-		dst := filepath.Join(dest, name)
+		if err := wr.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return "", nil, fmt.Errorf("runtime: skill channel: create %q: %w", stem, err)
+		}
 		if err := wr.CopyWithin(ownedPath, dst); err != nil {
 			return "", nil, fmt.Errorf("runtime: skill channel: copy %q: %w", name, err)
 		}

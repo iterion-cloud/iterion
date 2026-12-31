@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/internal/gittest"
 )
 
 // TestVerifyRunDriftTail guards the deterministic codegen-drift tail shared
@@ -62,6 +62,7 @@ func TestVerifyRunDriftTail(t *testing.T) {
 		if uerr := json.Unmarshal(out, &res); uerr != nil {
 			t.Fatalf("verify_run output is not the verify_result JSON: %v (out %q)", uerr, out)
 		}
+		assertEveryDeclaredField(t, "feature-dev/main.bot", "verify_run", out)
 		return res
 	}
 
@@ -332,6 +333,7 @@ func TestVerifyRunMaskedPipeline(t *testing.T) {
 		if uerr := json.Unmarshal(out, &res); uerr != nil {
 			t.Fatalf("verify_run output is not the verify_result JSON: %v (out %q)", uerr, out)
 		}
+		assertEveryDeclaredField(t, "feature-dev/main.bot", "verify_run", out)
 		return res
 	}
 	setup := func(t *testing.T, body string) (string, string) {
@@ -418,7 +420,7 @@ func TestVerifyRunDriftTailPresentInAllBots(t *testing.T) {
 	}
 	carriers := 0
 	for _, rel := range mains {
-		src, err := botUnitSource(rel)
+		src, err := catalogtest.BotUnitSource(rel)
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
 		}
@@ -537,7 +539,7 @@ func TestVerifyBuildSkillPromiseMatchesItsBot(t *testing.T) {
 				t.Fatal(err)
 			}
 			mainBot := filepath.Join(filepath.Dir(filepath.Dir(skill)), "main.bot")
-			bot, err := botUnitSource(mainBot)
+			bot, err := catalogtest.BotUnitSource(mainBot)
 			if err != nil {
 				t.Fatalf("read %s: %v", mainBot, err)
 			}
@@ -546,6 +548,7 @@ func TestVerifyBuildSkillPromiseMatchesItsBot(t *testing.T) {
 			// it may never say more.
 			for promise, marker := range map[string]string{
 				"MASKED EXIT STATUS":              "masked_pipelines",
+				"OVERSIZED PARALLELISM":           "oversized_parallelism",
 				"lifts every `NOT COVERED:` line": "nc_lines",
 				"on one line or many":             "ends_nonzero",
 			} {
@@ -587,25 +590,4 @@ func commitFixture(t *testing.T, ws string) {
 	}
 	gittest.Run(t, ws, "add", "-A")
 	gittest.Run(t, ws, "commit", "-q", "-m", "test fixture")
-}
-
-func toolCommand(t *testing.T, rel, node string) string {
-	t.Helper()
-	pr := parseBotUnit(rel)
-	if pr.File == nil {
-		t.Fatalf("parse produced no File")
-	}
-	cr := ir.Compile(pr.File)
-	if cr.Workflow == nil {
-		t.Fatalf("compile produced no Workflow")
-	}
-	raw, ok := cr.Workflow.Nodes[node]
-	if !ok {
-		t.Fatalf("no %s node", node)
-	}
-	tn, ok := raw.(*ir.ToolNode)
-	if !ok {
-		t.Fatalf("%s is %T, want *ir.ToolNode", node, raw)
-	}
-	return tn.Command
 }

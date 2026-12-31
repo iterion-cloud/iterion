@@ -8,10 +8,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/schedgate"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Scheduler is the in-process timer source for schedule-kind subscriptions:
@@ -372,6 +372,7 @@ func (s *Scheduler) fire(ctx context.Context, sub Subscription, intents ...*sche
 	if prepared != nil {
 		return s.launchPlan(ctx, sub, *prepared)
 	}
+	bindingKind, bindingID := snapshotForgeBinding(sub.ForgeBinding)
 	plan := LaunchPlan{
 		BotID:           sub.BotID,
 		TenantID:        sub.TenantID,
@@ -394,9 +395,11 @@ func (s *Scheduler) fire(ctx context.Context, sub Subscription, intents ...*sche
 		// Typed provenance: the overlap gate counts this schedule's live
 		// runs through source.schedule_id on the launched run.
 		SourceRef: &store.RunSource{
-			Kind:         store.RunSourceKindSchedule,
-			ScheduleID:   sub.ID,
-			ScheduleName: sub.BotID,
+			Kind:            store.RunSourceKindSchedule,
+			ScheduleID:      sub.ID,
+			ScheduleName:    sub.BotID,
+			RepoBindingKind: bindingKind,
+			RepoBindingID:   bindingID,
 		},
 	}
 	if len(intents) > 0 {

@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // meteredHumanFailure renders a human-node generation's spend, on success or
@@ -16,7 +16,7 @@ import (
 // Keeping this map separate from answers lets interaction callers strip the
 // reserved namespace without losing the bill. Unreported usage is not zero.
 func meteredHumanFailure(ctx context.Context, modelSpec string, result *ObjectResult[map[string]any]) map[string]any {
-	if result == nil || (result.TotalUsage.InputTokens == 0 && result.TotalUsage.OutputTokens == 0 && result.TotalUsage.UnreportedCalls == 0) {
+	if result == nil || !hasMeteredUsage(ctx, modelSpec, result.TotalUsage) {
 		return nil
 	}
 	output := map[string]any{}
@@ -76,24 +76,24 @@ func (e *ClawExecutor) executeHumanLLMWithSpend(ctx context.Context, node *ir.Hu
 	// Coerce against the model's supported matrix so a recipe asking for "max"
 	// on an OpenAI model is silently clamped rather than rejected at the API.
 	if _, _, perr := ParseModelSpec(modelSpec); perr == nil {
-		if effort, _ := e.routeReasoningEffort(ctx, node.ID, modelSpec, coerceEffortForModel(e.effortForNode(node, "", input), modelroute.Parse(modelSpec).CapabilityID())); effort != "" {
+		if effort, _ := e.routeReasoningEffort(ctx, node.ID, modelSpec, coerceEffortForRoute(e.effortForNode(node, "", input), modelroute.Parse(modelSpec))); effort != "" {
 			genOpts.ProviderOptions = providerOptsForNode(effort)
 		}
 	}
 
-	td := TemplateDataFromContext(ctx)
+	pc := e.promptContext(node, input, TemplateDataFromContext(ctx))
 
 	// System prompt.
 	var systemText string
 	if node.SystemPrompt != "" {
 		if p, ok := e.prompts[node.SystemPrompt]; ok {
-			systemText = e.resolveTemplate(p.Body, input, td)
+			systemText = pc.render(p.Body)
 			genOpts.System = systemText
 		}
 	}
 
 	// User message from input.
-	userText := e.buildUserMessage("", input, td)
+	userText := e.buildUserMessage("", pc)
 
 	// Emit prompt content for observability.
 	if e.hooks.OnLLMPrompt != nil {
@@ -135,6 +135,7 @@ func (e *ClawExecutor) executeHumanLLMWithSpend(ctx context.Context, node *ir.Hu
 	}
 	genOpts.ExplicitSchema = jsonSchema
 
+	ctx = context.WithValue(ctx, effortWarnKey{}, e.logger)
 	result, err := GenerateObjectDirect[map[string]any](ctx, client, e.generationForModel(genOpts))
 	if err != nil {
 		// The llm half of a human node is a real LLM call, and the engine
@@ -191,6 +192,13 @@ func (e *ClawExecutor) ExecuteHumanLLMForInteraction(
 	ni *ErrNeedsInteraction,
 	fields ir.InteractionFields,
 ) (answers, spend map[string]any, needsHuman bool, err error) {
+	// The runtime calls this beside Execute, not through it: the answers
+	// are read under the run's value contract, derived here as Execute
+	// derives it (ADR-181 P9b).
+	ctx, err = withNodeValueContract(ctx)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("model: interaction LLM for node %q: %w", nodeID, err)
+	}
 	// Build synthetic schema from question keys.
 	schemaFields := make([]*ir.SchemaField, 0, len(ni.Questions))
 	for key := range ni.Questions {

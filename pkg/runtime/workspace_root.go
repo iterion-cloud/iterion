@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ErrSkillsDestEscapesWorkspace is the typed refusal when a mirror write would
@@ -396,6 +396,27 @@ func (w *workspaceRoot) IsRealDir(abs string) bool {
 	}
 	fi, lerr := w.root.Lstat(rel)
 	return lerr == nil && fi.IsDir()
+}
+
+// Lstat answers about abs itself, never following a final symlink: a link
+// answers as a link wherever it points. The rooted branch still refuses an
+// intermediate component that leaves the workspace.
+func (w *workspaceRoot) Lstat(abs string) (os.FileInfo, error) {
+	if err := w.guard(abs); err != nil {
+		return nil, err
+	}
+	if w.root == nil {
+		return os.Lstat(abs)
+	}
+	rel, err := w.rel(abs)
+	if err != nil {
+		return nil, err
+	}
+	fi, lerr := w.root.Lstat(rel)
+	if lerr != nil {
+		return nil, w.wrap(abs, lerr)
+	}
+	return fi, nil
 }
 
 // Exists reports whether abs names something inside the workspace, without

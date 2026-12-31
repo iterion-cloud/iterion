@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/runview"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The admission loop owns the full lifecycle of the tickets it launches:
@@ -43,6 +43,16 @@ func (f *fakeSweepRunStore) LoadRun(_ context.Context, id string) (*store.Run, e
 		return nil, fmt.Errorf("run %s not found", id)
 	}
 	return r, nil
+}
+
+// ObserveRunDataHeader answers the header a map run records, so the fork
+// index reads it through the door (store.ObserveRun).
+func (f *fakeSweepRunStore) ObserveRunDataHeader(_ context.Context, id string) (store.RunDataHeader, error) {
+	r, ok := f.runs[id]
+	if !ok {
+		return store.RunDataHeader{}, fmt.Errorf("run %s not found: %w", id, store.ErrRunNotFound)
+	}
+	return store.RunDataHeader{RunID: r.ID, Format: store.ValueFormat(r.FormatVersion), Protocol: r.DataProtocol, BirthID: r.BirthID}, nil
 }
 
 func (f *fakeSweepRunStore) ListRuns(_ context.Context) ([]string, error) {

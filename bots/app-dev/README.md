@@ -49,7 +49,7 @@ route ─ interview ─▶ interviewer ⇄ interview_chat   (Nexie loop, session
                                  ▲                          │ pass    │   the app converges)
                                  └─ deploy_retry(max) ◀─────┴─────────┤
                                                             not pass  ▼
-                              mr_gate → forge_auth_probe → finalize_mr → done
+                              mr_gate → forge_auth_probe → finalize_mr → open_pull → done
 ```
 
 ## Greenfield mechanics worth knowing

@@ -1,29 +1,71 @@
 name: 🖥️ Desktop Release
 
-# Triggers on the same v* tags as release.yml. The two workflows run in
-# parallel and attach distinct (iterion-* vs iterion-desktop-*) artefacts
-# to the same GitHub Release.
+# Dispatch-only until a run publishes again (#3740): both Linux legs fail
+# appimagetool's AppDir permission check and the macOS leg does not
+# complete, so `publish` never runs and a tag trigger would spend ~32 hosted
+# runner-minutes per release for no artefact. The tag trigger — `push: tags:
+# v*`, the same tags as release.yml, attaching iterion-desktop-* artefacts to
+# the same GitHub Release — returns once a dispatch publishes.
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # Tag pushes serialise (we never want a v1.2.0 build to clobber a still
-  # running v1.1.0 release), but manual workflow_dispatch invocations
-  # cancel the previous one — typical iteration flow during desktop
-  # packaging troubleshooting.
-  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+  # A run on a tag is a release and is never cancelled — a second run on
+  # the same tag waits rather than cutting a publish in half. A dispatch on
+  # a branch cancels the previous one on that branch — the iteration flow
+  # of desktop packaging troubleshooting.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
+# Each job says what it needs: only publish writes, the release's assets.
 permissions:
-  contents: write
-  id-token: write   # required by SocialGouv/token-bureau (OIDC exchange)
+  contents: read
 
 jobs:
+  # The release this run publishes, or nothing. main's release helper
+  # refuses any ref but a release tag vX.Y.Z whose release the release flow
+  # recorded — a pending or done marker naming the tag's commit, which is
+  # this run's commit, on main or on its release/vX line — and whose
+  # package.json and Chart.yaml say X.Y.Z. A dispatch on a branch, a tag
+  # pushed or moved by hand, a tag on an orphan commit: refused here, and
+  # the publish job needs this one.
+  ref:
+    # A dispatch on a branch validates the builds and publishes nothing:
+    # the gate runs on a release tag only, and the jobs that publish need it.
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # The run a release commit names, its jobs and its recorded intent.
+      actions: read
+    outputs:
+      version: ${{ steps.ref.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # main's helper, whatever the tag's tree carries, with the whole
+          # history of the release lines it checks the tag's commit against.
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Publish only a release the release flow recorded
+        id: ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref }}
+        run: go run -mod=vendor ./scripts/ci/releaseflow verify-tag -ref "$REF" -sha "$GITHUB_SHA" -hold-script scripts/ci/release-major-hold.sh >> "$GITHUB_OUTPUT"
+
+  # The build jobs hold no signing key: publish signs what they upload.
   build:
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -32,12 +74,14 @@ jobs:
           # arm64 in one .app). Replaces the previous two-job matrix:
           # macos-13 (Intel) had a chronically backed-up runner pool
           # that left release runs stuck for 30+ min waiting for a
-          # picker, while macos-14 (Apple Silicon) is fast and can
+          # picker, while Apple Silicon runners are fast and can
           # cross-compile both slices via Wails' `-platform
           # darwin/universal`. The resulting .app is ~30 MB heavier but
           # works on every supported Mac (and Apple Silicon is the
-          # majority Mac in 2025+).
-          - os: macos-14
+          # majority Mac in 2025+). macos-latest, not a pinned image:
+          # GitHub retired the pinned macos-14 image, which cancelled
+          # the leg at start ("configuration … is not supported").
+          - os: macos-latest
             platform: darwin/universal
             artifact_name: iterion-desktop-darwin-universal
             package: zip
@@ -85,6 +129,8 @@ jobs:
         with:
           go-version: ${{ steps.go-minor.outputs.version }}
           check-latest: true
+          # No restored build cache: another workflow could have written it.
+          cache: false
 
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
@@ -103,7 +149,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev \
             libsoup-3.0-dev libfuse2 patchelf desktop-file-utils dpkg-dev \
-            librsvg2-common gtk-update-icon-cache wget xxd
+            librsvg2-common gtk-update-icon-cache wget xxd squashfs-tools zstd
 
       - name: Install AppImage tooling
         if: matrix.package == 'appimage'
@@ -371,7 +417,7 @@ jobs:
           fi
           cat > "$stage/usr/share/doc/iterion-desktop/copyright" <<'EOF'
           Iterion Desktop
-          Upstream: https://github.com/SocialGouv/iterion
+          Upstream: https://github.com/iterion-cloud/iterion
           License: Apache-2.0
           EOF
           # Compute installed-size in KiB for control metadata.
@@ -385,7 +431,7 @@ jobs:
           Depends: libgtk-3-0 | libgtk-3-0t64, libwebkit2gtk-4.1-0, libsoup-3.0-0
           Recommends: gtk-update-icon-cache
           Maintainer: SocialGouv <opensource@social.gouv.fr>
-          Homepage: https://github.com/SocialGouv/iterion
+          Homepage: https://github.com/iterion-cloud/iterion
           Installed-Size: ${installed_size}
           Description: Iterion Desktop — build, run and orchestrate agentic AI workflows
            Native desktop wrapper around the iterion studio and runtime,
@@ -443,24 +489,16 @@ jobs:
           readelf -h "$appimage" | tee appimage-elf-header.txt
           readelf -h "$appimage" | grep -q "Machine:.*${expected}"
 
-      - name: Verify updater signing secret
-        env:
-          UPDATER_ED25519_PRIVATE: ${{ secrets.UPDATER_ED25519_PRIVATE }}
+      # No desktop artefact carries the Exact build tag (ADR-181 D1). Every
+      # step that signs, uploads or releases is immediately preceded by the
+      # artifact probe over the paths that step ships: it opens each package
+      # (zip, AppImage, .deb, tarball, NSIS installer), reads the buildinfo
+      # of every Go binary inside, a universal binary slice by slice, and
+      # fails the job on the tag. internal/ciguard
+      # (exact_release_source_test.go) pins each pair.
+      - name: Probe what the artifact uploads
         shell: bash
-        run: |
-          if [ -z "$UPDATER_ED25519_PRIVATE" ]; then
-            echo "UPDATER_ED25519_PRIVATE is required for desktop releases; without it the auto-updater manifest and artefact signatures cannot be produced." >&2
-            exit 1
-          fi
-
-      - name: Sign artefacts (Ed25519)
-        env:
-          UPDATER_ED25519_PRIVATE: ${{ secrets.UPDATER_ED25519_PRIVATE }}
-          ARTIFACT_NAME: ${{ matrix.artifact_name }}
-        shell: bash
-        run: |
-          shopt -s nullglob
-          ./scripts/desktop/sign-release.sh ${ARTIFACT_NAME}*
+        run: sh scripts/ci/exact-tag-probe.sh --payload ${{ matrix.artifact_name }}*
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -469,42 +507,119 @@ jobs:
           path: |
             ${{ matrix.artifact_name }}*
 
-  publish:
-    needs: build
-    # Tag pushes attach artefacts to the matching GitHub Release; manual
-    # workflow_dispatch runs are validation-only — the build artefacts
-    # are still available under the run's "Artifacts" UI for download.
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+  # Is this tag the repository's latest release? The publish job's edit of
+  # the Release says it explicitly: an edit that omits make_latest takes
+  # GitHub's default, and a v7 desktop build after v8 would become "Latest
+  # release". The decision is scripts/ci/release-line-latest.sh's, main's
+  # copy — the one version.yml and release.yml ask — over origin's tags.
+  line:
+    needs: ref
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      latest: ${{ steps.line.outputs.latest }}
     steps:
-      - name: Get GitHub App Token
-        id: token
-        uses: SocialGouv/token-bureau@453f0eeb5add59489df124a0aedcb20a9b7fb027 # main
-        with:
-          token-bureau-url: https://token-bureau.fabrique.social.gouv.fr
-          audience: socialgouv
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Is this tag the latest release?
+        id: line
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.ref.outputs.version }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          export VERSION
+          # The checkout persists no credential: this listing alone gets the
+          # token, through the environment.
+          if [ -n "${GH_TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader"
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            export GIT_CONFIG_VALUE_0
+          fi
+          tags="$(git ls-remote --tags --refs origin 'v*')"
+          printf '%s\n' "$tags" | bash scripts/ci/release-line-latest.sh >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: [build, ref, line]
+    # A run on a v* tag attaches the artefacts to the matching GitHub
+    # Release — the tag trigger, or a dispatch with `--ref v<X.Y.Z>`, the
+    # only way a release runs while the tag trigger is off (#3740). A
+    # dispatch on a branch is validation-only: its build artefacts stay
+    # under the run's "Artifacts" UI for download.
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    # The updater's signing key is a secret of this Environment. This
+    # workflow file runs from the tagged commit, so a v* tag can carry a
+    # workflow without the ref job: the ref job cannot guard the key. The
+    # Environment's protection does, set before any release: a deployment
+    # rule for v* tags AND the owner as required reviewer, administrators
+    # not allowed to bypass, who approves each run that would read the key.
+    # This job signs only the manifest it generates from the exact files the
+    # release ships (scripts/desktop/generate-manifest.sh).
+    environment: desktop-release
+    permissions:
+      # The release's assets, uploaded with the job's own token.
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No credential left behind for the steps below, softprops among
+          # them, which gets the token it needs as its input.
+          persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           path: artefacts
           merge-multiple: true
 
+      # The probe reads Go buildinfo with `go version -m` and opens the
+      # packages it is handed: AppImages with unsquashfs, NSIS installers
+      # with 7z, .deb with ar and tar (zstd members), zips with unzip.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install the probe's package readers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools p7zip-full zstd binutils unzip
+
       - name: Verify updater signing secret
         env:
-          UPDATER_ED25519_PRIVATE: ${{ secrets.UPDATER_ED25519_PRIVATE }}
+          UPDATER_SIGNING_KEY: ${{ secrets.UPDATER_SIGNING_KEY }}
         shell: bash
         run: |
-          if [ -z "$UPDATER_ED25519_PRIVATE" ]; then
-            echo "UPDATER_ED25519_PRIVATE is required for desktop releases; without it the auto-updater manifest and signatures cannot be produced." >&2
+          if [ -z "$UPDATER_SIGNING_KEY" ]; then
+            echo "UPDATER_SIGNING_KEY is required for desktop releases; without it the auto-updater manifest and signatures cannot be produced." >&2
             exit 1
           fi
 
+      # The manifest signs what the build jobs uploaded: probed again here,
+      # at the last boundary, whatever job uploaded it.
+      - name: Probe the artefacts before the manifest signs them
+        shell: bash
+        run: sh scripts/ci/exact-tag-probe.sh --payload artefacts
+
       - name: Generate manifest
         env:
-          UPDATER_ED25519_PRIVATE: ${{ secrets.UPDATER_ED25519_PRIVATE }}
+          UPDATER_SIGNING_KEY: ${{ secrets.UPDATER_SIGNING_KEY }}
           VERSION: ${{ github.ref_name }}
-        run: ./scripts/desktop/generate-manifest.sh artefacts
+        # released_at is the tagged commit's time, not the run's: a replayed
+        # publish writes the same manifest bytes, which the signature already
+        # attached still verifies (overwrite_files is false).
+        run: |
+          RELEASED_AT="$(TZ=UTC0 git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)"
+          export RELEASED_AT
+          ./scripts/desktop/generate-manifest.sh artefacts
+
+      - name: Probe what the release attaches
+        shell: bash
+        run: sh scripts/ci/exact-tag-probe.sh --payload artefacts/iterion-desktop-*
 
       - name: Attach artefacts to release
         uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3.0.2
@@ -512,11 +627,15 @@ jobs:
           files: |
             artefacts/iterion-desktop-*
           fail_on_unmatched_files: false
-          # See release.yml: a `GITHUB_TOKEN`-created/edited release does
-          # not fan out `release: published` to other workflows; the
-          # token-bureau App token keeps that event available. The cask
-          # catches up with this ZIP on brew-update.yml's next nightly run
-          # when this release's CLI binaries exist too; a desktop-only
-          # release reaches it only through a dispatch with its tag, while
-          # the formula is still below it.
-          token: ${{ steps.token.outputs.token }}
+          # Explicit on every edit, from the line job: see there.
+          make_latest: ${{ needs.line.outputs.latest }}
+          # A replay of the tag attaches what is missing and replaces
+          # nothing a release already published.
+          overwrite_files: false
+          # The job's own token, under contents: write; the body stays
+          # version.yml's. The cask catches up with this ZIP on the
+          # brew-update.yml run this workflow's green completion starts, when
+          # this release's CLI binaries exist too and it is the newest tapped
+          # tag; a desktop-only release reaches it only through a dispatch
+          # with its tag, while the formula is still below it.
+          token: ${{ github.token }}

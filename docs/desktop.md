@@ -1,6 +1,6 @@
 # Desktop App
 
-A native desktop build (Wails v2) wraps the visual editor in its own window with multi-project switching, OS-keychain credential storage, first-run onboarding, and Ed25519-signed auto-update. Two binaries ship side-by-side: `iterion` (CLI) and `iterion-desktop` (this app).
+A native desktop build (Wails v2) wraps the visual editor in its own window with multi-project switching, OS-keychain credential storage, first-run onboarding, and ECDSA P-384-signed auto-update. Two binaries ship side-by-side: `iterion` (CLI) and `iterion-desktop` (this app).
 
 The desktop app embeds the same studio SPA, so the interface is identical to the [web studio](visual-editor.md) — same canvas, run console, board, and dispatcher — minus the browser chrome, plus a native window, project switcher, and OS keychain:
 
@@ -8,7 +8,7 @@ The desktop app embeds the same studio SPA, so the interface is identical to the
 
 ## Install
 
-Pick the artefact that matches your OS from [the latest GitHub Release](https://github.com/SocialGouv/iterion/releases/latest) (filenames start with `iterion-desktop-`). Each tag publishes:
+Pick the artefact that matches your OS from [the latest GitHub Release](https://github.com/iterion-cloud/iterion/releases/latest) (filenames start with `iterion-desktop-`). Each tag publishes:
 
 | Platform | File | Size | Notes |
 |---|---|---|---|
@@ -51,7 +51,7 @@ chmod +x iterion-desktop
 
 The simplest path is Homebrew:
 ```bash
-brew tap socialgouv/iterion https://github.com/SocialGouv/iterion
+brew tap iterion-cloud/iterion https://github.com/iterion-cloud/iterion
 brew install --cask iterion-desktop
 open -a Iterion
 ```
@@ -79,13 +79,24 @@ The desktop app boots into a Welcome wizard that asks you to:
 
 After onboarding the studio opens on your project. Multi-project switcher is in the top-left.
 
+## Cloud verification
+
+When a cloud account requires a second factor, the connection dialog asks
+for an authenticator code or a one-time recovery code after password or
+browser sign-in. Choose the method and enter the code. If a linked SSO
+identity is offered, select it and complete sign-in in your browser. The
+desktop client exchanges the single-use ticket on return. Cancelling leaves
+the established session alone. If a cloud session expires, sign in again
+and complete verification. Use the [cloud CLI](cloud-cli.md#set-up-and-use-a-second-factor)
+to enrol an authenticator or replace recovery codes.
+
 ## Auto-update
 
-The desktop app polls GitHub for new releases every 4 hours (configurable in Settings → Updater) and offers in-app update on detection. Manifests and artefacts are Ed25519-signed.
+The desktop app polls GitHub for new releases every 4 hours (configurable in Settings → Updater) and offers in-app update on detection. The manifest is signed with ECDSA P-384 and binds each artefact by its sha256.
 
 ## Advanced — for contributors / power users
 
 - [desktop-build.md](desktop-build.md) — local build flow + Docker reproducible builder + per-OS deps + cross-compile matrix
 - [desktop-architecture.md](desktop-architecture.md) — proxy-based AssetServer architecture
-- [desktop-distribution.md](desktop-distribution.md) — release signing + Ed25519 keypair setup
+- [desktop-distribution.md](desktop-distribution.md) — release signing + the updater key pair setup
 - [desktop-qa.md](desktop-qa.md) — QA checklist for releases

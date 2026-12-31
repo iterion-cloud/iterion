@@ -7,16 +7,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/backendcaps"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/backend/backendcaps"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
-	"github.com/SocialGouv/iterion/pkg/backend/cost"
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/backend/cost"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // ---------------------------------------------------------------------------
@@ -31,6 +32,18 @@ import (
 // errors) and claw-code-go's *clawapi.APIError (returned by provider HTTP
 // clients on non-2xx responses, e.g. 429 / 5xx).
 func isRetryable(err error) bool {
+	// A transport failure can coexist with an undecided effect. Retrying
+	// the generation would replay the work whose outcome was lost.
+	if errtrack.IsAmbiguousEffect(err) {
+		return false
+	}
+	// A deterministic provider refusal (budget, capability, grammar, a 4xx
+	// refusing the request) meets the same answer on every attempt, however
+	// its status or its wording reads — LiteLLM serves a grammar refusal as
+	// a 500 whose text the network reading below would retry.
+	if api.RefusalOf(err) != api.RefusalNone {
+		return false
+	}
 	// Iterion's own stream-silence watchdog owns this expiry and cancels only
 	// one provider attempt. It is therefore safe to retry, unlike a parent
 	// run/node context deadline which must still stop immediately below.
@@ -76,7 +89,12 @@ func statusCodeOf(err error) int {
 // heuristics, which are kept as a fallback for backends that haven't
 // been migrated yet (and for SDK-internal errors we don't own).
 func isDelegateRetryable(err error) bool {
-	if err == nil {
+	if err == nil || errtrack.IsAmbiguousEffect(err) {
+		return false
+	}
+	// Before every arm below, for isRetryable's reason: a provider refusal
+	// is deterministic whatever wrapper, status or wording carries it.
+	if api.RefusalOf(err) != api.RefusalNone {
 		return false
 	}
 	if isStreamIdleError(err) {
@@ -331,7 +349,7 @@ func (c *toolTurnsAnchorCarry) observe(res delegate.Result) {
 // named, which is why the fold asks the results too (see foldSameSession).
 func (e *ClawExecutor) retryDelegateLoopChain(ctx context.Context, nodeID string, backendName string, sharedSession bool, fallbackAccepts func(error) bool, fn func() (delegate.Result, error), reask string, carryForward ...func(delegate.Result)) (delegate.Result, error) {
 	result, err := fn()
-	for attempt := 1; err != nil && shouldRetryInPlace(err, fallbackAccepts); attempt++ {
+	for attempt := 1; err != nil && exactClawApprovalFrom(ctx) == nil && !acpProgressStopped(ctx) && shouldRetryInPlace(err, fallbackAccepts); attempt++ {
 		maxAttempts := e.retry.effectiveMaxAttempts(err)
 		if attempt >= maxAttempts {
 			break
@@ -563,8 +581,8 @@ func providerLabel(p string) string {
 func servingProvider(backendName string, task *delegate.Task) string {
 	switch backendName {
 	case delegate.BackendClaw:
-		if p := clawPinnedProvider(task.Model); p.Valid() {
-			return string(p)
+		if p := clawSpecProvider(task.Model); p != "" {
+			return p
 		}
 	case delegate.BackendCodex:
 		return string(secrets.ProviderOpenAI)
@@ -578,6 +596,11 @@ func servingProvider(backendName string, task *delegate.Task) string {
 // answer for a task that names no hint, so the step events those loops
 // emit carry the same word a node's own loop stamps.
 func clawSpecProvider(spec string) string {
+	// The launcher owns this key. Keep it out of clawPinnedProvider,
+	// which also decides which credentials cross into the container.
+	if slot := modelroute.Parse(spec).ACPProvider(); slot != "" {
+		return slot
+	}
 	if p := clawPinnedProvider(spec); p.Valid() {
 		return string(p)
 	}
@@ -983,6 +1006,26 @@ func (e *ErrChainExhausted) Error() string {
 // the whole set rather than the last element alone.
 func (e *ErrChainExhausted) Unwrap() []error { return e.Errs }
 
+// ErrChainStopped preserves route evidence when a walk ends with no later
+// route to try: a failure forbids any later fallback, or the chain had a
+// single route. Only Cause participates in error matching: route failures
+// must not change the stop's classification, remedy, or restart-pin handling.
+type ErrChainStopped struct {
+	Cause  error
+	Errs   []error
+	Routes []ChainRoute
+}
+
+func (e *ErrChainStopped) Error() string { return e.Cause.Error() }
+
+func (e *ErrChainStopped) Unwrap() error { return e.Cause }
+
+// RouteFailures returns the visited causes and their routes in walk order,
+// including the stopping route. The slices are separate from error matching.
+func (e *ErrChainStopped) RouteFailures() ([]error, []ChainRoute) {
+	return e.Errs, e.Routes
+}
+
 // dispatchWithProviderFallback runs backend.Execute across the node's
 // provider chain, transparently falling through to the next provider on
 // a hard failure beyond the retry budget. It mutates task.ProviderHint
@@ -1253,11 +1296,9 @@ type chainOutcome struct {
 // fresh and returning the first success — or an ErrChainExhausted
 // carrying every element's error once the chain runs out.
 //
-// "Failure" is any non-nil error from the retry loop: a non-retryable
-// error, or a retryable one that exhausted its budget. Context
-// cancellation / deadline is NOT an element failure — it is terminal for
-// the whole node, so it aborts the walk rather than thrashing through
-// every remaining element.
+// A failed element can yield to another route after its retry budget.
+// Cancellation, deadline expiry and an undecided effect stop the entire
+// walk. Changing providers cannot settle an earlier submission.
 //
 // Each fall-through evicts the node's in-process conversation, emits one
 // log note and one OnProviderFallback hook, and accumulates what the
@@ -1339,6 +1380,14 @@ func (e *ClawExecutor) dispatchChain(
 		out.FoldedSpend = spent.slices
 		return out
 	}
+	// A stop preserves the last execution's bill and every earlier attempt.
+	// A build error has no spend of its own and leaves the route unchanged.
+	stop := func(cause error) (chainOutcome, error) {
+		return itemised(chainOutcome{
+			Result: spent.applyTo(result), BackendName: lastBackend,
+			Route: lastModel, Provider: lastProvider, Task: lastTask,
+		}), &ErrChainStopped{Cause: cause, Errs: causes, Routes: routes}
+	}
 	noteSpend := func(backendName string, task *delegate.Task, r delegate.Result) {
 		if r.Tokens > 0 || r.CostUSD > 0 {
 			spender = attemptLabel(backendName, task, r)
@@ -1402,6 +1451,13 @@ func (e *ClawExecutor) dispatchChain(
 			// `spent` is not applied twice when the walk ends on a
 			// trailing build error (R5180a7).
 			result = delegate.Result{}
+			// A refused run fork replay stops the chain whichever arm meets
+			// it, the build's as the execution's below: a later route would
+			// be handed the same pinned conversation, or none and run the
+			// node from its prompt.
+			if errtrack.IsAmbiguousEffect(buildErr) || IsForkReplayRefusal(buildErr) {
+				return stop(buildErr)
+			}
 			if !fallbackRemains {
 				break
 			}
@@ -1491,8 +1547,14 @@ func (e *ClawExecutor) dispatchChain(
 		// The anchor of this element's attempts, from the one kept beside
 		// the session, and never written to the CACHED task.
 		turnsAnchor := newToolTurnsAnchorCarry(ctx, task)
-		result, err = e.retryDelegateLoopChain(ctx, nodeID, backendName, sharesSession(task), accepts, func() (delegate.Result, error) {
-			res, err := e.executeDelegate(ctx, backend, turnsAnchor.attempt(*task))
+		runCtx := ctx
+		var progress *acpToolProgress
+		if backendName == delegate.BackendClaw && modelroute.Parse(task.Model).Provider == modelroute.ACP {
+			progress = &acpToolProgress{}
+			runCtx = context.WithValue(ctx, acpProgressKey{}, progress)
+		}
+		result, err = e.retryDelegateLoopChain(runCtx, nodeID, backendName, sharesSession(task), accepts, func() (delegate.Result, error) {
+			res, err := e.executeDelegate(withExecutionUsageBackend(runCtx, backendName), backendName, backend, turnsAnchor.attempt(*task))
 			turnsAnchor.observe(res)
 			return res, err
 		}, "", func(prev delegate.Result) {
@@ -1559,8 +1621,8 @@ func (e *ClawExecutor) dispatchChain(
 		// a provider outage and silently discard continuity for an
 		// unrelated cause (R1486ff).
 		sessionDegraded := false
-		if err != nil && ctx.Err() == nil && task.SessionOptional && task.SessionID != "" &&
-			sessionResumeEligible(backendName) {
+		if err != nil && ctx.Err() == nil && exactClawApprovalFrom(ctx) == nil && task.SessionOptional && task.SessionID != "" &&
+			sessionResumeEligible(backendName) && !errtrack.IsAmbiguousEffect(err) {
 			switch cat := delegate.ClassifyFallback(err, isDelegateRetryable(err)); cat {
 			case delegate.FallbackUnclassified:
 				e.noteSessionDegrade(ctx, nodeID, backendName, task.SessionID, cat, err)
@@ -1587,7 +1649,7 @@ func (e *ClawExecutor) dispatchChain(
 				ranFresh := fresh
 				lastTask = &ranFresh
 				freshResult, freshErr := e.retryDelegateLoopChain(ctx, nodeID, backendName, sharesSession(&fresh), accepts, func() (delegate.Result, error) {
-					return e.executeDelegate(ctx, backend, fresh)
+					return e.executeDelegate(withExecutionUsageBackend(ctx, backendName), backendName, backend, fresh)
 				}, "")
 				if freshErr == nil {
 					task = &fresh
@@ -1598,17 +1660,23 @@ func (e *ClawExecutor) dispatchChain(
 		var elemCorrCost float64
 		var elemCorrTokens int
 		if err == nil && result.ParseFallback && len(schemas) > 0 && schemas[0] != nil {
-			adoptJSONObjectText(&result)
-			// The adopted map is the model's: restamp the typed counters on it
-			// (`_tokens`, `_cost_usd`…) before the correction policy reads the
-			// spend it budgets from that output.
-			stampDelegateOutputMeta(result.Output, result, backendName)
-			before := result
-			result, err = e.validateAndRetry(ctx, backendFields{id: nodeID, inChain: true}, backendName, backend, task, result, schemas[0])
-			elemCorrCost = max(0, result.CostUSD-before.CostUSD)
-			elemCorrTokens = max(0, result.Tokens-before.Tokens)
-			correctionCost += elemCorrCost
-			correctionTokens += elemCorrTokens
+			// The text is read under the node's value contract, whose refusal
+			// is this route's failure.
+			if err = adoptJSONObjectText(ctx, &result); err == nil {
+				// The adopted map is the model's: restamp the typed counters on it
+				// (`_tokens`, `_cost_usd`…) before the correction policy reads the
+				// spend it budgets from that output.
+				stampDelegateOutputMeta(result.Output, result, backendName)
+				// Durable ownership settles corrections after the serving route returns.
+				if _, owned := OutputCorrectionOwnershipFromContext(ctx); !owned {
+					before := result
+					result, err = e.validateAndRetry(ctx, backendFields{id: nodeID, inChain: true}, backendName, backend, task, result, schemas[0])
+					elemCorrCost = max(0, result.CostUSD-before.CostUSD)
+					elemCorrTokens = max(0, result.Tokens-before.Tokens)
+					correctionCost += elemCorrCost
+					correctionTokens += elemCorrTokens
+				}
+			}
 		}
 		if err == nil {
 			return itemised(chainOutcome{
@@ -1630,16 +1698,12 @@ func (e *ClawExecutor) dispatchChain(
 		})
 		noteSpend(backendName, task, result)
 
-		if ctx.Err() != nil {
-			// Cancellation is terminal for the node, but it does not
-			// un-spend what the abandoned attempts already burned: fold
-			// `spent` in here exactly as the exhausted-chain tail does.
-			// Dropping it under-reported an abandoned route's tokens and
-			// cost to max_cost_usd, the org monthly cap and a lending
-			// donor's ledger — and the optional-session degrade made that
-			// reachable on a SINGLE-route node, where `spent` used to be
-			// provably empty at this point.
-			return itemised(chainOutcome{Result: spent.applyTo(result), BackendName: backendName, Route: task.Model, Provider: servingProvider(backendName, task), Task: lastTask}), err
+		// A refused run fork replay is the resume spec's failure, not this
+		// route's: a later route is handed the same pinned conversation, or
+		// none and then runs the node from its prompt, redoing the parent's
+		// work before the fork point. No later route may serve it.
+		if ctx.Err() != nil || errtrack.IsAmbiguousEffect(err) || acpProgressEffected(progress) || IsForkReplayRefusal(err) {
+			return stop(err)
 		}
 		cat := delegate.ClassifyFallback(err, isDelegateRetryable(err))
 		lastCat = cat
@@ -1726,7 +1790,10 @@ func (e *ClawExecutor) dispatchChain(
 	if len(chain) > 1 {
 		return itemised(chainOutcome{Result: result, BackendName: lastBackend, Route: lastModel, Provider: lastProvider, Task: lastTask}), &ErrChainExhausted{Chain: chainLabel(chain), Errs: causes, Routes: routes}
 	}
-	return itemised(chainOutcome{Result: result, BackendName: lastBackend, Route: lastModel, Provider: lastProvider, Task: lastTask}), err
+	// A single route's failure carries its route as a stopped walk does: the
+	// runner places that route's credential verdict (ChainRouteVerdicts),
+	// and the error still unwraps to the route's own failure alone.
+	return itemised(chainOutcome{Result: result, BackendName: lastBackend, Route: lastModel, Provider: lastProvider, Task: lastTask}), &ErrChainStopped{Cause: err, Errs: causes, Routes: routes}
 }
 
 // fallbackRouteEnds resolves the two ends of a route change for the event

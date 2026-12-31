@@ -13,15 +13,15 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/lease"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/runwatch"
-	"github.com/SocialGouv/iterion/pkg/store"
-	mongostore "github.com/SocialGouv/iterion/pkg/store/mongo"
-	"github.com/SocialGouv/iterion/pkg/trigger"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/lease"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runwatch"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // unreachableForge is the failure a per-node resolver flap or a NetworkPolicy
@@ -107,10 +107,15 @@ func unreachableStore() error {
 }
 
 // gateRunLoadFailure is a store whose run reads fail with one given error —
-// the scan answered (the sweep got its refs), the load behind it did not.
+// the scan answered (the sweep got its refs), the reads behind it did not:
+// the read door's header observation and the load alike.
 type gateRunLoadFailure struct {
 	store.RunStore
 	err error
+}
+
+func (g gateRunLoadFailure) ObserveRunDataHeader(context.Context, string) (store.RunDataHeader, error) {
+	return store.RunDataHeader{}, g.err
 }
 
 func (g gateRunLoadFailure) LoadRun(context.Context, string) (*store.Run, error) {
@@ -353,11 +358,17 @@ func TestGateSweepPass_aCancelledTermAccountsIntoNothing(t *testing.T) {
 
 // gateRunUnreadableFor fails LoadRun for ONE id, the way the store answers a
 // row it cannot decode, and passes every other read through — the window
-// holding one unreadable row beside live ones.
+// holding one unreadable row beside live ones. The read door's header
+// observation passes through for every id: the row's header decodes, its
+// record does not.
 type gateRunUnreadableFor struct {
 	store.RunStore
 	id  string
 	err error
+}
+
+func (g gateRunUnreadableFor) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, g.RunStore, id)
 }
 
 func (g gateRunUnreadableFor) LoadRun(ctx context.Context, id string) (*store.Run, error) {
@@ -543,14 +554,12 @@ func TestForgeCredentialSweep_aCancelledTermAccountsIntoNothing(t *testing.T) {
 
 // steppingDownWatchStore is the holder's own step-down arriving inside the
 // watch sweep's store reads, at the stage the test selects: the upper-bound
-// read, the page read, or the page read whose answer was already on the wire
-// when the term ended.
+// read or the page read.
 type steppingDownWatchStore struct {
 	runwatch.Store
 	cancel func()
-	stage  int // 1: upper bound; 2: page read; 3: page read that answers anyway
+	stage  int // 1: upper bound; 2: page read
 	calls  atomic.Int64
-	page   []runwatch.Watch
 }
 
 func (s *steppingDownWatchStore) ActiveWatchUpperBound(ctx context.Context) (*runwatch.WatchCursor, error) {
@@ -568,27 +577,21 @@ func (s *steppingDownWatchStore) ListActivePage(ctx context.Context, after *runw
 	}
 	s.calls.Add(1)
 	s.cancel()
-	if s.stage == 3 {
-		// The answer was in flight when the term ended; it lands anyway.
-		return s.page, nil
-	}
 	return nil, fmt.Errorf("watch store: list active page: %w", ctx.Err())
 }
 
-// The term-end rule at the assistant run watch's recording sites, through
-// the production sweep loop: a term cancelled inside its query — or one whose
-// page answered as the term ended — records nothing, and the Health keeps the
-// run of unreachable passes the term had accumulated. The pass's far side is
-// the run store, so the sites are its reads (assistant_run_watch.go sweep).
+// The term-end rule at the assistant run watch's store-read recording sites,
+// through the production sweep loop: a term cancelled inside its query
+// records nothing, and the Health keeps the run of unreachable passes the
+// term had accumulated. The delivery-path sites carry the same rule
+// (TestAssistantWatchSweep_aTermEndingInsideADeliveryAccountsIntoNothing).
 func TestAssistantWatchSweep_aCancelledTermAccountsIntoNothing(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		stage int
-		page  []runwatch.Watch
 	}{
 		{name: "the upper-bound read cut off", stage: 1},
 		{name: "the page read cut off", stage: 2},
-		{name: "the page answered as the term ended", stage: 3, page: []runwatch.Watch{{ID: "w-armed", State: runwatch.WatchActive}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newArmFixture(t, true)
@@ -602,7 +605,7 @@ func TestAssistantWatchSweep_aCancelledTermAccountsIntoNothing(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			ws := &steppingDownWatchStore{Store: f.ws, cancel: cancel, stage: c.stage, page: c.page}
+			ws := &steppingDownWatchStore{Store: f.ws, cancel: cancel, stage: c.stage}
 			health := &lease.Health{Passes: 3}
 			// Where this holder stands: two passes of its term reached no store.
 			health.Observe(lease.VerdictUnreachable)

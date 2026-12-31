@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/budgetfloor"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/budgetfloor"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 // A webhook `key_overrides` pin bypasses the evidence predicate BY DESIGN —
@@ -42,7 +42,7 @@ func TestResolve_pinnedKeyWithFreshRefusalsWarns(t *testing.T) {
 	rs := p.runSecrets.(*secrets.MemoryRunSecretsStore)
 
 	ctx := store.WithTenant(context.Background(), "team1")
-	creds, err := p.resolveAndSealCredentials(ctx, "run-pin", "", "team1", "owner1", "", "", nil, map[string]string{string(secrets.ProviderAnthropic): pinned.ID}, nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+	creds, err := p.resolveAndSealCredentials(ctx, "run-pin", "", "team1", "owner1", "", "", nil, map[string]string{string(secrets.ProviderAnthropic): pinned.ID}, nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestResolve_pinnedHealthyKeyIsQuiet(t *testing.T) {
 		logger: iterlog.New(iterlog.LevelInfo, &buf)}
 
 	ctx := store.WithTenant(context.Background(), "team1")
-	if _, err := p.resolveAndSealCredentials(ctx, "run-pin2", "", "team1", "owner1", "", "", nil, map[string]string{string(secrets.ProviderAnthropic): pinned.ID}, nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived); err != nil {
+	if _, err := p.resolveAndSealCredentials(ctx, "run-pin2", "", "team1", "owner1", "", "", nil, map[string]string{string(secrets.ProviderAnthropic): pinned.ID}, nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{}); err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}
 	if strings.Contains(buf.String(), "pinned api key") {
@@ -146,7 +146,7 @@ func TestResolve_pinnedKeyHeldOnlyByAReservationIsQuiet(t *testing.T) {
 	resolve := func(t *testing.T, p *Publisher, pinned secrets.ApiKey, runID string) {
 		t.Helper()
 		ctx := store.WithTenant(context.Background(), "team1")
-		if _, err := p.resolveAndSealCredentials(ctx, runID, "", "team1", "owner1", "feature-dev", "", nil, map[string]string{string(secrets.ProviderAnthropic): pinned.ID}, nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived); err != nil {
+		if _, err := p.resolveAndSealCredentials(ctx, runID, "", "team1", "owner1", "feature-dev", "", nil, map[string]string{string(secrets.ProviderAnthropic): pinned.ID}, nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{}); err != nil {
 			t.Fatalf("resolveAndSealCredentials: %v", err)
 		}
 	}

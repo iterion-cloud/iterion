@@ -1,5 +1,6 @@
 import { errorMessage } from "@/lib/errorHints";
 import { useEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { InlineBanner } from "@/components/ui/InlineBanner";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -7,15 +8,16 @@ import { useLocation } from "wouter";
 
 import { ApiError, completePendingPasswordChange, passwordChangedSignIn } from "@/api/auth";
 import { useAuth } from "@/auth/AuthContext";
+import { takeTemporaryPassword } from "@/auth/signInAttempt";
 import { defaultReturnTo, signInReturnTo, signInURL } from "@/auth/returnTo";
 
 // ForcedPasswordChange completes the pending_password_change flow for an
 // account (typically the bootstrapped super-admin) whose login was
 // rejected by /api/auth/login with HTTP 403 "password change required".
-// The Login view navigates here carrying the email + the rejected
-// password as query params so the user only types the new password.
+// Login hands off the rejected password inside the same document. Legacy
+// bootstrap links remain readable and are scrubbed immediately.
 export default function ForcedPasswordChange() {
-  const { completeSignIn, credentialSignedOut } = useAuth();
+  const { completeSignIn, credentialSignedOut, continuePasswordChange } = useAuth();
   const [, navigate] = useLocation();
   const [returnTo] = useState(() => signInReturnTo(window.location));
 
@@ -32,8 +34,9 @@ export default function ForcedPasswordChange() {
   // browser's URL bar / back stack.
   useEffect(() => {
     const u = new URL(window.location.href);
-    const e = u.searchParams.get("email") ?? "";
-    const p = u.searchParams.get("temp") ?? "";
+    const pending = takeTemporaryPassword();
+    const e = pending?.email ?? u.searchParams.get("email") ?? "";
+    const p = pending?.password ?? u.searchParams.get("temp") ?? "";
     if (e) setEmail(e);
     if (p) setCurrentPassword(p);
     if (e || p) {
@@ -42,6 +45,17 @@ export default function ForcedPasswordChange() {
       const clean = window.location.pathname + next;
       window.history.replaceState({}, "", clean);
     }
+    // A cached document can be frozen before a batched React update
+    // renders. Clear both the form state and its fields before returning.
+    const clear = () => flushSync(() => {
+      setEmail("");
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setErr(null);
+    });
+    window.addEventListener("pagehide", clear);
+    return () => window.removeEventListener("pagehide", clear);
   }, [returnTo]);
 
   const submit = async (ev: React.FormEvent) => {
@@ -64,6 +78,7 @@ export default function ForcedPasswordChange() {
       await completeSignIn(undefined, "delivery");
       navigate(returnTo, { replace: true });
     } catch (e) {
+      if (continuePasswordChange?.(e, returnTo)) return;
       // The rotation WAS applied; only the session could not be opened. The
       // temporary password this form carries is no longer the account's, so
       // re-submitting it would be refused: the browser goes to the sign-in

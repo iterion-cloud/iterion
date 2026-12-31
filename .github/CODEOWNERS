@@ -6,34 +6,34 @@
 # Order matters: the last matching pattern wins.
 
 # Catch-all for the repo.
-* @SocialGouv/iterion-maintainers
+* @iterion-cloud/maintainers
 
 # DSL + runtime core — touching this should pull in the engine reviewers.
-/pkg/dsl/                @SocialGouv/iterion-maintainers
-/pkg/runtime/            @SocialGouv/iterion-maintainers
-/pkg/backend/            @SocialGouv/iterion-maintainers
+/pkg/dsl/                @iterion-cloud/maintainers
+/pkg/runtime/            @iterion-cloud/maintainers
+/pkg/backend/            @iterion-cloud/maintainers
 
 # Auth + identity surface — security-sensitive.
-/pkg/auth/               @SocialGouv/iterion-maintainers
-/pkg/identity/           @SocialGouv/iterion-maintainers
-/pkg/secrets/            @SocialGouv/iterion-maintainers
+/pkg/auth/               @iterion-cloud/maintainers
+/pkg/identity/           @iterion-cloud/maintainers
+/pkg/secrets/            @iterion-cloud/maintainers
 
 # Cloud + ops surface.
-/pkg/cloud/              @SocialGouv/iterion-maintainers
-/pkg/runner/             @SocialGouv/iterion-maintainers
-/charts/                 @SocialGouv/iterion-maintainers
-/deploy/                 @SocialGouv/iterion-maintainers
-/.github/                @SocialGouv/iterion-maintainers
-/docker-compose*.yml     @SocialGouv/iterion-maintainers
-/Dockerfile              @SocialGouv/iterion-maintainers
+/pkg/cloud/              @iterion-cloud/maintainers
+/pkg/runner/             @iterion-cloud/maintainers
+/charts/                 @iterion-cloud/maintainers
+/deploy/                 @iterion-cloud/maintainers
+/.github/                @iterion-cloud/maintainers
+/docker-compose*.yml     @iterion-cloud/maintainers
+/Dockerfile              @iterion-cloud/maintainers
 
 # Studio SPA.
-/studio/                 @SocialGouv/iterion-maintainers
+/studio/                 @iterion-cloud/maintainers
 
 # Desktop wrapper.
-/cmd/iterion-desktop/    @SocialGouv/iterion-maintainers
+/cmd/iterion-desktop/    @iterion-cloud/maintainers
 
 # Vendored dependencies — bumps should be deliberate.
-/vendor/                 @SocialGouv/iterion-maintainers
-/go.mod                  @SocialGouv/iterion-maintainers
-/go.sum                  @SocialGouv/iterion-maintainers
+/vendor/                 @iterion-cloud/maintainers
+/go.mod                  @iterion-cloud/maintainers
+/go.sum                  @iterion-cloud/maintainers

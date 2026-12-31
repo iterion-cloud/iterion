@@ -12,7 +12,10 @@ import { Table, THead, Th, TBody, Tr, Td } from "@/components/ui/Table";
 import { useConfirm } from "@/hooks/useConfirm";
 
 import {
+  type OrgSettings,
+  type OrgTeamSummary,
   type ProvisionApproval,
+  type TeamCapsPatch,
   approveProvision,
   getOrgRoutingPolicy,
   getOrgSettings,
@@ -23,7 +26,11 @@ import {
   updateOrgSettings,
   updateOrgTeamCaps,
 } from "@/api/orgGovernance";
+import { type TeamUsage, fmtUSD, getOrgUsage } from "@/api/usage";
+import { useServerInfoStore } from "@/store/serverInfo";
 import RoutingPolicySection from "./RoutingPolicySection";
+import MfaPolicySection from "@/components/shared/MfaPolicySection";
+import RunPolicySection from "@/components/shared/RunPolicySection";
 
 // GovernanceTab groups the org-admin-run controls: the ex-ante
 // provisioning approval flag + its pending queue, and the per-team
@@ -53,10 +60,22 @@ export default function GovernanceTab({
     queryKey: ["org-team-summaries", orgID],
     queryFn: () => listOrgTeamSummaries(orgID),
   });
+  // Each team's month beside its ceilings. Its failure blanks no cap: each
+  // row says its consumption is unavailable, and why.
+  const usageQuery = useQuery({
+    queryKey: ["org-usage", orgID],
+    queryFn: () => getOrgUsage(orgID),
+  });
 
   const settings = settingsQuery.data ?? null;
   const approvals = approvalsQuery.data ?? [];
   const teams = teamsQuery.data ?? [];
+  const usageErr = usageQuery.error
+    ? errorMessage(usageQuery.error)
+    : (usageQuery.data?.teams_error ?? null);
+  const usageByTeam = new Map(
+    (usageQuery.data?.team_usage ?? []).map((u) => [u.team_id, u]),
+  );
   // A failed fetch must never render as an empty-but-healthy tab ("None."
   // over a queue that exists) — mutation errors win the shared banner,
   // else whichever query failed.
@@ -69,11 +88,13 @@ export default function GovernanceTab({
     void queryClient.invalidateQueries({ queryKey: ["org-settings", orgID] });
     void queryClient.invalidateQueries({ queryKey: ["org-provision-approvals", orgID] });
     void queryClient.invalidateQueries({ queryKey: ["org-team-summaries", orgID] });
+    void queryClient.invalidateQueries({ queryKey: ["org-usage", orgID] });
   };
 
-  const toggleApprovalFlag = async (next: boolean) => {
+  const agoraServed = useServerInfoStore((s) => s.info?.agora_enabled === true);
+  const changeSettings = async (patch: Partial<OrgSettings>) => {
     try {
-      await updateOrgSettings(orgID, { require_provision_approval: next });
+      await updateOrgSettings(orgID, patch);
       reload();
     } catch (e) {
       setErr(errorMessage(e));
@@ -129,6 +150,9 @@ export default function GovernanceTab({
         putPolicy={putOrgRoutingPolicy}
       />
 
+      <RunPolicySection level={{ scope: "org", orgID }} canManage={canManage} />
+      {canManage && <MfaPolicySection level={{ scope: "org", orgID }} />}
+
       <section className="bg-surface-1 border border-border-subtle rounded-[var(--radius-lg)] shadow-[var(--shadow-sm)] p-4 space-y-2">
         <h3 className="font-medium">Provisioning approval</h3>
         <p className="text-xs text-fg-muted">
@@ -144,10 +168,27 @@ export default function GovernanceTab({
             label="Require org approval for repo provisioning"
             checked={settings.require_provision_approval}
             disabled={!canManage}
-            onChange={(e) => void toggleApprovalFlag(e.target.checked)}
+            onChange={(e) => void changeSettings({ require_provision_approval: e.target.checked })}
           />
         )}
       </section>
+
+      {agoraServed && settings && (
+        <section className="bg-surface-1 border border-border-subtle rounded-[var(--radius-lg)] shadow-[var(--shadow-sm)] p-4 space-y-2">
+          <h3 className="font-medium">Agora</h3>
+          <p className="text-xs text-fg-muted">
+            When on, members can approve devices that reach Agora in this
+            organisation. When off, no device is approved and those already
+            approved are refused until it is on again.
+          </p>
+          <Checkbox
+            label="Enable Agora for this organisation"
+            checked={settings.agora_enabled}
+            disabled={!canManage}
+            onChange={(e) => void changeSettings({ agora_enabled: e.target.checked })}
+          />
+        </section>
+      )}
 
       {canManage && (
         <section>
@@ -200,8 +241,11 @@ export default function GovernanceTab({
       <section>
         <h3 className="font-medium mb-2">Per-team usage caps</h3>
         <p className="text-xs text-fg-muted mb-2">
-          Executor caps enforced at launch, per team. 0 inherits the platform
-          default. The org-wide monthly budget lives under Plan + quotas and is
+          Limits enforced at launch, per team. For the executor caps, 0
+          inherits the platform default. The monthly ceilings cap this team's
+          share of the org's month, under the org's own budget (0 or -1: no
+          ceiling of its own), and each shows what the team has used this
+          month; the org-wide monthly budget lives under Plan + quotas and is
           managed by platform admins.
         </p>
         <Table caption="Per-team usage caps">
@@ -209,6 +253,8 @@ export default function GovernanceTab({
             <Th>Team</Th>
             <Th>Max concurrent runs</Th>
             <Th>Launches / min</Th>
+            <Th>Runs / month</Th>
+            <Th>LLM $ / month</Th>
             {canManage && <Th align="right" srLabel="Actions" />}
           </THead>
           <TBody>
@@ -217,6 +263,14 @@ export default function GovernanceTab({
                 key={t.id}
                 orgID={orgID}
                 team={t}
+                used={
+                  usageQuery.isPending
+                    ? undefined
+                    : (usageByTeam.get(t.id) ??
+                      // No row and nothing failed: the server shows this
+                      // caller only the teams it can view.
+                      (usageErr ? { error: usageErr } : undefined))
+                }
                 canManage={canManage}
                 onSaved={reload}
                 onError={setErr}
@@ -386,37 +440,62 @@ function routingSummary(a: ProvisionApproval): string {
 function TeamCapsRow({
   orgID,
   team,
+  used,
   canManage,
   onSaved,
   onError,
 }: {
   orgID: string;
-  team: { id: string; name: string; max_concurrent_runs?: number; launch_rate_per_min?: number };
+  team: OrgTeamSummary;
+  // used: the team's month, an error saying why it is unknown, or
+  // undefined while it loads.
+  used: TeamUsage | { error: string } | undefined;
   canManage: boolean;
   onSaved: () => void;
   onError: (m: string) => void;
 }) {
   const [runs, setRuns] = useState(String(team.max_concurrent_runs ?? 0));
   const [rate, setRate] = useState(String(team.launch_rate_per_min ?? 0));
+  const [monthRuns, setMonthRuns] = useState(String(team.monthly_run_quota ?? 0));
+  const [monthUSD, setMonthUSD] = useState(String(team.monthly_cost_cap_usd ?? 0));
   const [busy, setBusy] = useState(false);
   const dirty =
     runs !== String(team.max_concurrent_runs ?? 0) ||
-    rate !== String(team.launch_rate_per_min ?? 0);
+    rate !== String(team.launch_rate_per_min ?? 0) ||
+    monthRuns !== String(team.monthly_run_quota ?? 0) ||
+    monthUSD !== String(team.monthly_cost_cap_usd ?? 0);
 
   const save = async () => {
     const runsN = Number(runs);
     const rateN = Number(rate);
-    if (!Number.isInteger(runsN) || runsN < 0 || !Number.isInteger(rateN) || rateN < 0) {
-      onError("Caps must be non-negative integers (0 = platform default).");
+    const monthRunsN = Number(monthRuns);
+    const monthUSDN = Number(monthUSD);
+    // An executor cap the operator changes is 0 (inherit) or a limit: an
+    // explicit unbounded is a platform admin's to set. A stored value left
+    // untouched is never re-sent, so it never blocks the row.
+    const capOK = (n: number, stored: number | undefined) =>
+      Number.isInteger(n) && (n >= 0 || n === (stored ?? 0));
+    if (!capOK(runsN, team.max_concurrent_runs) || !capOK(rateN, team.launch_rate_per_min)) {
+      onError("Executor caps must be non-negative integers (0 = platform default).");
+      return;
+    }
+    if (!Number.isInteger(monthRunsN) || monthRunsN < -1) {
+      onError("The monthly run ceiling must be an integer: -1 or 0 (none) or a limit.");
+      return;
+    }
+    if (!Number.isFinite(monthUSDN) || (monthUSDN < 0 && monthUSDN !== -1)) {
+      onError("The monthly dollar ceiling must be -1 (none), 0 (none) or an amount.");
       return;
     }
     // Submit ONLY the fields that changed: the server validates the
-    // platform ceiling per submitted field, so re-sending an unchanged
+    // layer above the team per submitted field, so re-sending an unchanged
     // stored value (e.g. a super-admin cap above the ceiling) would get
     // this row rejected for a field the operator never touched.
-    const patch: { max_concurrent_runs?: number; launch_rate_per_min?: number } = {};
+    const patch: TeamCapsPatch = {};
     if (runsN !== (team.max_concurrent_runs ?? 0)) patch.max_concurrent_runs = runsN;
     if (rateN !== (team.launch_rate_per_min ?? 0)) patch.launch_rate_per_min = rateN;
+    if (monthRunsN !== (team.monthly_run_quota ?? 0)) patch.monthly_run_quota = monthRunsN;
+    if (monthUSDN !== (team.monthly_cost_cap_usd ?? 0)) patch.monthly_cost_cap_usd = monthUSDN;
     if (Object.keys(patch).length === 0) return;
     setBusy(true);
     try {
@@ -444,8 +523,9 @@ function TeamCapsRow({
             className="w-24"
           />
         ) : (
-          (team.max_concurrent_runs ?? 0) || "default"
+          capLabel(team.max_concurrent_runs)
         )}
+        <OverrideLine value={team.max_concurrent_runs_override} />
       </Td>
       <Td>
         {canManage ? (
@@ -459,8 +539,42 @@ function TeamCapsRow({
             className="w-24"
           />
         ) : (
-          (team.launch_rate_per_min ?? 0) || "default"
+          capLabel(team.launch_rate_per_min)
         )}
+        <OverrideLine value={team.launch_rate_per_min_override} />
+      </Td>
+      <Td>
+        {canManage ? (
+          <Input
+            size="sm"
+            type="number"
+            min={-1}
+            value={monthRuns}
+            onChange={(e) => setMonthRuns(e.target.value)}
+            aria-label={`Monthly run ceiling for ${team.name}`}
+            className="w-24"
+          />
+        ) : (
+          ceilingLabel(team.monthly_run_quota)
+        )}
+        <UsedLine used={used} pick={(u) => String(u.runs_this_month)} />
+      </Td>
+      <Td>
+        {canManage ? (
+          <Input
+            size="sm"
+            type="number"
+            min={-1}
+            step="0.01"
+            value={monthUSD}
+            onChange={(e) => setMonthUSD(e.target.value)}
+            aria-label={`Monthly LLM cost ceiling for ${team.name}`}
+            className="w-24"
+          />
+        ) : (
+          ceilingLabel(team.monthly_cost_cap_usd)
+        )}
+        <UsedLine used={used} pick={(u) => fmtUSD(u.cost_usd_this_month)} />
       </Td>
       {canManage && (
         <Td align="right">
@@ -471,4 +585,51 @@ function TeamCapsRow({
       )}
     </Tr>
   );
+}
+
+// OverrideLine names the platform's override of an executor cap: it, not
+// the value above it, is what the gate applies to this team.
+function OverrideLine({ value }: { value: number | undefined }) {
+  if (value === undefined || value === 0) return null;
+  return (
+    <div className="text-xs text-fg-muted mt-1">
+      platform override: {value < 0 ? "unbounded" : value}
+    </div>
+  );
+}
+
+// UsedLine is what a team has used of one monthly ceiling: the value,
+// "unavailable" (with the reason on hover) when its month is unknown —
+// never a zero an admin would set a ceiling against — or nothing while it
+// loads.
+function UsedLine({
+  used,
+  pick,
+}: {
+  used: TeamUsage | { error: string } | undefined;
+  pick: (u: TeamUsage) => string;
+}) {
+  if (used === undefined) return null;
+  const err = "error" in used ? used.error : used.usage_error;
+  if (err || "error" in used) {
+    return (
+      <div className="text-xs text-fg-muted mt-1" title={err}>
+        used: unavailable
+      </div>
+    );
+  }
+  return <div className="text-xs text-fg-muted mt-1">used: {pick(used)}</div>;
+}
+
+// capLabel reads an executor cap in the resolver's convention (ADR-175 D0):
+// a positive value is the cap, -1 is explicitly unbounded, 0 inherits.
+function capLabel(v: number | undefined): string | number {
+  if (v === undefined || v === 0) return "default";
+  return v < 0 ? "unbounded" : v;
+}
+
+// ceilingLabel reads a team's monthly ceiling: a positive value is the
+// ceiling; 0 and -1 leave the team under its org's limit alone.
+function ceilingLabel(v: number | undefined): string | number {
+  return v !== undefined && v > 0 ? v : "org limit";
 }

@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/internal/testfs"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/testfs"
 )
 
 const consumerSrc = `package main
@@ -46,7 +46,7 @@ func newRoot(t *testing.T, src string) string {
 	t.Helper()
 	root := gittest.SourceRepo(t)
 	files := map[string]string{
-		"go.mod":               "module github.com/SocialGouv/iterion\n\ngo 1.26\n",
+		"go.mod":               "module github.com/iterion-cloud/iterion\n\ngo 1.26\n",
 		"cmd/consumer/main.go": consumerSrc,
 		"pkg/residual/r.go":    "package residual\n\nconst vendored = \"vendor/github.com/SocialGouv/claw-code-go/x\"\n",
 		"docs/notes.md":        "claw-code-go folds into pkg/claw.\n",
@@ -223,7 +223,7 @@ func TestApplyRefusesAConflictAndWritesNothing(t *testing.T) {
 func TestApplyRefusesADirtyModule(t *testing.T) {
 	t.Parallel()
 	p, root := fixturePlan(t)
-	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module github.com/SocialGouv/iterion\n\ngo 1.26\n// wip\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module github.com/iterion-cloud/iterion\n\ngo 1.26\n// wip\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := p.Apply(root, 1, &fakeGo{}); !errors.Is(err, ErrDirtyModule) {
@@ -384,7 +384,7 @@ func TestApplySwitchNeedsTheWholeFoldThenMovesTheConsumers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := strings.Replace(consumerSrc, "github.com/SocialGouv/claw-code-go/", "github.com/SocialGouv/iterion/pkg/claw/", 1); string(got) != want {
+	if want := strings.Replace(consumerSrc, "github.com/SocialGouv/claw-code-go/", "github.com/iterion-cloud/iterion/pkg/claw/", 1); string(got) != want {
 		t.Fatalf("consumer after the switch:\n%s", got)
 	}
 	wantDelta := []string{
@@ -405,7 +405,7 @@ func TestApplySwitchRefusesBeforeWritingAnything(t *testing.T) {
 	t.Parallel()
 	p, root := fixturePlan(t)
 	landAll(t, p, root, &fakeGo{})
-	mixed := "package mixed\n\nimport (\n\t_ \"github.com/SocialGouv/claw-code-go/pkg/api\"\n\t_ \"github.com/SocialGouv/iterion/pkg/claw/internal/core\"\n)\n"
+	mixed := "package mixed\n\nimport (\n\t_ \"github.com/SocialGouv/claw-code-go/pkg/api\"\n\t_ \"github.com/iterion-cloud/iterion/pkg/claw/internal/core\"\n)\n"
 	writeTree(t, root, map[string]string{"zz/mixed/m.go": mixed})
 	commitAll(t, root, "a consumer the inverse could not undo")
 	if _, _, err := p.ApplySwitch(root, &fakeGo{edits: [][]byte{[]byte(modBefore), []byte(modAfter)}}); err == nil || !strings.Contains(err.Error(), "exact inverse") {
@@ -487,7 +487,7 @@ func TestTheFoldBuildsAndTestsSliceBySliceWithTheRealGoCommand(t *testing.T) {
 	src, pin := newSource(t)
 	root := gittest.SourceRepo(t)
 	writeTree(t, root, map[string]string{
-		"go.mod":               "module github.com/SocialGouv/iterion\n\ngo 1.26\n\nrequire github.com/SocialGouv/claw-code-go v0.0.0\n\nreplace github.com/SocialGouv/claw-code-go => " + src + "\n",
+		"go.mod":               "module github.com/iterion-cloud/iterion\n\ngo 1.26\n\nrequire github.com/SocialGouv/claw-code-go v0.0.0\n\nreplace github.com/SocialGouv/claw-code-go => " + src + "\n",
 		"cmd/consumer/main.go": consumerSrc,
 		// a workspace around the checkout: `go mod vendor` refuses to run
 		// in one, so the tool must step out of it itself
@@ -588,7 +588,7 @@ const unsortedAfter = `package resort
 
 import (
 	"github.com/SocialGouv/claw-code-go/pkg/api"
-	"github.com/SocialGouv/iterion/pkg/backend"
+	"github.com/iterion-cloud/iterion/pkg/backend"
 )
 
 var _, _ = api.Hello, backend.X
@@ -730,7 +730,7 @@ func TestVerifyReadsWhatTheIndexRecords(t *testing.T) {
 func TestRewritePathsProvesEveryFileBeforeWritingAndSkipsData(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	bad := "package z\n\nimport (\n\t_ \"github.com/SocialGouv/claw-code-go/a\"\n\t_ \"github.com/SocialGouv/iterion/pkg/claw/b\"\n)\n"
+	bad := "package z\n\nimport (\n\t_ \"github.com/SocialGouv/claw-code-go/a\"\n\t_ \"github.com/iterion-cloud/iterion/pkg/claw/b\"\n)\n"
 	writeTree(t, dir, map[string]string{
 		"a/a.go":             consumerSrc,
 		"z/z.go":             bad,
@@ -863,7 +863,7 @@ func TestARewriteGofmtWouldDetachCommentsFromIsRefused(t *testing.T) {
 import (
 	// the claw client
 	"github.com/SocialGouv/claw-code-go/pkg/api"
-	"github.com/SocialGouv/iterion/pkg/backend"
+	"github.com/iterion-cloud/iterion/pkg/backend"
 )
 
 var _, _ = api.Hello, backend.X
@@ -976,7 +976,7 @@ func TestACommentInAnotherBlockDoesNotRefuseTheReSort(t *testing.T) {
 
 import (
 	"github.com/SocialGouv/claw-code-go/pkg/api"
-	"github.com/SocialGouv/iterion/pkg/backend"
+	"github.com/iterion-cloud/iterion/pkg/backend"
 )
 
 import (

@@ -10,11 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/botinstall"
-	"github.com/SocialGouv/iterion/pkg/botregistry"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/unit"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/botinstall"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit"
 )
 
 // BotsConfig configures the bot registry exposed at /api/v1/bots. It
@@ -77,7 +77,7 @@ func (s *Server) handleBotsList(w http.ResponseWriter, r *http.Request) {
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "bots: %v", err)
 		return
 	}
-	resp := map[string]any{"bots": entries}
+	resp := botsListResponse{Bots: entries}
 	if len(diags) > 0 {
 		diags = redactAbsoluteDiscoveryPaths(diags)
 		// Headless deployments have no operator watching the CLI stderr or
@@ -88,9 +88,16 @@ func (s *Server) handleBotsList(w http.ResponseWriter, r *http.Request) {
 				s.logger.Warn("bots: skipping %s: %s", d.Path, d.Error)
 			}
 		}
-		resp["discovery_errors"] = diags
+		resp.DiscoveryErrors = diags
 	}
 	s.writeJSONFor(w, r, resp)
+}
+
+// botsListResponse is the GET /api/v1/bots body, typed so the OpenAPI spec
+// publishes each entry's fields — its read-only `tier` among them.
+type botsListResponse struct {
+	Bots            []botEntryView               `json:"bots"`
+	DiscoveryErrors []botregistry.DiscoveryError `json:"discovery_errors,omitempty"`
 }
 
 // redactAbsoluteDiscoveryPaths is the HTTP-boundary fallback for a catalog

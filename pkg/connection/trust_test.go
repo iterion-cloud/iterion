@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/connector/exec"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connector/exec"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // trustProbePackage is a two-operation connector whose operations differ ONLY
@@ -68,6 +68,7 @@ func trustResolver(t *testing.T, trust connection.ActionTrust) *connection.Resol
 		Catalog:  connection.NewMemoryCatalog(trustProbePackage()),
 		Store:    st,
 		Sealer:   sealer(t),
+		Uses:     &extUses{},
 		TenantID: "tenant-a",
 		Trust:    trust,
 	}
@@ -240,6 +241,7 @@ func TestAnUntrustedResolutionNeverReadsTheTenantsConnectionStore(t *testing.T) 
 		Catalog:  connection.NewMemoryCatalog(trustProbePackage()),
 		Store:    st,
 		Sealer:   sealer(t),
+		Uses:     &extUses{},
 		TenantID: "tenant-a",
 		Trust:    connection.TrustOfRun(store.RunTrustFork),
 	}
@@ -305,6 +307,7 @@ func missResolver(t *testing.T, trust connection.ActionTrust) (*connection.Resol
 		Catalog:  connection.NewMemoryCatalog(trustProbePackage()),
 		Store:    st,
 		Sealer:   sealer(t),
+		Uses:     &extUses{},
 		TenantID: "tenant-a",
 		Trust:    trust,
 	}

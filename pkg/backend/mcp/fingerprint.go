@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // SchemaChange describes a detected change in an MCP tool's input schema.
@@ -20,7 +20,9 @@ type SchemaChange struct {
 	IsNew               bool
 }
 
-// FingerprintStore persists and compares schema fingerprints across runs.
+// FingerprintStore persists and compares schema fingerprints across the runs
+// that share its directory: those of a store locally, the attempts of one run
+// on a cloud runner.
 type FingerprintStore struct {
 	mu   sync.Mutex
 	dir  string

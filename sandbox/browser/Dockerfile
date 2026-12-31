@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.26@sha256:ecfaec9ed6d810b56388c508f4121597bfbba70d41a6dfeee4d8cad5f295fc32
+# syntax=docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # iterion-sandbox-browser — opt-in variant of iterion-sandbox-slim
 # that bundles Chromium + Playwright MCP for the run console's
@@ -11,7 +11,7 @@
 #
 # Operators select it via the standard launch flag:
 #
-#   --sandbox-default-image ghcr.io/socialgouv/iterion-sandbox-browser:<tag>
+#   --sandbox-default-image ghcr.io/iterion-cloud/iterion-sandbox-browser:<tag>
 #
 # (or ITERION_SANDBOX_DEFAULT_IMAGE env var). Workflows that declare
 # a Playwright MCP server (matched by the C060 IR diagnostic) MUST
@@ -21,8 +21,8 @@
 # Image budget target: < 1.2 GB compressed. Chromium + Playwright
 # add ~280 MB on top of slim's ~250 MB.
 
-ARG BASE=ghcr.io/socialgouv/iterion-sandbox-slim-base:edge@sha256:9bda52529cb5dec74d4fb3c26da02dafe088628632b32e954fa3e6ee5570a6dc
-FROM ${BASE}
+ARG BASE=ghcr.io/iterion-cloud/iterion-sandbox-slim-base:edge@sha256:62ea54154be995c81a18397db922fbbb8886de7e8c322c2972d8f6eceea7528e
+FROM ${BASE} AS sandbox
 
 USER root
 
@@ -67,7 +67,7 @@ ENV CHROMIUM_FLAGS="--headless --no-sandbox --disable-dev-shm-usage --remote-deb
 # is told about: Playwright's own resolution never finds Debian's Chromium, so
 # the image names it once here (the bot reads ULTRA11Y_BROWSER_PATH when its
 # browser_path var is empty, and the engine's `status --browser`/`scan` take it
-# as --browser-path). bots/rgaa_audit_sandbox_browser_test.go holds this line,
+# as --browser-path). internal/sweep/sandboximages/rgaa_audit_sandbox_browser_test.go holds this line,
 # the apt package above and the bot's reader together.
 ENV ULTRA11Y_BROWSER_PATH=/usr/bin/chromium
 
@@ -76,3 +76,19 @@ ENV ULTRA11Y_BROWSER_PATH=/usr/bin/chromium
 # SCC, k8s `runAsNonRoot`). uid 1000 == devbox.
 USER 1000
 WORKDIR /workspace
+
+# No Go binary this image ships carries the Exact build tag (ADR-181 D1).
+# The exact-tag-probe stage reads the buildinfo of every Go binary in the
+# sandbox stage, however it got there, and fails the build when one was
+# built with the tag; the image this file builds is the last stage, made only
+# once the probe passed, with the probe's report. internal/ciguard's
+# exact_release_* tests pin this block in every Dockerfile an image workflow
+# builds and run its command over fixture trees.
+FROM --platform=$BUILDPLATFORM golang:1.27-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS exact-tag-probe
+WORKDIR /exact-tag-probe
+RUN --mount=type=bind,from=sandbox,target=/image \
+    GOTOOLCHAIN=local go version -m /image > go-binaries && \
+    awk -F '\t' 'function flush() { if (bin != "") print bin "\t" tags } !/^\t/ { flush(); bin = $0; tags = "-tags=" } $2 == "build" && $3 ~ /^-tags=/ { tags = $3; if ($3 ~ /iterion_exact/) { print "exact-tag-probe: " bin " refused, built with " $3 > "/dev/stderr"; bad = 1 } } END { flush(); exit bad }' go-binaries > report
+
+FROM sandbox
+COPY --from=exact-tag-probe /exact-tag-probe/report /usr/share/iterion/exact-tag-probe.txt

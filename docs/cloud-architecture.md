@@ -23,8 +23,8 @@ flowchart LR
 
   subgraph "Data plane"
     NATS[("NATS JetStream<br/>iterion.queue.runs<br/>iterion.queue.runs.dlq<br/>KV iterion-run-locks<br/>pkg/queue/nats")]
-    RUN["iterion runner pool<br/>KEDA-scaled<br/>(pkg/runner)"]
-    SBX["Per-run sandbox pod<br/>(pkg/sandbox<br/>kubernetes driver)"]
+    RUN["iterion runner pool<br/>KEDA-scaled when enabled<br/>(pkg/runner)"]
+    SBX["Per-run sandbox pod,<br/>where the chart enables it:<br/>runner.sandbox.enabled<br/>or a pool's sandbox.enabled<br/>(pkg/sandbox<br/>kubernetes driver)"]
     S3[("S3-compatible blob<br/>artifacts<br/>pkg/store")]
   end
 
@@ -37,7 +37,7 @@ flowchart LR
 
   NATS -- "pull (durable<br/>iterion-runners,<br/>MaxAckPending=256)" --> RUN
   RUN -- "claim KV lease<br/>+ heartbeat (~20s)" --> NATS
-  RUN -- "execute" --> SBX
+  RUN -.->|"execute, when enabled"| SBX
   RUN -- "write events / status" --> MONGO
   RUN -- "write artifact bodies" --> S3
 ```
@@ -46,8 +46,10 @@ The two halves are kept deliberately separate:
 
 - The **control plane** (server + Mongo) is the source of truth for
   identity, multi-tenancy, secrets, audit, and run metadata.
-- The **data plane** (NATS + runner pods + sandbox pods + S3) does the
-  expensive work — LLM calls, tool execution, file mutation.
+- The **data plane** (NATS + runner pods + S3, plus a sandbox pod per run
+  where the chart enables the sandbox) does the expensive work — LLM
+  calls, tool execution, file mutation. On the chart's default
+  (`runner.sandbox.enabled: false`) runs execute in the runner pod.
 
 A failure in the data plane (a runner OOMs, NATS reboots, S3 is slow)
 must not lose the run; the control plane keeps the canonical state and
@@ -130,6 +132,8 @@ matches plan §C.2:
 | Subject | `iterion.queue.runs` | Where the publisher writes |
 | DLQ subject | `iterion.queue.runs.dlq` | DLQ park subject |
 | KV bucket | `iterion-run-locks` | Distributed lease per run id |
+| KV bucket | `iterion-runner-rollout` | Durable epoch high-water mark (no TTL) |
+| KV bucket | `iterion-fleet-presence` | Fleet registry: one record per live server and runner (build, epoch, pool, draining), TTL 60 s, refreshed every 15 s — what the bot-push engine floor reads ([platform-bots.md](platform-bots.md)) |
 | Durable consumer | `iterion-runners` | The pull-consumer the runner pool drains |
 
 Pinned semantics:
@@ -165,7 +169,16 @@ Pinned semantics:
   and the attempt's rank — the DLQ park still applies on the last
   delivery; a `running` doc written more recently than the runner's
   adoption floor (a lapsed-but-alive pod may still be unwinding) is
-  re-offered after the floor's remainder. On the LAST permitted delivery
+  re-offered after the floor's remainder. A run handed back keeps its
+  capacity places until `continuation_until` (`ITERION_REDELIVERY_HOLD_TTL`,
+  10 min), longer than these delays; its redelivery re-asserts them before
+  it resumes, and one the ledger could not prove is re-offered after 30 s,
+  never resumed unproven ([byok.md](byok.md#concurrency-ceiling--what-counts)).
+  Not every re-offer is that short: the nak of a delivery whose lease
+  another pod still holds, and a schema or epoch refusal, come before the
+  guard and refresh no hold, so a redelivery can arrive after its hold —
+  it still re-asserts, and parks on `CRED_SLOT_WAIT` if an admission took
+  its place meanwhile. On the LAST permitted delivery
   that young doc is Term'd instead and the log says so — JetStream would
   not re-offer it anyway — and the orphan sweeper below owns it from
   there; nothing is written over a possibly-live writer.
@@ -312,21 +325,28 @@ FS adapter / Mongo adapter both treat it as untenanted.
 | `iterion_llm_cost_usd_total{backend,model}` | runner | Per claw-priced call (delegate calls don't carry a price table) |
 | `iterion_runner_heartbeat_errors_total` | runner | Per KV refresh failure |
 | `iterion_webhook_deliveries_total{provider,status}` | server | Per delivery (terminal status) |
-| `iterion_webhook_throttled_total{provider,reason}` | server | Pre-handler throttle (rate / quota) |
+| `iterion_webhook_throttled_total{provider,reason}` | server | Pre-handler throttle (rate / quota / connector backlog) |
 | `iterion_auth_logins_total{result}` | server | Login attempts |
 | `iterion_auth_password_resets_total{step}` | server | Reset flow (`requested`, `confirmed`) |
 | `iterion_launch_denied_total{reason}` | server | Launch gate refusals |
+| `iterion_launch_gate_fail_open_total{arm}` | server | Admission checks a launch passed on a store or limiter error, one per check skipped |
+| `iterion_ratelimit_fail_open_total{bucket}` | server | Limiter tiers that admitted a request because Valkey did not answer |
+| `iterion_ratelimit_denied_total{bucket}` | server | Requests a rate limiter refused (429) |
 | `iterion_runs_orphan_recovered_total` | server | Sweeper flips |
 | `iterion_dlq_depth` | server | Sweeper poll of NATS state |
 | `iterion_bot_override_shadows_newer{slug}` | server | The five-minute shadow poll over the platform bot rows, per slug |
 | `iterion_bot_shadow_check_unavailable` | server | The same poll, when the catalog or the platform rows could not be read — a bot root that is not there included |
 | `iterion_bot_override_unorderable_version{slug}` | server | The same poll, for a pair whose versions do not order |
+| `iterion_gateway_alive_runs{host}` | server | The one-minute sample of alive subbot trees holding each gateway's `gw:<host>` subject; the same listing on every replica, so `max by (host)` over the replicas whose `_unavailable` is 0; no series for a host with none |
+| `iterion_gateway_alive_runs_unavailable` | server | 1 until that sample's first pass succeeds and after any failed or timed-out read; the per-host series hold their last values. No series on a runner pod |
 
 All from a shared registry in
 [pkg/cloud/metrics/metrics.go](../pkg/cloud/metrics/metrics.go) so the
 PodMonitor scrapes both binaries with identical metric names.
 Tenant labels are deliberately absent on every counter (cardinality
-discipline; per-org accounting lives in Mongo).
+discipline; per-org accounting lives in Mongo). Every child a chart rule
+reads through `increase()` or `rate()` is served at 0 from each pod's boot,
+on server and runner pods alike ([quotas-and-limits.md](quotas-and-limits.md#prometheus-metrics)).
 
 ## Run-completion callbacks vs inbound webhooks
 

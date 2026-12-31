@@ -2,7 +2,7 @@ package native
 
 import (
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/tracker"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
 	"strings"
 )
 
@@ -66,11 +66,6 @@ func NormalizeBlockers(ids []string) []string {
 		out = append(out, id)
 	}
 	return out
-}
-
-// ResolveBlockers enriches blocker IDs with the default (state-only) policy.
-func ResolveBlockers(g IssueGetter, ids []string) []BlockerInfo {
-	return ResolveBlockersPolicy(g, ids, BlockerPolicy{})
 }
 
 // ResolveBlockersPolicy enriches blocker IDs. Missing IDs are unsatisfied
@@ -153,12 +148,6 @@ func ResolveBlockersForIssue(g IssueGetter, iss *Issue) []BlockerInfo {
 	}
 	policy := BlockerPolicy{RequireLabels: RequireBlockerLabels(iss.BotArgs)}
 	return ResolveBlockersPolicy(g, iss.Blockers, policy)
-}
-
-// OpenBlockerCount is the number of unsatisfied hard blockers (state-only).
-func OpenBlockerCount(g IssueGetter, ids []string) int {
-	_, open := BlockersSatisfied(g, ids)
-	return len(open)
 }
 
 // CanLaunch is the unified admission rule for a pipeline / dispatcher ticket:

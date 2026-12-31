@@ -32,7 +32,7 @@ LLM routers accept additional properties:
 ```iter fragment
 router fix_router:
   mode: llm
-  model: "anthropic/claude-sonnet-4-6"   # or backend: "claude_code"
+  model: "anthropic/claude-sonnet-4-6"   # backend: "claw" pins the harness
   provider: "anthropic"                  # optional credential route/fallback chain
   system: routing_prompt                  # optional prompt ref
   user: user_prompt                       # optional prompt ref
@@ -55,6 +55,8 @@ router uses its built-in fallback model.
 This is the default mode. The router sends execution to **every** outgoing edge simultaneously. Each target runs in its own branch, and branches converge at a downstream node that declares `await: wait_all` or `await: best_effort` — executed once, after every branch has settled (see [Convergence with `await`](#convergence-with-await)).
 
 ```iter fragment
+dsl: 2
+
 router review_fanout:
   mode: fan_out_all
 
@@ -87,6 +89,8 @@ An `llm multi: true` router is checked more tightly than the other two. `fan_out
 `fan_out_each` resolves `over:` to an array at runtime and replays its single outgoing template branch once per item. The current item is exposed on the router output under the binding named by `as:` (default `item`).
 
 ```iter fragment
+dsl: 2
+
 router dispatch:
   mode: fan_out_each
   over: "{{outputs.plan.tickets}}"
@@ -142,6 +146,8 @@ When item paths reconverge into one collector, declare `await: wait_all` or `awa
 A condition router picks a single target based on boolean fields in the upstream node's output. The routing logic is expressed on the edges, not in the router itself.
 
 ```iter fragment
+dsl: 2
+
 router decision:
   mode: condition
 
@@ -163,6 +169,8 @@ When the `judge` node produces `{ "approved": true }`, the edge `decision -> don
 Each time the router is traversed, it selects the **next** outgoing edge in declaration order, wrapping around after the last one.
 
 ```iter fragment
+dsl: 2
+
 router refine_selector:
   mode: round_robin
 
@@ -200,6 +208,8 @@ An LLM reads the workflow context and decides which route to take. This is the o
 ### Single route example
 
 ```iter fragment
+dsl: 2
+
 prompt routing_prompt:
   Based on the review findings, decide whether
   the code, the docs, or the tests need fixing.
@@ -221,9 +231,12 @@ workflow example:
 With `multi: true`, the LLM can select several routes at once. Selected targets run in parallel and converge at a downstream node that declares `await: wait_all` or `await: best_effort`. Those parallel bodies use the same branch-local bounded-loop semantics as `fan_out_all`; on restart the persisted route selection and branch cursors are reused instead of asking the model to route again.
 
 ```iter fragment
+dsl: 2
+
 router fix_router:
   mode: llm
-  backend: "claude_code"
+  backend: "claw"
+  model: "anthropic/claude-sonnet-4-6"
   system: routing_prompt
   multi: true
 
@@ -264,12 +277,26 @@ credentials. `codex` is also available as an explicit CLI backend.
 
 Parallel branches — whether from `fan_out_all`, `fan_out_each`, or `llm` multi-mode — converge at a real downstream node (agent, judge, human, tool, or compute) with multiple incoming edges. That target node declares `await: wait_all` to require every branch, or `await: best_effort` to continue with successful branches while tolerating failures.
 
-**The collector fires exactly once, after every branch has settled** (finished, failed, or was cancelled) — under both modes. Neither mode fires on the first arrival, and no branch runs anything past the collector: the trunk executes the collector and everything downstream of it once, with every branch's outputs merged. The two modes differ only in what a failed branch means:
+**The collector fires exactly once, after every branch has settled** (finished, failed, or was cancelled) — under both modes. Neither mode fires on the first arrival, and no branch runs anything past the collector: the trunk executes the collector and everything downstream of it once, with the successful branches' outputs merged in branch order (below). The two modes differ only in what a failed branch means:
 
 - `wait_all` — any failed branch fails the run (`failed_resumable`, with the failing branch's error); the collector never runs.
-- `best_effort` — the collector runs with the successful branches' outputs. The failures are listed on the `join_ready` event (`failed_branches`) and exposed as `_failed_branches` on the collector's own output, so a `with` mapping or a downstream gate can fail closed on a missing branch.
+- `best_effort` — the collector runs with the successful branches' outputs. The failures are listed on the `join_ready` event (`failed_branches`) and exposed as `_failed_branches` on the collector's own output, so a `with` mapping or a downstream gate can fail closed on a missing branch. Two failures still stop the run before the collector: a branch whose remote effect is undecided (`AMBIGUOUS_EFFECT`), and a spend a branch's node declared, or its provider reported, that no budget counter can hold — a subbot child's refused spend included. A human gate left unanswered stops it too (next).
+
+**A `best_effort` collector never runs past a human gate that was not answered.** If a branch of yours holds a `human` gate, write the bot so that the run may stop at the fan-out and be resumed, and put a report you need whatever happens before the fan-out. A failed branch holds the collector when:
+
+- it stopped at its gate: the question could not be recorded, the answer could not be finished with (its artifact was refused), or a sibling's spent budget or panic ended the fan-out while it stood there;
+- the run's budget, or a sibling's panic, cut it before a gate it could still reach — on any edge from where it stood, a loop back to the gate included, short of the collector;
+- a subbot child of its own waits for its human, whatever ended the wait, or was stopped with the branch while a child of its own did. It holds the collector until it is answered or cancelled, even when a resume ends the branch before it is back at that child. A child that was stopped does not go on: the resume starts a fresh one, which asks again, so resume before you answer. A child that ended by itself holds nothing, even one stopped before a gate of its own or at it: the parent does not read the child's graph, and sees a failed branch. Where the child's approval must bind the parent, join it with `wait_all`.
+
+A branch that failed by itself before its gate, or after it, is a failed branch like any other. So is one whose answer matched no edge, or whose subbot child reached a cap of its own: raising the run's budget changes nothing for that child. A gate a model answers (`interaction: llm`) holds nothing, nor does a question an agent asks of its own (`interaction: human` on the agent), an `await_answers` still waiting (its `timeout` already lets the run go on without the answers), or any gate in a dry run.
+
+The run then ends `failed_resumable` on the router, with what stopped the gate and not a tolerated sibling's failure: `BUDGET_EXCEEDED` when a budget is spent — the collector does not get the budget's exit grace, so there is no final report — else the held branch's own error, else the panic. An agent the cut stopped during a model call is an undecided effect, which comes first (`AMBIGUOUS_EFFECT`). Raise the cap if it is spent, and resume: the run goes on to the gate and asks. What the resume runs again: in a branch that was cut, or whose subbot child reached its own cap, the node it was in — not those it had finished, nor the one whose own spend reached the cap; in a branch that failed by itself, everything since its last restart point (its start, a loop crossing, an answered gate), even a failure the collector would have tolerated. A branch that reached the collector is not run again.
+
+In both modes a refused spend outranks every other branch failure but an undecided effect: once all branches have returned, the run ends `SPEND_REFUSED` on the fan-out router, whichever branch finished first, and no branch goes on to a further node past it. A resume runs the fan-out again, the refused node included ([resume](resume.md#an-engine-code-can-be-un-retryable-too)).
 
 One `join_ready` event is emitted per convergence, on the collector, naming the strategy — a second `join_ready`, or a second execution of the collector, is an engine defect, never a mode.
+
+**What the collector reads of the branches is fixed by branch order, not by which branch finished last.** Branch order groups branch ids by stem (the id up to its last `_`) and, within a stem, compares a numeric suffix as a number — `branch_<router>_2` before `branch_<router>_10`, a `fan_out_each`'s item order; ids without one keep byte order. The merge keeps one value per node id: the output of the last successful branch, in that order, that ran the node. Every item of a `fan_out_each` runs the same template nodes, so `{{outputs.<node>}}` at the collector and downstream is the highest successful item's output — one item's, not the collection — and in the run's artifacts an artifact several branches publish keeps that same branch's value (a store reader of the latest artifact version still sees the branch that published last). `_failed_branches`, the failure a `wait_all` quotes, and, on a resume across a `.bot` edit where `best_effort` branches report different collectors, the collector kept (the first reporting branch's) follow the same order.
 
 **A branch that produced nothing still carries its `with` mappings.** When a
 branch fails — or when a `fan_out_each` fans over an empty collection, so no

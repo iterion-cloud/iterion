@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/author"
-	"github.com/SocialGouv/iterion/pkg/dsl/unparse"
+	"github.com/iterion-cloud/iterion/pkg/dsl/author"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unparse"
 )
 
 // looseDoc is an author document in a form the writer does not produce —

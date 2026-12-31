@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/permissions"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/permissions"
 )
 
 type stubClassifier struct {

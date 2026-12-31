@@ -18,8 +18,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // Entry is one file of a git tree.

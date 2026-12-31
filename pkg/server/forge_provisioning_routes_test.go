@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/botsource"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/botsource"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The repo-bots routes are the operator's write surface for the
@@ -43,7 +43,7 @@ workflow screen_probe:
 func seedRoutedIntegration(t *testing.T, s *Server, srvURL string, block *llmroute.Policy) forge.ProvisionResult {
 	t.Helper()
 	w := httptest.NewRecorder()
-	s.handleConnectForge(w, forgeReq(superAdminCtx(), "POST", "/api/teams/t1/forge/connections",
+	s.handleConnectForge(w, forgeReq(liveSuperAdminCtx(t, s), "POST", "/api/teams/t1/forge/connections",
 		`{"provider":"gitlab","mode":"pat","forge_base_url":"`+srvURL+`","pat":"glpat-token"}`, "t1"))
 	if w.Code != http.StatusOK {
 		t.Fatalf("connect: code=%d body=%s", w.Code, w.Body.String())
@@ -58,7 +58,7 @@ func seedRoutedIntegration(t *testing.T, s *Server, srvURL string, block *llmrou
 	}
 	body += `}`
 	w = httptest.NewRecorder()
-	s.handleEnableForgeRepoBots(w, forgeReq(superAdminCtx(), "POST", "/api/teams/t1/forge/repo-bots", body, "t1"))
+	s.handleEnableForgeRepoBots(w, forgeReq(liveSuperAdminCtx(t, s), "POST", "/api/teams/t1/forge/repo-bots", body, "t1"))
 	if w.Code != http.StatusOK {
 		t.Fatalf("enable: code=%d body=%s", w.Code, w.Body.String())
 	}
@@ -69,8 +69,8 @@ func seedRoutedIntegration(t *testing.T, s *Server, srvURL string, block *llmrou
 	return res
 }
 
-func patchRepoBots(s *Server, integrationID, body string) *httptest.ResponseRecorder {
-	r := forgeReq(superAdminCtx(), "PATCH", "/api/teams/t1/forge/repo-bots/"+integrationID, body, "t1")
+func patchRepoBots(t *testing.T, s *Server, integrationID, body string) *httptest.ResponseRecorder {
+	r := forgeReq(liveSuperAdminCtx(t, s), "PATCH", "/api/teams/t1/forge/repo-bots/"+integrationID, body, "t1")
 	r.SetPathValue("integration_id", integrationID)
 	rec := httptest.NewRecorder()
 	s.handleUpdateForgeRepoBots(rec, r)
@@ -131,7 +131,7 @@ func TestRepoBotsRouting_RoundTrips(t *testing.T) {
 
 	// A PATCH replaces wholesale; `null` clears.
 	replacement := &llmroute.Policy{Providers: []string{"anthropic"}}
-	w = patchRepoBots(s, res.IntegrationID, `{"routing":`+string(mustJSON(t, replacement))+`}`)
+	w = patchRepoBots(t, s, res.IntegrationID, `{"routing":`+string(mustJSON(t, replacement))+`}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("patch replace: code=%d body=%s", w.Code, w.Body.String())
 	}
@@ -140,7 +140,7 @@ func TestRepoBotsRouting_RoundTrips(t *testing.T) {
 		t.Fatalf("the replace did not reach both stores: integ %+v, cfg %+v, want %+v", gotInteg, gotCfg, replacement)
 	}
 
-	w = patchRepoBots(s, res.IntegrationID, `{"routing":null}`)
+	w = patchRepoBots(t, s, res.IntegrationID, `{"routing":null}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("patch clear: code=%d body=%s", w.Code, w.Body.String())
 	}
@@ -150,11 +150,11 @@ func TestRepoBotsRouting_RoundTrips(t *testing.T) {
 	}
 
 	// And the silent PATCH (no routing field) keeps what is stored.
-	w = patchRepoBots(s, res.IntegrationID, `{"routing":`+string(mustJSON(t, block))+`}`)
+	w = patchRepoBots(t, s, res.IntegrationID, `{"routing":`+string(mustJSON(t, block))+`}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("re-set: code=%d body=%s", w.Code, w.Body.String())
 	}
-	w = patchRepoBots(s, res.IntegrationID, `{}`)
+	w = patchRepoBots(t, s, res.IntegrationID, `{}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("silent patch: code=%d body=%s", w.Code, w.Body.String())
 	}
@@ -183,7 +183,7 @@ func TestRepoBotsPatch_RefusesLocks(t *testing.T) {
 	s := newForgeTestServer(t)
 	res := seedRoutedIntegration(t, s, srv.URL, nil)
 
-	w := patchRepoBots(s, res.IntegrationID, `{"routing":{"locks":["pair_order"]}}`)
+	w := patchRepoBots(t, s, res.IntegrationID, `{"routing":{"locks":["pair_order"]}}`)
 	if w.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("locks: code=%d body=%s, want 422 — a binding-level lock would launder unset past the author", w.Code, w.Body.String())
 	}
@@ -201,7 +201,7 @@ func TestRepoBotsPatch_RefusesUnknownField(t *testing.T) {
 	s := newForgeTestServer(t)
 	res := seedRoutedIntegration(t, s, srv.URL, nil)
 
-	w := patchRepoBots(s, res.IntegrationID, `{"routing":{"backned":"claw"}}`)
+	w := patchRepoBots(t, s, res.IntegrationID, `{"routing":{"backned":"claw"}}`)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("unknown field: code=%d body=%s, want 400", w.Code, w.Body.String())
 	}
@@ -217,7 +217,7 @@ func TestRepoBotsPatch_RefusesTemplateValue(t *testing.T) {
 	s := newForgeTestServer(t)
 	res := seedRoutedIntegration(t, s, srv.URL, nil)
 
-	w := patchRepoBots(s, res.IntegrationID, `{"routing":{"overrides":[{"selector":"*","backend":"{{vars.b}}"}]}}`)
+	w := patchRepoBots(t, s, res.IntegrationID, `{"routing":{"overrides":[{"selector":"*","backend":"{{vars.b}}"}]}}`)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("template value: code=%d body=%s, want 400 — a templated pin is unreadable at the gate", w.Code, w.Body.String())
 	}
@@ -234,7 +234,7 @@ func TestUpdateWithRouting_ParksForOrgApproval(t *testing.T) {
 	connID := firstConnID(t, s)
 
 	w := httptest.NewRecorder()
-	s.handleEnableForgeRepoBots(w, forgeReq(orgAdminCtx(), "POST", "/api/teams/t1/forge/repo-bots", enableBody(connID), "t1"))
+	s.handleEnableForgeRepoBots(w, forgeReq(asDevMode(orgAdminCtx()), "POST", "/api/teams/t1/forge/repo-bots", enableBody(connID), "t1"))
 	if w.Code != http.StatusOK {
 		t.Fatalf("seed enable: code=%d body=%s", w.Code, w.Body.String())
 	}
@@ -243,7 +243,7 @@ func TestUpdateWithRouting_ParksForOrgApproval(t *testing.T) {
 
 	block := &llmroute.Policy{Overrides: []llmroute.Override{{Selector: "*", Backend: "claw"}}}
 	w = httptest.NewRecorder()
-	r := forgeReq(teamAdminCtx(), "PATCH", "/api/teams/t1/forge/repo-bots/"+res.IntegrationID, `{"routing":`+string(mustJSON(t, block))+`}`, "t1")
+	r := forgeReq(asDevMode(teamAdminCtx()), "PATCH", "/api/teams/t1/forge/repo-bots/"+res.IntegrationID, `{"routing":`+string(mustJSON(t, block))+`}`, "t1")
 	r.SetPathValue("integration_id", res.IntegrationID)
 	s.handleUpdateForgeRepoBots(w, r)
 	if w.Code != http.StatusAccepted {
@@ -257,7 +257,7 @@ func TestUpdateWithRouting_ParksForOrgApproval(t *testing.T) {
 	}
 	// A silent PATCH is not an expansion — it stays direct.
 	w = httptest.NewRecorder()
-	r = forgeReq(teamAdminCtx(), "PATCH", "/api/teams/t1/forge/repo-bots/"+res.IntegrationID, `{}`, "t1")
+	r = forgeReq(asDevMode(teamAdminCtx()), "PATCH", "/api/teams/t1/forge/repo-bots/"+res.IntegrationID, `{}`, "t1")
 	r.SetPathValue("integration_id", res.IntegrationID)
 	s.handleUpdateForgeRepoBots(w, r)
 	if w.Code != http.StatusOK {
@@ -286,7 +286,7 @@ func TestRepoBotsPatch_WarnsOnAStarCellThatWouldRefuseACoEnabledBot(t *testing.T
 	res := seedRoutedIntegration(t, s, srv.URL, nil)
 
 	block := &llmroute.Policy{Overrides: []llmroute.Override{{Selector: "*", Backend: "codex"}}}
-	w := patchRepoBots(s, res.IntegrationID, `{"routing":`+string(mustJSON(t, block))+`}`)
+	w := patchRepoBots(t, s, res.IntegrationID, `{"routing":`+string(mustJSON(t, block))+`}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("the screen must WARN, not refuse: code=%d body=%s", w.Code, w.Body.String())
 	}
@@ -497,6 +497,117 @@ func TestRepoBotsScreen_ACellReachingNoEnabledBotIsWarned(t *testing.T) {
 	for _, quiet := range []string{`"review-pr/work"`, `"review-pr-pool/work"`, `"rev*/work"`, `"*/work"`} {
 		if strings.Contains(joined, quiet) {
 			t.Errorf("warnings name %s, which reaches the fork's work node: %v", quiet, warnings)
+		}
+	}
+}
+
+// #3532 — a bot that reacts to issue labels behind an EMPTY allowlist must
+// warn at enable time: MatchLabel answers an empty allowlist with "any label
+// triggers", the bot's own classification labels included, each one its own
+// trigger lane. The manifest cannot declare the allowlist, so the enable
+// write is the one surface that sees both halves.
+const labelBotManifest = `name: label-bot
+display_name: Label Bot
+schema_version: 1
+category: operate
+forge:
+  events: [issue_labeled]
+  secret: forge_token
+  token_scopes: { issues: write, pull_requests: write, repository: write }
+invocations:
+  - kind: forge
+    mode: direct
+    forge: { event: issue_labeled }
+`
+
+func seedLabelBot(t *testing.T, s *Server) {
+	t.Helper()
+	botsDir := t.TempDir()
+	dir := filepath.Join(botsDir, "label-bot")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.bot"), []byte(screenProbeBot), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manifest.yaml"), []byte(labelBotManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.cfg.Bots.Paths = []string{botsDir}
+}
+
+func connectGitLab(t *testing.T, s *Server, srvURL string) string {
+	t.Helper()
+	w := httptest.NewRecorder()
+	s.handleConnectForge(w, forgeReq(superAdminCtx(), "POST", "/api/teams/t1/forge/connections",
+		`{"provider":"gitlab","mode":"pat","forge_base_url":"`+srvURL+`","pat":"glpat-token"}`, "t1"))
+	if w.Code != http.StatusOK {
+		t.Fatalf("connect: code=%d body=%s", w.Code, w.Body.String())
+	}
+	var connResp forgeConnectResp
+	if err := json.Unmarshal(w.Body.Bytes(), &connResp); err != nil {
+		t.Fatal(err)
+	}
+	return connResp.Connection.ID
+}
+
+func TestRepoBotsWarnOnEmptyLabelAllowlist(t *testing.T) {
+	gl := newMockGitLab()
+	srv := gl.server()
+	defer srv.Close()
+	s := newForgeTestServer(t)
+	seedLabelBot(t, s)
+	conn := connectGitLab(t, s, srv.URL)
+
+	// Empty allowlist + an issue-label bot: the enable must SUCCEED and WARN.
+	w := httptest.NewRecorder()
+	s.handleEnableForgeRepoBots(w, forgeReq(superAdminCtx(), "POST", "/api/teams/t1/forge/repo-bots",
+		`{"connection_id":"`+conn+`","repo":"group/api","bot_ids":["label-bot"]}`, "t1"))
+	if w.Code != http.StatusOK {
+		t.Fatalf("enable must warn, not refuse: code=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		forge.ProvisionResult
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(resp.Warnings, "\n")
+	if !strings.Contains(joined, "issue-label trigger") || !strings.Contains(joined, "label-bot") {
+		t.Fatalf("no empty-allowlist warning naming the bot: %s", joined)
+	}
+	if !strings.Contains(joined, "label_allowlist") {
+		t.Errorf("the warning must name the setting the operator missed: %s", joined)
+	}
+
+	// An explicit allowlist silences it (the PATCH wiring judges the same way).
+	w = patchRepoBots(t, s, resp.IntegrationID, `{"bot_ids":["label-bot"],"label_allowlist":["maquette"]}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("patch with allowlist: code=%d body=%s", w.Code, w.Body.String())
+	}
+	resp.Warnings = nil
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	for _, wn := range resp.Warnings {
+		if strings.Contains(wn, "issue-label trigger") {
+			t.Errorf("an explicit allowlist must not warn: %s", wn)
+		}
+	}
+
+	// A bot that declares no forge events stays silent behind an empty allowlist.
+	w = patchRepoBots(t, s, resp.IntegrationID, `{"bot_ids":["review-pr"]}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("patch review-pr: code=%d body=%s", w.Code, w.Body.String())
+	}
+	resp.Warnings = nil
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	for _, wn := range resp.Warnings {
+		if strings.Contains(wn, "issue-label trigger") {
+			t.Errorf("a bot without issue-label events must not warn: %s", wn)
 		}
 	}
 }

@@ -46,6 +46,11 @@ copy — priced or not, an unpriced one only where nothing prices the id
 `reasoning_efforts` answers its efforts alone. The `_gateway_spec` record carries
 `"feed:<name>"` with its age.
 
+The elected server bounds concurrent refreshes across ticks with
+`ITERION_PRICE_FEED_WORKERS` (default 4). Manual and scheduled refreshes
+compare the state version before publishing. The fold requires the same
+source identity, so finish the server rollout before repointing a feed.
+
 Commands: `iterion remote price-feeds list|set|delete|sync|declare
 [--platform|--org|--team]` (the platform level is super-admin) and
 `effective --team T [--model ID …]`, the table a run launched now for the
@@ -69,6 +74,13 @@ the sandbox crossing writes the host's merged table under the env name, so
 an older sandbox image honours the database. `reasoning_effort_adjusted`
 names its `source`.
 
+For `REASONING_EFFORTS_MISSING`, compare the wire id's case and surrounding
+whitespace with the env key. Only the feed matches normalized ids. The runner
+remembers diagnostics per cached table, including misses by exact id.
+Silent lookups leave the warning for the next run logger. The launcher
+diagnoses the original tables. A sandbox retry maps through the merged
+table without diagnosing those synthetic keys again.
+
 Only closed-list, typed provider parameter refusals park as
 `PROVIDER_REQUEST_INVALID`; model prose and tool stderr do not. A sandboxed
 node's refusal arrives typed only from a runner image of the same release:
@@ -76,3 +88,71 @@ an older runner sends its text alone, which stays `EXECUTION_FAILED`. The
 [gateway and correction contracts](../../backends.md#the-openai-compatible-gateway-openai_compatible)
 list the values, deployment example and Claude Code's untyped-error
 limitation.
+
+A provider refusal is read from the typed error before its status
+(`api.ClassifyRefusal`). A budget is a spend ceiling: it parks as
+`USAGE_LIMIT_BLOCKED`, probed hourly. A model refusing an input kind, a
+grammar refusal or a refused request stops every retry layer, redelivery,
+automatic resume and gate relaunch ([the table](../../backends.md#the-openai-compatible-gateway-openai_compatible)).
+
+## Images
+
+A claw node reaches a vision model on the gateway through two channels: an
+image block in the user prompt (`{{attachments.<name>}}`), and the image a
+tool returns (`read_image`; `screenshot` and `computer_use` where a display
+exists). The chat wire (`openaiwire.ConvertMessages`, shared with foundry;
+the Responses API mirrors it) sends both as `image_url` parts, a base64
+source as a data URL, and refuses an image block it cannot encode. A tool
+message is text only, so a tool's images ride in the next user message,
+announced by the tool text. The Mistral family's chat template refuses a
+user message right after a tool message (`Unexpected role 'user' after role
+'tool'`, text-only too), so an assistant message bridges them: tool →
+assistant → user is the one sequence every vision model measured on PLIAGE
+accepted (pixtral-12b, mistral-small-3.2, mistral-medium-3.5, gemma-4,
+qwen3.5, qwen3.6, deepseek-v4.1-flash, 24/11/2026). `glm-5.3` is not
+multimodal: an image turn fails `400 … is not a multimodal model`. A tool
+emits images only when its registration attests `imageResult`
+(`tool.ImageResultContent` decodes its output); every other tool output
+stays text. The held images wait for the end of the run of tool results on
+both wires, and a user message they join keeps its own content under its own
+caption (`openaiwire.UserContentCaption`), so a user image never reads as
+the tool's.
+
+The bounds are the route's, one seam: `tool.ImagePolicy`, resolved from the
+spec once per generation (`tool.RouteImagePolicy`) and carried to the tool
+door and to `buildRequest`. The Anthropic family (anthropic, bedrock,
+vertex, or any route whose model id names a Claude model, a gateway's
+included) bounds an image at 5 MiB of base64 and 8000 pixels a side, a
+request's images at 24 MiB (its 32 MB cap, less the text) and 100 images,
+and every image of a request of more than 20 at 2000 pixels a side; every
+other route at 20 MiB per image and 40 MiB per request, nothing else.
+Escape hatches, `0` for no bound, read planted-as-unset like the watchdog
+knobs and crossed into the sandbox the same way (`tool.ImagePolicyEnvVars`):
+`ITERION_IMAGE_MAX_BASE64_BYTES`, `ITERION_IMAGE_MAX_SIDE`,
+`ITERION_REQUEST_IMAGE_MAX_BYTES`, `ITERION_REQUEST_IMAGE_MAX_COUNT`,
+`ITERION_REQUEST_MANY_IMAGES_THRESHOLD`, `ITERION_REQUEST_MANY_IMAGES_MAX_SIDE`,
+`ITERION_IMAGE_MAX_DECODE_PIXELS` (50 MP). An image is held to the smaller
+of the per-image and per-request byte bounds. Headers are read, never
+pixels (`tool.ImageHeader`: a PNG's IHDR, WebP's first chunk, a bounded
+JPEG stream, a GIF's screen and first frame); the header's format is the
+media type sent, and a known format of unreadable size counts as over any
+side bound. `read_image`
+bytes are never decoded: over a bound, a recoverable tool error advising to
+convert the file. Only a `screenshot` PNG is reduced (halved to the side,
+JPEG, halved to the bytes; transparency flattened onto white) with a note;
+`computer_use` is refused instead, naming `screenshot` (the model clicks
+in the capture's coordinates). Each request re-checks the per-image bounds and its budget:
+the oldest tool images are replaced, in that request only, by a marker
+(their reduction note dropped along); once over, down to 75% so the cut
+moves every few turns; a last-run image says calling again will not help
+only when it cannot fit beside the prompt's images, else to ask for fewer at
+a time. Over 20 images, the oldest tool images over 2000 px go first, then
+older ones whatever their side; the last run's go last, never promised a
+smaller image.
+Prompt images are never dropped — breaking a rule alone, the request is
+refused. Consecutive user messages join on the chat wire. A codemode
+program gets the description and the image-omitted marker, no bytes.
+
+Whether a route takes images at all (`image_input`), what it does to an
+image tool and a prompt image, `ITERION_IMAGE_ACCEPTANCE`, and the rollout
+limits of stating it: [image-acceptance.md](image-acceptance.md).

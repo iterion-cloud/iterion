@@ -87,9 +87,9 @@ reads now. What that costs is written down rather than hidden:
   bundle, the fragment and every directory looked in. No new parse-time
   diagnostic: at parse time the file is simply there or absent.
 - **The cloud authoring surface RESOLVES a declared fragment, it does not
-  merely tolerate the miss** ([#2865](https://github.com/SocialGouv/iterion/issues/2865),
+  merely tolerate the miss** ([#2865](https://github.com/iterion-cloud/iterion/issues/2865),
   the authoring half of
-  [#2853](https://github.com/SocialGouv/iterion/issues/2853)). A bundle
+  [#2853](https://github.com/iterion-cloud/iterion/issues/2853)). A bundle
   edited in the studio never carries what an install materialized, so the
   cloud editor's open, its per-file apply, its write-back, the bot-source
   write gate and the studio assistant's own gate resolve declared
@@ -205,7 +205,7 @@ specific to skills:
 
 - **A dependency may not shadow a shipped skill, nor an operator-attached
   name.** The first is refused at the install, as it is for a fragment. The
-  second is a catalogue rule (`bots/catalog_skill_refs_test.go`): a bot that
+  second is a catalogue rule (`internal/sweep/catalogcorpus/catalog_skill_refs_test.go`): a bot that
   deliberately references a skill the OPERATOR supplies — a platform playbook
   a repo-agnostic bot must not pin — may not turn that choice into a
   dependency, and the gate reddens on a declaration that does.
@@ -293,6 +293,65 @@ marker verdict: a presets-only bundle exposes its sous-bots in the launch
 form, and `run` and `validate` resolve `--preset` from its files. A regular
 file named `skills` or `presets` is not a directory marker.
 
+A marker that cannot be probed is an error, never a "not a bundle" verdict:
+a `manifest.yaml` or `manifest.yml` whose open or read fails for another
+reason than its absence (descriptors exhausted, an I/O error, a permission),
+a `skills/`, `presets/` or `main.bot` whose stat does. `run`, `validate`, a
+subbot child and every other surface that opens a workflow refuse with the
+OS error in the chain, so a transient one is retried rather than the bundle's
+`main.bot` compiled alone, without its prompts and skills. A missing marker —
+or a path component that is no directory — is still no marker, and a
+`manifest.yaml` that is no regular file (a fifo, a socket, a symlink to a
+directory) is no manifest even when its open fails. A marker that claims
+decides whatever another marker's probe met: a valid manifest beside a
+`skills/` whose stat fails still makes a bundle, whose opening then fails on
+that stat. The walk up from a workflow file to the bundle it belongs to reads
+a permission or a symlink loop met ABOVE the file's own directory as no
+bundle there and climbs on — such a file may be another user's, in a shared
+`/tmp` — while any other error, a transient one included, stops it. A
+launch refusal the run console shows (`launch: …`) names what the walk
+met, and the files of the bundle it opened, relative to the launched file
+— `../manifest.yaml` for the manifest of the bundle a `workflows/` export
+belongs to, `../prompts/gone.md` for a prompt of it — never by the bundle
+directory's absolute path; the OS error stays in its text, and in its
+chain unless the compiler reported it as a diagnostic (a prompt's
+`include`). The delegated launch's refusal (`delegated launch: …`, its
+worker's compile and its source run's bundle walk) and the assistant's
+repair reason for that walk, and an in-process subbot child's (`compile
+child …`), are cut the same way, the child's errno words kept after the
+name so a transient one is still retried. A symlink of the bundle that does
+not resolve is named as the bundle holds it, with the OS error — never by
+the path its resolution reached, outside the bundle directory or through a
+symlinked ancestor of it. An in-process subbot child whose `bot://` source does not
+resolve (`resolve child …`) names the files under the parent workflow's
+directory — the consumer bundle's — relative to the parent, and the work
+dir's others — its `bots.lock`, its `.botz/` tree, the `not materialized
+at .botz/<name>` refusal — relative to the work dir; a name is cut only
+where it starts, so a short work dir (`--dir /work`) beside a parent under
+`/data/work/…` mangles neither. The cloud runner's child its snapshot does
+not hold (`subbot source …`: `bundle snapshot: child "<source>" is absent:
+lstat: …`) is named by the source its parent gave, the OS error kept. A bundle reached through a
+symlinked ancestor (macOS `/var -> /private/var`, a data dir mounted
+through a link) opens as it does through its real path: a link of the
+bundle that stays inside it — an export `l.bot -> workflows/child.bot` —
+is kept, one that leaves it refused. `run` and `validate` keep the names
+the operator typed, and so do the subbot children the CLI and the
+dispatcher resolve and compile. Three refusals still carry absolute names
+into the parent run's failure: the cloud runner's subbot child (`compile
+child …`, its bundle walk and compile); the cloud runner's child resolved
+without a snapshot — a baked catalogue bot, or a stored bot materialised
+without a snapshot digest — whose `subbot source …` refusal names pod
+paths (`not found beside the parent (<path>) nor in the baked catalogue
+[<paths>]`, `resolves to <path>, outside the parent's bundle collection
+…`); and an in-process `bot://` source on a server started without a work
+dir (`iterion server` with no `--dir`), whose `bots.lock` is found by
+climbing from the parent workflow: a lockfile found above the parent's
+directory (a climb that finds none names that directory `.`).
+The
+catalogue's discovery walk (`bundle.DirClaim`) reads a directory no marker
+claims and one marker cannot probe as no bundle, the error as the claim's
+reason.
+
 ## Manifest schema
 
 ### Assistant authoring perimeter
@@ -321,6 +380,9 @@ version: 0.1.0            # free-form, semver recommended
 description: One-liner.
 author: Your Name <you@example.com>
 schema_version: 1         # required; iterion refuses unknown versions
+# tier: beta              # stable | beta | alpha | internal — needs a
+                          # requires.iterion floor at bundle.TierSince
+                          # (see `tier:` below for a manifest that declares it)
 
 # Optional: the engine this bundle needs (see below)
 requires:
@@ -340,6 +402,41 @@ compat:
 The current schema version is **1**. Bundles that omit `schema_version`
 are treated as v1. iterion refuses any other value with an explicit
 upgrade hint.
+
+### `tier:` — the bot's maturity
+
+`tier:` declares where the bot stands, in a closed set: `stable` (a proven
+product bot), `beta` (working, not yet proven live), `alpha` (experimental
+or unproven), `internal` (runs the operations of the repository that ships
+it). Case and surrounding spaces are normalized; any other value is refused
+when the manifest is read, with an error naming the four. A manifest without
+`tier:` still loads, and `iterion validate` warns (C275). The key is read
+from iterion's release `bundle.TierSince`: a build below it refuses the whole
+manifest, so a bundle that declares it states that floor in `requires:`
+(C252). That is why the example above leaves it commented out: beside
+its `">= 3.112.14"` floor, `tier:` would draw C252. A manifest that declares
+its tier carries the floor with it:
+
+```yaml
+name: my-bot
+schema_version: 1
+tier: beta
+requires:
+  iterion: ">= next"      # bundle.TierSince — "next" until the release that
+                          # reads tier is cut, that release's number after
+```
+
+The tier is read-only everywhere it is shown — the bots API
+(`GET /api/v1/bots`), `iterion bots list` and the studio's bot cards.
+
+A `tier:` value outside the four also tells a manifest of another tool from
+ours: a `manifest.yaml` that carries only keys every tool's manifest may
+have (`name`, `version`, `description`, `category`, `tags`, …) and a tier no
+iterion manifest can declare (`tier: backend`) is not read as this bundle's
+manifest — the `main.bot` beside it runs alone, and `iterion validate` says
+why (C223, naming the tier value). The same tier beside a key only iterion
+manifests have (`display_name`, `requires`, …) is a typo of ours: the
+manifest is refused by name.
 
 ### `requires:` — the engine contract
 
@@ -370,8 +467,9 @@ It is a version FLOOR rather than a feature list because the only channel a
 deployment has to its runners is a version string — the build each runner
 stamps on the runs it executes. The cost is named: a fork or a backport
 carrying the feature under a different version reads as too old, and a build
-with no orderable version (`dev`, a fork's scheme) makes the check
-*inconclusive*, which is reported, never passed in silence.
+with no orderable version (`dev`, a prerelease such as `8.0.0-rc.1`, a fork's
+scheme) makes the check *inconclusive*, which is never passed in silence: the
+local surfaces report it, and the cloud runner refuses it.
 
 Two things a bundle's sources use ask for a floor by themselves: a syntax
 profile above 1 (`dsl: 2`, read since v3.141.0) and `import "lib/x.bot"` (a
@@ -394,13 +492,40 @@ Four surfaces honour it, all through the same predicate
 |---|---|
 | `iterion validate` | **C250** (error) when unmet, **C251** (warning) when this build carries no orderable version |
 | `iterion remote admin bots push` (and any bot-source write) | **409** naming the floor and where it came from; `--force` pushes anyway and the response carries the overridden requirement as a warning |
-| `iterion run` / `resume`, studio, dispatcher, subbot children | refused before a worktree or sandbox is created; run ends `failed` with `BOT_REQUIRES_NEWER_ENGINE` |
-| cloud runner | refused before the first node; run ends `failed` (never `failed_resumable`) with `BOT_REQUIRES_NEWER_ENGINE`, the delivery is **acked** so no redelivery repeats the same arithmetic |
+| `iterion run`, studio, dispatcher, and the subbot children of those surfaces | a launch is refused before a worktree or sandbox is created; the run ends `failed` with `BOT_REQUIRES_NEWER_ENGINE`. An `iterion resume` is refused before its claim: the run keeps its resumable status, and a `--max-*` budget ask passed with it is persisted first |
+| cloud runner | refused before the run's program loads and before the first node — a bot written for a newer engine, whose program this build cannot load, is refused on its floor and never as `IR_UNLOADABLE` — the delivery **acked** so no redelivery repeats the same arithmetic. A manifest this build cannot decode — a key, a value or a `schema_version` it does not know — fails its strict decode before the floor can be read: a stored bot is then judged on its program first (`IR_UNLOADABLE`, acked, when the program does not load either), else refused on its bundle as `EXECUTION_FAILED`, a failure nacked for redelivery, its floor unsaid; a baked catalogue bot runs without its bundle, its floor unread. A launch with nothing behind it ends `failed` with `BOT_REQUIRES_NEWER_ENGINE`, and its `run_failed` hint names a re-launch as the cure. A delivery whose run already executed keeps it resumable — a resume, a launch the runner reads as one (redelivered after a drain parked the run `failed_resumable`, meeting it `queued` with a checkpoint, or adopting it as an orphan from `running`), or a launch that meets its run carrying a checkpoint the runner did not convert it on (a `running` orphan whose adoption's write failed). One that meets its run `failed_resumable` or `running` leaves it `failed_resumable` with `BOT_REQUIRES_NEWER_ENGINE` and a final continuation, its checkpoint kept when it has one, and writes one `run_failed` whose hint ends with the resume: after the cure, the resume re-enters where the nodes stopped — from the entry for a run parked before its first checkpoint — and a redelivery of the same message is dropped on the code. A refusal that cannot read its run settles it `failed_resumable` too, unless it is a resume still `queued`, which is released as below. A runner whose build carries no orderable version is refused the same way, with `build_orderable: false` and the escape hatch named on the `run_failed` event. A refused resume whose run is still `queued` — a launch read as one included — emits no `run_failed`: it is released back to the state it came from (`failed_resumable` with `BOT_REQUIRES_NEWER_ENGINE`, where a converted launch, which names none, lands too; `paused_waiting_human` with its pending question) with the cause in the run's error, and a `run_retry_skipped` event whose hint says to bump the runner image — or, when the build carries no orderable version, names the escape hatch instead, as the run's error, the event and the delivery's log line do: bumping the image is not that refusal's cure. A subbot child that opens a bundle of its own meets the same gate on its manifest, before it compiles and before any child run is recorded: the parent ends `failed_resumable` with `BOT_REQUIRES_NEWER_ENGINE`, its error naming the child's floor |
 
-The push guard's floor is the **minimum** of the server's own build and every
-runner build observed on runs in the last 7 days (`Run.runner_version`) — a
-queued run lands on whichever pod takes it, and the server is the half that
-compiles the bot.
+**An unorderable build on each lane.** The local surfaces warn — C251 at
+`iterion validate`, a log line at `iterion run` / `resume`, the studio and the
+dispatcher — and run: a developer's own binary is not a fleet. The cloud runner refuses a
+bundle that declares a floor when its own build cannot be ordered — a fleet on
+a prerelease or `dev` image would otherwise run with every floor disabled —
+and a bundle declaring no floor still runs there. The refusal holds on the
+run's own bundle and on a subbot child's own bundle alike, read from the
+bundle's manifest before the bot compiles, so `.bot` syntax this build cannot
+parse never hides the floor — a manifest key or value it does not know still
+does, the strict manifest decode failing before the floor is read: a child the runner opens from another bundle is refused
+before it compiles and before any child run is recorded, and the
+parent's run ends `failed_resumable` with `BOT_REQUIRES_NEWER_ENGINE`, its
+error naming the child's floor, this build and the way out. The one escape
+hatch is `ITERION_RUNNER_ALLOW_UNORDERED_BUILD=1` on the runner process, for an
+explicit dev runner (a `go build` without the version ldflags, the
+`docker-compose.cloud.yml` stack whose image is built with `VERSION: dev`):
+the run then proceeds with a warning naming the floor it did not check. The
+refusal names that hatch wherever it is read — a launch's `run_failed` event
+and the run's error, a refused resume's error, `run_retry_skipped` event and
+delivery log line, a refused subbot child's parent run — so no record sends
+the operator to bump an image that stays unorderable. It is
+operator-grade — neither a bot's stored variable nor a project `.env` can set
+it. A push to such a fleet is not refused: the push guard reports the floor as
+unverified, and the runner is where the refusal holds.
+
+The push guard's floor is the **minimum** over the processes that can take a
+run launched now, read from the live fleet registry: every live server (the
+half that compiles the bot) and every live runner that is not draining and sits
+at or above the lowest live server's epoch — a queued run lands on whichever of
+them takes it ([platform-bots.md](platform-bots.md), the `requires.iterion`
+section).
 
 **Where the contract is deliberately NOT enforced.** Installing or packing a
 bundle for an engine you do not have yet is legitimate — you install, then

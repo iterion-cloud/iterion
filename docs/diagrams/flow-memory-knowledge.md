@@ -8,7 +8,7 @@ A memory space is a quota-governed tree of Markdown documents addressed by a vis
 
 The surfaces that write a space meet at `knowledge.MemoryStore.WriteDocument`, which two adapters implement: Mongo in cloud mode, the filesystem everywhere else. Three of them carry refusals of their own; `iterion memory import` is a fourth, entering at the seam with nothing above it but the per-entry checks of `ImportSpace`. The refusals before the seam belong to the caller, the ones after it to the adapter — and the two adapters do not refuse the same things.
 
-The diagram lives on the feature page: [a write, end to end](../memory-and-knowledge.md#a-write-end-to-end).
+The steps below are the record of that path; the feature page, [memory and knowledge spaces](../memory-and-knowledge.md), carries no diagram of it.
 
 ## Steps
 
@@ -68,7 +68,7 @@ stateDiagram-v2
 ## Guards that refuse
 
 - **`originGateAllows`** — `403 cross-origin request rejected`, the repository's single CSRF boundary, taken in `authMiddleware` ahead of `requireAuth`. It covers the three state-changing routes and none of the four reads; an absent `Origin` passes, a non-browser caller having no ambient credential to ride; `ITERION_REQUIRE_ORIGIN=0` disables it for a rollback without a redeploy, and the same check is also callable per handler as `requireSafeOrigin`.
-- **`requireAuth`** — `401 authentication required` when no bearer reaches it at all, `token expired` or `token invalid` for a JWT that fails, and the PAT store's own text (`token revoked or expired`, `token owner unavailable`) for an `iap_` one. A `?ticket=` is never accepted here: `isWSTicketPath` admits `/api/ws`, `/api/ws/*` and a run's `/browser/cdp` only, so a ticket on a memory route falls through to the bearer path and 401s.
+- **`requireAuth`** — `401 authentication required` when no bearer reaches it at all, `token expired` or `token invalid` for a JWT that fails, and the PAT store's own text (`token revoked, disabled or expired`, `token owner unavailable`) for an `iap_` one. A `?ticket=` is never accepted here: `isWSTicketPath` admits `/api/ws`, `/api/ws/*` and a run's `/browser/cdp` only, so a ticket on a memory route falls through to the bearer path and 401s.
 - **`stampAuthedContext`** — `403 credential has no active team`, because `/api/memory` is deliberately absent from `tenantFreePrefixes`. There is no `canViewTeam` or `canViewOrg` anywhere on these routes: the space is derived from the token's active team, never from a path id, so there is no membership probe to pass.
 - **`SpaceRef.Validate`** — `400 invalid space`: a name that is not a single segment, an unknown visibility, a missing bot or project for the visibilities that need them, and any qualifier containing `/` or `\`, or that **is** `.` or `..` — the dot is not in the cutset, so `?project=my.app` validates. The clamp is what keeps an untrusted `?project=` out of `scopeFor`.
 - **`requireMemoryWriteAuth`** — `403 writing the global memory space requires super-admin`, on `PUT /doc`, `DELETE /doc` and `POST /import` only. Reading and exporting a global space stay open to any authenticated caller, and no audit row and no log line records either outcome.

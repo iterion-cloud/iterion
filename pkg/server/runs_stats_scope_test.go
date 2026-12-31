@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -10,10 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // spyRunStore records the ctx the handler's list actually reached — the
@@ -133,5 +135,44 @@ func TestHandleRunsStatsHonoursTeamScope(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestHandleRunsStatsSaysAFailedCostScanThroughTheServerLogger pins the
+// handler's one wiring line of #4643: the aggregation gets s.logger, so a
+// run whose cost scan fails is said where the operator reads. A handler
+// handing a nil logger keeps every aggregate test green — this one reddens.
+func TestHandleRunsStatsSaysAFailedCostScanThroughTheServerLogger(t *testing.T) {
+	s := newOrgTestServer(t)
+	seedTeam(t, s, "team-A", "team-a")
+	if err := s.authStore().UpsertMembership(context.Background(), identity.Membership{
+		UserID: "u-member", TeamID: "team-A", Role: identity.RoleMember, JoinedAt: time.Now(),
+	}); err != nil {
+		t.Fatalf("seed member: %v", err)
+	}
+	rs, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	run := seedCostRun(t, rs, "run-cost", "wf", store.RunStatusFinished, time.Now().Add(-time.Hour), 1.25)
+	refuseACost(t, rs, "", run.ID)
+	s.runs = newTestRunviewService(t, "", runview.WithStore(rs))
+	var alerts bytes.Buffer
+	s.logger = iterlog.New(iterlog.LevelWarn, &alerts)
+
+	ctx := auth.WithIdentity(context.Background(), auth.Identity{UserID: "u-member", TeamID: "team-A", Role: identity.RoleMember})
+	w := httptest.NewRecorder()
+	s.handleRunsStats(w, httptest.NewRequest("GET", "/api/v1/runs/stats", nil).WithContext(ctx))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s; want 200 with the partial figure", w.Code, w.Body.String())
+	}
+	said := 0
+	for _, line := range alertLines(&alerts) {
+		if strings.Contains(line, "runs stats: run run-cost: the cost scan failed") {
+			said++
+		}
+	}
+	if said != 1 {
+		t.Fatalf("server logger said the failed scan %d time(s) (%q); want once", said, alertLines(&alerts))
 	}
 }

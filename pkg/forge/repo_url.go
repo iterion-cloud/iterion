@@ -1,6 +1,12 @@
 package forge
 
-import "strings"
+import (
+	"path"
+	"strings"
+
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/secure/hostfold"
+)
 
 // CloneURLFor derives the HTTPS clone URL of a repo hosted on a forge
 // instance. All three supported providers (GitHub, GitLab, Forgejo)
@@ -20,8 +26,11 @@ func WebURLFor(baseURL, repoFullName string) string {
 // as readily as the slug — and the stray slashes a clone URL can carry
 // ("acme/widgets.git/", "acme/widgets.git//", "/acme/widgets.git",
 // "acme/widgets.git.git") all fold back to "acme/widgets", the same key
-// whichever spelling arrived. The fold runs to a FIXED point: a single pass
-// turns "acme/widgets.git/" into "acme/widgets.git" and stops there — a key
+// whichever spelling arrived — and so do the "." and ".." segments and the
+// doubled slashes git itself collapses ("x/../acme/widgets",
+// "acme//widgets"), while a dot inside a name ("my.repo") is the name's
+// own. The fold runs to a FIXED point: a single pass turns
+// "acme/widgets.git/" into "acme/widgets.git" and stops there — a key
 // no quota aims at, which is exactly the split this function exists to
 // prevent. The slug's own case survives the fold: "Acme/Widgets" is how the
 // forge writes the repository (a webhook payload carries it byte-for-byte),
@@ -33,16 +42,18 @@ func WebURLFor(baseURL, repoFullName string) string {
 // Every derivation that turns a clone-URL path into a quota/meter key goes
 // through it — a derivation keeping its own trim is how one repository comes
 // to be charged under two keys, each reading its quota as half-used.
-func CanonicalRepoSlug(path string) string {
-	p := strings.Trim(path, "/")
+func CanonicalRepoSlug(slug string) string {
+	p := strings.Trim(slug, "/")
 	for {
 		prev := p
 		if n := len(p); n >= 4 && strings.EqualFold(p[n-4:], ".git") {
 			p = p[:n-4]
 		}
-		if trimmed := strings.Trim(p, "/"); trimmed != p {
-			p = trimmed
-		}
+		// git (libcurl) collapses "." and ".." segments and doubled slashes
+		// before it asks the forge, so "x/../acme/widgets" clones
+		// acme/widgets: the key is the repository cloned, never the
+		// spelling that reached it.
+		p = strings.TrimPrefix(path.Clean("/"+p), "/")
 		if p == prev {
 			return p
 		}
@@ -93,3 +104,50 @@ func ProjectPathFromCloneURL(cloneURL string) string {
 	// the function's own output.
 	return CanonicalRepoSlug(u)
 }
+
+// ProjectPathOnBase canonicalises a clone URL to its forge slug when the
+// caller knows the forge base the URL is hosted on (a connection's BaseURL,
+// an integration's canonical base): the base's own path is stripped whole,
+// so a forge served under a sub-path ("https://host/gitlab") yields
+// "owner/repo", never "gitlab/owner/repo" — the case ProjectPathFromCloneURL
+// documents it cannot tell apart. A clone URL off that base (or an empty
+// base) falls back to ProjectPathFromCloneURL: the slug a launch stamps is
+// the repository it clones, whatever the integration it names. Every launch
+// surface holding a base derives its repository identity here — the REST
+// repo-targeted launch, the board lane, the scheduled lane — so one
+// repository is one meter key on every surface.
+func ProjectPathOnBase(baseURL, cloneURL string) string {
+	base := strings.TrimSuffix(strings.TrimSpace(baseURL), "/")
+	u := strings.TrimSpace(cloneURL)
+	if base != "" && strings.HasPrefix(u, base+"/") {
+		return CanonicalRepoSlug(strings.TrimPrefix(u, base+"/"))
+	}
+	return ProjectPathFromCloneURL(u)
+}
+
+// HostedPath names a repository by where it is hosted, "/github.com/acme/widgets",
+// the same for every spelling of its clone URL: the scheme, the user, the port
+// and the case are left out. It is empty for a URL that names no host.
+//
+// It is made to be a project's path, whose key writes each separator "-"
+// (store.EncodeWorkDirKey): a "-" of the name is written "~" here, so that
+// "acme/foo-bar" and "acme-foo/bar" stay two projects.
+func HostedPath(cloneURL string) string {
+	host, err := gitlib.RepoHost(cloneURL)
+	if err != nil {
+		return ""
+	}
+	_, location, hasScheme := strings.Cut(cloneURL, "://")
+	separator := "/"
+	if !hasScheme {
+		location, separator = cloneURL, ":" // scp-like syntax
+	}
+	_, slug, _ := strings.Cut(location, separator)
+	host, slug = hostfold.Canonical(host), strings.ToLower(CanonicalRepoSlug(strings.TrimSpace(slug)))
+	if host == "" || slug == "" {
+		return ""
+	}
+	return "/" + hostedPathEscape.Replace(host+"/"+slug)
+}
+
+var hostedPathEscape = strings.NewReplacer("-", "~", "~", "%7e", ":", "%3a", `\`, "%5c", "%", "%25")

@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/tracker"
-	"github.com/SocialGouv/iterion/pkg/errtrack"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The claim reaper: the PERIODIC, cross-host watchdog the boot-time
@@ -205,7 +205,9 @@ func (c *Dispatcher) reapExpiredClaims(ctx context.Context, reaper tracker.Claim
 		obs, rerr := c.reapOne(ctx, reaper, runs, cand, now)
 		if obs {
 			observed = true
-			if rerr != nil && passErr == nil {
+			// A run being deleted under a possible owner conserves its own
+			// card: the store read it, and says nothing of the others.
+			if rerr != nil && passErr == nil && !errors.Is(rerr, errDeletedRunOwned) {
 				passErr = rerr
 			}
 		}
@@ -476,6 +478,11 @@ func (c *Dispatcher) launchStates() []string {
 // table, running the orphan-promotion oracle first so a dead `running`
 // run is classified by what it truly is (promoteIfOrphaned only ever
 // promotes when it can PROVE no live owner holds the run lock).
+//
+// The run is read through the read door without its write lock: the reaper
+// writes nothing to it but the promotion, which observes the run again. The
+// re-read after a promotion is made under the first read's binding, so a run
+// born again under the ID in between is an error, which conserves the card.
 func (c *Dispatcher) loadRunForReap(ctx context.Context, runs *store.FilesystemRunStore, runID string) (*store.Run, error) {
 	if runID == "" {
 		return nil, nil
@@ -483,27 +490,37 @@ func (c *Dispatcher) loadRunForReap(ctx context.Context, runs *store.FilesystemR
 	if runs == nil {
 		return nil, errors.New("run store unavailable")
 	}
-	r, err := runs.LoadRun(ctx, runID)
+	bound, r, err := store.ObserveRunFrom(ctx, runs, runID, store.LockFreeObservation())
 	if err != nil {
-		if store.RunAbsent(err) {
-			// A recorded run whose document is gone — pruned, or deleted
-			// with a tombstone — proves nothing is alive. It is NOT the
-			// "no run" row: the table tells the two apart through
-			// StuckCard.RecordedRunID and files the gone pointer as a
-			// give-up. Reading a tombstone as a transient read failure
-			// instead would conserve the card for ever (DecideStuckCard
-			// returns StuckKeep on any read error, and reapOne returns
-			// before the transfer, so keepAfterTransfer's "conserved once"
-			// bound never applies): the claim is never released and the
-			// card never re-enters ListEligible.
-			return nil, nil
-		}
-		return nil, err
+		return nil, c.unreapableRead(ctx, runs, runID, err)
 	}
 	if r.Status == store.RunStatusRunning {
-		if promoted := c.promoteIfOrphaned(ctx, runs, r); promoted != r.Status {
-			return runs.LoadRun(ctx, runID)
+		if promoted := c.promoteIfOrphaned(bound, runs, r); promoted != r.Status {
+			_, cur, err := store.ObserveRunFrom(bound, runs, runID, store.LockFreeObservation())
+			if err != nil {
+				return nil, c.unreapableRead(ctx, runs, runID, err)
+			}
+			return cur, nil
 		}
 	}
 	return r, nil
+}
+
+// unreapableRead decides the error of a read of a card's recorded run: nil
+// when the run is gone, the error otherwise, which conserves the card.
+//
+// A recorded run whose document is gone (pruned, or deleted behind a
+// tombstone, its removal finished or not) that no engine may still work on
+// (deletedRunVerdict) proves nothing is alive. It is NOT the "no run" row:
+// the table tells the two apart through StuckCard.RecordedRunID and files the
+// gone pointer as a give-up. Reading a tombstone as a transient read failure
+// instead would conserve the card for ever (DecideStuckCard returns StuckKeep
+// on any read error, and reapOne returns before the transfer, so
+// keepAfterTransfer's "conserved once" bound never applies): the claim is
+// never released and the card never re-enters ListEligible.
+func (c *Dispatcher) unreapableRead(ctx context.Context, runs *store.FilesystemRunStore, runID string, err error) error {
+	if err = c.deletedRunVerdict(ctx, runs, runID, err); store.RunAbsent(err) {
+		return nil
+	}
+	return err
 }

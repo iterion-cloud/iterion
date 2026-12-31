@@ -42,7 +42,7 @@ DSL edit.
 campaign → verify_probe → verify_build → verify_run → review → gate
 gate → mr_gate           when converged (green AND instrumentation_complete AND review.clean)
 gate → campaign          as continuation_loop(max_passes), carrying the failure log
-mr_gate → forge_auth_probe → finalize_mr → surface_pr_link → done   (opt-in PR tail)
+mr_gate → forge_auth_probe → finalize_mr → open_pull (→ board_backlink_fan → board_backlink → board_backlink_outcome) → surface_pr_link → done   (opt-in PR tail: the agent pushes with plain git, open_pull opens the PR through the server with the run's grant)
 ```
 
 ## Run it

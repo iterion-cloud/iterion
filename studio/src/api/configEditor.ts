@@ -38,7 +38,8 @@ export interface EditorShare {
 }
 
 // EditorConfigResponse mirrors GET .../shares/{sid}/config. `config` is the
-// file projected to the editable-field set only; `sha` is the
+// file projected to the visible-field set; allowed_paths distinguishes the
+// writable subset. `sha` is the
 // optimistic-concurrency token that must be echoed back on PATCH.
 export interface EditorConfigResponse {
   config: Record<string, unknown>;
@@ -48,6 +49,8 @@ export interface EditorConfigResponse {
   category: string;
   config_path: string;
   read_only: boolean;
+  /** Absent on older servers: render no writable fields (fail closed). */
+  allowed_paths?: string[];
 }
 
 // EditorPatchInput is the PATCH body: the base sha the edit was made against
@@ -66,7 +69,7 @@ export interface EditorPatchInput {
 //   - "not_editable"— 400; a field in the patch is off the editable list.
 export type EditorPatchResult =
   | { kind: "ok"; sha: string; changed: string[] }
-  | { kind: "conflict"; config: Record<string, unknown>; sha: string }
+  | ({ kind: "conflict" } & EditorConfigResponse)
   | { kind: "not_editable"; message: string };
 
 function teamBase(teamID: string): string {
@@ -115,7 +118,7 @@ export async function patchEditorConfig(
   } catch (err) {
     if (err instanceof ApiError && err.status === 409) {
       const fresh = await getEditorConfig(teamID, shareID);
-      return { kind: "conflict", config: fresh.config, sha: fresh.sha };
+      return { ...fresh, kind: "conflict" };
     }
     if (err instanceof ApiError && err.status === 400) {
       return { kind: "not_editable", message: err.message };
@@ -187,4 +190,41 @@ export function listEditorShareRuns(teamID: string, shareID: string): Promise<Ed
     );
     return r.runs ?? [];
   });
+}
+
+export interface EditorialContext {
+  operation: "propose" | "preview";
+  sha: string;
+  baseline: string;
+  draft: string;
+  message: string;
+  sample: string;
+  parent_id?: string;
+  request_id: string;
+}
+export interface EditorialResult {
+  explanation: string;
+  editorial: string;
+  before: string;
+  after: string;
+}
+export interface EditorialTurn {
+  id: string;
+  status: string;
+  created_at: string;
+  context: EditorialContext;
+  result?: EditorialResult;
+  approved_sha?: string;
+}
+function editorialBase(teamID: string, shareID: string) {
+  return `${teamBase(teamID)}/shares/${encodeURIComponent(shareID)}/editorial`;
+}
+export function listEditorialTurns(teamID: string, shareID: string) {
+  return apiRequest<{ turns: EditorialTurn[]; window_limit: number }>(editorialBase(teamID, shareID));
+}
+export function startEditorialTurn(teamID: string, shareID: string, input: Omit<EditorialContext, "baseline">) {
+  return apiRequest<{ id: string }>(editorialBase(teamID, shareID), { method: "POST", body: JSON.stringify(input) });
+}
+export function approveEditorialTurn(teamID: string, shareID: string, turnID: string) {
+  return apiRequest<{ sha: string; changed: string[] }>(`${editorialBase(teamID, shareID)}/${encodeURIComponent(turnID)}/approve`, { method: "POST" });
 }

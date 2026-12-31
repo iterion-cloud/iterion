@@ -8,6 +8,39 @@ package modelroute
 
 import "strings"
 
+// ACP is a run-bound provider. Its client is installed by the launcher
+// for an individual run and is never resolved from vendor defaults.
+const (
+	ACP            = "acp"
+	ACPClaudeModel = "claude-sonnet-4-6"
+	ACPCodexModel  = "gpt-5.4"
+)
+
+// ACPProvider names the sealed API-key slot behind a qualified ACP pair.
+// It never rewrites the model spec or registers a default client.
+func (r Route) ACPProvider() string {
+	if r.Provider == ACP {
+		switch r.Wire {
+		case ACPClaudeModel:
+			return "anthropic"
+		case ACPCodexModel:
+			return "openai"
+		}
+	}
+	return ""
+}
+
+// ACPEfforts lists the levels accepted by the exact upstream profile.
+func (r Route) ACPEfforts() []string {
+	switch r.ACPProvider() {
+	case "anthropic":
+		return []string{"low", "medium", "high", "max"}
+	case "openai":
+		return []string{"none", "low", "medium", "high", "xhigh"}
+	}
+	return nil
+}
+
 // OpenAICompatible is the routing prefix of a model served by an
 // OpenAI-compatible gateway ("openai_compatible/<gateway model id>").
 const OpenAICompatible = "openai_compatible"

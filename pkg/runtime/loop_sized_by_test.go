@@ -5,7 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/enginefixture"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // #2677 — the loop budget guard prices the next iteration at what the
@@ -80,7 +81,7 @@ func loopBudgetDeclines(t *testing.T, s store.RunStore, runID string) []map[stri
 // priced at the re-ask's cost scaled by 10/43, it crosses; priced at
 // the whole previous iteration, it is declined.
 func TestLoopBudgetGuard_SizedByPricesTheTraversalNotTheFirstPass(t *testing.T) {
-	wf := compileBotText(t, strings.ReplaceAll(reaskProbeBot, "%SIZED_BY%", ` sized_by "outputs.probe.pending"`))
+	wf := enginefixture.CompileBotText(t, strings.ReplaceAll(reaskProbeBot, "%SIZED_BY%", ` sized_by "outputs.probe.pending"`))
 	var calls int
 	s := tmpStore(t)
 	eng := New(wf, s, probeExecutor(&calls))
@@ -101,7 +102,7 @@ func TestLoopBudgetGuard_SizedByPricesTheTraversalNotTheFirstPass(t *testing.T) 
 // is the behavior the ticket measured, kept word for word when the loop
 // declares no signal.
 func TestLoopBudgetGuard_UnsignedLoopKeepsThePessimisticPrice(t *testing.T) {
-	wf := compileBotText(t, strings.ReplaceAll(reaskProbeBot, "%SIZED_BY%", ""))
+	wf := enginefixture.CompileBotText(t, strings.ReplaceAll(reaskProbeBot, "%SIZED_BY%", ""))
 	var calls int
 	s := tmpStore(t)
 	eng := New(wf, s, probeExecutor(&calls))
@@ -124,7 +125,7 @@ func TestLoopBudgetGuard_UnsignedLoopKeepsThePessimisticPrice(t *testing.T) {
 // price does not fit, the back-edge is still declined — and the decline
 // says the proration it applied, so an operator reads the real sizes.
 func TestLoopBudgetGuard_SizedByStillDeclinesWhatDoesNotFit(t *testing.T) {
-	wf := compileBotText(t, strings.ReplaceAll(reaskProbeBot, "%SIZED_BY%", ` sized_by "outputs.probe.pending"`))
+	wf := enginefixture.CompileBotText(t, strings.ReplaceAll(reaskProbeBot, "%SIZED_BY%", ` sized_by "outputs.probe.pending"`))
 	var calls int
 	exec := newStubExecutor()
 	exec.on("probe", func(_ map[string]any) (map[string]any, error) {
@@ -165,7 +166,7 @@ func TestLoopBudgetGuard_SizedByStillDeclinesWhatDoesNotFit(t *testing.T) {
 // mark carried, not unscaled — the same pause-continuity the marks
 // themselves keep (TestLoopBudgetGuard_MarksSurviveResume).
 func TestLoopBudgetGuard_SizedBySamplesSurviveResume(t *testing.T) {
-	wf := compileBotText(t, strings.ReplaceAll(reaskProbeBot, "%SIZED_BY%", ` sized_by "outputs.probe.pending"`))
+	wf := enginefixture.CompileBotText(t, strings.ReplaceAll(reaskProbeBot, "%SIZED_BY%", ` sized_by "outputs.probe.pending"`))
 	eng := New(wf, tmpStore(t), newStubExecutor())
 
 	// The origin run took the first re-ask crossing: priced at 2000 with
@@ -194,7 +195,7 @@ func TestLoopBudgetGuard_SizedBySamplesSurviveResume(t *testing.T) {
 	resumed.outputs["probe"] = map[string]any{"pending": 10}
 	resumed.budget.RecordUsage(spendOf(2_500, 0))
 
-	v := eng.loopBudgetShortfall("reask", resumed)
+	v := mustShortfall(t, eng, "reask", resumed)
 	if v != nil {
 		t.Fatalf("resumed run declined the crossing at %.0f %s: the size sample did not survive the pause", v.spent, v.dimension)
 	}

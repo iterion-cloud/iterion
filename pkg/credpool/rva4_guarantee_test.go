@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 const r4Bot = "docs-refresh"
@@ -162,8 +162,8 @@ func (w *r4World) req(run string, kind int, attemptID string, side bool, prefer 
 
 func (w *r4World) snapLeases() map[string]Lease {
 	s := w.h.leases
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s, release := s.actionView(context.Background())
+	defer release()
 	out := make(map[string]Lease, len(s.m))
 	for k, v := range s.m {
 		out[k] = v
@@ -359,11 +359,22 @@ func (w *r4World) checkHold(run string, kind int, prefer string, snap []r4Cand, 
 
 // --- operations -----------------------------------------------------------
 
+// r4AttemptMarker is the queued_at a launch attempt of a run takes, as the
+// publisher mints it: a birth's is its flip's millisecond (store.NextQueuedAt
+// with no prior); a completion's is the marker that retires the attempt it
+// completes (store.RetiringQueuedAt), ahead of the minting clock.
+func r4AttemptMarker(now time.Time, prior *time.Time) time.Time {
+	if prior == nil {
+		return store.NextQueuedAt(now, nil)
+	}
+	return store.RetiringQueuedAt(now, prior)
+}
+
 func (w *r4World) resolve(run string) {
 	ctx := context.Background()
 	w.nAttempt++
 	a := &r4Attempt{n: w.nAttempt, run: run, id: fmt.Sprintf("%s#A%d", run, w.nAttempt)}
-	a.marker = store.NextQueuedAt(w.h.now, w.markers[run])
+	a.marker = r4AttemptMarker(w.h.now, w.markers[run])
 	var kinds []int
 	for len(kinds) == 0 {
 		for k := range r4Kinds {

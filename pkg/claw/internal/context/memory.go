@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/config"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/config"
 )
 
 const (
@@ -119,24 +119,6 @@ func dirChain(dir string) []string {
 		chain = append(chain, parent)
 		dir = parent
 	}
-}
-
-// AncestorClaudeMdPaths returns existing CLAUDE.md paths from startDir up to
-// the filesystem root. startDir's file comes first; files higher up follow in
-// order, so callers can let leaves win on conflicts.
-func AncestorClaudeMdPaths(startDir string) ([]string, error) {
-	abs, err := filepath.Abs(startDir)
-	if err != nil {
-		return nil, err
-	}
-	var paths []string
-	for _, dir := range dirChain(abs) {
-		candidate := filepath.Join(dir, "CLAUDE.md")
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			paths = append(paths, candidate)
-		}
-	}
-	return paths, nil
 }
 
 // scopedAncestors returns the directories strictly above workDir, root-most

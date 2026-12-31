@@ -7,12 +7,12 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // LocalConnectors builds the connector catalog + guarded client an IN-PROCESS
@@ -313,7 +313,7 @@ type FacadeOperationError struct {
 
 func (e *FacadeOperationError) Error() string {
 	return fmt.Sprintf("runview: tool node %q declares `action: %s`, which the native facade for connector %q does not expose (it serves: %s) — "+
-		"name one of those verbs; a board act the facade does not serve (closing, commenting, assigning, …) goes through an agent or judge node's board tools under its capabilities: grant (C336 warns this at compile time). "+
+		"name one of those verbs; a board act the facade does not serve (closing, assigning, …) goes through an agent or judge node's board tools under its capabilities: grant (C336 warns this at compile time). "+
 		ConnectorAdmissionEnv+"=off keeps the old behaviour — the run starts and fails at the node.",
 		e.Node.NodeID, e.Node.Action, e.Node.Connector, strings.Join(e.Exposed, ", "))
 }

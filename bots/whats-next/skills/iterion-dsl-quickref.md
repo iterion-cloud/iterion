@@ -76,7 +76,7 @@ workflow my_workflow:
 | `agent` | LLM with tools and structured I/O | Most common |
 | `judge` | LLM verdict, no mutation | Tools optional |
 | `router` | Branch selection | Modes: `fan_out_all`, `fan_out_each`, `condition`, `round_robin`, `llm` |
-| `human` | Pause for human input | `interaction: human | llm | llm_or_human | review` (`async` is agent/judge-only — C240) |
+| `human` | Pause for human input | `interaction: human \| llm \| llm_or_human \| review` (`async` is agent/judge-only — C240) |
 | `tool` | Deterministic shell | No LLM; uses `{{input.x}}` templates with auto shell-escape |
 | `compute` | Deterministic expression | No LLM, no shell. Use for passthrough, derived booleans, loop guards. |
 | `emit` | Publish a run-scoped event | `event: "<name>"` + optional `with { k: "{{ref}}" }` payload. No LLM, no shell (ADR-051). |
@@ -192,7 +192,7 @@ Backend rules:
   retries the runtime falls through to the next provider
   transparently (generalises `RESCUE_PROVIDER`). Each element may
   pin its own model with `provider:model`
-  (`provider: "zai:glm-5.3,anthropic:claude-opus-5-5"`) so the
+  (`provider: "zai:glm-5.4,anthropic:claude-opus-5-5"`) so the
   fall-through swaps BOTH the hint and the wire model; a model-less
   element inherits the node `model:`. Honoured by `claude_code`
   (same-API family); `claw`/`codex` use only the first hint
@@ -286,13 +286,15 @@ Generated from the parser's property registry (`iterion dsl spec --write`). Form
 - `wait` — description str · event str · timeout str · output id
 - `await_answers` — description str · from str|id · timeout str
 - `fail` — description str · code str|id · message str · resumable bool
-- `workflow` — entry id.id · contract id · vars {vars} · attachments {attachments} · budget {budget} · resources {resources} · mcp {mcp} · compaction {compaction} · sandbox none|auto|{sandbox} · worktree auto|none · default_backend str · compress on|ultra|off · auto_memory on|off · ambient_context none|workspace|operator|all · codemode on|off|{codemode} · loop_budget_guard on|off · repo_devbox on|off · workspace_checkpoint on|off · permission off|ask|deny · allow [str] · ask [str] · deny [str] · tool_policy [tool] · capabilities [tool] · skills [skill] · interaction none|human|llm|llm_or_human|review|async|human_or_host
+- `workflow` — entry id.id · contract id · vars {vars} · attachments {attachments} · business_stores {business_stores} · budget {budget} · resources {resources} · mcp {mcp} · compaction {compaction} · sandbox none|auto|{sandbox} · worktree auto|none · default_backend str · compress on|ultra|off · auto_memory on|off · ambient_context none|workspace|operator|all · codemode on|off|{codemode} · loop_budget_guard on|off · repo_devbox on|off · workspace_checkpoint on|off · permission off|ask|deny · allow [str] · ask [str] · deny [str] · tool_policy [tool] · capabilities [tool] · skills [skill] · interaction none|human|llm|llm_or_human|review|async|human_or_host
+- `business_stores` (`business_stores:` in workflow) — entries `<id>:`
+- `business_store` (`business_stores:` in business_stores) — kind str|id · namespace str|id · required bool
 - `budget` (`budget:` in workflow) — max_parallel_branches int · max_duration str · max_cost_usd num · max_tokens int · warn_tokens int · max_iterations int · on_exceeded fail|pause
 - `resources` (`resources:` in workflow) — entries `<name>: <int> | ["member-a", "member-b"]`
 - `compaction` (`compaction:` in workflow, agent, judge) — threshold num · preserve_recent int
 - `memory` (`memory:` in agent, judge) — enabled bool · scope str · autoload [str] · read bool · write bool · pre_compact_inject bool · project_root bool (profile ≤1) · visibility "bot|project|cross_project|user|org|global"
 - `mcp` (`mcp:` in workflow, agent, judge) — autoload_project bool · inherit bool · servers [id] · disable [id]
-- `codemode` (`codemode:` in workflow, agent, judge) — mode on|off · tool_calls int · wall str · cpu str · memory int · script_bytes int · result_bytes int · tool_result_bytes int
+- `codemode` (`codemode:` in workflow, agent, judge) — mode on|off · defer on|off · tool_calls int · concurrent_tool_calls int · wall str · cpu str · memory int · script_bytes int · result_bytes int · tool_result_bytes int · store_entries int · store_bytes int · subagents_tokens int · subagents_tokens_per_agent int · subagents_concurrent int · subagents_steps_per_agent int
 - `sandbox` (`sandbox:` in workflow, agent, judge, tool) — mode none|auto|inline · image str · build {sandbox.build} · user str · workspace_folder str · host_state auto|none · post_create str · env map · mounts [str|id] · network {sandbox.network}
 - `sandbox.build` (`build:` in sandbox) — dockerfile str · context str · args map
 - `sandbox.network` (`network:` in sandbox) — mode open|allowlist|denylist · preset str|id · inherit replace|append · rules [str|id]
@@ -848,7 +850,7 @@ Block-form sandbox:
 ```iter fragment
 workflow isolated:
   sandbox:
-    image: "ghcr.io/socialgouv/iterion-sandbox-slim:v0.13"
+    image: "ghcr.io/iterion-cloud/iterion-sandbox-slim:v0.13"
     # or build:
     #   dockerfile: "Dockerfile.sandbox"
     #   context: "."

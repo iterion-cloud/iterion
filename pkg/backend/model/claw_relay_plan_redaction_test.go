@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // planTodoWireKeys maps every string field of the PERSISTED todo to the
@@ -87,7 +87,7 @@ func TestClawRelay_PersistsNoRelayedPlanInClear(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			handler, _ := b.multiplexerHandler(context.Background(), delegate.Task{NodeID: "campaign", Iteration: 1}, sessionSeed{})
+			handler, _ := b.multiplexerHandler(context.Background(), delegate.Task{NodeID: "campaign", Iteration: 1}, sessionSeed{}, newCrossingApprovalState())
 			handler.OnEvent(string(store.EventToolStarted), map[string]any{
 				"tool":        "todo_write",
 				"tool_use_id": "tu_9",
@@ -156,7 +156,7 @@ func TestClawRelay_APlanWritesOwnVocabularyCrossesUntouched(t *testing.T) {
 	  {"id":"t-1","content":"wire the relay","status":"done","priority":"high","activeForm":"wiring the relay"},
 	  {"id":"t-2","content":"ship it","status":"in_progress","priority":"medium"}
 	]}`
-	handler, _ := b.multiplexerHandler(context.Background(), delegate.Task{NodeID: "campaign", Iteration: 1}, sessionSeed{})
+	handler, _ := b.multiplexerHandler(context.Background(), delegate.Task{NodeID: "campaign", Iteration: 1}, sessionSeed{}, newCrossingApprovalState())
 	handler.OnEvent(string(store.EventToolStarted), map[string]any{
 		"tool": "todo_write", "tool_use_id": "tu_9", "iteration": 1,
 		"input": json.RawMessage(input), "input_size": len(input),

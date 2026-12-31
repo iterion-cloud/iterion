@@ -2,7 +2,7 @@ package tools
 
 import (
 	"encoding/json"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 	"testing"
 )
 

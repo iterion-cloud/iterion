@@ -22,7 +22,10 @@ const PUBLIC_ROUTES: { path: string; reason: string }[] = [
   { path: "/auth/password/change", reason: "password door — authenticates on the URL token" },
   { path: "/auth/forgot-password", reason: "password door — authenticates on the URL token" },
   { path: "/auth/reset", reason: "password door — authenticates on the URL token" },
+  { path: "/auth/email/confirm", reason: "email-change door — authenticates on the URL token" },
   { path: "/invitations/accept", reason: "pre-auth invitation door" },
+  { path: "/cli-auth", reason: "approval page of the CLI — signed out, it goes to the sign-in; signed in, it renders without StudioShell" },
+  { path: "/agora-auth", reason: "approval page of an Agora client — signed out, it goes to the sign-in; signed in, it renders without StudioShell" },
   { path: "/config/:id", reason: "shell-less config-share editor — self-authenticating" },
   { path: "/legal/:slug", reason: "public legal page outside StudioShell — sets its own document.title" },
 ];
@@ -30,7 +33,7 @@ const PUBLIC_ROUTES: { path: string; reason: string }[] = [
 // Table entries with no <Route> literal in App.tsx: the route exists, but a
 // view mounts it internally rather than the top-level Switch.
 const NON_LITERAL: { pattern: string; reason: string }[] = [
-  { pattern: "/pipelines/cards/:kind/:id", reason: "the pipelines view routes its card pages internally" },
+  { pattern: "/veilles", reason: "StudioShell selects the standalone Vigie portal before the operator Switch" },
 ];
 
 /** Every string-literal `path` attribute on a <Route> in App.tsx. */

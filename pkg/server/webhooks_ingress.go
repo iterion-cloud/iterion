@@ -10,11 +10,13 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/connector/ingress"
-	"github.com/SocialGouv/iterion/pkg/connector/intake"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/cloud/metrics"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connector/ingress"
+	"github.com/iterion-cloud/iterion/pkg/connector/intake"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // The connector ingress lane (ADR-168 §3, §8): one inbound delivery for a
@@ -63,8 +65,7 @@ var connectorIngressIPBucket = authBucketCfg{rate: 20, burst: 200}
 // tenant's backlog is full.
 const connectorBacklogRetryAfter = 30 * time.Second
 
-// ingressWriteTimeout bounds the intake write, which runs detached from the
-// request.
+// ingressWriteTimeout bounds each store phase after verification.
 const ingressWriteTimeout = 10 * time.Second
 
 // maxIngressErrorText bounds what a refusal's cause may put in the log or an
@@ -186,7 +187,7 @@ func (s *Server) handleConnectorIngress(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if s.authLimiter != nil {
-		if ok, retry := s.authLimiter.allow("wcip:"+s.rateBucket(r)+"|"+cfg.ID, connectorIngressIPBucket); !ok {
+		if ok, retry, _ := s.rateLimit("wcip", "wcip:"+s.rateBucket(r)+"|"+cfg.ID, connectorIngressIPBucket); !ok {
 			w.Header().Set("Retry-After", retrySeconds(retry))
 			httpError(w, http.StatusTooManyRequests, "rate limited")
 			return
@@ -219,7 +220,17 @@ func (s *Server) handleConnectorIngress(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
-	secret, err := webhooks.OpenHMACSecret(s.sealer, cfg.ID, cfg.HMACSecretSealed)
+	// The secret's use is committed where the delivery is accepted: one
+	// refused after it was read (liveness, rate, backlog, quota) leaves
+	// last_used_at alone.
+	pending, err := secrets.NewPendingUses(s.credentialUses())
+	if err != nil {
+		s.warnIngress(cfg, srcIP, "secret unavailable", err)
+		httpError(w, http.StatusInternalServerError, "the ingress's secret is unavailable")
+		return
+	}
+	markUsed := func() { pending.Commit(context.WithoutCancel(r.Context())) }
+	secret, err := webhooks.UseHMACSecret(r.Context(), pending, s.sealer, cfg)
 	if err != nil {
 		s.warnIngress(cfg, srcIP, "secret unavailable", err)
 		httpError(w, http.StatusInternalServerError, "the ingress's secret is unavailable")
@@ -253,7 +264,12 @@ func (s *Server) handleConnectorIngress(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Authenticated: the admission every inbound lane applies.
+	// Once verified, the delivery can outlive the sender. Give admission
+	// its own deadline so a disconnect during the tenant lookup or quota
+	// check cannot cancel the delivery before the intake write starts.
+	ctx, cancelAdmission := context.WithTimeout(context.WithoutCancel(ctx), s.ingressWriteBound())
+	defer cancelAdmission()
+	r = r.WithContext(ctx)
 	if !s.webhookLive(w, r, cfg) || !s.webhookRateAllowed(w, cfg) {
 		return
 	}
@@ -262,7 +278,7 @@ func (s *Server) handleConnectorIngress(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if d.Handshake != nil {
-		s.markWebhookUsed(cfg)
+		markUsed()
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, *d.Handshake)
@@ -272,7 +288,7 @@ func (s *Server) handleConnectorIngress(w http.ResponseWriter, r *http.Request) 
 		if s.logger != nil {
 			s.logger.Info("webhooks: connector ingress %s filtered a delivery: %s", cfg.ID, d.Filtered)
 		}
-		s.markWebhookUsed(cfg)
+		markUsed()
 		writeIngressAck(w, d.Ack)
 		return
 	}
@@ -282,7 +298,7 @@ func (s *Server) handleConnectorIngress(w http.ResponseWriter, r *http.Request) 
 	// spend again.
 	intakeID := intake.IntakeID(cfg.TenantID, intake.IngressSource(cfg.ID), d.DedupKey)
 	if _, err := s.connectorIntakes.GetIntake(ctx, cfg.TenantID, intakeID); err == nil {
-		s.markWebhookUsed(cfg)
+		markUsed()
 		writeIngressAck(w, d.Ack)
 		return
 	} else if !errors.Is(err, intake.ErrNotFound) {
@@ -302,7 +318,7 @@ func (s *Server) handleConnectorIngress(w http.ResponseWriter, r *http.Request) 
 		}
 		if n >= limit {
 			if s.cfg.Metrics != nil {
-				s.cfg.Metrics.WebhookThrottledTotal.WithLabelValues(string(cfg.Provider), "backlog_full").Inc()
+				s.cfg.Metrics.WebhookThrottledTotal.WithLabelValues(string(cfg.Provider), metrics.WebhookThrottledBacklogFull).Inc()
 			}
 			w.Header().Set("Retry-After", strconv.Itoa(int(connectorBacklogRetryAfter.Seconds())))
 			httpError(w, http.StatusServiceUnavailable, "the team's connector backlog is full (%d unprocessed deliveries, cap %d, %s)", n, limit, intake.EnvBacklogMax)
@@ -339,7 +355,7 @@ func (s *Server) handleConnectorIngress(w http.ResponseWriter, r *http.Request) 
 			if !created {
 				release()
 			}
-			s.markWebhookUsed(cfg)
+			markUsed()
 			writeIngressAck(w, d.Ack)
 			return
 		case errors.Is(gerr, intake.ErrNotFound):
@@ -353,11 +369,11 @@ func (s *Server) handleConnectorIngress(w http.ResponseWriter, r *http.Request) 
 		// charged, this one is the redelivery.
 		release()
 	}
-	s.markWebhookUsed(cfg)
+	markUsed()
 	writeIngressAck(w, d.Ack)
 }
 
-// ingressWriteBound is the bound of the intake write and of its re-read
+// ingressWriteBound bounds admission, the intake write and its re-read separately
 // (ingressWriteTimeout unless a test sets ingressWriteLimit).
 func (s *Server) ingressWriteBound() time.Duration {
 	if s.ingressWriteLimit > 0 {

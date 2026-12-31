@@ -5,11 +5,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // #991 — a run records WHICH tier funded it, so "who paid for this?" stays
@@ -64,7 +64,7 @@ func TestCredentialTiers_platformThenPoolAfterTheKeyIsWithdrawn(t *testing.T) {
 
 	// 1. The launch. Every tenant tier abstained and no pledge is lending,
 	//    so the deployment's own fallback pays.
-	launch, err := p.resolveAndSealCredentials(tctx, "run-991", poolOrg, poolTeam, "requester", "docs-refresh", "", nil, nil, nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+	launch, err := p.resolveAndSealCredentials(tctx, "run-991", poolOrg, poolTeam, "requester", "docs-refresh", "", nil, nil, nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolve (launch): %v", err)
 	}
@@ -91,7 +91,7 @@ func TestCredentialTiers_platformThenPoolAfterTheKeyIsWithdrawn(t *testing.T) {
 
 	// 3. The resume, same run. A field written only at launch would still
 	//    say "platform" here and send an operator to the wrong door.
-	resumed, err := p.resolveAndSealCredentials(tctx, "run-991", poolOrg, poolTeam, "requester", "docs-refresh", "", nil, nil, nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+	resumed, err := p.resolveAndSealCredentials(tctx, "run-991", poolOrg, poolTeam, "requester", "docs-refresh", "", nil, nil, nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolve (resume): %v", err)
 	}
@@ -142,7 +142,7 @@ func TestCredentialTiers_anUnstampedCredentialStillNamesItsTier(t *testing.T) {
 		runSecrets: secrets.NewMemoryRunSecretsStore(), sealer: sealer,
 		oauthForfait: oauth, logger: iterlog.New(iterlog.LevelError, nil),
 	}
-	creds, err := p.resolveAndSealCredentials(store.WithTenant(ctx, poolTeam), "run-unstamped", poolOrg, poolTeam, "requester", "docs-refresh", "", nil, nil, nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+	creds, err := p.resolveAndSealCredentials(store.WithTenant(ctx, poolTeam), "run-unstamped", poolOrg, poolTeam, "requester", "docs-refresh", "", nil, nil, nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
@@ -218,7 +218,7 @@ func TestCredentialTiers_nothingSealedNamesNoTier(t *testing.T) {
 func (f *poolFixture) mustResolveEmpty(t *testing.T) (secrets.RunBundle, credResolution) {
 	t.Helper()
 	ctx := store.WithTenant(context.Background(), poolTeam)
-	creds, err := f.pub.resolveAndSealCredentials(ctx, "run-empty", poolOrg, poolTeam, "requester", "docs-refresh", "", nil, nil, nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+	creds, err := f.pub.resolveAndSealCredentials(ctx, "run-empty", poolOrg, poolTeam, "requester", "docs-refresh", "", nil, nil, nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}

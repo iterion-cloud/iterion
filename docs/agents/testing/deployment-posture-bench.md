@@ -7,7 +7,7 @@ use. This page is about measuring such a guarantee where it has to hold.
 
 The live instance is the codemode posture bench — `task bench:codemode-inpod`
 (docker) and `task bench:codemode-cluster` (containerd),
-[#3155](https://github.com/SocialGouv/iterion/issues/3155), ADR-165.
+[#3155](https://github.com/iterion-cloud/iterion/issues/3155), ADR-165.
 
 ## What the unit suite already does, and what it cannot
 

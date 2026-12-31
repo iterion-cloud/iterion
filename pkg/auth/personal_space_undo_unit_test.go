@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth/oidc"
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // createPersonalTeam used to leave behind whatever its four writes had
@@ -54,7 +54,7 @@ var personalSpaceWrites = []string{
 	"fourth (the owner team grant)",
 }
 
-func TestCreatePersonalTeam_aFailedWriteLeavesNoSpaceAndTheRetryKeepsTheSlug(t *testing.T) {
+func TestCreatePersonalTeam_aFailedWriteLeavesNoSpaceAndTheRetrySucceeds(t *testing.T) {
 	ctx := context.Background()
 	for k := 1; k <= 4; k++ {
 		t.Run(fmt.Sprintf("the %s write fails", personalSpaceWrites[k-1]), func(t *testing.T) {
@@ -66,26 +66,21 @@ func TestCreatePersonalTeam_aFailedWriteLeavesNoSpaceAndTheRetryKeepsTheSlug(t *
 			} else if !errors.Is(err, errStoreUnreachable) {
 				t.Fatalf("err = %v, want the store failure of write %d", err, k)
 			}
-			base := identity.SlugifyTeamName(u.Email)
-			assertNoPersonalSpace(t, svc, u, base, fmt.Sprintf("write %d", k))
+			assertNoPersonalSpace(t, svc, u, fmt.Sprintf("write %d", k))
 
 			// The retry — the next signup attempt, or the next SSO login of
-			// the same person — gets the slugs derived from their email, not
-			// <base>-2 pushed by the orphans of the attempt that failed.
+			// the same person — provisions one whole space.
 			gate.disarm()
 			space, err := svc.createPersonalTeam(ctx, u)
 			if err != nil {
 				t.Fatalf("the retry after write %d failed: %v", k, err)
 			}
-			if space.team.Slug != base {
-				t.Fatalf("the retry after write %d answered team slug %q, want %q: the first attempt left a team row holding it", k, space.team.Slug, base)
-			}
 			org, err := svc.store.GetOrg(ctx, space.orgID)
 			if err != nil {
 				t.Fatalf("read the org the retry created: %v", err)
 			}
-			if org.Slug != base {
-				t.Fatalf("the retry after write %d answered org slug %q, want %q: the first attempt left an org row holding it", k, org.Slug, base)
+			if !org.Personal || space.team.OrgID != org.ID {
+				t.Fatalf("the retry after write %d answered team %+v in org %+v", k, space.team, org)
 			}
 		})
 	}
@@ -142,7 +137,7 @@ func TestRegisterOpen_aFailedPersonalSpaceLeavesNoOrphanOrgOrTeam(t *testing.T) 
 			if err != nil {
 				t.Fatalf("read the account the registration wrote: %v", err)
 			}
-			assertNoPersonalSpace(t, svc, u, identity.SlugifyTeamName(email), fmt.Sprintf("write %d", k))
+			assertNoPersonalSpace(t, svc, u, fmt.Sprintf("write %d", k))
 
 			// The price this change does NOT pay: the account row stands —
 			// no account delete exists in the identity store (#2655 R1) — so
@@ -196,7 +191,7 @@ func TestLoginWithExternal_aFailedPersonalSpaceLeavesNoOrphanAndTheRetrySignsIn(
 			if err != nil {
 				t.Fatalf("read the account the first login wrote: %v", err)
 			}
-			assertNoPersonalSpace(t, svc, u, identity.SlugifyTeamName(email), fmt.Sprintf("write %d", k))
+			assertNoPersonalSpace(t, svc, u, fmt.Sprintf("write %d", k))
 
 			gate.disarm()
 			res, err := svc.LoginWithExternal(ctx, ext, "ua", "ip")
@@ -212,14 +207,26 @@ func TestLoginWithExternal_aFailedPersonalSpaceLeavesNoOrphanAndTheRetrySignsIn(
 
 // assertNoPersonalSpace is the invariant the compensation owes: no org, no
 // team and no owner row of a personal space that did not finish survives.
-func assertNoPersonalSpace(t *testing.T, svc *Service, u identity.User, base, what string) {
+func assertNoPersonalSpace(t *testing.T, svc *Service, u identity.User, what string) {
 	t.Helper()
 	ctx := context.Background()
-	if o, err := svc.store.GetOrgBySlug(ctx, base); !errors.Is(err, identity.ErrNotFound) {
-		t.Fatalf("%s left the personal org %+v standing (read err %v): its slug is taken and the retry answers %s-2", what, o, err, base)
+	orgs, err := svc.store.ListOrgs(ctx, identity.Page{Limit: 500})
+	if err != nil {
+		t.Fatalf("list the orgs: %v", err)
 	}
-	if tm, err := svc.store.GetTeamBySlug(ctx, base); !errors.Is(err, identity.ErrNotFound) {
-		t.Fatalf("%s left the personal team %+v standing (read err %v): its slug is taken and the retry answers %s-2", what, tm, err, base)
+	for _, o := range orgs {
+		if o.Personal && o.CreatedBy == u.ID {
+			t.Fatalf("%s left the personal org %+v standing", what, o)
+		}
+	}
+	teams, err := svc.store.ListTeams(ctx, identity.Page{Limit: 500})
+	if err != nil {
+		t.Fatalf("list the teams: %v", err)
+	}
+	for _, tm := range teams {
+		if tm.Personal && tm.CreatedBy == u.ID {
+			t.Fatalf("%s left the personal team %+v standing", what, tm)
+		}
 	}
 	ms, err := svc.store.ListMembershipsByUser(ctx, u.ID)
 	if err != nil {
@@ -264,5 +271,5 @@ func TestCreatePersonalSpaceIn_everyCommittedWriteHasItsUndo(t *testing.T) {
 	if _, gerr := svc.store.GetTeam(ctx, space.team.ID); !errors.Is(gerr, identity.ErrNotFound) {
 		t.Errorf("the personal team survived the compensation (read err %v)", gerr)
 	}
-	assertNoPersonalSpace(t, svc, u, identity.SlugifyTeamName(u.Email), "the compensation of a completed space")
+	assertNoPersonalSpace(t, svc, u, "the compensation of a completed space")
 }

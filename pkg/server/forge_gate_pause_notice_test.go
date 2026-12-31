@@ -5,11 +5,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
-	"github.com/SocialGouv/iterion/pkg/botsource"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/botsource"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 type stubCommenter struct {
@@ -29,6 +30,7 @@ func (c *stubCommenter) CommentIssue(_ context.Context, repo string, number int,
 // must therefore say so on the pull request: what happened, when it
 // resumes, and (for a spend ceiling) that waiting alone may not be enough.
 func TestGatePausedNoticePostsOnThePR(t *testing.T) {
+	t.Parallel()
 	const (
 		team  = "t1"
 		repo  = "acme/widgets"
@@ -604,5 +606,33 @@ func TestGatePausedNotice_TeamAuthoredBotKeepsItsRole(t *testing.T) {
 	}
 	if !strings.Contains(c.bodies[0], "Review paused") {
 		t.Fatalf("a team-authored reviewer must get the reviewer notice; got:\n%s", c.bodies[0])
+	}
+}
+
+// The cause is cut to its budget on a rune boundary (#4466): a multi-byte
+// character at the cut used to leave half of itself in the comment — invalid
+// UTF-8, rendered as a replacement box.
+func TestGatePauseCause_CutsOnARuneBoundary(t *testing.T) {
+	// "a" then 200 × "é" (two bytes each): byte 300 is the second byte of the
+	// 150th é — the cut lands inside a character.
+	long := "a" + strings.Repeat("é", 200)
+	got := gatePauseCause(&store.Run{Error: long})
+	if !utf8.ValidString(got) {
+		t.Fatalf("the cause is not valid UTF-8: %q", got)
+	}
+	if want := "a" + strings.Repeat("é", 149) + "…"; got != want {
+		t.Fatalf("the cause = %q (%d bytes), want the 299 bytes before the straddling é, then the marker", got, len(got))
+	}
+	// A space the cut leaves at the end is trimmed before the marker.
+	if got, want := gatePauseCause(&store.Run{Error: strings.Repeat("ab ", 200)}), strings.Repeat("ab ", 99)+"ab…"; got != want {
+		t.Fatalf("the cause of a cut at a space = %q, want %q", got, want)
+	}
+	// The budget is 300 bytes, and the marker follows them.
+	if got, want := gatePauseCause(&store.Run{Error: strings.Repeat("a", 400)}), strings.Repeat("a", 300)+"…"; got != want {
+		t.Fatalf("400 ASCII bytes give %d bytes, want the 300 of the budget, then the marker", len(got))
+	}
+	// Within its budget, the first line is the cause, with no marker.
+	if got := gatePauseCause(&store.Run{Error: "rate_limited: weekly limit\nnext line"}); got != "rate_limited: weekly limit" {
+		t.Fatalf("a cause within its budget = %q", got)
 	}
 }

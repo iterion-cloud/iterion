@@ -5,34 +5,37 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/backend/ambient"
-	"github.com/SocialGouv/iterion/pkg/backend/automemory"
-	"github.com/SocialGouv/iterion/pkg/backend/detect"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/backend/recipe"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
-	"github.com/SocialGouv/iterion/pkg/git"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/reviewtopology"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runtime/recovery"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/subbotcontracts"
-	"github.com/SocialGouv/iterion/pkg/subbotsource"
-	"github.com/SocialGouv/iterion/pkg/supervise"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/backend/ambient"
+	"github.com/iterion-cloud/iterion/pkg/backend/automemory"
+	"github.com/iterion-cloud/iterion/pkg/backend/detect"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/recipe"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
+	"github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/reviewtopology"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runtime/recovery"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/subbotcontracts"
+	"github.com/iterion-cloud/iterion/pkg/subbotsource"
+	"github.com/iterion-cloud/iterion/pkg/supervise"
 )
 
 // RunOptions holds the configuration for the run command.
@@ -56,9 +59,12 @@ type RunOptions struct {
 	NoInteractive      bool                 // disable interactive TTY prompting on human pause
 	Executor           runtime.NodeExecutor // pluggable executor (nil = stub)
 	// Background marks this invocation as a managed-runner subprocess
-	// spawned by the studio server. The CLI writes a .pid file so the
-	// server can detect liveness across its own restart, and forces
-	// NoInteractive (no TTY in the spawned process).
+	// spawned by a detached launcher (the studio server, the operator
+	// MCP's local_run). Its spawner writes the run's .pid; the CLI
+	// removes it as the run ends, under the run's binding
+	// (removeManagedRunnerPID). It claims the document --run-id names,
+	// or births the run when none exists, and forces NoInteractive (no
+	// TTY in the spawned process).
 	Background bool
 	// MergeInto controls the worktree-finalization fast-forward target
 	// for `worktree: auto` runs. "" or "current" → FF the user's
@@ -88,7 +94,7 @@ type RunOptions struct {
 	// SandboxDefaultImage overrides the image ref used by `sandbox: auto`
 	// when no .devcontainer/devcontainer.json is found in the workspace.
 	// Empty inherits ITERION_SANDBOX_DEFAULT_IMAGE then the built-in
-	// default (`ghcr.io/socialgouv/iterion-sandbox-slim:<iterion-version>`).
+	// default (`ghcr.io/iterion-cloud/iterion-sandbox-slim:<iterion-version>`).
 	SandboxDefaultImage string
 	// SandboxHostState controls whether the host's `~/.iterion` (run
 	// store) and `~/.claude` (Claude Code OAuth + sessions) are
@@ -211,6 +217,10 @@ func cliLaunchTrust() store.RunTrust {
 	return store.RunTrustDefault.Lowest(store.RunTrust(envtrust.CarriedRunTrust()))
 }
 
+// refusedLaunch is what a launch under the run ID of a run being deleted does
+// not do, and what to do instead (deletionBegun).
+const refusedLaunch = "it is not executed; launch without --run-id, or under another one"
+
 // cliRunTrust settles the workspace trust this `iterion run` executes under:
 // the carrier's (cliLaunchTrust), lowered by the recorded trust of the run
 // document `--run-id` names when one already exists. The engine adopts the
@@ -220,16 +230,29 @@ func cliLaunchTrust() store.RunTrust {
 // run's own id, the launch must not boot the operator's ambient MCP servers
 // or resolve the tenant's connectors first. A fresh id has no document; any
 // other read failure is returned, not guessed.
-func cliRunTrust(ctx context.Context, s store.RunStore, runID string) (store.RunTrust, error) {
+//
+// The run is read through the read door without its write lock: the launch may
+// still be refused at compile, and must then leave no trace of itself in the
+// store, a lock file included. The returned context is the one the launch goes
+// on under (runExecutionContext).
+func cliRunTrust(ctx context.Context, s store.RunStore, runID string) (context.Context, store.RunTrust, bool, error) {
 	trust := cliLaunchTrust()
-	r, err := s.LoadRun(ctx, runID)
-	switch {
-	case errors.Is(err, store.ErrRunNotFound):
-		return trust, nil
-	case err != nil:
-		return "", fmt.Errorf("read run %s to settle its workspace trust: %w", runID, err)
+	bound, r, err := store.ObserveRunFrom(ctx, s, runID, store.LockFreeObservation())
+	if err == nil {
+		bound, err = runExecutionContext(ctx, bound, r)
 	}
-	return trust.Lowest(r.Trust), nil
+	if refusal := deletionBegun(s, runID, err, refusedLaunch); refusal != nil {
+		return ctx, "", false, refusal
+	}
+	switch {
+	case errors.Is(err, store.ErrRunNotFound) && errtrack.AllLeafCauses(err, func(cause error) bool {
+		return errors.Is(cause, store.ErrRunNotFound) || errors.Is(cause, fs.ErrNotExist)
+	}):
+		return ctx, trust, false, nil
+	case err != nil:
+		return ctx, "", false, fmt.Errorf("read run %s to settle its workspace trust: %w", runID, err)
+	}
+	return bound, trust.Lowest(r.Trust), true, nil
 }
 
 // skipMCPHealthFromEnv reports whether ITERION_SKIP_MCP_HEALTH is truthy, so
@@ -241,7 +264,7 @@ func skipMCPHealthFromEnv() bool {
 }
 
 // RunRun executes a workflow or recipe and reports the outcome.
-func RunRun(ctx context.Context, opts RunOptions, p *Printer) error {
+func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 	level, err := iterlog.ResolveLevel(opts.LogLevel, "ITERION_LOG_LEVEL")
 	if err != nil {
 		return err
@@ -281,7 +304,8 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) error {
 	// buildEngine still stamps the same flags on the run document, so accepting
 	// malformed values only on the injected path would make that seam lie about
 	// production behaviour and silently omit the invalid rows.
-	if _, err := model.ParseModelOverrides(opts.ModelFor, opts.BackendFor, opts.EffortFor); err != nil {
+	launchFlags, err := model.ParseModelOverrides(opts.ModelFor, opts.BackendFor, opts.EffortFor)
+	if err != nil {
 		return err
 	}
 
@@ -300,12 +324,6 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) error {
 		}
 	}
 
-	telemetry, err := startRunTelemetry(runID, logger)
-	if err != nil {
-		return err
-	}
-	defer telemetry.shutdown()
-
 	// The launch trust settles BEFORE the compile, from a READ-ONLY view of
 	// the store (store.Open creates nothing): `--run-id` can name a run whose
 	// document already exists, and the trust that document holds floors this
@@ -323,7 +341,7 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) error {
 	// untrusted (cliLaunchTrust); an operator's own `iterion run` carries
 	// nothing and stays trusted; a `--run-id` that names an existing fork run
 	// is lowered to it. One value for the engine and the compile.
-	launchTrust, err := cliRunTrust(ctx, store.Open(storeDir), runID)
+	ctx, launchTrust, existingRun, err := cliRunTrust(ctx, store.Open(storeDir), runID)
 	if err != nil {
 		return err
 	}
@@ -331,12 +349,6 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) error {
 		runtime.WithLogger(logger),
 		runtime.WithRecoveryDispatch(recovery.Dispatch(recovery.DefaultRecipes())),
 		runtime.WithTrust(launchTrust, ""),
-	}
-	if telemetry.prometheus != nil {
-		engineOpts = append(engineOpts, runtime.WithEventObserver(telemetry.prometheus.EventObserver()))
-	}
-	if telemetry.otlp != nil {
-		engineOpts = append(engineOpts, runtime.WithEventObserver(telemetry.otlp.EventObserver()))
 	}
 
 	// Resolve the workflow source: either via recipe (which may
@@ -359,6 +371,8 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) error {
 	if err != nil {
 		return err
 	}
+
+	botID := runview.ResolveBotID("", bundleManifestName(bundleHandle), iterFile)
 
 	// Apply CLI budget overrides AFTER the workflow (and any recipe/preset
 	// budget) is resolved, but BEFORE buildRunExecutor — the executor
@@ -387,111 +401,52 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) error {
 		engineOpts = append(engineOpts, runtime.WithWorkspaceTracker(tracker))
 	}
 
-	logger, logCloser := teeRunLog(logger, level, storeDir, runID)
-	// Re-emit the engineOpts entry: the handle changed either way — the
-	// tee's own logger, or the per-run fork the failure path returns — and
-	// this one is the run's (the slot BuildExecutor sets its matcher on).
-	// WithLogger overwrites on each call, so appending is sufficient.
-	engineOpts = append(engineOpts, runtime.WithLogger(logger))
-	if logCloser != nil {
-		defer logCloser.Close()
-	}
-
-	// DSL-declared supervisors (`supervisor NAME:`): wire an in-process
-	// event hub onto the engine so each coordinator can observe this run
-	// live. Injection (store-direct) is set up after the store exists.
-	// The shared gate resolves the kill switch (--supervisors →
-	// ITERION_SUPERVISORS → on) and logs the skip — AFTER the tee, so
-	// "why didn't the coach steer?" is answerable from run.log.
-	var superviseHub *supervise.EventHub
-	if len(wf.Supervisors) > 0 && supervise.DeclaredEnabledOrWarn(opts.Supervisors, len(wf.Supervisors), logger) {
-		superviseHub = supervise.NewEventHub()
-		engineOpts = append(engineOpts, runtime.WithEventObserver(superviseHub.Publish))
-	}
-
 	s, err := store.New(storeDir, store.WithLogger(logger))
 	if err != nil {
 		return fmt.Errorf("cannot create store: %w", err)
 	}
 
-	// Wrap the concrete pointer in the interface only when non-nil so
-	// the typed-nil gotcha doesn't fire inside buildRunExecutor —
-	// passing a nil *PrometheusExporter directly yields a non-nil
-	// interface value whose method dispatch panics on the first
-	// callback.
-	var exporterHooks exporterEventHooks
-	if telemetry.prometheus != nil {
-		exporterHooks = telemetry.prometheus
-	}
-	var hookObservers []func(store.Event)
-	if superviseHub != nil {
-		hookObservers = []func(store.Event){superviseHub.Publish}
-	}
-	// The connectors resolve for the trust the engine and the compile were
-	// given above: launchTrust, the one value for the whole run.
-	executor, err := buildRunExecutor(opts, tiersMatchTheEngine, wf, s, lineage{runID: runID, trust: connection.TrustOfRun(launchTrust)}, storeDir, logger,
-		// This run's engine is built below with no WithWorkDir: it fills its
-		// own workDir with the process cwd and roots the run at that
-		// directory's repository, which is what the screen's probe then
-		// resolves from the same cwd.
-		"", exporterHooks,
-		runview.ResolveBotID("", bundleManifestName(bundleHandle), iterFile), hookObservers)
-	if err != nil {
-		return err
-	}
-	// The ENGINE's context needs the credentials too, not only the
-	// executor's: declared file secrets are mounted into the sandbox at
-	// run start, from the ctx handed to Run. Without this the mount is
-	// skipped and an optional secret silently never reaches the bot.
-	if localStore, localSealer, lsErr := localSecretsForRun(len(wf.Secrets) > 0, storeDir, logger); lsErr != nil {
-		return lsErr
-	} else if stamped, sErr := runview.StampLocalCredentials(ctx, wf, localStore, localSealer, logger); sErr != nil {
-		return sErr
-	} else {
-		ctx = stamped
-	}
 	// The CLI is another launch authority, so it stamps the same context
 	// contract as the service/cloud paths before the engine can execute a
 	// node. The policy is opt-in through ITERION_RELIABILITY_MODE, with
 	// ITERION_EXECUTION_CONTEXT_POLICY kept as the compatibility alias read
 	// only when that is unset (pkg/reliability.ModeFromEnv). Naming just the
 	// alias is what made the documented rollback look inert.
-	cliContext := runview.ResolveExecutionContext(ctx, s, runID, runview.LaunchSpec{
-		FilePath: iterFile,
-		Source:   "",
-		WorkDir:  "",
-	}, wf, wfHash, runview.ExecutionContextPolicyFromEnv(), "")
-	cliContext.LaunchSurface = "cli"
-	engineOpts = append(engineOpts, runtime.WithExecutionContext(cliContext))
-	if c, ok := executor.(io.Closer); ok {
-		defer func() {
-			if cerr := c.Close(); cerr != nil {
-				logger.Warn("executor close: %v", cerr)
-			}
-		}()
-	}
-	if err := runview.MCPHealthCheck(ctx, executor, wf.ActiveMCPServers); err != nil {
-		if opts.SkipMCPHealth || skipMCPHealthFromEnv() {
-			logger.Warn("MCP health-check failed but tolerated (--skip-mcp-health / ITERION_SKIP_MCP_HEALTH): %v", err)
-		} else {
-			return err
+	launchSpec := runview.LaunchSpec{FilePath: iterFile}
+	if opts.Background && existingRun {
+		// A detached launcher that persisted the declaration before handoff
+		// (the studio) left its policy and business stores on the document:
+		// the CLI builds its engine with them. A --run-id that names no
+		// document (the operator MCP's local_run) has no launch context to
+		// load: the run is born below, as a fresh `iterion run --run-id` is.
+		// Read through the read door with its default observation: the engine
+		// writes the document next.
+		bound, prior, loadErr := store.ObserveRunFrom(ctx, s, runID)
+		if refusal := deletionBegun(s, runID, loadErr, refusedLaunch); refusal != nil {
+			return refusal
+		}
+		if loadErr == nil {
+			ctx, loadErr = runExecutionContext(ctx, bound, prior)
+		}
+		if loadErr != nil {
+			return fmt.Errorf("load launch context: %w", loadErr)
+		}
+		launchSpec.ExecutionContext = prior.ExecutionContext
+		launchSpec.ParentRunID = prior.ParentRunID
+		if prior.ExecutionContext != nil {
+			launchSpec.ParentNodeID = prior.ExecutionContext.Lineage.ParentNodeID
 		}
 	}
-
-	// Wire the subbot runner so `subbot` nodes can run a child .bot as a
-	// nested run in the same store. Resolved relative to the parent .bot.
-	engineOpts = append(engineOpts, runtime.WithSubbotRunner(
-		subbotRunnerForCLI(iterFile, storeDir, s, logger, opts)))
-
-	eng := buildEngine(wf, s, executor, opts, wfHash, iterFile, runName, bundleHandle, engineOpts)
-
+	cliContext, contextErr := runview.ResolveExecutionContext(ctx, s, runID, launchSpec, wf, wfHash, runview.ExecutionContextPolicyFromEnv(), "")
+	if contextErr != nil {
+		return contextErr
+	}
+	cliContext.LaunchSurface = "cli"
+	engineOpts = append(engineOpts, runtime.WithExecutionContext(cliContext))
 	// Fold the bundle's file-based presets (presets/<name>.md) into the
 	// workflow's preset set so `--preset <name>` resolves them and their var
-	// overrides flow through buildRunInputs. The run's logger carries what
-	// the merge finds — a malformed preset file, a prompt body whose
-	// `{{secrets.X}}` reaches a sink its secret withholds — on the command
-	// that is about to pay for the run, not only on the engine's backstop
-	// pass.
+	// overrides flow through buildRunInputs. The engine re-applies this as a
+	// backstop and logs any malformed preset files.
 	runtime.MergeBundlePresets(wf, bundleHandle, opts.Preset, logger)
 
 	inputs, err := buildRunInputs(wf, opts.Preset, opts.Vars, opts.AllowUnknownInputs)
@@ -518,6 +473,167 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) error {
 	if inj := reviewtopology.InjectAll(wf, inputs, reviewtopology.InventoryFromReport(detect.Detect(ctx)), opts.ReviewMode); inj.Summary() != "" {
 		logger.Info("%s", inj.Summary())
 	}
+	// A conditional fallback sees these launch inputs. Refuse impossible
+	// overrides before recording the run or starting its executor.
+	if err := screenRootLaunchRows(ctx, p, runID, wf, botID, inputs, launchFlags, nil); err != nil {
+		return err
+	}
+
+	launchCtx := ctx
+	var invocation store.PreparedRunInvocation
+	if opts.RunID != "" && existingRun {
+		// The document the launch claims is read through the read door with
+		// its default observation: the engine writes it next, under the
+		// context prepared here. Nothing is born, so a refusal retires
+		// nothing.
+		bound, prior, readErr := store.ObserveRunFrom(ctx, s, runID)
+		if refusal := deletionBegun(s, runID, readErr, refusedLaunch); refusal != nil {
+			return refusal
+		}
+		if readErr == nil {
+			ctx, readErr = runExecutionContext(ctx, bound, prior)
+		}
+		if readErr != nil {
+			return readErr
+		}
+		invocation = store.PreparedRunInvocation{Context: ctx, Run: prior}
+	} else {
+		// A fresh run is born through the launch preimage of the engine
+		// built for it below (ADR-181 D3): the launch states the run ID and
+		// the inputs, the engine's options the rest. The options added once
+		// the run is born (telemetry, the run log, supervisors, the subbot
+		// runner) are none the run's record carries. A managed runner
+		// (--background) whose --run-id names no document is born the same
+		// way; one whose document exists claims it.
+		preimage, freezeErr := runtime.LaunchPreimageOf(ctx, wf, s, store.Run{ID: runID, Inputs: inputs}, cliEngineOptions(opts, wfHash, iterFile, runName, bundleHandle, engineOpts)...)
+		if freezeErr != nil {
+			return fmt.Errorf("launch preimage of run %s: %w", runID, freezeErr)
+		}
+		invocation, err = store.PrepareRunInvocation(ctx, s, store.LaunchBirthInvocation{Preimage: preimage})
+		if invocation.Context != nil {
+			ctx = invocation.Context
+		}
+	}
+	// Until RunPrepared takes over, every setup failure must close the
+	// birth we own. RetirePreparedRun leaves pickups and successors alone.
+	// Name the failing stage without copying dynamic errors into the run.
+	stage := runtime.StagePreparation
+	engineHandoff := false
+	defer func() {
+		if !engineHandoff {
+			retErr = runtime.RetirePreparedRun(ctx, s, invocation, retErr, runtime.PreparedStopOptions{Stage: stage, LaunchContext: launchCtx})
+		}
+	}()
+	if err != nil {
+		return err
+	}
+
+	stage = runtime.StageTelemetry
+	telemetry, err := startRunTelemetry(runID, logger)
+	if err != nil {
+		return err
+	}
+	defer telemetry.shutdown()
+
+	if telemetry.prometheus != nil {
+		engineOpts = append(engineOpts, runtime.WithEventObserver(telemetry.prometheus.EventObserver()))
+	}
+	if telemetry.otlp != nil {
+		engineOpts = append(engineOpts, runtime.WithEventObserver(telemetry.otlp.EventObserver()))
+	}
+
+	stage = runtime.StageRunLog
+	logger, logCloser, logErr := teeRunLogContext(ctx, logger, level, storeDir, runID)
+	if logErr != nil {
+		return fmt.Errorf("open run.log: %w", logErr)
+	}
+	// Re-emit the engineOpts entry: the handle changed either way — the
+	// tee's own logger, or the per-run fork the failure path returns — and
+	// this one is the run's (the slot BuildExecutor sets its matcher on).
+	// WithLogger overwrites on each call, so appending is sufficient.
+	engineOpts = append(engineOpts, runtime.WithLogger(logger))
+	if logCloser != nil {
+		defer logCloser.Close()
+	}
+
+	// DSL-declared supervisors (`supervisor NAME:`): wire an in-process
+	// event hub onto the engine so each coordinator can observe this run
+	// live. Injection (store-direct) is set up after the store exists.
+	// The shared gate resolves the kill switch (--supervisors →
+	// ITERION_SUPERVISORS → on) and logs the skip — AFTER the tee, so
+	// "why didn't the coach steer?" is answerable from run.log.
+	var superviseHub *supervise.EventHub
+	if len(wf.Supervisors) > 0 && supervise.DeclaredEnabledOrWarn(opts.Supervisors, len(wf.Supervisors), logger) {
+		superviseHub = supervise.NewEventHub()
+		engineOpts = append(engineOpts, runtime.WithEventObserver(superviseHub.Publish))
+	}
+
+	// Wrap the concrete pointer in the interface only when non-nil so
+	// the typed-nil gotcha doesn't fire inside buildRunExecutor —
+	// passing a nil *PrometheusExporter directly yields a non-nil
+	// interface value whose method dispatch panics on the first
+	// callback.
+	var exporterHooks exporterEventHooks
+	if telemetry.prometheus != nil {
+		exporterHooks = telemetry.prometheus
+	}
+	var hookObservers []func(store.Event)
+	if superviseHub != nil {
+		hookObservers = []func(store.Event){superviseHub.Publish}
+	}
+	stage = runtime.StageExecutor
+	// The connectors resolve for the trust the engine and the compile were
+	// given above: launchTrust, the one value for the whole run.
+	executor, err := buildRunExecutor(ctx, opts, tiersMatchTheEngine, wf, s, lineage{runID: runID, inputs: inputs, trust: connection.TrustOfRun(launchTrust)}, storeDir, logger,
+		// This run's engine is built below with no WithWorkDir: it fills its
+		// own workDir with the process cwd and roots the run at that
+		// directory's repository, which is what the screen's probe then
+		// resolves from the same cwd.
+		"", exporterHooks, botID, hookObservers)
+	if err != nil {
+		return err
+	}
+	executorClosed := false
+	closeExecutor := func() {
+		if executorClosed {
+			return
+		}
+		executorClosed = true
+		if c, ok := executor.(io.Closer); ok {
+			if err := c.Close(); err != nil {
+				logger.Warn("executor close: %v", err)
+			}
+		}
+	}
+	defer closeExecutor()
+
+	// The ENGINE's context needs the credentials too, not only the
+	// executor's: declared file secrets are mounted into the sandbox at
+	// run start, from the ctx handed to Run. Without this the mount is
+	// skipped and an optional secret silently never reaches the bot.
+	stage = runtime.StageSecrets
+	if localStore, localSealer, lsErr := localSecretsForRun(len(wf.Secrets) > 0, storeDir, logger); lsErr != nil {
+		return lsErr
+	} else if stamped, sErr := runview.StampLocalCredentials(ctx, wf, localStore, localSealer, logger); sErr != nil {
+		return sErr
+	} else {
+		ctx = stamped
+	}
+	stage = runtime.StageMCP
+	if err := runview.MCPHealthCheck(ctx, executor, wf.ActiveMCPServers); err != nil {
+		if opts.SkipMCPHealth || skipMCPHealthFromEnv() {
+			logger.Warn("MCP health-check failed but tolerated (--skip-mcp-health / ITERION_SKIP_MCP_HEALTH): %v", err)
+		} else {
+			return err
+		}
+	}
+
+	// Wire the subbot runner so `subbot` nodes can run a child .bot as a
+	// nested run in the same store. Resolved relative to the parent .bot.
+	engineOpts = append(engineOpts, runtime.WithSubbotRunner(
+		subbotRunnerForCLI(iterFile, storeDir, s, logger, opts)))
+
+	eng := buildEngine(wf, s, executor, opts, wfHash, iterFile, runName, bundleHandle, engineOpts)
 
 	if opts.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -528,19 +644,23 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) error {
 	// Acquire exclusive run lock. Use the SIGINT-aware ctx so a
 	// contended lock can still be interrupted by Ctrl-C rather than
 	// blocking forever.
+	stage = runtime.StageLock
 	lock, err := s.LockRun(ctx, runID)
 	if err != nil {
 		return fmt.Errorf("cannot acquire run lock: %w", err)
 	}
 	defer func() { _ = lock.Unlock() }()
+	defer closeExecutor() // close while the run lock still excludes successors
 
-	// Managed-runner mode: the studio server writes the .pid file on
-	// our behalf at spawn time, so we only need to remove it on exit.
-	// The server's reconciler then flips this run to a terminal status
-	// without waiting for the next reconcile sweep.
+	// Managed-runner mode: the spawner (the studio server, the operator
+	// MCP) writes the .pid file on our behalf at spawn time, so we only
+	// need to remove it on exit. The studio's reconciler then flips this
+	// run to a terminal status without waiting for the next reconcile
+	// sweep.
 	if opts.Background {
+		bound := ctx
 		defer func() {
-			if rmErr := s.RemovePIDFile(runID); rmErr != nil {
+			if rmErr := removeManagedRunnerPID(bound, s, runID); rmErr != nil {
 				logger.Warn("background: remove .pid: %v", rmErr)
 			}
 		}()
@@ -563,6 +683,7 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) error {
 	// (bad image, daemon down, host_state-vs-k8s, malformed allowlist)
 	// surfaces in ~1s with a remediation hint instead of 30s into the run.
 	if sandboxPreflightEnabled() {
+		stage = runtime.StageSandbox
 		pfOpts := SandboxDoctorOptions{
 			File:                opts.File,
 			Sandbox:             opts.Sandbox,
@@ -586,7 +707,8 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) error {
 		defer stop()
 	}
 
-	err = eng.Run(ctx, runID, inputs)
+	engineHandoff = true
+	err = eng.RunPrepared(ctx, runID, inputs, invocation)
 	err = runInteractiveResumeLoop(ctx, eng, s, runID, opts.NoInteractive, err)
 	err = autoResumeLoop(ctx, eng, s, runID, resolveAutoResume(opts.AutoResume, opts.Budget, opts.Retry), err, logger)
 
@@ -596,6 +718,16 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) error {
 		"store":    storeDir,
 	}
 	return reportRunOutcome(p, s, runID, storeDir, opts.File, err, runResult)
+}
+
+// removeManagedRunnerPID removes the .pid a managed runner's spawner wrote
+// for run runID, under the binding of the run ctx carries
+// (store.ContextPIDStore): an Exact × Incarnation run's metadata refuses an
+// unbound writer. The removal outlives ctx's cancellation
+// (context.WithoutCancel): a runner that SIGTERM cancelled, or that its
+// --timeout ended, removes its .pid as it ends.
+func removeManagedRunnerPID(ctx context.Context, s *store.FilesystemRunStore, runID string) error {
+	return s.RemovePIDFileContext(context.WithoutCancel(ctx), runID)
 }
 
 // startCLISupervisors spawns a supervise.Coordinator for every
@@ -619,9 +751,8 @@ func executorOverrides(exec runtime.NodeExecutor) model.ModelOverrides {
 	return model.ModelOverrides{}
 }
 
-// teeRunLog defers to store.TeeRunLog so the dispatcher and any
-// other in-process runner share the same per-run log-file convention.
-// Kept as a thin wrapper for the CLI's call sites; no behavior change.
+// teeRunLog preserves the historical context-free wrapper for existing
+// compatibility tests. Production invocations use teeRunLogContext.
 func teeRunLog(logger *iterlog.Logger, level iterlog.Level, storeRoot, runID string) (*iterlog.Logger, io.Closer) {
 	return store.TeeRunLog(logger, level, storeRoot, runID)
 }
@@ -661,12 +792,14 @@ const (
 // nothing, and its resolver refuses every mutating action instead of reading
 // as the tenant's own code.
 type lineage struct {
+	inputs      map[string]any
 	runID       string
 	parentRunID string
 	trust       connection.ActionTrust
 }
 
 func buildRunExecutor(
+	ctx context.Context,
 	opts RunOptions,
 	tiers sandboxTiersClaim,
 	wf *ir.Workflow,
@@ -687,6 +820,22 @@ func buildRunExecutor(
 	botID string,
 	hookObservers []func(store.Event),
 ) (runtime.NodeExecutor, error) {
+	if err := store.RequireRunValueFormat(ctx, ln.runID); err != nil {
+		return nil, err
+	}
+	// The run the executor is built for, read through the read door with its
+	// default observation: the executor writes it, under the context kept here.
+	// None is built for a run whose deletion has begun.
+	bound, run, err := store.ObserveRunFrom(ctx, s, ln.runID)
+	if refusal := deletionBegun(s, ln.runID, err, "no executor is built for it"); refusal != nil {
+		return nil, refusal
+	}
+	if err == nil {
+		ctx, err = runExecutionContext(ctx, bound, run)
+	}
+	if err != nil {
+		return nil, err
+	}
 	if opts.Executor != nil {
 		return opts.Executor, nil
 	}
@@ -699,9 +848,11 @@ func buildRunExecutor(
 		return nil, err
 	}
 	execSpec := runview.ExecutorSpec{
-		Workflow: wf,
-		Vars:     opts.Vars,
-		Store:    s,
+		Ctx:         ctx,
+		Workflow:    wf,
+		Vars:        opts.Vars,
+		RouteInputs: ln.inputs,
+		Store:       s,
 		// The engine's root: Claw's relative file tools and the fallback
 		// screen's sandbox probe follow it. Empty keeps the process-cwd
 		// fallback of a top-level `iterion run` unchanged.
@@ -790,10 +941,14 @@ type subbotDepthKey struct{}
 // resolved `with:` data as inputs, and returns the child's terminal node
 // output (mapped to outputs.<subbot>.<field> by the engine).
 func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *iterlog.Logger, opts RunOptions) runtime.SubbotRunner {
-	return func(ctx context.Context, req runtime.SubbotRequest) (map[string]any, error) {
+	return func(ctx context.Context, req runtime.SubbotRequest) (_ map[string]any, retErr error) {
 		depth, _ := ctx.Value(subbotDepthKey{}).(int)
 		if depth >= maxSubbotDepth {
-			return nil, fmt.Errorf("subbot recursion too deep (>%d) at %q — possible cycle", maxSubbotDepth, req.Source)
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("subbot recursion too deep (>%d) at %q — possible cycle", maxSubbotDepth, req.Source), nil)
+		}
+		// A child keeps the parent's original intention; a reload is not its source.
+		if err := store.RequireRunValueFormat(ctx, req.ParentRunID); err != nil {
+			return nil, err
 		}
 
 		// The parent's trust decides whether `bot://` may resolve at all:
@@ -806,13 +961,20 @@ func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *i
 		sourceResolver := subbotsource.NewResolver(subbotsource.ResolverOptions{Trust: trust})
 		resolvedSource, err := sourceResolver.Resolve(ctx, parentPath, req.Source)
 		if err != nil {
-			return nil, fmt.Errorf("resolve child %q: %w", req.Source, err)
+			return nil, runview.UnresolvedSubbotChild(req.Source, err)
 		}
 		// Resolve first so a resumed bot:// child cannot bypass the lock/hash
 		// check merely because a prior child run is available to re-attach.
 		if out, aerr, handled := runview.ReattachSubbotChild(ctx, s, req, logger); handled {
 			return out, aerr
 		}
+		// Only a fresh child needs a birth capability; existing-child reads
+		// remain available to an exact parent with its original binding.
+		childFormat, err := runview.CheckSubbotBirthInvocation(ctx, s, req.ParentRunID)
+		if err != nil {
+			return nil, err
+		}
+
 		childPath := resolvedSource.Path
 		// The child's engine roots at the parent's effective workdir when the
 		// parent passed one, else at the process cwd — the same two cases
@@ -828,7 +990,7 @@ func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *i
 		}
 		childWf, hash, childBundle, err := runview.CompileSubbotWorkflow(childPath, resolvedSource.Bundle, childWorkspace, trust)
 		if err != nil {
-			return nil, fmt.Errorf("compile child %q: %w", req.Source, err)
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("compile child %q", req.Source), err)
 		}
 		// A landing intent the child cannot act on never fires — its own
 		// `worktree: none` declaration, a parent sandbox it would adopt (the
@@ -838,20 +1000,71 @@ func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *i
 		// level down. This runner is what `iterion run` and `iterion resume`
 		// share, so the refusal covers both hosts with one call.
 		if err := runtime.RefuseUnlandableSubbotLanding(req, childWf.Worktree, s.Root()); err != nil {
-			return nil, err
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("subbot %q", req.Source), err)
 		}
 		childRunID, err := store.GenerateRunID()
 		if err != nil {
 			return nil, err
 		}
-		// Record the child on the parent BEFORE running it, so a restart while
-		// parked below re-attaches instead of spawning fresh.
-		runview.RecordSubbotChild(ctx, s, req, childRunID, logger)
-
+		// Inherited selectors can first reach a node in this child. Read
+		// its own inputs and binding, leaving the parent's context intact
+		// for the birth below. Only the root warns about unmatched flags.
 		childBotID, _ := runview.SubbotChildBotIdentity(childPath, childBundle)
-		// The child's engine below is built with WithSharedSandbox and
-		// neither sandbox tier: this executor must not predict from the
-		// PARENT's flags.
+		screenCtx, err := store.WithRunValueFormat(ctx, store.RunValueFormat{RunID: childRunID, Format: childFormat})
+		if err != nil {
+			return nil, err
+		}
+		flags, launchRows, err := opts.treeLaunchRows()
+		if err != nil {
+			return nil, err
+		}
+		warnings, err := runview.ScreenCLIOverrides(screenCtx, childRunID, childWf, childBotID, req.Vars, flags, opts.recordedLaunchRows)
+		if err != nil {
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("subbot %q", req.Source), err)
+		}
+		for _, warning := range warnings {
+			logger.Warn("subbot %q: %s", req.Source, warning)
+		}
+		var childContextSeed *store.ExecutionContext
+		// The parent is read once more before its child is born, through the
+		// read door with its default observation: the launch writes the parent
+		// next (its child record). A parent whose deletion has begun is an
+		// error, not an absence: its engine is still running this node, and a
+		// child born now would outlive it.
+		parentCtx, parent, loadErr := store.ObserveRunFrom(ctx, s, req.ParentRunID)
+		if refusal := deletionBegun(s, req.ParentRunID, loadErr, fmt.Sprintf("its sub-bot %s is not launched", req.Source)); refusal != nil {
+			return nil, refusal
+		}
+		if loadErr == nil {
+			ctx, loadErr = runExecutionContext(ctx, parentCtx, parent)
+		}
+		if loadErr == nil {
+			childContextSeed = parent.ExecutionContext.Clone()
+			if childContextSeed != nil {
+				childContextSeed.Workflow = store.WorkflowContext{}
+				childContextSeed.Lineage = store.LineageContext{}
+			}
+		} else if !errors.Is(loadErr, store.ErrRunNotFound) {
+			return nil, fmt.Errorf("load parent %q execution context: %w", req.ParentRunID, loadErr)
+		}
+		// The child's business-store declarations merge over the parent's
+		// here as the context resolution below merges them: a declaration it
+		// refuses is refused typed, apart from that resolution's store reads.
+		if err := runview.RefuseSubbotChildBusinessStores(req.Source, childContextSeed, childWf); err != nil {
+			return nil, err
+		}
+		childContext, contextErr := runview.ResolveExecutionContext(ctx, s, childRunID, runview.LaunchSpec{
+			FilePath:         childPath,
+			WorkDir:          req.WorkDir,
+			ParentRunID:      req.ParentRunID,
+			ParentNodeID:     req.NodeID,
+			ExecutionContext: childContextSeed,
+		}, childWf, hash, runview.ExecutionContextPolicyFromEnv(), "")
+		if contextErr != nil {
+			return nil, contextErr
+		}
+		childContext.LaunchSurface = "cli-subbot"
+
 		// The child's own vars are what its `with:` mapping hands it, seeded
 		// by its engine. The PARENT's launch vars are not the child's: a
 		// declared secret of the child resolving {{vars.X}} against them
@@ -863,45 +1076,12 @@ func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *i
 		// on the parent's handle the child's matcher would replace the
 		// parent's, which holds other values (iterion#2822).
 		childLogger := logger.WithOwnRedactor()
-		// The child's connectors resolve for the parent's trust, the value
-		// its compile read above: its code came out of the parent's
-		// workspace.
-		childExec, err := buildRunExecutor(childRunOpts, tiersUnknownToAChild, childWf, s,
-			lineage{runID: childRunID, parentRunID: req.ParentRunID, trust: connection.TrustOfRun(trust)}, storeDir, childLogger,
-			// The child's engine below is rooted at the parent's effective
-			// workdir when the parent passed one, else at the process cwd —
-			// the same two cases its screen must probe.
-			req.WorkDir, nil,
-			childBotID, nil)
-		if err != nil {
-			return nil, err
-		}
-		if c, ok := childExec.(io.Closer); ok {
-			defer func() { _ = c.Close() }()
-		}
-
 		// Capture what the child emits — the terminal-node output (the last
 		// node before Done) a contractless subbot returns, plus the per-node
 		// outputs a contract's projection reads (#1280). The callback fires
 		// concurrently when the child fans out parallel branches, so the
 		// capture is mutex-guarded.
 		var capture runview.SubbotOutputCapture
-		var childContextSeed *store.ExecutionContext
-		if parent, loadErr := s.LoadRun(ctx, req.ParentRunID); loadErr == nil && parent != nil {
-			childContextSeed = parent.ExecutionContext.Clone()
-			if childContextSeed != nil {
-				childContextSeed.Workflow = store.WorkflowContext{}
-				childContextSeed.Lineage = store.LineageContext{}
-			}
-		}
-		childContext := runview.ResolveExecutionContext(ctx, s, childRunID, runview.LaunchSpec{
-			FilePath:         childPath,
-			WorkDir:          req.WorkDir,
-			ParentRunID:      req.ParentRunID,
-			ParentNodeID:     req.NodeID,
-			ExecutionContext: childContextSeed,
-		}, childWf, hash, runview.ExecutionContextPolicyFromEnv(), "")
-		childContext.LaunchSurface = "cli-subbot"
 		childOpts := []runtime.EngineOption{
 			runtime.WithLogger(childLogger),
 			runtime.WithWorkflowHash(hash),
@@ -959,9 +1139,74 @@ func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *i
 		// flags. A resume's flags are that attempt's alone, on the child's
 		// document as on the root's, which keeps its launch rows across a
 		// resume.
-		if rows, rerr := childRunOpts.treeLaunchRows(); rerr == nil && len(rows) > 0 {
-			childOpts = append(childOpts, runtime.WithModelOverrides(rows), runtime.WithLaunchModelOverrides(rows))
+		if len(launchRows) > 0 {
+			childOpts = append(childOpts, runtime.WithModelOverrides(launchRows), runtime.WithLaunchModelOverrides(launchRows))
 		}
+		// The child is born from the launch preimage of the engine built
+		// below with these options (ADR-181 D3), its binding its parent's
+		// (D4): an Exact parent's child starts on a birth its stamp finds
+		// equal, a legacy child stamps and saves as it always has.
+		childLaunch, err := runtime.LaunchPreimageOf(ctx, childWf, s, store.Run{ID: childRunID, ParentRunID: req.ParentRunID, Inputs: req.Vars, Status: store.RunStatusRunning}, childOpts...)
+		if err != nil {
+			return nil, fmt.Errorf("subbot %q: launch preimage of child run %s: %w", req.Source, childRunID, err)
+		}
+		// Record only an admitted child; a restart while parked below then
+		// re-attaches instead of spawning fresh.
+		lease, err := runview.AcquireSubbotLease(ctx, s, req.ParentRunID, childRunID, runview.SubbotLeaseOptions{})
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = lease.Release() }()
+		childInvocation, err := lease.PrepareInvocation(lease.Context, s, childLaunch)
+		childValueCtx := ctx
+		if childInvocation.Context != nil {
+			childValueCtx = childInvocation.Context
+		}
+		if err != nil {
+			return nil, runtime.RetirePreparedRun(childValueCtx, s, childInvocation, err)
+		}
+		engineHandoff := false
+		defer func() {
+			if !engineHandoff {
+				retErr = runtime.RetirePreparedRun(childValueCtx, s, childInvocation, retErr)
+			}
+		}()
+		runview.RecordSubbotChild(ctx, s, req, childRunID, logger)
+
+		parkCtx, err := runview.SubbotParkContext(ctx, childInvocation)
+		if err != nil {
+			return nil, err
+		}
+
+		// The child's engine below is built with WithSharedSandbox and
+		// neither sandbox tier: this executor must not predict from the
+		// PARENT's flags.
+		// The child's connectors resolve for the parent's trust, the value
+		// its compile read above: its code came out of the parent's
+		// workspace.
+		childExec, err := buildRunExecutor(childValueCtx, childRunOpts, tiersUnknownToAChild, childWf, s,
+			lineage{runID: childRunID, inputs: req.Vars, parentRunID: req.ParentRunID, trust: connection.TrustOfRun(trust)}, storeDir, childLogger,
+			// The child's engine below is rooted at the parent's effective
+			// workdir when the parent passed one, else at the process cwd —
+			// the same two cases its screen must probe.
+			req.WorkDir, nil,
+			childBotID, nil)
+		if err != nil {
+			return nil, err
+		}
+
+		childClosed := false
+		closeChild := func() {
+			if childClosed {
+				return
+			}
+			childClosed = true
+			if c, ok := any(childExec).(io.Closer); ok {
+				_ = c.Close()
+			}
+		}
+		defer closeChild()
+
 		childEng := runtime.New(childWf, s, childExec, childOpts...)
 		// Unlike the studio's in-process runner (runview.subbotRunnerFor, which
 		// registers the child with the run Manager for per-child studio
@@ -972,17 +1217,15 @@ func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *i
 		// interrupt propagates into a mid-flight child here exactly as it does
 		// to the parent. There is thus nothing to register — a Manager here
 		// would have no caller. Per-child control is a studio-only capability.
-		childCtx := context.WithValue(ctx, subbotDepthKey{}, depth+1)
-		childLock, err := s.LockRun(childCtx, childRunID)
-		if err != nil {
-			return nil, fmt.Errorf("subbot %s: acquire run lock: %w", childRunID, err)
-		}
+		childCtx := context.WithValue(childValueCtx, subbotDepthKey{}, depth+1)
 		runErr := func() error {
 			// Keep the unlock scoped to the active pass: the human-gate park
 			// below must remain unlocked, while a panic recovered by a fan-out
 			// branch must still release the child run lock.
-			defer func() { _ = childLock.Unlock() }()
-			return childEng.Run(childCtx, childRunID, req.Vars)
+			defer func() { _ = lease.Release() }()
+			defer closeChild()
+			engineHandoff = true
+			return childEng.RunPrepared(childCtx, childRunID, req.Vars, childInvocation)
 		}()
 		if runErr != nil {
 			// A human gate inside the child pauses the CHILD run (its doc is
@@ -992,7 +1235,7 @@ func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *i
 			// resume --run-id <child>`) and the child reaches a terminal
 			// state, then pick up its output from the store.
 			if errors.Is(runErr, runtime.ErrRunPaused) || errors.Is(runErr, runtime.ErrRunPausedOperator) {
-				out, aerr := runview.AwaitSubbotTerminal(childCtx, s, childRunID, logger)
+				out, aerr := runview.AwaitSubbotTerminal(parkCtx, s, childRunID, logger)
 				if aerr == nil {
 					// Consumed — tidy the record. On error (shutdown mid-park or
 					// a failed child) LEAVE it for the resume-time re-attach.
@@ -1019,9 +1262,9 @@ type exporterEventHooks interface {
 	EventHooks() model.EventHooks
 }
 
-// buildEngine wires the per-run engine options that flow from the CLI
-// flags + env. Kept out of RunRun so the orchestrator focuses on
-// lifecycle rather than the option-slice plumbing.
+// buildEngine builds the run's engine from its executor and the per-run
+// engine options (cliEngineOptions). Kept out of RunRun so the orchestrator
+// focuses on lifecycle rather than the option-slice plumbing.
 func buildEngine(
 	wf *ir.Workflow,
 	s store.RunStore,
@@ -1031,6 +1274,20 @@ func buildEngine(
 	bundleHandle *bundle.Bundle,
 	base []runtime.EngineOption,
 ) *runtime.Engine {
+	return runtime.New(wf, s, executor, cliEngineOptions(opts, wfHash, iterFile, runName, bundleHandle, base)...)
+}
+
+// cliEngineOptions is base followed by the per-run engine options that flow
+// from the CLI flags + env. A fresh run's launch preimage is built from them
+// before its birth (runtime.LaunchPreimageOf), and its engine from them once
+// its executor exists (buildEngine): both read the same flags and env.
+func cliEngineOptions(
+	opts RunOptions,
+	wfHash, iterFile, runName string,
+	bundleHandle *bundle.Bundle,
+	base []runtime.EngineOption,
+) []runtime.EngineOption {
+	base = slices.Clone(base)
 	// Stamp what the operator asked for onto the run document. Without
 	// this the CLI's own --model / --backend / --effort-for were applied to
 	// the executor and then FORGOTTEN: the studio Overview showed no
@@ -1039,18 +1296,18 @@ func buildEngine(
 	// first resume — the exact failure the resume inheritance was added to
 	// close, still open on the one path that had no other surface.
 	//
-	// The flags were already parsed (and any error surfaced) when the
-	// executor was built, so a parse failure here cannot be new.
+	// The flags were already parsed (and any error surfaced) where RunRun
+	// validates its launch overrides, so a parse failure here cannot be new.
 	// No routing policy folds on this lane (ADR-129 §8), so the flags are
 	// both the rows the run executes with and its raw launch rows — the
 	// ones a later `iterion resume` hands the run's subbot children.
-	if rows, err := opts.treeLaunchRows(); err == nil && len(rows) > 0 {
+	if _, rows, err := opts.treeLaunchRows(); err == nil && len(rows) > 0 {
 		base = append(base, runtime.WithModelOverrides(rows), runtime.WithLaunchModelOverrides(rows))
 	}
 
-	// nil logger: buildRunExecutor resolved the same tier a moment ago with
-	// the run's logger, so a planted ITERION_SANDBOX_DEFAULT has already been
-	// named — twice would read as two ignored plants.
+	// nil logger: buildRunExecutor resolves the same tier with the run's
+	// logger, so a planted ITERION_SANDBOX_DEFAULT is named there — here too
+	// would read as two ignored plants.
 	sandboxDefault := runtime.ResolveGlobalSandboxDefault(nil)
 	sandboxHostStateDefault := strings.ToLower(os.Getenv("ITERION_SANDBOX_HOST_STATE"))
 	extraSkills, extraSkillsOrigin := ResolveExtraSkills(opts.Skills)
@@ -1082,8 +1339,7 @@ func buildEngine(
 		// answer). The permission gate rides beside it — same doctrine,
 		// and the same hole it had on this path.
 	)
-	engineOpts = append(engineOpts, withLaunchEngineOverrides(opts.Permission, opts.Codemode, opts.CodemodeBounds)...)
-	return runtime.New(wf, s, executor, engineOpts...)
+	return append(engineOpts, withLaunchEngineOverrides(opts.Permission, opts.Codemode, opts.CodemodeBounds)...)
 }
 
 // resolveWorkflow loads the workflow either via a recipe, a `.botz`
@@ -1198,16 +1454,35 @@ func resolveWorkflow(opts RunOptions, trust store.RunTrust) (wf *ir.Workflow, ha
 // enrichPausedResult loads checkpoint and interaction details from the store
 // and populates the result map with interaction_id, node_id, and questions.
 // It is used by both run and resume to enrich paused-output for CI consumers.
+//
+// The run is read through the read door without its write lock, and the
+// interaction under the binding it returned. A pause whose run is being
+// deleted can no longer be answered: result says so under "error", in place of
+// the question.
 func enrichPausedResult(s store.RunStore, runID string, result map[string]any) {
-	r, err := s.LoadRun(context.Background(), runID)
+	ctx, r, err := store.ObserveRun(context.Background(), s, runID, store.LockFreeObservation())
+	if refusal := deletionBegun(s, runID, err, "its question can no longer be answered; launch a new run to redo its work"); refusal != nil {
+		result["error"] = refusal.Error()
+		return
+	}
 	if err != nil || r.Checkpoint == nil {
 		return
 	}
 	result["interaction_id"] = r.Checkpoint.InteractionID
 	result["node_id"] = r.Checkpoint.PausedNodeID()
-	if interaction, err := s.LoadInteraction(context.Background(), runID, r.Checkpoint.InteractionID); err == nil {
+	if interaction, err := s.LoadInteraction(ctx, runID, r.Checkpoint.InteractionID); err == nil {
 		result["questions"] = interaction.Questions
 	}
+}
+
+// printPauseLost prints why the pause in the result map can no longer be
+// answered (enrichPausedResult), and reports whether it can not.
+func printPauseLost(p *Printer, result map[string]any) bool {
+	reason, lost := result["error"].(string)
+	if lost {
+		p.Line("  Error:  %s", reason)
+	}
+	return lost
 }
 
 // printPausedQuestions prints human-readable question details from the result map.
@@ -1252,6 +1527,28 @@ func bundleManifestName(b *bundle.Bundle) string {
 	return b.Name()
 }
 
+// screenRootLaunchRows checks the effective overrides, including a resume's
+// recorded rows. Only the flags typed on this invocation get typo warnings.
+func screenRootLaunchRows(ctx context.Context, p *Printer, runID string, wf *ir.Workflow, botID string, inputs map[string]any, flags model.ModelOverrides, recorded []store.RunModelOverride) error {
+	warnings, err := runview.ScreenCLIOverrides(ctx, runID, wf, botID, inputs, flags, recorded)
+	if err != nil {
+		return err
+	}
+	rows := runview.ModelOverrideEntriesFromRun(runModelOverrideRows(flags))
+	warnings = append(warnings, runview.UnreachedLaunchRowWarnings(wf, rows, llmroute.BotIdentity{ID: botID})...)
+	if len(warnings) == 0 {
+		return nil
+	}
+	if p.Format == OutputJSON {
+		// Keep stdout a single result document.
+		p = &Printer{W: os.Stderr, Format: OutputHuman}
+	}
+	for _, warning := range warnings {
+		p.Line("warning: %s", warning)
+	}
+	return nil
+}
+
 // launchRows is the run's launch rows as a child of its tree folds them:
 // the --model / --backend / --effort-for flags over the rows a resume
 // recorded (recordedLaunchRows), each field the flags pin winning.
@@ -1263,19 +1560,18 @@ func (o RunOptions) launchRows() (model.ModelOverrides, error) {
 	return flags.MergeOver(runview.ModelOverridesFromRun(o.recordedLaunchRows)), nil
 }
 
-// treeLaunchRows is the tree's launch rows as its root's document records
-// them (runtime.WithLaunchModelOverrides): a launch's flags, or the rows a
-// resume read off the root's document — never a resume's flags, which are
-// that attempt's alone.
-func (o RunOptions) treeLaunchRows() ([]store.RunModelOverride, error) {
-	if o.resumed {
-		return o.recordedLaunchRows, nil
-	}
+// treeLaunchRows returns this attempt's flags and the rows the tree records
+// (runtime.WithLaunchModelOverrides). A resume applies its flags only to
+// this attempt and keeps the root's recorded rows on the child's document.
+func (o RunOptions) treeLaunchRows() (model.ModelOverrides, []store.RunModelOverride, error) {
 	flags, err := model.ParseModelOverrides(o.ModelFor, o.BackendFor, o.EffortFor)
 	if err != nil {
-		return nil, err
+		return flags, nil, err
 	}
-	return runModelOverrideRows(flags), nil
+	if o.resumed {
+		return flags, o.recordedLaunchRows, nil
+	}
+	return flags, runModelOverrideRows(flags), nil
 }
 
 // runModelOverrideRows converts parsed CLI override directives into the
@@ -1312,4 +1608,16 @@ func withLaunchEngineOverrides(permission, codemode string, bounds *ir.CodemodeB
 		out = append(out, runtime.WithCodemodeOverride(codemode, bounds))
 	}
 	return out
+}
+
+// teeRunLogContext retains the original invocation and historical IO-only fallback.
+func teeRunLogContext(ctx context.Context, logger *iterlog.Logger, level iterlog.Level, root, id string) (*iterlog.Logger, io.Closer, error) {
+	out, closer, err := store.TeeRunLogContext(ctx, logger, level, root, id)
+	if store.RunLogErrorFatal(ctx, err) {
+		return out, closer, err
+	}
+	if err != nil {
+		out.Warn("store: run.log tee refused: %v", err)
+	}
+	return out, closer, nil
 }

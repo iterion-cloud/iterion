@@ -8,11 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func writeFile(t *testing.T, path, content string) {
@@ -1054,13 +1055,67 @@ func TestBuildSquashMessage_BoundsASingleOversizedBody(t *testing.T) {
 	finalSHA := gittest.Run(t, wt, "rev-parse", "HEAD")
 
 	got := buildSquashMessage(repo, originalTip, finalSHA, "run")
-	if len(got) > maxSquashMessageBytes+256 {
-		t.Fatalf("squash message is %d bytes, want it bounded near %d", len(got), maxSquashMessageBytes)
+	if len(got) > maxSquashMessageBytes {
+		t.Fatalf("squash message is %d bytes, over its %d-byte bound", len(got), maxSquashMessageBytes)
 	}
 	if !strings.HasPrefix(got, "feat(report): converge\n") {
 		t.Fatalf("the title must survive the cut:\n%.120s", got)
 	}
 	if !strings.Contains(got, "message truncated by iterion") || !strings.Contains(got, "bytes elided") {
 		t.Fatalf("a cut that does not announce itself reads as a complete report:\n%.200s", got[len(got)-200:])
+	}
+}
+
+// boundSquashMessage returns at most the bound, its truncation note
+// included, for every shape: a body past the bound is cut at a line, a title
+// line longer than the bound is itself cut at a rune boundary (the result
+// stays valid UTF-8), a message with no newline is cut the same way, and a
+// message at the bound is returned as is.
+func TestBoundSquashMessage_FitsItsBoundNoteIncluded(t *testing.T) {
+	cases := map[string]string{
+		"long body":    "feat: title\n\n" + strings.Repeat("a line of the report\n", 5000),
+		"long title":   strings.Repeat("é", 40000) + "\n\nbody\n",
+		"no newline":   strings.Repeat("€", 30000),
+		"title at cut": strings.Repeat("x", maxSquashMessageBytes-10) + "\n" + strings.Repeat("y", 100),
+	}
+	for name, msg := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := boundSquashMessage(msg)
+			if len(got) > maxSquashMessageBytes {
+				t.Fatalf("%d bytes, over the %d-byte bound", len(got), maxSquashMessageBytes)
+			}
+			if !utf8.ValidString(got) {
+				t.Fatalf("the cut split a rune: %q", got[len(got)-200:])
+			}
+			if !strings.Contains(got, "message truncated by iterion") {
+				t.Fatalf("the cut does not announce itself: %q", got[len(got)-200:])
+			}
+			if !strings.HasPrefix(msg, strings.SplitN(got, "\n\n[message truncated", 2)[0]) {
+				t.Fatal("the kept text is not a prefix of the message")
+			}
+		})
+	}
+	at := strings.Repeat("z", maxSquashMessageBytes)
+	if got := boundSquashMessage(at); got != at {
+		t.Fatalf("a message at the bound was changed (%d bytes)", len(got))
+	}
+	// A CRLF message is cut at a line end with its carriage return: no
+	// stray \r sits before the note.
+	crlf := boundSquashMessage("feat: title\r\n\r\n" + strings.Repeat("a line of the report\r\n", 5000))
+	if kept := strings.SplitN(crlf, "\n\n[message truncated", 2)[0]; strings.HasSuffix(kept, "\r") || len(crlf) > maxSquashMessageBytes {
+		t.Fatalf("a CRLF message keeps %q before its note (%d bytes)", kept[len(kept)-20:], len(crlf))
+	}
+}
+
+// A title line in a legacy encoding — bytes that start no UTF-8 rune — is
+// cut at the budget the note leaves, never walked back to nothing: the cut
+// steps back over at most one split rune (textclip.Clip).
+func TestBoundSquashMessage_KeepsAMalformedTitleUpToItsBudget(t *testing.T) {
+	msg := strings.Repeat("\xa0", 70000) + "\n\nbody\n"
+	got := boundSquashMessage(msg)
+	kept := strings.SplitN(got, "\n\n[message truncated", 2)[0]
+	budget := maxSquashMessageBytes - len(squashTruncationNote(len(msg)))
+	if len(got) > maxSquashMessageBytes || len(kept) < budget-utf8.UTFMax {
+		t.Fatalf("kept %d bytes of the title (budget %d), %d in all", len(kept), budget, len(got))
 	}
 }

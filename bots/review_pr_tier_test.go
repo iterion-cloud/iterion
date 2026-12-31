@@ -3,18 +3,19 @@ package bots
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // TestReviewPRTierExpand pins the review-tier resolution (native:685 /
-// SocialGouv/iterion#685) at the expression level: guard (the default)
+// iterion-cloud/iterion#685) at the expression level: guard (the default)
 // must reproduce the bot's pre-#685 hardcoded literals byte-for-byte, each
 // tier must supply its documented preset, and an explicit (non-sentinel)
 // value on any of the underlying vars must win over the tier — the tier is
 // a PRESET, never a cage.
 func TestReviewPRTierExpand(t *testing.T) {
-	pr := parseBotUnit("review-pr/main.bot")
+	pr := catalogtest.ParseBotUnit("review-pr/main.bot")
 	if pr.File == nil {
 		t.Fatal("parse produced no File")
 	}

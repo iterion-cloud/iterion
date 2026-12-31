@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/permissions"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/permissions"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 	"io"
 	"math"
 	"math/big"
@@ -117,19 +118,53 @@ func bashStderr() io.Writer {
 	return os.Stderr
 }
 
-// bashOutput keeps the first maxOutputSize bytes and discards the rest as it
+// bashOutput keeps the first `cap` bytes and discards the rest as it
 // arrives, so a command's whole output never lives in memory at once: the
 // bound holds WHILE the command runs, not only once it returns. A build that
 // prints hundreds of megabytes therefore costs a fixed buffer, for as long as
 // its timeout allows it to keep printing.
 //
+// The capacity is fixed at construction by [newBashOutput] and the buffer
+// never grows: whatever the command prints, the run allocates once.
+//
 // Stdout and Stderr are set to this same pointer on purpose — os/exec gives
 // both streams one descriptor when the two writers are interface-equal, which
 // is what serializes the writes instead of racing two goroutines on the array.
 type bashOutput struct {
-	data      [maxOutputSize]byte
+	data      []byte
 	size      int
 	truncated bool
+}
+
+// newBashOutput allocates the buffer a bash run captures into, sized to the
+// effective output cap resolved by [bashOutputCap]. Callers pass a positive
+// capacity; the buffer never grows past it.
+func newBashOutput(capacity int) *bashOutput {
+	return &bashOutput{data: make([]byte, capacity)}
+}
+
+// bashOutputCap resolves ONE bash call's output cap: the script result budget
+// armed on the call's context when the call runs inside a codemode program
+// (CM-8 — the script's result bound, not the tool's historical 10 KiB), the
+// historical maxOutputSize otherwise.
+//
+// A budget above the scripthost platform ceiling is held to it. The ceiling
+// is the honest number for this bound: the script host clips a nested call's
+// result frame at Limits.ToolResultBytes anyway, and its Ceiling() holds that
+// at 1 MiB, so a buffer above 1 MiB is never observable to a script — while
+// bounding the allocation here keeps the fixed-buffer property under a hard,
+// justified number no context can inflate. The reduction is not silent for
+// the caller that matters: the codemode tool arms the CLAMPED budget, which
+// the same ceiling already bounds.
+func bashOutputCap(ctx context.Context) int {
+	if budget, ok := scripthost.ScriptResultBudgetFrom(ctx); ok {
+		ceiling := scripthost.Ceiling().ToolResultBytes
+		if budget > ceiling {
+			budget = ceiling
+		}
+		return int(budget)
+	}
+	return maxOutputSize
 }
 
 func (b *bashOutput) Write(p []byte) (int, error) {
@@ -190,6 +225,26 @@ func ExecuteBash(callerCtx context.Context, input map[string]any, mode permissio
 	return ExecuteBashWithEnv(callerCtx, input, mode, workspace, nil)
 }
 
+// bashCommandContext applies the resolved per-call or deployment timeout
+// and records whether it wins over the caller's own deadline.
+func bashCommandContext(callerCtx context.Context, limit time.Duration) (context.Context, context.CancelFunc, bool) {
+	// A non-positive budget means EXACTLY what it says: this function installs
+	// no bound, and the caller's context becomes the only one. It is reachable
+	// only through the env dial — an explicit timeout_seconds is at least 1.
+	// With context.Background a wedged command could then wait forever.
+	// os/exec only arms the group kill when ctx.Done() is non-nil and
+	// sends it if cancellation arrives before Wait collects the result.
+	if limit <= 0 {
+		return callerCtx, func() {}, false
+	}
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(callerCtx, limit)
+	// Decide before starting the command. The caller's deadline may expire
+	// while cmd.Run drains the pipes after the command timeout.
+	callerDL, ok := callerCtx.Deadline()
+	return ctx, cancel, !ok || !callerDL.Before(start.Add(limit))
+}
+
 // ExecuteBashWithEnv runs a bash command with extra environment
 // variables appended to the inherited process environment. Each
 // extraEnv entry uses the standard "KEY=value" format; later entries
@@ -215,7 +270,7 @@ func ExecuteBashWithEnv(callerCtx context.Context, input map[string]any, mode pe
 	if !ok || command == "" {
 		return "", fmt.Errorf("bash: 'command' input is required and must be a string")
 	}
-	timeout, err := bashCommandTimeout(input)
+	limit, err := bashCommandTimeout(input)
 	if err != nil {
 		return "", err
 	}
@@ -236,38 +291,9 @@ func ExecuteBashWithEnv(callerCtx context.Context, input map[string]any, mode pe
 	if callerCtx == nil {
 		callerCtx = context.Background()
 	}
-	start := time.Now()
 	_, explicitTimeout := input["timeout_seconds"]
-	// The caller's own `timeout_seconds` when it asked for one (bounded 1 to
-	// maxBashTimeoutSeconds by bashCommandTimeout), otherwise the deployment
-	// default CLAW_BASH_TIMEOUT resolves. Two dials, one budget: the per-call
-	// one is the model asking for room on a build or a test suite, the env one
-	// is the operator setting the floor everything else runs at.
-	limit := timeout
-	// A non-positive budget means EXACTLY what it says: this function installs
-	// no bound, and the caller's context becomes the only one. It is reachable
-	// only through the env dial — an explicit timeout_seconds is at least 1.
-	// Read the consequence before setting it: with a caller context that never
-	// cancels (the Background this function documents as its no-cancellation
-	// case) a wedged command never returns at all, and its process group is
-	// never reaped. os/exec runs the kill(-pgid) only from the goroutine it
-	// starts while ctx.Done() is non-nil, and only if that Done fires BEFORE
-	// Wait collects the result — so there is no arrangement here that reaps a
-	// tree nothing ever cancelled. 0 is an escape hatch for a caller that owns
-	// its own deadline, not a longer timeout.
-	ctx, cancel := callerCtx, context.CancelFunc(func() {})
-	if limit > 0 {
-		ctx, cancel = context.WithTimeout(callerCtx, limit)
-	}
+	ctx, cancel, knobDecided := bashCommandContext(callerCtx, limit)
 	defer cancel()
-	// Frozen at the gesture, not read at the conclusion: cmd.Run can spend up
-	// to WaitDelay after the kill, so a caller deadline landing inside that
-	// window would otherwise be blamed for a timeout the budget decided.
-	knobDecided := false
-	if limit > 0 {
-		callerDL, ok := callerCtx.Deadline()
-		knobDecided = !ok || !callerDL.Before(start.Add(limit))
-	}
 
 	cmd := exec.CommandContext(ctx, "bash", "-c", command)
 	if len(extraEnv) > 0 {
@@ -290,9 +316,9 @@ func ExecuteBashWithEnv(callerCtx context.Context, input map[string]any, mode pe
 	// number.
 	cmd.WaitDelay = procWaitDelay()
 
-	var buf bashOutput
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
+	buf := newBashOutput(bashOutputCap(callerCtx))
+	cmd.Stdout = buf
+	cmd.Stderr = buf
 
 	err = cmd.Run()
 

@@ -6,14 +6,15 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // fakeReviewClient records the CreatePullReview call and returns a canned
@@ -54,11 +55,101 @@ func newForgePublishTestServer(t *testing.T) (*Server, *fakeReviewClient) {
 	return s, fake
 }
 
+// testGrantPullNumber is the pull request a test's pull-request grant is
+// bound to when it names none: #42, the one these fixtures publish on.
+const testGrantPullNumber = 42
+
+// fixtureGatingBot is the bot a fixture pull-request grant naming none is
+// minted for (registerPublishToken).
+const fixtureGatingBot = "fixture-gating-bot"
+
+// registerPublishToken registers g under token; a pull-request grant naming
+// no pull request is bound to testGrantPullNumber. A grant naming no run is
+// bound to the run a launch would have created for it — "run-<token>",
+// trusted and running, holding the token (bindTestGrantRun) — as every grant
+// the launch chokepoint mints is: the grant surfaces act for that run.
+//
+// A pull-request grant is a gating bot's, as a gating launch mints it: it
+// names a bot (fixtureGatingBot when it names none), carries
+// publishCapGateStatus, and posts under its GateContext (when it names none,
+// the gate_context its run carries, else defaultGateContext:
+// fixtureGateContext) — a fixture whose gate posts elsewhere names its
+// context. registerBareGrant registers a grant without these defaults.
 func registerPublishToken(t *testing.T, s *Server, token string, g ForgePublishGrant) {
 	t.Helper()
+	if len(g.RunIDs) == 0 {
+		g.RunIDs = []string{bindTestGrantRun(t, s, token)}
+	}
+	if !g.NoPullRequest && g.PullNumber == 0 {
+		g.PullNumber = testGrantPullNumber
+	}
+	if !g.NoPullRequest {
+		if g.Bot == "" {
+			g.Bot = fixtureGatingBot
+		}
+		if !slices.Contains(g.Capabilities, publishCapGateStatus) {
+			g.Capabilities = append(slices.Clone(g.Capabilities), publishCapGateStatus)
+		}
+		if g.GateContext == "" {
+			g.GateContext = fixtureGateContext(t, s, g.RunIDs)
+		}
+	}
 	if err := s.forgePublishTokens.Register(token, g); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// fixtureGateContext is the gate_context the mint stamps on a fixture grant:
+// the one the first run holding it carries in its inputs, as a launch's vars
+// stamp it, else defaultGateContext.
+func fixtureGateContext(t *testing.T, s *Server, runIDs []string) string {
+	t.Helper()
+	if s.cfg.Store != nil && len(runIDs) > 0 {
+		if run, err := s.cfg.Store.LoadRun(store.WithoutTenantFilter(context.Background()), runIDs[0]); err == nil {
+			if c := runInputString(run, gateContextVar); c != "" {
+				return c
+			}
+		}
+	}
+	return defaultGateContext
+}
+
+// holdTestGrant binds the grant behind token to its test run
+// (bindTestGrantRun), as the launch chokepoint binds a launched run to the
+// grant it minted.
+func holdTestGrant(t *testing.T, s *Server, token string) {
+	t.Helper()
+	if _, err := s.bindGrantRun(token, bindTestGrantRun(t, s, token)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// bindTestGrantRun records run "run-<token>", trusted and running, holding
+// token, in the server's run store (a file store of the test's own when the
+// server has none), and returns its id.
+func bindTestGrantRun(t *testing.T, s *Server, token string) string {
+	t.Helper()
+	if s.cfg.Store == nil {
+		st, err := store.New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.cfg.Store = st
+	}
+	id := "run-" + token
+	if _, err := s.cfg.Store.LoadRun(store.WithoutTenantFilter(context.Background()), id); err == nil {
+		return id
+	}
+	run, err := s.cfg.Store.CreateRun(context.Background(), id, "grant-holder", map[string]any{forgePublishVarToken: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.Status = store.RunStatusRunning
+	run.Trust = store.RunTrustDefault
+	if err := s.cfg.Store.SaveRun(context.Background(), run); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 func publishReq(token, body string) *http.Request {
@@ -488,7 +579,7 @@ func TestForgePublishReview_DropsUnanchorableComments(t *testing.T) {
 // unblockable by another review.
 func TestForgePublishReview_GatePostedEvenWhenTheReviewFails(t *testing.T) {
 	s, fake := newForgePublishTestServer(t)
-	registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r"})
+	registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", GateContext: "revi/review"})
 	fake.err = errors.New("forge exploded")
 
 	gate := &fakeGateClient{headSHA: "deadbeef"}

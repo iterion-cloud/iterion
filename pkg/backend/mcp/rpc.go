@@ -8,14 +8,15 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // sdkClient wraps the official MCP go-sdk Client + ClientSession,
@@ -33,6 +34,9 @@ type sdkClient struct {
 	started       bool
 	startErr      error
 	session       *mcp.ClientSession
+
+	// callSlot serializes tool calls across aliases and users of this client.
+	callSlot chan struct{}
 
 	// gate is consulted before every protocol operation, including on an
 	// already-started session. The manager's start policy can tighten
@@ -52,7 +56,7 @@ type sdkClient struct {
 }
 
 func newSDKClient(cfg *ServerConfig, info clientInfo, gate func() error, logger *iterlog.Logger) *sdkClient {
-	return &sdkClient{cfg: cloneServerConfig(cfg), info: info, gate: gate, logger: logger}
+	return &sdkClient{cfg: cloneServerConfig(cfg), info: info, gate: gate, logger: logger, callSlot: make(chan struct{}, 1)}
 }
 
 // protocolVersion20260728 is the first MCP revision that removed the
@@ -92,17 +96,31 @@ func (c *sdkClient) ListTools(ctx context.Context) ([]ToolInfo, error) {
 	}
 	tools := make([]ToolInfo, len(result.Tools))
 	for i, t := range result.Tools {
-		schema, _ := json.Marshal(t.InputSchema)
+		schema, ok := t.InputSchema.(json.RawMessage)
+		if !ok {
+			return nil, errors.New("mcp: tools/list lost its raw input schema")
+		}
 		tools[i] = ToolInfo{
 			Name:        t.Name,
 			Description: t.Description,
-			InputSchema: schema,
+			InputSchema: slices.Clone(schema),
 		}
 	}
 	return tools, nil
 }
 
 func (c *sdkClient) CallTool(ctx context.Context, toolName string, args map[string]any) (*ToolCallResult, error) {
+	select {
+	case c.callSlot <- struct{}{}:
+		defer func() { <-c.callSlot }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	// A cancellation and a released slot can both be ready. Do not call the
+	// SDK in that case, and never release the slot until its call returns.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := c.ensureStarted(ctx); err != nil {
 		return nil, err
 	}
@@ -297,7 +315,7 @@ func (c *sdkClient) start(ctx context.Context) (*mcp.ClientSession, error) {
 		return nil, err
 	}
 
-	session, err := client.Connect(ctx, transport, nil)
+	session, err := connectWithToolSchemas(ctx, client, transport)
 	if stdio, ok := transport.(*diagnosticCommandTransport); ok {
 		if err != nil {
 			err = stdio.startupError(err)

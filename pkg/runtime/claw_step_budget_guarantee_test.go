@@ -9,26 +9,27 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runtime/recovery"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/hometest"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runtime/recovery"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The guarantee of `tool_max_steps` on a claw node (#3283), on the real
@@ -100,11 +101,8 @@ func drawGuaranteePlan(seed int64) guaranteePlan {
 		p.PauseSibling = p.Pause && r.Intn(2) == 0
 	}
 	p.ReuseIDs = r.Intn(3) == 0
-	// A persisted slot's resume refuses a pending call whose id an earlier
-	// call of the conversation bears (sanitizeClawPersistResume), before any
-	// tool step: no world pairs the two.
-	p.Slot = p.Pause && !p.ReuseIDs && r.Intn(2) == 0
-	if r.Intn(2) == 0 && (!p.Pause || !p.ReuseIDs) {
+	p.Slot = p.Pause && r.Intn(2) == 0
+	if r.Intn(2) == 0 {
 		p.Prior = 1 + r.Intn(3)
 	}
 	return p
@@ -321,7 +319,19 @@ func (w *guaranteeWorld) respond(req api.CreateMessageRequest) ([]api.StreamEven
 			record.Outcome = "die"
 			line, _ := json.Marshal(record)
 			w.appendLine("requests.log", string(line))
-			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+			// On Windows Process.Kill reports exit 1, an application
+			// error. Model the same abrupt, retryable runner loss as
+			// a shell reporting SIGKILL (128 + 9) there.
+			if goruntime.GOOS == "windows" {
+				os.Exit(137)
+			}
+			self, err := os.FindProcess(os.Getpid())
+			if err != nil {
+				panic(err)
+			}
+			if err := self.Kill(); err != nil {
+				panic(err)
+			}
 			select {}
 		case kind == 1:
 			record.Outcome = "5xx"
@@ -374,15 +384,17 @@ func (c guaranteeClient) StreamResponse(_ context.Context, req api.CreateMessage
 }
 
 // guaranteeSandbox spawns the world's runner for a crossing and runs every
-// other exec (the node session's sweep) as written.
-type guaranteeSandbox struct{ dir string }
+// other exec (the node session's sweep) as written. childHome is the
+// hometest.ChildHomeEnv entry each runner starts with, drawn while the test
+// runs: Command has no test to draw one from.
+type guaranteeSandbox struct{ dir, childHome string }
 
 func (s guaranteeSandbox) Driver() string { return "guarantee" }
 
 func (s guaranteeSandbox) Command(ctx context.Context, argv []string, _ sandbox.ExecOpts) *exec.Cmd {
 	if n := len(argv); n >= 2 && argv[n-2] == "iterion" && argv[n-1] == "__claw-runner" {
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestClawStepBudgetGuaranteeRunner$", "-test.count=1")
-		cmd.Env = append(os.Environ(), guaranteeRunnerEnv+"="+s.dir)
+		cmd.Env = append(os.Environ(), s.childHome, guaranteeRunnerEnv+"="+s.dir)
 		return cmd
 	}
 	if len(argv) == 0 {
@@ -597,7 +609,7 @@ func runGuaranteeWorld(t *testing.T, seed int64) guaranteeOutcome {
 	t.Cleanup(func() { _ = cexec.Close() })
 	var executor runtime.NodeExecutor = cexec
 	if plan.Sandbox {
-		box := guaranteeSandbox{dir: dir}
+		box := guaranteeSandbox{dir: dir, childHome: hometest.ChildHomeEnv(t)}
 		cexec.SetSandbox(box)
 		executor = sandboxedExecutor{ClawExecutor: cexec, run: box}
 	}
@@ -734,7 +746,11 @@ func (o guaranteeOutcome) violations() []string {
 // decides.
 func (o guaranteeOutcome) exhausted() bool {
 	msg := o.runErr.Error()
-	return strings.Contains(msg, "bad gateway") || strings.Contains(msg, "unexpected EOF") || strings.Contains(msg, "signal: killed")
+	death := "signal: killed"
+	if goruntime.GOOS == "windows" {
+		death = "exit status 137"
+	}
+	return strings.Contains(msg, "bad gateway") || strings.Contains(msg, "unexpected EOF") || strings.Contains(msg, death)
 }
 
 func (o guaranteeOutcome) trace() string {

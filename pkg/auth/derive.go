@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // CredentialKind names the credential an Identity was read from. Every reader
@@ -41,7 +42,10 @@ const (
 	// MintAccessToken is the team and org switches: an access token
 	// re-scoped from the presented one.
 	MintAccessToken Mint = "an access token"
-	// MintPAT is POST /api/me/tokens.
+	// MintPAT is POST /api/me/tokens, and the two acts that put a personal
+	// access token back in its owner's hands: POST
+	// /api/me/tokens/{id}/regenerate (a replacement minted) and POST
+	// /api/me/tokens/{id}/enable (a disabled token re-armed).
 	MintPAT Mint = "a personal access token"
 	// MintWSTicket is POST /api/ws/ticket, and the redemption of the ticket
 	// it minted, which re-asks the question for the credential that minted
@@ -64,7 +68,42 @@ const (
 	// POST /api/orgs/{id}/provision-approvals/{approval_id}/approve, which
 	// replays that enable), a config share-link token (POST
 	// /api/teams/{id}/config-shares and its rotate), a team invitation token
-	// (POST /api/teams/{id}/invitations, POST /api/orgs/{id}/invitations).
+	// handed back to the minter (POST /api/teams/{id}/invitations, POST
+	// /api/orgs/{id}/invitations, from a session — a personal access token
+	// mints MintEmailedInvitation there instead). It is also the re-aim of
+	// such a token's channel, which outlives the credential that writes it
+	// exactly as the token does: the update of a webhook (PATCH
+	// /api/teams/{id}/webhooks/{webhook_id} — its forge host, the stored
+	// keys and secrets it spends) and the pin of a forge connection's hook
+	// base (PATCH /api/teams/{id}/forge/connections/{conn_id} with a
+	// webhook_base_url), where the next reconcile re-registers the hook
+	// secret — and every other choice of which stored credential a team
+	// lane presents or where its hook secret goes: a bot binding (POST and
+	// PATCH /api/teams/{id}/bots/{bot_id}/bindings), a trigger
+	// subscription's key or secret pins (POST/PUT /api/teams/{id}/triggers
+	// and /api/v1/triggers), the rename of a team secret (PATCH
+	// /api/teams/{id}/secrets/{secret_id}), its delete and its creation
+	// under a forge secret name (DELETE and POST /api/teams/{id}/secrets),
+	// a binding's delete, a project-board binding (PUT /api/teams/{id}/
+	// board-binding), a schedule's key pins, routing, pool or repository
+	// (POST/PATCH /api/teams/{id}/schedules), the rotation of a team
+	// secret a lane presents to a forge (PATCH /api/teams/{id}/secrets/
+	// {secret_id}), a repo integration's routing or pool (POST/PATCH
+	// /api/teams/{id}/forge/repo-bots), a pool attachment at every level,
+	// a pool's audience, switch or entries (PUT /api/pools/{id}[/entries]),
+	// the org pool policy and a pledge (PUT /api/teams/{id}/pool, PUT
+	// /api/me/pool/{source}/{ref}), a tenant routing policy, the platform
+	// credential settings, a shared api key's default flag, audience,
+	// gateway (base_url) or delete (/api/teams/{id}/api-keys and its org and
+	// platform twins), a bot source write that changes its credential facts
+	// (/api/teams/{id}/bot-sources and its file, fork, import, platform,
+	// create and assistant-commit twins), the approval of a parked
+	// provisioning (POST /api/orgs/{id}/provision-approvals/{approval_id}/
+	// approve), an OAuth app's
+	// hook base every connection inherits (POST /api/teams/{id}/forge/
+	// oauth-apps, POST /api/admin/forge/oauth-apps), and a reconcile that
+	// moves an existing hook to another origin (forge.Orchestrator.
+	// Provision).
 	// None of them authenticates AS the account, but each opens a door that
 	// stays open after the minter's session is gone — a delivery channel that
 	// launches runs, a public read of the team's configuration, a
@@ -77,16 +116,33 @@ const (
 	// the verdict in the context they are called with
 	// (RequireMintVerdict — a mint without one refuses), the verdict is
 	// stamped only where the chokepoint granted (pkg/server's
-	// derivation_gate.go), and pkg/server's
+	// derivation_gate.go), and internal/sweep/mintchokepoint's
 	// TestEveryTeamTokenMintPrimitiveDemandsTheVerdict reads the demand in
 	// each primitive's own body while
 	// TestEveryMintPrimitiveCallerLivesInTheGuardsGraph fails on a caller
 	// the guards do not read.
 	MintTeamToken Mint = "a team token (webhook, share link or invitation)"
+	// MintEmailedInvitation is an invitation whose token only its address's
+	// mailbox receives (Service.CreateEmailedInvitation, the
+	// invitation routes when a personal access token presents itself): the
+	// minting credential gets the row and never the token, accepting it is
+	// bound to the address, and it lives no longer than the credential
+	// (expiry capped, and an accept refuses it once the credential no longer
+	// stands — Invitation.MintedWith). It is the one team-scoped mint a
+	// personal access token makes — it hands its holder nothing that
+	// outlives it — while the rank caps every invitation answers stay where
+	// they are (ADR-174).
+	MintEmailedInvitation Mint = "an invitation delivered by email only"
+	// MintAgoraDevice is the approval of an Agora device (POST
+	// /api/me/agora/devices): the code its client trades for a device token.
+	// It takes a session, like MintPAT.
+	MintAgoraDevice Mint = "an Agora device token"
 	// ChangeCredential is a route that changes or removes a credential of
 	// the presented credential's account: POST /api/me/password, POST
-	// /api/me/sessions/revoke-all, DELETE /api/me/tokens/{id}, DELETE
-	// /api/me/sso/links/{provider}/{subject}.
+	// /api/me/sessions/revoke-all, DELETE /api/me/tokens/{id}, POST
+	// /api/me/tokens/{id}/disable, POST /api/me/tokens/{id}/purge, DELETE
+	// /api/me/sso/links/{provider}/{subject}, DELETE
+	// /api/me/agora/devices/{device_id}.
 	ChangeCredential Mint = "a change of the account's credentials"
 	// ChangeSignIn is a route that changes how an org's accounts sign in:
 	// its SSO providers and its verified email domains (create, update,
@@ -103,9 +159,10 @@ const (
 
 // ErrNotDerivable refuses a mint the presented credential may never make: a
 // personal access token asked for a credential of its own account (an access
-// token, another personal access token, an SSO link, a password), an access
-// token that names no session asked for an SSO link, a WS ticket asked for
-// anything, a synthetic principal. The HTTP layer answers 403.
+// token, another personal access token, an SSO link, a password), a WS ticket
+// asked for anything, a synthetic principal. The HTTP layer answers 403. An
+// access token that names no session is not refused here: it does not stand
+// (ErrTokenInvalid, 401).
 var ErrNotDerivable = errors.New("auth: this credential cannot mint that credential")
 
 // notDerivable is an ErrNotDerivable whose message tells the caller what to
@@ -129,7 +186,8 @@ type Derivation struct {
 }
 
 // PATState answers whether the personal access token id still authenticates
-// at now: its row exists, is not revoked and has not expired. An error is a
+// at now: its row exists, is not revoked nor disabled and has not expired
+// (pat.Token.Usable). An error is a
 // read that did not complete.
 type PATState func(ctx context.Context, id string, now time.Time) (usable bool, err error)
 
@@ -147,17 +205,18 @@ func (s *Service) SetPATState(fn PATState) { s.patState = fn }
 // password change (sessionRefusal), a session a revocation covers: its
 // lineage signed out or reuse-revoked, its account signed out everywhere or
 // its password changed (SessionStore.SessionRevoked) — a personal access
-// token whose row is revoked, expired or gone, and a presented credential
+// token whose row is revoked, disabled, expired or gone, and a presented credential
 // past its own expiry; and it refuses, whatever the account's state, what the
 // presented kind may never do (ErrNotDerivable): a personal access token
-// mints no credential of its own account but a WS ticket — it is pinned to its
-// team and to its own expiry, and a switch, a child token, an SSO link or a
-// password would escape both — a WS ticket mints nothing, and an access token
-// that names no session links no SSO identity.
+// mints no credential of its own account but a WS ticket, nor a team token
+// but an invitation delivered by email only (MintEmailedInvitation) — it is
+// pinned to its team and to its own expiry, and a switch, a child token, an
+// SSO link, a password or a token handed back to it would escape both — a WS
+// ticket mints nothing.
 //
-// An access token that names no session (minted before access tokens named
-// their session) is otherwise checked for its account alone, and bounded by
-// its own expiry, which Verify already enforces.
+// An access token stands only while its session does: one that names no
+// session, or whose session holds no credential any more
+// (SessionStore.LineageStanding), is refused whatever it asks.
 //
 // It answers the account as the store reads it now and the expiry a credential
 // derived for the same use must not outlive (Derivation.NotAfter). A read
@@ -167,12 +226,10 @@ func (s *Service) CheckDerivation(ctx context.Context, presented Identity, mint 
 	case CredentialDevMode:
 		return devModeDerivation(presented), nil
 	case CredentialAccessToken:
-		if mint == MintSSOLink && presented.SessionLineage == "" {
-			return Derivation{}, notDerivable{msg: "an access token that names no session cannot link an SSO identity: sign in again to link one"}
-		}
+		// May ask for every mint: its session decides (standing, below).
 	case CredentialPAT:
 		switch mint {
-		case MintWSTicket, ChangeCredential, ChangeSignIn, ExercisePlatformAuthority:
+		case MintWSTicket, MintEmailedInvitation, ChangeCredential, ChangeSignIn, ExercisePlatformAuthority:
 		default:
 			return Derivation{}, notDerivable{msg: "a personal access token cannot mint another credential: sign in to mint one"}
 		}
@@ -184,7 +241,14 @@ func (s *Service) CheckDerivation(ctx context.Context, presented Identity, mint 
 		}
 		return Derivation{}, fmt.Errorf("auth: %s from a credential of unknown kind %q", mint, presented.Credential)
 	}
-	u, err := s.standing(ctx, presented)
+	scope := resolvedLanding(ctx, presented)
+	if mint == ExercisePlatformAuthority {
+		scope = mfa.PlatformScope()
+	}
+	u, v, err := s.presentation(ctx, presented, scope, mfa.Check)
+	if err == nil && v.Restricted() {
+		return Derivation{}, ErrRestricted
+	}
 	if err != nil {
 		return Derivation{}, err
 	}
@@ -193,8 +257,10 @@ func (s *Service) CheckDerivation(ctx context.Context, presented Identity, mint 
 
 // CheckStanding asks whether the credential an identity was read from still
 // stands — what CheckDerivation asks of it, without the question of what its
-// kind may do: its account active, its session not revoked, a personal access
-// token's row usable, the credential not past its expiry. A WS ticket is
+// kind may do: its account active, its session not revoked and still holding
+// a credential, a personal access token's row usable, the credential not past
+// its expiry. The identity middleware asks it of every access token it
+// verifies, so it runs on every such request. A WS ticket is
 // asked as the credential that minted it (Identity.MintedBy). An open
 // WebSocket asks it again with the expiry left out (StandingOfOpenSocket).
 //
@@ -209,7 +275,8 @@ func (s *Service) CheckStanding(ctx context.Context, presented Identity) (identi
 	case CredentialDevMode:
 		return devModeDerivation(presented).User, nil
 	case CredentialAccessToken, CredentialPAT:
-		return s.standing(ctx, presented)
+		u, _, err := s.StandingFor(ctx, presented, "")
+		return u, err
 	case CredentialWSTicket:
 		return identity.User{}, fmt.Errorf("auth: a WS ticket minted by a WS ticket: %w", ErrTokenInvalid)
 	default:
@@ -239,48 +306,28 @@ func devModeDerivation(presented Identity) Derivation {
 }
 
 // standing reads what decides whether an access token or a personal access
-// token still stands: its expiry, its account, its session's revocations (an
-// access token naming one) or its row (a personal access token).
+// token still stands: its expiry and its account (accountStanding), then
+// for an access token its session (sessionNotRevoked, sessionStands), for a
+// personal access token its row.
 func (s *Service) standing(ctx context.Context, presented Identity) (identity.User, error) {
-	if presented.UserID == "" {
-		return identity.User{}, errors.New("auth: a presented credential that names no account")
-	}
-	now := s.now()
-	if !presented.ExpiresAt.IsZero() && !now.Before(presented.ExpiresAt) {
-		return identity.User{}, ErrTokenExpired
-	}
-	u, err := s.store.GetUser(ctx, presented.UserID)
-	if errors.Is(err, identity.ErrNotFound) {
-		return identity.User{}, fmt.Errorf("%w: its account no longer exists", ErrSessionNotFound)
-	}
+	u, now, err := s.accountStanding(ctx, presented)
 	if err != nil {
-		return identity.User{}, fmt.Errorf("auth: read the account of a presented credential: %w", err)
-	}
-	if refusal := sessionRefusal(u); refusal != nil {
-		return identity.User{}, refusal
+		return identity.User{}, err
 	}
 	switch presented.Credential {
 	case CredentialAccessToken:
-		if presented.SessionLineage == "" {
-			return u, nil
+		if err := s.sessionNotRevoked(ctx, u, presented); err != nil {
+			return identity.User{}, err
 		}
-		cctx, cancel := context.WithTimeout(ctx, sessionOpTimeout)
-		defer cancel()
-		revoked, err := s.sessions.SessionRevoked(cctx, Session{
-			ID:         presented.SessionLineage,
-			UserID:     u.ID,
-			LineageID:  presented.SessionLineage,
-			Generation: presented.SessionGeneration,
-		})
-		if err != nil {
-			return identity.User{}, fmt.Errorf("auth: check the session of an access token against its revocations: %w", err)
-		}
-		if revoked {
-			return identity.User{}, ErrSessionRevoked
+		if err := s.sessionStands(ctx, u, presented); err != nil {
+			return identity.User{}, err
 		}
 	case CredentialPAT:
 		if presented.CredentialID == "" {
 			return identity.User{}, fmt.Errorf("auth: a personal access token credential that names no token: %w", ErrTokenInvalid)
+		}
+		if s.readPAT != nil {
+			return u, nil
 		}
 		if s.patState == nil {
 			return identity.User{}, errors.New("auth: no reader of personal access tokens is registered")
@@ -292,8 +339,96 @@ func (s *Service) standing(ctx context.Context, presented Identity) (identity.Us
 			return identity.User{}, fmt.Errorf("auth: read the personal access token %s: %w", presented.CredentialID, err)
 		}
 		if !usable {
-			return identity.User{}, fmt.Errorf("%w: the personal access token is revoked or expired", ErrTokenRevoked)
+			return identity.User{}, fmt.Errorf("%w: the personal access token is revoked, disabled or expired", ErrTokenRevoked)
 		}
 	}
 	return u, nil
+}
+
+// accountStanding reads what decides whether the account a presented
+// credential names may still be acted for: the credential not past its
+// expiry, the account present, neither disabled, erased nor pending a
+// password change. It answers the account and the instant it judged the
+// expiry at.
+func (s *Service) accountStanding(ctx context.Context, presented Identity) (identity.User, time.Time, error) {
+	if presented.UserID == "" {
+		return identity.User{}, time.Time{}, fmt.Errorf("%w: a presented credential that names no account", ErrTokenInvalid)
+	}
+	now := s.now()
+	if !presented.ExpiresAt.IsZero() && !now.Before(presented.ExpiresAt) {
+		return identity.User{}, time.Time{}, ErrTokenExpired
+	}
+	u, err := s.store.GetUser(ctx, presented.UserID)
+	if errors.Is(err, identity.ErrNotFound) {
+		return identity.User{}, time.Time{}, fmt.Errorf("%w: its account no longer exists", ErrSessionNotFound)
+	}
+	if err != nil {
+		return identity.User{}, time.Time{}, fmt.Errorf("auth: read the account of a presented credential: %w", err)
+	}
+	if refusal := sessionRefusal(u); refusal != nil {
+		return identity.User{}, time.Time{}, refusal
+	}
+	return u, now, nil
+}
+
+// sessionNotRevoked refuses an access token that names no session — a
+// revocation, a sign-out and a purge all act on the session, so one that
+// names none answers to nothing; every mint names one (a login, a refresh,
+// a switch), so an absent one is forged or predates sessions — and one
+// whose session a revocation record covers: its lineage signed out or
+// reuse-revoked, its account signed out everywhere or its password changed
+// since the generation it names. The covered session answers
+// ErrSessionRevoked itself, unwrapped: an open WebSocket closes with its
+// text.
+func (s *Service) sessionNotRevoked(ctx context.Context, u identity.User, presented Identity) error {
+	if presented.SessionLineage == "" {
+		return fmt.Errorf("%w: an access token that names no session", ErrTokenInvalid)
+	}
+	cctx, cancel := context.WithTimeout(ctx, sessionOpTimeout)
+	defer cancel()
+	revoked, err := s.sessions.SessionRevoked(cctx, Session{
+		ID:         presented.SessionLineage,
+		UserID:     u.ID,
+		LineageID:  presented.SessionLineage,
+		Generation: presented.SessionGeneration,
+	})
+	if err != nil {
+		return fmt.Errorf("auth: check the session of an access token against its revocations: %w", err)
+	}
+	if revoked {
+		return ErrSessionRevoked
+	}
+	return nil
+}
+
+// sessionStands refuses an access token whose session holds no credential
+// any more (SessionStore.LineageStanding): a revocation record is not the
+// only way a session ends — DeleteAccountSessions and the expiry sweep
+// remove rows without writing one, a sign-out of one session clears its
+// row, and a lineage id can be invented outright. A lineage whose refresh
+// retired its last row and has not written the successor yet still stands,
+// within the horizon that refresh completes it in (rotationStandingWindow).
+func (s *Service) sessionStands(ctx context.Context, u identity.User, presented Identity) error {
+	cctx, cancel := context.WithTimeout(ctx, sessionOpTimeout)
+	defer cancel()
+	state, err := s.sessions.LineageStanding(cctx, u.ID, presented.SessionLineage, s.rotationStandingWindow())
+	if err != nil {
+		return fmt.Errorf("auth: read the session of an access token: %w", err)
+	}
+	if state == LineageDead {
+		return fmt.Errorf("%w: its session no longer holds a credential", ErrSessionRevoked)
+	}
+	return nil
+}
+
+// rotationStandingWindow is how long after a rotation a lineage whose
+// successor is not written yet still stands: the horizon its retired token
+// still completes the successor within (refreshRetired), or zero when the
+// reuse grace is disabled — every later presentation of the retired token
+// is then reuse, and the lineage holds no credential.
+func (s *Service) rotationStandingWindow() time.Duration {
+	if s.refreshReuseGrace <= 0 {
+		return 0
+	}
+	return s.completionWithin()
 }

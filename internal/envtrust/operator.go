@@ -34,9 +34,13 @@ var operatorInfraPrefixes = []string{
 	// Bot variables and project dotenv files must not forge transport frames.
 	"ITERION_EXECENV_WIRE_",
 	"ITERION_MONGO_", "ITERION_NATS_", "ITERION_QUEUE_", "ITERION_REDIS_",
+	// The LLM gateway is a process of its own; none of its names binds a run.
+	"ITERION_LLM_GATEWAY_",
 	"ITERION_JWT_", "ITERION_SECRETS_", "ITERION_S3_",
 	"ITERION_OIDC_", "ITERION_OAUTH_", "ITERION_AUTH_",
 	"ITERION_ACCESS_", "ITERION_PAT_", "ITERION_COOKIE_",
+	// The Agora relay: its switch, its limits and its device tokens' lifetime.
+	"ITERION_AGORA_",
 	"ITERION_SMTP_", "ITERION_OTLP_", "ITERION_SANDBOX_",
 	"ITERION_USAGE_CAP", "ITERION_BOOTSTRAP_",
 	"ITERION_MODEL_SPECS_", "ITERION_UPDATE_", "ITERION_DISPATCHER_",
@@ -68,6 +72,11 @@ var operatorInfraPrefixes = []string{
 	// (pkg/connector/polling): how often iterion spends a tenant's
 	// connection against its vendor — the operator's call.
 	"ITERION_CONNECTOR_POLL_",
+	// The IR copy reaper (ADR-186, pkg/server/ir_copy_reaper.go): its switch
+	// and the retention past which the platform deletes an offloaded IR
+	// copy — a bot that shortened it would delete the programs other runs'
+	// messages still name.
+	"ITERION_IR_COPY_",
 	// Processes and fleet rather than runs: the runner, the board
 	// dispatcher and its MCP capabilities, the studio's alerts, the instance
 	// registry, lifecycle and logs.
@@ -76,6 +85,19 @@ var operatorInfraPrefixes = []string{
 	// The merge-gate sweep's cadence: the server's net under the lossy
 	// outcome event, and what it spends of the forge's request budget.
 	"ITERION_GATE_SWEEP_",
+	// How long a run paused for a human may hold its merge-gate claim before
+	// the server answers it (pkg/server/forge_gate_paused.go): a bound on the
+	// server's repair of a required check, which a bot that lifted it would use
+	// to keep its own PR's check pending.
+	"ITERION_GATE_PAUSE_",
+	// Human credential transactions and the inbound body deadline are operator bounds.
+	"ITERION_REQUEST_BODY_TIMEOUT",
+	"ITERION_CREDENTIAL_ACT_",
+	// The run's git gateway bounds (pkg/gitgateway, pkg/runner): the largest
+	// push it accepts and how long it waits on the forge's answer — a bound
+	// on what a run's push may cost the runner, which a bot that lifted it
+	// would aim at the runner's own disk and connections.
+	"ITERION_GIT_GATEWAY_",
 	// The org purge's knobs: the run batch paces the nightly sweep of the
 	// process, and the force-sweep list lifts the guard that keeps an org's
 	// Mongo rows while one of its runs could not be deleted.
@@ -145,13 +167,39 @@ var operatorInfraNames = map[string]bool{
 	// a replayed refresh token still shares its successor. It tunes the
 	// session guard, never a bot's run.
 	"ITERION_REFRESH_REUSE_GRACE": true,
+	// The password hashing cost and memory budget (#4336): the SERVER's own
+	// posture — how expensive each stored password is to guess and how much
+	// memory hashing may hold at once. It configures the process, never a
+	// bot's run.
+	"ITERION_PASSWORD_ARGON2_MEMORY_KIB": true,
+	"ITERION_PASSWORD_ARGON2_TIME":       true,
+	"ITERION_PASSWORD_ARGON2_THREADS":    true,
+	"ITERION_PASSWORD_HASH_BUDGET_KIB":   true,
+	"ITERION_PASSWORD_HASH_WAIT":         true,
+	"ITERION_PASSWORD_HASH_ARM_POLL":     true,
+	// The bounds of the migrate ledger's majority writes and of the key
+	// agreement's operations and pin writes (ADR-190): how long the
+	// process waits on its database before it refuses. They configure the
+	// process, never a bot's run.
+	"ITERION_MIGRATE_LEDGER_WRITE_TIMEOUT":  true,
+	"ITERION_SECRETS_KEY_PIN_WRITE_TIMEOUT": true,
+	"ITERION_SECRETS_KEY_AGREEMENT_TIMEOUT": true,
 	// The checkpoint coalescing window (#561): the ENGINE's own durability
 	// posture — how much replay a crash may lose on a fan-out. It
 	// configures the process, never a bot's run.
 	"ITERION_PARALLEL_SAVE_WINDOW": true,
-	"ITERION_BIN":                  true,
-	"ITERION_PI_BIN":               true,
-	"ITERION_OPENCODE_BIN":         true,
+	// The capacity transit's length (ADR-167 T4a): how long a runner pod
+	// holds a run's capacity places while the queue redelivers it. The
+	// runner's own posture, read at its boot, never a bot's run. The name
+	// is pkg/store's RedeliveryHoldTTLEnv, spelled out for the same reason
+	// as the pin list above.
+	"ITERION_REDELIVERY_HOLD_TTL": true,
+	// The bound on an Exact park's writes past its birth, read by the cloud
+	// publisher: the server's own posture, never a bot's run.
+	"ITERION_LAUNCH_PARK_TIMEOUT": true,
+	"ITERION_BIN":                 true,
+	"ITERION_PI_BIN":              true,
+	"ITERION_OPENCODE_BIN":        true,
 	// The opencode argv dialect (#2915): =1 makes the engine speak the 1.x
 	// argv to the host's CLI. It configures the process against the binary
 	// the operator installed, never a bot's run.
@@ -171,6 +219,8 @@ var operatorInfraNames = map[string]bool{
 	"ITERION_SECURITY_HEADERS":            true,
 	"ITERION_CANONICAL_REDIRECT":          true,
 	"ITERION_STUDIO_INSECURE_NONLOOPBACK": true,
+	// The expected-birth comparison of run-addressed requests.
+	"ITERION_RUN_BIRTH_CHECK": true,
 	// Private-network reach (SSRF) and host allowlists.
 	"ITERION_COMPLETION_WEBHOOK_ALLOW_PRIVATE": true,
 	"ITERION_LLM_ENDPOINT_ALLOW_PRIVATE":       true,
@@ -185,6 +235,7 @@ var operatorInfraNames = map[string]bool{
 	// command ON THE SERVER. Arming them is the deployment operator's,
 	// never a stored tenant value's.
 	"ITERION_PRICE_FEED_EXEC":     true,
+	"ITERION_PRICE_FEED_WORKERS":  true,
 	"ITERION_WEBHOOK_FORGE_HOSTS": true,
 	// The connector-action admission refusal: `off` lets a run start that
 	// nothing here can serve, so it fails at the node as it used to. A stored
@@ -237,11 +288,15 @@ var operatorInfraNames = map[string]bool{
 	"ITERION_CODEINDEX_BIN":             true,
 	// Spend ceilings and brakes outside the namespaces above. ROUTE_COOLDOWN
 	// off is the fail-open probe; MODEL_SPECS disables the pricing table the
-	// cost accounting reads.
+	// cost accounting reads; BOOKING_WRITE_TIMEOUT cut short fails a node after
+	// its spend, and the retry spends it again.
 	"ITERION_MAX_COST_PER_DAY_USD":         true,
 	"ITERION_MAX_CONCURRENT_PIPELINES":     true,
 	"ITERION_FORFAIT_CAP_PCT":              true,
 	"ITERION_BUDGET_EXIT_GRACE":            true,
+	"ITERION_BOOKING_WRITE_TIMEOUT":        true,
+	"ITERION_INBOX_FINAL_DRAIN_WINDOW":     true,
+	"ITERION_INBOX_STARTUP_WINDOW":         true,
 	"ITERION_PLAN_REVIEW":                  true,
 	"ITERION_RETRY_CIRCUIT_THRESHOLD":      true,
 	"ITERION_RETRY_CIRCUIT_COOLDOWN":       true,
@@ -266,10 +321,39 @@ var operatorInfraNames = map[string]bool{
 	// a read that becomes a billed system prompt — "0" unbounds it, so no
 	// bot var may speak for it.
 	"ITERION_CLAW_WORKSPACE_AGENT_MAX_BYTES": true,
+	// The image bounds of a claw node's requests (#3649): bytes per image
+	// and per request, images per request, the longer side, the many-image
+	// side rule and the decode bound of a reduced capture. "0" unbounds each,
+	// and the decode bound guards the runner's memory, so no bot var may
+	// speak for them.
+	"ITERION_IMAGE_ACCEPTANCE":              true,
+	"ITERION_IMAGE_MAX_BASE64_BYTES":        true,
+	"ITERION_IMAGE_MAX_DECODE_PIXELS":       true,
+	"ITERION_IMAGE_MAX_SIDE":                true,
+	"ITERION_REQUEST_IMAGE_MAX_BYTES":       true,
+	"ITERION_REQUEST_IMAGE_MAX_COUNT":       true,
+	"ITERION_REQUEST_MANY_IMAGES_MAX_SIDE":  true,
+	"ITERION_REQUEST_MANY_IMAGES_THRESHOLD": true,
 	// The bound on a shell script node's data written into its script
 	// (#3291): what data may cost the script file, "0" unbounding it, so
 	// no bot var may speak for it.
 	"ITERION_SCRIPT_DATA_SPILL_MAX": true,
+	// The bounds of a merge-conflict listing: what one conflicted file and
+	// one listing may cost the server that reads them. A stored bot var must
+	// never widen either.
+	"ITERION_MERGE_CONFLICT_MAX_FILE_MB":  true,
+	"ITERION_MERGE_CONFLICT_MAX_TOTAL_MB": true,
+	// The server's ceiling on concurrent merge-conflict listings, one
+	// organization's share of it, and the per-MiB write deadline of their
+	// responses: what listings may cost the process, what one organization
+	// may hold of it, and how long a client that stops reading may hold it.
+	"ITERION_MERGE_CONFLICT_ADMISSION_MAX_MB":  true,
+	"ITERION_MERGE_CONFLICT_ORG_SHARE_PERCENT": true,
+	"ITERION_MERGE_CONFLICT_WRITE_TIMEOUT":     true,
+	// The bound on the prompt the merge-conflict resolver sends its model,
+	// and on how long its model call may hold its share of the ceiling.
+	"ITERION_MERGE_CONFLICT_AGENT_PROMPT_MB": true,
+	"ITERION_MERGE_CONFLICT_AGENT_TIMEOUT":   true,
 	// The server-wide aggregate of concurrent readings and its refusal grace
 	// (#2693): bounds on what untrusted input may cost the PROCESS, 0
 	// removing the first. A stored bot var must never widen either.
@@ -334,15 +418,18 @@ var operatorInfraNames = map[string]bool{
 	"ITERION_WORKTREE_POOL_MAX":        true,
 	"ITERION_SCRATCH_RETENTION":        true,
 	// Rollout levers. RELIABILITY_MODE is authoritative over
-	// EXECUTION_CONTEXT_POLICY, the emergency lever it generalises.
-	"ITERION_EXECUTION_CONTEXT_POLICY": true,
-	"ITERION_RELIABILITY_MODE":         true,
-	"ITERION_OUTCOME_ROUTER":           true,
-	"ITERION_DISPATCH_VIA_SERVICE":     true,
-	"ITERION_RUNS_DETACHED":            true,
-	"ITERION_MODE":                     true,
-	"ITERION_DESKTOP":                  true,
-	"ITERION_DESKTOP_ATTACH_DAEMON":    true,
+	// EXECUTION_CONTEXT_POLICY, the emergency lever it generalises;
+	// LEGACY_TENANTS is its tenant-scoped cap — which tenants still read
+	// legacy while the rest of the deployment applies the resolved mode.
+	"ITERION_EXECUTION_CONTEXT_POLICY":   true,
+	"ITERION_RELIABILITY_MODE":           true,
+	"ITERION_RELIABILITY_LEGACY_TENANTS": true,
+	"ITERION_OUTCOME_ROUTER":             true,
+	"ITERION_DISPATCH_VIA_SERVICE":       true,
+	"ITERION_RUNS_DETACHED":              true,
+	"ITERION_MODE":                       true,
+	"ITERION_DESKTOP":                    true,
+	"ITERION_DESKTOP_ATTACH_DAEMON":      true,
 	// Sessions, run ownership and the process itself.
 	"ITERION_REFRESH_TTL":               true,
 	"ITERION_LOCK_TTL":                  true,
@@ -365,6 +452,13 @@ var operatorInfraNames = map[string]bool{
 	// escape hatch on the GitLab quick-action guard (pkg/forge).
 	"ITERION_FORGE_READBACK_BUDGET":      true,
 	"ITERION_FORGE_GITLAB_QUICK_ACTIONS": true,
+	// The server-wide default routing of the forge lanes (ADR-172): a
+	// process knob that decides which router a forge delivery takes.
+	"ITERION_FORGE_ROUTING_DEFAULT": true,
+	// The lifetime of a minted GitLab project bot token
+	// (pkg/server/forge_project_bot_lifetime.go): how long a leaked token
+	// stays valid, a credential bound that is the operator's, never a bot's.
+	"ITERION_FORGE_PROJECT_BOT_LIFETIME_DAYS": true,
 	// Identities presented to forges and providers.
 	"ITERION_FORGE_BRAND_AVATAR": true,
 	"ITERION_GIT_AUTHOR_NAME":    true,
@@ -394,9 +488,10 @@ var operatorInfraNames = map[string]bool{
 	"ITERION_TOOL_INPUT":         true,
 	"ITERION_DOTENV_PLANTED":     true,
 	// The dotenv loader's opt-in (internal/envtrust): it widens what a
-	// project `.env` may plant — the routing class — so it is the process's
-	// own posture, never a bot variable. A stored record must not widen what
-	// the repositories a bot reviews get to name.
+	// project `.env` may plant — the routing shapes and the execution grade
+	// (DotenvPlantRefused) — so it is the process's own posture, never a
+	// bot variable. A stored record must not widen what the repositories a
+	// bot reviews get to name.
 	"ITERION_DOTENV_ENDPOINTS": true,
 	"ITERION_SCHEDULE":         true,
 	"ITERION_SCHEDULE_BOT":     true,

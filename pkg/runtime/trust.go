@@ -1,6 +1,6 @@
 package runtime
 
-import "github.com/SocialGouv/iterion/pkg/store"
+import "github.com/iterion-cloud/iterion/pkg/store"
 
 // workspaceTrustSetter carries who wrote the workspace down to the backend,
 // beside workDirSetter — see (*Engine).pushWorkspaceTrust. Only ClawExecutor

@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
-	"github.com/SocialGouv/iterion/pkg/pricefeed"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 )
 
 // priceFeedEffectiveWire decodes the effective view by its JSON names.
@@ -419,7 +419,7 @@ func TestPriceFeedEffectiveViewNamesTheLevelThatAnswers(t *testing.T) {
 		}
 		putFeedDoc(t, live.configs, docID, feeds...)
 		if err := live.states.Put(context.Background(), pricefeed.StateDocID(docID, "scw"), &pricefeed.StateRecord{
-			Feed: "scw", Type: pricefeed.TypeExec, Status: pricefeed.StateOK,
+			Feed: "scw", Type: pricefeed.TypeExec, SourceID: feeds[1].SourceID(), Status: pricefeed.StateOK,
 			Entries:     map[string]modelspecs.Spec{"glm-5.3": {ContextWindow: 256000, InputCostPerM: 2.01, OutputCostPerM: 6.15}},
 			RefreshedAt: refreshed, FreshFor: pricefeed.D(2 * time.Hour), LastAttempt: refreshed,
 		}); err != nil {

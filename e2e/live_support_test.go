@@ -13,15 +13,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/mcp"
-	"github.com/SocialGouv/iterion/pkg/benchmark"
-	"github.com/SocialGouv/iterion/pkg/botreplay"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/liveledger"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/mcp"
+	"github.com/iterion-cloud/iterion/pkg/benchmark"
+	"github.com/iterion-cloud/iterion/pkg/botreplay"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/liveledger"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ---------------------------------------------------------------------------
@@ -404,17 +404,6 @@ func assertNodesFinished(t *testing.T, events []*store.Event, ids ...string) {
 	}
 }
 
-// assertCommitsBeyond fails if HEAD is not strictly ahead of seedCount —
-// i.e. the bot produced no commit. Returns the observed count.
-func assertCommitsBeyond(t *testing.T, workspaceDir string, seedCount int) int {
-	t.Helper()
-	n := workspaceCommitCount(t, workspaceDir)
-	if n <= seedCount {
-		t.Errorf("expected >%d commits (a bot commit beyond seed), got %d — work likely never committed", seedCount, n)
-	}
-	return n
-}
-
 // assertSchemaValid validates a node's recorded output against its declared
 // IR output schema, reusing the same model.ValidateOutput the runtime uses.
 func assertSchemaValid(t *testing.T, wf *ir.Workflow, events []*store.Event, nodeID string) {
@@ -494,7 +483,7 @@ func gitCommitAll(t *testing.T, dir, msg string) {
 
 // seedGoModuleFixture creates a fresh git repo with a go.mod (module
 // `iterion-live-fixture`) plus files, committed as the seed. Returns the
-// commit count after seeding (the baseline for assertCommitsBeyond).
+// commit count after seeding (the baseline a test compares workspaceCommitCount to).
 func seedGoModuleFixture(t *testing.T, dir string, files map[string]string) int {
 	t.Helper()
 	seedGitRepo(t, dir)

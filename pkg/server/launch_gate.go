@@ -9,16 +9,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/httpx"
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/budgetfloor"
-	"github.com/SocialGouv/iterion/pkg/errtrack"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/orgusage"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/internal/httpx"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/budgetfloor"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/orgusage"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // OrgLimitDefaults are the platform-wide launch limits applied when a
@@ -49,13 +49,16 @@ type OrgLimitDefaults struct {
 // launchDenial is one launch-gate refusal: an HTTP status, a stable
 // machine-readable reason token (the SPA and API clients switch on
 // it), and a human detail. Quota denials carry the month-reset time;
-// throttle denials carry a Retry-After hint.
+// throttle denials carry a Retry-After hint. fenceArmed marks the
+// maintenance denial of the operator's armed fence, as opposed to a fence
+// record that could not be read.
 type launchDenial struct {
 	status     int
 	reason     string
 	detail     string
 	retryAfter time.Duration
 	resetAt    time.Time
+	fenceArmed bool
 }
 
 // launchDeniedError is a gate denial as an error, for the launch surfaces
@@ -63,11 +66,13 @@ type launchDenial struct {
 // (the board dispatcher, whose card keeps the rule that refused it).
 // Reason is the stable denial token below; Detail the sentence the HTTP
 // envelope carries; RetryAfter / ResetAt the hints it would have sent.
+// FenceArmed marks the maintenance denial of the operator's armed fence.
 type launchDeniedError struct {
 	Reason     string
 	Detail     string
 	RetryAfter time.Duration
 	ResetAt    time.Time
+	FenceArmed bool
 }
 
 func (e *launchDeniedError) Error() string {
@@ -77,11 +82,29 @@ func (e *launchDeniedError) Error() string {
 	return "launch gate: " + e.Reason + ": " + e.Detail
 }
 
+// LaunchVerdict is the denial's stable class, the text the cloud ticker
+// records as a schedule's last_error (schedgate.LaunchVerdictError): the
+// reason token alone. Detail can embed a figure measured at the tick — the
+// tenant's active-run count under its concurrency cap, a repository's
+// monthly spend — and a verdict that changes with it re-opens a
+// schedule-outcome watch episode at each change while the refusal lasts.
+func (e *launchDeniedError) LaunchVerdict() string {
+	return "launch gate: " + e.Reason
+}
+
+var _ schedgate.LaunchVerdictError = (*launchDeniedError)(nil)
+
 // Preserve the HTTP denial details while giving durable consumers a typed
 // postponement, distinct from a launch failure with a bounded retry budget.
+// The fence's two holds are the narrower schedgate.ErrMaintenanceFenceArmed
+// and schedgate.ErrMaintenanceFenceUnreadable (gateMaintenance denies on
+// nothing else), which both wrap the hold.
 func (e *launchDeniedError) Unwrap() error {
 	if e.Reason == denyMaintenanceFence {
-		return trigger.ErrMaintenanceHold
+		if e.FenceArmed {
+			return schedgate.ErrMaintenanceFenceArmed
+		}
+		return schedgate.ErrMaintenanceFenceUnreadable
 	}
 	return nil
 }
@@ -112,7 +135,7 @@ func (d *launchDenial) err() error {
 	if d == nil {
 		return nil
 	}
-	return &launchDeniedError{Reason: d.reason, Detail: d.detail, RetryAfter: d.retryAfter, ResetAt: d.resetAt}
+	return &launchDeniedError{Reason: d.reason, Detail: d.detail, RetryAfter: d.retryAfter, ResetAt: d.resetAt, FenceArmed: d.fenceArmed}
 }
 
 // Stable denial reason tokens (API contract — documented in
@@ -123,6 +146,12 @@ const (
 	denyMonthlyCostCap    = "monthly_cost_cap_exceeded"
 	denyConcurrencyCap    = "concurrency_cap_exceeded"
 	denyLaunchRateLimited = "launch_rate_limited"
+	// denyTeamMonthlyRunQuota and denyTeamMonthlyCostCap are one TEAM past
+	// its own ceiling under the org's month (ADR-175 D2) — distinct from
+	// the org's tokens because the next move is to raise the team's
+	// ceiling, not the org's budget.
+	denyTeamMonthlyRunQuota = "team_monthly_run_quota_exceeded"
+	denyTeamMonthlyCostCap  = "team_monthly_cost_cap_exceeded"
 	// denyRepoQuota is one REPOSITORY over its own ceiling inside the
 	// shared budget — distinct from the tenant-wide caps above, because the
 	// operator's next move is different: raise that repo's quota, not the
@@ -242,15 +271,6 @@ type activeRunCounter interface {
 	CountActiveRunsByTenant(ctx context.Context, tenantID string) (int, error)
 }
 
-// orValue returns the team override when set (> 0), else the platform
-// default.
-func orValue[T int | float64](team, def T) T {
-	if team > 0 {
-		return team
-	}
-	return def
-}
-
 // launchAdmission is the undo handle for a granted (and metered)
 // launch admission. nil means nothing was metered and rollback is a no-op.
 // An admission with no monthly counter can still own a rate token; rollback
@@ -264,10 +284,14 @@ type launchAdmission struct {
 	// and the quota/rate tokens already acquired by this admission.
 	confirmReplacement func(context.Context) *launchDenial
 	counter            orgusage.Counter
-	usageKey           orgusage.Subject
-	when               time.Time
+	// charged lists, in the order they were charged, every subject this
+	// admission took one run from: the team's ceiling counter, the org's
+	// budget, the fork author's bound. rollback hands each back through
+	// releaseCharges, the one helper every refusal after a charge calls.
+	charged []orgusage.Subject
+	when    time.Time
 	// forkSubject is the per-contributor metering subject the fork lane's
-	// second charge reserved (orgusage.ForkAuthorSubject, composed on the
+	// charge reserved (orgusage.ForkAuthorSubject, composed on the
 	// metering id the org budget used). Empty when the launch was not an
 	// untrusted one — the single value the launch tail stamps onto the
 	// target, whose carriers (run document, queue message, the runner's
@@ -290,6 +314,9 @@ type launchAdmission struct {
 // targets no repository) passes the zero value and is judged as ordinary,
 // uncapped work — which is what it is.
 type launchSubject struct {
+	// editorialShareID is set ONLY by the fixed, tool-less config-editor
+	// assistant lane. It grants no generic run launch or run-console access.
+	editorialShareID string
 	// ReplacingRunIDs are selected by the webhook's tenant/subject/bot scope.
 	// The gate verifies each is live and owned by this team before provisionally
 	// crediting it. The caller must confirmReplacement after cancellation.
@@ -405,27 +432,31 @@ func (a *launchAdmission) rollback(logger interface{ Warn(string, ...any) }) {
 	if a == nil {
 		return
 	}
-	if a.counter != nil && a.usageKey != "" {
-		// Detached ctx, same rationale as AllowRun's deny-path rollback: the
-		// abandoning request may already be cancelled.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), 5*time.Second)
-		defer cancel()
-		if err := a.counter.ReleaseRun(ctx, a.usageKey, a.when); err != nil && logger != nil {
-			logger.Warn("launch gate: admission rollback for %s: %v (monthly run counter over-counts by one)", a.usageKey, err)
-		}
-		// The fork lane's SECOND counter releases with the first (decision
-		// 5): the handle owns both reservations, and a caller that abandons
-		// the launch hands back the author's unit with the org's — an
-		// outside contributor's bound left holding a run that never was is
-		// a denial-of-service against the person it exists to protect.
-		if a.forkSubject != "" {
-			if err := a.counter.ReleaseRun(ctx, a.forkSubject, a.when); err != nil && logger != nil {
-				logger.Warn("launch gate: admission rollback for %s: %v (fork-author run counter over-counts by one)", a.forkSubject, err)
-			}
-		}
-	}
+	// Every counter the handle charged is handed back: the fork author's
+	// with the org's (decision 5 — an outside contributor's bound left
+	// holding a run that never was is a denial-of-service against the
+	// person it exists to protect), and the team's ceiling with both.
+	releaseCharges(a.counter, a.charged, a.when, logger, "admission rollback")
 	if a.rate != nil && a.rateKey != "" {
 		a.rate.refund(a.rateKey, a.rateCfg)
+	}
+}
+
+// releaseCharges hands back one run on every subject a launch charged, the
+// last charge first. It is the one release path: rollback and every
+// refusal that follows a charge call it, so no branch can hand back the
+// org's run and forget the team's. Detached context, because the
+// abandoning request may already be cancelled.
+func releaseCharges(counter orgusage.Counter, charged []orgusage.Subject, when time.Time, logger interface{ Warn(string, ...any) }, why string) {
+	if counter == nil || len(charged) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), 5*time.Second)
+	defer cancel()
+	for i := len(charged) - 1; i >= 0; i-- {
+		if err := counter.ReleaseRun(ctx, charged[i], when); err != nil && logger != nil {
+			logger.Warn("launch gate: %s: the run charged on %s was not handed back: %v (its monthly run counter over-counts by one)", why, charged[i], err)
+		}
 	}
 }
 
@@ -537,7 +568,7 @@ func (s *Server) gateLaunch(ctx context.Context, subj launchSubject) (*launchAdm
 	// team read, whose degraded arm fails OPEN — behind it, a store blip
 	// would have admitted the viewer this refuses. That ORDER has its own
 	// witness (launch_role_gate_test.go), which a reordering reddens.
-	if !launchRungCleared(id) {
+	if !launchRungCleared(id) && !s.editorialLaunchAllowed(ctx, id, subj) {
 		return nil, &launchDenial{
 			status: http.StatusForbidden,
 			reason: denyMemberRoleRequired,
@@ -579,29 +610,31 @@ func (s *Server) gateLaunch(ctx context.Context, subj launchSubject) (*launchAdm
 			if s.logger != nil {
 				s.logger.Warn("launch gate: team %s unreadable (%v) — launching UNGATED: suspend unchecked, run unmetered", id.TeamID, err)
 			}
+			s.countGateFailOpen(gateFailOpenTeamRead)
 			return nil, nil
 		}
 	}
 	// The team's parent org owns the monthly budget + the top-level
 	// suspend. Either level being suspended blocks the launch.
-	org := s.orgForTeam(ctx, st, id, t)
-	// orgForTeam folds a FAILED org read into the zero Org (it cannot tell
-	// the caller), and gateMonthlyCaps below would then fall back to the
-	// team id as the metering key — silently metering the fork lane's
-	// per-contributor bound on a different id than the org budget, and
-	// skipping the org-level fork caps. An untrusted subject refuses here
-	// instead: an org the gate cannot read is an org whose budget the gate
-	// cannot bound. An orgless team (no OrgID on either side) is the
-	// legitimate pre-backfill shape and meters on the team id as before.
-	if !subj.Trust.Trusted() {
-		orgID := id.OrgID
-		if orgID == "" {
-			orgID = t.OrgID
-		}
-		if orgID != "" && org.ID == "" {
+	org, orgID, orgErr := s.orgForTeam(ctx, st, id, t)
+	if orgErr != nil {
+		// A failed org read leaves the zero Org, and gateMonthlyCaps below
+		// then falls back to the team id as the metering key with the
+		// platform defaults: the org's suspend check and its caps are
+		// skipped. An untrusted subject refuses here instead — the fork
+		// lane's per-contributor bound meters on the same id the org budget
+		// does, and an org the gate cannot read is an org whose budget the
+		// gate cannot bound. A trusted one fails open, and says what it
+		// charged. An orgless team (no OrgID on either side) is the
+		// legitimate pre-backfill shape, no error, and meters on the team id.
+		if !subj.Trust.Trusted() {
 			return nil, s.forkClosedDenial(denyForkOrgUnreadable,
-				fmt.Sprintf("the fork lane's budget org %s could not be read — the per-contributor bound meters on the same id the org budget does, and an unreadable org is not one to guess", orgID))
+				fmt.Sprintf("the fork lane's budget org %s could not be read (%v) — the per-contributor bound meters on the same id the org budget does, and an unreadable org is not one to guess", orgID, orgErr))
 		}
+		if s.logger != nil {
+			s.logger.Warn("launch gate: org %s of team %s unreadable (%v) — fail-open: the org's suspend and caps unchecked, the run metered on the team's key %s with the platform defaults", orgID, t.ID, orgErr, orgusage.OrgSubject(t.ID))
+		}
+		s.countGateFailOpen(gateFailOpenOrgRead)
 	}
 	if !t.CanLaunch() {
 		return nil, &launchDenial{
@@ -663,14 +696,46 @@ func (s *Server) gateLaunch(ctx context.Context, subj launchSubject) (*launchAdm
 // budgetFloorPolicy resolves the deployment's reservations, or the zero
 // policy when the family is unwired or unwritten — which reserves and caps
 // nothing, so every gate below behaves exactly as it did before.
-func (s *Server) budgetFloorPolicy(ctx context.Context) budgetfloor.Policy {
+//
+// A policy no read of which has landed on this replica (its first read
+// failed, or has not answered yet) is that same zero policy standing in for
+// one nobody knows: the result says so, and each check that then applies it
+// — a repository quota, a slot or dollar reservation under an existing cap —
+// counts budget_floor_read at that point (Server.applied). The resolver
+// logs a failed read itself.
+func (s *Server) budgetFloorPolicy(ctx context.Context) gateFloor {
 	if s.budgetFloor == nil {
-		return budgetfloor.Policy{}
+		return gateFloor{}
 	}
-	if p := s.budgetFloor.Get(ctx); p != nil {
-		return *p
+	p, read := s.budgetFloor.Resolve(ctx)
+	f := gateFloor{unread: !read}
+	if p != nil {
+		f.policy = *p
 	}
-	return budgetfloor.Policy{}
+	return f
+}
+
+// gateFloor is the budget-floor policy an admission check consumes, with
+// whether this replica has read it. The policy is reached through
+// Server.applied only, so a check cannot apply it without counting an
+// unread one.
+type gateFloor struct {
+	policy budgetfloor.Policy
+	// unread: no read has landed, so policy is the zero policy in place of
+	// one nobody knows.
+	unread bool
+}
+
+// applied hands a check the policy at the point it applies it, past every
+// guard that makes the policy irrelevant to it (no repository, no cap to
+// hold a reserve inside of, no meter, a super-admin): applying an unread
+// policy holds no reservation back and no repository quota, so it is a
+// fail-open, counted there.
+func (s *Server) applied(f gateFloor) budgetfloor.Policy {
+	if f.unread {
+		s.countGateFailOpen(gateFailOpenBudgetFloorRead)
+	}
+	return f.policy
 }
 
 // gateRepoQuota stops ONE repository from eating the shared budget. It is a
@@ -698,7 +763,7 @@ func (s *Server) budgetFloorPolicy(ctx context.Context) budgetfloor.Policy {
 // must answer a super-admin the same way: a bypass that holds on five launch
 // paths and not on the sixth is not a bypass, it is a surface-dependent
 // refusal nobody can predict.
-func (s *Server) gateRepoQuota(ctx context.Context, floor budgetfloor.Policy, subj launchSubject, now time.Time) *launchDenial {
+func (s *Server) gateRepoQuota(ctx context.Context, floor gateFloor, subj launchSubject, now time.Time) *launchDenial {
 	// Trimmed HERE because the meter is: the runner writes its RepoID as
 	// strings.TrimSpace(run.ProjectPath), so an untrimmed slug would query a
 	// ledger key nothing ever wrote and the quota would read as unused —
@@ -710,7 +775,7 @@ func (s *Server) gateRepoQuota(ctx context.Context, floor budgetfloor.Policy, su
 	if id, _ := auth.FromContext(ctx); id.IsSuperAdmin {
 		return nil
 	}
-	maxUSD, maxSpends := floor.RepoCap(repo)
+	maxUSD, maxSpends := s.applied(floor).RepoCap(repo)
 	if maxUSD <= 0 && maxSpends <= 0 {
 		return nil
 	}
@@ -719,6 +784,7 @@ func (s *Server) gateRepoQuota(ctx context.Context, floor budgetfloor.Policy, su
 		if s.logger != nil {
 			s.logger.Warn("launch gate: repo usage for %s: %v (fail-open)", repo, err)
 		}
+		s.countGateFailOpen(gateFailOpenRepoUsage)
 		return nil
 	}
 	var spent float64
@@ -758,27 +824,32 @@ func (s *Server) gateRepoQuota(ctx context.Context, floor budgetfloor.Policy, su
 }
 
 // orgForTeam resolves the parent org for the launch gate: the JWT's
-// active OrgID when present (the common REST path — no extra read), else
-// the team's OrgID. Returns the zero Org (ID=="") on any miss; the gate
-// then falls back to team-keyed metering so a pre-backfill row still
-// launches and meters.
-func (s *Server) orgForTeam(ctx context.Context, st identity.Store, id auth.Identity, t identity.Team) identity.Org {
+// active OrgID when present (the common REST path), else the team's OrgID.
+// It returns the id it read with the org, and the read's error: on an error
+// the org is the zero Org and the caller decides (gateLaunch fails open for
+// a trusted launch, counted, and refuses an untrusted one). An orgless team
+// (no OrgID on either side, the pre-backfill shape) is the zero Org with no
+// error, and the gate meters it on the team's key.
+func (s *Server) orgForTeam(ctx context.Context, st identity.Store, id auth.Identity, t identity.Team) (identity.Org, string, error) {
 	orgID := id.OrgID
 	if orgID == "" {
 		orgID = t.OrgID
 	}
 	if orgID == "" {
-		return identity.Org{}
+		return identity.Org{}, "", nil
 	}
 	o, err := st.GetOrg(ctx, orgID)
 	if err != nil {
-		return identity.Org{}
+		return identity.Org{}, orgID, err
 	}
-	return o
+	if o.ID == "" {
+		return identity.Org{}, orgID, fmt.Errorf("org %s read back with no id", orgID)
+	}
+	return o, orgID, nil
 }
 
-func (s *Server) gateConcurrency(ctx context.Context, t identity.Team, floor budgetfloor.Policy, subj launchSubject) *launchDenial {
-	maxActive := orValue(t.MaxConcurrentRuns, s.orgDefaults.MaxConcurrentRuns)
+func (s *Server) gateConcurrency(ctx context.Context, t identity.Team, floor gateFloor, subj launchSubject) *launchDenial {
+	maxActive := s.resolveLimit(limitTeamConcurrency, identity.Org{}, t).runs()
 	if maxActive <= 0 {
 		// No cap to hold slots inside of. A reservation must not create one:
 		// same rule as the window axis — a floor may hold work back, it may
@@ -812,7 +883,7 @@ func (s *Server) gateConcurrency(ctx context.Context, t identity.Team, floor bud
 	// unused part of each reserve) is the exact rule, and it needs a per-bot
 	// active count the run store does not expose today.
 	configured := maxActive
-	held := floor.OtherReservedSlots(subj.BotID)
+	held := s.applied(floor).OtherReservedSlots(subj.BotID)
 	if held > 0 {
 		if held >= maxActive {
 			// Every slot is held elsewhere. The `active >= maxActive` test
@@ -828,20 +899,29 @@ func (s *Server) gateConcurrency(ctx context.Context, t identity.Team, floor bud
 		}
 		maxActive -= held
 	}
+	// The replaced runs are read from a context without the caller's run
+	// data binding, its tenant kept: the door refuses a fresh read of one run
+	// under a context bound to another. The count is made from the same
+	// context; it takes the tenant as its argument and loads no run.
+	ctx = store.WithoutRunDataBinding(ctx)
 	active, err := counter.CountActiveRunsByTenant(ctx, t.ID)
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Warn("launch gate: active-run count for %s: %v (fail-open)", t.ID, err)
 		}
+		s.countGateFailOpen(gateFailOpenActiveCount)
 		return nil
 	}
+	// Each replaced run is read through the read door (store.ObserveRun),
+	// without its write lock: the gate writes nothing to it. A run the door
+	// refuses is not subtracted, so a refusal can only over-count.
 	seen := map[string]bool{}
 	for _, runID := range subj.ReplacingRunIDs {
 		if seen[runID] {
 			continue
 		}
 		seen[runID] = true
-		run, err := s.cfg.Store.LoadRun(ctx, runID)
+		_, run, err := store.ObserveRun(ctx, s.cfg.Store, runID, store.LockFreeObservation())
 		if err == nil && run != nil && run.TenantID == t.ID && (run.Status == store.RunStatusRunning || run.Status == store.RunStatusQueued) && active > 0 {
 			active--
 		}
@@ -878,13 +958,20 @@ func concurrencyDenialDetail(active, effective, configured, held int) string {
 // bucket and returns the key + config it consumed, so the admission can
 // refund them on a launch the caller refuses afterwards (#1726).
 func (s *Server) gateLaunchRate(t identity.Team) (string, authBucketCfg, *launchDenial) {
-	perMin := orValue(t.LaunchRatePerMin, s.orgDefaults.LaunchRatePerMin)
+	perMin := s.resolveLimit(limitTeamLaunchRate, identity.Org{}, t).runs()
 	if perMin <= 0 || s.authLimiter == nil {
 		return "", authBucketCfg{}, nil
 	}
 	bucket := authBucketCfg{rate: float64(perMin) / 60.0, burst: float64(perMin)}
 	key := "orglaunch:" + t.ID
-	if ok, retry := s.authLimiter.allow(key, bucket); !ok {
+	ok, retry, failedOpen := s.rateLimit("orglaunch", key, bucket)
+	if failedOpen {
+		// No token was taken, so there is none to refund: the admission
+		// carries no rate key.
+		s.countGateFailOpen(gateFailOpenRateLimiter)
+		return "", authBucketCfg{}, nil
+	}
+	if !ok {
 		return "", authBucketCfg{}, &launchDenial{
 			status:     http.StatusTooManyRequests,
 			reason:     denyLaunchRateLimited,
@@ -901,31 +988,6 @@ func (s *Server) gateLaunchRate(t identity.Team) (string, authBucketCfg, *launch
 // sweeper treats every token it names as transient (retryDenialIsTransient).
 func (s *Server) forkClosedDenial(reason, detail string) *launchDenial {
 	return &launchDenial{status: http.StatusServiceUnavailable, reason: reason, detail: detail}
-}
-
-// forkAuthorCaps resolves the per-contributor bound's two ceilings off the
-// ladder (ADR-162 decision 5 + Q4): a NEGATIVE org field is the explicit
-// `unbounded` escape hatch; 0 inherits the platform default; the platform
-// default itself comes from the settings env (20 runs / $20 unless the
-// operator set another value or the literal `unbounded`). Zero after the
-// ladder means no cap — AllowRun's own convention, so `unbounded` and
-// "no default configured" are the same state to the counter.
-func (s *Server) forkAuthorCaps(org identity.Org) (maxRuns int, capUSD float64) {
-	if org.ForkAuthorRunQuota < 0 {
-		maxRuns = 0
-	} else if org.ForkAuthorRunQuota > 0 {
-		maxRuns = org.ForkAuthorRunQuota
-	} else {
-		maxRuns = s.orgDefaults.ForkAuthorRunQuota
-	}
-	if org.ForkAuthorCostCapUSD < 0 {
-		capUSD = 0
-	} else if org.ForkAuthorCostCapUSD > 0 {
-		capUSD = org.ForkAuthorCostCapUSD
-	} else {
-		capUSD = s.orgDefaults.ForkAuthorCostCapUSD
-	}
-	return maxRuns, capUSD
 }
 
 // gateMonthlyCaps charges the month's run counter and checks BOTH
@@ -947,7 +1009,7 @@ func (s *Server) forkAuthorCaps(org identity.Org) (maxRuns int, capUSD float64) 
 // that subject: no counter, no author to meter, a metering error —
 // each is a refusal, because this subject is the perimeter against an
 // outside party, not operator policy.
-func (s *Server) gateMonthlyCaps(ctx context.Context, org identity.Org, t identity.Team, floor budgetfloor.Policy, subj launchSubject, now time.Time) (*launchAdmission, *launchDenial) {
+func (s *Server) gateMonthlyCaps(ctx context.Context, org identity.Org, t identity.Team, floor gateFloor, subj launchSubject, now time.Time) (*launchAdmission, *launchDenial) {
 	if s.orgUsage == nil {
 		if !subj.Trust.Trusted() {
 			return nil, s.forkClosedDenial(denyForkMeteringUnavailable,
@@ -981,15 +1043,15 @@ func (s *Server) gateMonthlyCaps(ctx context.Context, org identity.Org, t identi
 			forkSubject = orgusage.ForkAuthorSubject(meteredID, subj.ForkAuthor.Provider, subj.ForkAuthor.AuthorID)
 		}
 	}
-	maxRuns := orValue(org.MonthlyRunQuota, s.orgDefaults.MonthlyRunQuota)
-	capUSD := orValue(org.MonthlyCostCapUSD, s.orgDefaults.MonthlyCostCapUSD)
+	maxRuns := s.resolveLimit(limitOrgMonthlyRuns, org, t).runs()
+	capUSD := s.resolveLimit(limitOrgMonthlyCostUSD, org, t).usd()
 	// Dollars held for OTHER workloads come off this launch's ceiling. Only
 	// when a cap exists: a reservation holds work back, it never creates the
 	// cost cap it subtracts from — the same guard the window and slot axes
 	// carry, and the one that keeps an uncapped deployment uncapped.
 	configuredUSD, heldUSD := capUSD, 0.0
 	if capUSD > 0 {
-		if held := floor.OtherReservedUSD(subj.BotID); held > 0 {
+		if held := s.applied(floor).OtherReservedUSD(subj.BotID); held > 0 {
 			if held >= capUSD {
 				// Nothing left for unreserved work — and that is a DENIAL,
 				// not a zero ceiling: orgusage gates on `maxCostMillis > 0`
@@ -1008,79 +1070,123 @@ func (s *Server) gateMonthlyCaps(ctx context.Context, org identity.Org, t identi
 			heldUSD = held
 		}
 	}
+	// charged is every subject this launch took a run from, in order; each
+	// refusal below hands them all back through releaseCharges.
+	var charged []orgusage.Subject
+	refuse := func(d *launchDenial, why string) (*launchAdmission, *launchDenial) {
+		releaseCharges(s.orgUsage, charged, now, s.gateWarn(), why)
+		return nil, d
+	}
+	// The team's ceiling first (ADR-175 D2): a team past its own ceiling
+	// is refused before it costs the org a run. The subject comes from the
+	// team's own org link, the same one the runner charges dollars on.
+	if teamSubject, ok := orgusage.TeamSubject(t.OrgID, t.ID); ok {
+		ceilRuns := s.resolveLimit(limitTeamMonthlyRuns, org, t).runs()
+		ceilUSD := s.resolveLimit(limitTeamMonthlyCostUSD, org, t).usd()
+		tdeny, terr := s.orgUsage.AllowRun(ctx, teamSubject, now, ceilRuns, orgusage.CostToMillis(ceilUSD))
+		switch {
+		case terr != nil && !subj.Trust.Trusted():
+			return nil, s.forkClosedDenial(denyForkMeteringError,
+				fmt.Sprintf("team ceiling metering for %s failed: %v — an untrusted launch is refused rather than admitted unmetered", teamSubject, terr))
+		case terr != nil:
+			if s.logger != nil {
+				s.logger.Warn("launch gate: team ceiling metering for %s: %v — fail-open: the team's monthly ceilings unchecked, the launch not counted on the team", teamSubject, terr)
+			}
+			s.countGateFailOpen(gateFailOpenTeamCeiling)
+		case tdeny == orgusage.DenyRuns:
+			return nil, &launchDenial{
+				status:  http.StatusPaymentRequired,
+				reason:  denyTeamMonthlyRunQuota,
+				detail:  fmt.Sprintf("this team's monthly run ceiling (%d) is reached — an org admin raises the team's ceiling", ceilRuns),
+				resetAt: nextMonthStart(now),
+			}
+		case tdeny == orgusage.DenyCost:
+			return nil, &launchDenial{
+				status:  http.StatusPaymentRequired,
+				reason:  denyTeamMonthlyCostCap,
+				detail:  fmt.Sprintf("this team's monthly LLM cost ceiling ($%.2f) is reached — an org admin raises the team's ceiling", ceilUSD),
+				resetAt: nextMonthStart(now),
+			}
+		default:
+			charged = append(charged, teamSubject)
+		}
+	}
 	deny, err := s.orgUsage.AllowRun(ctx, usageKey, now, maxRuns, orgusage.CostToMillis(capUSD))
 	if err != nil {
 		if !subj.Trust.Trusted() {
-			return nil, s.forkClosedDenial(denyForkMeteringError,
-				fmt.Sprintf("run metering for %s failed: %v — an untrusted launch is refused rather than admitted unmetered", usageKey, err))
+			return refuse(s.forkClosedDenial(denyForkMeteringError,
+				fmt.Sprintf("run metering for %s failed: %v — an untrusted launch is refused rather than admitted unmetered", usageKey, err)),
+				"org metering error")
 		}
 		if s.logger != nil {
-			s.logger.Warn("launch gate: run metering for %s: %v (fail-open, launch unmetered)", usageKey, err)
+			s.logger.Warn("launch gate: run metering for %s: %v (fail-open: the org's monthly caps unchecked, the launch not metered on the org)", usageKey, err)
 		}
-		return nil, nil
+		s.countGateFailOpen(gateFailOpenAllowRun)
+		if len(charged) == 0 {
+			return nil, nil
+		}
+		// The team's charge stands: the handle still owns it, so a caller
+		// that abandons the launch hands it back.
+		return &launchAdmission{counter: s.orgUsage, charged: charged, when: now}, nil
 	}
 	switch deny {
 	case orgusage.DenyRuns:
-		return nil, &launchDenial{
+		return refuse(&launchDenial{
 			status:  http.StatusPaymentRequired,
 			reason:  denyMonthlyRunQuota,
 			detail:  fmt.Sprintf("monthly run quota (%d) exhausted", maxRuns),
 			resetAt: nextMonthStart(now),
-		}
+		}, "org run quota denial")
 	case orgusage.DenyCost:
-		return nil, &launchDenial{
+		return refuse(&launchDenial{
 			status:  http.StatusPaymentRequired,
 			reason:  denyMonthlyCostCap,
 			detail:  costCapDenialDetail(capUSD, configuredUSD, heldUSD),
 			resetAt: nextMonthStart(now),
-		}
+		}, "org cost cap denial")
 	}
-	adm := &launchAdmission{counter: s.orgUsage, usageKey: usageKey, when: now}
+	charged = append(charged, usageKey)
 	if forkSubject != "" {
-		// The SECOND charge: the author's own runs and dollars this month.
-		// The org's increment above is already reserved by adm; an author
-		// denial hands it back (ReleaseRun on the org key) before
-		// returning, so a refused gesture costs the org nothing either.
-		forkRuns, forkUSD := s.forkAuthorCaps(org)
+		// The fork lane's charge: the author's own runs and dollars this
+		// month. A refusal here hands back the team's and the org's runs
+		// too, so a refused gesture costs neither anything.
+		forkRuns := s.resolveLimit(limitForkAuthorRuns, org, t).runs()
+		forkUSD := s.resolveLimit(limitForkAuthorCostUSD, org, t).usd()
 		fdeny, ferr := s.orgUsage.AllowRun(ctx, forkSubject, now, forkRuns, orgusage.CostToMillis(forkUSD))
 		if ferr != nil {
-			releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), 5*time.Second)
-			if rerr := s.orgUsage.ReleaseRun(releaseCtx, usageKey, now); rerr != nil && s.logger != nil {
-				s.logger.Warn("launch gate: org counter rollback after a fork-author metering error: %v", rerr)
-			}
-			cancel()
-			return nil, s.forkClosedDenial(denyForkMeteringError,
-				fmt.Sprintf("fork-author metering for %s failed: %v — an untrusted launch is refused rather than admitted unmetered", forkSubject, ferr))
+			return refuse(s.forkClosedDenial(denyForkMeteringError,
+				fmt.Sprintf("fork-author metering for %s failed: %v — an untrusted launch is refused rather than admitted unmetered", forkSubject, ferr)),
+				"fork-author metering error")
 		}
 		switch fdeny {
 		case orgusage.DenyRuns:
-			releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), 5*time.Second)
-			if rerr := s.orgUsage.ReleaseRun(releaseCtx, usageKey, now); rerr != nil && s.logger != nil {
-				s.logger.Warn("launch gate: org counter rollback after a fork-author run denial: %v", rerr)
-			}
-			cancel()
-			return nil, &launchDenial{
+			return refuse(&launchDenial{
 				status:  http.StatusPaymentRequired,
 				reason:  denyForkAuthorRuns,
 				detail:  fmt.Sprintf("this contributor's monthly fork review quota (%d) is exhausted — a fresh gesture next month, or the org admin raises the bound", forkRuns),
 				resetAt: nextMonthStart(now),
-			}
+			}, "fork-author run denial")
 		case orgusage.DenyCost:
-			releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), 5*time.Second)
-			if rerr := s.orgUsage.ReleaseRun(releaseCtx, usageKey, now); rerr != nil && s.logger != nil {
-				s.logger.Warn("launch gate: org counter rollback after a fork-author cost denial: %v", rerr)
-			}
-			cancel()
-			return nil, &launchDenial{
+			return refuse(&launchDenial{
 				status:  http.StatusPaymentRequired,
 				reason:  denyForkAuthorCost,
 				detail:  fmt.Sprintf("this contributor's monthly fork review spend ($%.2f) reached the bound — the reviews this author already ran consumed it", forkUSD),
 				resetAt: nextMonthStart(now),
-			}
+			}, "fork-author cost denial")
 		}
-		adm.forkSubject = forkSubject
+		charged = append(charged, forkSubject)
 	}
-	return adm, nil
+	return &launchAdmission{counter: s.orgUsage, charged: charged, when: now, forkSubject: forkSubject}, nil
+}
+
+// gateWarn is the server's logger as releaseCharges takes it: a nil
+// interface, never a nil pointer inside a non-nil one, when the server has
+// no logger.
+func (s *Server) gateWarn() interface{ Warn(string, ...any) } {
+	if s.logger == nil {
+		return nil
+	}
+	return s.logger
 }
 
 // costCapDenialDetail is concurrencyDenialDetail's twin on the dollar axis,

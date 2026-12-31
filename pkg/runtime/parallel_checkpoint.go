@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -9,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // fallbackParallelSaveWindow is the coalescing window for routine fan-out
@@ -144,10 +145,23 @@ func (e *Engine) ensureParallelInvocation(rs *runState, routerNodeID string, sta
 		}
 	}
 	rs.parallel = newParallelInvocation(routerNodeID, key, starts, rs.artifactVersions)
+	// An llm router's choice is the invocation's from here on: a resume keeps it,
+	// and only a branch's node may be under way.
+	rs.endNode()
 	rs.parallel.captureBase(rs)
 	cp := buildCheckpoint(rs, routerNodeID)
-	if err := e.store.SaveCheckpoint(rs.ctx, rs.runID, cp); err != nil && e.logger != nil {
-		e.logger.Error("failed to initialize parallel checkpoint for %q: %v", routerNodeID, err)
+	if rs.modelEffectPending() {
+		// The multi-router resumes from the saved selection and branch set.
+		if err := e.saveModelContinuation(rs, rs.ctx, cp); err != nil {
+			return nil, err
+		}
+	} else if err := e.saveOwnedCheckpoint(rs.ctx, rs.runID, cp); err != nil {
+		if errors.Is(err, errCorrectionOwnershipLost) {
+			return nil, err
+		}
+		if e.logger != nil {
+			e.logger.Error("failed to initialize parallel checkpoint for %q: %v", routerNodeID, err)
+		}
 	}
 	e.startParallelSaver(rs, rs.parallel)
 	return rs.parallel, nil
@@ -157,10 +171,17 @@ func (e *Engine) ensureParallelInvocation(rs *runState, routerNodeID string, sta
 // fan-out checkpoint. Branches never mutate a store.BranchCheckpoint obtained
 // from it; updates and snapshots deep-copy the JSON-shaped state.
 type parallelExecutionState struct {
-	mu      sync.Mutex
-	saveMu  sync.Mutex // orders durable writes so an older snapshot cannot win last
-	cp      *store.ParallelCheckpoint
-	retired bool // collector returned; late abandoned branches may no longer persist
+	// Bound to the current grant before launching branches. A
+	// deferred spend or coalesced save must never regress a newer owner.
+	modelOwner store.RunExecutionAuthority
+	// Under saveMu. Any saver that observes ownership loss stops the
+	// invocation, even if it is flushing on behalf of another branch.
+	cancelOnConflict context.CancelFunc
+	saveRefused      bool
+	mu               sync.Mutex
+	saveMu           sync.Mutex // orders durable writes so an older snapshot cannot win last
+	cp               *store.ParallelCheckpoint
+	retired          bool // collector returned; late abandoned branches may no longer persist
 	// saveWindow coalesces routine boundary checkpoints (#561): a boundary
 	// marks the invocation dirty and kicks the saver instead of writing
 	// inline, and siblings finishing together share one durable write.
@@ -187,18 +208,89 @@ type parallelExecutionState struct {
 	// before incomplete siblings resume. Completed dependencies may pass it.
 	resumeBarrier chan struct{}
 	resumePending string
+	// stands is where each branch launched in this process stands. Its cursor on
+	// record may be behind: a linear edge writes none.
+	stands map[string]branchStand
 }
 
-// retire marks the invocation finished and stops its coalescing saver. A
+// branchStand is where a branch stands: the node it took up, "" past a node no
+// edge left, and the cursor a hand-over or a sibling's pause takes it from
+// (standBranchAt), nil where neither can come.
+type branchStand struct {
+	at     string
+	cursor *store.BranchCheckpoint
+}
+
+// errFanOutCancelledBranches is the cause the engine cancels a fan-out's
+// branches with — a sibling's failure under wait_all, a sibling's pause, a
+// budget trip, a lost checkpoint grant, a panic, the collector's return —
+// while the context the fan-out runs under is live. It wraps
+// context.Canceled, so every reader that matches a cancellation still does; a
+// subbot child whose run context derives from the branch's reads it as the
+// engine's stop, not an operator's cancel (handleContextDoneWithDetail).
+var errFanOutCancelledBranches = fmt.Errorf("runtime: the fan-out cancelled its branches: %w", context.Canceled)
+
+// branchContext binds all branch workers to the saver before launch. Its
+// cancel carries errFanOutCancelledBranches as the context's cause while the
+// parent context is live. Once the parent is done, the cancel carries the
+// parent's own cause — an operator's cancel, a drain, a deadline — so a
+// branch never reads the engine's stop for the run's. The parent's cause has
+// to be read, not assumed to arrive first: the collector cancels the branches
+// as it wakes on the parent's Done, and Go closes a context's Done before it
+// cancels the context's children, so a cancel stamped from that wake-up can
+// land before the parent's cause does. context.Cause takes the parent's
+// lock, which the parent holds until every child carries its cause.
+func (p *parallelExecutionState) branchContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	parent := ctx
+	ctx, cancelCause := context.WithCancelCause(ctx)
+	cancel := func() {
+		if parent.Err() != nil {
+			cancelCause(context.Cause(parent))
+			return
+		}
+		cancelCause(errFanOutCancelledBranches)
+	}
+	p.saveMu.Lock()
+	p.cancelOnConflict = cancel
+	p.saveMu.Unlock()
+	return ctx, cancel
+}
+
+// A rejected grant is authoritative even at a best-effort boundary.
+// All callers hold saveMu. Cancellation stops new work immediately and
+// retire returns the ownership loss even when no branch observed it.
+func (e *Engine) saveParallelCheckpoint(ctx context.Context, p *parallelExecutionState, id string, cp *store.Checkpoint) error {
+	if p.saveRefused {
+		return errCorrectionOwnershipLost
+	}
+	if cp.InteractionID != "" {
+		// A stop writes nothing over the pause of a branch's gate: no later
+		// write would carry what the other branches finished.
+		var done context.CancelFunc
+		ctx, done = outlastStop(ctx)
+		defer done()
+	}
+	err := e.store.SaveCheckpoint(p.checkpointContext(ctx), id, cp)
+	if p.modelOwner.Epoch != "" && errors.Is(err, store.ErrRunConflict) {
+		p.saveRefused = true
+		if p.cancelOnConflict != nil {
+			p.cancelOnConflict()
+		}
+		return errors.Join(errCorrectionOwnershipLost, err)
+	}
+	return err
+}
+
+// retire stops the saver and reports whether it lost its grant. Any
 // routine boundary still pending at this point flushes first, so the
 // collector never returns with a requested cursor undurable; the immediate
 // writes (completion, pause, spend, abandoned resume) already covered their
 // own. The saver stops before the flush: it may be parked inside a write
 // holding saveMu, and retire must never wait on a lock its own stop signal
 // is supposed to release.
-func (p *parallelExecutionState) retire() {
+func (p *parallelExecutionState) retire() bool {
 	if p == nil {
-		return
+		return false
 	}
 	p.mu.Lock()
 	already := p.retired
@@ -212,6 +304,7 @@ func (p *parallelExecutionState) retire() {
 	p.saveMu.Lock()
 	defer p.saveMu.Unlock()
 	p.flushIfDirty()
+	return p.saveRefused
 }
 
 // markWritten records that the durable record carries every boundary
@@ -341,11 +434,8 @@ func (e *Engine) persistParallelSnapshotLocked(parent *runState, parallel *paral
 	}
 	cp := buildCheckpointWithoutParallel(parent, ps.RouterNodeID)
 	cp.Parallel = ps
-	if ps.PendingInteractionID != "" {
-		cp.InteractionID = ps.PendingInteractionID
-		cp.InteractionQuestions = deepCopyAnyMap(ps.PendingInteractionQuestions)
-	}
-	if err := e.store.SaveCheckpoint(parent.ctx, parent.runID, cp); err != nil {
+	applyPendingPause(cp, ps)
+	if err := e.saveParallelCheckpoint(parent.ctx, parallel, parent.runID, cp); err != nil {
 		if e.logger != nil {
 			e.logger.Error("failed to save coalesced parallel checkpoint: %v", err)
 		}
@@ -357,6 +447,11 @@ func (e *Engine) persistParallelSnapshotLocked(parent *runState, parallel *paral
 func (p *parallelExecutionState) captureBase(rs *runState) {
 	if p == nil || rs == nil || p.base != nil {
 		return
+	}
+	if rs.ctx != nil {
+		if x := correctionExecutionFromContext(rs.ctx); x != nil && x.authority.RunID == rs.runID {
+			p.modelOwner = x.authority
+		}
 	}
 	p.base = cloneRunStateForBranch(rs)
 	p.base.parallel = nil
@@ -381,6 +476,7 @@ func cloneRunStateForBranch(parent *runState) *runState {
 	local := &runState{
 		ctx:                         parent.ctx,
 		runID:                       parent.runID,
+		values:                      parent.values,
 		runInputs:                   parent.runInputs,
 		vars:                        parent.vars,
 		outputs:                     parent.outputs,
@@ -416,6 +512,9 @@ func cloneRunStateForBranch(parent *runState) *runState {
 		stopCaptured:                cloneMap(parent.stopCaptured),
 		resumed:                     parent.resumed,
 		budget:                      parent.budget,
+		spendRefusals:               parent.spendRefusals,
+		correctionAccounts:          parent.correctionAccounts,
+		codemodeState:               parent.codemodeState,
 		// The branch is part of the SAME run: it inherits the run's clock,
 		// not a fresh one. A zero startedAt here would make
 		// `{{run.elapsed_seconds}}` inside a branch report the age of the
@@ -427,6 +526,7 @@ func cloneRunStateForBranch(parent *runState) *runState {
 		nodeFailureStreaks: cloneNodeFailureStreaks(parent.nodeFailureStreaks),
 		attachments:        parent.attachments,
 		resumeBackend:      parent.resumeBackend,
+		restartBackend:     parent.restartBackend,
 		isWorktree:         parent.isWorktree,
 	}
 	return local
@@ -439,24 +539,92 @@ func (p *parallelExecutionState) branchBase(fallback *runState) *runState {
 	return fallback
 }
 
-func (p *parallelExecutionState) waitResumeTurn(ctx context.Context, branchID string) error {
-	if p == nil {
+// takeTurn holds the branch until it may run: once the answered sibling is past
+// its gate, and a slot is free. A branch its cursor completed runs nothing: it
+// waits for neither, and no cancellation keeps its outputs from the join.
+func (p *parallelExecutionState) takeTurn(ctx context.Context, branchID string, slot *branchSlot) error {
+	if p.completed(branchID) {
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	p.mu.Lock()
 	barrier := p.resumeBarrier
 	pending := p.resumePending
-	completed := p.cp != nil && p.cp.Branches[branchID] != nil && p.cp.Branches[branchID].Completed
 	p.mu.Unlock()
-	if barrier == nil || branchID == pending || completed {
-		return nil
+	if barrier != nil && branchID != pending {
+		select {
+		case <-barrier:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	select {
-	case <-barrier:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	return slot.acquire(ctx)
+}
+
+// standAt notes the node a branch takes up, and the cursor it goes on from
+// there; nil keeps the last one.
+func (p *parallelExecutionState) standAt(branchID, nodeID string, cursor *store.BranchCheckpoint) {
+	if p == nil {
+		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stands == nil {
+		p.stands = make(map[string]branchStand)
+	}
+	if cursor == nil {
+		cursor = p.stands[branchID].cursor
+	}
+	p.stands[branchID] = branchStand{nodeID, cursor}
+}
+
+// standing is the snapshot with each unfinished branch where it stands, rather
+// than at its last restart point. A gate's recorded answer is the cursor's.
+func (p *parallelExecutionState) standing() *store.ParallelCheckpoint {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.standingLocked()
+}
+
+// takeStands makes standing the state itself: a pause records what its siblings
+// finished, whoever takes the run while they still unwind.
+func (p *parallelExecutionState) takeStands() *store.ParallelCheckpoint {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.cp = p.standingLocked()
+	return cloneParallelCheckpoint(p.cp)
+}
+
+func (p *parallelExecutionState) standingLocked() *store.ParallelCheckpoint {
+	cp := cloneParallelCheckpoint(p.cp)
+	for id, stand := range p.stands {
+		if b := cp.Branches[id]; stand.cursor != nil && !b.Completed && !b.ResumeAnswered {
+			at := cloneBranchCheckpoint(stand.cursor)
+			at.CostUSD = max(at.CostUSD, b.CostUSD)
+			cp.Branches[id] = at
+		}
+	}
+	return cp
+}
+
+// standsAt is the node a branch ended at: where it stood, or, for one that never
+// started, where its cursor says it starts.
+func (p *parallelExecutionState) standsAt(branchID string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if stand, ok := p.stands[branchID]; ok {
+		return stand.at
+	}
+	return p.cp.Branches[branchID].CurrentNodeID
+}
+
+func (p *parallelExecutionState) completed(branchID string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	branch := p.cp.Branches[branchID]
+	return branch != nil && branch.Completed
 }
 
 // releaseResumeWaiters closes the resume barrier once the answered branch has
@@ -464,7 +632,7 @@ func (p *parallelExecutionState) waitResumeTurn(ctx context.Context, branchID st
 // path (this call is then a no-op); every other exit — a panic, an artifact
 // or interaction write failure, an answer that satisfies no outgoing edge, a
 // C245 guard on an edited source — would otherwise leave the siblings parked
-// in waitResumeTurn forever, because best_effort never cancels them and
+// in takeTurn forever, because best_effort never cancels them and
 // collectBranches only arms its grace timer after a cancellation. The
 // launchers call it AFTER deciding on sibling cancellation, so a parked
 // sibling observes ctx.Done() rather than starting work that is about to be
@@ -480,6 +648,7 @@ func (p *parallelExecutionState) releaseResumeWaiters(branchID string) {
 	}
 	barrier := p.resumeBarrier
 	p.resumeBarrier = nil
+	p.resumePending = ""
 	p.mu.Unlock()
 	close(barrier)
 }
@@ -645,12 +814,15 @@ func (p *parallelExecutionState) abandonResume(branch *store.BranchCheckpoint) b
 	}
 	branch.ResumeAnswers = nil
 	branch.ResumeAnswered = false
+	// The gate asks again: where the branch stood, past it, is taken by nobody.
+	p.stands[branch.BranchID] = branchStand{at: p.stands[branch.BranchID].at}
 	p.pruneArtifactAllocationsLocked(branch.BranchID)
 	p.cp.Branches[branch.BranchID] = cloneBranchCheckpoint(branch)
 	p.cp.PendingBranchID = ""
 	p.cp.PendingNodeID = ""
 	p.cp.PendingInteractionID = ""
 	p.cp.PendingInteractionQuestions = nil
+	p.cp.PendingPausedAt = nil
 	return true
 }
 
@@ -676,10 +848,10 @@ func (p *parallelExecutionState) updateResumedBranch(branch *store.BranchCheckpo
 	p.cp.PendingNodeID = ""
 	p.cp.PendingInteractionID = ""
 	p.cp.PendingInteractionQuestions = nil
-	barrier := p.resumeBarrier
-	p.resumeBarrier = nil
-	p.resumePending = ""
-	return true, barrier
+	p.cp.PendingPausedAt = nil
+	// Keep the barrier visible until the owner check in SaveCheckpoint
+	// returns. A sibling may arrive while that write is in flight.
+	return true, p.resumeBarrier
 }
 
 // beginPause elects at most one pending branch interaction for a fan-out.
@@ -749,13 +921,31 @@ func (p *parallelExecutionState) abortPause(branchID, nodeID string) {
 	p.cp.PendingNodeID = ""
 	p.cp.PendingInteractionID = ""
 	p.cp.PendingInteractionQuestions = nil
+	p.cp.PendingPausedAt = nil
 }
 
-func (p *parallelExecutionState) setPendingInteraction(id string, questions map[string]any) {
+func (p *parallelExecutionState) setPendingInteraction(id string, questions map[string]any, pausedAt time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.cp.PendingInteractionID = id
 	p.cp.PendingInteractionQuestions = deepCopyAnyMap(questions)
+	p.cp.PendingPausedAt = &pausedAt
+}
+
+// applyPendingPause puts the parallel snapshot's pending pause on cp: the
+// pointer a resume reads (cp.InteractionID), its questions and its time
+// (cp.PausedAt). Every checkpoint a fan-out writes while a gate is pending
+// goes through it, or a sibling's write erases what the run waits on.
+func applyPendingPause(cp *store.Checkpoint, ps *store.ParallelCheckpoint) {
+	if ps == nil || ps.PendingInteractionID == "" {
+		return
+	}
+	cp.InteractionID = ps.PendingInteractionID
+	cp.InteractionQuestions = deepCopyAnyMap(ps.PendingInteractionQuestions)
+	if ps.PendingPausedAt != nil {
+		t := *ps.PendingPausedAt
+		cp.PausedAt = &t
+	}
 }
 
 func (p *parallelExecutionState) setResumeAnswers(branchID string, answers map[string]any) error {
@@ -827,6 +1017,10 @@ func cloneParallelCheckpoint(src *store.ParallelCheckpoint) *store.ParallelCheck
 		ArtifactAllocations:         cloneMap(src.ArtifactAllocations),
 		NextArtifactVersion:         cloneMap(src.NextArtifactVersion),
 	}
+	if src.PendingPausedAt != nil {
+		t := *src.PendingPausedAt
+		dst.PendingPausedAt = &t
+	}
 	for id, branch := range src.Branches {
 		dst.Branches[id] = cloneBranchCheckpoint(branch)
 	}
@@ -838,6 +1032,7 @@ func cloneBranchCheckpoint(src *store.BranchCheckpoint) *store.BranchCheckpoint 
 		return nil
 	}
 	return &store.BranchCheckpoint{
+		EdgesPending:       src.EdgesPending,
 		BranchID:           src.BranchID,
 		StartNodeID:        src.StartNodeID,
 		CurrentNodeID:      src.CurrentNodeID,
@@ -850,6 +1045,7 @@ func cloneBranchCheckpoint(src *store.BranchCheckpoint) *store.BranchCheckpoint 
 		LoopPreviousOutput: copyOutputs(src.LoopPreviousOutput),
 		LoopCurrentOutput:  copyOutputs(src.LoopCurrentOutput),
 		LoopBudgetMarks:    cloneNestedFloatMap(src.LoopBudgetMarks),
+		LoopBudgetSizes:    cloneMap(src.LoopBudgetSizes),
 		SelectedIncoming:   cloneIncoming(src.SelectedIncoming),
 		SettledIncoming:    cloneIncoming(src.SettledIncoming),
 		JoinNodeID:         src.JoinNodeID,

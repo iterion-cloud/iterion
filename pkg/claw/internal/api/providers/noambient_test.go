@@ -4,12 +4,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/anthropic"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/bedrock"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/foundry"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/moonshot"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/zai"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/anthropic"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/bedrock"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/foundry"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/moonshot"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/zai"
 )
 
 // The Anthropic-shaped providers hand the flag to the client they build, so

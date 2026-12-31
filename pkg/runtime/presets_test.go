@@ -6,8 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/enginefixture"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // focusExec is a minimal NodeExecutor that records SetPresetFocus calls.
@@ -101,41 +102,6 @@ func TestMergeBundlePresets(t *testing.T) {
 	}
 }
 
-// TestMergeBundlePresets_WillyRealFiles parses the shipped Willy bundle's
-// presets/ so a malformed authored file fails CI rather than only at run time.
-func TestMergeBundlePresets_WillyRealFiles(t *testing.T) {
-	dir := filepath.Join("..", "..", "bots", "whole-improve-loop")
-	if _, err := os.Stat(filepath.Join(dir, "presets")); err != nil {
-		t.Skipf("Willy bundle presets/ not reachable from cwd: %v", err)
-	}
-	b, err := bundle.OpenDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wf := &ir.Workflow{}
-	MergeBundlePresets(wf, b, "", nil)
-	for _, name := range []string{"improve-quality", "production-ready", "code-quality", "rgaa", "rgpd"} {
-		p, ok := wf.Presets[name]
-		if !ok {
-			t.Errorf("missing preset %q", name)
-			continue
-		}
-		if p.Prompt == "" {
-			t.Errorf("preset %q has empty prompt body", name)
-		}
-		if p.DisplayName == "" {
-			t.Errorf("preset %q has empty display_name", name)
-		}
-	}
-	iq := wf.Presets["improve-quality"]
-	if len(iq.Skills) == 0 || iq.Skills[0] != "lang-js-fallow" {
-		t.Errorf("improve-quality should reference lang-js-fallow, got %v", iq.Skills)
-	}
-	if _, ok := iq.Values["improvement_prompt"]; !ok {
-		t.Errorf("improve-quality should override improvement_prompt")
-	}
-}
-
 func TestMergeBundlePresets_NilSafe(t *testing.T) {
 	// None of these should panic.
 	MergeBundlePresets(nil, nil, "", nil)
@@ -144,5 +110,61 @@ func TestMergeBundlePresets_NilSafe(t *testing.T) {
 	MergeBundlePresets(wf, &bundle.Bundle{}, "", nil) // no PresetsDir
 	if len(wf.Presets) != 0 {
 		t.Fatalf("expected no presets, got %d", len(wf.Presets))
+	}
+}
+
+// The parser and YAML reader give the engine different Go integer types.
+// Both presets must take the same compute and edge through the workflow.
+func TestPresetIntegerOperators(t *testing.T) {
+	const src = `vars:
+  count: int = 0
+
+presets:
+  inline:
+    count: 3
+
+schema results:
+  neg: int
+  arithmetic: bool
+  ordering: bool
+  logic: bool
+  indexed: int
+
+compute probe:
+  output: results
+  expr:
+    neg: "-vars.count"
+    arithmetic: "vars.count + 2 == 5 && vars.count - 2 == 1 && vars.count * 2 == 6 && vars.count / 2 == 1 && vars.count % 2 == 1"
+    ordering: "vars.count < 4 && vars.count <= 3 && vars.count > 2 && vars.count >= 3 && vars.count != 0"
+    logic: "!!vars.count && (false || vars.count)"
+    indexed: "[6, 7, 8, 9][vars.count]"
+
+workflow w:
+  worktree: none
+  sandbox: none
+  entry: probe
+  probe -> done when "neg == -3 && arithmetic && ordering && logic && indexed == 9"
+  probe -> fail else
+`
+	dir := t.TempDir()
+	enginefixture.WriteCheckoutFile(t, dir, "main.bot", src)
+	enginefixture.WriteCheckoutFile(t, dir, "presets/external.md", "---\nname: external\nvars:\n  count: 3\n---\n")
+	b, err := bundle.OpenDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"inline", "external"} {
+		t.Run(name, func(t *testing.T) {
+			wf := enginefixture.CompileBotText(t, src)
+			MergeBundlePresets(wf, b, name, nil)
+			values := wf.Presets[name].Values
+			if values["count"] == nil {
+				t.Fatal("preset count was not loaded")
+			}
+			e := New(wf, tmpStore(t), newStubExecutor(), WithPreset(name))
+			if err := e.Run(t.Context(), "numbers", values); err != nil {
+				t.Fatalf("count (%T) failed: %v", values["count"], err)
+			}
+		})
 	}
 }

@@ -11,12 +11,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // blankHostCredentials keeps the host's own credentials out of the guard a
@@ -216,9 +216,11 @@ func TestTheMintedGrantNeverEntersAToolProcessCmdline(t *testing.T) {
 		name     string
 		recorded map[string][]string
 	}{
-		// A fresh launch carries the grant in its launch vars; a resumed run
-		// carries it in the checkpoint vars the engine resumes from, and its
-		// RECORD may hold others (its own, an ancestor's, a fork's source).
+		// A fresh launch carries the grant in its launch vars, and so does a
+		// resume: every executor a resume builds replays it from the run's
+		// record (store.MintedLaunchVarsOfRun), because the engine's own vars
+		// never reach a tool process. The run's RECORD may hold others
+		// besides (an ancestor's, a fork's source).
 		{name: "fresh launch"},
 		{name: "resume", recorded: map[string][]string{store.ForgePublishTokenVar: {randomToken(t), randomToken(t)}}},
 	} {

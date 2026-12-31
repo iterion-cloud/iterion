@@ -5,13 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The cloud (Mongo) store satisfies the per-LLM-turn seam so the studio
@@ -160,6 +161,42 @@ func turnKeyFilter(ctx context.Context, runID, nodeID string, loopIter, turn int
 	})
 }
 
+// readRunScoped runs read, a read of a collection holding runID's records by
+// run_id (turns, tags, git metadata, route decisions). Under a context that
+// carries a run data binding it runs inside the stream reads' snapshot
+// (withStreamRead): the run's durable header is compared with the binding in
+// the same snapshot as the collection read, so another run's binding, or a
+// run born again under the same ID, is refused with
+// store.ErrRunDataIdentityChanged, and a run LoadRun reads as deleted with
+// store.ErrRunDeleted. A context without a binding reads the collection as it
+// is. read may run more than once (a transaction retry): it resets what it
+// fills.
+//
+// These collections, and interactions beside them, carry no data namespace
+// under either data protocol: their reads key a run's rows by run_id under the
+// context's tenant filter, never by birth, and ListRoutableRuns's anti-join
+// matches a route decision by run_id alone, whatever its tenant. A protocol-1
+// birth still reads none of another birth's rows. DeleteRun purges them by
+// run_id in the transaction that completes the deletion, and the prune keeps
+// the tombstone, and with it the ID, until that cleanup completes. A writer
+// still bound to the deleted birth is refused by the run header read every
+// writer crosses (readRunFormatParentShown): store.ErrRunDeleted while the
+// tombstone stands, store.ErrRunNotFound once it is reaped
+// (store.CheckMissingRunDataParent), and store.ErrRunDataIdentityChanged once
+// a successor is born (store.CheckRunDataBinding). An unbound writer of an ID
+// no run holds leaves orphan rows, and a protocol-1 birth refuses an ID that
+// holds rows of these domains under any tenant, or none
+// (refusePreexistingPayload): their unique keys ignore the tenant, and a bound
+// read under store.WithoutTenantFilter reads every tenant's rows.
+func (s *Store) readRunScoped(ctx context.Context, runID string, read func(context.Context) error) error {
+	if _, bound := store.RunDataBindingFrom(ctx); !bound {
+		return read(ctx)
+	}
+	return s.withStreamRead(ctx, runID, func(sc context.Context, _ streamDataNamespace, _ *store.Run) error {
+		return read(sc)
+	})
+}
+
 // WriteTurn implements store.TurnStore: idempotent upsert of one turn
 // checkpoint keyed on (run_id, node_id, loop_iter, turn_index).
 // Re-writing the same key with the SAME attempt replaces the prior
@@ -195,72 +232,76 @@ func (s *Store) WriteTurn(ctx context.Context, t *store.TurnCheckpoint) error {
 		Backend:      t.Backend,
 		Model:        t.Model,
 		FinishReason: t.FinishReason,
-		ToolCalls:    t.ToolCalls,
+		ToolCalls:    slices.Clone(t.ToolCalls),
 		TextDigest:   t.TextDigest,
 		Usage:        t.Usage,
 		SessionID:    t.SessionID,
 		MessagesRef:  t.MessagesRef,
-		Messages:     t.Messages,
+		Messages:     slices.Clone(t.Messages),
 		GitRef:       t.GitRef,
 		WrittenAt:    t.WrittenAt,
 
-		TerminatedBackground: t.TerminatedBackground,
+		TerminatedBackground: slices.Clone(t.TerminatedBackground),
 	}
-	filter := turnKeyFilter(ctx, t.RunID, t.NodeID, t.LoopIter, t.TurnIndex)
-	// The read-supersede-replace below is a read-modify-write with no
-	// transaction: two writers racing one coordinate could each read the
-	// pre-write document and one's supersede would be lost (the canonical
-	// record itself is last-writer-wins either way). Accepted, and narrow:
-	// a coordinate is written by one execution of one node, and a retried
-	// or resumed attempt is sequential by construction — the cross-process
-	// case the fs twin answers with its file lock has no concurrent writer
-	// here (revi on #2806: documented, not closed).
-	var stored runTurnDoc
-	findErr := s.runTurns.FindOne(ctx, filter).Decode(&stored)
-	switch {
-	case findErr == mongo.ErrNoDocuments:
-		if doc.Attempt < 1 {
-			doc.Attempt = 1
-		}
-	case findErr != nil:
-		return fmt.Errorf("store/mongo: read turn %s/%s/%d/%d: %w", t.RunID, t.NodeID, t.LoopIter, t.TurnIndex, findErr)
-	case sameTurnAttempt(stored, doc):
-		// Same attempt written twice: keep the incumbent's numbering —
-		// and its conversation when the redelivery carries none (the
-		// fs twin's sidecar survives an identical rewrite the same way).
-		doc.Attempt = stored.Attempt
-		if doc.Attempt < 1 {
-			doc.Attempt = 1
-		}
-		doc.Prior = stored.Prior
-		doc.PriorDropped = stored.PriorDropped
-		if len(doc.Messages) == 0 {
-			doc.Messages = stored.Messages
-		}
-	default:
-		priors := append(stored.Prior, stored.priorAttempt())
-		dropped := stored.PriorDropped
-		if len(priors) > maxRetainedTurnAttempts {
-			// The oldest superseded attempt falls off — never the
-			// canonical record — and the cut is counted, so a baseline
-			// summed from ListTurns reads as partial rather than
-			// silently exact.
-			cut := len(priors) - maxRetainedTurnAttempts
-			priors = priors[cut:]
-			dropped += cut
-			if s.logger != nil {
-				s.logger.Warn("store/mongo: turn %s/%s/%d/%d: retained superseded attempts past the bound (%d) — dropped the oldest %d (%d dropped in all)",
-					t.RunID, t.NodeID, t.LoopIter, t.TurnIndex, maxRetainedTurnAttempts, cut, dropped)
+	input := doc
+	finalAttempt, droppedNow, droppedTotal := 0, 0, 0
+	err := s.withRunMetadataWrite(ctx, t.RunID, func(sc context.Context, _ *store.Run) error {
+		// Every retry starts from the immutable caller input and the newly
+		// committed incumbent; no prior list from an aborted attempt survives.
+		doc := input
+		finalAttempt, droppedNow, droppedTotal = 0, 0, 0
+		filter := turnKeyFilter(sc, input.RunID, input.NodeID, input.LoopIter, input.TurnIndex)
+		var stored runTurnDoc
+		findErr := s.runTurns.FindOne(sc, filter).Decode(&stored)
+		switch {
+		case findErr == mongo.ErrNoDocuments:
+			if doc.Attempt < 1 {
+				doc.Attempt = 1
 			}
+		case findErr != nil:
+			return fmt.Errorf("store/mongo: read turn %s/%s/%d/%d: %w", t.RunID, t.NodeID, t.LoopIter, t.TurnIndex, findErr)
+		case sameTurnAttempt(stored, doc):
+			// Same attempt written twice: keep the incumbent's numbering —
+			// and its conversation when the redelivery carries none (the
+			// fs twin's sidecar survives an identical rewrite the same way).
+			doc.Attempt = stored.Attempt
+			if doc.Attempt < 1 {
+				doc.Attempt = 1
+			}
+			doc.Prior = stored.Prior
+			doc.PriorDropped = stored.PriorDropped
+			if len(doc.Messages) == 0 {
+				doc.Messages = stored.Messages
+			}
+		default:
+			priors := append(stored.Prior, stored.priorAttempt())
+			dropped := stored.PriorDropped
+			if len(priors) > maxRetainedTurnAttempts {
+				// The oldest superseded attempt falls off — never the
+				// canonical record — and the cut is counted, so a baseline
+				// summed from ListTurns reads as partial rather than
+				// silently exact.
+				cut := len(priors) - maxRetainedTurnAttempts
+				priors = priors[cut:]
+				dropped += cut
+				droppedNow, droppedTotal = cut, dropped
+			}
+			doc.Prior = priors
+			doc.PriorDropped = dropped
+			doc.Attempt = stored.priorAttempt().Attempt + 1
 		}
-		doc.Prior = priors
-		doc.PriorDropped = dropped
-		doc.Attempt = stored.priorAttempt().Attempt + 1
+		if _, err := s.runTurns.ReplaceOne(sc, filter, doc, options.Replace().SetUpsert(true)); err != nil {
+			return fmt.Errorf("store/mongo: write turn %s/%s/%d/%d: %w", t.RunID, t.NodeID, t.LoopIter, t.TurnIndex, err)
+		}
+		finalAttempt = doc.Attempt
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-	t.Attempt = doc.Attempt
-	t.Superseded = false
-	if _, err := s.runTurns.ReplaceOne(ctx, filter, doc, options.Replace().SetUpsert(true)); err != nil {
-		return fmt.Errorf("store/mongo: write turn %s/%s/%d/%d: %w", t.RunID, t.NodeID, t.LoopIter, t.TurnIndex, err)
+	t.Attempt, t.Superseded = finalAttempt, false
+	if droppedNow > 0 && s.logger != nil {
+		s.logger.Warn("store/mongo: turn %s/%s/%d/%d: retained superseded attempts past the bound (%d) — dropped the oldest %d (%d dropped in all)", input.RunID, input.NodeID, input.LoopIter, input.TurnIndex, maxRetainedTurnAttempts, droppedNow, droppedTotal)
 	}
 	return nil
 }
@@ -277,7 +318,10 @@ func (s *Store) WriteTurn(ctx context.Context, t *store.TurnCheckpoint) error {
 func (s *Store) LoadTurn(ctx context.Context, runID, nodeID string, loopIter, turn int) (*store.TurnCheckpoint, error) {
 	var doc runTurnDoc
 	opts := options.FindOne().SetProjection(bson.M{"messages": 0, "prior.messages": 0})
-	err := s.runTurns.FindOne(ctx, turnKeyFilter(ctx, runID, nodeID, loopIter, turn), opts).Decode(&doc)
+	err := s.readRunScoped(ctx, runID, func(rc context.Context) error {
+		doc = runTurnDoc{}
+		return s.runTurns.FindOne(rc, turnKeyFilter(rc, runID, nodeID, loopIter, turn), opts).Decode(&doc)
+	})
 	if err != nil {
 		if err == mongo.ErrNoDocuments {
 			return nil, fmt.Errorf("%w: run=%s node=%s iter=%d turn=%d", store.ErrTurnNotFound, runID, nodeID, loopIter, turn)
@@ -303,27 +347,33 @@ func (s *Store) ListTurns(ctx context.Context, runID, nodeID string, loopIter in
 	opts := options.Find().
 		SetSort(bson.D{{Key: "turn_index", Value: 1}}).
 		SetProjection(bson.M{"messages": 0, "prior.messages": 0})
-	cur, err := s.runTurns.Find(ctx, filter, opts)
-	if err != nil {
-		return nil, fmt.Errorf("store/mongo: list turns %s/%s/%d: %w", runID, nodeID, loopIter, err)
-	}
-	defer cur.Close(ctx)
-
 	var out []*store.TurnCheckpoint
-	for cur.Next(ctx) {
-		var doc runTurnDoc
-		if err := cur.Decode(&doc); err != nil {
-			return nil, fmt.Errorf("store/mongo: decode turn %s/%s/%d: %w", runID, nodeID, loopIter, err)
+	err := s.readRunScoped(ctx, runID, func(rc context.Context) error {
+		out = nil
+		cur, err := s.runTurns.Find(rc, filter, opts)
+		if err != nil {
+			return fmt.Errorf("store/mongo: list turns %s/%s/%d: %w", runID, nodeID, loopIter, err)
 		}
-		for _, prior := range doc.Prior {
-			tc := prior.toCheckpoint()
-			tc.Superseded = true
-			out = append(out, tc)
+		defer cur.Close(rc)
+		for cur.Next(rc) {
+			var doc runTurnDoc
+			if err := cur.Decode(&doc); err != nil {
+				return fmt.Errorf("store/mongo: decode turn %s/%s/%d: %w", runID, nodeID, loopIter, err)
+			}
+			for _, prior := range doc.Prior {
+				tc := prior.toCheckpoint()
+				tc.Superseded = true
+				out = append(out, tc)
+			}
+			out = append(out, doc.toCheckpoint())
 		}
-		out = append(out, doc.toCheckpoint())
-	}
-	if err := cur.Err(); err != nil {
-		return nil, fmt.Errorf("store/mongo: iterate turns %s/%s/%d: %w", runID, nodeID, loopIter, err)
+		if err := cur.Err(); err != nil {
+			return fmt.Errorf("store/mongo: iterate turns %s/%s/%d: %w", runID, nodeID, loopIter, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -338,7 +388,11 @@ func (s *Store) LatestTurn(ctx context.Context, runID, nodeID string) (*store.Tu
 		SetSort(bson.D{{Key: "loop_iter", Value: -1}, {Key: "turn_index", Value: -1}}).
 		SetProjection(bson.M{"messages": 0, "prior.messages": 0})
 	var doc runTurnDoc
-	if err := s.runTurns.FindOne(ctx, filter, opts).Decode(&doc); err != nil {
+	err := s.readRunScoped(ctx, runID, func(rc context.Context) error {
+		doc = runTurnDoc{}
+		return s.runTurns.FindOne(rc, filter, opts).Decode(&doc)
+	})
+	if err != nil {
 		if err == mongo.ErrNoDocuments {
 			return nil, fmt.Errorf("%w: run=%s node=%s", store.ErrTurnNotFound, runID, nodeID)
 		}
@@ -357,7 +411,11 @@ func (s *Store) LoadTurnAtIndex(ctx context.Context, runID, nodeID string, turn 
 		SetSort(bson.D{{Key: "loop_iter", Value: -1}}).
 		SetProjection(bson.M{"messages": 0, "prior.messages": 0})
 	var doc runTurnDoc
-	if err := s.runTurns.FindOne(ctx, filter, opts).Decode(&doc); err != nil {
+	err := s.readRunScoped(ctx, runID, func(rc context.Context) error {
+		doc = runTurnDoc{}
+		return s.runTurns.FindOne(rc, filter, opts).Decode(&doc)
+	})
+	if err != nil {
 		if err == mongo.ErrNoDocuments {
 			return nil, fmt.Errorf("%w: run=%s node=%s turn=%d (any loop iter)", store.ErrTurnNotFound, runID, nodeID, turn)
 		}
@@ -372,7 +430,10 @@ func (s *Store) LoadTurnAtIndex(ctx context.Context, runID, nodeID string, turn 
 func (s *Store) LoadTurnMessages(ctx context.Context, runID, nodeID string, loopIter, turn int) ([]byte, error) {
 	opts := options.FindOne().SetProjection(bson.M{"messages": 1})
 	var doc runTurnDoc
-	err := s.runTurns.FindOne(ctx, turnKeyFilter(ctx, runID, nodeID, loopIter, turn), opts).Decode(&doc)
+	err := s.readRunScoped(ctx, runID, func(rc context.Context) error {
+		doc = runTurnDoc{}
+		return s.runTurns.FindOne(rc, turnKeyFilter(rc, runID, nodeID, loopIter, turn), opts).Decode(&doc)
+	})
 	if err != nil {
 		if err == mongo.ErrNoDocuments {
 			return nil, fmt.Errorf("%w: run=%s node=%s iter=%d turn=%d messages", store.ErrTurnNotFound, runID, nodeID, loopIter, turn)

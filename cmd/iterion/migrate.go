@@ -6,17 +6,19 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
 	"go.mongodb.org/mongo-driver/v2/bson"
 
-	"github.com/SocialGouv/iterion/pkg/cli"
-	iterconfig "github.com/SocialGouv/iterion/pkg/config"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/cli"
+	iterconfig "github.com/iterion-cloud/iterion/pkg/config"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // `iterion migrate to-cloud` walks a filesystem .iterion/ store and
@@ -97,6 +99,8 @@ func init() {
 	migrateOrgsCmd.Flags().BoolVar(&migrateOrgsOpts.reverse, "reverse", false, "Undo a prior backfill (delete migrated orgs, unlink teams)")
 	migrateCmd.AddCommand(migrateOrgsCmd)
 
+	migrateCmd.AddCommand(migrateEpochCmd)
+
 	rootCmd.AddCommand(migrateCmd)
 }
 
@@ -162,6 +166,15 @@ func runMigrateOrgs(cmd *cobra.Command, _ []string) error {
 	idStore := identity.NewMongoStore(ms.DB())
 	if err := idStore.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("migrate orgs: ensure schema: %w", err)
+	}
+
+	// The gateway's keys and budgets carry the organization of their team.
+	connected, err := platformcfg.LLMGatewayMark{Store: platformcfg.NewMongoLLMGateway(ms.DB())}.Installed(ctx)
+	if err != nil {
+		return fmt.Errorf("migrate orgs: read whether an LLM gateway was connected: %w", err)
+	}
+	if connected && !migrateOrgsOpts.dryRun {
+		return errors.New("migrate orgs: an LLM gateway is connected to this iterion: its keys and budgets are those of the organizations as they are, and this command changes the organization of a team")
 	}
 
 	var res cli.MigrateOrgsResult
@@ -340,29 +353,48 @@ func runMigrateToCloud(cmd *cobra.Command, _ []string) error {
 // is the source of truth that the version exists), runs before events
 // (the run document holds the index + checkpoint). Each step is
 // idempotent against re-runs (Mongo upsert + S3 PUT-overwrite).
+//
+// Both reads of a run record go through the read door (store.ObserveRunFrom):
+// the source's, whose events, artifacts and interactions are then read
+// under the binding that read observed (one incarnation's data is copied),
+// and the destination copy's. Neither read is followed by a write under the
+// binding it observed, so each header is observed without the run's write
+// lock (store.LockFreeObservation).
 func migrateRun(ctx context.Context, src store.RunStore, dst store.RunStore, runID string, dryRun bool, logger *iterlog.Logger) error {
-	r, err := src.LoadRun(ctx, runID)
+	// A local run id is the operator's free choice (iterion run --run-id);
+	// the cloud store reserves the ids that carry the IR blob infix or end
+	// with "-bundle", so the run is refused before anything is written, and
+	// a dry run predicts the refusal.
+	if store.RunIDCarriesIRBlobFamilyInfix(runID) {
+		return fmt.Errorf("run id %q carries %q, the infix the cloud store reserves for a run's IR blob ids, or ends with %q: the run is not migrated", runID, store.IRBlobFamilyInfix, strings.TrimSuffix(store.IRBlobFamilyInfix, "-"))
+	}
+	srcCtx, r, err := store.ObserveRunFrom(ctx, src, runID, store.LockFreeObservation())
 	if err != nil {
 		return fmt.Errorf("load run: %w", err)
 	}
 
 	if !dryRun {
-		// Versions belong to a store, not to the imported run. Compare against
+		// Versions and birth identities belong to the destination store. Compare against
 		// the destination copy so a concurrent destination edit is never lost.
-		existing, loadErr := dst.LoadRun(ctx, runID)
+		_, existing, loadErr := store.ObserveRunFrom(ctx, dst, runID, store.LockFreeObservation())
 		if loadErr != nil && !errors.Is(loadErr, store.ErrRunNotFound) {
 			return fmt.Errorf("load destination run: %w", loadErr)
 		}
 		r.CASVersion = 0
+		r.BirthID = ""
 		if existing != nil {
 			r.CASVersion = existing.CASVersion
+			r.BirthID = existing.BirthID
 		}
 		if err := dst.SaveRun(ctx, r); err != nil {
 			return fmt.Errorf("save run: %w", err)
 		}
 	}
 
-	events, err := src.LoadEvents(ctx, runID)
+	// A number beyond float64 is refused at the read: the cloud store's legacy
+	// encoding cannot hold it, and the loop below only warns on an append it
+	// refuses.
+	events, err := src.LoadEvents(store.WithFloat64EventNumbers(srcCtx), runID)
 	if err != nil {
 		return fmt.Errorf("load events: %w", err)
 	}
@@ -381,13 +413,13 @@ func migrateRun(ctx context.Context, src store.RunStore, dst store.RunStore, run
 		// Walk every version up to and including the latest known
 		// (the index is the latest-only cache; older versions are
 		// discovered via ListArtifactVersions).
-		versions, err := src.ListArtifactVersions(ctx, runID, nodeID)
+		versions, err := src.ListArtifactVersions(srcCtx, runID, nodeID)
 		if err != nil {
 			logger.Warn("migrate: list artifact versions %s/%s: %v", runID, nodeID, err)
 			continue
 		}
 		for _, info := range versions {
-			art, err := src.LoadArtifact(ctx, runID, nodeID, info.Version)
+			art, err := src.LoadArtifact(srcCtx, runID, nodeID, info.Version)
 			if err != nil {
 				logger.Warn("migrate: load artifact %s/%s/v%d: %v", runID, nodeID, info.Version, err)
 				continue
@@ -401,8 +433,8 @@ func migrateRun(ctx context.Context, src store.RunStore, dst store.RunStore, run
 		}
 	}
 
-	for _, intID := range listInteractionsBestEffort(ctx, src, runID, logger) {
-		i, err := src.LoadInteraction(ctx, runID, intID)
+	for _, intID := range listInteractionsBestEffort(srcCtx, src, runID, logger) {
+		i, err := src.LoadInteraction(srcCtx, runID, intID)
 		if err != nil {
 			logger.Warn("migrate: load interaction %s/%s: %v", runID, intID, err)
 			continue

@@ -101,15 +101,17 @@ workspace-owned directory sits on the run's PATH.
 
 
 - **`catalog_ingest`** (deterministic, once, outside the loop) — resolves
-  the product from the catalog, clones its source repos out of tree,
-  redacts secret-bearing files, and emits a per-repo inventory. A repo it
-  could not clone is present as a `degraded` entry **with a reason**,
+  the product from the catalog, clones its source repos out of tree —
+  anonymously: the run holds no forge credential, so a private source
+  fails its clone — redacts secret-bearing files, and emits a per-repo
+  inventory. A repo it could not clone is present as a `degraded` entry
+  **with a reason**,
   never absent. A missing catalog, an unknown product or an entry without
   `docs.product_dir` fails the run **loudly**: documenting the wrong
   directory is worse than not running. The clones must live out of
   tree: a `scratch_dir` that resolves inside the docs workspace is
   refused, and no link in the scratch — the scratch itself, `sources/`,
-  the askpass helper, a clone or its `.git` — is ever followed.
+  a clone or its `.git` — is ever followed.
 - **`route_table`** (deterministic, once, outside the loop) — the routes
   the application declares, resolved from the golden-master net **at
   the run base** and handed as data to the map step, the campaign and
@@ -511,30 +513,42 @@ computed is **never** reported as an empty one.
 ## PR finalization (opt-in)
 
 `open_mr=true` appends the PR tail: a deterministic `forge_auth_probe`
-checks for a push credential (mounted `forge_token` secret, `*_TOKEN`
-env, or host `gh` auth) and only then the `finalize_mr` agent pushes the
-page series and opens one PR (GitHub `gh` / GitLab `glab` / Forgejo REST,
-per the bundle's `forge-mr-create` skill), reporting `drift_remaining`
+checks for an origin remote, then the `finalize_mr` agent pushes the page
+series with plain git (through the run's git gateway on cloud — the run
+holds no forge credential) and writes one PR, and the deterministic
+`open_pull` opens it through the server's `pull-open` endpoint with the
+run's grant (per the bundle's `forge-mr-create` skill), reporting
+`drift_remaining`
 and `unread_sources` honestly in the body plus a "Points à confirmer avec
-l'équipe produit" section when the promises ledger has entries. Without a
-credential the tail skips cleanly and the commits stay on the run's
-storage branch. This is the delivery path for **cloud** runs, whose
+l'équipe produit" section when the promises ledger has entries. Without an
+origin the tail skips cleanly and the commits stay on the run's storage
+branch; without a run grant (a local run) the branch is pushed and
+`open_pull` says no pull request was opened. This is the delivery path for **cloud** runs, whose
 runner clone is ephemeral.
 
 **The PR is a draft by default.** Functional documentation is validated
 by the product owners on the forge, and marking it ready is their act,
-not the bot's. If a provider or CLI cannot open a draft, the PR is opened
-anyway and the reason is reported in `skipped_reason` — the `draft`
-output says whether the PR **is** a draft, not whether one was asked for.
+not the bot's. `open_pull` asks the server for a draft (on Forgejo, which
+has no draft flag on creation, it prefixes the title with `WIP: `); an open
+pull request found on the branch is answered as is and never flipped back
+to draft — the `draft` output says whether this run opened a draft.
 Set `--var mr_draft=false` for a repo whose review flow does not use
 drafts.
 
 ## Publication (opt-in)
 
+**Unavailable today.** Pushing the site image needs a registry
+credential, which a run whose workflow holds a model-driven node may not
+hold (the server refuses `registry_token` to it, and the publish agent has
+a shell), and no host-side registry push serves a run yet. A `publish=true`
+run whose every other precondition holds therefore ends
+`PUBLISH_UNAVAILABLE` at `publish_gate`, after the pull request, naming
+why. The tail as designed:
+
 `publish=true` appends a publication tail after the PR tail: a
 deterministic `publish_gate` (opt-in + `publish_base_url` + `publish_image`
-+ both credentials mounted + a `deploy-target` skill actually mirrored into
-the workspace, else the tail is skipped with its reason), the `publish`
++ the deploy credential mounted + a `deploy-target` skill actually mirrored
+into the workspace, else the tail is skipped with its reason), the `publish`
 agent, and a deterministic `verify_publish` truth gate that polls the live
 URL from outside the agent's narrative and FAILS the run when the site is
 not serving under `publish_base_url`.
@@ -543,9 +557,8 @@ The agent follows two skills. The bundle's own `publish-static-site.md`
 builds the docs into a MkDocs Material site (`deploy/gitbook_to_mkdocs.py`
 converts the GitBook blocks) and packages it with `crane` as one layer on
 `nginxinc/nginx-unprivileged` (port 8080, uid 101), pushed to
-`publish_image:<docs commit>` with the `registry_token` secret (stdin
-login, never argv, and a `DOCKER_CONFIG` scoped to the scratch directory so
-the login does not outlive the run). The operator-attached **`deploy-target`**
+`publish_image:<docs commit>`, with a `DOCKER_CONFIG` scoped to the scratch
+directory. The operator-attached **`deploy-target`**
 skill — a plugin or library skill resolved by name, exactly as app-dev's
 deploy phase — then runs that image, BY DIGEST (`publish_image@sha256:…`,
 resolved from the registry after the push: the docs-sha tag is a mutable

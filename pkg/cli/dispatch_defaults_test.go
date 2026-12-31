@@ -1,7 +1,7 @@
 package cli
 
 import (
-	"github.com/SocialGouv/iterion/pkg/dsl/unit/unittest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit/unittest"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -9,15 +9,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/botregistry"
-	"github.com/SocialGouv/iterion/pkg/dsl/unit"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit"
 )
 
 // skipIfCatalogueEmpty skips a test when the embedded catalogue is
 // empty — happens for `go test ./...` invocations that didn't go
-// through `task` (which depends on `templates:dispatch-bots`). CI
-// always populates the catalogue, so this only fires in ad-hoc local
-// runs.
+// through `task` (which depends on `templates:dispatch-bots`). Under CI
+// it fails instead: test-unit populates the catalogue
+// (scripts/ci/dispatch-bots-sync.sh), and a skip there would turn these
+// tests into a green no-op.
 func skipIfCatalogueEmpty(t *testing.T) {
 	t.Helper()
 	entries, err := fs.ReadDir(defaultBotsFS, defaultBotsFSRoot)
@@ -28,6 +29,9 @@ func skipIfCatalogueEmpty(t *testing.T) {
 		if e.IsDir() {
 			return
 		}
+	}
+	if os.Getenv("CI") != "" {
+		t.Fatalf("dispatcher bot catalogue not populated under CI — the job must run scripts/ci/dispatch-bots-sync.sh before its tests, or these tests judge nothing")
 	}
 	t.Skip("dispatcher bot catalogue not populated — run `devbox run -- task templates:dispatch-bots` first")
 }

@@ -1,5 +1,5 @@
 # Keep ARC's immutable runner binary current through Renovate's Docker manager.
-FROM ghcr.io/actions/actions-runner:2.337.0@sha256:e5496277be5d09bc968b3d64911b74e219ac4a3f2edce956a3ecf9271bea1ef4
+FROM ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300 AS runner
 
 USER root
 # Go's race detector needs the C compiler and libc headers.
@@ -18,11 +18,11 @@ RUN apt-get update \
 # `test` job warns about it, reading what was baked from
 # $RUNNER_TOOL_CACHE/iterion-ci-runner.env.
 ENV RUNNER_TOOL_CACHE=/opt/hostedtoolcache
-ARG GO_VERSION=1.26.0
-ARG GO_SHA256=aac1b08a0fb0c4e0a7c1555beb7b59180b05dfc5a3d62e40e9de90cd42f88235
+ARG GO_VERSION=1.26.12
+ARG GO_SHA256=625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f
 # renovate: datasource=node-version depName=node versioning=node
-ARG NODE_VERSION=24.21.0
-ARG NODE_SHA256=6e1db87ef58b8819e5d5402eff1536491b18edd8eb7bee5ef7897876e88dc5ff
+ARG NODE_VERSION=24.22.1
+ARG NODE_SHA256=eb6728e77c576a35162c122c45ccadf224d89ff00abc8dae46cc2897c6002d7c
 RUN set -eu \
     && go_dir="$RUNNER_TOOL_CACHE/go/$GO_VERSION/x64" \
     && curl -fsSL -o /tmp/go.tgz "https://dl.google.com/go/go$GO_VERSION.linux-amd64.tar.gz" \
@@ -74,5 +74,21 @@ RUN set -eu \
 
 USER runner
 
-LABEL org.opencontainers.image.source="https://github.com/SocialGouv/iterion" \
+LABEL org.opencontainers.image.source="https://github.com/iterion-cloud/iterion" \
       org.opencontainers.image.description="ARC Actions runner with a C compiler, Go and Node for iterion's CI"
+
+# No Go binary this image ships carries the Exact build tag (ADR-181 D1).
+# The exact-tag-probe stage reads the buildinfo of every Go binary in the
+# runner stage, however it got there, and fails the build when one was
+# built with the tag; the image this file builds is the last stage, made only
+# once the probe passed, with the probe's report. internal/ciguard's
+# exact_release_* tests pin this block in every Dockerfile an image workflow
+# builds and run its command over fixture trees.
+FROM --platform=$BUILDPLATFORM golang:1.27-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS exact-tag-probe
+WORKDIR /exact-tag-probe
+RUN --mount=type=bind,from=runner,target=/image \
+    GOTOOLCHAIN=local go version -m /image > go-binaries && \
+    awk -F '\t' 'function flush() { if (bin != "") print bin "\t" tags } !/^\t/ { flush(); bin = $0; tags = "-tags=" } $2 == "build" && $3 ~ /^-tags=/ { tags = $3; if ($3 ~ /iterion_exact/) { print "exact-tag-probe: " bin " refused, built with " $3 > "/dev/stderr"; bad = 1 } } END { flush(); exit bad }' go-binaries > report
+
+FROM runner
+COPY --from=exact-tag-probe /exact-tag-probe/report /usr/share/iterion/exact-tag-probe.txt

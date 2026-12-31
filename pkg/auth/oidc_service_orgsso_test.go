@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth/oidc"
-	"github.com/SocialGouv/iterion/pkg/auth/orgsso"
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
+	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // orgServiceFixture wires a Service with an in-memory OrgSSO store plus a team
@@ -183,6 +183,105 @@ func TestLoginForOrg_NoAutoLinkSuperAdmin(t *testing.T) {
 	ext := oidc.ExternalUser{Provider: "oidc-org-prov1", Subject: "kc-root", Email: "root@acme.example"}
 	if _, err := svc.LoginWithExternalForOrg(ctx, ext, teamID, "prov1", "ua", "ip"); !errors.Is(err, ErrLinkRequiresConsent) {
 		t.Fatalf("super-admin auto-link must be refused, got %v", err)
+	}
+}
+
+// An organization's IdP signs nobody in as the administrator of another one, nor
+// of a personal space that is not theirs alone. The members of others, and the
+// administrators of its own organization, are linked.
+func TestLoginForOrg_NoAutoLinkAdminOfAnotherOrg(t *testing.T) {
+	type w struct {
+		*Service
+		user, org, team string // the target, and their own space
+	}
+	org := func(s *w, user, org string, role identity.OrgRole) error {
+		return s.store.UpsertOrgMembership(context.Background(), identity.OrgMembership{UserID: user, OrgID: org, Role: role, JoinedAt: time.Now()})
+	}
+	team := func(s *w, user, team string, role identity.Role) error {
+		return s.store.UpsertMembership(context.Background(), identity.Membership{UserID: user, TeamID: team, Role: role, JoinedAt: time.Now()})
+	}
+	legacy := func(s *w) error { // from before there were orgs
+		_, err := s.store.CreateTeam(context.Background(), identity.Team{ID: "t-legacy", Slug: "t-legacy", Personal: true, CreatedBy: s.user})
+		return errors.Join(err, team(s, s.user, "t-legacy", identity.RoleOwner))
+	}
+	for name, c := range map[string]struct {
+		given   func(*w) error
+		refused bool
+	}{
+		"alone in their own space": {func(*w) error { return nil }, false},
+		"owner of another":         {func(s *w) error { return org(s, s.user, "o-other", identity.OrgRoleOwner) }, true},
+		"admin of another":         {func(s *w) error { return org(s, s.user, "o-other", identity.OrgRoleAdmin) }, true},
+		"member of another":        {func(s *w) error { return org(s, s.user, "o-other", identity.OrgRoleMember) }, false},
+		"admin of its own":         {func(s *w) error { return org(s, s.user, "o-acme", identity.OrgRoleAdmin) }, false},
+		"admin of one that is gone": {func(s *w) error {
+			return org(s, s.user, "o-gone", identity.OrgRoleAdmin)
+		}, false},
+		"a guest in their space": {func(s *w) error { return org(s, "guest", s.org, identity.OrgRoleMember) }, true},
+		"a config curator in their space": {func(s *w) error {
+			if _, err := s.store.CreateTeam(context.Background(), identity.Team{ID: "t-more", Slug: "t-more", OrgID: s.org}); err != nil {
+				return err
+			}
+			return team(s, "guest", "t-more", identity.RoleConfigCurator)
+		}, true},
+		"another admin over their team": {func(s *w) error {
+			return errors.Join(org(s, s.user, s.org, identity.OrgRoleMember), org(s, "guest", s.org, identity.OrgRoleAdmin))
+		}, true},
+		"the gateway of another": {func(s *w) error {
+			return errors.Join(org(s, s.user, "o-other", identity.OrgRoleMember), s.store.SetOrgGatewayAdmin(context.Background(), s.user, "o-other", true))
+		}, true},
+		"the gateway of its own": {func(s *w) error {
+			return errors.Join(org(s, s.user, "o-acme", identity.OrgRoleMember), s.store.SetOrgGatewayAdmin(context.Background(), s.user, "o-acme", true))
+		}, false},
+		"the platform's gateway": {func(s *w) error {
+			on := true
+			_, err := s.store.PatchUser(context.Background(), s.user, identity.UserPatch{GatewayAdmin: &on})
+			return err
+		}, true},
+		"alone in the space of somebody else":          {func(s *w) error { return org(s, s.user, "o-somebody", identity.OrgRoleAdmin) }, true},
+		"admin of the team of somebody else":           {func(s *w) error { return team(s, s.user, "t-somebody", identity.RoleAdmin) }, true},
+		"alone in a team of their own that has no org": {func(s *w) error { return legacy(s) }, false},
+		"a guest in a team of their own that has no org": {func(s *w) error {
+			return errors.Join(legacy(s), team(s, "guest", "t-legacy", identity.RoleViewer))
+		}, true},
+		"admin of a team they founded": {func(s *w) error {
+			if _, err := s.store.CreateTeam(context.Background(), identity.Team{ID: "t-founded", Slug: "t-founded", CreatedBy: s.user}); err != nil {
+				return err
+			}
+			return team(s, s.user, "t-founded", identity.RoleAdmin)
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, teamID := orgServiceFixture(t, identity.RoleMember)
+			ctx, now := t.Context(), time.Now()
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			domains := enableAutoLink(t, svc)
+			must(domains.Create(ctx, orgsso.VerifiedDomain{ID: "d1", TenantID: teamID, Domain: "acme.example", VerifiedAt: &now, CreatedAt: now}))
+			for _, o := range []identity.Org{{ID: "o-acme", Slug: "o-acme"}, {ID: "o-other", Slug: "o-other"}, {ID: "o-somebody", Slug: "o-somebody", Personal: true, CreatedBy: "somebody"}} {
+				_, err := svc.store.CreateOrg(ctx, o)
+				must(err)
+			}
+			_, err := svc.store.CreateTeam(ctx, identity.Team{ID: "t-somebody", Slug: "t-somebody", Personal: true, CreatedBy: "somebody"})
+			must(err)
+			acme := "o-acme"
+			_, err = svc.store.PatchTeam(ctx, teamID, identity.TeamPatch{OrgID: &acme})
+			must(err)
+			u, own, err := svc.CreateUserAndPersonalTeam(ctx, "erin@acme.example", "Erin", "correcthorse", false, identity.UserStatusActive)
+			must(err)
+			must(c.given(&w{svc, u.ID, own.OrgID, own.ID}))
+			ext := oidc.ExternalUser{Provider: "oidc-org-prov1", Subject: "kc-erin", Email: "erin@acme.example"}
+			_, err = svc.LoginWithExternalForOrg(ctx, ext, teamID, "prov1", "ua", "ip")
+			if c.refused && !errors.Is(err, ErrLinkRequiresConsent) || !c.refused && err != nil {
+				t.Fatalf("refused %v: %v", c.refused, err)
+			}
+			if _, err := svc.store.GetOIDCLink(ctx, "oidc-org-prov1", "kc-erin"); (err == nil) == c.refused {
+				t.Fatalf("refused %v, and reading the link says %v", c.refused, err)
+			}
+		})
 	}
 }
 

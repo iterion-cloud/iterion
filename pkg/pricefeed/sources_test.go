@@ -2,6 +2,7 @@ package pricefeed
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
 )
 
 func stubHTTP(t *testing.T, handler http.HandlerFunc) {
@@ -86,16 +87,18 @@ func TestScalewaySourceIsThePinnedPreset(t *testing.T) {
 	}
 }
 
-// The litellm adapter scales per-token costs to per-mtok once, and keeps
-// the window figures the proxy publishes.
+// The litellm adapter scales per-token costs to per-mtok once, reads the
+// input window from max_input_tokens, and lets the legacy max_tokens stand
+// in only while no output limit is stated.
 func TestLiteLLMSourceScalesPerToken(t *testing.T) {
+	fixture, err := os.ReadFile("testdata/litellm-model-info.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var gotAuth string
 	stubHTTP(t, func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
-		_, _ = w.Write([]byte(`{"data":[
-			{"model_name":"scaleway/glm-5.3","model_info":{"max_tokens":131072,"max_output_tokens":8192,"input_cost_per_token":6.1e-7,"output_cost_per_token":1.8e-6}},
-			{"model_name":"no-info"}
-		]}`))
+		_, _ = w.Write(fixture)
 	})
 	src, _ := SourceFor(TypeLiteLLM)
 	if err := src.ValidateParams(map[string]string{}); err == nil {
@@ -109,14 +112,71 @@ func TestLiteLLMSourceScalesPerToken(t *testing.T) {
 	if e.InputCostPerM != 0.61 || e.OutputCostPerM < 1.79 || e.OutputCostPerM > 1.81 {
 		t.Fatalf("per-token costs not scaled to per-mtok: %+v", e)
 	}
-	if e.ContextWindow != 131072 || e.MaxOutputTokens != 8192 {
+	if e.ContextWindow != 262144 || e.MaxOutputTokens != 32768 {
 		t.Fatalf("window figures lost: %+v", e)
+	}
+	if e.CacheReadCostPerM < 0.119999 || e.CacheReadCostPerM > 0.120001 {
+		t.Fatalf("cache-read price not scaled to per-mtok: %+v", e)
+	}
+	for _, tc := range []struct {
+		id             string
+		window, output int
+	}{
+		{"legacy", 131072, 0}, {"legacy-null", 131072, 0},
+		{"output-only", 0, 32768}, {"output-zero", 0, 0},
+		{"input-zero", 0, 0}, {"input-only", 262144, 0},
+		{"null-prices", 65536, 0}, {"no-limits", 0, 0},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			spec, ok := table[tc.id]
+			if !ok || spec.ContextWindow != tc.window || spec.MaxOutputTokens != tc.output || spec.CacheReadCostPerM != 0 {
+				t.Fatalf("limits/cache = %+v (present %v), want window %d output %d and unknown cache", spec, ok, tc.window, tc.output)
+			}
+		})
+	}
+	if p := table["null-prices"]; p.InputCostPerM != 0 || p.OutputCostPerM != 0 {
+		t.Fatalf("null prices decode as unknown (0), got %+v", p)
 	}
 	if _, ok := table["no-info"]; ok {
 		t.Error("an entry with no model_info folded")
 	}
 	if gotAuth != "Bearer k3" {
 		t.Errorf("token not sent as a trimmed bearer: %q", gotAuth)
+	}
+}
+
+// A load-balanced LiteLLM group lists one deployment per item under one
+// model_name, in no guaranteed order. Its limits fold by a stable rule: a
+// known limit beats an unknown one, and two known limits keep the smaller,
+// which every deployment of the group honours.
+func TestLiteLLMSourceFoldsDuplicateDeploymentLimits(t *testing.T) {
+	wide := `{"model_name":"m","model_info":{"max_input_tokens":262144,"max_output_tokens":32768,"max_tokens":32768}}`
+	bare := `{"model_name":"M","model_info":{"max_tokens":32768,"max_output_tokens":32768}}`
+	narrow := `{"model_name":"m","model_info":{"max_input_tokens":131072,"max_output_tokens":16384}}`
+	for _, tc := range []struct {
+		name           string
+		items          []string
+		window, output int
+	}{
+		{"known window first", []string{wide, bare}, 262144, 32768},
+		{"known window last", []string{bare, wide}, 262144, 32768},
+		{"smaller known first", []string{narrow, wide}, 131072, 16384},
+		{"smaller known last", []string{wide, narrow}, 131072, 16384},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"data":[` + strings.Join(tc.items, ",") + `]}`
+			stubHTTP(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(body))
+			})
+			src, _ := SourceFor(TypeLiteLLM)
+			table, err := src.Fetch(context.Background(), map[string]string{"url": os.Getenv("PRICEFEED_TEST_URL")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e := table["m"]; e.ContextWindow != tc.window || e.MaxOutputTokens != tc.output {
+				t.Fatalf("folded limits = %+v, want window %d output %d", e, tc.window, tc.output)
+			}
+		})
 	}
 }
 
@@ -215,11 +275,11 @@ func TestDueAndBackoff(t *testing.T) {
 	if !Due(feed, nil, now) {
 		t.Fatal("a feed with no state is not due")
 	}
-	fresh := &StateRecord{LastAttempt: now.Add(-time.Minute)}
+	fresh := &StateRecord{Type: feed.Type, SourceID: feed.SourceID(), LastAttempt: now.Add(-time.Minute)}
 	if Due(feed, fresh, now) {
 		t.Fatal("a feed refreshed a minute ago is due on an hour interval")
 	}
-	failing := &StateRecord{LastAttempt: now.Add(-3 * time.Minute), LastError: "boom"}
+	failing := &StateRecord{Type: feed.Type, SourceID: feed.SourceID(), LastAttempt: now.Add(-3 * time.Minute), LastError: "boom"}
 	if !Due(feed, failing, now) {
 		t.Fatal("a failing feed waited its full interval — the backoff must retry sooner")
 	}
@@ -236,6 +296,67 @@ func TestDriftReport(t *testing.T) {
 	}
 	if line := FormatDrift(drift[0]); !strings.Contains(line, "scw") || !strings.Contains(line, `"b"`) {
 		t.Fatalf("the drift line does not name the feed and the id: %q", line)
+	}
+}
+
+// The feed can override an operator's cache-read rate with another rate
+// or drop it altogether, even when the input/output pair agrees.
+func TestDriftReportCacheReadPrice(t *testing.T) {
+	feed := map[string]modelspecs.Spec{
+		"cached":    {InputCostPerM: 0.61, OutputCostPerM: 1.8, CacheReadCostPerM: 0.12},
+		"dropped":   {InputCostPerM: 0.61, OutputCostPerM: 1.8},
+		"feed-only": {InputCostPerM: 0.61, OutputCostPerM: 1.8, CacheReadCostPerM: 0.12},
+		"same":      {InputCostPerM: 0.61, OutputCostPerM: 1.8, CacheReadCostPerM: 0.12},
+	}
+	operator := map[string]modelspecs.Spec{
+		"cached":    {InputCostPerM: 0.61, OutputCostPerM: 1.8, CacheReadCostPerM: 0.5},
+		"dropped":   {InputCostPerM: 0.61, OutputCostPerM: 1.8, CacheReadCostPerM: 0.12},
+		"feed-only": {InputCostPerM: 0.61, OutputCostPerM: 1.8},
+		"same":      {InputCostPerM: 0.61, OutputCostPerM: 1.8, CacheReadCostPerM: 0.12},
+	}
+	drift := DriftReport("litellm", feed, operator)
+	if len(drift) != 2 || drift[0].ID != "cached" || drift[0].FeedCache != 0.12 || drift[0].OpCache != 0.5 ||
+		drift[1].ID != "dropped" || drift[1].FeedCache != 0 || drift[1].OpCache != 0.12 {
+		t.Fatalf("want drift for changed and dropped operator cache-read prices only, got %+v", drift)
+	}
+	for i, want := range []string{
+		"feed $0.6100/$1.8000/$0.1200 per mtok (in/out/cache read) vs operator $0.6100/$1.8000/$0.5000",
+		"feed $0.6100/$1.8000/$0.0000 per mtok (in/out/cache read) vs operator $0.6100/$1.8000/$0.1200",
+	} {
+		if line := FormatDrift(drift[i]); !strings.Contains(line, want) {
+			t.Errorf("%s: drift line %q should contain %q", drift[i].ID, line, want)
+		}
+	}
+}
+
+func TestDriftReportDroppedSmallCachePrice(t *testing.T) {
+	feed := map[string]modelspecs.Spec{"tiny": {InputCostPerM: 1, OutputCostPerM: 2}}
+	operator := map[string]modelspecs.Spec{"tiny": {InputCostPerM: 1, OutputCostPerM: 2, CacheReadCostPerM: 0.00001}}
+	drift := DriftReport("litellm", feed, operator)
+	if len(drift) != 1 {
+		t.Fatalf("want drift for a dropped small price, got %+v", drift)
+	}
+	line := FormatDrift(drift[0])
+	if !strings.Contains(line, "feed $1.0000/$2.0000/$0.0000") || !strings.Contains(line, "operator $1.0000/$2.0000/$0.00001") {
+		t.Fatalf("dropped rate indistinguishable from zero: %q", line)
+	}
+}
+
+// LiteLLM sends decimal prices per token. Scale the decoded float64 at
+// runtime as the adapter does, so the compiler cannot round just once.
+func TestDriftReportPerTokenRounding(t *testing.T) {
+	input, output, cache := 1.8e-6, 3.6e-6, 1e-7
+	feed := map[string]modelspecs.Spec{
+		"scaled": {InputCostPerM: input * 1e6, OutputCostPerM: output * 1e6, CacheReadCostPerM: cache * 1e6},
+	}
+	operator := map[string]modelspecs.Spec{
+		"scaled": {InputCostPerM: 1.8, OutputCostPerM: 3.6, CacheReadCostPerM: 0.1},
+	}
+	if drift := DriftReport("litellm", feed, operator); len(drift) != 0 {
+		t.Fatalf("per-token conversion alone produced drift: %+v", drift)
+	}
+	if samePrice(0, math.SmallestNonzeroFloat64) || samePrice(0.1, math.Nextafter(math.Nextafter(0.1, 1), 1)) {
+		t.Fatal("rounding tolerance masked a missing rate or a change larger than one float step")
 	}
 }
 

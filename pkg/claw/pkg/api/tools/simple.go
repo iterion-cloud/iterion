@@ -3,8 +3,8 @@ package tools
 import (
 	"context"
 
-	intl "github.com/SocialGouv/iterion/pkg/claw/internal/tools"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	intl "github.com/iterion-cloud/iterion/pkg/claw/internal/tools"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 )
 
 func TodoWriteTool() api.Tool { return intl.TodoWriteTool() }
@@ -12,6 +12,15 @@ func TodoWriteTool() api.Tool { return intl.TodoWriteTool() }
 func ExecuteTodoWrite(ctx context.Context, input map[string]any) (string, error) {
 	return intl.ExecuteTodoWrite(input)
 }
+
+// ExecuteTodoWriteScoped reads or writes the todo list of one scope (see
+// ScopedTodosPath); an empty scope is ExecuteTodoWrite.
+func ExecuteTodoWriteScoped(ctx context.Context, input map[string]any, scope string) (string, error) {
+	return intl.ExecuteTodoWriteAt(input, intl.ScopedTodosPath(scope))
+}
+
+// ScopedTodosPath is the file ExecuteTodoWriteScoped reads and writes.
+func ScopedTodosPath(scope string) string { return intl.ScopedTodosPath(scope) }
 
 func WebSearchTool() api.Tool { return intl.WebSearchTool() }
 

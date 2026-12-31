@@ -7,15 +7,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The rule: at the SHARED tiers (org, platform) the fill stays one
@@ -359,7 +359,7 @@ func TestRequireLLMCredential_APinnedKeyFundsTheLaunch(t *testing.T) {
 			wf := wfPinning("moonshot")
 			pinned := derivePinnedProviders(model.RouteView{Workflow: wf})
 			ctx := store.WithTenant(context.Background(), "team1")
-			_, err := p.resolveAndSealCredentials(ctx, "run-req", "", "team1", "owner1", "", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, pinned, nil, nil, boundaryDerived)
+			_, err := p.resolveAndSealCredentials(ctx, "run-req", "", "team1", "owner1", "", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, pinned, nil, nil, boundaryDerived, cloneTarget{})
 			if tc.wantRefused {
 				if !errors.Is(err, runview.ErrNoLLMCredential) {
 					t.Fatalf("err = %v, want ErrNoLLMCredential — an unfunded pin must still be refused", err)
@@ -394,7 +394,7 @@ func TestPinnedProvider_TierStampAndAuditLineNameThePinnedKey(t *testing.T) {
 	wf := wfPinning("moonshot")
 	pinned := derivePinnedProviders(model.RouteView{Workflow: wf})
 	ctx := store.WithTenant(context.Background(), "team1")
-	res, err := p.resolveAndSealCredentials(ctx, "run-1", "", "team1", "owner1", "", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, pinned, nil, nil, boundaryDerived)
+	res, err := p.resolveAndSealCredentials(ctx, "run-1", "", "team1", "owner1", "", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, pinned, nil, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}
@@ -437,7 +437,7 @@ func TestPinnedProvider_AnOrgKeyFundedFirstKeepsItsSlotFromThePlatformTier(t *te
 	p.oauthForfait = oauth
 
 	ctx := store.WithTenant(context.Background(), "team-in")
-	creds, err := p.resolveAndSealCredentials(ctx, "run-1", orgID, "team-in", "webhook:cfg-1", "", "", nil, nil, nil, model.RouteView{}, nil, store.RunTrustDefault, []string{"moonshot"}, nil, nil, boundaryDerived)
+	creds, err := p.resolveAndSealCredentials(ctx, "run-1", orgID, "team-in", "webhook:cfg-1", "", "", nil, nil, nil, model.RouteView{}, nil, store.RunTrustDefault, []string{"moonshot"}, nil, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}

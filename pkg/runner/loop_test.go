@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,19 +14,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/mcp"
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	natsq "github.com/SocialGouv/iterion/pkg/queue/nats"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/mcp"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	natsq "github.com/iterion-cloud/iterion/pkg/queue/nats"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/blob"
 )
 
 // NOTE: The runner's main loop wraps NATS deliveries + a Mongo store +
@@ -239,7 +240,7 @@ func TestMaterializeOAuthCredentials_UnknownKindRejected(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestLoadWorkflow_RejectsEmptyIR(t *testing.T) {
-	_, err := loadWorkflow(context.Background(), &queue.RunMessage{RunID: "r", WorkflowName: "wf"}, nil)
+	_, err := loadWorkflow(context.Background(), &queue.RunMessage{RunID: "r", WorkflowName: "wf"}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "neither IRCompiled nor IRRef") {
 		t.Errorf("expected neither-IRCompiled-nor-IRRef err, got %v", err)
 	}
@@ -250,7 +251,7 @@ func TestLoadWorkflow_RejectsMalformedIR(t *testing.T) {
 		RunID:        "r",
 		WorkflowName: "wf",
 		IRCompiled:   []byte(`{not valid json`),
-	}, nil)
+	}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "decode IR") {
 		t.Errorf("expected decode IR err, got %v", err)
 	}
@@ -258,7 +259,8 @@ func TestLoadWorkflow_RejectsMalformedIR(t *testing.T) {
 
 // fakeIRBlobs is a store.IRBlobStore that serves preloaded IR bytes so the
 // runner's out-of-band fetch path (IRRef fallback, T-42) is exercisable
-// without S3/Mongo.
+// without S3/Mongo. It derives keys like the cloud store (blob.IRBlobKey)
+// and, like S3, replaces the bytes when a PUT lands on an existing key.
 type fakeIRBlobs struct {
 	blobs map[string][]byte
 	err   error
@@ -275,8 +277,11 @@ func (f *fakeIRBlobs) GetIRBlob(_ context.Context, key string) ([]byte, error) {
 	return b, nil
 }
 
-func (f *fakeIRBlobs) PutIRBlob(_ context.Context, runID string, body []byte) (string, error) {
-	key := "ir/" + runID + ".json"
+func (f *fakeIRBlobs) PutIRBlob(_ context.Context, logicalID string, body []byte) (string, error) {
+	key, err := blob.IRBlobKey(logicalID)
+	if err != nil {
+		return "", err
+	}
 	if f.blobs == nil {
 		f.blobs = map[string][]byte{}
 	}
@@ -302,7 +307,7 @@ func TestLoadWorkflow_FetchesIRRef(t *testing.T) {
 		WorkflowName: "main",
 		IRRef:        &queue.IRRef{StorageKey: "ir/run-big.json", Backend: queue.IRBackendS3},
 	}
-	wf, err := loadWorkflow(context.Background(), msg, blobs)
+	wf, err := loadWorkflow(context.Background(), msg, blobs, nil)
 	if err != nil {
 		t.Fatalf("loadWorkflow: %v", err)
 	}
@@ -317,7 +322,7 @@ func TestLoadWorkflow_IRRefWithoutSeamFails(t *testing.T) {
 		WorkflowName: "main",
 		IRRef:        &queue.IRRef{StorageKey: "ir/run-big.json", Backend: queue.IRBackendS3},
 	}
-	_, err := loadWorkflow(context.Background(), msg, nil)
+	_, err := loadWorkflow(context.Background(), msg, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "cannot fetch IR blobs") {
 		t.Fatalf("expected cannot-fetch err, got %v", err)
 	}
@@ -329,7 +334,7 @@ func TestLoadWorkflow_IRRefFetchErrorPropagates(t *testing.T) {
 		WorkflowName: "main",
 		IRRef:        &queue.IRRef{StorageKey: "ir/missing.json", Backend: queue.IRBackendS3},
 	}
-	_, err := loadWorkflow(context.Background(), msg, &fakeIRBlobs{})
+	_, err := loadWorkflow(context.Background(), msg, &fakeIRBlobs{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "fetch out-of-band IR") {
 		t.Fatalf("expected fetch err, got %v", err)
 	}
@@ -387,7 +392,7 @@ workflow main:
 		RunID:        "r",
 		WorkflowName: "main",
 		IRCompiled:   body,
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		t.Fatalf("loadWorkflow: %v", err)
 	}
@@ -560,7 +565,7 @@ func TestRecordRedeliveryDeferred_PutsThePhaseTimeoutOnTheTimeline(t *testing.T)
 	execErr := fmt.Errorf("runtime: sandbox: %w", errors.Join(sandbox.ErrPhaseTimeout, errors.New("workspace copy stalled")))
 	out := classifyExecResult(execErr, id)
 
-	r.recordRedeliveryDeferred(msg, out, execErr, 3, 8)
+	r.recordRedeliveryDeferred(context.Background(), msg, out, execErr, 3, 8)
 
 	events, err := st.LoadEvents(ctx, id)
 	if err != nil {
@@ -735,7 +740,7 @@ func TestResolveDeliveryPreconditions(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			msg := &queue.RunMessage{RunID: c.runID, TenantID: "team-1", Resume: c.resume}
-			out := r.resolveDeliveryPreconditions(msg)
+			out := r.resolveDeliveryPreconditions(context.Background(), msg)
 			if out.proceed != c.wantProceed {
 				t.Fatalf("proceed = %v, want %v (outcome %+v)", out.proceed, c.wantProceed, out)
 			}
@@ -813,7 +818,7 @@ func TestResolveDeliveryPreconditions_StaleLaunchOnRequeuedRun(t *testing.T) {
 			TenantID:       "team-1",
 			PublishedAtRFC: launchedAt.Format(time.RFC3339Nano),
 		}
-		out := r.resolveDeliveryPreconditions(msg)
+		out := r.resolveDeliveryPreconditions(context.Background(), msg)
 		if out.proceed && msg.Resume == nil {
 			t.Fatal("a launch message published before the current attempt proceeded as a LAUNCH — Engine.Run restarts it from the entry node with the checkpoint on the doc ignored")
 		}
@@ -833,7 +838,7 @@ func TestResolveDeliveryPreconditions_StaleLaunchOnRequeuedRun(t *testing.T) {
 			Resume:         &queue.ResumeSpec{},
 			PublishedAtRFC: requeued.QueuedAt.Add(time.Millisecond).Format(time.RFC3339Nano),
 		}
-		out := r.resolveDeliveryPreconditions(msg)
+		out := r.resolveDeliveryPreconditions(context.Background(), msg)
 		if !out.proceed {
 			t.Fatalf("the resume publication of the CURRENT attempt was refused: %+v", out)
 		}
@@ -849,7 +854,7 @@ func TestResolveDeliveryPreconditions_StaleLaunchOnRequeuedRun(t *testing.T) {
 	// than restarting.
 	t.Run("undatable launch honours the checkpoint", func(t *testing.T) {
 		msg := &queue.RunMessage{RunID: runID, TenantID: "team-1"}
-		out := r.resolveDeliveryPreconditions(msg)
+		out := r.resolveDeliveryPreconditions(context.Background(), msg)
 		if !out.proceed {
 			t.Fatalf("an undatable delivery on a resumable queued doc was dropped: %+v", out)
 		}
@@ -862,15 +867,19 @@ func TestResolveDeliveryPreconditions_StaleLaunchOnRequeuedRun(t *testing.T) {
 	// with no checkpoint is exactly what the queued arm exists to admit.
 	t.Run("a first launch still proceeds as a launch", func(t *testing.T) {
 		const freshID = "run-fresh"
-		if _, err := st.CreateQueuedRun(ctx, freshID, "wf", "", "", nil); err != nil {
-			t.Fatalf("CreateQueuedRun: %v", err)
+		launch, err := store.FreezeRunLaunch(ctx, &store.Run{ID: freshID, WorkflowName: "wf", Status: store.RunStatusQueued})
+		if err != nil {
+			t.Fatalf("FreezeRunLaunch: %v", err)
+		}
+		if _, err := store.PersistLaunchBirth(ctx, st, launch); err != nil {
+			t.Fatalf("PersistLaunchBirth: %v", err)
 		}
 		msg := &queue.RunMessage{
 			RunID:          freshID,
 			TenantID:       "team-1",
 			PublishedAtRFC: time.Now().UTC().Add(time.Second).Format(time.RFC3339Nano),
 		}
-		out := r.resolveDeliveryPreconditions(msg)
+		out := r.resolveDeliveryPreconditions(context.Background(), msg)
 		if !out.proceed {
 			t.Fatalf("a first launch was refused: %+v", out)
 		}
@@ -991,8 +1000,8 @@ func TestInjectCredentials_HappyPathAndCleanup(t *testing.T) {
 	rs := secrets.NewMemoryRunSecretsStore()
 	bundle := secrets.RunBundle{
 		APIKeys:           map[secrets.Provider]string{"anthropic": "sk-live-1"},
-		GenericSecrets:    map[string]string{"forge_token": "tok-1"},
-		GenericSecretRefs: map[string]string{"forge_token": "gsid-1"},
+		GenericSecrets:    map[string]string{"api_token": "tok-1"},
+		GenericSecretRefs: map[string]string{"api_token": "gsid-1"},
 		// codex kind: materialised as auth.json, and skipped by the
 		// anthropic-only refresher so the test spawns no goroutine.
 		OAuthCredentials: map[string][]byte{string(secrets.OAuthKindCodex): []byte(`{"tokens":{}}`)},
@@ -1019,10 +1028,10 @@ func TestInjectCredentials_HappyPathAndCleanup(t *testing.T) {
 	if got := creds.APIKey("anthropic"); got != "sk-live-1" {
 		t.Errorf("APIKey = %q, want sk-live-1", got)
 	}
-	if got := creds.GenericSecret("forge_token"); got != "tok-1" {
+	if got := creds.GenericSecret("api_token"); got != "tok-1" {
 		t.Errorf("GenericSecret = %q, want tok-1", got)
 	}
-	if got := creds.GenericRefs["forge_token"]; got != "gsid-1" {
+	if got := creds.GenericRefs["api_token"]; got != "gsid-1" {
 		t.Errorf("GenericRefs = %q, want gsid-1", got)
 	}
 	if creds.ForgeAppBotLogin != "app[bot]" {
@@ -1044,7 +1053,7 @@ func TestInjectCredentials_HappyPathAndCleanup(t *testing.T) {
 	if got := creds.APIKey("anthropic"); got != "" {
 		t.Errorf("API key survived cleanup: %q", got)
 	}
-	if got := creds.GenericSecret("forge_token"); got != "" {
+	if got := creds.GenericSecret("api_token"); got != "" {
 		t.Errorf("generic secret survived cleanup: %q", got)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
@@ -1459,7 +1468,7 @@ func TestResolveDeliveryPreconditions_RunningIsNotWrittenBeforeTheLock(t *testin
 	}
 	r := &Runner{cfg: Config{Store: st, Logger: iterlog.Nop()}, lockLivenessOverride: true}
 	msg := &queue.RunMessage{RunID: "run-running-prelock", TenantID: "team-1", OwnerID: "u1"}
-	out := r.resolveDeliveryPreconditions(msg)
+	out := r.resolveDeliveryPreconditions(context.Background(), msg)
 	if !out.proceed {
 		t.Fatalf("a running doc must proceed to the lock, got %+v", out)
 	}
@@ -1584,7 +1593,7 @@ func TestAdoptRunningUnderLock_YoungDocIsReofferedAfterTheFloor(t *testing.T) {
 	}
 	d := &fakeDelivery{delivered: 2}
 
-	out := r.adoptRunningUnderLock(msg, doc, d, doc.UpdatedAt.Add(time.Minute))
+	out := r.adoptRunningUnderLock(context.Background(), msg, doc, d, doc.UpdatedAt.Add(time.Minute))
 
 	if out.proceed {
 		t.Fatalf("a doc written 1m ago was adopted (%+v) — inside the %s floor a lapsed pod may still be unwinding", out, runningAdoptionFloor)
@@ -1634,7 +1643,7 @@ func TestAdoptRunningUnderLock_YoungDocOnLastDeliveryTermsAndNamesTheSweeper(t *
 	msg := &queue.RunMessage{RunID: id, TenantID: "team-1", OwnerID: "u1"}
 	d := &fakeDelivery{delivered: 8}
 
-	out := r.adoptRunningUnderLock(msg, doc, d, doc.UpdatedAt.Add(time.Minute))
+	out := r.adoptRunningUnderLock(context.Background(), msg, doc, d, doc.UpdatedAt.Add(time.Minute))
 
 	if out.proceed {
 		t.Fatalf("a young doc was adopted on the last delivery (%+v) — the floor still applies", out)
@@ -1677,7 +1686,7 @@ func TestAdoptRunningUnderLock_OldDocIsAdoptedAsRedeliveryPending(t *testing.T) 
 	msg := &queue.RunMessage{RunID: id, TenantID: "team-1", OwnerID: "u1"}
 	d := &fakeDelivery{delivered: 2}
 
-	out := r.adoptRunningUnderLock(msg, doc, d, doc.UpdatedAt.Add(10*time.Minute))
+	out := r.adoptRunningUnderLock(context.Background(), msg, doc, d, doc.UpdatedAt.Add(10*time.Minute))
 
 	if !out.proceed {
 		t.Fatalf("an orphan older than the floor was not adopted: %+v", out)
@@ -1712,7 +1721,7 @@ func TestAdoptRunningUnderLock_NoLeaseAuthorityLeavesTheDocAlone(t *testing.T) {
 	r := &Runner{cfg: Config{Store: st, Logger: iterlog.Nop()}}
 	msg := &queue.RunMessage{RunID: id, TenantID: "team-1", OwnerID: "u1"}
 
-	out := r.adoptRunningUnderLock(msg, doc, &fakeDelivery{}, doc.UpdatedAt.Add(time.Hour))
+	out := r.adoptRunningUnderLock(context.Background(), msg, doc, &fakeDelivery{}, doc.UpdatedAt.Add(time.Hour))
 
 	if !out.proceed || msg.Resume != nil {
 		t.Fatalf("no-authority path must proceed unchanged, got %+v (resume=%v)", out, msg.Resume != nil)
@@ -1742,7 +1751,7 @@ func TestAdoptRunningUnderLock_PeerMovedTheDocTakesItsDisposition(t *testing.T) 
 
 	// The stale copy reads young: judged on it, the delivery would be
 	// deferred for the floor's remainder while the doc is resumable NOW.
-	out := r.adoptRunningUnderLock(msg, stale, &fakeDelivery{}, stale.UpdatedAt.Add(time.Minute))
+	out := r.adoptRunningUnderLock(context.Background(), msg, stale, &fakeDelivery{}, stale.UpdatedAt.Add(time.Minute))
 
 	if !out.proceed || msg.Resume == nil {
 		t.Fatalf("a peer-moved failed_resumable must convert to a resume now, got %+v (resume=%v)", out, msg.Resume != nil)
@@ -1789,7 +1798,7 @@ func TestResolveDeliveryPreconditions_PRClosedIsReadFromTheTypedEndReason(t *tes
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			msg := &queue.RunMessage{RunID: c.runID, TenantID: "team-1", Resume: &queue.ResumeSpec{}}
-			out := r.resolveDeliveryPreconditions(msg)
+			out := r.resolveDeliveryPreconditions(context.Background(), msg)
 			if out.proceed {
 				t.Fatalf("a cancelled run must never proceed (outcome %+v)", out)
 			}

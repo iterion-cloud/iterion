@@ -95,4 +95,4 @@ used as permission to discard the previous identity history.
 
 This slice changes no DSL syntax, queue schema, cloud resolver, OAuth store or
 runtime catalog. Cloud package snapshots, grants and action-attempt durability
-remain later work in [#1072](https://github.com/SocialGouv/iterion/issues/1072).
+remain later work in [#1072](https://github.com/iterion-cloud/iterion/issues/1072).

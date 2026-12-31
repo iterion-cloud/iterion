@@ -3,12 +3,13 @@ package orgsso
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongoutil"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
 )
 
 // SSOProvidersCollectionName is the Mongo collection backing the per-tenant
@@ -79,7 +80,11 @@ func (s *MongoStore) Get(ctx context.Context, id string) (OrgSSOProvider, error)
 
 func (s *MongoStore) Update(ctx context.Context, p OrgSSOProvider) error {
 	p.Normalize()
-	return mongoutil.ReplaceOneChecked(ctx, s.coll, bson.M{"_id": p.ID}, p, ErrExists, ErrNotFound, "orgsso: update provider")
+	return mongoutil.ReplaceKeepingLastUsed(ctx, s.coll, bson.M{"_id": p.ID}, p, ErrExists, ErrNotFound, "orgsso: update provider")
+}
+
+func (s *MongoStore) MarkUsed(ctx context.Context, id string, at time.Time) error {
+	return mongoutil.UpdateOneChecked(ctx, s.coll, bson.M{"_id": id}, bson.M{"$set": bson.M{"last_used_at": at}}, ErrNotFound, "orgsso: mark provider used")
 }
 
 func (s *MongoStore) Delete(ctx context.Context, id string) error {

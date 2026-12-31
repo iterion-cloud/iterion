@@ -6,12 +6,85 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/deeplink"
-	"github.com/SocialGouv/iterion/pkg/usernotify"
-	"github.com/SocialGouv/iterion/pkg/usernotify/webpush"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/deeplink"
+	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
+	"github.com/iterion-cloud/iterion/pkg/usernotify"
+	"github.com/iterion-cloud/iterion/pkg/usernotify/webpush"
 )
+
+// pushSendTimeout bounds one delivery to a push service.
+const pushSendTimeout = 30 * time.Second
+
+// pushSubscribeSettleTimeout bounds a registration's write, then what follows
+// it — the re-count, the take-back, the standing check — each on a context
+// the client cannot cancel. A variable for the tests that wait it out.
+var pushSubscribeSettleTimeout = 30 * time.Second
+
+// The bounds keep one subscription small: every notification sends to it,
+// and every registration reads the account's subscriptions back.
+const (
+	maxPushEndpointBytes  = 4096
+	maxPushSubscribeBytes = 8 << 10
+)
+
+// Each registration and each test push makes the server act on a URL the
+// user supplied: both are rate-limited per client and per account.
+var (
+	pushSubscribeBucket = authBucketCfg{rate: 1.0 / 6.0, burst: 10} // 10/min sustained, burst 10
+	pushTestBucket      = authBucketCfg{rate: 1.0 / 30.0, burst: 3} // 2/min sustained, burst 3
+)
+
+// pushAccountKey keys a push route's second rate-limit tier on the signed-in
+// account, so one account cycling addresses still meets its own bucket.
+func pushAccountKey(tier string) func(*http.Request) string {
+	return func(r *http.Request) string {
+		id, ok := auth.FromContext(r.Context())
+		if !ok || id.UserID == "" {
+			return ""
+		}
+		return tier + ":user:" + id.UserID
+	}
+}
+
+// validPushEndpoint refuses an endpoint the server must not POST to: a push
+// service is reached over https, by a host the SSRF guard accepts. A literal
+// private, loopback, link-local or metadata address is refused here; a name
+// that resolves to one is refused when the push is sent (httpdial.SafeClient).
+func validPushEndpoint(endpoint string, strict bool) error {
+	if len(endpoint) > maxPushEndpointBytes {
+		return fmt.Errorf("endpoint is %d bytes, over the %d-byte bound", len(endpoint), maxPushEndpointBytes)
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return fmt.Errorf("endpoint is not a URL: %w", err)
+	}
+	if u.Scheme != "https" {
+		return fmt.Errorf("endpoint must be an https URL, got scheme %q", u.Scheme)
+	}
+	if u.User != nil {
+		return errors.New("endpoint must not carry credentials")
+	}
+	host := u.Hostname()
+	if host == "" {
+		return errors.New("endpoint has no host")
+	}
+	// A push service's host is plain ASCII. A non-ASCII spelling is mapped
+	// to another host when it is dialed, and a zone names an interface:
+	// neither is what CheckHost below was shown.
+	for i := 0; i < len(host); i++ {
+		if host[i] >= 0x80 || host[i] == '%' {
+			return fmt.Errorf("endpoint host %q is not a plain ASCII name or address", host)
+		}
+	}
+	if err := httpdial.CheckHost(host, strict); err != nil {
+		return fmt.Errorf("endpoint host refused: %w", err)
+	}
+	return nil
+}
 
 // webPushEnabled reports whether the web-push notification stack can run:
 // a subscription store plus the shared VAPID keypair.
@@ -24,11 +97,13 @@ func (s *Server) webPushEnabled() bool {
 // registerNotificationRoutes wires the browser push-subscription CRUD, the
 // per-user notification prefs, and the settings-page test push.
 func (s *Server) registerNotificationRoutes() {
-	s.mux.Handle("POST /api/v1/notifications/push/subscriptions", s.requireAuth(http.HandlerFunc(s.handlePushSubscribe)))
+	pushSubscribeLimit := s.limitRoute("pushsub", pushSubscribeBucket, pushAccountKey("pushsub"))
+	pushTestLimit := s.limitRoute("pushtest", pushTestBucket, pushAccountKey("pushtest"))
+	s.mux.Handle("POST /api/v1/notifications/push/subscriptions", s.requireAuth(pushSubscribeLimit(s.handlePushSubscribe)))
 	s.mux.Handle("DELETE /api/v1/notifications/push/subscriptions", s.requireAuth(http.HandlerFunc(s.handlePushUnsubscribe)))
 	s.mux.Handle("GET /api/v1/notifications/prefs", s.requireAuth(http.HandlerFunc(s.handleGetNotificationPrefs)))
 	s.mux.Handle("PUT /api/v1/notifications/prefs", s.requireAuth(http.HandlerFunc(s.handlePutNotificationPrefs)))
-	s.mux.Handle("POST /api/v1/notifications/push/test", s.requireAuth(http.HandlerFunc(s.handlePushTest)))
+	s.mux.Handle("POST /api/v1/notifications/push/test", s.requireAuth(pushTestLimit(s.handlePushTest)))
 }
 
 // pushSubscriptionReq mirrors the browser PushSubscription.toJSON() shape.
@@ -47,12 +122,16 @@ func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {
 	}
 	id, _ := auth.FromContext(r.Context())
 	var req pushSubscriptionReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPushSubscribeBytes)).Decode(&req); err != nil {
 		s.httpErrorFor(w, r, http.StatusBadRequest, "invalid subscription payload: %v", err)
 		return
 	}
 	if req.Endpoint == "" || req.Keys.P256dh == "" || req.Keys.Auth == "" {
 		s.httpErrorFor(w, r, http.StatusBadRequest, "subscription requires endpoint, keys.p256dh and keys.auth")
+		return
+	}
+	if err := validPushEndpoint(req.Endpoint, s.outboundStrict()); err != nil {
+		s.httpErrorFor(w, r, http.StatusBadRequest, "invalid push subscription: %v", err)
 		return
 	}
 	sub := &webpush.Subscription{
@@ -75,19 +154,101 @@ func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {
 		s.httpErrorFor(w, r, http.StatusForbidden, "this account is deactivated or erased")
 		return
 	}
-	if err := s.cfg.PushSubscriptions.Upsert(r.Context(), sub); err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "store subscription: %v", err)
-		return
+	known := false
+	// knownSince is the creation time of the account's own row for this
+	// endpoint, and countBefore the account's rows, as the count saw them: a
+	// failed write that finds that same row afterwards, the account no
+	// larger, added none.
+	var knownSince time.Time
+	countBefore := 0
+	if limit := s.cfg.WebPushMaxSubscriptions; limit > 0 {
+		subs, err := s.cfg.PushSubscriptions.ListForUsers(r.Context(), []string{id.UserID})
+		if err != nil {
+			s.httpErrorFor(w, r, http.StatusInternalServerError, "count the account's push subscriptions: %v", err)
+			return
+		}
+		countBefore = len(subs)
+		for _, existing := range subs {
+			if existing.Endpoint == sub.Endpoint {
+				known, knownSince = true, existing.CreatedAt
+				break
+			}
+		}
+		if !known && len(subs) >= limit {
+			s.httpErrorFor(w, r, http.StatusConflict, "this account already has %d push subscriptions, the limit (ITERION_WEBPUSH_MAX_SUBSCRIPTIONS): turn notifications off in another browser first", len(subs))
+			return
+		}
 	}
-	if refused, err := s.accountRefusesSignIn(r.Context(), id.UserID); err != nil || refused {
-		if derr := s.cfg.PushSubscriptions.DeleteByEndpoint(r.Context(), id.UserID, sub.Endpoint); derr != nil {
+	// From the write on, the steps run on a context the client cannot
+	// cancel: a client that hangs up once its row may have landed must not
+	// skip the re-count and the take-back below, and an Upsert error does
+	// not prove nothing was written (a lost reply, a write concern error).
+	writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(r.Context()), pushSubscribeSettleTimeout)
+	wasMine, werr := s.cfg.PushSubscriptions.Upsert(writeCtx, sub)
+	cancelWrite()
+	// The steps after the write get a budget of their own: a write that
+	// answers at its deadline (a reply held, a majority wait) must still
+	// leave them the time to count again and take back.
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), pushSubscribeSettleTimeout)
+	defer cancel()
+	// The count above and the write are two steps, so concurrent
+	// registrations (or two replicas) can all pass it. Whether the write
+	// added a row to this account is the write's own answer, not the
+	// count's: a refresh the count saw can find its endpoint unsubscribed,
+	// pruned or taken over meanwhile, and insert it again. Every write that
+	// did not refresh this account's own row — a failed one included, since
+	// it may have landed — is counted again and taken back if the account is
+	// over the bound, so no interleaving lands an account past it (racing
+	// ones may all be refused, even with room left).
+	if limit := s.cfg.WebPushMaxSubscriptions; limit > 0 && (werr != nil || !wasMine) {
+		subs, err := s.cfg.PushSubscriptions.ListForUsers(wctx, []string{id.UserID})
+		// A failed refresh that finds the account's own row as the count saw
+		// it, the account no larger, added no row: an account already over the
+		// bound (a bound lowered since) keeps it, as a successful refresh
+		// would. created_at alone is not the row's identity — a takeover keeps
+		// it — so a write that took the endpoint back grows the account and is
+		// taken back.
+		unchanged := false
+		if werr != nil && known && err == nil && len(subs) <= countBefore {
+			for _, existing := range subs {
+				if existing.Endpoint == sub.Endpoint && existing.CreatedAt.Equal(knownSince) {
+					unchanged = true
+				}
+			}
+		}
+		if over := len(subs) > limit; !unchanged && (err != nil || over) {
+			derr := s.cfg.PushSubscriptions.DeleteByEndpoint(wctx, id.UserID, sub.Endpoint)
+			if derr != nil {
+				derr = fmt.Errorf("take back the subscription just written: %w", derr)
+			}
+			switch {
+			case werr != nil:
+				s.httpErrorFor(w, r, http.StatusInternalServerError, "store subscription: %v", errors.Join(werr, err, derr))
+				return
+			case err != nil:
+				s.httpErrorFor(w, r, http.StatusInternalServerError, "re-count the account's push subscriptions after the write: %v", errors.Join(err, derr))
+				return
+			case derr != nil:
+				s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", derr)
+				return
+			}
+			s.httpErrorFor(w, r, http.StatusConflict, "this account already has %d push subscriptions, the limit (ITERION_WEBPUSH_MAX_SUBSCRIPTIONS): turn notifications off in another browser first", limit)
+			return
+		}
+	}
+	if refused, err := s.accountRefusesSignIn(wctx, id.UserID); err != nil || refused {
+		if derr := s.cfg.PushSubscriptions.DeleteByEndpoint(wctx, id.UserID, sub.Endpoint); derr != nil {
 			err = errors.Join(err, fmt.Errorf("take back the subscription just written: %w", derr))
 		}
-		if err != nil {
-			s.httpErrorFor(w, r, http.StatusInternalServerError, "re-read the account's standing after the write: %v", err)
+		if werr != nil || err != nil {
+			s.httpErrorFor(w, r, http.StatusInternalServerError, "re-read the account's standing after the write: %v", errors.Join(werr, err))
 			return
 		}
 		s.httpErrorFor(w, r, http.StatusForbidden, "this account is deactivated or erased")
+		return
+	}
+	if werr != nil {
+		s.httpErrorFor(w, r, http.StatusInternalServerError, "store subscription: %v", werr)
 		return
 	}
 	s.writeJSONFor(w, r, map[string]any{"ok": true})

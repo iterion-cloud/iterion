@@ -4,7 +4,7 @@ The script host runs model-authored JavaScript in a child process that holds no
 credential ([the leaf](codemode.md),
 [ADR-165](../../adr/165-codemode-runs-the-models-code-in-a-child-process-behind-the-tool-door.md)).
 Nothing of a node reaches it yet, on purpose: the whole content of its first
-slice ([#3175](https://github.com/SocialGouv/iterion/issues/3175)) is the
+slice ([#3175](https://github.com/iterion-cloud/iterion/issues/3175)) is the
 confinement, so it can be reviewed as confinement.
 
 Code: [pkg/scripthost](../../../pkg/scripthost). Every bound carries an
@@ -104,6 +104,14 @@ request because the child's environment is empty by design.
   "nothing names a bound". A verdict that flips at random is worse than one that
   costs a second.
 
+## An inherited socket is the caller's
+
+The host refuses to run beside a socket it did not create: a walk around the
+bound above. A shell that leaks a descriptor (an agent wrapper can) fails the
+codemode tests whole, a pristine checkout too: `codemode_unavailable …
+inherited a socket on descriptor N`. Close what it leaked:
+`for fd in $(ls /proc/self/fd); do [ "$fd" -gt 2 ] && eval "exec ${fd}>&-"; done`.
+
 ## Naming a bound, or saying you cannot
 
 `deathToRefusal` names a bound only where the evidence identifies one, in order
@@ -177,7 +185,7 @@ survivors by design.
 
 ## The author's surface
 
-Seven bounds are declared in the `.bot`, as the `codemode:` block; the names,
+Ten bounds are declared in the `.bot`, as the `codemode:` block; the names,
 defaults and ceilings are in [dsl.md](../../dsl.md).
 
 **The conventions are borrowed, not invented.** A duration is a quoted string,

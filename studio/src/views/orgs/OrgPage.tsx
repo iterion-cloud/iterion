@@ -20,12 +20,13 @@ import InviteLinkPanel from "@/components/shared/InviteLinkPanel";
 import { AddExistingMemberPanel } from "@/components/shared/AddExistingMemberPanel";
 import PanelLoading from "@/components/shared/PanelLoading";
 import { RoleSelect } from "@/components/shared/RoleSelect";
-import { ORG_ROLES, confirmOwnerGrant } from "@/lib/roles";
+import { TEAM_ROLES, confirmOwnerGrant } from "@/lib/roles";
 import {
   assignableRoles,
   assignableRolesNote,
   canManageFromRoster,
   canWriteMember,
+  invitableOrgRoles,
   invitableRoles,
   reconcileRole,
   roleOptions,
@@ -52,6 +53,9 @@ import { listOrgTeamSummaries } from "@/api/orgGovernance";
 import { createOrgTeam } from "@/api/orgs";
 import { fmtBytes, fmtUSD, getOrgUsage } from "@/api/usage";
 import GovernanceTab from "@/views/orgs/GovernanceTab";
+import OrgGatewayTab from "@/views/orgs/OrgGatewayTab";
+import { useServerInfoStore } from "@/store/serverInfo";
+import { UsageReadErrors } from "@/views/orgs/UsageReadErrors";
 import PoolSection from "@/views/orgs/PoolSection";
 import SSOTab from "@/views/teams/tabs/SSOTab";
 import UsageTab from "@/views/teams/tabs/UsageTab";
@@ -62,11 +66,22 @@ import AuditTab from "@/views/teams/tabs/AuditTab";
 // whom canManageOrg admits.
 const ORG_SCOPE: WriteScope = { kind: "org" };
 
-type Tab = "members" | "teams" | "sso" | "usage" | "audit" | "billing" | "governance" | "pool";
+/**
+ * The org role a pending invitation writes when accepted, as the server reads
+ * it (identity.Invitation.OrgRoleOnAccept): none for a config editor, the
+ * named role, or member for a row that names none.
+ */
+function invitationOrgRoleLabel(role: string, orgRole: string | undefined): string {
+  if (role === "config_editor" || role === "config_curator") return "—";
+  return orgRole || "member";
+}
+
+type Tab = "members" | "teams" | "gateway" | "sso" | "usage" | "audit" | "billing" | "governance" | "pool";
 
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: "members", label: "Members + invitations" },
   { id: "teams", label: "Teams" },
+  { id: "gateway", label: "LLM gateway" },
   { id: "sso", label: "SSO" },
   { id: "usage", label: "Usage" },
   { id: "audit", label: "Audit log" },
@@ -78,7 +93,7 @@ const TABS: Array<{ id: Tab; label: string }> = [
 export default function OrgPage() {
   const params = useParams<{ id: string }>();
   const orgID = params.id;
-  const { user } = useAuth();
+  const { user, orgs } = useAuth();
   // Resolved through the shared subject hook rather than out of the
   // caller's own tree: a super-admin who is not a member still gets the
   // page, since every API behind it would answer for them.
@@ -111,12 +126,16 @@ export default function OrgPage() {
   // reached by URL it would name a different tenant's role.
   const orgRole = (org?.role ?? null) as OrgRole | null;
   const canManage = !!user?.is_super_admin || hasOrgRole(orgRole, "admin");
+  const gatewayServed = useServerInfoStore((s) => s.info?.llm_gateway_enabled === true);
+  const canManageGateway = canManage || !!user?.gateway_admin || !!orgs.find((o) => o.org_id === orgID)?.gateway_admin;
 
   useHeaderSlot({
     left: org ? (
       <span className="text-sm font-semibold">
         {org.name}
-        <span className="ml-2 text-xs text-fg-muted font-normal">/{org.slug}</span>
+        {!org.personal && (
+          <span className="ml-2 text-xs text-fg-muted font-normal">/{org.slug}</span>
+        )}
       </span>
     ) : (
       <span className="text-sm font-semibold">
@@ -164,7 +183,7 @@ export default function OrgPage() {
           variant="pill"
           value={tab}
           onValueChange={(v) => selectTab(v as Tab)}
-          items={TABS.map((t) => ({ value: t.id, label: t.label }))}
+          items={TABS.filter((t) => t.id !== "gateway" || (gatewayServed && canManageGateway)).map((t) => ({ value: t.id, label: t.label }))}
           listClassName="flex sm:flex-col gap-1 flex-wrap"
           triggerClassName="sm:w-full sm:text-left"
         />
@@ -173,6 +192,11 @@ export default function OrgPage() {
           {tab === "members" && (
             <OrgMembers orgID={org.orgID} rankExempt={!!user?.is_super_admin} />
           )}
+          {tab === "gateway" && (gatewayServed && canManageGateway
+            ? <OrgGatewayTab orgID={org.orgID} />
+            : <p className="text-sm text-fg-muted">{gatewayServed
+              ? "Only the administrators of the organization see its LLM gateway. Your own keys are in your account."
+              : "This iterion has no LLM gateway."}</p>)}
           {tab === "teams" && <OrgTeams orgID={org.orgID} canManage={canManage} />}
           {tab === "sso" && <SSOTab teamID={org.orgID} canManage={canManage} />}
           {tab === "usage" && <UsageTab orgID={org.orgID} />}
@@ -271,15 +295,16 @@ function OrgMembers({
   const invs = invitationsQuery.data ?? [];
   const offeredRoles = assignableRoles(viewer, ORG_SCOPE);
   const rolesNote = assignableRolesNote(viewer, ORG_SCOPE);
-  // The roles an invitation minted here may carry, which are capped by a
-  // DIFFERENT rule from a roster write's: an accepted invitation is mirrored
-  // up to OrgRoleForTeamRole of its role, and that mirror must not be above
-  // the minter's own standing (K.1). The cap takes nothing from the ladder of
-  // a viewer this page's gate admits — it reads the same row canManageOrg
-  // reads, so that standing is admin or owner, and the mirror tops out at
-  // admin — and it is applied all the same: the picker then agrees with the
-  // server from the standing itself, not from an argument about the gate.
-  const inviteRoles = invitableRoles(viewer, ORG_SCOPE, ORG_ROLES);
+  // An invitation minted here names two roles: the TEAM role it grants in
+  // the team it joins, and the ORG role it writes — decided apart, so a team
+  // admin is not an org admin unless this form says so. Each picker is capped
+  // by the server's own rule (requireRankToInvite): the team role by the
+  // grant cap, which an org standing of admin — what this page's gate admits
+  // — exempts; the org role by the minter's own org standing. Both are
+  // applied all the same: the pickers then agree with the server from the
+  // standing itself, not from an argument about the gate.
+  const inviteRoles = invitableRoles(viewer, ORG_SCOPE, TEAM_ROLES);
+  const inviteOrgRoles = invitableOrgRoles(viewer, ORG_SCOPE);
   // Mutation failures share the banner with either fetch error (mutation
   // wins, like the old single slot). They're tagged with their scope so a
   // stale one never outlives an org switch — the manual reload cleared it
@@ -297,12 +322,16 @@ function OrgMembers({
         ? errorMessage(invitationsQuery.error)
         : null);
   const [busy, setBusy] = useState(false);
-  const [draft, setDraft] = useState({ email: "", role: "member", team_id: "" });
+  const [draft, setDraft] = useState({ email: "", role: "member", org_role: "member", team_id: "" });
   // What the form will actually send, which is what the select must show.
   // `null` is a list with nothing in it: unreachable here, since the standing
   // the gate admits carries the whole ladder — kept because the list is data
   // and the alternative is an assertion on the value the form submits.
   const inviteRole = reconcileRole(inviteRoles, draft.role);
+  // config_editor is off the ladder and writes no org membership (ADR-078):
+  // the org-role picker has nothing to name then, and the form sends none.
+  const inviteOrgRole =
+    (inviteRole === "config_editor" || inviteRole === "config_curator") ? null : reconcileRole(inviteOrgRoles, draft.org_role);
   // The ids of this section's controls and of the texts they name — the
   // invitation form's three, and one per roster row below. All unique to this
   // instance: a module constant collides the day a second Members section
@@ -313,6 +342,7 @@ function OrgMembers({
   const inviteEmailID = `${sectionID}-org-invite-email`;
   const inviteRoleID = `${sectionID}-org-invite-role`;
   const inviteTeamID = `${sectionID}-org-invite-team`;
+  const inviteOrgRoleID = `${sectionID}-org-invite-org-role`;
   // Every invite issued in this session, newest first — tokens appear
   // once server-side, so a second invite must not clobber the first's
   // still-uncopied link.
@@ -353,16 +383,21 @@ function OrgMembers({
     if (inviteRole == null) return;
     // Same ladder, same handover, slower door — see TeamPage.invite.
     if (!(await confirmOwnerGrant(confirm, inviteRole))) return;
+    if (inviteOrgRole != null && !(await confirmOwnerGrant(confirm, inviteOrgRole))) return;
     setBusy(true);
     setMutErr(null);
     try {
       const r = await createOrgInvitation(orgID, {
         email: draft.email,
         role: inviteRole,
+        org_role: inviteOrgRole ?? undefined,
         team_id: draft.team_id || undefined,
       });
-      setIssued((list) => [{ email: draft.email, token: r.token }, ...list]);
-      setDraft({ email: "", role: "member", team_id: draft.team_id });
+      if (r.token) {
+        const token = r.token;
+        setIssued((list) => [{ email: draft.email, token }, ...list]);
+      }
+      setDraft({ email: "", role: "member", org_role: "member", team_id: draft.team_id });
       reload();
     } catch (e) {
       setMutErr(errorMessage(e));
@@ -488,7 +523,7 @@ function OrgMembers({
             </div>
             <div>
               <label htmlFor={inviteRoleID} className="sr-only">
-                Role
+                Team role
               </label>
               <Select
                 size="md"
@@ -496,12 +531,40 @@ function OrgMembers({
                 value={inviteRole ?? ""}
                 disabled={inviteRole == null}
                 onChange={(e) => setDraft({ ...draft, role: e.target.value })}
+                title="The role the invitation grants in the team it joins"
               >
                 {inviteRoles.map((r) => (
                   <option key={r} value={r}>
-                    {r}
+                    team {r}
                   </option>
                 ))}
+              </Select>
+            </div>
+            <div>
+              <label htmlFor={inviteOrgRoleID} className="sr-only">
+                Org role
+              </label>
+              <Select
+                size="md"
+                id={inviteOrgRoleID}
+                value={inviteOrgRole ?? ""}
+                disabled={inviteOrgRole == null}
+                onChange={(e) => setDraft({ ...draft, org_role: e.target.value })}
+                title={
+                  inviteOrgRole == null
+                    ? "A config editor joins no organization: there is no org role to name"
+                    : "The role the invitation gives in this organization. An org admin manages every team in it, its members and its sign-in"
+                }
+              >
+                {inviteOrgRole == null ? (
+                  <option value="">no org role</option>
+                ) : (
+                  inviteOrgRoles.map((r) => (
+                    <option key={r} value={r}>
+                      org {r}
+                    </option>
+                  ))
+                )}
               </Select>
             </div>
             {orgTeams.length > 0 && (
@@ -630,7 +693,8 @@ function OrgMembers({
             <Table caption="Pending organization invitations">
               <THead>
                 <Th>Email</Th>
-                <Th>Role</Th>
+                <Th>Team role</Th>
+                <Th>Org role</Th>
                 <Th>Expires</Th>
                 <Th align="right" srLabel="Actions" />
               </THead>
@@ -639,6 +703,7 @@ function OrgMembers({
                   <Tr key={i.id}>
                     <Td>{i.email}</Td>
                     <Td>{i.role}</Td>
+                    <Td>{invitationOrgRoleLabel(i.role, i.org_role)}</Td>
                     <Td className="text-fg-muted">
                       {formatDateTime(i.expires_at)}
                     </Td>
@@ -661,7 +726,7 @@ function OrgMembers({
 // OrgBilling is a read-only plan/quota summary for org members. Editing
 // the caps is super-admin only (the platform admin console at
 // /admin/orgs). The data comes from the org usage view.
-function OrgBilling({ orgID }: { orgID: string }) {
+export function OrgBilling({ orgID }: { orgID: string }) {
   const usageQuery = useQuery({
     queryKey: ["org-usage", orgID],
     queryFn: () => getOrgUsage(orgID),
@@ -701,6 +766,7 @@ function OrgBilling({ orgID }: { orgID: string }) {
         The monthly budget is shared across every team in this organization. Caps
         are managed by platform admins.
       </p>
+      <UsageReadErrors usage={usage} />
       <div className="bg-surface-1 border border-border-subtle rounded-[var(--radius-lg)] shadow-[var(--shadow-sm)] divide-y divide-border-subtle overflow-hidden">
         {rows.map(([k, v]) => (
           <div key={k} className="flex items-center justify-between px-4 py-2 text-sm">
@@ -789,14 +855,15 @@ function OrgTeams({ orgID, canManage }: { orgID: string; canManage: boolean }) {
             </Tr>
           )}
           {teams.map((t) => {
-            const role = myTeams.find((m) => m.team_id === t.id)?.role ?? null;
+            const mine = myTeams.find((m) => m.team_id === t.id);
+            const role = mine?.role ?? null;
             return (
               <Tr key={t.id}>
                 <Td>
                   {/* The drill-down this list was missing: an org's teams are
                       a way IN to them, not just an inventory. */}
                   <Link href={`/teams/${t.id}`} className="text-accent-text hover:underline">
-                    {t.name}
+                    {mine?.team_name ?? t.name}
                   </Link>
                   {t.personal && (
                     <span className="ml-2 text-xs text-fg-muted">personal</span>

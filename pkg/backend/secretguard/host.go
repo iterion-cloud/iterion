@@ -4,7 +4,8 @@ import (
 	"math"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/secretsink"
+	"github.com/iterion-cloud/iterion/pkg/dsl/secrethost"
+	"github.com/iterion-cloud/iterion/pkg/dsl/secretsink"
 )
 
 // MaterializeForHost is MaterializeForHostWithin unbounded: the
@@ -36,7 +37,7 @@ func (g *Guard) MaterializeForHostWithin(s, host string, limit int) (string, boo
 		return s, true
 	}
 	in := s
-	host = canonicalHostname(host)
+	host = secrethost.Canonical(host)
 	// The secrets that shrink go first, so the room they free is available
 	// to the ones that grow: the verdict is the result's length, never the
 	// order two substitutions happen to be declared in.
@@ -65,7 +66,8 @@ func (g *Guard) MaterializeForHostWithin(s, host string, limit int) (string, boo
 // an unapproved destination. This is the deterministic egress DLP gate
 // (Layer 2): it fires only on values we are certain about and only when
 // the destination is out of scope, so legitimate use toward an approved
-// host is never blocked. Nil-safe.
+// host is never blocked. A value that a placeholder of the guard spells is a
+// part of a secret's name, not the secret. Nil-safe.
 func (g *Guard) ExfiltratesTo(s, host string) bool {
 	st := g.load()
 	if st == nil || s == "" {
@@ -78,14 +80,21 @@ func (g *Guard) ExfiltratesTo(s, host string) bool {
 	if st.matcher == nil || !st.matcher.MatchString(s) {
 		return false
 	}
-	host = canonicalHostname(host)
+	host = secrethost.Canonical(host)
 	for i, sec := range st.secrets {
 		if hostAllowed(sec.Hosts, host) {
 			continue // this destination is approved for this secret
 		}
 		for _, enc := range st.encodings[i] {
-			if strings.Contains(s, enc) {
-				return true
+			for off := 0; ; off++ {
+				j := strings.Index(s[off:], enc)
+				if j < 0 {
+					break
+				}
+				off += j
+				if !st.matcher.inName(s, off, off+len(enc)) {
+					return true
+				}
 			}
 		}
 	}
@@ -93,48 +102,17 @@ func (g *Guard) ExfiltratesTo(s, host string) bool {
 }
 
 // hostAllowed reports whether host is permitted by a secret's Hosts
-// list. An empty list means "no restriction" (allowed everywhere). A
-// pattern matches the host exactly or as a parent domain (so
-// "github.com" permits "api.github.com").
+// list. An empty list means "no restriction" (allowed everywhere). Each
+// entry names hosts exactly (secrethost.Match): "github.com" does not
+// permit "api.github.com"; "*.github.com" does, and not "github.com".
 func hostAllowed(hosts []string, host string) bool {
 	if len(hosts) == 0 {
 		return true
 	}
 	for _, h := range hosts {
-		if hostMatch(canonicalHostname(h), host) {
+		if secrethost.Match(h, host) {
 			return true
 		}
 	}
 	return false
-}
-
-func hostMatch(pattern, host string) bool {
-	if pattern == "" {
-		return false
-	}
-	if pattern == host {
-		return true
-	}
-	// Parent-domain match: pattern "github.com" permits "api.github.com".
-	return strings.HasSuffix(host, "."+pattern)
-}
-
-// canonicalHostname lowercases and strips a trailing :port (and IPv6
-// brackets) so policy comparisons are stable.
-func canonicalHostname(h string) string {
-	h = strings.TrimSpace(strings.ToLower(h))
-	if h == "" {
-		return ""
-	}
-	// Strip IPv6 brackets: [::1]:443 → ::1
-	if strings.HasPrefix(h, "[") {
-		if i := strings.Index(h, "]"); i >= 0 {
-			return h[1:i]
-		}
-	}
-	// Strip :port (only when the colon isn't part of a bare IPv6).
-	if i := strings.LastIndexByte(h, ':'); i >= 0 && !strings.Contains(h[:i], ":") {
-		return h[:i]
-	}
-	return h
 }

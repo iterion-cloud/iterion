@@ -141,6 +141,9 @@ func (c ForgeConnection) MintsProjectBots() bool {
 // ADR-098's F21 names as the lifecycle seam a later lot generalises. Until
 // then this record is what the forge store persists.
 type ForgeConnection struct {
+	// WriteID distinguishes replacements within the same BSON millisecond.
+	// Usage stamps leave it alone. Initial and older records read as empty.
+	WriteID     string   `bson:"write_id,omitempty" json:"-"`
 	ID          string   `bson:"_id" json:"id"`
 	TenantID    string   `bson:"tenant_id" json:"tenant_id"`
 	Provider    Provider `bson:"provider" json:"provider"`
@@ -287,6 +290,10 @@ type ForgeConnection struct {
 	// decrypting. Nil for non-expiring credentials (PAT, long-lived OAuth).
 	AccessTokenExpiresAt *time.Time `bson:"access_token_expires_at,omitempty" json:"access_token_expires_at,omitempty"`
 	LastRefreshedAt      *time.Time `bson:"last_refreshed_at,omitempty" json:"last_refreshed_at,omitempty"`
+	// LastUsedAt is when the connection's token was last handed out for use
+	// (ForgeAdminToken, UseForgeCredential), written by ForgeStore.MarkUsed
+	// only: Update keeps the stored value.
+	LastUsedAt *time.Time `bson:"last_used_at,omitempty" json:"last_used_at,omitempty"`
 
 	// Scopes are the granted scopes (observability only — the forge is the
 	// authority on what the token can actually do).

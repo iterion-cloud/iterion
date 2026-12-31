@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/plugin"
+	"github.com/iterion-cloud/iterion/pkg/plugin"
 )
 
 // A plugin registry that cannot load takes EVERY plugin MCP server off every

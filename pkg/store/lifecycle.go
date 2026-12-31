@@ -34,11 +34,15 @@ type FailureCode string
 const (
 	FailureNodeNotFound   FailureCode = "NODE_NOT_FOUND"
 	FailureNoOutgoingEdge FailureCode = "NO_OUTGOING_EDGE"
-	// FailureLoopExhausted, FailureJoinFailed and FailureResumeInvalid
-	// are RESERVED: declared for the event vocabulary but with no
-	// persisting writer today — a run record never carries them until
-	// their sites are classified. Kept so the wire vocabulary and the
-	// runtime aliases stay stable.
+	// FailureJoinFailed is RESERVED: declared for the event vocabulary
+	// but with no persisting writer today — a run record never carries it
+	// until its sites are classified. Kept so the wire vocabulary and the
+	// runtime aliases stay stable. FailureLoopExhausted is persisted by
+	// the engine on a loop spent with no exit. FailureResumeInvalid has
+	// persisting writers: the engine, on a run fork's replay the backend
+	// refused (model.ForkReplayRefusal); the runner, on a queued resume
+	// whose quota change it did not apply, and on a resume the engine
+	// refused before its claim (Runner.releaseRefusedResume).
 	FailureLoopExhausted   FailureCode = "LOOP_EXHAUSTED"
 	FailureBudgetExceeded  FailureCode = "BUDGET_EXCEEDED"
 	FailureExecutionFailed FailureCode = "EXECUTION_FAILED"
@@ -191,6 +195,15 @@ const (
 	// proxy env nothing enforces: one ignored variable away from full egress.
 	FailureSandboxNetworkRefused FailureCode = "SANDBOX_NETWORK_REFUSED"
 
+	// FailureSandboxImageRefused: the image a writable source chose for the
+	// run's sandbox (the platform setting sandbox.default_image, a workflow's
+	// sandbox.image or build, the repository's devcontainer, a launch-time
+	// override) is not admitted by the operator's image policy
+	// (pkg/sandbox/imagepolicy): not pinned by digest, outside
+	// ITERION_SANDBOX_IMAGE_ALLOW, an unset allow-list in cloud mode, or an
+	// image built at run start. Refused before anything is pulled.
+	FailureSandboxImageRefused FailureCode = "SANDBOX_IMAGE_REFUSED"
+
 	// FailureAttachmentsUndeliverable: the run carries attachments and the
 	// selected sandbox driver can neither bind-mount their directory into
 	// the container nor copy it in, so no node could have opened them.
@@ -268,20 +281,45 @@ const (
 	// redelivery lands on a healthy pod, where a stuck kubectl-exec pipe
 	// routinely clears.
 	FailureSandboxSetupTimeout FailureCode = "SANDBOX_SETUP_TIMEOUT"
-	// FailureBotRequiresNewerEngine: the bundle's manifest declares an
-	// engine floor (`requires.iterion`) this build is below. TERMINAL, not
-	// resumable: the bundle and the image are what disagree, and neither
-	// changes by re-running the same pod — a resume re-queues onto the same
-	// fleet and re-reads the same manifest. What clears it is a deploy or a
-	// bot edit, and after either the caller RE-LAUNCHES (the fixed bot's IR
-	// is not the one this run checkpointed). Written before any node
-	// executes, so there is nothing half-done to preserve.
+	// FailureBotRequiresNewerEngine: a bundle's manifest declares an engine
+	// floor (`requires.iterion`) this build is below, or one that a cloud
+	// runner whose build carries no orderable version cannot check. The
+	// bundle and the build are what disagree, and neither changes by
+	// re-running on the same fleet: what clears it is a deploy, a bot edit
+	// or, on a dev runner, the runner's escape hatch. Three writers:
+	//   - A launch refused on its own bundle with nothing behind it (the
+	//     engine's launch gate, the cloud runner's ahead of it) ends TERMINAL
+	//     failed; after the cure the caller RE-LAUNCHES. The refusal is
+	//     written before any node of the run executes, so nothing half-done
+	//     is lost. A cloud delivery whose run already executed — a resume, a
+	//     launch the runner reads as one (redelivered after a drain parked
+	//     it failed_resumable, an orphan adopted from running), or a launch
+	//     that meets its run carrying a checkpoint — and that meets its run
+	//     failed_resumable or running leaves it failed_resumable with this
+	//     code and a final continuation, its checkpoint kept when it has
+	//     one: after the cure, a resume re-enters where the nodes stopped.
+	//   - A cloud resume refused on the same gate while its run is still
+	//     queued is released, before any claim, back to the status it was
+	//     resumed from; back to failed_resumable it carries this code.
+	//     Nothing executed and the checkpoint is untouched. The engine's own
+	//     gate refuses a local resume before its claim and writes nothing
+	//     to the run; a budget ask passed with it, which the CLI persists
+	//     first, stays.
+	//   - A subbot child whose own bundle is refused fails its parent's
+	//     subbot node after the parent's earlier nodes have run: the parent
+	//     ends failed_resumable with this code, its error naming the child's
+	//     floor. Its checkpoint is kept (and the cloud runner banks the
+	//     attempt's commits), so a resume after the cure re-enters at the
+	//     subbot node instead of re-running the parent. On the local lane
+	//     the child's own run is refused at its engine's launch gate, as a
+	//     launch is.
 	FailureBotRequiresNewerEngine FailureCode = "BOT_REQUIRES_NEWER_ENGINE"
 	// FailureSandboxCapacity: the sandbox never STARTED because the
 	// cluster had no room for its pod (unschedulable past the start
-	// deadline, or still being brought up on the node it landed on).
-	// Distinct from FailureSandboxSetupTimeout, which is a phase that RAN
-	// and stalled: here nothing of the run executed at all, so the retry
+	// deadline, still being brought up on the node it landed on, or
+	// refused at admission because the namespace ResourceQuota had no
+	// room). Distinct from FailureSandboxSetupTimeout, which is a phase
+	// that RAN and stalled: here nothing of the run executed at all, so the retry
 	// is a fresh placement rather than a resume of half-done work — and
 	// distinct from a terminal sandbox failure (a bad image reference, an
 	// invalid spec), which re-fails identically on every pod. Persisted on
@@ -304,6 +342,21 @@ const (
 	// happen next. Resumable so that reconciliation can be followed by a
 	// deliberate `iterion resume`, not so a scheduler can guess.
 	FailureAmbiguousEffect FailureCode = "AMBIGUOUS_EFFECT"
+	// FailureSpendRefused: a node's spend could not be booked — a figure
+	// its output declares, or its provider reports, that no budget counter
+	// can hold (a negative count or cost, a value past the counters'
+	// range, a sum that would wrap one), or a checkpoint counter a
+	// previous engine booked that way. Booked as zero it would hide what
+	// the node spent from every cap; booked as is it would read as room
+	// under them. The run ends here at whichever exit it reaches next, on
+	// the trunk or in a branch, so nothing goes on past a figure no cap
+	// saw.
+	//
+	// NEVER auto-resumed: the same output, or the same provider report,
+	// is refused identically on every attempt. Resumable so that an
+	// operator who fixed the node, or who reads the provider's report as
+	// a glitch, resumes the run by hand.
+	FailureSpendRefused FailureCode = "SPEND_REFUSED"
 )
 
 // ReservedFailureCodes is the exhaustive set of codes the ENGINE itself
@@ -355,6 +408,7 @@ var ReservedFailureCodes = []FailureCode{
 	FailureCredentialSubscriptionForbidden,
 	FailureSandboxCrossingRefused,
 	FailureSandboxNetworkRefused,
+	FailureSandboxImageRefused,
 	FailureAttachmentsUndeliverable,
 	FailureAttachmentPathUnavailable,
 	FailureAttachmentsUnfetchable,
@@ -370,6 +424,7 @@ var ReservedFailureCodes = []FailureCode{
 	FailureSandboxCapacity,
 	FailureBotRequiresNewerEngine,
 	FailureAmbiguousEffect,
+	FailureSpendRefused,
 }
 
 // reservedFailureCodes indexes ReservedFailureCodes for lookup. Built
@@ -408,9 +463,11 @@ func (s RunStatus) CarriesFailureCode() bool {
 // credential's concurrency ceiling (secrets.ApiKey.MaxConcurrentRuns):
 // running is spending, and queued is about to — admitting a burst of
 // queued runs against a full key is exactly the thundering herd the
-// ceiling exists to stop. Parked (failed_resumable) and paused runs
-// hold NO slot: they spend nothing while they wait, and their resume
-// re-resolves credentials against the ceiling like any claim.
+// ceiling exists to stop. Paused runs hold NO slot, and neither does a
+// parked (failed_resumable) run unless it is in its redelivery transit
+// (Run.InCapacityTransit): a run the queue is about to hand back keeps
+// its places until the hold's instant. Read the status alone only
+// through Run.HoldsCapacity, which adds that transit.
 func (s RunStatus) HoldsCredentialSlot() bool {
 	return s == RunStatusRunning || s == RunStatusQueued
 }
@@ -430,12 +487,40 @@ func (s RunStatus) CarriesPausePointer() bool {
 	return s.IsPaused() || s == RunStatusQueued
 }
 
+// CarriesResumePauseHandoff reports whether a transition into s can retain
+// the durable continuation of a consumed pause.
+func (s RunStatus) CarriesResumePauseHandoff() bool {
+	return s == RunStatusRunning || s.CanReclaimResumePauseHandoff()
+}
+
+// CanReclaimResumePauseHandoff reports whether a run with an unfinished
+// pause handoff can claim it for a new execution attempt.
+func (s RunStatus) CanReclaimResumePauseHandoff() bool {
+	return s == RunStatusQueued || s == RunStatusFailedResumable
+}
+
 // ---------------------------------------------------------------------------
 // Policy predicates — one named question each
 // ---------------------------------------------------------------------------
 
 // IsFinalSuccess: the run completed its workflow (reached a done node).
 func (s RunStatus) IsFinalSuccess() bool { return s == RunStatusFinished }
+
+// IsOperatorStopped reports a run an operator stopped — paused or
+// cancelled: an explicit resume continues it as an operator resume
+// (ADR-184).
+func (s RunStatus) IsOperatorStopped() bool {
+	return s == RunStatusPausedOperator || s == RunStatusCancelled
+}
+
+// IsStoppedWithState reports a run stopped with its state kept for a
+// resume, without being terminal: parked by a failure, or paused by its
+// operator (or a policy acting for it). A resume delivery that reads its run
+// so was stopped since its publication — the publisher moves a resumed run
+// to queued first — and its run names its cause (ADR-184).
+func (s RunStatus) IsStoppedWithState() bool {
+	return s == RunStatusFailedResumable || s == RunStatusPausedOperator
+}
 
 // IsFinalFailure: the run failed with no automatic path forward — only
 // an explicit operator action (rewind, fresh launch) touches it again.
@@ -464,6 +549,12 @@ func (s RunStatus) IsQueued() bool { return s == RunStatusQueued }
 func (s RunStatus) CanOperatorResume() bool {
 	return s == RunStatusFailedResumable || s == RunStatusCancelled ||
 		s == RunStatusPausedOperator || s == RunStatusPausedWaitingHuman
+}
+
+// CanStartExecution names the precreated local and queued cloud start lanes.
+// Acquiring a durable execution identity does not bypass their caller's lock.
+func (s RunStatus) CanStartExecution() bool {
+	return s == RunStatusRunning || s == RunStatusQueued
 }
 
 // RequiresResumeAnswers: resuming this status needs the pending human

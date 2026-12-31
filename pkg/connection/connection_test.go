@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 func sealer(t *testing.T) secrets.Sealer {
@@ -257,7 +257,7 @@ func TestASealedCredentialCannotBeTransplanted(t *testing.T) {
 
 	r := &connection.Resolver{
 		Catalog: connection.NewMemoryCatalog(probePackage()),
-		Store:   store, Sealer: s, TenantID: "tenant-a",
+		Store:   store, Sealer: s, Uses: &extUses{}, TenantID: "tenant-a",
 	}
 	if _, _, _, _, err := r.ResolveAction(ctx, "probe.issue.get", "main"); err == nil {
 		t.Fatal("a blob sealed for another connection must not open")

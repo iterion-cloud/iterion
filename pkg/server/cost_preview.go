@@ -5,11 +5,11 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/SocialGouv/iterion/pkg/backend/cost"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/backend/cost"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 )
 
 // unitNoteFor names, for the chip, why there is no program to price. These
@@ -88,7 +88,7 @@ type previewCostResponse struct {
 	CodemodeLimits *previewCodemodeLimits `json:"codemode_limits,omitempty"`
 }
 
-// previewCodemodeLimits carries the seven codemode bounds twice: the
+// previewCodemodeLimits carries the codemode bounds twice: the
 // defaults (what an unset field runs under) and the platform ceiling (what
 // no tenant can raise past). Durations in the DSL's own orthography
 // ("30s"), sizes and counts as raw integers.
@@ -104,25 +104,31 @@ type previewCodemodeLimits struct {
 }
 
 type previewCodemodeBounds struct {
-	ToolCalls       int64  `json:"tool_calls"`
-	Wall            string `json:"wall"`
-	CPU             string `json:"cpu"`
-	Memory          int64  `json:"memory"`
-	ScriptBytes     int64  `json:"script_bytes"`
-	ResultBytes     int64  `json:"result_bytes"`
-	ToolResultBytes int64  `json:"tool_result_bytes"`
+	ToolCalls           int64  `json:"tool_calls"`
+	ConcurrentToolCalls int64  `json:"concurrent_tool_calls"`
+	Wall                string `json:"wall"`
+	CPU                 string `json:"cpu"`
+	Memory              int64  `json:"memory"`
+	ScriptBytes         int64  `json:"script_bytes"`
+	ResultBytes         int64  `json:"result_bytes"`
+	ToolResultBytes     int64  `json:"tool_result_bytes"`
+	StoreEntries        int64  `json:"store_entries"`
+	StoreBytes          int64  `json:"store_bytes"`
 }
 
 // previewCodemodeBoundsOf projects a scripthost Limits onto the wire shape.
 func previewCodemodeBoundsOf(l scripthost.Limits) previewCodemodeBounds {
 	return previewCodemodeBounds{
-		ToolCalls:       l.ToolCalls,
-		Wall:            l.Wall.String(),
-		CPU:             l.CPU.String(),
-		Memory:          l.Memory,
-		ScriptBytes:     l.ScriptBytes,
-		ResultBytes:     l.ResultBytes,
-		ToolResultBytes: l.ToolResultBytes,
+		ToolCalls:           l.ToolCalls,
+		ConcurrentToolCalls: l.ConcurrentToolCalls,
+		Wall:                l.Wall.String(),
+		CPU:                 l.CPU.String(),
+		Memory:              l.Memory,
+		ScriptBytes:         l.ScriptBytes,
+		ResultBytes:         l.ResultBytes,
+		ToolResultBytes:     l.ToolResultBytes,
+		StoreEntries:        l.StoreEntries,
+		StoreBytes:          l.StoreBytes,
 	}
 }
 

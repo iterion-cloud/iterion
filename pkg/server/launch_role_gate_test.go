@@ -9,13 +9,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/budgetfloor"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/eventbus"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	mongostore "github.com/SocialGouv/iterion/pkg/store/mongo"
-	"github.com/SocialGouv/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/budgetfloor"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/eventbus"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 // Launching a run spends the org's budget and executes code in its
@@ -63,7 +63,7 @@ func TestLaunchRunTakesTheMemberRung(t *testing.T) {
 
 	post := func(t *testing.T, id auth.Identity) (int, string) {
 		t.Helper()
-		token, _, err := srv.signer.IssueAccess(id)
+		token, _, err := issueLive(t, srv, id)
 		if err != nil {
 			t.Fatalf("mint bearer: %v", err)
 		}
@@ -368,7 +368,7 @@ func TestRetryDenialSwitchDefaultsToPermanent(t *testing.T) {
 		}
 	}
 	// Control: the caps that DO clear on their own stay transient.
-	for _, reason := range []string{denyMonthlyRunQuota, denyConcurrencyCap} {
+	for _, reason := range []string{denyMonthlyRunQuota, denyConcurrencyCap, denyTeamMonthlyRunQuota, denyTeamMonthlyCostCap} {
 		if !retryDenialIsTransient(reason) {
 			t.Fatalf("%s must stay transient", reason)
 		}

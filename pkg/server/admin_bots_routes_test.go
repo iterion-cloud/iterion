@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/audit"
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/botsource"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/audit"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/botsource"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Platform bot overrides: the super-admin surface that makes the baked bot
@@ -27,7 +27,7 @@ func adminBotsServer(t *testing.T) (*Server, auth.Identity, auth.Identity) {
 	t.Helper()
 	s, editor, _ := newBotSourceTestServer(t)
 	s.auditStore = audit.NewMemoryStore()
-	admin := auth.Identity{UserID: "root", IsSuperAdmin: true, TeamID: "t1"}
+	admin := auth.Identity{UserID: "root", IsSuperAdmin: true, TeamID: "t1", Credential: auth.CredentialDevMode}
 	return s, admin, editor
 }
 

@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
-import { Link } from "wouter";
+import { Link, useSearch } from "wouter";
+import { withBotWorkspace, workspaceFromSearch } from "@/views/botWorkspace/context";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { BotEntryWithSchema, ConfigShareSpec } from "@/api/bots";
@@ -47,6 +48,8 @@ import { ShareDeliveriesDrawer } from "./ShareDeliveriesDrawer";
  * missing.
  */
 export function ConfigSharesCard({ entry }: { entry: BotEntryWithSchema }) {
+  const workspace = workspaceFromSearch(useSearch());
+  const editorHref = `/config-editor?bot=${encodeURIComponent(entry.name)}`;
   const { activeTeam } = useAuth();
   const teamID = activeTeam?.team_id;
 
@@ -147,15 +150,15 @@ export function ConfigSharesCard({ entry }: { entry: BotEntryWithSchema }) {
 
   return (
     <Card>
-      <div className="mb-2 flex items-center justify-between gap-2">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-xs font-semibold text-fg-default">Config-share links</h2>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           {/* Cross-path: edit this bot's config-shares directly in the
               signed-in config editor (pre-filtered to this bot). */}
           {(shares ?? []).length > 0 && (
             <Link
-              href={`/config-editor?bot=${encodeURIComponent(entry.name)}`}
-              className="whitespace-nowrap text-caption text-accent-text hover:underline"
+              href={workspace ? withBotWorkspace(editorHref, workspace) : editorHref}
+              className="text-sm text-accent-text underline underline-offset-2"
             >
               Open in config editor →
             </Link>
@@ -184,7 +187,7 @@ export function ConfigSharesCard({ entry }: { entry: BotEntryWithSchema }) {
           No shares yet — create one to give a non-operator scoped edit access.
         </p>
       ) : (
-        <ul className="mt-1 space-y-1.5">
+        <ul className="mt-4 space-y-3">
           {(shares ?? []).map((s) => (
             <ShareRow
               key={s.id}
@@ -261,9 +264,18 @@ function ShareRow({
         {disabled && (
           <Badge variant="warning">{revoked ? "revoked" : "expired"}</Badge>
         )}
-        <span className="ml-auto text-caption text-fg-subtle">
-          token …{share.token_last4}
-        </span>
+        {share.token_last4 ? (
+          <span className="ml-auto text-caption text-fg-subtle">
+            token …{share.token_last4}
+          </span>
+        ) : (
+          <span
+            className="ml-auto text-caption text-fg-subtle"
+            title="The token's last 4 characters and fingerprint are shown to the team's admins only."
+          >
+            token hidden
+          </span>
+        )}
       </div>
       <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-caption text-fg-subtle">
         <span className="truncate">{share.repo_url}#{share.repo_ref}</span>
@@ -286,7 +298,7 @@ function ShareRow({
         </span>
         <span className="ml-auto flex items-center gap-1.5">
           <Button
-            variant="ghost"
+            variant="secondary"
             size="sm"
             onClick={onDeliveries}
             disabled={busy}
@@ -304,7 +316,7 @@ function ShareRow({
             Rotate link
           </Button>
           <Button
-            variant="ghost"
+            variant="secondary"
             size="sm"
             onClick={onDelete}
             disabled={busy}
@@ -421,7 +433,7 @@ function CreateShareDialog({
       widthClass="max-w-xl"
       footer={
         <>
-          <Button variant="ghost" size="sm" onClick={onCancel} disabled={busy}>
+          <Button variant="secondary" size="sm" onClick={onCancel} disabled={busy}>
             Cancel
           </Button>
           <Button
@@ -642,8 +654,8 @@ function TokenOnceDialog({
         </section>
         <InlineBanner tone="warning" layout="inline">
           Once you close this dialog, the token is gone from this session. Only
-          the last 4 characters (…{minted.token_last4}) remain visible for
-          identification.
+          the last 4 characters (…{minted.token_last4}) remain visible, to the
+          team's admins, for identification.
         </InlineBanner>
       </div>
     </Dialog>

@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-const parserPackagePath = "github.com/SocialGouv/iterion/pkg/dsl/parser"
+const parserPackagePath = "github.com/iterion-cloud/iterion/pkg/dsl/parser"
 
 // TestEveryParseCallerChoosesFileOrUnit: parser.Parse reads ONE file. A
 // surface that compiles a bot must read its unit — the file and the
@@ -37,6 +37,14 @@ func TestEveryParseCallerChoosesFileOrUnit(t *testing.T) {
 		"pkg/runview/rewind_auto.go":                 "parses the recorded main of a run launched before units were recorded; a unit run is read through unit.LoadMap and LoadDir, and a unit run recorded main-only is refused",
 		"pkg/server/server_dsl.go":                   "the studio's parse endpoint hands the EDITOR a document from text, and the example loader parses the one program it serves — a bot in several files it reads as its unit (on disk) or serves flat (embedded); it also re-parses the MAIN alone to answer whether that one file was read whole",
 		"pkg/server/server_files.go":                 "the editor's open hands the EDITOR a document of one file — a bot in several files it reads as its unit",
+		// Neither of the two below compiles anything either: each reads,
+		// file by file, every workflow file of a bot bundle being written
+		// — fragments included, so nothing a unit would reach is missed —
+		// for what the file itself declares. A file that does not parse is
+		// judged by its text (bot_credential_facts) or launches nothing
+		// (sandbox_image_policy).
+		"pkg/server/bot_credential_facts.go": "projects each workflow file of a written bundle onto the credential-deciding properties it declares (botCredentialFacts), to compare the stored bundle with the written one file by file; an unparsable file is a fact by the digest of its text",
+		"pkg/server/sandbox_image_policy.go": "holds each workflow file of a written bundle to the sandbox image policy by the `sandbox:` block it declares (refuseBundleSandboxImages); a file that does not parse launches nothing, and the runner judges the image again at start (admitSandboxImagePolicy)",
 		// Neither of the two below compiles anything: each asks of ONE file
 		// whether the parser read it whole, which is what tells the editor
 		// its document is a salvage. The unit's own diagnostics cannot
@@ -51,12 +59,8 @@ func TestEveryParseCallerChoosesFileOrUnit(t *testing.T) {
 	// this detector reads.
 	seen := map[string]bool{}
 	var offenders []string
-	walkModuleSources(t, func(rel string, src []byte) {
-		calls, perr := referencesParse(rel, src)
-		if perr != nil {
-			t.Fatalf("%s: %v", rel, perr)
-		}
-		if !calls {
+	walkModuleSources(t, func(rel string, f *ast.File) {
+		if !referencesParse(f) {
 			return
 		}
 		seen[rel] = true
@@ -83,12 +87,7 @@ func TestEveryParseCallerChoosesFileOrUnit(t *testing.T) {
 // referencesParse reports whether a Go source references the DSL parser's
 // Parse — called, or taken as a value — under whatever name the file
 // imports the package by.
-func referencesParse(filename string, src []byte) (bool, error) {
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, filename, src, 0)
-	if err != nil {
-		return false, err
-	}
+func referencesParse(f *ast.File) bool {
 	local := ""
 	for _, imp := range f.Imports {
 		if strings.Trim(imp.Path.Value, `"`) != parserPackagePath {
@@ -100,7 +99,7 @@ func referencesParse(filename string, src []byte) (bool, error) {
 		}
 	}
 	if local == "" || local == "_" {
-		return false, nil
+		return false
 	}
 	found := false
 	ast.Inspect(f, func(n ast.Node) bool {
@@ -120,31 +119,38 @@ func referencesParse(filename string, src []byte) (bool, error) {
 		}
 		return !found
 	})
-	return found, nil
+	return found
 }
 
 // The detector finds the call however it is spelled — and only the DSL
 // parser's, not a same-named function of another package.
 func TestParseCallSitesAreFoundWhateverTheSpelling(t *testing.T) {
-	for name, src := range map[string]string{
-		"plain":   "package x\nimport \"github.com/SocialGouv/iterion/pkg/dsl/parser\"\nfunc f() { parser.Parse(\"a\", \"b\") }\n",
-		"alias":   "package x\nimport p \"github.com/SocialGouv/iterion/pkg/dsl/parser\"\nfunc f() { p.Parse(\"a\", \"b\") }\n",
-		"value":   "package x\nimport \"github.com/SocialGouv/iterion/pkg/dsl/parser\"\nvar parse = parser.Parse\nfunc f() { parse(\"a\", \"b\") }\n",
-		"dot":     "package x\nimport . \"github.com/SocialGouv/iterion/pkg/dsl/parser\"\nfunc f() { Parse(\"a\", \"b\") }\n",
-		"comment": "package x\nimport \"github.com/SocialGouv/iterion/pkg/dsl/parser\"\n// parser.Parse( is prose here\nfunc f() { p := parser.Parse; _ = p }\n",
-	} {
-		if got, err := referencesParse(name+".go", []byte(src)); err != nil || !got {
-			t.Errorf("%s: found=%v err=%v", name, got, err)
+	check := func(name, src string, want bool) {
+		t.Helper()
+		f, err := parser.ParseFile(token.NewFileSet(), name+".go", src, parser.ParseComments)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := referencesParse(f); got != want {
+			t.Errorf("%s: found=%v, want %v", name, got, want)
 		}
 	}
 	for name, src := range map[string]string{
-		"other package":  "package x\nimport \"go/parser\"\nfunc f() { parser.ParseFile(nil, \"\", nil, 0) }\n",
-		"other function": "package x\nimport \"github.com/SocialGouv/iterion/pkg/dsl/parser\"\nfunc f() { _ = parser.ReadPreamble(\"\") }\n",
-		"prose only":     "package x\nimport \"github.com/SocialGouv/iterion/pkg/dsl/parser\"\n// parser.Parse( is prose\nvar _ = parser.MaxProfile\n",
-		"blank import":   "package x\nimport _ \"github.com/SocialGouv/iterion/pkg/dsl/parser\"\nfunc Parse() {}\nfunc f() { Parse() }\n",
+		"plain":   "package x\nimport \"github.com/iterion-cloud/iterion/pkg/dsl/parser\"\nfunc f() { parser.Parse(\"a\", \"b\") }\n",
+		"alias":   "package x\nimport p \"github.com/iterion-cloud/iterion/pkg/dsl/parser\"\nfunc f() { p.Parse(\"a\", \"b\") }\n",
+		"value":   "package x\nimport \"github.com/iterion-cloud/iterion/pkg/dsl/parser\"\nvar parse = parser.Parse\nfunc f() { parse(\"a\", \"b\") }\n",
+		"dot":     "package x\nimport . \"github.com/iterion-cloud/iterion/pkg/dsl/parser\"\nfunc f() { Parse(\"a\", \"b\") }\n",
+		"comment": "package x\nimport \"github.com/iterion-cloud/iterion/pkg/dsl/parser\"\n// parser.Parse( is prose here\nfunc f() { p := parser.Parse; _ = p }\n",
 	} {
-		if got, err := referencesParse(name+".go", []byte(src)); err != nil || got {
-			t.Errorf("%s: found=%v err=%v, want not found", name, got, err)
-		}
+		check(name, src, true)
+	}
+	for name, src := range map[string]string{
+		"other package":  "package x\nimport \"go/parser\"\nfunc f() { parser.ParseFile(nil, \"\", nil, 0) }\n",
+		"other function": "package x\nimport \"github.com/iterion-cloud/iterion/pkg/dsl/parser\"\nfunc f() { _ = parser.ReadPreamble(\"\") }\n",
+		"prose only":     "package x\nimport \"github.com/iterion-cloud/iterion/pkg/dsl/parser\"\n// parser.Parse( is prose\nvar _ = parser.MaxProfile\n",
+		"blank import":   "package x\nimport _ \"github.com/iterion-cloud/iterion/pkg/dsl/parser\"\nfunc Parse() {}\nfunc f() { Parse() }\n",
+		"shadowed dot":   "package x\nimport . \"github.com/iterion-cloud/iterion/pkg/dsl/parser\"\nfunc f() { Parse := func() {}; Parse(); _ = MaxProfile }\n",
+	} {
+		check(name, src, false)
 	}
 }

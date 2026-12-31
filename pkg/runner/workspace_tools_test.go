@@ -6,13 +6,13 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/store/storetest"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 const workspaceWriteChild = `tool create:
@@ -41,7 +41,7 @@ func TestRunnerClawToolsUseTheRunClone(t *testing.T) {
 
 	r := &Runner{cfg: Config{Store: st, Logger: iterlog.Nop(), WorkDir: podBase, SandboxOverride: "none"}}
 	msg := &queue.RunMessage{RunID: "run-workspace-tools", WorkflowName: "wf"}
-	exec, _, err := r.buildExecutor(context.Background(), msg, &ir.Workflow{Name: "wf"}, clone, iterlog.Nop(), nil, nil)
+	exec, _, err := r.buildExecutor(preparedRunnerFixture(t, context.Background(), r, msg.RunID), msg, &ir.Workflow{Name: "wf"}, clone, iterlog.Nop(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestRunnerSubbotWritesIntoTheLentWorkspace(t *testing.T) {
 
 	storetest.SeedParentRun(t, r.cfg.Store, msg.RunID)
 	run := r.subbotRunnerFor(msg, botDir, workspace, iterlog.Nop())
-	_, err := run(context.Background(), runtime.SubbotRequest{
+	_, err := run(boundLegacySubbotFixture(t, context.Background(), msg.RunID), runtime.SubbotRequest{
 		Source: "child.bot", Vars: map[string]any{"path": "child.txt", "content": "runner child\n"},
 		ParentRunID: msg.RunID, NodeID: "child", ReattachKey: "child", WorkDir: workspace,
 	})
@@ -115,13 +115,12 @@ func TestRunnerBuildExecutorCreatesAMissingWorkspace(t *testing.T) {
 	podBase := gittest.SourceRepo(t)
 	t.Chdir(podBase)
 
-	// A run with no repository to clone keeps the runner's base WorkDir,
-	// which nothing materializes before the executor is built — the
-	// cloud-e2e pod died on exactly that stat.
+	// The executor is built before the engine writes anything, and stats the
+	// directory it is given.
 	missing := filepath.Join(t.TempDir(), "not-yet-created")
 	r := &Runner{cfg: Config{Store: st, Logger: iterlog.Nop(), WorkDir: podBase, SandboxOverride: "none"}}
 	msg := &queue.RunMessage{RunID: "run-missing-workspace", WorkflowName: "wf"}
-	exec, _, err := r.buildExecutor(context.Background(), msg, &ir.Workflow{Name: "wf"}, missing, iterlog.Nop(), nil, nil)
+	exec, _, err := r.buildExecutor(preparedRunnerFixture(t, context.Background(), r, msg.RunID), msg, &ir.Workflow{Name: "wf"}, missing, iterlog.Nop(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

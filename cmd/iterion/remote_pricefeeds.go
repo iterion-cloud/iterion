@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
-	"github.com/SocialGouv/iterion/pkg/cli"
-	"github.com/SocialGouv/iterion/pkg/pricefeed"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 	"github.com/spf13/cobra"
 )
 
@@ -247,7 +247,7 @@ func priceEntrySummary(s *modelspecs.Spec) string {
 	for _, flag := range []struct {
 		name  string
 		value *bool
-	}{{"reasoning", s.Reasoning}, {"tool_call", s.ToolCall}, {"temperature", s.Temperature}} {
+	}{{"reasoning", s.Reasoning}, {"tool_call", s.ToolCall}, {"temperature", s.Temperature}, {"image_input", s.ImageInput}} {
 		if flag.value != nil {
 			parts = append(parts, fmt.Sprintf("%s=%v", flag.name, *flag.value))
 		}

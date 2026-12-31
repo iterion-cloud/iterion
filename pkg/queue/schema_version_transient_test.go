@@ -17,7 +17,7 @@ import (
 // only in one pod's log, nothing in the operator's view. Two runs were lost
 // that way before the fleet finished rolling.
 func TestSchemaVersionMismatchIsATypedTransientError(t *testing.T) {
-	newer := &RunMessage{V: SchemaVersion + 1, RunID: "r1", WorkflowName: "wf", IRCompiled: []byte("{}")}
+	newer := &RunMessage{V: MaxSchemaVersion + 1, RunID: "r1", WorkflowName: "wf", IRCompiled: []byte("{}")}
 	err := newer.Validate()
 	if err == nil {
 		t.Fatal("a message from a newer server must not validate")

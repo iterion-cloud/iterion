@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
-	forgeforgejo "github.com/SocialGouv/iterion/pkg/forge/forgejo"
-	forgegithub "github.com/SocialGouv/iterion/pkg/forge/github"
-	forgegitlab "github.com/SocialGouv/iterion/pkg/forge/gitlab"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	forgeforgejo "github.com/iterion-cloud/iterion/pkg/forge/forgejo"
+	forgegithub "github.com/iterion-cloud/iterion/pkg/forge/github"
+	forgegitlab "github.com/iterion-cloud/iterion/pkg/forge/gitlab"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // ReviewRequestWithdrawer is the MIRROR of ReviewerAssigner's pin: github-only
@@ -130,7 +130,7 @@ func TestForgePublishReview_WithdrawsArmedReviewRequests(t *testing.T) {
 // review_url and the merge gate keeps its status.
 func TestForgePublishReview_WithdrawalRefusalNeverDegradesThePublish(t *testing.T) {
 	s, _ := newForgePublishTestServer(t)
-	registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r"})
+	registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", GateContext: "revi/review"})
 	armReviewRequestLogins(t, s, []string{"iterion-bot"})
 	gc := &fakeGateClient{headSHA: "abc"}
 	s.forgeGateClientFor = func(context.Context, forge.Connection) (forgeGateClient, error) { return gc, nil }

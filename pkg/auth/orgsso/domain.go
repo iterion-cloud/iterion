@@ -5,11 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"maps"
 	"net"
 	"sort"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 )
 
 // VerifiedDomain records a tenant's claim over an email domain, proven by a DNS
@@ -122,7 +124,6 @@ type DomainStore interface {
 // ---- in-memory store ----
 
 type MemoryDomainStore struct {
-	mu   sync.RWMutex
 	rows map[string]VerifiedDomain
 }
 
@@ -130,13 +131,16 @@ func NewMemoryDomainStore() *MemoryDomainStore {
 	return &MemoryDomainStore{rows: make(map[string]VerifiedDomain)}
 }
 
-func (m *MemoryDomainStore) Create(_ context.Context, d VerifiedDomain) error {
+func (m *MemoryDomainStore) Create(ctx context.Context, d VerifiedDomain) error {
 	d.Domain = NormalizeDomain(d.Domain)
 	if d.Domain == "" {
 		return ErrDomainInvalid
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	for _, ex := range m.rows {
 		if ex.TenantID == d.TenantID && ex.Domain == d.Domain {
 			return ErrDomainExists
@@ -146,9 +150,12 @@ func (m *MemoryDomainStore) Create(_ context.Context, d VerifiedDomain) error {
 	return nil
 }
 
-func (m *MemoryDomainStore) Get(_ context.Context, id string) (VerifiedDomain, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryDomainStore) Get(ctx context.Context, id string) (VerifiedDomain, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return VerifiedDomain{}, err
+	}
+	defer unlock()
 	d, ok := m.rows[id]
 	if !ok {
 		return VerifiedDomain{}, ErrDomainNotFound
@@ -156,10 +163,13 @@ func (m *MemoryDomainStore) Get(_ context.Context, id string) (VerifiedDomain, e
 	return d, nil
 }
 
-func (m *MemoryDomainStore) Update(_ context.Context, d VerifiedDomain) error {
+func (m *MemoryDomainStore) Update(ctx context.Context, d VerifiedDomain) error {
 	d.Domain = NormalizeDomain(d.Domain)
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if _, ok := m.rows[d.ID]; !ok {
 		return ErrDomainNotFound
 	}
@@ -167,9 +177,12 @@ func (m *MemoryDomainStore) Update(_ context.Context, d VerifiedDomain) error {
 	return nil
 }
 
-func (m *MemoryDomainStore) Delete(_ context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryDomainStore) Delete(ctx context.Context, id string) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if _, ok := m.rows[id]; !ok {
 		return ErrDomainNotFound
 	}
@@ -177,9 +190,12 @@ func (m *MemoryDomainStore) Delete(_ context.Context, id string) error {
 	return nil
 }
 
-func (m *MemoryDomainStore) ListByTenant(_ context.Context, tenantID string) ([]VerifiedDomain, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryDomainStore) ListByTenant(ctx context.Context, tenantID string) ([]VerifiedDomain, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var out []VerifiedDomain
 	for _, d := range m.rows {
 		if d.TenantID == tenantID {
@@ -190,13 +206,16 @@ func (m *MemoryDomainStore) ListByTenant(_ context.Context, tenantID string) ([]
 	return out, nil
 }
 
-func (m *MemoryDomainStore) TenantsForDomain(_ context.Context, domain string) ([]string, error) {
+func (m *MemoryDomainStore) TenantsForDomain(ctx context.Context, domain string) ([]string, error) {
 	domain = NormalizeDomain(domain)
 	if domain == "" {
 		return nil, nil
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	seen := make(map[string]struct{})
 	var out []string
 	for _, d := range m.rows {
@@ -211,13 +230,16 @@ func (m *MemoryDomainStore) TenantsForDomain(_ context.Context, domain string) (
 	return out, nil
 }
 
-func (m *MemoryDomainStore) IsVerifiedForTenant(_ context.Context, tenantID, domain string) (bool, error) {
+func (m *MemoryDomainStore) IsVerifiedForTenant(ctx context.Context, tenantID, domain string) (bool, error) {
 	domain = NormalizeDomain(domain)
 	if domain == "" {
 		return false, nil
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	for _, d := range m.rows {
 		if d.TenantID == tenantID && d.Domain == domain && d.Verified() {
 			return true, nil
@@ -234,3 +256,11 @@ func defaultTXTLookup(ctx context.Context, name string) ([]string, error) {
 
 // DefaultTXTLookup returns the production net-backed TXT lookup.
 func DefaultTXTLookup() TXTLookupFunc { return defaultTXTLookup }
+
+// A provider or domain changed in a standing write is published with
+// the actor touch and its receipt. Standalone reads use the same lock.
+func (m *MemoryDomainStore) view(ctx context.Context) (*MemoryDomainStore, func(), error) {
+	return credentialtx.ViewContext(ctx, credentialtx.SharedMemory(), m,
+		func() *MemoryDomainStore { return &MemoryDomainStore{rows: maps.Clone(m.rows)} },
+		func(next *MemoryDomainStore) { m.rows = next.rows })
+}

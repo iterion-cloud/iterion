@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/plugins"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/plugins"
 )
 
 func makeTarGz(t *testing.T, files map[string]string) []byte {

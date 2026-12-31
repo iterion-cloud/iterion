@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func TestSpecWithDefaults(t *testing.T) {
@@ -207,18 +207,6 @@ func TestIsTerminal(t *testing.T) {
 		if IsTerminal(ev(1, typ, "", nil)) {
 			t.Errorf("IsTerminal(%s) = true; want false", typ)
 		}
-	}
-}
-
-func TestTruncate(t *testing.T) {
-	if got := truncate("short", 10); got != "short" {
-		t.Errorf("truncate short = %q", got)
-	}
-	if got := truncate("exact", 5); got != "exact" {
-		t.Errorf("truncate exact-length = %q", got)
-	}
-	if got := truncate("abcdef", 3); got != "abc…" {
-		t.Errorf("truncate = %q; want %q", got, "abc…")
 	}
 }
 

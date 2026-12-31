@@ -12,12 +12,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/lease"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/runwatch"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/lease"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/runwatch"
+	"github.com/iterion-cloud/iterion/pkg/server/cloudpublisher"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 // armFixture stands up the smallest world in which a card-watching assistant
@@ -1461,4 +1463,91 @@ func testAssistantWatchCoordinator(s *Server, ws runwatch.Store, worker string) 
 	c := &assistantWatchCoordinator{server: s, worker: worker}
 	c.setRuntime(s.runs, ws, s.effectivePathsFor(s.cfg.WorkDir))
 	return c
+}
+
+func TestAttemptRejectsCancelledWatchDelivery(t *testing.T) {
+	for _, next := range []bool{false, true} {
+		t.Run(fmt.Sprintf("anotherPause=%t", next), func(t *testing.T) { checkMovedWatchPause(t, next) })
+	}
+}
+func checkMovedWatchPause(t *testing.T, next bool) {
+	ctx := context.Background()
+	f := newArmFixture(t, true)
+	const issueID = "native:card"
+	assistant := f.assistant(t, "run-assistant", issueID)
+	assistant.FilePath = filepath.Join(t.TempDir(), "chat.bot")
+	if err := os.WriteFile(assistant.FilePath, []byte("agent chat:\n  model: \"m\"\nworkflow chatbot:\n  entry: chat\n  worktree: none\n  sandbox: none\n  chat -> done\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	assistant.WorkflowHash = "workflow-before-product-deploy"
+	if err := f.rs.SaveRun(ctx, assistant); err != nil {
+		t.Fatalf("SaveRun assistant: %v", err)
+	}
+	target := f.target(t, "run-target", issueID, assistant.CreatedAt.Add(time.Minute))
+	f.coord.armWatchesForTarget(ctx, target)
+	watches, err := f.ws.ListActiveByTarget(ctx, "", target.ID)
+	if err != nil || len(watches) != 1 {
+		t.Fatalf("setup: watches=%d err=%v", len(watches), err)
+	}
+
+	var delivered bool
+	f.coord.resumeRun = func(_ context.Context, spec runview.ResumeSpec) (*runview.LaunchResult, error) {
+		if !spec.Force {
+			t.Fatal("watch delivery must force only its host-attested Copi resume after source drift")
+		}
+		if spec.RunID != assistant.ID || spec.Answers["host_event"] == nil {
+			t.Fatalf("resume spec = %+v, want Copi host-event delivery", spec)
+		}
+		pub := cloudpublisher.NewForTesting(cloudpublisher.Config{Store: f.rs}, func(_ context.Context, msg *queue.RunMessage) error {
+			delivered = true
+			t.Errorf("watch published after active cancel: Force=%t", msg.Resume.Force)
+			return nil
+		})
+		pub.SetCancelForTesting(func(string, store.LeaseIdentity) error { return nil })
+		svc := newTestRunviewService(t, "", runview.WithStore(f.rs), runview.WithLaunchPublisher(pub))
+		r, err := f.rs.LoadRun(ctx, spec.RunID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := store.AsRunExecutionStore(f.rs).AcquireRunExecutionIf(ctx, r.ID, store.RunExecutionExpectation{Status: r.Status, Version: r.CASVersion, Epoch: r.ExecutionEpoch, QueuedAt: r.QueuedAt}, store.ExecutionResume); err != nil || !ok {
+			t.Fatalf("acquire %t %v", ok, err)
+		}
+		if err := pub.CancelRun(ctx, r.ID); err != nil {
+			t.Fatal(err)
+		}
+		r, err = f.rs.LoadRun(ctx, spec.RunID)
+		if err != nil || !r.CancelledActiveExecution {
+			t.Fatalf("cancel %v", err)
+		}
+
+		if next {
+			owner, ok, err := store.AsRunExecutionStore(f.rs).AcquireRunExecutionIf(ctx, r.ID, store.RunExecutionExpectation{Status: r.Status, Version: r.CASVersion, Epoch: r.ExecutionEpoch, QueuedAt: r.QueuedAt}, store.ExecutionResume)
+			if err != nil || !ok {
+				t.Fatalf("reacquire: %v %v", ok, err)
+			}
+			if err := f.rs.PauseRun(store.WithModelCheckpointOwner(ctx, owner), r.ID, &store.Checkpoint{NodeID: "copi", InteractionID: "another-question", BackendPendingToolUseID: "tool-1"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return svc.Resume(ctx, spec)
+	}
+
+	now := time.Now().UTC()
+	ep := runwatch.Episode{
+		ID: "ep-force-current-copi-source", WatchID: watches[0].ID, TargetRunID: target.ID,
+		AssistantRunID: assistant.ID, OutcomeEventID: "evt-source-drift", Kind: trigger.KindRunFailed,
+		State: runwatch.EpisodePending, NextAttemptAt: now, CreatedAt: now, UpdatedAt: now,
+	}
+	if created, err := f.ws.CreateEpisode(ctx, ep); err != nil || !created {
+		t.Fatalf("CreateEpisode: created=%v err=%v", created, err)
+	}
+
+	f.coord.attempt(ctx, ep.ID)
+	if delivered {
+		t.Fatal("cancelled execution was resumed")
+	}
+	stored, err := f.ws.GetWatch(ctx, watches[0].ID)
+	if err != nil || stored.DeliveredEpisodes != 0 {
+		t.Fatalf("unexpected delivery: %v %v", stored, err)
+	}
 }

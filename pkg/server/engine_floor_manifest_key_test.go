@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/floortest"
-	"github.com/SocialGouv/iterion/pkg/botsource"
-	"github.com/SocialGouv/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/internal/floortest"
+	"github.com/iterion-cloud/iterion/pkg/botsource"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 )
 
 // pushTaxonomyBundle is a bundle whose SOURCES ask for no floor at all and
@@ -39,7 +39,7 @@ func pushTaxonomyBundle(requires string) string {
 func TestAdminBotsPush_RefusesAManifestKeyFloorBelowItsRelease(t *testing.T) {
 	pinServerBuild(t, "v"+bundle.CatalogTaxonomySince+"+deadbeef")
 	s, admin, _ := adminBotsServer(t)
-	s.runnerBuilds = &fakeBuildObserver{builds: []string{"v" + bundle.CatalogTaxonomySince + "+abc123"}}
+	s.fleet = liveRunners("v" + bundle.CatalogTaxonomySince + "+abc123")
 	below := floortest.Below(t, bundle.CatalogTaxonomySince)
 
 	w := adminBotsPutQuery(s, admin, "grouped", "", pushTaxonomyBundle(">= "+below))

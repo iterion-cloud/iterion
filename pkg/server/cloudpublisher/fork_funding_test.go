@@ -7,14 +7,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 // The fork run's funding (the operator's decision on #3125): a pool-stamped
@@ -321,7 +321,7 @@ func TestResolveAndSeal_AnUnfundedUntrustedRunIsRefusedAtPublish(t *testing.T) {
 			seedSharedTiers(t, p)
 			wf := compileTestSource(t, anthropicPinnedBot)
 			ctx := store.WithTenant(context.Background(), "team1")
-			res, err := p.resolveAndSealCredentials(ctx, "run-unfunded-fork", "org1", "team1", "owner1", "review-pr", "forks", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustFork, nil, nil, nil, boundaryDerived)
+			res, err := p.resolveAndSealCredentials(ctx, "run-unfunded-fork", "org1", "team1", "owner1", "review-pr", "forks", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustFork, nil, nil, nil, boundaryDerived, cloneTarget{})
 			var refusal *UnfundedProvidersError
 			if !errors.As(err, &refusal) || !refusal.Untrusted || !errors.Is(err, runview.ErrNoLLMCredential) {
 				t.Fatalf("resolveAndSealCredentials = %v, want the typed untrusted refusal", err)
@@ -371,7 +371,7 @@ func TestResolveAndSeal_AForkRunsGatewayOrDeferredRouteIsRefusedAtPublish(t *tes
 			row.seed(t, p)
 			wf := compileTestSource(t, row.bot)
 			ctx := store.WithTenant(context.Background(), "team1")
-			res, err := p.resolveAndSealCredentials(ctx, "run-fork-routes", "org1", "team1", "owner1", "review-pr", "forks", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustFork, nil, nil, nil, boundaryDerived)
+			res, err := p.resolveAndSealCredentials(ctx, "run-fork-routes", "org1", "team1", "owner1", "review-pr", "forks", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustFork, nil, nil, nil, boundaryDerived, cloneTarget{})
 			var refusal *UnfundedProvidersError
 			if !errors.As(err, &refusal) || !refusal.Untrusted || !row.class(refusal) {
 				t.Fatalf("resolveAndSealCredentials = %v, want the typed untrusted refusal naming the row's route class", err)
@@ -379,7 +379,7 @@ func TestResolveAndSeal_AForkRunsGatewayOrDeferredRouteIsRefusedAtPublish(t *tes
 			if res.secretsRef != "" {
 				t.Fatalf("a refused fork run sealed a bundle (ref=%q)", res.secretsRef)
 			}
-			ctrl, cerr := p.resolveAndSealCredentials(ctx, "run-trusted-routes", "org1", "team1", "owner1", "review-pr", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+			ctrl, cerr := p.resolveAndSealCredentials(ctx, "run-trusted-routes", "org1", "team1", "owner1", "review-pr", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 			if cerr != nil || ctrl.secretsRef == "" {
 				t.Fatalf("trusted control: resolveAndSealCredentials = (ref %q, %v), want a sealed bundle — the fixture must fund a trusted run", ctrl.secretsRef, cerr)
 			}
@@ -543,14 +543,14 @@ func TestFundingReaders_AForfaitFundsNoUntrustedRun(t *testing.T) {
 	}
 	untrusted := unfundedPosture{Untrusted: true}
 	for name, got := range map[string]map[string]bool{
-		"bundle":   bundleFunding(bundle, untrusted),
-		"metadata": metadataFunding(x, untrusted),
+		"bundle":   bundleFunding(bundle, untrusted).providers,
+		"metadata": metadataFunding(x, untrusted).providers,
 	} {
 		if got["anthropic"] || !got["zai"] || len(got) != 1 {
 			t.Errorf("%s funding under the untrusted posture = %v, want the key alone (zai) — a forfait cannot cross the sandbox", name, got)
 		}
 	}
-	if got := bundleFunding(bundle, unfundedPosture{}); !got["anthropic"] {
+	if got := bundleFunding(bundle, unfundedPosture{}).providers; !got["anthropic"] {
 		t.Errorf("trusted control: bundle funding = %v, want the forfait's anthropic", got)
 	}
 }

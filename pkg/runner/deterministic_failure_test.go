@@ -15,14 +15,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runtime/recovery"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runtime/recovery"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Measured 2026-09-06 on run 01a07804 (the Billy 1.6.0 dogfood): a
@@ -145,7 +145,7 @@ func TestRecordRetrySkipped_PutsTheDeterministicVerdictOnTheTimeline(t *testing.
 	r := &Runner{cfg: Config{Store: st, Logger: iterlog.Nop()}}
 	msg := &queue.RunMessage{RunID: id, TenantID: "team-1", OwnerID: "u1"}
 
-	r.recordRetrySkipped(msg, store.FailureExpressionFailed,
+	r.recordRetrySkipped(context.Background(), msg, store.FailureExpressionFailed,
 		`compute "delivery_reserve": expr: max() takes 2 arguments, got 3`, nil, "")
 
 	events, err := st.LoadEvents(ctx, id)

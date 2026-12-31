@@ -13,7 +13,7 @@ package botregistry
 import (
 	"errors"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/dsl/unit"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -21,8 +21,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
 )
 
 // Entry is one bot discovered by List. Path is the file (single .bot)
@@ -109,7 +109,7 @@ type Entry struct {
 	// forge:-only bundle. Carried by discovery so the studio Integrations
 	// picker can group bots by trigger and the command router / orchestrator
 	// can resolve a command to a bot. Empty for loose .bot files and bots
-	// that declare no invocations (orchestrators like Nexie/Evoly).
+	// that declare no invocations (orchestrators like Nexie/Deep Blue).
 	Invocations []bundle.Invocation `json:"invocations,omitempty" yaml:"invocations,omitempty"`
 
 	// WhenToUse is the orchestrator-facing "use when" guidance from the
@@ -128,6 +128,12 @@ type Entry struct {
 	// Tags are the bot's orthogonal facets (bundle.KnownBotTags seed,
 	// open set). Carried by discovery for the tag-chip views.
 	Tags []string `json:"tags,omitempty" yaml:"tags,omitempty"`
+
+	// Tier is the bot's maturity from the manifest's closed set
+	// (bundle.BotTiers: stable, beta, alpha, internal). Read-only on every
+	// surface: no metadata patch writes it. Empty when the manifest declares
+	// none (bundlelint C275) and for loose .bot files.
+	Tier string `json:"tier,omitempty" yaml:"tier,omitempty"`
 
 	// Author and Version mirror the manifest fields so the studio Bot
 	// metadata panel can pre-fill + edit them. Empty for loose .bot files.
@@ -528,10 +534,7 @@ func ResolveBotPath(name string, paths []string) (string, error) {
 // ResolveBotPath and the dispatcher's RoutingRunner so a ticket's
 // bot/assignee need not match the catalogue's exact spelling.
 func NormalizeName(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	s = strings.ReplaceAll(s, "_", "-")
-	s = strings.ReplaceAll(s, " ", "-")
-	return s
+	return bundle.NormalizeBotName(s)
 }
 
 // BotsDirName is the conventional committable bot directory at a
@@ -796,6 +799,7 @@ func parseBundle(dir string) (e *Entry, identity, err error) {
 		WhenToUse:       strings.TrimSpace(m.WhenToUse),
 		Category:        m.Category,
 		Tags:            m.Tags,
+		Tier:            m.Tier,
 		Author:          m.Author,
 		Version:         m.Version,
 		Enabled:         m.IsEnabled(), // manifest default; overlay composed in List

@@ -69,6 +69,7 @@ var teamlessResolveAllowed = map[string]string{
 }
 
 func TestBotResolutionSweep_NoLiteralTeamlessResolution(t *testing.T) {
+	t.Parallel()
 	// Both halves of the class: the launch resolution AND the metadata reads
 	// that describe the same launch (a lane that launches a team's fork and
 	// then reads the origin's manifest disagrees with itself in silence).
@@ -101,6 +102,10 @@ var tenantFreeMetadataAllowed = map[string]string{
 	"config_shares_routes.go":    "botManifest is botManifestFor's platform + baked fall-through",
 	"forge_gate_pause_notice.go": "effectiveFindByName is teamBotManifest's fall-through, reached only when the run records no team row",
 	"webhooks_handoff.go":        "the deployment-wide producer FLOOR; teamHandoffProducers is the team half, and the scan picks per run by Run.BotSourceTenant",
+	// The setup read model reads the team tier STRICTLY first (teamBotRow:
+	// a failed read is a 503, never a fall-through), so the tenant-free forms
+	// answer only the platform + baked floor of a name the team does not own.
+	"bot_setup_routes.go": "the platform + baked floor below a team tier read strictly (teamBotRow, botSources.ListByTenant); entryOrigin is entryOriginFor's platform/catalog half",
 	// bakedFindByName, and only after the LAUNCH already resolved the baked
 	// tier: the tenant tiers were consulted and served nothing, so the entry
 	// must come from the bundle that will run and not from the platform
@@ -131,6 +136,7 @@ var roleSweepAllowed = map[string]string{
 }
 
 func TestBotRoleSweep_ConstsOnlyInDefaults(t *testing.T) {
+	t.Parallel()
 	consts := regexp.MustCompile(`defaultWebhookBotReviewPR|defaultWebhookBotReviConverse|branchImproveBotID|featureDevBotID`)
 	constDecl := regexp.MustCompile(`(?m)^const (defaultWebhookBot|branchImproveBotID|featureDevBotID)`)
 	sweepServerFiles(t, func(name, body string) {

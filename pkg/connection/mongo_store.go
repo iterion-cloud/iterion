@@ -10,7 +10,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongoutil"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
 )
 
 // The CLOUD twin of the connection store (cloud-native rule 3: new durable
@@ -201,10 +201,14 @@ func (s *MongoStore) Update(ctx context.Context, c Connection) error {
 	//
 	// A zero match after a SUCCESSFUL Get is therefore a conflict, never a
 	// missing record: the id and the tenant were just proven to match.
-	return mongoutil.ReplaceOneChecked(ctx, s.coll,
+	return mongoutil.ReplaceKeepingLastUsed(ctx, s.coll,
 		bson.M{"_id": c.ID, "tenant_id": c.TenantID, "updated_at": expected},
 		mongoDoc{Connection: c, AliasNorm: aliasNorm(c.Alias)},
 		ErrExists, ErrConflict, "connection: update")
+}
+
+func (s *MongoStore) MarkUsed(ctx context.Context, tenantID, id string, at time.Time) error {
+	return mongoutil.UpdateOneChecked(ctx, s.coll, bson.M{"_id": id, "tenant_id": tenantID}, bson.M{"$set": bson.M{"last_used_at": at}}, ErrNotFound, "connection: mark used")
 }
 
 func (s *MongoStore) Delete(ctx context.Context, tenantID, id string) error {

@@ -1,8 +1,8 @@
 package runtime
 
 import (
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/internal/appinfo"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
 )
 
 // A bundle and the engine that evaluates it are shipped by two different
@@ -32,7 +32,11 @@ var engineBuild = appinfo.FullVersion
 // A run with no bundle, or a bundle declaring nothing, passes silently. A
 // requirement this build cannot ORDER (a `dev` build, a fork's naming scheme)
 // warns and passes: refusing would stop every developer build, and passing in
-// silence would make the declaration a decoration.
+// silence would make the declaration a decoration. That is the local lane's
+// answer — the cloud runner refuses the same pair before this gate (pkg/runner,
+// ErrEngineBuildUnorderable), for a run's own bundle and for the bundle a
+// subbot child opens, since a fleet on a prerelease or dev image would
+// otherwise run with every floor disabled.
 func (e *Engine) refuseBundleRequiringNewerEngine() error {
 	if e.bundle == nil || e.bundle.Manifest == nil {
 		return nil

@@ -8,14 +8,15 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/pat"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/pat"
 )
 
 // outageStore fails exactly one call — GetTeam — and passes everything
@@ -34,6 +35,7 @@ func newPATTestServer(t *testing.T) (*Server, context.Context) {
 	t.Helper()
 	s := newOrgTestServer(t)
 	s.pats = pat.NewMemoryStore()
+	s.wirePATState()
 	seedTeam(t, s, "t1", "acme")
 	if _, err := s.authStore().CreateUser(context.Background(), identity.User{
 		ID: "u1", Email: "u1@x", Status: identity.UserStatusActive, DefaultTeamID: "t1",
@@ -45,14 +47,10 @@ func newPATTestServer(t *testing.T) (*Server, context.Context) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// The super-admin superAdminCtx presents: a token is minted from a live
-	// account only (auth.Service.CheckDerivation reads it).
-	if _, err := s.authStore().CreateUser(context.Background(), identity.User{
-		ID: "admin", Email: "admin@x", Status: identity.UserStatusActive, IsSuperAdmin: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	ctx := auth.WithIdentity(context.Background(), auth.Identity{UserID: "u1", Email: "u1@x", TeamID: "t1", Role: identity.RoleMember, Credential: auth.CredentialAccessToken})
+	// The super-admin superAdminCtx presents — a token is minted from a live
+	// account only (auth.Service.CheckDerivation reads it) — is the one
+	// newOrgTestServer seeds.
+	ctx := auth.WithIdentity(context.Background(), withLiveSession(t, s, auth.Identity{UserID: "u1", Email: "u1@x", TeamID: "t1", Role: identity.RoleMember}))
 	return s, ctx
 }
 
@@ -152,7 +150,8 @@ func TestPATExpiryAndPins(t *testing.T) {
 		// existence gate is what stops a slug-shaped pin minted 201 and
 		// then unable to authenticate ("token team unavailable" forever).
 		w := newErrorRecorder()
-		s.handleCreatePAT(w, orgReq(superAdminCtx(), "POST", "/api/me/tokens", `{"name":"slug","team_id":"pic-graal"}`, ""))
+		admin := auth.WithIdentity(context.Background(), withLiveSession(t, s, auth.Identity{UserID: "admin", IsSuperAdmin: true}))
+		s.handleCreatePAT(w, orgReq(admin, "POST", "/api/me/tokens", `{"name":"slug","team_id":"pic-graal"}`, ""))
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("mint for a non-existent team status = %d, want 400", w.Code)
 		}
@@ -187,7 +186,8 @@ func TestPATExpiryAndPins(t *testing.T) {
 		s2 := New(Config{}, iterlog.New(iterlog.LevelError, nil))
 		s2.authSvc = svc
 		w := newErrorRecorder()
-		s2.handleCreatePAT(w, orgReq(superAdminCtx(), "POST", "/api/me/tokens", `{"name":"outage","team_id":"t1"}`, ""))
+		admin := auth.WithIdentity(context.Background(), withLiveSession(t, s2, auth.Identity{UserID: "admin", IsSuperAdmin: true}))
+		s2.handleCreatePAT(w, orgReq(admin, "POST", "/api/me/tokens", `{"name":"outage","team_id":"t1"}`, ""))
 		if w.Code != http.StatusInternalServerError {
 			t.Fatalf("a store outage must read 5xx, not the client-fault 400: status=%d body=%s", w.Code, w.Diagnostic(t))
 		}
@@ -234,4 +234,58 @@ func TestPATExpiryAndPins(t *testing.T) {
 			t.Fatal("PAT survives membership removal")
 		}
 	})
+}
+
+func TestW3001FinalRevocationSurvivesASecondDisable(t *testing.T) {
+	s, ctx := newPATTestServer(t)
+	if err := s.authStore().UpsertMembership(ctx, identity.Membership{UserID: "u1", TeamID: "t1", Role: identity.RoleOwner}); err != nil {
+		t.Fatal(err)
+	}
+	create := func() (string, string) {
+		row, material := createPAT(t, s, ctx, `{"name":"final","team_id":"t1"}`)
+		if row.TeamID != "t1" {
+			t.Fatal("not pinned")
+		}
+		return row.ID, material
+	}
+	act := func(id string, fn http.HandlerFunc, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := orgReq(ctx, "POST", "/api/me/tokens/"+id, "", "")
+		r.SetPathValue("token_id", id)
+		fn(w, r)
+		if w.Code != want {
+			t.Fatalf("status=%d, want %d", w.Code, want)
+		}
+	}
+	row := func(id string) pat.Token {
+		v, err := s.pats.Get(ctx, id)
+		if err != nil {
+			t.Fatal("missing row")
+		}
+		return v
+	}
+	id, bearer := create()
+	act(id, s.handleDisablePAT, http.StatusOK)
+	act(id, s.handleRevokePAT, http.StatusNoContent)
+	revoked := row(id)
+	act(id, s.handleEnablePAT, http.StatusConflict)
+	if _, err := s.identityFromPAT(ctx, bearer); err == nil {
+		t.Fatal("revoked credential authenticates")
+	}
+	act(id, s.handleRevokePAT, http.StatusNoContent)
+	if !reflect.DeepEqual(revoked, row(id)) {
+		t.Fatal("repeated revocation changed the row")
+	}
+	act(id, s.handleDisablePAT, http.StatusConflict)
+	if !reflect.DeepEqual(revoked, row(id)) {
+		t.Fatal("disable changed a revoked row")
+	}
+	second, _ := create()
+	act(second, s.handleDisablePAT, http.StatusOK)
+	disabled := row(second)
+	act(second, s.handleDisablePAT, http.StatusOK)
+	if !reflect.DeepEqual(disabled, row(second)) {
+		t.Fatal("repeated disable changed the row")
+	}
 }

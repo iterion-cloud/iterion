@@ -9,11 +9,12 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/cloud/metrics"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 type webhookCtxKey struct{}
@@ -178,26 +179,34 @@ func (s *Server) webhookConfigUnavailable(w http.ResponseWriter, provider webhoo
 // webhookLive refuses a webhook that is disabled, or whose provisioning
 // epoch is retired or pending.
 func (s *Server) webhookLive(w http.ResponseWriter, r *http.Request, cfg webhooks.Config) bool {
-	if !cfg.Enabled {
-		httpError(w, http.StatusGone, "webhook disabled")
+	if status, reason := s.webhookLiveness(r.Context(), cfg); status != 0 {
+		httpError(w, status, "%s", reason)
 		return false
+	}
+	return true
+}
+
+// webhookLiveness is webhookLive's verdict without the response: 0 for a
+// live webhook, else the status and reason it is refused with. Every lane
+// that launches through a webhook's config asks here, so a disabled or
+// retired webhook launches nothing whichever door is knocked on.
+func (s *Server) webhookLiveness(ctx context.Context, cfg webhooks.Config) (int, string) {
+	if !cfg.Enabled {
+		return http.StatusGone, "webhook disabled"
 	}
 	if cfg.ProvisionIntegrationID != "" {
 		if s.forgeIntegrations == nil {
-			httpError(w, http.StatusServiceUnavailable, "webhook activation store unavailable")
-			return false
+			return http.StatusServiceUnavailable, "webhook activation store unavailable"
 		}
-		ri, err := s.forgeIntegrations.Get(r.Context(), cfg.ProvisionIntegrationID)
+		ri, err := s.forgeIntegrations.Get(ctx, cfg.ProvisionIntegrationID)
 		if errors.Is(err, forge.ErrIntegrationNotFound) || err == nil && (ri.TenantID != cfg.TenantID || ri.WebhookID != cfg.ID) {
-			httpError(w, http.StatusGone, "webhook epoch retired or pending")
-			return false
+			return http.StatusGone, "webhook epoch retired or pending"
 		}
 		if err != nil {
-			httpError(w, http.StatusServiceUnavailable, "webhook activation unavailable")
-			return false
+			return http.StatusServiceUnavailable, "webhook activation unavailable"
 		}
 	}
-	return true
+	return 0, ""
 }
 
 // webhookRateAllowed applies the per-webhook rate bucket.
@@ -209,9 +218,9 @@ func (s *Server) webhookRateAllowed(w http.ResponseWriter, cfg webhooks.Config) 
 	if bucket.rate <= 0 || bucket.burst <= 0 {
 		bucket = authBucketCfg{rate: defaultWebhookRate.Rate, burst: defaultWebhookRate.Burst}
 	}
-	if ok, retry := s.authLimiter.allow("wh:"+cfg.ID, bucket); !ok {
+	if ok, retry, _ := s.rateLimit("wh", "wh:"+cfg.ID, bucket); !ok {
 		if s.cfg.Metrics != nil {
-			s.cfg.Metrics.WebhookThrottledTotal.WithLabelValues(string(cfg.Provider), "rate_limited").Inc()
+			s.cfg.Metrics.WebhookThrottledTotal.WithLabelValues(string(cfg.Provider), metrics.WebhookThrottledRateLimited).Inc()
 		}
 		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
 		httpError(w, http.StatusTooManyRequests, "rate limited")
@@ -248,13 +257,17 @@ func (s *Server) chargeWebhookQuota(w http.ResponseWriter, r *http.Request, cfg 
 	}
 	if !allowed {
 		if s.cfg.Metrics != nil {
-			s.cfg.Metrics.WebhookThrottledTotal.WithLabelValues(string(cfg.Provider), "quota_exceeded").Inc()
+			s.cfg.Metrics.WebhookThrottledTotal.WithLabelValues(string(cfg.Provider), metrics.WebhookThrottledQuotaExceeded).Inc()
 		}
 		httpError(w, http.StatusTooManyRequests, "monthly call quota exceeded")
 		return release, false
 	}
 	return func() {
-		if err := s.webhookCounter.Release(r.Context(), cfg.TenantID, cfg.ID, now, lim); err != nil && s.logger != nil {
+		// Admission can expire before an unsuccessful write is proven
+		// absent. An independent deadline lets the counter undo that charge.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), s.ingressWriteBound())
+		defer cancel()
+		if err := s.webhookCounter.Release(ctx, cfg.TenantID, cfg.ID, now, lim); err != nil && s.logger != nil {
 			s.logger.Warn("webhooks: release the monthly quota unit of %s: %v", cfg.ID, err)
 		}
 	}, true
@@ -310,16 +323,15 @@ func (s *Server) webhookActing(r *http.Request, cfg webhooks.Config, team *ident
 	return r.WithContext(ctx)
 }
 
-// markWebhookUsed records the webhook's last use. last_used_at is
-// observability, not on the inbound critical path — written detached
-// (bounded, survives request cancel) so the handler isn't serialised behind
-// a Mongo round-trip.
+// markWebhookUsed records the webhook's last use through the credential-use
+// ledger (its throttle absorbs the second record of a delivery whose HMAC
+// verification already recorded it). last_used_at is observability, not on
+// the inbound critical path — written detached so the handler isn't
+// serialised behind a Mongo round-trip.
 func (s *Server) markWebhookUsed(cfg webhooks.Config) {
-	actor := webhookActor(cfg.ID)
-	id, now := cfg.ID, time.Now().UTC()
+	uses, use := s.credentialUses(), webhooks.WebhookUse(cfg)
+	ctx := detachedUseContext(use.Kind, webhookUseMarker(s.webhookConfigs))
 	s.goSafe("webhook-markused", func() {
-		bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = s.webhookConfigs.MarkUsed(store.WithIdentity(bg, cfg.TenantID, actor), id, now)
+		uses.RecordUse(ctx, use)
 	})
 }

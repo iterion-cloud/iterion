@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // The fake Sentry is deliberately LESS kind than the real one (24.11.1, the

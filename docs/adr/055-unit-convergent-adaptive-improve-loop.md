@@ -1,10 +1,12 @@
 # ADR-055 — Unit-convergent, adaptive improvement loop (inverting the "manual Claude Code beats iterion" gap)
 
-Status: **accepted** (2026-07-03). Supersedes the whole-repo-sweep +
+- **Status**: Accepted (2026-07-03). Supersedes the whole-repo-sweep +
 terminal-commit + blind-chunk-review design of the loop-bot family
 (`whole_improve_loop`, `branch_improve_loop`, and the review half of
 `feature_dev`) for the *improvement* use case. Piloted on
 `whole_improve_loop`, then rolled to the family.
+- **Amended by**: [ADR-057](057-axis-driven-work-list-sweep.md)
+- **Amended by**: [ADR-058](058-minimal-framing-lean-on-the-agent.md)
 
 > Amended by [ADR-057](057-axis-driven-work-list-sweep.md) (the unit of
 > work became the axis-driven work-list) and superseded for the improve

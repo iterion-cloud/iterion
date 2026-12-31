@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The CLI's per-run logger is the run.log tee, and that handle is the one
@@ -39,6 +39,9 @@ workflow main:
 		t.Fatalf("compile: %v", res.Diagnostics)
 	}
 
+	if _, err := st.CreateRun(t.Context(), runID, "main", nil); err != nil {
+		t.Fatal(err)
+	}
 	logger := iterlog.New(iterlog.LevelInfo, os.Stderr)
 	// The production shape: the tee replaces the handle, and the run's
 	// matcher is installed on whatever teeRunLog returned.
@@ -48,7 +51,7 @@ workflow main:
 	}
 	defer closer.Close()
 
-	if _, err := buildRunExecutor(
+	if _, err := buildRunExecutor(boundLegacySubbotFixture(t, t.Context(), runID),
 		RunOptions{Vars: map[string]string{"planted": value}}, tiersMatchTheEngine, res.Workflow, st,
 		lineage{runID: runID}, storeDir, logger, "", nil, "main", nil,
 	); err != nil {

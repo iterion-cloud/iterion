@@ -9,8 +9,10 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
+	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Mongo half of store.CredSlotStore: the per-fingerprint ledger behind a
@@ -38,15 +40,33 @@ import (
 // twin needs neither: one mutex holds its whole decision. A release names
 // its admission's entry the same way, on both twins: a failed resume's undo
 // that lands after another resume re-admitted the run leaves that entry.
+//
+// Every judgment reads the primary (primaryCredSlots, primaryRuns), whatever
+// the URI's read preference: a secondary that has not replicated a
+// re-assertion or a transit answers with the entry or the run as they were,
+// and the eviction then takes a place its holder just proved.
 
-// credSlotHolderDoc is one admitted run and the instant of its latest
-// admission — what store.CredSlotGrace is measured from when its document is
-// missing, and the second half of the eviction's own CAS: a $pull names the
-// entry it judged, and a run admitted again since holds an entry with a
-// later instant, which the pull does not match.
+// credSlotHolderDoc is one admitted run and the instant of its entry — what
+// store.CredSlotGrace is measured from when its document is missing, and the
+// second half of the eviction's own CAS: a $pull names the entry it judged,
+// and a run admitted or re-asserted since holds an entry with a later
+// instant, which the pull does not match. AdmittedAt is the instant of the
+// admission that wrote the entry, its identity for ReassertCredSlot: absent
+// on an adopted entry, never moved by a re-assertion.
 type credSlotHolderDoc struct {
-	RunID string    `bson:"run_id"`
-	At    time.Time `bson:"at"`
+	RunID      string     `bson:"run_id"`
+	At         time.Time  `bson:"at"`
+	AdmittedAt *time.Time `bson:"admitted_at,omitempty"`
+}
+
+// primaryCredSlots is the ledger collection read on the primary.
+func (s *Store) primaryCredSlots() *mongo.Collection {
+	return s.credSlots.Clone(options.Collection().SetReadPreference(readpref.Primary()))
+}
+
+// primaryRuns is the runs collection read on the primary.
+func (s *Store) primaryRuns() *mongo.Collection {
+	return s.runs.Clone(options.Collection().SetReadPreference(readpref.Primary()))
 }
 
 type credSlotDoc struct {
@@ -70,6 +90,26 @@ func (d credSlotDoc) holder(runID string) (credSlotHolderDoc, bool) {
 }
 
 var _ store.CredSlotStore = (*Store)(nil)
+var _ store.CredSlotHoldersReader = (*Store)(nil)
+
+// HasCredSlotHolders implements store.CredSlotHoldersReader. A row names a
+// holder when its first entry exists: the row itself is created empty before
+// an admission decides (ReserveCredSlot) and stays empty once its holders
+// leave, so its existence alone says nothing.
+func (s *Store) HasCredSlotHolders(ctx context.Context, fingerprint string) (bool, error) {
+	if fingerprint == "" {
+		return false, fmt.Errorf("store/mongo: cred slot holders: fingerprint is required")
+	}
+	err := s.primaryCredSlots().FindOne(ctx, bson.M{"_id": fingerprint, "holders.0": bson.M{"$exists": true}},
+		options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("store/mongo: cred slot holders of %s: %w", fingerprint, err)
+	}
+	return true, nil
+}
 
 // ReserveCredSlot implements store.CredSlotStore.
 func (s *Store) ReserveCredSlot(ctx context.Context, fingerprint, runID string, max int) (store.CredSlotAdmission, error) {
@@ -103,7 +143,7 @@ func (s *Store) ReserveCredSlot(ctx context.Context, fingerprint, runID string, 
 				fmt.Sprintf("holders.%d", max-1): bson.M{"$exists": false},
 			},
 			bson.M{
-				"$push": bson.M{"holders": credSlotHolderDoc{RunID: runID, At: pushed}},
+				"$push": bson.M{"holders": credSlotHolderDoc{RunID: runID, At: pushed, AdmittedAt: &pushed}},
 				"$set":  bson.M{"updated_at": now},
 			},
 			options.FindOneAndUpdate().SetReturnDocument(options.After),
@@ -116,16 +156,25 @@ func (s *Store) ReserveCredSlot(ctx context.Context, fingerprint, runID string, 
 		}
 		// Not matched: the run already holds a slot, or the row is full.
 		var current credSlotDoc
-		if err := s.credSlots.FindOne(ctx, bson.M{"_id": fingerprint}).Decode(&current); err != nil {
+		if err := s.primaryCredSlots().FindOne(ctx, bson.M{"_id": fingerprint}).Decode(&current); err != nil {
 			return store.CredSlotAdmission{}, fmt.Errorf("store/mongo: read cred slot row %s: %w", fingerprint, err)
 		}
 		if held, ok := current.holder(runID); ok && len(current.Holders) <= max {
-			at, refreshed, err := s.refreshCredSlotHolder(ctx, fingerprint, held, max, now)
+			share, persisted := store.LaunchSlotSharing(ctx, runID)
+			share = share && held.AdmittedAt != nil && !held.AdmittedAt.IsZero()
+			if share && !persisted {
+				return store.CredSlotAdmission{Granted: true, Held: len(current.Holders), At: held.At, SharedToken: *held.AdmittedAt}, nil
+			}
+			at, refreshed, err := s.moveCredSlotHolder(ctx, s.credSlots, fingerprint, held, credSlotMove{bounded: true, max: max, readmit: !share}, now)
 			if err != nil {
 				return store.CredSlotAdmission{}, err
 			}
 			if refreshed {
-				return store.CredSlotAdmission{Granted: true, Held: len(current.Holders), At: at}, nil
+				adm := store.CredSlotAdmission{Granted: true, Held: len(current.Holders), At: at}
+				if share {
+					adm.SharedToken = *held.AdmittedAt
+				}
+				return adm, nil
 			}
 			// The entry or the row moved since the read — pulled, admitted
 			// again by another call, or grown past this cap: decide again
@@ -160,35 +209,89 @@ func (s *Store) ReserveCredSlot(ctx context.Context, fingerprint, runID string, 
 // write cannot match: an error either way, never a loop without an end.
 const credSlotReserveRounds = 32
 
-// refreshCredSlotHolder re-admits a holder in place: one conditional write
-// that moves its entry's instant forward while the row still names that
-// exact entry and holds no more than max runs — a cap lowered below its
-// holders re-admits none of them. Reports the new instant and whether the
-// write landed.
+// credSlotMove is how moveCredSlotHolder moves an entry: with a room clause
+// (bounded: the row holds no more than max runs) or none, and as a
+// re-admission (readmit: the entry's admission identity becomes the new
+// instant) or a re-assertion (the identity stays, and must still be the one
+// read).
+type credSlotMove struct {
+	bounded bool
+	max     int
+	readmit bool
+}
+
+// moveCredSlotHolder moves a holder's entry to a new instant: one conditional
+// write that lands while the row still names that exact entry — its run, its
+// instant and, for a re-assertion, its admission identity — and, bounded,
+// holds no more than max runs: a cap lowered below its holders re-admits none
+// of them. Reports the new instant and whether the write landed.
 //
 // The new instant is what an eviction already in flight cannot match: its
 // $pull names the entry it judged, and the entry it would take is gone —
 // and so is the one an earlier admission's undo names (ReleaseCredSlot).
 // It is strictly later at the millisecond BSON keeps
-// (store.NextCredSlotInstant), or the refreshed entry would be the judged
-// one again.
-func (s *Store) refreshCredSlotHolder(ctx context.Context, fingerprint string, held credSlotHolderDoc, max int, now time.Time) (time.Time, bool, error) {
+// (store.NextCredSlotInstant), or the moved entry would be the judged one
+// again.
+func (s *Store) moveCredSlotHolder(ctx context.Context, coll *mongo.Collection, fingerprint string, held credSlotHolderDoc, move credSlotMove, now time.Time) (time.Time, bool, error) {
 	at := store.NextCredSlotInstant(held.At, now)
 	judged := bson.M{"run_id": held.RunID, "at": held.At}
-	res, err := s.credSlots.UpdateOne(ctx,
-		bson.M{
-			"_id":     fingerprint,
-			"holders": bson.M{"$elemMatch": judged},
-			// At most max holders: the element at index max is absent.
-			fmt.Sprintf("holders.%d", max): bson.M{"$exists": false},
-		},
-		bson.M{"$set": bson.M{"holders.$[held].at": at, "updated_at": now}},
-		options.UpdateOne().SetArrayFilters([]any{bson.M{"held.run_id": held.RunID, "held.at": held.At}}),
-	)
+	arrayFilter := bson.M{"held.run_id": held.RunID, "held.at": held.At}
+	set := bson.M{"holders.$[held].at": at, "updated_at": now}
+	if move.readmit {
+		set["holders.$[held].admitted_at"] = at
+	} else {
+		// A re-assertion moves only the entry of the admission it read.
+		judged["admitted_at"] = held.AdmittedAt
+		arrayFilter["held.admitted_at"] = held.AdmittedAt
+	}
+	filter := bson.M{"_id": fingerprint, "holders": bson.M{"$elemMatch": judged}}
+	if move.bounded {
+		// At most max holders: the element at index max is absent.
+		filter[fmt.Sprintf("holders.%d", move.max)] = bson.M{"$exists": false}
+	}
+	res, err := coll.UpdateOne(ctx, filter, bson.M{"$set": set},
+		options.UpdateOne().SetArrayFilters([]any{arrayFilter}))
 	if err != nil {
-		return time.Time{}, false, fmt.Errorf("store/mongo: re-admit run %s to cred slot %s: %w", held.RunID, fingerprint, err)
+		return time.Time{}, false, fmt.Errorf("store/mongo: move the cred slot %s entry of run %s: %w", fingerprint, held.RunID, err)
 	}
 	return at, res.MatchedCount == 1, nil
+}
+
+// ReassertCredSlot implements store.CredSlotStore: a read of the row on the
+// primary, then a conditional write on the exact entry read — run, instant
+// and admission identity — acknowledged by a majority, so a failover cannot
+// roll back a re-assertion the caller then acts on. A row that moved between
+// the two is decided again on a fresh read, up to credSlotReserveRounds.
+func (s *Store) ReassertCredSlot(ctx context.Context, fingerprint, runID string, token time.Time) (store.CredSlotReassertion, error) {
+	if fingerprint == "" || runID == "" {
+		return store.CredSlotReassertion{}, fmt.Errorf("store/mongo: re-assert cred slot: fingerprint and run id are required (fingerprint=%q run=%q)", fingerprint, runID)
+	}
+	if token.IsZero() {
+		return store.CredSlotReassertion{}, fmt.Errorf("store/mongo: re-assert cred slot %s of run %s: no admission token — a re-assertion names the admission it proves", fingerprint, runID)
+	}
+	majority := s.credSlots.Clone(options.Collection().SetWriteConcern(writeconcern.Majority()))
+	for round := 0; round < credSlotReserveRounds; round++ {
+		var row credSlotDoc
+		err := s.primaryCredSlots().FindOne(ctx, bson.M{"_id": fingerprint}).Decode(&row)
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return store.CredSlotReassertion{}, nil
+		}
+		if err != nil {
+			return store.CredSlotReassertion{}, fmt.Errorf("store/mongo: read cred slot row %s: %w", fingerprint, err)
+		}
+		held, ok := row.holder(runID)
+		if !ok || held.AdmittedAt == nil || !held.AdmittedAt.Equal(token) {
+			return store.CredSlotReassertion{}, nil
+		}
+		at, moved, err := s.moveCredSlotHolder(ctx, majority, fingerprint, held, credSlotMove{}, time.Now().UTC())
+		if err != nil {
+			return store.CredSlotReassertion{}, err
+		}
+		if moved {
+			return store.CredSlotReassertion{Held: true, At: at}, nil
+		}
+	}
+	return store.CredSlotReassertion{}, fmt.Errorf("store/mongo: re-assert cred slot %s of run %s: the row moved under each of %d conditional writes — refused rather than spun on", fingerprint, runID, credSlotReserveRounds)
 }
 
 // adoptUnledgeredCredSlotHolders names in the row every run other than
@@ -197,23 +300,28 @@ func (s *Store) refreshCredSlotHolder(ctx context.Context, fingerprint string, h
 // the adoption store.CredSlotStore's admission performs before it decides.
 // Each push is conditional on the row still not naming the run, so two
 // admissions adopting at once write one entry, and it carries no room check:
-// the run already spends the key, and the row says so even past the cap.
+// the run already spends the key, and the row says so even past the cap. An
+// adopted entry carries no admission identity (admitted_at).
 func (s *Store) adoptUnledgeredCredSlotHolders(ctx context.Context, fingerprint, runID string, now time.Time) error {
-	cur, err := s.runs.Find(ctx, credSlotAdoptableFilter(fingerprint, runID), options.Find().SetProjection(bson.M{"_id": 1}))
+	runs := s.primaryRuns()
+	cur, err := runs.Find(ctx, credSlotAdoptableFilter(fingerprint, runID, now), options.Find().SetProjection(withRunMarks(bson.M{"_id": 1})))
 	if err != nil {
 		return fmt.Errorf("store/mongo: reserve cred slot %s for run %s: list the runs that spend it: %w", fingerprint, runID, err)
 	}
-	var spenders []struct {
-		ID string `bson:"_id"`
-	}
-	if err := cur.All(ctx, &spenders); err != nil {
+	defer cur.Close(ctx)
+	ids, err := servedRunIDs(ctx, runs, cur)
+	if err != nil {
 		return fmt.Errorf("store/mongo: reserve cred slot %s for run %s: read the runs that spend it: %w", fingerprint, runID, err)
+	}
+	spenders := make([]struct{ ID string }, 0, len(ids))
+	for _, id := range ids {
+		spenders = append(spenders, struct{ ID string }{id})
 	}
 	if len(spenders) == 0 {
 		return nil
 	}
 	var row credSlotDoc
-	if err := s.credSlots.FindOne(ctx, bson.M{"_id": fingerprint}).Decode(&row); err != nil {
+	if err := s.primaryCredSlots().FindOne(ctx, bson.M{"_id": fingerprint}).Decode(&row); err != nil {
 		return fmt.Errorf("store/mongo: read cred slot row %s: %w", fingerprint, err)
 	}
 	for _, sp := range spenders {
@@ -233,13 +341,15 @@ func (s *Store) adoptUnledgeredCredSlotHolders(ctx context.Context, fingerprint,
 }
 
 // credSlotAdoptableFilter selects the runs an admission adopts — the query
-// form of store.Run.CredSlotAdoptable: the runs that spend the credential
-// (spendsCredentialFilter) but a queued resume whose own admission is still
-// to come (store.Run.AwaitsCredSlotAdmission).
-func credSlotAdoptableFilter(fingerprint, excludeRunID string) bson.M {
-	filter := spendsCredentialFilter(fingerprint, excludeRunID)
-	filter["$nor"] = bson.A{bson.M{"status": string(store.RunStatusQueued), "cred_admission_pending": true}}
-	return filter
+// form of store.Run.CredSlotAdoptable at now: the runs that spend the
+// credential (spendsCredentialFilter — runs in transit included) but a
+// queued resume whose own admission is still to come
+// (store.Run.AwaitsCredSlotAdmission). The $nor rides every branch, so the
+// $or stays rooted.
+func credSlotAdoptableFilter(fingerprint, excludeRunID string, now time.Time) bson.M {
+	return spendsCredentialFilterWith(fingerprint, excludeRunID, now, bson.M{
+		"$nor": bson.A{bson.M{"status": string(store.RunStatusQueued), "cred_admission_pending": true}},
+	}, notDeletedCandidates)
 }
 
 // SettleCredSlotAdmission implements store.CredSlotStore: one conditional
@@ -256,7 +366,7 @@ func (s *Store) SettleCredSlotAdmission(ctx context.Context, runID string, queue
 		"queued_at":              queuedAt,
 		"cred_admission_pending": true,
 	}))
-	if _, err := s.runs.UpdateOne(ctx, filter, versionRunUpdate(bson.M{
+	if _, err := s.updateRunMetadata(ctx, runID, filter, versionRunUpdate(bson.M{
 		"$unset": bson.M{"cred_admission_pending": ""},
 		"$set":   bson.M{"updated_at": time.Now().UTC()},
 	})); err != nil {
@@ -267,14 +377,18 @@ func (s *Store) SettleCredSlotAdmission(ctx context.Context, runID string, queue
 
 // evictStaleCredSlotHolders pulls every holder whose run no longer spends
 // the credential (store.CredSlotHolderStale), each by the exact entry it
-// judged, and reports how many it pulled.
+// judged, and reports how many it pulled. Each holder's run is read through
+// observeCredSlotHolder, so a protocol-1 holder is judged on its record like
+// any other, and a read refused for any reason but the run's absence or
+// deletion keeps its holder.
 func (s *Store) evictStaleCredSlotHolders(ctx context.Context, fingerprint string, holders []credSlotHolderDoc, now time.Time) (int, error) {
 	// Team-blind: a platform key's holders live in every tenant, and the
 	// caller's own tenant would scope the read back down to its runs.
 	blind := store.TeamBlind(ctx)
+	runs := s.primaryRuns()
 	evicted := 0
 	for _, h := range holders {
-		run, err := s.LoadRun(blind, h.RunID)
+		run, err := observeCredSlotHolder(blind, runs, h.RunID)
 		if !store.CredSlotHolderStale(run, err, h.At, now, fingerprint) {
 			continue
 		}
@@ -289,6 +403,33 @@ func (s *Store) evictStaleCredSlotHolders(ctx context.Context, fingerprint strin
 		evicted += int(res.ModifiedCount)
 	}
 	return evicted, nil
+}
+
+// observeCredSlotHolder reads the run of a ledger holder for the reconcile's
+// judgment: one read of its document on runs (the primary), observed as a
+// window observes each document it reads (observeWindowRecord,
+// store.ObserveListedRecord), from ctx without the binding ctx carries: the
+// header parsed and bound, then the same bytes decoded under that binding
+// with LoadRun's refusals. The header and the data are one incarnation's,
+// and the judgment stays on the primary, which the door's own header
+// observation (store.ObserveRun) would read through the URI's read
+// preference. A missing document is store.ErrRunNotFound, as LoadRun
+// answers it. The recorded workflow source is projected away: the judgment
+// reads the run's status and stamps.
+func observeCredSlotHolder(ctx context.Context, runs *mongo.Collection, id string) (*store.Run, error) {
+	result := runs.FindOne(ctx, withTenantFilter(ctx, bson.M{"_id": id}), options.FindOne().SetProjection(listingProjection()))
+	raw, err := result.Raw()
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, fmt.Errorf("store/mongo: run %s: %w", id, store.ErrRunNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store/mongo: read the run of cred slot holder %s: %w", id, err)
+	}
+	listed, err := observeWindowRecord(ctx, id, raw, result.Decode)
+	if err != nil {
+		return nil, err
+	}
+	return listed.Run, nil
 }
 
 // ReleaseCredSlot implements store.CredSlotStore: the $pull names the entry

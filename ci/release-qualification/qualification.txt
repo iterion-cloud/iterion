@@ -1,0 +1,3 @@
+iterion release qualification: a scratch image that release-qualification.yml
+builds, signs through _sign-image.yml and promotes, in the
+ghcr.io/<owner>/iterion-qualification package only. It ships nothing.

@@ -30,7 +30,7 @@ agent, judge, router, human, tool, compute, emit, wait, await_answers, subbot,
 group, use, workflow
 ```
 
-<a id="the-syntax-profile"></a>**The syntax profile.** A file may open with `dsl: 2` — its first significant line, after blank lines and comments (the `## ---` frontmatter included). Absent means profile 1: the grammar at the 1.0 cut, frozen. The header governs changes of MEANING only, and profile 2 carries four: a `"…"` string reads the standard escapes (`\"` `\\` `\n` `\t` `\r` `\0`) with no directive, where profile 1 keeps every backslash verbatim; a blank line inside a prompt body is kept as a paragraph break, where profile 1 drops it; the profile-1 `## strict-escape: on` directive is refused (E042), as is the retired `project_root:` (E043). Everything else on this page reads the same in both profiles. New files start with the header (`bots create` and the studio write it); an existing file moves with `iterion dsl migrate --to 2 <file|bundle>`, which re-spells the literals so their values do not change, names the prompts whose paragraphs will now reach the model, raises the bundle's `requires.iterion` to the build that reads the profile, and leaves every other byte alone. `iterion validate` says when a headerless file is one profile 2 would read otherwise (C144); a bundle written in profile 2 with no `requires.iterion` draws C252 and is refused at push. A header this build does not read is E040; one below a declaration — or below an `import` — is E041: the lexer took its profile off the first significant line, and read the whole file as profile 1.
+<a id="the-syntax-profile"></a>**The syntax profile.** A file may open with `dsl: 2` — its first significant line, after blank lines and comments (the `## ---` frontmatter included). Absent means profile 1: the grammar at the 1.0 cut, frozen. The header governs changes of MEANING only, and profile 2 carries four: a `"…"` string reads the standard escapes (`\"` `\\` `\n` `\t` `\r` `\0`) with no directive, where profile 1 keeps every backslash verbatim; a blank line inside a prompt body is kept as a paragraph break, where profile 1 drops it; the profile-1 `## strict-escape: on` directive is refused (E042), as is the retired `project_root:` (E043). Everything else on this page reads the same in both profiles. New files start with the header (`bots create` and the studio write it); an existing file moves with `iterion dsl migrate --to 2 <file|bundle>` — or with `iterion fix --to v8`, which does the same rewrite among the other v8 rewrites ([CLI reference](cli-reference.md#iterion-fix)) — which re-spells the literals so their values do not change, names the prompts whose paragraphs will now reach the model, raises the bundle's `requires.iterion` to the build that reads the profile, and leaves every other byte alone. `iterion validate` says when a headerless file is one profile 2 would read otherwise (C144); a bundle written in profile 2 with no `requires.iterion` draws C252 and is refused at push. A header this build does not read is E040; one below a declaration — or below an `import` — is E041: the lexer took its profile off the first significant line, and read the whole file as profile 1.
 
 **Names and keys are unique.** A node id is unique across every node kind (C041 — `emit`, `wait` and `await_answers` included), a prompt, a schema, a cursor or a group among its own kind, and a key of `vars:`, `presets:`, `attachments:` or `secrets:` appears once in its block (E010) — in one file as across two: a duplicate key used to shadow the other in silence.
 
@@ -45,6 +45,8 @@ Declarations may appear in any order subject to validation. A `prompt`, `schema`
 ### Variables and presets
 
 ```iter fragment
+dsl: 2
+
 vars:
   project: string
   mode: string [enum: "autonomous", "interview"] = "autonomous"
@@ -176,7 +178,7 @@ Attachments are uploaded/persisted inputs, not scalar vars. They are available a
 
 ```iter fragment
 secrets:
-  forge_token: "${FORGE_TOKEN}"
+  api_token: "${API_TOKEN}"
   deploy_key:
     value: "${DEPLOY_KEY}"
     as: file
@@ -188,7 +190,7 @@ secrets:
     description: "SSH key used by the deploy step"
 ```
 
-Value secrets render as opaque placeholders and are materialised only at execution sinks. File secrets render as their mounted path. `sinks:` names the materialization sinks the secret may reach — `prompt` (a prompt body hands the model the placeholder), `agent` (the model's own tool input is materialised), `command` (a tool node's `command:` / `postcondition:` / `script:`), `params` (an action's `params:`), `file` (`as: file`), `egress` (the sandbox proxy substitutes it on the wire toward `hosts:`); omitted, the secret reaches every sink. A reference that reaches a sink its secret does not grant is a compile error (C323), and the two sinks the compiler cannot see — `agent`, `egress` — are honoured at run time from the same declaration ([secrets](secrets.md#sinks--where-a-declared-secret-may-be-materialised)). A declaration without `value:` resolves by name from the local/cloud store. Use `{{secrets.forge_token}}` or `{{secrets.deploy_key.path}}`; undeclared references are compile errors. In a tool body, as in an action's `params:`, only the author's own reference ever resolves: a placeholder that arrives through data — a model's output an edge maps, an upstream output, a launch var — stays the text it is, whatever the secret grants, and so does one typed as text (C340 warns on that). The recovery rungs keep it so: the failed body a self-repair model reads, and the input a recovery agent receives, carry every placeholder that is no reference defused, so a model that echoes one back resolves nothing ([ADR-146, amendment of 2026-11-14](adr/146-secret-boundary-v2-grants-and-sinks.md)). In a `script:`, the value is written so that no quoting the author put around the reference can be closed or interpolated by it, and it runs as no code: a shell script reads it from a variable the engine names for that one rendering — so it does not arrive inside single quotes or a quoted heredoc, where the shell expands nothing (C342 warns; write the reference outside the quotes, in an unquoted heredoc, or in its raw form) — and a js or py script receives a JSON string literal whose quote, backquote, `$`, brace and slash characters are escapes, the author's own double quotes read as that one literal. Only the expression position is exact: inside the author's quotes the language cooks the literal once, so text parsed again (JSON in a string) reads what the value spells. A value that form cannot carry as written — a NUL byte in a shell script, invalid UTF-8 in js or py — is refused at the node. A secret name ending in `_redacted` is refused (C341): the engine writes that spelling where another secret must resolve nowhere. A var the SERVER mints for the run (`forge_publish_token`) is the same kind of placeholder in a tool node's `command:` or `postcondition:`, materialised into the child process's environment rather than the command line — the raw `{{!vars.x}}` form keeps the value in the text, and a `script:` body reads the variable by name in its own language (see [secrets](secrets.md)). The protection layers, egress scoping, stores, and limitations are documented in [secrets](secrets.md) and the [secrets reference](secrets-reference.md).
+Value secrets render as opaque placeholders and are materialised only at execution sinks. File secrets render as their mounted path. `sinks:` names the materialization sinks the secret may reach — `prompt` (a prompt body hands the model the placeholder), `agent` (the model's own tool input is materialised), `command` (a tool node's `command:` / `postcondition:` / `script:`), `params` (an action's `params:`), `file` (`as: file`), `egress` (the sandbox proxy substitutes it on the wire toward `hosts:`); omitted, the secret reaches every sink. A reference that reaches a sink its secret does not grant is a compile error (C323), and the two sinks the compiler cannot see — `agent`, `egress` — are honoured at run time from the same declaration ([secrets](secrets.md#sinks--where-a-declared-secret-may-be-materialised)). `hosts:` names each host exactly — `github.com` does not reach `api.github.com` — and the subdomains of a domain only through an explicit wildcard: `*.example.org` (one label, never the apex), `**.example.org` (any depth, never the apex); a bare `*`, a wildcard inside or after a label, a wildcard over a top-level domain (`*.com`), a scheme, a path or a port is a compile error (C092) ([host rule](secrets.md#the-host-rule)). A declaration without `value:` resolves by name from the local/cloud store. Use `{{secrets.api_token}}` or `{{secrets.deploy_key.path}}`; undeclared references are compile errors. `forge_token`, `gitlab_token` and `github_token` are not declarable: the server seals a repo-targeted run's clone credential itself, never mounted, and refuses a workflow that declares one (C216). In a tool body, as in an action's `params:`, only the author's own reference ever resolves: a placeholder that arrives through data — a model's output an edge maps, an upstream output, a launch var — stays the text it is, whatever the secret grants, and so does one typed as text (C340 warns on that). The recovery rungs keep it so: the failed body a self-repair model reads, and the input a recovery agent receives, carry every placeholder that is no reference defused, so a model that echoes one back resolves nothing ([ADR-146, amendment of 2026-11-14](adr/146-secret-boundary-v2-grants-and-sinks.md)). In a `script:`, the value is written so that no quoting the author put around the reference can be closed or interpolated by it, and it runs as no code: a shell script reads it from a variable the engine names for that one rendering — so it does not arrive inside single quotes or a quoted heredoc, where the shell expands nothing (C342 warns; write the reference outside the quotes, in an unquoted heredoc, or in its raw form) — and a js or py script receives a JSON string literal whose quote, backquote, `$`, brace and slash characters are escapes, the author's own double quotes read as that one literal. Only the expression position is exact: inside the author's quotes the language cooks the literal once, so text parsed again (JSON in a string) reads what the value spells. A value that form cannot carry as written — a NUL byte in a shell script, invalid UTF-8 in js or py — is refused at the node. A secret name ending in `_redacted` is refused (C341): the engine writes that spelling where another secret must resolve nowhere. A var the SERVER mints for the run (`forge_publish_token`) is the same kind of placeholder in a tool node's `command:` or `postcondition:`, materialised into the child process's environment rather than the command line — the raw `{{!vars.x}}` form keeps the value in the text, and a `script:` body reads the variable by name in its own language (see [secrets](secrets.md)). The protection layers, egress scoping, stores, and limitations are documented in [secrets](secrets.md) and the [secrets reference](secrets-reference.md).
 
 ## Prompts, schemas, and templates
 
@@ -371,7 +373,7 @@ A declaration reaches `{{vars.<name>}}` (the `vars:` block), the node's own `{{i
 ```iter fragment
 agent reviewer:
   description: "Read-only branch reviewer"
-  backend: "claude_code"
+  backend: "claw"
   model: "anthropic/claude-sonnet-4-6"
   provider: "anthropic,zai"
   input: review_request
@@ -387,7 +389,7 @@ agent reviewer:
   max_tokens: 12000
   reasoning_effort: high
   ambient_context: none   ## none|workspace|operator|all (default workspace, ADR-119)
-  codemode: off           ## on|off, or a block of bounds (implies on) — the model composes its calls as code (claw only, ADR-165)
+  codemode: off           ## on|off, or a block of bounds (+ defer:) (implies on) — the model composes its calls as code (claw only, ADR-165)
   timeout: "20m"
   readonly: true
   publish: review_artifact
@@ -400,7 +402,7 @@ Important property groups:
 |---|---|
 | Model execution | `model`, `backend`, `provider`, and the `claude_code`-compatible binary override `command`. See [backends](backends.md) and [delegation](delegation.md). |
 | Data/prompt | `input`, `output`, `system`, `user`, `publish`, `artifact_labels`, `deliverables`, `description`. |
-| Conversation | `session: fresh\|inherit\|inherit_if_available\|fork\|artifacts_only\|persist`, `interaction`, `interaction_prompt`, `interaction_model`. `persist` (ADR-089) resumes **this node's own** last CLI conversation on re-entry (claude_code / pi / codex); judges and humans stay graph nodes. Trunk-only (C243). |
+| Conversation | `session: fresh\|inherit\|inherit_if_available\|fork\|artifacts_only\|persist`, `interaction`, `interaction_prompt`, `interaction_model`. `persist` (ADR-089) resumes **this node's own** last conversation on re-entry (supported backends: `claw`, `claude_code`, `codex`, `pi`); judges and humans stay graph nodes. Trunk-only (C243). |
 | Tools/access | `tools`, `tool_policy`, `capabilities`, `skills`, `permission`, `mcp`, `sandbox`. The exact Claude spellings `Read`/`Bash`/`Grep` resolve on claw as `read_file`/`bash`/`grep` when the bundle declares the tool-alias engine floor; exact names and unique MCP shorthand win first. See [tool-name aliases](tool-name-aliases.md). A declared `tool_search` searches claw's whole registry but answers for THIS node (#2717): each match is marked `available` against the node's list — an available match carries its schema, an unavailable one says why and hands none out — so `select:` of a tool the node cannot execute reads as unavailable, never as a call that will work. |
 | Limits | `tool_max_steps`, `max_tokens`, `reasoning_effort`, `timeout`, `compaction`, `compress`. |
 | Scheduling | `await`, `needs`, and the workspace-safety assertion `readonly`. |
@@ -434,20 +436,57 @@ agent surveyor:
   backend: "claw"
   codemode:
     tool_calls: 256          ## nested calls ONE program may make (default 64)
+    concurrent_tool_calls: 2 ## nested calls in flight per program (default 1, ceiling 4)
     wall: "2m"               ## the child's lifetime (default "30s")
     cpu: "45s"               ## its CPU-seconds ceiling (default "10s")
     memory: 536870912        ## bytes of heap ROOM above the host's own (default 268435456)
     script_bytes: 524288     ## bytes of program source (default 262144)
     result_bytes: 2097152    ## bytes it may return (default 1048576)
     tool_result_bytes: 131072 ## bytes of ONE tool result (default 65536)
+    subagents_tokens: 200000  ## the node's whole sub-agent reserve (CM-13) — declaring it makes the agent tool callable from this node's programs
+    subagents_tokens_per_agent: 50000 ## one child's hold until it settles its actual usage (default: the whole reserve)
+    subagents_concurrent: 2   ## children of this node in flight (default 1, ceiling 4)
+    subagents_steps_per_agent: 10 ## one child's tool-loop steps (default: the node's own step budget)
 ```
 
 A duration is **quoted**, the spelling `timeout:` uses; a byte size and a
 count are **bare integers**, because this DSL has no byte-size value form and
-inventing one is its own lot. **A bound of `0` is the DEFAULT, not a ban** —
-`Limits.Clamp` reads any non-positive bound as "nobody chose", so
-`tool_calls: 0` is sixty-four calls. There is deliberately no way to spell a
-ban: a node that must run no program declares `codemode: off`. `memory:` is **room, not a total**: the
+inventing one is its own lot. **A bound of `0` means inherit**: when no
+rung chooses `tool_calls`, the default is sixty-four calls. Similarly,
+`concurrent_tool_calls` defaults to serial execution (`1`); it limits the calls
+in flight, not the total number a program may make. The launch flag
+`--codemode-concurrent-tool-calls` overrides it for one run.
+
+`subagents_tokens` arms the node's **sub-agent reserve** (CM-13, ADR-165):
+a program of this node may then start `agent` children, each admitted
+against the reserve before it runs — a hold of `subagents_tokens_per_agent`
+(the whole reserve when unset) that the child's actual usage settles, and at
+most `subagents_concurrent` children in flight. A script cannot choose a
+child's model: children run on the node's own model (ADR-165), and a `model:`
+in a program's agent call is refused. A node that declares no
+`subagents_tokens` keeps the agent tool withheld from its programs, exactly
+as before; the direct (non-script) agent tool is unchanged. A reserve
+without a size is not finite: any `subagents_*` line without
+`subagents_tokens` is refused (**C356**), as is a per-agent hold wider than
+the reserve. Beside `mode: off` the reserve arms nothing as written
+(**C357**), the reach **C348** names for the bounds.
+
+A permission gate judges the program itself: under `permission: deny` or
+`ask`, the `codemode` tool needs an allow rule like any tool, or every
+program is refused (deny) or pauses the run (ask) — **C358** warns at compile
+time. Listing `"codemode"` in `allow:` widens nothing the rules do not already
+allow: each call a program makes is judged one by one, by the same gate.
+
+Use `store_entries` and `store_bytes` in the **workflow** `codemode:` block,
+not on an agent or judge. They bound the bank shared by all codemode programs
+in the run: 32 keys and 131072 bytes of UTF-8 keys plus stored JSON by default,
+capped at 64 keys and 524288 bytes. A run override wins for each field it
+sets (`--codemode-store-entries`, `--codemode-store-bytes`, or
+`codemode_bounds` in the launch API); zero inherits. The same flags can
+restate a quota on resume without clearing the bank. In the remote resume API,
+send `codemode_store: {"store_entries": 48}` to restate just the key quota.
+
+A node that must run no program declares `codemode: off`. `memory:` is **room, not a total**: the
 kernel's `RLIMIT_DATA` is the data segment the script host already holds
 (~86 MiB for the shipped binary, before the program runs) plus this number, so
 it does not shrink as the binary grows (#3383). And there is a **floor** on
@@ -461,15 +500,15 @@ a bound you were RAISING and looser than one you were LOWERING — a mistyped
 C349 is what makes either visible.
 
 Every bound has a **platform ceiling a tenant cannot raise**
-(`scripthost.Ceiling`: 4096 calls, 10m wall, 5m CPU, 2 GiB, 4 MiB of source,
+(`scripthost.Ceiling`: 4096 calls, 4 in flight, 10m wall, 5m CPU, 2 GiB, 4 MiB of source,
 8 MiB returned, 1 MiB per tool result). The parent clamps the request where it
 spawns the program and reports the reduction, so a declaration above the
 ceiling describes something that will not happen: **C347** at compile says so.
 Philosophy 1 forbids a bound with no override; cloud multi-tenancy forbids an
 override with no ceiling.
 
-The rungs resolve **field by field**: the node's value where it set one, else
-the workflow's, else the default. A workflow that raises `tool_calls` for a
+The rungs resolve **field by field**: the launch override, else the node's
+value, else the workflow's, else the default. A workflow that raises `tool_calls` for a
 whole bot is therefore not erased by a node that only wanted a longer `wall`
 — the workflow rung is a default, and this is the same per-field filling the
 clamp already does one rung down. Still no environment rung, for the bounds as
@@ -481,6 +520,51 @@ and a second attempt at the same task crossed the bound and was refused with
 *"the script has spent its budget of 64 tool calls"*. `tool_calls` is the bound
 a real sweep meets first; the byte bounds bite on large tool results, and
 `wall`/`cpu` on a program that computes rather than calls.
+
+Inside the block, `defer: on` moves the node's own `tools:` list out of the
+request's tool array and into the codemode catalogue: the model no longer
+carries those tools' schemas on the wire, and reaches them from a program —
+`call.search` finds one, `call.describe` reads its declaration, `call(name,
+input)` runs it — while the runtime's own appends (the ask channel,
+`todo_write`, the board/runs/watch families, sub-agents, memory) and every
+withheld class stay declared whatever it says — and so does a tool the
+author lists that the runtime appends anyway (`todo_write`, and the
+auto-memory trio where auto-memory is on). **An Ask-able tool is never
+deferred**: inside a program an Ask degrades to a refusal, so a tool the
+node's permission policy can ask about — `permission: ask`, or any `ask:`
+rule naming it, argument-scoped ones like `Bash(git push:*)` included —
+keeps its direct call, and under `permission: ask` nothing is deferred at
+all. Nor is a tool the catalogue bound does not keep whole (past 256 tools,
+an over-long name, an oversized schema): deferral never takes a tool off the
+wire that the program could not reach whole either. Resolved like `mode:` (node over
+workflow, `""` inherits, off by default; **C354** on another value), inert
+as written beside a node's own `mode: off` (**C355**, a warning — the tools
+stay declared; a launch override that turns codemode on makes the defer
+live, as it does the bounds C348 names). claw's `tool_search` marks a
+deferred match `program_only` and hands out no schema for it: the
+declaration is what `call.describe` returns inside the program. A direct
+call naming a deferred tool still executes — the node's door is the union;
+deferral changes what the model is TOLD, not what it may run. A
+sub-agent's conversation does not inherit it: it has no program to reach a
+catalogue with, so every tool its filter grants it is declared. Measured on
+the real families: the deferral pays when the author's tools carry real
+schemas (a hundred 1 KiB-schema tools shrink the tool array by 93 %) and
+costs a few hundred bytes on a node whose only author tool is a bare
+builtin.
+
+**The deferral applies only to unsandboxed execution.** The sandbox
+crossing does not carry it — deliberately, with no queue schema bump — so a
+sandboxed node runs with every tool declared, and the build says so once
+per node on the run log. On iterion.cloud that is every bot of a source
+the isolation floor sandboxes (a team's bots, any non-operator source):
+there `defer: on` changes nothing on the wire today. A runner built before
+the field behaves the same way, which is the safe direction for an
+optimization (#3450).
+
+A block whose only line is `defer:` is still a block, and a block implies
+`mode: on`: `codemode:` with `defer: off` alone under it turns codemode ON
+for the node. Write `mode: off` beside it — or the short form
+`codemode: off` — to keep it off.
 
 `ambient_context: none | workspace | operator | all` picks what the node
 inherits from its surroundings besides its prompt (ADR-119): the
@@ -571,7 +655,7 @@ compute collect:
     completed: "true"
 ```
 
-The collector fires exactly once, after every branch has settled — `wait_all` fails the run when any branch failed, `best_effort` runs with the survivors and lists the failures as `_failed_branches` (and on the `join_ready` event). Neither mode fires on the first arrival. Without `await:`, the collector is the first node with more than one distinct predecessor; a fan-out target that a `condition` router also reaches directly is still a branch head, not the collector, while a trunk edge bypassing the fan-out into a node below the heads (`plan -> collect else`) does elect that node.
+The collector fires exactly once, after every branch has settled — `wait_all` fails the run when any branch failed, `best_effort` runs with the survivors and lists the failures as `_failed_branches` (and on the `join_ready` event) — but stops the run, resumable, rather than go past a human gate a stopped branch left unanswered ([when a gate holds the collector](routers.md#convergence-with-await)). Neither mode fires on the first arrival. The survivors' outputs are merged in branch order — a `fan_out_each`'s item index — so a template node every item runs holds, at the collector and downstream, the highest successful item's output whichever item finished last: one item's output, not the collection ([what the collector reads](routers.md#convergence-with-await)). Without `await:`, the collector is the first node with more than one distinct predecessor; a fan-out target that a `condition` router also reaches directly is still a branch head, not the collector, while a trunk edge bypassing the fan-out into a node below the heads (`plan -> collect else`) does elect that node.
 
 When a fan-out is invoked again, convergence replaces the `outputs.*` view
 of its branch region with the current successful results. Failed branches,
@@ -640,7 +724,7 @@ tool run_tests:
 
 **On the host**, the engine stops waiting 2 s after the command itself exits, and `ITERION_PROC_WAIT_DELAY` ([environment](environment-variables.md)) raises that bound or removes it. The node keeps its exit status and the answer it printed, and what the bound abandoned is reported on the node's `tool_called` event and in the run log ("the command exited 0 and a process it left still holds its output"). The bound does not only stop waiting: it closes the node's output AND kills the process group the command led — the cut is the node's teardown of that group (#2883), dispatched where the sentinel is read, because exec's context watcher is gone as soon as the shell is reaped and the kill it armed is never dispatched. So a job still holding the output dies AT the bound — mid-sleep, before the write that would have taken SIGPIPE is due — and a job that traps `PIPE` dies all the same, the group kill being no signal a trap can shield it from: measured on the same `server &` recipe, where the job's pid stops naming a live process well before its next write was due, the trapping arm's handler never fires, and a silent holder — one that would never write again — is reaped with the group instead of surviving the node's window (`TestABackgroundJobThatKeepsWritingDiesAtTheBoundAndRedirectionIsHowItOutlivesTheNode`, and `TestAGrandchildLeftHoldingTheOutputIsKilledWithTheGroupAtTheBound` for the silent straggler itself). What the group kill cannot reach is a holder that LEFT the group it was spawned in — its own `setsid` — while keeping the pipe: the group is then empty, the kill answers ESRCH, the report names no kill, and the holder outlives the node on its own clock (`TestACutReportsNoKillWhenTheGroupIsAlreadyGone`). Its lines also share that one pipe with the command's own answer, so they interleave and the JSON the node meant to publish no longer parses: a node that declares `output:` **fails** on it ([the output contract](#tool) — its message says when the wait was cut short, so the bytes may be a prefix), and a node that declares none publishes the `{"result": …}` wrapper, where a downstream `{{outputs.deploy.deployed}}` is a hole. What follows about the wrapper and its mark is that second node's reading — and the first's when `ITERION_STRICT_OUTPUT_VALIDATION=0` brings the wrapper back. **Whether a mark comes with it depends on whether anything was CUT.** A job that writes and lets go INSIDE the bound cuts nothing: the node ends with that job, keeps its success, and publishes the contaminated wrapper with no `_drain_cut` and nothing reported — measured on `( sleep 0.5; printf LATE ) & printf '{"deployed":12,"failed":0}'`, where the node is green in about half a second (0.50 s on the host, 0.59 s through the docker driver — the job's own sleep ends it, not the bound), its artifact carries `result: "{\"deployed\":12,\"failed\":0}LATE"` and no mark, and the run log says nothing (`TestAJobThatLetsGoInsideTheBoundContaminatesTheAnswerWithNothingToReport`). A job still holding the pipe when the bound fires IS cut, and a wrapper built from a cut run carries a private `_drain_cut: true` beside it — the one thing that tells a reader those bytes may be a prefix rather than the answer (a whole JSON object the command printed itself is published unmarked even on a cut run: those bytes are an answer, not a possible prefix). **The mark is one-way**: it says these bytes may be short, never that an unmarked answer is the one the command printed. It travels with the output (the artifact a `publish:` writes, the `node_finished` data) and is readable as `{{outputs.<node>._drain_cut}}` on **any** tool node, declared schema or not: an `_`-prefixed field is exempt from the outputs-ref validator ([C031](references/diagnostics.md)/[C032](references/diagnostics.md)) and from the type checker, the exemption session metadata already travels on — so a misspelled `_drain_cutt` compiles too, with no diagnostic, and its raw `{{…}}` reaches the shell as text. An edge gate is the other surface, and the schema does decide there: `deploy -> warn when _drain_cut` is [C014](references/diagnostics.md) on a node that declares an `output:` schema, and compiles and fires on one that does not. **So redirect the job's streams**: `server >/tmp/server.log 2>&1 &` is what lets the job outlive the node — the ONLY form that does, now that holding the output past the bound is what gets the group killed. Nothing then holds the node's output, nothing is cut so nothing is killed, the node ends as soon as the command does, the answer parses, and there is nothing to report.
 
-**Under a sandbox the engine ACTIVATED, whose driver runs the command elsewhere** — the run's own `sandbox_started` event, or the parent's sandbox a subbot runs in (`sandbox_shared` carrying `adopted: true`; the same event says `adopted: false` of a child that did NOT take it), on the docker/podman or the kubernetes driver (those are the driver names; `auto` is the MODE that reads a repository's `.devcontainer/`, never a driver) — **the engine waits for that driver's exec client, not for the command**, so the bound in force is the client's: the driver's own when it set one — which `ITERION_PROC_WAIT_DELAY` reaches only because that driver resolves its default through the same variable, as the kubernetes one does, never because this site applies it over a bound a layer below chose — this site's default otherwise, where the override always reaches (`TestTheSharedRunnerKeepsABoundChosenBelowItAndHandsTheCutBackUnwrapped`, `TestTheOverrideReachesThisSitesBoundAndStopsAtOneChosenBelow`). **Both guarantees above belong to the HOST path, and that path is every run the engine did not place in a sandbox**: `sandbox: none`, and a declared `auto` the host degraded to unsandboxed for want of a container runtime (the run's `sandbox_skipped` event, #1425 — a CI runner or a laptop with no docker/podman), which gets the host reading whole, measured: the report (`stopped waiting after 2s (raise ITERION_PROC_WAIT_DELAY to wait longer)`), the `_drain_cut: true` on the answer, and the knob as the fix — `ITERION_PROC_WAIT_DELAY=6s` waits that run's 4 s tail out, publishes the whole output and leaves no mark. A cut under an activated sandbox is a cut of the CLIENT's pipes, so neither the report nor `_drain_cut` says anything about the in-container job holding the command's output: do not read the mark's absence on a sandboxed node as "whole", nor its presence as that job's doing. What a given driver does with that wait is a measurement, not a rule. The docker driver sets no bound on the client it builds, and `docker exec` itself stops copying some 2 s after the exec'd process exits, then exits 0 — measured with the docker CLI 29.9.2 against `ghcr.io/socialgouv/iterion-sandbox-slim:edge`, a `podman exec` client's grace being its own: a holder writing at 4 s and one writing at 10 s both leave the command's own bytes in hand after 2.05 s, and the same recipe at bounds of 10 ms, 100 ms, 2 s and `off` comes back at 2.04–2.07 s alike with its object parsed and unmarked, so raising the knob widens nothing there. The kubernetes driver does bound every `kubectl` it builds (`kubectlDrainBound`, 2 s, through this same override, `TestKubectlWaitDelayBoundsAnUnresponsiveProcess`), and a client bounded that way raises the sentinel the host's reading answers — about the client's own drain. **So a recipe that needs its whole answer waits for its children, on either path**: `server >/tmp/server.log 2>&1 &` for a job meant to outlive the node, `wait` for the job whose bytes the node publishes — measured through the docker driver, waiting for the job that WRITES the answer (head now, tail at 4 s) comes back at 4.06 s with the whole object, while `wait` on a job that merely HOLDS the output comes back at 4.06 s too and splices its bytes into the answer instead — or have the job write a file the node reads.
+**Under a sandbox the engine ACTIVATED, whose driver runs the command elsewhere** — the run's own `sandbox_started` event, or the parent's sandbox a subbot runs in (`sandbox_shared` carrying `adopted: true`; the same event says `adopted: false` of a child that did NOT take it), on the docker/podman or the kubernetes driver (those are the driver names; `auto` is the MODE that reads a repository's `.devcontainer/`, never a driver) — **the engine waits for that driver's exec client, not for the command**, so the bound in force is the client's: the driver's own when it set one — which `ITERION_PROC_WAIT_DELAY` reaches only because that driver resolves its default through the same variable, as the kubernetes one does, never because this site applies it over a bound a layer below chose — this site's default otherwise, where the override always reaches (`TestTheSharedRunnerKeepsABoundChosenBelowItAndHandsTheCutBackUnwrapped`, `TestTheOverrideReachesThisSitesBoundAndStopsAtOneChosenBelow`). **Both guarantees above belong to the HOST path, and that path is every run the engine did not place in a sandbox**: `sandbox: none`, and a declared `auto` the host degraded to unsandboxed for want of a container runtime (the run's `sandbox_skipped` event, #1425 — a CI runner or a laptop with no docker/podman), which gets the host reading whole, measured: the report (`stopped waiting after 2s (raise ITERION_PROC_WAIT_DELAY to wait longer)`), the `_drain_cut: true` on the answer, and the knob as the fix — `ITERION_PROC_WAIT_DELAY=6s` waits that run's 4 s tail out, publishes the whole output and leaves no mark. A cut under an activated sandbox is a cut of the CLIENT's pipes, so neither the report nor `_drain_cut` says anything about the in-container job holding the command's output: do not read the mark's absence on a sandboxed node as "whole", nor its presence as that job's doing. What a given driver does with that wait is a measurement, not a rule. The docker driver sets no bound on the client it builds, and `docker exec` itself stops copying some 2 s after the exec'd process exits, then exits 0 — measured with the docker CLI 29.9.2 against `ghcr.io/iterion-cloud/iterion-sandbox-slim:edge`, a `podman exec` client's grace being its own: a holder writing at 4 s and one writing at 10 s both leave the command's own bytes in hand after 2.05 s, and the same recipe at bounds of 10 ms, 100 ms, 2 s and `off` comes back at 2.04–2.07 s alike with its object parsed and unmarked, so raising the knob widens nothing there. The kubernetes driver does bound every `kubectl` it builds (`kubectlDrainBound`, 2 s, through this same override, `TestKubectlWaitDelayBoundsAnUnresponsiveProcess`), and a client bounded that way raises the sentinel the host's reading answers — about the client's own drain. **So a recipe that needs its whole answer waits for its children, on either path**: `server >/tmp/server.log 2>&1 &` for a job meant to outlive the node, `wait` for the job whose bytes the node publishes — measured through the docker driver, waiting for the job that WRITES the answer (head now, tail at 4 s) comes back at 4.06 s with the whole object, while `wait` on a job that merely HOLDS the output comes back at 4.06 s too and splices its bytes into the answer instead — or have the job write a file the node reads.
 
 Verified Actions add a deterministic outcome check and bounded recovery:
 
@@ -691,7 +775,7 @@ tool filed_plan:
   output: board_plan
 ```
 
-The facade publishes the filing/verifying verbs: `board.issue.list` and `board.issue.get` (`effect: read`), plus the mutating `board.issue.create`, `board.issue.label` (the relative add, never an absolute rewrite) and `board.issue.transition` — each `deterministic`, each gated by the capability it names (`board.create`, `board.label`, `board.move`), which the node declares as its opt-in. A verb the facade does not serve is refused at admission with the exposed set listed, and warned at compile time ([C336](references/diagnostics.md)). On a native action `retry:` is inert ([C335](references/diagnostics.md)) — the retry ladder's guards are HTTP-answer semantics, and a store refusal is not re-issued in a sleep loop. A plane that cannot serve the native board (a runner with no tenant store wired) refuses the run at admission rather than reading a pod-local board that is not the instance's.
+The facade publishes the filing/verifying verbs: `board.issue.list` and `board.issue.get` (`effect: read`), plus the mutating `board.issue.create`, `board.issue.label` (the relative add, never an absolute rewrite), `board.issue.transition` and `board.issue.comment` (one comment, `id` and `body` only — the author is the board's own default, never a parameter) — each `deterministic`, each gated by the capability it names (`board.create`, `board.label`, `board.move`, `board.comment`), which the node declares as its opt-in. A verb the facade does not serve is refused at admission with the exposed set listed, and warned at compile time ([C336](references/diagnostics.md)). On a native action `retry:` is inert ([C335](references/diagnostics.md)) — the retry ladder's guards are HTTP-answer semantics, and a store refusal is not re-issued in a sleep loop. A plane that cannot serve the native board (a runner with no tenant store wired) refuses the run at admission rather than reading a pod-local board that is not the instance's.
 
 A parameter's name is the **vendor's**, not iterion's, so quote the ones that are not identifiers — `"user-id": 1`, `"status-types": "pull"`. The Forgejo package ships 22 of them, two of which are required path parameters.
 
@@ -912,6 +996,8 @@ Groups are compile-time macros containing agents, judges, routers, humans, tools
 Inside a group, `outputs.gate.value` in an expression and `{{outputs.gate.value}}` in a template refer to that instance's `gate` member (for example `outputs.security.gate.value`). References to nodes outside the group keep their names. Expression string literals and ordinary prose are unchanged. Parameter values are inserted once, verbatim, after local references are bound; a value supplied by `use ... with` is not reinterpreted as another parameter or as a group-local reference. Each instance owns its nested data, and expansion leaves the source AST intact.
 
 ```iter
+dsl: 2
+
 prompt inspect_prompt:
   Inspect the change and report material defects only.
 
@@ -980,6 +1066,8 @@ See [groups, iteration, resources, and sub-bots](groups-iteration-subbots.md) fo
 A bot has a face the outside reads without opening its prompts: what it takes, what it produces, the files it delivers, the deterministic checks that condition what follows, and the effects it has. `contract <name>:` declares it once at top level; the workflow names the one it keeps with `contract: <name>`. A contract carries no prompt, tool or provider setting — and it is **bound to the program** ([ADR-099](adr/099-public-contracts.md)): every declared contract is held to what the program does — an input the program has no var for, an output no node produces — and a contract the program contradicts is a compile error, never a display.
 
 ```iter
+dsl: 2
+
 vars:
   goal: string
 
@@ -1098,9 +1186,11 @@ claw registers in-process tools.)
 A workflow selects the entry node, configures run-wide controls, and declares edges:
 
 ```iter fragment
+dsl: 2
+
 workflow review:
   entry: prepare
-  default_backend: "claude_code"
+  default_backend: "claw"
   worktree: auto
   compress: on
   ambient_context: none
@@ -1314,6 +1404,8 @@ its terminal node. Raise the cap and resume for the former; the latter is
 the case the grace was built for.
 
 ```iter fragment
+dsl: 2
+
 workflow campaign:
   entry: work
   loop_budget_guard: off    # this loop must burn its cap, not stop short
@@ -1433,6 +1525,8 @@ bot's `repo_devbox: off` holds in cloud, while `--repo-devbox` is a local
 run's override.
 
 ```iter fragment
+dsl: 2
+
 workflow review_pr:
   entry: review
   repo_devbox: off    # this run reads the repo, it does not build it
@@ -1475,6 +1569,8 @@ no per-run override yet, so a bot's `off` is final for that bot — declaring
 it is a statement about what the bot *is*, not a per-run cost dial.
 
 ```iter fragment
+dsl: 2
+
 workflow sec_audit_source:
   entry: inventory
   workspace_checkpoint: off   # reads the repo; writes findings, not commits
@@ -1503,6 +1599,8 @@ src -> dst with {
 A chain `a -> b -> c` reads as the edges it names (`a -> b`, `b -> c`), and the clauses at the end of the line belong to the last segment: `a -> b -> c when ok` guards `b -> c` only; a clause before a further arrow is refused (E032) — write that segment on its own line. Optional `when`/`else`, `as`, and `with` clauses may appear in any order, once each. `else` is the explicit fallback when no sibling guard matched — and no loop or foreach back-edge from the same node still has work, which wins over every fallback. A quoted `when` uses the bounded expression language. In a `with` mapping, `{{input.field}}` is the source node's output (C034 checks that output schema); `{{vars.name}}` is a workflow variable; `{{outputs.node.field}}` names any prior node. There is no silent fallback from `input` to run-level inputs.
 
 Quoted `when` expressions are evaluated in parallel branch bodies as well as on the trunk, against that branch's private outputs, artifacts, loop state, and shared run variables. Migration note: older runtimes skipped expression-form edges inside `fan_out_all`, `fan_out_each`, and `llm multi: true` branches, so an existing workflow may now take a guarded route that previously fell through to `else` or an unconditional edge.
+
+**A `when` that fails.** A quoted `when` that fails to evaluate skips its edge — the run log names the expression and the error — and selection reads the node's next edge; in an Exact run, arithmetic the exact contract refuses fails the crossing with `EXPRESSION_FAILED` instead. A stop that lands while a node's edges are chosen is no failed `when`, whatever the evaluation it overtakes returns: an operator's cancel, a drain, the deadline. No sibling, `else` or fallback edge takes the crossing in its place. The run records the stop as it records any stop — the cancel `cancelled`, the drain `INTERRUPTED`, the deadline `TIMEOUT` — with the checkpoint on that node when the engine still owns the run; in a branch, the branch's cursor names the node and the run's checkpoint stays on the router. If the publisher cancels a running execution, its engine hands over the checkpoint it stopped on once it has torn down, and an ordinary resume chooses the edge from there. It refuses with `AMBIGUOUS_EFFECT` when the cancel cut a node, in another branch for one, or when nothing was handed over: the runner was killed, or is still stopping, and the saved cursor may precede completed work ([resume](resume.md)). Reconcile external effects before using `--force` to accept replay. Cancelling an already queued or paused run does not by itself require that acknowledgement. If a resumed tool call has spent its approval and the dispatch remains unresolved, even an operator cancellation during selection records `AMBIGUOUS_EFFECT`: the call may have run without a durable continuation, so a further resume needs `--force`. Holding an approval claim alone does not establish dispatch. When the checkpoint records a finished node with pending edges, resume chooses the transition from its stored output without invoking the node or its child again. A review gate uses the recorded verdict. This does not settle a pending model effect: without a durable continuation, an ordinary resume can still be refused with `AMBIGUOUS_EFFECT`. In a fan-out branch, the fan-out's own cancellation of its branches — a sibling's pause, a `wait_all` sibling's failure — is no stop of the selection: a node that finished has its edges chosen, and the branch's cursor names the chosen edge's target, so the resume goes on from there without running the node again; the run pauses or fails on the sibling's account. A loop cap or a `foreach` collection whose evaluation the stop interrupts is the stop too, never `EXPRESSION_FAILED`.
 
 Every cycle must carry an `as <loop>(...)` clause. A cap may be a literal, one runtime template reference, a quoted expression over `vars.*` and `outputs.*`, or `unbounded` with a fuel ceiling. If an unbounded loop omits its local fuel, `budget.max_iterations` must supply it; the runtime also applies a no-progress liveness monitor. `as foreach` is different: it walks a finite array sequentially and binds the `each.<name>` namespace.
 
@@ -1639,7 +1737,7 @@ Three steps stand between a `.bot` and its first paid run, each cheaper than the
 2. **`iterion validate --exec workflow.bot`** — the dry run. A program that compiles is run twice under a simulation, every condition true then false, without a model, a shell or the workspace: prompts, `command:`, `script:` and `postcondition:` are rendered by the production renderers and every `{{…}}` left unresolved is named with the reason; shell text is held to `bash -n` (`dash -n` for `language: sh`); a human is answered by a schema-shaped output, a `wait` at once; a `subbot` child is read within the bundle and simulated the same way. A `json`-typed field has no defined shape and the dry run guesses none: it keeps the object shape (a one-element list only where a fan_out_each, a foreach or a `map`/`filter`/`reduce` iterates it, so the body is entered), and an expression that fails on a value the dry run invented — a shaped `json` field, a `json` var without a value, a value derived from one — is **inconclusive**, not a death: the pass goes on, the finding names the value and what would decide it (`--var`, a fixture, a typed field). A fan-out's workspace-safety verdict is taken on the launch given: where a var the program declares has no value — no default, no `--var` — a routing field that launch could still move (a templated `backend:`, a `when:` gate on a `fallbacks:` route) is read as its author wrote it, which refuses rather than admits, and the refusal names those vars and the `--var` that decides them. The report (`exec` in `--json`) lists each pass, the findings by node, the inconclusive expressions under their own heading, the nodes whose output was only a **shape** (a condition read from one decided nothing about the real bot), the branches of a fan-out whose end was neither a ceiling nor a declared refusal (a `best_effort` fan-out finishes the run around them; the dry run names them under `dead_branches`, each once with its crossings), what no pass reached, and two verdicts: `clean` (nothing to fix, nothing undecided) and `failing` (a death or a defect finding). It never decides `valid`: it says what the first paid run would have met — `--strict` makes `failing` the exit code, for a CI gate; an inconclusive expression is printed, not failed. `--fixtures f.json` answers nodes with recorded outputs. The promise is bounded — the dry run *reduces* the runtime class of failure, it does not remove it: a value only a model produces stays a shape, a binary only the image has stays unchecked, said as such ([ADR-100](adr/100-dry-run-at-the-executor-seam.md)).
 3. **`iterion run`** — the real thing, on the build the bot declares in `requires.iterion`.
 
-Around them: `iterion fmt` writes a file in its canonical form — the text the studio saves — proven the same program before it is written (`--check` in CI), and `iterion fix` applies the mechanical remedies the diagnostics carry (today C137, the quotes an author writes around a `{{ref}}` the runtime quotes already). Both refuse by name what they cannot rewrite without changing the program, and leave it as it was. From Claude Code, the MCP tool `local_validate` returns the same JSON as `validate` (`exec` and `fixtures` included).
+Around them: `iterion fmt` writes a file in its canonical form — the text the studio saves — proven the same program before it is written (`--check` in CI), and `iterion fix` applies the mechanical remedies the diagnostics carry (today C137, the quotes an author writes around a `{{ref}}` the runtime quotes already); `iterion fix --to v8` rewrites the constructs v8 removes, and names the ones it leaves to you ([the list](migrations/v8.md#dsl-constructs)). Both refuse by name what they cannot rewrite without changing the program, and leave it as it was. From Claude Code, the MCP tool `local_validate` returns the same JSON as `validate` (`exec` and `fixtures` included).
 
 - [Readable grammar](references/dsl-grammar.md)
 - [Property reference](references/dsl-properties.md) (generated)

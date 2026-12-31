@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	api "github.com/SocialGouv/iterion/pkg/claw/internal/api"
+	api "github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 )
 
 // convertToolsToResponses must NOT emit `"required": null` for a tool whose

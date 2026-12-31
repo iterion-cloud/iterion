@@ -21,10 +21,11 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/SocialGouv/iterion/pkg/botlock"
-	"github.com/SocialGouv/iterion/pkg/botregistry"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/botlock"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/secure/gitproxy"
 )
 
 // Options configures an install.
@@ -54,6 +55,14 @@ type Options struct {
 	// defers it for the whole manifest, and a per-kind flag would let a new
 	// kind resolve under a caller that never promised the order.
 	DeferSharedDeps bool
+	// RemoteOnly says the source was named by someone who does not own this
+	// host (a cloud marketplace entry): it is never read in place as a path
+	// of this host, and it is cloned without links and without git's local
+	// transport (gitlib.ShallowCloneWithoutLinks), so no subpath, index entry
+	// or file of the clone can lead a read out of it. The clone goes through
+	// the connect-time guard (gitproxy.CloneUntrusted): https only, to a
+	// public host, every connect of git admitted to that host alone.
+	RemoteOnly bool
 }
 
 // Result is the structured outcome of an install.
@@ -108,7 +117,7 @@ func Install(ctx context.Context, opts Options) (*Result, error) {
 	if strings.TrimSpace(opts.Source) == "" {
 		return nil, fmt.Errorf("a git URL or local path is required")
 	}
-	url, ref := splitSourceRef(opts.Source)
+	url, ref := splitSourceRef(opts.Source, !opts.RemoteOnly)
 	if opts.Ref != "" {
 		ref = opts.Ref
 	}
@@ -127,7 +136,7 @@ func Install(ctx context.Context, opts Options) (*Result, error) {
 
 	// 1. Resolve the source to a local repo root (clone a URL into a temp dir;
 	//    use a local directory in place).
-	repoRoot, cleanup, err := resolveRepoRoot(ctx, url, ref)
+	repoRoot, cleanup, err := resolveRepoRoot(ctx, url, ref, opts.RemoteOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -245,14 +254,14 @@ func Checkout(ctx context.Context, opts Options) (Options, func(), error) {
 	if strings.TrimSpace(opts.Source) == "" {
 		return opts, func() {}, fmt.Errorf("a git URL or local path is required")
 	}
-	url, ref := splitSourceRef(opts.Source)
+	url, ref := splitSourceRef(opts.Source, !opts.RemoteOnly)
 	if opts.Ref != "" {
 		ref = opts.Ref
 	}
 	if info, err := os.Stat(url); err == nil && info.IsDir() {
 		return opts, func() {}, nil
 	}
-	repoRoot, cleanup, err := resolveRepoRoot(ctx, url, ref)
+	repoRoot, cleanup, err := resolveRepoRoot(ctx, url, ref, opts.RemoteOnly)
 	if err != nil {
 		return opts, func() {}, err
 	}
@@ -408,11 +417,11 @@ func Fetch(ctx context.Context, opts Options) (dir string, cleanup func(), err e
 	if strings.TrimSpace(opts.Source) == "" {
 		return "", func() {}, fmt.Errorf("a git URL or local path is required")
 	}
-	url, ref := splitSourceRef(opts.Source)
+	url, ref := splitSourceRef(opts.Source, !opts.RemoteOnly)
 	if opts.Ref != "" {
 		ref = opts.Ref
 	}
-	repoRoot, rcleanup, err := resolveRepoRoot(ctx, url, ref)
+	repoRoot, rcleanup, err := resolveRepoRoot(ctx, url, ref, opts.RemoteOnly)
 	if err != nil {
 		return "", func() {}, err
 	}
@@ -420,6 +429,12 @@ func Fetch(ctx context.Context, opts Options) (dir string, cleanup func(), err e
 	if err != nil {
 		rcleanup()
 		return "", func() {}, err
+	}
+	if opts.RemoteOnly {
+		if err := refuseLinkedPerimeter(ctx, repoRoot, botDir); err != nil {
+			rcleanup()
+			return "", func() {}, err
+		}
 	}
 	if _, err := bundle.OpenDir(botDir); err != nil {
 		rcleanup()
@@ -438,11 +453,11 @@ func FetchRaw(ctx context.Context, opts Options) (dir string, cleanup func(), er
 	if strings.TrimSpace(opts.Source) == "" {
 		return "", func() {}, fmt.Errorf("a git URL or local path is required")
 	}
-	url, ref := splitSourceRef(opts.Source)
+	url, ref := splitSourceRef(opts.Source, !opts.RemoteOnly)
 	if opts.Ref != "" {
 		ref = opts.Ref
 	}
-	repoRoot, rcleanup, err := resolveRepoRoot(ctx, url, ref)
+	repoRoot, rcleanup, err := resolveRepoRoot(ctx, url, ref, opts.RemoteOnly)
 	if err != nil {
 		return "", func() {}, err
 	}
@@ -454,13 +469,43 @@ func FetchRaw(ctx context.Context, opts Options) (dir string, cleanup func(), er
 			return "", func() {}, err
 		}
 	}
+	if opts.RemoteOnly {
+		if err := refuseLinkedPerimeter(ctx, repoRoot, dir); err != nil {
+			rcleanup()
+			return "", func() {}, err
+		}
+	}
 	return dir, rcleanup, nil
+}
+
+// refuseLinkedPerimeter refuses a remote-only checkout whose tree under dir
+// (the directory a caller packs) holds an entry the repository records as
+// a symbolic link. A remote-only clone checks a link out as a plain file
+// holding the link's text (core.symlinks=false), which a packed archive
+// would carry as that file's content; the source is refused instead, by
+// what its index records.
+func refuseLinkedPerimeter(ctx context.Context, repoRoot, dir string) error {
+	rel, err := filepath.Rel(repoRoot, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("%s is not inside the checkout %s", dir, repoRoot)
+	}
+	links, err := gitlib.LinkedEntries(ctx, repoRoot, filepath.ToSlash(rel))
+	if err != nil {
+		return fmt.Errorf("reading the source's index: %w", err)
+	}
+	if len(links) > 0 {
+		return fmt.Errorf("the source records %d symbolic link(s) under %q (first: %s); a source named by someone who does not own this host is packed without links — replace each link with the file it points to", len(links), filepath.ToSlash(rel), links[0])
+	}
+	return nil
 }
 
 // splitSourceRef splits "url#ref" into (url, ref). A '#' whose prefix is an
 // existing local directory is treated as part of the path, not a ref marker.
-func splitSourceRef(src string) (url, ref string) {
+func splitSourceRef(src string, statLocal bool) (url, ref string) {
 	if i := strings.LastIndex(src, "#"); i > 0 {
+		if !statLocal {
+			return src[:i], src[i+1:]
+		}
 		if _, err := os.Stat(src[:i]); err != nil {
 			return src[:i], src[i+1:]
 		}
@@ -470,9 +515,12 @@ func splitSourceRef(src string) (url, ref string) {
 
 // resolveRepoRoot clones a git URL into a temp dir (returning a cleanup that
 // removes it) or returns a local directory in place (cleanup is a no-op).
-func resolveRepoRoot(ctx context.Context, source, ref string) (root string, cleanup func(), err error) {
+func resolveRepoRoot(ctx context.Context, source, ref string, remoteOnly bool) (root string, cleanup func(), err error) {
 	cleanup = func() {}
-	if info, statErr := os.Stat(source); statErr == nil && info.IsDir() {
+	clone := gitlib.ShallowClone
+	if remoteOnly {
+		clone = gitproxy.CloneUntrusted
+	} else if info, statErr := os.Stat(source); statErr == nil && info.IsDir() {
 		abs, e := filepath.Abs(source)
 		if e != nil {
 			return "", cleanup, e
@@ -484,7 +532,7 @@ func resolveRepoRoot(ctx context.Context, source, ref string) (root string, clea
 		return "", cleanup, e
 	}
 	cloneDest := filepath.Join(tmp, "repo")
-	if cerr := gitlib.ShallowClone(ctx, source, ref, cloneDest); cerr != nil {
+	if cerr := clone(ctx, source, ref, cloneDest); cerr != nil {
 		_ = os.RemoveAll(tmp)
 		return "", func() {}, cerr
 	}

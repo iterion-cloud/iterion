@@ -10,7 +10,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
 )
 
 const (

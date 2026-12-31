@@ -1,6 +1,7 @@
 import { errorMessage } from "@/lib/errorHints";
 import { create } from "zustand";
 
+import { announceActLifetime } from "@/api/credentialAct";
 import { getServerInfo } from "@/api/runs";
 import type { ServerInfo } from "@/api/types";
 
@@ -18,8 +19,7 @@ export const useServerInfoStore = create<ServerInfoState>((set) => ({
   refresh: async () => {
     set({ loading: true, error: null });
     try {
-      const info = await getServerInfo();
-      set({ info, loading: false });
+      publishServerInfo(await getServerInfo());
     } catch (e) {
       set({
         loading: false,
@@ -28,6 +28,14 @@ export const useServerInfoStore = create<ServerInfoState>((set) => ({
     }
   },
 }));
+
+// Both the initial store load and the auth probe can teach this page a
+// shorter receipt lifetime. They can finish in either order on different
+// replicas. A failed request makes no announcement.
+export function publishServerInfo(info: ServerInfo) {
+  announceActLifetime(info.credential_act_ttl_ms, useServerInfoStore.getState().info !== null);
+  useServerInfoStore.setState({ info, loading: false, error: null });
+}
 
 export function initializeServerInfo() {
   void useServerInfoStore.getState().refresh();

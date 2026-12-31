@@ -33,12 +33,12 @@ features:
     linkText: Learn the DSL
   - icon: 🤝
     title: Multi-agent, multi-model
-    details: Mix providers and backends per node — a plan from one model reviewed by another. Claude Code, in-process claw, `pi`, Kimi, and Grok, with credential auto-detection.
+    details: Mix providers and models per node — a plan from one model reviewed by another — on claw, the in-process harness, with credential auto-detection.
     link: /backends
     linkText: Backends & routing
   - icon: 🛡️
     title: Safe autonomy
-    details: Per-run Docker/Podman/Kubernetes sandboxes, a tool-permission gate, sealed secrets, and shared budget caps on tokens, cost, and time — on by default.
+    details: Per-run Docker/Podman/Kubernetes sandboxes (on by default locally; in cloud a chart setting), an opt-in tool-permission gate, sealed secrets, and shared budget caps on tokens, cost, and time.
     link: /sandbox
     linkText: Sandbox & policy
   - icon: ⏯️
@@ -71,9 +71,21 @@ features:
 ## ✨ See it
 
 A `.bot` is a readable graph. Here's a plan → implement → review loop that keeps
-fixing until a judge approves — declarative, versioned, re-runnable:
+fixing until a judge approves, three rounds at most — declarative, versioned,
+re-runnable:
 
 ```iter
+dsl: 2
+
+vars:
+  request: string
+
+schema work:
+  text: string
+
+schema feedback:
+  notes: string
+
 schema verdict:
   approved: bool
   notes: string
@@ -81,31 +93,57 @@ schema verdict:
 prompt plan_system:
   Turn the request into a concrete plan: files, steps, constraints.
 
+prompt plan_user:
+  {{vars.request}}
+
 prompt implement_system:
-  Implement the plan, then run the tests.
+  Implement the plan, then run the tests. Address the review notes, if any.
+
+prompt implement_user:
+  Plan: {{outputs.plan.text}}
+  Review notes: {{input.notes}}
 
 prompt review_system:
   Approve only if the change is complete and the tests pass.
 
+prompt review_user:
+  Request: {{vars.request}}
+  Plan: {{outputs.plan.text}}
+  Report: {{outputs.implement.text}}
+
 agent plan:
   model: "anthropic/claude-sonnet-4-6"
+  output: work
   system: plan_system
+  user: plan_user
 
 agent implement:
-  backend: "claude_code"
+  backend: "claw"
+  model: "anthropic/claude-sonnet-4-6"
+  input: feedback
+  output: work
   system: implement_system
+  user: implement_user
+  tools: [read_file, file_edit, write_file, bash, glob, grep]
 
 judge review:
   model: "anthropic/claude-sonnet-4-6"
   output: verdict
   system: review_system
+  user: review_user
+  tools: [read_file, glob, grep]
 
 workflow ship_it:
   entry: plan
-  plan -> implement
+  plan -> implement with {
+    notes: "none yet"
+  }
   implement -> review
-  review -> implement when not approved as fix(3)
+  review -> implement when not approved as fix(3) with {
+    notes: "{{outputs.review.notes}}"
+  }
   review -> done when approved
+  review -> fail
 ```
 
 … which compiles to this graph and runs it — in parallel where it can, with
@@ -116,6 +154,7 @@ flowchart LR
   P(["📝 plan"]) --> I["🤖 implement"] --> R{"⚖️ review"}
   R -->|"✅ approved"| D(["🏁 done"])
   R -->|"🔁 fix · max 3"| I
+  R -->|"❌ still rejected"| F(["⛔ fail"])
 ```
 
 Design it on the canvas or edit the source — both stay in sync in the
@@ -147,17 +186,17 @@ examples of what an operated agent workflow looks like. A few of the jobs they d
 |---|---|---|
 | 🚀 | **Ship software from a prompt** — greenfield apps and end-to-end features | Appy · Featurly · Fini · Bmady |
 | 🔁 | **Continuously review & improve a codebase** — whole-repo and per-branch campaigns, mono-default PR review with optional cross-family confirmation, test coverage | Willy · Billy · Revi · Testy |
-| 🏗️ | **Modernise a legacy codebase** — behaviour-preserving programmes run lot by lot, over a golden-master net that is proved non-blind by mutation, with a doctrine-bound judge for the blocked cases | Morphy · Goldy · Campy · Themis |
-| 🛡️ | **Automated security & supply chain** — SAST, dependency/SCA, diff-scoped CVE & malware shields on every PR | Seki · Depsy · Vulny · Shieldy |
+| 🏗️ | **Modernise a legacy codebase** — behaviour-preserving programmes run lot by lot, over a golden-master net that is proved non-blind by mutation, with a doctrine-bound judge for the blocked cases | Morphy · Goldy · Campy · Grey Area |
+| 🛡️ | **Automated security & supply chain** — SAST, dependency/SCA, diff-scoped CVE & malware shields on every PR | Seki · Depsy · Code Red · Shieldy |
 | ⬆️ | **Upgrade dependencies safely** — multi-stack agentic upgrades with a review gate | Renovacy · Vetty |
-| 📚 | **Keep docs & knowledge aligned** — docs alignment, wiki generation, ADR cartography and ADR re-challenge | Doki · Wikky · Adry · ReArchi |
+| 📚 | **Keep docs & knowledge aligned** — docs alignment, wiki generation, ADR cartography and ADR re-challenge | Doki · Wikky · Adry · White Elephant |
 | ♿ | **Accessibility audits** — RGAA / WCAG on the pinned ultra11y engine; the engine finds and gates, agents only adjudicate | Acci |
 | 🧪 | **Close the end-to-end coverage gap** — inventory an app's features from the outside, keep a committed feature×coverage matrix, write the missing specs | Endy |
 | 📈 | **Make a codebase observable** — error tracking, standardized structured logs, opt-in tracing | Obsy |
-| 🌐 | **Stand up a live review environment** — deploy the current commit and hand back a real https URL for e2e tests and human review | Envy |
-| 🗂️ | **Triage & route work** — classify board cards, auto-open PRs, answer PR questions | Triagy · Revi |
+| 🌐 | **Stand up a live review environment** — deploy the current commit and hand back a real https URL for e2e tests and human review | Green Room |
+| 🗂️ | **Triage & route work** — classify board cards, auto-open PRs, answer PR questions | Right Direction · Revi |
 | 📡 | **Watch & react** — feed/veille monitoring and digests | Vigie |
-| 🧭 | **A strategic partner** — a conversational co-CTO and roadmap, an architectural visionary | Nexie · Evoly |
+| 🧭 | **A strategic partner** — a conversational co-CTO and roadmap, an architectural visionary | Nexie · Deep Blue |
 
 [Browse the full catalogue →](examples.md)
 

@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/knowledge"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/knowledge"
 )
 
 // Tool names surfaced to the LLM. Tracked as constants so prompts,
@@ -27,46 +27,73 @@ const (
 // local-filesystem vs cloud backend; the tool names and prompt blocks
 // are identical either way.
 func installWorkspaceMemory(ctx context.Context, opts *GenerationOptions, store knowledge.MemoryStore, ref knowledge.SpaceRef, spec *delegate.MemorySpec) error {
+	return installMemory(ctx, opts, ref, spec, func(ctx context.Context) (memoryContext, error) {
+		return readMemoryContext(ctx, store, ref, spec.Autoload)
+	}, memoryTools(ctx, store, ref, spec))
+}
+
+// memoryContext is what a node's memory puts in front of its agent, rendered.
+type memoryContext struct {
+	Index    string `json:"index,omitempty"`
+	Autoload string `json:"autoload,omitempty"`
+}
+
+func readMemoryContext(ctx context.Context, store knowledge.MemoryStore, ref knowledge.SpaceRef, autoload []string) (memoryContext, error) {
 	root, err := store.Root(ref)
+	if err != nil {
+		return memoryContext{}, err
+	}
+	index, err := store.BuildIndex(ctx, ref)
+	if err != nil {
+		return memoryContext{}, fmt.Errorf("auto-index: %w", err)
+	}
+	entries, err := store.Autoload(ctx, ref, autoload)
+	if err != nil {
+		return memoryContext{}, fmt.Errorf("autoload: %w", err)
+	}
+	return memoryContext{Index: renderIndexBlock(root, index), Autoload: renderAutoloadBlock(root, entries)}, nil
+}
+
+// memoryTools are the tools a node's memory gives its agent.
+//
+// A run holds no platform authority, so it is not handed a write tool on
+// the instance-wide `global` space — every org reads that space back, and
+// the super-admin gate used to exist on the REST surface ONLY (the engine
+// installed memory_write on spec.Write alone, with no visibility test, and
+// wrote unmetered). The refusal is the SHARED one, so the engine and both
+// store adapters answer the same question: a granted context still gets
+// the tool, so the capability is gated, not removed.
+func memoryTools(ctx context.Context, store knowledge.MemoryStore, ref knowledge.SpaceRef, spec *delegate.MemorySpec) []GenerationTool {
+	var tools []GenerationTool
+	if spec.Read {
+		tools = append(tools, memoryReadTool(store, ref), memoryListTool(store, ref))
+	}
+	if spec.Write && knowledge.AuthorizeSpaceWrite(ctx, ref) == nil {
+		tools = append(tools, memoryWriteTool(store, ref, memoryAttribution(spec.BotID)))
+	}
+	return tools
+}
+
+func installMemory(ctx context.Context, opts *GenerationOptions, ref knowledge.SpaceRef, spec *delegate.MemorySpec, load func(context.Context) (memoryContext, error), tools []GenerationTool) error {
+	front, err := load(ctx)
 	if err != nil {
 		return err
 	}
-
-	index, err := store.BuildIndex(ctx, ref)
-	if err != nil {
-		return fmt.Errorf("auto-index: %w", err)
+	for _, block := range []string{front.Index, front.Autoload} {
+		if block != "" {
+			opts.SystemBlocks = append(opts.SystemBlocks, api.ContentBlock{Type: "text", Text: block})
+		}
 	}
-	if block := renderIndexBlock(root, index); block != "" {
-		opts.SystemBlocks = append(opts.SystemBlocks, api.ContentBlock{Type: "text", Text: block})
-	}
-
-	entries, err := store.Autoload(ctx, ref, spec.Autoload)
-	if err != nil {
-		return fmt.Errorf("autoload: %w", err)
-	}
-	if block := renderAutoloadBlock(root, entries); block != "" {
-		opts.SystemBlocks = append(opts.SystemBlocks, api.ContentBlock{Type: "text", Text: block})
-	}
-
-	// A run holds no platform authority, so it is not handed a write tool on
-	// the instance-wide `global` space — every org reads that space back, and
-	// the super-admin gate used to exist on the REST surface ONLY (the engine
-	// installed memory_write on spec.Write alone, with no visibility test, and
-	// wrote unmetered). The refusal is the SHARED one, so the engine and both
-	// store adapters answer the same question: a granted context still gets
-	// the tool, so the capability is gated, not removed.
-	writeRefused := error(nil)
 	if spec.Write {
-		writeRefused = knowledge.AuthorizeSpaceWrite(ctx, ref)
-	}
-	if writeRefused != nil {
-		// Explicit, never silent: the model is told the tool is withheld and
-		// why, so a withheld capability shows in the transcript instead of
-		// looking like a prompt it ignored. The author is warned at compile
-		// time too (C319).
-		opts.SystemBlocks = append(opts.SystemBlocks, api.ContentBlock{Type: "text", Text: fmt.Sprintf(
-			"<workspace_memory_write_refused space=%q visibility=%q>\n%s\nThis space is instance-wide: an operator writes it through the REST surface (super-admin) or `iterion memory import`. Do not retry; record findings in a tenant-scoped space instead.\n</workspace_memory_write_refused>",
-			ref.Name, ref.Visibility, writeRefused.Error())})
+		if refused := knowledge.AuthorizeSpaceWrite(ctx, ref); refused != nil {
+			// Explicit, never silent: the model is told the tool is withheld and
+			// why, so a withheld capability shows in the transcript instead of
+			// looking like a prompt it ignored. The author is warned at compile
+			// time too (C319).
+			opts.SystemBlocks = append(opts.SystemBlocks, api.ContentBlock{Type: "text", Text: fmt.Sprintf(
+				"<workspace_memory_write_refused space=%q visibility=%q>\n%s\nThis space is instance-wide: an operator writes it through the REST surface (super-admin) or `iterion memory import`. Do not retry; record findings in a tenant-scoped space instead.\n</workspace_memory_write_refused>",
+				ref.Name, ref.Visibility, refused.Error())})
+		}
 	}
 
 	// Extend the prompt cache to cover the memory blocks too: without
@@ -77,14 +104,9 @@ func installWorkspaceMemory(ctx context.Context, opts *GenerationOptions, store 
 		opts.SystemBlocks[n-1].CacheControl = api.EphemeralCacheControl()
 	}
 
-	if spec.Read {
-		opts.Tools = append(opts.Tools, memoryReadTool(store, ref), memoryListTool(store, ref))
-	}
-	if spec.Write && writeRefused == nil {
-		opts.Tools = append(opts.Tools, memoryWriteTool(store, ref, memoryAttribution(spec.BotID)))
-	}
+	opts.Tools = append(opts.Tools, tools...)
 	if spec.PreCompactInject {
-		opts.OnBeforeCompact = memoryPreCompactInjector(ctx, store, ref, spec.Autoload)
+		opts.OnBeforeCompact = memoryPreCompactInjector(ctx, load)
 	}
 	return nil
 }
@@ -242,28 +264,21 @@ func memoryListTool(store knowledge.MemoryStore, ref knowledge.SpaceRef) Generat
 // first: only claw recognises whether it is a previous continuation summary.
 // Returns nil (no-op) when
 // the scope is empty.
-func memoryPreCompactInjector(ctx context.Context, store knowledge.MemoryStore, ref knowledge.SpaceRef, autoload []string) func(messages []api.Message) []api.Message {
+func memoryPreCompactInjector(ctx context.Context, load func(context.Context) (memoryContext, error)) func(messages []api.Message) []api.Message {
 	return func(messages []api.Message) []api.Message {
-		index, err := store.BuildIndex(ctx, ref)
+		front, err := load(ctx)
 		if err != nil {
 			return nil
 		}
-		entries, err := store.Autoload(ctx, ref, autoload)
-		if err != nil {
-			return nil
-		}
-		root, _ := store.Root(ref)
-		indexText := renderIndexBlock(root, index)
-		autoloadText := renderAutoloadBlock(root, entries)
-		if indexText == "" && autoloadText == "" {
-			return nil
-		}
-		text := indexText
-		if autoloadText != "" {
+		text := front.Index
+		if front.Autoload != "" {
 			if text != "" {
 				text += "\n"
 			}
-			text += autoloadText
+			text += front.Autoload
+		}
+		if text == "" {
+			return nil
 		}
 		injected := api.Message{
 			Role:       "user",

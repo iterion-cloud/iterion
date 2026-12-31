@@ -40,11 +40,11 @@ import (
 	"sort"
 	"strings"
 
-	clawapi "github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	clawapi "github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
 )
 
 // pricePerMillion is the per-million-token price (USD) for a small set of
@@ -200,6 +200,15 @@ func EstimateUSDQuietInEnv(ctx context.Context, model string, inputTokens, outpu
 	return estimateUSDWithCache(model, inputTokens, outputTokens, 0, gatewayPricerQuiet, func(name string) string { return credroute.Getenv(ctx, name) })
 }
 
+// EstimateUSDWithCacheQuietInEnv is EstimateUSDWithCacheInEnv with the
+// gateway id resolved quietly: the form the metrics emitter books a
+// cached step with, so the org usage cap and the credential ledger charge
+// the figure the run meter reports while the launch keeps the catalog's
+// per-id warning budget.
+func EstimateUSDWithCacheQuietInEnv(ctx context.Context, model string, inputTokens, outputTokens, cacheReadTokens int) float64 {
+	return estimateUSDWithCache(model, inputTokens, outputTokens, cacheReadTokens, gatewayPricerQuiet, func(name string) string { return credroute.Getenv(ctx, name) })
+}
+
 // EstimateUSDWithCache is EstimateUSD for a caller that measured how much
 // of the prompt the provider served from its cache. Cached input prices at
 // the catalog's cache-read rate when one is published (Scaleway bills
@@ -222,18 +231,60 @@ func EstimateUSDWithCacheInEnv(ctx context.Context, model string, inputTokens, o
 	return estimateUSDWithCache(model, inputTokens, outputTokens, cacheReadTokens, gatewayPricer, func(name string) string { return credroute.Getenv(ctx, name) })
 }
 
+// EstimateUSDWithKnown preserves pricing presence even for measured zero usage.
+func EstimateUSDWithKnown(model string, inputTokens, outputTokens int) (float64, bool) {
+	return estimateUSDWithCacheKnown(model, inputTokens, outputTokens, 0, gatewayPricer, os.Getenv)
+}
+
+// EstimateUSDWithCacheKnownInEnv prices an invocation at its own catalog and
+// retains both cache accounting and the distinction between unknown and zero.
+func EstimateUSDWithCacheKnownInEnv(ctx context.Context, model string, inputTokens, outputTokens, cacheReadTokens int) (float64, bool) {
+	return estimateUSDWithCacheKnown(model, inputTokens, outputTokens, cacheReadTokens, gatewayPricer, func(name string) string { return credroute.Getenv(ctx, name) })
+}
+
+// EstimateUsageKnownInEnv also accounts for separately reported cache
+// writes. The qualified ACP profiles report both cache classes outside
+// input, including Responses where the host already removed the overlap.
+func EstimateUsageKnownInEnv(ctx context.Context, model string, input, output, read, write int) (float64, bool) {
+	if route := modelroute.Parse(model); route.ACPProvider() != "" {
+		return estimateACP(route, input, output, read, write)
+	}
+	return EstimateUSDWithCacheKnownInEnv(ctx, model, input, output, read)
+}
+
+// Both pinned profiles use the standard 10% read rate. The only writer
+// is Messages with its ordinary five-minute cache. Use fractional units
+// even on a one-token fixture so summing steps prices the same as a run.
+func estimateACP(route modelroute.Route, input, output, read, write int) (float64, bool) {
+	vendor := route.ACPProvider() + "/" + route.Wire
+	base, known := EstimateUSDWithKnown(vendor, input, output)
+	if !known || (read <= 0 && write <= 0) {
+		return base, known
+	}
+	perToken, _ := EstimateUSDWithKnown(vendor, 1, 0)
+	return base + perToken*(0.1*float64(max(read, 0))+1.25*float64(max(write, 0))), true
+}
+
 func estimateUSDWithCache(model string, inputTokens, outputTokens, cacheReadTokens int, gatewayPricer func(string, func(string) string) (float64, float64, float64, bool), get func(string) string) float64 {
+	amount, _ := estimateUSDWithCacheKnown(model, inputTokens, outputTokens, cacheReadTokens, gatewayPricer, get)
+	return amount
+}
+
+func estimateUSDWithCacheKnown(model string, inputTokens, outputTokens, cacheReadTokens int, gatewayPricer func(string, func(string) string) (float64, float64, float64, bool), get func(string) string) (float64, bool) {
+	if route := modelroute.Parse(model); route.ACPProvider() != "" {
+		return estimateACP(route, inputTokens, outputTokens, cacheReadTokens, 0)
+	}
 	// FIRST: the gateway branch — a gateway id is whatever the gateway
 	// serves, and must never false-match a vendor table below, not even
 	// claw's live cache. Unknown or unpriced is 0 the budget reads as
 	// unpriced spend (cost_usd_unpriced), never as free.
 	if route := modelroute.Parse(model); route.Gateway() {
 		if gatewayPricer == nil {
-			return 0
+			return 0, false
 		}
 		inPerM, outPerM, cachePerM, known := gatewayPricer(route.Wire, get)
 		if !known {
-			return 0
+			return 0, false
 		}
 		if cachePerM <= 0 {
 			// No cache price published: cached input costs what uncached
@@ -242,11 +293,11 @@ func estimateUSDWithCache(model string, inputTokens, outputTokens, cacheReadToke
 			// uncached*inPerM + cached*inPerM in floating point, and this
 			// fallback's contract is that an unextended table reports the
 			// number it always did, every bit of it.
-			return (float64(inputTokens)*inPerM + float64(outputTokens)*outPerM) / 1_000_000.0
+			return (float64(inputTokens)*inPerM + float64(outputTokens)*outPerM) / 1_000_000.0, true
 		}
 		cached := min(max(cacheReadTokens, 0), inputTokens)
 		uncached := inputTokens - cached
-		return (float64(uncached)*inPerM + float64(cached)*cachePerM + float64(outputTokens)*outPerM) / 1_000_000.0
+		return (float64(uncached)*inPerM + float64(cached)*cachePerM + float64(outputTokens)*outPerM) / 1_000_000.0, true
 	}
 	// First: ask claw's live registry cache. When it has a hit, it
 	// reflects the OpenRouter pricing as published — which means new
@@ -256,7 +307,7 @@ func estimateUSDWithCache(model string, inputTokens, outputTokens, cacheReadToke
 	// subtracted here: the full input prices at the input rate, exactly as
 	// before the cache split.
 	if pricing, ok := livePricing(model); ok {
-		return (float64(inputTokens)*pricing.InputUSDPerMillion + float64(outputTokens)*pricing.OutputUSDPerMillion) / 1_000_000.0
+		return (float64(inputTokens)*pricing.InputUSDPerMillion + float64(outputTokens)*pricing.OutputUSDPerMillion) / 1_000_000.0, true
 	}
 	// The model string arrives in every shape a backend might report:
 	// bare ("claude-opus-5"), qualified ("anthropic/claude-opus-5"),
@@ -270,16 +321,16 @@ func estimateUSDWithCache(model string, inputTokens, outputTokens, cacheReadToke
 	// alone — so a model models.dev knew the price of could still report
 	// no cost at all.
 	if in, out, ok := specRate(prefix, bare); ok {
-		return (float64(inputTokens)*in + float64(outputTokens)*out) / 1_000_000.0
+		return (float64(inputTokens)*in + float64(outputTokens)*out) / 1_000_000.0, true
 	}
 	model = bare
 	// Fallback: the static table below. Used on cold starts (no cache
 	// populated) and for any model neither live source has shipped.
 	p, ok := modelPriceTable[model]
 	if !ok {
-		return 0
+		return 0, false
 	}
-	return (float64(inputTokens)*p.inputUSDPerMillion + float64(outputTokens)*p.outputUSDPerMillion) / 1_000_000.0
+	return (float64(inputTokens)*p.inputUSDPerMillion + float64(outputTokens)*p.outputUSDPerMillion) / 1_000_000.0, true
 }
 
 // splitModelSpec separates a model string's leading component from its model

@@ -1,3 +1,5 @@
+import { useRouter } from "wouter";
+
 import type { PipelineBoardCard } from "@/api/pipelineBoards";
 
 // URL key for a pipeline card. Prefer issue_id (stable across task→run
@@ -19,16 +21,26 @@ export function cardRoutePath(card: PipelineBoardCard): string {
   return `/pipelines/cards/${key.kind}/${encodeURIComponent(key.id)}`;
 }
 
+// Read the router's pathname before useLocation applies decodeURI. By then
+// a slash and the literal text "%2F" would both look like "%2F".
+export function useCardPath() {
+  const router = useRouter();
+  const [pathname] = router.hook(router);
+  const encodedId = pathname.replace(/\/$/, "").split("/").pop() ?? "";
+  return { pathname, encodedId };
+}
+
 export function parseCardRoute(
   kind: string | undefined,
-  id: string | undefined,
+  encodedId: string | undefined,
 ): CardRouteKey | null {
-  if (!kind || !id) return null;
-  const decoded = decodeURIComponent(id);
-  if (kind === "issue" || kind === "run" || kind === "id") {
-    return { kind, id: decoded };
+  if (!encodedId || (kind !== "issue" && kind !== "run" && kind !== "id")) return null;
+  try {
+    return { kind, id: decodeURIComponent(encodedId) };
+  } catch {
+    // A malformed escape in a hand-written link is an invalid card key.
+    return null;
   }
-  return null;
 }
 
 export function findCardByRouteKey(

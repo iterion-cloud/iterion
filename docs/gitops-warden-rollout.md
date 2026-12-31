@@ -1,6 +1,6 @@
 # gitops-warden — binding, calibrating, and flipping a repo to enforce
 
-The runbook for [gitops-warden](https://github.com/SocialGouv/iterion/tree/main/bots/gitops-warden)
+The runbook for [gitops-warden](https://github.com/iterion-cloud/iterion/tree/main/bots/gitops-warden)
 (the bot) and [ADR-124](adr/124-gating-bot-merge-gestures.md) (the doctrine).
 Read it when binding the bot to a gitops repository, before flipping any repo
 from `dry_run` to `enforce`, or when a warden verdict looks wrong and you need
@@ -46,12 +46,12 @@ push bots/gitops-warden`, or the release that bakes it).
 
 ## 2. Author the policy with the team
 
-The bot ships default classes ([skills/review-policy.md](https://github.com/SocialGouv/iterion/tree/main/bots/gitops-warden/skills/review-policy.md)).
+The bot ships default classes ([skills/review-policy.md](https://github.com/iterion-cloud/iterion/tree/main/bots/gitops-warden/skills/review-policy.md)).
 A repo narrows or widens them — **value-level only** — via the file pinned as
 `policy_path` (default `review-policy.md` at the repo root; the
 `.iterion/review-policy.md` convention is a per-repo pin), committed on the
 target branch. The starter is the bot's
-[skills/policy-template.md](https://github.com/SocialGouv/iterion/tree/main/bots/gitops-warden/skills/policy-template.md).
+[skills/policy-template.md](https://github.com/iterion-cloud/iterion/tree/main/bots/gitops-warden/skills/policy-template.md).
 The file cannot approve secrets, datastores, file additions or CI changes —
 the fold enforces the structural class itself, and an MR editing the policy
 escalates.

@@ -4,46 +4,77 @@ on:
   push:
     tags:
       - "v*"
+  # version.yml's sign job, or the operator, pushes the tag on a release commit
+  # whose `[skip ci]` keeps that push from starting this workflow, and the
+  # release flow dispatches it at the tag (ADR-187, ADR-197). A dispatch can
+  # name any ref: the ref job below refuses everything but a release tag,
+  # and every job that signs, uploads or pushes needs it.
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
+# Each job says what it needs: the release job writes the assets, the
+# signing jobs (verify-and-sign, publish-chart) get the OIDC token cosign
+# signs with.
 permissions:
-  contents: write
-  id-token: write   # required by SocialGouv/token-bureau (OIDC exchange)
+  contents: read
 
 jobs:
-  build-binaries:
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      matrix:
-        include:
-          - goos: linux
-            goarch: amd64
-            runner: ubuntu-latest
-          - goos: linux
-            goarch: arm64
-            runner: ubuntu-latest
-          - goos: darwin
-            goarch: amd64
-            runner: macos-latest
-          - goos: darwin
-            goarch: arm64
-            runner: macos-latest
-          - goos: windows
-            goarch: amd64
-            runner: ubuntu-latest
-          - goos: windows
-            goarch: arm64
-            runner: ubuntu-latest
+  # The release this run publishes, or nothing. main's release helper
+  # refuses any ref but a release tag vX.Y.Z whose release the release flow
+  # recorded — a pending or done marker naming the tag's commit, which is
+  # this run's commit, on main or on its release/vX line — and whose
+  # package.json and Chart.yaml say X.Y.Z. A dispatch on a branch, a tag
+  # pushed or moved by hand, a tag on an orphan commit: refused here, and
+  # every job below needs this one, with no condition of its own.
+  ref:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # The run a release commit names, its jobs and its recorded intent.
+      actions: read
+    outputs:
+      version: ${{ steps.ref.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # main's helper, whatever the tag's tree carries, with the whole
+          # history of the release lines it checks the tag's commit against.
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
 
-      # The binaries ship, so they build with the newest patch of go.mod's
-      # minor — patch releases carry the security fixes — rather than the
-      # exact minimum go.mod names (`go-version-file` would install that).
-      # CI tests on go.mod's version; the gap is patch-level only.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Publish only a release the release flow recorded
+        id: ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref }}
+        run: go run -mod=vendor ./scripts/ci/releaseflow verify-tag -ref "$REF" -sha "$GITHUB_SHA" -hold-script scripts/ci/release-major-hold.sh >> "$GITHUB_OUTPUT"
+
+  # The one Go of this release (ADR-188): the newest patch of the tag's
+  # go.mod minor — patch releases carry the security fixes — resolved once,
+  # so every build and the rebuild install the same official version and
+  # each binary records it. CI tests on go.mod's version; the gap is
+  # patch-level only.
+  toolchain:
+    needs: ref
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      go: ${{ steps.go.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Go minor from go.mod
         id: go-minor
         shell: bash
@@ -53,139 +84,476 @@ jobs:
         with:
           go-version: ${{ steps.go-minor.outputs.version }}
           check-latest: true
+          # No restored build cache: another workflow could have written it.
+          cache: false
+
+      - name: The exact Go every build installs
+        id: go
+        shell: bash
+        run: |
+          set -euo pipefail
+          have="$(go env GOVERSION)"
+          printf '%s\n' "$have" | grep -Eqx 'go[0-9]+\.[0-9]+\.[0-9]+'
+          echo "version=${have#go}" >> "$GITHUB_OUTPUT"
+
+  # The studio frontend, built once: the six binaries embed the same bytes,
+  # whose tree hash the reproduce job's own build must give again.
+  frontend:
+    needs: ref
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tree: ${{ steps.frontend.outputs.tree }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: "24"
+          node-version-file: .node-version
 
-      - name: Build studio frontend
-        working-directory: studio
+      - name: Build the studio frontend
+        id: frontend
         env:
-          # macos-latest (M-series) only ships ~7 GB to a runner and
-          # Node 24's default 2 GB old-space cap is too tight for the
-          # vite production build (NodeIcon chunk pushes the heap past
-          # the limit and v8 SIGABRTs). 4096 MiB clears the build with
-          # headroom on every runner OS.
+          # Node 24's default 2 GB old-space cap is too tight for the vite
+          # production build (the NodeIcon chunk pushes the heap past it and
+          # v8 SIGABRTs); 4096 MiB clears it with headroom.
           NODE_OPTIONS: --max-old-space-size=4096
-        run: |
-          corepack enable
-          pnpm install --frozen-lockfile --prefer-offline
-          pnpm exec vite build
-          rm -rf ../pkg/server/static/assets ../pkg/server/static/index.html
-          cp -r dist/* ../pkg/server/static/
+        run: bash scripts/ci/build-cli.sh frontend "$RUNNER_TEMP/frontend.tar" >> "$GITHUB_OUTPUT"
+
+      # No release binary carries the Exact build tag (ADR-181 D1). Every
+      # step that signs, uploads or releases is immediately preceded by the
+      # artifact probe over the paths that step ships: it reads the buildinfo
+      # of each Go binary there, however it was built, and fails the job on
+      # the tag. internal/ciguard (exact_release_source_test.go) pins each
+      # pair.
+      - name: Probe what the artifact uploads
+        shell: bash
+        run: sh scripts/ci/exact-tag-probe.sh --payload ${{ runner.temp }}/frontend.tar
+
+      # Every artifact name carries the run attempt: a job reads only its own
+      # attempt's names, so a re-run never mixes two builds (re-run all jobs).
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cli-frontend-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/frontend.tar
+          if-no-files-found: error
+
+  # Builds the binaries, unsigned: nothing here signs, hashes for a release
+  # or holds an OIDC token. verify-and-sign takes them only once each equals
+  # the reproduce job's rebuild from the tag (ADR-188).
+  build-binaries:
+    needs: [ref, toolchain, frontend]
+    # Every leg cross-compiles on ubuntu-latest, darwin's included: with
+    # CGO_ENABLED=0 the host does not enter the output.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+          - goos: windows
+            goarch: arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Exactly the toolchain job's Go, never a newer one.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: ${{ needs.toolchain.outputs.go }}
+          # No restored build cache: another workflow could have written it.
+          cache: false
+
+      # Outside the checkout: the build refuses a tree holding any file
+      # beyond its commit.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: cli-frontend-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/frontend
 
       - name: Build binary
         env:
-          CGO_ENABLED: 0
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
+          TARGET: ${{ matrix.goos }}/${{ matrix.goarch }}
+          # The version and the commit the ref job proved, the Go the
+          # toolchain job resolved, the frontend the frontend job built.
+          RELEASE_VERSION: ${{ needs.ref.outputs.version }}
+          RELEASE_SHA: ${{ github.sha }}
+          RELEASE_GO: ${{ needs.toolchain.outputs.go }}
+          FRONTEND_TREE: ${{ needs.frontend.outputs.tree }}
+          FRONTEND_TAR: ${{ runner.temp }}/frontend/frontend.tar
+        run: bash scripts/ci/build-cli.sh binary "$FRONTEND_TAR" "$RUNNER_TEMP/cli"
+
+      - name: Probe what the artifact uploads
+        shell: bash
+        run: sh scripts/ci/exact-tag-probe.sh --payload ${{ runner.temp }}/cli/iterion-${{ matrix.goos }}-${{ matrix.goarch }}*
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cli-unsigned-${{ matrix.goos }}-${{ matrix.goarch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cli/iterion-${{ matrix.goos }}-${{ matrix.goarch }}*
+          if-no-files-found: error
+
+  # Rebuilds every binary from a depth-1 clone of the tag, on its own runner,
+  # with a Go it installs from go.dev and a Node it installs from nodejs.org
+  # itself, through the minimal recipe (re-executed under `env -i`, each
+  # `go build` under its own), its own frontend build included. It hands on
+  # only the sha256 of each, as job outputs: an artifact, any job of the run
+  # could replace.
+  reproduce:
+    needs: [ref, toolchain]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      sums: ${{ steps.rebuild.outputs.sums }}
+      frontend: ${{ steps.rebuild.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Not actions/setup-go, the build legs' channel: one altered toolchain
+      # must not build both sides of the comparison.
+      - name: Install the release's Go from go.dev
+        env:
+          RELEASE_GO: ${{ needs.toolchain.outputs.go }}
+        run: bash scripts/ci/fetch-go.sh "$RELEASE_GO" "$RUNNER_TEMP/go-dist"
+
+      # Not actions/setup-node, the frontend job's channel, for the same
+      # reason: the version .node-version pins, from nodejs.org.
+      - name: Install the release's Node from nodejs.org
+        run: bash scripts/ci/fetch-node.sh "$(cat .node-version)" "$RUNNER_TEMP/node-dist"
+
+      - name: Rebuild every binary from the tag
+        id: rebuild
+        env:
+          RELEASE_VERSION: ${{ needs.ref.outputs.version }}
+          RELEASE_SHA: ${{ github.sha }}
+          RELEASE_GO: ${{ needs.toolchain.outputs.go }}
+          REPRODUCE_GOROOT: ${{ runner.temp }}/go-dist/go
+          REPRODUCE_NODEROOT: ${{ runner.temp }}/node-dist/node
         run: |
-          EXT=""
-          if [ "$GOOS" = "windows" ]; then EXT=".exe"; fi
-          OUTPUT="iterion-${GOOS}-${GOARCH}${EXT}"
-          VERSION="$(node -p "require('./package.json').version")"
-          COMMIT="$(git rev-parse --short HEAD)"
-          LDFLAGS="-s -w -X github.com/SocialGouv/iterion/pkg/internal/appinfo.Version=v${VERSION} -X github.com/SocialGouv/iterion/pkg/internal/appinfo.Commit=${COMMIT}"
-          go build -mod=vendor -trimpath -ldflags="${LDFLAGS}" -o "${OUTPUT}" ./cmd/iterion
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "${OUTPUT}" > "${OUTPUT}.sha256"
-          else
-            shasum -a 256 "${OUTPUT}" > "${OUTPUT}.sha256"
-          fi
-          # Expose the resolved output filename to subsequent steps via
-          # GITHUB_ENV so cosign + syft don't have to recompute it.
-          echo "BIN=${OUTPUT}" >> "$GITHUB_ENV"
+          set -euo pipefail
+          bash scripts/ci/reproduce-cli.sh "$RUNNER_TEMP/rebuild" linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
+          cat "$RUNNER_TEMP/rebuild/outputs" >> "$GITHUB_OUTPUT"
 
-      # ─── Supply-chain attestation (Sprint-8 hardening) ─────────────
-      # Only run on the linux/amd64 leg: SBOM is per-source, not per-
-      # arch, so producing one artifact (rather than six copies) keeps
-      # the release page tidy. The binary signatures themselves still
-      # run on every matrix combination below.
-      - name: Generate SBOM (syft, SPDX + CycloneDX)
-        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+  # The SBOMs of what ships, written by a job that holds no id-token: syft
+  # parses the candidate's bytes. They describe the linux/amd64 binary's Go
+  # modules, read from its buildinfo, one pair per release. syft is the
+  # release archive _sign-image.yml installs, the same step word for word
+  # (its comment says how the pin was verified), and runs under `env -i`
+  # through scripts/ci/cli-sbom.sh. The job hands the binary's sha256 and
+  # the SBOMs' on as its `sums` output; verify-and-sign takes the SBOMs only
+  # if that binary is its compared one and the files are the ones hashed.
+  sbom:
+    needs: [build-binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: .
-          format: spdx-json
-          output-file: iterion-sbom.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
+          persist-credentials: false
 
-      - name: Generate SBOM (CycloneDX flavour)
-        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+      - name: Install syft (pinned release, sha256-checked)
+        env:
+          SYFT_VERSION: "1.57.2"
+          SYFT_SHA256: ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
+        run: |
+          set -euo pipefail
+          [[ $SYFT_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::syft version '${SYFT_VERSION}' is not a release version"; exit 1; }
+          [[ $SYFT_SHA256 =~ ^[0-9a-f]{64}$ ]] || { echo "::error::syft sha256 '${SYFT_SHA256}' is not a sha256"; exit 1; }
+          dir="$RUNNER_TEMP/syft"
+          mkdir -p "$dir"
+          archive="$dir/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          curl -sSfL --proto '=https' -o "$archive" "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          got="$(sha256sum "$archive" | cut -d' ' -f1)"
+          [ "$got" = "$SYFT_SHA256" ] || { echo "::error::syft ${SYFT_VERSION} archive hashes to ${got}, want ${SYFT_SHA256}"; exit 1; }
+          tar -xzf "$archive" -C "$dir" syft
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          path: .
-          format: cyclonedx-json
-          output-file: iterion-sbom.cdx.json
-          upload-artifact: false
-          upload-release-assets: false
+          name: cli-unsigned-linux-amd64-${{ github.run_attempt }}
+          path: candidate/linux-amd64
+
+      - name: Generate the SBOMs (syft, SPDX + CycloneDX)
+        run: bash scripts/ci/cli-sbom.sh "$RUNNER_TEMP/syft/syft" candidate/linux-amd64/iterion-linux-amd64 sbom
+
+      - name: Hash the binary and its SBOMs
+        id: sums
+        run: bash scripts/ci/verify-cli.sh sbom-sums candidate/linux-amd64 sbom >> "$GITHUB_OUTPUT"
+
+      - name: Probe what the artifact uploads
+        shell: bash
+        run: sh scripts/ci/exact-tag-probe.sh --payload sbom/*
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cli-sbom-${{ github.run_attempt }}
+          path: sbom/*
+          if-no-files-found: error
+
+  # The only job that signs the CLI binaries. It compares first: every
+  # binary build-binaries uploaded must equal its rebuild from the tag (the
+  # reproduce job's outputs), and the frontend they embed the one the rebuild
+  # built. Then, from the compared copies only, it writes the sidecars, takes
+  # the sbom job's SBOMs once they describe the compared linux/amd64 binary,
+  # checks the binaries against the rebuild again as it signs, and uploads
+  # the one signed set the release attaches, whose digests it hands on as its
+  # `set` output. No SBOM tool runs here: this job holds the signing token.
+  verify-and-sign:
+    needs: [ref, toolchain, frontend, build-binaries, reproduce, sbom]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # cosign keyless signing of the compared binaries.
+      id-token: write
+    outputs:
+      set: ${{ steps.set.outputs.digests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The probe and the comparison's evidence read Go buildinfo with
+      # `go version -m`. Go comes from go.dev, as the reproduce job takes it,
+      # not from actions/setup-go: the job holding the signing token runs no
+      # toolchain from the build legs' channel.
+      - name: Install the release's Go from go.dev
+        env:
+          RELEASE_GO: ${{ needs.toolchain.outputs.go }}
+        run: |
+          set -euo pipefail
+          bash scripts/ci/fetch-go.sh "$RELEASE_GO" "$RUNNER_TEMP/go-dist"
+          echo "$RUNNER_TEMP/go-dist/go/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: cli-unsigned-linux-amd64-${{ github.run_attempt }}
+          path: candidate/linux-amd64
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: cli-unsigned-linux-arm64-${{ github.run_attempt }}
+          path: candidate/linux-arm64
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: cli-unsigned-darwin-amd64-${{ github.run_attempt }}
+          path: candidate/darwin-amd64
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: cli-unsigned-darwin-arm64-${{ github.run_attempt }}
+          path: candidate/darwin-arm64
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: cli-unsigned-windows-amd64-${{ github.run_attempt }}
+          path: candidate/windows-amd64
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: cli-unsigned-windows-arm64-${{ github.run_attempt }}
+          path: candidate/windows-arm64
+
+      # A mismatch fails the release before anything is signed: the run
+      # keeps both sha256 sets (the reproduce job's outputs, the candidates'
+      # artifacts) and both buildinfos (this log and the reproduce job's);
+      # the release is superseded and a new tag cut once the cause is fixed
+      # on main (ADR-188 decision 8).
+      - name: Compare every binary with its rebuild from the tag
+        env:
+          FRONTEND_TREE: ${{ needs.frontend.outputs.tree }}
+          REBUILD_SUMS: ${{ needs.reproduce.outputs.sums }}
+          REBUILD_FRONTEND: ${{ needs.reproduce.outputs.frontend }}
+        run: bash scripts/ci/verify-cli.sh compare candidate set
+
+      # The sbom job's SBOMs, read into a directory of their own: they reach
+      # the set only through the check below, which holds them to the sbom
+      # job's sums and that job's binary to the compared one.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: cli-sbom-${{ github.run_attempt }}
+          path: sbom
+
+      - name: Take the SBOMs of the compared binary
+        env:
+          SBOM_SUMS: ${{ needs.sbom.outputs.sums }}
+        run: bash scripts/ci/verify-cli.sh sbom sbom set
 
       - name: Install cosign
         uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
 
-      - name: Sign binary (cosign keyless OIDC)
+      - name: Probe the binaries before signing them
+        shell: bash
+        run: sh scripts/ci/exact-tag-probe.sh --payload set/iterion-linux-amd64 set/iterion-linux-arm64 set/iterion-darwin-amd64 set/iterion-darwin-arm64 set/iterion-windows-amd64.exe set/iterion-windows-arm64.exe
+
+      - name: Sign binaries (cosign keyless OIDC)
         # Keyless mode uses the GH Actions OIDC token issued under
-        # `id-token: write` (already declared at workflow level), so no
-        # private key is needed and the certificate is logged to the
-        # public Rekor transparency log. Brew + AUR consumers can
-        # verify with `cosign verify-blob --certificate <pem> \
-        # --signature <sig> --certificate-identity-regexp ...`.
+        # `id-token: write` (granted to this job alone), so no private key is
+        # needed and the certificate is logged to the public Rekor
+        # transparency log. A consumer authenticates a binary through
+        # scripts/ci/verify-release-cli.sh, which runs `cosign verify-blob`
+        # with release.yml's exact identity at the tag and every pin, never
+        # with a `.sha256` sidecar (ADR-188, T0.2). The outputs are written
+        # --flag=PATH: the probe step above names every other word the
+        # signing commands take. The step first checks each binary against
+        # the rebuild again: what it signs is what was compared.
+        env:
+          REBUILD_SUMS: ${{ needs.reproduce.outputs.sums }}
         run: |
-          cosign sign-blob --yes "${BIN}" \
-            --output-signature "${BIN}.sig" \
-            --output-certificate "${BIN}.pem"
+          set -euo pipefail
+          bash scripts/ci/verify-cli.sh recheck set
+          cosign sign-blob --yes set/iterion-linux-amd64 --output-signature=set/iterion-linux-amd64.sig --output-certificate=set/iterion-linux-amd64.pem
+          cosign sign-blob --yes set/iterion-linux-arm64 --output-signature=set/iterion-linux-arm64.sig --output-certificate=set/iterion-linux-arm64.pem
+          cosign sign-blob --yes set/iterion-darwin-amd64 --output-signature=set/iterion-darwin-amd64.sig --output-certificate=set/iterion-darwin-amd64.pem
+          cosign sign-blob --yes set/iterion-darwin-arm64 --output-signature=set/iterion-darwin-arm64.sig --output-certificate=set/iterion-darwin-arm64.pem
+          cosign sign-blob --yes set/iterion-windows-amd64.exe --output-signature=set/iterion-windows-amd64.exe.sig --output-certificate=set/iterion-windows-amd64.exe.pem
+          cosign sign-blob --yes set/iterion-windows-arm64.exe --output-signature=set/iterion-windows-arm64.exe.sig --output-certificate=set/iterion-windows-arm64.exe.pem
+
+      - name: Check the signed set
+        id: set
+        run: bash scripts/ci/verify-cli.sh check-set set >> "$GITHUB_OUTPUT"
+
+      - name: Probe what the artifact uploads
+        shell: bash
+        run: sh scripts/ci/exact-tag-probe.sh --payload set/*
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: iterion-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: |
-            iterion-${{ matrix.goos }}-${{ matrix.goarch }}*
-            iterion-sbom.spdx.json
-            iterion-sbom.cdx.json
+          name: cli-signed-${{ github.run_attempt }}
+          path: set/*
+          if-no-files-found: error
 
   release:
-    needs: build-binaries
+    needs: [ref, toolchain, verify-and-sign]
     runs-on: ubuntu-latest
+    permissions:
+      # The release's assets, uploaded with the job's own token.
+      contents: write
     steps:
-      - name: Get GitHub App Token
-        id: token
-        uses: SocialGouv/token-bureau@453f0eeb5add59489df124a0aedcb20a9b7fb027 # main
-        with:
-          token-bureau-url: https://token-bureau.fabrique.social.gouv.fr
-          audience: socialgouv
-
+      # main's tree, not the tag's. This job reads its scripts from it: the
+      # latest predicate — version.yml creates the release with main's
+      # copy's answer, and softprops below passes make_latest from the same
+      # copy, so a release/vN line's own predicate never answers for its
+      # tags — the Go install, the set check and the exact-tag probe, main's
+      # copies here, the tag's own in the jobs that build and sign.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
 
+      # The probe reads Go buildinfo with `go version -m`: the release's Go,
+      # from go.dev, as the jobs that rebuild and sign take it.
+      - name: Install the release's Go from go.dev
+        env:
+          RELEASE_GO: ${{ needs.toolchain.outputs.go }}
+        run: |
+          set -euo pipefail
+          bash scripts/ci/fetch-go.sh "$RELEASE_GO" "$RUNNER_TEMP/go-dist"
+          echo "$RUNNER_TEMP/go-dist/go/bin" >> "$GITHUB_PATH"
+
+      # The signed set alone, of this run attempt: never every artifact of
+      # the run, which holds the unsigned builds.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
+          name: cli-signed-${{ github.run_attempt }}
           path: artifacts
-          merge-multiple: true
+
+      - name: Is this tag the latest release?
+        # A tag of a release/vN maintenance line cut once a higher major
+        # exists is not the latest: the release softprops edits below must
+        # say make_latest false, or the edit takes GitHub's default and the
+        # older major becomes "Latest release". The decision is
+        # scripts/ci/release-line-latest.sh's — main's copy, the one
+        # version.yml's release helper asks when it creates the release — over
+        # origin's tags.
+        id: line
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.ref.outputs.version }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          export VERSION
+          # The checkout persists no credential: this listing alone gets the
+          # token, through the environment.
+          if [ -n "${GH_TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader"
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            export GIT_CONFIG_VALUE_0
+          fi
+          tags="$(git ls-remote --tags --refs origin 'v*')"
+          printf '%s\n' "$tags" | bash scripts/ci/release-line-latest.sh >> "$GITHUB_OUTPUT"
+
+      # The release attaches what it downloaded: probed again here, whatever
+      # job uploaded it.
+      - name: Probe what the release attaches
+        shell: bash
+        run: sh scripts/ci/exact-tag-probe.sh --payload artifacts/*
+
+      # Last before the attach, with nothing between them: exactly the files
+      # the release attaches — each binary with its .sha256, .sig and .pem,
+      # and the two SBOMs — each with the digest verify-and-sign's output
+      # names. The artifact is bound to the job that signed it, not to its
+      # name.
+      - name: Check the release set
+        env:
+          SET_DIGESTS: ${{ needs.verify-and-sign.outputs.set }}
+        run: bash scripts/ci/verify-cli.sh check-digests artifacts
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3.0.2
         with:
-          generate_release_notes: true
+          # The body is version.yml's — the release's committed CHANGELOG
+          # section — and this edit leaves it as is: no generated notes, no
+          # body, so a replay of the tag appends nothing. make_latest is
+          # always explicit (true or false, from the step above): an edit
+          # that omits it takes GitHub's default.
+          make_latest: ${{ steps.line.outputs.latest }}
           files: artifacts/*
-          # GITHUB_TOKEN-created releases do not fire `release: published`
-          # for downstream workflows (GitHub blocks the recursion); the
-          # token-bureau App token keeps that event available. brew-update.yml
-          # does not listen for it: it reads this release's assets after
-          # version.yml's next nightly run.
-          token: ${{ steps.token.outputs.token }}
+          # A replay of the tag attaches what is missing and replaces
+          # nothing a release already published.
+          overwrite_files: false
+          # The job's own token, under contents: write. No workflow listens
+          # to `release`: brew-update.yml follows this workflow's successful
+          # completion and reads this release's assets then.
+          token: ${{ github.token }}
 
-  # No `needs:` — chart packaging is independent of the binary build, so
-  # this job runs in parallel with build-binaries / release.
+  # Needs only the ref check — chart packaging is independent of the binary
+  # build, so this job runs in parallel with build-binaries / release. It
+  # signs its own chart until the chart's slice of ADR-188.
   publish-chart:
+    needs: ref
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-      id-token: write  # cosign keyless OIDC
+      # cosign keyless signing of the chart.
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: Azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: v3.20.2
 
       - name: Login to GHCR (helm)
         run: |
@@ -212,12 +580,33 @@ jobs:
           echo "REPO_LC=$(printf '%s' "${REPO_OWNER}" | tr '[:upper:]' '[:lower:]')" \
             >> "$GITHUB_ENV"
 
+      - name: Is this chart version already published?
+        # A replay of the tag rewrites no published artifact: the chart of
+        # this version, once pushed and signed, stays the one consumers
+        # verified. GitHub's packages API answers (scripts/ci/chart-published.sh);
+        # any answer but "published" or "not published" fails the job.
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          VERSION: ${{ needs.ref.outputs.version }}
+        run: bash scripts/ci/chart-published.sh >> "$GITHUB_OUTPUT"
+
       - name: Package chart
+        if: steps.published.outputs.exists == 'false'
         run: |
           helm dependency update charts/iterion
           helm package charts/iterion --destination dist/
 
+      # The chart holds no binary; it is probed like every payload this
+      # workflow ships, so the rule has no exception to keep.
+      - name: Probe the chart before pushing it
+        if: steps.published.outputs.exists == 'false'
+        shell: bash
+        run: sh scripts/ci/exact-tag-probe.sh --payload dist/iterion-*.tgz
+
       - name: Push chart to OCI
+        if: steps.published.outputs.exists == 'false'
         id: chart-push
         # Capture the push output so we can resolve the digest for
         # cosign — `helm push` prints `Digest: sha256:...` to stderr
@@ -231,9 +620,11 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Install cosign
+        if: steps.published.outputs.exists == 'false'
         uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
 
       - name: Sign chart OCI artifact (cosign keyless)
+        if: steps.published.outputs.exists == 'false'
         # OCI references must point at the digest, not the tag, so a
         # later re-push under the same version can't claim our signature.
         run: |

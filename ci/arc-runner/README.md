@@ -1,6 +1,6 @@
 # ARC CI runner with a C compiler, Go and Node
 
-SocialGouv/iterion#981 distinguishes two failures: the race detector really
+iterion-cloud/iterion#981 distinguishes two failures: the race detector really
 needs a C compiler, while early Mongo service initialization raced dind startup.
 This image solves the compiler part. It preserves the upstream runner user,
 groups, entrypoint and command; Docker access is covered by the separate dind
@@ -35,7 +35,7 @@ them before it reaches the network. An ephemeral runner starts with an empty
 `_actions`, so every job downloads every action again from
 codeload.github.com — which answers `429` under load: on 2026-10-15
 `test-unit`, `vendor-check` and `fmt-check` failed before any step ran and the
-merge queue ejected the pull request, the fourth time (SocialGouv/iterion#2435),
+merge queue ejected the pull request, the fourth time (iterion-cloud/iterion#2435),
 and a third party measured the same throttling with no ARC involved. Baking
 hardens against a service nobody here controls; a mirror or a shared mutable
 cache would not.
@@ -127,21 +127,34 @@ local smoke check is not a full `go test -race ./...`, not a `services:` job,
 and does not establish the cause of cloud-e2e's historical failure. Record each
 of those proofs on #981; this image PR alone does not close it.
 
-`race` and `mongo-conformance` moved on 2026-09-29 (#1955). `cloud-e2e` has
-not, and the reason is still a measurement nobody has taken — the image's
-docker access is not it (two sibling jobs use it). Take it before touching
-anything:
+`race` and `mongo-conformance` moved on 2026-09-29 (#1955). `cloud-e2e`
+followed once the 2026-11-03 kind probe on an `arc-runners` pod found kind
+and kubectl usable (#981; the routing commit records it, see
+`git show 7ab0bcfb6 -- .github/workflows/tests.yml`): it routes through the
+same guarded base as the other `tests.yml` jobs on the ARC scale sets, with
+its runner class's tail (the class table in `docs/merge-policy.md`;
+`TestSelfHostedRoutingExpressionsAgree` pins which job carries which).
+The probe (`arc-kind-probe`: a workflow, its classifier script and their
+ciguard test) left the tree in #3560; its last runs qualified the #3701
+pools from a branch. To diagnose a recurrence on a real pod, take both
+halves from their last revision on main, whose `runs-on` pins the plain
+`arc-runners` label:
+`git show 25f74bf34:.github/workflows/arc-kind-probe.yml` brings the kind
+cluster up through the same pinned action `cloud-e2e` uses, and
+`git show 25f74bf34:scripts/ci/arc-kind-probe.sh` names the hypothesis the
+capture supports.
 
-```
-gh workflow run arc-kind-probe.yml   # then read the run's summary
-```
+## Freshness on the pools
 
-[`.github/workflows/arc-kind-probe.yml`](../../.github/workflows/arc-kind-probe.yml)
-brings a kind cluster up on an `arc-runners` pod through the same pinned
-action `cloud-e2e` uses, captures what kind wrote into the kubeconfig and what
-the runner container can actually reach — including whether an egress proxy
-takes a loopback API server with it, which `kubectl` would honour and the
-docker CLI would not — and names the hypothesis those facts support
-(`scripts/ci/arc-kind-probe.sh`, exit 0 only on `usable`). Its routing is a
-plain label on purpose: a probe of the scale set must not follow the
-`CI_SELF_HOSTED` lever away from it.
+The pools run this image under a version-and-digest pin that lives in the
+operator's infrastructure, not here: Renovate cannot bump it, and a stale pin
+fails quietly — the actions it no longer bakes are downloaded again, a Go or
+Node it does not carry is set up per job, and a runner below what GitHub
+accepts exits on connect (the 2025 deadlock). So every pool probe of
+`.github/workflows/arc-canary.yml` runs `scripts/ci/arc-runner-freshness.sh`
+once the pool's `CI_*_RUNNER` variable is set. It compares what the running
+image records about itself (`iterion-ci-runner.env`,
+`iterion-ci-runner-actions.txt`, `Runner.Listener --version`) with what this
+tree builds (`ARG GO_VERSION`, `ARG NODE_VERSION`, the pinned `FROM`, and
+`baked-actions.txt`), with no network, and fails the probe naming each fact
+that drifted. A red canary for that reason says: bump the pool pin.

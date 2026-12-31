@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The bot dimension at the ONE launch fold (ADR-132 §2 D21): a cell for
@@ -566,6 +566,139 @@ func TestZeroMatch_ARecoveryAgentCellReachesItsRung(t *testing.T) {
 	noAgentRung := strings.Replace(strings.Replace(recoveryAgentBot, "max_repair_attempts: 0", "max_repair_attempts: 1", 1), "max_agent_attempts: 1", "max_agent_attempts: 0", 1)
 	if w := screen(noAgentRung, "vabot/create_done__recover"); len(w) != 1 {
 		t.Errorf("a ladder with no rung 4 dispatches no agent: warnings %v, want one", w)
+	}
+}
+
+// Only the opt-in fourth rung spends as an agent. The save, launch and
+// executor screens must see the same site, including inherited ask rules.
+func TestRecoveryOverrideScreens(t *testing.T) {
+	const id = "create_done__recover"
+	src := strings.Replace(recoveryAgentBot, "workflow vabot:", "workflow vabot:\n  permission: ask\n  ask: [\"Bash(git push:*)\"]", 1)
+	path := filepath.Join(t.TempDir(), "main.bot")
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wf, _, _, err := compileForLaunch(path, src, "", "", "", AnalysisTrust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		rows []store.RunLLMRouteOverride
+		want string
+	}{
+		{"permission", []store.RunLLMRouteOverride{{Selector: id, Backend: "codex"}}, "UNGATED"},
+		{"split", []store.RunLLMRouteOverride{{Selector: "agent", Backend: "claw"}, {Selector: "*__recover", Provider: "bedrock"}}, "bedrock"},
+		{"gateway", []store.RunLLMRouteOverride{{Selector: id, Provider: "openai_compatible"}}, "openai_compatible"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pol := &store.RunLLMRoutePolicy{Overrides: tc.rows}
+			warnings, _, err := ScreenPolicyOverrides(path, src, "", "", botIdentityFor("vabot"), pol)
+			if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0], id) || !strings.Contains(warnings[0], tc.want) {
+				t.Errorf("save: warnings %v, err %v, want %s on %s", warnings, err, tc.want, id)
+			}
+			spec := &LaunchSpec{BotID: "vabot", LLMRoutePolicy: pol}
+			if _, err := foldAndScreen(wf, spec, ""); err == nil || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("launch: got %v, want %s on %s", err, tc.want, id)
+			}
+			if tc.name == "permission" {
+				if err := ValidateModelOverridePermissions(wf, toModelOverrides(spec.ModelOverrides), ""); err == nil || !strings.Contains(err.Error(), id) {
+					t.Errorf("executor: got %v, want permission refusal on %s", err, id)
+				}
+			}
+		})
+	}
+}
+
+// Card payloads cannot choose a recovery route. Direct launches can
+// resolve an input for a warning, but must never copy it to diagnostics.
+func TestRecoveryOverrideTemplate(t *testing.T) {
+	const id = "create_done__recover"
+	src := "vars:\n  m: string\n" + strings.Replace(recoveryAgentBot, "anthropic/claude-sonnet-4-6", "{{vars.m}}", 1)
+	wf, _, _, err := compileForLaunch(filepath.Join(t.TempDir(), "main.bot"), src, "", "", "", AnalysisTrust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const input = "anthropic/private-input"
+	spec := &LaunchSpec{Vars: map[string]string{"m": input}, RefuseUndecidedRoutingFields: true}
+	if _, err := foldAndScreen(wf, spec, ""); err == nil || !strings.Contains(err.Error(), id) || strings.Contains(err.Error(), input) {
+		t.Fatal("expected a refusal naming the recovery agent and only the authored template")
+	}
+	spec.ModelOverrides = []ModelOverrideEntry{{Selector: id, Model: "anthropic/x"}}
+	if _, err := foldAndScreen(wf, spec, ""); err != nil {
+		t.Fatalf("pinned recovery route: %v", err)
+	}
+	spec = &LaunchSpec{Vars: spec.Vars, TrustedVarNames: []string{"m"}, ModelOverrides: []ModelOverrideEntry{{Selector: id, Provider: "openai_compatible"}}}
+	warnings, err := foldAndScreen(wf, spec, "")
+	if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0], "{{vars.m}}") || strings.Contains(warnings[0], input) {
+		t.Fatal("expected one warning naming only the authored recovery.model reference")
+	}
+	// A blank input takes the recovery ladder's default. Check both
+	// directions: a gateway hint works, a vendor hint now conflicts.
+	t.Setenv("ITERION_VERIFIED_ACTION_MODEL", "openai_compatible/recovery")
+	for _, hint := range []string{"openai_compatible", "anthropic"} {
+		rows := []store.RunModelOverride{{Selector: id, Provider: hint}}
+		_, err := ScreenCLIOverrides(t.Context(), "test", wf, "vabot", map[string]any{"m": " "}, model.ModelOverrides{}, rows)
+		if (err != nil) != (hint == "anthropic") {
+			t.Errorf("recovery default with provider %q: %v", hint, err)
+		}
+	}
+}
+
+func TestScreenCLIOverridesResolvedHint(t *testing.T) {
+	node := &ir.AgentNode{BaseNode: ir.BaseNode{ID: "work"}}
+	node.Provider = "{{vars.wire}}"
+	node.Backend = "${SERVE_ON:-claw}"
+	wf := &ir.Workflow{
+		Nodes: map[string]ir.Node{"work": node},
+		Vars:  map[string]*ir.Var{"wire": {Name: "wire", Type: ir.VarString}},
+	}
+	var flags model.ModelOverrides
+	flags.SetModel("work", gatewayTestModel)
+	for _, tc := range []struct {
+		input        string
+		refuse, warn bool
+	}{
+		{"anthropic", true, false},              // no backend can fix this provider
+		{"anthropic:anthropic/x", false, false}, // the step replaces the model
+		{"openai_compatible", false, false},
+		{"${WIRE:-anthropic}", false, false}, // an environment-dependent input stays unresolved
+	} {
+		w, err := ScreenCLIOverrides(t.Context(), "test", wf, "bot", map[string]any{"wire": tc.input}, flags, nil)
+		if (err != nil) != tc.refuse || (len(w) > 0) != tc.warn {
+			t.Errorf("wire %q: refused=%v, warnings=%d", tc.input, err != nil, len(w))
+		}
+	}
+}
+
+func TestScreenCLIOverridesRecordedRoute(t *testing.T) {
+	node := &ir.AgentNode{BaseNode: ir.BaseNode{ID: "work"}}
+	node.Fallbacks = []ir.Fallback{{Name: "rescue", When: "vars.mode == 'rescue'"}}
+	wf := &ir.Workflow{
+		Nodes: map[string]ir.Node{"work": node},
+		Vars:  map[string]*ir.Var{"mode": {Name: "mode", Type: ir.VarString}},
+	}
+	rows := []store.RunModelOverride{{Selector: "work#rescue", Provider: "bedrock"}}
+	screen := func(mode string) error {
+		_, err := ScreenCLIOverrides(t.Context(), "test", wf, "bot", map[string]any{"mode": mode}, backendOverride("*", "claw"), rows)
+		return err
+	}
+	if err := screen("ordinary"); err != nil {
+		t.Fatalf("inactive fallback blocked the resume: %v", err)
+	}
+	if err := screen("rescue"); err == nil || !strings.Contains(err.Error(), "--backend") || !strings.Contains(err.Error(), "recorded") {
+		t.Fatalf("active fallback should name both sources, got %v", err)
+	}
+	// The server fold runs before the requested preset can activate the
+	// route. A currently false default cannot exempt that split pair.
+	wf.Vars["mode"].HasDefault = true
+	wf.Vars["mode"].Default = "ordinary"
+	wf.Presets = map[string]ir.Preset{"enable-rescue": {Values: map[string]any{"mode": "rescue"}}}
+	spec := &LaunchSpec{Preset: "enable-rescue", ModelOverrides: []ModelOverrideEntry{
+		{Selector: "*", Backend: "claw"}, {Selector: "work#rescue", Provider: "bedrock"},
+	}}
+	if _, err := foldAndScreen(wf, spec, ""); err == nil || !strings.Contains(err.Error(), "work#rescue") {
+		t.Fatalf("pre-preset fold must still judge the pair: %v", err)
 	}
 }
 

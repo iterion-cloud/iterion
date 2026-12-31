@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/runtime/task"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/runtime/task"
 )
 
 func newWorkflowLoop(text string) *ConversationLoop {

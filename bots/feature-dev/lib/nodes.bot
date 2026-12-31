@@ -207,12 +207,11 @@ schema plan_revised_output:
   review_responses: string
 
 ## surface_pr_link — DETERMINISTIC result-link emitter for the studio run
-## summary. finalize_mr is an LLM agent, but the studio surfaces a run's
-## headline PR link from the deterministic `[iterion] preview_url=… kind=pr`
-## directive a tool node prints on stdout — never from agent prose. Reached
-## only when finalize_mr actually opened a PR (opened=true ⇒ url set); the
-## python guard drops an empty url so the scanner never sees a malformed
-## directive. read-only, idempotent.
+## summary. The studio surfaces a run's headline PR link from the
+## deterministic `[iterion] preview_url=… kind=pr` directive a tool node
+## prints on stdout — never from agent prose. Fed open_pull's url, empty when
+## no pull request was opened; the python guard drops an empty url so the
+## scanner never sees a malformed directive. read-only, idempotent.
 schema surface_pr_link_input:
   url: string
 
@@ -338,10 +337,7 @@ agent finalize_mr:
   system: finalize_mr_system
   user: finalize_mr_user
   tools: [bash, read_file, glob, grep]
-  capabilities: [board.read, board.comment]
-  ## 20 is ample for push + open-PR + back-link (~5-8 commands nominal); 40 was
-  ## headroom for a degenerate credential-probe spin that forge_auth_probe now
-  ## makes impossible (the node is only entered when a push credential exists).
+  ## 20 is ample for base resolution + push + writing (~5-8 commands).
   tool_max_steps: 20
   reasoning_effort: "${ITERION_FEATURE_DEV_MR_EFFORT:-medium}"
   fallbacks:
@@ -380,6 +376,32 @@ judge plan_review:
       on: [any]
       action: skip
       when: "vars.plan_review_policy == 'skip'"
+
+## board_backlink — posts the opened pull request's URL on the native board
+## card the run answers, with NO model in the loop: the engine executes the
+## board facade's comment verb (ADR-151) against the instance's own store.
+## Reached only when open_pull opened a pull request for a native:<id>
+## source. The card is open_pull's board_ref — the launch's own
+## source_issue_ref — and the body is exactly the URL the server answered
+## open_pull: no branch name, no other text. board.comment is granted to
+## this node alone.
+##
+## The comment runs as the one branch of board_backlink_fan so that a
+## refused or failed comment (an unknown card, a store refusal) is reported
+## by board_backlink_outcome instead of failing a run whose pull request is
+## already open. A store write whose effect is undecided still stops the
+## run: repeating it blind could post the comment twice.
+router board_backlink_fan:
+  mode: fan_out_all
+
+tool board_backlink:
+  action: board.issue.comment
+  params:
+    id: "{{input.board_ref}}"
+    body: "Opened PR: {{input.url}}"
+  timeout: 30s
+  input: board_backlink_input
+  capabilities: [board.comment]
 
 ## workspace_probe — DETERMINISTIC precondition and the run's ENTRY: a
 ## launch with nothing to work on is refused BEFORE any LLM node spends
@@ -836,37 +858,160 @@ print(json.dumps({'passed': rc == 0, 'skipped': False, 'exit_code': rc, 'log_tai
 "`
   output: verify_result
 
-## finalize_mr — opt-in PR creation shipping the SERIES of per-slice
-## commits. claude_code so the bundled forge-mr-create skill is mirrored and
-## the board comment tool (native back-link) is available.
-## forge_auth_probe — DETERMINISTIC pre-flight for the push. finalize_mr is an
-## LLM agent (claude_code, opus); entering it with NO push credential mounted
-## burns a whole turn just to REDISCOVER, in shell, that it can't push (~$0.26
-## observed on branch-improve-loop run 019f415c — this node is byte-shared).
-## This tool answers "is there a push credential?" in ~100ms of subprocess so
-## the graph only pays finalize_mr when a push can actually happen. python3 for
-## safe JSON + no quote clashes (mirrors verify_run); read-only, idempotent.
+## finalize_mr — opt-in delivery of the SERIES of per-slice commits: the
+## agent pushes the branch and writes the pull request; open_pull opens it.
+## forge_auth_probe — DETERMINISTIC pre-flight for the push. finalize_mr is
+## an LLM agent; entering it with no remote to push to burns a whole turn
+## just to rediscover that. The run needs no forge credential to push: its
+## git reaches origin through the runner's git gateway (cloud) or the host's
+## own git configuration (local), so the question is whether the workspace
+## HAS an origin. Read from the configuration, never `git remote get-url`,
+## which expands the gateway's url.insteadOf rewrite. python3 for safe JSON;
+## read-only, idempotent.
 tool forge_auth_probe:
   command: `python3 -I -c "
-import os, subprocess, json
-tok = '/run/iterion/secrets/forge_token'
-try:
-    if os.path.isfile(tok) and os.path.getsize(tok) > 0:
-        print(json.dumps({'available': True, 'reason': 'file:' + tok})); raise SystemExit(0)
-except OSError:
-    pass
-for v in ('GH_TOKEN', 'GITHUB_TOKEN', 'GITLAB_TOKEN', 'FORGEJO_TOKEN', 'GITEA_TOKEN'):
-    if os.environ.get(v):
-        print(json.dumps({'available': True, 'reason': 'env:' + v})); raise SystemExit(0)
-try:
-    r = subprocess.run(['gh', 'auth', 'status'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-    if r.returncode == 0:
-        print(json.dumps({'available': True, 'reason': 'gh host auth'})); raise SystemExit(0)
-except Exception:
-    pass
-print(json.dumps({'available': False, 'reason': 'no forge_token secret, no *_TOKEN env, no gh host auth'}))
+import subprocess, json
+r = subprocess.run(['git', 'config', '--get', 'remote.origin.url'], capture_output=True, text=True, timeout=30)
+if r.returncode == 0 and (r.stdout or '').strip():
+    print(json.dumps({'available': True, 'reason': 'the workspace has an origin remote'}))
+else:
+    print(json.dumps({'available': False, 'reason': 'no origin remote to push to'}))
 "`
   output: forge_auth_state
+
+## open_pull — the DETERMINISTIC delivery of the pushed branch: opens the
+## pull request through the server's pull-open endpoint (it answers the open
+## one of the branch rather than a second) and back-links a forge source
+## issue of the same repository through issue-comment, both under the run's
+## grant (X-Iterion-Run) — the run holds no forge credential. A native:<id>
+## source is left to board_backlink. With no grant (a local run, a launch on
+## a pull request, which is never minted pull_open) nothing is opened and
+## the reason says so; the branch stays pushed. Never fails the node: every
+## outcome is a field.
+tool open_pull:
+  command: `PULL_URL={{vars.forge_pull_open_url}} COMMENT_URL={{vars.forge_issue_comment_url}} RUN_TOKEN={{vars.forge_publish_token}} PROVIDER={{vars.forge_provider}} RUN_ID={{run.id}} WS={{input.workspace_dir}} BRANCH={{input.branch}} FRESH={{input.fresh_repo}} TITLE={{input.title}} BODY={{input.body}} DRAFT={{input.draft}} AMEND_PR={{input.amend_pr_url}} SOURCE={{input.source_issue_ref}} python3 -I -c "
+import os, json, re, subprocess, urllib.request, urllib.error, urllib.parse
+E = lambda k: (os.environ.get(k) or '').strip()
+out = {'opened': False, 'url': '', 'number': 0, 'branch': E('BRANCH'), 'created': False, 'draft': False, 'back_linked': False, 'board_backlink': False, 'board_ref': '', 'note': '', 'skipped_reason': ''}
+notes = []
+def emit(**kw):
+    out.update(kw)
+    out['note'] = '; '.join(n for n in notes if n)
+    print(json.dumps(out))
+    raise SystemExit(0)
+def truthy(v):
+    return (v or '').strip().lower() == 'true'
+def split_repo(url):
+    # host and repository path of a clone or web URL, scp-like included.
+    u = urllib.parse.urlsplit(url)
+    if u.scheme in ('https', 'http', 'ssh'):
+        host, path = (u.hostname or '').lower(), u.path
+    else:
+        m = re.match(r'(?:[^@/:]+@)?([^/:]+):(.+)', url)
+        host, path = (m.group(1).lower(), m.group(2)) if m else ('', '')
+    path = path.strip('/')
+    return host, (path[:-4] if path.endswith('.git') else path)
+def target(url):
+    # (host, repo, kind, number) of an issue or pull request web URL.
+    host, path = split_repo(url)
+    m = re.match(r'^(.+?)/(?:-/)?(issues|pull|pulls|merge_requests)/([0-9]+)(?:[/?#].*)?$', path)
+    if not m:
+        return None
+    return host, m.group(1), m.group(2), int(m.group(3))
+tok = E('RUN_TOKEN')
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    # A redirect is answered as the refusal it is, never followed: following
+    # it would present the run grant to whatever host the Location names.
+    def redirect_request(self, *args, **kwargs):
+        return None
+def post(url, payload):
+    # The run grant authenticates; the server holds the forge credential.
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(), method='POST', headers={'X-Iterion-Run': tok, 'Content-Type': 'application/json'})
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=60) as resp:
+            return resp.status, json.loads(resp.read(1 << 20).decode() or '{}')
+    except urllib.error.HTTPError as e:
+        try:
+            body = json.loads(e.read(65536).decode() or '{}')
+        except Exception:
+            body = {}
+        return e.code, body
+    except Exception as e:
+        return 0, {'reason': type(e).__name__ + ': ' + str(e)[:200]}
+def why(status, body):
+    body = body if isinstance(body, dict) else {}
+    what = str(body.get('reason') or body.get('error') or '')[:300]
+    code = str(body.get('code') or body.get('error_code') or '')
+    return ('HTTP ' + str(status) if status else 'no answer') + (' ' + code if code else '') + (': ' + what if what else '')
+# The configured origin, never git remote get-url: get-url expands the
+# url.insteadOf rewrite that points a sandboxed run's git at its gateway.
+r = subprocess.run(['git', '-C', E('WS') or '.', 'config', '--get', 'remote.origin.url'], capture_output=True, text=True, timeout=30)
+origin = (r.stdout or '').strip()
+host, repo = split_repo(origin)
+if not repo:
+    emit(skipped_reason='the origin remote (' + (origin or 'none') + ') names no repository to open a pull request on')
+web = ('https://' + host + '/' + repo) if host else ''
+comment_url, branch = E('COMMENT_URL'), out['branch']
+def comment(t, body):
+    # One comment through the run grant, on an issue or pull request of the
+    # run's own repository; anything else is refused before the server.
+    if not comment_url or not tok:
+        return False, 'the run holds no issue_comment capability (no run grant, or the bot declares no issues: write)'
+    if t[0] != host or t[1].lower() != repo.lower():
+        return False, 'a back-link outside ' + repo + ' has no capability'
+    status, ans = post(comment_url, {'run_id': E('RUN_ID'), 'repo': repo, 'number': t[3], 'pull_request': t[2] != 'issues', 'body': body})
+    if status == 200:
+        return True, ''
+    return False, 'the comment was refused: ' + why(status, ans)
+amend = E('AMEND_PR')
+if amend:
+    # The run pushed onto the pull request it was launched on: the change is
+    # in it, and the comment says what landed.
+    t = target(amend)
+    if not t or t[2] == 'issues':
+        emit(skipped_reason='amend: ' + amend + ' names no pull request')
+    ok, note = comment(t, E('BODY'))
+    notes.append(note)
+    emit(opened=True, url=amend, number=t[3], back_linked=ok)
+if truthy(E('FRESH')):
+    emit(skipped_reason='fresh repository: the first push of ' + branch + ' published ' + (web or repo) + ', there is no base to open a pull request against')
+pull_url = E('PULL_URL')
+if not pull_url or not tok:
+    emit(skipped_reason='the run holds no pull_open capability (no run grant: a run with no server forge connection, or a pull-request launch, which is never minted one); ' + branch + ' is pushed, open the pull request from it by hand')
+title, draft = E('TITLE'), truthy(E('DRAFT'))
+# Forgejo has no draft flag on creation: its own work-in-progress marker is
+# the title prefix.
+if draft and E('PROVIDER').lower() == 'forgejo' and not title.lower().startswith('wip:'):
+    title = 'WIP: ' + title
+status, ans = post(pull_url, {'run_id': E('RUN_ID'), 'repo': repo, 'head': branch, 'title': title, 'body': os.environ.get('BODY') or '', 'draft': draft})
+if status != 200 or not isinstance(ans, dict) or not ans.get('number'):
+    emit(skipped_reason='the server refused to open the pull request: ' + why(status, ans) + '; ' + branch + ' is pushed')
+created = bool(ans.get('created'))
+out.update(opened=True, url=str(ans.get('url') or ''), number=int(ans['number']), created=created, draft=draft and created)
+if not created:
+    notes.append('an open pull request already existed for ' + branch + ': it is answered as is' + (', its draft state unchanged' if draft else ''))
+src = E('SOURCE')
+if src.startswith('native:'):
+    # The board card is back-linked by the board step, which posts the URL
+    # the server answered and nothing else: with no card or no URL there is
+    # nothing to post, and the note says so.
+    ref = src[len('native:'):].strip()
+    if not ref or not out['url']:
+        notes.append('board back-link skipped: ' + ('the source names no card' if not ref else 'the server answered no pull request URL'))
+        emit()
+    emit(board_backlink=True, board_ref=ref)
+if src:
+    t = target(src)
+    if not t:
+        notes.append('back-link skipped: ' + src + ' names no issue or pull request')
+        emit()
+    ok, note = comment(t, 'Opened: ' + (out['url'] or web + ' #' + str(out['number'])))
+    notes.append(note)
+    emit(back_linked=ok)
+emit()
+"`
+  input: open_pull_input
+  output: open_pull_output
 
 tool surface_pr_link:
   command: `URL={{input.url}} python3 -I -c "
@@ -876,6 +1021,16 @@ if u:
     print('[iterion] preview_url=' + u + ' kind=pr scope=external')
 "`
   input: surface_pr_link_input
+
+## board_backlink_outcome — the back-link's verdict: back_linked when the
+## comment posted; otherwise the branch failure, recorded on this run with
+## its error, is what the reason points at.
+compute board_backlink_outcome:
+  output: board_backlink_output
+  await: best_effort
+  expr:
+    back_linked: "if(outputs.board_backlink.data, true, false)"
+    reason: "if(outputs.board_backlink.data, '', 'the board comment did not post: the board_backlink branch failure on this run carries the error')"
 
 ## plan_topology lifts the plan_phase switch into a bool so the entry
 ## edges use the C012-exhaustive simple form. No LLM. This gate is the

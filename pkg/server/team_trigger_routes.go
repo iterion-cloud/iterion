@@ -4,8 +4,8 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // teamScopeKey carries the team a /api/teams/{id}/… route names, once its

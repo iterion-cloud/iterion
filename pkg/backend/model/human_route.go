@@ -1,7 +1,7 @@
 package model
 
 import (
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // humanLLMModelOf returns the model a human node's LLM half spends — the

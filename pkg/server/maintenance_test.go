@@ -12,14 +12,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
-	mongostore "github.com/SocialGouv/iterion/pkg/store/mongo"
-	"github.com/SocialGouv/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 func armTestFence(t *testing.T, s *Server) *platformcfg.MemoryStore[platformcfg.Maintenance] {
@@ -140,8 +141,8 @@ func (brokenMaintenanceStore) Put(context.Context, platformcfg.Maintenance) erro
 
 func TestFenceReadFailure(t *testing.T) {
 	s := &Server{maintenanceStore: brokenMaintenanceStore{}}
-	if d := s.gateMaintenance(context.Background(), launchSubject{}); d == nil || d.status != 503 || !errors.Is(d.err(), trigger.ErrMaintenanceHold) {
-		t.Fatalf("read failure: %+v", d)
+	if d := s.gateMaintenance(context.Background(), launchSubject{}); d == nil || d.status != 503 || !errors.Is(d.err(), schedgate.ErrMaintenanceFenceUnreadable) || errors.Is(d.err(), schedgate.ErrMaintenanceFenceArmed) {
+		t.Fatalf("read failure: %+v, want the unreadable-fence hold", d)
 	}
 	if d := s.gateMaintenance(context.Background(), launchSubject{ExistingRun: true}); d != nil {
 		t.Fatalf("existing run blocked: %+v", d)
@@ -156,7 +157,7 @@ func TestFenceSettingsAuthorizationAndDate(t *testing.T) {
 	}
 	s := New(Config{Mode: "cloud", MaintenanceSettings: st,
 		AuthService: newOrgTestServer(t).authSvc, AuthSigner: signer}, iterlog.Nop())
-	adminToken, _, err := signer.IssueAccess(auth.Identity{UserID: "admin", IsSuperAdmin: true})
+	adminToken, _, err := issueLive(t, s, auth.Identity{UserID: "admin", IsSuperAdmin: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +166,7 @@ func TestFenceSettingsAuthorizationAndDate(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+adminToken)
 		return req
 	}
-	memberToken, _, err := signer.IssueAccess(auth.Identity{UserID: "member", TeamID: "team"})
+	memberToken, _, err := issueLive(t, s, auth.Identity{UserID: "member", TeamID: "team"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	anthropicprovider "github.com/SocialGouv/iterion/pkg/claw/pkg/api/providers/anthropic"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	anthropicprovider "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/providers/anthropic"
 )
 
 // The engine's in-process claw clients refuse the ambient header block

@@ -6,7 +6,7 @@
 package oauth
 
 import (
-	intl "github.com/SocialGouv/iterion/pkg/claw/internal/mcp/oauth"
+	intl "github.com/iterion-cloud/iterion/pkg/claw/internal/mcp/oauth"
 )
 
 type ServerConfig = intl.ServerConfig

@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
 )
 
 // oomVictimScore is writable by the child's own uid and asks the kernel to

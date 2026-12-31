@@ -6,9 +6,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/cli"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/clitest"
+	"github.com/iterion-cloud/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // TestResume_theScratchsLossNeedsItsOwnConsent: `iterion resume --force`
@@ -42,7 +43,7 @@ workflow operator_resume:
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	p, _ := newTestPrinter(cli.OutputHuman)
+	p, _ := clitest.NewTestPrinter(cli.OutputHuman)
 	err = cli.RunResumeWithFile(ctx, botPath, cli.ResumeOptions{RunID: r.ID, StoreDir: storeDir, Force: true}, p)
 	var rt *runtime.RuntimeError
 	if !errors.As(err, &rt) || rt.Code != runtime.ErrCodeScratchNotPortable {

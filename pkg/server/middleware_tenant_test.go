@@ -7,8 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // A team-less authenticated identity used to sail through requireAuth
@@ -24,10 +25,14 @@ func TestRequireAuthRefusesTeamlessOnTenantScopedRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{signer: signer}
+	svc, err := auth.NewService(auth.Config{Store: identity.NewMemoryStore(), Sessions: auth.NewMemorySessionStore(), Signer: signer, RefreshTTL: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{signer: signer, authSvc: svc}
 
 	mint := func(teamID string) string {
-		tok, _, err := signer.IssueAccess(auth.Identity{UserID: "u1", Email: "u@x", TeamID: teamID})
+		tok, _, err := issueLive(t, s, auth.Identity{UserID: "u1", Email: "u@x", TeamID: teamID})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,6 +100,9 @@ func TestTenantFreePathIsSegmentExact(t *testing.T) {
 		"/api/auth/me":         true,
 		"/api/admin/llm":       true,
 		"/api/administrivia":   false,
+		"/api/gateway":         true,
+		"/api/gateway/limits":  true,
+		"/api/gateways":        false,
 		"/api/runs":            false,
 	}
 	for p, want := range cases {

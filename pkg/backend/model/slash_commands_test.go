@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 const probeBody = "Reply with exactly this token and nothing else: KUMQUAT-7731"
@@ -58,7 +58,7 @@ func commandExecutor(workDir, promptBody string) *ClawExecutor {
 
 func promptParts(t *testing.T, e *ClawExecutor, input map[string]any, backend string) (string, []delegate.ContentBlock) {
 	t.Helper()
-	text, content := e.buildUserPromptParts(context.Background(), backendFields{id: "n", userPrompt: "u"}, input, nil, backend, &nodeBuildSession{})
+	text, content := e.buildUserPromptParts(context.Background(), backendFields{id: "n", userPrompt: "u"}, e.promptContext(nil, input, nil), backend, &nodeBuildSession{})
 	return text, content
 }
 
@@ -150,13 +150,13 @@ func TestBuildUserPromptPartsKeepsTheInlinedImageOnACommandHit(t *testing.T) {
 
 	// The control: this prompt DOES produce an image block, so the
 	// assertions below are about the command hit and not an inert fixture.
-	_, before := e.buildUserContent("u", map[string]any{}, td, e.imageAttachs)
+	_, before := e.buildUserContent("u", e.promptContext(nil, map[string]any{}, td), e.imageAttachs)
 	if countBlocks(before, "image") == 0 {
 		t.Fatal("fixture is inert: buildUserContent produced no image block")
 	}
 
 	got, content := e.buildUserPromptParts(context.Background(),
-		backendFields{id: "n", userPrompt: "u"}, map[string]any{}, td, delegate.BackendClaw, &nodeBuildSession{})
+		backendFields{id: "n", userPrompt: "u"}, e.promptContext(nil, map[string]any{}, td), delegate.BackendClaw, &nodeBuildSession{})
 
 	if n := countBlocks(content, "image"); n != countBlocks(before, "image") {
 		t.Errorf("image blocks after the substitution = %d, want %d — the attachment was dropped",
@@ -597,7 +597,7 @@ func TestSlashCommandDiagnosticsTakeTheIterationFromTheRun(t *testing.T) {
 		e.logger = iterlog.New(iterlog.LevelInfo, &buf)
 		ctx := WithLoopIteration(context.Background(), iter)
 
-		e.buildUserPromptParts(ctx, backendFields{id: "n", userPrompt: "u"}, map[string]any{}, nil, delegate.BackendClaw, &nodeBuildSession{})
+		e.buildUserPromptParts(ctx, backendFields{id: "n", userPrompt: "u"}, e.promptContext(nil, map[string]any{}, nil), delegate.BackendClaw, &nodeBuildSession{})
 		assertTaggedWithIteration(t, buf.String(), "n", iter)
 	})
 
@@ -839,7 +839,7 @@ func TestBuildUserPromptPartsCarriesThePriorAnswerIntoTheBlocks(t *testing.T) {
 	}
 
 	got, content := e.buildUserPromptParts(context.Background(),
-		backendFields{id: "n", userPrompt: "u"}, input, td, delegate.BackendClaw, &nodeBuildSession{})
+		backendFields{id: "n", userPrompt: "u"}, e.promptContext(nil, input, td), delegate.BackendClaw, &nodeBuildSession{})
 
 	if !strings.Contains(got, "release/4.2") {
 		t.Fatalf("the text lost the prior answer: %q", got)

@@ -2,10 +2,10 @@ package hookstesting
 
 import (
 	"context"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/testutil"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/testutil"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/hooks"
+	"github.com/iterion-cloud/iterion/pkg/claw/hooks"
 )
 
 func TestNewHookRunnerWithOverride_Nil(t *testing.T) {

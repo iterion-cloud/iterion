@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // The contract is judged on what LANDS, not only on the tree the gate
@@ -27,13 +27,10 @@ import (
 // report, as the engine does: outputs.lot_verify.<field> and the bot's vars.
 func lotGateHolds(t *testing.T, field string, report map[string]any) bool {
 	t.Helper()
-	cr := ir.Compile(parseBotUnit("modernize/main.bot").File)
-	if cr.Workflow == nil {
-		t.Fatal("modernize/main.bot does not compile")
-	}
-	gate, ok := cr.Workflow.Nodes["lot_gate"].(*ir.ComputeNode)
+	wf := readOnlyCatalogWorkflow(t, "modernize/main.bot")
+	gate, ok := wf.Nodes["lot_gate"].(*ir.ComputeNode)
 	if !ok {
-		t.Fatalf("lot_gate is %T, want a compute node", cr.Workflow.Nodes["lot_gate"])
+		t.Fatalf("lot_gate is %T, want a compute node", wf.Nodes["lot_gate"])
 	}
 	for _, e := range gate.Exprs {
 		if e.Key != field {

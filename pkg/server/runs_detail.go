@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // --- Handlers ---
@@ -73,11 +73,34 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		attachRunViewer(r, snap)
-		s.writeJSONFor(w, r, snap)
+		view, err := s.runSnapshotView(r, snap)
+		if err != nil {
+			s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
+			return
+		}
+		s.writeJSONFor(w, r, view)
 		return
 	}
-	snap, err := s.runs.SnapshotCtx(r.Context(), id)
+	// A request whose expected birth runOriginGate admitted reads under that
+	// origin (actionOrigin.bind): a successor recreated after the admission
+	// is refused 409, never served as the snapshot of the run the caller meant.
+	a := s.admittedAction(r, id)
+	ctx, ok := s.actionContext(w, r, a)
+	if !ok {
+		return
+	}
+	bound := a.checked
+	// A request the gate admitted on its expected birth only reads: it skips
+	// the merge reconciliation write (SnapshotWithoutReconcileCtx).
+	snapshot := s.runs.SnapshotCtx
+	if bound {
+		snapshot = s.runs.SnapshotWithoutReconcileCtx
+	}
+	snap, err := snapshot(ctx, id)
 	if err != nil {
+		if s.writeBoundReadFailure(w, r, id, bound, err) {
+			return
+		}
 		if errors.Is(err, store.ErrRunDeleted) {
 			// 410, not 404: the run existed and was deliberately
 			// deleted — the studio shows "run deleted" instead of a
@@ -90,7 +113,12 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 	}
 	attachRunViewer(r, snap)
 	s.enrichRunLOC(r.Context(), &snap.Run)
-	s.writeJSONFor(w, r, snap)
+	view, err := s.runSnapshotView(r, snap)
+	if err != nil {
+		s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	s.writeJSONFor(w, r, view)
 }
 
 // handleListRunChildren returns the shard/child subtree of a run — every
@@ -144,18 +172,36 @@ func (s *Server) handleGetRunEvents(w http.ResponseWriter, r *http.Request) {
 		if events == nil {
 			events = []*store.Event{}
 		}
-		s.writeJSONFor(w, r, map[string]any{"events": events})
+		load := func() (*store.Run, error) {
+			_, run, err := store.ObserveRun(r.Context(), xs, id)
+			return run, err
+		}
+		s.writeJSONFor(w, r, map[string]any{"events": s.runEventsView(r, id, load, events)})
 		return
 	}
-	events, err := s.runs.LoadEventsCtx(r.Context(), id, from, to)
+	// Bound to the admitted origin like handleGetRun: a successor's events
+	// never answer a request that expected its predecessor.
+	a := s.admittedAction(r, id)
+	ctx, ok := s.actionContext(w, r, a)
+	if !ok {
+		return
+	}
+	events, err := s.runs.LoadEventsCtx(ctx, id, from, to)
 	if err != nil {
+		if s.writeBoundReadFailure(w, r, id, a.checked, err) {
+			return
+		}
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "load events: %v", err)
 		return
 	}
 	if events == nil {
 		events = []*store.Event{}
 	}
-	s.writeJSONFor(w, r, map[string]any{"events": events})
+	load := func() (*store.Run, error) {
+		_, run, err := store.ObserveRun(ctx, s.runs.RunStore(), id)
+		return run, err
+	}
+	s.writeJSONFor(w, r, map[string]any{"events": s.runEventsView(r, id, load, events)})
 }
 
 // handleGetRunDiagnostic serves the common, versioned operator projection.
@@ -182,7 +228,11 @@ func (s *Server) handleGetRunDiagnostic(w http.ResponseWriter, r *http.Request) 
 			s.httpErrorFor(w, r, status, "load diagnostic from cross-store: %v", err)
 			return
 		}
-		s.writeJSONFor(w, r, diagnostic)
+		load := func() (*store.Run, error) {
+			_, run, err := store.ObserveRun(r.Context(), xs, id)
+			return run, err
+		}
+		s.writeJSONFor(w, r, s.runDiagnosticView(r, id, load, diagnostic))
 		return
 	}
 	diagnostic, err := runview.BuildDiagnostic(r.Context(), s.runs.RunStore(), id)
@@ -196,7 +246,11 @@ func (s *Server) handleGetRunDiagnostic(w http.ResponseWriter, r *http.Request) 
 		s.httpErrorFor(w, r, status, "load diagnostic: %v", err)
 		return
 	}
-	s.writeJSONFor(w, r, diagnostic)
+	load := func() (*store.Run, error) {
+		_, run, err := store.ObserveRun(r.Context(), s.runs.RunStore(), id)
+		return run, err
+	}
+	s.writeJSONFor(w, r, s.runDiagnosticView(r, id, load, diagnostic))
 }
 
 func (s *Server) handleGetRunWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -235,6 +289,12 @@ func (s *Server) runWorkflowError(w http.ResponseWriter, r *http.Request, err er
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
 		s.writeJSONFor(w, r, missing)
+		return
+	}
+	if errors.Is(err, store.ErrRunDeleted) {
+		// 410, as the run's snapshot answers: the run existed and its
+		// deletion has begun.
+		s.httpErrorFor(w, r, http.StatusGone, "run was deleted")
 		return
 	}
 	if errors.Is(err, store.ErrRunNotFound) {

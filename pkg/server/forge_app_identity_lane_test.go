@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
-	"github.com/SocialGouv/iterion/pkg/webhooks/prforge"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/webhooks/prforge"
 )
 
 // appConnWorldNoSlug is appConnWorld with NEITHER the platform App config
@@ -59,7 +59,7 @@ func TestPRForgeCommandGateLoopGuardSeesTheAppSlugItResolves(t *testing.T) {
 	}
 	body := `{"action":"created","repository":{"full_name":"acme/widgets","clone_url":"https://github.com/acme/widgets.git"},"issue":{"number":7,"title":"t","body":"","state":"open","user":{"login":"alice"},"pull_request":{"html_url":"https://github.com/acme/widgets/pull/7"}},"comment":{"id":558,"body":"/billy","html_url":"https://github.com/acme/widgets/pull/7#issuecomment-558"},"sender":{"login":"iterion-forge-x[bot]"}}`
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
 	if launched != 0 {
 		t.Fatalf("the App's own comment launched a run (code=%d body=%s): the loop guard compared against a login that never posts", w.Code, w.Body.String())
 	}
@@ -88,7 +88,7 @@ func TestPRForgeCommandGateLoopGuardSeesTheAppSlugItResolves(t *testing.T) {
 	// and the record now carries it, so a second self comment on the same
 	// connection is refused without another probe.
 	w = httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), strings.Replace(body, `"id":558`, `"id":559`, 1), prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), strings.Replace(body, `"id":558`, `"id":559`, 1), prforge.EventHeaderIssueComment, pt))
 	if launched != 0 {
 		t.Fatalf("the App's second self comment launched a run (code=%d body=%s)", w.Code, w.Body.String())
 	}
@@ -108,7 +108,7 @@ func TestAppConnectionMintsOncePerProfileAcrossDeliveries(t *testing.T) {
 	approve := func(id int) {
 		t.Helper()
 		w := httptest.NewRecorder()
-		s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyFromID("maintainer-jane", id), prforge.EventHeaderIssueComment, pt))
+		s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyFromID("maintainer-jane", id), prforge.EventHeaderIssueComment, pt))
 		var resp map[string]string
 		_ = json.Unmarshal(w.Body.Bytes(), &resp)
 		if w.Code != http.StatusOK || resp["status"] != "revi-approved" {
@@ -123,5 +123,44 @@ func TestAppConnectionMintsOncePerProfileAcrossDeliveries(t *testing.T) {
 	approve(557)
 	if got := f.mintCount(); got != afterFirst {
 		t.Fatalf("mints after the second delivery = %d, want %d — every lane rebuilt the client and minted its tokens again", got, afterFirst)
+	}
+}
+
+func TestAppSlugOnlyFollowsItsOwnClient(t *testing.T) {
+	s, _, _, _ := appConnWorldNoSlug(t)
+	ctx := t.Context()
+	read := func() forge.Connection {
+		c, err := s.forgeConnections.Get(ctx, "t1", "c-app")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	load := func(c forge.Connection) *cachedForgeAppClient {
+		if _, err := s.githubAppClientFor(ctx, c); err != nil {
+			t.Fatal("client unavailable")
+		}
+		return s.forgeAppClients[c.ID]
+	}
+	c := read()
+	old := load(c)
+	next := c
+	next.InstallationID++
+	if err := s.forgeConnections.Update(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	current := load(read())
+	old.client.OnSlugResolved("obsolete")
+	if read().AppSlug != "" || current.cfg.AppSlug != "" {
+		t.Fatal("old client modified the new installation")
+	}
+	s.forgetForgeAppClient(c.ID)
+	replaced := load(read())
+	current.client.OnSlugResolved("current")
+	if read().AppSlug != "current" || replaced.cfg.AppSlug != "" {
+		t.Fatal("callback mutated another cache entry")
+	}
+	if load(read()) == replaced {
+		t.Fatal("stale client survived discovery")
 	}
 }

@@ -10,12 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
-	"github.com/SocialGouv/iterion/pkg/alert"
+	"github.com/iterion-cloud/iterion/pkg/alert"
 )
 
 // App is the Wails-bound struct exposed to the frontend. Every public method
@@ -33,6 +32,11 @@ type App struct {
 	// must NOT stop the server on shutdown and must NOT mutate the
 	// daemon's desktop.json discovery file — both belong to the daemon.
 	usingDaemon bool
+	// embeddedURL is where the in-process server listens, set each time it
+	// (re)starts and "" while it is stopped. serverURL can point elsewhere
+	// (a cloud connection); this never does. What it serves is read from
+	// the server (openOnEmbeddedServer): a pane can switch it in place.
+	embeddedURL string
 
 	mu       sync.RWMutex
 	config   *Config
@@ -55,8 +59,14 @@ type App struct {
 	// inject the Bearer header + harvest rotated cookies; GetSessionToken
 	// reads it for the WS `?t=` channel. cloudCancel stops the background
 	// refresh loop when switching away / logging out. Both guarded by mu.
+	challenges  cloudChallenges
+	removal     cloudRemovalSignal
 	cloudJar    *cloudTokenJar
 	cloudCancel context.CancelFunc
+	// A sign-out or login can outlive a switch or start without a pane.
+	// These callers still share one jar until they release it and there
+	// is no pending sign-out left to present. Guarded by mu.
+	cloudOps map[string]*cloudOperation
 
 	// shellEnvKeys records API-key env vars that existed before Iterion
 	// injected keychain values. Only these keys shadow Settings/keychain
@@ -74,6 +84,9 @@ func NewApp() *App {
 
 func (a *App) onStartup(ctx context.Context) {
 	a.ctx = ctx
+	a.removal.emit = func() { wruntime.EventsEmit(ctx, eventCloudRemovalWarning) }
+	wruntime.EventsOn(ctx, eventCloudRemovalCheck, func(...any) { a.removal.check() })
+	wruntime.EventsOn(ctx, eventCloudRemovalSeen, func(...any) { a.removal.seen() })
 
 	// Apply macOS PATH fix BEFORE looking up external CLIs. On Finder/Dock
 	// launches PATH is minimal; without this fix `claude`/`codex`/`git`
@@ -223,8 +236,8 @@ func (a *App) onBeforeClose(ctx context.Context) bool {
 		return false
 	}
 
-	// Silent auto-stop path: if no daemon holds an in-flight run, SIGTERM
-	// them all and let the GUI exit without prompting. Probe failure (-1)
+	// Silent auto-stop path: if no daemon holds an in-flight run, ask
+	// them all to stop and let the GUI exit without prompting. Probe failure (-1)
 	// falls through to the dialog — we don't want to kill a daemon whose
 	// HTTP surface is wedged but might still be processing work.
 	if totalActiveRunsAcrossDaemons(daemons) == 0 {
@@ -275,19 +288,18 @@ func (a *App) onBeforeClose(ctx context.Context) bool {
 	return false
 }
 
-// stopAllDaemons sends SIGTERM to every daemon in the list, best-effort.
-// Each daemon's own signal handler tears down the server + clears the
-// discovery file. We don't wait for shutdown to complete; the dialog
-// flow needs to be responsive and the daemon's drain timeout already
-// bounds shutdown time.
+// stopAllDaemons asks every daemon in the list to stop, best-effort
+// (stopRegisteredDaemon: SIGTERM, or the stop event on Windows). Each
+// daemon clears its discovery file, then drains its server. We don't
+// wait for shutdown to complete; the dialog flow needs to be responsive
+// and the daemon's drain budget already bounds shutdown time.
 func stopAllDaemons(daemons []daemonInfo) {
 	for _, d := range daemons {
-		proc, err := os.FindProcess(d.PID)
-		if err != nil {
+		if err := stopRegisteredDaemon(d); err != nil {
+			log.Printf("desktop: stop daemon pid=%d project=%s: %v", d.PID, d.ProjectDir, err)
 			continue
 		}
-		_ = proc.Signal(syscall.SIGTERM)
-		log.Printf("desktop: sent SIGTERM to daemon pid=%d project=%s", d.PID, d.ProjectDir)
+		log.Printf("desktop: asked daemon pid=%d project=%s to stop", d.PID, d.ProjectDir)
 	}
 }
 
@@ -381,6 +393,7 @@ func (a *App) startServerForCurrentProject(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.serverURL = "http://" + addr + "/"
+	a.embeddedURL = a.serverURL
 	url := a.serverURL
 	a.mu.Unlock()
 	writeDesktopURLFile(url)
@@ -447,12 +460,33 @@ func (a *App) restartServerForCurrentProject(ctx context.Context) (*Project, err
 	}
 
 	a.server.Stop()
+	// Until Start returns there is no embedded server to open a pane on:
+	// with daemons off an open is refused. The panes registered on the
+	// stopped server stay in the registry meanwhile, so an open with daemons
+	// on reuses its entry instead of spawning a daemon for a project the
+	// server is coming back on.
+	a.mu.Lock()
+	stoppedURL := a.embeddedURL
+	a.embeddedURL = ""
+	a.mu.Unlock()
 	addr, err := a.server.Start(ctx, dir, storeDir)
+	a.mu.Lock()
+	// The server comes back on another port, or not at all: a pane
+	// registered on the stopped one would reload onto a closed port, so it
+	// leaves the registry.
+	a.dropConnsOnServerLocked(stoppedURL)
 	if err != nil {
+		a.mu.Unlock()
 		return nil, err
 	}
-	a.mu.Lock()
 	a.serverURL = "http://" + addr + "/"
+	a.embeddedURL = a.serverURL
+	// As at startup, the project the server now serves is open: the
+	// reloaded workspace shows its pane. An entry the drop above left is on
+	// another server (the project's own daemon) and keeps its pane there.
+	if current != nil && a.conns[current.ID] == nil {
+		a.registerConnLocked(&activeConn{id: current.ID, kind: ProjectKindLocal, serverURL: a.serverURL})
+	}
 	url := a.serverURL
 	a.mu.Unlock()
 	writeDesktopURLFile(url)

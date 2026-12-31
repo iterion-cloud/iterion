@@ -8,6 +8,7 @@ This index describes the current repository state. Guides and references below a
 |---|---|
 | [getting-started.md](getting-started.md) | One copy-paste prompt that has your AI agent install the CLI and skill, connect to iterion.cloud, check the connection, then propose a first bot on one of your repositories. |
 | [current-state.md](current-state.md) | Living as-built overview: shipped surfaces, runtime/backend status, security defaults, cloud control plane, and known limits. |
+| [migrations/v8.md](migrations/v8.md) | What the v8 pruning release removes, decided and not yet shipped: every retired name with its remedy and the anchor its typed refusal links, the named losses, and the behaviour changes shipped in 7.x. |
 | [why-iterion.md](why-iterion.md) | Product rationale, workflow patterns, and the asymptote lens. |
 | [install.md](install.md) | Install through the CLI, studio, desktop, Docker, cloud, dispatcher, scheduler, or TypeScript SDK. |
 | [examples.md](examples.md) | Maintained bot catalogue and focused DSL examples. |
@@ -26,6 +27,7 @@ For the architectural trade-off against prompt-only orchestration, read [why-not
 - [Iterion feature inventory](comparisons/feature-inventory.md) — 140 criteria across 16 categories.
 - [Methodology and sources](comparisons/methodology.md) — capability scope and proposed integrations.
 - [Live agents — OpenMausBot, mapped onto iterion](references/live-agents-openmausbot.md) — what an always-on personal-agent product does that a parked run does not, the gap, and what is not pursued. Read it before proposing a long-lived agent or a crew.
+- [Argus (prod-watch) — the production-watch landscape](references/prod-watch-landscape.md) — the ambition (every production problem of one application, cyberattacks first) against the open-source detectors, SIEMs and AI SRE/SOC agents, what could replace Argus, what to integrate into it, and the recommendation. Read it before extending Argus or challenging its usefulness.
 
 ## Author `.bot` workflows
 
@@ -83,7 +85,7 @@ For the architectural trade-off against prompt-only orchestration, read [why-not
 |---|---|
 | [bot-invocations.md](bot-invocations.md) | Manifest-driven command, board, schedule, and forge invocation modes. |
 | [resume.md](resume.md) | Current resume states, checkpoint semantics, overrides, and stale-run safeguards. |
-| [merge-policy.md](merge-policy.md) | The merge queue guarding `main`: how it works, the admin bypass and the incident fast lane, releases, measuring the queue, reverting. |
+| [merge-policy.md](merge-policy.md) | How a change reaches `main` without a merge queue: auto-merge on a pull request's own checks, the heavy layer and main-watch after the merge, the admin bypass, the train lane, releases, the dormant queue machinery. |
 | [review-merge-gate.md](review-merge-gate.md) | Review-environment conversation and final merge gate. |
 | [merge-gate.md](merge-gate.md) | The deterministic merge-gate check: verdicts, gate contexts, refusal and interruption repair, and the gate-switch procedure. |
 | [sandbox.md](sandbox.md) | Docker, Podman, and Kubernetes isolation, devbox provisioning, egress policy, and ADR-127 undecided-effect propagation/engine-exec inventory. |
@@ -162,7 +164,8 @@ Start with the [Iterion Cloud overview](cloud-overview.md) for the event → que
 |---|---|
 | [agents/](agents/) | **Working on iterion itself**: the doctrine tree every agent session and contributor follows — the required before-merge review loop, bot-authoring rules, testing and dogfood discipline, the operational runbook index. [AGENTS.md](../AGENTS.md), the instruction root every agent loads, routes to it. |
 | [architecture.md](architecture.md) | End-to-end compiler, runtime, backend, persistence, control-plane, automation, and extension architecture. |
-| [development.md](development.md) | Reproducible toolchain, task graph, tests, and repository structure. |
+| [code-architecture.md](code-architecture.md) | For contributors, the shape of the code: one binary and its roles, the seams with their local and cloud adapters, composition roots, where state lives, the executable architecture guards, the style and its accepted deviations, the reference harness. |
+| [development.md](development.md) | Reproducible toolchain, task graph, tests, the advisory Windows lane, and repository structure. |
 | [e2e_coverage.md](e2e_coverage.md) | Stubbed end-to-end coverage map. |
 | [e2e-coverage-matrix.md](e2e-coverage-matrix.md) | Feature coverage inventory, Studio browser advisory lane, skip semantics and regression witnesses. |
 | [live-e2e-coverage.md](live-e2e-coverage.md) | Credentialed/live E2E coverage and compile guards. |

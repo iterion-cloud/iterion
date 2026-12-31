@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // #684 — the retry arms on the earliest credential that becomes usable
@@ -70,7 +70,7 @@ func TestArmUsageWindowRetry_ReadsTheSkippedCredentialFromTheRun(t *testing.T) {
 	}}
 	r := &Runner{cfg: Config{Store: st}}
 
-	got := r.armUsageWindowRetry(context.Background(), weeklyWindowErr(monday), "run-684", spentNothing, iterlog.New(iterlog.LevelError, io.Discard))
+	got := r.armUsageWindowRetry(context.Background(), weeklyWindowErr(monday), usageMsg("run-684"), spentNothing, iterlog.New(iterlog.LevelError, io.Discard))
 	if got != usageRetryArmed || !st.armed {
 		t.Fatalf("outcome = %v armed=%v, want an armed retry", got, st.armed)
 	}

@@ -138,6 +138,36 @@
       },
       "type": "object"
     },
+    "business_stores": {
+      "description": "Declared business stores; no inference from accessed files. A bare block declares none. One store per entry; the same id may name stores in different namespaces",
+      "items": {
+        "additionalProperties": false,
+        "description": "One store per entry; the same id may name stores in different namespaces",
+        "properties": {
+          "id": {
+            "description": "The entry's name",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Store kind",
+            "type": "string"
+          },
+          "namespace": {
+            "description": "Logical namespace",
+            "type": "string"
+          },
+          "required": {
+            "description": "The declared store is required (default false); does not itself add an admission gate",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
     "catalog": {
       "additionalProperties": false,
       "description": "The catalog identity the .bot carries in its `## ---` frontmatter; a non-empty triggers or capabilities OVERRIDES the manifest's at discovery.",
@@ -167,8 +197,19 @@
       "additionalProperties": false,
       "description": "Bounds one codemode program runs under (ADR-165): the short form names a mode, the block form declares bounds and IMPLIES on — declaring bounds for a capability that is off is not a thing to express. Every bound is clamped to the platform ceiling in the parent (scripthost.Ceiling), with C347 at compile where a declared value is above it. Durations are quoted, the way timeout: is; byte sizes and counts are bare integers, because this DSL has no byte-size form and inventing one is its own lot.",
       "properties": {
+        "concurrent_tool_calls": {
+          "$comment": "an integer literal (`3`, never `3.0`): the .bot refuses a float, JSON Schema cannot tell the two apart — the converter checks the YAML tag",
+          "description": "How many nested tool calls ONE program may run at once (default 1, ceiling 4; 0 means inherit). This does not change the total tool_calls budget",
+          "minimum": 0,
+          "type": "integer"
+        },
         "cpu": {
           "description": "The child's CPU-seconds ceiling, e.g. \"30s\" (default \"10s\", ceiling \"5m\"); RLIMIT_CPU's unit is seconds, so the value is rounded UP",
+          "type": "string"
+        },
+        "defer": {
+          "description": "Defer this node's own `tools:` list to the codemode catalogue: on or off, off the default (C354 on another word). On, the author's tools are not declared to the model on the wire — the program discovers them with call.search, reads a declaration with call.describe and calls one by name — while the runtime's own appends (interaction, board, runs, agent, todo_write, memory) and the withheld classes stay declared, as does any tool the node's permission policy can ask about or the catalogue bound does not keep whole. Applied only to unsandboxed execution: a sandboxed runner declares every tool, and the build warns. Inert as written beside `mode: off` (C355). A block holding only `defer:` still implies `mode: on`, like any block",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
           "type": "string"
         },
         "memory": {
@@ -191,6 +232,42 @@
         "script_bytes": {
           "$comment": "an integer literal (`3`, never `3.0`): the .bot refuses a float, JSON Schema cannot tell the two apart — the converter checks the YAML tag",
           "description": "Bytes the program source may hold (default 262144, ceiling 4194304); refused parent-side before the spawn",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "store_bytes": {
+          "$comment": "an integer literal (`3`, never `3.0`): the .bot refuses a float, JSON Schema cannot tell the two apart — the converter checks the YAML tag",
+          "description": "Workflow scope only: total UTF-8 key and stored JSON bytes in the run's codemode bank (default 131072, ceiling 524288; 0 means inherit)",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "store_entries": {
+          "$comment": "an integer literal (`3`, never `3.0`): the .bot refuses a float, JSON Schema cannot tell the two apart — the converter checks the YAML tag",
+          "description": "Workflow scope only: keys in the run's codemode bank (default 32, ceiling 64; 0 means inherit)",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subagents_concurrent": {
+          "$comment": "an integer literal (`3`, never `3.0`): the .bot refuses a float, JSON Schema cannot tell the two apart — the converter checks the YAML tag",
+          "description": "How many scripted sub-agents of this node may run at once (default 1, ceiling 4; 0 means inherit). Admission enforces it: a call past the cap is refused until a child settles",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subagents_steps_per_agent": {
+          "$comment": "an integer literal (`3`, never `3.0`): the .bot refuses a float, JSON Schema cannot tell the two apart — the converter checks the YAML tag",
+          "description": "One scripted child's tool-loop steps (0 = the node's own step budget). A child never outsteps the node that spawned it: a wider declaration is tightened to the node's budget",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subagents_tokens": {
+          "$comment": "an integer literal (`3`, never `3.0`): the .bot refuses a float, JSON Schema cannot tell the two apart — the converter checks the YAML tag",
+          "description": "The node's whole sub-agent reserve, in tokens (CM-13, ADR-165): declaring it arms the reserve and makes the agent tool callable from this node's programs. Each child books subagents_tokens_per_agent (default: the whole reserve) until it settles its actual usage. Required for any other subagents_* line to arm (C356); ceiling 4000000. The direct (non-script) agent tool is unchanged",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subagents_tokens_per_agent": {
+          "$comment": "an integer literal (`3`, never `3.0`): the .bot refuses a float, JSON Schema cannot tell the two apart — the converter checks the YAML tag",
+          "description": "One scripted child's hold on the reserve, in tokens (default: the whole reserve; ceiling 1000000). Above subagents_tokens is refused (C356). A program cannot choose a child's model (ADR-165) — children run on the node's own model",
           "minimum": 0,
           "type": "integer"
         },
@@ -277,7 +354,7 @@
             "description": "A named deterministic acceptance check, described in its indented sub-block",
             "properties": {
               "kind": {
-                "description": "Registered deterministic validator (see the criteria table; a plugin's may be dotted); an unregistered kind is declared but not evaluated (C303)",
+                "description": "Criterion kind (a plugin's may be dotted). Execution skips every criterion. Registered kinds draw C360 and unregistered kinds draw C303",
                 "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$",
                 "type": "string"
               },
@@ -337,7 +414,7 @@
     },
     "contract.file": {
       "additionalProperties": false,
-      "description": "Verifiable properties of a produced or consumed file.",
+      "description": "Declared properties of a produced or consumed file. Each is unchecked at execution (C360).",
       "properties": {
         "media_type": {
           "description": "Expected media type",
@@ -387,13 +464,13 @@
               },
               "max_items": {
                 "$comment": "an integer literal (`3`, never `3.0`): the .bot refuses a float, JSON Schema cannot tell the two apart — the converter checks the YAML tag",
-                "description": "Maximum array cardinality (C300 on an input, C301 on an output)",
+                "description": "Declared maximum array cardinality (C300 on an input, C301 on an output). Unchecked at execution (C360)",
                 "minimum": 0,
                 "type": "integer"
               },
               "min_items": {
                 "$comment": "an integer literal (`3`, never `3.0`): the .bot refuses a float, JSON Schema cannot tell the two apart — the converter checks the YAML tag",
-                "description": "Minimum array cardinality (C300 on an input, C301 on an output)",
+                "description": "Declared minimum array cardinality (C300 on an input, C301 on an output). Unchecked at execution (C360)",
                 "minimum": 0,
                 "type": "integer"
               },
@@ -526,7 +603,7 @@
             "type": "array"
           },
           "provider": {
-            "description": "Provider hint for credential resolution, e.g. \"anthropic\"; a {{vars.x}} reference resolves (vars only), then ${VAR:-default}",
+            "description": "Provider hint for credential resolution, e.g. \"anthropic\"; a {{vars.x}} reference resolves (vars only), then ${VAR:-default}. A route takes one hint. C359 warns on literal chains or `hint:model` steps. Put the model in `model:` and add further routes under `fallbacks:`",
             "pattern": "^[^\\n\\r\\x85]*$",
             "type": "string"
           },
@@ -2513,6 +2590,10 @@
           "$ref": "#/$defs/budget",
           "description": "Run caps, each overridable by the matching run flag"
         },
+        "business_stores": {
+          "$ref": "#/$defs/business_stores",
+          "description": "Expected business-store identities, normalized at launch and inherited by children"
+        },
         "capabilities": {
           "description": "Run-wide board capabilities; a node's own `capabilities:` replaces them — `capabilities: []` on the node holds none",
           "items": {
@@ -2658,7 +2739,7 @@
       "type": "object"
     }
   },
-  "$id": "https://raw.githubusercontent.com/SocialGouv/iterion/main/docs/references/iterion-author.v2.schema.json",
+  "$id": "https://raw.githubusercontent.com/iterion-cloud/iterion/main/docs/references/iterion-author.v2.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "The YAML twin of a .bot file: the same declarations, in the .bot's order, with YAML's native values. A draft `iterion fmt --to bot` converts; never the committed truth.",

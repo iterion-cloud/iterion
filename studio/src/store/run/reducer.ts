@@ -99,19 +99,36 @@ export function sameQueuedMessages(
   return true;
 }
 
+// queuedStatusRank orders the inbox lifecycle: a row only moves forward
+// (queued → delivered → consumed, or queued → cancelled), so the more
+// advanced of two observations is the newer one.
+const queuedStatusRank: Record<QueuedUserMessage["status"], number> = {
+  queued: 0,
+  delivered: 1,
+  consumed: 2,
+  cancelled: 2,
+};
+
 // mergeQueuedMessage folds an incoming record into an existing one,
 // preferring non-null transition timestamps from EITHER side and the
-// incoming status (the backend is the source of truth: it rejects
-// cancel-after-deliver at the store layer, so a status moving
-// "backwards" can only happen as out-of-order delivery, never as a
-// real state regression).
+// more advanced status of the two. The backend rejects every backwards
+// move, so a status moving "backwards" can only be an older observation
+// arriving late (a slow REST hydration, an out-of-order event), and a
+// transition the backend wrote without its event (an acknowledgement
+// whose write landed while reporting an error) still reaches the view
+// through the next hydration.
 export function mergeQueuedMessage(
   existing: QueuedUserMessage,
   incoming: QueuedUserMessage,
 ): QueuedUserMessage {
+  const status =
+    queuedStatusRank[existing.status] > queuedStatusRank[incoming.status]
+      ? existing.status
+      : incoming.status;
   return {
     ...existing,
     ...incoming,
+    status,
     text: incoming.text || existing.text,
     queued_at: existing.queued_at || incoming.queued_at,
     delivered_at: incoming.delivered_at ?? existing.delivered_at,
@@ -339,6 +356,19 @@ export function reduceEvents(
     lastSeq = evt.seq;
     appended.push(evt);
 
+    // The run's warm hold (ADR-183) follows the stream: held while the
+    // runner keeps the sandbox, gone once released or the run moves — so
+    // the pause form's copy (ResumeEffect) never reads a stale hold.
+    if (snapshot && evt.type === "run_warm_held") {
+      const d = evt.data ?? {};
+      snapshot = { ...snapshot, run: { ...snapshot.run, warm_hold: {
+        since: evt.timestamp, until: String(d.until ?? ""), node_id: String(d.node_id ?? ""),
+        interaction_id: d.interaction_id as string | undefined, pool: d.pool as string | undefined, pause_seq: 0,
+      } } };
+    } else if (snapshot?.run.warm_hold && (evt.type === "run_warm_released" || evt.type === "run_resumed" ||
+      evt.type === "run_failed" || evt.type === "run_cancelled" || evt.type === "run_finished")) {
+      snapshot = { ...snapshot, run: { ...snapshot.run, warm_hold: undefined } };
+    }
     if (snapshot && (evt.type === "run_started" || evt.type === "run_resumed")) {
       const attempt = evt.data?.attempt as RunAttempt | undefined;
       if (attempt?.id && !snapshot.run.attempts?.some((a) => a.id === attempt.id)) {
@@ -519,19 +549,24 @@ export function reduceEvents(
         if (!exec) break;
         const prev = inFlightToolsByExec.get(exec.execution_id);
         if (!prev || prev.length === 0) break;
+        // The sandbox launcher's own refusal of a forwarded call is not the
+        // call's completion — the runner reports that — and its id is the
+        // runner's claim: it closes nothing.
+        if (evt.data?.emitted_by === "launcher") break;
         const toolUseID = evt.data?.tool_use_id ?? "";
         const toolName = evt.data?.tool ?? "";
-        // Prefer matching by toolUseID (only claude_code paths carry
-        // one); fall back to the oldest entry with the same toolName,
-        // and as a last resort drop the oldest entry to avoid leaks.
-        let dropIdx = -1;
-        if (toolUseID) {
-          dropIdx = prev.findIndex((t) => t.toolUseID === toolUseID);
-        }
-        if (dropIdx < 0 && toolName) {
-          dropIdx = prev.findIndex((t) => t.toolName === toolName);
-        }
-        if (dropIdx < 0) dropIdx = 0;
+        // A completion carrying an id closes the start with that id and
+        // nothing else: a refusal that never started (a codemode program's
+        // refused nested call) must not close its running program. An
+        // id-less completion (a DSL tool node, an older emitter) closes the
+        // oldest start of the same tool. A completion that matches no start
+        // drops nothing — the node's end clears whatever is left.
+        const dropIdx = toolUseID
+          ? prev.findIndex((t) => t.toolUseID === toolUseID)
+          : toolName
+            ? prev.findIndex((t) => t.toolName === toolName)
+            : -1;
+        if (dropIdx < 0) break;
         ensureInFlightCopy();
         const next = prev.slice(0, dropIdx).concat(prev.slice(dropIdx + 1));
         if (next.length === 0) {
@@ -601,7 +636,9 @@ export function reduceEvents(
       case "run_failed": {
         const errMsg = evt.data?.error ?? null;
         const exec = currentExec(executionsById, lastExecIDByNode, branch, evt.node_id);
-        if (exec) {
+        // A stop that left only the node's edges to choose names a node that
+        // finished; the resume re-emits no node_started to clear a failure.
+        if (exec && evt.data?.edges_pending !== true) {
           ensureExecCopy();
           executionsById.set(exec.execution_id, {
             ...exec,

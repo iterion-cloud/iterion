@@ -35,7 +35,7 @@
 // state it mounts).
 package isolationenv
 
-import "github.com/SocialGouv/iterion/internal/envtrust"
+import "github.com/iterion-cloud/iterion/internal/envtrust"
 
 // The names, each a tier or a switch of the isolation a run resolves to.
 const (
@@ -52,6 +52,12 @@ const (
 	// repository ships no devcontainer. The image is the code that runs with
 	// the operator's host state mounted: choosing it is choosing the agent.
 	SandboxDefaultImage = "ITERION_SANDBOX_DEFAULT_IMAGE"
+	// SandboxImageAllow is the allow-list of repositories a sandbox image
+	// chosen by a writable source (the platform setting, a workflow, a
+	// devcontainer, a launch override) must belong to. `*` admits every
+	// repository, so a planted value would widen which code the sandbox
+	// starts from.
+	SandboxImageAllow = "ITERION_SANDBOX_IMAGE_ALLOW"
 	// SandboxFloor=off honours every bot source's `sandbox: none` again.
 	SandboxFloor = "ITERION_SANDBOX_FLOOR"
 	// HostStateGuard=off restores the pre-#2069 posture where every host-state
@@ -62,6 +68,14 @@ const (
 	// exclusion, therefore decides whether a host receives the run's REAL
 	// secrets substituted into its request body.
 	ModelHosts = "ITERION_SANDBOX_MODEL_HOSTS"
+	// CloudSandboxRequired=off lets a cloud runner execute a run with no
+	// container sandbox, inside the runner pod and its trust domain.
+	CloudSandboxRequired = "ITERION_SANDBOX_CLOUD_REQUIRED"
+	// CloudMountSources is the allowlist of `type:source` pairs (secret, pvc,
+	// configmap) a cloud sandbox pod may mount from the runner's namespace —
+	// where the platform's own Secrets and volumes live. An entry admits the
+	// object it names into every tenant's pod that asks for it.
+	CloudMountSources = "ITERION_SANDBOX_CLOUD_MOUNT_SOURCES"
 )
 
 // Names is the inventory the guard test holds the tree to: every name here is
@@ -69,10 +83,13 @@ const (
 var Names = []string{
 	SandboxDefault,
 	SandboxDefaultImage,
+	SandboxImageAllow,
 	SandboxFloor,
 	HostStateGuard,
 	ModelHosts,
 	SandboxOverride,
+	CloudSandboxRequired,
+	CloudMountSources,
 }
 
 // Covers reports whether name is in the inventory.

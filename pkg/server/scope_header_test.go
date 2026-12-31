@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // scopedHeader drives scopeRunByID — the entry BOTH credential paths take —
@@ -139,7 +139,7 @@ func TestScopeHeaderThroughRequireAuth(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"team": id.TeamID, "role": string(id.Role), "tenant": tenant})
 	}))
 	ts := fullStack(t, srv)
-	pinned, _, err := srv.signer.IssueAccess(caller("u-both", "tenant-A"))
+	pinned, _, err := issueLive(t, srv, caller("u-both", "tenant-A"))
 	if err != nil {
 		t.Fatalf("mint bearer: %v", err)
 	}

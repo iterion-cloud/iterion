@@ -9,7 +9,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
 
-	"github.com/SocialGouv/iterion/pkg/lease"
+	"github.com/iterion-cloud/iterion/pkg/lease"
 )
 
 // The lease names of the server's singleton nets (pkg/lease), in one place so
@@ -23,6 +23,10 @@ const (
 	leasePriceFeedSync       = "price-feed-sync"
 	leasePoolSignalSync      = "pool-signal-sync"
 	leaseConnectorPollers    = "connector-pollers"
+	leaseWarmEvictor         = "warm-evictor"
+	leaseIRCopyReaper        = "ir-copy-reaper"
+	leaseAgoraRetention      = "agora-retention"
+	leaseLLMGateway          = "llm-gateway-reconciliation"
 )
 
 // leasedNets is every name above, with what runs on every replica while that
@@ -55,6 +59,10 @@ var leasedNets = []struct {
 	{leasePriceFeedSync, "the price-feed refresh sweep, whose every pass re-fetches every due feed's tariff table once per replica and last-write-wins the durable state (ADR-163)", (*Server).priceFeedSyncStarts},
 	{leasePoolSignalSync, "the pool-signal sweep, whose every pass probes each attached pool's OAuth entries' usage windows once per replica and last-write-wins the shared readings (ADR-164)", (*Server).poolSignalSyncStarts},
 	{leaseConnectorPollers, "the connector pollers, whose every pass calls each due poller's vendor once per replica — the generation fence keeps one tick's writes, but every replica spends the connection's rate limit", (*Server).connectorPollersStart},
+	{leaseWarmEvictor, "the warm evictor, whose every pass parks the oldest run held warm in each pool with a backlog once per replica — several replicas park several holds for one waiting launch (ADR-183)", (*Server).warmEvictorStarts},
+	{leaseIRCopyReaper, "the IR copy reaper, whose every pass claims the due records of the IR copy ledger and deletes their objects once per replica — the claims keep each copy one replica's, but every replica lists and deletes (ADR-186)", (*Server).irCopyReaperStarts},
+	{leaseAgoraRetention, "the Agora retention, whose every pass empties the relay's old entries and counts every organisation's volume again once per replica — two passes at once can leave a volume counted a little off until the next one (ADR-194)", (*Server).agoraRetentionStarts},
+	{leaseLLMGateway, "the LLM gateway's reconciliation, whose every pass reads every budget and key of the gateway, and the members they name, once per replica (ADR-196)", (*Server).llmGatewayStarts},
 }
 
 // priceFeedSyncStarts is the price-feed sweep's start condition: both
