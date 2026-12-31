@@ -39,7 +39,6 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/internal/proc"
 	"github.com/iterion-cloud/iterion/pkg/knowledge"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
-	"github.com/iterion-cloud/iterion/pkg/memory"
 	"github.com/iterion-cloud/iterion/pkg/sandbox"
 	"github.com/iterion-cloud/iterion/pkg/scripthost"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
@@ -63,6 +62,9 @@ type ClawBackend struct {
 	// Mongo+inline store via WithMemoryStore so memory persists in the
 	// tenant's document store rather than the pod's ephemeral disk.
 	memStore knowledge.MemoryStore
+	// memRelay, in a sandboxed runner, serves the node's memory from the
+	// launcher (WithMemoryRelay).
+	memRelay MemoryRelay
 	// logger carries operator-facing warnings the EventHooks surface has no
 	// channel for (e.g. "this node is about to spend your subscription's
 	// extra-usage balance"). nil silences them. See [WithClawLogger].
@@ -1290,34 +1292,14 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 			b.logger.Warn("[%s] memory: withdrawn — this run's workspace was not written by its tenant, and the memory space is the tenant's (neither its notes nor its tools are handed to this agent)", task.NodeID)
 		}
 	} else if m := task.Memory; m != nil {
-		// Resolve the memory base path: project_root re-roots the scope
-		// under the run's RepoRoot so dispatcher worktrees + Nexie share
-		// the same tree; without a repository, the base is the run's
-		// project (Task.ProjectBase). LegacyBotRef encodes that base
-		// into a project-visibility SpaceRef pointing at the identical
-		// on-disk path the pre-knowledge layout used.
-		memBase := task.ProjectBase(m.ProjectRoot || m.Visibility != "")
-		tenant, _ := store.TenantFromContext(ctx)
-		var ref knowledge.SpaceRef
-		if m.Visibility != "" {
-			// Structured space: resolve the sharing axis against the run's
-			// identity (tenant/owner from ctx, project from memBase).
-			owner, _ := store.OwnerFromContext(ctx)
-			ref = memory.ResolveSpaceRef(knowledge.Visibility(m.Visibility), m.Scope, m.BotID, "", memory.SpaceRefInputs{
-				TenantID:  tenant,
-				UserID:    owner,
-				ProjectID: memory.ProjectKey(memBase),
-				BotID:     m.BotID,
-			})
+		space, ref := b.memorySpace(ctx, task)
+		var err error
+		if b.memRelay != nil {
+			err = installRelayedMemory(ctx, &opts, b.memRelay, ref, m)
 		} else {
-			ref = memory.LegacyBotRef(memBase, m.Scope)
-			ref.TenantID = tenant
+			err = installWorkspaceMemory(ctx, &opts, space, ref, m)
 		}
-		var memStore = b.memStore
-		if memStore == nil {
-			memStore = memory.DefaultFSStore()
-		}
-		if err := installWorkspaceMemory(ctx, &opts, memStore, ref, m); err != nil {
+		if err != nil {
 			return delegate.Result{}, fmt.Errorf("claw backend: memory: %w", err)
 		}
 	}
@@ -3003,7 +2985,15 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 
 	// The same crossing tracks deferred asks so that a returned pause
 	// must bind to this launcher's question before it checkpoints.
-	handler, stranded := b.multiplexerHandler(ctx, task, seed, crossing)
+	memories, served := b.hostMemoryOf(ctx, task), task
+	serveMemory := memories.serve(&served)
+	handler, stranded := b.multiplexerHandler(ctx, served, seed, crossing)
+	serveMemory(&handler)
+	defer func() {
+		if memories != nil && err == nil && !memories.asked.Load() && b.logger != nil {
+			b.logger.Warn("[%s#%d/claw] memory: this node ran without its memory — the iterion of its sandbox image does not serve `memory:` from the launcher; use an image of this version", task.NodeID, task.Iteration)
+		}
+	}()
 	handler.OnCodemodeState = stateRelay
 	if relay != nil {
 		handler.OnModelRequest = relay.request
@@ -3521,6 +3511,10 @@ func (b *ClawBackend) runnerIOTask(task delegate.Task, funds map[string]credrout
 		ioTask.SkillAllowlistArmed = true
 	}
 	ioTask.SlashCommandMaxBytes = b.slashCommandCeiling
+	// The memory stays here (hostMemoryOf): the runner reads its spec from a
+	// field of its own, so that an older one offers no memory rather than one
+	// on the container's disk.
+	ioTask.HostMemory, ioTask.Memory = task.Memory, nil
 	// executeViaSandboxRunner wraps the runner in the node's session and ends
 	// it: the runner draws none of its own.
 	ioTask.LauncherEndsNodeSession = true

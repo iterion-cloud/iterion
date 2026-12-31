@@ -427,9 +427,9 @@ func TestEveryModelReadTextOfATaskCrossesTheBoundary(t *testing.T) {
 // table is a writer no chokepoint is declared for.
 var selfComposedTextWriters = map[string]string{
 	"SystemBlocks@claw_backend.go:Execute":                   "buildRequest screens every system block the request carries (TestEverySystemTextTheRequestCarriesCrossesTheBoundary)",
-	"SystemBlocks@memory_tools.go:installWorkspaceMemory":    "buildRequest screens every system block the request carries (TestEverySystemTextTheRequestCarriesCrossesTheBoundary)",
+	"SystemBlocks@memory_tools.go:installMemory":             "buildRequest screens every system block the request carries (TestEverySystemTextTheRequestCarriesCrossesTheBoundary)",
 	"SystemBlocks@generation_request.go:buildRequest":        "the chokepoint itself: the blocks it assigns are the screened copies",
-	"OnBeforeCompact@memory_tools.go:installWorkspaceMemory": "compactBetweenIterations wraps the hook in screenedInjector (TestTheInjectedMemoryTurnCrossesTheBoundaryBeforeTheSummariser)",
+	"OnBeforeCompact@memory_tools.go:installMemory":          "compactBetweenIterations wraps the hook in screenedInjector (TestTheInjectedMemoryTurnCrossesTheBoundaryBeforeTheSummariser)",
 	"OnBeforeCompact@generation.go:compactBetweenIterations": "the chokepoint itself: the wrap that screens every injected turn before the summariser reads it",
 	"IsInjected@memory_tools.go:memoryPreCompactInjector":    "an injected turn, screened by compactBetweenIterations before the summariser reads it",
 }

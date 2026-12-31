@@ -228,7 +228,9 @@ cannot serve (C274), and a family rooted in such a bundle would make that
 warning unclosable.
 
 The skill documents the three tools a `memory:` block installs on a claw
-run — claw-only, which is the whole reason the family is rooted where it is:
+run — claw-only, which is the whole reason the family is rooted where it is. A
+sandboxed node gets the same ones: its runner forwards each call to the
+launcher, which holds the store.
 
 - `memory_read` — read a document from the configured space.
 - `memory_write` — write or overwrite a document.
@@ -387,10 +389,9 @@ Three properties worth knowing:
   A cloud bot that wants MEMORY.md there declares `sandbox: none` (proven end to end there: one run wrote a
   note, a second run on a different pod read it back through the store), or
   waits for a read-back seam on the copy-based drivers.
-- The `memory:` tools of a sandboxed claw node work on the container's own
-  disk, not on the cloud store: under the kubernetes driver the node starts
-  with none, and what it writes goes with the pod. A bot that needs its notes
-  in cloud declares `sandbox: none` on its workflow.
+- A sandbox image with an iterion older than the launcher's gives a claw node no
+  `memory:` tools: the node runs without its memory, and once it succeeds the
+  run's log says so.
 - `iterion fork` / `rewind` do not carry `--auto-memory`; the bot's DSL
   survives, the run-level override does not. (`run` and `resume` both carry it;
   `resume` needs it RE-STATED, since run-level overrides are not persisted on

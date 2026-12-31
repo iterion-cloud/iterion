@@ -390,7 +390,12 @@ func runClawRunner(ctx context.Context, stdin io.Reader, stdout, stderr io.Write
 		ctx = model.WithInboxIdentity(ctx, sandboxRunnerSessionID, task.NodeID)
 		inbox = &runnerInbox{dispatcher: dispatcher, window: *window, retry: inboxRetry}
 	}
+	var memory model.MemoryRelay
+	if ioTask.HostMemory != nil {
+		task.Memory, memory = ioTask.HostMemory, dispatcher.callTool
+	}
 	backend := model.NewClawBackend(registry, relayHooks, model.RetryPolicyFromWire(ioTask.Retry), model.WithInbox(inbox),
+		model.WithMemoryRelay(memory),
 		model.WithBackendLifecycleHooks(model.NewDefaultLifecycleHooks(relayHooks)),
 		model.WithSlashCommandCeiling(ioTask.SlashCommandMaxBytes),
 		model.WithClawLogger(iterlog.NewFromEnv(stderr)))

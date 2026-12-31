@@ -84,7 +84,7 @@ func TestMemoryPreCompactInjector_KeepsTheFirstTurn(t *testing.T) {
 	store, ref, s := memTest(t, "session-continuity")
 	_ = s.Write("CONTEXT_BRIEF.md", []byte("brief body"))
 
-	inject := memoryPreCompactInjector(context.Background(), store, ref, []string{"CONTEXT_BRIEF.md"})
+	inject := memoryPreCompactInjector(context.Background(), contextOf(store, ref, []string{"CONTEXT_BRIEF.md"}...))
 	original := []api.Message{{Role: "user", Content: []api.ContentBlock{{Type: "text", Text: "orig"}}}}
 	got := inject(original)
 	if len(got) != 2 {
@@ -106,7 +106,7 @@ func TestMemoryPreCompactInjector_KeepsTheFirstTurn(t *testing.T) {
 
 func TestMemoryPreCompactInjector_MissingScopeNoOp(t *testing.T) {
 	store, ref, _ := memTest(t, "session-continuity")
-	inject := memoryPreCompactInjector(context.Background(), store, ref, nil) // no autoload, empty scope
+	inject := memoryPreCompactInjector(context.Background(), contextOf(store, ref)) // no autoload, empty scope
 	got := inject([]api.Message{{Role: "user"}})
 	if got != nil {
 		t.Fatalf("expected nil (no-op), got %d msgs", len(got))
@@ -355,7 +355,7 @@ func TestMemoryPreCompactInjector_PreservesPreviousSummary(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			inject := memoryPreCompactInjector(context.Background(), store, ref, []string{"BRIEF.md"})
+			inject := memoryPreCompactInjector(context.Background(), contextOf(store, ref, []string{"BRIEF.md"}...))
 			called := false
 			out := compactBetweenIterations(context.Background(), history, GenerationOptions{
 				Model: "test-only-unknown-model", CompactPreserveRecent: 2,
@@ -390,8 +390,12 @@ func TestMemoryPreCompactInjector_EmptyHistory(t *testing.T) {
 	if err := scope.Write("BRIEF.md", []byte("fresh memory")); err != nil {
 		t.Fatal(err)
 	}
-	got := memoryPreCompactInjector(context.Background(), store, ref, []string{"BRIEF.md"})(nil)
+	got := memoryPreCompactInjector(context.Background(), contextOf(store, ref, []string{"BRIEF.md"}...))(nil)
 	if len(got) != 1 || !got[0].IsInjected || !strings.Contains(got[0].Content[0].Text, "fresh memory") {
 		t.Fatalf("empty history injection: %+v", got)
 	}
+}
+
+func contextOf(store knowledge.MemoryStore, ref knowledge.SpaceRef, autoload ...string) func(context.Context) (memoryContext, error) {
+	return func(ctx context.Context) (memoryContext, error) { return readMemoryContext(ctx, store, ref, autoload) }
 }
