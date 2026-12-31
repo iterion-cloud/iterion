@@ -187,9 +187,10 @@ type guardState struct {
 	secrets            []Secret
 	literalPlaceholder map[string]string   // every encoding → its placeholder
 	matcher            *literalMatcher     // every known encoding, longest first
+	modelMatcher       *literalMatcher     // matcher without the ambient literals, one of which may hold a declared value
 	placeholderValue   map[string]string   // placeholder → raw value (Materialize)
 	placeholderSinks   map[string][]string // placeholder → granted sinks (absent = every sink)
-	ambientPlaceholder map[string]bool     // placeholders of the ambient name-heuristic class
+	ambientLiteral     map[string]bool     // encodings that only an ambient secret has
 	placeholderByName  map[string]string   // exact declared name → placeholder
 	envOnlyValue       map[string]string   // placeholder → raw value (MaterializeAuthoredShellEnv only)
 	envOnlyByName      map[string]string   // env-only secret name → its placeholder
@@ -257,6 +258,7 @@ func buildGuardState(secrets []Secret, cfg Config) *guardState {
 		inputs:             append([]Secret(nil), secrets...),
 		literalPlaceholder: make(map[string]string),
 		placeholderValue:   make(map[string]string),
+		ambientLiteral:     make(map[string]bool),
 		placeholderByName:  make(map[string]string),
 		filePathByName:     make(map[string]string),
 	}
@@ -270,7 +272,10 @@ func buildGuardState(secrets []Secret, cfg Config) *guardState {
 	resolvable := map[string]bool{}
 	// trimmed: the forms of a value without its final newline, registered
 	// after every whole value so they never take another secret's.
-	type literal struct{ enc, ph string }
+	type literal struct {
+		enc, ph string
+		ambient bool
+	}
 	var trimmed []literal
 	// A placeholder spelled as another's redact-only form is reserved: were
 	// it resolvable, the defuse that writes that form in the other's place
@@ -296,12 +301,6 @@ func buildGuardState(secrets []Secret, cfg Config) *guardState {
 			ph = redactOnlyPlaceholder(ph)
 		}
 		s.Placeholder = ph
-		if s.Ambient && s.RedactOnly {
-			if g.ambientPlaceholder == nil {
-				g.ambientPlaceholder = make(map[string]bool, 1)
-			}
-			g.ambientPlaceholder[ph] = true
-		}
 		if s.FilePath != "" && !s.RedactOnly {
 			g.filePathByName[s.Name] = s.FilePath
 			g.fileHints = append(g.fileHints, FileSecretHint{Name: s.Name, Path: s.FilePath, Env: s.Env})
@@ -346,39 +345,37 @@ func buildGuardState(secrets []Secret, cfg Config) *guardState {
 				g.envOnlyByName[s.Name] = ph
 			}
 		}
+		ambient := s.Ambient && s.RedactOnly
 		encs := encodingsOf(s.Value)
 
 		for _, enc := range encs {
 			// First registration wins so a value shared by two names
 			// keeps a stable placeholder — except that a materialisable
 			// secret takes the value over from a RedactOnly one: the
-			// placeholder an agent reads back must be one that resolves.
+			// placeholder an agent reads back must be one that resolves. Any
+			// secret the run holds takes it over from an ambient one, whose
+			// value a model may read.
 			prev, ok := g.literalPlaceholder[enc]
 			_, prevResolves := g.placeholderValue[prev]
-			if !ok || (!prevResolves && !s.RedactOnly) {
-				g.literalPlaceholder[enc] = ph
+			if !ok || (!prevResolves && !s.RedactOnly) || (g.ambientLiteral[enc] && !ambient) {
+				g.literalPlaceholder[enc], g.ambientLiteral[enc] = ph, ambient
 			}
 		}
 		// A file's value ends with its newline; a tool printing it (cat, the
 		// CLI trimming a result) drops it. Its placeholder still stands for
 		// the whole value: materialised, it carries the newline back.
 		if t := strings.TrimRight(s.Value, "\r\n"); t != s.Value && len([]rune(t)) >= cfg.MinLen {
-			tencs := []string{t}
-			for _, body := range jsonBodies(t) {
-				if body != t {
-					tencs = append(tencs, body)
-				}
-			}
+			tencs := encodingsOf(t)
 			encs = append(encs, tencs...)
 			for _, enc := range tencs {
-				trimmed = append(trimmed, literal{enc, ph})
+				trimmed = append(trimmed, literal{enc, ph, ambient})
 			}
 		}
 		g.encodings = append(g.encodings, encs)
 	}
 	for _, l := range trimmed {
-		if _, ok := g.literalPlaceholder[l.enc]; !ok {
-			g.literalPlaceholder[l.enc] = l.ph
+		if _, ok := g.literalPlaceholder[l.enc]; !ok || (g.ambientLiteral[l.enc] && !l.ambient) {
+			g.literalPlaceholder[l.enc], g.ambientLiteral[l.enc] = l.ph, l.ambient
 		}
 	}
 
@@ -404,7 +401,24 @@ func (g *guardState) buildMatcher() {
 		return lits[i] < lits[j]
 	})
 	g.longestLiteral = len(lits[0])
-	g.matcher = newLiteralMatcher(lits)
+	g.matcher = g.matcherOf(lits)
+	g.modelMatcher = g.matcher
+	if ambient := func(lit string) bool { return g.ambientLiteral[lit] }; slices.ContainsFunc(lits, ambient) {
+		g.modelMatcher = g.matcherOf(slices.DeleteFunc(lits, ambient))
+	}
+}
+
+// matcherOf matches lits, longest first, and the placeholders that spell one.
+func (g *guardState) matcherOf(lits []string) *literalMatcher {
+	m := newLiteralMatcher(lits)
+	for _, s := range g.secrets {
+		for _, ph := range []string{s.Placeholder, redactOnlyPlaceholder(s.Placeholder)} {
+			if !slices.Contains(m.names, ph) && slices.ContainsFunc(lits, func(lit string) bool { return strings.Contains(ph, lit) }) {
+				m.names = append(m.names, ph)
+			}
+		}
+	}
+	return m
 }
 
 // literalMatcher matches a set of literals, the longest at the leftmost
@@ -420,6 +434,17 @@ type literalMatcher struct {
 	res   []*regexp.Regexp // leftmost-longest alternations
 	// resLits holds each alternation's literals by first byte, longest first.
 	resLits []map[byte][]string
+	// names holds the guard's own placeholders that spell a literal: a secret's
+	// name may be, or hold, the value of another. Only those of registered
+	// secrets: text that merely has the shape of one would hide a value.
+	names []string
+}
+
+// inName reports whether s[a:b] is a part of one of the names.
+func (m *literalMatcher) inName(s string, a, b int) bool {
+	return slices.ContainsFunc(m.names, func(name string) bool {
+		return b-a <= len(name) && strings.Contains(s[max(0, b-len(name)):min(len(s), a+len(name))], name)
+	})
 }
 
 const plainLiteralMin = 4 << 10
@@ -507,9 +532,9 @@ func (m *literalMatcher) MatchString(s string) bool {
 // ReplaceAllStringFunc replaces every match in one pass over s: the matches
 // of every literal, the longest at the leftmost position — one inside it is
 // covered by it, and one that runs past it is replaced too, from where it
-// starts, so no part of either shows. A replacement is never scanned again
-// (a placeholder holds its secret's name, which may be another secret's
-// value).
+// starts, so no part of either shows. A replacement is never scanned again, and
+// a placeholder that spells a literal (names) is matched as a whole, for f to
+// answer as it is.
 func (m *literalMatcher) ReplaceAllStringFunc(s string, f func(string) string) string {
 	// Each search resumes a byte past the last match's start, not at its
 	// end — a match that starts inside it is found too — or, past a run, at
@@ -581,6 +606,16 @@ func (m *literalMatcher) ReplaceAllStringFunc(s string, f func(string) string) s
 	if len(spans) == 0 {
 		return s
 	}
+	for _, name := range m.names {
+		for off := 0; ; off++ {
+			i := strings.Index(s[off:], name)
+			if i < 0 {
+				break
+			}
+			off += i
+			spans = append(spans, [3]int{off, off + len(name), off + len(name)})
+		}
+	}
 	sort.Slice(spans, func(i, j int) bool {
 		if spans[i][0] != spans[j][0] {
 			return spans[i][0] < spans[j][0]
@@ -589,6 +624,7 @@ func (m *literalMatcher) ReplaceAllStringFunc(s string, f func(string) string) s
 	})
 	var b strings.Builder
 	last := 0
+	kept := false // the last match stands as it was
 	for _, sp := range spans {
 		if sp[1] <= last {
 			continue
@@ -596,9 +632,16 @@ func (m *literalMatcher) ReplaceAllStringFunc(s string, f func(string) string) s
 		if sp[0] > last {
 			b.WriteString(s[last:sp[0]])
 		}
+		ph := f(s[sp[0]:sp[2]])
+		asIs := ph == s[sp[0]:sp[2]]
+		if asIs && kept { // two placeholders may share their underscores
+			b.WriteString(s[max(sp[0], last):sp[1]])
+			last = sp[1]
+			continue
+		}
+		kept = asIs
 		// A span over a repeating run stands for as many of its literal as
 		// the run holds, the last one partly.
-		ph := f(s[sp[0]:sp[2]])
 		for n := (sp[1] - max(sp[0], last) + sp[2] - sp[0] - 1) / (sp[2] - sp[0]); n > 0; n-- {
 			b.WriteString(ph)
 		}
@@ -920,12 +963,11 @@ func (g *Guard) RedactForModel(s string) string {
 	if st == nil || s == "" || !g.cfg.Placeholders || st.matcher == nil {
 		return s
 	}
-	out := st.matcher.ReplaceAllStringFunc(s, func(m string) string {
-		ph, ok := st.literalPlaceholder[m]
-		if !ok || st.ambientPlaceholder[ph] {
-			return m
+	out := st.modelMatcher.ReplaceAllStringFunc(s, func(m string) string {
+		if ph, ok := st.literalPlaceholder[m]; ok {
+			return ph
 		}
-		return ph
+		return m
 	})
 	return g.DefuseUngranted(secretsink.Prompt, out)
 }
