@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -58,6 +59,12 @@ type AnswerOptions struct {
 // RunAnswer answers one pending async question: records the answer on
 // the interaction, emits interaction_answered, and queues the
 // node-scoped delivery message for the asking node.
+//
+// The run is read once, first, through the read door (store.ObserveRun) with
+// its default observation: the interaction, the answer and the delivery are
+// read and written under the binding it returned. A run directory without a
+// record has no binding: its question is read and judged unbound, and the
+// delivery, which needs the record, is refused.
 func RunAnswer(opts AnswerOptions, p *Printer) error {
 	if opts.Answer == "" {
 		return UserInputError(fmt.Errorf("an answer text is required"))
@@ -66,8 +73,18 @@ func RunAnswer(opts AnswerOptions, p *Printer) error {
 	if err != nil {
 		return err
 	}
-	ctx := context.Background()
-	in, err := s.LoadInteraction(ctx, opts.RunID, opts.InteractionID)
+	ctx, r, readErr := store.ObserveRun(context.Background(), s, opts.RunID)
+	if refusal := deletionBegun(s, opts.RunID, readErr, "the answer is not recorded, and no agent will read one"); refusal != nil {
+		return refusal
+	}
+	noRecord := errors.Is(readErr, store.ErrRunNotFound)
+	if noRecord {
+		ctx = context.Background()
+	}
+	var in *store.Interaction
+	if err = readErr; err == nil || noRecord {
+		in, err = s.LoadInteraction(ctx, opts.RunID, opts.InteractionID)
+	}
 	if err != nil {
 		return fmt.Errorf("interaction %s not found in run %s: %w (list them with `iterion runs questions %s`)", opts.InteractionID, opts.RunID, err, opts.RunID)
 	}
@@ -78,13 +95,12 @@ func RunAnswer(opts AnswerOptions, p *Printer) error {
 	if err != nil {
 		return err
 	}
+	if noRecord {
+		return fmt.Errorf("answer recorded but run reload failed: %w", readErr)
+	}
 	// Queue the node-scoped delivery with the same shape the runview
 	// service produces (store-owned ID format, TenantID, queued event)
 	// so a CLI-delivered answer renders identically in the studio.
-	r, err := s.LoadRun(ctx, opts.RunID)
-	if err != nil {
-		return fmt.Errorf("answer recorded but run reload failed: %w", err)
-	}
 	msg := store.QueuedUserMessage{
 		ID:            store.NewQueuedMessageID(),
 		RunID:         opts.RunID,

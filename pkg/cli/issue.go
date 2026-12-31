@@ -349,6 +349,12 @@ func RunIssueUpdate(p *Printer, opts IssueUpdateOptions) error {
 // forbidden statuses), so the discrimination that matters is dead-vs-live, not
 // terminal-vs-not. A run that cannot be read is not protected: it is already
 // gone as far as the dispatcher is concerned.
+//
+// The run is read through the read door without its write lock: nothing is
+// written to it. A run whose deletion has begun is gone, a pause included (no
+// resume can answer it), unless an engine may still work on it
+// (deletedRunMayStillWork): the dispatcher holds the ticket on such a run, and
+// the pointer is what holds it.
 func refuseClearWhileRunAlive(opts IssueCommonOptions, runID string) error {
 	if strings.TrimSpace(runID) == "" {
 		return nil
@@ -363,8 +369,14 @@ func refuseClearWhileRunAlive(opts IssueCommonOptions, runID string) error {
 		// block the escape hatch over a condition we cannot establish.
 		return nil
 	}
-	run, err := rs.LoadRun(context.Background(), runID)
-	if err != nil || run == nil {
+	ctx := context.Background()
+	_, run, err := store.ObserveRun(ctx, rs, runID, store.LockFreeObservation())
+	if errors.Is(err, store.ErrRunDeleted) && deletedRunMayStillWork(ctx, rs, runID) {
+		return fmt.Errorf(
+			"issue update: run %s is being deleted, but an engine may still work on it — clearing the pointer now would let the next dispatch start a SECOND run on this ticket; once no process executes a run that was deleted, or is being, `%s` finishes the deletions begun over an hour ago and prunes no other run; it frees the ticket once this one is that old",
+			shortID(runID), finishDeletionsCommand(rs))
+	}
+	if err != nil {
 		return nil
 	}
 	switch run.Status {

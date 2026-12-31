@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -70,7 +71,9 @@ type PruneResult struct {
 	Unreadable []string `json:"unreadable,omitempty"`
 	// Refused lists runs the scan selected but the delete declined: their
 	// status had left the terminal set by the time the delete re-read them
-	// (a failed_resumable run resumed in the window). A tombstone on a
+	// (a failed_resumable run resumed in the window), or another run had been
+	// born under the ID. A run another command deleted in the window is not
+	// listed: a warning names it, and it counts as skipped. A tombstone on a
 	// live run reads as proof of absence to every board launch authority,
 	// so the delete never trusts the scan's snapshot.
 	Refused []string `json:"refused,omitempty"`
@@ -153,6 +156,9 @@ func RunPrune(opts PruneOptions, p *Printer) error {
 	// Load, filter, sort by age (newest first) so --keep-last preserves
 	// the N most recent matching runs regardless of scan order.
 	type candidate struct {
+		// ctx carries the binding run was read under: the delete re-reads
+		// that run, never a successor born under its ID.
+		ctx context.Context
 		run *store.Run
 		ts  time.Time
 	}
@@ -160,7 +166,16 @@ func RunPrune(opts PruneOptions, p *Printer) error {
 	var unreadable []string
 	candidates := make([]candidate, 0, len(ids))
 	for _, id := range ids {
-		r, err := s.LoadRun(ctx, id)
+		// Read through the read door, each from the sweep's unbound context
+		// and without the run's write lock: the scan writes nothing.
+		bound, r, err := store.ObserveRun(ctx, s, id, store.LockFreeObservation())
+		if errors.Is(err, store.ErrRunDeleted) {
+			// Deleted since the listing, which names no run behind a
+			// deletion marker: another command's deletion, not a directory
+			// for the operator to inspect. What it leaves, the reap of the
+			// markers past the horizon takes, below or in a later sweep.
+			continue
+		}
 		if err != nil {
 			// A run dir without a loadable run.json (partial delete,
 			// crash before the first write) must not sink the whole
@@ -177,7 +192,7 @@ func RunPrune(opts PruneOptions, p *Printer) error {
 		if now().Sub(ts) < opts.OlderThan {
 			continue
 		}
-		candidates = append(candidates, candidate{run: r, ts: ts})
+		candidates = append(candidates, candidate{ctx: bound, run: r, ts: ts})
 	}
 
 	// Newest first for keep-last, then reverse to oldest-first for output
@@ -219,18 +234,33 @@ func RunPrune(opts PruneOptions, p *Printer) error {
 			// guard as every other delete authority (store.RunDeletable)
 			// on a FRESH read. A failed_resumable run resumed in the window
 			// is running now, and its tombstone would be read as proof of
-			// absence by the board launch authorities.
-			cur, err := s.LoadRun(ctx, c.run.ID)
-			if err != nil {
-				return fmt.Errorf("re-read run %s before delete: %w", c.run.ID, err)
+			// absence by the board launch authorities. The read goes through
+			// the read door with its default observation, and the delete is
+			// made under the binding it returns.
+			doing := "re-read run %s before delete: %w"
+			bound, cur, err := store.ObserveRunFrom(c.ctx, s, c.run.ID)
+			if err == nil {
+				if err := store.RunDeletable(cur); err != nil {
+					fmt.Fprintf(os.Stderr, "warning: not pruning run %s: %v\n", c.run.ID, err)
+					refused = append(refused, c.run.ID)
+					continue
+				}
+				doing = "delete run %s: %w"
+				err = s.DeleteRun(bound, c.run.ID)
 			}
-			if err := store.RunDeletable(cur); err != nil {
-				fmt.Fprintf(os.Stderr, "warning: not pruning run %s: %v\n", c.run.ID, err)
+			switch {
+			case errors.Is(err, store.ErrRunDeleted):
+				// Another command's deletion since the scan: its own to
+				// count, and no proof that no engine works on the run.
+				fmt.Fprintf(os.Stderr, "warning: not pruning run %s: another command deleted it, or began to, since the scan\n", c.run.ID)
+				continue
+			case errors.Is(err, store.ErrRunDataIdentityChanged):
+				// The age and the status judged are not this run's.
+				fmt.Fprintf(os.Stderr, "warning: not pruning run %s: another run was born under its ID since the scan\n", c.run.ID)
 				refused = append(refused, c.run.ID)
 				continue
-			}
-			if err := s.DeleteRun(ctx, c.run.ID); err != nil {
-				return fmt.Errorf("delete run %s: %w", c.run.ID, err)
+			case err != nil:
+				return fmt.Errorf(doing, c.run.ID, err)
 			}
 			row.Deleted = true
 		}
@@ -418,6 +448,10 @@ func renderPruneResult(p *Printer, r PruneResult) error {
 		p.Line("WARNING: %d unreadable run dir(s) (no loadable run.json) left untouched — inspect or remove by hand: %s%s",
 			len(r.Unreadable), strings.Join(sample, ", "),
 			map[bool]string{true: ", …", false: ""}[len(r.Unreadable) > 5])
+	}
+
+	if r.TombstonesReaped > 0 {
+		p.Line("removed the markers of %d deletion(s) begun over %s ago, finishing any that had stopped", r.TombstonesReaped, r.OlderThan)
 	}
 
 	if r.PrunedCount == 0 {

@@ -21,6 +21,15 @@ func (s *trustBindingReader) LoadRun(context.Context, string) (*store.Run, error
 	s.calls++
 	return s.run, s.err
 }
+
+// ObserveRunDataHeader observes the header of the run LoadRun returns, as the
+// read door does first.
+func (s *trustBindingReader) ObserveRunDataHeader(context.Context, string) (store.RunDataHeader, error) {
+	if s.err != nil {
+		return store.RunDataHeader{}, s.err
+	}
+	return store.RunDataHeader{RunID: s.run.ID, Format: store.ValueFormat(s.run.FormatVersion), Protocol: s.run.DataProtocol, BirthID: s.run.BirthID}, nil
+}
 func TestRunTrustBinding(t *testing.T) {
 	for _, kind := range []string{"stable", "disappeared", "recreated-format", "canceled"} {
 		t.Run(kind, func(t *testing.T) {

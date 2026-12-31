@@ -46,8 +46,8 @@ invocation's JSON stream.
 
 The package lists live in the internal task `test:exact:run`. The Mongo
 store harness (`EXACT_ALONE_PACKAGES`) runs in a second invocation, alone on
-the services, as in CI's `mongo-conformance` job: sharing a `mongod` with the
-others, it overruns its budget. `TestExactLanePackagesAreComplete` derives the
+the services, as in CI's `mongo-conformance` job: sharing a `mongod`, it
+overruns its budget. `TestExactLanePackagesAreComplete` derives the
 set and holds both lists' union to it, both ways, evaluating each file's name
 and `//go:build` line with `go/build` for linux/amd64, tagged and untagged: a
 package belongs when the lane's build compiles one of its files that calls a
@@ -83,8 +83,8 @@ export ITERION_TEST_NATS_URI=nats://127.0.0.1:4222
 ```
 
 A confined shell (bubblewrap) has its own loopback, out of reach of a port
-docker publishes: run the lane from a plain shell, or `mongod` and
-`nats-server` in the same confined process tree.
+docker publishes: run the lane from a plain shell, or both servers in its own
+process tree.
 
 **Placement and status.** `.github/workflows/tests.yml` is frozen until
 2026-12-08, so the lane lives in the Taskfile. Every Exact PR owes all three.
@@ -159,7 +159,7 @@ pointer, a slice, a struct field), or a callback it passes it to. Each
 reference to a relay counts as a bare read too (an unexported one in its
 package), to a fixed point. A reason opens with its tag: `door`, `store`,
 `birth`, `test`, or the follow-up clearing the line, `P5d` (#3951) or `P5e`
-(#3952). A new fresh read goes through the door; a migration drops its line.
+(#3952). A fresh read goes through the door; a migration drops its line.
 
 **Queue pickup (P5c).** `resolveDeliveryPreconditions` observes
 its run through the door, carrying the binding on the delivery's context
@@ -171,21 +171,21 @@ parked, promoted, announced or re-offered. A run this build cannot serve
 (`ErrRunDataCapability`) is re-offered with a delay, archived on the DLQ on
 its last delivery, never terminated.
 
-**Small readers (P5e)** use the door: `iterion inspect`, runops, benchmark
-parsers, notifiers, supervisors, worktree pool, org purge, `migrate`,
-`scan-shards`; runview's `LoadRunCtx`, snapshot, control, merge, async
-answers, launch sources, ids, export; pkg/server's forge gate, outcome router
-and spine, webhook stop, hand-off, launch-gate replaced runs, assistant
+**Small readers (P5e)** use the door: pkg/cli's `inspect`, `run`, `resume`,
+`report`, `runs answer`, `runs prune`, `--clear-last-run`, subbot parent;
+runops, benchmark parsers, notifiers, supervisors, worktree pool, org purge,
+`migrate`, `scan-shards`; runview's `LoadRunCtx`, snapshot, control, merge,
+async answers, launch sources, ids, export; pkg/server's forge gate, outcome
+router and spine, webhook stop, hand-off, launch-gate replaced runs, assistant
 context, missions and watches, pipeline admission, DLQ replay, retry sweeper,
-delegation, schedule gate, host-MCP grant, watch fan-out; pkg/dispatcher's
-card decisions, reaper, orphan probe, resume, supervisors, subbot
-parent. The outcome builder and completion webhook stay unbound
-(`TestExpectedMutationExecutionStaysUnbound`). A reader handed its context
-calls `store.ObserveRunFrom` (drops another run's binding, checks this run's),
-one building its own `store.ObserveRun`; next accesses use the returned
-context. A legacy run being deleted (`.deleted` beside its record) reads
-`store.ErrRunDeleted`: absent, moved, or a named error
-(`readers_door_server_legacy_test.go`); pkg/dispatcher: a live record, or a
-held lock while its file stands, denies absence
-(`readers_door_test.go`). Protocol 1: `readers_door_exact_test.go` (`pkg/cli`, `pkg/dispatcher`),
-`run_readers_observe_exact_test.go`, `readers_door_server_exact_test.go`.
+delegation, schedule gate, host-MCP grant, watch fan-out; pkg/dispatcher's card
+decisions, reaper, orphan probe, resume, supervisors, subbot parent. The outcome
+builder and completion webhook stay unbound
+(`TestExpectedMutationExecutionStaysUnbound`). A reader handed its context calls
+`store.ObserveRunFrom` (drops another run's binding, checks its own), one
+building its own `store.ObserveRun`; next accesses use the returned context. A
+legacy run being deleted reads `store.ErrRunDeleted`: absent, moved, or a named
+error (`{readers_door_server_legacy,run_door}_test.go`); pkg/dispatcher and
+`--clear-last-run`: a live record, or a held lock while its file stands, denies
+absence (`{readers,run}_door_test.go`). Protocol 1:
+`{readers_door,run_door,run_readers_observe,readers_door_server}_exact_test.go`.

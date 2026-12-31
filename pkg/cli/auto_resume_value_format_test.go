@@ -18,6 +18,12 @@ func (s *autoResumeReadSpy) LoadRun(context.Context, string) (*store.Run, error)
 	s.reads++
 	return nil, errors.New("unexpected retry read")
 }
+
+// ObserveRunDataHeader is the read door's first access to the run.
+func (s *autoResumeReadSpy) ObserveRunDataHeader(context.Context, string) (store.RunDataHeader, error) {
+	s.reads++
+	return store.RunDataHeader{}, errors.New("unexpected retry read")
+}
 func TestAutoResumeStopsTypedRefusalWithoutReadingSuccessor(t *testing.T) {
 	t.Parallel()
 	s := &autoResumeReadSpy{}

@@ -45,7 +45,7 @@ func TestReport_countsTheNodesThatProducedSomething(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := buildReport(r, evs, s).Metrics.NodeCount; n != 1 {
+	if n := buildReport(t.Context(), r, evs, s).Metrics.NodeCount; n != 1 {
 		t.Fatalf("Node Executions = %d for one agent node, want 1", n)
 	}
 }

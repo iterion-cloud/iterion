@@ -205,7 +205,19 @@ func RunResumeWithFile(ctx context.Context, iterFile string, opts ResumeOptions,
 		return fmt.Errorf("cannot open store: %w", err)
 	}
 
-	ctx, r, err := store.LoadRunWithValueFormat(ctx, s, opts.RunID)
+	// Every read of the run here goes through the read door. The first leaves
+	// the run's write lock alone: a mistyped --run-id must leave no lock file.
+	// The others take the default observation: the resume writes the run next,
+	// under the context the first one returned. A run whose deletion has begun
+	// is refused by each, before the engine, with what the operator can do.
+	const deleted = "it can no longer be resumed; launch a new run to redo its work"
+	bound, r, err := store.ObserveRunFrom(ctx, s, opts.RunID, store.LockFreeObservation())
+	if refusal := deletionBegun(s, opts.RunID, err, deleted); refusal != nil {
+		return refusal
+	}
+	if err == nil {
+		ctx, err = runExecutionContext(ctx, bound, r)
+	}
 	if err != nil {
 		return fmt.Errorf("cannot load run: %w", err)
 	}
@@ -272,7 +284,10 @@ func RunResumeWithFile(ctx context.Context, iterFile string, opts ResumeOptions,
 			return fmt.Errorf("force-stale promote: %w", casErr)
 		} else if !changed {
 			// Reload — something else changed it between LoadRun and now.
-			_, r, err = store.LoadRunWithValueFormat(ctx, s, opts.RunID)
+			_, r, err = store.ObserveRunFrom(ctx, s, opts.RunID)
+			if refusal := deletionBegun(s, opts.RunID, err, deleted); refusal != nil {
+				return refusal
+			}
 			if err != nil {
 				return fmt.Errorf("reload after CAS: %w", err)
 			}
@@ -520,7 +535,10 @@ func RunResumeWithFile(ctx context.Context, iterFile string, opts ResumeOptions,
 
 	// Re-check run status under the lock to prevent a TOCTOU race
 	// against a concurrent process that flipped the run to terminal.
-	_, r, err = store.LoadRunWithValueFormat(ctx, s, opts.RunID)
+	_, r, err = store.ObserveRunFrom(ctx, s, opts.RunID)
+	if refusal := deletionBegun(s, opts.RunID, err, deleted); refusal != nil {
+		return refusal
+	}
 	if err != nil {
 		return fmt.Errorf("cannot reload run: %w", err)
 	}
