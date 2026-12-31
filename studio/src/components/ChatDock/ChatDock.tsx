@@ -82,6 +82,7 @@ import { resumableStop } from "@/lib/whats-next/useSessionSteering";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { sidebarWidthPx } from "@/components/shared/sidebarWidth";
+import { useSidebar } from "@/components/shared/useSidebar";
 import { useUIStore } from "@/store/ui";
 
 import { DraftBotOffer } from "@/components/ChatDock/draftBotOffer";
@@ -267,7 +268,7 @@ function AssistantDock({
   // the clamp reads the live pixel value derived from that same source.
   // Focus mode drops the chrome entirely, so there is nothing to clear.
   const focusMode = useUIStore((s) => s.expanded);
-  const sidebarCollapsed = useUIStore((s) => s.sidebarCollapsed);
+  const { collapsed: sidebarCollapsed } = useSidebar();
   const leftInset = focusMode ? 0 : sidebarWidthPx(sidebarCollapsed);
 
   // What the operator ATTACHED (dropped in, or sent through

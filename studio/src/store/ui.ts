@@ -108,6 +108,10 @@ interface UIState {
   // App shell — collapsible left sidebar.
   sidebarCollapsed: boolean;
   toggleSidebarCollapsed: () => void;
+  // Whether it is open on a narrow screen, where it starts folded. Read both through
+  // useSidebar().
+  narrowSidebarOpen: boolean;
+  setNarrowSidebarOpen: (open: boolean) => void;
   // Contextual header slots: each route can inject `left` (breadcrumbs,
   // page title, RunHeader) and/or `right` (action buttons). The
   // ContextualHeaderBar reads these and renders itself only when at
@@ -212,6 +216,8 @@ export const useUIStore = create<UIState>((set) => ({
     writeBooleanFlag(SIDEBAR_COLLAPSED_KEY, next);
     return { sidebarCollapsed: next };
   }),
+  narrowSidebarOpen: false,
+  setNarrowSidebarOpen: (open) => set({ narrowSidebarOpen: open }),
   headerLeft: null,
   headerRight: null,
   setHeaderSlots: ({ left, right }) => set((s) => {

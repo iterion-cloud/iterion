@@ -1,4 +1,5 @@
-import { Link } from "wouter";
+import { useCallback, useEffect, useRef, type MouseEvent } from "react";
+import { Link, useLocation, useSearch } from "wouter";
 import { MixerHorizontalIcon,
   DoubleArrowLeftIcon,
   GearIcon,
@@ -9,6 +10,7 @@ import OrgSwitcher from "./OrgSwitcher";
 import RepoSwitcher from "./RepoSwitcher";
 import SidebarContext from "./SidebarContext";
 import { SIDEBAR_W_COLLAPSED, SIDEBAR_W_EXPANDED } from "./sidebarWidth";
+import { useNarrowScreen, useSidebar } from "./useSidebar";
 import { BrandMark } from "@/components/ui/BrandMark";
 import { BrandWordmark } from "@/components/ui/BrandWordmark";
 import { useUIStore } from "@/store/ui";
@@ -22,59 +24,67 @@ function openSettings() {
 // It hosts the iterion logo, the project + ⌘K context block, primary
 // nav, and the footer with backend status / theme / user team chip.
 //
-// Collapse state is persisted in localStorage via the UI store. When
-// collapsed (3.5rem) every row degrades to an icon-only square button
-// with native tooltips that preserve the labels.
+// Collapse state is persisted in localStorage via the UI store, but on a
+// narrow screen (useSidebar). When collapsed (3.5rem) every row degrades to
+// an icon-only square button with native tooltips that preserve the labels.
 export default function Sidebar() {
-  const collapsed = useUIStore((s) => s.sidebarCollapsed);
-  const toggle = useUIStore((s) => s.toggleSidebarCollapsed);
+  const { collapsed, toggle } = useSidebar();
+  // Open over a phone's page, it folds again once the page is another one, or a link of its
+  // own led to the same. So it does once the screen is wide. A keyboard that was in it finds
+  // itself on the button that opens it, for the link it was on may go with the fold.
+  const aside = useRef<HTMLElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const narrow = useNarrowScreen();
+  const fold = useCallback(() => {
+    const { narrowSidebarOpen, setNarrowSidebarOpen } = useUIStore.getState();
+    if (!narrowSidebarOpen) return;
+    if (narrow && aside.current?.contains(document.activeElement)) button.current?.focus();
+    setNarrowSidebarOpen(false);
+  }, [narrow]);
+  const [location] = useLocation();
+  const search = useSearch();
+  useEffect(fold, [fold, location, search]);
+  const followed = (e: MouseEvent) => {
+    if (e.defaultPrevented && (e.target as Element).closest("a")) fold();
+  };
 
   return (
     <aside
+      ref={aside}
+      onClick={followed}
       className={`shrink-0 ${collapsed ? SIDEBAR_W_COLLAPSED : SIDEBAR_W_EXPANDED} h-full bg-surface-1 border-r border-border-default flex flex-col transition-[width] duration-150 ease-out overflow-hidden`}
       aria-label="Primary"
     >
       {/* Brand + fold control. Expanded: the logo links Home and the
           ‹‹ button collapses. Collapsed: the logo *is* the expand control
           — clicking it unfolds the rail, so fold (‹‹, top) and unfold
-          (the logo) live in the same top-left spot. */}
+          (the logo) live in the same top-left spot. Both are one button, which
+          keeps the focus and says which of the two it is now. */}
       <div
         className={`shrink-0 h-12 flex items-center ${collapsed ? "justify-center px-1.5" : "gap-2 px-3"} border-b border-border-default`}
       >
-        {collapsed ? (
-          <button
-            type="button"
-            onClick={toggle}
-            className="inline-flex items-center justify-center rounded hover:bg-surface-2 transition-colors"
-            title="Expand sidebar"
-            aria-label="Expand sidebar"
-            aria-expanded={false}
+        {!collapsed && (
+          <Link
+            href="/"
+            className="flex items-center gap-2 min-w-0 rounded hover:bg-surface-2 transition-colors"
+            title="Iterion home"
+            aria-label="Iterion home"
           >
             <BrandMark className="h-7 w-7 shrink-0" />
-          </button>
-        ) : (
-          <>
-            <Link
-              href="/"
-              className="flex items-center gap-2 min-w-0 rounded hover:bg-surface-2 transition-colors"
-              title="Iterion home"
-              aria-label="Iterion home"
-            >
-              <BrandMark className="h-7 w-7 shrink-0" />
-              <BrandWordmark />
-            </Link>
-            <button
-              type="button"
-              onClick={toggle}
-              className="ml-auto inline-flex items-center justify-center h-6 w-6 rounded text-fg-subtle hover:text-fg-default hover:bg-surface-2 transition-colors"
-              title="Collapse sidebar"
-              aria-label="Collapse sidebar"
-              aria-expanded={true}
-            >
-              <DoubleArrowLeftIcon className="w-3.5 h-3.5" />
-            </button>
-          </>
+            <BrandWordmark />
+          </Link>
         )}
+        <button
+          ref={button}
+          type="button"
+          onClick={toggle}
+          className={`inline-flex items-center justify-center rounded hover:bg-surface-2 transition-colors ${collapsed ? "" : "ml-auto h-6 w-6 text-fg-subtle hover:text-fg-default"}`}
+          title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          aria-expanded={!collapsed}
+        >
+          {collapsed ? <BrandMark className="h-7 w-7 shrink-0" /> : <DoubleArrowLeftIcon className="w-3.5 h-3.5" />}
+        </button>
       </div>
 
       {/* Dedicated organization switcher — the single, prominent place to
