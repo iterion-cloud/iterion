@@ -14,6 +14,7 @@ const auth = { user: { id: "u", email: "u@example.test", status: "active" }, ses
 vi.mock("@/auth/AuthContext", () => ({ useAuth: () => auth }));
 vi.mock("@/api/mfa", () => ({ listFactors: vi.fn(async () => []) }));
 vi.mock("@/views/account/ApiKeys", () => ({ default: () => <p>API keys panel</p> }));
+vi.mock("@/views/account/GatewayPanel", () => ({ default: () => <p>Gateway panel</p> }));
 vi.mock("@/views/account/OAuthConnections", () => ({ default: () => <p>OAuth panel</p> }));
 vi.mock("@/views/account/SharedQuota", () => ({ default: () => <p>Quota panel</p> }));
 vi.mock("@/views/account/TokensPanel", () => ({ default: () => <p>Tokens panel</p> }));
@@ -22,7 +23,7 @@ vi.mock("@/views/account/NotificationsPanel", () => ({ default: () => <p>Notific
 beforeEach(() => {
   auth.accountRestricted = true;
   window.history.replaceState({}, "", "/studio/account");
-  useServerInfoStore.setState({ info: { mode: "cloud", auth_required: true, web_push_enabled: true } as ServerInfo });
+  useServerInfoStore.setState({ info: { mode: "cloud", auth_required: true, web_push_enabled: true, llm_gateway_enabled: true } as ServerInfo });
 });
 afterEach(cleanup);
 
@@ -43,7 +44,7 @@ it("keeps the team's tabs and asks for an authenticator on the account's own", (
   choose("Notifications");
   expect(screen.getByText("Notifications panel")).toBeTruthy();
   expect(asked()).toBe(false);
-  for (const [tab, panel] of [["OAuth subscriptions", "OAuth panel"], ["Share my quota", "Quota panel"], ["Access tokens", "Tokens panel"]] as const) {
+  for (const [tab, panel] of [["OAuth subscriptions", "OAuth panel"], ["Share my quota", "Quota panel"], ["Access tokens", "Tokens panel"], ["LLM gateway", "Gateway panel"]] as const) {
     choose(tab);
     expect(asked()).toBe(true);
     expect(screen.queryByText(panel)).toBeNull();
@@ -67,5 +68,7 @@ it("opens every tab once the account stands", () => {
   expect(screen.getByText("OAuth panel")).toBeTruthy();
   choose("Access tokens");
   expect(screen.getByText("Tokens panel")).toBeTruthy();
+  choose("LLM gateway");
+  expect(screen.getByText("Gateway panel")).toBeTruthy();
   expect(asked()).toBe(false);
 });
