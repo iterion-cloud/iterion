@@ -251,6 +251,8 @@ type GatewayTeamView struct {
 	Members    []GatewayMemberLine `json:"members"`
 	// Offered are the names of the models its organization may call.
 	Offered []string `json:"offered_models"`
+	// BaseURL is what a client takes as its base URL, absent when nobody set it.
+	BaseURL string `json:"base_url,omitempty"`
 }
 
 type GatewayKeysView struct {
@@ -281,6 +283,8 @@ type GatewayMyTeamView struct {
 
 type GatewayMyView struct {
 	Teams []GatewayMyTeamView `json:"teams"`
+	// BaseURL is what a client takes as its base URL, absent when nobody set it.
+	BaseURL string `json:"base_url,omitempty"`
 }
 
 // The bodies of the requests.

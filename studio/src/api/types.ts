@@ -370,6 +370,9 @@ export interface ServerInfo {
   bot_editing_enabled?: boolean;
   // agora_enabled is true when the server runs the Agora relay (ADR-194).
   agora_enabled?: boolean;
+  // llm_gateway_enabled is true when the server administers an LLM gateway
+  // (ADR-196). Gates its pages.
+  llm_gateway_enabled?: boolean;
   // web_push_enabled is true when the server can deliver browser push
   // notifications (VAPID keys + subscription store wired). Gates the
   // Notifications settings panel.

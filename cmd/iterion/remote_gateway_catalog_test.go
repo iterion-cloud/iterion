@@ -41,7 +41,7 @@ func (g *catalogInstance) view() gatewayadmin.GatewayCatalogView {
 		},
 	}
 	if g.ends != "" {
-		c := gatewayadmin.GatewayCertificationView{State: "running", Done: 12, Calls: 500, Spent: 7, Most: cost, StartedAt: at}
+		c := gatewayadmin.GatewayCertificationView{State: "running", Done: 12, Calls: 500, Spent: 7, Most: cost, StartedAt: at, Current: g.ends != "interrupted"}
 		if g.reads >= 3 {
 			c.State, c.Why = g.ends, "the window is not the one declared"
 		}
@@ -150,8 +150,15 @@ func TestRemoteGatewayCatalog_WaitsForTheCertification(t *testing.T) {
 	t.Cleanup(func() { gatewayCertifyPoll = was })
 	for ends, ok := range map[string]bool{"passed": true, "failed": false, "interrupted": false} {
 		writes, out, err := runGatewayCatalog(t, ends, "model", "certify", "deep", "--max-cost", "1", "--wait")
-		if (err == nil) != ok || len(writes) != 1 || !strings.Contains(out, ends+", 12 calls of 500") {
+		calls := ends + ", 12 calls of 500, "
+		if ends == "interrupted" {
+			calls = "interrupted, at least 12 calls of 500, at least "
+		}
+		if (err == nil) != ok || len(writes) != 1 || !strings.Contains(out, calls) {
 			t.Errorf("%s: %v, %q\n%s", ends, err, writes, out)
+		}
+		if changed := ends == "interrupted"; strings.Contains(out, "Changed since") != changed {
+			t.Errorf("%s: the model changed since: %v, not in\n%s", ends, changed, out)
 		}
 	}
 }

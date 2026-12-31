@@ -70,8 +70,10 @@ type GatewayModelView struct {
 	SuspendedTimes int64  `json:"suspended_times,omitempty"`
 	// CertificationCost is the most a certification of it can cost, absent when it
 	// passed one, or cannot be certified as it is.
-	CertificationCost *ledger.Micros            `json:"certification_cost,omitempty"`
-	Certification     *GatewayCertificationView `json:"certification,omitempty"`
+	CertificationCost *ledger.Micros `json:"certification_cost,omitempty"`
+	// Uncertifiable is why it cannot be certified as it is.
+	Uncertifiable string                    `json:"uncertifiable,omitempty"`
+	Certification *GatewayCertificationView `json:"certification,omitempty"`
 }
 
 // GatewayCertificationView is the last certification of a model.
@@ -79,6 +81,8 @@ type GatewayCertificationView struct {
 	// State is running, passed, failed or interrupted. Nothing starts an
 	// interrupted one again.
 	State string `json:"state"`
+	// Current is whether it ran on the model as it is now.
+	Current bool `json:"current"`
 	// Done of Calls were made, and cost Spent of Most, in micro-euros.
 	Done  int           `json:"done"`
 	Calls int           `json:"calls"`
@@ -146,6 +150,8 @@ func (s shelf) modelOf(m catalog.Model) GatewayModelView {
 		v.CertifiedAt = &t.CertifiedAt
 	} else if _, most, err := proxy.CertifyCost(t); err == nil {
 		v.CertificationCost = &most
+	} else {
+		v.Uncertifiable = err.Error()
 	}
 	return v
 }
@@ -164,9 +170,9 @@ func (a *Admin) Shelf(ctx context.Context) (GatewayCatalogView, error) {
 	if err != nil {
 		return GatewayCatalogView{}, err
 	}
-	last := map[string]*GatewayCertificationView{}
+	last := map[string]catalog.Certification{}
 	for _, c := range certifications {
-		last[c.Model] = certificationOf(c, now)
+		last[c.Model] = c
 	}
 	v := GatewayCatalogView{Providers: []GatewayProviderView{}, Models: []GatewayModelView{}, Rate: RateOf(s.rate)}
 	for _, id := range slices.Sorted(maps.Keys(s.providers)) {
@@ -174,7 +180,10 @@ func (a *Admin) Shelf(ctx context.Context) (GatewayCatalogView, error) {
 	}
 	for _, m := range s.models {
 		one := s.modelOf(m)
-		one.Certification = last[m.Name]
+		if c, there := last[m.Name]; there {
+			one.Certification = certificationOf(c, now)
+			one.Certification.Current = c.Digest == m.Targets[0].Digest(s.providers[m.Targets[0].Provider].BaseURL)
+		}
 		v.Models = append(v.Models, one)
 	}
 	return v, nil

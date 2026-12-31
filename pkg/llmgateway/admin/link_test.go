@@ -197,6 +197,45 @@ func TestALinkReadsItsOptions(t *testing.T) {
 	}
 }
 
+// The address a client takes is the one the gateway answers at, however it was
+// written, and a server that would tell another does not start.
+func TestALinkTellsWhereTheGatewayIs(t *testing.T) {
+	for public, want := range map[string]string{
+		"":                                 "",
+		"https://llm.example.org":          "https://llm.example.org/v1",
+		"https://llm.example.org/":         "https://llm.example.org/v1",
+		"https://llm.example.org/v1/":      "https://llm.example.org/v1",
+		"http://localhost:4000/gateway":    "http://localhost:4000/gateway/v1",
+		"http://127.0.0.1:4000":            "http://127.0.0.1:4000/v1",
+		"http://[::1]:4000":                "http://[::1]:4000/v1",
+		"http://llm.example.org":           "refused",
+		"http://10.0.0.7":                  "refused",
+		"http://localhost.example.org":     "refused",
+		"llm.example.org":                  "refused",
+		"ftp://llm.example.org":            "refused",
+		"https://":                         "refused",
+		"https://:443":                     "refused",
+		"https://jo:hunter2@example.org":   "refused",
+		"https://llm.example.org?key=1":    "refused",
+		"https://llm.example.org/#section": "refused",
+	} {
+		l, err := NewLink(LinkOptions{URI: "mongodb://db.example.org", DB: "gateway", Zone: "UTC", Sealer: aSealer(t), Installation: &mark{}, PublicURL: public, Log: iterlog.Nop()})
+		if want == "refused" {
+			if err == nil || !strings.Contains(err.Error(), "ITERION_LLM_GATEWAY_ADMIN_PUBLIC_URL") || strings.Contains(err.Error(), "hunter2") {
+				t.Errorf("%q: %v", public, err)
+			}
+			continue
+		}
+		if err != nil || l.BaseURL() != want || !l.Configured() {
+			t.Errorf("%q: %q, %v, want %q", public, l.BaseURL(), err, want)
+		}
+	}
+	none, err := NewLink(LinkOptions{PublicURL: "https://llm.example.org", Installation: &mark{}, Log: iterlog.Nop()})
+	if err != nil || none.Configured() || none.BaseURL() != "" {
+		t.Errorf("without a gateway: %v, %q", err, none.BaseURL())
+	}
+}
+
 // outsider is a ledger that iterion's transaction must not reach.
 type outsider struct {
 	ledger.Store

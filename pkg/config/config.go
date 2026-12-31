@@ -597,6 +597,8 @@ type LLMGatewayConfig struct {
 	// AllowPrivateProviders is the gateway's own setting: a provider may be at a
 	// private address.
 	AllowPrivateProviders bool `yaml:"allow_private_providers"`
+	// PublicURL is where the clients reach the gateway, told with their keys.
+	PublicURL string `yaml:"public_url"`
 }
 
 // S3Config holds the S3/MinIO connection settings.

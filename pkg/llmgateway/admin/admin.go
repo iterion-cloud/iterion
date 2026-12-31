@@ -42,6 +42,9 @@ var (
 	// ErrExists means the request created a key already. Its secret was shown
 	// then, and is kept nowhere: rotating the key gives another one.
 	ErrExists = errors.New("gateway administration: this key was issued already")
+	// ErrDisabled means the key's team changed organization: no secret of it opens
+	// a call.
+	ErrDisabled = errors.New("gateway administration: this key is disabled")
 	// ErrMemberKeys means the team does not let its members issue keys.
 	ErrMemberKeys = errors.New("gateway administration: this team does not let its members issue keys")
 )
@@ -278,6 +281,9 @@ func (a *Admin) RotateKey(ctx context.Context, id string, rev int64, overlap tim
 	}
 	var secret string
 	k, err := a.edit(ctx, id, rev, func(k *catalog.Key) (err error) {
+		if k.Disabled != nil && k.Revoked == nil {
+			return ErrDisabled
+		}
 		former := k.Digests[0] // the latest
 		if secret, err = draw(k); err == nil && overlap > 0 {
 			former.Until = now.Add(overlap).Truncate(time.Millisecond)

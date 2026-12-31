@@ -247,6 +247,7 @@ var registryRows = []Var{
 	{Name: "ITERION_LLM_GATEWAY_ADMIN_ALLOW_PRIVATE_PROVIDERS", Class: Credential, Type: Bool, Note: "ITERION_LLM_GATEWAY_ALLOW_PRIVATE_PROVIDERS, for the server that administers the gateway"},
 	{Name: "ITERION_LLM_GATEWAY_ADMIN_MONGO_DB", Class: Process, Type: String, Note: "the LLM gateway's database, for the server that administers it"},
 	{Name: "ITERION_LLM_GATEWAY_ADMIN_MONGO_URI", Class: Process, Type: URL, Note: "the LLM gateway's database under the server's own user; without it the server administers no gateway"},
+	{Name: "ITERION_LLM_GATEWAY_ADMIN_PUBLIC_URL", Class: Process, Type: URL, Note: "where the clients reach the LLM gateway, shown with their keys in the studio"},
 	{Name: "ITERION_LLM_GATEWAY_ADMIN_SECRETS_KEY", Class: Credential, Type: String, Note: "ITERION_LLM_GATEWAY_SECRETS_KEY, for the server that administers the gateway: it seals the providers' keys"},
 	{Name: "ITERION_LLM_GATEWAY_ADMIN_SECRETS_KEYS", Class: Credential, Type: CSV},
 	{Name: "ITERION_LLM_GATEWAY_ADMIN_SECRETS_KEY_ID", Class: Credential, Type: String},
