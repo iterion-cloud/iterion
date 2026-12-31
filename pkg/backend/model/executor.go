@@ -115,7 +115,7 @@ type ClawExecutor struct {
 	// root, never a torn or empty one. Access goes through
 	// RepoRoot/SetRepoRoot only.
 	repoRoot atomic.Pointer[string]
-	// projectDir names the project of a run without a repository
+	// projectDir names the project of a run whose directories are its own
 	// (delegate.Task.ProjectDir). Set at construction.
 	projectDir string
 	// workspaceTrust is who wrote the code in the run's workspace, pushed by
@@ -737,8 +737,8 @@ func WithWorkDir(dir string) ClawExecutorOption {
 	return func(e *ClawExecutor) { e.workDir.Store(&dir) }
 }
 
-// WithProjectDir names the project of a run without a repository whose
-// workspace is its own (delegate.Task.ProjectDir). Empty keeps the workspace.
+// WithProjectDir names the project of a run whose directories are its own
+// (delegate.Task.ProjectDir). Empty keeps the workspace.
 func WithProjectDir(dir string) ClawExecutorOption {
 	return func(e *ClawExecutor) { e.projectDir = dir }
 }

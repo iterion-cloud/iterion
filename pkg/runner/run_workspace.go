@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/queue"
 	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -158,16 +161,35 @@ func removeRunTree(dir string) error {
 	return os.RemoveAll(dir)
 }
 
-// projectDir names the project of a run without a repository: the runner's
-// base directory, the same for each of its runs, so that a bot finds in one
-// run the memory it kept in another. A run in a clone has none, and neither
-// has a subbot of one, which its directory shows: the one it is given, or the
-// one its document names when the clone is not on this pod.
-func (r *Runner) projectDir(msg *queue.RunMessage, resumed *store.Run, workDir string) string {
-	if strings.TrimSpace(msg.RepoURL) != "" || r.inClone(workDir) || (resumed != nil && r.inClone(resumed.WorkDir)) {
-		return ""
+// projectDir names the project of a run, the same for each run of it, so that
+// a bot finds in one run the memory it kept in another: where the repository
+// is hosted (forge.HostedPath), or the runner's base directory for a run
+// without one. A subbot is in the project of the run whose clone it works in,
+// which its directory shows: the one it is given, or the one its document
+// names when the clone is not on this pod. The URL is read from the message or
+// the run's document, never from the clone, which its agents write. Once that
+// document is gone the project is not named, and the subbot's own directories
+// stand for it.
+func (r *Runner) projectDir(ctx context.Context, logger *iterlog.Logger, msg *queue.RunMessage, resumed *store.Run, workDir string) (string, error) {
+	if strings.TrimSpace(msg.RepoURL) != "" {
+		return forge.HostedPath(msg.RepoURL), nil
 	}
-	return r.cfg.WorkDir
+	cloned := r.madeFor("repos", workDir)
+	if cloned == "" && resumed != nil {
+		cloned = r.madeFor("repos", resumed.WorkDir)
+	}
+	if cloned == "" {
+		return r.cfg.WorkDir, nil
+	}
+	run, err := readRun(ctx, r.cfg.Store, cloned)
+	if errors.Is(err, store.ErrRunNotFound) || errors.Is(err, store.ErrRunDeleted) {
+		logger.Warn("runner: run %s: its repository is not known, the document of run %s being gone: its memory is not that of the repository", msg.RunID, cloned)
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the repository of run %s: %w", cloned, err)
+	}
+	return forge.HostedPath(run.RepoURL), nil
 }
 
 // subbotProjectDir is the directory of the bot file a subbot runs, or of the

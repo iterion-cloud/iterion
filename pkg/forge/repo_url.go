@@ -3,6 +3,9 @@ package forge
 import (
 	"path"
 	"strings"
+
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/secure/hostfold"
 )
 
 // CloneURLFor derives the HTTPS clone URL of a repo hosted on a forge
@@ -121,3 +124,30 @@ func ProjectPathOnBase(baseURL, cloneURL string) string {
 	}
 	return ProjectPathFromCloneURL(u)
 }
+
+// HostedPath names a repository by where it is hosted, "/github.com/acme/widgets",
+// the same for every spelling of its clone URL: the scheme, the user, the port
+// and the case are left out. It is empty for a URL that names no host.
+//
+// It is made to be a project's path, whose key writes each separator "-"
+// (store.EncodeWorkDirKey): a "-" of the name is written "~" here, so that
+// "acme/foo-bar" and "acme-foo/bar" stay two projects.
+func HostedPath(cloneURL string) string {
+	host, err := gitlib.RepoHost(cloneURL)
+	if err != nil {
+		return ""
+	}
+	_, location, hasScheme := strings.Cut(cloneURL, "://")
+	separator := "/"
+	if !hasScheme {
+		location, separator = cloneURL, ":" // scp-like syntax
+	}
+	_, slug, _ := strings.Cut(location, separator)
+	host, slug = hostfold.Canonical(host), strings.ToLower(CanonicalRepoSlug(strings.TrimSpace(slug)))
+	if host == "" || slug == "" {
+		return ""
+	}
+	return "/" + hostedPathEscape.Replace(host+"/"+slug)
+}
+
+var hostedPathEscape = strings.NewReplacer("-", "~", "~", "%7e", ":", "%3a", `\`, "%5c", "%", "%25")

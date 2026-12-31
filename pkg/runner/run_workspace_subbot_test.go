@@ -271,55 +271,65 @@ func TestWorkspaceKindOf(t *testing.T) {
 	}
 }
 
-// TestProjectOfARun keeps the runner's base directory as the project of a run
-// without a repository. A run in a clone has none, and neither has the subbot
-// that resumes there with a message that names no repository.
+// TestProjectOfARun names the project of a run without a repository by the
+// runner's base directory, and that of a run in a clone by its repository. A
+// subbot is in the project of the clone it works in, also on a pod that does
+// not have it.
 func TestProjectOfARun(t *testing.T) {
 	t.Parallel()
-	r := &Runner{cfg: Config{WorkDir: "/base"}}
-	for _, tc := range []struct {
-		name    string
-		repoURL string
-		resumed *store.Run
-		workDir string
-		want    string
-	}{
-		{"no repository", "", nil, "/base/workspaces/run", "/base"},
-		{"no repository, resumed", "", &store.Run{WorkDir: "/base/workspaces/run"}, "/base/workspaces/run", "/base"},
-		{"a repository", "https://forge.example/r.git", nil, "/store/worktrees/run", ""},
-		{"a subbot of a clone, resumed", "", &store.Run{WorkDir: "/base/repos/parent"}, "/base/repos/parent", ""},
-		{"a subbot of a clone on another pod", "", &store.Run{WorkDir: "/base/repos/parent"}, "/base/workspaces/child", ""},
-		{"a subbot of that subbot", "", nil, "/base/repos/parent", ""},
-		{"a directory that only looks like a clone", "", nil, "/base/repos-old/parent", "/base"},
-	} {
-		if got := r.projectDir(&queue.RunMessage{RepoURL: tc.repoURL}, tc.resumed, tc.workDir); got != tc.want {
-			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
-		}
-	}
 	st, err := store.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.cfg.Store, r.cfg.Logger = st, iterlog.Nop()
-	child, err := st.CreateRun(t.Context(), "child", "wf", nil)
-	if err != nil {
+	r := &Runner{cfg: Config{WorkDir: "/base", Store: st, Logger: iterlog.Nop()}}
+	for id, set := range map[string]func(*store.Run){
+		"parent": func(run *store.Run) { run.RepoURL = "git@forge.example:Acme/widgets.git" },
+		"child":  func(run *store.Run) { run.ParentRunID, run.WorkDir = "parent", "/base/repos/parent" },
+		"alone":  func(run *store.Run) { run.WorkDir = "/base/workspaces/alone" },
+		"purged": func(run *store.Run) {
+			run.Status, run.RepoURL = store.RunStatusFinished, "https://forge.example/acme/widgets"
+		},
+	} {
+		run, err := st.CreateRun(t.Context(), id, "wf", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		set(run)
+		if err := st.SaveRun(t.Context(), run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.DeleteRun(t.Context(), "purged"); err != nil {
 		t.Fatal(err)
 	}
-	child.WorkDir = "/base/repos/parent"
-	if err := st.SaveRun(t.Context(), child); err != nil {
-		t.Fatal(err)
-	}
-	for name, given := range map[string]struct {
+	resume := &queue.ResumeSpec{}
+	for _, tc := range []struct {
+		name    string
 		msg     queue.RunMessage
 		workDir string
+		want    string
 	}{
-		"in a clone":                {queue.RunMessage{RunID: "run"}, "/base/repos/parent"},
-		"of a clone on another pod": {queue.RunMessage{RunID: child.ID, Resume: &queue.ResumeSpec{}}, "/base/workspaces/child"},
+		{"no repository", queue.RunMessage{RunID: "new"}, "/base/workspaces/new", "/base"},
+		{"no repository, resumed", queue.RunMessage{RunID: "alone", Resume: resume}, "/base/workspaces/alone", "/base"},
+		{"a repository", queue.RunMessage{RunID: "new", RepoURL: "https://forge.example/acme/widgets"}, "/base/repos/new", "/forge.example/acme/widgets"},
+		{"a subbot of a clone", queue.RunMessage{RunID: "new"}, "/base/repos/parent", "/forge.example/acme/widgets"},
+		{"a subbot of a clone, resumed", queue.RunMessage{RunID: "child", Resume: resume}, "/base/repos/parent", "/forge.example/acme/widgets"},
+		{"a subbot of a clone on another pod", queue.RunMessage{RunID: "child", Resume: resume}, "/base/workspaces/child", "/forge.example/acme/widgets"},
+		{"a subbot of a clone whose run is unknown", queue.RunMessage{RunID: "new"}, "/base/repos/unknown", ""},
+		{"a subbot of a clone whose run is deleted", queue.RunMessage{RunID: "new"}, "/base/repos/purged", ""},
+		{"a directory that only looks like a clone", queue.RunMessage{RunID: "new"}, "/base/repos-old/parent", "/base"},
+		{"a blank repository", queue.RunMessage{RunID: "new", RepoURL: " "}, "/base/workspaces/new", "/base"},
 	} {
-		spec, _, err := r.executorSpec(t.Context(), &given.msg, &ir.Workflow{Name: "wf"}, given.workDir, iterlog.Nop(), nil, nil)
-		if err != nil || spec.ProjectDir != "" {
-			t.Errorf("the executor of a subbot %s gets the project %q (%v)", name, spec.ProjectDir, err)
+		spec, _, err := r.executorSpec(t.Context(), &tc.msg, &ir.Workflow{Name: "wf"}, tc.workDir, iterlog.Nop(), nil, nil)
+		if err != nil || spec.ProjectDir != tc.want {
+			t.Errorf("%s: the project %q (%v), want %q", tc.name, spec.ProjectDir, err, tc.want)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(st.Root(), "runs", "parent", "run.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.executorSpec(t.Context(), &queue.RunMessage{RunID: "new"}, &ir.Workflow{Name: "wf"}, "/base/repos/parent", iterlog.Nop(), nil, nil); err == nil {
+		t.Error("a subbot runs outside its project when the document of its parent does not read")
 	}
 }
 
