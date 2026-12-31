@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/audit"
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/configshare"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/audit"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/configshare"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // seedTeamMember creates a user + team membership and returns the matching
@@ -25,7 +25,12 @@ func seedTeamMember(t *testing.T, s *Server, ctx context.Context, uid string, ro
 	if err := s.authStore().UpsertMembership(ctx, identity.Membership{UserID: uid, TeamID: "t1", Role: role}); err != nil {
 		t.Fatal(err)
 	}
-	return auth.Identity{UserID: uid, TeamID: "t1", Role: role}
+	// The dev-mode principal is what the middleware stamps on a server
+	// without an auth service, which these handler-direct servers are: a
+	// write that asks the derivation chokepoint (a bot source's credential
+	// facts) reaches the right it exercises, while the chokepoint itself is
+	// covered over the real handler (bot_credential_gates_test.go).
+	return auth.Identity{UserID: uid, TeamID: "t1", Role: role, Credential: auth.CredentialDevMode}
 }
 
 // TestConfigEditorGates_OrthogonalCapability is the golden RBAC test for

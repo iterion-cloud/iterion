@@ -6,8 +6,8 @@ import (
 	"reflect"
 	"testing"
 
-	cloudmetrics "github.com/SocialGouv/iterion/pkg/cloud/metrics"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
+	cloudmetrics "github.com/iterion-cloud/iterion/pkg/cloud/metrics"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 )

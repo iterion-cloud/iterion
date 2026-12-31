@@ -8,10 +8,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
 // Verified Action ladder (ADR-044).
@@ -120,10 +121,18 @@ func (e *ClawExecutor) executeVerifiedToolNode(ctx context.Context, node *ir.Too
 			// command keeps the script's variable reads, so it runs with the
 			// same delivery.
 			lastStdout, lastStderr, lastCmd, data := res.stdout, res.stderr, res.repair, res.repairData
+			previousFingerprint := ""
 			for i := 0; i < node.Recovery.MaxRepairAttempts; i++ {
-				corrected, repairRes, rerr := e.selfRepair(ctx, node, lastStdout, lastStderr, lastCmd, data)
+				corrected, repairRes, rerr := e.selfRepair(ctx, node, lastStdout, lastStderr, lastCmd, data, &previousFingerprint)
 				if rerr != nil {
-					e.logVA(node.ID, fmt.Sprintf("self-repair attempt %d aborted: %v", i+1, rerr))
+					if errtrack.IsAmbiguousEffect(rerr) {
+						return nil, rerr
+					}
+					if errors.Is(rerr, errSelfRepairUnchanged) {
+						e.logVA(node.ID, fmt.Sprintf("self-repair stopped at attempt %d: proposal and failure evidence unchanged; duplicate command not executed", i+1))
+					} else {
+						e.logVA(node.ID, fmt.Sprintf("self-repair attempt %d aborted: %v", i+1, rerr))
+					}
 					break
 				}
 				if ambiguousEnd(repairRes.runErr) {
@@ -155,6 +164,9 @@ func (e *ClawExecutor) executeVerifiedToolNode(ctx context.Context, node *ir.Too
 		if ir.ToolRecoveryAgentRung(node) {
 			for i := 0; i < node.Recovery.MaxAgentAttempts; i++ {
 				if aerr := e.agentRecovery(ctx, node, input, lastRung); aerr != nil {
+					if errtrack.IsAmbiguousEffect(aerr) {
+						return nil, aerr
+					}
 					e.logVA(node.ID, fmt.Sprintf("agent recovery attempt %d aborted: %v", i+1, aerr))
 					break
 				}
@@ -184,8 +196,27 @@ func (e *ClawExecutor) executeVerifiedToolNode(ctx context.Context, node *ir.Too
 
 	// required / recover: fail (resumable). The recipe's stderr is the most
 	// useful diagnostic; surface it alongside the unmet-postcondition reason.
-	return nil, fmt.Errorf("model: tool node %q: postcondition not met (policy: %s) after %s\nstdout: %s\nstderr: %s",
-		node.ID, policy, lastRung, strings.TrimSpace(res.stdout), strings.TrimSpace(res.stderr))
+	//
+	// A recipe that itself failed stays in the chain: the postcondition is
+	// what judges the node, and the recipe's own end — the process's exit
+	// status, or the sandbox's word that its end was never proven — is still
+	// a fact a reader of the chain asks for (errors.As), which a recipe that
+	// exited 0 on an unmet goal does not carry.
+	if res.runErr != nil {
+		return nil, &ToolCommandFailure{
+			NodeID:  node.ID,
+			Outcome: fmt.Sprintf("postcondition not met (policy: %s) after %s; the recipe failed", policy, lastRung),
+			Cause:   res.runErr,
+			Stdout:  strings.TrimSpace(res.stdout),
+			Stderr:  strings.TrimSpace(res.stderr),
+		}
+	}
+	return nil, &ToolCommandFailure{
+		NodeID:  node.ID,
+		Outcome: fmt.Sprintf("postcondition not met (policy: %s) after %s", policy, lastRung),
+		Stdout:  strings.TrimSpace(res.stdout),
+		Stderr:  strings.TrimSpace(res.stderr),
+	}
 }
 
 // deliveryVerdict ends the node when a recipe run lost a file it
@@ -269,6 +300,13 @@ func (e *ClawExecutor) runPostcondition(ctx context.Context, node *ir.ToolNode, 
 		return body.shown()
 	}
 	buildCmd := func(resolved string) (toolCommand, func(), error) {
+		// Before the check runs: an output field its producer declared and
+		// did not supply is refused, as in the node's own command — an
+		// oracle that compares against the reference's text answers about
+		// nothing.
+		if err := e.owedOutputRefs(ctx, "postcondition", node.PostcondRefs); err != nil {
+			return toolCommand{}, nil, err
+		}
 		// A postcondition is the AUTHOR's text, like the node's command: its
 		// own references resolve — the env-only class by environment — and
 		// a placeholder that arrived through data stays text.
@@ -312,7 +350,7 @@ func ambiguousEnd(err error) bool {
 // aware, secret-materialised). The resolved corrected command is emitted as
 // a tool_called event — the model fixes the recipe, it never does the side
 // effect blind. Returns the corrected command + its run result.
-func (e *ClawExecutor) selfRepair(ctx context.Context, node *ir.ToolNode, stdout, stderr, lastCmd string, data repairData) (string, recipeResult, error) {
+func (e *ClawExecutor) selfRepair(ctx context.Context, node *ir.ToolNode, stdout, stderr, lastCmd string, data repairData, previousFingerprint *string) (string, recipeResult, error) {
 	modelSpec := e.recoveryModel(node)
 	if modelSpec == defaultVerifiedActionModel && anthropicFunding(ctx) == "" {
 		return "", recipeResult{}, fmt.Errorf("the recovery model is the default (%s) and no anthropic credential serves it — set recovery.model or ITERION_VERIFIED_ACTION_MODEL", defaultVerifiedActionModel)
@@ -370,6 +408,16 @@ Return only the corrected command (one shell invocation, may use && / pipes). Do
 		return "", recipeResult{}, fmt.Errorf("self-repair returned an empty command")
 	}
 
+	// Compare before execution: a repeated answer is not permission to repeat
+	// the effect. Full evidence participates even when the prompt clips it.
+	fingerprint := selfRepairFingerprint(corrected, stdout, stderr, lastCmd)
+	if previousFingerprint != nil {
+		if *previousFingerprint == fingerprint {
+			return corrected, recipeResult{}, errSelfRepairUnchanged
+		}
+		*previousFingerprint = fingerprint
+	}
+
 	// Run the corrected command deterministically as a shell command. The
 	// resolved (placeholder-form) command is what hooks/events persist.
 	resolve := func() string { return corrected }
@@ -408,13 +456,16 @@ Return only the corrected command (one shell invocation, may use && / pipes). Do
 // recovery-agent entry point on the generation/backend layer.
 func (e *ClawExecutor) agentRecovery(ctx context.Context, node *ir.ToolNode, input map[string]any, lastRung string) error {
 	modelSpec := e.recoveryModel(node)
-	syn := recoveryAgentNode(node.ID, modelSpec, node.Recovery.AgentTools)
+	syn := recoveryAgentNode(node, modelSpec)
 	// A DEFAULT the serving backend cannot fund is refused before dispatch —
 	// claw-scoped like the router guard: a claude_code-serving deployment
 	// funds the recovery agent on the CLI's own login (FORBID's documented
 	// escape is exactly that backend), and refusing it there would drop a
 	// funded rung from the ladder. executeBackend resolves the same name.
-	if modelSpec == defaultVerifiedActionModel &&
+	// The first surviving provider step can replace even a model override.
+	// An empty chain gets dispatch's own allowlist refusal.
+	if chain := e.resolveProviderChain(syn); len(chain) > 0 &&
+		cmp.Or(chain[0].Model, e.baselineModel(syn)) == defaultVerifiedActionModel &&
 		e.resolveBackendName(syn) == delegate.BackendClaw && anthropicFunding(ctx) == "" {
 		return fmt.Errorf("the recovery model is the default (%s) and no anthropic credential serves it — set recovery.model or ITERION_VERIFIED_ACTION_MODEL", defaultVerifiedActionModel)
 	}

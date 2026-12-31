@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/clock"
-	"github.com/SocialGouv/iterion/pkg/lease"
-	"github.com/SocialGouv/iterion/pkg/runwatch"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/clock"
+	"github.com/iterion-cloud/iterion/pkg/lease"
+	"github.com/iterion-cloud/iterion/pkg/runwatch"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The holder_state values of the watch-health answer: what the shared lease

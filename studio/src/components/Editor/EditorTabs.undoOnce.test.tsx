@@ -3,7 +3,7 @@
 // One editor tab, on screen, with its real Toolbar and its real Canvas. The
 // canvas holds the focus and answers Ctrl+Z / Ctrl+Y itself; the Toolbar
 // listens on the window. One key press is one step, not two (#1788).
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -51,6 +51,9 @@ import { getOrCreateDocumentStore, type DocumentStore } from "@/store/document";
 import { useTabsStore } from "@/store/tabs";
 import { useUIStore } from "@/store/ui";
 import EditorTabHost from "@/components/shared/EditorTabHost";
+// Load the real view and its React Flow dependency during test collection.
+// The shortcut test should only have to settle the host's lazy render.
+import "@/components/EditorView";
 
 beforeAll(() => {
   globalThis.ResizeObserver ??= class {
@@ -84,15 +87,15 @@ describe("Ctrl+Z and Ctrl+Y with the canvas focused", () => {
     store.getState().addComment({ text: "e1" });
     store.getState().addComment({ text: "e2" });
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <QueryClientProvider client={qc}>
-        <EditorTabHost tabId={id} file="bots/a.bot" />
-      </QueryClientProvider>,
-    );
-    // EditorView and React Flow load lazily: under a full run's load that takes
-    // longer than waitFor's default second.
-    await waitFor(() => expect(document.querySelector(".react-flow")).not.toBeNull(), { timeout: 10_000 });
-    await waitFor(() => expect(document.querySelector('input[type="file"]')).not.toBeNull(), { timeout: 10_000 });
+    await act(async () => {
+      render(
+        <QueryClientProvider client={qc}>
+          <EditorTabHost tabId={id} file="bots/a.bot" />
+        </QueryClientProvider>,
+      );
+    });
+    expect(document.querySelector(".react-flow")).not.toBeNull();
+    expect(document.querySelector('input[type="file"]')).not.toBeNull();
     const canvasRoot = document.querySelector(".react-flow")?.parentElement;
     if (!canvasRoot) throw new Error("no canvas");
     act(() => canvasRoot.focus());

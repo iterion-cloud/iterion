@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	cloudmetrics "github.com/SocialGouv/iterion/pkg/cloud/metrics"
-	"github.com/SocialGouv/iterion/pkg/eventbus"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	cloudmetrics "github.com/iterion-cloud/iterion/pkg/cloud/metrics"
+	"github.com/iterion-cloud/iterion/pkg/eventbus"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 // A trigger subscription is a STANDING launch order: the spine evaluates it

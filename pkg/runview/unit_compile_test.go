@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // A bot in two files: the main imports the fragment that declares its only

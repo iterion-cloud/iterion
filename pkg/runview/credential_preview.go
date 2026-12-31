@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // CredentialPreviewSource names a real launch surface. Identity and overrides
@@ -99,6 +99,13 @@ type CredentialPreviewCandidate struct {
 	Reason    string `json:"reason,omitempty"`
 	Selection string `json:"selection"`
 	Selected  bool   `json:"selected"`
+	// FundsProvider is the provider a SELECTED candidate funds, as the
+	// launch reads it (cloudpublisher fundedProviderSet): an API key funds
+	// its own provider, an OAuth forfait the provider its kind serves
+	// (claude_code funds anthropic), and a forfait under the untrusted
+	// posture funds nothing. Empty on a candidate that is not selected or
+	// funds nothing.
+	FundsProvider string `json:"funds_provider,omitempty"`
 	// RouteOnly marks a selected key sealed for the routes that NAME its
 	// provider and nothing else (secrets.RunBundle.PinnedAPIKeys): it does
 	// not fill its wire for the run's other nodes.
@@ -138,6 +145,30 @@ type CredentialPreview struct {
 	Candidates []CredentialPreviewCandidate `json:"candidates"`
 	Pool       CredentialPreviewPool        `json:"pool"`
 	Warnings   []string                     `json:"warnings"`
+	// Refusal is set when the live launch would refuse for want of funding:
+	// the same verdict the launch gate returns, carried as a fact rather
+	// than left to be read back from a warning's text.
+	Refusal *CredentialPreviewRefusal `json:"refusal,omitempty"`
+	// Unfunded lists the providers the launch attributes to the run's model
+	// routes that no predicted credential funds — the set the live launch's
+	// unfunded decision judges. A launch that does not refuse runs them on
+	// the runner's environment, if it holds a credential for them. Empty for
+	// a run funded by the runner's gateway (env_funded), which acquires
+	// nothing by design.
+	Unfunded []string `json:"unfunded,omitempty"`
+	// Providers lists the providers the launch attributes to the run's model
+	// routes, lowercased and sorted: the providers a selected candidate must
+	// serve to fund this run. Empty when no route names one the walk can
+	// attribute.
+	Providers []string `json:"providers,omitempty"`
+}
+
+// CredentialPreviewRefusal is the funding refusal a launch would meet.
+// Conditional: a tier whose metadata could not be read may still fund the
+// routes named, so the refusal holds only if it does not.
+type CredentialPreviewRefusal struct {
+	Reason      string `json:"reason"`
+	Conditional bool   `json:"conditional"`
 }
 
 // CredentialPreviewSpec is internal and accepts only a server-authorized source.
@@ -170,6 +201,31 @@ type CredentialPreviewer interface {
 }
 
 var ErrCredentialPreviewUnavailable = errors.New("credential preview is unavailable")
+
+// PlatformTierJudge is the publisher's answer to whether a trusted launch of
+// a team consults the platform credential tier, judged by the walk's own
+// gate (team posture and platform credential audience). The cloud model
+// catalog reads it before counting the platform's credentials as the team's.
+type PlatformTierJudge interface {
+	PlatformTierConsulted(ctx context.Context, teamID string) (bool, error)
+}
+
+// ErrPlatformTierUnjudged is returned when the service's launch publisher
+// does not judge the platform credential tier (no publisher, or one that
+// seals no credential), so nobody can say whether a team's launch would
+// consult it.
+var ErrPlatformTierUnjudged = errors.New("no launch publisher judges the platform credential tier")
+
+// PlatformTierConsulted asks the launch publisher whether a trusted launch
+// of teamID consults the platform credential tier. It returns
+// ErrPlatformTierUnjudged when the publisher does not answer the question.
+func (s *Service) PlatformTierConsulted(ctx context.Context, teamID string) (bool, error) {
+	j, ok := s.publisher.(PlatformTierJudge)
+	if !ok {
+		return false, ErrPlatformTierUnjudged
+	}
+	return j.PlatformTierConsulted(ctx, teamID)
+}
 
 // ErrFundingUnjudgeable marks a funding verdict nobody can reach because the
 // program the launch or the resume would run cannot be built: a bot gone
@@ -324,18 +380,21 @@ func (s *Service) compileCredentialPreview(spec CredentialPreviewSpec) (*ir.Work
 }
 
 // CodemodeBoundsRequest is the launch request's bounds raise (ADR-165), with
-// the codemode: block's own seven properties for names — one spelling, so an
+// the codemode: block's own properties for names — one spelling, so an
 // API caller reads the same vocabulary the DSL documents. Durations parse
 // with time.ParseDuration ("500ms" rounds up the way RLIMIT_CPU's unit
 // demands); a value the platform cannot read is a 400, never an inherit.
 type CodemodeBoundsRequest struct {
-	ToolCalls       int64  `json:"tool_calls,omitempty"`
-	Wall            string `json:"wall,omitempty"`
-	CPU             string `json:"cpu,omitempty"`
-	Memory          int64  `json:"memory,omitempty"`
-	ScriptBytes     int64  `json:"script_bytes,omitempty"`
-	ResultBytes     int64  `json:"result_bytes,omitempty"`
-	ToolResultBytes int64  `json:"tool_result_bytes,omitempty"`
+	ToolCalls           int64  `json:"tool_calls,omitempty"`
+	ConcurrentToolCalls int64  `json:"concurrent_tool_calls,omitempty"`
+	Wall                string `json:"wall,omitempty"`
+	CPU                 string `json:"cpu,omitempty"`
+	Memory              int64  `json:"memory,omitempty"`
+	ScriptBytes         int64  `json:"script_bytes,omitempty"`
+	ResultBytes         int64  `json:"result_bytes,omitempty"`
+	ToolResultBytes     int64  `json:"tool_result_bytes,omitempty"`
+	StoreEntries        int64  `json:"store_entries,omitempty"`
+	StoreBytes          int64  `json:"store_bytes,omitempty"`
 }
 
 // toBounds converts the request shape to the resolver's, parsing the two
@@ -350,19 +409,18 @@ func (b *CodemodeBoundsRequest) ToBounds() (*ir.CodemodeBounds, error) {
 	// parse; the durations check on their parsed values, so "-5s" is named
 	// exactly like a raw negative. The launch surface never silently
 	// inverts an input into an inherit.
-	if name := ir.CodemodeBoundsNegativeField(&ir.CodemodeBounds{
-		ToolCalls: b.ToolCalls, Memory: b.Memory,
-		ScriptBytes: b.ScriptBytes, ResultBytes: b.ResultBytes,
-		ToolResultBytes: b.ToolResultBytes,
-	}); name != "" {
-		return nil, fmt.Errorf("codemode_bounds.%s: a bound is negative — a bound is a size or a count, not a signal", name)
-	}
 	out := &ir.CodemodeBounds{
-		ToolCalls:       b.ToolCalls,
-		Memory:          b.Memory,
-		ScriptBytes:     b.ScriptBytes,
-		ResultBytes:     b.ResultBytes,
-		ToolResultBytes: b.ToolResultBytes,
+		ToolCalls:           b.ToolCalls,
+		ConcurrentToolCalls: b.ConcurrentToolCalls,
+		Memory:              b.Memory,
+		ScriptBytes:         b.ScriptBytes,
+		ResultBytes:         b.ResultBytes,
+		ToolResultBytes:     b.ToolResultBytes,
+		StoreEntries:        b.StoreEntries,
+		StoreBytes:          b.StoreBytes,
+	}
+	if name := ir.CodemodeBoundsNegativeField(out); name != "" {
+		return nil, fmt.Errorf("codemode_bounds.%s: a bound is negative — a bound is a size or a count, not a signal", name)
 	}
 	// Ordered, never a map: two invalid durations in one request must name
 	// the SAME field on every retry (a 400 that changes its mind between

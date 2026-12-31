@@ -14,9 +14,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	forgegithub "github.com/SocialGouv/iterion/pkg/forge/github"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	forgegithub "github.com/iterion-cloud/iterion/pkg/forge/github"
 )
 
 // forgeSentinelFamily pins one pkg/forge sentinel to the side of the
@@ -123,6 +123,23 @@ var forgeSentinelFamilies = map[string]forgeSentinelFamily{
 		why: "a static property of the recorded bot set refused before any forge call — the provisioning route's 502 default, the approval arm consumes the dead-end record",
 	},
 
+	// The routing switch and the subscription projection (ADR-172). All
+	// three are iterion's own verdicts on its own state, decided before
+	// any forge call; none wraps forge.ErrNotFound, so none may ever be
+	// answered 404. Their routes answer them with their own typed codes.
+	"forge.ErrRoutingInvalid": {
+		err: forge.ErrRoutingInvalid, wantStatus: 0,
+		why: "the routing PUT named a lane or mode that does not exist — the routing route answers 400 itself",
+	},
+	"forge.ErrRoutingRefused": {
+		err: forge.ErrRoutingRefused, wantStatus: 0,
+		why: "the switch refused a lane (no enabled row, overlapping rows, hand-pinned launch vars) — the routing route answers 409 with the refusal's code and reason",
+	},
+	"forge.ErrSubscriptionProjection": {
+		err: forge.ErrSubscriptionProjection, wantStatus: 0,
+		why: "a subscription projection was refused or failed — SetForgeRouting answers the refusal 409 and a store failure 503, and provisioning fails loudly; it is never a forge answer",
+	},
+
 	// Forge-answered 404s that stay out of the class because their own
 	// caller classifies them. Moving one in is a behaviour change to own.
 	"forge.ErrProjectNotFound": {
@@ -156,6 +173,14 @@ var forgeSentinelFamilies = map[string]forgeSentinelFamily{
 		err: forge.ErrRepoExists, wantStatus: 0,
 		why: "a create-time name collision the connections route answers 409 itself",
 	},
+	"forge.ErrRepoCreateRefused": {
+		err: forge.ErrRepoCreateRefused, wantStatus: 0,
+		why: "the creation guard refused before the provider request, so the forge answered nothing; the route unwraps the cause through RepoCreateCause (ErrPlatformCAS 409, standing 401/403), never forgeUpstreamStatus",
+	},
+	"forge.ErrTokenNotInspectable": {
+		err: forge.ErrTokenNotInspectable, wantStatus: 0,
+		why: "the forge cannot describe a pasted token; the pat routes answer 400 with the remedy themselves",
+	},
 	"forge.ErrFileConflict": {
 		err: forge.ErrFileConflict, wantStatus: 0,
 		why: "a stale-sha write the config-share route answers 409 itself",
@@ -171,6 +196,10 @@ var forgeSentinelFamilies = map[string]forgeSentinelFamily{
 	"forge.ErrSecurityReadMalformed": {
 		err: forge.ErrSecurityReadMalformed, wantStatus: 0,
 		why: "an operator's hand-set secret in the wrong shape",
+	},
+	"forge.ErrSecurityReadForeign": {
+		err: forge.ErrSecurityReadForeign, wantStatus: 0,
+		why: "a team secret holding the security-read name that iterion did not create; the enable route answers 409 itself",
 	},
 	"forge.ErrSecurityReadNoOrgKey": {
 		err: forge.ErrSecurityReadNoOrgKey, wantStatus: 0,
@@ -192,6 +221,10 @@ var forgeSentinelFamilies = map[string]forgeSentinelFamily{
 		err: forge.ErrNotMergeable, wantStatus: 0,
 		why: "the merge request cannot take a merge/arming right now — the caller reports it, the forge stays authoritative",
 	},
+	"forge.ErrUnsupportedMergeMethod": {
+		err: forge.ErrUnsupportedMergeMethod, wantStatus: 0,
+		why: "a merge or an arming named a method the implementation cannot honour — refused before the forge: the verdict's merge_error in band, the board merge a 422",
+	},
 
 	// The workflow dispatch. A marker riding BESIDE the forge's own answer
 	// (a typed 404, a 422, a permission error), never a class: it says
@@ -199,6 +232,38 @@ var forgeSentinelFamilies = map[string]forgeSentinelFamily{
 	"forge.ErrWorkflowNotDispatched": {
 		err: forge.ErrWorkflowNotDispatched, wantStatus: 0,
 		why: "the forge answered a dispatch with a refusal (or a read it depends on was refused) — the dispatch endpoint answers 422 workflow_dispatch_refused_by_forge itself",
+	},
+
+	// The security-alert seam's markers. Each sits beside the forge's own
+	// answer (a typed 404, a 403, a 5xx) and is reported by the alert
+	// endpoints themselves, never classified here.
+	"forge.ErrSecurityAlertsUnsupported": {
+		err: forge.ErrSecurityAlertsUnsupported, wantStatus: 0,
+		why: "a connection with no security-alert path (another provider, a non-App GitHub connection) — the alert endpoints answer 422 security_alerts_unsupported and admission refuses the tick",
+	},
+	"forge.ErrIncompleteRead": {
+		err: forge.ErrIncompleteRead, wantStatus: 0,
+		why: "a list the forge did not serve whole — the read endpoint answers 502 security_alerts_incomplete_read itself, never a partial list",
+	},
+	"forge.ErrUnsupportedRead": {
+		err: forge.ErrUnsupportedRead, wantStatus: 0,
+		why: "a run read the provider does not serve in the shape asked — the run-read endpoints answer 501 forge_read_unsupported themselves",
+	},
+	"forge.ErrUnsupportedWrite": {
+		err: forge.ErrUnsupportedWrite, wantStatus: 0,
+		why: "a run write the provider does not serve in the shape asked — the run-write endpoints answer 501 forge_write_unsupported themselves",
+	},
+	"forge.ErrAlertNotDismissed": {
+		err: forge.ErrAlertNotDismissed, wantStatus: 0,
+		why: "the forge refused a dismissal, the alert is unchanged — the dismissal endpoint reports the item security_alerts_refused_by_forge itself",
+	},
+	"forge.ErrAlertNotOnDefaultBranch": {
+		err: forge.ErrAlertNotOnDefaultBranch, wantStatus: 0,
+		why: "a code-scanning alert with no instance on the default branch — the alert endpoints answer 422 security_alerts_alert_not_on_default_branch themselves",
+	},
+	"forge.ErrAlertsNotEnabled": {
+		err: forge.ErrAlertsNotEnabled, wantStatus: 0,
+		why: "the producer is not switched on for the repository, a channel fact — the read endpoint answers 422 security_alerts_producer_disabled itself",
 	},
 }
 

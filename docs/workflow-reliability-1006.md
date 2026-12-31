@@ -91,9 +91,9 @@ The rollout is deliberately reversible:
    per-run question instead: legacy or contract context, admission
    recorded, how many nodes published, and whether the run is
    rollback-safe. All of them are strictly read-only — reporting on a
-   legacy run never upgrades its policy. The report's first lines are the
-   RESOLVED mode and context policy, so the baseline always states which of
-   the two variables below was in effect when it was taken.
+   legacy run never upgrades its policy. The top-level mode and policy
+   describe the CLI process when it took the baseline. Each run carries
+   the policy recorded at launch.
 2. Start a pilot in `report` mode with `ITERION_RELIABILITY_MODE=report`.
    Admission decisions are recorded and surfaced, but legacy contexts remain
    runnable; correction and watcher ledgers are observational evidence that
@@ -117,7 +117,10 @@ attempts per node invocation when unset), while
 schema correction loop for agents, judges and LLM routers shares the runtime's
 durable allowance; `0` disables correction. Other outputs warn by default and
 reject in strict mode (`ITERION_STRICT_OUTPUT_VALIDATION=1` or
-`WithOutputValidation(true)`). Changing the correction budget does not disable
+`WithOutputValidation(true)`); a tool recipe's stdout that is not a JSON object
+under a declared `output:` is refused in the default too, and wrapped again
+only when the dial is written out as off
+([the output contract](dsl.md#tool)). Changing the correction budget does not disable
 the reliability controls listed above. The `output_corrections` ledger stays
 readable either way — pre-pilot runs simply have none.
 
@@ -130,8 +133,8 @@ rollout generalises — takes the same three values and is read when
 `ITERION_RELIABILITY_MODE` is unset or invalid. Both resolve through one
 implementation
 ([`reliability.ContextPolicyFromEnv`](../pkg/reliability/rollout.go), which
-`runview.ExecutionContextPolicyFromEnv` delegates to), so what a report names
-is what the launch surfaces apply.
+`runview.ExecutionContextPolicyFromEnv` delegates to). A tenant exemption
+or an explicit launch policy can change the default for a given run.
 
 The precedence is what makes step 4 an emergency lever rather than a
 suggestion: a deployment that already carries
@@ -141,11 +144,48 @@ unset the older variable. An unrecognised value emits a one-time warning; an
 invalid new mode falls back to the older valid policy, while an invalid or
 absent value in both variables resolves to `legacy`.
 
+A third variable scopes that legacy lever to tenants:
+`ITERION_RELIABILITY_LEGACY_TENANTS` is a comma-separated list of tenant ids
+that keep the legacy stamp while the rest of the deployment applies the
+resolved mode. It is the tenant-scoped form of `legacy`, temporary like the
+mode it caps into — it leaves with legacy itself, not a fourth mode.
+
+#### Cloud launches: a migration note
+
+The old cloud publisher defaulted to `legacy` regardless of the environment.
+`pkg/server/cloudpublisher` now resolves the default per tenant and stamps
+it on the queued row and wire message. An explicit launch policy still
+takes precedence. Check both admission and resume before promoting to
+`enforce`.
+
+1. Read `ITERION_RELIABILITY_MODE`, `ITERION_EXECUTION_CONTEXT_POLICY`
+   and `ITERION_RELIABILITY_LEGACY_TENANTS` on the server pods. If both
+   mode variables are unset, the default stays `legacy`. A preconfigured
+   `enforce` can take effect as soon as the publisher is upgraded. For a
+   pilot, select `report` before upgrading.
+2. Run `iterion reliability report --cloud [--tenant <id>] --json`.
+   The census is the dry run for **admission only**. There is no separate
+   dry-run flag. `baseline.admissions_would_deny` counts recorded violations
+   that the gate allowed and `enforce` would deny at launch.
+3. Check **resume** separately. Cloud runs stamped `legacy` before the
+   rollout skip artifact-contract validation even on later resumes. Their
+   event history cannot reveal those violations. Launch and resume new
+   cloud runs at `report` after the upgrade. Local launches can already use
+   `report` before the cloud upgrade. Add `--run-id <id>` to step 2 (omit
+   `--cloud` and `--tenant` for local runs). Check that `run.context_policy`
+   is `report`. The top-level `context_policy` describes the CLI's current
+   environment. Inspect those runs' `artifact_contract_violation` events for
+   incompatibilities that `enforce` would refuse. Event delivery is best
+   effort and `enforce` also requires exact checkpoint artifact availability.
+4. Set `ITERION_RELIABILITY_MODE=legacy` to roll back the default everywhere,
+   or list the tenant IDs in `ITERION_RELIABILITY_LEGACY_TENANTS` to keep
+   only those tenants on the legacy default.
+
 ### The tiers above those variables: a level, and the env as a floor
 
 The promotion step is `enforce` **by level**: a run-affecting setting belongs
 to a database level above the bot, not to a process variable (ADR-132,
-[#2699](https://github.com/SocialGouv/iterion/issues/2699)). That resolver
+[#2699](https://github.com/iterion-cloud/iterion/issues/2699)). That resolver
 does not exist yet, so what ships here is the half that can be true today —
 the resolution is TIERED, and the process environment is its documented
 FLOOR:

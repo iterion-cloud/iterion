@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // SchemaToJSON converts an IR Schema to a JSON Schema (json.RawMessage)

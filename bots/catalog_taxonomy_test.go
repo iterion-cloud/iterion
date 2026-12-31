@@ -4,16 +4,17 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 )
 
 // TestCatalogBotsDeclareKnownCategory is the anti-absence gate for the
 // navigation spine: every shipped bot manifest declares a category from
 // the closed six-slug set, and every declared tag is in the curated seed.
 // The bundlelint consistency gate next door already reddens UNKNOWN
-// values (C270/C271 surface as warnings there); this test closes the
+// values (C272/C273 surface as warnings there); this test closes the
 // ABSENT-category hole — a shipped bot silently drifting to Uncategorized
 // is a catalog regression, not a legitimate state.
 func TestCatalogBotsDeclareKnownCategory(t *testing.T) {
@@ -63,26 +64,55 @@ func TestCatalogBotsDeclareKnownCategory(t *testing.T) {
 	}
 }
 
-// TestBotTaxonomyVocabularyParity holds the studio's TS mirror of the
-// navigation vocabulary to the Go source of truth (pkg/bundle/vocab.go).
-// The mirror drives display order on every studio surface; two
-// hand-synced copies without a guard drift in silence. Only the
-// CATEGORIES are mirrored — the tag seed's consumers are Go-only, so a
-// TS copy would be a third source with no reader.
-func TestBotTaxonomyVocabularyParity(t *testing.T) {
+// TestCatalogBotsDeclareATier is the catalogue gate of the tier: every
+// shipped bot manifest declares one tier of the closed set. The decoder
+// already refuses an UNKNOWN tier (bundle.UnknownTierError); this test closes
+// the ABSENT one, which the decoder accepts and bundlelint only warns about
+// (C275) — a shipped bot outside every tier's roster is a catalogue
+// regression, not a legitimate state.
+func TestCatalogBotsDeclareATier(t *testing.T) {
+	manifests, err := filepath.Glob("*/manifest.yaml")
+	if err != nil {
+		t.Fatalf("glob: %v", err)
+	}
+	if len(manifests) == 0 {
+		t.Fatal("no manifests found under bots/*/ — the discovery glob broke")
+	}
+	for _, path := range manifests {
+		m, err := bundle.LoadManifest(path)
+		if err != nil {
+			t.Errorf("%s: load: %v", path, err)
+			continue
+		}
+		if m == nil {
+			t.Errorf("%s: no manifest read", path)
+			continue
+		}
+		if m.Tier == "" {
+			t.Errorf("%s declares no tier — every shipped bot declares one of: %s", path, bundle.KnownBotTiersJoined())
+		}
+	}
+}
+
+// TestStudioBotTiersMirrorTheGoSet holds the studio's BOT_TIERS
+// (studio/src/lib/botTaxonomy.ts) to bundle.BotTiers, set AND order: a tier
+// the Go set gains and the studio lacks renders as a bare neutral label
+// with no badge mapping, and nothing else says so. The category mirror has
+// its own guard (internal/sweep/catalogclaims/taxonomy_parity_test.go).
+func TestStudioBotTiersMirrorTheGoSet(t *testing.T) {
 	body, err := os.ReadFile(filepath.Join("..", "studio", "src", "lib", "botTaxonomy.ts"))
 	if err != nil {
-		t.Fatalf("read studio mirror: %v", err)
+		t.Fatalf("read the studio mirror: %v", err)
 	}
-	src := string(body)
-
-	slugs := regexp.MustCompile(`slug: "([a-z]+)"`).FindAllStringSubmatch(src, -1)
-	if len(slugs) != len(bundle.BotCategories) {
-		t.Fatalf("studio mirror declares %d categories, Go declares %d", len(slugs), len(bundle.BotCategories))
+	decl := regexp.MustCompile(`(?s)export const BOT_TIERS = \[(.*?)\] as const;`).FindSubmatch(body)
+	if decl == nil {
+		t.Fatal("studio/src/lib/botTaxonomy.ts declares no `export const BOT_TIERS = [...] as const;`")
 	}
-	for i, m := range slugs {
-		if m[1] != bundle.BotCategories[i].Slug {
-			t.Errorf("mirror category[%d] = %q, want %q (canonical ORDER is part of the contract)", i, m[1], bundle.BotCategories[i].Slug)
-		}
+	var tiers []string
+	for _, m := range regexp.MustCompile(`"([^"]*)"`).FindAllSubmatch(decl[1], -1) {
+		tiers = append(tiers, string(m[1]))
+	}
+	if !slices.Equal(tiers, bundle.BotTiers) {
+		t.Errorf("studio BOT_TIERS = %q, Go bundle.BotTiers = %q (the set AND its order are the contract)", tiers, bundle.BotTiers)
 	}
 }

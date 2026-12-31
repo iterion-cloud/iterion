@@ -3,7 +3,7 @@ package delegate
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/pricingtest"
+	"github.com/iterion-cloud/iterion/internal/pricingtest"
 )
 
 // A fresh host cache must not change the prices used by stand-in backends.

@@ -3,8 +3,9 @@ package bots
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // A role RAN when its node produced an output, never when the model named
@@ -13,7 +14,7 @@ import (
 // would read false for a role that reviewed, and the merge would be told no
 // reviewer ran — approval by omission on this repo's own required gate.
 func TestReviewPrRanFlagsReadTheOutputNotTheVendor(t *testing.T) {
-	cr := ir.Compile(parseBotUnit("review-pr/main.bot").File)
+	cr := ir.Compile(catalogtest.ParseBotUnit("review-pr/main.bot").File)
 	if cr.Workflow == nil {
 		t.Fatal("review-pr does not compile")
 	}

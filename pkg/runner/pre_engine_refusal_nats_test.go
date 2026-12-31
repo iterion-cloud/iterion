@@ -4,17 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	natsq "github.com/SocialGouv/iterion/pkg/queue/nats"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	natsq "github.com/iterion-cloud/iterion/pkg/queue/nats"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -28,13 +26,20 @@ func TestPreEngineRefusalKeepsAnsweredResumeOnRedelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	work := synctestWorkDir(t)
+	work := t.TempDir()
 	r := &Runner{cfg: Config{Store: st, WorkDir: work, Logger: iterlog.Nop()}}
 	const id = "pre-engine-redelivery"
 	msg := parkingRunMessage(t, id)
 	msg.V = queue.SchemaVersion
 	msg.TenantID = "tenant-refusal"
 	msg.OwnerID = "owner-refusal"
+	ctx = store.WithIdentity(ctx, msg.TenantID, msg.OwnerID)
+	// This fixture bypasses the publisher, so it owns the run's birth.
+	if _, err := store.PrepareRunInvocation(ctx, st, store.NewLegacyRunInvocation{Spec: store.RunCreateSpec{
+		ID: id, WorkflowName: msg.WorkflowName,
+	}}); err != nil {
+		t.Fatalf("prepare queued run: %v", err)
+	}
 	if err := r.executeRun(ctx, msg, nil, nil); !errors.Is(err, runtime.ErrRunPaused) {
 		t.Fatalf("initial pause: %v", err)
 	}
@@ -60,10 +65,7 @@ func TestPreEngineRefusalKeepsAnsweredResumeOnRedelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	broken := filepath.Join(work, ".mcp.json")
-	if err = os.WriteFile(broken, []byte("invalid json"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	r.runWorkspaceSeam = seedWorkspace(t, ".mcp.json", "invalid json")
 	d1, err := consumer.Fetch(ctx, 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -86,9 +88,7 @@ func TestPreEngineRefusalKeepsAnsweredResumeOnRedelivery(t *testing.T) {
 	if err = d1.Nak(); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.Remove(broken); err != nil {
-		t.Fatal(err)
-	}
+	r.runWorkspaceSeam = nil
 	d2, err := consumer.Fetch(ctx, 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestPreEngineRefusalKeepsAnsweredResumeOnRedelivery(t *testing.T) {
 	if !ok {
 		t.Fatal("decode second")
 	}
-	if pre := r.resolveDeliveryPreconditions(second); !pre.proceed {
+	if pre := r.resolveDeliveryPreconditions(context.Background(), second); !pre.proceed {
 		t.Fatalf("redelivery dropped: %s", pre.op)
 	}
 	cause = r.executeRun(ctx, second, nil, nil)
@@ -124,9 +124,7 @@ func TestPreEngineRefusalDLQPreservesLatestReason(t *testing.T) {
 	conn, r, st := windowConn(t)
 	msg := windowAttempt(t, conn, st)
 	ctx := store.WithIdentity(context.Background(), "team-1", "u1")
-	if e := os.WriteFile(filepath.Join(r.cfg.WorkDir, ".mcp.json"), []byte("invalid json"), 0600); e != nil {
-		t.Fatal(e)
-	}
+	r.runWorkspaceSeam = seedWorkspace(t, ".mcp.json", "invalid json")
 	cons, e := conn.NewConsumer(ctx)
 	if e != nil {
 		t.Fatal(e)

@@ -5,8 +5,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/floortest"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/internal/floortest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
 )
 
 // floorProbes asks, one per entry of the syntax-floor table, for that
@@ -27,6 +27,9 @@ func floorProbes() []FloorSubject {
 		{Keys: ManifestKeys{keyTags: true}},
 		{Keys: ManifestKeys{keyExportsSkills: true}},
 		{Keys: ManifestKeys{keyDependenciesSkills: true}},
+		{Keys: ManifestKeys{keyInvocationForgeLabels: true}},
+		{Keys: ManifestKeys{keyForgeLabels: true}},
+		{Keys: ManifestKeys{keyTier: true}},
 	}
 }
 

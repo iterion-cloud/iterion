@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // linearBot: survey -> plan -> implement -> verify -> done.
@@ -214,10 +214,15 @@ func keysOf(m map[string]map[string]any) []string {
 func TestRewind_LinearDropsDownstream(t *testing.T) {
 	cp := &store.Checkpoint{
 		NodeID:           "verify",
+		EdgesPending:     true,
 		Outputs:          outputsOf("survey", "plan", "implement", "verify"),
 		Vars:             map[string]any{"workflow_var": "v"},
 		ArtifactVersions: map[string]int{"implement": 2},
 		NodeAttempts:     map[string]map[string]int{"verify": {"EXECUTION_FAILED": 2}, "survey": {"TIMEOUT": 1}},
+		NodeFailureStreaks: map[string]store.NodeFailureStreak{
+			"verify": {Fingerprint: "sha256:verify", Count: 2},
+			"survey": {Fingerprint: "sha256:survey", Count: 1},
+		},
 		BudgetTokensUsed: 4321,
 		BudgetCostUSD:    1.25,
 		CostUSDTotal:     1.25,
@@ -274,6 +279,9 @@ func TestRewind_LinearDropsDownstream(t *testing.T) {
 	if got == nil {
 		t.Fatal("checkpoint must survive the rewind")
 	}
+	if got.EdgesPending {
+		t.Fatal("rewind retained pending edges instead of restarting the pivot")
+	}
 	if got.NodeID != "implement" {
 		t.Errorf("checkpoint.NodeID = %q, want implement", got.NodeID)
 	}
@@ -304,6 +312,14 @@ func TestRewind_LinearDropsDownstream(t *testing.T) {
 	}
 	if _, ok := got.NodeAttempts["survey"]; !ok {
 		t.Error("NodeAttempts[survey] was dropped; only replayed nodes reset")
+	}
+	// So does the streak of identical failures a replayed node's command
+	// left: the workflow changed, and its next failure is a first one.
+	if streak, ok := got.NodeFailureStreaks["verify"]; ok {
+		t.Errorf("NodeFailureStreaks[verify] survived (%+v); a replayed node's next failure would be read as a repeat of its old command's", streak)
+	}
+	if _, ok := got.NodeFailureStreaks["survey"]; !ok {
+		t.Error("NodeFailureStreaks[survey] was dropped; only replayed nodes reset")
 	}
 	if _, ok := run.OutputCorrections["implement"]; ok {
 		t.Error("the invalidated implement correction episode survived as a live replay guard")
@@ -749,6 +765,7 @@ func TestRewind_ClearsPendingInteractionAndBackendState(t *testing.T) {
 		NodeID:                  "verify",
 		Outputs:                 outputsOf("survey", "plan", "implement"),
 		InteractionID:           "int-42",
+		VisitInteractionID:      "int-41",
 		InteractionQuestions:    map[string]any{"approved": "Ship it?"},
 		BackendName:             "claw",
 		BackendSessionID:        "sess-1",
@@ -769,6 +786,9 @@ func TestRewind_ClearsPendingInteractionAndBackendState(t *testing.T) {
 	if got.InteractionID != "" || got.InteractionQuestions != nil {
 		t.Errorf("pending interaction survived (%q / %v); the rewound run never asked it",
 			got.InteractionID, got.InteractionQuestions)
+	}
+	if got.VisitInteractionID != "" {
+		t.Errorf("the visit's interaction survived (%q); a pivot on that gate would be crossed with its old answer", got.VisitInteractionID)
 	}
 	if got.BackendName != "" || got.BackendSessionID != "" || got.BackendConversation != nil || got.BackendPendingToolUseID != "" {
 		t.Error("backend rehydration survived; the pivot must replay against the edited prompt, not the old conversation")
@@ -1535,5 +1555,52 @@ func TestApplyRewindRecoversOwnerAcrossEquivalentJSONNumberTypes(t *testing.T) {
 	}
 	if owner := cp.ArtifactOwners["old"]; owner != "seed" {
 		t.Fatalf("recovered artifact owner = %q, want seed", owner)
+	}
+}
+
+// handOverAfterClaim offers the run a revoked execution's checkpoint right
+// after the rewind's first write, its claim.
+type handOverAfterClaim struct {
+	*store.FilesystemRunStore
+	saves  int
+	landed bool
+	err    error
+}
+
+func (s *handOverAfterClaim) SaveRun(ctx context.Context, r *store.Run) error {
+	if err := s.FilesystemRunStore.SaveRun(ctx, r); err != nil {
+		return err
+	}
+	if s.saves++; s.saves == 1 {
+		s.landed, s.err = s.HandOverCancelledCheckpoint(ctx, store.RunExecutionAuthority{RunID: r.ID, Epoch: r.ExecutionGrantEpoch}, &store.Checkpoint{NodeID: "late"}, nil)
+	}
+	return nil
+}
+
+// TestRewind_ClaimShutsTheCancelledHandOver: the rewind goes on from the
+// checkpoint it read, so a cancelled execution's own no longer lands once the
+// rewind has claimed the run.
+func TestRewind_ClaimShutsTheCancelledHandOver(t *testing.T) {
+	ctx := context.Background()
+	cp := &store.Checkpoint{NodeID: "verify", Outputs: outputsOf("survey", "plan", "implement")}
+	svc, st, id := seedRun(t, linearBot, cp, store.RunStatusQueued)
+	r, err := st.LoadRun(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := store.AsRunExecutionStore(st).AcquireRunExecutionIf(ctx, id, store.RunExecutionExpectation{Status: r.Status, Version: r.CASVersion, Epoch: r.ExecutionEpoch, QueuedAt: r.QueuedAt}, store.ExecutionStart); err != nil || !ok {
+		t.Fatalf("acquire: %v %v", ok, err)
+	}
+	if ok, err := st.UpdateRunOutcome(ctx, id, store.RunStatusCancelled, "stop", store.RunOutcomeMeta{Code: store.FailureCancelled, PublisherCancel: true}, []store.RunStatus{store.RunStatusRunning}); err != nil || !ok {
+		t.Fatalf("cancel: %v %v", ok, err)
+	}
+	late := &handOverAfterClaim{FilesystemRunStore: st.(*store.FilesystemRunStore)}
+	svc.store = late
+	_, err = svc.Rewind(ctx, RewindSpec{RunID: id, NodeID: "implement"})
+	if late.saves == 0 || late.err != nil || late.landed || err != nil {
+		t.Fatalf("HANDED_OVER_UNDER_A_REWIND: landed=%v (%v), %d saves, rewind: %v", late.landed, late.err, late.saves, err)
+	}
+	if r, err = st.LoadRun(ctx, id); err != nil || r.Status != store.RunStatusPausedOperator || r.Checkpoint.NodeID != "implement" || r.CancelledActiveExecution || len(r.Checkpoint.ReplayOwed) != 0 {
+		t.Fatalf("rewound run: %v %+v", err, r)
 	}
 }

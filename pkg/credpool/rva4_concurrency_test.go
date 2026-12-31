@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // r4Clock is a goroutine-safe test clock.
@@ -120,7 +120,7 @@ func r4ConcurrentRound(t *testing.T, seed int64, fineOnly, withRollbacks bool) i
 				for attempt := 0; attempt < 1+rng.Intn(3); attempt++ {
 					attemptID := fmt.Sprintf("%s-A%d", run, attempt)
 					now := clock.Now()
-					m := store.NextQueuedAt(now, marker)
+					m := r4AttemptMarker(now, marker)
 					var sealed, released []*Grant
 					side := false
 					for k := 0; k < 3; k++ {
@@ -283,8 +283,8 @@ func r4ConcurrentRound(t *testing.T, seed int64, fineOnly, withRollbacks bool) i
 }
 
 func (s *MemoryLeaseStore) snapshotForTest() []Lease {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s, release := s.actionView(context.Background())
+	defer release()
 	out := make([]Lease, 0, len(s.m))
 	for _, l := range s.m {
 		out = append(out, l)

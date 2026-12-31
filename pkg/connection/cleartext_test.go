@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connection"
 )
 
 // The warning exists because nothing else in the path mentions the scheme: the

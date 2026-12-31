@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/store"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
 )
 
 // branchCancelGracePeriod bounds how long the fan-out collector waits,
@@ -74,14 +74,25 @@ func (e *Engine) execFanOut(ctx context.Context, rs *runState, routerNodeID stri
 	// branchCtx stops siblings racking up tokens/USD on subsequent LLM calls
 	// (a fan_out_all with N branches and a $10 cap would otherwise burn
 	// N * $10 worst-case before stopping). defer-cancel guards leaks.
-	branchCtx, cancelBranches := context.WithCancel(ctx)
+	branchCtx, cancelBranches := parallel.branchContext(ctx)
 	defer cancelBranches()
 
 	resultsCh := e.launchBranches(branchCtx, cancelBranches, rs, routerNodeID, plan, parallel)
 	results, ctxErr := e.collectBranches(ctx, branchCtx, cancelBranches, resultsCh, plan.branchIDs(routerNodeID), rs, routerNodeID, "fan_out")
-	parallel.retire()
+	if parallel.retire() {
+		return "", errCorrectionOwnershipLost
+	}
 	if ctxErr != nil {
 		return "", e.wrapContextErr(ctxErr)
+	}
+	// The branches have all returned: a spend refused in any of them ends
+	// the run here, on the router, before a pause a branch persisted or a
+	// join that would go on past it — a resume re-runs the fan-out, the
+	// refused node included, as a trunk refusal re-runs its node. An
+	// undecided branch was already stopped on by collectBranches, which
+	// it outranks.
+	if stop := rs.spendRefusalStop(routerNodeID); stop != nil {
+		return "", stop
 	}
 
 	if err := pausedBranchError(results); err != nil {
@@ -253,17 +264,9 @@ func (e *Engine) launchBranches(branchCtx context.Context, cancelBranches contex
 				if r := recover(); r != nil {
 					parallel.releaseResumeWaiters(branchID)
 					cancelBranches()
-					resultsCh <- &branchResult{
-						branchID: branchID,
-						outputs:  make(map[string]map[string]any),
-						err:      fmt.Errorf("panic in branch %s: %v", branchID, r),
-					}
+					resultsCh <- unrunBranch(branchID, branchPanic(branchID, r))
 				}
 			}()
-			if err := parallel.waitResumeTurn(branchCtx, branchID); err != nil {
-				resultsCh <- &branchResult{branchID: branchID, outputs: make(map[string]map[string]any), err: e.wrapContextErr(err)}
-				return
-			}
 			// Acquire a slot, but bail if the fan-out is already cancelled
 			// (budget trip, sibling failure with wait_all, or parent cancel)
 			// — otherwise a branch queued behind maxParallel would block on a
@@ -273,12 +276,8 @@ func (e *Engine) launchBranches(branchCtx context.Context, cancelBranches contex
 			// The slot is a *branchSlot so a parked wait can release+reacquire
 			// it mid-branch; the defer releases whatever the branch still holds.
 			slot := &branchSlot{sem: sem}
-			if err := slot.acquire(branchCtx); err != nil {
-				resultsCh <- &branchResult{
-					branchID: branchID,
-					outputs:  make(map[string]map[string]any),
-					err:      e.wrapContextErr(branchCtx.Err()),
-				}
+			if err := parallel.takeTurn(branchCtx, branchID, slot); err != nil {
+				resultsCh <- unrunBranch(branchID, e.wrapContextErr(err))
 				return
 			}
 			defer slot.release()
@@ -290,7 +289,7 @@ func (e *Engine) launchBranches(branchCtx context.Context, cancelBranches contex
 			// failed for any reason under wait_all (their results would be
 			// discarded anyway, so paying for them is pure waste).
 			if result != nil && result.err != nil {
-				if errors.Is(result.err, ErrRunPaused) || errors.Is(result.err, ErrBudgetExceeded) || e.siblingsCancelled(plan.cancelOnFirstFailure) {
+				if e.cancelsSiblings(result.err, plan.cancelOnFirstFailure) {
 					cancelBranches()
 				}
 			}
@@ -302,6 +301,20 @@ func (e *Engine) launchBranches(branchCtx context.Context, cancelBranches contex
 		}(edge, branchID)
 	}
 	return resultsCh
+}
+
+// unrunBranch is the result of a branch the launcher ends itself: err, and no
+// output. Where the branch stands is on record in its cursor.
+func unrunBranch(branchID string, err error) *branchResult {
+	return &branchResult{branchID: branchID, outputs: make(map[string]map[string]any), err: err}
+}
+
+// errBranchPanicked marks a branch a panic ended. The launcher cancels every
+// sibling with it, whatever the join tolerates.
+var errBranchPanicked = errors.New("panic")
+
+func branchPanic(branchID string, recovered any) error {
+	return fmt.Errorf("%w in branch %s: %v", errBranchPanicked, branchID, recovered)
 }
 
 func pausedBranchError(results []*branchResult) error {
@@ -386,10 +399,24 @@ func (e *Engine) collectBranches(ctx context.Context, branchCtx context.Context,
 			collected = total
 		}
 	}
+	for _, result := range results {
+		if result != nil && errors.Is(result.err, errCorrectionOwnershipLost) {
+			var causes []error
+			for _, r := range results {
+				if r != nil {
+					causes = append(causes, r.err)
+				}
+			}
+			return results, errors.Join(causes...)
+		}
+	}
 	if amb := firstAmbiguousBranchErr(byBranchID(results)); amb != nil {
+		// The stop quotes the branch's error and wraps it, as the joins'
+		// stops do: a record keeps the message alone, and an undecided
+		// effect's own words are what tell the operator what to check.
 		return results, &RuntimeError{
 			Code: ErrCodeAmbiguousEffect, NodeID: routerNodeID,
-			Message: "fan-out stops on an undecided branch", Cause: amb,
+			Message: fmt.Sprintf("fan-out stops on an undecided branch: %v", amb), Cause: amb,
 		}
 	}
 	if ctxErr == nil {
@@ -443,33 +470,18 @@ func (e *Engine) recordAbandonedBranches(rs *runState, routerNodeID, mode string
 // all branches failed it falls back to the pre-computed topology point.
 //
 // Under best_effort, branches may legitimately end at different nodes (one
-// fails, one is cancelled, one completes) — keep the first non-empty
-// joinNodeID and log the divergence rather than aborting (which would discard
-// the successful branches, exactly the failure mode best_effort exists to
-// avoid). When no branch reported a convergence point and every branch ran
-// cleanly to its own Done node (all-done topology under best_effort), hand a
-// terminal node back so the engine routes to run_finished.
+// fails, one is cancelled, one completes) — keep the first reported
+// joinNodeID in branch order and log the divergence rather than aborting
+// (which would discard the successful branches, exactly the failure mode
+// best_effort exists to avoid). When no branch reported a convergence point
+// and every branch ran cleanly to its own Done node (all-done topology under
+// best_effort), hand a terminal node back so the engine routes to
+// run_finished.
 func (e *Engine) resolveConvergence(rs *runState, routerNodeID string, results []*branchResult, plan fanOutPlan) (string, error) {
-	convergenceNodeID := ""
 	isBestEffort := !plan.cancelOnFirstFailure
-	for _, r := range results {
-		if r.joinNodeID == "" {
-			continue
-		}
-		if convergenceNodeID == "" {
-			convergenceNodeID = r.joinNodeID
-			continue
-		}
-		if convergenceNodeID != r.joinNodeID {
-			if isBestEffort {
-				if e.logger != nil {
-					e.logger.Warn("fan_out from %s: branches converge to different nodes (%s vs %s in branch %s) — best_effort, keeping first",
-						routerNodeID, convergenceNodeID, r.joinNodeID, r.branchID)
-				}
-				continue
-			}
-			return "", fmt.Errorf("branches converge to different nodes: %s vs %s", convergenceNodeID, r.joinNodeID)
-		}
+	convergenceNodeID, err := e.reportedJoin("fan_out", routerNodeID, results, isBestEffort)
+	if err != nil {
+		return "", err
 	}
 	if convergenceNodeID == "" {
 		if allTerminatedAtDone(results) && (isBestEffort || plan.preComputedConvergence == "") {
@@ -490,6 +502,36 @@ func (e *Engine) resolveConvergence(rs *runState, routerNodeID string, results [
 	return e.processConvergence(rs, convergenceNodeID, results, seeds, floor)
 }
 
+// reportedJoin is the convergence node the branches stopped at, read in
+// branch order (byBranchID), or "" when none reported one. Branches that
+// disagree fail a wait_all fan-out; under best_effort the first reporting
+// branch's node is kept — the lowest item index of a fan_out_each — so the
+// node the trunk continues from does not depend on which branch delivered
+// first.
+func (e *Engine) reportedJoin(mode, routerNodeID string, results []*branchResult, bestEffort bool) (string, error) {
+	join := ""
+	for _, r := range byBranchID(results) {
+		if r.joinNodeID == "" {
+			continue
+		}
+		if join == "" {
+			join = r.joinNodeID
+			continue
+		}
+		if join != r.joinNodeID {
+			if bestEffort {
+				if e.logger != nil {
+					e.logger.Warn("%s from %s: branches converge to different nodes (%s vs %s in branch %s) — best_effort, keeping the first in branch order",
+						mode, routerNodeID, join, r.joinNodeID, r.branchID)
+				}
+				continue
+			}
+			return "", fmt.Errorf("branches converge to different nodes: %s vs %s", join, r.joinNodeID)
+		}
+	}
+	return join, nil
+}
+
 // allTerminatedAtDone reports whether every branch finished cleanly at
 // an *ir.DoneNode. Branches with err != nil count as non-terminating —
 // a terminal convergence requires every branch to have produced a clean
@@ -507,10 +549,15 @@ func allTerminatedAtDone(results []*branchResult) bool {
 	return true
 }
 
-// siblingsCancelled says whether a branch that failed cancels its siblings
-// under the fan-out's policy (wait_all cancels, best_effort keeps every
-// branch) — never under a simulation asked to see every branch's own end.
-// The policy itself is untouched: it is also what says best_effort.
-func (e *Engine) siblingsCancelled(policy bool) bool {
-	return policy && !e.simulation.BranchesRunToTheirEnd
+// cancelsSiblings says whether a branch that ended on err cancels the others: a
+// lost grant, a pause and a spent budget always do, any other failure under the
+// fan-out's policy (wait_all cancels, best_effort keeps every branch) — never
+// under a simulation asked to see every branch's own end. A gate that defers to
+// the elected one cancels nothing: that one is still to ask, and its pause
+// cancels them.
+func (e *Engine) cancelsSiblings(err error, policy bool) bool {
+	if errors.Is(err, errCorrectionOwnershipLost) || errors.Is(err, ErrRunPaused) || spentBudget(err) {
+		return true
+	}
+	return policy && !e.simulation.BranchesRunToTheirEnd && !errors.Is(err, errBranchPauseDeferred)
 }

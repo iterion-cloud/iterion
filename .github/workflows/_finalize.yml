@@ -4,12 +4,13 @@
 # on every app push, keeping the sandbox `:edge` binaries in lockstep with
 # the `:edge` app image.
 #
-# Called from BOTH image.yml (after every app build — including release tags,
-# which produce the multiarch+signed iterion-sandbox-*:vX.Y.Z) and
-# sandbox-images.yml (after a base rebuild, to fold the new tools into the
-# published images). The *-base images are versioned by content, not by
-# release: they only publish `:edge` (always multiarch), which is why BASE
-# below is pinned to it while the iterion tag varies.
+# Called from release-images.yml (on a release tag: multiarch, through
+# _build-image.yml's signer, the iterion-sandbox-*:vX.Y.Z) and from
+# sandbox-images.yml (after a base rebuild, and nightly, to fold the new
+# tools and main's `:edge` binary into the published `:edge` images). The
+# *-base images are versioned by content, not by release: they only publish
+# `:edge` (always multiarch), which is why BASE below is pinned to it while
+# the iterion image varies.
 #
 # On a sandbox/ push both callers finalize the same ref — the shared
 # per-image concurrency group below serialises them so `:edge` tags are
@@ -24,7 +25,11 @@ on:
         required: true
         type: string
       iterion_tag:
-        description: "Tag of the iterion app image to bake in (vX.Y.Z on releases, else edge). Also drives the produced images' tags via the caller's git ref."
+        description: "Tag of the iterion app image this run bakes in (vX.Y.Z on releases, else edge): the concurrency group's key. The produced images' tags follow the caller's git ref."
+        required: true
+        type: string
+      iterion_image:
+        description: "The iterion app image to bake in: a release passes the digest await-server verified (ghcr.io/<owner>/iterion@sha256:…), the nightly refold ghcr.io/<owner>/iterion:edge."
         required: true
         type: string
       is-pr:
@@ -62,6 +67,6 @@ jobs:
       file: sandbox/finalize/Dockerfile
       build-args: |
         BASE=ghcr.io/${{ inputs.owner_lc }}/iterion-sandbox-${{ matrix.variant }}-base:edge
-        ITERION_IMAGE=ghcr.io/${{ inputs.owner_lc }}/iterion:${{ inputs.iterion_tag }}
+        ITERION_IMAGE=${{ inputs.iterion_image }}
       is-pr: ${{ inputs.is-pr }}
       multiarch: ${{ inputs.multiarch }}

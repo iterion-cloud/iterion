@@ -1,3 +1,4 @@
+import { useSocketSession } from "@/api/socketSession";
 import { useEffect, useRef } from "react";
 import { stampEditor, stampHolds, useDocumentStoreInstance } from "@/store/document";
 import { changedExternally, offerReload } from "@/lib/reloadOffer";
@@ -26,7 +27,9 @@ export function useFileWatcher() {
   const docStoreRef = useRef(docStore);
   docStoreRef.current = docStore;
 
+  const session = useSocketSession();
   useEffect(() => {
+    if (session === null) return;
     fileWatcher.connect();
     const deferred = new Set<() => void>();
     // An event that arrives while an explicit replacement is pending is
@@ -223,5 +226,5 @@ export function useFileWatcher() {
       unsubscribe();
       fileWatcher.disconnect();
     };
-  }, []);
+  }, [session]);
 }

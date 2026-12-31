@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/permissions"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/permissions"
 )
 
 // ClassifierLogger is the minimal logging surface ClassifierChecker uses to

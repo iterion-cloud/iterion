@@ -2,17 +2,18 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/alert"
-	"github.com/SocialGouv/iterion/pkg/deeplink"
-	"github.com/SocialGouv/iterion/pkg/eventbus"
-	"github.com/SocialGouv/iterion/pkg/routing"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/alert"
+	"github.com/iterion-cloud/iterion/pkg/deeplink"
+	"github.com/iterion-cloud/iterion/pkg/eventbus"
+	"github.com/iterion-cloud/iterion/pkg/routing"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 // Contract fields the router does not execute yet, on purpose:
@@ -186,7 +187,17 @@ func (s *Server) routeOutcomeOfferBefore(ctx context.Context, runID string, upda
 	if rds == nil {
 		return
 	}
-	run, err := s.cfg.Store.LoadRun(store.WithoutTenantFilter(ctx), runID)
+	// The run is read through the read door (store.ObserveRunFrom), with its
+	// default observation: the route-decision claim and finish and the merge
+	// write this run, under the binding the door returns (tctx below), and
+	// the re-read under the claim and the merge refuse a successor born
+	// under the ID since.
+	bound, run, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), s.cfg.Store, runID)
+	if errors.Is(err, store.ErrRunDeleted) {
+		// Deleted, or its deletion begun: there is no run left to land, and
+		// the store answered.
+		return
+	}
 	if err != nil {
 		// The only silent exit that would hide a STORE failure, not a
 		// non-candidate — every other refusal below is a judgment on a
@@ -279,7 +290,7 @@ func (s *Server) routeOutcomeOfferBefore(ctx context.Context, runID string, upda
 	}
 
 	// --- One decision per episode: the registry claim. ---
-	tctx := store.WithIdentity(store.WithoutTenantFilter(ctx), run.TenantID, outcomeRouterName)
+	tctx := store.WithIdentity(bound, run.TenantID, outcomeRouterName)
 	staleBefore := time.Now().Add(-store.RouteClaimLease)
 	claimed, existing, err := rds.ClaimRouteDecision(tctx, store.RouteDecision{
 		RunID:      run.ID,
@@ -319,9 +330,11 @@ func (s *Server) routeOutcomeOfferBefore(ctx context.Context, runID string, upda
 	// Re-read the run under the claim before any effect: the claim
 	// serialises DECISIONS, not the run document — an operator resume
 	// or a new episode landing between the guards above and this point
-	// must void the action, not race it.
+	// must void the action, not race it. The re-read goes through the door
+	// under tctx, which carries the binding of the run decided on: a
+	// successor born under the ID, or a deletion begun, reads as moved.
 	if decision == routing.DecisionMerge {
-		fresh, ferr := s.cfg.Store.LoadRun(tctx, run.ID)
+		_, fresh, ferr := store.ObserveRunFrom(tctx, s.cfg.Store, run.ID)
 		if ferr != nil || fresh == nil ||
 			fresh.Status != store.RunStatusFinished ||
 			fresh.OutcomeSeq != run.OutcomeSeq ||
@@ -333,7 +346,9 @@ func (s *Server) routeOutcomeOfferBefore(ctx context.Context, runID string, upda
 	}
 	switch decision {
 	case routing.DecisionMerge:
-		req := runview.MergeRequest{}
+		// The merge lands on the run decided on: PerformMergeCtx reloads by
+		// ID, and a successor recreated under it since is refused, typed.
+		req := runview.MergeRequest{ExpectBirth: store.ExpectBirthOf(run)}
 		if run.RoutingPolicy != nil {
 			if run.RoutingPolicy.MergeInto != "" {
 				req.MergeInto = run.RoutingPolicy.MergeInto

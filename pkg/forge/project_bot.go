@@ -4,19 +4,62 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The per-repository bot iterion mints on a connection whose BotIdentity is
 // BotIdentityProjectToken. The name is what the forge shows on every review
-// the bot posts; the role is the floor for hooks and commit statuses; the
-// scope is GitLab's one write scope.
+// the bot posts; the scope is GitLab's one write scope, which notes, commit
+// statuses and approvals need.
+//
+// The role is least privilege: Developer, which posts notes, commit statuses
+// and approvals, labels issues and pushes unprotected branches; Maintainer
+// only on a repository one of whose bots declares the merge-gate `merge`
+// scope (projectBotAccessLevel), since arming merge-when-pipeline-succeeds
+// on a protected target branch needs the role allowed to merge there. Hooks
+// are registered with the connection's admin grant, never the bot's token.
 const (
-	ProjectBotName        = "iterion-bot"
-	ProjectBotAccessLevel = 40 // GitLab Maintainer
+	ProjectBotName = "iterion-bot"
+	// ProjectBotAccessLevel is the default role: GitLab Developer.
+	ProjectBotAccessLevel = 30
+	// ProjectBotMergeAccessLevel is the role of a bot whose repository's
+	// bots arm merges: GitLab Maintainer.
+	ProjectBotMergeAccessLevel = 40
 )
+
+// projectBotAccessLevel is the role a repository's project bot is minted at:
+// Maintainer when one of its bots declares the merge-gate `merge` scope at
+// write or admin (the grant capability that arms merge-when-pipeline-
+// succeeds), Developer otherwise.
+func projectBotAccessLevel(bots []string, frByBot map[string]*bundle.ForgeRequirements) int {
+	for _, b := range bots {
+		fr := frByBot[b]
+		if fr == nil {
+			continue
+		}
+		switch fr.TokenScopes[bundle.ForgeScopeMerge] {
+		case "write", "admin":
+			return ProjectBotMergeAccessLevel
+		}
+	}
+	return ProjectBotAccessLevel
+}
+
+// projectBotRecordedAccessLevel is the role a stored bot holds: the one
+// recorded at its mint, or Maintainer for a bot minted before the role was
+// recorded (every such bot was minted Maintainer).
+func projectBotRecordedAccessLevel(pb *ProjectBot) int {
+	if pb == nil || pb.AccessLevel == 0 {
+		return ProjectBotMergeAccessLevel
+	}
+	return pb.AccessLevel
+}
 
 // ProjectBotScopes is the scope set of a minted project bot token.
 var ProjectBotScopes = []string{"api"}
@@ -60,50 +103,69 @@ func secretSlug(s string) string {
 	return out
 }
 
-// mintProjectBot creates the repository's bot credential with the
-// connection's admin grant, reads the bot's own identity with the minted
-// token, seals the token as the integration's own generic secret and
-// (best-effort) gives the bot the iterion-bot face. Everything after the mint
-// is compensated: a credential this call cannot record is revoked before the
-// error is returned, so a failed enable leaves no Maintainer token that only
-// the forge knows about.
-func (o *Orchestrator) mintProjectBot(ctx context.Context, conn Connection, repo, actor string) (*ProjectBot, string, error) {
+// A mint is a remote effect. Store its sealed credential with the immutable
+// reservation, and only use the original client for an optional avatar after
+// the activation is durable. A retry reusing the reserved bot has no client.
+type projectBotMint struct {
+	bot    *ProjectBot
+	secret secrets.GenericSecret
+	setter AvatarSetter
+	revoke func(context.Context)
+}
+
+func (o *Orchestrator) mintProjectBot(ctx context.Context, conn Connection, repo, actor string, accessLevel int, check func() error) (*projectBotMint, error) {
 	admin, err := o.AdminFor(ctx, conn)
 	if err != nil {
-		return nil, "", fmt.Errorf("forge: build admin client: %w", err)
+		return nil, fmt.Errorf("forge: build admin client: %w", err)
 	}
 	minter, ok := admin.(ProjectBotMinter)
 	if !ok || o.AdminForToken == nil {
-		return nil, "", fmt.Errorf("%w: connection %s (%s) asks for a per-repository bot", ErrProjectBotUnsupported, conn.ID, conn.Provider)
+		return nil, fmt.Errorf("%w: connection %s (%s) asks for a per-repository bot", ErrProjectBotUnsupported, conn.ID, conn.Provider)
+	}
+	if err := check(); err != nil {
+		return nil, err
 	}
 	cred, err := minter.MintProjectBot(ctx, repo, ProjectBotSpec{
-		Name: ProjectBotName, AccessLevel: ProjectBotAccessLevel, Scopes: ProjectBotScopes,
+		Name: ProjectBotName, AccessLevel: accessLevel, Scopes: ProjectBotScopes,
+		// The bound, not the forge's ceiling: the token is renewed well
+		// before it (rotateProjectBot).
+		ExpiresAt: o.clock().UTC().Truncate(24 * time.Hour).Add(o.projectBotLifetimeBound()),
 	})
 	if err != nil {
-		return nil, "", fmt.Errorf("forge: mint project bot on %s: %w", repo, err)
+		return nil, fmt.Errorf("forge: mint project bot on %s: %w", repo, err)
 	}
 	undo := func(cause error) error {
-		if rerr := minter.RevokeProjectBot(ctx, repo, cred.TokenID); rerr != nil && !errors.Is(rerr, ErrNotFound) {
+		repair, cancel := repairContext(ctx)
+		defer cancel()
+		if rerr := minter.RevokeProjectBot(repair, repo, cred.TokenID); rerr != nil && !errors.Is(rerr, ErrNotFound) {
 			return fmt.Errorf("%w (and revoking the minted token %s failed, revoke it on the forge: %v)", cause, cred.TokenID, rerr)
 		}
 		return cause
 	}
+	if err := check(); err != nil {
+		return nil, undo(err)
+	}
+	// GitLab answers the role it granted: a token at any other role than the
+	// one asked for is not the bot this repository was decided to get.
+	if cred.AccessLevel != 0 && cred.AccessLevel != accessLevel {
+		return nil, undo(fmt.Errorf("forge: mint project bot on %s: the forge granted access level %d, the mint asked for %d — refusing the token", repo, cred.AccessLevel, accessLevel))
+	}
 	bot, err := o.AdminForToken(conn.Provider, conn.BaseURL(), cred.Token)
 	if err != nil {
-		return nil, "", undo(fmt.Errorf("forge: build the project bot client: %w", err))
+		return nil, undo(fmt.Errorf("forge: build the project bot client: %w", err))
 	}
 	// The minted token answers WhoAmI as the bot user: its login is what the
 	// actor guard must recognise, and a token that cannot say who it is was
 	// not worth storing.
 	ident, err := bot.WhoAmI(ctx)
 	if err != nil {
-		return nil, "", undo(fmt.Errorf("forge: read the minted bot's identity: %w", err))
+		return nil, undo(fmt.Errorf("forge: read the minted bot's identity: %w", err))
 	}
 	now := o.clock()
 	secID := secrets.NewGenericSecretID()
 	sealed, err := secrets.SealGenericSecret(o.Sealer, secID, []byte(cred.Token))
 	if err != nil {
-		return nil, "", undo(fmt.Errorf("forge: seal project bot token: %w", err))
+		return nil, undo(fmt.Errorf("forge: seal project bot token: %w", err))
 	}
 	gs := secrets.GenericSecret{
 		ID:           secID,
@@ -113,19 +175,17 @@ func (o *Orchestrator) mintProjectBot(ctx context.Context, conn Connection, repo
 		Last4:        secrets.Last4(cred.Token),
 		Fingerprint:  secrets.FingerprintSHA256(cred.Token),
 		SealedSecret: sealed,
-		AllowedHosts: forgeTokenEgressHosts(&conn), // egress lock, see forgeTokenEgressHosts
+		AllowedHosts: ForgeTokenEgressHosts(&conn), // egress lock, see ForgeTokenEgressHosts
 		CreatedBy:    actor,
 		CreatedAt:    now,
 	}
-	if err := o.Secrets.Create(ctx, gs); err != nil {
-		return nil, "", undo(fmt.Errorf("forge: create project bot secret: %w", err))
-	}
 	pb := &ProjectBot{
-		TokenID:  cred.TokenID,
-		Login:    ident.Login,
-		UserID:   ident.ID,
-		Name:     ProjectBotName,
-		MintedAt: now,
+		TokenID:     cred.TokenID,
+		Login:       ident.Login,
+		UserID:      ident.ID,
+		Name:        ProjectBotName,
+		AccessLevel: accessLevel,
+		MintedAt:    now,
 	}
 	if pb.UserID == "" {
 		pb.UserID = cred.UserID
@@ -134,19 +194,13 @@ func (o *Orchestrator) mintProjectBot(ctx context.Context, conn Connection, repo
 		exp := cred.ExpiresAt
 		pb.ExpiresAt = &exp
 	}
-	// A fresh bot user has no avatar of its own, so there is nothing to
-	// preserve: the rebrand is unconditional, and a refusal is recorded on the
-	// bot rather than failing the enable over a picture.
-	if len(o.BotAvatar) > 0 {
-		if setter, ok := bot.(AvatarSetter); ok {
-			if _, aerr := setter.SetAvatar(ctx, o.BotAvatar); aerr != nil {
-				pb.AvatarError = aerr.Error()
-			} else {
-				pb.AvatarAppliedAt = &now
-			}
+	setter, _ := bot.(AvatarSetter)
+	revoke := func(ctx context.Context) {
+		if err := minter.RevokeProjectBot(ctx, repo, pb.TokenID); err != nil && !errors.Is(err, ErrNotFound) && o.LogWarn != nil {
+			o.LogWarn("forge: inspect uncommitted project bot on %s after failed revocation", repo)
 		}
 	}
-	return pb, secID, nil
+	return &projectBotMint{bot: pb, secret: gs, setter: setter, revoke: revoke}, nil
 }
 
 // undoProjectBot compensates a mint that nothing committed: the token is
@@ -163,15 +217,6 @@ func (o *Orchestrator) undoProjectBot(ctx context.Context, conn Connection, repo
 	if err := o.Secrets.Delete(ctx, secretID); err != nil && !errors.Is(err, secrets.ErrGenericSecretNotFound) && o.LogWarn != nil {
 		o.LogWarn("forge: connection %s: the project bot secret %s minted for %s could not be deleted after the provision failed: %v", conn.ID, secretID, repo, err)
 	}
-}
-
-// revokeProjectBot revokes an integration's minted credential on the forge.
-func (o *Orchestrator) revokeProjectBot(ctx context.Context, ri RepoIntegration) error {
-	conn, err := o.Connections.Get(ctx, ri.TenantID, ri.ConnectionID)
-	if err != nil {
-		return err
-	}
-	return o.revokeProjectBotFor(ctx, conn, ri)
 }
 
 // revokeProjectBotFor revokes the credential first AS the bot (the token
@@ -235,7 +280,7 @@ func (o *Orchestrator) projectBotClient(ctx context.Context, conn Connection, ri
 	if err != nil {
 		return nil, fmt.Errorf("forge: load project bot secret: %w", err)
 	}
-	raw, err := secrets.OpenGenericSecret(o.Sealer, gs.ID, gs.SealedSecret)
+	raw, err := secrets.UseGenericSecret(ctx, o.CredentialUses(), o.Sealer, gs)
 	if err != nil {
 		return nil, fmt.Errorf("forge: open project bot secret: %w", err)
 	}
@@ -259,8 +304,89 @@ func (o *Orchestrator) ManagedSecretFor(ctx context.Context, conn *Connection, r
 		return "", fmt.Errorf("%w: %s on connection %s posts as a per-repository bot that is minted when the repository is enabled — enable it first", ErrRepoNotEnabled, repoFullName, conn.ID)
 	case err != nil:
 		return "", err
-	case ri.ProjectBot == nil || ri.ManagedSecretID == "":
+	}
+	secID, ok := ProjectBotSecretID(ri)
+	if !ok {
 		return "", fmt.Errorf("%w: %s on connection %s carries no minted bot — re-run the enable, which mints it", ErrRepoNotEnabled, repoFullName, conn.ID)
 	}
-	return ri.ManagedSecretID, nil
+	return secID, nil
+}
+
+// ProjectBotSecretID is the minted credential ManagedSecretFor pins for a
+// launch on ri's repository when its connection posts as per-repository bots:
+// ok is false when the enable minted no bot, and the launch is refused.
+func ProjectBotSecretID(ri RepoIntegration) (string, bool) {
+	if ri.ProjectBot == nil || ri.ManagedSecretID == "" {
+		return "", false
+	}
+	return ri.ManagedSecretID, true
+}
+
+// RepoLaunchSecretID is the secret ManagedSecretFor pins as the forge token
+// of a launch on ri's repository, read without minting: the repository's own
+// bot credential on a connection that posts as per-repository bots, the
+// connection's managed secret otherwise. ok is false when that launch is
+// refused (no minted bot, a watch-only connection) or when the connection's
+// managed secret is not minted yet — the enable mints it.
+func RepoLaunchSecretID(conn Connection, ri RepoIntegration) (string, bool) {
+	switch {
+	case conn.MintsProjectBots():
+		return ProjectBotSecretID(ri)
+	case conn.IsSecurityReadOnly() || conn.ManagedSecretID == "":
+		return "", false
+	}
+	return conn.ManagedSecretID, true
+}
+
+// ProjectBotRoleDrift is a minted project bot holding a wider role than its
+// repository's bots call for (projectBotAccessLevel).
+type ProjectBotRoleDrift struct {
+	TenantID      string
+	IntegrationID string
+	ConnectionID  string
+	Repo          string
+	Login         string
+	// Held is the role the bot holds (projectBotRecordedAccessLevel); Want
+	// the one its repository's bots call for.
+	Held, Want int
+}
+
+// OverPrivilegedProjectBots lists, across tenants, every minted project bot
+// whose role is above what its repository's bots call for: a bot minted at
+// Maintainer (or recorded with no role, which holds Maintainer) on a
+// repository none of whose bots declares the merge scope. A rotation keeps a
+// bot's role, so only a new mint narrows it (disable and re-enable the
+// repository's bots — docs/forge-integrations.md). The listing is the
+// rotation sweep's (every bot with an expiry); a repository whose bots
+// cannot be resolved is named in the returned error, never skipped
+// silently, and the drifts found elsewhere are still returned.
+func (o *Orchestrator) OverPrivilegedProjectBots(ctx context.Context) ([]ProjectBotRoleDrift, error) {
+	listed, err := o.Integrations.ListProjectBotsExpiringBefore(ctx, o.clock().Add(projectBotListHorizon))
+	if err != nil {
+		return nil, fmt.Errorf("forge: list minted project bots: %w", err)
+	}
+	var drifts []ProjectBotRoleDrift
+	var causes sweepCauses
+	for _, ri := range listed {
+		if ri.ProjectBot == nil {
+			continue
+		}
+		held := projectBotRecordedAccessLevel(ri.ProjectBot)
+		if held <= ProjectBotAccessLevel {
+			continue
+		}
+		frByBot, _, err := o.resolveBotManifests(store.WithTenant(ctx, ri.TenantID), ri.TenantID, ri.BotIDs)
+		if err != nil {
+			causes.add(ri.ID, fmt.Errorf("forge: the role of the project bot of %s cannot be checked: %w", ri.RepoFullName, err))
+			continue
+		}
+		if want := projectBotAccessLevel(ri.BotIDs, frByBot); held > want {
+			drifts = append(drifts, ProjectBotRoleDrift{
+				TenantID: ri.TenantID, IntegrationID: ri.ID, ConnectionID: ri.ConnectionID,
+				Repo: ri.RepoFullName, Login: ri.ProjectBot.Login, Held: held, Want: want,
+			})
+		}
+	}
+	slices.SortFunc(drifts, func(a, b ProjectBotRoleDrift) int { return strings.Compare(a.IntegrationID, b.IntegrationID) })
+	return drifts, causes.err()
 }

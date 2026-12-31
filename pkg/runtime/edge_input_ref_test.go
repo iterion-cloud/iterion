@@ -3,15 +3,15 @@ package runtime
 import (
 	"bytes"
 	"context"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	"github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // compileBot is the shared compile path the C034 tests in pkg/dsl/ir

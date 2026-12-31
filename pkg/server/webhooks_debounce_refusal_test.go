@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/webhooks"
-	"github.com/SocialGouv/iterion/pkg/webhooks/prforge"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/webhooks/prforge"
 )
 
 // The sync-debounce sweep is the caller the launch tail's disjointness gate

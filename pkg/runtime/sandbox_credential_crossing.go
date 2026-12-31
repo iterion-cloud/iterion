@@ -4,8 +4,9 @@ import (
 	"context"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/sandbox/netproxy"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/dsl/secrethost"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/netproxy"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // sandbox_credential_crossing.go is the proxy's half of ADR-162 decision 7:
@@ -118,7 +119,7 @@ func (c *credentialCrossing) MaterializeForHostWithin(s, host string, limit int)
 	if len(s) > limit {
 		return s, false
 	}
-	host = canonicalCrossingHost(host)
+	host = secrethost.Canonical(host)
 	for _, e := range c.creds {
 		if !crossingHostAllowed(e.hosts, host) {
 			continue
@@ -158,27 +159,18 @@ func (c *credentialCrossing) ExfiltratesTo(s, host string) bool {
 }
 
 // crossingHostAllowed reports whether host is one the credential's egress
-// table names, matching the guard's form: exact, or a parent domain (so
-// "api.anthropic.com" in the table does not license "evil-api.anthropic.com.attacker.tld",
-// and a subdomain the provider publishes still serves). Unlike a declared
-// secret's empty Hosts — allowed everywhere — an EMPTY table allows NOTHING:
-// a credential that names no host cannot cross, and its placeholder
+// table names, by the rule every secret host list follows (secrethost.Match):
+// exact, so "api.anthropic.com" in the table licenses neither
+// "evil.api.anthropic.com" nor "api.anthropic.com.attacker.tld"; a
+// subdomain is served only through an explicit `*.` entry. Unlike a
+// declared secret's empty Hosts — allowed everywhere — an EMPTY table allows
+// NOTHING: a credential that names no host cannot cross, and its placeholder
 // resolves nowhere by design.
 func crossingHostAllowed(hosts []string, host string) bool {
 	for _, pattern := range hosts {
-		if pattern == "" {
-			continue
-		}
-		if pattern == host || strings.HasSuffix(host, "."+pattern) {
+		if secrethost.Match(pattern, host) {
 			return true
 		}
 	}
 	return false
-}
-
-// canonicalCrossingHost lower-cases and strips a trailing dot — the form
-// the proxy's policy and the guard both key on.
-func canonicalCrossingHost(host string) string {
-	host = strings.ToLower(strings.TrimSpace(host))
-	return strings.TrimSuffix(host, ".")
 }

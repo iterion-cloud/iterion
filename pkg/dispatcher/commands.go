@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/tracker"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
 )
 
 // cancelGracePeriod is how long we wait after firing the engine-level

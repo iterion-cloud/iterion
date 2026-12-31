@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/SocialGouv/iterion/pkg/auth/oidc"
-	"github.com/SocialGouv/iterion/pkg/auth/orgsso"
-	"github.com/SocialGouv/iterion/pkg/secure/httpdial"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
+	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
+	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 )
 
 // outboundStrict reports whether server-side fetches of an operator/admin-
@@ -25,15 +26,21 @@ func (s *Server) outboundStrict() bool {
 // SafeClient. The single source of truth for "what a per-org OIDC connector
 // looks like", shared by resolveConnector (login flows) and the config test
 // endpoint — the caller owns the enabled/kind gating.
-func (s *Server) buildOrgOIDCConnector(row orgsso.OrgSSOProvider) (oidc.Connector, error) {
-	secret, err := orgsso.OpenClientSecret(s.sealer, row.ID, row.SealedSecret)
+func (s *Server) buildOrgOIDCConnector(ctx context.Context, row orgsso.OrgSSOProvider) (oidc.Connector, error) {
+	return s.observedOrgOIDCConnector(ctx, row, nil)
+}
+
+// observedOrgOIDCConnector is buildOrgOIDCConnector whose trust observer
+// also hands each write it makes to wrote.
+func (s *Server) observedOrgOIDCConnector(ctx context.Context, row orgsso.OrgSSOProvider, wrote func(auth.TrustObservation)) (oidc.Connector, error) {
+	secret, err := orgsso.UseClientSecret(ctx, s.credentialUses(), s.sealer, row)
 	if err != nil {
 		return nil, err
 	}
 	strict := s.outboundStrict()
 	return oidc.NewGenericConnectorWithSlug(
 		row.OIDCSlug(), row.IssuerURL, row.ClientID, secret, row.DisplayName, row.Scopes,
-		oidc.SafeGenericClient(strict), strict,
+		oidc.SafeGenericClient(strict), strict, s.orgTrustObserver(row, wrote),
 	), nil
 }
 
@@ -76,7 +83,7 @@ func (s *Server) resolveConnector(ctx context.Context, slug string) (oidc.Connec
 	if !row.Enabled {
 		return nil, "", "", oidc.ErrProviderDisabled
 	}
-	conn, err := s.buildOrgOIDCConnector(row)
+	conn, err := s.buildOrgOIDCConnector(ctx, row)
 	if err != nil {
 		// The row is there and enabled: a secret this deployment's sealer
 		// cannot open is ITS failure, which the operator has to see.

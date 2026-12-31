@@ -328,6 +328,9 @@ export type MergeMethod = "merge" | "squash" | "rebase";
 // MergeIssuePullBody controls how a linked PR is merged. All fields optional —
 // the forge applies its defaults when omitted.
 export interface MergeIssuePullBody {
+  // sha is the head commit being merged (the PR's head_sha): the server
+  // refuses the merge when the head moved since.
+  sha: string;
   method?: MergeMethod;
   commit_title?: string;
   commit_message?: string;
@@ -338,7 +341,7 @@ export interface MergeIssuePullBody {
 export function mergeIssuePull(
   id: string,
   number: number,
-  body: MergeIssuePullBody = {},
+  body: MergeIssuePullBody,
 ): Promise<PullRef> {
   return request(`/issues/${encodeURIComponent(id)}/pulls/${number}/merge`, {
     method: "POST",

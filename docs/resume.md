@@ -10,7 +10,7 @@ checkpoint, not `events.jsonl`, is the authoritative execution state.
 | Status | Meaning | Public resume behavior |
 |---|---|---|
 | `paused_waiting_human` | A human node, a mid-agent interaction, or a [recovery pause](#recovery-pauses-re-execute-the-node) on a failed node is waiting for answers. | CLI and `POST /api/runs/{id}/resume`; answers are required. |
-| `failed_resumable` | Execution failed after resumable state was captured. | CLI and HTTP resume; the restart node is re-executed. |
+| `failed_resumable` | Execution failed after resumable state was captured. | CLI and HTTP resume; the restart node is re-executed, unless it [finished with its edges left to choose](#a-stop-between-a-node-and-its-edge). |
 | `cancelled` | The operator interrupted an active run and the checkpoint was preserved. | CLI and HTTP resume; no answers are required. |
 | `paused_operator` | A Studio soft pause, a daily-spend-cap pause, or a declared budget cap whose `on_exceeded:` policy is `pause`. | CLI and HTTP resume through the failure-style path; no answers are required. |
 | `running` | Execution should still have an owner. | `--force-stale` can promote a provably stale local run after 60 seconds without an event flush. Server startup also reconciles orphans. |
@@ -117,7 +117,7 @@ it another. The cut is read from the TYPE the site that froze the deadline
 names, never from the words the backend came back with — a sandboxed
 crossing reports a killed runner, and the bare context error the in-node
 retry loop hands up reads exactly like the network needle that would have
-retried it six times ([#2456](https://github.com/SocialGouv/iterion/issues/2456)).
+retried it six times ([#2456](https://github.com/iterion-cloud/iterion/issues/2456)).
 A request-level timeout INSIDE the node is a different thing — the upstream
 client's own bound — and stays the transient fault the longer backoff
 absorbs.
@@ -182,6 +182,77 @@ interface rather than by type, so the engine never learns what a connector
 is. **Reconcile the remote state before resuming** — a resume re-executes
 the failing node, which here means performing the call again.
 
+Three undecided effects refuse a plain resume with the same code, before
+anything moves the run. Two are the operator's to accept with `--force`: an
+approved tool that may have run without a durable continuation, and a cancel
+the cloud publisher made while a runner was executing — it revoked the
+runner's right to write, so nodes that finished after the last checkpoint may
+run again. A cancel of a queued or paused run adds neither, unless the run still
+owes a replay (below), and a `rewind` settles the second by naming the node the
+run replays from.
+
+A revoked runner still makes one write: once its engine has torn down, it hands
+over the checkpoint it stopped on
+([`HandOverCancelledCheckpoint`](../pkg/store/cancelled_checkpoint.go)), with the
+budget it had spent. The run stays cancelled, and its resume starts no node over
+whose finish is on record: a branch goes on from where it stood, even one that
+had ended by itself before the cancel. A branch gate's pause records its siblings
+the same way, so what they had finished by then does not run again either,
+whoever takes the run next, an answer or a cancel, while they still unwind; a
+node that finishes after the pause runs again if its branch had not stopped by
+the time the run is taken. Whether the resume of a cancelled run asks depends on
+where the cancel landed:
+
+- **It cut a node**: an agent's call on any backend, a tool command, a subbot, a
+  review gate's companion or merge had started and has no finish on record. The
+  resume asks, and names the node, or in a fan-out the nodes: the consent covers
+  their replay. An agent that asked its human counts as cut from the answer until
+  its call goes on, when it has no session to resume with, as on claw: it starts
+  over from its prompt, the tool calls it made before its question included.
+- **It cut none**: before the first node, between two nodes, at a gate, on a node
+  whose finish is on record, or during the teardown. A plain resume goes on.
+
+A branch that had reached a `fail` node goes on from the guard that routed it
+there, whose edge alone is chosen again: the first resume ends on that refusal,
+as the run would have (`best_effort` tolerates it), and the next one re-executes
+the guard.
+
+A drain asks nothing: it runs the node it cut again. The store takes the
+hand-over once, and only if no resume is queued, no execution was admitted, no
+rewind begun and nothing deleted since the cancel; a resume cancelled while still
+queued does not shut it. A runner killed outright hands nothing over: the resume
+asks, for every node since the last checkpoint. The refusal reads the same while
+a live runner is still stopping, and says so: look again before you force, since
+forcing then shuts the hand-over and replays more. A model call that reserved its
+effect and an approved tool without a continuation keep refusing on their own,
+handed over or not.
+
+What the finished nodes of a cancelled cloud run committed is not on the forge: a
+cancel parks nothing there, and the resume goes on past those nodes in a fresh
+clone without their commits. When the rest of the run needs them, do not resume:
+[rewind](#rewind-resume-from-an-earlier-node) to the node that made them, which
+runs it again.
+
+A consent holds until
+the resumed run is claimed or parked unclaimed, which settles both: what
+that execution then leaves undecided asks again, of a redelivery of the same
+message and of an automatic retry too. It is for one resume: the checkpoint
+keeps the names of the cut nodes until each has begun again (`replay_owed`), and
+the next cancel asks for those left, whatever ended the executions between: a
+drain, a failure, a crash. That holds for a run cancelled while queued,
+paused or parked, too. After a runner was killed nobody knows which nodes the
+consent covered: every later cancel of that run asks again, without naming a node,
+until the run ends. A runner
+killed between taking the run and its first write forgets what the record did not
+name yet: a run cut before its first checkpoint, or an agent just answered that
+starts over. The third, a model call left without a
+durable continuation, is refused with `--force` too. Over HTTP all three answer
+`error_code: ambiguous_effect`; the `hint` is there only when `--force` accepts
+the replay, and the message names every other loss the same `--force` would
+accept (a changed source, a lineage, an artifact contract). The Studio asks for
+that consent by its name: a chat takes the operator's edits without asking,
+never a replay.
+
 *The request left* is the load-bearing half of that sentence, and it is
 checked rather than assumed. A call can fail before a byte is written — the
 SSRF guard refusing a private host (the default for a self-hosted instance),
@@ -191,6 +262,95 @@ ordinary transport failures: retryable, `EXECUTION_FAILED`, on the
 auto-resume list. The downgrade fires only on a cause that PROVES nothing was
 sent; an unrecognised failure stays ambiguous, because guessing in that
 direction is what duplicates a mutation.
+
+**A refused run fork replay is `RESUME_INVALID`.** A run fork's child
+resumes its node from the conversation the fork pins; when claw refuses to
+replay it (the conversation does not replay as is, the node holds the
+`command` tool, or the node's session is `persist`,
+[backends](backends.md)), the refusal is the resume spec's, and it spends
+the pin. The child parks `failed_resumable` under
+`RESUME_INVALID`: no recipe retries it in the run
+([`ResumeInvalidRecipe`](../pkg/runtime/recovery/recovery.go)), no automatic
+resume re-drives it, and the node's fallback chain does not walk, since any
+of those would run the node from its prompt and redo the parent's work
+before the fork point. A manual resume does exactly that, on purpose. The
+run's error carries the remedy for what was refused
+([`ForkReplayRemedy`](../pkg/runtime/errors.go)): a refused conversation
+may replay from another turn of the node, while a `command` or `session:
+persist` node is refused at every turn. An ordinary failure of the child,
+not a refusal, keeps the pin in its failure checkpoint until the node
+finishes, a recovery pause's included, so its resume, or the pause's
+acknowledgement, replays the same fork point.
+
+A cancelled or parked claw pause is not a fork: its failure resume does not
+hand claw the pause's conversation without its pending call, so the node runs
+again from its prompt and asks again.
+
+**`SPEND_REFUSED` is parked because the same figure is refused again.** A
+node's output can declare, or its provider report, a spend no budget counter
+can hold: a negative `_tokens` or `_cost_usd`, a count past the int range or a
+lexeme past float64's, a cost that is not finite, a sum that would wrap a
+counter. Booked as zero it would hide what the node spent from every cap;
+booked as is it would read as room under them. The engine books nothing of it
+and latches the refusal on the run, on the trunk or in any fan-out branch — a
+subbot child's refusal latched on its parent too — and every transition that
+would go on past it ends the run `failed_resumable` with this code instead:
+the next node, a retry, a recovery pause, a question to a human, a budget,
+daily-cap or operator pause, a branch's next node, a join (`wait_all` and
+`best_effort`, the run anchored on the fan-out router), a drain, a timeout —
+a resume's own included, met after its claim and before its first node, save
+one that keeps a resumed pause's handoff (the claimed pause, held until its
+continuation is durable) from completing: that resume still parks
+`INTERRUPTED` ([#4735](https://github.com/iterion-cloud/iterion/issues/4735)).
+A failure the run meets
+after the refusal records it too, its own cause kept in the text; a resumed
+exact approval's records it through the approval claim's own writer, which
+releases the claim and writes nothing over a run another attempt took. An
+undecided effect (`AMBIGUOUS_EFFECT`) still outranks it, and an operator's
+cancel stays a cancel. The cancel a fan-out sends its other branches — on a sibling's
+failure under `wait_all`, a sibling's pause, a budget trip — is the engine's,
+not an operator's: a subbot child it stops mid-node ends on its refusal, and
+so does its parent. Once the run itself is cancelled or drained, every cancel
+the fan-out sends carries the run's own cause, even the one it sends as it
+wakes on that end: an operator's cancel ends such a child `CANCELLED`, as it
+ends the parent. A redelivery would run the node again to be refused
+identically, so nothing resumes it automatically: fix the node's output, or
+read the provider's report as a glitch, then resume by hand.
+A subbot child's refusal stays bound to its parent: a resume of the parent —
+by hand, or redelivered after the process died between the child's
+`SPEND_REFUSED` write and the parent's own — re-attaches the refused child
+instead of running a fresh one, and ends `SPEND_REFUSED` again, naming that
+child, for as long as the child stays refused. So the way on starts at the
+child: fix its node, or read its provider's report as a glitch, resume the
+child (`iterion resume --run-id <child>`), then resume the parent, which
+picks up the child's output. Rewinding the parent onto its subbot node
+(`iterion rewind --run-id <parent> --node <subbot node>`), or inside a
+fan-out onto its router
+(`iterion rewind --run-id <parent> --node <fan-out router>`: a fan-out whose
+refused child ran first never reached its subbot node), releases the child
+instead, and so does cancelling a `failed_resumable` refused child (a
+`failed` one cannot be cancelled): the next resume of the parent runs a fresh
+one. In a fan-out that rewind runs every item's child again, a finished
+sibling's included; resuming the refused child keeps its finished siblings'
+work
+([re-attach](groups-iteration-subbots.md#human-gates-inside-a-child-pause--park--resume)).
+A checkpoint written by an
+engine that booked such a figure as is holds a negative counter; the resume
+refuses that counter once, naming it, before any node runs, and restores it as
+0, so the next resume goes on. A drain or a timeout that stops that resume
+before its first node records the refusal on the status alone (`INTERRUPTED`
+where it keeps the pause's handoff from completing), the checkpoint as the
+claim left it: the next resume refuses the counter once more, and the one
+after goes on. The refusal outranks a cap the checkpoint's
+other counters cross: that resume ends `SPEND_REFUSED`, and the next one
+judges the cap. Under the accounting carrier (the claw executor
+over a store with the accounting protocol, the filesystem store included) the
+resume ends the same way: the accounting it prepares before it claims the run
+reads the counters as the restore does and leaves such a counter to that
+refusal, unrepaired. A negative iteration count or elapsed time is no spend:
+the carrier refuses it before the claim, with `output correction: invalid
+checkpoint accounting`. The design is
+[ADR-193](adr/193-a-spend-no-counter-can-hold-ends-the-run-through-one-refusal-constructor-one-code-and-a-latch-every-transition-reads.md).
 
 The bar for *deterministic* is deliberately high: a resume **re-executes
 the failing node** on freshly resolved inputs, so anything an LLM decided
@@ -241,6 +401,179 @@ carries `status`, the status the run is back to. The revision the refused
 resume stamped stays recorded: resume with that source, or with `--force`.
 The run's `error` ends with the refusal's remedy when it names one
 (`— hint: …`), which the error's own words leave out.
+
+### A tool command that fails the same way again is permanent
+
+A tool node's failure is `EXECUTION_FAILED`, the catch-all a later attempt
+may outlast: the recovery dispatcher re-runs the node once, and in cloud the
+runner hands the run back to the queue. A command that fails *identically*
+again is not that — nothing between two executions of an unchanged command
+says the next will differ. Measured on run `01a1f47f`
+(2026-11-19, [#3420](https://github.com/iterion-cloud/iterion/issues/3420)): a
+`curl` exiting 3 on an unresolved template was resumed on its node by every
+redelivery, a sandbox pod rebuilt each time, until an operator cancelled it;
+left alone it ran to the stream's delivery bound, where `DLQ_PARKED`
+overwrites the real code.
+
+So the engine keeps, per tool node, a fingerprint of its last failure and
+how many executions in a row ended on it, in the run's checkpoint
+(`node_failure_streaks`, [persisted-formats.md](persisted-formats.md)). When
+that count reaches the limit (`ITERION_NODE_MAX_IDENTICAL_FAILURES`, below)
+the run fails `TOOL_FAILED_PERMANENT`, a code the table above keeps every
+automatic resume away from: the runner acks the delivery, a redelivery that
+arrives anyway is dropped, `--auto-resume` stops. The timeline says it three
+times: `node_recovery {strategy: identical_tool_failure, code, promoted_from,
+identical_failures, identical_failure_limit, reason, error}`, `run_failed`
+with the code and a `hint`, and the runner's `run_retry_skipped`.
+
+**The limit counts executions, across deliveries.** The in-process retry is
+taken once per node and code: the delivery that launches a run executes a
+failing node twice, and every later delivery — a redelivery, an
+`--auto-resume`, an operator's resume — executes it once. So:
+
+| `ITERION_NODE_MAX_IDENTICAL_FAILURES` | Identical executions before the verdict | Redeliveries spent on the way |
+|---|---|---|
+| `0` (or `off`) | none: the failure stays `EXECUTION_FAILED` | all of them, to the queue's delivery bound |
+| `1` | 1 — the verdict is taken at the first failure, the in-process retry is not | 0 |
+| `2` | 2 — the first execution and its one in-process retry | 0 |
+| `3` (the default) | 3 | 1 |
+| `4` | 4 | 2 |
+| N ≥ 2 | N | N − 2 |
+
+It is read by the process that runs the engine — every run of a runner, no
+per-bot value
+([environment-variables.md](environment-variables.md#runtime-and-runner)).
+
+- **What makes two failures the same.** The exit status and the error's
+  text, which quotes the command's stdout and stderr. The checkpoint holds a
+  SHA-256 of them salted with the run and the node, never the text. One value
+  is read through: the random name of the temp file a `script:` body runs
+  from, which the executor draws per execution and an interpreter quotes in
+  its own errors. Everything else the command prints is the failure — a
+  timestamp, a request id, a temp path of its own makes two executions two
+  failures, and the run keeps the `EXECUTION_FAILED` behaviour it had. That
+  is the limit of a fingerprint, and it errs on the side of retrying.
+- **Which nodes.** A `command:` the shell runs or a `script:` body, on the
+  host or in the sandbox. Never a registry tool name or an `action:` (no exit
+  status, possibly a remote call), never a Verified Action under `policy:
+  recover` (a model's sample sits between two executions), never an agent or
+  a judge. A tool node inside a fan-out branch is not covered — a branch's
+  failure is aggregated by its convergence and never crosses the trunk's
+  recovery path.
+- **Which failures.** Only a command that ran to an exit status the failure
+  itself carries. A `script:` whose file could not be written and a
+  sandboxed command whose exec session ended without its completion line are
+  not counted, and each ends the streak. Under the sandbox the status is the
+  exec client's: a client that propagates it (`docker exec`, `kubectl exec`)
+  is counted like the host; a client that reports success while the
+  completion line says the command exited 3 is **not** counted — the status
+  is known, but only from that line, and the failure keeps its redeliveries.
+  It fails safe. A Verified Action is counted when its recipe really exited
+  non-zero on a goal still unmet. A postcondition unmet after a recipe that
+  exited 0 is the oracle's verdict alone: it is not counted, and the run
+  keeps the whole delivery loop it had — `EXECUTION_FAILED`, redelivered up
+  to the queue's delivery bound.
+- **An outage is not counted either — it keeps the previous behaviour.** A
+  resolver that does not answer, a sink that hangs, a registry answering 503
+  and a rate limit print the same line two seconds later and another one ten
+  minutes later, which is what the redeliveries wait out. A failure whose
+  output names one stays `EXECUTION_FAILED` — the one in-process retry, then
+  the queue's redeliveries — and ends the streak. "Names one" means: carries
+  a wording of **one table**,
+  [`pkg/runtime/transient_outage.go`](../pkg/runtime/transient_outage.go) — a
+  list of the wordings known so far, not a reading of every tool. It holds,
+  by family:
+  - name resolution — `Could not resolve host`, `Temporary failure in name
+    resolution`, `Name or service not known`, `getaddrinfo`. **An
+    unresolvable host keeps the redeliveries whatever its cause**: the words
+    are the same for a resolver that is down and for a name that is wrong —
+    a template that rendered an empty host included;
+  - connecting, and a connection lost midway — `Failed to connect to`,
+    `error connecting to`, `Empty reply from server`, `the remote end hung up
+    unexpectedly`, `early EOF`, `socket hang up`, `ECONNRESET`,
+    `ECONNREFUSED`;
+  - TLS handshakes and reads — `SSL_connect`, `SSL_read`, `EOF occurred in
+    violation of protocol`;
+  - timeouts and hangs — `timed out`, `ETIMEDOUT`, `Client.Timeout
+    exceeded`, and the catalog's own alarms (`did not answer within`,
+    `outlasted its wall clock`);
+  - HTTP 5xx and 429 — `URL returned error: 5xx` / `429`, `HTTP Error 5xx` /
+    `429`, `HTTP 500` / `502` / `503` / `504` / `429`, `Internal Server
+    Error`, `Bad Gateway`, `Service Unavailable`, `Gateway Timeout`, `Too
+    Many Requests`, kubectl's `(ServiceUnavailable)` / `(InternalError)` /
+    `(Timeout)`;
+  - rate limits — `rate limit exceeded`, `secondary rate limit`, `pull rate
+    limit`.
+
+  A refusal is not an outage, and is counted when the tool reports it on a
+  line of its own: a 4xx from `curl -f`, `gh`, urllib or npm (`404`, `401`,
+  `403`, `422`), a certificate that does not verify, and a proxy that answers
+  403 or 407 to a `CONNECT` — iterion's own sandbox proxy does exactly that
+  for a host off the run's allowlist. Only a tunnel the proxy itself failed
+  to open (a 5xx) is in the table. One refusal is **not** counted: the one
+  git meets at the RPC stage of a push, a fetch or a clone. git follows
+  `error: RPC failed; HTTP 403 …` with `fatal: the remote end hung up
+  unexpectedly`, the line it prints for a lost connection, whatever the
+  status — so the table waits it out. A 403 at git's earlier `info/refs`
+  stage (`The requested URL returned error: 403`, nothing after it) is
+  counted.
+
+  Go's own wordings decide a command's fate only where the command REPORTS
+  them: the engine reads its stderr and what exec itself reported — never
+  its stdout, which is the command's data — with a subset of its network
+  list. `connection refused` and `connection reset` on stderr or in the exec
+  error stay `NETWORK_TRANSIENT` and keep their longer backoff. Three
+  needles are set aside for commands — `unexpected EOF`, `http: EOF` and
+  `context deadline exceeded` — because a parser, an archive tool or any
+  program's own timeout alarm prints them on a deterministic failure. Two
+  readings keep them: Go's url.Error stream cut, which quotes its URL
+  (`Post "https://…": unexpected EOF`, as `gh` and the go toolchain print
+  it), and a sandboxed command whose end was never proven, where the exec
+  transport ended and not the command. Text the engine wrapped around the
+  tool failure keeps the whole list. Any network wording the command
+  printed on its stdout stays `EXECUTION_FAILED`. Those failures are waited out, not counted: they keep
+  the retry and the redeliveries, never the six-replay network recipe. The
+  table changes no classification. It is a heuristic over an open alphabet,
+  and its two errors are bounded. An outage it does not know parks the node —
+  an operator's resume, or the bot's next scheduled run, heals it. And a
+  deterministic failure that is *worded* like an outage keeps being
+  redelivered, as every failure was before: a test suite's own `panic: test
+  timed out after 10m0s`, `kubectl`'s `timed out waiting for the condition`,
+  a `subprocess.TimeoutExpired`, a push, fetch or clone git was refused at
+  the RPC stage (its hang-up line, above), a parser's
+  `SyntaxError: unexpected EOF while parsing`, `tar`'s
+  `Unexpected EOF in archive`, or output that merely quotes such
+  words as data (a failing test printing `got "503 Service Unavailable"`,
+  or `dial tcp …: connection refused` on stdout).
+  Those are accepted losses, pinned as such in the table's corpus
+  (`pkg/runtime/transient_outage_test.go`).
+- **What still parks at the limit**, because nothing in the output says it
+  would heal: a merge refused (`not mergeable`), a push rejected until
+  someone rebases, a stale `index.lock`, a poll that gave up in its own
+  words (`http 0 after 12 tries`), a bare non-zero exit.
+- **What ends a streak.** The node's success, a failure that is not counted
+  or reads differently, a rewind that replays the node. Not a drain between
+  two executions: the checkpoint carries the count to the runner that
+  resumes the run.
+- **An operator's resume re-executes the node, once.** The streak is the
+  node's, so the resume does not reset it: with the cause fixed the node
+  succeeds and the streak is gone; with the cause still there, the same
+  failure once more is permanent at once — one execution, no retry, no
+  redelivery. Resetting would mean telling an operator's resume from an
+  automatic one on every resume surface, and the delivery that carries an
+  operator's resume is itself redelivered after a Nak: a reset keyed on it
+  would re-open the loop.
+- **The native board dispatcher gives up at once.** A deterministic code is
+  not retried there
+  ([`pkg/dispatcher/commands.go`](../pkg/dispatcher/commands.go)): with a
+  `failed_state` (default `blocked`), a card whose run fails
+  `TOOL_FAILED_PERMANENT` moves to it on that first failure instead of
+  walking its retry ladder (`max_attempts`, 10 by default, backing off up to
+  five minutes between two). The same run failing `EXECUTION_FAILED` went
+  back to `ready` with a retry scheduled.
+- **For a bot's author.** A command must not count on being re-run to wait
+  something out
+  ([pitfalls](workflow_authoring_pitfalls.md#a-redelivery-is-not-a-backoff)).
 
 ## CLI
 
@@ -323,6 +656,41 @@ Treat restartable node effects as at-least-once: a node may run again. Tool
 commands should be idempotent or detect already-completed work, and coding
 agents should inspect the durable Git history before repeating an item.
 
+### A stop between a node and its edge
+
+A cancel, a drain or the deadline can land once a node has finished and before
+its outgoing edge is chosen. The checkpoint then stands on that node with
+`edges_pending`: a resume chooses the edge from the recorded output, without
+running the node, its child run or its human gate again, and without charging
+it twice. An answered gate reaches that state as soon as its answer is recorded
+and its resume claimed — unless that resume restates the codemode quotas — so a
+sandbox that does not start leaves only its edge to choose. A stop that lands
+earlier, while the finish itself is still being recorded, leaves the node to run
+again; one that lands later, on the next node or as the run ends, is recorded
+there. Three cases take the node up again instead:
+
+- the resumed selection fails on its own — an exhausted loop, no edge that
+  matches: the failure is the node's, and the next resume re-executes it;
+- the node is a gate its human answered and the resume carries an `--answer`:
+  the correction replaces the recorded answer, and the edge is chosen from it —
+  by a later resume too, if this one is stopped once it claimed the run. The
+  answer already recorded, given again, corrects nothing: the gate is not
+  finished a second time. A `review` gate, a gate the model answered and a gate
+  inside a fan-out branch, once finished, keep the answer they recorded: the
+  `--answer` is not read;
+- the source changed under `--force` and the id now names a router that chooses
+  its own edges. Inside a fan-out branch, the recorded output still decides.
+
+An answer decides one visit of its gate. The next element of a `foreach`, or a
+cycle no loop's body covers, brings the run back to the same gate, and a stop
+that lands before that visit has asked leaves the question to ask: the answer
+the previous visit got is not taken for it. A gate inside a fan-out branch keeps
+the answer its resume claimed when a cancel, a drain, a deadline or a spent
+budget ends that resume. A failure before the gate has finished (its artifact
+refused, no edge for the answer) asks again; a failure past the gate does not.
+A `review` gate keeps nothing: a decision whose resume is stopped before the
+gate has finished is asked for again.
+
 ### The checkpoint restores outputs, not files
 
 A cloud run bound to a repository (`RepoURL` on the queue message) gets its
@@ -332,13 +700,28 @@ resume therefore starts from a pristine checkout of the run's ref — **anything
 an earlier node edited but did not commit is gone**, and the resume is normally
 claimed by a different pod anyway.
 
+A cloud run without a repository starts every claim in an empty directory of
+its own, `<runner workdir>/workspaces/<run id>`, deleted when the run returns:
+a file one of its nodes wrote does not survive a pause or a redelivery either.
+What must last goes in an output, an artifact or the bot's
+[memory](memory-and-knowledge.md). `${PROJECT_MEMORY_DIR}` and
+`${PROJECT_SCRATCH_DIR}` are named after that directory, so they too belong to
+the run alone; like a clone's, they stay on the runner after it.
+
+A subbot works in its parent's workspace. Resumed on its own, it goes back
+there when that workspace is on the pod that takes the resume, which lasts as
+long as the parent's own claim: the files go when the parent returns, even
+under a subbot still at work. On any other pod, a subbot of a run without a
+repository starts in an empty directory of its own, and a subbot of a clone
+does not have the files of the repository.
+
 The checkpoint still replays that node's *outputs*. So a downstream node reads
 "the previous node changed these files" against a tree where they no longer
 exist, and the two disagree with nothing failing. A re-executing run emits
 `run_workspace_reset` so the discarded tree is visible on the timeline —
 keyed on the checkpoint's existence rather than on the delivery being shaped
 as a resume, since a redelivery of a run still marked `running` re-clones the
-same way.
+same way. A run without a repository carries no `repo_url` in it.
 
 What the fresh clone does NOT lose is committed work. A re-execution restores
 what the run's earlier attempt left on the forge — the storage branch its
@@ -352,7 +735,10 @@ entry that is not its own commit (docs-refresh's scope gate) does not mistake
 the commits the target branch gained meanwhile for the run's work. A bank
 branch that moved past the recorded head, or a chain with no common ancestor,
 is refused loudly (`restored: false` + `reason`) and the run continues on the
-fresh clone.
+fresh clone. A cancel is the exception: it parks no attempt ref, so what the
+cancelled attempt committed is lost with its clone and the resume goes on without
+it. A [rewind](#rewind-resume-from-an-earlier-node) to the node that made the
+commits is the way back.
 
 The consequence for authoring: **do not separate a node that mutates the
 workspace from the node that persists the mutation by a resumable boundary
@@ -393,12 +779,12 @@ sandbox while that sandbox's scratch lived in the container, resumed on its
 own. These refusals come before the check of the workflow source — its digest
 and a shared dependency's identity alike — and name it when the source
 changed: the resume then needs both consents, `--accept-scratch-loss` and
-`--force`. `--force` alone never accepts the scratch's loss: resumes send it
-without condition (a conversational turn, an assistant's), and the loss needs a
-consent of its own, given once the refusal was shown. That consent is the
+`--force`. `--force` alone never accepts the scratch's loss: some resumes send
+it on their own (a chat's after an edit, an assistant's delivery), and the loss
+needs a consent of its own, given once the refusal was shown. That consent is the
 resume's: an automatic retry of the same engine, a redelivery after its claim
 or an adoption does not carry it. A surface about to refuse a resume for a
-reason `--force` accepts (a changed source, an artifact contract) shows the
+reason `--force` accepts (a changed source, an artifact contract, a replay) shows the
 scratch's loss first, even while the latest execution may still be banking.
 Over HTTP the refusal answers `error_code: scratch_not_portable`, with its
 `hint` and `also_needs_force` when `--force` is needed too; `iterion remote
@@ -582,7 +968,7 @@ The resume command accepts the same recovery-relevant controls as launch:
 | `--sandbox`, `--sandbox-default-image`, `--sandbox-host-state` | Replace the launch-time isolation choice persisted on the run. Empty inherits the launch's decision (a run launched with `--sandbox none` refuses docker on resume too); non-empty overrides it on purpose. |
 | `--merge-into`, `--branch-name`, `--merge-strategy`, `--auto-merge` | Replace the launch-time worktree-finalization choice persisted on the run. Empty inherits; non-empty overrides. |
 | `--auto-resume N` | Retry eligible transient/rate-limit failures, or budget/timeout failures when a larger cap was supplied, with bounded backoff and forfait-cap checks. |
-| `--force` | Permit a source-hash mismatch (or an artifact-contract change). Never the loss of the run's scratch. |
+| `--force` | Permit a source-hash mismatch, an artifact-contract change, or the replay of steps that may already have run (`AMBIGUOUS_EFFECT`). Never the loss of the run's scratch. |
 | `--accept-scratch-loss` | Resume although the run's scratch does not travel (`SCRATCH_NOT_PORTABLE`): without it, or with an older bank. This resume's consent only. |
 | `--force-stale` | Take over an orphaned local `running` run after the staleness guard passes. |
 
@@ -642,7 +1028,8 @@ the next resume. The dispatch (`Engine.Resume`) consults a PREDICATE,
 `answeredHumanGateReplay`: the checkpoint must anchor on a human node
 whose blocking-pause interaction exists at the exact
 `interactionIDForPause(runID, nodeID, loopCounters)` for the current
-iteration, is answered, non-retired, and NOT stale (`Run.LastRewindAt`
+iteration, is answered, non-retired, belongs to the gate's current visit
+(the checkpoint's `visit_interaction_id`), and NOT stale (`Run.LastRewindAt`
 at or after `AnsweredAt` means a rewind replaced the execution the
 answer belonged to — the operator is re-asked). When the predicate
 holds, the run's status flips back to `paused_waiting_human` and the
@@ -885,7 +1272,8 @@ and `SubbotNode.Source` points at a different file. After editing a child
 workflow, target the subbot node explicitly with `--node`.
 
 The checkpoint is granular to the **node**, never to the execution: at
-convergence the engine writes one entry per node id (last write wins), so N
+convergence the engine writes one entry per node id (the last successful
+branch in branch order wins — a `fan_out_each`'s highest item index), so N
 parallel executions of the same node collapse to one output. A rewind naming a
 node inside a fan-out body is therefore **promoted to the router** that
 orchestrates it, and the whole fan-out replays. Anchoring on the body node
@@ -1043,6 +1431,87 @@ re-invoked after the answer:
 This keeps multi-turn interaction attached to the same node rather than
 mistaking the pause for a completed human node.
 
+### A pause at a human gate stays warm (cloud, ADR-183)
+
+On the cloud fleet, a run that pauses at a `human` node keeps its runner, its
+sandbox and its workspace for a window — 15 minutes by default — instead of
+being parked at once:
+
+- **An answer inside the window continues the run in place.** The same runner
+  adopts the live sandbox and resumes the run through the ordinary resume path:
+  no new clone, no new pod, no scratch restore, no new attempt. Its
+  `run_resumed` carries `in_place: true`, `paused_at` and `waited_ms`.
+- **The window's end parks the run exactly as before**: the scratch banked
+  (ADR-106), the sandbox and the runner slot freed. An answer then resumes it
+  cold, as a new attempt.
+- **Capacity comes first.** When a pool's runner queue holds a delivery nobody
+  can take, the server's warm evictor parks the pool's oldest warm hold.
+- A delivery with a deadline (`RunMessage.TimeoutSec`) parks its pause at
+  once: a continuation would inherit a deadline the human's wait spent, where
+  a cold resume's delivery starts a fresh one.
+- A draining runner parks its holds at once; a cancel ends the hold as a
+  cancel; a rewind parks the hold first, and answers 409 when the park does not
+  land within 60 s.
+- `run_warm_held` and `run_warm_released` (`outcome`: continued, expired,
+  evicted, drained, superseded, cancelled, refused) mark the hold on the
+  timeline — a continued hold is released at the continuation's claim, so its
+  `held_ms` is the wait alone; the run document's `warm_hold` records it (since, until, node,
+  runner, pool) while it is live.
+
+**Why an attempt was opened (ADR-184).** Every attempt carries its cause,
+written by the producer that opened it: `started`, `resumed_after_answer` (with
+the gate, its interaction and when the run paused there),
+`resumed_after_failure`, `operator_resume`, `capacity_retry` or `recovered` (a
+runner was lost). An automatic re-drive — a cloud redelivery, `--auto-resume`,
+the board dispatcher's retry — names the cause its park's code proves: a
+capacity park is a capacity retry, a lost runner a recovery. The same cause
+rides on `run_resumed`, with `warm` set for a continuation in place, which
+opens no attempt. The studio opens a run on its
+whole story (totals over every attempt) and labels each attempt by its cause.
+
+Only a pause the run reached at a `human` node stays warm, a review gate's
+every turn included: a reply that leaves the gate waiting again ends its resume
+on that pause, and the next turn is held in the same sandbox. An agent's
+`ask_user`, a tool approval, a recovery pause and a delegate handoff park at
+once.
+
+**The window** is the run policy's `human_pause_warm`, set per level: the
+platform (`PUT /api/admin/run-policy`), an org (`/api/orgs/{id}/run-policy`), a
+team (`/api/teams/{id}/run-policy`) and a bot in its team
+(`/api/teams/{id}/bots/{bot}/run-policy`). The body is
+`{"policy": {"human_pause_warm": "15m"}}`; `{"policy": null}` clears the level,
+and `expected_updated_at` makes the write a compare-and-set. The CLI is
+`iterion remote run-policy get|set|clear` with one level flag
+([cloud-cli](cloud-cli.md#command-tree)). The nearest level
+that sets it wins, and `"0s"` parks at once. It is resolved at launch and
+frozen on the run (`run_policy`, with the level that won); a run launched
+before it existed parks at once, and a run whose levels could not be read is
+stamped `unavailable` and parks at once.
+
+**How the answer finds its runner.** The server sends it on the run's warm
+subject, `iterion.warm.<run_id>`; the holder replies once the run is claimed
+and the answers recorded. No holder or a refusal: the server asks the holder to let
+the run go and resumes it cold — the pause the answer was read for, never a
+later one. The hold names the `run_paused` event that opened its pause
+(`warm_hold.pause_seq`); a `run_resumed` past it is a claim of that pause, so
+a run claimed since (a review gate waiting again on the same interaction
+included) refuses the cold resume. The check asks the store for the events
+past the pause only — an index range on Mongo; the filesystem store, which
+serves single-process installs, still parses its event file to find them.
+The holder's own late write — its hold's clear once the park's bank is done —
+moves the run's revision without moving the run: the cold flip it races is
+retried on the fresh revision while the run is still that pause (same birth,
+no claim past it), never past it. A lost reply is attributed by
+the answer's receipt, which the continuation stamps on its `run_resumed`:
+found, the run continued; the pause untouched, it resumes cold; anything else
+is reported as an unknown outcome, never resumed a second time. A continuation also re-asserts the delivery's capacity places (keys,
+gateways) at its claim: a pause holds none of them, and one taken while it
+waited sends the answer down the cold path, which admits the run again.
+
+A runner that dies while it holds a run leaves it paused with no bank of that
+pause: the cold resume refuses the scratch's loss by name, as for a death
+mid-execution, until the operator accepts it.
+
 ### Recovery pauses re-execute the node
 
 A **recovery pause** is written by the recovery dispatcher for a node whose
@@ -1096,6 +1565,106 @@ schema validation, edge/routing failures, budget and timeout errors, fan-out
 failures, and resumable sandbox startup failures. A recovery policy may retry,
 repair, or ask a human before the final status is written.
 
+### A redelivered run keeps its capacity places until `continuation_until`
+
+In cloud mode a drained or interrupted run the queue will redeliver is parked
+`failed_resumable` with `continuation_state: redelivery_pending` and a
+`continuation_until` its runner stamps (`ITERION_REDELIVERY_HOLD_TTL`, 10 min
+by default). Until then the run still holds the capped keys' slots (and the
+gateway places) its last admission reserved; the hold starts at the engine's
+own park write. The redelivery proves those places before it resumes — under
+the run's lock, again at the claim, and before the engine loads the run when
+the clone was slow — and parks the run on `CRED_SLOT_WAIT` for the retry
+sweeper when one was taken meanwhile, rather than resuming past a cap
+([byok.md](byok.md#concurrency-ceiling--what-counts)). Such a park drops the
+redelivered message's one-shot intents (a codemode quota restatement, an
+unspent consent to the scratch's loss): the sweeper's resume carries none. A
+redelivery never resumes an operator-paused run that held capped places, nor
+a run whose retry is armed — the operator's resume and the sweeper's retry
+are those runs' roads.
+
+### A capacity-parked run resumes the program it was parked with
+
+A run that started (it took a checkpoint, or recorded an attempt) and is then
+parked on `CRED_SLOT_WAIT` by its redelivery keeps the program that
+redelivery carried: the runner freezes the delivered IR and bundle reference
+into an envelope (`ir/<run>-bundle-program-<digest>.json`) and records it on
+the run (`frozen_program`) in the park's own write. When a slot frees, the
+retry sweeper republishes that program verbatim — no `--force`, no refusal for
+a bot changed during the wait, the parked skills, devbox and subbot snapshot
+rather than the current ones, as the redelivery would have run them. Its
+credentials, its stamp and its capacity admission are resolved again, as on
+every resume.
+
+What still takes the bot's current program:
+
+- a park of a run that never started (a claim that ended before its first
+  event, a launch parked by its admission): nothing ran, so the current bot is
+  admitted — refused for its hash if it changed, until the deferred-launch
+  defaults land;
+- an operator's resume, always: its flip moves the run's attempt marker, and
+  the record no longer binds it;
+- a record that no longer binds the run, or whose envelope is gone (counted
+  `frozen_stale` and `frozen_unavailable` on `iterion_runs_retry_resumed_total`);
+- a stored bot deleted and re-created under the same slug after the parked
+  attempt (its row born after the attempt's `queued_at`): that is another
+  bot, whose predecessor's program is never re-admitted — the record counts
+  `frozen_stale`, and the new bot's program is refused for its hash if it
+  differs.
+
+A stored bot deleted during the wait still ends the run's automation, frozen or
+not. An inline-source cloud run parked on capacity now resumes too. A run parked
+on a provider usage window keeps its program as well, under the rule of the
+next section.
+
+### A usage-parked run resumes its bot's current program, unless that changed
+
+A run that started and is then parked on its provider's usage window
+([scheduling.md](scheduling.md#retry--a-provider-quota-window-is-waited-out-not-re-attempted))
+keeps the program its delivery carried the same way: before the park arms its
+retry, the runner freezes the delivered IR and bundle reference into an
+envelope and records it on the run (`frozen_program`, source `usage_window`),
+bound to the attempt it parks. When the window reopens, the retry sweeper
+resumes the bot's **current** program, so skills, devbox and subbot snapshot
+updated during the wait are taken. Only when that resume is refused because
+the bot's source changed (its workflow hash, or a shared dependency's
+identity), or because its current program no longer compiles, does the same
+pass resume the recorded program instead — on the
+admission the first resume was judged under, never with `--force`
+(`frozen_readmitted` on `iterion_runs_retry_resumed_total`). A pull-forward
+probe whose resume meets the window again parks the run again on that
+resume's attempt, and records the program again there, so the record follows
+the run from wait to wait.
+
+What is still refused for a changed source, and re-armed against the retry
+budget as before:
+
+- a park of a run that never started (`not_started` on
+  `iterion_capacity_frozen_program_total{source="usage_window"}`);
+- a park whose program was not recorded (`freeze_failed` or `hash_mismatch` on
+  the same counter): its retry is armed all the same;
+- a record whose envelope is gone or corrupt (`frozen_unavailable` on
+  `iterion_runs_retry_resumed_total`);
+- a stored bot deleted and re-created under the same slug after the parked
+  attempt: another bot, so the recorded program is not resumed (`frozen_stale`).
+
+A stored bot deleted during the wait ends the automation: the sweeper looks
+its row up before it resumes anything, and the lookup says the bot is gone. An
+inline-source cloud run names no bot: it resumes on the source its launch
+recorded on the run, whatever the path it was launched from, as an operator's
+resume does. A launch that recorded no path, or a source too large to be
+recorded, is abandoned at its first due with its reason named (a capacity
+park that froze its program is re-admitted on that program instead): such a
+launch needs an operator, who resumes it with `--file`.
+
+An automatic retry, frozen or not, stops at its first due with the reason named
+when the resume needs a person: an effect left undecided, a scratch or a
+lineage that does not travel, an artifact contract the program no longer meets,
+a required secret that resolves to nothing. Resume it by hand once the cause is
+dealt with. When every missing required secret had a stored candidate that
+failed to read or to unseal (a store error, a replica on an older key ring),
+nothing is known to be missing: that retry is re-armed.
+
 ### What a resume rebuilds
 
 A resume does not inherit the previous attempt's environment — the
@@ -1135,13 +1704,14 @@ would re-hit it identically and only spend a pod per attempt.
 | A bounded setup phase that RAN and stalled (workspace copy, git fixup, `post_create`) | `SANDBOX_SETUP_TIMEOUT` | `failed_resumable` — a fresh pod routinely clears the stall |
 | The pod is still `Pending` past the deadline, unscheduled (`Unschedulable`, `Insufficient cpu`: the fleet is at its request ceiling) | `SANDBOX_CAPACITY` | `failed_resumable` — the run executed nothing; a later attempt re-places it |
 | The pod is still `Pending`, scheduled, its node not having started the container (`ContainerCreating`, `PodInitializing`, or no container status reported yet) | `SANDBOX_CAPACITY` | `failed_resumable` — same: `Pending` IS the API's guarantee that no container was created |
+| A per-run resource (the pod, one of its Secrets) the namespace `ResourceQuota` refuses at admission for lack of room (`exceeded quota: <name>, requested: …, used: …, limited: …`) | `SANDBOX_CAPACITY` | `failed_resumable` — the run executed nothing, and kubectl's message (quota, requested, used, limited) is what an operator acts on. Any other admission refusal — an RBAC Forbidden, `failed quota: … must specify …` — stays `failed`: no attempt changes it |
 | A broken image reference (`ErrImagePull`, `ImagePullBackOff`, `InvalidImageName`) | — | `failed` — every pod re-hits it; the operator fixes the reference. Overrides the phase: such a pod is `Pending` too |
 | An invalid spec (`CreateContainerConfigError`, `CreateContainerError`) or a crash-looping container | — | `failed` |
 | The pod reached `Running` (or `Unknown`) but never Ready | — | `failed` — a container came up; nothing says the run did nothing |
 | The pod could not be inspected at all (RBAC, apiserver blip) | — | `failed` — no evidence, nothing claimed |
 | No driver can honour an EXPLICIT `sandbox: { mode: inline, … }` (no runtime on the host / no usable cluster) | `SANDBOX_DRIVER_UNAVAILABLE` | `failed` — every redelivery reaches the same absent runtime, so `pkg/retrypolicy` classes it Deterministic and the runner acks. `sandbox: auto` does not land here: it degrades to an unsandboxed run with a `sandbox_skipped` event (#1425) |
 | A run the launch judges (the fork lane, a run stamped to its own credentials) has a node no credential reaches ([admission](sandbox.md)) | `SANDBOX_CREDENTIAL_UNREACHABLE` | `failed` — hand the run a credential that crosses the boundary (an API key the backend forwards) or keep `host_state: auto` where the runner still mounts the login |
-| A stamped run's node only the pod's environment would fund — an own-config backend (`kimi`, `grok`, `opencode`) included, and a `pi` or `codex` leg until their credential arms land ([ADR-161](adr/161-one-resolver-decides-the-credential-a-call-spends.md)) | `CREDENTIAL_AMBIENT_REFUSED` | `failed` — attach a credential for the route to the run, or route the node to `claw` or `claude_code` on a model the run's own credentials serve |
+| A stamped run's node only the pod's environment would fund — an own-config backend (`kimi`, `grok`, `opencode`) included, and a `pi` or `codex` leg until their credential arms land ([ADR-161](adr/161-one-resolver-decides-the-credential-a-call-spends.md)) | `CREDENTIAL_AMBIENT_REFUSED` | `failed` — attach a credential for the route to the run, or route the node to `claw` on a model the run's own credentials serve |
 | A node funded by a subscription alone that `ITERION_FORBID_SUBSCRIPTION_OAUTH` refuses | `CREDENTIAL_SUBSCRIPTION_FORBIDDEN` | `failed` — give the run a metered API key for the route, route the node to `claude_code`, or lift the switch |
 | The run holds attachments and the driver can neither bind-mount their directory into the container nor copy it in | `ATTACHMENTS_UNDELIVERABLE` | `failed` — a redelivery reaches the same driver; run the bot on one that delivers files, or launch it without attachments (#2086) |
 | On a store with no filesystem root, the store did not hand the run's attachments over before the sandbox (a bucket blip) | `ATTACHMENTS_UNFETCHABLE` | `failed_resumable` — nothing of this attempt executed; a redelivery fetches them again after two minutes (#2086) |

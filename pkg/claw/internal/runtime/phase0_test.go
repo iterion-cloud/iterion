@@ -3,11 +3,11 @@ package runtime
 import (
 	"context"
 	"encoding/json"
-	"github.com/SocialGouv/iterion/pkg/claw/hooks"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/hooks/hookstesting"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/permissions"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/testutil"
+	"github.com/iterion-cloud/iterion/pkg/claw/hooks"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/hooks/hookstesting"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/permissions"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/testutil"
 	"strings"
 	"testing"
 )

@@ -3,7 +3,7 @@ package permissions_test
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/permissions"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/permissions"
 )
 
 func TestTypeAliasesCompile(t *testing.T) {

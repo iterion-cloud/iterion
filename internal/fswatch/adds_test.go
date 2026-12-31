@@ -1,3 +1,10 @@
+//go:build !race
+
+// The inventory is static: export data and a type-check of every package, a
+// verdict the race detector cannot change. Under -race the module is built
+// race-instrumented, so `go list -export` would pay a second, cold, whole-module
+// build inside the race leg; the non-race legs (test-unit) are where it gates.
+
 package fswatch
 
 import (
@@ -19,7 +26,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/proctest"
+	"github.com/iterion-cloud/iterion/internal/proctest"
 )
 
 // The constructor inventory beside this test reads syntax trees, and its own
@@ -67,12 +74,13 @@ func TestEveryRawWatcherAddGoesThroughFswatch(t *testing.T) {
 		"internal/fswatch/add_test.go": "asserts an ordinary refusal passes through byte-identical, which takes the raw call to compare against",
 	}
 	root := filepath.Join("..", "..")
-	// Generous rather than clever: on a cold cache this is one full build of
-	// the module's export data, which `go test ./...` is paying anyway; the
-	// suite's own -timeout is 1200s.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	// On a cold cache this is one full build of the module's export data:
+	// about ten minutes on a 2-CPU GitHub-hosted runner, more while a shard's
+	// other packages share its CPUs. It gets the test binary's own budget.
+	ctx, cancel := inventoryContext(t.Deadline())
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "list", "-e", "-test", "-export", "-deps", "-json", "./...")
+	cmd := exec.CommandContext(ctx, "go", "list", "-e", "-test", "-export", "-deps",
+		"-json=ImportPath,Dir,Export,GoFiles,CgoFiles,ImportMap,Incomplete", "./...")
 	cmd.Dir = root
 	// The inventory is go list's STDOUT; its stderr is where the toolchain
 	// reports what the environment decided — a read-only module cache, a
@@ -81,6 +89,9 @@ func TestEveryRawWatcherAddGoesThroughFswatch(t *testing.T) {
 	// which is a verdict on the machine, not on this module's Add calls.
 	out, stderr, err := proctest.SplitOutput(cmd)
 	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded && (cmd.ProcessState != nil || err == context.DeadlineExceeded) {
+			t.Fatalf("go list -export exhausted the inventory budget before raw watcher Add calls could be checked (%v). Increase go test -timeout to allow for a cold build and the %v reporting margin", err, inventoryMargin)
+		}
 		tail := out
 		if len(tail) > 2000 {
 			tail = tail[len(tail)-2000:]
@@ -127,9 +138,12 @@ func TestEveryRawWatcherAddGoesThroughFswatch(t *testing.T) {
 		}
 		return os.Open(export) // #nosec G304 -- the build cache path go list just named
 	}
+	// The checks run serially against one export table. Decode common
+	// dependencies once, keeping remapped test variants isolated below.
+	shared := importer.ForCompiler(impFset, "gc", lookup)
 	importerFor := func(importMap map[string]string) types.Importer {
 		if len(importMap) == 0 {
-			return importer.ForCompiler(impFset, "gc", lookup)
+			return shared
 		}
 		// A package whose imports were remapped — vendored paths, test
 		// variants — resolves through its own map first.
@@ -164,7 +178,7 @@ func TestEveryRawWatcherAddGoesThroughFswatch(t *testing.T) {
 		asts := make([]*ast.File, 0, len(files))
 		parsed := true
 		for _, name := range files {
-			f, perr := parser.ParseFile(fset, filepath.Join(p.Dir, name), nil, 0)
+			f, perr := parser.ParseFile(fset, filepath.Join(p.Dir, name), nil, parser.SkipObjectResolution)
 			if perr != nil {
 				t.Errorf("%s could not be parsed, so package %s was NOT inventoried for raw watcher Add calls: %v", name, p.ImportPath, perr)
 				parsed = false
@@ -231,5 +245,52 @@ func TestEveryRawWatcherAddGoesThroughFswatch(t *testing.T) {
 	// far under that only fires when the listing collapsed.
 	if checked < 300 {
 		t.Errorf("only %d module packages were type-checked, fewer than the 300 floor: the listing lost the tree, and what was not checked reports no offender", checked)
+	}
+}
+
+// inventoryMargin is the time the inventory leaves its test after go list,
+// to report what it found before the test binary's deadline.
+const inventoryMargin = time.Minute
+
+// inventoryContext bounds the inventory's go list by the test binary's
+// deadline, less inventoryMargin: `go test -timeout` is the override, and
+// with -timeout 0 (no deadline) the inventory has no bound either.
+func inventoryContext(deadline time.Time, ok bool) (context.Context, context.CancelFunc) {
+	if !ok {
+		return context.WithCancel(context.Background())
+	}
+	return context.WithDeadline(context.Background(), deadline.Add(-inventoryMargin))
+}
+
+func TestTheInventoryHasTheTestBinarysBudget(t *testing.T) {
+	deadline := time.Now().Add(25 * time.Minute)
+	ctx, cancel := inventoryContext(deadline, true)
+	defer cancel()
+	if got, ok := ctx.Deadline(); !ok || !got.Equal(deadline.Add(-inventoryMargin)) {
+		t.Errorf("with a 25-minute -timeout, the inventory's deadline is %v (set %v), want %v", got, ok, deadline.Add(-inventoryMargin))
+	}
+	ctx, cancel = inventoryContext(time.Time{}, false)
+	defer cancel()
+	if got, ok := ctx.Deadline(); ok {
+		t.Errorf("with -timeout 0, the inventory has a deadline %v, want none", got)
+	}
+}
+
+// Exercise the guard itself with less time than it reserves for reporting.
+// The listing's deadline has already passed, so this needs neither a slow
+// build nor a sleep. A skip or an unrelated subprocess failure proves nothing.
+func TestExpiredInventoryBudgetFailsTheRawWatcherGuard(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestEveryRawWatcherAddGoesThroughFswatch$", "-test.timeout="+(inventoryMargin/2).String())
+	out, _, err := proctest.SplitOutput(cmd)
+	// The expired context must stop go list before it starts. A command
+	// that ignored it and failed on its own would have a different error.
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 ||
+		!bytes.Contains(out, []byte("go list -export exhausted the inventory budget")) ||
+		!bytes.Contains(out, []byte(context.DeadlineExceeded.Error())) {
+		t.Fatalf("expired inventory returned %v, want a test failure caused by the go list deadline", err)
 	}
 }

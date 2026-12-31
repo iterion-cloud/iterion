@@ -2,7 +2,7 @@
 
 - **Status**: Accepted (2026-10-29) on the clauses below, each backed by a measurement in the tree at `32eb34cc9`. The two product axes the measurement opened — the NAME a bound context arrives under, and the SIZE budget that picks its transport — were raised as ARB-91 of the debt-leap lane and arbitrated the same day (D6, D7). What stays undecided is named under *What is not promised*, and nothing behind it is coded.
 - **Date**: 2026-10-29
-- **Authors**: devthejo (session with Claude Opus 5), for [#1908](https://github.com/SocialGouv/iterion/issues/1908) — "bind reference files to a bot, not just secrets"
+- **Authors**: devthejo (session with Claude Opus 5), for [#1908](https://github.com/iterion-cloud/iterion/issues/1908) — "bind reference files to a bot, not just secrets"
 - **Landed by this change**: this record, and the one half of the materialisation contract that needed no decision — a manifest default the workflow references, with no `attachments/` directory to read it from, now fails the run instead of vanishing ([`pkg/runtime/bundle.go`](../../pkg/runtime/bundle.go), two witnesses in `pkg/runtime/bundle_attach_test.go`). **No store, no route, no wire, no studio surface ships with it**: those slices start on the arbitrated clauses, additively.
 - **Relates to**: [ADR-144](144-shared-skills-are-bundle-dependencies.md) (the other "who owns the artefact, and what does declaring it mean" record) · [ADR-075](075-irref-fallback-for-oversized-cloud-queue-ir.md) (the blob reference this record's transport axis inherits) · [`pkg/pluginsource`](../../pkg/pluginsource/pluginsource.go) (the pinned-source record this one reuses) · [`pkg/secrets/bindings.go`](../../pkg/secrets/bindings.go) (the policy record this one kinds)
 

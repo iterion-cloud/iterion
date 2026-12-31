@@ -5,8 +5,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // Contributions carries PRE-RESOLVED plugin markdown contributions (skills /

@@ -14,15 +14,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dispatcher"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/boardmongo"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/tracker"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/boardmongo"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 type fakeBoardCoord struct {
@@ -1393,16 +1393,21 @@ func TestCloudReaper_ReparkReturnsTheCardToThePool(t *testing.T) {
 // run's own DESCRIPTIVE verdict (run_finished / run_failed — the chain a
 // living owner would fire fires on the repair too), while a repark into
 // a launch column stays under the machine watchdog provenance (a
-// descriptive repark would re-arm a spend on a card nobody moved).
+// descriptive repark would re-arm a spend on a card nobody moved). A
+// failed_resumable run settled on a fleet verdict is filed blocked under
+// the machine provenance too: its living owner files nothing, and the
+// fork-adoption sweep files it under the watchdog reason.
 func TestCloudReaper_FilingProvenanceSplit(t *testing.T) {
 	f := newFakeBoardCoord()
-	statuses := map[string]store.RunStatus{
-		"run-done": store.RunStatusFinished,
-		"run-dead": store.RunStatusFailed,
-		"run-back": store.RunStatusFailedResumable,
+	runs := map[string]*store.Run{
+		"run-done": {Status: store.RunStatusFinished},
+		"run-dead": {Status: store.RunStatusFailed},
+		"run-back": {Status: store.RunStatusFailedResumable},
+		"run-floor": {Status: store.RunStatusFailedResumable,
+			FailureCode: store.FailureBotRequiresNewerEngine, ContinuationState: store.ContinuationFinal},
 	}
 	for card, run := range map[string]string{
-		"c-done": "run-done", "c-dead": "run-dead", "c-back": "run-back",
+		"c-done": "run-done", "c-dead": "run-dead", "c-back": "run-back", "c-floor": "run-floor",
 	} {
 		f.claimed[card] = "dead-owner"
 		f.epochs[card] = 1
@@ -1417,7 +1422,9 @@ func TestCloudReaper_FilingProvenanceSplit(t *testing.T) {
 	}
 	d := newBoardDispatcher(f, nil, "replica-A", 1, iterlog.Nop())
 	d.runFor = func(_ context.Context, _, id string) (*store.Run, error) {
-		return &store.Run{ID: id, Status: statuses[id]}, nil
+		r := *runs[id]
+		r.ID = id
+		return &r, nil
 	}
 
 	d.reapExpiredClaims(context.Background(), time.Now(), nil)
@@ -1433,6 +1440,12 @@ func TestCloudReaper_FilingProvenanceSplit(t *testing.T) {
 	}
 	if got := f.states["c-back"]; got != native.StateReady {
 		t.Fatalf("repark landed in %q, want %q", got, native.StateReady)
+	}
+	if got := f.states["c-floor"]; got != native.StateBlocked {
+		t.Fatalf("a run settled on a fleet verdict landed in %q, want %q", got, native.StateBlocked)
+	}
+	if got, has := f.reasons["c-floor"]; has {
+		t.Fatalf("a fleet-verdict filing went through the reasoned writer with %q — the living owner files nothing for a failed_resumable run, so no chain may fire on it", got)
 	}
 }
 
@@ -2012,6 +2025,10 @@ func TestCloudReaper_RecoverySweepFreesADeadOne(t *testing.T) {
 // the deadline passes. A pre-cancelled ctx was the old trick to exit
 // after one pass, but with a context-honouring fake it also killed the
 // very writes under test.
+//
+// The cancel can cut a card between its claim and its release, so cond must
+// imply the LAST effect the caller's assertions read, or the caller races the
+// rest of the pass.
 func runOnePass(t *testing.T, d *boardDispatcher, cond func() bool) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -2210,12 +2227,11 @@ func TestCloudSweep_UnleasedReleaseIsGuarded(t *testing.T) {
 			return nil, store.ErrRunNotFound
 		}
 	}
-	runOnePass(t, d, func() bool {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		_, held := f.claimed["c-run"]
-		return !held
-	})
+	// The sweep itself, run to completion: through run() and runOnePass the
+	// pass would stop once c-run is released, and that cancel can land between
+	// a later card's claim and its release, leaving it held by the reaper.
+	// run()'s wiring to the sweep is covered by boarddispatch_convergence_test.go.
+	d.sweepUnleasedClaims(context.Background(), time.Now(), nil)
 
 	if _, held := f.claimed["c-run"]; held {
 		t.Fatalf("an un-leased in_progress card whose run FINISHED must be released (the reconciler files that shape), still held by %q", f.claimed["c-run"])

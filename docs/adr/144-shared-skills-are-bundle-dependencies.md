@@ -2,7 +2,7 @@
 
 - **Status**: Accepted (2026-10-29) — on the clauses below, each backed by a record or a measurement already in the tree. The two axes named under *What is not promised* are **not** decided here: each is owed its own decision, taken when the slice that needs it starts. Arbitrated as ARB-70 of the debt-leap lane, on the shape ADR-143 set: decide what the tree backs, name what it does not.
 - **Date**: 2026-10-29
-- **Authors**: devthejo (session with Claude Opus 5), on the split ARB-8 of the debt-leap lane decided on 2026-10-28: "#2357 closes on the git-native half; the `exports.skills` primitive becomes a NEW ticket — ADR first" ([#2763](https://github.com/SocialGouv/iterion/issues/2763))
+- **Authors**: devthejo (session with Claude Opus 5), on the split ARB-8 of the debt-leap lane decided on 2026-10-28: "#2357 closes on the git-native half; the `exports.skills` primitive becomes a NEW ticket — ADR first" ([#2763](https://github.com/iterion-cloud/iterion/issues/2763))
 - **Landed by this change**: this record, and the two prose sites that owed it — [`internal/skillshare/families.go`](../../internal/skillshare/families.go) and [skills.md](../agents/bots/skills.md), which both said "owes an ADR first". **No code changes with it.** Owed by the slices behind it, in this order, each with its own witness: the manifest key with its per-index refusals and its release floor (#2763 unit 2), the install-time resolution with its typed error (unit 3), the cloud twin (unit 4).
 - **Relates to**: [ADR-059](059-skill-library.md) (the skill library, and the precedence this record does not touch) · [ADR-094](094-shared-subbot-bundles-bot-uri.md) (shared subbot bundles — the sharing contract this one mirrors, for the other artefact kind) · [skills.md](../agents/bots/skills.md) (the authoring surface) · [`internal/skillshare`](../../internal/skillshare/families.go) (the inventory of what sharing has to express)
 
@@ -107,7 +107,7 @@ Four facts shape what the primitive can be:
 4. **A miss is a typed error at install, naming the bundle, the skill and
    every layer that was looked in** — never a silent empty skills
    directory. `ResolveExtraSkills` is the shape; the failure it refuses is
-   the one `bots/catalog_skill_refs_test.go` describes for in-bundle names
+   the one `internal/sweep/catalogcorpus/catalog_skill_refs_test.go` describes for in-bundle names
    ("the bot still answers — it just answers from the model's own priors",
    which reads as "the bot got dumber" rather than as a broken
    reference). The witness asserts on the EFFECT (the installed skills
@@ -120,7 +120,7 @@ Four facts shape what the primitive can be:
    appears. The consequence is a rule the catalogue already states for
    shipped skills and must now state for declared ones: a catalogue bot
    may not depend on a name the operator attaches — the allow-list at
-   [catalog_skill_refs_test.go:37](../../bots/catalog_skill_refs_test.go)
+   [catalog_skill_refs_test.go:35](../../internal/sweep/catalogcorpus/catalog_skill_refs_test.go)
    carries the reason per entry, and that deliberate choice ("a bot may
    reference a skill it does NOT ship, so the operator supplies it") must
    not turn into an install failure or a silent shadow.
@@ -158,7 +158,7 @@ Four facts shape what the primitive can be:
   not an operator choice: the bot cannot answer without it. Making it one
   turns "the bot works" into "the operator installed the right plugin",
   which is precisely the exception
-  [`operatorAttachedSkills`](../../bots/catalog_skill_refs_test.go) carves
+  [`catalogtest.OperatorAttachedSkills`](../../internal/catalogtest/catalogtest.go) carves
   out per entry, with its reason, against the rule that catalog bots are
   repo-agnostic. It also loses the pin: a plugin's skills are not
   addressed by the consuming bundle's version and content hash, so "which

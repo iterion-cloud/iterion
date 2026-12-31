@@ -1,11 +1,11 @@
 package unparse
 
 import (
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
 )
 
 // Every block the AST can hold empty — the `{}` a canvas document carries

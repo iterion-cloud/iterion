@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 )
 
 // Schema re-asks continue the completed work with validation feedback. The
@@ -91,6 +91,10 @@ func (e *ClawExecutor) planSchemaReask(ctx context.Context, backendName string, 
 			// nothing, and a reader of the retry task would see a node asking
 			// for a budget it cannot spend.
 			retryTask.CodemodeBounds = nil
+			// And the deferral: it means nothing without the capability it
+			// defers to, and a retry task reading defer-on would describe a
+			// split no loop of this turn performs.
+			retryTask.CodemodeDefer = false
 			retryTask.ToolMaxSteps = 0
 			retryTask.Sandbox = nil
 			return schemaReask{task: retryTask, mode: ReaskContinueConversation}
@@ -171,17 +175,28 @@ func (e *ClawExecutor) planSchemaReask(ctx context.Context, backendName string, 
 // call's own answer is that turn, and two consecutive assistant turns is
 // not a conversation a provider accepts.
 func (e *ClawExecutor) completedClawConversation(ctx context.Context, task *delegate.Task, result delegate.Result) json.RawMessage {
+	if frozen, ok := ctx.Value(correctionConversationKey{}).(json.RawMessage); ok {
+		return append(json.RawMessage(nil), frozen...)
+	}
 	runID, sessions := runtimeContextFrom(ctx)
 	var messages []api.Message
 	if runID != "" && sessions != nil {
 		messages = sessions.load(runID, taskSessionKey(*task))
 	}
-	if len(messages) == 0 && len(task.ResumeConversation) > 0 && task.ResumePendingToolUseID != "" {
+	// Nothing captured: the re-ask continues from the conversation the task
+	// carried — an answered pause with its answer appended, or a run fork's
+	// replay as it was pinned, which awaits none — without the rounds the
+	// invocation ran after it. An approximation, as for the pause: the
+	// answer under correction is put back below, the tool work that led to
+	// it is not.
+	if len(messages) == 0 && len(task.ResumeConversation) > 0 {
 		if err := json.Unmarshal(task.ResumeConversation, &messages); err != nil {
-			e.logger.Warn("[%s] schema re-ask: decode answered pause: %v", task.NodeID, err)
+			e.logger.Warn("[%s] schema re-ask: decode carried conversation: %v", task.NodeID, err)
 			return nil
 		}
-		messages = append(messages, api.Message{Role: "user", Content: []api.ContentBlock{api.ToolResult{ToolUseID: task.ResumePendingToolUseID, Content: task.ResumeAnswer}.ToContentBlock()}})
+		if task.ResumePendingToolUseID != "" {
+			messages = append(messages, api.Message{Role: "user", Content: []api.ContentBlock{api.ToolResult{ToolUseID: task.ResumePendingToolUseID, Content: task.ResumeAnswer}.ToContentBlock()}})
+		}
 	}
 	if len(messages) == 0 {
 		return nil

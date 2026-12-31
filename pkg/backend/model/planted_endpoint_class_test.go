@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/backend/compatgw"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/backend/compatgw"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // The class #2844's second half is about: the environment variables that

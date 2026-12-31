@@ -10,13 +10,13 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/pluginsource"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/pluginsource"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The launch-path half of #536, end to end through SubmitLaunch: a team whose
@@ -111,7 +111,7 @@ func TestSubmitLaunch_BrokenPluginSourceIsSkippedNotFatal(t *testing.T) {
 			published = msg
 			return nil
 		},
-		pluginSources: &pluginsource.Resolver{Store: sources, Fetcher: &pluginsource.Fetcher{CacheDir: t.TempDir()}},
+		pluginSources: &pluginsource.Resolver{Store: sources, Fetcher: &pluginsource.Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}},
 	}
 	ctx := store.WithIdentity(context.Background(), "team-a", "u1")
 	if _, err := p.SubmitLaunch(ctx, "run-quarantine", runview.LaunchSpec{FilePath: "wf.bot", Source: "workflow wf:\n  start -> done\n"}, &ir.Workflow{Name: "wf"}, &runview.CompiledSource{Hash: "hash"}); err != nil {

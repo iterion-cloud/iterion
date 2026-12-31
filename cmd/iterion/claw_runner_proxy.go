@@ -9,14 +9,15 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
-	"github.com/SocialGouv/iterion/internal/safepath"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/safepath"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // proxyDispatcher is the runner-side counterpart to the launcher-side
@@ -30,13 +31,26 @@ import (
 // Each call gets a fresh ID so concurrent tool_use blocks (parallel
 // tool calls in Anthropic / OpenAI loops) don't collide.
 type proxyDispatcher struct {
-	reader *delegate.EnvelopeReader
-	writer *delegate.EnvelopeWriter
+	cancelGeneration context.CancelFunc
+	reader           *delegate.EnvelopeReader
+	writer           *delegate.EnvelopeWriter
 
 	mu      sync.Mutex
 	pending map[string]chan delegate.Envelope
 
 	nextID atomic.Uint64
+
+	modelGate   chan struct{} // serializes the whole model round trip
+	modelSeq    uint64        // guarded by modelGate
+	modelFailed bool          // guarded by mu
+
+	// approvalInFlight / approvalCh hold the approval ask currently
+	// blocking (guarded by mu). While one blocks, mid-stream traffic that
+	// names no pending call is a protocol breach: the dispatcher refuses
+	// THIS ask instead of ignoring it — a decision can never be trusted
+	// after unknown traffic on the channel the decision rides.
+	approvalInFlight string
+	approvalCh       chan delegate.Envelope
 
 	done chan struct{} // closed AFTER failAllPending — see start()
 }
@@ -46,11 +60,15 @@ type proxyDispatcher struct {
 // before any [proxyDispatcher.callTool] (or future [callAskUser])
 // invocation.
 func newProxyDispatcher(stdin io.Reader, stdout io.Writer) *proxyDispatcher {
+	reader := delegate.NewEnvelopeReader(stdin)
+	// A malformed private frame may not even have a readable type.
+	reader.OmitDecodePayload()
 	return &proxyDispatcher{
-		reader:  delegate.NewEnvelopeReader(stdin),
-		writer:  delegate.NewEnvelopeWriter(stdout),
-		pending: make(map[string]chan delegate.Envelope),
-		done:    make(chan struct{}),
+		reader:    reader,
+		modelGate: make(chan struct{}, 1),
+		writer:    delegate.NewEnvelopeWriter(stdout),
+		pending:   make(map[string]chan delegate.Envelope),
+		done:      make(chan struct{}),
 	}
 }
 
@@ -104,35 +122,130 @@ func (d *proxyDispatcher) start() {
 // (V2-4) session_replay; all carry the ID of their corresponding
 // outbound request.
 func (d *proxyDispatcher) route(env delegate.Envelope) {
-	if env.ID == "" {
+	if env.Type == delegate.EnvelopeCancelGeneration && d.cancelGeneration != nil && env.ID == "" && len(env.Data) == 0 {
+		d.cancelGeneration()
+		return
+	}
+	// Inbox replies are scoped by kind as well as ID. A late reply must
+	// neither settle a model request nor interrupt an approval.
+	if env.Type == delegate.EnvelopeInboxDrainResult || env.Type == delegate.EnvelopeInboxAckResult {
+		prefix := "inbox-drain-"
+		if env.Type == delegate.EnvelopeInboxAckResult {
+			prefix = "inbox-ack-"
+		}
+		if !strings.HasPrefix(env.ID, prefix) {
+			return
+		}
+		d.mu.Lock()
+		ch := d.pending[env.ID]
+		delete(d.pending, env.ID)
+		d.mu.Unlock()
+		if ch != nil {
+			ch <- env
+		}
+		return
+	}
+	if strings.HasPrefix(env.ID, "inbox-") {
+		return
+	}
+	if d.routeModelReply(env) {
+		return
+	}
+	if env.ID != "" {
+		d.mu.Lock()
+		ch, ok := d.pending[env.ID]
+		if ok {
+			delete(d.pending, env.ID)
+		}
+		d.mu.Unlock()
+		if ok {
+			ch <- env
+			return
+		}
+	}
+	// The correlated permission_decision for the approval ask in flight:
+	// the ask holds its own channel (not in pending), so route() delivers
+	// here. A decision for any OTHER id is a stale reply to a consumed or
+	// cancelled ask — dropped below.
+	if env.Type == delegate.EnvelopePermissionDecision {
+		d.mu.Lock()
+		ch := d.approvalCh
+		inFlight := d.approvalInFlight
+		if ch != nil && env.ID == inFlight {
+			d.approvalInFlight = ""
+			d.approvalCh = nil
+		} else {
+			ch = nil
+		}
+		d.mu.Unlock()
+		if ch != nil {
+			ch <- env
+			return
+		}
+	}
+	// A mid-stream envelope that names no pending call. While an approval
+	// ask blocks, this is a protocol breach — refuse THIS ask instead of
+	// ignoring it: unknown traffic on the channel the decision rides makes
+	// the channel untrustworthy, and a decision accepted after it would
+	// authorize a call on corrupted grounds. Correlated reply types with
+	// an unknown ID are stale replies to already-consumed asks — dropped
+	// as before.
+	switch env.Type {
+	case delegate.EnvelopeToolResult, delegate.EnvelopeAskUserAnswer, delegate.EnvelopePermissionDecision:
 		return
 	}
 	d.mu.Lock()
-	ch, ok := d.pending[env.ID]
-	if ok {
-		delete(d.pending, env.ID)
+	id := d.approvalInFlight
+	var refusal chan delegate.Envelope
+	if id != "" {
+		refusal = d.approvalCh
+		d.approvalInFlight = ""
+		d.approvalCh = nil
 	}
 	d.mu.Unlock()
-	if ok {
-		ch <- env
+	if refusal != nil {
+		// Forward the real envelope: the round trip rejects any
+		// non-decision reply and reads the reason from its payload, so
+		// the failure carries what actually arrived.
+		refusal <- env
 	}
 }
 
 // failAllPending unblocks every outstanding proxy call with a
 // synthetic envelope carrying err. Used when the reader goroutine
-// exits unexpectedly.
+// exits unexpectedly, and when the model relay is refused: the
+// acknowledgements in flight then keep their wait.
 func (d *proxyDispatcher) failAllPending(err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	refused := errors.Is(err, errModelRelay)
+	if refused {
+		d.modelFailed = true
+	}
 	if err == nil {
 		err = errors.New("runner: launcher closed envelope channel")
 	}
 	for id, ch := range d.pending {
+		if refused && strings.HasPrefix(id, "inbox-ack-") {
+			continue // still settled by the launcher, as in call
+		}
 		// Synthetic tool_result with the error; the proxy closure
 		// translates it into a Go error inside the LLM loop.
 		env, _ := delegate.NewToolResultEnvelope(id, "", err.Error())
 		ch <- env
 		delete(d.pending, id)
+	}
+	// The approval ask holds its own channel (it is not in pending): fail
+	// it too, so a dying channel unblocks the gate mid-ask with the same
+	// synthetic shape route() refuses on.
+	if d.approvalCh != nil {
+		ch := d.approvalCh
+		id := d.approvalInFlight
+		d.approvalInFlight = ""
+		d.approvalCh = nil
+		ch <- delegate.Envelope{Type: delegate.EnvelopeResult, ID: id,
+			Data: json.RawMessage(fmt.Sprintf(`{"error":%q}`,
+				fmt.Sprintf("runner: envelope channel closed while the permission ask %s was pending: %v", id, err)))}
 	}
 }
 
@@ -145,6 +258,11 @@ func (d *proxyDispatcher) call(ctx context.Context, env delegate.Envelope) (dele
 	}
 	ch := make(chan delegate.Envelope, 1)
 	d.mu.Lock()
+	// The launcher still settles what earlier model calls carried.
+	if d.modelFailed && env.Type != delegate.EnvelopeInboxAck {
+		d.mu.Unlock()
+		return delegate.Envelope{}, errModelRelay
+	}
 	d.pending[env.ID] = ch
 	d.mu.Unlock()
 
@@ -185,9 +303,16 @@ func (d *proxyDispatcher) call(ctx context.Context, env delegate.Envelope) (dele
 // loop's existing pause/resume flow triggers identically to the
 // unsandboxed case (without this the ask_user tool could only ever
 // surface as a generic error and the engine wouldn't know to pause).
+//
+// The call's run-event identity travels with it (model.ExecutingToolCallFrom):
+// a refusal the launcher records then names the same call, under the same
+// parent, as the tool_error this runner emits for it.
 func (d *proxyDispatcher) callTool(ctx context.Context, name string, input json.RawMessage) (string, error) {
 	id := "call-" + strconv.FormatUint(d.nextID.Add(1), 10)
-	env, err := delegate.NewToolCallEnvelope(id, name, input)
+	toolUseID, parent := model.ExecutingToolCallFrom(ctx)
+	env, err := delegate.NewToolCallEnvelopeFor(id, delegate.ToolCallData{
+		Name: name, Input: input, ToolUseID: toolUseID, ParentToolUseID: parent,
+	})
 	if err != nil {
 		return "", err
 	}
@@ -334,8 +459,9 @@ func relaySessionMirrorGap(d *proxyDispatcher, stderr io.Writer, reason string, 
 // workflow still references it (#2869). A root beneath the anchor
 // attaches nested (tool.ReadScope.AddExtraRootBeneath): other runs write
 // the shared scratch, and a link planted at runs/<id> must contain
-// nothing rather than become the root. Empty keeps the workspace-only
-// scope.
+// nothing rather than become the root. The node's own MEMORY.md directory
+// (delegate.IOTask.AutoMemoryDir), which a shared state mount puts outside the
+// workspace, attaches the same way. Empty keeps the workspace-only scope.
 //
 // bashExtraEnv is nil here on purpose: a sandboxed task carries no env
 // additions (delegate.Task.ExtraEnv is host-only, and IOTask has no such
@@ -360,6 +486,9 @@ func registerSandboxLocalTools(reg *tool.Registry, workspace string, scratch san
 		if err := readScope.AddExtraRootBeneath(scratch.anchor, root); err != nil {
 			return fmt.Errorf("scratch read root: %w", err)
 		}
+	}
+	if err := readScope.AddExtraRootBeneath(filepath.Dir(scratch.memory), scratch.memory); err != nil {
+		return fmt.Errorf("memory read root: %w", err)
 	}
 	if err := tool.RegisterClawBuiltinsWithScope(reg, readScope, nil); err != nil {
 		return err
@@ -441,10 +570,25 @@ func makeHybridToolDefs(
 
 // sandboxScratchScope is the scratch read scope a task crossed: the roots
 // in narrowing order and the project scratch they lie beneath ("" from a
-// launcher that predates the anchor — every root then attaches plain).
+// launcher that predates the anchor — every root then attaches plain), and the
+// directory of the node's MEMORY.md ("" when it keeps none).
 type sandboxScratchScope struct {
 	anchor string
 	roots  []string
+	memory string
+}
+
+// sandboxScratchScopeOf reads the scope a task crossed (#2650, narrowed by
+// #2869): the ordered list when the launcher pushes one (run family's subtree
+// first, the shared project scratch behind it while still referenced) with the
+// project scratch they lie beneath; ScratchDir alone for a launcher that
+// predates the list.
+func sandboxScratchScopeOf(task *delegate.IOTask) sandboxScratchScope {
+	scope := sandboxScratchScope{anchor: task.ScratchAnchor, roots: task.ScratchReadRoots, memory: task.AutoMemoryDir}
+	if len(scope.roots) == 0 && task.ScratchDir != "" {
+		scope.roots = []string{task.ScratchDir}
+	}
+	return scope
 }
 
 // ensureSandboxScratchRoots creates the scope's roots in the container: the
@@ -528,10 +672,13 @@ func buildHybridToolDefs(
 						"proxying it would run it on the launcher's host", name, reason)
 			}
 			localExec := local.Execute
+			localDef := local.ToDelegateDef()
 			out[i] = delegate.ToolDef{
-				Name:        name,
-				Description: td.Description, // keep launcher's description verbatim — it carries any per-recipe wording
-				InputSchema: td.InputSchema, // and the launcher's schema is the contract the LLM was prompted against
+				ConcurrentSafe: localDef.ConcurrentSafe,
+				ImageResult:    localDef.ImageResult,
+				Name:           name,
+				Description:    td.Description, // keep launcher's description verbatim — it carries any per-recipe wording
+				InputSchema:    td.InputSchema, // and the launcher's schema is the contract the LLM was prompted against
 				Execute: func(ctx context.Context, input json.RawMessage) (string, error) {
 					return localExec(ctx, input)
 				},
@@ -547,8 +694,7 @@ func buildHybridToolDefs(
 			}
 		default:
 			return nil, fmt.Errorf(
-				"tool %q cannot be executed by a sandboxed runner (%s) — "+
-					"drop it, or run the workflow unsandboxed (`sandbox: none` / `--sandbox none`)", name, reason)
+				"tool %q cannot be executed by a sandboxed runner (%s) — drop it%s", name, reason, tool.UnsandboxedRemedy(name))
 		}
 	}
 	return out, nil

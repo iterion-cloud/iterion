@@ -6,8 +6,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongotest"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // newTurnTestStore builds a Mongo store against a throwaway database, or

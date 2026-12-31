@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1@sha256:ecfaec9ed6d810b56388c508f4121597bfbba70d41a6dfeee4d8cad5f295fc32
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Iterion container image. Multi-stage:
 #   1. studio-builder — vite build of the React studio → dist/
 #   2. go-builder     — go build (vendor mode, CGO disabled, ldflags
@@ -16,7 +16,7 @@
 # ---------------------------------------------------------------------
 # --platform=$BUILDPLATFORM: the studio bundle is JS (arch-independent), so build
 # it once on the builder's native arch — never under emulation for an arm64 target.
-FROM --platform=$BUILDPLATFORM node:26-bookworm-slim@sha256:cd565714d4da3e84bfd341e31448f81d47c6362198f152345297c9c1154e6341 AS studio-builder
+FROM --platform=$BUILDPLATFORM node:26-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 AS studio-builder
 WORKDIR /app
 # pnpm-workspace.yaml + pnpm-lock.yaml live at the repo root; the
 # studio/ directory is a workspace member that doesn't carry its own
@@ -50,7 +50,7 @@ RUN --mount=type=cache,target=/app/studio/node_modules/.vite \
 # --platform=$BUILDPLATFORM: run the Go toolchain on the builder's native arch and
 # CROSS-compile to the target (CGO is off, so this is free) — never emulate the Go
 # compile for an arm64 target. TARGETOS/TARGETARCH are injected by buildx.
-FROM --platform=$BUILDPLATFORM golang:1.27-bookworm@sha256:484ef6066fa69acb059fdfeda7ba2b8f7391f2ef6abc6f9b8411e669ebd56466 AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.27-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS go-builder
 WORKDIR /src
 ARG VERSION=0.0.0
 ARG COMMIT=unknown
@@ -64,7 +64,7 @@ COPY --exclude=**/*_test.go cmd ./cmd
 COPY --exclude=**/*_test.go pkg ./pkg
 COPY --exclude=**/*_test.go internal ./internal
 # bots/ holds the productised bot bundles. pkg/cli embeds them via the
-# github.com/SocialGouv/iterion/bots package, so the source tree must be present
+# github.com/iterion-cloud/iterion/bots package, so the source tree must be present
 # for `go build` under -mod=vendor. (e2e/ and examples/ are NOT imported or
 # embedded by ./cmd/iterion, so they are deliberately not copied — keeps the build
 # layer from invalidating on test/example edits.)
@@ -83,8 +83,8 @@ ENV CGO_ENABLED=0 GOFLAGS="-mod=vendor -trimpath"
 RUN --mount=type=cache,target=/root/.cache/go-build \
     GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
     -ldflags="-s -w \
-              -X github.com/SocialGouv/iterion/pkg/internal/appinfo.Version=v${VERSION#v} \
-              -X github.com/SocialGouv/iterion/pkg/internal/appinfo.Commit=${COMMIT}" \
+              -X github.com/iterion-cloud/iterion/pkg/internal/appinfo.Version=v${VERSION#v} \
+              -X github.com/iterion-cloud/iterion/pkg/internal/appinfo.Commit=${COMMIT}" \
     -o /out/iterion ./cmd/iterion
 
 # The guest is a leaf: never load application packages before sanitization.
@@ -93,7 +93,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 
 # The capsule has no libc or dynamic loader. Compile on TARGETPLATFORM;
 # TARGETARCH must agree with the compiler, including on native ARM CI workers.
-FROM --platform=$TARGETPLATFORM golang:1.27-bookworm@sha256:484ef6066fa69acb059fdfeda7ba2b8f7391f2ef6abc6f9b8411e669ebd56466 AS capsule-builder
+FROM --platform=$TARGETPLATFORM golang:1.27-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS capsule-builder
 ARG TARGETARCH
 WORKDIR /src
 COPY native/execenv/capsule.c native/execenv/capsule.c
@@ -103,7 +103,7 @@ RUN sh scripts/build-execenv-capsule.sh "$TARGETARCH" /out/iterion-execenv-capsu
 # ---------------------------------------------------------------------
 # Stage 3 — Pinned LLM CLIs
 # ---------------------------------------------------------------------
-FROM node:26-bookworm-slim@sha256:cd565714d4da3e84bfd341e31448f81d47c6362198f152345297c9c1154e6341 AS llm-clis
+FROM node:26-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 AS llm-clis
 WORKDIR /llm
 COPY docker/llm-clis/package.json ./package.json
 # npm install (no lock yet) honours the exact pinned versions in
@@ -116,7 +116,7 @@ RUN --mount=type=cache,target=/root/.npm \
 # ---------------------------------------------------------------------
 # Stage 4 — Runtime
 # ---------------------------------------------------------------------
-FROM debian:12-slim@sha256:abd67ffcfa541b485a3dff59865ab629aa048a6c613e639d36e7456b0b229241 AS runtime
+FROM debian:12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 
 # NOTE: the VERSION/COMMIT ARGs are consumed at the BOTTOM of this stage (just
 # above the iterion binary COPY). COMMIT changes on every push; declaring it
@@ -153,6 +153,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     rm -f /etc/apt/apt.conf.d/docker-clean \
  && apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends \
         git \
         ca-certificates \
@@ -169,7 +170,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 # GitLab merge requests (inline comments + one-click ```suggestion
 # blocks) from here. Single static binary from the gitlab-org/cli
 # goreleaser archive (binary at bin/glab); dpkg arch matches the asset.
-ARG GLAB_VERSION=1.102.0
+# renovate: datasource=gitlab-releases depName=gitlab-org/cli
+ARG GLAB_VERSION=1.133.0
 RUN ARCH="$(dpkg --print-architecture)" \
  && curl -fsSL "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${ARCH}.tar.gz" \
         | tar -xz -C /usr/local/bin --strip-components=1 bin/glab \
@@ -180,7 +182,8 @@ RUN ARCH="$(dpkg --print-architecture)" \
 # from the same runner pod as glab. Single static tarball; the asset
 # layout is `gh_${VERSION}_linux_${ARCH}/bin/gh`, so `--strip-components 2`
 # pulls the binary out of the versioned directory.
-ARG GH_VERSION=2.65.0
+# renovate: datasource=github-releases depName=cli/cli
+ARG GH_VERSION=2.105.0
 RUN ARCH="$(dpkg --print-architecture)" \
  && curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${ARCH}.tar.gz" \
         | tar -xz -C /usr/local/bin --strip-components=2 "gh_${GH_VERSION}_linux_${ARCH}/bin/gh" \
@@ -192,7 +195,8 @@ RUN ARCH="$(dpkg --print-architecture)" \
 # within ±1 minor for the verbs we use (apply, exec, wait, delete).
 # ~50 MB at this version, which is small relative to the Node + Go
 # + LLM CLIs already in the image.
-ARG KUBECTL_VERSION=v1.36.0
+# renovate: datasource=github-releases depName=kubernetes/kubernetes
+ARG KUBECTL_VERSION=v1.36.7
 RUN ARCH="$(dpkg --print-architecture)" \
  && case "$ARCH" in \
         amd64) KARCH=amd64 ;; \
@@ -289,3 +293,19 @@ ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/iterion"]
 # Helm chart server.command / runner.command override this for the
 # runner pool. Override at `docker run` time for ad-hoc CLI use.
 CMD ["server", "--port", "4891", "--bind", "0.0.0.0"]
+
+# No Go binary this image ships carries the Exact build tag (ADR-181 D1).
+# The exact-tag-probe stage reads the buildinfo of every Go binary in the
+# runtime stage, however it got there, and fails the build when one was
+# built with the tag; the image this file builds is the last stage, made only
+# once the probe passed, with the probe's report. internal/ciguard's
+# exact_release_* tests pin this block in every Dockerfile an image workflow
+# builds and run its command over fixture trees.
+FROM --platform=$BUILDPLATFORM golang:1.27-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS exact-tag-probe
+WORKDIR /exact-tag-probe
+RUN --mount=type=bind,from=runtime,target=/image \
+    GOTOOLCHAIN=local go version -m /image > go-binaries && \
+    awk -F '\t' 'function flush() { if (bin != "") print bin "\t" tags } !/^\t/ { flush(); bin = $0; tags = "-tags=" } $2 == "build" && $3 ~ /^-tags=/ { tags = $3; if ($3 ~ /iterion_exact/) { print "exact-tag-probe: " bin " refused, built with " $3 > "/dev/stderr"; bad = 1 } } END { flush(); exit bad }' go-binaries > report
+
+FROM runtime
+COPY --from=exact-tag-probe /exact-tag-probe/report /usr/share/iterion/exact-tag-probe.txt

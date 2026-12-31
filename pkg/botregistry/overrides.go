@@ -10,13 +10,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/yamlx"
 	"github.com/gofrs/flock"
+	"github.com/iterion-cloud/iterion/internal/yamlx"
 	"gopkg.in/yaml.v3"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // overridesRelPath is the workspace-local file that overrides per-bot

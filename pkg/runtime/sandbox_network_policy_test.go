@@ -2,7 +2,7 @@ package runtime
 
 import (
 	"context"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
 	"io"
 	"net"
 	"net/url"
@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/sandbox/noop"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/noop"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // `network: allowlist` is an egress boundary an operator declares in the

@@ -3,15 +3,16 @@ package runview
 import (
 	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // launchLoggingWarnings drives Service.Launch on the bot at path under
@@ -55,8 +56,50 @@ func TestLaunchWarnsOnALaunchRowThatReachesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := unreachedLaunchRowWarnings(wf, []ModelOverrideEntry{{Selector: "work"}, {Selector: "*"}, {Selector: "agent"}, {Selector: "work#glm"}}, llmroute.BotIdentity{ID: "gwhint"}); len(got) != 0 {
-		t.Errorf("unreachedLaunchRowWarnings = %q, want none for rows that reach a site", got)
+	if got := UnreachedLaunchRowWarnings(wf, []ModelOverrideEntry{{Selector: "work"}, {Selector: "*"}, {Selector: "agent"}, {Selector: "work#glm"}}, llmroute.BotIdentity{ID: "gwhint"}); len(got) != 0 {
+		t.Errorf("UnreachedLaunchRowWarnings = %q, want none for rows that reach a site", got)
+	}
+}
+
+// A near miss is only a hint. It must not turn a non-matching cell into a
+// pin, nor log again on the next launch of the same bot.
+func TestLaunchBotSpellingWarnings(t *testing.T) {
+	// Scope the process-wide log key to this invocation, even with -count.
+	root, err := os.MkdirTemp(t.TempDir(), "review-pr-pool-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := filepath.Base(root)
+	typo := strings.ReplaceAll(id, "-", "_") + "/work"
+	var log bytes.Buffer
+	pub := &stubLaunchPublisher{}
+	svc, err := NewService(root, WithLogger(iterlog.New(iterlog.LevelWarn, &log)), WithLaunchPublisher(pub))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := &store.RunLLMRoutePolicy{Overrides: []store.RunLLMRouteOverride{
+		{Selector: "Review-PR/work", Model: "ignored"},
+		{Selector: typo, Model: "ignored"},
+		{Selector: "other/work", Model: "ignored"},
+		{Selector: "REVIEW-*/work", Model: "ignored"},
+	}}
+	for range 2 {
+		_, err := svc.Launch(context.Background(), LaunchSpec{
+			FilePath: "gwhint.bot", Source: gatewayHintBot,
+			BotID: id, BotManifestName: "review-pr", LLMRoutePolicy: policy,
+		})
+		requireAdmitted(t, pub, err)
+		if len(pub.lastSpec.ModelOverrides) != 0 {
+			t.Fatal("a near miss changed the launch's pins")
+		}
+	}
+	for _, want := range []string{`"Review-PR/work"`, `did you mean "review-pr"?`, typo, `did you mean "` + id + `"?`} {
+		if strings.Count(log.String(), want) != 1 {
+			t.Errorf("want %s once across two launches, got %q", want, log.String())
+		}
+	}
+	if strings.Count(log.String(), "did you mean") != 2 {
+		t.Error("only literal near misses should get a suggestion")
 	}
 }
 

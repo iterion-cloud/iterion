@@ -25,8 +25,10 @@ export interface ShareView {
   visible_paths: string[];
   read_only: boolean;
   enabled: boolean;
-  token_last4: string;
-  fingerprint: string;
+  // The token's descriptors are served to the team's admins only; a viewer
+  // or member gets the share without them.
+  token_last4?: string;
+  fingerprint?: string;
   created_at: string;
   expires_at: string;
   revoked_at?: string;

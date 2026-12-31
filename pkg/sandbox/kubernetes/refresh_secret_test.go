@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
 // decodedSecretValues returns the set of decoded plaintext values in a
@@ -38,6 +38,8 @@ func decodedSecretValues(t *testing.T, manifest []byte) map[string]bool {
 func TestRenderRefreshedSecret(t *testing.T) {
 	r := &Run{
 		namespace:             "ns",
+		podName:               "iterion-run-x",
+		podUID:                "pod-uid-x",
 		secretFilesSecretName: "iterion-run-x-secret-files",
 		info:                  sandbox.RunInfo{RunID: "x", FriendlyName: "friendly"},
 		secretFiles: []sandbox.SecretFileMount{

@@ -15,10 +15,10 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongotest"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/store/blob"
-	mongostore "github.com/SocialGouv/iterion/pkg/store/mongo"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/blob"
+	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
 )
 
 // The suite needs a real replica set (change streams) — same gate as
@@ -549,7 +549,8 @@ func (nopBlob) PutIRBlob(context.Context, string, []byte) error {
 func (nopBlob) GetIRBlob(context.Context, string) ([]byte, error) {
 	return nil, blob.ErrArtifactNotFound
 }
-func (nopBlob) DeleteRunIR(context.Context, string) error { return nil }
+func (nopBlob) DeleteRunIR(context.Context, string) error     { return nil }
+func (nopBlob) DeleteIRBlobKey(context.Context, string) error { return nil }
 func (nopBlob) PutBackendSession(context.Context, string, string, []byte) error {
 	return nil
 }

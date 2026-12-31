@@ -4,7 +4,7 @@ import (
 	"io"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/sandbox/execenv/protocol"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/execenv/protocol"
 )
 
 // prefixWriter leaves the exec-owned stdout copier in charge of drain/WaitDelay.

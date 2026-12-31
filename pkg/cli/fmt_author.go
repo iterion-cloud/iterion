@@ -14,13 +14,13 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
-	"github.com/SocialGouv/iterion/pkg/dsl/author"
-	"github.com/SocialGouv/iterion/pkg/dsl/canon"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	"github.com/SocialGouv/iterion/pkg/dsl/unparse"
-	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/dsl/author"
+	"github.com/iterion-cloud/iterion/pkg/dsl/canon"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unparse"
+	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
 )
 
 var (

@@ -36,12 +36,12 @@ import (
 
 	"slices"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/botsource"
-	"github.com/SocialGouv/iterion/pkg/config"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/botsource"
+	"github.com/iterion-cloud/iterion/pkg/config"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // BotRoles is the role→bot-id override record. Each field, when non-nil,
@@ -469,7 +469,7 @@ func botVarNameOK(name string) bool {
 // DSL var to declare it. This is botVarNameOK — the same grammar the
 // bot_vars record validates writes by — read from the launch side: a
 // sovereign pool's provision stamps exactly these onto an integration's
-// launch_vars (the ITERION_VIBE_* routing dials, the model ids), so the
+// launch_vars (env-shaped routing dials, the model ids), so the
 // strict launch check classifies them here (#2416) rather than refuse them
 // as inputs naming no var of the workflow (#1757). An infra or credential
 // name is NOT engine-injected: no ladder level carries it, so a launch
@@ -492,9 +492,17 @@ func EngineInjectedVarName(name string) bool { return botVarNameOK(name) }
 // declares no var for it, and the IR drops it at wiring time, which is the
 // opt-in the mint documents. The names are the mint's complete list, so the
 // classification cannot drift from what is actually injected.
+//
+// The launch vars the server stamps (store.ServerStampedLaunchVars — the
+// gate_advisory_bot mark the forge launch writes on a bot without the
+// `statuses` scope) classify engine-injected for the same reason: no
+// workflow declares them, and refusing them would refuse a launch over a
+// name its caller never sent.
 func SplitEngineInjectedInputs(names []string) (injected, refused []string) {
 	for _, name := range names {
-		if EngineInjectedVarName(name) || slices.Contains(store.ServerMintedLaunchVars[:], name) {
+		if EngineInjectedVarName(name) ||
+			slices.Contains(store.ServerMintedLaunchVars[:], name) ||
+			slices.Contains(store.ServerStampedLaunchVars[:], name) {
 			injected = append(injected, name)
 		} else {
 			refused = append(refused, name)

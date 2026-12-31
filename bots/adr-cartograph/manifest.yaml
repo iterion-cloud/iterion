@@ -1,7 +1,11 @@
 name: adr-cartograph
 display_name: Adry
 icon: 🗺️
-version: 2.1.2
+version: 2.1.3
+## 2.1.3 — mark_issue_for_review answers `{"text": …}` on every path
+## and sends the dispatcher's own answer to stderr (#3421); an HTTP error
+## status is a failed request (`curl -f`), reported as skipped instead of
+## read as a transition requested.
 ## 2.1.2 — the survey's scope discipline names the inventory its own prompt
 ## renders (`input.recently_changed_code_files`) instead of the var that
 ## produced it, which no channel of the node shows.
@@ -56,6 +60,7 @@ when_to_use: |
   than that.
 author: SocialGouv (devthejo) — adr-cartograph/main.bot
 category: document
+tier: beta
 tags: [docs, architecture, ships-code]
 schema_version: 1
 
@@ -86,5 +91,8 @@ launch:
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= 7.57.0"

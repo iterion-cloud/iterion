@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // GateInput bundles what a launch surface knows at tick time. The

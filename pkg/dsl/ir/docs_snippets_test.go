@@ -2,14 +2,14 @@ package ir
 
 import (
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/docfences"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/dsl/docfences"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
 )
 
 // Every ```iter fence in the repository's documentation is a program the
@@ -164,21 +164,6 @@ func indentSnippet(header, body string) string {
 	return b.String()
 }
 
-// firstEdgeSource returns the source node of the first edge line, for the
-// synthetic `entry:` of an edges fragment.
-func firstEdgeSource(body string) string {
-	for _, l := range strings.Split(body, "\n") {
-		s := strings.TrimSpace(l)
-		if s == "" || strings.HasPrefix(s, "#") {
-			continue
-		}
-		if i := strings.Index(s, "->"); i > 0 {
-			return strings.TrimSpace(s[:i])
-		}
-	}
-	return "_entry"
-}
-
 // compileSnippet returns the parse errors and the compile errors of a
 // snippet assembled per its tag.
 func compileSnippet(s docfences.Fence) (parseErrs, compileErrs []string, err error) {
@@ -190,7 +175,7 @@ func compileSnippet(s docfences.Fence) (parseErrs, compileErrs []string, err err
 		src = withSyntheticWorkflow(s.Body)
 	case tag == "fragment:edges":
 		header, body := hoistProfileHeader(s.Body)
-		src = header + indentSnippet("workflow _snippet:\n  entry: "+firstEdgeSource(body), body)
+		src = header + indentSnippet("workflow _snippet:\n  entry: "+docfences.FirstEdgeSource(body), body)
 	case tag == "fragment:workflow":
 		header, body := hoistProfileHeader(s.Body)
 		src = header + indentSnippet("workflow _snippet:", body)

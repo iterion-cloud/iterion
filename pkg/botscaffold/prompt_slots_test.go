@@ -1,7 +1,7 @@
 package botscaffold
 
 import (
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
 	"os"
 	"path/filepath"
 	"regexp"

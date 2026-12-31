@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
 // podStartState is what the cluster says about a pod that never reached
@@ -209,4 +209,48 @@ func podStartFailure(waitErr error, st podStartState) error {
 		return err
 	}
 	return fmt.Errorf("sandbox not placed — %s: %w", why, errors.Join(sandbox.ErrCapacity, err))
+}
+
+// quotaRefusalMarker is the ResourceQuota admission plugin's wording for a
+// create refused for lack of room ("exceeded quota: <name>, requested: …,
+// used: …, limited: …"). Its other refusals — "failed quota: … must
+// specify …", "insufficient quota to match these scopes" — and an RBAC
+// Forbidden name a manifest or a role no later attempt changes, so they
+// stay terminal. applyManifest sets LC_ALL=C on kubectl, which keeps the
+// wording stable across user locales.
+const quotaRefusalMarker = "exceeded quota:"
+
+// quotaRefusalTail starts the amount list the plugin's refusal always carries.
+const quotaRefusalTail = ", requested:"
+
+// The apiserver prefixes webhook and ValidatingAdmissionPolicy denials
+// even when their message quotes the entire quota refusal. The policy
+// name may be followed by "with binding '<name>'" before "denied request".
+const (
+	webhookDenialPhrase = "admission webhook"
+	policyDenialPhrase  = "ValidatingAdmissionPolicy "
+)
+
+// quotaRefusal marks the ResourceQuota plugin's own refusal as capacity.
+// No run code executed, so a later attempt can start from scratch when the
+// namespace has room. Keep the original error and its amounts reachable
+// through errors.Join, as podStartFailure does for scheduling failures.
+func quotaRefusal(applyErr error) error {
+	if applyErr == nil {
+		return nil
+	}
+	for line := range strings.Lines(applyErr.Error()) {
+		// boundedApply includes kubectl's warnings before the refusal.
+		// Warning text can mention either a policy or a quota.
+		if strings.HasPrefix(strings.TrimPrefix(line, "output: "), "Warning:") {
+			continue
+		}
+		if strings.Contains(line, webhookDenialPhrase) || strings.Contains(line, policyDenialPhrase) {
+			return applyErr
+		}
+		if _, tail, found := strings.Cut(line, quotaRefusalMarker); found && strings.Contains(tail, quotaRefusalTail) {
+			return fmt.Errorf("sandbox not placed — the namespace quota refused it: %w", errors.Join(sandbox.ErrCapacity, applyErr))
+		}
+	}
+	return applyErr
 }

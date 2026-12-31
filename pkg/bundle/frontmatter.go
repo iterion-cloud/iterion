@@ -6,9 +6,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
 )
 
 // Frontmatter is the optional `## ---` … `## ---` YAML block at the head of

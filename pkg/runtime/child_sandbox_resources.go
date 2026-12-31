@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/internal/shellquote"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/internal/shellquote"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 const childResourceIOTimeout = 30 * time.Second
@@ -340,6 +340,15 @@ func (r *childPathRun) Cleanup(context.Context) error { return nil } // borrowed
 func (r *childPathRun) HostExecutesCommands() bool {
 	hr, ok := r.Run.(sandbox.HostRun)
 	return ok && hr.HostExecutesCommands()
+}
+
+// ProxyEndpoint keeps the parent's egress policy visible through every
+// child devbox decorator, including nested sub-bots.
+func (r *childPathRun) ProxyEndpoint() string {
+	if proxy, ok := r.Run.(sandbox.ProxiedRun); ok {
+		return proxy.ProxyEndpoint()
+	}
+	return ""
 }
 
 // Preserve the capability tested by script staging and delegate state mirroring.

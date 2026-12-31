@@ -382,7 +382,11 @@ func showAt(dir, ref, relPath string) ([]byte, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", NoRunHooks("show", ref+":"+relPath)...)
 	cmd.Dir = dir
-	cmd.Env = gitEnv()
+	env, err := HostIsolationEnv(dir, gitEnv())
+	if err != nil {
+		return nil, fmt.Errorf("git show %s:%s: %w", ref, relPath, err)
+	}
+	cmd.Env = env
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

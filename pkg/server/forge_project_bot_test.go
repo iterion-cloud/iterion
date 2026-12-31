@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // projectBotGitLab is a GitLab that serves the OAuth bootstrap end to end:
@@ -65,6 +65,7 @@ func (m *projectBotGitLab) server() *httptest.Server {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": grant, "refresh_token": "refresh-1", "expires_in": 7200, "scope": "api", "token_type": "bearer"})
 	})
+	serveGitLabTokenSelf(mux)
 	mux.HandleFunc("GET /api/v4/user", func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -138,7 +139,7 @@ func (m *projectBotGitLab) server() *httptest.Server {
 		}
 		m.minted[pbMinted] = true
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": 58, "user_id": 575, "name": "iterion-bot", "token": pbMinted, "scopes": []string{"api"}, "access_level": 40, "expires_at": expires})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 58, "user_id": 575, "name": "iterion-bot", "token": pbMinted, "scopes": []string{"api"}, "access_level": m.mintBody["access_level"], "expires_at": expires})
 	})
 	mux.HandleFunc("DELETE /api/v4/projects/group%2Fapi/access_tokens/{id}", func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
@@ -175,7 +176,7 @@ func newProjectBotTestServer(t *testing.T) *Server {
 // GitLab OAuth connection posting as project bots, and returns the connection.
 func oauthConnectProjectBot(t *testing.T, s *Server, base string) forge.Connection {
 	t.Helper()
-	ctx := superAdminCtx()
+	ctx := liveSuperAdminCtx(t, s)
 	w := httptest.NewRecorder()
 	s.handleConnectForge(w, forgeReq(ctx, "POST", "/api/teams/t1/forge/connections",
 		`{"provider":"gitlab","mode":"oauth","forge_base_url":"`+base+`","bot_identity":"project_token","next":"/integrations"}`, "t1"))
@@ -211,7 +212,7 @@ func TestForgeIntegration_OAuthProjectBot_ConnectEnableDisable(t *testing.T) {
 	srv := gl.server()
 	defer srv.Close()
 	s := newProjectBotTestServer(t)
-	ctx := superAdminCtx()
+	ctx := liveSuperAdminCtx(t, s)
 
 	// The PLATFORM registration of the instance's application, carrying the
 	// hook base the instance accepts.
@@ -274,7 +275,7 @@ func TestForgeIntegration_OAuthProjectBot_ConnectEnableDisable(t *testing.T) {
 	if mintAuth != pbGrant {
 		t.Errorf("the mint rode %q, want the OAuth grant", mintAuth)
 	}
-	if mintBody["name"] != "iterion-bot" || mintBody["access_level"] != float64(40) {
+	if mintBody["name"] != "iterion-bot" || mintBody["access_level"] != float64(forge.ProjectBotAccessLevel) {
 		t.Errorf("mint body = %v", mintBody)
 	}
 	if hookURL, _ := hookBody["url"].(string); !strings.HasPrefix(hookURL, "https://iterion.fabrique.example/api/webhooks/gitlab/") {

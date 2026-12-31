@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // clientBearerForTest reads the OAuth bearer a resolved claw client will send.

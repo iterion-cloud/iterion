@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 )
 
 // `iterion validate` must surface the same requirement the push guard and the

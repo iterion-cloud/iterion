@@ -2,13 +2,13 @@ package ast_test
 
 import (
 	"encoding/json"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
-	"github.com/SocialGouv/iterion/pkg/dsl/unparse"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unparse"
 )
 
 // buildTestFile creates a comprehensive ast.File with at least one of each node type.

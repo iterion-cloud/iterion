@@ -198,6 +198,14 @@ func TestProdWatch_SentryFollowUpsOfAFoldFoldToo(t *testing.T) {
 	if single, folds := sentrySingles(o, "escalated", "F-"), sentryFolds(o); single != 1 || strings.Join(folds, " ") != "escalated:3" {
 		t.Fatalf("four escalations at max_alerts_per_lane 1: want one alert and a note of 3, got %v %v", sentryAlerts(o), folds)
 	}
+	// The note records the escalated severity for every member. A later
+	// event at that same level must stay quiet.
+	for k := 0; k < 4; k++ {
+		h.sentry.edit(fmt.Sprint(9001+k), func(i *pwSentryIssue) { i.LastSeen = time.Now().Add(2 * time.Second) })
+	}
+	if o := sentryTick(t, h, wf); len(sentryAlerts(o)) != 0 {
+		t.Fatalf("escalated to high (said, one by one or in a note), firing again at high: want nothing, got %v %v", sentryAlerts(o), sentryFolds(o))
+	}
 }
 
 // TestProdWatch_AFoldNoteIsNeverCutByTheCap: the per-run cap bounds the

@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate/claudesdk"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate/claudesdk"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
 )
 
 // The PreToolUse hook materializes a secret into the field that names its

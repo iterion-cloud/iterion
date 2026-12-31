@@ -6,12 +6,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/backendcaps"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/backendcaps"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // buildWithBackend runs BuildExecutor — the ONE path every plane builds its
@@ -42,7 +42,7 @@ func buildWithBackend(t *testing.T, nodeBackend string, overrides model.ModelOve
 		Logger:         iterlog.New(iterlog.LevelDebug, &buf),
 		SandboxDrivers: drivers,
 	}
-	if _, err := BuildExecutor(spec); err != nil {
+	if _, err := BuildExecutor(preparedExecutorFixture(t, spec)); err != nil {
 		t.Fatalf("BuildExecutor: %v", err)
 	}
 	return buf.String()

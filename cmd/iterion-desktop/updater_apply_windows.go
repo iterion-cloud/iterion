@@ -12,9 +12,9 @@ import (
 
 // applyArtifact writes and swaps the running .exe using go-selfupdate's safe
 // replacement flow (new file, old-file backup, rollback on failure, Windows
-// old-file handling). DownloadAndApply has already verified the Ed25519
-// artefact signature; the checksum is supplied to go-selfupdate as a second
-// guard during replacement.
+// old-file handling). DownloadAndApply has already matched the artefact
+// against the sha256 the signed manifest carries; the checksum is supplied to
+// go-selfupdate as a second guard during replacement.
 func applyArtifact(body []byte, rel *Release) error {
 	exe, err := os.Executable()
 	if err != nil {

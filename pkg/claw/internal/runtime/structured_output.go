@@ -3,7 +3,7 @@ package runtime
 import (
 	"errors"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/tools"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/tools"
 )
 
 const structuredOutputRequiresWorkMessage = "structured_output rejected: no work has been performed yet in this session. Do the mission with the available tools first; call structured_output only when the mission is complete — it ends the session"

@@ -10,10 +10,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // bindScratchDriver is docker with host bind mounts: a sandbox whose spec
@@ -40,13 +40,15 @@ func (d *bindScratchDriver) Start(_ context.Context, p sandbox.PreparedSpec, _ s
 	defer d.mu.Unlock()
 	scratch := ""
 	for _, m := range p.(stallingPrepared).spec.Mounts {
-		if !strings.Contains(m, "target="+sandboxScratchContainerPath+",") {
+		// Read the exact bind emitted by applyScratchMount. A comma in
+		// t.TempDir (including a subtest name) can precede its unique
+		// suffix, so splitting the source would share it across processes.
+		source, ok := strings.CutPrefix(m, "source=")
+		if !ok {
 			continue
 		}
-		for _, kv := range strings.Split(m, ",") {
-			if strings.HasPrefix(kv, "source=") {
-				scratch = strings.TrimPrefix(kv, "source=")
-			}
+		if path, ok := strings.CutSuffix(source, ",target="+sandboxScratchContainerPath+",type=bind"); ok {
+			scratch = path
 		}
 	}
 	if scratch == "" {

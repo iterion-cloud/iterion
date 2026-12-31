@@ -113,7 +113,7 @@ services:
     entrypoint: ["/bin/sh", "/usr/local/bin/s3-init.sh"]
 
   iterion-server:
-    image: ghcr.io/socialgouv/iterion:edge
+    image: ghcr.io/iterion-cloud/iterion:edge
     build:
       context: .
       dockerfile: Dockerfile
@@ -144,7 +144,13 @@ services:
       # --- Auth (Phase A–D) ----------------------------------------
       # Required in cloud mode. Override via .env at the repo root.
       ITERION_JWT_SECRET: ${ITERION_JWT_SECRET:-ZGV2LWp3dC1zZWNyZXQtcGxlYXNlLXJvdGF0ZS1iZWZvcmUtcHJvZHVjdGlvbi11c2U=}
+      # The first boot pins this key to the id "default" in the Mongo
+      # volume: another key later takes a new id through the ring
+      # (ITERION_SECRETS_KEYS + ITERION_SECRETS_KEY_ID, which win over
+      # the bare key), or a fresh volume (task cloud:down drops it).
       ITERION_SECRETS_KEY: ${ITERION_SECRETS_KEY:-ZGV2LXNlY3JldHMta2V5LXJvdGF0ZS1pbi1wcm9kISE=}
+      ITERION_SECRETS_KEYS: ${ITERION_SECRETS_KEYS:-}
+      ITERION_SECRETS_KEY_ID: ${ITERION_SECRETS_KEY_ID:-}
       ITERION_BOOTSTRAP_ADMIN_EMAIL: ${ITERION_BOOTSTRAP_ADMIN_EMAIL:-admin@dev.local}
       ITERION_SIGNUP_MODE: ${ITERION_SIGNUP_MODE:-invite_only}
       ITERION_PUBLIC_URL: ${ITERION_PUBLIC_URL:-http://localhost:4891}
@@ -186,7 +192,7 @@ services:
     command: ["server", "--port", "4891", "--bind", "0.0.0.0"]
 
   iterion-runner:
-    image: ghcr.io/socialgouv/iterion:edge
+    image: ghcr.io/iterion-cloud/iterion:edge
     build:
       context: .
       dockerfile: Dockerfile
@@ -224,6 +230,15 @@ services:
       ITERION_PUBLIC_URL: ${ITERION_PUBLIC_URL:-http://localhost:4891}
       ITERION_LOG_FORMAT: json
       ITERION_LOG_LEVEL: info
+      # This image is built with VERSION=dev, which no requires.iterion
+      # floor can be ordered against: a cloud runner refuses a floored bot
+      # on such a build unless this explicit dev hatch is set.
+      ITERION_RUNNER_ALLOW_UNORDERED_BUILD: "1"
+      # This stack has no sandbox driver (no kubernetes), and a cloud runner
+      # refuses every run without a container sandbox — so it would refuse
+      # to start. This dev hatch lets runs execute inside the runner
+      # container, beside the dev credentials below. Never in production.
+      ITERION_SANDBOX_CLOUD_REQUIRED: "off"
       # Cloud mode refuses to start without a JWT secret: the same value
       # as the server's.
       ITERION_JWT_SECRET: ${ITERION_JWT_SECRET:-ZGV2LWp3dC1zZWNyZXQtcGxlYXNlLXJvdGF0ZS1iZWZvcmUtcHJvZHVjdGlvbi11c2U=}
@@ -231,6 +246,8 @@ services:
       # it can unseal the per-run RunBundle (BYOK + OAuth-forfait).
       # Phase C+D.
       ITERION_SECRETS_KEY: ${ITERION_SECRETS_KEY:-ZGV2LXNlY3JldHMta2V5LXJvdGF0ZS1pbi1wcm9kISE=}
+      ITERION_SECRETS_KEYS: ${ITERION_SECRETS_KEYS:-}
+      ITERION_SECRETS_KEY_ID: ${ITERION_SECRETS_KEY_ID:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     volumes:

@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 const maxReviewCompanionMessageChars = 800
@@ -33,6 +33,12 @@ const reviewCompanionMessageDescription = "Human-facing review instruction. Star
 func (e *ClawExecutor) ExecuteReviewCompanion(ctx context.Context, node *ir.HumanNode, systemText, userMessage string) (map[string]any, error) {
 	if node == nil {
 		return nil, fmt.Errorf("model: review companion: nil node")
+	}
+	// The companion's answer is a value of the run (ADR-181 P9b): it is read
+	// under the run's value contract, derived here as Execute derives it.
+	ctx, err := withNodeValueContract(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("model: review node %q: %w", node.ID, err)
 	}
 	base, ok := e.schemas[node.OutputSchema]
 	if !ok {

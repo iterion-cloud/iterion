@@ -2,13 +2,13 @@ package unit
 
 import (
 	"bytes"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
 )
 
 // The AST a caller hands to LoadDirWithMainAST is read, never written: the

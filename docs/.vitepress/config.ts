@@ -5,7 +5,8 @@ import { withMermaid } from 'vitepress-plugin-mermaid'
 import type MarkdownIt from 'markdown-it'
 import { githubSlug } from './github-slug.mjs'
 import { REPO, rewriteHref } from './rewrite-href.mjs'
-import { literalChangelogProse } from './changelog-prose.mjs'
+import { isChangelogPage, leanChangelogChunks, readChangelogSource, refuseChangelogSources, renderChangelog, renderChangelogSearch } from './changelog-inert.mjs'
+import { ATTRS, escapeAngles, escapeBraces } from './escape.mjs'
 
 // Docs are authored to be read on github.com: hundreds of links escape /docs
 // (../pkg/*.go, ../README.md, ...) or point at raw in-repo source artifacts.
@@ -35,69 +36,13 @@ function githubLinks(md: MarkdownIt) {
   }
 }
 
-// The docs are authored for github.com and use angle-bracket placeholder
-// notation everywhere (`<path>`, `<port>`, `<provider>`, `<path|git-url>`).
-// markdown-it emits some of these as raw inline HTML, and VitePress's Vue
-// compiler then chokes on them (invalid/duplicate attributes, unknown tags).
-// Escape any raw HTML token whose tag is NOT a genuine HTML element, so
-// placeholders render as literal text while real markup (<br/>, <details>,
-// <img>, ...) is preserved.
-const REAL_HTML_TAG =
-  /^<\/?(a|abbr|b|blockquote|br|caption|code|col|colgroup|dd|details|div|dl|dt|em|figcaption|figure|h[1-6]|hr|i|img|kbd|li|mark|ol|p|picture|pre|q|s|samp|section|small|source|span|strong|sub|summary|sup|table|tbody|td|tfoot|th|thead|tr|u|ul|var|wbr)(\s|\/|>|$)/i
-
-function escapeAngles(md: MarkdownIt) {
-  const escape = (raw: string) => raw.replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  // Tag-by-tag, not token-by-token: an html_block that opens with a real tag
-  // (<details>...) swallows following lines up to the next blank line, so a
-  // whole prose block rides inside one token and any tag-looking fragment in
-  // it (<run>, <tbody>, <Route ...>) would reach the Vue compiler raw. The
-  // changelog page is prose only — its sole real markup is the details
-  // wrapper release-it emits, and a blank line in a body splits the block
-  // into sibling tokens, so the rule keys on the page, not on the token.
-  // Elsewhere, a details block gets the same prose treatment and the
-  // REAL_HTML_TAG contract holds for every other token.
-  for (const rule of ['html_inline', 'html_block'] as const) {
-    md.renderer.rules[rule] = (tokens, idx, _options, env) => {
-      const content = tokens[idx].content
-      const prose =
-        env?.relativePath === 'changelog.md' || /^<details[\s>]/i.test(content.trim())
-      return content.replace(/<\/?[a-zA-Z][^<>]*>/g, (m) => {
-        if (prose) return /^<\/?(details|summary)[\s/>]/i.test(m) ? m : escape(m)
-        return REAL_HTML_TAG.test(m) ? m : escape(m)
-      })
-    }
-  }
-}
-
-// DSL template syntax (`{{input.field}}`, `{{vars.name}}`) fills these docs, in
-// prose and in inline code. VitePress compiles page markdown as a Vue template,
-// so a contiguous `{{ ... }}` is evaluated as an expression (breaking the build,
-// or rendering empty). Neutralize the delimiters to HTML entities in prose text
-// and inline-code tokens — the browser shows literal `{{ }}`. Fenced blocks are
-// left alone: Shiki splits `{{` across separate spans, so Vue never sees a
-// contiguous mustache there. This is scoped to markdown content and never
-// touches the theme (unlike a global `vue.compilerOptions.delimiters`, which
-// breaks VPHero/VPButton/nav).
-function escapeBraces(md: MarkdownIt) {
-  const neutralize = (html: string) =>
-    html.replace(/\{\{/g, '&#123;&#123;').replace(/\}\}/g, '&#125;&#125;')
-  const wrap = (rule: 'text' | 'code_inline', fallback: (t: any, i: number) => string) => {
-    const prev = md.renderer.rules[rule] || fallback
-    md.renderer.rules[rule] = (tokens, idx, options, env, self) =>
-      neutralize(prev(tokens, idx, options, env, self))
-  }
-  wrap('text', (t, i) => md.utils.escapeHtml(t[i].content))
-  wrap('code_inline', (t, i) => `<code>${md.utils.escapeHtml(t[i].content)}</code>`)
-  // html_inline/html_block carry `{{ }}` too once escapeAngles passes a real
-  // tag's block through raw; the use chain wraps escapeAngles' renderers.
-  wrap('html_inline', (t, i) => t[i].content)
-  wrap('html_block', (t, i) => t[i].content)
-}
+// The site's source directory: config.ts lives in docs/.vitepress.
+const DOCS_DIR = join(__dirname, '..')
 
 // Build a collapsed sidebar group listing every .md in a docs subdir.
 // Returns null when the directory is absent or empty so the group is dropped.
 function recordsGroup(text: string, dir: string) {
-  const abs = join(__dirname, '..', dir)
+  const abs = join(DOCS_DIR, dir)
   if (!existsSync(abs)) return null
   const items = readdirSync(abs)
     .filter((f) => f.endsWith('.md') && f.toLowerCase() !== 'readme.md')
@@ -250,6 +195,7 @@ const sidebar = [
     text: 'Architecture & contribution',
     items: [
       { text: 'Architecture', link: '/architecture' },
+      { text: 'Code architecture', link: '/code-architecture' },
       { text: 'Development', link: '/development' },
       { text: 'E2E coverage', link: '/e2e_coverage' },
       { text: 'Live E2E coverage', link: '/live-e2e-coverage' },
@@ -314,7 +260,10 @@ export default withMermaid(
     // index.md. Nested READMEs build to `<dir>/README.html` (VitePress does not
     // treat README as a directory index), so link them as `/<dir>/README`, never
     // the bare `/<dir>/` directory (which would 404).
-    srcExclude: ['README.md'],
+    // changelog/archive/ holds the archived majors' sources: commit text,
+    // rendered by changelog-inert.mjs into the changelog/vN stubs, never
+    // compiled as pages.
+    srcExclude: ['README.md', 'changelog/archive/**'],
     // localhost:* appears as illustrative example URLs in operator docs.
     ignoreDeadLinks: [/^https?:\/\/localhost/],
     head: [
@@ -330,8 +279,8 @@ export default withMermaid(
             'Build, run and orchestrate agentic AI workflows. Define them as readable .bot files and operate every run — locally, in CI, or across a multi-tenant cloud.',
         },
       ],
-      ['meta', { property: 'og:image', content: 'https://socialgouv.github.io/iterion/og.png' }],
-      ['meta', { property: 'og:url', content: 'https://socialgouv.github.io/iterion/' }],
+      ['meta', { property: 'og:image', content: 'https://iterion-cloud.github.io/iterion/og.png' }],
+      ['meta', { property: 'og:url', content: 'https://iterion-cloud.github.io/iterion/' }],
       ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
       ['meta', { name: 'twitter:title', content: 'Iterion — build, run and orchestrate agentic AI workflows' }],
       [
@@ -342,22 +291,63 @@ export default withMermaid(
             'Build, run and orchestrate agentic AI workflows. Define them as readable .bot files and operate every run — locally, in CI, or across a multi-tenant cloud.',
         },
       ],
-      ['meta', { name: 'twitter:image', content: 'https://socialgouv.github.io/iterion/og.png' }],
+      ['meta', { name: 'twitter:image', content: 'https://iterion-cloud.github.io/iterion/og.png' }],
     ],
     markdown: {
       // Heading anchors follow GitHub's rule (github-slug.mjs), so a
       // `#fragment` written for github.com resolves here too; `task
       // docs:links` checks every link against that one rule.
       anchor: { slugify: githubSlug },
+      // markdown-it-attrs off everywhere (escape.mjs).
+      attrs: ATTRS,
       // The .bot DSL uses ```iter fences (YAML-like, indentation-based) — alias
       // to the bundled yaml grammar. (```ebnf isn't bundled either but has no
       // close bundled match; it falls back to plain text on its own.)
       languageAlias: { iter: 'yaml' },
-      config: (md) => md.use(literalChangelogProse).use(escapeAngles).use(escapeBraces).use(githubLinks),
+      config: (md) => md.use(refuseChangelogSources).use(escapeAngles).use(escapeBraces).use(githubLinks),
+    },
+    // The changelog pages are frontmatter-only stubs; their body is the
+    // changelog source rendered by changelog-inert.mjs, outside the markdown,
+    // Vue and Vite pipeline, carried as page data into the page's own chunk
+    // and mounted by the theme Layout with v-html. The page data is a string
+    // literal of that chunk, where Vite and Rollup rewrite their placeholders
+    // (`__VITE_ASSET__…__`, `__VITE_PRELOAD__`, `!~{001}~`, the lean chunk's
+    // `__VP_STATIC_START__`) and the SFC parser ends a script at `</script`:
+    // the HTML travels base64-encoded, an alphabet that spells none of them.
+    // The changelog body stays out of the lean chunk a first visit hydrates
+    // with (leanChangelogChunks): the server-rendered page already holds it.
+    vite: { plugins: [leanChangelogChunks(DOCS_DIR)] },
+    transformPageData(pageData, { siteConfig }) {
+      if (!isChangelogPage(pageData.relativePath)) return
+      const html = renderChangelog(readChangelogSource(siteConfig.srcDir, pageData.relativePath))
+      return {
+        changelogHtmlBase64: Buffer.from(html, 'utf8').toString('base64'),
+        // VitePress names a lean chunk after its full chunk's hash, which
+        // leanChangelogChunks edits after hashing: a change of what the lean
+        // chunk carries must change the full chunk too, or a browser holding
+        // the previous HTML fetches the new lean chunk under the old name.
+        // Bump this value with every such change.
+        changelogLeanContract: 'body-null-read-from-the-server-render',
+      }
     },
     themeConfig: {
       logo: '/iterion-logo.png',
-      search: { provider: 'local' },
+      search: {
+        provider: 'local',
+        options: {
+          // The index is a module of the bundle: a changelog page gives it
+          // its release headings only, in an alphabet that spells no bundler
+          // placeholder (renderChangelogSearch). Every other page renders as
+          // VitePress renders it by default.
+          _render(src, env, md) {
+            if (isChangelogPage(env.relativePath)) {
+              return renderChangelogSearch(readChangelogSource(DOCS_DIR, env.relativePath))
+            }
+            const html = md.render(src, env)
+            return env.frontmatter?.search === false ? '' : html
+          },
+        },
+      },
       nav: [
         { text: 'Why Iterion?', link: '/why-iterion' },
         { text: 'Comparisons', link: '/comparisons/' },

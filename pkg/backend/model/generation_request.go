@@ -8,14 +8,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
-	"github.com/SocialGouv/iterion/pkg/backend/compatgw"
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
-	"github.com/SocialGouv/iterion/pkg/backend/thinktokens"
-	"github.com/SocialGouv/iterion/pkg/errtrack"
+	"github.com/iterion-cloud/iterion/pkg/backend/compatgw"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/thinktokens"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
 )
 
 // ---------------------------------------------------------------------------
@@ -138,6 +139,12 @@ func buildRequest(opts GenerationOptions, messages []api.Message, extraTools []a
 	maxTokens := opts.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = defaultMaxTokens
+	}
+	// Every request crosses here, so the route's per-request image budget
+	// is held here; the history keeps its images.
+	messages, err := boundRequestImages(messages, opts.images)
+	if err != nil {
+		return api.CreateMessageRequest{}, err
 	}
 
 	req := api.CreateMessageRequest{
@@ -272,6 +279,14 @@ func buildRequest(opts GenerationOptions, messages []api.Message, extraTools []a
 	}
 
 	for _, gt := range opts.Tools {
+		// The catalogue-only tools a deferring node holds stay out of the
+		// wire: this loop is the flag's ONLY visibility reader, so a tool
+		// demoted here is unknown to the model while every other reader —
+		// the tool map, the dispatch door, the codemode catalogue and its
+		// description index — still serves it by name.
+		if gt.catalogueOnly {
+			continue
+		}
 		var schema api.InputSchema
 		if len(gt.InputSchema) > 0 {
 			if err := json.Unmarshal(gt.InputSchema, &schema); err != nil {
@@ -381,8 +396,23 @@ func wireReasoningEffort(client api.APIClient, req api.CreateMessageRequest) str
 	return req.ReasoningEffort
 }
 
-// fireOnRequest calls the OnRequest hook if set.
-func fireOnRequest(opts GenerationOptions, messageCount int) {
+// fireOnRequest calls the OnRequest hook if set. conversation is the history
+// the request was built from and sent the messages it carries: the hook
+// reads the history's length, and off the pair the history's tool images the
+// request does not carry (replacedRequestImages) — refused on a route that
+// takes none, omitted under the per-request bounds on one that takes them.
+//
+// tool_count counts the NODE's tools: opts.Tools less the catalogue-only
+// ones a deferring node keeps off the wire, and never the synthetic
+// structured-output tool, which is not one of the node's. On the tool loop's
+// requests that is exactly what the request declared. On GenerateObjectDirect's
+// structured request it is not: that request strips the node's tools and
+// carries the synthetic tool alone, and the count still reports the node's
+// tools — the same number as the loop's requests, so a node with no tools
+// reports 0 on every request, the forensic signature the review-pr bundle
+// names a tools-less dispatch by. The catalogue-only count sits beside it,
+// not inside it.
+func fireOnRequest(opts GenerationOptions, conversation, sent []api.Message) {
 	if opts.OnRequest != nil {
 		var reasoning string
 		if opts.ProviderOptions != nil {
@@ -390,15 +420,31 @@ func fireOnRequest(opts GenerationOptions, messageCount int) {
 				reasoning = re
 			}
 		}
+		images := replacedRequestImages(conversation, sent, opts.images)
 		opts.OnRequest(RequestInfo{
-			Model:           opts.Model,
-			WireModel:       wireModelIfDistinct(opts.Model),
-			MessageCount:    messageCount,
-			ToolCount:       len(opts.Tools),
-			ReasoningEffort: reasoning,
-			Timestamp:       time.Now(),
+			Model:              opts.Model,
+			WireModel:          wireModelIfDistinct(opts.Model),
+			MessageCount:       len(conversation),
+			ToolCount:          len(opts.Tools) - catalogueOnlyCount(opts.Tools),
+			CatalogueOnlyCount: catalogueOnlyCount(opts.Tools),
+			ImagesRefused:      images.refused,
+			ImagesOmitted:      images.omitted,
+			ReasoningEffort:    reasoning,
+			Timestamp:          time.Now(),
 		})
 	}
+}
+
+// catalogueOnlyCount is how many tools buildRequest keeps off the wire
+// because a deferring node demoted them.
+func catalogueOnlyCount(tools []GenerationTool) int {
+	n := 0
+	for _, t := range tools {
+		if t.catalogueOnly {
+			n++
+		}
+	}
+	return n
 }
 
 // wireModelIfDistinct is the wire id of a spec when it differs from the
@@ -410,6 +456,20 @@ func wireModelIfDistinct(spec string) string {
 		return w
 	}
 	return ""
+}
+
+// A complete stream has no network wait after StreamResponse. A watchdog
+// expiring during start can race a real effect, while one expiring as we
+// drain the local channel would incorrectly retry a settled turn.
+func returnsCompleteStream(client api.APIClient) bool {
+	provider, ok := client.(interface{ ReturnsCompleteStream() bool })
+	return ok && provider.ReturnsCompleteStream()
+}
+
+func settledUsage(ctx context.Context) (Usage, bool) {
+	r, ok := delegate.ModelReceipt(ctx)
+	return Usage{InputTokens: r.Input, OutputTokens: r.Output, TotalTokens: r.Input + r.Output,
+		CacheReadTokens: r.CacheRead, CacheWriteTokens: r.CacheWrite, ReasoningTokens: r.Thinking}, ok
 }
 
 // callAndAggregate calls StreamResponse, aggregates the stream, fires the
@@ -426,6 +486,16 @@ func callAndAggregate(
 	req api.CreateMessageRequest,
 	opts GenerationOptions,
 ) (*aggregatedResponse, error) {
+	// A cancellation delivered by a tool or a child can precede
+	// the next turn. No provider has seen this call, so there is no
+	// missing receipt to charge to the child or to its parent.
+	complete := returnsCompleteStream(client)
+	if err := ctx.Err(); complete && err != nil {
+		if opts.OnResponse != nil {
+			opts.OnResponse(ResponseInfo{Error: err})
+		}
+		return nil, err
+	}
 	// Independent transaction, never a child: this runs on a context
 	// derived from the LAUNCH request, whose transaction finished long
 	// ago — a child of it would be silently dropped by the SDK.
@@ -440,34 +510,88 @@ func callAndAggregate(
 	capture := compatgw.NewReasoningCapture()
 	requestCtx, cancelRequest := context.WithCancel(compatgw.WithReasoningCapture(ctx, capture))
 	defer cancelRequest()
+	if complete {
+		requestCtx = delegate.WithModelReceipt(requestCtx)
+	}
 	coldTimeout := resolveClawStreamColdTimeout()
 	idleTimeout := resolveClawStreamIdleTimeout()
 	ch, err := startStreamWithColdWatchdog(ctx, requestCtx, client, req, coldTimeout)
+	opened := err == nil
 
 	// The cold allowance began before StreamResponse was entered. Carry its
 	// remaining time into aggregation instead of accidentally granting a
 	// second full cold window to a provider that returned a stream late.
 	coldRemaining := coldTimeout
-	if err == nil && coldTimeout > 0 {
+	if complete {
+		coldRemaining, idleTimeout = 0, 0
+	} else if err == nil && coldTimeout > 0 {
 		coldRemaining = time.Until(start.Add(coldTimeout))
 		if coldRemaining <= 0 {
 			err = &StreamIdleError{Phase: StreamIdleCold, Idle: coldTimeout}
 		}
 	}
+	// A transport can finish a whole agent turn before opening its stream.
+	// On that path a cold timeout cannot establish non-insertion.
+	// Only a provider still negotiating can relinquish admission. This
+	// also prevents a delayed setup from starting after the watchdog.
+	unserved := complete && !opened && delegate.WithdrawModelSetup(requestCtx)
+	if complete && !unserved && errors.As(err, new(*StreamIdleError)) {
+		err = errors.Join(errtrack.ErrAmbiguousEffect, err)
+	}
+	err = streamVerdict(ctx, err)
 	if err != nil {
 		span.Finish(err)
-		if opts.OnResponse != nil {
-			opts.OnResponse(ResponseInfo{
-				Latency: time.Since(start),
-				Error:   err,
-			})
+		// An opened stream went out and may have been served: its call is
+		// booked unreported, as aggregation books one it abandons. On a
+		// cancelled run, a start the cold timer or the cancellation pre-empted
+		// is not booked here, even if its stream opens after the select gave
+		// up (see abandonedCall). The booking rides the hook's usage,
+		// so an observer that books an unreported cancellation itself sees
+		// this one already booked.
+		var booked *aggregatedResponse
+		// Parent cancellation can preempt this select after insertion.
+		// Keep cancellation as the verdict, with a conservative unknown bill.
+		var report interface {
+			FailedCallUsage() (input, output, cacheRead, cacheWrite, thinking int)
 		}
-		if errors.As(err, new(*StreamIdleError)) {
-			return abandonedCall(err), nil
+		if usage, ok := settledUsage(requestCtx); complete && ok {
+			booked = &aggregatedResponse{err: err, usage: usage}
+		} else if errors.As(err, &report) {
+			// A completed turn can fail validation before exposing a stream.
+			// Its known bill survives even a definitive, non-ambiguous refusal.
+			in, out, read, write, thinking := report.FailedCallUsage()
+			booked = &aggregatedResponse{err: err, usage: Usage{InputTokens: in, OutputTokens: out, TotalTokens: in + out, CacheReadTokens: read, CacheWriteTokens: write, ReasoningTokens: thinking}}
+		} else if !unserved && (opened || errors.As(err, new(*StreamIdleError)) || errtrack.IsAmbiguousEffect(err) ||
+			(complete && ctx.Err() != nil)) {
+			booked = abandonedCall(err)
+		}
+		if opts.OnResponse != nil {
+			info := ResponseInfo{Latency: time.Since(start), Error: err, unserved: unserved}
+			if booked != nil {
+				info.Usage = booked.usage
+			}
+			opts.OnResponse(info)
+		}
+		if booked != nil {
+			booked.maxTokens = req.MaxTokens
+			booked.effort = wireReasoningEffort(client, req)
+			return booked, nil
 		}
 		return nil, err
 	}
 	agg := aggregateStreamWithIdleWatchdog(ctx, ch, coldRemaining, idleTimeout)
+	if complete {
+		// Once the full bill exists, cancellation can still withhold
+		// the decision, but it cannot turn that bill into an unknown
+		// or erase a cache-only charge on an early decoding error.
+		if u, ok := settledUsage(requestCtx); ok {
+			agg.usage = u
+		}
+		if err := ctx.Err(); err != nil {
+			agg = aggregatedResponse{usage: agg.usage, err: err}
+		}
+	}
+	agg.err = streamVerdict(ctx, agg.err)
 	// aggregate receives the remaining cold allowance so its timer is exact,
 	// while callers and operators need the configured policy duration in the
 	// typed error rather than an incidental sub-millisecond remainder.
@@ -508,10 +632,63 @@ func callAndAggregate(
 	return &agg, nil
 }
 
+// streamCancelledError is the verdict of a provider call whose failure was
+// classified once its parent context was done. The provider's own outcome —
+// a start error, an error frame, a closed or stalled stream — is then the
+// teardown's echo, and the select that observed it raced the cancellation:
+// classifying it instead would decide the run's terminal status (cancelled,
+// or failed on an ambiguous effect, or retried on a transport fault) by
+// goroutine order.
+//
+// The chain holds the cancellation alone (Unwrap returns Cause), so no typed
+// reader (errors.Is/As, errtrack.IsAmbiguousEffect) classifies the echo. The
+// text holds it alone too: the context-window retry and recovery dispatch
+// match substrings, and a provider message in it would compact and re-ask a
+// cancelled call. Observed keeps the provider's outcome for a reader that
+// asks for it by type.
+type streamCancelledError struct {
+	// Cause is the parent context's error: context.Canceled or
+	// context.DeadlineExceeded.
+	Cause error
+	// Observed is what the provider path reported after the cancellation.
+	Observed error
+}
+
+func (e *streamCancelledError) Error() string {
+	return e.Cause.Error() + " (the provider call failed after its context ended)"
+}
+
+func (e *streamCancelledError) Unwrap() error { return e.Cause }
+
+// streamVerdict is the one point every failing exit of a provider call
+// crosses before it is classified — the stream start, the cold window, every
+// aggregation exit. Once ctx is done, a failure reports the cancellation
+// (streamCancelledError) whichever arm observed it first; a failure that IS
+// the context's error passes unchanged. A nil error stays nil: a response the
+// provider completed is not rewritten by a later cancellation.
+func streamVerdict(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	ctxErr := ctx.Err()
+	if ctxErr == nil || err == ctxErr { //nolint:errorlint // identity, not a chain match: a wrapped or joined error carries more than the cancellation
+		return err
+	}
+	return &streamCancelledError{Cause: ctxErr, Observed: err}
+}
+
 // abandonedCall is the response of a request the cold watchdog gave up on:
 // it went out, and whatever the provider spent on it, nothing reported it.
-// A provider that answered with an error instead served nothing, and
-// callAndAggregate returns that error alone.
+// An ordinary refusal before opening a stream has no bill. An error
+// carrying FailedCallUsage supplies its own accounting instead.
+//
+// On a run cancelled while the stream starts, the select decides: a start
+// it received as opened is booked; one the cold timer or the parent's
+// cancellation pre-empted is not, even if its stream opens later. A stream
+// that opens as the cold window ends on a cancelled run is therefore booked
+// 1 or 0 by which arm wins; the extraction observer books that entered call
+// either way. The request of an unbooked call may still have gone out, so
+// the direct path can under-count by one call.
 func abandonedCall(err error) *aggregatedResponse {
 	return &aggregatedResponse{usage: Usage{UnreportedCalls: 1}, err: err}
 }

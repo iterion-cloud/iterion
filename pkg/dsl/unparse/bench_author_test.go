@@ -4,8 +4,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
 )
 
 // benchSink keeps the benchmark's last product alive past the loop.

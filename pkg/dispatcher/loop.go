@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/botregistry"
-	"github.com/SocialGouv/iterion/pkg/clock"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/tracker"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	"github.com/iterion-cloud/iterion/pkg/clock"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // tick is the dispatcher's heartbeat. Runs entirely on the actor
@@ -537,7 +537,7 @@ func (c *Dispatcher) lastRunHoldBeforeClaim(iss tracker.Issue) bool {
 		c.recordLastRunHold(iss, fmt.Sprintf("last run %s exists but the run store cannot be opened — holding", prev))
 		return true
 	}
-	r, err := c.loadRunForDecision(rs, prev, "pre-claim hold check")
+	bound, r, err := c.loadRunForDecision(rs, prev, "pre-claim hold check")
 	if store.RunAbsent(err) {
 		// Pruned, or deleted behind a durable tombstone — both PROVE the
 		// run is gone (the same reading as pipelineTicketLaunchable and
@@ -545,19 +545,28 @@ func (c *Dispatcher) lastRunHoldBeforeClaim(iss tracker.Issue) bool {
 		// predicate, or one bricks the card another would free).
 		return false
 	}
+	if errors.Is(err, errDeletedRunOwned) {
+		c.recordLastRunHold(iss, fmt.Sprintf("the deletion of last run %s has begun and has not finished, and an engine may still work on it — holding. Once no engine does, deleting the run again finishes it and frees the ticket", prev))
+		return true
+	}
 	if err != nil {
 		c.recordLastRunHold(iss, fmt.Sprintf("last run %s exists but cannot be read — holding", prev))
 		return true
 	}
 	status := r.Status
 	if status == store.RunStatusRunning {
-		status = c.promoteIfOrphaned(context.Background(), rs, r)
+		status = c.promoteIfOrphaned(bound, rs, r)
 		if status != r.Status {
 			// promoteIfOrphaned re-reads under the run lock. Keep the record
 			// aligned with the returned status so ownership checks below do
 			// not judge a newly-paused dispatcher run from the stale
 			// running/queued snapshot loaded above.
-			if cur, loadErr := rs.LoadRun(context.Background(), prev); loadErr == nil {
+			_, cur, loadErr := c.loadRunForDecision(rs, prev, "post-promotion re-read")
+			if store.RunAbsent(loadErr) {
+				// Deleted during the probe: the run is gone, as above.
+				return false
+			}
+			if loadErr == nil {
 				r = cur
 			}
 		}

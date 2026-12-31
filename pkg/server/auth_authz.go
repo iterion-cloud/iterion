@@ -9,8 +9,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // ---- Authorization helpers ----
@@ -46,7 +47,7 @@ func (s *Server) canViewTeamOrFail(ctx context.Context, id auth.Identity, teamID
 	// roles, but excludes the orthogonal config_editor capability (rank 0) — a
 	// config editor is not a team viewer (ADR-078); it reaches only its own
 	// endpoints via canEditConfigShares.
-	if id.TeamID == teamID && id.Role.AtLeast(identity.RoleViewer) {
+	if !s.authSvc.RecordsEnabled() && id.TeamID == teamID && id.Role.AtLeast(identity.RoleViewer) {
 		return true, nil
 	}
 	return s.teamRoleOrFail(ctx, id, teamID, identity.RoleViewer)
@@ -60,19 +61,23 @@ func (s *Server) canViewTeamOrFail(ctx context.Context, id auth.Identity, teamID
 // public iws_ token path has its own middleware; synthetic principals are
 // rejected here. See ADR-078.
 func (s *Server) canEditConfigShares(ctx context.Context, id auth.Identity, teamID string) bool {
+	return s.canEditConfiguration(ctx, id, teamID, true)
+}
+
+func (s *Server) canEditConfiguration(ctx context.Context, id auth.Identity, teamID string, allowCurator bool) bool {
 	if id.IsSynthetic() {
 		return false
 	}
 	if id.PinRefusesTeam(teamID) {
 		return false
 	}
-	if id.IsSuperAdmin {
+	if id.IsSuperAdmin && (s.cfg.DisableAuth || !s.authSvc.RecordsEnabled()) {
+		return s.mayExercisePlatform(ctx, id)
+	}
+	if !s.authSvc.RecordsEnabled() && id.TeamID == teamID && id.Role == identity.RoleConfigEditor {
 		return true
 	}
-	if id.TeamID == teamID && id.Role == identity.RoleConfigEditor {
-		return true
-	}
-	if mb, err := s.authStore().GetMembership(ctx, id.UserID, teamID); err == nil && mb.Role == identity.RoleConfigEditor {
+	if mb, err := s.authStore().GetMembership(ctx, id.UserID, teamID); err == nil && (mb.Role == identity.RoleConfigEditor || (allowCurator && mb.Role == identity.RoleConfigCurator)) {
 		return true
 	}
 	return s.canManageTeam(ctx, id, teamID)
@@ -85,7 +90,7 @@ func (s *Server) canEditConfigShares(ctx context.Context, id auth.Identity, team
 // already manages the team (admin/owner, org admin, super-admin). Deliberately
 // NOT canViewTeam — a plain viewer/member was never delegated bot authoring.
 func (s *Server) canEditBots(ctx context.Context, id auth.Identity, teamID string) bool {
-	return s.canEditConfigShares(ctx, id, teamID)
+	return s.canEditConfiguration(ctx, id, teamID, false)
 }
 
 // canManageTeam is canManageTeamOrFail's fail-closed form: a read it could
@@ -129,8 +134,8 @@ func (s *Server) teamRoleOrFail(ctx context.Context, id auth.Identity, teamID st
 	if id.IsSynthetic() || id.PinRefusesTeam(teamID) {
 		return false, nil
 	}
-	if id.IsSuperAdmin {
-		return true, nil
+	if id.IsSuperAdmin && (s.cfg.DisableAuth || !s.authSvc.RecordsEnabled()) {
+		return s.platformBranch(ctx, id)
 	}
 	var unread error
 	role, _, err := s.readTeamGrantRole(ctx, id.UserID, teamID)
@@ -140,12 +145,17 @@ func (s *Server) teamRoleOrFail(ctx context.Context, id auth.Identity, teamID st
 	case role.AtLeast(rung):
 		return true, nil
 	}
-	allowed, oerr := s.orgAdminOfTeamOrFail(ctx, id, teamID)
+	grants := id
+	grants.IsSuperAdmin = false
+	allowed, oerr := s.orgAdminOfTeamOrFail(ctx, grants, teamID)
 	if allowed {
 		return true, nil
 	}
 	if unread == nil {
 		unread = oerr
+	}
+	if unread == nil {
+		return s.platformBranch(ctx, id)
 	}
 	return false, unread
 }
@@ -190,17 +200,17 @@ func (s *Server) canViewOrg(ctx context.Context, id auth.Identity, orgID string)
 	if id.PinRefusesOrg(orgID) {
 		return false
 	}
-	if id.IsSuperAdmin {
-		return true
+	if id.IsSuperAdmin && (s.cfg.DisableAuth || !s.authSvc.RecordsEnabled()) {
+		return s.mayExercisePlatform(ctx, id)
 	}
-	if id.OrgID == orgID && id.OrgRole.Valid() {
+	if !s.authSvc.RecordsEnabled() && id.OrgID == orgID && id.OrgRole.Valid() {
 		return true
 	}
 	om, err := s.authStore().GetOrgMembership(ctx, id.UserID, orgID)
-	if err != nil {
-		return false
+	if err == nil && om.Role.Valid() {
+		return true
 	}
-	return om.Role.Valid()
+	return (err == nil || errors.Is(err, identity.ErrNotFound)) && s.mayExercisePlatform(ctx, id)
 }
 
 // canManageOrg reports whether the principal may mutate an org (members,
@@ -221,32 +231,33 @@ func (s *Server) canManageOrgOrFail(ctx context.Context, id auth.Identity, orgID
 	if id.PinRefusesOrg(orgID) {
 		return false, nil
 	}
-	if id.IsSuperAdmin {
-		return true, nil
+	if id.IsSuperAdmin && (s.cfg.DisableAuth || !s.authSvc.RecordsEnabled()) {
+		return s.platformBranch(ctx, id)
 	}
 	om, err := s.authStore().GetOrgMembership(ctx, id.UserID, orgID)
-	if err != nil {
-		if errors.Is(err, identity.ErrNotFound) {
-			return false, nil
-		}
+	if err != nil && !errors.Is(err, identity.ErrNotFound) {
 		return false, fmt.Errorf("read the org standing of %s in %s: %w", id.UserID, orgID, err)
 	}
-	return om.Role.AtLeast(identity.OrgRoleAdmin), nil
+	if err == nil && om.Role.AtLeast(identity.OrgRoleAdmin) {
+		return true, nil
+	}
+	return s.platformBranch(ctx, id)
 }
 
-// requireRankToInvite applies the two caps a mint owes on the role it hands
+// requireRankToInvite applies the two caps a mint owes on the roles it hands
 // out, on ONE read of the minter's own org standing, which both measure.
 // Accepting an invitation writes the team GRANT it names and, for a role on
-// the org ladder, an org membership at identity.OrgRoleForTeamRole (pkg/auth
-// grantOrgMembershipForTeam), so minting one hands out both ranks: capped by
-// the team-management check alone, a team admin who is a plain org member
-// mints an admin/owner invitation for their own address and comes back an org
-// admin, the off-boarded holder of an orphan admin grant re-enters the org on
-// that grant alone, and on a team with NO parent org — where no org rank is
-// mirrored at all — a team admin mints `owner` for their own address and
-// reaches every grant of the team on the next request.
+// the org ladder, the org membership it names — want, the
+// identity.InvitationOrgRole the route resolved: member for a team
+// invitation, the chosen role for an org one — so minting one hands out both
+// ranks: capped by the team-management check alone, an org member who
+// manages a team mints an org-admin invitation for their own address and
+// comes back an org admin, the off-boarded holder of an orphan admin grant
+// re-enters the org on that grant alone, and on a team with NO parent org —
+// where no org rank is written at all — a team admin mints `owner` for their
+// own address and reaches every grant of the team on the next request.
 //
-//   - the ORG cap measures the role's org mirror against the minter's own
+//   - the ORG cap measures the org role the invitation writes against the minter's own
 //     standing in the team's org, and is the whole rule for a minter who
 //     holds that org through an admin/owner standing: they manage every team
 //     in it (canManageTeam, orgAdminOfTeam), so no grant of theirs bounds
@@ -281,9 +292,8 @@ func (s *Server) canManageOrgOrFail(ctx context.Context, id auth.Identity, orgID
 // they call: POST /api/teams/{id}/invitations from the team it names, POST
 // /api/orgs/{id}/invitations from the team its body names, once that team is
 // confirmed to be in the org of the path.
-func (s *Server) requireRankToInvite(w http.ResponseWriter, r *http.Request, id auth.Identity, orgID, teamID string, role identity.Role) (ok bool, grantCapped bool) {
-	want := identity.OrgRoleForTeamRole(role)
-	if want == "" || id.IsSuperAdmin {
+func (s *Server) requireRankToInvite(w http.ResponseWriter, r *http.Request, id auth.Identity, orgID, teamID string, role identity.Role, want identity.OrgRole) (ok bool, grantCapped bool) {
+	if want == "" || s.mayExercisePlatform(r.Context(), id) {
 		return true, false
 	}
 	if orgID != "" {
@@ -293,8 +303,8 @@ func (s *Server) requireRankToInvite(w http.ResponseWriter, r *http.Request, id 
 		}
 		if !have.AtLeast(want) {
 			httpError(w, http.StatusForbidden,
-				"a team invitation cannot carry an org role above its creator's: an invitation at role %s is mirrored up to an org %s membership when it is accepted, and your own org role in this team's organization is %s",
-				role, want, orgStandingName(have))
+				"an invitation cannot carry an org role above its creator's: this one writes an org %s membership when it is accepted, and your own org role in this team's organization is %s",
+				want, orgStandingName(have))
 			return false, false
 		}
 		if have.AtLeast(identity.OrgRoleAdmin) {
@@ -339,18 +349,18 @@ func (s *Server) requireRankToInvite(w http.ResponseWriter, r *http.Request, id 
 // reconciliation, the logged-in accept that writes a lower team role over an
 // existing grant — run the team sweep (reconcileTeamRankInvitations, and the
 // seam the service's own writes call: SetTeamRankReconcile). What the two
-// pairs together close is the boundary this guard once stated, short of one
-// stated straddle: no team invitation stands at a rank the authority that
-// minted it no longer covers, whichever write lowered that authority —
-// except a mint that rested on an org standing of admin or above
-// (capped=false) whose INSERT lands after a lowering write's listing: the
-// sweep's listing missed the row, and this confirmation, told no grant was
-// measured, returns early, so the row stands at a rank that authority no
-// longer covers until the next lowering of it re-lists the team. The
-// standing half has no such gap — its confirmation re-reads the standing
-// unconditionally. The one state the writes still hand OVER is the role
-// mirrored up to NOTHING (config_editor, ADR-078), which no cap has ever
-// measured.
+// pairs together close is the boundary this guard states: no team invitation
+// stands at a rank the authority that minted it no longer covers, whichever
+// write lowered that authority. A mint that rested on an org standing of
+// admin or above (capped=false) is confirmed by the sweep's own rule
+// (teamRankTakesInvitation, K.2): the standing is re-read, and only where it
+// fell below admin — a demotion whose listing missed this row — is the grant
+// measured, since the standing no longer carries the team by itself. The
+// invitation writes an org member at most from the team route, so the
+// standing's own confirmation does not take such a row: this one is the
+// guard that does. The one state the writes still hand OVER is the role
+// that writes NO org membership (config_editor, ADR-078), which no cap has
+// ever measured.
 //
 // The re-read runs on a context DETACHED from the request and on its own
 // budget, as the standing's does: a client that goes away is the most
@@ -362,12 +372,32 @@ func (s *Server) requireRankToInvite(w http.ResponseWriter, r *http.Request, id 
 //
 // It answers the request and returns false when the invitation did not
 // survive.
-func (s *Server) confirmTeamGrantAfterMint(w http.ResponseWriter, r *http.Request, id auth.Identity, capped bool, inv identity.Invitation) bool {
-	if !capped {
-		return true
-	}
+func (s *Server) confirmTeamGrantAfterMint(w http.ResponseWriter, r *http.Request, id auth.Identity, orgID string, capped bool, inv identity.Invitation) bool {
 	rctx, rcancel := context.WithTimeout(context.WithoutCancel(r.Context()), grantCompensationTimeout)
 	defer rcancel()
+	if !capped {
+		// The mint measured no grant: a role no cap measures (config_editor),
+		// a platform admin, or an org standing of admin that carried the team
+		// by itself — the one premise a lowering write can take away.
+		if inv.OrgRoleOnAccept() == "" || s.mayExercisePlatform(r.Context(), id) || orgID == "" {
+			return true
+		}
+		have, _, err := s.readOwnOrgStanding(rctx, id.UserID, orgID)
+		if err != nil {
+			fate := s.revokeUnconfirmedInvitation(r, inv, mintStandingRead.reason)
+			if s.logger != nil {
+				s.logger.Error("team %s: confirming %s of %s in org %s after invitation %s was minted failed: %v — %s",
+					inv.TeamID, mintStandingRead.subject, id.UserID, orgID, inv.ID, err, fate)
+			}
+			httpError(w, http.StatusInternalServerError,
+				"confirming %s after the invitation was minted failed: %v — a cap that cannot be confirmed is not one, so %s",
+				mintStandingRead.what, err, fate)
+			return false
+		}
+		if have.AtLeast(identity.OrgRoleAdmin) {
+			return true
+		}
+	}
 	mine, _, err := s.readTeamGrantRole(rctx, id.UserID, inv.TeamID)
 	if err == nil && mine.AtLeast(inv.Role) {
 		return true
@@ -448,7 +478,7 @@ func (s *Server) confirmTeamGrantAfterMint(w http.ResponseWriter, r *http.Reques
 // It answers the request and returns false when the invitation did not
 // survive.
 func (s *Server) confirmOrgStandingAfterMint(w http.ResponseWriter, r *http.Request, id auth.Identity, orgID string, inv identity.Invitation) bool {
-	if orgID == "" || id.IsSuperAdmin {
+	if orgID == "" || s.mayExercisePlatform(r.Context(), id) {
 		return true
 	}
 	rctx, rcancel := context.WithTimeout(context.WithoutCancel(r.Context()), grantCompensationTimeout)
@@ -484,10 +514,10 @@ func (s *Server) confirmOrgStandingAfterMint(w http.ResponseWriter, r *http.Requ
 	// half fires at a standing that is gone, which covers no mirror at all,
 	// so a standing still covering the role leaves both halves false
 	// (standingTakesInvitation).
-	if want := identity.OrgRoleForTeamRole(inv.Role); want != "" {
+	if want := inv.OrgRoleOnAccept(); want != "" {
 		httpError(w, http.StatusForbidden,
-			"a team invitation cannot carry an org role above its creator's: an invitation at role %s is mirrored up to an org %s membership when it is accepted, and your own org role in this team's organization is %s by the time it was minted — %s",
-			inv.Role, want, orgStandingName(have), fate)
+			"an invitation cannot carry an org role above its creator's: this one writes an org %s membership when it is accepted, and your own org role in this team's organization is %s by the time it was minted — %s",
+			want, orgStandingName(have), fate)
 		return false
 	}
 	httpError(w, http.StatusForbidden,
@@ -662,12 +692,12 @@ func (s *Server) revokeUnconfirmedInvitation(r *http.Request, inv identity.Invit
 //
 // The refusal names who can write the rank it refused, since the cap leaves
 // an org whose roster holds no such rank — what the teams→orgs backfill
-// creates, where identity.OrgRoleForTeamRole tops out at org admin — with no
+// creates, where its own mapping (backfillOrgRole) tops out at org admin — with no
 // member able to appoint one.
 //
 // It answers the request and returns false when the role must not be written.
 func (s *Server) requireOrgStandingToWriteOrgRole(w http.ResponseWriter, r *http.Request, id auth.Identity, orgID string, role identity.OrgRole) bool {
-	if id.IsSuperAdmin {
+	if s.mayExercisePlatform(r.Context(), id) {
 		return true
 	}
 	have, answered := s.ownOrgStanding(w, r, id, orgID)
@@ -836,7 +866,7 @@ func orgStandingName(role identity.OrgRole) string {
 //
 // It answers the request and returns false when the write must not happen.
 func (s *Server) requireRankOverMember(w http.ResponseWriter, r *http.Request, id auth.Identity, orgID, teamID, memberID string, teamRole identity.Role, removesGrant bool) bool {
-	if id.IsSuperAdmin {
+	if s.mayExercisePlatform(r.Context(), id) {
 		return true
 	}
 	ctx := r.Context()
@@ -907,7 +937,7 @@ func (s *Server) requireRankOverMember(w http.ResponseWriter, r *http.Request, i
 	}
 	// config_editor carries no rank to raise (ADR-078), so the cap leaves the
 	// capability alone and measures the ladder roles only.
-	if teamRole != "" && teamRole != identity.RoleConfigEditor && !mine.AtLeast(teamRole) {
+	if teamRole != "" && !teamRole.IsConfigOnly() && !mine.AtLeast(teamRole) {
 		httpError(w, http.StatusForbidden,
 			"a team role is not written above the writer's own grant: writing the role %s in this team takes that grant, and your own is %s — %s",
 			teamRole, teamGrantName(mine), teamRankRemedy(teamRole, orgID != ""))
@@ -920,7 +950,7 @@ func (s *Server) requireRankOverMember(w http.ResponseWriter, r *http.Request, i
 			return false
 		}
 	}
-	if !hasGrant || theirs == identity.RoleConfigEditor || mine.AtLeast(theirs) {
+	if !hasGrant || theirs.IsConfigOnly() || mine.AtLeast(theirs) {
 		return true
 	}
 	httpError(w, http.StatusForbidden,
@@ -974,7 +1004,7 @@ func (s *Server) requireRankOverMember(w http.ResponseWriter, r *http.Request, i
 //
 // It answers the request and returns false when the deletion must not happen.
 func (s *Server) requireRankOverTeamMembers(w http.ResponseWriter, r *http.Request, id auth.Identity, orgID string, members []identity.Membership) bool {
-	if id.IsSuperAdmin {
+	if s.mayExercisePlatform(r.Context(), id) {
 		return true
 	}
 	have, answered := s.ownOrgStanding(w, r, id, orgID)
@@ -1957,13 +1987,11 @@ func (s *Server) warnHopsUnreachable(r *http.Request, ours, hops int) {
 // a log line: the caller's %q turns the CRLF a header can carry into an
 // escape, and the cut keeps a megabyte of header out of the line. A
 // header value is diagnosed by its shape — a hostname, a scheme, an
-// RFC 7239 element — which the first bytes carry.
+// RFC 7239 element — which the first bytes carry. The cut falls on a
+// rune boundary: the caller's %q would otherwise spell the half of a
+// multi-byte character as an escape (#4466).
 func logSample(v string) string {
-	const max = 64
-	if len(v) > max {
-		return v[:max] + "..."
-	}
-	return v
+	return textclip.Clip(v, 64, "...")
 }
 
 // anyForwardedHeader answers whether the request carries a forwarded

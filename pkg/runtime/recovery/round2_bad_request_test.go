@@ -3,9 +3,9 @@ package recovery
 import (
 	"context"
 	"errors"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
 	"strings"
 	"testing"
 )

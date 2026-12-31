@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
 // TestResume_theClaimHookFiresAtTheClaim: WithOnResumeClaimed fires once,

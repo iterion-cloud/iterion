@@ -12,20 +12,24 @@ package queue
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
-	"github.com/SocialGouv/iterion/pkg/scripthost"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // SchemaVersion is incremented at every breaking change to the wire
 // payload. Producers always set RunMessage.V = SchemaVersion; consumers
-// reject any V outside [MinSchemaVersion, SchemaVersion] in both directions,
-// so a rolling upgrade has to choose which side rolls first — see the
-// ordering bullet below.
+// reject any V outside [MinSchemaVersion, MaxSchemaVersion] in both
+// directions (MaxSchemaVersion is SchemaVersion in every release build), so a
+// rolling upgrade has to choose which side rolls first — see the ordering
+// bullet below.
 //
 // Wire compatibility policy (enforced — see docs/cloud-queue-schema-rollout.md):
 //   - Deploy the server (producer) first by default. Both orders can park a
@@ -225,16 +229,11 @@ import (
 // AmbientLLMRefused — whose gateway routes would fall to the pod's
 // environment. Validate parks a message older than
 // ContentBoundaryProducerSchemaVersion carrying team_gateway as a version
-// mismatch, so a resume from an upgraded server recovers it; every other
-// v27–v29 message carries own_keys or no stamp, the readings the new runner
-// applies. A v27 publisher, or a v28 one built before PR-B'2, replays
-// nothing: its resume of a stamped run carries no stamp, which no rule can
-// tell from an unstamped run — the runner reads the message alone — so a
-// server rolled back below PR-B'2 drops a team_gateway run's boundary on
-// resume. Runners and pools roll FIRST, the server after: with the minimum
-// unchanged a new runner admits every trusted message the old server still
-// publishes (the v29 rule above still parks an untrusted message older than
-// v29), and an old runner never sees a v30 message.
+// mismatch. A v27 publisher, or a v28 one built before PR-B'2, can omit
+// the stamp entirely. At pickup ValidateContentBoundary checks the frozen
+// document too and parks a delivery missing its team_gateway boundary.
+// A resume from an upgraded server recovers either case. Runners and pools
+// roll FIRST, the server after. Older runners cannot see an omitted stamp.
 // v=31 (2026-11-13): the compiled IR carries `codemode:` (ADR-165), the
 // attribute that hands a node the script host's tool. NO new RunMessage
 // field — the value rides IRCompiled, which already travels — and the bump is
@@ -287,7 +286,38 @@ import (
 // but the mode's off direction alone decides the bump. Runner-first
 // rollout — its precondition holds by construction, the minimum does not
 // move — and MinSchemaVersion stays 27.
-const SchemaVersion = 33
+// v=34: compiled codemode bounds and the launch override can carry
+// concurrent_tool_calls (CM-9/10). A v33 runner dropping the field would
+// silently replace the configured concurrency with serial execution. Roll
+// runners first; v27–v33 messages remain readable and inherit the default
+// when the field is absent.
+// v=35: compiled workflow and launch bounds can carry store_entries and
+// store_bytes and the explicit resume quota patch (CM-11/12). Old runners
+// cannot enforce the run bank's quotas.
+// Roll runners first; v27–v34 messages without these fields remain readable.
+// v=36 is ExactSchemaVersion: defined and consumed under the iterion_exact
+// tag only (MaxSchemaVersion), never emitted before the switch.
+const SchemaVersion = 35
+
+// ExactSchemaVersion is the wire version of a message that names its run's
+// data header (RunMessage.RunData: value format, data protocol, birth) and
+// carries Vars and the resume's Answers and HostInputs as exact-value frames
+// (ExactRunMessageCodec), so their numbers keep their lexemes (ADR-181 D8).
+// A consumer built with the iterion_exact tag reads it (MaxSchemaVersion); a
+// release build refuses it with ErrSchemaVersion and parks it like any
+// version it does not speak. No producer emits it: SchemaVersion stays below
+// it until the switch (ADR-181 P11b, inside P17), and PublishRun refuses a
+// version above SchemaVersion.
+const ExactSchemaVersion = 36
+
+const codemodeStoreSchemaVersion = 35
+
+// CapacityAdmission is the places a message's admission reserved
+// (RunMessage.Capacity): each capped subject it holds a ledger entry of, by
+// that entry's admission identity (store.CapacityHold.Token).
+type CapacityAdmission struct {
+	Holds []store.CapacityHold `json:"holds,omitempty"`
+}
 
 // ContentBoundaryProducerSchemaVersion is the first wire version whose
 // publisher seals a team_gateway run's gateway key and arms its
@@ -301,7 +331,8 @@ const ContentBoundaryProducerSchemaVersion = 30
 // name the author whose bound it spends, and Validate parks it.
 const ForkAuthorSubjectSchemaVersion = 29
 
-// MinSchemaVersion is the oldest wire version a consumer still accepts.
+// MinSchemaVersion is the oldest wire version a consumer still accepts; the
+// newest is MaxSchemaVersion, which the build's tags decide.
 // Pre-v27 messages cannot prove an absolute donor ceiling. Resume republishes
 // them with a fresh grant and its explicit amount; replaying old bytes cannot.
 // v27, v28 and v29 stay acceptable beside v30 (see the v28, v29 and v30
@@ -320,6 +351,14 @@ type RunMessage struct {
 	RunID        string `json:"run_id"`
 	WorkflowName string `json:"workflow_name"`
 	WorkflowHash string `json:"workflow_hash"`
+	// RunData is the data header of the run RunID names, as the publication
+	// observed it: value format, data protocol and birth (ADR-181 D8). Every
+	// ExactSchemaVersion message carries it and no older one does
+	// (Validate). It is the binding a delivery of the message, a redelivery
+	// included, takes to its pickup (RunDataBinding): the pickup compares its
+	// observation with it and never replaces it, so a successor born under
+	// the same ID is refused.
+	RunData *RunDataHeader `json:"run_data,omitempty"`
 	// ExecutionContext is the launcher's resolved, versioned context
 	// contract. The queued run document also carries it; the wire copy lets a
 	// runner fail closed even when it has not yet loaded the document.
@@ -546,6 +585,19 @@ type RunMessage struct {
 	// RunMessage version bump (the same doctrine as FallbackModelClasses
 	// above).
 	CredPlan map[string]string `json:"cred_plan,omitempty"`
+	// Capacity is what the admission that published this message reserved on
+	// the run-admission ledger (ADR-167): one hold per capped subject, each
+	// naming the ledger entry that admission wrote. The runner that picks up
+	// a redelivery of the message re-asserts each hold before it resumes and
+	// parks the run when one is gone (CapacityAdmission). Non-nil with no
+	// holds: the admission reserved nothing — no subject it sealed is capped.
+	// Nil: a publisher older than the field, whose runs a runner resumes
+	// unguarded, as before. An older runner ignores the field and resumes
+	// unguarded too — the mixed-version stance of the ledger's observe phase
+	// — so the field needs no RunMessage version bump. A subbot child's copy
+	// of its parent's message clears it: the parent's places are the
+	// parent's.
+	Capacity *CapacityAdmission `json:"capacity,omitempty"`
 	// ParentRunID is set on child runs spawned by a parent workflow
 	// (e.g. by `iterion __scan-shards`). Empty for root runs. When
 	// non-empty, the runner copies it into the persisted Run document
@@ -569,6 +621,32 @@ type RunMessage struct {
 	CallbackURL        string `json:"callback_url,omitempty"`
 	CallbackToken      string `json:"callback_token,omitempty"`
 	CallbackAnswerNode string `json:"callback_answer_node,omitempty"`
+}
+
+// RunDataHeader is the wire form of store.RunDataHeader, the run ID aside:
+// the message's RunID names the run. Its Format is the normalized value
+// format, 1 or 2, never the zero a legacy run's absent header reads as
+// (Validate).
+type RunDataHeader struct {
+	Format   store.ValueFormat     `json:"format"`
+	Protocol store.RunDataProtocol `json:"protocol"`
+	BirthID  string                `json:"birth_id,omitempty"`
+}
+
+// RunDataBinding returns the binding m's run data header names, captured as
+// a header-only observation (store.CaptureRunDataBinding), and false when m
+// names no header: a message below ExactSchemaVersion. A header the store
+// cannot bind (an unknown format or protocol, an incarnation without a
+// birth) is an error.
+func (m *RunMessage) RunDataBinding() (store.RunDataBinding, bool, error) {
+	if m == nil || m.RunData == nil {
+		return store.RunDataBinding{}, false, nil
+	}
+	b, err := store.CaptureRunDataBinding(store.RunDataHeader{RunID: m.RunID, Format: m.RunData.Format, Protocol: m.RunData.Protocol, BirthID: m.RunData.BirthID})
+	if err != nil {
+		return store.RunDataBinding{}, false, fmt.Errorf("queue: run %s: run data header: %w", m.RunID, err)
+	}
+	return b, true, nil
 }
 
 // BotBundleRef is the wire mirror of runview.BotBundleRef (kept local so
@@ -722,11 +800,48 @@ const (
 	IRBackendMongo IRBackend = "mongo"
 )
 
-// IRRef points at an out-of-band IR blob. Used when ast.MarshalFile
-// output exceeds the NATS message size budget (~1 MB).
+// IRRef points at an out-of-band blob: the compiled IR (RunMessage.IRRef)
+// when ast.MarshalFile output exceeds the NATS message size budget (~1 MB),
+// or a bot bundle snapshot (BotBundleRef.SnapshotRef).
 type IRRef struct {
 	StorageKey string    `json:"storage_key"`
 	Backend    IRBackend `json:"backend"`
+	// Digest is the lowercase hex SHA-256 of the exact bytes stored at
+	// StorageKey (IRDigest). The publisher stamps it on RunMessage.IRRef and
+	// names the blob by it and by a nonce drawn for the publication
+	// (store.IRContentLogicalID), so every publication of a run writes its
+	// own object, and the runner refuses fetched bytes that do not hash to
+	// it. It is empty on a legacy reference (ir/<run_id>.json, from a
+	// publisher that does not stamp it): the runner loads that one without
+	// the check and logs that it did.
+	//
+	// A BotBundleRef.SnapshotRef leaves it empty: BotBundleRef.SnapshotDigest
+	// is the same hash of the same bytes, and bundle.DecodeSnapshot checks it.
+	// Validate refuses a snapshot reference whose Digest names another hash.
+	//
+	// The field rides without a schema bump, under the additive-field rule's
+	// exemption (docs/cloud-queue-schema-rollout.md, which also states its
+	// one residual): a runner that ignores it still fetches the publication's
+	// own key, and no other publication writes there. A server of an earlier
+	// release refuses no run id and stashes a run's IR under
+	// ir/<run_id>.json, but the key carries a 128-bit nonce, so no caller can
+	// guess it to name a run after it and have such a server write there, in
+	// any roll order; and the publisher derives the value — no operator chose
+	// it.
+	Digest string `json:"digest,omitempty"`
+}
+
+// IRDigest is the digest IRRef.Digest carries: the lowercase hex SHA-256
+// of body.
+func IRDigest(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+
+// isSHA256Hex reports whether s is a lowercase hex SHA-256, the spelling
+// of IRRef.Digest and BotBundleRef.SnapshotDigest.
+func isSHA256Hex(s string) bool {
+	return len(s) == 64 && strings.Trim(s, "0123456789abcdef") == ""
 }
 
 // Backend is the LLM execution backend a runner picks for the run.
@@ -754,14 +869,33 @@ type BackendConfig struct {
 	DelegateModel string  `json:"delegate_model,omitempty"`
 }
 
+// CodemodeQuotaPatch carries only the explicitly restated run-bank quota
+// dimensions. Zero leaves that dimension unchanged at the resume claim.
+type CodemodeQuotaPatch struct {
+	// QueuedAt identifies the exact store flip; PublishedAt serves a separate lease contract.
+	QueuedAt time.Time `json:"queued_at"`
+	Entries  int64     `json:"store_entries,omitempty"`
+	Bytes    int64     `json:"store_bytes,omitempty"`
+}
+
 // ResumeSpec is non-nil for resume publishes; the runner threads its
 // fields into `runtime.Engine.Resume`.
 type ResumeSpec struct {
-	Answers        map[string]any  `json:"answers,omitempty"`
-	HostInputs     map[string]any  `json:"host_inputs,omitempty"`
-	Force          bool            `json:"force"`
-	ExpectedStatus store.RunStatus `json:"expected_status,omitempty"`
-	ReceiptID      string          `json:"receipt_id,omitempty"`
+	Answers    map[string]any `json:"answers,omitempty"`
+	HostInputs map[string]any `json:"host_inputs,omitempty"`
+	Force      bool           `json:"force"`
+	// ReplayConsentSpent is runner-local: the run was claimed for this message,
+	// and what its Force said of nodes that may run again went with that claim.
+	// Force still accepts the source it came with.
+	ReplayConsentSpent bool            `json:"-"`
+	ExpectedStatus     store.RunStatus `json:"expected_status,omitempty"`
+	ReceiptID          string          `json:"receipt_id,omitempty"`
+	// CodemodeQuota is spent when this publication is claimed, not on retries.
+	// RunMessage.CodemodeBounds is an execution snapshot, not a quota write.
+	CodemodeQuota *CodemodeQuotaPatch `json:"codemode_quota,omitempty"`
+	// CodemodeQuotaSpent is runner-local. A redelivery keeps its attempt
+	// identity but no longer proposes a quota change.
+	CodemodeQuotaSpent bool `json:"-"`
 	// PriorStatus is the status the publisher's claim moved the run from
 	// to queued. When the engine refuses the resume before claiming it —
 	// nothing ran, and the refusal is acked, never redelivered — the runner
@@ -769,6 +903,34 @@ type ResumeSpec struct {
 	// back to failed_resumable. A runner that predates it leaves the run
 	// queued, as it always did, so the field changes no operator intent.
 	PriorStatus store.RunStatus `json:"prior_status,omitempty"`
+	// Cause names why this delivery resumes the run when its trigger knows
+	// it beyond PriorStatus (ADR-184): a capacity retry the platform
+	// scheduled, or — set by the runner — a recovery after the runner that
+	// executed the run was lost. Empty: PriorStatus and the claim decide.
+	Cause store.AttemptCauseKind `json:"cause,omitempty"`
+	// CauseFromRun is set by the runner when the run's own state named
+	// Cause, not the trigger: a delivery that reads its run parked again
+	// since its publication (a redelivery). PriorStatus then no longer
+	// names anything — it is the earlier attempt's — and an empty Cause
+	// leaves the claim to decide.
+	CauseFromRun bool `json:"-"`
+	// FromLaunch is set by the runner when the delivery's message is a
+	// launch (it carries no ResumeSpec) that the runner admits as a resume:
+	// a redelivery that reads its run executed since, or an adoption of its
+	// orphaned run. Its budget ask is then the launch's, the one its birth
+	// applied, not a resume's own.
+	FromLaunch bool `json:"-"`
+	// DurationReplayed is set by the publisher when the message's
+	// RunMessage.Budget max_duration is the run record's ask replayed
+	// (Run.BudgetOverrides, runtime.ResumeReplaysDuration): this resume
+	// asks no max_duration of its own. An Exact run then executes an
+	// env-read max_duration on its birth's value, as its launch does; a
+	// resume that asks one expands it on the pod. It carries no operator
+	// choice, so it rides without a schema bump: a runner that ignores it,
+	// and a message from a publisher that does not set it, expand the
+	// replayed ask on the pod, as they did before the field, which only an
+	// Exact run (an iterion_exact build's birth) reads otherwise.
+	DurationReplayed bool `json:"duration_replayed,omitempty"`
 	// AcceptScratchLoss is the operator's consent to resume although the
 	// run's scratch does not travel — Force never gives it. It is spent by
 	// the claim of this publication: a runner applies it only while the run
@@ -799,13 +961,22 @@ type TraceContext struct {
 // in one pod's logs. Observed in production during exactly such a rollout.
 var ErrSchemaVersion = errors.New("queue: schema version")
 
+// checkSchemaWindow refuses a wire version outside the window this build's
+// consumer reads, [MinSchemaVersion, MaxSchemaVersion], with ErrSchemaVersion.
+func checkSchemaWindow(v int) error {
+	if v < MinSchemaVersion || v > MaxSchemaVersion {
+		return fmt.Errorf("%w: %d unsupported (want %d–%d)", ErrSchemaVersion, v, MinSchemaVersion, MaxSchemaVersion)
+	}
+	return nil
+}
+
 // StaleProducerError is the version mismatch of a message whose version this
-// consumer accepts but whose publisher predates a decision the message needs
-// (ForkAuthorSubjectSchemaVersion, ContentBoundaryProducerSchemaVersion): a
-// server replica older than Want republished a run a newer one created. The
-// runner fleet is not what lags — only a resume from a server replica that
-// publishes Want or later recovers the run. ErrSchemaVersion is in its chain,
-// so it parks like every version mismatch.
+// consumer accepts but whose publisher missed a decision the message needs
+// (e.g. ForkAuthorSubjectSchemaVersion, ContentBoundaryProducerSchemaVersion).
+// A replica older than Want can republish a run a newer one created. The
+// same remedy applies if a newer publication omits the mandatory stamp.
+// A resume from a server making the decision at Want or later recovers the
+// run. ErrSchemaVersion is in its chain, so it parks like any mismatch.
 type StaleProducerError struct {
 	V    int // the message's wire version
 	Want int // the first wire version whose publisher makes every decision the message needs
@@ -837,20 +1008,56 @@ func staleProducer(v int, rules []staleRule) error {
 	return &StaleProducerError{V: v, Want: want, msg: ErrSchemaVersion.Error() + ": " + strings.Join(texts, "; and ")}
 }
 
+// ValidateContentBoundary supplements Validate at pickup, once the runner
+// knows which boundary the run froze. A pre-#2721 server can omit the stamp
+// entirely on resume. Copying it back would still leave the old bundle in
+// place. Require a fresh publication even if a newer wire version loses it.
+func (m *RunMessage) ValidateContentBoundary(frozen *store.RunContentBoundary) error {
+	if !frozen.TeamGateway() || m.ContentBoundary.TeamGateway() {
+		return nil
+	}
+	return staleProducer(m.V, []staleRule{{
+		want: ContentBoundaryProducerSchemaVersion,
+		text: fmt.Sprintf("a v%d message omits the run's frozen team_gateway content boundary", m.V),
+	}})
+}
+
 // Validate enforces the invariants a runner must rely on before
 // touching the workflow:
-//   - schema version matches (rolling-upgrade safety)
+//   - schema version inside [MinSchemaVersion, MaxSchemaVersion]
+//     (rolling-upgrade safety)
 //   - mandatory identifiers present
-//   - exactly one of IRCompiled / IRRef is set (J-IR-too-large fallback)
+//   - a run data header on an ExactSchemaVersion message that states its
+//     value format (1 or 2) and that the store can bind, and none below it
+//   - exactly one of IRCompiled / IRRef is set (J-IR-too-large fallback),
+//     and an IRRef digest, when set, is a lowercase hex SHA-256
 func (m *RunMessage) Validate() error {
 	if m == nil {
 		return fmt.Errorf("queue: nil RunMessage")
 	}
-	if m.V < MinSchemaVersion || m.V > SchemaVersion {
-		return fmt.Errorf("%w: %d unsupported (want %d–%d)", ErrSchemaVersion, m.V, MinSchemaVersion, SchemaVersion)
+	if err := checkSchemaWindow(m.V); err != nil {
+		return err
 	}
 	if m.RunID == "" {
 		return fmt.Errorf("queue: RunID required")
+	}
+	// The header is the message's own statement of its run's birth: a v36
+	// message without one, with one that does not state its value format, or
+	// with one the store refuses to bind, is a corrupt publication, and an
+	// older version has no header to carry. The format is stated: the zero
+	// the store reads as a legacy run's absent header would decode an Exact
+	// run's values in the legacy value class. Any other format the store
+	// refuses is refused by the binding below, with the store's type.
+	switch {
+	case m.V >= ExactSchemaVersion && m.RunData == nil:
+		return fmt.Errorf("queue: a v%d message names its run's data header (run_data), and this one names none", m.V)
+	case m.V < ExactSchemaVersion && m.RunData != nil:
+		return fmt.Errorf("queue: a v%d message carries a run data header, which only v%d defines", m.V, ExactSchemaVersion)
+	case m.V >= ExactSchemaVersion && m.RunData.Format == 0:
+		return fmt.Errorf("queue: a v%d message states its run's value format (run_data.format %d or %d), and this one states none: %w", m.V, store.LegacyValueFormat, store.ExactValueFormat, store.ErrInvalidValueFormat)
+	}
+	if _, _, err := m.RunDataBinding(); err != nil {
+		return err
 	}
 	// The stale-producer rules, every one judged: a message breaking two
 	// is parked under both, and its remedy names the later producer.
@@ -872,8 +1079,26 @@ func (m *RunMessage) Validate() error {
 	if m.V < ContentBoundaryProducerSchemaVersion && m.ContentBoundary.TeamGateway() {
 		stale = append(stale, staleRule{ContentBoundaryProducerSchemaVersion, fmt.Sprintf("a v%d message carries the team_gateway content boundary but predates its producer (v%d) — parked for a resume from an upgraded server rather than run with the run's gateway unsealed and the pod's environment admitted", m.V, ContentBoundaryProducerSchemaVersion)})
 	}
+	hasStoreBounds := m.CodemodeBounds != nil && (m.CodemodeBounds.StoreEntries != 0 || m.CodemodeBounds.StoreBytes != 0)
+	var quota *CodemodeQuotaPatch
+	if m.Resume != nil {
+		quota = m.Resume.CodemodeQuota
+	}
+	if m.V < codemodeStoreSchemaVersion && (hasStoreBounds || quota != nil) {
+		stale = append(stale, staleRule{codemodeStoreSchemaVersion, fmt.Sprintf("a v%d message carries codemode store quotas but predates their producer (v%d)", m.V, codemodeStoreSchemaVersion)})
+	}
 	if len(stale) > 0 {
 		return staleProducer(m.V, stale)
+	}
+	if quota != nil {
+		claim := store.CodemodeQuotaResumeClaim{ExpectedStatus: store.RunStatusQueued, QueuedAt: quota.QueuedAt}
+		if err := claim.Validate(store.CodemodeScratchLimits{Entries: quota.Entries, Bytes: quota.Bytes}); err != nil {
+			return fmt.Errorf("queue: %w", err)
+		}
+		published, err := time.Parse(time.RFC3339Nano, m.PublishedAtRFC)
+		if err != nil || published.IsZero() {
+			return fmt.Errorf("queue: codemode resume quota requires a valid publication time")
+		}
 	}
 	// The pool name is grammar-checked, not tenant-checked, and only when
 	// set: an empty pool is the shared default (pre-v22 messages included),
@@ -904,12 +1129,15 @@ func (m *RunMessage) Validate() error {
 		default:
 			return fmt.Errorf("queue: IRRef.Backend %q invalid (want s3|mongo)", m.IRRef.Backend)
 		}
+		if d := m.IRRef.Digest; d != "" && !isSHA256Hex(d) {
+			return fmt.Errorf("queue: IRRef.Digest %q invalid (want a lowercase hex SHA-256)", d)
+		}
 	}
 	if b := m.BotBundle; b != nil && (b.SnapshotDigest != "" || len(b.Snapshot) > 0 || b.SnapshotRef != nil) {
 		if m.V < 13 {
 			return fmt.Errorf("%w: bundle snapshots require v13", ErrSchemaVersion)
 		}
-		if len(b.SnapshotDigest) != 64 || strings.Trim(b.SnapshotDigest, "0123456789abcdef") != "" {
+		if !isSHA256Hex(b.SnapshotDigest) {
 			return fmt.Errorf("queue: bundle snapshot digest must be lowercase SHA-256")
 		}
 		if (len(b.Snapshot) > 0) == (b.SnapshotRef != nil) {
@@ -918,6 +1146,9 @@ func (m *RunMessage) Validate() error {
 		if b.SnapshotRef != nil {
 			if b.SnapshotRef.StorageKey == "" || (b.SnapshotRef.Backend != IRBackendS3 && b.SnapshotRef.Backend != IRBackendMongo) {
 				return fmt.Errorf("queue: invalid bundle snapshot reference")
+			}
+			if d := b.SnapshotRef.Digest; d != "" && d != b.SnapshotDigest {
+				return fmt.Errorf("queue: bundle snapshot reference digest %q differs from snapshot_digest %q", d, b.SnapshotDigest)
 			}
 		}
 	}
@@ -942,6 +1173,12 @@ type Envelope struct {
 	// run claims, park it on the right DLQ, and flip the right attempt.
 	RunnerPool     string `json:"runner_pool,omitempty"`
 	PublishedAtRFC string `json:"published_at"`
+	// Resume carries only the attempt identity needed by a rejecting consumer.
+	Resume *struct {
+		CodemodeQuota *struct {
+			QueuedAt time.Time `json:"queued_at"`
+		} `json:"codemode_quota,omitempty"`
+	} `json:"resume,omitempty"`
 }
 
 // ValidPoolName reports whether s is a well-formed runner-pool name:

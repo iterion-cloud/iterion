@@ -2,14 +2,16 @@ package boardops
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/boardcaps"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/boardcaps"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
 )
 
 // The facade's genericity is a TWO-WAY matrix (docs/adr/151 §4): every
@@ -66,6 +68,7 @@ func TestFacadeEveryExposedActionMapsToANativeTool(t *testing.T) {
 		"board.issue.create":     spec.EffectCreate,
 		"board.issue.label":      spec.EffectUpdate,
 		"board.issue.transition": spec.EffectUpdate,
+		"board.issue.comment":    spec.EffectCreate,
 	}
 	for id, want := range wantEffects {
 		op, ok := pkg.Operation(id)
@@ -264,6 +267,18 @@ func (f *failStore) SetState(id, newState string) (*native.Issue, error) {
 	return nil, errInjectedStore
 }
 
+func (f *failStore) AddComment(id, author, body string) (*native.Issue, *native.Comment, error) {
+	if f.fail != "AddComment" {
+		return f.BoardStore.AddComment(id, author, body)
+	}
+	if f.afterWrite {
+		if _, _, err := f.BoardStore.AddComment(id, author, body); err != nil {
+			return nil, nil, err
+		}
+	}
+	return nil, nil, errInjectedStore
+}
+
 func (f *failStore) AdjustLabels(id string, add, remove []string) (*native.Issue, bool, error) {
 	if f.fail != "AdjustLabels" {
 		return f.BoardStore.AdjustLabels(id, add, remove)
@@ -277,7 +292,8 @@ func (f *failStore) AdjustLabels(id string, add, remove []string) (*native.Issue
 }
 
 // boardSnapshot is the board's content reduced to what a mutating verb can
-// change: the cards' ids, states and labels.
+// change: the cards' ids, states, labels and comment threads. Each card is
+// read through Get, the read that carries the thread.
 func boardSnapshot(t *testing.T, store native.BoardStore) string {
 	t.Helper()
 	issues, err := store.List(native.ListFilter{})
@@ -285,8 +301,16 @@ func boardSnapshot(t *testing.T, store native.BoardStore) string {
 		t.Fatalf("List: %v", err)
 	}
 	var b strings.Builder
-	for _, iss := range issues {
-		fmt.Fprintf(&b, "%s|%s|%v;", iss.ID, iss.State, iss.Labels)
+	for _, listed := range issues {
+		iss, err := store.Get(listed.ID)
+		if err != nil {
+			t.Fatalf("Get %s: %v", listed.ID, err)
+		}
+		fmt.Fprintf(&b, "%s|%s|%v|", iss.ID, iss.State, iss.Labels)
+		for _, c := range iss.Comments {
+			fmt.Fprintf(&b, "%s:%s,", c.Author, c.Body)
+		}
+		b.WriteString(";")
 	}
 	return b.String()
 }
@@ -307,7 +331,7 @@ func undecidedEffect(err error) bool {
 // call still failed.
 func TestAFailedStoreWriteIsReportedUndecided(t *testing.T) {
 	pkg := FacadePackage()
-	caps := []string{CapBoardRead, CapBoardCreate, CapBoardLabel, CapBoardMove}
+	caps := []string{CapBoardRead, CapBoardCreate, CapBoardLabel, CapBoardMove, CapBoardComment}
 
 	for _, tc := range []struct {
 		verb, method string
@@ -317,6 +341,9 @@ func TestAFailedStoreWriteIsReportedUndecided(t *testing.T) {
 		{"board.issue.create", "Create", false, func(string) map[string]any { return map[string]any{"title": "filed once"} }},
 		{"board.issue.transition", "SetState", true, func(id string) map[string]any { return map[string]any{"id": id, "to": "done"} }},
 		{"board.issue.label", "AdjustLabels", true, func(id string) map[string]any { return map[string]any{"id": id, "labels": []any{"triaged"}} }},
+		{"board.issue.comment", "AddComment", true, func(id string) map[string]any {
+			return map[string]any{"id": id, "body": "Opened PR: https://example.test/pull/1"}
+		}},
 	} {
 		for _, afterWrite := range []bool{false, true} {
 			name := tc.verb + "/fails-before-the-write"
@@ -369,6 +396,13 @@ func typedOp(e *UndecidedWriteError) string {
 	return e.Op
 }
 
+// seededCard stands for the id of the card a refusal row runs beside, and
+// closedCard for the one in a terminal state.
+const (
+	seededCard = "<seeded card>"
+	closedCard = "<closed card>"
+)
+
 // The other half of the line: a refusal raised BEFORE any store write is
 // decided — nothing was written — so it is NOT typed undecided, and keeps
 // its ordinary recovery. Each row is one refusal site, isolated.
@@ -381,19 +415,49 @@ func TestARefusalBeforeTheWriteIsDecided(t *testing.T) {
 		caps   []string
 	}{
 		{"an argument the operation refuses", "board.issue.create", map[string]any{"title": "  "}, []string{CapBoardCreate}},
+		{"a card in a state the board lacks", "board.issue.create", map[string]any{"title": "never", "state": "nowhere"}, []string{CapBoardCreate}},
+		{"a move to a state the board lacks", "board.issue.transition", map[string]any{"id": seededCard, "to": "nowhere"}, []string{CapBoardMove}},
+		{"a move out of a terminal state", "board.issue.transition", map[string]any{"id": closedCard, "to": "backlog"}, []string{CapBoardMove}},
 		{"a capability the grant lacks", "board.issue.create", map[string]any{"title": "never"}, []string{CapBoardRead}},
 		{"an id Resolve cannot find", "board.issue.transition", map[string]any{"id": "native:absent", "to": "done"}, []string{CapBoardMove}},
+		{"a comment without board.comment", "board.issue.comment", map[string]any{"id": seededCard, "body": "never"}, []string{CapBoardRead}},
+		{"a comment on an id Resolve cannot find", "board.issue.comment", map[string]any{"id": "native:absent", "body": "never"}, []string{CapBoardComment}},
+		{"a comment with an empty body", "board.issue.comment", map[string]any{"id": seededCard, "body": "  "}, []string{CapBoardComment}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := newStore(t)
+			// Every row runs beside one real card, so a refusal that names
+			// it (seededCard) is refused for its own reason and not because
+			// the card is missing.
+			card, err := base.Create(native.Issue{Title: "acted on"})
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			closed, err := base.Create(native.Issue{Title: "finished", State: native.StateDone})
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			params := map[string]any{}
+			for k, v := range tc.params {
+				switch v {
+				case seededCard:
+					v = card.ID
+				case closedCard:
+					v = closed.ID
+				}
+				params[k] = v
+			}
 			before := boardSnapshot(t, base)
 			op, _ := pkg.Operation(tc.verb)
-			_, err := NewActionTransport(base, CallEnv{}).Call(context.Background(), op, tc.params, tc.caps)
+			_, err = NewActionTransport(base, CallEnv{}).Call(context.Background(), op, params, tc.caps)
 			if err == nil {
 				t.Fatal("want the refusal")
 			}
 			if undecidedEffect(err) {
 				t.Fatalf("a refusal before any write is reported undecided (%v) — it would park a run that may retry", err)
+			}
+			if strings.HasPrefix(tc.name, "a move ") && !errors.Is(err, tracker.ErrTransitionRejected) && !errors.Is(err, tracker.ErrTerminalStateExit) {
+				t.Fatalf("a refused move is not typed as the stores type it: %v", err)
 			}
 			if got := boardSnapshot(t, base); got != before {
 				t.Fatalf("a refused call left an effect: %s → %s", before, got)
@@ -459,4 +523,57 @@ func TestMutatingVerbsThroughTheFacade(t *testing.T) {
 			t.Fatalf("create under board.read: err = %v, want the denial naming board.create", err)
 		}
 	})
+}
+
+// board.issue.comment is the writer bots' deterministic back-link: it posts
+// exactly the body it is handed on exactly the card it names, under
+// board.comment and nothing else. A read grant, or every OTHER mutating
+// grant, opens no comment — the card's thread stays as it was.
+func TestFacadeCommentIsGatedByBoardComment(t *testing.T) {
+	base := newStore(t)
+	iss, err := base.Create(native.Issue{Title: "Source card"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	transport := NewActionTransport(base, CallEnv{})
+	op, ok := FacadePackage().Operation("board.issue.comment")
+	if !ok {
+		t.Fatal("the facade exposes no board.issue.comment")
+	}
+	ctx := context.Background()
+	params := map[string]any{"id": iss.ID, "body": "Opened PR: https://github.com/acme/widgets/pull/12"}
+
+	before := boardSnapshot(t, base)
+	_, err = transport.Call(ctx, op, params, []string{CapBoardRead, CapBoardCreate, CapBoardLabel, CapBoardMove})
+	if err == nil || !errors.Is(err, ErrCapabilityDenied) || !strings.Contains(err.Error(), CapBoardComment) {
+		t.Fatalf("comment without board.comment: err = %v, want the capability denial naming %s", err, CapBoardComment)
+	}
+	if got := boardSnapshot(t, base); got != before {
+		t.Fatalf("a refused comment left an effect: %s → %s", before, got)
+	}
+
+	if _, err := transport.Call(ctx, op, params, []string{CapBoardComment}); err != nil {
+		t.Fatalf("comment under board.comment: %v", err)
+	}
+	got, err := base.Get(iss.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if len(got.Comments) != 1 || got.Comments[0].Body != "Opened PR: https://github.com/acme/widgets/pull/12" {
+		t.Fatalf("thread = %+v, want the one comment carrying the body verbatim", got.Comments)
+	}
+
+	// The author is the tool's default, never a parameter the node writes.
+	_, err = transport.Call(ctx, op, map[string]any{"id": iss.ID, "body": "x", "author": "operator"}, []string{CapBoardComment})
+	if err == nil || !strings.Contains(err.Error(), `"author"`) {
+		t.Fatalf("comment with an author: err = %v, want the undeclared parameter refused by name", err)
+	}
+}
+
+// The fields of a card are an argument of the agents' tool alone.
+func TestAFieldTheBoardRefusesIsDecided(t *testing.T) {
+	_, err := Call(newStore(t), Capabilities{CapBoardCreate: true}, "create_issue", json.RawMessage(`{"title":"never","fields":{"nowhere":"x"}}`))
+	if err == nil || !strings.Contains(err.Error(), "nowhere") || undecidedEffect(err) {
+		t.Fatalf("a card with a field the board lacks: %v (undecided: %v)", err, undecidedEffect(err))
+	}
 }

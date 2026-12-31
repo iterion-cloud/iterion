@@ -7,7 +7,9 @@ description: prod-watch (Argus) workspace configuration — the prod-watch.json 
 
 prod-watch is fully driven by ONE JSON file in the TARGET workspace — an
 **ops repository** dedicated to watching the application, never the
-application's own repository (the state is committed there on every tick).
+application's own repository (with `state_commit=true` the state is
+committed there on every tick, on the bot's own branch
+`iterion/state/prod-watch`).
 Default path: `prod-watch.json` at the workspace root (`--var config_path=`
 overrides).
 
@@ -329,8 +331,10 @@ overrides).
   `poll_sentry`; one token on one line, never quoted. Unbound, blank,
   malformed or refused (401/403) is a lane error named in the coverage
   note; the other lanes still report.
-- `forge_token` — the ops repository's push credential on cloud runners
-  (`state_commit=true`); local runs authenticate through the host.
+- No forge secret is declared: the server resolves and seals the run's
+  clone credential (under `forge_token`) and never mounts it. A cloud run
+  pushes its state through the run's git gateway; local runs authenticate
+  through the host.
 
 Cloud: bind team secrets by name (`POST /api/teams/<id>/secrets` with
 `{"name":"grafana_token","value":"glsa_…"}`), or a bot-secret binding with
@@ -342,6 +346,8 @@ Cloud: bind team secrets by name (`POST /api/teams/<id>/secrets` with
 <state_dir>/             default .prod-watch/  (--var state_dir=)
   .lock                  flock serializing state writes (one runner)
   .gitignore             keeps .lock out of git (written by the bot)
+  .state-base            the state-branch commit this dir holds (workspace-only,
+                         never committed: the next push rebases onto it)
   .gitattributes         alertlog*/ticks* merge=union (rotations included)
   state.json             cursors (Loki, Sentry) + incidents + source health — mode=watch is its ONLY writer
   alertlog.jsonl         history of every alert posted; at ledger.max_bytes it
@@ -378,15 +384,19 @@ time, the transition date, backlog/pending flags) — issue titles and
 culprits are rendered from each tick's scrubbed signals and never written
 to the state or the alert log, which are committed for good.
 
-Two options, pick ONE: gitignore the state dir (host cron on one
-machine), or `--var state_commit=true` (required on ephemeral cloud
-runners — git is the state store; the workspace needs push credentials).
-**`state_commit=true` expects a DEDICATED ops clone**: the bot declares
-`worktree: none` and commits on whatever branch is checked out; it only
-ever stages the files it writes in the state dir, by name — a staged path
-outside it, or a state file still untracked under an ignore rule, refuses
-before a byte of state is written (a tracked state commits whatever the
-rules say, as git carries it).
+Two options, pick ONE: keep the state dir local (host cron on one
+machine; gitignore it), or `--var state_commit=true` (required on ephemeral
+cloud runners — git is the state store). With `state_commit=true` the state
+lives on the bot's own branch `refs/heads/iterion/state/prod-watch` of the
+workspace's origin, at the state dir's path: `plan` reads it into the state
+dir at the start of every tick, and `commit_state` commits the files it
+writes, by name, onto that branch and pushes it (through the run's git
+gateway on a cloud run, which allows that one ref and nothing else). The
+workspace's own branch, index and HEAD are never touched, so the state dir
+may be gitignored; a state dir outside the repository, or a workspace with
+no origin, refuses before a byte of state is written. A state committed on
+the workspace's branch by an earlier version seeds the state branch on the
+first tick that finds no branch.
 
 Delivery-before-persist: the state advances only after the webhooks
 accepted the messages (or nothing needed posting). A failed delivery

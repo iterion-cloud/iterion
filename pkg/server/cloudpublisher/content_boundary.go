@@ -3,10 +3,10 @@ package cloudpublisher
 import (
 	"slices"
 
-	"github.com/SocialGouv/iterion/pkg/backend/compatgw"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/compatgw"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The content boundary producer (ADR-131 §4, #2005 PR-C'): which credential
@@ -78,6 +78,16 @@ func teamGatewayBoundary(view model.RouteView, holdsGatewayKey bool) bool {
 		return false
 	}
 	return slices.Contains(attributedRoutes(view).providers, string(secrets.ProviderOpenAICompatible))
+}
+
+// A legacy loan cannot include a gateway key, and a grant skips the
+// platform tier. Thus only an already selected gateway can make this
+// loan strict at launch. A replay always carries its frozen boundary.
+func (s boundarySource) poolTeamGateway(view model.RouteView, held bool) bool {
+	if s.replay {
+		return s.frozen.TeamGateway()
+	}
+	return teamGatewayBoundary(view, held)
 }
 
 // sealedGatewayKey reports whether the bundle holds a gateway key, in either

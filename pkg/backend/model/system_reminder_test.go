@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 )
 
 func TestSystemReminderEnvelope(t *testing.T) {

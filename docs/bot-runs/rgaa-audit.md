@@ -9,6 +9,81 @@ The bilans below v3 are the v1/v2 single-agent auditor, kept as the record
 of why v3 exists. Earlier runs (pre-dedicated-file) are recorded in the
 2026-06 campaign bilans.
 
+## 2026-11-25 — 3.3.0: ultra11y 9.6.6 (#3705)
+
+- Status: **engine-proven, no run**. The contract, node and page-grid
+  tests run on the real 9.6.6 (`task test:contract:rgaa`); no LLM run was
+  paid.
+- Three contracts moved between 7.2.0 and 9.6.1, all intended upstream
+  (9.6.2–9.6.6 moved none the bot reads; see below):
+  - `verify --apply` exits 1 as soon as the gate refused anything, with
+    the accepted verdicts still written and `ok: false`
+    (SocialGouv/ultra11y#223). The fold nodes read every result through
+    one helper, `L.foldJSON`: 0/1 with a matching `ok` is data; exit 2,
+    a signal, no JSON or a contradicting `ok` kills the node. The trial
+    (`--prune`) and the ledger replay hold the same 0/1/2 split.
+  - `scan --sample` exits 1 on a partial sample (a page refused and named)
+    with the merged audit written. `render` accepts that (`L.scanOutcome`),
+    takes `pages_refused` from the engine's `pages.refused` list, and the
+    annex names the refused pages. No page recorded still fails the layer.
+  - `verify --manual` writes the verdict contract once as
+    `ADJUDICATE.contract.md`; the briefs refer to it. The worklist hands
+    its path (`contract_path`) to the adjudicators and the skills say to
+    read it once before the first brief.
+- 9.0.1 decides 1.1 itself on the fixture's `<img>` without `alt`. Two
+  page-grid tests used 1.1 as their judgment criterion and went red
+  (`fixture has no 1.1 evidence`, `Accueil : 1.1` missing); they now use
+  1.2, which the engine leaves to judgment on both fixture pages.
+- Nothing the bot calls was removed: 8.0.0 dropped `capture write`,
+  `render --setup` / `--scaffold` and the `.snap` audit; 9.0.0 dropped
+  `pack`, `--pack`, `--override`, `--guidance` and the WCAG output (engine
+  result under `core`, which `static_audit` already read).
+- 9.6.1 → 9.6.6, repinned before merge: page verdicts on still-manual
+  criteria (`notShownHere`), absence-grounded page NA, `verify --apply`
+  exiting 0 on a missing *default* ledger (the bot always passes an
+  explicit `--ledger`), sample pages counted with their journey states
+  folded in, distinct no-page labels, the French default fix text
+  « Corrigez la non-conformité relevée. » and decision protocols in the
+  briefs; 9.6.6 renders axe-core's findings in French under `--lang fr`
+  (finding identity unchanged). The RgaaAudit tests passed unchanged.
+
+## 2026-11-23 — 3.2.1: ultra11y 7.2.0, and the bot becomes ultra11y's documented CI path
+
+- Status: **engine-proven, no run**. The contract and node tests run on the
+  real 7.2.0 (`task test:contract:rgaa`), plus one real `scan --sample`
+  on the fixture site; no LLM run was paid.
+- Why now: ultra11y 6.0.0 drops its GitHub Action and GitLab template
+  (SocialGouv/ultra11y#165) and points CI audits here. The bot's README
+  gains « Run Acci in your CI » (a GitHub Actions and a GitLab CI job).
+- Two contracts moved between 5.49.0 and 6.0.0, both intended upstream:
+  - a coverage gap (an open criterion the adjudication never mentions) is
+    no longer a refusal: the fold names it in `notInWorklist`, outside
+    `rejectedCriteria` and `issues` (#136). The contract test went red on
+    `rejected=0, expected 98 coverage gaps`; `fold_probe` now re-asks
+    `notInWorklist` like a refusal, so a gap is never read as a decision.
+  - `report --json`'s `conformancePct` is the RGAA rate, its operands under
+    `conformance`, the automatic rate as `automaticPct` (#116, #125); the
+    fold JSON adds `automaticPassRatePct` and `conformanceRatePct` (#156).
+    The bot still computes the rate from `criteria[]`; the contract test
+    now pins both JSON numbers against the report's line.
+- Not taken: the engine's `orchestration/<phase>.batches.json` (5.59.0).
+  `plan_batches` partitions re-ask rounds with prior issues under the
+  bot's `batch_size`, which the engine's one-shot `orchestrate` output
+  does not model.
+- Nothing moved between 6.0.0 and 7.2.0 for the bot: 7.0.0 (#172) removed
+  commands and flags it never called (`mcp`, `dev`, `judge`, `affected`,
+  `import`, `audit --lite`, `--format sarif|github`, `init --ci`,
+  `--baseline`, `render --e2e`, `pages --diff`, `scan --runtime docker`;
+  the bot runs `scan --runtime local`); 7.1.0 (#176) makes `audit` read
+  Jest/Vitest `__snapshots__/*.snap` files in scope as component renders
+  (`scope.unitSnapshots`); 7.2.0 (#177) injects ultra11y's own exact
+  axe-core 4.13.0 in `scan` (the fixture scan records `axe: {version:
+  "4.13.0", origin: "ultra11y"}`). The contract tests passed unchanged.
+- Not taken yet: 7.2.0's route inventory (`pages discover --write` →
+  `.ultra11y/routes.json`, `scan --all-routes [--max-routes]`, annex
+  section F, `scope.routes`). The bot still renders the declared sample;
+  accounting for every discovered route is a later node.
+
 ## 2026-10-20 — the demo path proven: `task demo:rgaa-audit`, one real run, one resume (#2593)
 
 The colleague-facing one-command path landed (#2598): build, pinned
@@ -179,7 +254,7 @@ label sweep (#2590, 17 fixes).
   --max-cost-usd 30`; resumed once at 60 $ (`iterion resume --run-id … --max-cost-usd 60`).
   The resumed run died `AUDIT_INTEGRITY` at `final_report` (the old `refute_apply` had not
   recorded the engine's rewrite of the audit); the hash record was realigned on the engine's
-  write by hand and the run rewound to `final_report` (`iterion rewind --node final_report` +
+  write by hand and the run rewound to `final_report` (`iterion rewind --run-id … --node final_report` +
   `resume --force`).
 - Result: **35.36 $** over 24 model calls — adjudication 14 calls, 27.71 $ (0.29 to 3.78 $
   for a batch of at most 8 criteria, 5 min on average), second reader 10 calls, 7.65 $ — and

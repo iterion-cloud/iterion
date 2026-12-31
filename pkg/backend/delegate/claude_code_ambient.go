@@ -5,9 +5,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/backend/ambient"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate/claudesdk"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/backend/ambient"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate/claudesdk"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // claudeAmbientSpawn is how a claude_code spawn carries the node's

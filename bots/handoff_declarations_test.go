@@ -5,8 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // TestReviewHandoffIsDeclaredBySomeone guards the failure mode a declarative
@@ -118,12 +119,13 @@ func TestProducedNodesExist(t *testing.T) {
 // compileBot compiles one catalog bot to its IR, so these checks ask the
 // compiler what a node and a var ARE rather than pattern-matching the source.
 // A line scanner cannot tell `schema converge:` from `agent converge:`; the IR
-// cannot express that confusion. Every catalog bot is compiled in this package
-// already (catalog_parse_compile_test.go), so this adds no new dependency.
+// cannot express that confusion. Every catalog bot is compiled by
+// internal/sweep/catalogcorpus/catalog_parse_compile_test.go already, so this
+// adds no new dependency.
 func compileBot(t *testing.T, name string) *ir.Workflow {
 	t.Helper()
 	path := filepath.Join(botsDir(t), name, "main.bot")
-	pr := parseBotUnit(path)
+	pr := catalogtest.ParseBotUnit(path)
 	if pr.File == nil {
 		t.Errorf("%s: main.bot does not parse", name)
 		return nil

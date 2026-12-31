@@ -11,10 +11,10 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	natsq "github.com/SocialGouv/iterion/pkg/queue/nats"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	natsq "github.com/iterion-cloud/iterion/pkg/queue/nats"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // TestDLQPark_aParkedRunIsResumedNotReplayed, against a real JetStream: a
@@ -74,7 +74,7 @@ func TestDLQPark_aParkedRunIsResumedNotReplayed(t *testing.T) {
 	if !ok {
 		t.Fatal("decode 2")
 	}
-	if handled, _ := r.parkOnDLQOnFinalDelivery(errors.New("engine: provider 500"), d2, msg2, iterlog.Nop()); !handled {
+	if handled, _ := r.parkOnDLQOnFinalDelivery(context.Background(), errors.New("engine: provider 500"), d2, msg2, iterlog.Nop()); !handled {
 		t.Fatal("the final delivery was not parked")
 	}
 	parked, err := fs.LoadRun(sctx, runID)
@@ -111,7 +111,7 @@ func TestDLQPark_aParkedRunIsResumedNotReplayed(t *testing.T) {
 	if !ok {
 		t.Fatal("decode the resume")
 	}
-	if out := r.resolveDeliveryPreconditions(msg3); !out.proceed {
+	if out := r.resolveDeliveryPreconditions(context.Background(), msg3); !out.proceed {
 		t.Fatalf("the operator's resume of a parked run is dropped on admission (%s)", out.op)
 	}
 	_ = d3.Ack()

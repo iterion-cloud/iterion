@@ -3,7 +3,7 @@
 package team
 
 import (
-	teampkg "github.com/SocialGouv/iterion/pkg/claw/internal/runtime/team"
+	teampkg "github.com/iterion-cloud/iterion/pkg/claw/internal/runtime/team"
 )
 
 type TeamRegistry = teampkg.TeamRegistry

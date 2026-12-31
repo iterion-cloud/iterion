@@ -1,31 +1,31 @@
 package runner
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha512"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/botregistry"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/errtrack"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	natsq "github.com/SocialGouv/iterion/pkg/queue/nats"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runtime/recovery"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/subbotcontracts"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runtime/recovery"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/subbotcontracts"
 )
 
 // maxSubbotDepth bounds nested subbot recursion on a pod, as runview does
@@ -34,6 +34,27 @@ import (
 const maxSubbotDepth = 8
 
 type subbotDepthKey struct{}
+
+// refuseChild types a refusal of a subbot child decided before its birth that
+// no redelivery can change: the child's program does not load as a child on
+// this runner — its source is absent or unreadable, it does not compile, it
+// nests past maxSubbotDepth, it declares what a child may not run with, or
+// the routing the root run froze folds for it into rows the launch screens
+// refuse. A redelivery meets the same pod image, the same source, the same
+// depth, the same declarations and the same frozen routing, so the refusal
+// wears IR_UNLOADABLE, a code
+// pkg/retrypolicy classifies deterministic: the engine records the parent's
+// node failure under it, and the parent's delivery is acked, banked and
+// announced by run_retry_skipped instead of being naked until the deliveries
+// are spent and the run is DLQ_PARKED.
+//
+// The type is runtime.SubbotChildRefusal, which every SubbotRunner shares and
+// which leaves a cause carrying a transient OS error untyped: the text is the
+// refusal's own words, the message followed by its cause, as the untyped
+// error read; the cause stays in the chain for errors.Is.
+func refuseChild(message string, cause error) error {
+	return runtime.SubbotChildRefusal(message, cause)
+}
 
 // realOrClean is a path's absolute symlink-resolved form, or its lexically
 // cleaned form when it does not resolve — a catalogue root absent from this
@@ -77,7 +98,7 @@ func childPath(parentDir, source string) string {
 // bundle, not a file on the pod.
 func resolveSubbotSource(source, parentDir string, botsPaths []string) (string, error) {
 	if filepath.IsAbs(source) {
-		return "", fmt.Errorf("subbot source %q: an absolute path is not served on a pod — name the child relative to its parent bundle", source)
+		return "", errors.New("an absolute path is not served on a pod — name the child relative to its parent bundle")
 	}
 	roots := make([]string, 0, 1+len(botsPaths))
 	if parentDir != "" {
@@ -133,7 +154,7 @@ func resolveSubbotSource(source, parentDir string, botsPaths []string) (string, 
 		beside = childPath(parentDir, source)
 		if _, err := os.Stat(beside); err == nil {
 			if !contained(beside) {
-				return "", fmt.Errorf("subbot source %q: resolves to %s, outside the parent's bundle collection and every catalogue root %v — a child is named relative to its parent bundle, not by a path across the pod", source, beside, botsPaths)
+				return "", fmt.Errorf("resolves to %s, outside the parent's bundle collection and every catalogue root %v — a child is named relative to its parent bundle, not by a path across the pod", beside, botsPaths)
 			}
 			return beside, nil
 		}
@@ -163,7 +184,7 @@ func resolveSubbotSource(source, parentDir string, botsPaths []string) (string, 
 			}
 		}
 	}
-	return "", fmt.Errorf("subbot source %q: not found beside the parent (%s) nor in the baked catalogue %v — a child bot must ship with its parent or in the catalogue the pod carries", source, beside, botsPaths)
+	return "", fmt.Errorf("not found beside the parent (%s) nor in the baked catalogue %v — a child bot must ship with its parent or in the catalogue the pod carries", beside, botsPaths)
 }
 
 // subbotRunnerFor builds the runtime.SubbotRunner a pod's engine invokes for
@@ -201,11 +222,21 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 	if runLogger == nil {
 		runLogger = r.cfg.Logger
 	}
-	return func(ctx context.Context, req runtime.SubbotRequest) (map[string]any, error) {
+	var collectionDir string
+	if len(snapshotRoot) > 0 {
+		collectionDir = snapshotRoot[0]
+	}
+	var rootRows runview.SubbotRowReader
+	return func(ctx context.Context, req runtime.SubbotRequest) (_ map[string]any, retErr error) {
 		depth, _ := ctx.Value(subbotDepthKey{}).(int)
 		if depth >= maxSubbotDepth {
-			return nil, fmt.Errorf("subbot recursion too deep (>%d) at %q — possible cycle", maxSubbotDepth, req.Source)
+			return nil, refuseChild(fmt.Sprintf("subbot recursion too deep (>%d) at %q — possible cycle", maxSubbotDepth, req.Source), nil)
 		}
+		// A child keeps the parent's original intention; a reload is not its source.
+		if err := store.RequireRunValueFormat(ctx, req.ParentRunID); err != nil {
+			return nil, err
+		}
+
 		// Every store call below is tenant-scoped; the parent's ctx carries
 		// the identity, and re-stamping it costs nothing where its absence
 		// panics deep inside SaveRun.
@@ -220,16 +251,21 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		if out, aerr, handled := runview.ReattachSubbotChild(ctx, r.cfg.Store, req, runLogger); handled {
 			return out, aerr
 		}
+		// Only a fresh child needs a birth capability; existing-child reads
+		// remain available to an exact parent with its original binding.
+		if _, err := runview.CheckSubbotBirthInvocation(ctx, r.cfg.Store, req.ParentRunID); err != nil {
+			return nil, err
+		}
 
 		var childPath string
 		var err error
-		if len(snapshotRoot) > 0 && snapshotRoot[0] != "" {
-			childPath, err = bundle.ResolveSnapshotSource(req.Source, parentDir, snapshotRoot[0])
+		if collectionDir != "" {
+			childPath, err = bundle.ResolveSnapshotSource(req.Source, parentDir, collectionDir)
 		} else {
 			childPath, err = resolveSubbotSource(req.Source, parentDir, r.cfg.BotsPaths)
 		}
 		if err != nil {
-			return nil, err
+			return nil, refuseChild(fmt.Sprintf("subbot source %q", req.Source), err)
 		}
 		// The child works in the parent's effective workdir when the parent
 		// passed one, else the parent's own. Resolved BEFORE the compile so
@@ -241,13 +277,82 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		if childWorkDir == "" {
 			childWorkDir = workDir
 		}
-		// The child compiles the way every path does: a bundle's main.bot
-		// promoted to its bundle, prompts/*.md in scope, the bundle's hash —
-		// for the parent's trust, which the child inherits on the wire
-		// (child := *msg below) and the child engine is launched with.
-		childWf, hash, childBundle, err := runview.CompileWorkflowPath(childPath, childWorkDir, msg.Trust)
+		// Use CompileSubbotWorkflow's owner walk even for a main.bot in an
+		// unmarked directory. Open once, before the floor check, and pass
+		// that result (including a loose file's nil) to the compile below.
+		childBundle, err := bundle.OpenForWorkflowWithin(childPath, collectionDir)
 		if err != nil {
-			return nil, fmt.Errorf("compile child %q: %w", req.Source, err)
+			return nil, refuseChild(fmt.Sprintf("compile child %q", req.Source), err)
+		}
+		// The child's override rows: the root run's launch rows over its
+		// routing policy folded for the child's own bot, both read from the
+		// root's document, screened before any child run is recorded. The
+		// parent's rows (msg.ModelOverrides) folded the policy for the
+		// parent's bot: they never reach the child.
+		childBotID, childBot := runview.SubbotChildBotIdentity(childPath, childBundle)
+		// The child's OWN bundle meets the runner's engine gate, as the
+		// parent's did at launch. Left to the engine's gate alone, a child
+		// opened from another bundle only draws a warning on a build that
+		// carries no orderable version, so a floored child runs unchecked on
+		// a prerelease or dev fleet. Same decision as the parent's own bundle
+		// (engineRequirementRefusal, escape hatch included), taken before any
+		// child run is recorded — at every depth of a subbot tree, a child's
+		// own engine being wired with this same closure (below).
+		//
+		// It reads the bundle's manifest alone, so it is taken on the opened
+		// bundle BEFORE the child compiles: a child written for a newer
+		// engine may carry syntax this build cannot parse, and compiled first
+		// it would be refused on that compile error, its floor and the hatch
+		// unsaid. Every refusal decided from the child's own declarations,
+		// the compile that produces them included, comes after this one: a
+		// floored child is refused on its floor, whose remedy (the hatch, a
+		// build that meets it) a redelivery needs first, whatever else it
+		// declares. A bundle that does not open comes before it: there is no
+		// floor to read.
+		//
+		// No verdict is written for it: the child has no run yet, and a
+		// terminal verdict written on the parent would be overwritten by the
+		// settlement its engine makes of the node failure. That settlement is
+		// what carries the refusal: the engine records a node failure under
+		// its RuntimeError's code, so the refusal is typed
+		// BOT_REQUIRES_NEWER_ENGINE and the parent ends failed_resumable with
+		// it, its error naming the child's floor, this build and the way out.
+		//
+		// The cause carries the refusal's words and none of the runner's
+		// pre-engine sentinels. Those settle a delivery through the arm
+		// written for a refusal raised BEFORE the engine ran — a launch
+		// already terminal, a resume released back where it waits — and this
+		// death comes after nodes have run. Through classifyExecResult's
+		// deterministic arm the parent's delivery is acked, never redelivered,
+		// and treated as the mid-run death it is: run_retry_skipped says no
+		// attempt follows (recordDeliveryEnd) and this attempt's commits are
+		// banked (bankIfBankable).
+		if refusal := r.engineRequirementRefusal(msg.RunID, childBotID, engineBuild(), childBundle); refusal != nil {
+			return nil, &runtime.RuntimeError{
+				Code:    runtime.ErrCodeBotRequiresNewerEngine,
+				Message: fmt.Sprintf("the child bot %q is refused by this runner", childBotID),
+				Cause:   errors.New(refusal.Error()),
+			}
+		}
+		// The child compiles the way every path does: in its bundle,
+		// prompts/*.md in scope, the bundle's hash — for the parent's trust,
+		// which the child inherits on the wire (child := *msg below) and the
+		// child engine is launched with.
+		childWf, hash, err := runview.CompileOpenedWorkflowPath(childPath, childBundle, childWorkDir, msg.Trust)
+		if err != nil {
+			return nil, refuseChild(fmt.Sprintf("compile child %q", req.Source), err)
+		}
+		// The deployment's multitenant ceiling (ITERION_CLOUD_MAX_*) clamps
+		// the child exactly as executeRun clamps the parent: a tenant bot
+		// could otherwise declare its spend in a child and leave the cap
+		// behind. The parent's own launch overrides are NOT replayed — a
+		// child budgets itself from its .bot, as it does in-process.
+		applyCloudBudgetCeiling(childWf, runLogger)
+		// A child declaring a clone credential name is refused as its
+		// parent's launch would be: the forge token reaches a run as its
+		// clone credential only, never as a declared secret.
+		if err := secrets.RefuseDeclaredCloneCredentials(childWf.Secrets); err != nil {
+			return nil, refuseChild(fmt.Sprintf("subbot %q", req.Source), err)
 		}
 		// A landing intent the child cannot act on never fires — its own
 		// `worktree: none` declaration, a parent sandbox it would adopt (the
@@ -257,31 +362,42 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		// branch): refused here, before any child run is recorded — the
 		// class C329 closes at the parent's compile, one level down.
 		if err := runtime.RefuseUnlandableSubbotLanding(req, childWf.Worktree, r.cfg.Store.Root()); err != nil {
-			return nil, err
+			return nil, refuseChild(fmt.Sprintf("subbot %q", req.Source), err)
 		}
-		// The deployment's multitenant ceiling (ITERION_CLOUD_MAX_*) clamps
-		// the child exactly as executeRun clamps the parent: a tenant bot
-		// could otherwise declare its spend in a child and leave the cap
-		// behind. The parent's own launch overrides are NOT replayed — a
-		// child budgets itself from its .bot, as it does in-process.
-		applyCloudBudgetCeiling(childWf, runLogger)
-		// The child's override rows: the root run's launch rows over its
-		// routing policy folded for the child's own bot, both read from the
-		// root's document, screened before any child run is recorded. The
-		// parent's rows (msg.ModelOverrides) folded the policy for the
-		// parent's bot: they never reach the child.
-		childBotID, childBot := runview.SubbotChildBotIdentity(childPath, childBundle)
+		// The child's business-store declarations merge over the ones the
+		// parent's frozen execution context carries — the merge
+		// runview.ResolveExecutionContext makes below, on the same inputs.
+		// A declaration it refuses (a store without an id or a kind, a
+		// duplicate, a conflict with the parent's) is refused here, before
+		// the transient reads below can mask it.
+		var inheritedStores []store.ContextRef
+		if msg.ExecutionContext != nil {
+			inheritedStores = msg.ExecutionContext.BusinessStores
+		}
+		declaredStores := make([]store.ContextRef, 0, len(childWf.BusinessStores))
+		for _, ref := range childWf.BusinessStores {
+			declaredStores = append(declaredStores, store.ContextRef{ID: ref.ID, Kind: ref.Kind, Namespace: ref.Namespace, Required: ref.Required})
+		}
+		if _, err := store.MergeBusinessStores(inheritedStores, declaredStores); err != nil {
+			return nil, refuseChild(fmt.Sprintf("subbot %q: invalid business-store declaration", req.Source), err)
+		}
 		root := tree
 		if root == nil {
-			rootRun, lerr := r.cfg.Store.LoadRun(ctx, msg.RunID)
+			rootRun, lerr := readRun(ctx, r.cfg.Store, msg.RunID)
 			if lerr != nil {
-				return nil, fmt.Errorf("subbot %q: the routing policy of root run %q cannot be read, so child bot %q cannot fold it: %w", req.Source, msg.RunID, childBotID, lerr)
+				return nil, fmt.Errorf("subbot %q: %w: the routing policy of root run %q cannot be read, so child bot %q cannot fold it: %w", req.Source, store.ErrChildParentUnreadable, msg.RunID, childBotID, lerr)
 			}
-			root = &subbotRoot{policy: rootRun.LLMRoutePolicy, launchRows: runview.SubbotRootLaunchRows(rootRun, runLogger)}
+			root = &subbotRoot{policy: rootRun.LLMRoutePolicy, launchRows: rootRows.LaunchRows(rootRun, runLogger)}
 		}
 		childRows, err := runview.FoldForSubbotChild(childWf, root.policy, root.launchRows, childBot, msg.Permission, runLogger)
 		if err != nil {
-			return nil, fmt.Errorf("subbot %q (bot %q): %w", req.Source, childBotID, err)
+			// The fold reads the root's frozen policy and launch rows, the
+			// child's program, the message's permission (the root run's, which
+			// a resume replays) and, when neither the message nor the child's
+			// node or workflow sets one, this runner's ITERION_PERMISSION: a
+			// redelivery to a runner under the same environment folds the same
+			// rows and meets the same screen.
+			return nil, refuseChild(fmt.Sprintf("subbot %q (bot %q)", req.Source, childBotID), err)
 		}
 		// The launch's credential walk reads no subbot child's site (a subbot
 		// node is unattributed to it), so a fold that puts a child's site on
@@ -294,11 +410,49 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 				runLogger.Warn("subbot %q (bot %q): the routing fold puts site %s on the OpenAI-compatible gateway, but the launch's credential walk seals no gateway key for a subbot child and the run's sealed credentials hold none — the call rides the runner's environment gateway (a parent route on the gateway, or a runner pool, seals the team's key)", req.Source, childBotID, strings.Join(pinned, ", "))
 			}
 		}
+		// A child that is no bundle's entry — a nested workflow, a
+		// workflows/ export — keys its bot memory on its owning bundle's
+		// manifest name since v5.23.0 (#3176), or #3209 for a nested main.bot.
+		// Its old key is what LegacySubbotChildMemoryID reads, generally
+		// the child's workflow name. What the child wrote stays under that
+		// key, which it does not read. Said once per runner for each tenant
+		// and pair of keys, the run's log carrying it to the tenant; at most
+		// maxHeld of them are held, and one past them is said every time.
+		// Each is held as the SHA-384 digest of the tenant and its two keys,
+		// each prefixed with its length: an entry's key is 48 bytes whatever
+		// the length of the names a tenant's bundle declares. Read-only: the
+		// child runs under childBotID whatever this finds, and nothing here
+		// fails it. A key that cannot be read goes to the pod's log alone,
+		// its error naming paths of this pod.
+		if legacyID, lerr := runview.LegacySubbotChildMemoryID(childPath, childWf.Name); lerr != nil {
+			r.cfg.Logger.Warn("runner: run %s: subbot %q: the key its child's bot memory had before v5.23.0 cannot be read, so a move of that key goes unsaid: %v", msg.RunID, req.Source, lerr)
+		} else if currentID := cmp.Or(childBotID, childWf.Name); legacyID != currentID {
+			const maxHeld = 1024
+			moves := &r.subbotMemoryKeyMoves
+			digest := sha512.New384()
+			for _, key := range [...]string{msg.TenantID, legacyID, currentID} {
+				fmt.Fprintf(digest, "%d:%s", len(key), key)
+			}
+			var move [sha512.Size384]byte
+			digest.Sum(move[:0])
+			_, said := moves.said.Load(move)
+			if !said && moves.held.Load() < maxHeld {
+				if _, said = moves.said.LoadOrStore(move, struct{}{}); !said {
+					moves.held.Add(1)
+				}
+			}
+			if !said {
+				change := "since v5.23.0 (#3176)"
+				if filepath.Base(childPath) == bundle.MainBotFile {
+					change = "for a nested main.bot (#3209)"
+				}
+				runLogger.Warn("subbot %q: its bot memory is keyed on %q, its bundle's manifest name, %s, and was keyed on %q before: any memory written under %q stays there, and this child does not read it — remedy: https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#cloud-memory-of-nested-and-exported-subbot-children", req.Source, currentID, change, legacyID, legacyID)
+			}
+		}
 		childRunID, err := store.GenerateRunID()
 		if err != nil {
 			return nil, err
 		}
-		runview.RecordSubbotChild(ctx, r.cfg.Store, req, childRunID, runLogger)
 
 		// The child runs under the parent's message — same credentials, same
 		// sandbox decision, same run-level stamps — as its own run: the doc
@@ -313,6 +467,9 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		child.Vars = req.Vars
 		child.Resume = nil
 		child.BotBundle = nil
+		// The parent's places are the parent's: a child resumed in this
+		// process re-asserts none of them.
+		child.Capacity = nil
 		childContext := msg.ExecutionContext.Clone()
 		if childContext != nil {
 			// A child keeps the policy and store/business-store declarations,
@@ -320,77 +477,48 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 			childContext.Workflow = store.WorkflowContext{}
 			childContext.Lineage = store.LineageContext{}
 		}
-		childContext = runview.ResolveExecutionContext(ctx, r.cfg.Store, childRunID, runview.LaunchSpec{
+		resolvedContext, contextErr := runview.ResolveExecutionContext(ctx, r.cfg.Store, childRunID, runview.LaunchSpec{
 			FilePath:         childPath,
 			WorkDir:          req.WorkDir,
 			ParentRunID:      req.ParentRunID,
 			ParentNodeID:     req.NodeID,
 			ExecutionContext: childContext,
 		}, childWf, hash, store.ContextPolicyLegacy, "")
+		if contextErr != nil {
+			return nil, contextErr
+		}
+		childContext = resolvedContext
 		childContext.LaunchSurface = "runner-subbot"
 		child.ExecutionContext = childContext
 
-		// The child's own run.log — the studio's per-node Logs tab reads the
-		// CHILD's persisted log, and the parent's logger would fold every
-		// line into the parent's. Same shape as the parent's writer, and a
-		// FORK either way: a subbot is a run of its own, with its own guard,
-		// and buildExecutor sets that guard on the handle it is given — on
-		// the parent's handle it would replace the PARENT's matcher with a
-		// child's, which holds other values (iterion#2822).
-		childLogger := runLogger.WithOwnRedactor()
-		if ls := store.AsRunLogStore(r.cfg.Store); ls != nil {
-			idCtx := store.WithIdentity(context.Background(), msg.TenantID, msg.OwnerID)
-			seed, serr := ls.RunLogSize(idCtx, childRunID)
-			if serr != nil {
-				runLogger.Warn("subbot %s: seed log offset: %v — starting at 0", childRunID, serr)
+		// The parent's original format stays the child's lease context: the
+		// read is bound (readRun), the context it returns is not handed on —
+		// the child's birth and writes carry no data binding of the parent's:
+		// the child's prepared context carries its own (PrepareInvocation).
+		if parent, err := readRun(ctx, r.cfg.Store, req.ParentRunID); err == nil {
+			parentCtx, berr := store.BindRunValueFormat(ctx, parent)
+			if berr != nil {
+				return nil, berr
 			}
-			w := newRunLogWriter(idCtx, ls, childRunID, seed, r.cfg.Logger)
-			defer func() { _ = w.Close() }()
-			r.registerLogWriter(childRunID, w)
-			defer r.unregisterLogWriter(childRunID)
-			childLogger = childLogger.WithWriter(io.MultiWriter(r.cfg.Logger.Writer(), w))
-		}
-
-		// childWorkDir was resolved before the compile, so the {{workspace}}
-		// placeholders and the engine option below name the same tree.
-
-		// The child's rotation loops register on the CHILD's guard (#2756):
-		// the handle is created before buildExecutor fills it.
-		childGuard := &runSecretGuard{}
-		childExec, childUsage, err := r.buildExecutor(ctx, &child, childWf, childWorkDir, childLogger, nil, childGuard)
-		if err != nil {
+			ctx = parentCtx
+		} else if !errors.Is(err, store.ErrRunNotFound) {
 			return nil, err
 		}
-		defer r.recordOrgSpend(ctx, &child, childUsage)
 
 		// Capture what the child emits — the terminal-node output a
 		// contractless subbot returns, plus the per-node outputs a contract's
 		// projection reads (#1280). The callback fires concurrently when the
 		// child fans out parallel branches, so the capture is mutex-guarded.
 		var capture runview.SubbotOutputCapture
-		// Sandbox-run observer: the mid-run credential refreshers write
-		// rotated tokens THROUGH into the child's container, and file
-		// secrets refresh — a child that outlives a token (a per-lot child
-		// of a supervisor runs for hours) would otherwise push with a dead
-		// one, exactly the parent's #99.
-		sbObsCtx, stopSbObs := context.WithCancel(ctx)
-		defer stopSbObs()
-		defer r.unregisterSandboxRun(childRunID)
-
-		opts := []runtime.EngineOption{
-			runtime.WithLogger(childLogger),
+		// The options the child's birth states: its launch preimage is built
+		// from them, and so is the engine that executes it below, which adds
+		// the options of what only exists once the child is born (its log, its
+		// executor's usage, its sandbox observer, its own children's runner).
+		launchOpts := []runtime.EngineOption{
 			runtime.WithWorkflowHash(hash),
 			runtime.WithExecutionContext(childContext),
 			runtime.WithFilePath(childPath),
 			runtime.WithWorkDir(childWorkDir),
-			runtime.WithSandboxRunObserver(r.sandboxRunObserver(sbObsCtx, sandboxObserverOpts{
-				runID: childRunID, tenantID: msg.TenantID, ownerID: msg.OwnerID,
-				secretRefs:  r.sandboxFileSecretRefs(ctx, childWf),
-				secretGuard: childGuard,
-				// No second checkpoint loop: a shared child is handed its
-				// parent's sandbox, and the parent's loop already preserves
-				// the one workspace they both work in.
-			})),
 			runtime.WithSandboxDefault(r.cfg.SandboxDefault),
 			runtime.WithSandboxDefaultImage(msg.SandboxImage),
 			runtime.WithSandboxHostStateDefault(r.cfg.SandboxHostState),
@@ -433,10 +561,6 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 			runtime.WithAutoMerge(req.AutoMerge),
 			runtime.WithMergeInto(req.MergeInto),
 			runtime.WithMergeStrategy(req.MergeStrategy),
-			// Recursive wiring: a child that declares subbot nodes resolves
-			// its own children relative to ITS directory.
-			runtime.WithSubbotRunner(r.subbotRunnerUnder(root, &child, filepath.Dir(childPath), childWorkDir, childLogger, snapshotRoot...)),
-			runtime.WithEventObserver(childUsage.observe),
 			runtime.WithOnNodeFinished(func(_ context.Context, runID, nodeID string, out map[string]any) {
 				capture.Record(nodeID, out)
 			}),
@@ -445,7 +569,14 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		// on a copy-based driver a pod of its own would be a second copy of
 		// the workspace, and its commits would die with that pod.
 		if req.ParentSandbox != nil {
-			opts = append(opts, runtime.WithSharedSandbox(req.ParentSandbox))
+			launchOpts = append(launchOpts, runtime.WithSharedSandbox(req.ParentSandbox))
+		}
+		// The child runs on the parent's sealed credentials, its push
+		// allowance included: the sandbox it adopts refuses it when that
+		// allowance is wider than the parent sandbox's, whose git gateway is
+		// the one its git reaches.
+		if creds, ok := secrets.CredentialsFromContext(ctx); ok {
+			launchOpts = append(launchOpts, runtime.WithGitPushAllowance(creds.PushAllowance()))
 		}
 		// The sandboxed host-MCP transport (#2632): a child with a sandbox of
 		// its own gets the listener; a child sharing the parent's sandbox
@@ -455,21 +586,130 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		// connector facade, like the main loop's engine: the pod's mux
 		// serves board + runs only.
 		if r.boardMCP != nil {
-			opts = append(opts, runtime.WithBoardMCPScoped(r.boardMCP, false))
+			launchOpts = append(launchOpts, runtime.WithBoardMCPScoped(r.boardMCP, false))
 		}
 		// The child's document stamps the rows it runs with, as a launch's
 		// does: the studio shows them and a resume of the child replays them.
 		if len(childRows) > 0 {
-			opts = append(opts, runtime.WithModelOverrides(runview.RunModelOverrides(childRows)))
+			launchOpts = append(launchOpts, runtime.WithModelOverrides(runview.RunModelOverrides(childRows)))
 		}
 		// …and what the root froze: a resume of the child on its own replays
 		// the root's providers allowlist and seals under the root's policy, as
 		// the child's first pass ran under the root's message, and the
 		// child's own children fold the root's snapshot and launch rows when
 		// the resumed child is the top of their tree.
-		opts = append(opts, runtime.WithLLMRoutePolicy(root.policy), runtime.WithLaunchModelOverrides(root.launchRows))
+		launchOpts = append(launchOpts, runtime.WithLLMRoutePolicy(root.policy), runtime.WithLaunchModelOverrides(root.launchRows))
 		// One bundle identity: the engine receives exactly what compiled.
-		opts = append(opts, runtime.WithBundle(childBundle))
+		launchOpts = append(launchOpts, runtime.WithBundle(childBundle))
+		// The child is born from the launch preimage of the engine built
+		// below (ADR-181 D3), its binding its parent's (D4): an Exact
+		// parent's child starts on a birth its stamp finds equal, a legacy
+		// child stamps and saves as it always has.
+		childLaunch, err := runtime.LaunchPreimageOf(ctx, childWf, r.cfg.Store, store.Run{ID: childRunID, ParentRunID: req.ParentRunID, Inputs: req.Vars, Status: store.RunStatusRunning}, launchOpts...)
+		if err != nil {
+			return nil, fmt.Errorf("subbot %q: launch preimage of child run %s: %w", req.Source, childRunID, err)
+		}
+		lease, err := runview.AcquireSubbotLease(ctx, r.cfg.Store, req.ParentRunID, childRunID, runview.SubbotLeaseOptions{HeartbeatInterval: r.cfg.HeartbeatInterval, OnRefreshError: func(err error) {
+			if r.cfg.Metrics != nil {
+				r.cfg.Metrics.RunnerHeartbeatErrors.Inc()
+			}
+			r.cfg.Logger.Error("runner: subbot child lease lost: %v", err)
+		}})
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = lease.Release() }()
+		invocation, err := lease.PrepareInvocation(lease.Context, r.cfg.Store, childLaunch)
+		childValueCtx := ctx
+		if invocation.Context != nil {
+			childValueCtx = r.withACPHost(invocation.Context, &child, invocation.Run)
+		}
+		if err != nil {
+			return nil, runtime.RetirePreparedRun(childValueCtx, r.cfg.Store, invocation, err)
+		}
+		engineHandoff := false
+		defer func() {
+			if !engineHandoff {
+				retErr = runtime.RetirePreparedRun(childValueCtx, r.cfg.Store, invocation, retErr)
+			}
+		}()
+		runview.RecordSubbotChild(ctx, r.cfg.Store, req, childRunID, runLogger)
+
+		parkCtx, err := runview.SubbotParkContext(ctx, invocation)
+		if err != nil {
+			return nil, err
+		}
+
+		// The child's own run.log — the studio's per-node Logs tab reads the
+		// CHILD's persisted log, and the parent's logger would fold every
+		// line into the parent's. Same shape as the parent's writer, and a
+		// FORK either way: a subbot is a run of its own, with its own guard,
+		// and buildExecutor sets that guard on the handle it is given — on
+		// the parent's handle it would replace the PARENT's matcher with a
+		// child's, which holds other values (iterion#2822).
+		childLogger := runLogger.WithOwnRedactor()
+		if ls := store.AsRunLogStore(r.cfg.Store); ls != nil {
+			idCtx := store.WithIdentity(context.WithoutCancel(childValueCtx), msg.TenantID, msg.OwnerID)
+			seed, serr := ls.RunLogSize(idCtx, childRunID)
+			if serr != nil {
+				runLogger.Warn("subbot %s: seed log offset: %v — starting at 0", childRunID, serr)
+			}
+			w := newRunLogWriter(idCtx, ls, childRunID, seed, r.cfg.Logger)
+			defer func() { _ = w.Close() }()
+			r.registerLogWriter(childRunID, w)
+			defer r.unregisterLogWriter(childRunID)
+			childLogger = childLogger.WithWriter(io.MultiWriter(r.cfg.Logger.Writer(), w))
+		}
+
+		// childWorkDir was resolved before the compile, so the {{workspace}}
+		// placeholders and the engine option below name the same tree.
+
+		// The child's rotation loops register on the CHILD's guard (#2756):
+		// the handle is created before buildExecutor fills it.
+		childGuard := &runSecretGuard{}
+		defer r.removeRunState(parkCtx, childRunID)
+		childExec, childUsage, err := r.buildExecutor(childValueCtx, &child, childWf, childWorkDir, childLogger, nil, childGuard)
+		if err != nil {
+			return nil, err
+		}
+
+		childClosed := false
+		closeChild := func() {
+			if childClosed {
+				return
+			}
+			childClosed = true
+			closeExecutor(childExec)
+		}
+		defer closeChild()
+
+		defer r.recordOrgSpend(childValueCtx, &child, childUsage)
+
+		// Sandbox-run observer: the mid-run credential refreshers write
+		// rotated tokens THROUGH into the child's container, and file
+		// secrets refresh — a child that outlives a token (a per-lot child
+		// of a supervisor runs for hours) would otherwise push with a dead
+		// one, exactly the parent's #99.
+		sbObsCtx, stopSbObs := context.WithCancel(childValueCtx)
+		defer stopSbObs()
+		defer r.unregisterSandboxRun(childRunID)
+
+		opts := append(slices.Clone(launchOpts),
+			runtime.WithLogger(childLogger),
+			runtime.WithSandboxRunObserver(r.sandboxRunObserver(sbObsCtx, sandboxObserverOpts{
+				runID: childRunID, tenantID: msg.TenantID, ownerID: msg.OwnerID,
+				secretRefs:  r.sandboxFileSecretRefs(ctx, childWf),
+				secretJudge: runRefreshJudge(ctx, childRunID, msg.TenantID, msg.OwnerID),
+				secretGuard: childGuard,
+				// No second checkpoint loop: a shared child is handed its
+				// parent's sandbox, and the parent's loop already preserves
+				// the one workspace they both work in.
+			})),
+			// Recursive wiring: a child that declares subbot nodes resolves
+			// its own children relative to ITS directory.
+			runtime.WithSubbotRunner(r.subbotRunnerUnder(root, &child, filepath.Dir(childPath), childWorkDir, childLogger, snapshotRoot...)),
+			runtime.WithEventObserver(childUsage.observe),
+		)
 		// Plugin/library skills the LAUNCHING instance resolved: the pod's
 		// iterion home is empty, so without the payload the child would
 		// silently find only the compiled-in builtins. A missing payload is an
@@ -481,30 +721,13 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		r.registerRunEngine(childRunID, childEng)
 		defer r.unregisterRunEngine(childRunID)
 
-		childCtx, childCancel := context.WithCancelCause(context.WithValue(ctx, subbotDepthKey{}, depth+1))
-		childLock, err := r.cfg.Store.LockRun(childCtx, childRunID)
-		if err != nil {
-			childCancel(nil)
-			closeExecutor(childExec)
-			return nil, fmt.Errorf("subbot %s: acquire run lock: %w", childRunID, err)
-		}
-		// The child's lease is the orphan sweeper's liveness signal, exactly
-		// like the parent's: on the cloud store LockRun is a NATS-KV entry
-		// with a 60 s TTL that only a refresher keeps alive. The parent's
-		// heartbeat refreshes the PARENT's lease; without one of its own the
-		// child reads dead at T+60 s, the sweeper flips it failed_resumable,
-		// and the reaper deletes its sandbox pod mid-flight.
-		hbDone := make(chan struct{})
-		errtrack.Go("runner.subbot.heartbeat", func() { r.childLeaseHeartbeat(childCtx, childCancel, childLock, hbDone) })
+		childCtx := context.WithValue(childValueCtx, subbotDepthKey{}, depth+1)
 		runErr := func() error {
-			defer func() { _ = childLock.Unlock() }()
-			defer func() {
-				childCancel(nil)
-				<-hbDone
-			}()
-			return childEng.Run(childCtx, childRunID, req.Vars)
+			defer func() { _ = lease.Release() }()
+			defer closeChild()
+			engineHandoff = true
+			return childEng.RunPrepared(childCtx, childRunID, req.Vars, invocation)
 		}()
-		closeExecutor(childExec)
 		if runErr != nil {
 			// A human gate inside the child pauses the CHILD run; that is not
 			// a parent failure. Park until the operator answers and the child
@@ -515,7 +738,7 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 				// stop signal), and a park on it returns at once with
 				// `context canceled` — a gate meant to wait for a human read
 				// as a parent failure 20 ms in.
-				out, aerr := runview.AwaitSubbotTerminal(ctx, r.cfg.Store, childRunID, runLogger)
+				out, aerr := runview.AwaitSubbotTerminal(parkCtx, r.cfg.Store, childRunID, runLogger)
 				if aerr == nil {
 					runview.ClearSubbotChild(ctx, r.cfg.Store, req)
 				}
@@ -572,43 +795,5 @@ func gatewayPinnedSites(wf *ir.Workflow, rows []runview.ModelOverrideEntry) []st
 func closeExecutor(exec runtime.NodeExecutor) {
 	if c, ok := any(exec).(io.Closer); ok {
 		_ = c.Close()
-	}
-}
-
-// childLeaseHeartbeat refreshes a subbot child's run lease while its engine
-// runs — the child half of Runner.heartbeat, without the JetStream delivery
-// (a child has none: it rides its parent's). A refresh failure cancels the
-// child with ErrRunInterrupted so it unwinds to failed_resumable before the
-// lease lapses, rather than letting a sibling pod's redelivery of the parent
-// find two writers on the child's state.
-func (r *Runner) childLeaseHeartbeat(ctx context.Context, cancel context.CancelCauseFunc, lock store.RunLock, done chan<- struct{}) {
-	defer close(done)
-	natsLock, ok := lock.(*natsq.Lock)
-	if !ok {
-		return // no-op lock or non-NATS provider — nothing to refresh
-	}
-	interval := r.cfg.HeartbeatInterval
-	if interval <= 0 {
-		interval = 20 * time.Second
-	}
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			if err := natsLock.Refresh(ctx); err != nil {
-				if errors.Is(err, context.Canceled) {
-					return
-				}
-				if r.cfg.Metrics != nil {
-					r.cfg.Metrics.RunnerHeartbeatErrors.Inc()
-				}
-				r.cfg.Logger.Error("runner: subbot child lease refresh failed: %v — cancelling the child (resumable) to avoid split-brain", err)
-				cancel(runtime.ErrRunInterrupted)
-				return
-			}
-		}
 	}
 }

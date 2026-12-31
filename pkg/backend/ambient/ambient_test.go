@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 func TestParseAcceptsTheFourValuesOnly(t *testing.T) {

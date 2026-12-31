@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/cloud/metrics"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/store"
-	mongostore "github.com/SocialGouv/iterion/pkg/store/mongo"
+	"github.com/iterion-cloud/iterion/pkg/cloud/metrics"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
 )
 
 // Credential probe: the pull-forward probe of a wait its usage window still
@@ -292,7 +292,9 @@ func (s *Server) releaseCredentialWindow(ctx context.Context, retryStore store.R
 		}
 		runCtx := store.WithIdentity(ctx, wait.TenantID, "retry-sweeper")
 		announced := wait.RetryAfter()
-		ok, err := retryStore.ReleaseRunRetry(runCtx, wait.ID, announced, now, answeredBy)
+		_, ok, err := s.writeRetryBound(runCtx, wait.ID, func(ctx context.Context) (bool, error) {
+			return retryStore.ReleaseRunRetry(ctx, wait.ID, announced, now, answeredBy)
+		})
 		if err != nil {
 			s.warnf("retry sweeper: release %s: %v", wait.ID, err)
 			continue
@@ -302,9 +304,10 @@ func (s *Server) releaseCredentialWindow(ctx context.Context, retryStore store.R
 		}
 		released++
 		s.countRetryProbe(metrics.RetryProbePulled)
+		// No credential_window: its key lists credential fingerprints, which
+		// the audit trail's readers do not all administer.
 		s.auditRetry(wait, "run.retry.released", map[string]any{
 			"announced_retry_after": announced,
-			"credential_window":     w.key,
 			"released_by":           answeredBy,
 		})
 		s.infof("retry sweeper: run %s (tenant %s) released — run %s, the probe of the same credentials pulled at %s, got past the provider's wall; its announced reset was %s",
@@ -352,7 +355,8 @@ func (s *Server) probeCredentialWindow(ctx context.Context, retryStore store.Run
 		return false
 	}
 	canary := slices.MinFunc(candidates, canaryOrder)
-	return s.probeRetry(ctx, retryStore, canary, bounds, now, w.key)
+	pulled, _ := s.probeRetry(ctx, retryStore, canary, bounds, now, w.key)
+	return pulled
 }
 
 // usageWindowProbeCadence is what the pull-request notice says about a parked

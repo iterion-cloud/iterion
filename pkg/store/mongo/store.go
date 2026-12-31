@@ -16,16 +16,17 @@ import (
 	"path/filepath"
 	"reflect"
 	"sync"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongoutil"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/store/blob"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/blob"
 )
 
 // SchemaVersion is the value MongoRunStore writes into Run.SchemaVersion
@@ -102,6 +103,7 @@ type LockProvider interface {
 
 // Store implements store.RunStore on top of Mongo + a blob backend.
 type Store struct {
+	contextNamespace   *mongoContextNamespace
 	client             *mongo.Client
 	db                 *mongo.Database
 	runs               *mongo.Collection
@@ -145,6 +147,18 @@ type Store struct {
 	// the window another replica's re-admission of that holder lands in
 	// (cred_slots.go). Nil in production.
 	beforeCredSlotEvict func(runID string)
+	// beforeValueDeletionTxn is a test seam for the window between a delete's
+	// pre-transaction reads of the run and the transaction that tombstones it
+	// (value_delete.go). Nil in production.
+	beforeValueDeletionTxn func(runID string)
+	// afterRunMetadataPrepare is a test seam for the window between a metadata
+	// write's prepared format guard and the conditional write itself
+	// (run_metadata_format.go). Nil in production.
+	afterRunMetadataPrepare func(runID string)
+	// valueCleanupRenewEvery is how often a decided-only delete renews the
+	// cleanup claim it holds while it sweeps (value_delete.go). Zero means
+	// valueCleanupClaimLease / 5; tests shorten it.
+	valueCleanupRenewEvery time.Duration
 }
 
 // Registry returns the BSON codec registry the store's Mongo client is
@@ -200,11 +214,20 @@ func New(ctx context.Context, cfg Config) (*Store, error) {
 		cfg.Logger = iterlog.New(iterlog.LevelInfo, nil)
 	}
 
-	cli, err := mongo.Connect(options.Client().ApplyURI(cfg.URI).SetRegistry(Registry()))
+	clientOptions := options.Client().ApplyURI(cfg.URI).SetRegistry(Registry())
+	if warning := readPreferenceWarning(clientOptions); warning != "" {
+		cfg.Logger.Warn("%s", warning)
+	}
+	cli, err := mongo.Connect(clientOptions)
 	if err != nil {
 		return nil, fmt.Errorf("store/mongo: connect: %w", err)
 	}
 	if err := pingPrimary(ctx, cli, defaultPingPolicy); err != nil {
+		_ = cli.Disconnect(context.Background())
+		return nil, err
+	}
+	identity, err := configuredContextNamespace(clientOptions, cfg.Database)
+	if err != nil {
 		_ = cli.Disconnect(context.Background())
 		return nil, err
 	}
@@ -219,6 +242,7 @@ func New(ctx context.Context, cfg Config) (*Store, error) {
 	}
 	db := cli.Database(cfg.Database)
 	s := &Store{
+		contextNamespace:   identity,
 		client:             cli,
 		db:                 db,
 		runs:               db.Collection(colRuns),
@@ -359,14 +383,47 @@ func indexModelName(m mongo.IndexModel) string {
 //
 // eventsTTLDays==0 disables the TTL.
 func (s *Store) EnsureSchema(ctx context.Context, eventsTTLDays int) error {
+	if err := s.ensureStreamIndexes(ctx, eventsTTLDays); err != nil {
+		return err
+	}
 	// runs collection indexes (plan §D.1). Compound (tenant_id, …)
 	// indexes accelerate per-tenant filters; single-field indexes
 	// remain for cross-tenant admin views.
 	if err := s.ensureIndexes(ctx, s.runs, "runs", []mongo.IndexModel{
 		{Keys: bson.D{{Key: "status", Value: 1}, {Key: "created_at", Value: 1}}, Options: options.Index().SetName("status_created")},
+		// The capacity transit (store.Run.InCapacityTransit): the holder
+		// arm of every ledger reading that is not a status — the count, the
+		// adoption, the alive listing (holdsCapacityBranches). Partial on the
+		// transit itself, so it holds the runs a redelivery is bringing back
+		// and nothing else: the range on the instant reads them alone.
+		{Keys: bson.D{{Key: "continuation_until", Value: 1}}, Options: options.Index().SetName("capacity_transit").SetPartialFilterExpression(bson.M{
+			"status":             string(store.RunStatusFailedResumable),
+			"continuation_state": string(store.ContinuationRedeliveryPending),
+		})},
+		// Warm holds (ADR-183): the eviction lists a pool's live holds,
+		// oldest first. Partial on the hold, so the index carries only the
+		// few runs a runner keeps warm.
+		{Keys: bson.D{{Key: "warm_hold.pool", Value: 1}, {Key: "warm_hold.since", Value: 1}}, Options: options.Index().SetName("warm_hold_pool_since").SetPartialFilterExpression(bson.M{"warm_hold": bson.M{"$exists": true}})},
 		{Keys: bson.D{{Key: "workflow_name", Value: 1}, {Key: "created_at", Value: -1}}, Options: options.Index().SetName("workflow_created_desc")},
 		{Keys: bson.D{{Key: "updated_at", Value: -1}}, Options: options.Index().SetName("updated_desc")},
-		{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "status", Value: 1}, {Key: "created_at", Value: -1}}, Options: options.Index().SetName("tenant_status_created").SetPartialFilterExpression(bson.M{"tenant_id": bson.M{"$exists": true}})},
+		// The run listings' order (ObserveRunWindow): newest first, the id
+		// breaking ties. created_id_desc serves the cross-tenant window and
+		// its keyset without a sort stage, and hands ListRuns its order;
+		// tenant_created_id_desc does the same for a team's window, which
+		// would otherwise walk created_id_desc through every other team's
+		// runs whenever the team's own are dense among the newest.
+		{Keys: bson.D{{Key: "created_at", Value: -1}, {Key: "_id", Value: -1}}, Options: options.Index().SetName("created_id_desc")},
+		{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "created_at", Value: -1}, {Key: "_id", Value: -1}}, Options: options.Index().SetName("tenant_created_id_desc").SetPartialFilterExpression(bson.M{"tenant_id": bson.M{"$exists": true}})},
+		// A team's deletions whose cleanup is pending (the org purge's
+		// listing, pendingDeletionsFilter): partial on the pending cleanup
+		// state, so the index holds those tombstones alone and the listing
+		// reads them, never the team's runs and complete tombstones.
+		{Keys: bson.D{{Key: "tenant_id", Value: 1}}, Options: options.Index().SetName(valueCleanupPendingIndex).SetPartialFilterExpression(bson.M{valueCleanupPendingField: true})},
+		// A team's status or workflow window: the filter's runs in the
+		// listing order, so the window reads its matches and nothing else,
+		// whichever tenant's call left the cached plan for the shape.
+		{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "status", Value: 1}, {Key: "created_at", Value: -1}, {Key: "_id", Value: -1}}, Options: options.Index().SetName("tenant_status_created_id_desc").SetPartialFilterExpression(bson.M{"tenant_id": bson.M{"$exists": true}})},
+		{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "workflow_name", Value: 1}, {Key: "created_at", Value: -1}, {Key: "_id", Value: -1}}, Options: options.Index().SetName("tenant_workflow_created_id_desc").SetPartialFilterExpression(bson.M{"tenant_id": bson.M{"$exists": true}})},
 		{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "owner_id", Value: 1}, {Key: "created_at", Value: -1}}, Options: options.Index().SetName("tenant_owner_created").SetPartialFilterExpression(bson.M{"tenant_id": bson.M{"$exists": true}})},
 		// (tenant_id, project_path, created_at desc) backs the "filter
 		// runs by repository" studio feature + the distinct-repos
@@ -401,6 +458,7 @@ func (s *Store) EnsureSchema(ctx context.Context, eventsTTLDays int) error {
 		// Refs #2636.
 		{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "inputs.pr_url", Value: 1}, {Key: "created_at", Value: 1}}, Options: options.Index().SetName("tenant_pr_url_created").SetPartialFilterExpression(bson.M{"inputs.pr_url": bson.M{"$exists": true}})},
 		retryProbeMarkerIndex(),
+		{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "inputs_pr_url", Value: 1}, {Key: "created_at", Value: 1}}, Options: options.Index().SetName("tenant_exact_pr_url_created").SetPartialFilterExpression(bson.M{"inputs_pr_url": bson.M{"$exists": true}})},
 	}); err != nil {
 		return err
 	}
@@ -459,6 +517,14 @@ func (s *Store) EnsureSchema(ctx context.Context, eventsTTLDays int) error {
 	if err := s.ensureIndexes(ctx, s.userMessages, "user_messages", []mongo.IndexModel{
 		{Keys: bson.D{{Key: "run_id", Value: 1}, {Key: "queued_at", Value: 1}}, Options: options.Index().SetName("run_queued")},
 		{Keys: bson.D{{Key: "run_id", Value: 1}, {Key: "status", Value: 1}, {Key: "queued_at", Value: 1}}, Options: options.Index().SetName("run_status_queued")},
+	}); err != nil {
+		return err
+	}
+
+	// Incarnation inbox scans never use historical indexes or collections.
+	if err := s.ensureIndexes(ctx, s.db.Collection(colIncarnationUserMessages), colIncarnationUserMessages, []mongo.IndexModel{
+		{Keys: bson.D{{Key: "data_namespace", Value: 1}, {Key: "run_id", Value: 1}, {Key: "queued_at", Value: 1}}, Options: options.Index().SetName("namespace_run_queued")},
+		{Keys: bson.D{{Key: "data_namespace", Value: 1}, {Key: "run_id", Value: 1}, {Key: "status", Value: 1}, {Key: "queued_at", Value: 1}}, Options: options.Index().SetName("namespace_run_status_queued")},
 	}); err != nil {
 		return err
 	}
@@ -560,6 +626,16 @@ func (s *Store) EnsureSchema(ctx context.Context, eventsTTLDays int) error {
 	// index: it would drop the record and leave the bytes in the bucket.
 	if err := s.ensureIndexes(ctx, s.stagedUploads, "staged_uploads", []mongo.IndexModel{
 		{Keys: bson.D{{Key: "created_at", Value: 1}}, Options: options.Index().SetName("created_at")},
+	}); err != nil {
+		return err
+	}
+
+	// ir_copies: reached by _id (the content id); (referenced_at, _id) serves
+	// the reaper's claim, filtered and sorted on that pair, without an
+	// in-memory sort of every due record per claim (ADR-186). No Mongo TTL
+	// index: it would drop the record and leave the object in the bucket.
+	if err := s.ensureIndexes(ctx, s.db.Collection(colIRCopies), colIRCopies, []mongo.IndexModel{
+		{Keys: bson.D{{Key: "referenced_at", Value: 1}, {Key: "_id", Value: 1}}, Options: options.Index().SetName("referenced_at_id")},
 	}); err != nil {
 		return err
 	}

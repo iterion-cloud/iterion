@@ -1,5 +1,5 @@
 name: review-env
-display_name: Envy
+display_name: Green Room
 icon: 🌐
 version: 0.1.4
 ## 0.1.2 — the preflight's uncommitted-changes count leaves iterion's `.claude/`
@@ -38,6 +38,7 @@ when_to_use: |
   plugin attached: it will refuse loudly rather than improvise one.
 author: SocialGouv (devthejo) — review-env/main.bot
 category: operate
+tier: alpha
 tags: [deploy, env]
 schema_version: 1
 
@@ -47,5 +48,8 @@ launch:
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= 7.57.0"

@@ -11,16 +11,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/deeplink"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/knowledge"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/deeplink"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/knowledge"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // raceLoserDeliveries makes the calling offer the LOSER of a claim race whose
@@ -49,6 +49,7 @@ func (r *raceLoserDeliveries) Insert(ctx context.Context, d webhooks.Delivery) e
 // A duplicate that names no run is a relaunch still launching, or one that
 // died on the way: each is escalated when — and only when — it is a death.
 func TestGateRelaunchClaims(t *testing.T) {
+	t.Parallel()
 	const (
 		team   = "t1"
 		repo   = "acme/widgets"
@@ -89,7 +90,7 @@ func TestGateRelaunchClaims(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.forgeIntegrations = ints
-		if err := s.webhookConfigs.Create(ctx, webhooks.Config{ID: "w1", TenantID: team, BotIDs: []string{botID}}); err != nil {
+		if err := s.webhookConfigs.Create(ctx, webhooks.Config{ID: "w1", TenantID: team, Enabled: true, BotIDs: []string{botID}}); err != nil {
 			t.Fatal(err)
 		}
 		gc := &listingGateClient{fakeGateClient: fakeGateClient{headSHA: head}}
@@ -821,7 +822,7 @@ func TestDeferralAndRelaunchInteractions(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.forgeIntegrations = ints
-		if err := s.webhookConfigs.Create(ctx, webhooks.Config{ID: "w1", TenantID: team, BotIDs: []string{botID}}); err != nil {
+		if err := s.webhookConfigs.Create(ctx, webhooks.Config{ID: "w1", TenantID: team, Enabled: true, BotIDs: []string{botID}}); err != nil {
 			t.Fatal(err)
 		}
 		gc := &flakyGateClient{listingGateClient: &listingGateClient{fakeGateClient: fakeGateClient{headSHA: head}}}

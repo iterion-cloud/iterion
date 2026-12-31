@@ -7,9 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
 )
 
 // forkHeadFixture is prepareRepoWorkspace's own clone shape for a pull
@@ -149,7 +148,7 @@ func TestPrepareRepoWorkspace_RefusesAPinItCannotEnforce(t *testing.T) {
 		RepoSHA:         "", // nothing to fetch
 		RepoSHAExpected: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
 	}
-	_, _, err := r.prepareRepoWorkspace(context.Background(), &ir.Workflow{}, msg)
+	_, _, err := r.prepareRepoWorkspace(context.Background(), msg)
 	if err == nil {
 		t.Fatal("prepareRepoWorkspace = nil for a pin with no ref — the run would execute the clone's default branch while its document advertises an admitted commit")
 	}

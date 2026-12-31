@@ -8,12 +8,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/yamlx"
+	"github.com/iterion-cloud/iterion/internal/yamlx"
 
-	"github.com/SocialGouv/iterion/pkg/connector/gen"
-	"github.com/SocialGouv/iterion/pkg/connector/identity"
-	"github.com/SocialGouv/iterion/pkg/connector/overlay"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/connector/gen"
+	"github.com/iterion-cloud/iterion/pkg/connector/identity"
+	"github.com/iterion-cloud/iterion/pkg/connector/overlay"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
 )
 
 func generated(t *testing.T, paths map[string]string, auth map[string]any) *spec.Package {

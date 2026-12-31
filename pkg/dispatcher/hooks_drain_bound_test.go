@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // pipeHoldingHook is a hook that SUCCEEDS while leaving a descendant holding

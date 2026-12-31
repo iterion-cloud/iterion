@@ -3,7 +3,7 @@
 The fake Claude CLI and the engine are separate processes. A session's
 `bgRun.elapsed` includes process startup, scheduling, script pacing and process
 cleanup. It cannot distinguish an unwanted lifecycle wait from a slow launch.
-In [#3008](https://github.com/SocialGouv/iterion/issues/3008), the nested-agent
+In [#3008](https://github.com/iterion-cloud/iterion/issues/3008), the nested-agent
 witness returned the correct `GOT t1` with no error but failed its 1.5 s ceiling
 on ARC. Adding only 1.3 s before the fake CLI's first read reproduced that
 failure on `f611e2741`, at 1.661 s.

@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/memory"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/memory"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func TestTheScratchSweepDeletesOnlyUnderTheHomeTheOperatorChose(t *testing.T) {

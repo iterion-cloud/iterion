@@ -24,7 +24,15 @@ export function OrgTeamsSection({ orgID }: { orgID: string }) {
       ? errorMessage(query.error)
       : null;
 
-  const cap = (n: number | undefined) => (n && n > 0 ? String(n) : "—");
+  // A tenant limit reads the resolver's convention (ADR-175 D0): a
+  // positive value is the limit, -1 is explicitly unbounded, 0 inherits.
+  const cap = (n: number | undefined) =>
+    n === undefined || n === 0 ? "—" : n < 0 ? "unbounded" : String(n);
+  // An executor cap with the platform's override, which is what applies.
+  const capOverridden = (own: number | undefined, override: number | undefined) =>
+    override === undefined || override === 0 ? cap(own) : `${cap(override)} (override; own ${cap(own)})`;
+  // A team's monthly ceiling: a positive value, else the org's limit alone.
+  const ceiling = (n: number | undefined) => (n !== undefined && n > 0 ? String(n) : "—");
 
   return (
     <section className="space-y-2 mb-4">
@@ -52,6 +60,8 @@ export function OrgTeamsSection({ orgID }: { orgID: string }) {
             <Th>Status</Th>
             <Th align="right">Max concurrent</Th>
             <Th align="right">Launch rate /min</Th>
+            <Th align="right">Runs / month ceiling</Th>
+            <Th align="right">LLM $ / month ceiling</Th>
           </THead>
           <TBody>
             {teams.map((t) => (
@@ -64,8 +74,10 @@ export function OrgTeamsSection({ orgID }: { orgID: string }) {
                   </div>
                 </Td>
                 <Td className="text-fg-muted">{t.status}</Td>
-                <Td align="right">{cap(t.max_concurrent_runs)}</Td>
-                <Td align="right">{cap(t.launch_rate_per_min)}</Td>
+                <Td align="right">{capOverridden(t.max_concurrent_runs, t.max_concurrent_runs_override)}</Td>
+                <Td align="right">{capOverridden(t.launch_rate_per_min, t.launch_rate_per_min_override)}</Td>
+                <Td align="right">{ceiling(t.monthly_run_quota)}</Td>
+                <Td align="right">{ceiling(t.monthly_cost_cap_usd)}</Td>
               </Tr>
             ))}
           </TBody>

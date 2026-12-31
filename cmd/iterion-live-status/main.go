@@ -18,7 +18,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/SocialGouv/iterion/pkg/liveledger"
+	"github.com/iterion-cloud/iterion/pkg/liveledger"
 )
 
 func main() {

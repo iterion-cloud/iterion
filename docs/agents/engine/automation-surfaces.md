@@ -23,7 +23,8 @@ The dispatcher uses an **actor pattern** — a single goroutine owns all
 mutable state; outside callers send typed commands on a channel. The
 architecture is fully documented in [docs/dispatcher.md](../../dispatcher.md);
 the native tracker (the default, locally-owned kanban) is documented
-in [docs/native-tracker.md](../../native-tracker.md).
+in [docs/native-tracker.md](../../native-tracker.md), including MongoDB
+edit conflicts and partial progress during card migrations.
 
 Key files: [pkg/dispatcher/dispatcher.go](../../../pkg/dispatcher/dispatcher.go) (actor +
 public API), [pkg/dispatcher/loop.go](../../../pkg/dispatcher/loop.go) (polling + dispatch),
@@ -44,13 +45,28 @@ self-authenticating inbound webhook endpoints that launch a bot per
 external event — GitLab MR open/reopen **and** `/revi` note re-review,
 GitHub PR, Forgejo/Gitea PR, and a generic JSON trigger. Per-org
 `iwh_` tokens (token or HMAC mode), rate limits, monthly quotas,
-idempotent delivery audit, and the per-org launch gate (run quota /
-cost cap / concurrency — `pkg/orgusage` + `pkg/server/launch_gate.go`)
+idempotent delivery audit, and the launch gate (org run quota / cost
+cap, team concurrency / launch rate — `pkg/orgusage` +
+`pkg/server/launch_gate.go`)
 all sit in front of the launch. Key files:
 [pkg/webhooks/](../../../pkg/webhooks) (spine + per-provider parsers),
 [pkg/server/webhooks_common.go](../../../pkg/server/webhooks_common.go) (shared
 admission→idempotency→launch tail). Reference: [docs/webhooks.md](../../webhooks.md);
 platform overview: [Iterion Cloud overview](../../cloud-overview.md).
+
+**The issue-label trigger serves GitHub, GitLab and Forgejo/Gitea through
+one re-armable lane**
+([pkg/server/webhooks_trigger_lane.go](../../../pkg/server/webhooks_trigger_lane.go)),
+and the forges do not say the same thing. GitHub names the added label
+(`labeled`), GitLab the before/after pair. Forgejo and Gitea have no
+`labeled` action: a change is one `label_updated` carrying the issue's whole
+resulting set, under the `issue_label` subscription, and their delivery id
+names the delivery task (a replay keeps the bytes under a new id). The added
+labels are diffed against a label memory of where the change's second began
+([pkg/server/forge_issue_labels.go](../../../pkg/server/forge_issue_labels.go),
+ADR-192), and a change the memory cannot answer launches nothing. Read a
+forge's own source before trusting a wire shape: `prforge.ParseIssues` had
+read a `labeled` action for Forgejo that no Forgejo ever sent.
 
 ### Event-driven trigger spine (`pkg/trigger` + `pkg/eventbus`)
 
@@ -80,10 +96,10 @@ ship on the spine**:
   **`consume_labels: true`** the matcher's `all_labels` set is stripped
   atomically pre-launch, making the label a one-shot re-armable trigger.
   This powers **issue auto-triage** (`bots/issue-triage`, persona
-  Triagy): forge issues synced to the board are author-classified at
+  Right Direction): forge issues synced to the board are author-classified at
   ingest (fail-closed trust gate — `authorTrust` over
   `forge.PermissionClient`, threshold `MinAuthorRole`); trusted authors'
-  cards land in inbox with `triage:auto` (fires Triagy, who stamps the
+  cards land in inbox with `triage:auto` (fires Right Direction, who stamps the
   handler bot + labels via `set_bot`), untrusted ones park with
   `needs:approval` + zero LLM until the operator's studio "Approve &
   triage" swaps the labels. The same author gate protects the webhook
@@ -147,6 +163,13 @@ opens the matching tools transparently based on the backend:
   ephemeral `X-Iterion-Run` token registered by the runtime.
 - **claw** — registers the operations as in-process tools under
   `mcp.iterion_board.*` via `pkg/backend/tool/claw_board_tools.go`.
+
+A local run works on the file store of its store directory. On a cloud runner
+the board is the team's (`Config.BoardFor`), for claw and for a sandboxed
+claude_code or pi node. An unsandboxed one gets no board server on a cloud
+runner, because the stdio one opens a file store; its log says so. When the
+runner has no board for the team, a claw node with a `board.*` grant and a
+`tools:` list is refused.
 
 All three paths route through the same
 [pkg/dispatcher/native/boardops](../../../pkg/dispatcher/native/boardops/ops.go)

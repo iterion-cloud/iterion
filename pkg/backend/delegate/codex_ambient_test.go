@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/ambient"
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
 	codexsdk "github.com/ethpandaops/codex-agent-sdk-go"
+	"github.com/iterion-cloud/iterion/pkg/backend/ambient"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
 )
 
 func TestCodexConfigCarriesTheWorkspaceSwitchOnBothPasses(t *testing.T) {

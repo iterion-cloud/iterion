@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/sandbox/netproxy"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/netproxy"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // The proxy's half of the crossing (ADR-162 decision 7), driven through the

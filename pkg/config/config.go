@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/legal"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/legal"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // Mode selects the persistence/dispatch backend.
@@ -64,6 +64,71 @@ type Config struct {
 	Alerts  AlertsConfig  `yaml:"alerts"`
 	WebPush WebPushConfig `yaml:"webpush"`
 	Legal   LegalConfig   `yaml:"legal"`
+
+	LLMGateway LLMGatewayConfig `yaml:"llm_gateway"`
+	Agora      AgoraConfig      `yaml:"agora"`
+}
+
+// AgoraConfig bounds the Agora relay (ADR-194, §7). A refusal of the relay
+// names the setting that caused it by its name here.
+type AgoraConfig struct {
+	// EntryBytes is the largest entry of a log, and MaxAgoraEntryBytes its
+	// own ceiling: an entry fits in one document of the store.
+	EntryBytes int64 `yaml:"entry_bytes"`
+	// WaitSeconds is how long the relay holds a wait that has nothing to say.
+	// A proxy in front of the server must wait longer.
+	WaitSeconds int64 `yaml:"wait_seconds"`
+	// RetentionDays is how long an entry keeps its content. A device can
+	// catch up for that long.
+	RetentionDays int64 `yaml:"retention_days"`
+	// RequestsPerMinute is the rate of one device, TakesPerMinute the one at
+	// which a device takes key packages, and at which those of a device are
+	// taken.
+	RequestsPerMinute int64 `yaml:"requests_per_minute"`
+	TakesPerMinute    int64 `yaml:"takes_per_minute"`
+	// WaitsPerDevice is how many waits a device has open on one replica.
+	WaitsPerDevice int64 `yaml:"waits_per_device"`
+	// OrganisationBytes is all that the relay keeps for an organisation, the
+	// rows of emptied entries and the entries of the directory included.
+	// DirectoryBytes is what one account adds to the directory over the whole
+	// life of it.
+	OrganisationBytes int64 `yaml:"organisation_bytes"`
+	DirectoryBytes    int64 `yaml:"directory_bytes"`
+}
+
+// MaxAgoraEntryBytes is what a page of the relay's contract holds.
+const MaxAgoraEntryBytes = 8 << 20
+
+// Far above any use, and far below what overflows once it is turned into
+// another unit: a retention that wraps would empty every entry at once.
+const (
+	maxAgoraWaitSeconds   = 60 * 60
+	maxAgoraRetentionDays = 100 * 365
+	maxAgoraCount         = 1_000_000
+	maxAgoraBytes         = 1 << 50
+)
+
+func (a AgoraConfig) validate() error {
+	if a.EntryBytes < 1 || a.EntryBytes > MaxAgoraEntryBytes {
+		return fmt.Errorf("ITERION_AGORA_ENTRY_BYTES %d invalid (want 1 to %d)", a.EntryBytes, MaxAgoraEntryBytes)
+	}
+	for _, setting := range []struct {
+		name        string
+		value, most int64
+	}{
+		{"ITERION_AGORA_WAIT_SECONDS", a.WaitSeconds, maxAgoraWaitSeconds},
+		{"ITERION_AGORA_RETENTION_DAYS", a.RetentionDays, maxAgoraRetentionDays},
+		{"ITERION_AGORA_REQUESTS_PER_MINUTE", a.RequestsPerMinute, maxAgoraCount},
+		{"ITERION_AGORA_TAKES_PER_MINUTE", a.TakesPerMinute, maxAgoraCount},
+		{"ITERION_AGORA_WAITS_PER_DEVICE", a.WaitsPerDevice, maxAgoraCount},
+		{"ITERION_AGORA_ORGANISATION_BYTES", a.OrganisationBytes, maxAgoraBytes},
+		{"ITERION_AGORA_DIRECTORY_BYTES", a.DirectoryBytes, maxAgoraBytes},
+	} {
+		if setting.value < 1 || setting.value > setting.most {
+			return fmt.Errorf("%s %d invalid (want 1 to %d)", setting.name, setting.value, setting.most)
+		}
+	}
+	return nil
 }
 
 // LegalConfig is the operator's legal surface — the published legal notice,
@@ -120,7 +185,17 @@ type WebPushConfig struct {
 	// Subscriber is the VAPID contact (mailto: or https: URL) push
 	// services may use to reach the operator.
 	Subscriber string `yaml:"subscriber"`
+	// MaxSubscriptions bounds the browser push subscriptions one account may
+	// register (ITERION_WEBPUSH_MAX_SUBSCRIPTIONS). Every notification is
+	// POSTed to each of them, so the bound caps the requests one account can
+	// make the server send. 0 means no bound.
+	MaxSubscriptions int `yaml:"max_subscriptions"`
 }
+
+// DefaultWebPushMaxSubscriptions is the bound an account gets unless the
+// operator sets ITERION_WEBPUSH_MAX_SUBSCRIPTIONS: room for every browser and
+// device one person uses.
+const DefaultWebPushMaxSubscriptions = 20
 
 // Enabled reports whether web push can be served (both keys present).
 func (w WebPushConfig) Enabled() bool {
@@ -188,6 +263,8 @@ type DesktopAlertConfig struct {
 // Required in cloud mode; ignored in local mode (the studio process
 // is implicitly trusted to its TTY user).
 type AuthConfig struct {
+	CredentialActTimeout time.Duration `yaml:"credential_act_timeout"`
+	CredentialActIDTTL   time.Duration `yaml:"credential_act_id_ttl"`
 	// JWTSecret is a base64-encoded HS256 signing key (>=32 bytes).
 	// Required in cloud mode.
 	JWTSecret string `yaml:"jwt_secret"`
@@ -220,6 +297,26 @@ type AuthConfig struct {
 	// keep it below RefreshTTL (refused otherwise). Above 5 minutes the
 	// server warns at startup. 0 disables the window. Default 30s.
 	RefreshReuseGrace time.Duration `yaml:"refresh_reuse_grace"`
+
+	// MaxAccountCredentials caps the second factors and SSO links one
+	// account holds together: a TOTP enrolment or an SSO connection past it
+	// is refused (409 credential_limit_reached), and an account already
+	// above it keeps every credential it holds. Every request of a session
+	// that owes a step-up runs an offer search whose cost grows with the
+	// cube of the account's distinct credentials. 0 (the default) takes
+	// auth.DefaultMaxAccountCredentials; a negative value is refused; above
+	// that default the server warns at startup. Set via
+	// ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS.
+	MaxAccountCredentials int `yaml:"max_account_credentials"`
+
+	// PasswordHash tunes the Argon2id cost of account passwords and the
+	// memory budget every hash and verification of the process shares
+	// (auth.PasswordHashConfig). A zero field takes its default: RFC 9106's
+	// second recommendation (64 MiB, 3 passes, 4 lanes), a budget of four
+	// hashes, a 3 s wait. Below the recommendation the server warns at
+	// startup; a stored hash keeps the cost it was written with until its
+	// next successful sign-in rewrites it.
+	PasswordHash PasswordHashConfig `yaml:"password_hash"`
 
 	// BootstrapAdminEmail, when set on first boot of an empty users
 	// collection, creates a super-admin account with that email and
@@ -336,6 +433,45 @@ type AuthConfig struct {
 	OAuthForfait OAuthForfaitConfig `yaml:"oauth_forfait"`
 }
 
+// PasswordHashConfig is auth.password_hash: the Argon2id cost and the
+// hashing memory budget (ITERION_PASSWORD_ARGON2_* and
+// ITERION_PASSWORD_HASH_*). Zero takes the auth package's default.
+type PasswordHashConfig struct {
+	// MemoryKiB is the Argon2id memory per hash, in KiB
+	// (ITERION_PASSWORD_ARGON2_MEMORY_KIB).
+	MemoryKiB uint32 `yaml:"memory_kib"`
+	// Time is the Argon2id passes (ITERION_PASSWORD_ARGON2_TIME).
+	Time uint32 `yaml:"time"`
+	// Threads is the Argon2id lanes (ITERION_PASSWORD_ARGON2_THREADS).
+	Threads uint8 `yaml:"threads"`
+	// BudgetKiB is the Argon2id memory the process computes with at once;
+	// a stored hash asking for more is refused
+	// (ITERION_PASSWORD_HASH_BUDGET_KIB).
+	BudgetKiB uint64 `yaml:"budget_kib"`
+	// Wait bounds how long a hash waits for the budget before the route
+	// answers 503 with a Retry-After (ITERION_PASSWORD_HASH_WAIT).
+	Wait time.Duration `yaml:"wait"`
+	// ArmPoll is how often a cloud server re-reads the migration ledger
+	// until the password-hash-sealing step has an apply recorded, then arms
+	// sealing (ITERION_PASSWORD_HASH_ARM_POLL, default 30s, at least 1s).
+	ArmPoll time.Duration `yaml:"arm_poll"`
+	// LedgerWriteTimeout bounds a migration ledger write a majority of the
+	// replica set must acknowledge (ITERION_MIGRATE_LEDGER_WRITE_TIMEOUT,
+	// default 30s, > 0).
+	LedgerWriteTimeout time.Duration `yaml:"-"`
+	// KeyPinWriteTimeout bounds the transaction that pins a new secrets key
+	// id (ITERION_SECRETS_KEY_PIN_WRITE_TIMEOUT, default 30s, > 0).
+	KeyPinWriteTimeout time.Duration `yaml:"-"`
+	// KeyAgreementTimeout bounds every other operation of the key
+	// agreement on the database (ITERION_SECRETS_KEY_AGREEMENT_TIMEOUT,
+	// default 30s, > 0).
+	KeyAgreementTimeout time.Duration `yaml:"-"`
+}
+
+// MinPasswordHashArmPoll is the shortest arm poll accepted: every server
+// pod reads the migration ledger at that rate until sealing is armed.
+const MinPasswordHashArmPoll = time.Second
+
 // OAuthForfaitConfig carries OAuth client ids the server uses when
 // refreshing user-supplied subscription tokens. Per memory
 // `feedback_no_anthropic_oauth_in_third_party.md`, this code path is
@@ -445,6 +581,26 @@ type MongoConfig struct {
 	EventsTTLDays int    `yaml:"events_ttl_days"`
 }
 
+// LLMGatewayConfig is where iterion administers its LLM gateway (ADR-196): the
+// gateway's own database, under a user of iterion's.
+type LLMGatewayConfig struct {
+	URI string `yaml:"uri"`
+	DB  string `yaml:"db"`
+	// Timezone is where a day of the gateway's budgets starts, the gateway's own.
+	Timezone string `yaml:"timezone"`
+	// SecretsKey, or SecretsKeys and SecretsKeyID, are the gateway's own sealing
+	// keys, never iterion's: the providers' keys are sealed with them here and
+	// opened there.
+	SecretsKey   string `yaml:"secrets_key"`
+	SecretsKeys  string `yaml:"secrets_keys"`
+	SecretsKeyID string `yaml:"secrets_key_id"`
+	// AllowPrivateProviders is the gateway's own setting: a provider may be at a
+	// private address.
+	AllowPrivateProviders bool `yaml:"allow_private_providers"`
+	// PublicURL is where the clients reach the gateway, told with their keys.
+	PublicURL string `yaml:"public_url"`
+}
+
 // S3Config holds the S3/MinIO connection settings.
 type S3Config struct {
 	Endpoint        string `yaml:"endpoint"`
@@ -536,6 +692,12 @@ type LogConfig struct {
 // LoadOptions.DefaultLogFormat.
 func Defaults() Config {
 	return Config{
+		WebPush: WebPushConfig{MaxSubscriptions: DefaultWebPushMaxSubscriptions},
+		Agora: AgoraConfig{
+			EntryBytes: 1 << 20, WaitSeconds: 30, RetentionDays: 45,
+			RequestsPerMinute: 600, TakesPerMinute: 60, WaitsPerDevice: 8,
+			OrganisationBytes: 5 << 30, DirectoryBytes: 16 << 20,
+		},
 		Mode: ModeLocal,
 		NATS: NATSConfig{
 			Stream:         "ITERION_RUNS",
@@ -547,6 +709,7 @@ func Defaults() Config {
 			DB:            "iterion",
 			EventsTTLDays: 90,
 		},
+		LLMGateway: LLMGatewayConfig{DB: "iterion_llm_gateway"},
 		S3: S3Config{
 			Region:       "us-east-1",
 			Bucket:       "iterion-artifacts",
@@ -585,6 +748,7 @@ func Defaults() Config {
 			AccessTTL:         15 * time.Minute,
 			RefreshTTL:        30 * 24 * time.Hour,
 			RefreshReuseGrace: 30 * time.Second,
+			PasswordHash:      PasswordHashConfig{ArmPoll: 30 * time.Second, LedgerWriteTimeout: 30 * time.Second, KeyPinWriteTimeout: 30 * time.Second, KeyAgreementTimeout: 30 * time.Second},
 			SignupMode:        "invite_only",
 			CookieSecure:      true,
 			OIDC: OIDCConfig{
@@ -656,6 +820,12 @@ func Load(opts LoadOptions) (Config, error) {
 // membership). Returns the first failure as an error suitable for
 // surfacing on CLI startup.
 func (c *Config) Validate() error {
+	if c.WebPush.MaxSubscriptions < 0 {
+		return fmt.Errorf("ITERION_WEBPUSH_MAX_SUBSCRIPTIONS %d invalid (want 0, no bound, or a positive bound)", c.WebPush.MaxSubscriptions)
+	}
+	if err := c.Agora.validate(); err != nil {
+		return err
+	}
 	switch c.Mode {
 	case ModeLocal, ModeCloud:
 	default:
@@ -714,6 +884,9 @@ func (c *Config) Validate() error {
 	// would answer with the proxy's own address on every request and the
 	// auth limiter would hold one bucket for the whole instance — the
 	// outcome the ranges exist to prevent, from a typo.
+	if c.Auth.MaxAccountCredentials < 0 {
+		return fmt.Errorf("ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS %d invalid (want >= 0; 0 takes the default cap of second factors and SSO links)", c.Auth.MaxAccountCredentials)
+	}
 	if c.Auth.TrustedProxyHops < 0 {
 		return fmt.Errorf("ITERION_AUTH_TRUSTED_PROXY_HOPS %d invalid (want >= 0; 0 or 1 is a single appending proxy such as an ingress controller, 2 a CDN edge appending in front of it)", c.Auth.TrustedProxyHops)
 	}
@@ -800,6 +973,18 @@ func (c *Config) Validate() error {
 		}
 		if c.Auth.RefreshTTL <= 0 {
 			return fmt.Errorf("ITERION_REFRESH_TTL %s invalid (want > 0)", c.Auth.RefreshTTL)
+		}
+		if c.Auth.PasswordHash.ArmPoll < MinPasswordHashArmPoll {
+			return fmt.Errorf("ITERION_PASSWORD_HASH_ARM_POLL %s invalid (want >= %s)", c.Auth.PasswordHash.ArmPoll, MinPasswordHashArmPoll)
+		}
+		for name, d := range map[string]time.Duration{
+			"ITERION_MIGRATE_LEDGER_WRITE_TIMEOUT":  c.Auth.PasswordHash.LedgerWriteTimeout,
+			"ITERION_SECRETS_KEY_PIN_WRITE_TIMEOUT": c.Auth.PasswordHash.KeyPinWriteTimeout,
+			"ITERION_SECRETS_KEY_AGREEMENT_TIMEOUT": c.Auth.PasswordHash.KeyAgreementTimeout,
+		} {
+			if d <= 0 {
+				return fmt.Errorf("%s %s invalid (want > 0)", name, d)
+			}
 		}
 		if c.Auth.RefreshReuseGrace < 0 {
 			return fmt.Errorf("ITERION_REFRESH_REUSE_GRACE %s invalid (want >= 0, 0 disables the window)", c.Auth.RefreshReuseGrace)

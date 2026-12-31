@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store/storetest"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 // The subbot node's landing intent must reach the child run doc: the doc
@@ -51,7 +51,7 @@ workflow child:
 
 	storetest.SeedParentRun(t, svc.store, "landing-parent")
 	run := svc.subbotRunnerFor(filepath.Join(botDir, "parent.bot"), iterlog.Nop())
-	if _, err := run(context.Background(), runtime.SubbotRequest{
+	if _, err := run(boundLegacySubbotFixture(t, context.Background(), "landing-parent"), runtime.SubbotRequest{
 		Source:        "child.bot",
 		ParentRunID:   "landing-parent",
 		NodeID:        "lot",
@@ -128,7 +128,7 @@ workflow child:
 
 	storetest.SeedParentRun(t, svc.store, "landing-parent")
 	run := svc.subbotRunnerFor(filepath.Join(botDir, "parent.bot"), iterlog.Nop())
-	_, err = run(context.Background(), runtime.SubbotRequest{
+	_, err = run(boundLegacySubbotFixture(t, context.Background(), "landing-parent"), runtime.SubbotRequest{
 		Source:        "child.bot",
 		ParentRunID:   "landing-parent",
 		NodeID:        "lot",

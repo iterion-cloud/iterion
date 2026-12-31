@@ -5,7 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // compilePlanPhaseBot compiles one campaign bot for the plan-phase guards,
@@ -14,7 +15,7 @@ import (
 func compilePlanPhaseBot(t *testing.T, bot string) *ir.Workflow {
 	t.Helper()
 	path := filepath.Join(bot, "main.bot")
-	cr := ir.Compile(parseBotUnit(path).File)
+	cr := ir.Compile(catalogtest.ParseBotUnit(path).File)
 	if cr.HasErrors() {
 		t.Fatalf("%s does not compile: %+v", path, cr.Diagnostics)
 	}
@@ -61,7 +62,7 @@ func mappingOf(e *ir.Edge, key string) *ir.DataMapping {
 // the plan is authored; and the review-off edge hands the campaign the
 // author's plan, stamped as unreviewed (never an empty plan).
 func TestPlanPhaseGatesTheReviewNotThePhase(t *testing.T) {
-	for _, bot := range planPhaseBots {
+	for _, bot := range catalogtest.PlanPhaseBots {
 		t.Run(bot, func(t *testing.T) {
 			wf := compilePlanPhaseBot(t, bot)
 

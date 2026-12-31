@@ -5,10 +5,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/detect"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/detect"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // SiteKind is how a model-calling site of a workflow spends: the shape of the
@@ -241,17 +241,12 @@ func nodeCallSites(v RouteView, n ir.Node, backendOf func(ir.Node) string) []Cal
 		}
 		return nil
 	case *ir.ToolNode:
-		spec, selfRepair, agentRung := recoveryRungsOf(n)
-		if !selfRepair && !agentRung {
-			return nil
-		}
-		spec = recoverySpecOf(v, spec)
+		spec, selfRepair, syn := recoveryRungsOf(v, n)
 		var out []CallSite
 		if selfRepair {
 			out = append(out, directSite(id+"#self_repair", id, SiteSelfRepair, spec, false))
 		}
-		if agentRung {
-			syn := recoveryAgentNode(id, spec, nil)
+		if syn != nil {
 			out = append(out, v.dispatchSite(id+agentRecoverySiteSuffix, id, SiteAgentRecovery, syn, backendOf(syn)))
 		}
 		return out
@@ -296,7 +291,8 @@ func directSite(id, nodeID string, kind SiteKind, mdl string, rescue bool) CallS
 // fallbackSites is n's active `fallbacks:` routes: each on its own backend
 // (the node's where it names none), its own hint, its own model (the node's
 // where it names none). A `skip` route dispatches nothing, and a route the
-// run's own vars deactivate is no path the run takes.
+// run's own vars deactivate — its gate read under the view's contract, the
+// mode dispatch reads it in — is no path the run takes.
 func (v RouteView) fallbackSites(n ir.Node, node CallSite) []CallSite {
 	gf, ok := n.(interface{ GetFallbacks() []ir.Fallback })
 	if !ok {
@@ -305,7 +301,7 @@ func (v RouteView) fallbackSites(n ir.Node, node CallSite) []CallSite {
 	var out []CallSite
 	for i, fb := range gf.GetFallbacks() {
 		fb = v.Overrides.EffectiveFallback(n.NodeID(), i, fb)
-		if fb.Action == ir.FallbackActionSkip || !FallbackWhenActive(v.DecidedVars(), n.NodeID(), fb, nil) {
+		if fb.Action == ir.FallbackActionSkip || !FallbackWhenActive(v.DecidedVars(), v.Values, n.NodeID(), fb, nil) {
 			continue
 		}
 		backend := strings.ToLower(v.field(fb.Backend))

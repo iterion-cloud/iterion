@@ -5,11 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/mail"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // registerOrgRoutes wires the org self-service surface: the org roster
@@ -25,7 +24,7 @@ func (s *Server) registerOrgRoutes() {
 	s.mux.Handle("GET /api/orgs/{id}/invitations", s.requireAuth(http.HandlerFunc(s.handleListOrgInvitations)))
 	// The mint is gated exactly like the team-scoped twin
 	// (auth.MintTeamToken — see auth_routes.go).
-	s.mux.Handle("POST /api/orgs/{id}/invitations", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleCreateOrgInvitation))))
+	s.mux.Handle("POST /api/orgs/{id}/invitations", s.requireAuth(s.gateInvitationMint(http.HandlerFunc(s.handleCreateOrgInvitation))))
 	s.mux.Handle("DELETE /api/orgs/{id}/invitations/{invite_id}", s.requireAuth(http.HandlerFunc(s.handleDeleteOrgInvitation)))
 	s.mux.Handle("GET /api/orgs/{id}/usage", s.requireAuth(http.HandlerFunc(s.handleOrgUsage)))
 	s.mux.Handle("GET /api/orgs/{id}/teams", s.requireAuth(http.HandlerFunc(s.handleListOrgTeams)))
@@ -57,7 +56,9 @@ func (s *Server) handleGetOrg(w http.ResponseWriter, r *http.Request) {
 		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
 		return
 	}
-	writeJSON(w, toOrgView(o))
+	v := toOrgView(o)
+	v.DisplayName = personalSpaceTitle(o, s.personalSpaceOwners(r.Context(), []identity.Org{o}), id.UserID)
+	writeJSON(w, v)
 }
 
 // orgSettingsView is the org-admin-managed slice of Org settings — the
@@ -68,6 +69,17 @@ type orgSettingsView struct {
 	// ProvisionApprovalScope narrows what the flag above parks: every
 	// request, or only the ones from teams with no credential of their own.
 	ProvisionApprovalScope string `json:"provision_approval_scope"`
+	// AgoraEnabled opens the Agora relay to the org's members, on a server
+	// that runs it.
+	AgoraEnabled bool `json:"agora_enabled"`
+}
+
+func toOrgSettingsView(o identity.Org) orgSettingsView {
+	return orgSettingsView{
+		RequireProvisionApproval: o.RequireProvisionApproval,
+		ProvisionApprovalScope:   string(o.EffectiveProvisionApprovalScope()),
+		AgoraEnabled:             o.AgoraEnabled,
+	}
 }
 
 func (s *Server) handleGetOrgSettings(w http.ResponseWriter, r *http.Request) {
@@ -82,10 +94,7 @@ func (s *Server) handleGetOrgSettings(w http.ResponseWriter, r *http.Request) {
 		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
 		return
 	}
-	writeJSON(w, orgSettingsView{
-		RequireProvisionApproval: o.RequireProvisionApproval,
-		ProvisionApprovalScope:   string(o.EffectiveProvisionApprovalScope()),
-	})
+	writeJSON(w, toOrgSettingsView(o))
 }
 
 func (s *Server) handleUpdateOrgSettings(w http.ResponseWriter, r *http.Request) {
@@ -98,11 +107,12 @@ func (s *Server) handleUpdateOrgSettings(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		RequireProvisionApproval *bool   `json:"require_provision_approval,omitempty"`
 		ProvisionApprovalScope   *string `json:"provision_approval_scope,omitempty"`
+		AgoraEnabled             *bool   `json:"agora_enabled,omitempty"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	patch := identity.OrgPatch{RequireProvisionApproval: req.RequireProvisionApproval}
+	patch := identity.OrgPatch{RequireProvisionApproval: req.RequireProvisionApproval, AgoraEnabled: req.AgoraEnabled}
 	if req.ProvisionApprovalScope != nil {
 		scope := identity.ProvisionApprovalScope(*req.ProvisionApprovalScope)
 		if !identity.ValidProvisionApprovalScope(scope) {
@@ -115,19 +125,20 @@ func (s *Server) handleUpdateOrgSettings(w http.ResponseWriter, r *http.Request)
 	// audience and the super-admin plan fields are three independent
 	// editors of ONE document, and a whole-document replace lets each
 	// silently revert the others.
-	o, err := s.authStore().PatchOrg(r.Context(), orgID, patch)
-	if err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	var o identity.Org
+	if !s.memberWrite(w, r, auth.GrantChange{Kind: "patch_org", OrgID: orgID, OrgOnly: true, BindingFields: []string{rosterInput(patch)}}, func(tx context.Context) error {
+		var err error
+		o, err = s.authStore().PatchOrg(tx, orgID, patch)
+		return err
+	}) {
 		return
 	}
 	s.auditOrg(r, orgID, "org.settings_updated", "org", orgID, map[string]any{
 		"require_provision_approval": o.RequireProvisionApproval,
 		"provision_approval_scope":   string(o.EffectiveProvisionApprovalScope()),
+		"agora_enabled":              o.AgoraEnabled,
 	})
-	writeJSON(w, orgSettingsView{
-		RequireProvisionApproval: o.RequireProvisionApproval,
-		ProvisionApprovalScope:   string(o.EffectiveProvisionApprovalScope()),
-	})
+	writeJSON(w, toOrgSettingsView(o))
 }
 
 // handleUpdateOrgTeamCaps lets an ORG admin set the per-team executor caps
@@ -143,14 +154,25 @@ func (s *Server) handleUpdateOrgTeamCaps(w http.ResponseWriter, r *http.Request)
 		httpError(w, http.StatusForbidden, "org admin or owner required")
 		return
 	}
+	// A credential pinned to one team reaches that team's org through
+	// canManageOrg, and the caps of that team only: a sibling team is one it
+	// cannot even read. Refused before the lookup, so the answer is the same
+	// whether the sibling exists or not.
+	if id.PinRefusesTeam(teamID) {
+		httpError(w, http.StatusForbidden,
+			"this credential is pinned to team %s, so it changes that team's caps only", id.TeamPin)
+		return
+	}
 	t, err := s.authStore().GetTeam(r.Context(), teamID)
 	if err != nil || t.OrgID != orgID {
 		httpError(w, http.StatusNotFound, "team not in org")
 		return
 	}
 	var req struct {
-		MaxConcurrentRuns *int `json:"max_concurrent_runs,omitempty"`
-		LaunchRatePerMin  *int `json:"launch_rate_per_min,omitempty"`
+		MaxConcurrentRuns *int     `json:"max_concurrent_runs,omitempty"`
+		LaunchRatePerMin  *int     `json:"launch_rate_per_min,omitempty"`
+		MonthlyRunQuota   *int     `json:"monthly_run_quota,omitempty"`
+		MonthlyCostCapUSD *float64 `json:"monthly_cost_cap_usd,omitempty"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -159,50 +181,97 @@ func (s *Server) handleUpdateOrgTeamCaps(w http.ResponseWriter, r *http.Request)
 	// fields this route must never touch (the sovereign runner pool among
 	// them), and writing back the read copy would resurrect whatever an
 	// interleaved writer changed — or erase a field this build predates.
+	// Each limit reads the resolver's convention (ADR-175 D0): -1 is
+	// explicitly unbounded at the team, 0 inherits, a positive value is
+	// the limit.
 	var patch identity.TeamPatch
+	var v identity.Team
+	if !applyTenantLimit(w, req.MaxConcurrentRuns, &v.MaxConcurrentRuns, "max_concurrent_runs") ||
+		!applyTenantLimit(w, req.LaunchRatePerMin, &v.LaunchRatePerMin, "launch_rate_per_min") ||
+		!applyTenantLimit(w, req.MonthlyRunQuota, &v.MonthlyRunQuota, "monthly_run_quota") ||
+		!applyTenantCostLimit(w, req.MonthlyCostCapUSD, &v.MonthlyCostCapUSD, "monthly_cost_cap_usd") {
+		return
+	}
 	if req.MaxConcurrentRuns != nil {
-		var v int
-		if !applyNonNegative(w, req.MaxConcurrentRuns, &v, "max_concurrent_runs") {
-			return
-		}
-		vCopy := v
-		patch.MaxConcurrentRuns = &vCopy
+		patch.MaxConcurrentRuns = &v.MaxConcurrentRuns
 	}
 	if req.LaunchRatePerMin != nil {
-		var v int
-		if !applyNonNegative(w, req.LaunchRatePerMin, &v, "launch_rate_per_min") {
-			return
-		}
-		vCopy := v
-		patch.LaunchRatePerMin = &vCopy
+		patch.LaunchRatePerMin = &v.LaunchRatePerMin
 	}
-	// The platform default is a CEILING for the delegated route: any non-zero
-	// team value overrides it in the launch gate (orValue), so without this
-	// clamp an org admin could raise a team above the deployment-wide limit.
-	// Raising past the ceiling stays super-admin (/api/admin/orgs). 0 keeps
-	// meaning "inherit the platform default" and is always allowed. Only the
-	// fields THIS request submitted are validated — a stored super-admin
-	// value above the ceiling must not lock the row against edits of the
-	// other field.
-	if d := s.orgDefaults.MaxConcurrentRuns; patch.MaxConcurrentRuns != nil && d > 0 && *patch.MaxConcurrentRuns > d {
-		httpError(w, http.StatusUnprocessableEntity,
-			"max_concurrent_runs %d exceeds the platform ceiling %d — a platform admin must raise it", *patch.MaxConcurrentRuns, d)
-		return
+	if req.MonthlyRunQuota != nil {
+		patch.MonthlyRunQuota = &v.MonthlyRunQuota
 	}
-	if d := s.orgDefaults.LaunchRatePerMin; patch.LaunchRatePerMin != nil && d > 0 && *patch.LaunchRatePerMin > d {
-		httpError(w, http.StatusUnprocessableEntity,
-			"launch_rate_per_min %d exceeds the platform ceiling %d — a platform admin must raise it", *patch.LaunchRatePerMin, d)
-		return
+	if req.MonthlyCostCapUSD != nil {
+		patch.MonthlyCostCapUSD = &v.MonthlyCostCapUSD
 	}
-	updated, err := s.authStore().PatchTeam(r.Context(), teamID, patch)
+	org, err := s.authStore().GetOrg(r.Context(), orgID)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "%s", err.Error())
+		s.identityFailure(w, r, fmt.Errorf("read org %s to clamp the caps of team %s: %w", orgID, teamID, err))
+		return
+	}
+	if msg := s.teamCapsClamp(org, patch); msg != "" {
+		httpError(w, http.StatusUnprocessableEntity, "%s", msg)
+		return
+	}
+	updated, applied := s.patchTeam(w, r, teamID, patch, true, false)
+	if !applied {
 		return
 	}
 	s.auditOrg(r, orgID, "team.caps_updated", "team", teamID, map[string]any{
 		"max_concurrent_runs": updated.MaxConcurrentRuns, "launch_rate_per_min": updated.LaunchRatePerMin,
+		"monthly_run_quota": updated.MonthlyRunQuota, "monthly_cost_cap_usd": updated.MonthlyCostCapUSD,
 	})
 	writeJSON(w, toTeamSummaryView(updated))
+}
+
+// teamCapsClamp checks the limits a caps PATCH writes against what the
+// layers above the team resolve to (ADR-175 D0), and names the first one
+// the delegated route may not write; "" when all fit.
+//
+//   - The executor caps may not lift the team past the layer above it: a
+//     value above it is refused, and so is an explicit unbounded (-1)
+//     whatever the layer above says. The resolver holds the team's own
+//     value under a platform default set later anyway (foldExecutorCap);
+//     refusing here says so at the write. Lifting a cap is the platform's
+//     override (PUT /api/admin/teams/{id}/caps-override, #3753).
+//   - A monthly ceiling may not exceed the org's own monthly limit: a
+//     ceiling above its envelope could never bind. -1, no ceiling at the
+//     team, is always allowed: the org's limit still holds the team.
+//
+// 0 inherits and is always allowed. Only the fields this request submitted
+// are checked — a stored super-admin value above the ceiling must not lock
+// the row against edits of another field.
+func (s *Server) teamCapsClamp(org identity.Org, p identity.TeamPatch) string {
+	above := func(f limitField) resolvedLimit { return s.resolveLimit(f, org, identity.Team{}) }
+	for _, c := range []struct {
+		name  string
+		v     *int
+		field limitField
+	}{
+		{"max_concurrent_runs", p.MaxConcurrentRuns, limitTeamConcurrency},
+		{"launch_rate_per_min", p.LaunchRatePerMin, limitTeamLaunchRate},
+	} {
+		if c.v == nil {
+			continue
+		}
+		if *c.v < 0 {
+			return fmt.Sprintf("%s -1 (unbounded) is a platform admin's to set, through the team's caps override — 0 inherits the platform default", c.name)
+		}
+		if l := above(c.field); l.exceeds(float64(*c.v)) {
+			return fmt.Sprintf("%s %d exceeds the platform ceiling %d — a platform admin lifts it through the team's caps override", c.name, *c.v, l.runs())
+		}
+	}
+	if p.MonthlyRunQuota != nil && *p.MonthlyRunQuota > 0 {
+		if l := above(limitOrgMonthlyRuns); l.exceeds(float64(*p.MonthlyRunQuota)) {
+			return fmt.Sprintf("monthly_run_quota %d exceeds the org's monthly run quota %d — a team ceiling sits under its org's", *p.MonthlyRunQuota, l.runs())
+		}
+	}
+	if p.MonthlyCostCapUSD != nil && *p.MonthlyCostCapUSD > 0 {
+		if l := above(limitOrgMonthlyCostUSD); l.exceeds(*p.MonthlyCostCapUSD) {
+			return fmt.Sprintf("monthly_cost_cap_usd %.2f exceeds the org's monthly cost cap %.2f — a team ceiling sits under its org's", *p.MonthlyCostCapUSD, l.usd())
+		}
+	}
+	return ""
 }
 
 type orgMemberView struct {
@@ -210,6 +279,8 @@ type orgMemberView struct {
 	Email  string `json:"email,omitempty"`
 	Name   string `json:"name,omitempty"`
 	Role   string `json:"role"`
+	// GatewayAdmin administers the LLM gateway for this organization.
+	GatewayAdmin bool `json:"gateway_admin,omitempty"`
 }
 
 func (s *Server) handleListOrgMembers(w http.ResponseWriter, r *http.Request) {
@@ -241,7 +312,7 @@ func (s *Server) handleListOrgMembers(w http.ResponseWriter, r *http.Request) {
 	out := make([]orgMemberView, 0, len(mems))
 	for _, m := range mems {
 		u := usersByID[m.UserID]
-		out = append(out, orgMemberView{UserID: m.UserID, Email: u.Email, Name: u.Name, Role: string(m.Role)})
+		out = append(out, orgMemberView{UserID: m.UserID, Email: u.Email, Name: u.Name, Role: string(m.Role), GatewayAdmin: m.GatewayAdmin})
 	}
 	writeJSON(w, struct {
 		Members []orgMemberView `json:"members"`
@@ -276,6 +347,10 @@ func (s *Server) handleUpdateOrgMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.requireRankOverMember(w, r, id, orgID, "", memberID, "", false) {
+		return
+	}
+	if s.authSvc.RecordsEnabled() {
+		s.writeMembership(w, r, orgID, "", memberID, string(role), false)
 		return
 	}
 	mb.Role = role
@@ -354,6 +429,10 @@ func (s *Server) handleRemoveOrgMember(w http.ResponseWriter, r *http.Request) {
 	if !s.requireRankOverMember(w, r, id, orgID, "", memberID, "", false) {
 		return
 	}
+	if s.authSvc.RecordsEnabled() {
+		s.removeMembership(w, r, orgID, "", memberID)
+		return
+	}
 	// Cascade: removing a user from the org also revokes their access to
 	// every team within it (you cannot hold a team grant without an org
 	// membership) — the grants they hold, the pending invitations that would
@@ -371,7 +450,10 @@ func (s *Server) handleRemoveOrgMember(w http.ResponseWriter, r *http.Request) {
 	// both. Both passes and both deletes are idempotent, and the cascade
 	// acts on the id the path names whether or not an account answers to
 	// it, so re-issuing the removal finishes whichever one stopped.
-	if err := s.revokeOrgTeamAccess(r.Context(), r, orgID, memberID); err != nil {
+	if err := s.revokeOrgTeamAccess(r.Context(), r, orgID, memberID); errors.Is(err, auth.ErrGatewayAccess) {
+		s.authError(w, r, err)
+		return
+	} else if err != nil {
 		// Said where it survives the caller, as the detached tail's two
 		// failures are: this exit and the next run on the REQUEST's context,
 		// so a client that went away is the ordinary way they are reached —
@@ -425,8 +507,9 @@ func (s *Server) handleRemoveOrgMember(w http.ResponseWriter, r *http.Request) {
 	//
 	// It runs on a context detached from the request: the member row is
 	// already gone, so a client that goes away here would otherwise leave
-	// exactly the access this pass exists to revoke.
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), grantCompensationTimeout)
+	// exactly the access this pass exists to revoke. The LLM gateway does not
+	// hold it up either, for the same reason.
+	cctx, cancel := context.WithTimeout(auth.WithoutGateway(context.WithoutCancel(r.Context())), grantCompensationTimeout)
 	defer cancel()
 	sweepErr := s.revokeOrgTeamAccess(cctx, r, orgID, memberID)
 	if sweepErr != nil && s.logger != nil {
@@ -624,7 +707,16 @@ func andThen(clause string) string {
 //
 // The store work runs on ctx, which the caller chooses: a sweep that must
 // outlive the request passes one detached from it. r names the audit actor.
+//
+// Nothing is revoked before the LLM gateway closed every access of the member in
+// the org: an auth.ErrGatewayAccess left everything as it was.
 func (s *Server) revokeOrgTeamAccess(ctx context.Context, r *http.Request, orgID, userID string) error {
+	return s.authSvc.EndOrgMember(ctx, orgID, userID, func(ctx context.Context) error {
+		return s.revokeOrgTeamGrants(ctx, r, orgID, userID)
+	})
+}
+
+func (s *Server) revokeOrgTeamGrants(ctx context.Context, r *http.Request, orgID, userID string) error {
 	if err := s.revokeOrgTeamInvitations(ctx, r, orgID, userID); err != nil {
 		return err
 	}
@@ -810,7 +902,7 @@ const orgStandingAfterRemoval identity.OrgRole = ""
 // mint keeps it, by design and with no race
 // (standingAfterMintTakesInvitation).
 func standingTakesInvitation(ownID string, standing identity.OrgRole, addr string, addrKnown bool, inv identity.Invitation) bool {
-	return (inv.InvitedBy == ownID && orgMirrorAbove(standing, inv.Role)) ||
+	return (inv.InvitedBy == ownID && orgMirrorAbove(standing, inv)) ||
 		standingGoneTakesAddressedTo(standing, addr, addrKnown, inv)
 }
 
@@ -858,7 +950,7 @@ func teamRankTakesInvitation(ownID string, hasOrg bool, standing identity.OrgRol
 	if inv.InvitedBy != ownID {
 		return false
 	}
-	want := identity.OrgRoleForTeamRole(inv.Role)
+	want := inv.OrgRoleOnAccept()
 	if want == "" {
 		return false
 	}
@@ -1124,15 +1216,15 @@ func (s *Server) sweepInvitationsKeptOnTeamGrant(w http.ResponseWriter, r *http.
 	return false
 }
 
-// orgMirrorAbove reports whether a team role's org mirror
-// (identity.OrgRoleForTeamRole) is above standing — the question an
-// invitation's role is measured by once its creator's standing moves. A role
-// mirrored up to NOTHING (config_editor, rank 0 — ADR-078 decision 4) is
-// above no standing and is excluded explicitly: AtLeast answers false for an
-// empty want by construction, which would read as "above" and revoke the one
+// orgMirrorAbove reports whether the org membership an invitation writes
+// (identity.Invitation.OrgRoleOnAccept) is above standing — the question an
+// invitation is measured by once its creator's standing moves. An invitation
+// that writes NONE (config_editor, rank 0 — ADR-078 decision 4) is above no
+// standing and is excluded explicitly: AtLeast answers false for an empty
+// want by construction, which would read as "above" and revoke the one
 // invitation no standing can outrank.
-func orgMirrorAbove(standing identity.OrgRole, role identity.Role) bool {
-	want := identity.OrgRoleForTeamRole(role)
+func orgMirrorAbove(standing identity.OrgRole, inv identity.Invitation) bool {
+	want := inv.OrgRoleOnAccept()
 	return want != "" && !standing.AtLeast(want)
 }
 
@@ -1193,16 +1285,33 @@ func (s *Server) handleListOrgInvitations(w http.ResponseWriter, r *http.Request
 	}
 	out := make([]identity.Invitation, 0)
 	for _, t := range teams {
+		// A credential pinned to one team reads that team's invitations
+		// only, as the team route answers it.
+		if id.PinRefusesTeam(t.ID) {
+			continue
+		}
 		invs, err := s.authStore().ListInvitationsByTeam(r.Context(), t.ID)
 		if err != nil {
 			httpError(w, http.StatusInternalServerError, "list the invitations of team %s: %v", t.ID, err)
 			return
+		}
+		for i := range invs {
+			invs[i].OrgRole = invitationOrgRoleIn(invs[i], orgID)
 		}
 		out = append(out, invs...)
 	}
 	writeJSON(w, struct {
 		Invitations []identity.Invitation `json:"invitations"`
 	}{Invitations: out})
+}
+
+type orgInvitationRequest struct {
+	Email  string `json:"email"`
+	Role   string `json:"role"`
+	TeamID string `json:"team_id,omitempty"`
+	// OrgRole is the org membership accepting writes, decided apart
+	// from the team role: member when absent.
+	OrgRole string `json:"org_role,omitempty"`
 }
 
 func (s *Server) handleCreateOrgInvitation(w http.ResponseWriter, r *http.Request) {
@@ -1212,17 +1321,23 @@ func (s *Server) handleCreateOrgInvitation(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusForbidden, "org admin or owner required")
 		return
 	}
-	var req struct {
-		Email  string `json:"email"`
-		Role   string `json:"role"`
-		TeamID string `json:"team_id,omitempty"`
-	}
+	var req orgInvitationRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
 	role := identity.Role(req.Role)
 	if !role.Valid() {
 		httpError(w, http.StatusBadRequest, "invalid role")
+		return
+	}
+	named := identity.OrgRole(req.OrgRole)
+	if named != "" && !named.Valid() {
+		httpError(w, http.StatusBadRequest, "invalid org_role %q: one of member, admin, owner", req.OrgRole)
+		return
+	}
+	orgRole := identity.InvitationOrgRole(role, named)
+	if named != "" && orgRole == "" {
+		httpError(w, http.StatusBadRequest, "a %s invitation carries no org membership (ADR-078), so it cannot name org_role %s", role, named)
 		return
 	}
 	// Invitations join a team (which grants org membership on accept).
@@ -1257,54 +1372,37 @@ func (s *Server) handleCreateOrgInvitation(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusNotFound, "team not in org")
 		return
 	}
-	ok, grantCapped := s.requireRankToInvite(w, r, id, t.OrgID, teamID, role)
+	// A newly created primary between admission and dispatch cannot
+	// redirect an approved invitation into another team's policy.
+	if checked, ok := r.Context().Value(landingKey{}).(mfa.Scope); ok && checked.Valid() && checked != mfa.ScopeForTeam(t.OrgID, t.ID) {
+		s.authError(w, r, auth.ErrCredentialConflict)
+		return
+	}
+	// A credential pinned to one team (a personal access token) reaches that
+	// team's org through canManageOrg, and the team the invitation joins is
+	// the one it may NOT reach unless it is the pinned one: an invitation
+	// into a sibling team would hand out a grant where the token itself
+	// reads nothing — the same refusal canManageTeam answers on the team
+	// route.
+	if id.PinRefusesTeam(teamID) {
+		httpError(w, http.StatusForbidden,
+			"this credential is pinned to team %s, so it invites into that team only: name it as team_id (--team from the CLI), or invite from a session", id.TeamPin)
+		return
+	}
+	ok, grantCapped := s.requireRankToInvite(w, r, id, t.OrgID, teamID, role, orgRole)
 	if !ok {
 		return
 	}
-	tok, inv, err := s.authSvc.CreateInvitation(r.Context(), teamID, req.Email, role, id.UserID)
-	if err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
-		return
-	}
-	s.auditOrg(r, orgID, "org_invitation.created", "invitation", inv.ID, map[string]any{"email": inv.Email, "role": string(inv.Role)})
-	// Each cap read before the row landed, confirmed once it has: the same
-	// pairs the team route owes (confirmOrgStandingAfterMint,
-	// confirmTeamGrantAfterMint), before the token leaves by email or in the
-	// response.
-	if !s.confirmOrgStandingAfterMint(w, r, id, t.OrgID, inv) {
-		return
-	}
-	if !s.confirmTeamGrantAfterMint(w, r, id, grantCapped, inv) {
-		return
-	}
-	if s.authSvc.EmailEnabled() {
-		org, oerr := s.authStore().GetOrg(r.Context(), orgID)
-		orgName := orgID
-		if oerr == nil {
-			orgName = org.Name
-		}
-		msg := mail.RenderInvitation(inv.Email, mail.InviteData{
-			TeamName:  orgName,
-			Role:      string(inv.Role),
-			AcceptURL: s.authSvc.PublicURL() + "/invitations/accept?token=" + tok,
-			InvitedBy: id.Email,
-		})
-		s.goSafe("org-invitation-email", func() {
-			bg, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			if err := s.authSvc.Mailer().Send(bg, msg); err != nil && s.logger != nil {
-				s.logger.Warn("auth: org invitation email to %s: %v", msg.To, err)
-			}
-		})
-	}
-	writeJSON(w, struct {
-		ID        string    `json:"id"`
-		Token     string    `json:"token"`
-		Email     string    `json:"email"`
-		Role      string    `json:"role"`
-		TeamID    string    `json:"team_id"`
-		ExpiresAt time.Time `json:"expires_at"`
-	}{ID: inv.ID, Token: tok, Email: inv.Email, Role: string(inv.Role), TeamID: teamID, ExpiresAt: inv.ExpiresAt})
+	s.mintInvitation(w, r, id, invitationMintCall{
+		req:         auth.InvitationRequest{TeamID: teamID, Email: req.Email, Role: role, OrgRole: named, InvitedBy: id.UserID},
+		orgID:       t.OrgID,
+		grantCapped: grantCapped,
+		mail:        s.inviteMailNames(r.Context(), t, id.Email),
+		audit: func(inv identity.Invitation) {
+			s.auditOrg(r, orgID, "org_invitation.created", "invitation", inv.ID, invitationAuditMeta(inv, orgID))
+		},
+		emailTask: "org-invitation-email",
+	})
 }
 
 func (s *Server) handleDeleteOrgInvitation(w http.ResponseWriter, r *http.Request) {
@@ -1325,11 +1423,16 @@ func (s *Server) handleDeleteOrgInvitation(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusNotFound, "invitation not in org")
 		return
 	}
-	if err := s.authStore().DeleteInvitation(r.Context(), inviteID); err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	// A credential pinned to one team revokes that team's invitations only:
+	// a sibling team's is one it cannot even read.
+	if id.PinRefusesTeam(inv.TeamID) {
+		httpError(w, http.StatusNotFound, "invitation not in org")
 		return
 	}
-	s.auditOrg(r, orgID, "org_invitation.deleted", "invitation", inviteID, map[string]any{"email": inv.Email})
+	if !s.withdrawInvitation(w, r, orgID, inv) {
+		return
+	}
+	s.auditOrg(r, orgID, "org_invitation.deleted", "invitation", inviteID, map[string]any{"email": inv.Email, "team_id": inv.TeamID})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1345,7 +1448,30 @@ func (s *Server) handleOrgUsage(w http.ResponseWriter, r *http.Request) {
 		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
 		return
 	}
-	writeJSON(w, s.buildOrgUsageView(r.Context(), s.authStore(), o))
+	v := s.buildOrgUsageView(r.Context(), s.authStore(), o)
+	v.TeamUsage = s.teamUsageVisibleTo(r.Context(), id, v.TeamUsage)
+	writeJSON(w, v)
+}
+
+// teamUsageVisibleTo keeps the team_usage rows id may read: the teams it
+// can view (canViewTeam). This route admits any org member and any token
+// pinned to one of the org's teams, and one team's spend is not its
+// sibling's to read; an org admin, who sets the ceilings, views every team
+// of the org, and so does a super-admin. A row whose visibility could not
+// be checked keeps its team and says so, its figures withheld.
+func (s *Server) teamUsageVisibleTo(ctx context.Context, id auth.Identity, rows []teamUsageView) []teamUsageView {
+	out := make([]teamUsageView, 0, len(rows))
+	for _, r := range rows {
+		ok, err := s.canViewTeamOrFail(ctx, id, r.TeamID)
+		switch {
+		case err != nil:
+			out = append(out, teamUsageView{TeamID: r.TeamID, Name: r.Name,
+				UsageError: fmt.Sprintf("whether this team's month may be shown could not be checked: %v", err)})
+		case ok:
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func (s *Server) handleListOrgTeams(w http.ResponseWriter, r *http.Request) {
@@ -1384,7 +1510,16 @@ func (s *Server) handleCreateOrgTeam(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "name required")
 		return
 	}
-	t, err := s.authSvc.CreateTeamFor(r.Context(), id.UserID, orgID, req.Name, req.Slug)
+	var t identity.Team
+	replayed, err := s.memberMutation(r.Context(), auth.GrantChange{Kind: "create_team", OrgOnly: true, OrgID: orgID, BindingFields: []string{req.Name, req.Slug}}, func(tx context.Context) error {
+		var err error
+		t, err = s.authSvc.CreateTeamFor(tx, id.UserID, orgID, req.Name, req.Slug)
+		return err
+	})
+	if replayed && err == nil {
+		actDone(w, r)
+		return
+	}
 	if err != nil {
 		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
 		return
@@ -1430,10 +1565,21 @@ func (s *Server) firstTeamInOrg(ctx context.Context, orgID string) (string, erro
 	if len(teams) == 0 {
 		return "", nil
 	}
-	for _, t := range teams {
-		if !t.Personal {
-			return t.ID, nil
+	// Resolve simultaneous creations identically on every instance.
+	// Mongo stores dates to millisecond precision. A tie must not change
+	// which provider's landing we authorize between admission and commit.
+	first := teams[0]
+	for _, t := range teams[1:] {
+		if t.Personal != first.Personal {
+			if !t.Personal {
+				first = t
+			}
+			continue
+		}
+		a, b := t.CreatedAt.UnixMilli(), first.CreatedAt.UnixMilli()
+		if a < b || a == b && t.ID < first.ID {
+			first = t
 		}
 	}
-	return teams[0].ID, nil
+	return first.ID, nil
 }

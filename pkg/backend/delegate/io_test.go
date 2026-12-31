@@ -3,11 +3,12 @@ package delegate
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/ambient"
-	"github.com/SocialGouv/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/backend/ambient"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 )
 
 func TestIOTaskRoundTrip(t *testing.T) {
@@ -32,6 +33,7 @@ func TestIOTaskRoundTrip(t *testing.T) {
 		WorkDir:                "/workspace",
 		BaseDir:                "/workspace",
 		RepoRoot:               "/repo",
+		ProjectDir:             "/project",
 		ReasoningEffort:        "high",
 		Ultracode:              true,
 		SecretsHygiene:         true,
@@ -90,6 +92,9 @@ func TestIOTaskRoundTrip(t *testing.T) {
 	}
 	if got.RepoRoot != original.RepoRoot {
 		t.Errorf("RepoRoot = %q, want %q", got.RepoRoot, original.RepoRoot)
+	}
+	if got.ProjectDir != original.ProjectDir {
+		t.Errorf("ProjectDir = %q, want %q", got.ProjectDir, original.ProjectDir)
 	}
 	if got.WorkDir != original.WorkDir {
 		t.Errorf("WorkDir = %q, want %q", got.WorkDir, original.WorkDir)
@@ -352,5 +357,33 @@ func TestIOTaskCarriesAnEmptyToolTurnsAnchor(t *testing.T) {
 	}
 	if got := FromIOTask(unanchored).ToolTurnsAnchor; got != nil {
 		t.Fatalf("an unanchored task crossed with ToolTurnsAnchor = %q", *got)
+	}
+}
+
+// ToolExecuted crosses as a tri-state: true and false are both reported
+// answers (a refused round is a known no), absent stays nil for a runner
+// that predates the report.
+func TestIOResultToolExecutedCrosses(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		v := want
+		data, err := json.Marshal(ToIOResult(Result{ToolExecuted: &v}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded IOResult
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		got := FromIOResult(decoded).ToolExecuted
+		if got == nil || *got != want {
+			t.Fatalf("ToolExecuted after the wire = %v (%s), want %v", got, data, want)
+		}
+	}
+	data, err := json.Marshal(ToIOResult(Result{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "tool_executed") {
+		t.Fatalf("absent ToolExecuted crossed as %s", data)
 	}
 }

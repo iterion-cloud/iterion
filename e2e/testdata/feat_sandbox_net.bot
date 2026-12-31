@@ -3,12 +3,14 @@
 ## allowlist network policy: github (a git host in the preset) is reachable,
 ## example.com (not in the preset) must be BLOCKED by the host CONNECT proxy.
 
+dsl: 2
+
 tool net_probe:
   command: "curl -sS -m 20 -o /dev/null https://github.com/ && echo GITHUB_OK || echo GITHUB_BLOCKED; curl -sS -m 20 -o /dev/null https://example.com/ && echo EXAMPLE_OK || echo EXAMPLE_BLOCKED"
 
 workflow main:
   sandbox:
-    image: "ghcr.io/socialgouv/iterion-sandbox-full:edge"
+    image: "ghcr.io/iterion-cloud/iterion-sandbox-full:edge"
     network:
       mode: allowlist
       preset: "iterion-default"

@@ -42,8 +42,13 @@ type MergeApprover interface {
 // AutoMergeOptions pins an auto-merge arming to a head revision.
 type AutoMergeOptions struct {
 	// Method is how the forge integrates the change when the pipeline goes
-	// green. Squash and merge are the only methods every provider arms;
-	// rebase is not an auto-merge method on any of them.
+	// green: MergeMerge, MergeSquash or MergeRebase, named explicitly. Every
+	// implementation maps each method it can honour onto its wire value and
+	// refuses every other one with ErrUnsupportedMergeMethod — the empty
+	// value included: no implementation picks a method on the caller's
+	// behalf. GitHub arms all three; GitLab chooses squash or not per
+	// arming, and leaves the integration shape (merge commit, semi-linear,
+	// fast-forward) to the project's merge method, so it refuses rebase.
 	Method MergeMethod
 	// SHA is REQUIRED: the audited head the arming was decided on. The
 	// forge refuses (ErrStaleHead) when the PR's head has moved — an
@@ -139,6 +144,12 @@ type MergeabilityReader interface {
 // refusal — the verdict is stale and a fresh one must decide — never a
 // retry.
 var ErrStaleHead = errors.New("forge: head moved since the audited revision")
+
+// ErrUnsupportedMergeMethod is a merge or an auto-merge arming refused
+// before it reaches the forge: the method is not one the implementation can
+// honour (GitLab and rebase), or not a method at all — the empty value
+// included. Refused, never replaced by another method.
+var ErrUnsupportedMergeMethod = errors.New("forge: merge method not supported")
 
 // ErrNotMergeable is a forge refusing a merge/arming because the merge
 // request is not in a state that can take one (conflicts, unresolved

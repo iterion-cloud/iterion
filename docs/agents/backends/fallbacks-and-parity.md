@@ -4,6 +4,28 @@ Read it when you write `fallbacks:`, hit C173/C176, a node acts "dumber"
 than its native harness, or a forfait route degrades. ADR-087 + ADR-091
 are the decisions; [docs/backends.md](../../backends.md) the reference.
 
+**Route overrides.** A backend pin on `node#route` needs a model on the
+route itself, either authored or supplied by the winning override (C173).
+The save screen warns and launch refuses a missing model. The runner checks
+the expanded model on active routes. The engine repeats that check once
+workspace and bundle variables resolve, including on resume. On a sandboxed
+run, a backend pin on a node or route also gets C136 when the gate needs
+a host hook or Claw may need approval for container tools. Claw can serve
+approval for launcher-placed tools. The sandbox plans the runner mount and
+`sandbox_claw_routed_via_runner` together, retaining authored Claw routes
+and including effective fallback backends before the first call.
+
+**Resume and usage caps.** A resume publication usually carries no variables.
+Use the invocation's stored inputs for the operator fallback, policy ladder,
+supervisor and usage-cap checks. A redelivered legacy launch still carries
+its variables. An Exact birth keeps the stored values even when the queue
+also carries them. The executor's launch text seeds its variables and guard
+separately. When diagnosing an unexpected park or missing crossing, check
+the stored route, the run's frozen content boundary and the
+`run_fallback_refused` events. A publisher that omitted a required
+`team_gateway` boundary must republish from an upgraded server
+([queue rollout](../../cloud-queue-schema-rollout.md)).
+
 **Cross-backend fallback (`fallbacks:`).** A node may declare ordered,
 named alternative **routes** (backend + model + credential hint) taken
 when its primary fails — the case `provider:` cannot serve: a CLI
@@ -23,13 +45,13 @@ conversation** (`session: inherit` / `inherit_if_available` / `fork` —
 cross-backend meaning. The third is why a node that must survive a
 fall-through WITHOUT losing its thread builds its ladder from different
 *providers* inside ONE backend rather than from different backends —
-Copi's claw ladder is the shipped example. On any route, an answer that
-fails the node's `output:` schema on a fixable shape (a missing required
-field, text instead of JSON — the fallback model did not write the
-primary's schema habits) gets ONE re-ask with the validation error, in the
-conversation (claw) or session (claude_code/codex/pi) it came from, before
-the node fails; `delegate_retry.reask` names the mode, and the re-ask's own
-`delegate_*` events carry `attempt: 2`
+Copi's claw ladder is the shipped example. Schema feedback uses the
+invocation's remaining correction budget. In the adapter that validates
+inside the chain, an unchanged answer ends that route's correction loop.
+The next route shares the remaining allowance. A schema feedback
+`delegate_retry` names the mode in `reask` and announces attempt N+1
+when its own attempt is N. Transport retries within that turn carry
+the same marker and count independently
 ([the schema re-ask](../../backends.md#a-schema-invalid-answer-gets-bounded-correction-turns-the-schema-re-ask)).
 Two route properties extend the chain (ADR-091):
 `action: skip` is a TERMINAL degrade — the node completes with a
@@ -43,7 +65,7 @@ guards both. See
 [ADR-091](../../adr/091-fallback-skip-route-and-plan-peer-review.md) +
 [docs/backends.md](../../backends.md).
 
-**Auto-detection.** When neither the node (`backend:`) nor the workflow (`default_backend:`) names a backend, and `ITERION_DEFAULT_BACKEND` is unset, the resolver in [pkg/backend/model/executor_resolve.go:resolveBackendName](../../../pkg/backend/model/executor_resolve.go) probes the host for credentials (Claude Code OAuth, ANTHROPIC_API_KEY, OPENAI_API_KEY, AWS, GCP) and picks the first match in `ITERION_BACKEND_PREFERENCE` (default `claude_code,claw`; other CLI backends, including codex, are explicit opt-ins). When `model:` is also empty and the resolved backend is `claw`, the runtime substitutes a sensible model spec for the first available provider. The studio surfaces the live detection on the Run button and disables Run when no credential is found. See [docs/backends.md](../../backends.md).
+**Auto-detection.** When neither the node (`backend:`) nor the workflow (`default_backend:`) names a backend, and `ITERION_DEFAULT_BACKEND` is unset, the resolver in [pkg/backend/model/executor_resolve.go:resolveBackendName](../../../pkg/backend/model/executor_resolve.go) probes the host for credentials (Claude Code OAuth, ANTHROPIC_API_KEY, OPENAI_API_KEY, AWS, GCP) and picks the first match in `ITERION_BACKEND_PREFERENCE` (default `claude_code,claw`; other CLI backends, including codex, are explicit opt-ins). That default is today's resolution, not a recommendation: `claw` is the only harness and `claude_code` a frozen bridge ([ADR-178](../../adr/178-claw-is-the-only-harness.md)); an unset backend resolves to claw only in the v9 train (#3461), so `backend: claw` is how a node chooses the harness now. When `model:` is also empty and the resolved backend is `claw`, the runtime substitutes a sensible model spec for the first available provider. The studio surfaces the live detection on the Run button and disables Run when no credential is found. See [docs/backends.md](../../backends.md).
 
 **System-prompt composition (adaptivity parity).** A node's `system:`
 prompt is the *task*, never the whole operating posture. How it composes
@@ -88,18 +110,24 @@ Code:
   honest by a conformance test against the real registry. `list_files` /
   `run_command` / `git_diff` / `search_codebase` circulate in older
   examples and have never been registered — use `glob` / `bash` / `grep`.
-  Every registered name is served, `agent` included: iterion wires one
+  `agent` is served: iterion wires one
   at both of its hosts, in process and in the container, and the child
   is bounded by the NODE — its effective tools, its policy, its step
   budget, its spend
-  ([#1940](https://github.com/SocialGouv/iterion/issues/1940),
+  ([#1940](https://github.com/iterion-cloud/iterion/issues/1940),
   [backends.md](../../backends.md#claw)). An embedding that wires none
   earns the typed refusal, never claw's `{"status": "running"}` stub:
-  the parity rule's other half, a capability wired for one backend
-  wired or typed-refused for the other, never simulated. The list
+  the rule ADR-178 keeps, a capability served or typed-refused, never
+  simulated. The list
   behind the compile-time warning (C159) sits beside the catalog
-  ([refused.go](../../../pkg/backend/toolcatalog/refused.go)) and is
-  EMPTY — it stands for the next capability claw ships first. The
+  ([refused.go](../../../pkg/backend/toolcatalog/refused.go)) and holds
+  the `cron_*`, `team_*` and `lsp` names: registered, every call
+  typed-refused, since nothing reads their registries back. On a
+  `tools:` or `agent_tools:` list C159 fires where the source names
+  claw — its `backend:`, the workflow `default_backend`, or a claw
+  `fallbacks:` route; such a node with no backend anywhere stays
+  silent, the run-time refusal still holds. A tool node's registry
+  `command:` is warned whatever the backend: claw's registry runs it. The
   `worker_*` family reads like the same case and is not: the MODEL drives
   that state machine — the node spawns the terminal through `bash` and
   feeds back what it shows via `worker_observe`, which advances

@@ -8,10 +8,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	"github.com/SocialGouv/iterion/pkg/dsl/unit"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit"
 )
 
 // sourceState is what a reader could do with a subbot child's source.
@@ -624,6 +624,33 @@ var syntaxFloors = []syntaxFloor{
 		consequence:   "a build older than the release that reads them decodes the manifest strictly, knows no such field and refuses the whole document",
 		need: func(s FloorSubject) (string, string, bool) {
 			return CatalogTaxonomySince, "top-level `category`/`tags`", s.Keys.Declares(keyCategory, keyTags)
+		},
+	},
+	{
+		pins:          map[string]string{"bundle.TierSince": TierSince},
+		onManifestKey: true,
+		consequence:   "a build older than the release that reads it decodes the manifest strictly, knows no such field and refuses the whole document",
+		need: func(s FloorSubject) (string, string, bool) {
+			return TierSince, "top-level `tier`", s.Keys.Declares(keyTier)
+		},
+	},
+	// The two label keys share one pin and keep an entry each: a refusal
+	// names the key the manifest spells, and a manifest that declares both
+	// is told both.
+	{
+		pins:          map[string]string{"bundle.ForgeLabelsSince": ForgeLabelsSince},
+		onManifestKey: true,
+		consequence:   "a build older than the release that reads it decodes the manifest strictly, knows no such field under an invocation's `forge` block and refuses the whole document",
+		need: func(s FloorSubject) (string, string, bool) {
+			return ForgeLabelsSince, "`invocations[].forge.labels`", s.Keys.Declares(keyInvocationForgeLabels)
+		},
+	},
+	{
+		pins:          map[string]string{"bundle.ForgeLabelsSince": ForgeLabelsSince},
+		onManifestKey: true,
+		consequence:   "a build older than the release that reads it decodes the manifest strictly, knows no such field under the `forge` block and refuses the whole document",
+		need: func(s FloorSubject) (string, string, bool) {
+			return ForgeLabelsSince, "`forge.labels`", s.Keys.Declares(keyForgeLabels)
 		},
 	},
 }

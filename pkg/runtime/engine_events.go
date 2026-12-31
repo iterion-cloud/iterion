@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ---------------------------------------------------------------------------
@@ -17,6 +17,61 @@ import (
 // emit is a convenience wrapper for appending an event with no branch ID.
 func (e *Engine) emit(ctx context.Context, runID string, typ store.EventType, nodeID string, data map[string]any) error {
 	return e.emitBranch(ctx, runID, "", typ, nodeID, data)
+}
+
+// emitPersisted is emit returning the event as the store sequenced it.
+func (e *Engine) emitPersisted(ctx context.Context, runID string, typ store.EventType, nodeID string, data map[string]any) (*store.Event, error) {
+	return e.emitBranchPersisted(ctx, runID, "", typ, nodeID, data)
+}
+
+// outcomeAnnouncement is one observational step after a confirmed run status
+// write. A hook uses the outcome's event type so failures name that outcome.
+type outcomeAnnouncement struct {
+	typ  store.EventType
+	kind string
+	send func() error
+}
+
+func (e *Engine) outcomeEvent(ctx context.Context, runID string, typ store.EventType, nodeID string, data map[string]any) outcomeAnnouncement {
+	return outcomeAnnouncement{typ: typ, kind: "event", send: func() error { return e.emit(ctx, runID, typ, nodeID, data) }}
+}
+
+func (e *Engine) outcomeParkHook(ctx context.Context, code store.FailureCode, returned error, typ store.EventType) outcomeAnnouncement {
+	return parkHookStep(e.resumablePark, ctx, code, returned, typ)
+}
+
+// parkHookStep is the announcement step that fires a resumable-park hook
+// with the code written and the error returned. A nil hook sends nothing.
+func parkHookStep(hook func(context.Context, store.FailureCode, error), ctx context.Context, code store.FailureCode, returned error, typ store.EventType) outcomeAnnouncement {
+	return outcomeAnnouncement{typ: typ, kind: "hook", send: func() error {
+		if hook != nil {
+			hook(ctx, code, returned)
+		}
+		return nil
+	}}
+}
+
+// announceLandedOutcome attempts every event and then its hook. An
+// observational failure is logged and cannot change the confirmed document's
+// outcome or prevent a later announcement.
+func (e *Engine) announceLandedOutcome(runID string, steps ...outcomeAnnouncement) {
+	announceLandedOutcome(e.logger, runID, steps...)
+}
+
+func announceLandedOutcome(logger *iterlog.Logger, runID string, steps ...outcomeAnnouncement) {
+	for _, step := range steps {
+		err := func() (err error) {
+			defer func() {
+				if panicValue := recover(); panicValue != nil {
+					err = fmt.Errorf("announcement panic: %v", panicValue)
+				}
+			}()
+			return step.send()
+		}()
+		if err != nil && logger != nil {
+			logger.Error("runtime: %s announcement %s for run %s failed: %v", step.kind, step.typ, runID, err)
+		}
+	}
 }
 
 // emitBranch appends an event, optionally tagged with a branch ID. A blank
@@ -29,6 +84,20 @@ func (e *Engine) emit(ctx context.Context, runID string, typ store.EventType, no
 // a node error may quote a secret the run was launched with; the data the
 // engine reads back — checkpoint, interaction records — keeps the values.
 func (e *Engine) emitBranch(ctx context.Context, runID, branchID string, typ store.EventType, nodeID string, data map[string]any) error {
+	_, err := e.emitBranchPersisted(ctx, runID, branchID, typ, nodeID, data)
+	return err
+}
+
+// emitBranchPersisted is emitBranch returning the event as the store
+// sequenced it.
+func (e *Engine) emitBranchPersisted(ctx context.Context, runID, branchID string, typ store.EventType, nodeID string, data map[string]any) (persisted *store.Event, result error) {
+	if w := terminationScope(ctx); w != nil {
+		if w.refusal != nil {
+			return nil, w.refusal
+		}
+		defer func() { w.observe(result) }()
+	}
+
 	// The recorded-answers event is scrubbed narrowly, in answersEventData:
 	// its interaction_id is the key the studio and the interaction records
 	// flip on, and it must survive even when it happens to hold a
@@ -39,11 +108,13 @@ func (e *Engine) emitBranch(ctx context.Context, runID, branchID string, typ sto
 	if typ == store.EventNodeFinished && nodeID != "" {
 		data = withFinishStamps(data, nodeMayWriteScratch(e.workflow, nodeID), onCycle(e.workflow, nodeID))
 	}
-	if typ == store.EventRunStarted || typ == store.EventRunResumed {
+	// A warm continuation (ADR-183) opens no attempt: the run never left
+	// the one its pause belongs to.
+	if typ == store.EventRunStarted || (typ == store.EventRunResumed && !resumedInPlace(data)) {
 		var err error
-		data, err = e.recordAttempt(ctx, runID, data)
+		data, err = e.recordAttempt(ctx, runID, data, e.attemptCause(typ))
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	evt := store.Event{
@@ -55,15 +126,15 @@ func (e *Engine) emitBranch(ctx context.Context, runID, branchID string, typ sto
 	persisted, err := e.store.AppendEvent(ctx, runID, evt)
 	if err != nil {
 		if branchID != "" {
-			return fmt.Errorf("runtime: emit %s (branch %s): %w", typ, branchID, err)
+			return nil, fmt.Errorf("runtime: emit %s (branch %s): %w", typ, branchID, err)
 		}
-		return fmt.Errorf("runtime: emit %s: %w", typ, err)
+		return nil, fmt.Errorf("runtime: emit %s: %w", typ, err)
 	}
 	if e.onEvent != nil && persisted != nil {
 		e.onEvent(*persisted)
 	}
 	e.logEvent(typ, nodeID, branchID, data)
-	return nil
+	return persisted, nil
 }
 
 // withFinishStamps returns data with the facts a resume reads from a finish
@@ -135,7 +206,7 @@ func (e *Engine) logEvent(typ store.EventType, nodeID, branchID string, data map
 				tokens = fmt.Sprintf(", %v tokens", t)
 			}
 			if c, ok := data["_cost_usd"]; ok {
-				if f, ok := c.(float64); ok && f > 0 {
+				if f, ok := NumericFloat(c); ok && f > 0 {
 					cost = fmt.Sprintf(", $%.4f", f)
 				}
 			}

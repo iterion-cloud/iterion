@@ -7,8 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/unit"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // brokenUnit writes a bot in two files — main.bot importing lib/nodes.bot —
@@ -38,7 +39,7 @@ func brokenUnit(t *testing.T, fragment string) string {
 func TestRelLaunchErrorNamesTheRefusedRootCut(t *testing.T) {
 	u := &unit.Unit{Root: "/", Main: "main.bot"}
 	sentinel := errors.New("parse error: /main.bot:2:3: error [E002]: expected ] to close the list")
-	err := relLaunchError("", "", u, sentinel)
+	err := relLaunchError("", "", "", u, sentinel)
 	if !errors.Is(err, sentinel) {
 		t.Errorf("the refusal's chain was broken: %v", err)
 	}
@@ -48,7 +49,7 @@ func TestRelLaunchErrorNamesTheRefusedRootCut(t *testing.T) {
 	if !strings.Contains(err.Error(), "filesystem root") {
 		t.Errorf("the refused cut is not named: %v", err)
 	}
-	if got := relLaunchError("", "", u, nil); got != nil {
+	if got := relLaunchError("", "", "", u, nil); got != nil {
 		t.Errorf("a clean launch carries no note: %v", got)
 	}
 }
@@ -94,6 +95,34 @@ func TestCompileForLaunchNamesAMissingIncludeWithoutTheHostRoot(t *testing.T) {
 	}
 }
 
+// A shorter root inside another absolute path must leave that name
+// intact for its own cut, including on the two delegated launch paths.
+func TestLaunchRefusalCutsOnlyAtTheStartOfAName(t *testing.T) {
+	root := t.TempDir()
+	outer := t.TempDir()
+	inner := filepath.Join(outer, root[len(filepath.VolumeName(root)):], "nested")
+	file := filepath.Join(inner, "main.bot")
+	refusal := errors.New("open " + file + ": missing")
+	punctuated := filepath.Join(outer, "archive:", root[len(filepath.VolumeName(root)):], "main.bot")
+	other := errors.New("open " + punctuated + ": missing")
+	for _, row := range []struct {
+		name       string
+		got, cause error
+		want       string
+	}{
+		{"unit then file", relLaunchError(file, "", "", &unit.Unit{Root: root}, refusal), refusal, "main.bot"},
+		{"bundle then file", CutLaunchRefusal(file, root, refusal), refusal, "main.bot"},
+		{"file only", CutLaunchRefusal(filepath.Join(root, "parent.bot"), "", refusal), refusal, file},
+		{"colon in directory", CutLaunchRefusal(punctuated, root, other), other, "main.bot"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if !errors.Is(row.got, row.cause) || row.got.Error() != "open "+row.want+": missing" {
+				t.Errorf("got %v, want the original cause and the name %q", row.got, row.want)
+			}
+		})
+	}
+}
+
 // The stored-bundle refusal — `open stored bot bundle: %w` when the
 // snapshot's own manifest does not decode — names the snapshot's
 // directory, which the unit's root never covers (the launch's file path
@@ -120,5 +149,35 @@ func TestCompileForLaunchNamesAStoredBundleThatDoesNotOpenWithoutTheHostRoot(t *
 	}
 	if strings.Contains(err.Error(), dir) {
 		t.Errorf("the error discloses the snapshot's absolute path: %v", err)
+	}
+}
+
+// The refused-cut note goes before the refusal, never after it: an errno
+// printed at the end of the text — all a diagnostic keeps of a read error
+// (runtime.SubbotChildRefusal reads it there) — stays the text's last
+// words, so a child whose only transient signal is in the text still reads
+// as one a retry may cure, the unit rooted at the filesystem root or not.
+func TestRelLaunchErrorKeepsTheErrnoLastWhenTheRootCutIsRefused(t *testing.T) {
+	refusal := errors.New("parse error: /main.bot: cannot read lib/nodes.bot: read /lib/nodes.bot: input/output error")
+	for _, row := range []struct {
+		name string
+		u    *unit.Unit
+	}{
+		{"a unit rooted at the filesystem root", &unit.Unit{Root: "/", Main: "main.bot"}},
+		{"control: no unit", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			err := relLaunchError("", "", "", row.u, refusal)
+			if !strings.HasSuffix(err.Error(), ": input/output error") {
+				t.Errorf("the errno is no longer the refusal's last words: %v", err)
+			}
+			var typed *runtime.RuntimeError
+			if ref := runtime.SubbotChildRefusal(`compile child "child.bot"`, err); errors.As(ref, &typed) {
+				t.Errorf("a refusal whose text ends on a transient errno reads typed %s, want the untyped error a retry re-drives: %v", typed.Code, ref)
+			}
+			if row.u != nil && !strings.Contains(err.Error(), "filesystem root") {
+				t.Errorf("the refused cut is not named: %v", err)
+			}
+		})
 	}
 }

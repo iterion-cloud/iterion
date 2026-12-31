@@ -4,7 +4,7 @@ This page covers the two **manual audit** bundles — CLI-launched,
 whole-tree or `diff_base`-scoped, reporting to the kanban board. For
 the **push-driven** supply-chain shields that gate every PR/push —
 [`supply-shield`](../bots/supply-shield/) (Shieldy, malware axis) and
-[`supply-shield-cve`](../bots/supply-shield-cve/) (Vulny, CVE axis),
+[`supply-shield-cve`](../bots/supply-shield-cve/) (Code Red, CVE axis),
 diff-scoped by default and reporting back onto the forge (sticky
 comment + inline reviews + SARIF) — see their run bilans
 ([supply-shield.md](bot-runs/supply-shield.md),
@@ -245,6 +245,39 @@ runs **after** the install, on the installed tree.
 Use both if you can: the gateway prevents known-bad versions from
 ever landing on disk; the audit-bundle catches what slipped through
 + provides a board-integrated remediation surface.
+
+## Yellow Card — the repository's security posture
+
+`security-posture` (Yellow Card, [ADR-177](adr/177-security-posture-is-a-dedicated-bot-that-consumes-the-forges-alerts.md))
+consumes what the forge's scanners already found, where Seki and Depsy scan for themselves. Its
+inputs are the code-scanning and Dependabot alerts of the default branch, read every week through
+the server's alert endpoints ([forge-security-alerts.md](forge-security-alerts.md)). The run holds
+no alert credential; the server mints one per call, narrowed to the repository.
+
+- **Triage:**
+  - it triages only what changed since its last run;
+  - one LLM pass, read-only, over at most `max_triage_per_run` alerts, most severe first;
+  - an unchanged week calls no model.
+- **Dismissals:**
+  - for a test fixture or a false positive only, with a factual reason (`false positive`,
+    `used in tests`, `inaccurate`, `not_used`);
+  - proposed in `dry_run`; made by the server in `enforce` (the schedule row's
+    `security_alerts_mode`, set by a team admin) from the next version on.
+    **0.1.0 serves `dry_run` only:** an enforce row makes proposals and the
+    posture issue says so (`experimental_enforce` is the explicit escape
+    hatch until the enforce hardening ships);
+  - **never for a critical or unrated alert**, a rule both the bot and the server hold.
+- **Escalations:**
+  - a deprecated component, a real alert that needs a decision, an alert it cannot classify;
+  - each becomes one board issue, filed once.
+- **Report:** one posture issue per repository, rewritten each run. It carries the counts by
+  tool and severity, the expected scanners that went quiet (`expected_channels`), the proposals
+  and the dismissals.
+- **Degraded collection:** a read the server could not complete decides nothing. The run
+  reports it and keeps its last complete observations.
+
+Remediation pull requests, each judged by Vetty through the review launch
+([forge-review-launch.md](forge-review-launch.md)), come in the next version (#3998).
 
 ## See also
 

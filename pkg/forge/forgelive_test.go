@@ -21,10 +21,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/brand"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	fgithub "github.com/SocialGouv/iterion/pkg/forge/github"
-	fgitlab "github.com/SocialGouv/iterion/pkg/forge/gitlab"
+	"github.com/iterion-cloud/iterion/pkg/brand"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	fgithub "github.com/iterion-cloud/iterion/pkg/forge/github"
+	fgitlab "github.com/iterion-cloud/iterion/pkg/forge/gitlab"
 )
 
 func envOr(key, def string) string {

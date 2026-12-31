@@ -3,7 +3,7 @@ package server
 import (
 	"bytes"
 	"errors"
-	"github.com/SocialGouv/iterion/pkg/treenoise"
+	"github.com/iterion-cloud/iterion/pkg/treenoise"
 	"io/fs"
 	"net/http"
 	"os"
@@ -11,8 +11,8 @@ import (
 	"path/filepath"
 	"sort"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/store"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // maxRunFileEditBytes caps both the read and write side of the in-run file
@@ -746,8 +746,18 @@ func (s *Server) handleSaveRunFileContent(w http.ResponseWriter, r *http.Request
 			"content too large (%d bytes; limit %d)", len(req.Content), maxRunFileEditBytes)
 		return
 	}
-	run, err := s.runs.LoadRunCtx(r.Context(), id)
+	// Under an admitted expectation the run whose worktree is written is the
+	// run the request expected: its load is bound to that origin.
+	a := s.admittedAction(r, id)
+	ctx, ok := s.actionContext(w, r, a)
+	if !ok {
+		return
+	}
+	run, err := s.runs.LoadRunCtx(ctx, id)
 	if err != nil {
+		if s.writeActionFailure(w, r, a, err) {
+			return
+		}
 		s.httpErrorFor(w, r, http.StatusNotFound, "run not found: %v", err)
 		return
 	}

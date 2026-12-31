@@ -1,14 +1,14 @@
 // Command testshards prints the Go test packages of one deterministic shard,
 // the mechanism the CI matrix legs use to split `./...` across runners (the
-// `race-shard` legs in .github/workflows/tests.yml). The partition is a pure
+// `race-shard` and `test-unit` legs in .github/workflows/tests.yml). The partition is a pure
 // function of the package list (and, when given, the weights table): the same
 // commit always produces the same shards, which is what lets three matrix legs
-// of one merge-queue entry agree without communicating.
+// of one run agree without communicating.
 //
 //	testshards                          # debug dump of every shard (n=3)
 //	testshards -n 3 -i 0                # shard 0 of 3, space-joined for `go test`
 //	testshards -n 3 -i 1 -skip '(^|/)e2e$' -weights scripts/ci/test-shards-weights.tsv
-//	testshards -tests ./e2e -n 4 -i 0   # a -run regexp over Go's test inventory
+//	testshards -tests ./e2e -n 2 -i 0   # a -run regexp over Go's test inventory
 //
 // Consume it through an assignment, never inline command substitution —
 // `go test ... $(go run ... testshards ...)` throws the exit code away, so an
@@ -27,7 +27,9 @@
 // the total order (weight desc, path asc), ties to the lowest shard index —
 // deterministic without a timestamp or network anywhere. A package missing
 // from the table weighs 1; a table row matching no package draws a stderr
-// warning.
+// warning. By default each shard prints its packages in path order.
+// With -longest-first, the heaviest package in each shard goes first
+// and all other packages stay in path order.
 //
 // Exit status: 0 when the requested shard printed; nonzero otherwise (1 when
 // the requested shard would be empty — a matrix leg must fail loudly, not run
@@ -53,25 +55,33 @@ import (
 	"time"
 )
 
+type packageView struct {
+	all          bool
+	longestFirst bool
+}
+
 func main() {
 	n := flag.Int("n", 3, "number of shards")
 	i := flag.Int("i", -1, "print only this shard's packages (negative with no -all: dump every shard)")
 	all := flag.Bool("all", false, "dump every shard with counts and weights")
 	skip := flag.String("skip", "", "regexp of import paths to exclude from the partition")
+	longestFirst := flag.Bool("longest-first", false, "start each shard with its heaviest package, then use path order (requires -weights)")
 	weights := flag.String("weights", "", "TSV file of import-path TAB seconds to balance by duration (LPT) instead of hashing")
 	tests := flag.String("tests", "", "partition the top-level Test/Example/Fuzz names in one package; print a go test -run pattern")
 	listTimeout := flag.Duration("list-timeout", 5*time.Minute, "deadline for -tests discovery, including compilation and TestMain (0 disables)")
 	flag.Parse()
 
 	var err error
-	if *tests != "" {
+	if *longestFirst && *weights == "" {
+		err = fail(2, "-longest-first requires -weights")
+	} else if *tests != "" {
 		if *skip != "" || *weights != "" {
 			err = fail(2, "-tests cannot be combined with package -skip or -weights")
 		} else {
 			err = runTests(*n, *i, *all, *tests, *listTimeout, os.Stdout)
 		}
 	} else {
-		err = run(*n, *i, *all, *skip, *weights)
+		err = run(*n, *i, packageView{all: *all, longestFirst: *longestFirst}, *skip, *weights)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "testshards:", err)
@@ -96,7 +106,7 @@ func fail(code int, format string, a ...any) error {
 	return &exitError{code: code, msg: fmt.Sprintf(format, a...)}
 }
 
-func run(n, i int, all bool, skip, weightsPath string) error {
+func run(n, i int, view packageView, skip, weightsPath string) error {
 	if n < 1 {
 		return fail(2, "-n must be >= 1, got %d", n)
 	}
@@ -121,13 +131,13 @@ func run(n, i int, all bool, skip, weightsPath string) error {
 		return err
 	}
 	warnUnknownWeights(table, pkgs)
-	return emit(n, i, all, exclude(pkgs, filter), table, os.Stdout)
+	return emit(n, i, view, exclude(pkgs, filter), table, os.Stdout)
 }
 
 // emit partitions pkgs and prints the requested view. Split from run so the
 // empty-shard refusal and both output modes are testable without exec'ing
 // `go list`.
-func emit(n, i int, all bool, pkgs []string, table map[string]float64, out io.Writer) error {
+func emit(n, i int, view packageView, pkgs []string, table map[string]float64, out io.Writer) error {
 	if i >= n {
 		return fail(2, "-i %d out of range [0,%d)", i, n)
 	}
@@ -136,9 +146,17 @@ func emit(n, i int, all bool, pkgs []string, table map[string]float64, out io.Wr
 		shards = shardByHash(pkgs, n)
 	} else {
 		shards = shardByWeights(pkgs, n, table)
+		for _, shard := range shards {
+			// LPT placed the heaviest package first. Leave it there without
+			// making the other expensive builds all start at once.
+			if view.longestFirst && len(shard) > 0 {
+				shard = shard[1:]
+			}
+			sort.Strings(shard)
+		}
 	}
 
-	if all || i < 0 {
+	if view.all || i < 0 {
 		return dump(shards, table, out)
 	}
 	if len(shards[i]) == 0 {
@@ -176,10 +194,16 @@ func warnUnknownWeights(table map[string]float64, pkgs []string) {
 }
 
 // listPackages runs `go list -mod=vendor ./...` in the working directory, the
-// exact list the CI jobs test. go list output is sorted and stable for a given
+// exact list the CI jobs test.
+func listPackages() ([]string, error) { return listPackagesAt("") }
+
+// listPackagesAt runs `go list -mod=vendor ./...` in dir, or the working
+// directory when dir is empty. go list output is sorted and stable for a given
 // tree and toolchain; the sort here is belt and braces.
-func listPackages() ([]string, error) {
-	out, err := exec.Command("go", "list", "-mod=vendor", "./...").Output()
+func listPackagesAt(dir string) ([]string, error) {
+	cmd := exec.Command("go", "list", "-mod=vendor", "./...")
+	cmd.Dir = dir
+	out, err := cmd.Output()
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
@@ -211,7 +235,7 @@ func exclude(pkgs []string, filter *regexp.Regexp) []string {
 }
 
 // shardByHash assigns each package to FNV-1a64(path) mod n. Stateless, so a
-// merge-queue entry (one commit, three matrix legs) always agrees, and a
+// run (one commit, three matrix legs) always agrees, and a
 // table-free repartition only ever happens when the package set changes.
 func shardByHash(pkgs []string, n int) [][]string {
 	shards := make([][]string, n)
@@ -226,6 +250,25 @@ func shardByHash(pkgs []string, n int) [][]string {
 	return shards
 }
 
+// weightOf returns a package's table weight, 1 when unlisted — the single rule
+// by which the packing, the dump and the committed-table guard read the table,
+// so an unlisted package can never mean two different weights.
+func weightOf(path string, table map[string]float64) float64 {
+	if w, ok := table[path]; ok {
+		return w
+	}
+	return 1
+}
+
+// shardWeight sums weightOf over a shard's packages.
+func shardWeight(pkgs []string, table map[string]float64) float64 {
+	var w float64
+	for _, p := range pkgs {
+		w += weightOf(p, table)
+	}
+	return w
+}
+
 // shardByWeights is LPT bin-packing in the total order (weight desc, path
 // asc): each package in turn lands on the least-loaded shard, ties to the
 // lowest index. Unlisted packages weigh 1 so a stale table degrades to
@@ -237,11 +280,7 @@ func shardByWeights(pkgs []string, n int, table map[string]float64) [][]string {
 	}
 	items := make([]item, 0, len(pkgs))
 	for _, p := range pkgs {
-		w := 1.0
-		if v, ok := table[p]; ok {
-			w = v
-		}
-		items = append(items, item{path: p, weight: w})
+		items = append(items, item{path: p, weight: weightOf(p, table)})
 	}
 	sort.Slice(items, func(a, b int) bool {
 		if items[a].weight != items[b].weight {
@@ -262,9 +301,7 @@ func shardByWeights(pkgs []string, n int, table map[string]float64) [][]string {
 		shards[min] = append(shards[min], it.path)
 		loads[min] += it.weight
 	}
-	for _, shard := range shards {
-		sort.Strings(shard)
-	}
+	// Preserve placement order. Only the output view may reorder a shard.
 	return shards
 }
 
@@ -312,14 +349,7 @@ func loadWeights(path string) (map[string]float64, error) {
 
 func dump(shards [][]string, table map[string]float64, out io.Writer) error {
 	for i, pkgs := range shards {
-		var w float64
-		for _, p := range pkgs {
-			if v, ok := table[p]; ok {
-				w += v
-			} else {
-				w++
-			}
-		}
+		w := shardWeight(pkgs, table)
 		if _, err := fmt.Fprintf(out, "# shard %d: %d packages, weight %.0f\n%s\n", i, len(pkgs), w, strings.Join(pkgs, " ")); err != nil {
 			return err
 		}

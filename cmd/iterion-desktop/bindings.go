@@ -5,16 +5,17 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
-	"syscall"
 
-	cli "github.com/SocialGouv/iterion/pkg/cli"
+	cli "github.com/iterion-cloud/iterion/pkg/cli"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -62,6 +63,15 @@ func (a *App) GetServerURL() string {
 // just navigate with relative links" so the worst case is the old
 // same-daemon behaviour, not a hard error.
 func (a *App) GetDaemonURLForStore(storePath string) (string, error) {
+	// Daemons opted out (ITERION_DESKTOP_ATTACH_DAEMON=0): neither attach to
+	// one nor spawn one; the embedded server is the only one to point at.
+	// Its own URL, not serverURL (a cloud connection may hold that); "" when
+	// it is stopped, which the SPA reads as "use relative links".
+	if !attachDaemonEnabled() {
+		a.mu.RLock()
+		defer a.mu.RUnlock()
+		return a.embeddedURL, nil
+	}
 	if url, ok := findDaemonForStorePath(storePath); ok {
 		return url, nil
 	}
@@ -171,9 +181,9 @@ func (a *App) GetAppInfo() AppInfo {
 		OS:            goruntime.GOOS,
 		Arch:          goruntime.GOARCH,
 		License:       "MIT",
-		Homepage:      "https://github.com/SocialGouv/iterion",
-		IssueTracker:  "https://github.com/SocialGouv/iterion/issues",
-		Documentation: "https://socialgouv.github.io/iterion/",
+		Homepage:      "https://github.com/iterion-cloud/iterion",
+		IssueTracker:  "https://github.com/iterion-cloud/iterion/issues",
+		Documentation: "https://iterion-cloud.github.io/iterion/",
 	}
 }
 
@@ -468,11 +478,14 @@ func (a *App) RemoveProject(id string) error {
 	return nil
 }
 
-// stopDaemonForRemovedProject SIGTERMs the per-project daemon (if any)
-// and removes its discovery file. Best-effort — the daemon's signal
-// handler also removes the file on graceful shutdown, but doing it here
+// stopDaemonForRemovedProject asks the per-project daemon (if any) to
+// stop (stopRegisteredDaemon) and removes its discovery file. Best-effort
+// — the daemon also removes the file on graceful shutdown, but doing it here
 // makes the post-condition explicit and survives a daemon that fails
-// to clean up on its way down.
+// to clean up on its way down. An entry that names another project (two
+// directories can share a registry key) is left alone, and so is the
+// entry of a live daemon the stop did not reach: it still holds the
+// project, and the quit dialog lists daemons from their entries.
 func (a *App) stopDaemonForRemovedProject(projectDir string) {
 	if projectDir == "" {
 		return
@@ -490,9 +503,14 @@ func (a *App) stopDaemonForRemovedProject(projectDir string) {
 		_ = os.Remove(target)
 		return
 	}
-	if info.PID > 0 {
-		if proc, perr := os.FindProcess(info.PID); perr == nil {
-			_ = proc.Signal(syscall.SIGTERM)
+	if info.ProjectDir != "" && !sameProjectDir(info.ProjectDir, projectDir) {
+		log.Printf("desktop: registry entry %s names project %s, not the removed %s: left alone", target, info.ProjectDir, projectDir)
+		return
+	}
+	if err := stopRegisteredDaemon(info); err != nil {
+		log.Printf("desktop: stop daemon pid=%d of removed project %s: %v", info.PID, projectDir, err)
+		if !errors.Is(err, errStaleRegistryEntry) {
+			return
 		}
 	}
 	_ = os.Remove(target)

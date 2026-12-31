@@ -5,9 +5,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 )
 
 // captureRequestClient is an api.APIClient that records every request so a

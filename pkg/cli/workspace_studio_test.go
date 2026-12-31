@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/server/projects"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/server/projects"
 )
 
 func TestImportLegacyInstancesPinsProjectConfiguration(t *testing.T) {

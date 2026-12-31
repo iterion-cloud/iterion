@@ -9,9 +9,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/moonshot"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/zai"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/moonshot"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/zai"
 )
 
 func TestCompatibleSchemaRepairs(t *testing.T) {

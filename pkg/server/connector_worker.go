@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/SocialGouv/iterion/pkg/connector/intake"
+	"github.com/iterion-cloud/iterion/pkg/connector/intake"
 )
 
 // EnvConnectorWorkerInterval is how often the connector worker ticks (a Go

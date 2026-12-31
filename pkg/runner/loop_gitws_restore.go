@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // bankedChain names where an earlier attempt of a run left its commits on
@@ -21,9 +21,12 @@ type bankedChain struct {
 // findBankedChain reads the run doc first — a recorded FinalBranch/FinalCommit
 // pair is what `runs merge` trusts — then falls back to the newest parked
 // attempt ref on the timeline. Nothing found is the ordinary re-execution of
-// a run that never committed, not an error.
+// a run that never committed, not an error. The timeline is scanned under the
+// binding the doc was read under: a run born again under its ID between the
+// two reads is refused (store.ErrRunDataIdentityChanged), never searched for
+// the successor's chain.
 func (r *Runner) findBankedChain(ctx context.Context, runID string) (bankedChain, error) {
-	run, err := r.cfg.Store.LoadRun(ctx, runID)
+	bound, run, err := readRunBound(ctx, r.cfg.Store, runID)
 	if err != nil {
 		return bankedChain{}, err
 	}
@@ -31,7 +34,7 @@ func (r *Runner) findBankedChain(ctx context.Context, runID string) (bankedChain
 		return bankedChain{Source: "bank", Ref: run.FinalBranch, Head: run.FinalCommit}, nil
 	}
 	var parked bankedChain
-	err = r.cfg.Store.ScanEvents(ctx, runID, func(e *store.Event) bool {
+	err = r.cfg.Store.ScanEvents(bound, runID, func(e *store.Event) bool {
 		if e.Type != store.EventRunBankAttempt {
 			return true
 		}
@@ -62,19 +65,24 @@ func (r *Runner) findBankedChain(ctx context.Context, runID string) (bankedChain
 // Every refusal is loud and leaves the fresh clone as it was: the chain stays
 // where the forge holds it, the run just does not continue from it. Returns
 // the chain's base when a chain was restored — the baseline the run's commit
-// view and its bank are measured against — and "" otherwise.
-func (r *Runner) restoreBankedChain(ctx context.Context, msg *queue.RunMessage, dir, tok string, gitEnv []string) string {
+// view and its bank are measured against — and "" otherwise. A run born again
+// under its ID since the delivery's pickup is the one error: the attempt
+// stops, and nothing is put on the successor's timeline.
+func (r *Runner) restoreBankedChain(ctx context.Context, msg *queue.RunMessage, dir, tok string, gitEnv []string) (string, error) {
 	chain, err := r.findBankedChain(ctx, msg.RunID)
+	if identityRefused(err) {
+		return "", fmt.Errorf("runner: run %s: look for a banked chain to restore: %w", msg.RunID, r.confirmRebirth(ctx, msg, err))
+	}
 	if err != nil {
 		r.cfg.Logger.Warn("runner: run %s: could not look for a banked chain to restore (%v) — continuing on the fresh clone", msg.RunID, err)
 		r.recordBankRestore(ctx, msg, map[string]any{"restored": false, "reason": "lookup_failed", "error": err.Error()})
-		return ""
+		return "", nil
 	}
 	if chain.Ref == "" {
-		return ""
+		return "", nil
 	}
 	data := map[string]any{"source": chain.Source, "ref": chain.Ref, "head": chain.Head}
-	refuse := func(reason, detail string) string {
+	refuse := func(reason, detail string) (string, error) {
 		data["restored"] = false
 		data["reason"] = reason
 		if detail != "" {
@@ -82,9 +90,9 @@ func (r *Runner) restoreBankedChain(ctx context.Context, msg *queue.RunMessage, 
 		}
 		r.cfg.Logger.Warn("runner: run %s: NOT restoring the %s chain %s @ %.12s (%s: %s) — continuing on the fresh clone", msg.RunID, chain.Source, chain.Ref, chain.Head, reason, detail)
 		r.recordBankRestore(ctx, msg, data)
-		return ""
+		return "", nil
 	}
-	if err := r.runGitEnv(ctx, dir, tok, gitEnv, "-c", "http.followRedirects=false", "fetch", "--no-tags", "--quiet", "origin", "refs/heads/"+chain.Ref); err != nil {
+	if err := r.runGitAuthEnv(ctx, dir, tok, msg.RepoURL, gitEnv, "-c", "http.followRedirects=false", "fetch", "--no-tags", "--quiet", "origin", "refs/heads/"+chain.Ref); err != nil {
 		return refuse("fetch_failed", err.Error())
 	}
 	fetched, err := r.runGitOutEnv(ctx, dir, "", nil, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
@@ -114,13 +122,16 @@ func (r *Runner) restoreBankedChain(ctx context.Context, msg *queue.RunMessage, 
 	if branch = strings.TrimSpace(branch); branch == "" || branch == "HEAD" {
 		branch = "iterion/resume"
 	}
-	if err := r.runGit(ctx, dir, "", "checkout", "--quiet", "-B", branch, base); err != nil {
+	// The checkout and the fast-forward smudge the LFS objects the chain
+	// carries, so they present the forge header too (no proxy: the LFS
+	// storage host is not the forge's).
+	if err := r.runGitAuthEnv(ctx, dir, tok, msg.RepoURL, nil, "checkout", "--quiet", "-B", branch, base); err != nil {
 		return refuse("checkout_failed", err.Error())
 	}
-	if err := r.runGit(ctx, dir, "", "merge", "--ff-only", "--quiet", chain.Head); err != nil {
+	if err := r.runGitAuthEnv(ctx, dir, tok, msg.RepoURL, nil, "merge", "--ff-only", "--quiet", chain.Head); err != nil {
 		// Put the tree back where the clone left it: a half-restored
 		// workspace is worse than a fresh one.
-		if rerr := r.runGit(ctx, dir, "", "checkout", "--quiet", "-B", branch, current); rerr != nil {
+		if rerr := r.runGitAuthEnv(ctx, dir, tok, msg.RepoURL, nil, "checkout", "--quiet", "-B", branch, current); rerr != nil {
 			r.cfg.Logger.Error("runner: run %s: could not return to the fresh clone head %.12s after a failed fast-forward: %v", msg.RunID, current, rerr)
 		}
 		return refuse("fast_forward_failed", err.Error())
@@ -131,7 +142,7 @@ func (r *Runner) restoreBankedChain(ctx context.Context, msg *queue.RunMessage, 
 	data["base_moved"] = base != current
 	r.cfg.Logger.Info("runner: run %s: restored the %s chain %s @ %.12s on its base %.12s (target branch %s at %.12s)", msg.RunID, chain.Source, chain.Ref, chain.Head, base, branch, current)
 	r.recordBankRestore(ctx, msg, data)
-	return base
+	return base, nil
 }
 
 // recordBankRestore puts the restore (or its refusal) on the run's timeline.

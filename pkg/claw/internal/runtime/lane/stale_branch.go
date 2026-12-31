@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // BranchFreshnessKind identifies the freshness state.

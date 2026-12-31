@@ -835,7 +835,7 @@ func TestAFileSecretWithoutItsNewlineIsBlockedTowardAnotherHost(t *testing.T) {
 	if !g.ExfiltratesTo(req, "evil.example") {
 		t.Fatal("a host-scoped file secret sent without its final newline passed the egress gate")
 	}
-	if g.ExfiltratesTo(req, "api.github.com") {
+	if g.ExfiltratesTo(req, "github.com") {
 		t.Fatal("control: the secret's own host is blocked")
 	}
 }
@@ -1032,6 +1032,117 @@ func TestTheMatcherCoversExactlyTheUnionOfOccurrences(t *testing.T) {
 		})
 		if collapseSentinel(got) != collapseSentinel(want.String()) {
 			t.Fatalf("secrets %q\ntext %q\n got %q\nwant %q", pieces, text, collapseSentinel(got), collapseSentinel(want.String()))
+		}
+	}
+}
+
+// TestAPlaceholderKeepsTheNameItHolds has one secret's name hold the value of
+// another. The placeholder of the first stays whole in every pass, so that it
+// still resolves and a text already screened reads the same.
+func TestAPlaceholderKeepsTheNameItHolds(t *testing.T) {
+	const value = "tok-9f2c71aa"
+	for name, sinks := range map[string][]string{"for any use": nil, "for commands only": {"command"}} {
+		g := New([]Secret{{Name: "env", Value: "staging"}, {Name: "staging_token", Value: value, Sinks: sinks}, {Name: "tail", Value: "en__-9f"}, {Name: "head", Value: "-9f__IT"}}, DefaultConfig())
+		ph := PlaceholderForName("staging_token")
+		for pass, screen := range map[string]func(string) string{"model": g.RedactForModel, "unmaterialize": g.Unmaterialize, "redact": g.Redact} {
+			shown := ph
+			if pass == "model" && sinks != nil {
+				shown = redactOnlyPlaceholder(ph)
+			}
+			for in, want := range map[string]string{
+				value:                                 shown,
+				ph + " on staging, " + ph:             shown + " on " + PlaceholderForName("env") + ", " + shown,
+				redactOnlyPlaceholder(ph):             redactOnlyPlaceholder(ph),
+				"__ITERION_SECRET_staging_other__":    "__ITERION_SECRET_" + PlaceholderForName("env") + "_other__",
+				strings.Repeat("staging", 9):          strings.Repeat(PlaceholderForName("env"), 9),
+				"__ITERION_SECRET_staging_token__-9f": shown + PlaceholderForName("tail"),
+				"-9f" + ph:                            PlaceholderForName("head") + shown,
+				ph + ph[2:]:                           shown + shown[2:],
+				ph + "-9f" + ph:                       shown + PlaceholderForName("tail") + PlaceholderForName("head") + shown,
+			} {
+				got := screen(in)
+				if got != want {
+					t.Errorf("%s, %s: %q reads %q, want %q", name, pass, in, got, want)
+				}
+				if again := screen(got); again != got {
+					t.Errorf("%s, %s: %q read again is %q", name, pass, got, again)
+				}
+			}
+		}
+		for _, in := range []string{value, ph} {
+			if got := g.Materialize(g.RedactForModel(in)); sinks == nil && got != value {
+				t.Errorf("%s: %q resolves to %q once the model has read it", name, in, got)
+			}
+		}
+	}
+}
+
+// TestAnAmbientValueStaysAsItIs has the model read a text of ambient values as
+// it was written, where they repeat and where they are in two placeholders that
+// share their underscores. A declared value that one of them holds is still
+// replaced.
+func TestAnAmbientValueStaysAsItIs(t *testing.T) {
+	ph := PlaceholderForName("staging_token")
+	for value, in := range map[string]string{"staging": ph + ph[2:] + " staging", "abcabc": "abcabcabc"} {
+		g := New([]Secret{{Name: "env", Value: value, RedactOnly: true, Ambient: true}, {Name: "staging_token", Value: "tok-9f2c71aa"}}, DefaultConfig())
+		if got := g.RedactForModel(in); got != in {
+			t.Errorf("%q reads %q", in, got)
+		}
+		if got := g.Redact(in); strings.Contains(strings.ReplaceAll(got, ph[2:], ""), value) {
+			t.Errorf("%q is recorded as %q", in, got)
+		}
+	}
+	g := New([]Secret{{Name: "env", Value: "Bearer tok-9f2c71aa", RedactOnly: true, Ambient: true}, {Name: "staging_token", Value: "tok-9f2c71aa"}}, DefaultConfig())
+	if got := g.RedactForModel("send Bearer tok-9f2c71aa"); got != "send Bearer "+ph {
+		t.Errorf("a declared value in an ambient one reads %q", got)
+	}
+}
+
+// TestAValueTheRunHoldsIsNoAmbientOne keeps from the model a value that an
+// ambient variable has too, however the run came to hold it.
+func TestAValueTheRunHoldsIsNoAmbientOne(t *testing.T) {
+	const value = "tok-9f2c71aa"
+	ambient := Secret{Name: "env_GH_TOKEN", Value: value, RedactOnly: true, Ambient: true}
+	rotated := Secret{Name: "env_GH_TOKEN", Value: "tok-5b7d19ee", RedactOnly: true}
+	for name, c := range map[string]struct{ held, registered []Secret }{
+		"declared":                      {held: []Secret{{Name: "gh", Value: value}}},
+		"declared with a final newline": {held: []Secret{{Name: "gh", Value: value + "\n"}}},
+		"minted":                        {held: []Secret{{Name: "publish", Value: value, RedactOnly: true, EnvOnly: true}}},
+		"registered mid-run":            {registered: []Secret{{Name: "clone", Value: value, RedactOnly: true}}},
+		"registered under its name":     {registered: []Secret{{Name: "env_GH_TOKEN", Value: value, RedactOnly: true}}},
+		"replaced mid-run":              {held: []Secret{{Name: "env_GH_TOKEN", Value: value}}, registered: []Secret{rotated}},
+	} {
+		for _, first := range []bool{true, false} {
+			secs := append([]Secret{ambient}, c.held...)
+			if !first {
+				secs = append(append([]Secret(nil), c.held...), ambient)
+			}
+			g := New(secs, DefaultConfig())
+			g.Register(c.registered...)
+			g.Register(ambient)
+			known := len(g.Secrets())
+			g.Register(append(c.registered, ambient)...)
+			if n := len(g.Secrets()); n != known {
+				t.Errorf("%s, ambient first %t: registered again, %d secrets are %d", name, first, known, n)
+			}
+			if got := g.RedactForModel("k=" + value); strings.Contains(got, value) {
+				t.Errorf("%s, ambient first %t: the model reads %q", name, first, got)
+			}
+		}
+	}
+	if got := New([]Secret{ambient}, DefaultConfig()).RedactForModel("k=" + value); got != "k="+value {
+		t.Errorf("a value that is only ambient reads %q", got)
+	}
+}
+
+// TestAValueWithoutItsFinalNewlineIsFoundEncoded finds what a tool prints, then
+// encodes, of a file's value.
+func TestAValueWithoutItsFinalNewlineIsFoundEncoded(t *testing.T) {
+	const value = "p@ss/word-1"
+	g := New([]Secret{{Name: "gh", Value: value + "\n", Hosts: []string{"api.example"}}}, DefaultConfig())
+	for _, enc := range encodingsOf(value) {
+		if got := g.RedactForModel("k=" + enc); strings.Contains(got, enc) || !g.ExfiltratesTo(enc, "model.example") {
+			t.Errorf("%q reads %q", enc, got)
 		}
 	}
 }

@@ -4,8 +4,10 @@ The security-read flow gives a bot read access to a GitHub org's
 **Dependabot alerts** without any long-lived credential: the forge
 GitHub App mints short-lived `vulnerability_alerts:read` installation
 tokens and iterion maintains them in a well-known team secret the bot
-reads. Built for [`bots/vuln-watch`](../bots/vuln-watch/) (Senti); any
-bot can declare the same secret.
+reads. Built for [`bots/vuln-watch`](../bots/vuln-watch/) (Senti), which
+since 0.2.0 holds no token and reads the alerts through the server instead
+(`security_alerts_org`, kind `org_alerts`, through the same opted-in
+connection); a tool-only bot can still declare the secret.
 
 ## The contract: the `dependabot_tokens` secret
 
@@ -17,10 +19,18 @@ org login → token:
 {"socialgouv": "ghs_…", "dnum-socialgouv": "ghs_…"}
 ```
 
-`"*"` is accepted as a fallback key for every org. The **shape is the
-contract, not the mint**: a deployment without the GitHub App flow
-fills the same secret by hand with fine-grained PATs
-("Dependabot alerts: read-only", one per org).
+`"*"` is accepted as a fallback key for every org.
+
+**In the cloud, only the map iterion maintains reaches a run.** The launch
+vetter serves `dependabot_tokens` only when it is the team secret the
+security-read flow created, resolved at team tier, and only to a workflow
+with no model-driven node (vuln-watch has none). A hand-set map of PATs, or
+a user-scoped secret of that name, refuses the launch
+(`ErrRunForgeCredentialRefused`; [secrets.md](secrets.md)). A bot can read
+an organization's alerts without holding any token at all: declare the
+`security_alerts_org` scope and read them through the server
+([forge-security-alerts.md](forge-security-alerts.md#an-organizations-dependabot-alerts-kind-org_alerts)).
+A local or desktop run still fills the secret by hand.
 
 Mind which store you write, they are different secrets:
 
@@ -39,8 +49,8 @@ one: a JSON credential document legitimately carries the spaces and
 newlines a bare token may not, and a truncated paste is refused here
 rather than discovered as a 401 in the middle of a poll.
 
-The consuming bot mounts it `as: file` and reads it only in its
-deterministic poll step (vuln-watch has no LLM node at all).
+A consuming bot mounts it `as: file` and reads it only in a
+deterministic step (a workflow with a model-driven node is refused it).
 
 ## The App-managed path (cloud)
 
@@ -75,6 +85,14 @@ the same cycle that rotates the connection's forge token (both are
 ~1h installation tokens) and merges it into `dependabot_tokens` under
 the installation's org login. Disabling removes the org's entry (and
 deletes the secret when the map empties).
+
+The mint writes only into the `dependabot_tokens` secret it created
+itself. If the team holds another secret of that name — a hand-set map,
+or any secret renamed to it — the enable endpoint and the worker refuse
+to mint into it (`ErrSecurityReadForeign`), naming the secret: delete or
+rename it to let iterion maintain the map, or keep the hand-set map and
+leave security read disabled. One team fills the map by hand or by the
+App flow, not both.
 
 Multiple orgs = one connection per org (a GitHub App is installed per
 org), each opted in; the worker merges them all into the one secret.

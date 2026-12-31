@@ -19,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	smithy "github.com/aws/smithy-go"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ErrArtifactNotFound is returned by GetArtifact / ListArtifactVersions
@@ -40,6 +41,11 @@ var ErrListingOutsidePrefix = errors.New("blob: the S3 gateway listed a key outs
 type S3Client struct {
 	client *s3.Client
 	bucket string
+	// location names the bucket by where it is (Bucket, bucketLocation).
+	location string
+	// Set only on private copies owned by a bound RunObjects view.
+	runObjectsFormat store.ValueFormat
+	runObjectsScope  *store.IncarnationDataScope
 }
 
 // NewS3 constructs an S3-backed Client from the connection settings.
@@ -115,8 +121,9 @@ func NewS3(ctx context.Context, cfg Config) (*S3Client, error) {
 	})
 
 	return &S3Client{
-		client: s3.NewFromConfig(awsCfg, clientOpts...),
-		bucket: cfg.Bucket,
+		client:   s3.NewFromConfig(awsCfg, clientOpts...),
+		bucket:   cfg.Bucket,
+		location: bucketLocation(cfg.Endpoint, cfg.Bucket),
 	}, nil
 }
 
@@ -159,7 +166,11 @@ func (c *S3Client) PutArtifact(ctx context.Context, runID, nodeID string, versio
 	if err != nil {
 		return err
 	}
-	_, err = c.client.PutObject(ctx, &s3.PutObjectInput{
+	return c.putArtifactKey(ctx, key, body)
+}
+
+func (c *S3Client) putArtifactKey(ctx context.Context, key string, body []byte) error {
+	_, err := c.client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket:      aws.String(c.bucket),
 		Key:         aws.String(key),
 		Body:        bytes.NewReader(body),
@@ -179,6 +190,10 @@ func (c *S3Client) GetArtifact(ctx context.Context, runID, nodeID string, versio
 	if err != nil {
 		return nil, err
 	}
+	return c.getArtifactKey(ctx, key)
+}
+
+func (c *S3Client) getArtifactKey(ctx context.Context, key string) ([]byte, error) {
 	out, err := c.client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(c.bucket),
 		Key:    aws.String(key),
@@ -203,7 +218,14 @@ func (c *S3Client) GetArtifact(ctx context.Context, runID, nodeID string, versio
 // prefix has no objects so callers don't need to special-case empty
 // slices vs missing nodes.
 func (c *S3Client) ListArtifactVersions(ctx context.Context, runID, nodeID string) ([]int, error) {
-	prefix := fmt.Sprintf("artifacts/%s/%s/", runID, nodeID)
+	prefix, err := artifactNodePrefixForFormat(1, runID, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	return c.listArtifactPrefix(ctx, prefix)
+}
+
+func (c *S3Client) listArtifactPrefix(ctx context.Context, prefix string) ([]int, error) {
 	versions := []int{}
 
 	pager := s3.NewListObjectsV2Paginator(c.client, &s3.ListObjectsV2Input{
@@ -287,7 +309,7 @@ func isS3NotFound(err error) bool {
 // PutAttachment uploads attachment bytes under the canonical key.
 // Idempotent: re-PUTting the same key replaces the bytes.
 func (c *S3Client) PutAttachment(ctx context.Context, runID, name, filename, contentType string, body []byte) error {
-	key, err := attachmentKey(runID, name, filename)
+	key, err := c.attachmentKey(runID, name, filename)
 	if err != nil {
 		return err
 	}
@@ -308,7 +330,7 @@ func (c *S3Client) PutAttachment(ctx context.Context, runID, name, filename, con
 
 // GetAttachment streams the attachment bytes back. Callers must Close.
 func (c *S3Client) GetAttachment(ctx context.Context, runID, name, filename string) (io.ReadCloser, AttachmentMeta, error) {
-	key, err := attachmentKey(runID, name, filename)
+	key, err := c.attachmentKey(runID, name, filename)
 	if err != nil {
 		return nil, AttachmentMeta{}, err
 	}
@@ -341,7 +363,7 @@ func (c *S3Client) PresignAttachment(ctx context.Context, runID, name, filename 
 	if ttl <= 0 {
 		ttl = 10 * time.Minute
 	}
-	key, err := attachmentKey(runID, name, filename)
+	key, err := c.attachmentKey(runID, name, filename)
 	if err != nil {
 		return "", err
 	}
@@ -360,7 +382,7 @@ func (c *S3Client) PresignAttachment(ctx context.Context, runID, name, filename 
 // missing key returns nil so callers performing rollback don't error
 // on a write that never reached S3.
 func (c *S3Client) DeleteAttachment(ctx context.Context, runID, name, filename string) error {
-	key, err := attachmentKey(runID, name, filename)
+	key, err := c.attachmentKey(runID, name, filename)
 	if err != nil {
 		return err
 	}
@@ -376,7 +398,7 @@ func (c *S3Client) DeleteAttachment(ctx context.Context, runID, name, filename s
 // DeleteRunAttachments sweeps every blob under attachments/<runID>/, with
 // deleteUnder's batched, best-effort semantics.
 func (c *S3Client) DeleteRunAttachments(ctx context.Context, runID string) error {
-	prefix, err := attachmentRunPrefix(runID)
+	prefix, err := c.attachmentRunPrefix(runID)
 	if err != nil {
 		return err
 	}
@@ -461,7 +483,7 @@ func (c *S3Client) DeleteUpload(ctx context.Context, uploadID string) error {
 // key. Idempotent: re-PUTting the same (run, tool_use_id, kind) replaces
 // the bytes.
 func (c *S3Client) PutToolBlob(ctx context.Context, runID, toolUseID, kind string, body []byte) error {
-	key, err := toolBlobKey(runID, toolUseID, kind)
+	key, err := c.toolBlobKey(runID, toolUseID, kind)
 	if err != nil {
 		return err
 	}
@@ -483,7 +505,7 @@ func (c *S3Client) PutToolBlob(ctx context.Context, runID, toolUseID, kind strin
 // don't want to parse), then issues a bounded Range GET. offset past the
 // end returns (nil, total, true, nil) without a second request.
 func (c *S3Client) GetToolBlobRange(ctx context.Context, runID, toolUseID, kind string, offset, limit int64) ([]byte, int64, bool, error) {
-	key, err := toolBlobKey(runID, toolUseID, kind)
+	key, err := c.toolBlobKey(runID, toolUseID, kind)
 	if err != nil {
 		return nil, 0, false, err
 	}
@@ -533,14 +555,19 @@ func (c *S3Client) GetToolBlobRange(ctx context.Context, runID, toolUseID, kind 
 	return data, total, eof, nil
 }
 
-// PutIRBlob uploads an out-of-band compiled IR under ir/<runID>.json.
-// Idempotent: re-PUTting the same run replaces the bytes.
+// PutIRBlob uploads an out-of-band IR blob under ir/<logicalID>.json (a
+// compiled IR's content id, or a bundle snapshot's). Idempotent: re-PUTting
+// the same logical id replaces the bytes.
 func (c *S3Client) PutIRBlob(ctx context.Context, runID string, body []byte) error {
 	key, err := irBlobKey(runID)
 	if err != nil {
 		return err
 	}
-	_, err = c.client.PutObject(ctx, &s3.PutObjectInput{
+	return c.putIRBlobKey(ctx, key, body)
+}
+
+func (c *S3Client) putIRBlobKey(ctx context.Context, key string, body []byte) error {
+	_, err := c.client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket:      aws.String(c.bucket),
 		Key:         aws.String(key),
 		Body:        bytes.NewReader(body),
@@ -554,13 +581,90 @@ func (c *S3Client) PutIRBlob(ctx context.Context, runID string, body []byte) err
 
 // GetIRBlob fetches the IR bytes for the given storage key (as carried on
 // queue.IRRef.StorageKey). The key is re-validated against the canonical
-// ir/<run_id>.json shape before use so a tampered reference on the wire
+// ir/<logical_id>.json shape before use so a tampered reference on the wire
 // can never widen the key space. Returns ErrArtifactNotFound when absent.
 func (c *S3Client) GetIRBlob(ctx context.Context, storageKey string) ([]byte, error) {
 	key, err := validateIRBlobKey(storageKey)
 	if err != nil {
 		return nil, err
 	}
+	return c.getIRBlobKey(ctx, key)
+}
+
+// IRBlobLister lists the objects of the IR key space, for the one-shot
+// adoption of the IR copies written before the ledger (ADR-186). Optional:
+// the S3 client implements it.
+type IRBlobLister interface {
+	ListIRBlobs(ctx context.Context, startAfter string, fn func(key string, lastModified time.Time) error) error
+}
+
+// ErrStopListing, returned by a listing's callback, ends the listing early
+// without an error.
+var ErrStopListing = errors.New("blob: stop listing")
+
+var _ IRBlobLister = (*S3Client)(nil)
+
+// ListIRBlobs calls fn for every object under ir/ whose key sorts after
+// startAfter ("" for all), in key order, with the guarded pagination of the
+// other listings (listingStuck, a key outside the prefix refused). fn
+// returning ErrStopListing ends the listing; any other error stops it and is
+// returned.
+func (c *S3Client) ListIRBlobs(ctx context.Context, startAfter string, fn func(key string, lastModified time.Time) error) error {
+	const prefix = "ir/"
+	in := &s3.ListObjectsV2Input{
+		Bucket: aws.String(c.bucket),
+		Prefix: aws.String(prefix),
+	}
+	if startAfter != "" {
+		in.StartAfter = aws.String(startAfter)
+	}
+	pager := s3.NewListObjectsV2Paginator(c.client, in)
+	prevToken := ""
+	for pager.HasMorePages() {
+		page, err := pager.NextPage(ctx)
+		if err != nil {
+			return fmt.Errorf("blob: list %s: %w", prefix, err)
+		}
+		if err := listingStuck(prefix, page, prevToken); err != nil {
+			return err
+		}
+		prevToken = aws.ToString(page.NextContinuationToken)
+		for _, obj := range page.Contents {
+			if obj.Key == nil {
+				continue
+			}
+			if !strings.HasPrefix(*obj.Key, prefix) {
+				return fmt.Errorf("%w: listing %s returned a key outside it", ErrListingOutsidePrefix, prefix)
+			}
+			if err := fn(*obj.Key, aws.ToTime(obj.LastModified)); err != nil {
+				if errors.Is(err, ErrStopListing) {
+					return nil
+				}
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// DeleteIRBlobKey removes the one IR object at storageKey, after the same
+// canonical-shape validation as GetIRBlob. S3 answers a delete of a missing
+// key with success, so the call is idempotent.
+func (c *S3Client) DeleteIRBlobKey(ctx context.Context, storageKey string) error {
+	key, err := validateIRBlobKey(storageKey)
+	if err != nil {
+		return err
+	}
+	if _, err := c.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+		Bucket: aws.String(c.bucket),
+		Key:    aws.String(key),
+	}); err != nil {
+		return fmt.Errorf("blob: delete IR blob %s: %w", key, err)
+	}
+	return nil
+}
+
+func (c *S3Client) getIRBlobKey(ctx context.Context, key string) ([]byte, error) {
 	out, err := c.client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(c.bucket),
 		Key:    aws.String(key),
@@ -579,9 +683,10 @@ func (c *S3Client) GetIRBlob(ctx context.Context, storageKey string) ([]byte, er
 	return body, nil
 }
 
-// DeleteRunIR removes every IR object of the run: the ir/<runID>.json blob
-// and the bundle snapshots under ir/<runID>-bundle-. Both are attempted; the
-// failures come back joined. Idempotent.
+// DeleteRunIR removes every IR object of the run: the legacy ir/<runID>.json
+// blob and the run's "-bundle-" family under ir/<runID>-bundle- (the
+// compiled IRs under their content ids, and the bundle snapshots). Both are
+// attempted; the failures come back joined. Idempotent.
 func (c *S3Client) DeleteRunIR(ctx context.Context, runID string) error {
 	key, err := irBlobKey(runID)
 	if err != nil {
@@ -605,7 +710,7 @@ func (c *S3Client) DeleteRunIR(ctx context.Context, runID string) error {
 }
 
 func (c *S3Client) PutBackendSession(ctx context.Context, runID, ref string, body []byte) error {
-	key, err := backendSessionKey(runID, ref)
+	key, err := c.backendSessionKey(runID, ref)
 	if err != nil {
 		return err
 	}
@@ -622,7 +727,7 @@ func (c *S3Client) PutBackendSession(ctx context.Context, runID, ref string, bod
 }
 
 func (c *S3Client) GetBackendSession(ctx context.Context, runID, ref string) ([]byte, error) {
-	key, err := backendSessionKey(runID, ref)
+	key, err := c.backendSessionKey(runID, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -645,7 +750,7 @@ func (c *S3Client) GetBackendSession(ctx context.Context, runID, ref string) ([]
 }
 
 func (c *S3Client) DeleteBackendSession(ctx context.Context, runID, ref string) error {
-	key, err := backendSessionKey(runID, ref)
+	key, err := c.backendSessionKey(runID, ref)
 	if err != nil {
 		return err
 	}
@@ -659,7 +764,7 @@ func (c *S3Client) DeleteBackendSession(ctx context.Context, runID, ref string) 
 }
 
 func (c *S3Client) DeleteRunBackendSessions(ctx context.Context, runID string) error {
-	prefix, err := backendSessionRunPrefix(runID)
+	prefix, err := c.backendSessionRunPrefix(runID)
 	if err != nil {
 		return err
 	}
@@ -669,7 +774,7 @@ func (c *S3Client) DeleteRunBackendSessions(ctx context.Context, runID string) e
 // DeleteRunToolBlobs sweeps every blob under tools/<runID>/, with
 // deleteUnder's batched, best-effort semantics.
 func (c *S3Client) DeleteRunToolBlobs(ctx context.Context, runID string) error {
-	prefix, err := toolBlobRunPrefix(runID)
+	prefix, err := c.toolBlobRunPrefix(runID)
 	if err != nil {
 		return err
 	}
@@ -685,7 +790,7 @@ func (c *S3Client) DeleteRunToolBlobs(ctx context.Context, runID string) error {
 // so the caller's reader is passed directly to the S3 client instead of first
 // materialising the complete body in runner memory.
 func (c *S3Client) PutRunFile(ctx context.Context, runID, relPath, contentType string, body io.Reader, size int64) error {
-	key, err := runFileKey(runID, relPath)
+	key, err := c.runFileKey(runID, relPath)
 	if err != nil {
 		return err
 	}
@@ -714,7 +819,7 @@ func (c *S3Client) PutRunFile(ctx context.Context, runID, relPath, contentType s
 // ListRunFiles enumerates artifact files under runfiles/<runID>/,
 // returning area-relative paths. Empty slice (no error) when none.
 func (c *S3Client) ListRunFiles(ctx context.Context, runID string) ([]RunFileObject, error) {
-	prefix, err := runFileRunPrefix(runID)
+	prefix, err := c.runFileRunPrefix(runID)
 	if err != nil {
 		return nil, err
 	}
@@ -760,7 +865,7 @@ func (c *S3Client) ListRunFiles(ctx context.Context, runID string) ([]RunFileObj
 // GetRunFile streams one artifact file. Callers must Close. Returns
 // ErrArtifactNotFound when the key is absent.
 func (c *S3Client) GetRunFile(ctx context.Context, runID, relPath string) (io.ReadCloser, RunFileObject, error) {
-	key, err := runFileKey(runID, relPath)
+	key, err := c.runFileKey(runID, relPath)
 	if err != nil {
 		return nil, RunFileObject{}, err
 	}
@@ -776,7 +881,8 @@ func (c *S3Client) GetRunFile(ctx context.Context, runID, relPath string) (io.Re
 	}
 	// relPath was validated by runFileKey; report the cleaned prefix-
 	// relative path so callers get a stable, area-relative value.
-	rel := strings.TrimPrefix(key, fmt.Sprintf("runfiles/%s/", runID))
+	prefix, _ := c.runFileRunPrefix(runID)
+	rel := strings.TrimPrefix(key, prefix)
 	info := RunFileObject{Path: rel}
 	if out.ContentLength != nil {
 		info.Size = *out.ContentLength
@@ -790,7 +896,7 @@ func (c *S3Client) GetRunFile(ctx context.Context, runID, relPath string) (io.Re
 // DeleteRunFiles sweeps every blob under runfiles/<runID>/, with
 // deleteUnder's batched, best-effort semantics.
 func (c *S3Client) DeleteRunFiles(ctx context.Context, runID string) error {
-	prefix, err := runFileRunPrefix(runID)
+	prefix, err := c.runFileRunPrefix(runID)
 	if err != nil {
 		return err
 	}

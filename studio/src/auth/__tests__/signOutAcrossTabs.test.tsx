@@ -31,6 +31,7 @@ let tree: typeof ONE_ORG;
 let meHold: boolean;
 let releaseMe: (() => void) | null;
 let logoutStatus: number;
+let presentedID: string | null;
 let logoutHold: boolean;
 let releaseLogout: (() => void) | null;
 let refreshStatus: number;
@@ -56,6 +57,7 @@ beforeEach(() => {
   meHold = false;
   releaseMe = null;
   logoutStatus = 204;
+  presentedID = null;
   logoutHold = false;
   releaseLogout = null;
   refreshStatus = 200;
@@ -73,6 +75,7 @@ beforeEach(() => {
       return new Promise<Response>((resolve) => { releaseMe = () => resolve(answer()); });
     }
     if (path === "/api/auth/logout") {
+      presentedID = new Headers(init?.headers).get("Idempotency-Key");
       const answer = () => {
         if (logoutStatus !== 204) return json({ error: "identity unavailable" }, logoutStatus);
         jar = { refresh: null, access: false };
@@ -258,4 +261,17 @@ describe("another tab's sign-out", () => {
     await act(async () => { anotherTabConfirms(); });
     expect(state()).toBe("anonymous|orgs=|unconfirmed=false");
   });
+});
+
+it("presents the other tab's obligation under its existing ID", async () => {
+  render(<AuthProvider><Probe /></AuthProvider>);
+  await screen.findByText(/^authenticated\|/);
+  const id = "a".repeat(32);
+  const record = JSON.stringify({ state: "owed", since: Date.now(), act_id: id });
+  await act(async () => {
+    localStorage.setItem(SIGN_OUT_PENDING_KEY, record);
+    window.dispatchEvent(new StorageEvent("storage", { key: SIGN_OUT_PENDING_KEY, newValue: record }));
+  });
+  await screen.findByText("anonymous|orgs=|unconfirmed=false");
+  expect(presentedID).toBe(id);
 });

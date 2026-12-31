@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/internal/shellquote"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/internal/shellquote"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
 func TestCapabilitiesAdvertisedFeatures(t *testing.T) {

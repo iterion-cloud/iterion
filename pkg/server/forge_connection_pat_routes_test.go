@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/audit"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/audit"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // patRotateGitLab is a GitLab whose /user resolves the BEARER TOKEN, so a
@@ -28,6 +28,10 @@ type patRotateGitLab struct {
 	reposSeen  []string
 	hookBearer []string // bearer of every hook write/delete
 	hooks      int      // live hooks
+	// selfFor overrides, per token, the introspection answer: a nil body
+	// answers 404 (a token GitLab cannot describe). A known token absent
+	// from it is an expiring api token.
+	selfFor map[string]map[string]any
 }
 
 func (m *patRotateGitLab) bearer(r *http.Request) string {
@@ -47,6 +51,27 @@ func (m *patRotateGitLab) server() *httptest.Server {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(body)
+	})
+	mux.HandleFunc("GET /api/v4/personal_access_tokens/self", func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		tok := m.bearer(r)
+		if _, ok := m.users[tok]; !ok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		body, overridden := m.selfFor[tok]
+		switch {
+		case overridden && body == nil:
+			w.WriteHeader(http.StatusNotFound)
+		case overridden:
+			_ = json.NewEncoder(w).Encode(body)
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"scopes": []string{"api"}, "expires_at": time.Now().AddDate(0, 6, 0).Format("2006-01-02"),
+				"active": true, "revoked": false,
+			})
+		}
 	})
 	mux.HandleFunc("/api/v4/projects", func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
@@ -131,7 +156,7 @@ func seedPATConnectionWithRepo(t *testing.T, s *Server, baseURL, token string) f
 
 func patchConnection(t *testing.T, s *Server, connID, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	r := forgeReq(superAdminCtx(), "PATCH", "/api/teams/t1/forge/connections/"+connID, body, "t1")
+	r := forgeReq(liveSuperAdminCtx(t, s), "PATCH", "/api/teams/t1/forge/connections/"+connID, body, "t1")
 	r.SetPathValue("conn_id", connID)
 	w := httptest.NewRecorder()
 	s.handlePatchForgeConnection(w, r)
@@ -203,7 +228,7 @@ func TestForgeConnectionReplaceToken_SameAccountKeepsEverythingWorking(t *testin
 	if got.ID != conn.ID || got.AccountLogin != "botuser" {
 		t.Fatalf("the row must be replaced in place: %+v", got)
 	}
-	tok, err := connection.ForgeAdminToken(s.sealer, got)
+	tok, err := connection.ForgeAdminToken(context.Background(), s.credentialUses(), s.sealer, got)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,6 +283,7 @@ func TestForgeConnectionReplaceToken_SameAccountKeepsEverythingWorking(t *testin
 // A token of ANOTHER account is refused 422 and nothing changes: the
 // connection's hooks and minted secrets hang off the first account.
 func TestForgeConnectionReplaceToken_DifferentAccountIsRefused(t *testing.T) {
+	t.Parallel()
 	gl := &patRotateGitLab{users: map[string]map[string]any{
 		"glpat-old":   {"id": 7, "username": "botuser"},
 		"glpat-other": {"id": 99, "username": "mallory"},
@@ -284,7 +310,7 @@ func TestForgeConnectionReplaceToken_DifferentAccountIsRefused(t *testing.T) {
 	if got.Status != forge.StatusRevoked || got.AccountLogin != "botuser" {
 		t.Fatalf("a refused swap moved the row: %+v", got)
 	}
-	tok, _ := connection.ForgeAdminToken(s.sealer, got)
+	tok, _ := connection.ForgeAdminToken(context.Background(), s.credentialUses(), s.sealer, got)
 	if tok != "glpat-old" {
 		t.Fatalf("a refused swap replaced the sealed token with %q", tok)
 	}

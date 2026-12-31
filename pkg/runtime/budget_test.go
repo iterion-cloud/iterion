@@ -3,13 +3,14 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ===========================================================================
@@ -2390,6 +2391,16 @@ func TestResumePreflightReadsTheRunsAgeOnTheEnginesClock(t *testing.T) {
 // spendOf is a node's spend with every call's usage reported.
 func spendOf(tokens int, costUSD float64) nodeSpend {
 	return nodeSpend{tokens: tokens, costUSD: costUSD}
+}
+
+// RecordUsage books a spend the tests know the counters hold, counting one
+// iteration; a refusal panics, the fixture being wrong.
+func (b *SharedBudget) RecordUsage(spend nodeSpend) []budgetCheckResult {
+	checks, err := b.recordUsage(spend, true)
+	if err != nil {
+		panic(fmt.Sprintf("test fixture books a spend the budget refuses: %v", err))
+	}
+	return checks
 }
 
 // A call whose usage the provider did not report escapes both ceilings: the

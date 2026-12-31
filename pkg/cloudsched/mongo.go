@@ -10,8 +10,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongoutil"
-	"github.com/SocialGouv/iterion/pkg/internal/storekit"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
+	"github.com/iterion-cloud/iterion/pkg/internal/storekit"
 )
 
 // Collection is the Mongo collection name for scheduled bots.
@@ -75,6 +75,11 @@ func (s *MongoStore) ListDue(ctx context.Context, now time.Time, limit int) ([]S
 	}, "list due", "decode", opt)
 }
 
+func (s *MongoStore) ListEnabled(ctx context.Context) ([]ScheduledBot, error) {
+	return s.kit.List(ctx, bson.M{"disabled": bson.M{"$ne": true}}, "list enabled", "decode",
+		options.Find().SetSort(bson.D{{Key: "next_fire_at", Value: 1}, {Key: "_id", Value: 1}}))
+}
+
 // ClaimTick is the CAS: the update matches only while next_fire_at still equals
 // expectedNext, so the first replica to advance it wins and the rest get
 // (false, nil). exactly-once per slot, no leader.
@@ -89,10 +94,8 @@ func (s *MongoStore) ClaimTick(ctx context.Context, id string, expectedNext, new
 	return res.MatchedCount > 0, nil
 }
 
-// MarkLaunchError sets (or clears) the schedule's launch health with a
-// targeted field write — never the full-replace Update below uses, because the
-// ticker's copy is the one ListDue returned and an operator may have retuned
-// the row since.
+// MarkLaunchError sets or clears only the schedule's launch health. An
+// operator may have edited the schedule since the ticker called ListDue.
 func (s *MongoStore) MarkLaunchError(ctx context.Context, id, lastError string, at time.Time) error {
 	update := bson.M{"$set": bson.M{"last_error": lastError, "last_error_at": at.UTC()}}
 	if lastError == "" {
@@ -170,21 +173,91 @@ func (s *MongoStore) MarkRunOutcome(ctx context.Context, id, runID, status, errM
 	return nil
 }
 
-// Update applies a partial mutation. Reads the current row, mutates it via
-// applySchedulePatch, and writes back via ReplaceOne — the atomicity that
-// matters here is exactly-once fire (ClaimTick's CAS), not multi-writer
-// serialisation on the mutable payload (Cron/Vars/…), so a full replace is
-// safe and matches the semantics operators expect from a REST PATCH.
+// Update writes only the fields the caller supplied. ClaimTick, launch
+// verdicts and run outcomes may advance independently while a PATCH is
+// in flight. Return this write's post-image, even if another edit follows.
 func (s *MongoStore) Update(ctx context.Context, id string, patch SchedulePatch) (ScheduledBot, error) {
-	sb, err := s.Get(ctx, id)
-	if err != nil {
-		return ScheduledBot{}, err
+	update := scheduleUpdate(patch)
+	if len(update) == 0 {
+		return s.Get(ctx, id)
 	}
-	applySchedulePatch(&sb, patch)
-	if _, err := s.kit.Coll().ReplaceOne(ctx, bson.M{"_id": id}, sb); err != nil {
+	var out ScheduledBot
+	err := s.kit.Coll().FindOneAndUpdate(ctx, bson.M{"_id": id}, update,
+		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&out)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return ScheduledBot{}, ErrNotFound
+	}
+	if err != nil {
 		return ScheduledBot{}, fmt.Errorf("cloudsched: update: %w", err)
 	}
-	return sb, nil
+	return out, nil
+}
+
+// scheduleUpdate mirrors applySchedulePatch and ScheduledBot's BSON shape.
+// An explicit zero clears an optional field. A nil pointer leaves it alone.
+func scheduleUpdate(p SchedulePatch) bson.M {
+	set, unset := bson.M{}, bson.M{}
+	if p.Cron != nil {
+		set["cron"] = *p.Cron
+	}
+	if p.NextFireAt != nil {
+		set["next_fire_at"] = *p.NextFireAt
+	}
+	if !p.UpdatedAt.IsZero() {
+		set["updated_at"] = p.UpdatedAt
+	}
+	patchOptional(set, unset, "interval_seconds", p.IntervalSeconds)
+	patchOptional(set, unset, "repo_url", p.RepoURL)
+	patchOptional(set, unset, "repo_ref", p.RepoRef)
+	patchOptional(set, unset, "disabled", p.Disabled)
+	patchOptional(set, unset, "overlap", p.Overlap)
+	patchOptional(set, unset, "max_concurrent", p.MaxConcurrent)
+	patchOptional(set, unset, "guard", p.Guard)
+	patchOptional(set, unset, "guard_timeout", p.GuardTimeout)
+	patchOptional(set, unset, "guard_var", p.GuardVar)
+	patchOptional(set, unset, "stale_after", p.StaleAfter)
+	patchOptional(set, unset, "retry_usage_window", p.RetryUsageWindow)
+	patchOptional(set, unset, "retry_max_attempts", p.RetryMaxAttempts)
+	patchOptional(set, unset, "retry_max_wait", p.RetryMaxWait)
+	patchOptional(set, unset, "retry_jitter", p.RetryJitter)
+	for key, m := range map[string]*map[string]string{"vars": p.Vars, "key_overrides": p.KeyOverrides} {
+		if m == nil {
+			continue
+		}
+		if len(*m) == 0 {
+			unset[key] = ""
+		} else {
+			set[key] = *m
+		}
+	}
+	if p.Routing != nil || p.ClearRouting {
+		unset["routing_from_integration"] = ""
+		patchOptional(set, unset, "routing", &p.Routing)
+	}
+	if p.Pool != nil || p.ClearPool {
+		unset["pool_from_integration"] = ""
+		patchOptional(set, unset, "pool", &p.Pool)
+	}
+	update := bson.M{}
+	if len(set) > 0 {
+		update["$set"] = set
+	}
+	if len(unset) > 0 {
+		update["$unset"] = unset
+	}
+	return update
+}
+
+func patchOptional[T comparable](set, unset bson.M, key string, value *T) {
+	if value == nil {
+		return
+	}
+	var zero T
+	if *value == zero {
+		unset[key] = ""
+	} else {
+		set[key] = *value
+	}
 }
 
 func (s *MongoStore) Delete(ctx context.Context, id string) error {

@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"testing"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/store"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func strp(s string) *string { return &s }

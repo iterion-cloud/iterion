@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	clawapi "github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	clawapi "github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 func TestIsRetryable(t *testing.T) {

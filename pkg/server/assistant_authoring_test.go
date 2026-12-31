@@ -11,12 +11,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/botsource"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/botsource"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func authoringFixture(t *testing.T) (*Server, string) {
@@ -535,7 +535,7 @@ func TestAuthoringCreateCommitRechecksTheLiveManifest(t *testing.T) {
 	if err := os.WriteFile(manifestPath, original, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.commitAuthoring(req, target, previews, resolved); err == nil || !strings.Contains(err.Error(), "left the live authoring perimeter") {
+	if _, _, _, err := s.commitAuthoring(httptest.NewRecorder(), req, botSourceIntent{}, target, previews, resolved); err == nil || !strings.Contains(err.Error(), "left the live authoring perimeter") {
 		t.Fatalf("commit after declaration removal = %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(s.cfg.WorkDir, "scripts", "new.json")); !errors.Is(err, os.ErrNotExist) {
@@ -1048,5 +1048,40 @@ func TestAuthoringCompilesWorkspaceBotChanges(t *testing.T) {
 	rec := authoringCall(t, s, "/preview", authoringChangeRequest{EditorPath: editorPath, Changes: []authoringFileChange{broken}})
 	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "does not compile") {
 		t.Fatalf("broken workspace bot: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// The parser's diagnostic is cut on a rune boundary (#4466): a multi-byte
+// character at the cut used to leave half of itself in the refusal. A real
+// python writes almost only ASCII sentences, so the interpreter here is a
+// stand-in that writes the sentence the cut must respect.
+func TestAuthoringPythonDiagnosticIsCutOnARuneBoundary(t *testing.T) {
+	tests := []struct {
+		name   string
+		stderr string // what the stand-in interpreter writes
+		want   string // the diagnostic the refusal must hold
+	}{
+		// "1:2:a" then 300 × "é": byte 512 is the second byte of the 254th é.
+		{name: "a multi-byte character straddles the cut", stderr: "1:2:a" + strings.Repeat("é", 300), want: "1:2:a" + strings.Repeat("é", 253) + "..."},
+		{name: "the bound holds on ASCII", stderr: "1:2:a" + strings.Repeat("y", 600), want: "1:2:a" + strings.Repeat("y", 507) + "..."},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			python := filepath.Join(t.TempDir(), "stand-in-python")
+			script := "#!/bin/sh\ncat >/dev/null\nprintf '%s' '" + tc.stderr + "' >&2\nexit 1\n"
+			if err := os.WriteFile(python, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("ITERION_ASSISTANT_PYTHON", python)
+
+			err := validateAuthoringPythonSyntax(context.Background(), "x.py", "return (")
+			failure, ok := err.(authoringValidationFailure)
+			if !ok || failure.Code != "python_syntax_failed" {
+				t.Fatalf("err = %#v, want a python_syntax_failed refusal", err)
+			}
+			if !strings.Contains(failure.Message, tc.want) {
+				t.Fatalf("the refusal's diagnostic = %q, want it to hold %q", failure.Message, tc.want)
+			}
+		})
 	}
 }

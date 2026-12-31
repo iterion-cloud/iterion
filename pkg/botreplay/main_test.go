@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/pricingtest"
+	"github.com/iterion-cloud/iterion/internal/pricingtest"
 )
 
 // The test binary links a live model-pricing tier: isolate it from the

@@ -74,15 +74,15 @@ export default function AboutTab({ desktopFeatures }: Props) {
       <ul className="flex flex-col gap-1 text-xs">
         {(
           [
-            ["GitHub", info?.homepage ?? "https://github.com/SocialGouv/iterion"],
+            ["GitHub", info?.homepage ?? "https://github.com/iterion-cloud/iterion"],
             [
               "Documentation",
-              info?.documentation ?? "https://socialgouv.github.io/iterion/",
+              info?.documentation ?? "https://iterion-cloud.github.io/iterion/",
             ],
             [
               "Report an issue",
               info?.issue_tracker ??
-                "https://github.com/SocialGouv/iterion/issues",
+                "https://github.com/iterion-cloud/iterion/issues",
             ],
           ] as const
         ).map(([label, url]) => (

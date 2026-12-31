@@ -1,12 +1,13 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // maxEventLineSize is the maximum size of a single event JSON line.
@@ -50,10 +51,22 @@ const (
 	filePerm os.FileMode = 0o600
 )
 
-// sanitizePathComponent is kept as a private alias so internal call
-// sites within pkg/store don't need to be touched. Prefer the
-// exported name for new code.
-var sanitizePathComponent = SanitizePathComponent
+// sanitizePathComponent is SanitizePathComponent for the filesystem store's
+// own call sites, where a run ID names a file or a directory: a run ID
+// (runIDComponent) longer than a file name may be is refused too
+// (errRunIDTooLong), before any path built from it reaches the OS. Every
+// filesystem site that path-joins a run ID crosses it, the run write lock
+// included (filesystemRunIDRefusal), so such an ID is ErrInvalidRunID at once
+// wherever it arrives, never the OS's own ENAMETOOLONG.
+func sanitizePathComponent(name, component string) error {
+	if err := SanitizePathComponent(name, component); err != nil {
+		return err
+	}
+	if name == runIDComponent && len(component) > maxFilesystemRunIDBytes {
+		return errRunIDTooLong(component)
+	}
+	return nil
+}
 
 // writeFileAtomic is the legacy private alias; new code should call
 // the exported WriteFileAtomic directly.
@@ -74,9 +87,11 @@ type FilesystemRunStore struct {
 	logger *iterlog.Logger
 
 	mu         sync.Mutex
-	seq        map[string]int64 // run_id → next event sequence number
-	seqSeed    map[string]bool  // run_id → seq has been seeded from disk
-	signingKey []byte           // HMAC key for presigned attachment URLs (lazy)
+	seq        map[string]int64       // selected event path → next sequence number
+	seqFormat  map[string]ValueFormat // selected event path → cached format
+	seqSeed    map[string]bool        // selected event path → cache has been seeded
+	seqFile    map[string]os.FileInfo // identity/size/mtime of the cached append-only file
+	signingKey []byte                 // HMAC key for presigned attachment URLs (lazy)
 
 	// credSlotMu guards credSlots, the in-memory half of the credential-slot
 	// ledger (CredSlotStore, credslot_fs.go). Its own lock: the reconcile
@@ -88,17 +103,6 @@ type FilesystemRunStore struct {
 	// hot-path consumer (the agent-loop inbox drainer) can cheap-skip
 	// loading the JSONL when nothing changed. Read+write under `mu`.
 	inboxVersion map[string]uint64
-
-	// eventsUnsynced marks runs whose events.jsonl has appended bytes
-	// that a failed fsync left without a durability guarantee.
-	// AppendEvent treats an fsync failure as non-fatal (advancing Seq
-	// keeps the stream monotonic), but run.json — written atomically
-	// WITH fsync — must not durably reference state whose events never
-	// reached disk: a power loss would then recover a checkpoint ahead
-	// of its event log. writeRun re-syncs a flagged run's events file
-	// first (the write-ahead ordering barrier) and only proceeds when
-	// that succeeds. Guarded by `mu`.
-	eventsUnsynced map[string]bool
 
 	// logPositionFn returns the current per-run log buffer byte total
 	// for stamping Event.LogOffset at AppendEvent time. nil disables
@@ -161,8 +165,12 @@ func (s *FilesystemRunStore) SetActiveDurationFn(fn ActiveDurationFn) {
 }
 
 // New creates a FilesystemRunStore rooted at the given directory.
-// The directory is created if it does not exist.
+// The directory is created if it does not exist. An empty root is refused:
+// joined, it would create and use the working directory's runs/.
 func New(root string, opts ...StoreOption) (*FilesystemRunStore, error) {
+	if root == "" {
+		return nil, errors.New("store: no root directory: name the store directory")
+	}
 	if err := os.MkdirAll(filepath.Join(root, "runs"), dirPerm); err != nil {
 		return nil, fmt.Errorf("store: create root: %w", err)
 	}
@@ -182,11 +190,12 @@ func New(root string, opts ...StoreOption) (*FilesystemRunStore, error) {
 // adopt the path.
 func Open(root string, opts ...StoreOption) *FilesystemRunStore {
 	s := &FilesystemRunStore{
-		root:           root,
-		seq:            make(map[string]int64),
-		seqSeed:        make(map[string]bool),
-		inboxVersion:   make(map[string]uint64),
-		eventsUnsynced: make(map[string]bool),
+		root:         root,
+		seq:          make(map[string]int64),
+		seqSeed:      make(map[string]bool),
+		seqFormat:    make(map[string]ValueFormat),
+		inboxVersion: make(map[string]uint64),
+		seqFile:      make(map[string]os.FileInfo),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -212,6 +221,79 @@ func (s *FilesystemRunStore) Root() string { return s.root }
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+// maxFilesystemRunIDBytes is the longest run ID the filesystem store names a
+// run by: the file name bound every platform shares. It bounds every read,
+// write and delete of a run, so a run stored under a longer ID than a new
+// one may take (maxNewRunIDBytes) stays readable and deletable.
+const maxFilesystemRunIDBytes = 255
+
+// maxNewRunIDBytes is the longest ID the creation port (newRunFromSpec) and a
+// birth reservation (BeginRunBirth) take for a new run: a file name
+// (maxFilesystemRunIDBytes) less the ".lock" suffix git writes beside a ref
+// it updates. A run's default storage branch is the ref
+// refs/heads/iterion/run/<id>, whose last component is the run ID, and git
+// locks it as <id>.lock: a longer ID leaves the run without its branch.
+//
+// It bounds the run ID alone, for that branch lock. A whole-document birth,
+// SaveRun of an ID no run is stored under, is bounded by
+// maxFilesystemRunIDBytes only, as every write is. A name the store derives
+// from the run ID and more is bounded by neither: an interaction's file is
+// named after its ID, <runID>_<node> with an iteration or a loop path
+// appended inside a loop, so a run under either bound can still pause on an
+// interaction no file can be named after.
+const maxNewRunIDBytes = maxFilesystemRunIDBytes - len(".lock")
+
+// errRunIDTooLong refuses a run ID longer than a file name may be, before
+// the OS refuses a path named by it in its own words. It is ErrInvalidRunID.
+func errRunIDTooLong(id string) error {
+	return fmt.Errorf("store: run id is %d bytes, longer than a file name may be (%d): %w", len(id), maxFilesystemRunIDBytes, ErrInvalidRunID)
+}
+
+// newRunIDRefusal refuses the ID of a run the creation port creates or a
+// reservation births when it is longer than maxNewRunIDBytes, naming the
+// limit and why. It is ErrInvalidRunID and ErrInvalidRunDataIdentity, as
+// every other refusal of a creation's run ID by its length.
+func newRunIDRefusal(id string) error {
+	if len(id) <= maxNewRunIDBytes {
+		return nil
+	}
+	return errors.Join(ErrInvalidRunDataIdentity, fmt.Errorf("store: run id is %d bytes, longer than a new run's ID may be (%d): its storage branch iterion/run/<id> is locked by git as <id>.lock, a file name of at most %d bytes: %w", len(id), maxNewRunIDBytes, maxFilesystemRunIDBytes, ErrInvalidRunID))
+}
+
+// filesystemRunIDRefusal refuses, before any file is opened, a run ID the
+// filesystem store cannot name a run by: one SanitizePathComponent refuses,
+// or one longer than a file name may be (sanitizePathComponent). Both are
+// ErrInvalidRunID. The run write lock asks it before it names its lock file
+// (acquireRunWriteLock), and so do the reads that take no lock: the
+// listing's header observation and LoadRun's raw read.
+func filesystemRunIDRefusal(id string) error {
+	return sanitizePathComponent(runIDComponent, id)
+}
+
+// RunIDChecker is a store that refuses, by its form alone and without
+// reading anything, a run ID it can hold no run under: ErrInvalidRunID.
+type RunIDChecker interface {
+	CheckRunID(id string) error
+}
+
+var _ RunIDChecker = (*FilesystemRunStore)(nil)
+
+// CheckRunID is the filesystem store's run-ID refusal
+// (filesystemRunIDRefusal): the same verdict every one of its reads and
+// writes gives the ID before it opens a file.
+func (s *FilesystemRunStore) CheckRunID(id string) error { return filesystemRunIDRefusal(id) }
+
+// CheckRunID answers s's refusal of id for its form (RunIDChecker), nil for
+// a store that refuses no run ID by its form: such a store answers id with
+// its own reads.
+func CheckRunID(s RunStore, id string) error {
+	checker := capability[RunIDChecker](s)
+	if checker == nil {
+		return nil
+	}
+	return checker.CheckRunID(id)
+}
 
 func (s *FilesystemRunStore) runDir(runID string) string {
 	return filepath.Join(s.root, "runs", runID)

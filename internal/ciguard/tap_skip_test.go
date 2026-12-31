@@ -1,8 +1,13 @@
 package ciguard
 
 import (
+	"errors"
 	"fmt"
+	"maps"
+	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -11,17 +16,14 @@ import (
 )
 
 // tapUpdate is the predicate tests.yml's heavy jobs skip a Homebrew tap update
-// on: the merge-queue entry's head commit message, or the pull request's
-// title, starts with the prefix brew-tap-pr.sh gives both. The queue squashes
-// under COMMIT_OR_PR_TITLE (the repository setting), so a single-commit tap
-// pull request — every one brew-tap-pr.sh opens — lands under its commit
-// subject and a multi-commit one under its title: the script uses the prefix
-// for both. On a push both operands are empty and the predicate is false.
-const tapUpdate = `startsWith(github.event.merge_group.head_commit.message || github.event.pull_request.title, 'chore(brew): update tap to ')`
+// on: the pull request's title starts with the prefix brew-tap-pr.sh gives it.
+// On a push the operand is empty and the predicate is false.
+const tapUpdate = `startsWith(github.event.pull_request.title, 'chore(brew): update tap to ')`
 
-// tapSkip is the only `if:` a required job that does its own work may carry,
-// and the tap half of aggregatorIf, the only `if:` a required aggregator may
-// carry (see TestEveryJobPicksASideOfTheMergeQueue).
+// tapSkip is the tap half of requiredOwnIf, the only `if:` a required job that
+// does its own work may carry, of askedIf, a gated leg's, and of aggregatorIf,
+// the only `if:` a required aggregator may carry (see
+// TestEveryJobPicksASide).
 const tapSkip = "!" + tapUpdate
 
 // tapVerifierJob hosts the check that makes tapSkip safe: required, and never
@@ -31,7 +33,7 @@ const tapVerifierJob = "brand"
 const (
 	tapVerifierRun      = "./scripts/ci/tap-entry-check.sh"
 	brewUpdateWorkflow  = "../../.github/workflows/brew-update.yml"
-	brewUpdateJobIf     = "github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'schedule'"
+	brewUpdateJobIf     = "github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'"
 	brewUpdateJobName   = "update"
 	checkoutActionsName = "actions/checkout@"
 )
@@ -154,14 +156,10 @@ func TestTheTapSkipIsVerifiedWhereNothingSkipsIt(t *testing.T) {
 		t.Errorf("the verifier step sets shell %q / working-directory %q — either changes what its `run:` executes", step.Shell, step.WorkingDirectory)
 	}
 	want := map[string]string{
-		"TAP_ONLY":       "${{ " + tapUpdate + " }}",
-		"EVENT_NAME":     "${{ github.event_name }}",
-		"QUEUE_BASE_SHA": "${{ github.event.merge_group.base_sha }}",
-		"QUEUE_HEAD_SHA": "${{ github.event.merge_group.head_sha }}",
-		"QUEUE_BASE_REF": "${{ github.event.merge_group.base_ref }}",
-		"PR_HEAD_SHA":    "${{ github.event.pull_request.head.sha }}",
-		"GH_TOKEN":       "${{ github.token }}",
-		"BASH_ENV":       "",
+		"TAP_ONLY":    "${{ " + tapUpdate + " }}",
+		"EVENT_NAME":  "${{ github.event_name }}",
+		"PR_HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
+		"BASH_ENV":    "",
 	}
 	for k, v := range want {
 		if got, ok := step.Env[k]; !ok || !sameExpression(got, v) {
@@ -176,53 +174,67 @@ func TestTheTapSkipIsVerifiedWhereNothingSkipsIt(t *testing.T) {
 }
 
 // TestTheTapPullRequestCarriesTheSkipTitle holds the other end of the
-// predicate: the pull request's title, read on the pull request, and its
-// commit subject, read in the queue (a single-commit pull request squashes
-// under its commit subject here). Renaming either alone fails safe — the heavy
-// jobs run again — but it silently ends what the skip exists for, and nobody
-// reads a queue's latency until it hurts.
+// predicate, as a run produces it: the title of the pull request a
+// maintainer opens from the run's compare link, read on the pull request, and
+// the subject of the commit the API wrote, read when it lands (a
+// single-commit pull request squashes under its commit subject here).
+// Renaming either alone fails safe — the heavy jobs run again — but it
+// silently ends what the skip exists for.
 func TestTheTapPullRequestCarriesTheSkipTitle(t *testing.T) {
 	m := regexp.MustCompile(`'([^']+)'\)$`).FindStringSubmatch(tapUpdate)
 	if m == nil {
 		t.Fatalf("cannot read the title prefix out of tapUpdate %q", tapUpdate)
 	}
 	prefix := m[1]
-	src, err := os.ReadFile(brewTapScript)
-	if err != nil {
-		t.Fatalf("read %s: %v", brewTapScript, err)
+	r := runTap(t, tapWorld{published: "3.8.0"}, "v3.9.0")
+	if r.code != 0 || !r.prepared {
+		t.Fatalf("exit %d, prepared %v: the run prepared no tap to read a title from\n%s", r.code, r.prepared, r.out)
 	}
-	for _, carrier := range []struct{ what, pattern string }{
-		{"the pull request title (`gh pr create --title`)", `--title "([^"]*)"`},
-		{"the commit subject (`git commit -m`)", `git commit -m "([^"]*)"`},
-	} {
-		found := regexp.MustCompile(carrier.pattern).FindAllStringSubmatch(string(src), -1)
-		if len(found) == 0 {
-			t.Errorf("%s sets no %s — this guard can no longer see it", brewTapScript, carrier.what)
-		}
-		for _, m := range found {
-			if !strings.HasPrefix(m[1], prefix) {
-				t.Errorf("%s sets %s to %q, which does not start with %q — tests.yml's heavy jobs would run on every tap update", brewTapScript, carrier.what, m[1], prefix)
-			}
-		}
+	if !strings.HasPrefix(r.subject, prefix) {
+		t.Errorf("the tap commit's subject is %q, which does not start with %q — tests.yml's heavy jobs would run on every tap update", r.subject, prefix)
+	}
+	link := regexp.MustCompile(`https://\S+/compare/\S+`).FindString(r.out)
+	u, err := url.Parse(link)
+	if link == "" || err != nil {
+		t.Fatalf("the run printed no compare link (err %v):\n%s", err, r.out)
+	}
+	if title := u.Query().Get("title"); !strings.HasPrefix(title, prefix) {
+		t.Errorf("the compare link titles the pull request %q, which does not start with %q — tests.yml's heavy jobs would run on every tap update", title, prefix)
 	}
 }
 
-// TestTheTapUpdateFollowsTheNightlyRelease holds brew-update.yml's trigger: the
-// completion of version.yml's nightly run. A `workflow_run` naming a workflow
-// that does not exist never fires and reports nothing — and the name carries an
-// emoji with a variation selector, so one retyped byte is enough. Without the
-// schedule filter it would fire once per merged pull request instead of once a
-// night.
-func TestTheTapUpdateFollowsTheNightlyRelease(t *testing.T) {
-	var version struct {
+// binariesWorkflowPath is release.yml: run from a v* tag, it attaches the CLI
+// binaries the tap formula needs to that tag's GitHub release.
+const binariesWorkflowPath = "../../.github/workflows/release.yml"
+
+// desktopWorkflowPath is desktop-release.yml: it attaches a tag's desktop ZIP,
+// the cask's artefact, to that tag's GitHub release.
+const desktopWorkflowPath = "../../.github/workflows/desktop-release.yml"
+
+// TestTheTapUpdateFollowsTheReleaseBinaries holds brew-update.yml's trigger:
+// the completion of 📦 Release (release.yml), the run that attaches a tag's CLI
+// binaries, and of 🖥️ Desktop Release (desktop-release.yml), the run that
+// attaches its desktop ZIP, and only when it concluded success — the moment
+// the tag, or its cask, can be tapped. A `workflow_run` naming a workflow that does not exist never fires
+// and reports nothing, and the name carries an emoji with a variation
+// selector, so one retyped byte is enough. A dispatch with a `tag` input stays
+// the way to tap one release now. Which tag a run then taps — one whose
+// release holds the four binaries — is brew-tap-resolve.sh's, held by
+// tap_resolve_test.go.
+func TestTheTapUpdateFollowsTheReleaseBinaries(t *testing.T) {
+	var binaries struct {
 		Name string `yaml:"name"`
+		On   struct {
+			Push struct {
+				Tags []string `yaml:"tags"`
+			} `yaml:"push"`
+		} `yaml:"on"`
 	}
-	src, err := os.ReadFile(releaseWorkflowPath)
-	if err != nil {
-		t.Fatalf("read %s: %v", releaseWorkflowPath, err)
+	if err := yaml.Unmarshal(mustRead(t, binariesWorkflowPath), &binaries); err != nil {
+		t.Fatalf("parse %s: %v", binariesWorkflowPath, err)
 	}
-	if err := yaml.Unmarshal(src, &version); err != nil {
-		t.Fatalf("parse %s: %v", releaseWorkflowPath, err)
+	if got := binaries.On.Push.Tags; len(got) != 1 || got[0] != "v*" {
+		t.Errorf("%s runs on push tags %q, want [v*] — the tap follows this workflow because each of its runs is one release tag's binaries", binariesWorkflowPath, got)
 	}
 
 	var brew struct {
@@ -231,30 +243,179 @@ func TestTheTapUpdateFollowsTheNightlyRelease(t *testing.T) {
 				Workflows []string `yaml:"workflows"`
 				Types     []string `yaml:"types"`
 			} `yaml:"workflow_run"`
+			WorkflowDispatch struct {
+				Inputs map[string]any `yaml:"inputs"`
+			} `yaml:"workflow_dispatch"`
 		} `yaml:"on"`
 		Jobs map[string]struct {
 			If string `yaml:"if"`
 		} `yaml:"jobs"`
 	}
-	src, err = os.ReadFile(brewUpdateWorkflow)
-	if err != nil {
-		t.Fatalf("read %s: %v", brewUpdateWorkflow, err)
-	}
-	if err := yaml.Unmarshal(src, &brew); err != nil {
+	if err := yaml.Unmarshal(mustRead(t, brewUpdateWorkflow), &brew); err != nil {
 		t.Fatalf("parse %s: %v", brewUpdateWorkflow, err)
 	}
 
-	if got := brew.On.WorkflowRun.Workflows; len(got) != 1 || got[0] != version.Name {
-		t.Errorf("brew-update.yml follows workflow_run %q, want exactly [%q] — version.yml's name, byte for byte", got, version.Name)
+	var desktop struct {
+		Name string `yaml:"name"`
+	}
+	if err := yaml.Unmarshal(mustRead(t, desktopWorkflowPath), &desktop); err != nil {
+		t.Fatalf("parse %s: %v", desktopWorkflowPath, err)
+	}
+	if got := brew.On.WorkflowRun.Workflows; len(got) != 2 || got[0] != binaries.Name || got[1] != desktop.Name {
+		t.Errorf("brew-update.yml follows workflow_run %q, want exactly [%q %q] — release.yml's and desktop-release.yml's names, byte for byte: the cask catches up with a desktop ZIP only on a run Desktop Release starts", got, binaries.Name, desktop.Name)
 	}
 	if got := brew.On.WorkflowRun.Types; len(got) != 1 || got[0] != "completed" {
 		t.Errorf("brew-update.yml's workflow_run types are %q, want [completed]", got)
+	}
+	if _, ok := brew.On.WorkflowDispatch.Inputs["tag"]; !ok {
+		t.Errorf("brew-update.yml's workflow_dispatch lost its `tag` input — the way to tap one release now")
 	}
 	job, ok := brew.Jobs[brewUpdateJobName]
 	if !ok {
 		t.Fatalf("brew-update.yml defines no %q job", brewUpdateJobName)
 	}
 	if !sameExpression(job.If, brewUpdateJobIf) {
-		t.Errorf("brew-update.yml's %q job runs on `if: %s`, want `if: %s` — a dispatch, or version.yml's nightly and nothing else", brewUpdateJobName, job.If, brewUpdateJobIf)
+		t.Errorf("brew-update.yml's %q job runs on `if: %s`, want `if: %s` — a dispatch, or a Release run that succeeded and nothing else: a red one may lack the binaries", brewUpdateJobName, job.If, brewUpdateJobIf)
+	}
+}
+
+// TestTheTapUpdateRunsOnTheJobTokenAndOpensNoPullRequest holds
+// brew-update.yml to ADR-187: no App token (decision 1) and no pull request
+// a workflow opens or merges (decision D1). The workflow grants exactly
+// contents and pull-requests write, at its top and nowhere else, calls no
+// action but checkout and, bare, the cosign installer release.yml signs with
+// (no token input; trusted at its pinned commit, as release.yml trusts it),
+// hands gh the job's own token alone, and
+// brew-tap-pr.sh names no `gh pr create`, `gh pr merge` nor `git push` — the
+// tap commit and its refs go through the API, which GitHub signs (the
+// harness's stand-in git refuses a push besides).
+func TestTheTapUpdateRunsOnTheJobTokenAndOpensNoPullRequest(t *testing.T) {
+	var brew struct {
+		Permissions map[string]string `yaml:"permissions"`
+		Jobs        map[string]struct {
+			Permissions any       `yaml:"permissions"`
+			Steps       []tapStep `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(mustRead(t, brewUpdateWorkflow), &brew); err != nil {
+		t.Fatalf("parse %s: %v", brewUpdateWorkflow, err)
+	}
+	if want := map[string]string{"contents": "write", "pull-requests": "write"}; !maps.Equal(brew.Permissions, want) {
+		t.Errorf("brew-update.yml grants %v, want exactly %v: no id-token, no App token to mint", brew.Permissions, want)
+	}
+	installer := releaseCosignInstaller(t)
+	for name, job := range brew.Jobs {
+		if job.Permissions != nil {
+			t.Errorf("brew-update.yml's %q job sets its own permissions %v", name, job.Permissions)
+		}
+		for i, st := range job.Steps {
+			if st.Uses != "" && !strings.HasPrefix(st.Uses, "actions/checkout@") && (st.Uses != installer || st.With != nil || st.Env != nil) {
+				t.Errorf("brew-update.yml's %q step %d uses %s: the tap update calls checkout, and release.yml's cosign installer %s bare, alone", name, i, st.Uses, installer)
+			}
+			if tok, ok := st.With["token"]; ok {
+				t.Errorf("brew-update.yml's %q step %d passes token %v: checkout runs on the job's own token", name, i, tok)
+			}
+			for k, v := range st.Env {
+				if strings.Contains(v, "${{") && strings.Contains(strings.ToLower(k), "token") && strings.TrimSpace(v) != "${{ secrets.GITHUB_TOKEN }}" {
+					t.Errorf("brew-update.yml's %q step %d sets %s=%s: gh runs on the job's own token", name, i, k, v)
+				}
+			}
+		}
+	}
+	script := string(mustRead(t, brewTapScript))
+	for _, forbidden := range []*regexp.Regexp{
+		regexp.MustCompile(`\bgh\s+pr\s+(?:create|merge|review)\b`),
+		regexp.MustCompile(`\bgit\s+(?:-[^\s]+\s+)*push\b`),
+	} {
+		if m := forbidden.FindString(script); m != "" {
+			t.Errorf("%s runs %q: no workflow opens, merges or approves a pull request, and the tap goes through the API", brewTapScript, m)
+		}
+	}
+}
+
+// standInDownloadGH plays `gh release download --dir DIR`: it writes a CLI
+// binary, then the desktop ZIP, or fails on the ZIP when GH_FAIL=1, as gh
+// does when one asset's download fails after another's.
+const standInDownloadGH = `#!/usr/bin/env bash
+set -eu
+[ "${1:-} ${2:-}" = "release download" ] || { echo "stand-in gh: unexpected '$*'" >&2; exit 64; }
+dir=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = --dir ]; then dir="$2"; shift; fi
+  shift
+done
+[ -n "$dir" ] || { echo "stand-in gh: no --dir" >&2; exit 64; }
+echo binary >"$dir/iterion-darwin-arm64"
+if [ "${GH_FAIL:-}" = 1 ]; then
+  echo "failed to download iterion-desktop-darwin-universal.zip: HTTP 502" >&2
+  exit 1
+fi
+echo zip >"$dir/iterion-desktop-darwin-universal.zip"
+`
+
+// TestTheTapDownloadFailsWhenAnAssetFails runs brew-update.yml's download
+// step as GitHub runs a step with no `shell:` (`bash -e {0}`): when gh fails
+// on an asset, the step fails, so a partial set never reaches publish, which
+// would commit the tap it read and supersede older tap work.
+func TestTheTapDownloadFailsWhenAnAssetFails(t *testing.T) {
+	const name = "Download release assets"
+	var brew struct {
+		Defaults any `yaml:"defaults"`
+		Jobs     map[string]struct {
+			Defaults any `yaml:"defaults"`
+			Steps    []struct {
+				Name  string `yaml:"name"`
+				Run   string `yaml:"run"`
+				Shell string `yaml:"shell"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(mustRead(t, brewUpdateWorkflow), &brew); err != nil {
+		t.Fatalf("parse %s: %v", brewUpdateWorkflow, err)
+	}
+	job, ok := brew.Jobs[brewUpdateJobName]
+	if !ok {
+		t.Fatalf("brew-update.yml defines no %q job", brewUpdateJobName)
+	}
+	if brew.Defaults != nil || job.Defaults != nil {
+		t.Fatalf("brew-update.yml sets run defaults: this witness plays GitHub's default shell, bash -e")
+	}
+	run := ""
+	for _, st := range job.Steps {
+		if st.Name == name {
+			if st.Shell != "" {
+				t.Fatalf("%q runs under shell %q: this witness plays GitHub's default shell, bash -e", name, st.Shell)
+			}
+			run = st.Run
+		}
+	}
+	if !strings.Contains(run, "gh release download") {
+		t.Fatalf("brew-update.yml's %q step runs no `gh release download`:\n%s", name, run)
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	writeFiles(t, dir, map[string]string{"bin/gh": standInDownloadGH})
+	if err := os.Chmod(filepath.Join(bin, "gh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "step.sh")
+	mustWriteFile(t, script, run)
+	for _, tc := range []struct {
+		fail string
+		want bool // the step fails
+	}{{"0", false}, {"1", true}} {
+		work := t.TempDir()
+		cmd := exec.Command("bash", "-e", script)
+		cmd.Dir = work
+		cmd.Env = append(scriptEnv(t), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"TAG=v1.2.3", "GITHUB_REPOSITORY=iterion-cloud/iterion", "GH_TOKEN=standin", "GH_FAIL="+tc.fail)
+		out, err := cmd.CombinedOutput()
+		var exit *exec.ExitError
+		if err != nil && !errors.As(err, &exit) {
+			t.Fatalf("run %q: %v\n%s", name, err, out)
+		}
+		if failed := err != nil; failed != tc.want {
+			t.Errorf("GH_FAIL=%s: the %q step failed=%v, want %v\n%s", tc.fail, name, failed, tc.want, out)
+		}
 	}
 }

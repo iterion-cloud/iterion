@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
 // runDockerProbe is the indirection unit tests overwrite to mock the

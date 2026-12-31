@@ -9,11 +9,11 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/connector/exec"
-	connspec "github.com/SocialGouv/iterion/pkg/connector/spec"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/connector/exec"
+	connspec "github.com/iterion-cloud/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // labelResolver serves one operation, `probe.issue.label`, whose `labels`
@@ -107,7 +107,7 @@ func TestBuildExecutorSeedsLaunchVarsAtTheirDeclaredType(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	executor, err := BuildExecutor(ExecutorSpec{
+	executor, err := BuildExecutor(preparedExecutorFixture(t, ExecutorSpec{
 		Ctx:             context.Background(),
 		Store:           st,
 		RunID:           "run-launch-vars-seed",
@@ -116,7 +116,7 @@ func TestBuildExecutorSeedsLaunchVarsAtTheirDeclaredType(t *testing.T) {
 		Vars:            map[string]string{"labels": "a11y,rgaa", "cfg": `{"backend":"claw"}`},
 		Connectors:      newLabelResolver(srv.URL),
 		ConnectorClient: exec.MarkGuarded(srv.Client()),
-	})
+	}))
 	if err != nil {
 		t.Fatalf("BuildExecutor: %v", err)
 	}

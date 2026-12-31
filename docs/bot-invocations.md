@@ -10,9 +10,11 @@ machine-read routing contract, orthogonal to the two pre-existing fields:
 | `triggers:` (`[]string`) | Free-form advisory labels for the catalog / Nexie. |
 | **`invocations:`** | **How the bot is triggered + execution mode.** |
 
-The studio Integrations picker offers every bot that declares an
-`invocations:` block (or a legacy `forge:` block); orchestrators that declare
-neither (Nexie, Evoly) stay out of the picker.
+The studio's add-to-repo flow (a bot page's **Add to repo**, a repository
+page's **Add bots**) offers every bot that declares an `invocations:` block
+(or a legacy `forge:` block); orchestrators that declare neither (Nexie,
+Deep Blue) stay out of the picker. A bot page's Setup checklist compares the
+kinds declared here with what is wired (step 3, Triggers).
 
 ## Schema
 
@@ -75,7 +77,12 @@ effect honours (C215, below).
   acknowledged, then matched by the connector worker against the
   connection's own subscriptions — never through the bus — and each matched
   pair launches once, as an idempotent submission. The dead-letter view and
-  replays live under `/api/v1/intakes` and `/api/v1/pairs`.
+  replays live under `/api/v1/intakes` and `/api/v1/pairs`. A **polled**
+  trigger (an RSS feed, a Jira JQL) is read by a poller instead of delivered:
+  its subscription names the trigger's `poll_query` and the connection needs
+  the `action` grant beside `trigger` ([event sources](event-sources.md#running-pollers)).
+  The studio plugs either kind from the Sources catalogue, and shows a bot's
+  sources on its start node in the editor.
 
 ## Execution mode
 
@@ -132,15 +139,19 @@ declare `min_replier_role: maintainer`.
 | whole-improve-loop (Willy) | `/willy <prompt>` | PR/issue | board |
 | bmady (Bmady) | `/bmady <brief>` | PR/issue | board |
 | secured-renovacy (Renovacy) | `/renovacy` + weekly | PR/issue | board |
-| devbox-setup (Devy) | `/devy` | PR/issue | board |
+| devbox-setup (Devboxing) | `/devboxing` (+ `/devy`) | PR/issue | board |
 | docs-refresh (Doki) | `/doki` + nightly | PR/issue | board |
 | adr-cartograph (Adry) | `/adry` + weekly | PR/issue | board |
-| adr-rechallenge (ReArchi) | `/rearchi` | PR/issue | board |
+| adr-rechallenge (White Elephant) | `/white-elephant` (+ `/rearchi`) | PR/issue | board |
 | sec-audit-source (Seki) | `/seki` + Mon 02:00 | PR/issue | board |
 | sec-audit-deps (Depsy) | `/depsy` + Mon 03:00 | PR/issue | board |
 | rgaa-audit (Acci) | `/acci` (+ `/ally`, `/a11y`, `/ultra11y`) + Mon 05:00 | PR/issue | board |
+| rgaa-review (Inclusion) | `/inclusion` (+ `/rgaa-review`) | PR open + comment | direct |
 
-The technical bot name is always an alias (`/feature-dev` ≡ `/featurly`).
+The technical bot name is usually an alias too (`/feature-dev` ≡ `/featurly`).
+When a bot named under the [naming doctrine](agents/bots/naming.md) declares
+a command, its persona answers to its kebab-case form (`/white-elephant`), and
+a renamed bot keeps its old command as an alias (`/rearchi`).
 
 ## Adding a new trigger
 

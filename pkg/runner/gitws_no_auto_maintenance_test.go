@@ -55,10 +55,15 @@ func TestRunnerGitRunsWithoutAutoMaintenance(t *testing.T) {
 	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	ctx := context.Background()
-	if !r.bankSupersedes(ctx, msg, work, "", branch, oldHead, head) {
+	fr, ferr := r.newForgeRepo(ctx, work, msg.RepoURL)
+	if ferr != nil {
+		t.Fatalf("newForgeRepo: %v", ferr)
+	}
+	defer fr.close()
+	if !r.bankSupersedes(ctx, msg, fr, work, "", branch, oldHead, head) {
 		t.Fatalf("precondition: the finished head contains the earlier one, so the bank must be allowed")
 	}
-	r.preserveSupersededChain(ctx, msg, work, "", branch, oldHead, head)
+	r.preserveSupersededChain(ctx, msg, fr, work, "", branch, oldHead, head)
 
 	recorded, err := os.ReadFile(argvLog)
 	if err != nil {

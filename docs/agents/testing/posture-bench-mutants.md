@@ -8,7 +8,7 @@ as proof that the bench could see a confinement failure.
 
 The bench itself, and what it measures:
 [when the deployment decides the guarantee](deployment-posture-bench.md)
-([#3155](https://github.com/SocialGouv/iterion/issues/3155), ADR-165).
+([#3155](https://github.com/iterion-cloud/iterion/issues/3155), ADR-165).
 
 A green never seen red is worth nothing, so the bench carries its own mutants
 and **the member fails if a mutant passes**. Only `3` credits one, because
@@ -32,6 +32,11 @@ missing image as proof that the bench can see a confinement failure.
 | `-allow-any-posture` + no Landlock | the same, at three exits the first fix missed | exit 7: it answered **5**, because two of the posture switch's five terminal exits were wrapped and three were not — found by the gate reviewer, not by a local round |
 | `--group-add 0` | `fsGroup`, which writes `Groups:` and not `Gid:` | exit 4: the guard it defeated read `os.Getgid()` and reported 7/7 while the pod's emptyDir came out root-group |
 | a profile denying exactly the **first five** probes | the rest of what a runtime default refuses | exit 4: *let 2 probes reach the kernel* — the five-member set it defeated passed while `io_uring_setup` returned a working fd |
+| `--user 10001:0` | `runAsGroup` / `fsGroup` | exit 4, refused before any leg |
+| no Landlock + `-allow-without-landlock` | the domain | exit 5, *it is not a pass* |
+| `applyParentDeathSignal` becomes a no-op | the backstop | **assumed survivor**: leg 7 stays green |
+| the image's child predates the socket wall (`sockets_denied=false`) | the wall in the SHIPPED binary | leg 1 red, exit 1 — the image of 2026-11-13; the same image carrying this branch's binary holds 7/7 |
+| `Confine` skips the socket filter, `sockets_denied` still true | the network wall | leg 5 red: *a UDP send SUCCEEDED* — the only attempt that shows it on an ABI 4 host, where Landlock still refuses `connect` and docker's profile `io_uring` |
 
 ## The coupling, and why it is single-sourced
 
@@ -49,9 +54,6 @@ coupling itself was the defect.
 So the set has ONE source: `inpodbench -print-probe-set` prints it, and both
 arms build their mutant profiles from that output. Strengthening the posture
 check can no longer silently neuter the mutants that prove it.
-| `--user 10001:0` | `runAsGroup` / `fsGroup` | exit 4, refused before any leg |
-| no Landlock + `-allow-without-landlock` | the domain | exit 5, *it is not a pass* |
-| `applyParentDeathSignal` becomes a no-op | the backstop | **assumed survivor**: leg 7 stays green |
 
 Most rows exist because a guard this bench shipped was green on the class it
 was written for: leg 5 asked only *whether* an attempt failed; leg 6 compared

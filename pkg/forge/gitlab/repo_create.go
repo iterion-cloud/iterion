@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/forge"
 )
 
 // CreateRepo implements forge.RepoCreator via POST /api/v4/projects.
@@ -43,6 +43,9 @@ func (c *AdminClient) CreateRepo(ctx context.Context, spec forge.RepoCreateSpec)
 			return forge.RepoSummary{}, statusErr("GET /groups/"+owner, code)
 		}
 		body["namespace_id"] = grp.ID
+	}
+	if err := spec.Recheck(ctx); err != nil {
+		return forge.RepoSummary{}, err
 	}
 	var out struct {
 		PathWithNamespace string `json:"path_with_namespace"`

@@ -6,10 +6,11 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 
-	"github.com/SocialGouv/iterion/pkg/pluginsource"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/pluginsource"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Plugin sources bind a TEAM to a plugin hosted in a git repository — the
@@ -72,6 +73,20 @@ func (s *Server) verifyPluginSource(ctx context.Context, w http.ResponseWriter, 
 	return true
 }
 
+// judgePluginSourceSecret refuses, before anything is cloned, a source whose
+// read credential the fetcher would not present to its git_url
+// (bindPluginSourceSecret). It writes the error and reports false.
+func (s *Server) judgePluginSourceSecret(ctx context.Context, w http.ResponseWriter, r *http.Request, ps pluginsource.PluginSource) bool {
+	if ps.SecretID == "" {
+		return true
+	}
+	if _, err := s.bindPluginSourceSecret(ctx, ps.TenantID, ps.SecretID, ps.GitURL, false); err != nil {
+		s.httpErrorFor(w, r, pluginSourceSecretStatus(err), "plugin source %q: secret_id: %v", ps.Name, err)
+		return false
+	}
+	return true
+}
+
 // pluginSourceCtx authorises the request and returns a tenant-scoped context.
 func (s *Server) pluginSourceCtx(w http.ResponseWriter, r *http.Request) (teamID string, ok bool) {
 	if s.pluginSources == nil {
@@ -129,20 +144,27 @@ func (s *Server) handleCreatePluginSource(w http.ResponseWriter, r *http.Request
 		s.pluginSourceError(w, r, err)
 		return
 	}
+	if !s.judgePluginSourceSecret(ctx, w, r, ps) {
+		return
+	}
 	if !s.verifyPluginSource(ctx, w, r, ps) {
 		return
 	}
-	if err := s.pluginSources.Create(ctx, ps); err != nil {
+	if err, answered := s.teamDoor(w, r, teamID, "create-plugin-source", teamID, []string{ps.Name, ps.GitURL, ps.Ref, ps.SecretID, rosterInput(ps.Enabled)}, func(tx context.Context) error { return s.pluginSources.Create(store.WithTenant(tx, teamID), ps) }); answered {
+		return
+	} else if err != nil {
 		s.pluginSourceError(w, r, err)
 		return
 	}
 	list, _ := s.pluginSources.ListByTenant(ctx, teamID)
 	for _, p := range list {
 		if p.Name == ps.Name {
+			s.auditPluginSourceCreated(r, teamID, p)
 			s.writeJSONFor(w, r, toPluginSourceView(p))
 			return
 		}
 	}
+	s.auditPluginSourceCreated(r, teamID, ps)
 	s.writeJSONFor(w, r, toPluginSourceView(ps))
 }
 
@@ -157,11 +179,21 @@ func (s *Server) handleUpdatePluginSource(w http.ResponseWriter, r *http.Request
 		return
 	}
 	ctx := store.WithTenant(r.Context(), teamID)
-	ps, err := s.pluginSources.Get(ctx, r.PathValue("source_id"))
+	// The receipt names the patch as sent, never the row it was merged
+	// into. It is asked before the row is read, so the retry of a committed
+	// edit is answered even when the row has since gone.
+	sourceID := r.PathValue("source_id")
+	receipt := []string{rosterInput(req)}
+	starter, prepared := s.prepareTeamDoor(w, r, teamID, mfa.Manage, "update-plugin-source", sourceID, receipt)
+	if !prepared {
+		return
+	}
+	ps, err := s.pluginSources.Get(ctx, sourceID)
 	if err != nil {
 		s.pluginSourceError(w, r, err)
 		return
 	}
+	pinsBefore := pluginSourcePinAudit(ps)
 	applyPluginSourceReq(&ps, req)
 	// Re-verify whenever what a launch fetches changed, whenever the source
 	// is being switched on, and whenever it currently reads degraded — a
@@ -175,19 +207,31 @@ func (s *Server) handleUpdatePluginSource(w http.ResponseWriter, r *http.Request
 			s.pluginSourceError(w, r, err)
 			return
 		}
+		if !s.judgePluginSourceSecret(ctx, w, r, ps) {
+			return
+		}
 		if !s.verifyPluginSource(ctx, w, r, ps) {
 			return
 		}
 	}
-	if err := s.pluginSources.Update(ctx, ps); err != nil {
+	if err, answered := s.commitDoor(w, r, starter, receipt, func(tx context.Context) error {
+		if err := s.pluginSources.Update(store.WithTenant(tx, teamID), ps); err != nil {
+			return err
+		}
+		if reverify && ps.Degraded() {
+			return s.pluginSources.ClearDegraded(store.WithTenant(tx, teamID), teamID, ps.ID)
+		}
+		return nil
+	}); answered {
+		return
+	} else if err != nil {
 		s.pluginSourceError(w, r, err)
 		return
 	}
+	updateMeta := map[string]any{"name": ps.Name, "ref": ps.Ref, "enabled": ps.Enabled}
+	pluginSourcePinAudit(ps).put(updateMeta, pinsBefore)
+	s.auditTenant(r, teamID, "plugin_source.updated", "plugin_source", ps.ID, updateMeta)
 	if reverify && ps.Degraded() {
-		if err := s.pluginSources.ClearDegraded(ctx, teamID, ps.ID); err != nil {
-			s.httpErrorFor(w, r, http.StatusInternalServerError, "plugin source %q verified but its degraded flag could not be cleared: %v", ps.Name, err)
-			return
-		}
 		ps.DegradedReason, ps.DegradedAt = "", nil
 	}
 	s.writeJSONFor(w, r, toPluginSourceView(ps))
@@ -198,12 +242,31 @@ func (s *Server) handleDeletePluginSource(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	ctx := store.WithTenant(r.Context(), teamID)
-	if err := s.pluginSources.Delete(ctx, r.PathValue("source_id")); err != nil {
+	if err, answered := s.teamDoor(w, r, teamID, "delete-plugin-source", r.PathValue("source_id"), nil, func(tx context.Context) error {
+		row, e := s.pluginSources.Get(store.WithTenant(tx, teamID), r.PathValue("source_id"))
+		if e != nil {
+			return e
+		}
+		if row.TenantID != teamID {
+			return errPlatformCAS
+		}
+		return s.pluginSources.Delete(store.WithTenant(tx, teamID), r.PathValue("source_id"))
+	}); answered {
+		return
+	} else if err != nil {
 		s.pluginSourceError(w, r, err)
 		return
 	}
+	s.auditTenant(r, teamID, "plugin_source.deleted", "plugin_source", r.PathValue("source_id"), nil)
 	s.writeJSONFor(w, r, map[string]any{"deleted": true})
+}
+
+// auditPluginSourceCreated records a plugin source's registration, with the
+// credential it clones with and where that credential goes.
+func (s *Server) auditPluginSourceCreated(r *http.Request, teamID string, ps pluginsource.PluginSource) {
+	meta := map[string]any{"name": ps.Name, "ref": ps.Ref, "enabled": ps.Enabled}
+	pluginSourcePinAudit(ps).put(meta, nil)
+	s.auditTenant(r, teamID, "plugin_source.created", "plugin_source", ps.ID, meta)
 }
 
 func applyPluginSourceReq(ps *pluginsource.PluginSource, req pluginSourceReq) {

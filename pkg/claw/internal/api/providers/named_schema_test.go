@@ -9,9 +9,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/anthropic"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/openai"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/anthropic"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/openai"
 )
 
 // Inspect the actual request rather than the carrier alone: OpenAI has a

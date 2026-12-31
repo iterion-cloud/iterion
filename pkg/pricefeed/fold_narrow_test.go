@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
 )
 
 // randomIDs answers n gateway ids under prefix, random so nothing about a

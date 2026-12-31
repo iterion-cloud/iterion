@@ -23,10 +23,10 @@ import (
 	"context"
 	"strings"
 
-	"github.com/SocialGouv/iterion/internal/isolationenv"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/isolationenv"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // SandboxFloorEnvVar is the greppable escape hatch philosophy §1 requires
@@ -34,6 +34,14 @@ import (
 // disables the floor and honours every source's `sandbox: none` again —
 // the pre-#1959 behaviour, for the operator who trusts their team tier.
 const SandboxFloorEnvVar = isolationenv.SandboxFloor
+
+// CloudSandboxRequiredEnvVar is the greppable escape hatch for the cloud
+// sandbox requirement (cloud_sandbox.go): ITERION_SANDBOX_CLOUD_REQUIRED=off
+// (also none/0/false) lets a cloud runner execute runs without a container
+// sandbox, in the runner pod. Meant for development stacks with no sandbox
+// driver (docker-compose.cloud.yml, the chart's values-dev.yaml); any other
+// value, or none, keeps the requirement.
+const CloudSandboxRequiredEnvVar = isolationenv.CloudSandboxRequired
 
 // isolationHatchOff reads an isolation escape hatch — SandboxFloorEnvVar and
 // [HostStateGuardEnvVar], the two members of the class that are switches

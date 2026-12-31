@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/sseutil"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/sseutil"
 )
 
 // StreamEvents reads OpenAI Chat-Completions style SSE chunks from resp and

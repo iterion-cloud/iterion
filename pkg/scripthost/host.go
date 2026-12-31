@@ -14,7 +14,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/scripthost/toolindex"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // MaxStderrBytes caps what the parent keeps of a dead child's stderr. A Go
@@ -32,6 +34,20 @@ const MaxStderrBytes = 4 << 10
 // by 1 GiB of total allocation and took its RSS from 27 MiB to 1033 MiB.
 const stdoutSlack = 64 << 10
 
+// maxEarlyDocument bounds the child's early confinement document (Proto 6),
+// the one document stdout carries before the verdict. The stdout cap is
+// the VERDICT's bound plus exactly this allowance, so the early document
+// costs the verdict nothing; an early document past it is not the child's
+// and is refused (decodeResponse, earlyConfinement), never trusted. A real
+// one — six scalar fields — is under 200 bytes.
+const maxEarlyDocument = 1 << 10
+
+// stdoutCap is what the parent buffers of a child's stdout: the verdict's
+// own bound — the result bound plus its slack — and the early document's.
+func stdoutCap(l Limits) int {
+	return int(l.ResultBytes) + stdoutSlack + maxEarlyDocument
+}
+
 // Host spawns script-host children. One Host serves many scripts; it holds no
 // per-script state, so it is safe for concurrent use (measured: 24 concurrent
 // Run calls on one Host, no race, no fd or goroutine growth over 60 sequential
@@ -42,7 +58,9 @@ type Host struct {
 	Binary string
 
 	// AllowWithoutLandlock lets scripts run on a kernel that offers no
-	// Landlock — with an unrestricted filesystem and unrestricted sockets.
+	// Landlock — with an unrestricted filesystem. Sockets stay denied, created
+	// or borrowed from another process: that wall is seccomp, and it has no
+	// allowance.
 	//
 	// It travels in the REQUEST and not in the environment, because the
 	// child's environment is deliberately empty and an env-var opt-in could
@@ -68,6 +86,14 @@ type Host struct {
 	// channel and its pump are per-Run, and the server is asked one call at a
 	// time per script.
 	Tools ToolServer
+
+	// Catalog is what `call.describe` and `call.search` answer from: the
+	// tools Tools serves, as names, descriptions and input schemas (CM-3).
+	// It travels with the request only when Tools is set — a program with no
+	// door has nothing to discover — and Run bounds it with
+	// [toolindex.Bound] itself, so no caller can send the child a catalogue
+	// past the bound the child's request read reserves for it.
+	Catalog []toolindex.Tool
 
 	// OnClamp, when set, is called with the requested and the actually applied
 	// bounds whenever [Limits.Clamp] reduced something.
@@ -105,6 +131,10 @@ type Host struct {
 // outcome a caller branches on, not an exception. A caller that retried a
 // refusal would retry a broken deployment forever, which is why the two are
 // kept apart.
+//
+// [Response.Calls] is the one field an error return also carries: once the
+// child started, the parent counted what the program asked of the channel,
+// whichever way the run ended.
 func (h Host) Run(ctx context.Context, src string, want Limits) (Response, error) {
 	limits, clamped := want.Clamp()
 	if clamped && h.OnClamp != nil {
@@ -126,7 +156,19 @@ func (h Host) Run(ctx context.Context, src string, want Limits) (Response, error
 		return Response{}, fmt.Errorf("scripthost: drawing the script's seed: %w", err)
 	}
 
-	payload, err := json.Marshal(Request{
+	var catalog []toolindex.Tool
+	catalogOmitted := 0
+	if h.Tools != nil {
+		bounded, omitted, err := toolindex.Bound(h.Catalog)
+		if err != nil {
+			return Response{}, fmt.Errorf("scripthost: %w", err)
+		}
+		catalog, catalogOmitted = bounded, omitted
+	}
+
+	// Written in toolindex.Encode's encoding — no HTML escaping — which is the
+	// one the catalogue bound measured.
+	payload, err := toolindex.Encode(Request{
 		Script:               src,
 		Limits:               limits,
 		Seed:                 hex.EncodeToString(rawSeed[:]),
@@ -134,11 +176,26 @@ func (h Host) Run(ctx context.Context, src string, want Limits) (Response, error
 
 		AllowSingleThreadConfinement: h.AllowSingleThreadConfinement,
 
-		ToolChannel: h.Tools != nil,
-		Proto:       Proto,
+		ToolChannel:    h.Tools != nil,
+		Proto:          Proto,
+		Catalog:        catalog,
+		CatalogOmitted: catalogOmitted,
 	})
 	if err != nil {
 		return Response{}, fmt.Errorf("scripthost: encoding the request: %w", err)
+	}
+	// The child reads at most MaxRequestBytes, BEFORE it is confined, and a
+	// request cut there fails to decode as a dead host — which the model is
+	// told is a broken deployment. ScriptBytes bounds the raw source, but
+	// JSON escapes a control character six-fold and a newline two-fold, so a
+	// script under its bound can still encode past the child's. The
+	// catalogue's share is bounded by toolindex.Bound, which leaves the
+	// script as the only part that can overflow: refused here, as the
+	// script's size, before any process exists.
+	if int64(len(payload)) > MaxRequestBytes {
+		return Refuse(RefusalScriptBytes,
+			"the script is %d bytes but encodes to a %d-byte request, over the %d bytes the script host reads: JSON escapes control characters and newlines, so keep the program shorter",
+			len(src), len(payload), MaxRequestBytes), nil
 	}
 
 	binary := h.Binary
@@ -162,7 +219,7 @@ func (h Host) Run(ctx context.Context, src string, want Limits) (Response, error
 	defer cancel()
 
 	var stdout, stderr bytes.Buffer
-	outCap := &boundedWriter{to: &stdout, limit: int(limits.ResultBytes) + stdoutSlack}
+	outCap := &boundedWriter{to: &stdout, limit: stdoutCap(limits)}
 	cmd := command(ctx, binary, payload, outCap, &boundedWriter{to: &stderr, limit: MaxStderrBytes})
 
 	// The tool channel is opened BEFORE the spawn and its parent-side ends are
@@ -202,7 +259,7 @@ func (h Host) Run(ctx context.Context, src string, want Limits) (Response, error
 	join := func() serveVerdict { return serveVerdict{} }
 	if channel != nil {
 		channel.closeChildEnds()
-		join = pump(ctx, channel, h.Tools, limits)
+		join = pump(ctx, channel, h.Tools, limits, cancel)
 	}
 
 	waitErr := cmd.Wait()
@@ -233,14 +290,28 @@ func (h Host) Run(ctx context.Context, src string, want Limits) (Response, error
 	// script, so the thing that must happen next — pause the run, ask — is the
 	// CALLER's, and it gets the server's own error rather than a refusal it
 	// would have to parse.
+	//
+	// The channel's count rides every return from here on, an error return
+	// included: it is the parent's own observation of what the program did,
+	// and a caller reporting an aborted program still owes it.
+	//
+	// So does the child's early confinement document (Proto 6), wherever
+	// the verdict carries none of its own: what the kernel enforced is a
+	// fact the child stated before the script ran, true whichever way it
+	// ended.
+	early := earlyConfinement(stdout.Bytes())
 	if errors.Is(serve.err, errScriptAborted) {
-		return Response{}, serve.err
+		return Response{Calls: serve.stats, Confinement: early}, serve.err
 	}
 
 	// A response that arrived is the verdict, whatever the exit status said:
 	// the child writes its document and then exits, so a document means the
 	// script ran to a conclusion.
 	if resp, ok := decodeResponse(stdout.Bytes()); ok {
+		resp.Calls = serve.stats
+		if resp.Confinement == nil {
+			resp.Confinement = early
+		}
 		return resp, nil
 	}
 
@@ -250,11 +321,11 @@ func (h Host) Run(ctx context.Context, src string, want Limits) (Response, error
 	// evidence because it is the more specific fact, and because the evidence
 	// below would otherwise read a channel failure as an unexplained crash.
 	if serve.err != nil {
-		return Response{}, serve.err
+		return Response{Calls: serve.stats, Confinement: early}, serve.err
 	}
 
 	signalled, signal := deathSignal(cmd)
-	return deathToRefusal(deathEvidence{
+	resp, err := deathToRefusal(deathEvidence{
 		callerErr:  caller.Err(),
 		scriptErr:  ctx.Err(),
 		limits:     limits,
@@ -265,7 +336,11 @@ func (h Host) Run(ctx context.Context, src string, want Limits) (Response, error
 		stderrText: stderr.String(),
 		stdoutCut:  outCap.cut,
 		probe:      probe,
+		applied:    early,
 	})
+	resp.Calls = serve.stats
+	resp.Confinement = early
+	return resp, err
 }
 
 // rssSampleInterval is how often the parent reads the child's charged memory.
@@ -305,6 +380,9 @@ type deathEvidence struct {
 	stderrText string
 	stdoutCut  bool
 	probe      probeResult
+	// applied is what the child said it enforced before the script ran, nil
+	// when it said nothing (an older child, a death before confinement).
+	applied *Applied
 }
 
 // deathToRefusal names the bound that killed a child that produced no
@@ -358,7 +436,8 @@ func deathToRefusal(e deathEvidence) (Response, error) {
 	// Positive identification, so it outranks every threshold below.
 	if looksLikeMemoryDeath(e.stderrText) {
 		return Refuse(RefusalMemory,
-			"the script host died allocating past its %d-byte memory bound. %s", e.limits.Memory, evidence), nil
+			"the script host died allocating past its %d-byte memory bound (room above the data segment "+
+				"the host itself held before the script ran). %s", e.limits.Memory, evidence), nil
 	}
 
 	// (3) The CPU bound: the kernel kills on it, so the child must have been
@@ -384,7 +463,7 @@ func deathToRefusal(e deathEvidence) (Response, error) {
 	if e.stdoutCut {
 		return Refuse(RefusalResultBytes,
 			"the script host wrote more than the %d bytes this parent will buffer, so its answer was cut. %s",
-			e.limits.ResultBytes+stdoutSlack, evidence), nil
+			stdoutCap(e.limits), evidence), nil
 	}
 
 	// (5) Signalled, with nothing naming a bound. Genuinely undecidable from a
@@ -405,34 +484,51 @@ func deathToRefusal(e deathEvidence) (Response, error) {
 			blind = fmt.Sprintf(" The resident-set probe never sampled (%s), so a mapping outside "+
 				"RLIMIT_DATA was not ruled out.", why)
 		}
+		// The CPU bound printed is the one the child said its kernel
+		// enforced when it said so: a deployment's own, stricter limit is the
+		// number the burned CPU has to be read against, and the kill on an
+		// inherited hard limit lands ON it, quantised just under — not
+		// attributable from the wait status, so still not a verdict.
+		bound := time.Duration(e.limits.CPUSeconds()) * time.Second
+		enforced := ""
+		if e.applied != nil && e.applied.CPUSeconds > 0 && e.applied.CPUSeconds < e.limits.CPUSeconds() {
+			bound = time.Duration(e.applied.CPUSeconds) * time.Second
+			enforced = fmt.Sprintf(" (the %s the child's kernel enforced, under the %s asked: the deployment's own limit)",
+				bound, e.limits.CPU)
+		}
 		return Refuse(RefusalHostDied,
-			"the script host was killed by %v after burning %s of CPU against a %s bound, and nothing "+
+			"the script host was killed by %v after burning %s of CPU against a %s bound%s, and nothing "+
 				"names a bound; a cgroup memory kill and an external signal are indistinguishable here.%s %s",
 			e.signal, e.burned.Round(time.Millisecond),
-			time.Duration(e.limits.CPUSeconds())*time.Second, blind, evidence), nil
+			bound, enforced, blind, evidence), nil
 	}
 
 	// (6) The child crashed inside the Go runtime. That is the script host
 	// failing, not the deployment — so it is a refusal, and the ambiguity is
-	// NAMED rather than resolved. Measured: the same allocation bomb prints
-	// `runtime: out of memory` under a 128 MiB bound and dies with
-	// `SIGSEGV: segmentation violation` under 64 MiB, so a crash under a tight
-	// bound is usually the bound and the runtime does not say so. Calling it
-	// memory_exceeded would be a guess wearing a verdict.
+	// NAMED rather than resolved. Measured: when a mapping the runtime needs
+	// is refused at the wrong moment, it dies of `SIGSEGV: segmentation
+	// violation` in the garbage collector rather than printing
+	// `runtime: out of memory` (the same bomb did both, #3290; a bound with no
+	// room left did it on a 10 000-push script, #3383), so a crash under a
+	// tight bound is usually the bound and the runtime does not say so.
+	// Calling it memory_exceeded would be a guess wearing a verdict.
 	if looksLikeRuntimeCrash(e.stderrText) {
 		return Refuse(RefusalHostDied,
-			"the script host crashed against a %d-byte memory bound and a %s CPU bound, and the "+
+			"the script host crashed against a %d-byte memory bound (room above its own data segment) "+
+				"and a %s CPU bound, and the "+
 				"runtime did not name a cause; a crash under a tight memory bound is usually the bound. %s",
 			e.limits.Memory, time.Duration(e.limits.CPUSeconds())*time.Second, evidence), nil
 	}
 
-	// (7) Not signalled, no document, no crash, no bound: the deployment
+	// (7) Not signalled, no verdict, no crash, no bound: the deployment
 	// answered nothing this code understands — a binary that is not iterion, a
 	// version with no such sub-command, a wrapper that swallowed it. That is a
 	// HOST failure, not a script refusal: a caller that read it as a refusal
-	// would hand the model a verdict about a broken rollout.
+	// would hand the model a verdict about a broken rollout. The child may
+	// still have written its early confinement document: that is not a
+	// verdict, and it does not make this one.
 	return Response{}, fmt.Errorf(
-		"scripthost: %s produced no response document and no bound explains it (wait: %v): %s",
+		"scripthost: %s produced no verdict document (an early confinement document may have come before it) and no bound explains it (wait: %v): %s",
 		Subcommand, e.waitErr, evidence)
 }
 
@@ -489,9 +585,15 @@ func command(ctx context.Context, binary string, payload []byte, stdout, stderr 
 	return cmd
 }
 
-// decodeResponse reads the child's single document.
+// decodeResponse reads the child's verdict document.
 //
-// It takes the FIRST document and ignores a trailing byte, because a stray
+// A Proto-6 child writes one confinement-only document before its script
+// runs (see [earlyConfinement]). At most ONE such document is passed over,
+// and only as the FIRST document and within [maxEarlyDocument]: a second
+// one, or an oversized one, is a protocol error and reads as no response —
+// fail closed, never a guess at which document is the verdict.
+//
+// It takes the FIRST verdict and ignores a trailing byte, because a stray
 // byte on the stream used to discard a complete verdict: a descendant that
 // wrote one character to the inherited stdout turned `{"value":"42"}` into
 // "produced no response". The child refuses to WRITE a second document, so
@@ -502,18 +604,44 @@ func command(ctx context.Context, binary string, payload []byte, stdout, stderr 
 // and accepting `{}` as success would hand the model an empty tool result
 // labelled OK.
 func decodeResponse(out []byte) (Response, bool) {
-	if len(bytes.TrimSpace(out)) == 0 {
-		return Response{}, false
-	}
+	dec := json.NewDecoder(bytes.NewReader(out))
 	var resp Response
-	if err := json.NewDecoder(bytes.NewReader(out)).Decode(&resp); err != nil {
+	if err := dec.Decode(&resp); err != nil {
 		return Response{}, false
 	}
-	// A document carrying only a confinement report is not a verdict.
+	if isEarlyDocument(resp) {
+		if dec.InputOffset() > maxEarlyDocument {
+			return Response{}, false
+		}
+		resp = Response{}
+		if err := dec.Decode(&resp); err != nil {
+			return Response{}, false
+		}
+	}
+	// A document carrying neither a value nor a refusal is not a verdict —
+	// a second confinement-only one included.
 	if resp.Value == "" && resp.Refusal == "" {
 		return Response{}, false
 	}
 	return resp, true
+}
+
+// isEarlyDocument reports a confinement-only document: no verdict, a
+// confinement.
+func isEarlyDocument(r Response) bool {
+	return r.Value == "" && r.Refusal == "" && r.Confinement != nil
+}
+
+// earlyConfinement is the confinement the child reported before its script
+// ran — the FIRST document on stdout, confinement-only and within
+// [maxEarlyDocument] — or nil when it wrote none.
+func earlyConfinement(out []byte) *Applied {
+	dec := json.NewDecoder(bytes.NewReader(out))
+	var resp Response
+	if err := dec.Decode(&resp); err != nil || !isEarlyDocument(resp) || dec.InputOffset() > maxEarlyDocument {
+		return nil
+	}
+	return resp.Confinement
 }
 
 // looksLikeMemoryDeath matches what the Go runtime prints when an allocation
@@ -561,12 +689,11 @@ func firstLines(s string, n int) string {
 }
 
 // clip bounds a blob in BYTES. firstLines alone does not: 4096 newline-free
-// bytes are one line, and they travelled whole into a refusal message.
+// bytes are one line, and they travelled whole into a refusal message. The
+// bound is cut on a rune boundary (#4466): a character straddling it used to
+// leave half of itself in the refusal.
 func clip(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max] + "…"
+	return textclip.Clip(s, max, "…")
 }
 
 // boundedWriter keeps the first limit bytes, records that it cut, and drops

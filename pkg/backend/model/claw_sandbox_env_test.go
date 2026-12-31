@@ -8,14 +8,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/backend/compatgw"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/backend/compatgw"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // Inside the sandbox the claw runner rebuilds its registry from ENV alone —
@@ -612,13 +615,21 @@ func dispatchCapturingTheTask(t *testing.T, b *ClawBackend, workDir string) dele
 
 // taskCaptureSandbox runs the claw runner as `head -n 1 > path`: it keeps the
 // first envelope the launcher sends, then exits without answering.
-type taskCaptureSandbox struct{ path string }
+type taskCaptureSandbox struct {
+	path string
+	// Command runs on the dispatch goroutine. Its caller may need both
+	// timestamps while the goroutine is still busy.
+	runner, cleanup atomic.Pointer[time.Time]
+}
 
 func (s *taskCaptureSandbox) Driver() string { return "task-capture" }
 func (s *taskCaptureSandbox) Command(ctx context.Context, argv []string, _ sandbox.ExecOpts) *exec.Cmd {
+	now := time.Now()
 	if isNodeSessionEnd(argv) {
+		s.cleanup.Store(&now)
 		return exec.CommandContext(ctx, "true")
 	}
+	s.runner.Store(&now)
 	return exec.CommandContext(ctx, "sh", "-c", `head -n 1 > "$0"`, s.path)
 }
 func (s *taskCaptureSandbox) Exec(context.Context, []string, sandbox.ExecOpts) (sandbox.ExecResult, error) {
@@ -896,5 +907,50 @@ func TestHostCodexForfait_AStampedRunIsRefusedTheHostLogin(t *testing.T) {
 	}
 	if refused == "" {
 		t.Fatal("the refusal is silent — the operator must learn why nothing crossed")
+	}
+}
+
+// The route image bounds' escape hatches cross into the container, every
+// one of tool.ImagePolicyEnvVars: the sandboxed generation shapes tool
+// images and bounds requests as the host does.
+func TestTheImageBoundEscapeHatchesCrossIntoTheSandbox(t *testing.T) {
+	envtrust.ResetForTest()
+	t.Cleanup(envtrust.ResetForTest)
+	t.Setenv(envtrust.EnvPlantedNames, "")
+	for i, name := range tool.ImagePolicyEnvVars {
+		t.Setenv(name, strconv.Itoa(1000+i))
+	}
+	env := envFor(t, context.Background())
+	for i, name := range tool.ImagePolicyEnvVars {
+		if want := strconv.Itoa(1000 + i); env[name] != want {
+			t.Errorf("%s crossed as %q, want the host's %q", name, env[name], want)
+		}
+	}
+}
+
+// A knob a project .env planted has no authority, on the host as in the
+// container — each of tool.ImagePolicyEnvVars: a malformed planted value
+// never fails a host generation, and the crossing carries the host's
+// planted-as-unset answer as an explicit empty, so the runner's workspace
+// .env cannot fill it in-container.
+func TestImageBoundKnobsReadAndCrossPlantedAsUnset(t *testing.T) {
+	for _, name := range tool.ImagePolicyEnvVars {
+		t.Run(name, func(t *testing.T) {
+			envtrust.ResetForTest()
+			t.Cleanup(envtrust.ResetForTest)
+			t.Setenv(envtrust.EnvPlantedNames, "")
+			t.Setenv(name, "lots")
+			envtrust.MarkPlanted(name)
+			opts := GenerationOptions{Model: "anthropic/claude-sonnet-4-6"}
+			if _, err := withRouteImagePolicy(context.Background(), &opts); err != nil {
+				t.Fatalf("a planted malformed %s failed the host generation: %v", name, err)
+			}
+			env := envFor(t, context.Background())
+			for _, other := range tool.ImagePolicyEnvVars {
+				if got, ok := env[other]; !ok || got != "" {
+					t.Errorf("%s crossed as %q (present=%v), want an explicit empty", other, got, ok)
+				}
+			}
+		})
 	}
 }

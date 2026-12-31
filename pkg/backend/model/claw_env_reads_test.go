@@ -24,8 +24,8 @@ var envReadForms = map[string][]string{
 	"os":                    {"Getenv", "LookupEnv"},
 	"syscall":               {"Getenv"},
 	"golang.org/x/sys/unix": {"Getenv"},
-	"github.com/SocialGouv/iterion/internal/envtrust":     {"Inherited", "Planted"},
-	"github.com/SocialGouv/iterion/internal/isolationenv": {"Value"},
+	"github.com/iterion-cloud/iterion/internal/envtrust":     {"Inherited", "Planted"},
+	"github.com/iterion-cloud/iterion/internal/isolationenv": {"Value"},
 }
 
 // envExpandForms read every variable their template argument names
@@ -52,7 +52,7 @@ var envImplicitReads = map[string]map[string][]string{
 		"CommandContext": {"PATH"},
 		"LookPath":       {"PATH"},
 	},
-	"github.com/SocialGouv/iterion/internal/envtrust": {"LookPath": {"PATH"}},
+	"github.com/iterion-cloud/iterion/internal/envtrust": {"LookPath": {"PATH"}},
 }
 
 // envName is what a shell would expand: os.ExpandEnv also hands `$5` and `$$`

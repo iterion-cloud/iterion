@@ -33,7 +33,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
 )
 
 // Mode is the top-level permission posture, mirroring Claude Code's
@@ -243,6 +243,29 @@ func NewPolicyFromConfig(cfg PolicyConfig) (*Policy, error) {
 	p.MarkExempt(cfg.Exempt...)
 	p.SetPathRoot(cfg.PathRoot)
 	return p, nil
+}
+
+// CanAskAbout reports whether this policy could ever produce an Ask
+// verdict for a call to tool, whatever its arguments: the mode default,
+// an exemption check, or any ask rule naming the tool — argument scopes
+// included, which an Evaluate on unknown arguments cannot judge.
+func (p *Policy) CanAskAbout(tool string) bool {
+	if p == nil || !p.Enabled() {
+		return false
+	}
+	if p.isExempt(tool) {
+		return false
+	}
+	if p.Mode == ModeAsk {
+		return true
+	}
+	canon, _, _ := p.candidateSets(tool, map[string]any{})
+	for i := range p.ask {
+		if p.ask[i].matchesTool(tool, canon) {
+			return true
+		}
+	}
+	return false
 }
 
 // CanAsk reports whether evaluating this policy can produce an Ask decision.
@@ -794,6 +817,13 @@ type rule struct {
 	raw    string         // original text, for messages + forwarding
 	tool   string         // canonical tool key, or "*" (any) — literal case
 	toolRe *regexp.Regexp // non-nil when the tool name itself is a glob
+	// mcpKeyRe is non-nil when the tool name is an MCP spelling (mcpMatchKey):
+	// the name's glob or exact form compiled over the collapsed key, so the
+	// rule reaches the call whichever separator spelling each side uses.
+	// The key carries no server/tool boundary — `mcp__fs__*` also bounds a
+	// server named `fs_more` — which is why it is read beside the literal
+	// matches in matchesTool, never instead of them.
+	mcpKeyRe *regexp.Regexp
 	// class is non-empty when the rule names a tool class (`class:shell`)
 	// instead of a tool spelling. Membership is read from the registry's
 	// capability metadata at match time, so the class covers the members
@@ -818,6 +848,11 @@ type rule struct {
 	// deeper pattern or a prefix rule names no single tree, so a
 	// containment question has nothing to read from it.
 	treeRoot string
+	// scope is the argument text the matcher was compiled from, as the
+	// author spelled it (`../shared/**`, `git diff:*`, `path:/run/**`).
+	// treeRoot and RuleScopeClimbs read the spelling itself, which
+	// no compiled shape carries.
+	scope string
 }
 
 // parseRule parses `Tool` or `Tool(content)` into a rule.
@@ -842,6 +877,7 @@ func parseRule(raw string) (rule, error) {
 		}
 		r.argRe = argRe
 		trimmedArg := strings.TrimSpace(argContent)
+		r.scope = trimmedArg
 		r.literalArg = !strings.HasSuffix(trimmedArg, ":*") && !strings.Contains(trimmedArg, "*")
 		r.anyArg = argScopeIsUnbounded(trimmedArg)
 		r.treeRoot = treeScopeRoot(trimmedArg)
@@ -876,9 +912,16 @@ func parseRule(raw string) (rule, error) {
 		}
 		r.tool = toolPart
 		r.toolRe = re
+		if r.mcpKeyRe, err = mcpKeyRegexp(toolPart); err != nil {
+			return rule{}, fmt.Errorf("bad tool glob: %w", err)
+		}
 		return r, nil
 	}
 	r.tool = canonicalToolName(toolPart)
+	var err error
+	if r.mcpKeyRe, err = mcpKeyRegexp(toolPart); err != nil {
+		return rule{}, fmt.Errorf("bad tool name: %w", err)
+	}
 	return r, nil
 }
 
@@ -910,8 +953,9 @@ func RuleNamesClass(rawRule string) (string, bool) {
 // against every shell-capable built-in a node can call.
 //
 // Coverage is at the TOOL level: a rule matches the tool's canonical key
-// (spelling row), its class membership (class row) or its name (glob row),
-// whatever (arg) pattern the rule carries. An argument scope is the
+// or, for an MCP rule, the collapsed MCP key (spelling row), its class
+// membership (class row) or its name (glob row), whatever (arg) pattern the
+// rule carries. An argument scope is the
 // author's finer contract over that tool — `Bash(git push:*)` bounds bash
 // for one command family — and the warning exists for the coarser hole, a
 // tool NO row names at all. Read as "does any row bound this tool", never
@@ -946,6 +990,151 @@ func RuleRemovesTool(rawRule, toolName string) bool {
 		return false
 	}
 	return r.boundsEveryCall(toolName, canonicalToolName(toolName))
+}
+
+// RuleScopeClimbs reports whether a rule's argument scope is a PATTERN — an
+// EXACT scope still reads the spelling as sent, and an unbounded one leaves
+// no call out — spelling a path that carries a `..` segment on a dimension
+// the opening side reads as a path.
+//
+// The opening side never rewrites a rule's text (pathCandidates), and never
+// offers a PATTERN a path spelling that still carries `..` (candidates.add,
+// #2918): a climbing spelling names a directory the file it names is not
+// under. So a scope that spells a climb is never read as a path, whatever
+// root it is spelled under: `Read(../shared/**)` opens nothing, and so does
+// `Read(/srv/docs/../shared/**)` — its anchored spellings stand in for the
+// call, and none of them reads the uncleaned pattern. Which readings are
+// like that is summarize's own split, spelled once in openingRead:
+//
+//   - a shell command and a search query are ONE text candidate, whatever
+//     they hold: a `..` there is text like any other, and nothing is named;
+//   - the path tools, a fetched URL and the generic k=v join withhold a
+//     climb on every dimension a scope reads — such a row opens nothing;
+//     on the k=v join, a call carrying the whole scope text in one value
+//     can still meet it, as text and never as the tree it names;
+//   - a search reads its PATTERN as text beside its ROOT: the climb is never
+//     read as a root, so the rule opens no search under the tree it names,
+//     though a call whose search pattern spells the scope as text can still
+//     meet it. Named for the root it cannot open.
+//
+// TestRuleScopeClimbsAgreesWithTheGate runs the real gate under every family
+// and holds these readings together.
+//
+// A deny or an ask is a closing verdict and reads every spelling, so a row
+// written against the climb itself keeps biting; the compiler feeds this
+// predicate allow rows alone. Nor does it name a scope that can meet no
+// candidate with or without a climb — quoted (the quotes are part of the
+// pattern's text), a dimension prefix the tool does not offer, a host
+// spelled with a path, or a bare scope on a k=v tool: the warning names the
+// climb, and its remedy has to be the fix. Those rows are
+// RuleScopeOpensNothing's.
+//
+// It parses with the REAL grammar Evaluate matches with and applies the
+// SAME readings the opening side withholds spellings with — pathClimbs for a
+// path, readFetchURL for a fetched URL — so it has no semantics of its own
+// to keep in step.
+func RuleScopeClimbs(rawRule string) bool {
+	r, err := parseRule(rawRule)
+	if err != nil || r.argRe == nil || r.literalArg || r.anyArg || r.class != "" {
+		return false // bare, exact, unbounded and class rows name no path spelling
+	}
+	// A tool glob names no single family — except an MCP one, which the
+	// opening side reads through the generic join whichever tool it is.
+	// Another (`*`, `Rea*`) may meet a shell command, where a climbing
+	// scope is text that works, so it is not read: a limit, pinned by
+	// TestScopeClimbsLeftUnnamed.
+	family, _, ok := openingFamily(r)
+	if !ok {
+		return false
+	}
+	return scopeClimbsOn(family, r.scope)
+}
+
+// openingRead is how summarize offers a call of a tool family to an opening
+// PATTERN, read for the one question the predicate asks: what does a scope
+// that climbs still open? One switch, beside summarize's own: when that one
+// grows a case, this one follows, and the parity test goes red between the
+// two.
+type openingRead int
+
+const (
+	// One text candidate whatever it holds — a shell command, a search
+	// query. A climbing scope meets it as sent, and is not the predicate's.
+	opaqueRead openingRead = iota
+	// The PATTERN as text beside the ROOT: a search reads its pattern as
+	// sent, and its root through candidates.add. A climb is never a root.
+	searchRead
+	// Every candidate that can carry a `..` goes through candidates.add —
+	// the path tools, and a fetched URL, which is offered to patterns only
+	// when its decoded path does not climb (its host never climbs).
+	rootedRead
+	// The generic "k=v" join, kept from patterns whole when any value climbs.
+	// A bare scope never meets the join, climb or not.
+	joinedRead
+)
+
+func openingReadOf(canon string) openingRead {
+	switch canon {
+	case "bash", "diagnostic_shell", "websearch":
+		return opaqueRead
+	case "glob", "grep", "workspace_grep":
+		return searchRead
+	case "read", "write", "edit", "notebookedit", "ls", "webfetch":
+		return rootedRead
+	}
+	return joinedRead
+}
+
+// scopeClimbsOn reports whether the scope spells a climb on a dimension this
+// tool's opening side reads as a path. False when a climb there is read as
+// text, and when the scope can meet no candidate with or without one.
+func scopeClimbsOn(canon, scope string) bool {
+	switch openingReadOf(canon) {
+	case opaqueRead:
+		return false
+	case searchRead:
+		return pathClimbs(strings.TrimPrefix(scope, "path:")) // bare or `path:`-prefixed: a search's root, never a climbing one
+	case rootedRead:
+		// A dimension prefix makes the scope inert with or without a climb:
+		// `domain:` names a fetched URL's host, which has no path to climb,
+		// and `path:` names a search's root — on a file tool it meets nothing.
+		if strings.HasPrefix(scope, "domain:") || strings.HasPrefix(scope, "path:") {
+			return false
+		}
+		if canon == "webfetch" {
+			// The gate's own reading of a URL: each star stands for an
+			// ordinary path byte, and the DECODED path is asked for a `..` —
+			// a scope spelling `%2e%2e` or a backslash names the same climb.
+			// A scope no fetched URL reads as (a bare host, another scheme)
+			// is offered to no pattern, climb or not.
+			f, ok := readFetchURL(strings.ReplaceAll(scope, "*", "x"))
+			return ok && f.climbs()
+		}
+		return pathClimbs(scope)
+	}
+	// The gate reads each VALUE whole, whatever spaces it holds: a token
+	// that carries no `=` continues the value before it, and a value is
+	// judged once it is whole. `a=x ../y/**` is the value `x ../y/**`, whose
+	// `..` is no whole segment — the join is offered and the rule works; only
+	// a value that climbs as a whole (`b=../y/**`) is kept from patterns. A
+	// bare scope opens no value — the join is always `k=v` — and is inert
+	// whatever it spells. A rule spelling several values is read as several,
+	// the way it is written; a call carrying the same text in ONE argument
+	// can still meet it — as text, never as the tree it names.
+	var values []string
+	for _, token := range strings.Fields(scope) {
+		if _, v, ok := strings.Cut(token, "="); ok {
+			values = append(values, v)
+		} else if len(values) > 0 {
+			values[len(values)-1] += " " + token
+		}
+	}
+	for _, value := range values {
+		if pathClimbs(value) {
+			return true
+		}
+	}
+	return false
 }
 
 // boundsEveryCall reports whether this rule leaves no call of the tool out —
@@ -1069,12 +1258,16 @@ func matchScoped(rs []rule, rawName, canon string, cands candidates, literalOnly
 }
 
 // matchBareExactTool recognizes a generic ask only when it names this exact
-// canonical tool. A wildcard ask remains a catch-all approval rule, and so
-// does a class ask: a class spans tools, so its asks are approval gates, never
-// the exact-tool shape a literal allow may supersede.
+// tool. The exact-name shape is argRe == nil, toolRe == nil and class == "":
+// a bare `*` parses as a glob (toolRe set), so the any-tool ask is outside
+// it. matchesTool decides whether that name reaches the call, on the literal
+// key or, for an MCP rule, the collapsed key. A wildcard ask remains a
+// catch-all approval rule, and so does a class ask: a class spans tools, so
+// its asks are approval gates, never the exact-tool shape a literal allow may
+// supersede.
 func matchBareExactTool(rs []rule, rawName, canon string) (rule, bool) {
 	for _, r := range rs {
-		if r.argRe == nil && r.toolRe == nil && r.class == "" && r.tool == canon && r.matchesTool(rawName, canon) {
+		if r.argRe == nil && r.toolRe == nil && r.class == "" && r.matchesTool(rawName, canon) {
 			return r, true
 		}
 	}
@@ -1104,26 +1297,78 @@ func (r rule) matchesSummary(cands []string) bool {
 	return false
 }
 
+// matchesTool judges the tool name. A rule and a call that name the SAME
+// tool must reach the same verdict whichever spelling each side uses:
+//   - the literal glob is matched against the raw name (so
+//     `mcp__github__get_*` works on the FQN form) and the canonical key;
+//   - an MCP rule additionally meets the call on the collapsed key
+//     (matchesMCPKey) — claw advertises `mcp_<server>_<tool>` where the
+//     docs spell rules `mcp__<server>__*`, and dispatch resolves either
+//     spelling of a call to the same tool, so the spelling the model
+//     emits must not pick the verdict.
 func (r rule) matchesTool(rawName, canon string) bool {
 	if r.class != "" {
 		return toolcatalog.ClassContains(r.class, canon)
 	}
 	if r.toolRe != nil {
-		// Glob is matched against the raw name (so `mcp__github__get_*`
-		// works on the FQN form) and the canonical key.
-		return r.toolRe.MatchString(rawName) || r.toolRe.MatchString(canon)
+		return r.toolRe.MatchString(rawName) || r.toolRe.MatchString(canon) || r.matchesMCPKey(canon)
 	}
 	if r.tool == "*" {
 		return true
 	}
-	return r.tool == canon
+	return r.tool == canon || r.matchesMCPKey(canon)
+}
+
+// matchesMCPKey reports whether this rule bounds an MCP call read through
+// the one key both spellings collapse onto. Rules and calls without the MCP
+// prefix leave it false. The prefix is the whole recognition, as in
+// isMCPToolName: claw's status-only built-in `mcp_auth` carries it, so a
+// rule such as `mcp__*` binds it like an MCP call.
+func (r rule) matchesMCPKey(name string) bool {
+	if r.mcpKeyRe == nil {
+		return false
+	}
+	key, ok := mcpMatchKey(name)
+	if !ok {
+		return false
+	}
+	return r.mcpKeyRe.MatchString(key)
+}
+
+// mcpMatchKey renders the one key an MCP rule and an MCP call spell each
+// other in: lower-cased, separators collapsed to single underscores — the
+// same collapse dispatch applies when it resolves the name a model emitted
+// and the registry applies when it sanitizes a qualified name for the wire.
+// ok is false for a name without an MCP prefix (`mcp_`, `mcp__` or `mcp.`),
+// so the key is never offered for anything else. The prefix alone decides:
+// a built-in carrying it (claw's `mcp_auth`) is read as an MCP name.
+func mcpMatchKey(name string) (string, bool) {
+	n := strings.ToLower(strings.TrimSpace(name))
+	if !strings.HasPrefix(n, "mcp_") && !strings.HasPrefix(n, "mcp.") {
+		return "", false
+	}
+	return normalizeMCPName(n), true
+}
+
+// mcpKeyRegexp compiles a tool part into the collapsed-key matcher
+// matchesMCPKey reads. A nil regexp with no error means the part names no
+// MCP spelling — a class row and a bare `*` keep the matcher off, their
+// own matching already spelling-independent.
+func mcpKeyRegexp(toolPart string) (*regexp.Regexp, error) {
+	key, ok := mcpMatchKey(toolPart)
+	if !ok {
+		return nil, nil
+	}
+	return globToRegexp(key)
 }
 
 // globToRegexp converts a `*`/`**` glob to an anchored regexp. Both `*`
 // and `**` translate to `.*` (greedy) — a faithful, predictable
 // superset of Claude Code's segment-aware globbing that covers the
 // common rule shapes (`pkg/**`, `*.go`, `mcp__srv__get_*`). Documented
-// in docs/permissions.md.
+// in docs/permissions.md. An MCP rule's collapsed-key matcher is the same
+// glob compiled over mcpMatchKey's output, so it binds both spellings of
+// every name it matches.
 func globToRegexp(glob string) (*regexp.Regexp, error) {
 	parts := strings.Split(glob, "*")
 	for i, part := range parts {

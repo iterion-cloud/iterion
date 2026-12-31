@@ -10,11 +10,11 @@ type: application
 # the OCI artifact published by .github/workflows/release.yml carries the
 # same semver as the iterion binary it deploys. Consumers pin via
 # `helm install ... --version <semver>`.
-version: 7.15.0
-appVersion: "7.15.0"
-home: https://github.com/SocialGouv/iterion
+version: 7.67.0
+appVersion: "7.67.0"
+home: https://github.com/iterion-cloud/iterion
 sources:
-  - https://github.com/SocialGouv/iterion
+  - https://github.com/iterion-cloud/iterion
 maintainers:
   - name: SocialGouv
 keywords:
@@ -22,7 +22,7 @@ keywords:
   - orchestration
   - llm
   - iterion
-icon: https://raw.githubusercontent.com/SocialGouv/iterion/main/build/appicon.png
+icon: https://raw.githubusercontent.com/iterion-cloud/iterion/main/build/appicon.png
 
 # The one sub-chart left, the official NATS chart: values-dev.yaml turns it
 # on so `task chart:kind` is self-contained, values-prod.yaml leaves it off

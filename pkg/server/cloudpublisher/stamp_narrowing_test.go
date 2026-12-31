@@ -4,10 +4,10 @@ import (
 	"context"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // #661 (a) — the run-doc stamp names only the credentials the run's
@@ -37,7 +37,7 @@ func TestResolve_StampsOnlyTheSpendableFingerprints(t *testing.T) {
 	ctx := store.WithTenant(context.Background(), "team1")
 	resolve := func(runID string, wf *ir.Workflow) (secrets.RunBundle, credResolution) {
 		t.Helper()
-		creds, err := p.resolveAndSealCredentials(ctx, runID, "org1", "team1", "owner1", "rite", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+		creds, err := p.resolveAndSealCredentials(ctx, runID, "org1", "team1", "owner1", "rite", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 		if err != nil {
 			t.Fatalf("resolve: %v", err)
 		}

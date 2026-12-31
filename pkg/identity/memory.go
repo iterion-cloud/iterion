@@ -3,19 +3,26 @@ package identity
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 )
 
 // MemoryStore is an in-process Store backed by maps. It is the
 // reference implementation used by tests in pkg/auth and pkg/server
 // — keep its semantics in lock-step with mongo.go.
 type MemoryStore struct {
-	mu          sync.RWMutex
+	*grantTransitions
+	coord       *credentialtx.Memory
 	users       map[string]User            // id → user
 	emails      map[string]string          // normalized email → user id
+	held        map[string]string          // every address in an email_history → user id
 	orgs        map[string]Org             // id → org
 	orgSlugs    map[string]string          // slug → org id
 	orgMem      map[string]OrgMembership   // user_id|org_id → org membership
@@ -30,9 +37,14 @@ type MemoryStore struct {
 
 // NewMemoryStore returns an empty store.
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{
+	return NewMemoryStoreWithCoordinator(credentialtx.SharedMemory())
+}
+
+func NewMemoryStoreWithCoordinator(coord *credentialtx.Memory) *MemoryStore {
+	return &MemoryStore{grantTransitions: &grantTransitions{}, coord: coord,
 		users:       make(map[string]User),
 		emails:      make(map[string]string),
+		held:        make(map[string]string),
 		orgs:        make(map[string]Org),
 		orgSlugs:    make(map[string]string),
 		orgMem:      make(map[string]OrgMembership),
@@ -50,65 +62,137 @@ func memberKey(userID, teamID string) string   { return userID + "|" + teamID }
 func orgMemberKey(userID, orgID string) string { return userID + "|" + orgID }
 func oidcKey(provider, sub string) string      { return provider + "|" + sub }
 
-func (m *MemoryStore) CreateUser(_ context.Context, u User) (User, error) {
+func (m *MemoryStore) CreateUser(ctx context.Context, u User) (User, error) {
 	if IsErasedEmail(u.Email) {
 		return User{}, ErrReservedEmail
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	email := NormalizeEmail(u.Email)
-	if _, ok := m.emails[email]; ok {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return User{}, err
+	}
+	defer unlock()
+	if _, exists := m.users[u.ID]; exists {
+		// Mongo's duplicate _id, which CreateUser maps with every duplicate key.
 		return User{}, ErrEmailAlreadyTaken
 	}
+	email := NormalizeEmail(u.Email)
+	history := createdEmailHistory(u)
+	for _, a := range history {
+		if m.addressHeldByOther(a, u.ID) {
+			return User{}, ErrEmailAlreadyTaken
+		}
+	}
 	u.Email = email
-	m.users[u.ID] = u
+	u.EmailHistory = history
+	m.users[u.ID] = u.snapshot()
 	m.emails[email] = u.ID
-	return u, nil
+	for _, a := range history {
+		m.held[a] = u.ID
+	}
+	return u.snapshot(), nil
 }
 
-func (m *MemoryStore) GetUser(_ context.Context, id string) (User, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+// addressHeldByOther reports whether an account other than id holds addr,
+// as its current address or in its history — the memory reading of
+// email_unique and email_history_unique together. Callers hold the lock.
+func (m *MemoryStore) addressHeldByOther(addr, id string) bool {
+	if holder, ok := m.emails[addr]; ok && holder != id {
+		return true
+	}
+	if holder, ok := m.held[addr]; ok && holder != id {
+		return true
+	}
+	return false
+}
+
+func (m *MemoryStore) GetUser(ctx context.Context, id string) (User, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return User{}, err
+	}
+	defer unlock()
 	u, ok := m.users[id]
 	if !ok {
 		return User{}, ErrNotFound
 	}
-	return u, nil
+	return u.snapshot(), nil
 }
 
-func (m *MemoryStore) GetUserByEmail(_ context.Context, email string) (User, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) GetUserByEmail(ctx context.Context, email string) (User, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return User{}, err
+	}
+	defer unlock()
 	id, ok := m.emails[NormalizeEmail(email)]
 	if !ok {
 		return User{}, ErrNotFound
 	}
-	return m.users[id], nil
+	return m.users[id].snapshot(), nil
 }
 
-func (m *MemoryStore) GetUsersByIDs(_ context.Context, ids []string) (map[string]User, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return getByIDs(m.users, ids), nil
+func (m *MemoryStore) GetUserHoldingEmail(ctx context.Context, email string) (User, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return User{}, err
+	}
+	defer unlock()
+	email = NormalizeEmail(email)
+	id, ok := m.emails[email]
+	if !ok {
+		id, ok = m.held[email]
+	}
+	if !ok {
+		return User{}, ErrNotFound
+	}
+	return m.users[id].snapshot(), nil
 }
 
-func (m *MemoryStore) UpdateUser(_ context.Context, u User) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) GetUsersByIDs(ctx context.Context, ids []string) (map[string]User, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	rows := getByIDs(m.users, ids)
+	for k, u := range rows {
+		rows[k] = u.snapshot()
+	}
+	return rows, nil
+}
+
+func (m *MemoryStore) UpdateUser(ctx context.Context, u User) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	cur, ok := m.users[u.ID]
 	if !ok {
 		return ErrNotFound
 	}
 	newEmail := NormalizeEmail(u.Email)
-	if newEmail != cur.Email {
-		if _, taken := m.emails[newEmail]; taken {
+	if m.addressHeldByOther(newEmail, u.ID) {
+		return ErrEmailAlreadyTaken
+	}
+	for _, a := range u.EmailHistory {
+		if m.addressHeldByOther(a, u.ID) {
 			return ErrEmailAlreadyTaken
 		}
+	}
+	if newEmail != cur.Email {
 		delete(m.emails, cur.Email)
 		m.emails[newEmail] = u.ID
 	}
+	for _, a := range cur.EmailHistory {
+		delete(m.held, a)
+	}
+	for _, a := range u.EmailHistory {
+		m.held[a] = u.ID
+	}
 	u.Email = newEmail
-	m.users[u.ID] = u
+	u.preserveAuthority(cur)
+	m.users[u.ID] = u.snapshot()
 	return nil
 }
 
@@ -116,9 +200,12 @@ func (m *MemoryStore) UpdateUser(_ context.Context, u User) error {
 // move, and the precondition is read under the same write lock the race
 // would want, so a deactivation or an erasure committed between a caller's
 // read and its write refuses the write instead of being reverted by it.
-func (m *MemoryStore) PatchUser(_ context.Context, id string, p UserPatch) (User, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) PatchUser(ctx context.Context, id string, p UserPatch) (User, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return User{}, err
+	}
+	defer unlock()
 	if err := p.validate(); err != nil {
 		return User{}, err
 	}
@@ -130,7 +217,25 @@ func (m *MemoryStore) PatchUser(_ context.Context, id string, p UserPatch) (User
 		return User{}, err
 	}
 	if p.Empty() {
-		return cur, nil
+		return cur.snapshot(), nil
+	}
+	if to, from, ok := p.newEmail(); ok {
+		if m.addressHeldByOther(to, id) {
+			return User{}, ErrEmailAlreadyTaken
+		}
+		delete(m.emails, cur.Email)
+		m.emails[to] = id
+		cur.Email = to
+		cur.EmailHistory = addEmailHistory(cur.EmailHistory, from, to)
+		m.held[from] = id
+		m.held[to] = id
+	}
+	if p.Provenance != nil {
+		cur.Provenance = p.Provenance.Clone()
+	}
+	if p.Status != nil || p.authority() {
+		cur.StandingStamp++
+		cur.AuthorityVersion++
 	}
 	if p.Name != nil {
 		cur.Name = *p.Name
@@ -143,6 +248,9 @@ func (m *MemoryStore) PatchUser(_ context.Context, id string, p UserPatch) (User
 	}
 	if p.IsSuperAdmin != nil {
 		cur.IsSuperAdmin = *p.IsSuperAdmin
+	}
+	if p.GatewayAdmin != nil {
+		cur.GatewayAdmin = *p.GatewayAdmin
 	}
 	if p.DefaultTeamID != nil {
 		cur.DefaultTeamID = *p.DefaultTeamID
@@ -161,6 +269,9 @@ func (m *MemoryStore) PatchUser(_ context.Context, id string, p UserPatch) (User
 		at := *p.LastLoginAt
 		cur.LastLoginAt = &at
 	}
+	if p.GrantRevocationPending != nil {
+		cur.GrantRevocationPending = *p.GrantRevocationPending
+	}
 	if p.Lockout != nil {
 		cur.FailedLogins = p.Lockout.FailedLogins
 		cur.LockedUntil = nil
@@ -170,48 +281,61 @@ func (m *MemoryStore) PatchUser(_ context.Context, id string, p UserPatch) (User
 		}
 	}
 	cur.UpdatedAt = time.Now().UTC()
-	m.users[id] = cur
-	return cur, nil
+	m.users[id] = cur.snapshot()
+	return cur.snapshot(), nil
 }
 
 // MarkUserErased sets the erased status and keeps every other field — see
 // Store.MarkUserErased.
-func (m *MemoryStore) MarkUserErased(_ context.Context, id string) (User, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) MarkUserErased(ctx context.Context, id string) (User, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return User{}, err
+	}
+	defer unlock()
 	cur, ok := m.users[id]
 	if !ok {
 		return User{}, ErrNotFound
 	}
 	if cur.Status == UserStatusErased {
-		return cur, nil
+		return cur.snapshot(), nil
 	}
 	cur.Status = UserStatusErased
+	cur.StandingStamp++
+	cur.AuthorityVersion++
 	cur.UpdatedAt = time.Now().UTC()
-	m.users[id] = cur
-	return cur, nil
+	m.users[id] = cur.snapshot()
+	return cur.snapshot(), nil
 }
 
 // EraseUser anonymizes the row under its marker — see Store.EraseUser; the
 // Mongo twin spells the same fields as one update (eraseUserUpdate).
-func (m *MemoryStore) EraseUser(_ context.Context, id string) (User, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) EraseUser(ctx context.Context, id string) (User, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return User{}, err
+	}
+	defer unlock()
 	cur, ok := m.users[id]
 	if !ok {
 		return User{}, ErrNotFound
 	}
 	marker := ErasedEmail(id)
 	if cur.Email == marker {
-		return cur, nil
+		return cur.snapshot(), nil
 	}
 	if holder, taken := m.emails[marker]; taken && holder != id {
 		return User{}, ErrEmailAlreadyTaken
 	}
 	delete(m.emails, cur.Email)
+	for _, a := range cur.EmailHistory {
+		if m.held[a] == id {
+			delete(m.held, a)
+		}
+	}
 	m.users[id] = erasedUser(cur, marker, time.Now().UTC())
 	m.emails[marker] = id
-	return m.users[id], nil
+	return m.users[id].snapshot(), nil
 }
 
 // erasedUser is the row u becomes once erased: what EraseUser keeps and
@@ -272,9 +396,12 @@ func paginate[T any](items []T, page Page) []T {
 	return items[offset:end]
 }
 
-func (m *MemoryStore) ListUsers(_ context.Context, f UserFilter) ([]User, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) ListUsers(ctx context.Context, f UserFilter) ([]User, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	// Normalized once, not per user: the predicate is called for every row
 	// in the store.
 	q := normalizeUserQuery(f.Query)
@@ -283,7 +410,7 @@ func (m *MemoryStore) ListUsers(_ context.Context, f UserFilter) ([]User, error)
 		if !matchesUserQuery(u, q) {
 			continue
 		}
-		users = append(users, u)
+		users = append(users, u.snapshot())
 	}
 	sort.Slice(users, func(i, j int) bool {
 		return createdBefore(users[i].CreatedAt, users[i].ID, users[j].CreatedAt, users[j].ID)
@@ -357,15 +484,21 @@ func matchesUserQuery(u User, q userQuery) bool {
 	return strings.HasPrefix(NormalizeEmail(u.Email), q.emailPrefix)
 }
 
-func (m *MemoryStore) UserCount(_ context.Context) (int64, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) UserCount(ctx context.Context) (int64, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	return int64(len(m.users)), nil
 }
 
-func (m *MemoryStore) CreateTeam(_ context.Context, t Team) (Team, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) CreateTeam(ctx context.Context, t Team) (Team, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return Team{}, err
+	}
+	defer unlock()
 	if _, ok := m.teamSlugs[t.Slug]; ok {
 		return Team{}, ErrSlugAlreadyTaken
 	}
@@ -382,9 +515,12 @@ func (m *MemoryStore) CreateTeam(_ context.Context, t Team) (Team, error) {
 	return t, nil
 }
 
-func (m *MemoryStore) GetTeam(_ context.Context, id string) (Team, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) GetTeam(ctx context.Context, id string) (Team, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return Team{}, err
+	}
+	defer unlock()
 	t, ok := m.teams[id]
 	if !ok {
 		return Team{}, ErrNotFound
@@ -392,9 +528,12 @@ func (m *MemoryStore) GetTeam(_ context.Context, id string) (Team, error) {
 	return t, nil
 }
 
-func (m *MemoryStore) DeleteTeam(_ context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) DeleteTeam(ctx context.Context, id string) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	t, ok := m.teams[id]
 	if !ok {
 		return ErrNotFound
@@ -404,9 +543,12 @@ func (m *MemoryStore) DeleteTeam(_ context.Context, id string) error {
 	return nil
 }
 
-func (m *MemoryStore) GetTeamBySlug(_ context.Context, slug string) (Team, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) GetTeamBySlug(ctx context.Context, slug string) (Team, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return Team{}, err
+	}
+	defer unlock()
 	id, ok := m.teamSlugs[slug]
 	if !ok {
 		return Team{}, ErrNotFound
@@ -415,9 +557,12 @@ func (m *MemoryStore) GetTeamBySlug(_ context.Context, slug string) (Team, error
 }
 
 // GetTeamByRunnerPool implements Store.
-func (m *MemoryStore) GetTeamByRunnerPool(_ context.Context, pool string) (Team, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) GetTeamByRunnerPool(ctx context.Context, pool string) (Team, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return Team{}, err
+	}
+	defer unlock()
 	for _, t := range m.teams {
 		if t.RunnerPool == pool {
 			return t, nil
@@ -426,15 +571,21 @@ func (m *MemoryStore) GetTeamByRunnerPool(_ context.Context, pool string) (Team,
 	return Team{}, ErrNotFound
 }
 
-func (m *MemoryStore) GetTeamsByIDs(_ context.Context, ids []string) (map[string]Team, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) GetTeamsByIDs(ctx context.Context, ids []string) (map[string]Team, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	return getByIDs(m.teams, ids), nil
 }
 
-func (m *MemoryStore) UpdateTeam(_ context.Context, t Team) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) UpdateTeam(ctx context.Context, t Team) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	cur, ok := m.teams[t.ID]
 	if !ok {
 		return ErrNotFound
@@ -452,9 +603,12 @@ func (m *MemoryStore) UpdateTeam(_ context.Context, t Team) error {
 
 // PatchTeam mirrors the Mongo $set: only the named fields move, so two
 // concurrent editors of different fields cannot undo each other.
-func (m *MemoryStore) PatchTeam(_ context.Context, id string, p TeamPatch) (Team, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) PatchTeam(ctx context.Context, id string, p TeamPatch) (Team, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return Team{}, err
+	}
+	defer unlock()
 	cur, ok := m.teams[id]
 	if !ok {
 		return Team{}, ErrNotFound
@@ -510,14 +664,29 @@ func (m *MemoryStore) PatchTeam(_ context.Context, id string, p TeamPatch) (Team
 	if p.LaunchRatePerMin != nil {
 		cur.LaunchRatePerMin = *p.LaunchRatePerMin
 	}
+	if p.MonthlyRunQuota != nil {
+		cur.MonthlyRunQuota = *p.MonthlyRunQuota
+	}
+	if p.MonthlyCostCapUSD != nil {
+		cur.MonthlyCostCapUSD = *p.MonthlyCostCapUSD
+	}
+	if p.MaxConcurrentRunsOverride != nil {
+		cur.MaxConcurrentRunsOverride = *p.MaxConcurrentRunsOverride
+	}
+	if p.LaunchRatePerMinOverride != nil {
+		cur.LaunchRatePerMinOverride = *p.LaunchRatePerMinOverride
+	}
 	cur.UpdatedAt = time.Now().UTC()
 	m.teams[id] = cur
 	return cur, nil
 }
 
-func (m *MemoryStore) ListTeams(_ context.Context, page Page) ([]Team, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) ListTeams(ctx context.Context, page Page) ([]Team, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	teams := make([]Team, 0, len(m.teams))
 	for _, t := range m.teams {
 		teams = append(teams, t)
@@ -528,9 +697,12 @@ func (m *MemoryStore) ListTeams(_ context.Context, page Page) ([]Team, error) {
 	return paginate(teams, page), nil
 }
 
-func (m *MemoryStore) ListTeamsByOrg(_ context.Context, orgID string) ([]Team, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) ListTeamsByOrg(ctx context.Context, orgID string) ([]Team, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var out []Team
 	for _, t := range m.teams {
 		if t.OrgID == orgID {
@@ -541,9 +713,12 @@ func (m *MemoryStore) ListTeamsByOrg(_ context.Context, orgID string) ([]Team, e
 	return out, nil
 }
 
-func (m *MemoryStore) CreateOrg(_ context.Context, o Org) (Org, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) CreateOrg(ctx context.Context, o Org) (Org, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return Org{}, err
+	}
+	defer unlock()
 	if _, ok := m.orgSlugs[o.Slug]; ok {
 		return Org{}, ErrOrgSlugAlreadyTaken
 	}
@@ -552,9 +727,12 @@ func (m *MemoryStore) CreateOrg(_ context.Context, o Org) (Org, error) {
 	return o, nil
 }
 
-func (m *MemoryStore) GetOrg(_ context.Context, id string) (Org, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) GetOrg(ctx context.Context, id string) (Org, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return Org{}, err
+	}
+	defer unlock()
 	o, ok := m.orgs[id]
 	if !ok {
 		return Org{}, ErrNotFound
@@ -562,9 +740,12 @@ func (m *MemoryStore) GetOrg(_ context.Context, id string) (Org, error) {
 	return o, nil
 }
 
-func (m *MemoryStore) GetOrgBySlug(_ context.Context, slug string) (Org, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) GetOrgBySlug(ctx context.Context, slug string) (Org, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return Org{}, err
+	}
+	defer unlock()
 	id, ok := m.orgSlugs[slug]
 	if !ok {
 		return Org{}, ErrNotFound
@@ -572,15 +753,21 @@ func (m *MemoryStore) GetOrgBySlug(_ context.Context, slug string) (Org, error) 
 	return m.orgs[id], nil
 }
 
-func (m *MemoryStore) GetOrgsByIDs(_ context.Context, ids []string) (map[string]Org, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) GetOrgsByIDs(ctx context.Context, ids []string) (map[string]Org, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	return getByIDs(m.orgs, ids), nil
 }
 
-func (m *MemoryStore) UpdateOrg(_ context.Context, o Org) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) UpdateOrg(ctx context.Context, o Org) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	cur, ok := m.orgs[o.ID]
 	if !ok {
 		return ErrNotFound
@@ -597,9 +784,12 @@ func (m *MemoryStore) UpdateOrg(_ context.Context, o Org) error {
 }
 
 // PatchOrg mirrors the Mongo $set — see PatchTeam.
-func (m *MemoryStore) PatchOrg(_ context.Context, id string, p OrgPatch) (Org, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) PatchOrg(ctx context.Context, id string, p OrgPatch) (Org, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return Org{}, err
+	}
+	defer unlock()
 	cur, ok := m.orgs[id]
 	if !ok {
 		return Org{}, ErrNotFound
@@ -624,14 +814,20 @@ func (m *MemoryStore) PatchOrg(_ context.Context, id string, p OrgPatch) (Org, e
 	if p.CredentialAudience != nil {
 		cur.CredentialAudience = *p.CredentialAudience
 	}
+	if p.AgoraEnabled != nil {
+		cur.AgoraEnabled = *p.AgoraEnabled
+	}
 	cur.UpdatedAt = time.Now().UTC()
 	m.orgs[id] = cur
 	return cur, nil
 }
 
-func (m *MemoryStore) ListOrgsPendingPurge(_ context.Context, before time.Time) ([]Org, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) ListOrgsPendingPurge(ctx context.Context, before time.Time) ([]Org, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var out []Org
 	for _, o := range m.orgs {
 		if o.EffectiveStatus() == TeamStatusPendingDeletion && o.PurgeAfter != nil && !o.PurgeAfter.After(before) {
@@ -641,9 +837,12 @@ func (m *MemoryStore) ListOrgsPendingPurge(_ context.Context, before time.Time) 
 	return out, nil
 }
 
-func (m *MemoryStore) DeleteOrg(_ context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) DeleteOrg(ctx context.Context, id string) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	o, ok := m.orgs[id]
 	if !ok {
 		return ErrNotFound
@@ -653,9 +852,12 @@ func (m *MemoryStore) DeleteOrg(_ context.Context, id string) error {
 	return nil
 }
 
-func (m *MemoryStore) ListOrgs(_ context.Context, page Page) ([]Org, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) ListOrgs(ctx context.Context, page Page) ([]Org, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	orgs := make([]Org, 0, len(m.orgs))
 	for _, o := range m.orgs {
 		orgs = append(orgs, o)
@@ -666,148 +868,243 @@ func (m *MemoryStore) ListOrgs(_ context.Context, page Page) ([]Org, error) {
 	return paginate(orgs, page), nil
 }
 
-func (m *MemoryStore) UpsertOrgMembership(_ context.Context, om OrgMembership) error {
+func (m *MemoryStore) UpsertOrgMembership(ctx context.Context, om OrgMembership) error {
+	return m.around(ctx, m.coord.Run, om.UserID, om.OrgID, "", func(tx context.Context) error { return m.upsertOrgMembershipRow(tx, om) })
+}
+func (m *MemoryStore) upsertOrgMembershipRow(ctx context.Context, om OrgMembership) error {
 	if !om.Role.Valid() {
 		return ErrInvalidRole
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.orgMem[orgMemberKey(om.UserID, om.OrgID)] = om
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	key := orgMemberKey(om.UserID, om.OrgID)
+	om.GatewayAdmin = m.orgMem[key].GatewayAdmin
+	if om.ID = m.orgMem[key].ID; om.ID == "" {
+		om.ID = uuid.NewString()
+	}
+	m.orgMem[key] = om.snapshot()
+	m.bumpGrant(om.UserID, true, om.OrgID)
 	return nil
 }
 
-func (m *MemoryStore) GetOrgMembership(_ context.Context, userID, orgID string) (OrgMembership, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) GetOrgMembership(ctx context.Context, userID, orgID string) (OrgMembership, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return OrgMembership{}, err
+	}
+	defer unlock()
 	om, ok := m.orgMem[orgMemberKey(userID, orgID)]
 	if !ok {
 		return OrgMembership{}, ErrNotFound
 	}
-	return om, nil
+	return om.snapshot(), nil
 }
 
-func (m *MemoryStore) DeleteOrgMembership(_ context.Context, userID, orgID string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+// IdentifyOrgMembership implements Store: every row of this store has its
+// identifier from the start.
+func (m *MemoryStore) IdentifyOrgMembership(ctx context.Context, userID, orgID string) (OrgMembership, error) {
+	return m.GetOrgMembership(ctx, userID, orgID)
+}
+
+// SetOrgGatewayAdmin implements Store.
+func (m *MemoryStore) SetOrgGatewayAdmin(ctx context.Context, userID, orgID string, on bool) error {
+	return m.around(ctx, m.coord.Run, userID, orgID, "", func(tx context.Context) error {
+		m, unlock, err := m.view(tx)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		key := orgMemberKey(userID, orgID)
+		om, found := m.orgMem[key]
+		if !found {
+			return ErrNotFound
+		}
+		om.GatewayAdmin = on
+		m.orgMem[key] = om
+		m.bumpGrant(userID, true, orgID)
+		return nil
+	})
+}
+
+func (m *MemoryStore) DeleteOrgMembership(ctx context.Context, userID, orgID string) error {
+	return m.around(ctx, m.coord.Run, userID, orgID, "", func(tx context.Context) error { return m.deleteOrgMembershipRow(tx, userID, orgID) })
+}
+func (m *MemoryStore) deleteOrgMembershipRow(ctx context.Context, userID, orgID string) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if _, found := m.orgMem[orgMemberKey(userID, orgID)]; !found {
+		return nil
+	}
 	delete(m.orgMem, orgMemberKey(userID, orgID))
+	m.bumpGrant(userID, true, orgID)
 	return nil
 }
 
-func (m *MemoryStore) ListOrgMembershipsByUser(_ context.Context, userID string) ([]OrgMembership, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) ListOrgMembershipsByUser(ctx context.Context, userID string) ([]OrgMembership, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var out []OrgMembership
 	for _, om := range m.orgMem {
 		if om.UserID == userID {
-			out = append(out, om)
+			out = append(out, om.snapshot())
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].JoinedAt.Before(out[j].JoinedAt) })
 	return out, nil
 }
 
-func (m *MemoryStore) ListOrgMembershipsByOrg(_ context.Context, orgID string) ([]OrgMembership, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) ListOrgMembershipsByOrg(ctx context.Context, orgID string) ([]OrgMembership, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var out []OrgMembership
 	for _, om := range m.orgMem {
 		if om.OrgID == orgID {
-			out = append(out, om)
+			out = append(out, om.snapshot())
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].JoinedAt.Before(out[j].JoinedAt) })
 	return out, nil
 }
 
-func (m *MemoryStore) UpsertMembership(_ context.Context, mb Membership) error {
+func (m *MemoryStore) UpsertMembership(ctx context.Context, mb Membership) error {
+	return m.around(ctx, m.coord.Run, mb.UserID, "", mb.TeamID, func(tx context.Context) error { return m.upsertMembershipRow(tx, mb) })
+}
+func (m *MemoryStore) upsertMembershipRow(ctx context.Context, mb Membership) error {
 	if !mb.Role.Valid() {
 		return ErrInvalidRole
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.memberships[memberKey(mb.UserID, mb.TeamID)] = mb
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	m.memberships[memberKey(mb.UserID, mb.TeamID)] = mb.snapshot()
+	m.bumpGrant(mb.UserID, false, mb.TeamID)
 	return nil
 }
 
-func (m *MemoryStore) GetMembership(_ context.Context, userID, teamID string) (Membership, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) GetMembership(ctx context.Context, userID, teamID string) (Membership, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return Membership{}, err
+	}
+	defer unlock()
 	mb, ok := m.memberships[memberKey(userID, teamID)]
 	if !ok {
 		return Membership{}, ErrNotFound
 	}
-	return mb, nil
+	return mb.snapshot(), nil
 }
 
-func (m *MemoryStore) DeleteMembership(_ context.Context, userID, teamID string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) DeleteMembership(ctx context.Context, userID, teamID string) error {
+	return m.around(ctx, m.coord.Run, userID, "", teamID, func(tx context.Context) error { return m.deleteMembershipRow(tx, userID, teamID) })
+}
+func (m *MemoryStore) deleteMembershipRow(ctx context.Context, userID, teamID string) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if _, found := m.memberships[memberKey(userID, teamID)]; !found {
+		return nil
+	}
 	delete(m.memberships, memberKey(userID, teamID))
+	m.bumpGrant(userID, false, teamID)
 	return nil
 }
 
-func (m *MemoryStore) ListMembershipsByUser(_ context.Context, userID string) ([]Membership, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) ListMembershipsByUser(ctx context.Context, userID string) ([]Membership, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var out []Membership
 	for _, mb := range m.memberships {
 		if mb.UserID == userID {
-			out = append(out, mb)
+			out = append(out, mb.snapshot())
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].JoinedAt.Before(out[j].JoinedAt) })
 	return out, nil
 }
 
-func (m *MemoryStore) ListMembershipsByTeam(_ context.Context, teamID string) ([]Membership, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) ListMembershipsByTeam(ctx context.Context, teamID string) ([]Membership, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var out []Membership
 	for _, mb := range m.memberships {
 		if mb.TeamID == teamID {
-			out = append(out, mb)
+			out = append(out, mb.snapshot())
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].JoinedAt.Before(out[j].JoinedAt) })
 	return out, nil
 }
 
-func (m *MemoryStore) CreateInvitation(_ context.Context, inv Invitation) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) CreateInvitation(ctx context.Context, inv Invitation) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if cur, ok := m.invitations[inv.ID]; ok && cur.TokenHash != "" && cur.TokenHash != inv.TokenHash {
 		delete(m.invHash, cur.TokenHash)
 	}
-	m.invitations[inv.ID] = inv
+	m.invitations[inv.ID] = inv.snapshot()
 	if inv.TokenHash != "" {
 		m.invHash[inv.TokenHash] = inv.ID
 	}
 	return nil
 }
 
-func (m *MemoryStore) GetInvitation(_ context.Context, id string) (Invitation, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) GetInvitation(ctx context.Context, id string) (Invitation, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return Invitation{}, err
+	}
+	defer unlock()
 	inv, ok := m.invitations[id]
 	if !ok {
 		return Invitation{}, ErrNotFound
 	}
-	return inv, nil
+	return inv.snapshot(), nil
 }
 
-func (m *MemoryStore) GetInvitationByTokenHash(_ context.Context, tokenHash string) (Invitation, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) GetInvitationByTokenHash(ctx context.Context, tokenHash string) (Invitation, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return Invitation{}, err
+	}
+	defer unlock()
 	id, ok := m.invHash[tokenHash]
 	if !ok {
 		return Invitation{}, ErrNotFound
 	}
-	return m.invitations[id], nil
+	return m.invitations[id].snapshot(), nil
 }
 
-func (m *MemoryStore) UpdateInvitation(_ context.Context, inv Invitation) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) UpdateInvitation(ctx context.Context, inv Invitation) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	cur, ok := m.invitations[inv.ID]
 	if !ok {
 		return ErrNotFound
@@ -820,13 +1117,16 @@ func (m *MemoryStore) UpdateInvitation(_ context.Context, inv Invitation) error 
 			m.invHash[inv.TokenHash] = inv.ID
 		}
 	}
-	m.invitations[inv.ID] = inv
+	m.invitations[inv.ID] = inv.snapshot()
 	return nil
 }
 
-func (m *MemoryStore) DeleteInvitation(_ context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) DeleteInvitation(ctx context.Context, id string) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	inv, ok := m.invitations[id]
 	if !ok {
 		return ErrNotFound
@@ -838,13 +1138,16 @@ func (m *MemoryStore) DeleteInvitation(_ context.Context, id string) error {
 	return nil
 }
 
-func (m *MemoryStore) DeleteInvitationsByEmail(_ context.Context, email string) (int64, error) {
+func (m *MemoryStore) DeleteInvitationsByEmail(ctx context.Context, email string) (int64, error) {
 	addr := NormalizeEmail(email)
 	if addr == "" {
 		return 0, errors.New("identity: delete invitations by email: no address")
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	var n int64
 	for id, inv := range m.invitations {
 		if !inv.AddressedTo(addr) {
@@ -859,12 +1162,15 @@ func (m *MemoryStore) DeleteInvitationsByEmail(_ context.Context, email string) 
 	return n, nil
 }
 
-func (m *MemoryStore) DeleteInvitationsByInviter(_ context.Context, userID string) (int64, error) {
+func (m *MemoryStore) DeleteInvitationsByInviter(ctx context.Context, userID string) (int64, error) {
 	if userID == "" {
 		return 0, errors.New("identity: delete invitations by inviter: no user id")
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	var n int64
 	for id, inv := range m.invitations {
 		if inv.InvitedBy != userID {
@@ -879,22 +1185,70 @@ func (m *MemoryStore) DeleteInvitationsByInviter(_ context.Context, userID strin
 	return n, nil
 }
 
-func (m *MemoryStore) ListInvitationsByTeam(_ context.Context, teamID string) ([]Invitation, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) DeletePendingSessionInvitations(ctx context.Context, userID string) (int64, error) {
+	if userID == "" {
+		return 0, errors.New("identity: delete pending session invitations: no user id")
+	}
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	var n int64
+	for id, inv := range m.invitations {
+		if inv.InvitedBy != userID || inv.MintedWith != "" || inv.AcceptedAt != nil {
+			continue
+		}
+		delete(m.invitations, id)
+		if inv.TokenHash != "" {
+			delete(m.invHash, inv.TokenHash)
+		}
+		n++
+	}
+	return n, nil
+}
+
+func (m *MemoryStore) ListPendingInvitationsMintedWith(ctx context.Context, credentialID string) ([]Invitation, error) {
+	if credentialID == "" {
+		return nil, errors.New("identity: list invitations by minting credential: no credential id")
+	}
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var out []Invitation
 	for _, inv := range m.invitations {
-		if inv.TeamID == teamID {
-			out = append(out, inv)
+		if inv.MintedWith == credentialID && inv.AcceptedAt == nil {
+			out = append(out, inv.snapshot())
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil
 }
 
-func (m *MemoryStore) UpsertOIDCLink(_ context.Context, link OIDCLink) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) ListInvitationsByTeam(ctx context.Context, teamID string) ([]Invitation, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	var out []Invitation
+	for _, inv := range m.invitations {
+		if inv.TeamID == teamID {
+			out = append(out, inv.snapshot())
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (m *MemoryStore) UpsertOIDCLink(ctx context.Context, link OIDCLink) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	// A link written without its stamp carries the write's instant — the
 	// same rule the mongo twin applies to the same field, so keep-one keeps
 	// the same link on both twins for an otherwise-identical history.
@@ -910,7 +1264,7 @@ func (m *MemoryStore) UpsertOIDCLink(_ context.Context, link OIDCLink) error {
 			}
 		}
 	}
-	m.oidc[k] = link
+	m.oidc[k] = link.snapshot()
 	if m.oidcByUser[link.UserID] == nil {
 		m.oidcByUser[link.UserID] = make(map[string]bool)
 	}
@@ -918,22 +1272,28 @@ func (m *MemoryStore) UpsertOIDCLink(_ context.Context, link OIDCLink) error {
 	return nil
 }
 
-func (m *MemoryStore) GetOIDCLink(_ context.Context, provider, providerUserID string) (OIDCLink, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) GetOIDCLink(ctx context.Context, provider, providerUserID string) (OIDCLink, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return OIDCLink{}, err
+	}
+	defer unlock()
 	link, ok := m.oidc[oidcKey(provider, providerUserID)]
 	if !ok {
 		return OIDCLink{}, ErrNotFound
 	}
-	return link, nil
+	return link.snapshot(), nil
 }
 
-func (m *MemoryStore) ListOIDCLinksByUser(_ context.Context, userID string) ([]OIDCLink, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) ListOIDCLinksByUser(ctx context.Context, userID string) ([]OIDCLink, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var out []OIDCLink
 	for k := range m.oidcByUser[userID] {
-		out = append(out, m.oidc[k])
+		out = append(out, m.oidc[k].snapshot())
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Provider == out[j].Provider {
@@ -944,18 +1304,37 @@ func (m *MemoryStore) ListOIDCLinksByUser(_ context.Context, userID string) ([]O
 	return out, nil
 }
 
+// RestoreOIDCLink implements Store.
+func (m *MemoryStore) RestoreOIDCLink(ctx context.Context, prior OIDCLink, ifLineage string) (bool, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	k := oidcKey(prior.Provider, prior.ProviderUserID)
+	cur, ok := m.oidc[k]
+	if !ok || cur.UserID != prior.UserID || cur.SessionLineage != ifLineage {
+		return false, nil
+	}
+	m.oidc[k] = prior.snapshot()
+	return true, nil
+}
+
 // DeleteSessionOIDCLinks removes the SSO identity links a signed-in session
 // wrote (SessionLineage set), all of them or one lineage's. The removal never
 // leaves an account without a sign-in method it had: when the account has no
 // password and EVERY link the removal matches, its OLDEST link survives (the
 // same rule in both twins) — a compromised session's cleanup must not lock
 // its owner out of an account that signs in through SSO only.
-func (m *MemoryStore) DeleteSessionOIDCLinks(_ context.Context, userID, lineageID string) (int64, error) {
+func (m *MemoryStore) DeleteSessionOIDCLinks(ctx context.Context, userID, lineageID string) (int64, error) {
 	if userID == "" {
 		return 0, errors.New("identity: delete session oidc links: no user id")
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	var candidates []OIDCLink
 	for k := range m.oidcByUser[userID] {
 		link := m.oidc[k]
@@ -983,7 +1362,7 @@ func (m *MemoryStore) DeleteSessionOIDCLinks(_ context.Context, userID, lineageI
 			}
 		}
 		k := oidcKey(oldest.Provider, oldest.ProviderUserID)
-		m.oidc[k] = oldest
+		m.oidc[k] = oldest.snapshot()
 		if m.oidcByUser[userID] == nil {
 			m.oidcByUser[userID] = make(map[string]bool)
 		}
@@ -996,9 +1375,12 @@ func (m *MemoryStore) DeleteSessionOIDCLinks(_ context.Context, userID, lineageI
 	return n, nil
 }
 
-func (m *MemoryStore) DeleteOIDCLink(_ context.Context, provider, providerUserID string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) DeleteOIDCLink(ctx context.Context, provider, providerUserID string) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	k := oidcKey(provider, providerUserID)
 	link, ok := m.oidc[k]
 	if !ok {
@@ -1012,4 +1394,90 @@ func (m *MemoryStore) DeleteOIDCLink(_ context.Context, provider, providerUserID
 		}
 	}
 	return nil
+}
+
+// RecordFailedLogin implements Store.RecordFailedLogin under the store's
+// lock: the increment and the lock it reaches are one write.
+func (m *MemoryStore) RecordFailedLogin(ctx context.Context, id string, threshold int, lockUntil time.Time) (User, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return User{}, err
+	}
+	defer unlock()
+	cur, ok := m.users[id]
+	if !ok || cur.Status == UserStatusErased {
+		return User{}, ErrNotFound
+	}
+	cur.FailedLogins++
+	if cur.FailedLogins >= threshold {
+		until := lockUntil.UTC()
+		cur.LockedUntil = &until
+	}
+	cur.UpdatedAt = time.Now().UTC()
+	m.users[id] = cur.snapshot()
+	return cur.snapshot(), nil
+}
+
+func (u User) snapshot() User {
+	u.Provenance = u.Provenance.Clone()
+	u.GrantVersions = maps.Clone(u.GrantVersions)
+	u.GitHubOrgs = slices.Clone(u.GitHubOrgs)
+	u.EmailHistory = slices.Clone(u.EmailHistory)
+	return u
+}
+
+func (u Membership) snapshot() Membership { u.Provenance = u.Provenance.Clone(); return u }
+
+func (u OrgMembership) snapshot() OrgMembership { u.Provenance = u.Provenance.Clone(); return u }
+
+func (u Invitation) snapshot() Invitation { u.Provenance = u.Provenance.Clone(); return u }
+
+func (u OIDCLink) snapshot() OIDCLink { u.Provenance = u.Provenance.Clone(); return u }
+
+func (m *MemoryStore) view(ctx context.Context) (*MemoryStore, func(), error) {
+	return credentialtx.ViewContext(ctx, m.coord, m, m.clone, m.publish)
+}
+func (m *MemoryStore) clone() *MemoryStore {
+	v := *m
+	v.users = maps.Clone(m.users)
+	v.emails = maps.Clone(m.emails)
+	v.held = maps.Clone(m.held)
+	v.orgs = maps.Clone(m.orgs)
+	v.orgSlugs = maps.Clone(m.orgSlugs)
+	v.orgMem = maps.Clone(m.orgMem)
+	v.teams = maps.Clone(m.teams)
+	v.teamSlugs = maps.Clone(m.teamSlugs)
+	v.memberships = maps.Clone(m.memberships)
+	v.invitations = maps.Clone(m.invitations)
+	v.invHash = maps.Clone(m.invHash)
+	v.oidc = maps.Clone(m.oidc)
+	v.oidcByUser = maps.Clone(m.oidcByUser)
+	for k, set := range v.oidcByUser {
+		v.oidcByUser[k] = maps.Clone(set)
+	}
+	return &v
+}
+func (m *MemoryStore) publish(v *MemoryStore) {
+	m.users = v.users
+	m.emails = v.emails
+	m.held = v.held
+	m.orgs = v.orgs
+	m.orgSlugs = v.orgSlugs
+	m.orgMem = v.orgMem
+	m.teams = v.teams
+	m.teamSlugs = v.teamSlugs
+	m.memberships = v.memberships
+	m.invitations = v.invitations
+	m.invHash = v.invHash
+	m.oidc = v.oidc
+	m.oidcByUser = v.oidcByUser
+}
+
+func (u *User) preserveAuthority(cur User) {
+	u.AuthorityVersion = cur.AuthorityVersion
+	u.StandingStamp = max(u.StandingStamp, cur.StandingStamp)
+	if u.Status != cur.Status || u.IsSuperAdmin != cur.IsSuperAdmin || u.GatewayAdmin != cur.GatewayAdmin {
+		u.AuthorityVersion++
+		u.StandingStamp++
+	}
 }

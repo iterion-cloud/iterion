@@ -1,3 +1,4 @@
+import { rankCatalog, titleRelevance } from "@/lib/catalogSearch";
 import { ClampText } from "@/components/ui/ClampText";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { attachReferenceById } from "@/lib/chatDock/attachToAssistant";
@@ -6,6 +7,15 @@ import { useQuery } from "@tanstack/react-query";
 import { useLocation, useSearch } from "wouter";
 
 import type { BotEntryWithSchema, ImportScriptResult } from "@/api/bots";
+import {
+  type BotSetupSummary,
+  type SetupChip,
+  botSetupSummaryKey,
+  getBotSetupSummary,
+  setupChipFor,
+} from "@/api/botSetup";
+import { forkBotSource } from "@/api/botSources";
+import { useMaybeAuth } from "@/auth/AuthContext";
 import { importBotScript } from "@/api/bots";
 import {
   listTriggers,
@@ -28,6 +38,7 @@ import {
   EmptyState,
   InlineBanner,
   Input,
+  Select,
   Spinner,
 } from "@/components/ui";
 import { errorMessage } from "@/lib/errorHints";
@@ -36,12 +47,14 @@ import {
   BOT_CATEGORIES,
   groupBotsByCategory,
   presetDisplayName,
+  tierBadge,
   type BotCategory,
 } from "@/lib/botTaxonomy";
 import { useBotsStore } from "@/store/bots";
 import { DiscoveryErrorBanners } from "./DiscoveryErrorBanners";
 import { useServerInfoStore } from "@/store/serverInfo";
 import { useUIStore } from "@/store/ui";
+import UploadBotDialog from "./UploadBotDialog";
 
 /**
  * BotsView — the /bots gallery: every discovered bot as a card
@@ -76,6 +89,22 @@ export default function BotsView() {
     (s) => s.info?.marketplace_enabled === true,
   );
   const triggersEnabled = useServerInfoStore((s) => s.info?.triggers_enabled === true);
+  const botEditingEnabled = useServerInfoStore((s) => s.info?.bot_editing_enabled === true);
+  const auth = useMaybeAuth();
+  const teamID = auth?.activeTeamID ?? "";
+  // Cloud with a team: the list splits the team's own bots from the catalog,
+  // and each card carries its setup chip from the team's summary.
+  const hub = cloud && !!teamID;
+  const summaryQuery = useQuery<BotSetupSummary>({
+    queryKey: [...botSetupSummaryKey(teamID), auth?.user?.id ?? "anonymous"],
+    queryFn: () => getBotSetupSummary(teamID),
+    enabled: hub,
+  });
+  // A summary that failed or has not arrived gives no chip at all — never a
+  // wrong one; the bot page carries the authoritative view.
+  const summary = summaryQuery.isSuccess ? summaryQuery.data : null;
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [duplicateOpen, setDuplicateOpen] = useState(false);
 
   const [query, setQuery] = useState("");
 
@@ -181,15 +210,37 @@ export default function BotsView() {
     right: (
       <div className="flex items-center gap-2">
         {cloud ? (
-          marketplaceEnabled && (
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => setLocation("/marketplace")}
-            >
-              Browse marketplace
-            </Button>
-          )
+          <>
+            {marketplaceEnabled && (
+              <Button
+                variant={hub && botEditingEnabled ? "secondary" : "primary"}
+                size="sm"
+                onClick={() => setLocation("/marketplace")}
+              >
+                Browse marketplace
+              </Button>
+            )}
+            {hub && botEditingEnabled && (
+              <DropdownMenu
+                trigger={
+                  <Button variant="primary" size="sm">
+                    Add a bot ▾
+                  </Button>
+                }
+                align="end"
+              >
+                <DropdownMenuItem onSelect={() => setUploadOpen(true)}>
+                  Upload .botz or folder…
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setLocation("/bots/new")}>
+                  Create in editor
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setDuplicateOpen(true)}>
+                  Duplicate from catalog…
+                </DropdownMenuItem>
+              </DropdownMenu>
+            )}
+          </>
         ) : (
           <>
             <DropdownMenu
@@ -222,12 +273,10 @@ export default function BotsView() {
   const rows = useMemo(() => {
     const all = bots ?? [];
     const q = query.trim().toLowerCase();
-    return all.filter((b) => {
+    return rankCatalog(all.filter((b) => {
       if (
         q &&
-        ![b.name, b.display_name ?? "", b.description ?? ""].some((s) =>
-          s.toLowerCase().includes(q),
-        )
+        titleRelevance(b, q) === 0
       ) {
         return false;
       }
@@ -248,15 +297,17 @@ export default function BotsView() {
       // Tags narrow (AND): a bot must carry every active tag.
       if (activeTags.some((t) => !(b.tags ?? []).includes(t))) return false;
       return true;
-    });
+    }), q);
   }, [bots, query, activeCategory, activeTags]);
 
   const groups = useMemo(() => groupBotsByCategory(rows), [rows]);
   const filtering =
     query.trim() !== "" || activeCategory !== null || activeTags.length > 0;
 
+  // <main> clips (each view owns its scroll): the gallery scrolls itself,
+  // or a window shorter than the list hides every bot below the fold.
   return (
-    <div className="flex flex-col gap-3 p-4">
+    <div className="flex h-full flex-col gap-3 overflow-y-auto p-4">
       {/* Both pickers are driven by the import menu's items, never reached
           directly — HiddenFileInput keeps them out of the a11y tree. */}
       <HiddenFileInput
@@ -411,47 +462,72 @@ export default function BotsView() {
           />
         )
       ) : (
-        groups
-          .filter((g) => !filtering || g.bots.length > 0)
-          .map((g: { category: BotCategory; bots: BotEntryWithSchema[] }) => (
-            <section key={g.category.slug || "uncategorized"} className="flex flex-col gap-2">
-              <h2 className="self-start text-sm font-medium text-fg-default">
-                <button
-                  type="button"
-                  aria-pressed={activeCategory === (g.category.slug || "uncategorized")}
-                  title={
-                    activeCategory === (g.category.slug || "uncategorized")
-                      ? "Clear the category filter"
-                      : "Show only this category"
-                  }
-                  onClick={() => {
-                    // The Uncategorized section toggles the pseudo-slug, not
-                    // "" — clearing the filter would make the control a lie.
-                    const slug = g.category.slug || "uncategorized";
-                    applyFilters(activeCategory === slug ? null : slug, activeTags);
-                  }}
-                  className="flex items-baseline gap-2 rounded text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-                >
-                  {g.category.title}
-                  <span className="font-normal text-caption text-fg-subtle">
-                    — {g.category.tagline} · {g.bots.length}
-                  </span>
-                </button>
-              </h2>
-              <ul className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(260px,1fr))]">
-                {g.bots.map((b) => (
-                  <BotCard
-                    key={b.name}
-                    bot={b}
-                    triggerCount={triggerCounts?.[b.name] ?? 0}
-                    onOpen={() => setLocation(`/bots/${encodeURIComponent(b.name)}`)}
+        query.trim() ? (
+          <section aria-label="Search results" className="space-y-3">
+            <h2 className="text-sm font-medium">Search results · title matches first</h2>
+            <ul className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(260px,1fr))]">
+              {rows.map((b) => <BotCard key={b.name} bot={b} triggerCount={triggerCounts?.[b.name] ?? 0}
+                chip={hub ? setupChipFor(summary, b.name, b.origin === "tenant") : null}
+                onOpen={() => setLocation(`/bots/${encodeURIComponent(b.name)}`)} />)}
+            </ul>
+          </section>
+        ) : hub ? (
+          <>
+            {(
+              [
+                ["Team bots", rows.filter((b) => b.origin === "tenant")],
+                ["Catalog", rows.filter((b) => b.origin !== "tenant")],
+              ] as const
+            ).map(([title, list]) =>
+              list.length === 0 ? null : (
+                <section key={title} aria-label={title} className="flex flex-col gap-3">
+                  <h2 className="text-caption font-semibold uppercase tracking-wider text-fg-muted">
+                    {title}
+                  </h2>
+                  <CategoryGroups
+                    groups={groupBotsByCategory(list)}
+                    filtering={filtering}
+                    activeCategory={activeCategory}
+                    activeTags={activeTags}
+                    applyFilters={applyFilters}
+                    triggerCounts={triggerCounts}
+                    chipFor={(b) => setupChipFor(summary, b.name, b.origin === "tenant")}
+                    onOpen={(b) => setLocation(`/bots/${encodeURIComponent(b.name)}`)}
+                    nested
                   />
-                ))}
-              </ul>
-            </section>
-          ))
+                </section>
+              ),
+            )}
+          </>
+        ) : (
+          <CategoryGroups
+            groups={groups}
+            filtering={filtering}
+            activeCategory={activeCategory}
+            activeTags={activeTags}
+            applyFilters={applyFilters}
+            triggerCounts={triggerCounts}
+            chipFor={() => null}
+            onOpen={(b) => setLocation(`/bots/${encodeURIComponent(b.name)}`)}
+          />
+        )
       )}
 
+      {hub && (
+        <UploadBotDialog open={uploadOpen} onOpenChange={setUploadOpen} teamID={teamID} />
+      )}
+      {hub && duplicateOpen && (
+        <DuplicateFromCatalogDialog
+          teamID={teamID}
+          bots={(bots ?? []).filter((b) => b.origin !== "tenant")}
+          onClose={() => setDuplicateOpen(false)}
+          onDone={(slug) => {
+            setDuplicateOpen(false);
+            void refetch();
+            setLocation(`/bots/${encodeURIComponent(slug)}`);
+          }}
+        />
+      )}
       <RepoImportDialog
         open={repoDialogOpen}
         onOpenChange={setRepoDialogOpen}
@@ -469,13 +545,195 @@ export default function BotsView() {
   );
 }
 
+function CategoryGroups({
+  groups,
+  filtering,
+  activeCategory,
+  activeTags,
+  applyFilters,
+  triggerCounts,
+  chipFor,
+  onOpen,
+  nested = false,
+}: {
+  groups: { category: BotCategory; bots: BotEntryWithSchema[] }[];
+  filtering: boolean;
+  activeCategory: string | null;
+  activeTags: string[];
+  applyFilters: (category: string | null, tags: string[]) => void;
+  triggerCounts: Record<string, number> | null;
+  chipFor: (b: BotEntryWithSchema) => SetupChip | null;
+  onOpen: (b: BotEntryWithSchema) => void;
+  /** Inside a Team bots / Catalog section: the category is a sub-heading. */
+  nested?: boolean;
+}) {
+  const Heading = nested ? "h3" : "h2";
+  return (
+    <>
+      {groups
+        .filter((g) => !filtering || g.bots.length > 0)
+        .filter((g) => !nested || g.bots.length > 0)
+        .map((g) => (
+          <section key={g.category.slug || "uncategorized"} className="flex flex-col gap-2">
+            <Heading className="self-start text-sm font-medium text-fg-default">
+              <button
+                type="button"
+                aria-pressed={activeCategory === (g.category.slug || "uncategorized")}
+                title={
+                  activeCategory === (g.category.slug || "uncategorized")
+                    ? "Clear the category filter"
+                    : "Show only this category"
+                }
+                onClick={() => {
+                  // The Uncategorized section toggles the pseudo-slug, not
+                  // "" — clearing the filter would make the control a lie.
+                  const slug = g.category.slug || "uncategorized";
+                  applyFilters(activeCategory === slug ? null : slug, activeTags);
+                }}
+                className="flex items-baseline gap-2 rounded text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+              >
+                {g.category.title}
+                <span className="font-normal text-caption text-fg-subtle">
+                  — {g.category.tagline} · {g.bots.length}
+                </span>
+              </button>
+            </Heading>
+            <ul className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(260px,1fr))]">
+              {g.bots.map((b) => (
+                <BotCard
+                  key={b.name}
+                  bot={b}
+                  triggerCount={triggerCounts?.[b.name] ?? 0}
+                  chip={chipFor(b)}
+                  onOpen={() => onOpen(b)}
+                />
+              ))}
+            </ul>
+          </section>
+        ))}
+    </>
+  );
+}
+
+function SetupChipBadge({ chip }: { chip: SetupChip }) {
+  switch (chip.kind) {
+    case "ready":
+      // The summary checks source, repositories, triggers and first run; it
+      // does not evaluate secrets or funding (partial), so it never says
+      // the bot is ready.
+      return (
+        <Badge
+          variant="success"
+          title="Source, repositories, triggers and the last run check out. Secrets and funding are checked on the bot page."
+        >
+          ✓ Wired
+        </Badge>
+      );
+    case "attention":
+      return <Badge variant="warning">● Needs attention ({chip.count})</Badge>;
+    case "not-set-up":
+      return <Badge variant="neutral">○ Not set up</Badge>;
+  }
+}
+
+/** Duplicate a read-only catalog bot into the team's store, as an editable
+ *  team bot. */
+function DuplicateFromCatalogDialog({
+  teamID,
+  bots,
+  onClose,
+  onDone,
+}: {
+  teamID: string;
+  bots: BotEntryWithSchema[];
+  onClose: () => void;
+  onDone: (slug: string) => void;
+}) {
+  const [from, setFrom] = useState("");
+  const [slug, setSlug] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const valid = /^[a-z0-9_-]+$/.test(slug);
+  const submit = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const forked = await forkBotSource(teamID, slug, from);
+      onDone(forked.slug);
+    } catch (e) {
+      setErr(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => {
+        if (!o) onClose();
+      }}
+      title="Duplicate from catalog"
+      description="Copies a catalog bot into an editable team bot."
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            disabled={busy || !from || !valid}
+            loading={busy}
+            onClick={() => void submit()}
+          >
+            Duplicate
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        {err && (
+          <InlineBanner tone="danger" layout="inline">
+            {err}
+          </InlineBanner>
+        )}
+        <label className="block text-xs text-fg-muted">
+          Catalog bot
+          <Select
+            value={from}
+            onChange={(e) => {
+              setFrom(e.target.value);
+              if (!slug) setSlug(`${e.target.value}-copy`);
+            }}
+          >
+            <option value="">Pick a bot…</option>
+            {bots.map((b) => (
+              <option key={b.name} value={b.name}>
+                {b.display_name?.trim() || b.name}
+              </option>
+            ))}
+          </Select>
+        </label>
+        <label className="block text-xs text-fg-muted">
+          New bot id
+          <Input value={slug} onChange={(e) => setSlug(e.target.value)} className="font-mono" />
+        </label>
+        {slug && !valid && (
+          <p className="text-caption text-danger">Use lowercase letters, digits, - or _.</p>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
 function BotCard({
   bot,
   triggerCount,
+  chip,
   onOpen,
 }: {
   bot: BotEntryWithSchema;
   triggerCount: number;
+  chip: SetupChip | null;
   onOpen: () => void;
 }) {
   const identity = botVisual(bot);
@@ -484,6 +742,7 @@ function BotCard({
   const kinds = [...new Set((bot.invocations ?? []).map((i) => i.kind))];
   const presetEntries = bot.presets?.entries ?? [];
   const presetCount = presetEntries.length;
+  const tier = tierBadge(bot.tier);
   return (
     <li
       className="relative flex h-full flex-col rounded-[var(--radius-lg)] border border-border-default bg-surface-1 shadow-[var(--shadow-sm)] transition-[box-shadow,border-color,transform] duration-[var(--motion-fast)] ease-[var(--motion-ease)] hover:-translate-y-0.5 hover:border-border-strong hover:shadow-[var(--shadow-md)] focus-within:border-border-strong"
@@ -512,7 +771,7 @@ function BotCard({
         className="flex h-full flex-col items-start gap-2 rounded-[var(--radius-lg)] p-4 text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
         title={`Open ${label}'s bot page`}
       >
-        <span className="flex w-full items-center gap-2">
+        <span className="flex w-full items-start gap-2">
           {/* The grip glyph's layout slot — the control itself sits above
               the card, outside this button. The reference uses the
               workspace-relative path because that is what an assistant can
@@ -526,24 +785,35 @@ function BotCard({
           {/* The card button is the one tab stop: the clamped blocks below
               are visual only, and its accessible name carries their text
               (#2803). The description is a span, not a p — a button takes
-              phrasing content only (RGAA 8.2). */}
-          <ClampText
-            className={`min-w-0 text-sm font-medium ${identity.color}`}
-            text={label}
-            focusable={false}
-          />
-          {bot.display_name?.trim() && (
+              phrasing content only (RGAA 8.2). The name has the row to
+              itself: at the grid's narrowest column, badges beside it left
+              it a few letters. */}
+          <span className="flex min-w-0 flex-1 flex-col">
             <ClampText
-              className="min-w-0 font-mono text-caption text-fg-subtle"
-              text={bot.name}
+              className={`text-sm font-semibold ${identity.color}`}
+              lines={2}
+              text={label}
               focusable={false}
             />
-          )}
-          <span className="ml-auto shrink-0">
-            <Badge variant={enabled ? "success" : "neutral"}>
-              {enabled ? "Enabled" : "Disabled"}
-            </Badge>
+            {bot.display_name?.trim() && (
+              <ClampText
+                className="font-mono text-caption text-fg-subtle"
+                text={bot.name}
+                focusable={false}
+              />
+            )}
           </span>
+        </span>
+        <span className="flex flex-wrap items-center gap-1">
+          {chip && <SetupChipBadge chip={chip} />}
+          {tier && (
+            <Badge variant={tier.variant} title={tier.title}>
+              {tier.label}
+            </Badge>
+          )}
+          <Badge variant={enabled ? "success" : "neutral"}>
+            {enabled ? "Enabled" : "Disabled"}
+          </Badge>
         </span>
         {bot.description ? (
           <ClampText

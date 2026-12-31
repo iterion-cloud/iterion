@@ -6,9 +6,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/internal/appinfo"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/sessionboard"
+	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/sessionboard"
 )
 
 // serverInfoResponse describes the running server to the SPA. Used by
@@ -21,15 +21,15 @@ type serverInfoResponse struct {
 	// autonomously act on runs or watches. It is deliberately separate from
 	// Mode: the deployment remains local, only its operational behaviour is
 	// constrained for a supervised recovery.
-	RecoveryPassive bool   `json:"recovery_passive"`
-	Version         string `json:"version"`
-	Commit          string `json:"commit,omitempty"`
+	RecoveryPassive bool `json:"recovery_passive"`
+	ServerBuild
 	// AuthRequired is false in local / desktop mode (single-user TTY,
 	// no JWT) and true in cloud mode (multitenant). The SPA short-
 	// circuits its bootstrap when false and renders the studio as a
 	// synthetic super-admin so the existing local UX is preserved.
-	AuthRequired bool              `json:"auth_required"`
-	Limits       serverLimitsBlock `json:"limits"`
+	AuthRequired           bool              `json:"auth_required"`
+	CredentialActTTLMillis int64             `json:"credential_act_ttl_ms,omitempty"`
+	Limits                 serverLimitsBlock `json:"limits"`
 	// WorkDir is the absolute working directory the server was launched
 	// with (`iterion studio --dir`). Empty in cloud mode where there is
 	// no per-server folder concept.
@@ -65,6 +65,12 @@ type serverInfoResponse struct {
 	// wired (Config.Marketplace). The SPA conditionally exposes the
 	// Marketplace view + nav entry.
 	MarketplaceEnabled bool `json:"marketplace_enabled"`
+	// AgoraEnabled is true when this server runs the Agora relay. The SPA
+	// has its approval page and its device list only then.
+	AgoraEnabled bool `json:"agora_enabled"`
+	// LLMGatewayEnabled is true when this server administers an LLM gateway. The
+	// SPA has its pages only then.
+	LLMGatewayEnabled bool `json:"llm_gateway_enabled"`
 	// TriggersEnabled is true when the event-driven trigger store is wired
 	// (Config.TriggerStore). The SPA conditionally exposes the Triggers /
 	// Automations view that manages board (and future) subscriptions.
@@ -144,6 +150,17 @@ type serverInfoResponse struct {
 	Legal legalInfoBlock `json:"legal"`
 }
 
+// ServerBuild is what an instance runs, as GET /api/server/info answers it:
+// the release version and the VCS revision it was built from (absent when
+// the build carries none). Exported so a client decodes these two fields by
+// the server's own tags, and only them: a probe of a server of another
+// release still reads its version when other fields of the answer changed
+// shape.
+type ServerBuild struct {
+	Version string `json:"version"`
+	Commit  string `json:"commit,omitempty"`
+}
+
 type serverLimitsBlock struct {
 	Upload uploadLimitsBlock `json:"upload"`
 }
@@ -163,11 +180,11 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		mode = "local"
 	}
 	resp := serverInfoResponse{
-		Mode:            mode,
-		RecoveryPassive: s.cfg.RecoveryPassive,
-		Version:         appinfo.Version,
-		Commit:          appinfo.Commit,
-		AuthRequired:    s.authSvc != nil && !s.cfg.DisableAuth,
+		Mode:                   mode,
+		RecoveryPassive:        s.cfg.RecoveryPassive,
+		ServerBuild:            ServerBuild{Version: appinfo.Version, Commit: appinfo.Commit},
+		AuthRequired:           s.authSvc != nil && !s.cfg.DisableAuth,
+		CredentialActTTLMillis: s.authSvc.CredentialActLifetime().Milliseconds(),
 		Limits: serverLimitsBlock{
 			Upload: uploadLimitsBlock{
 				MaxFileSize:    s.cfg.MaxUploadSize,
@@ -183,6 +200,8 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		DispatcherEnabled:        s.cfg.Dispatcher != nil,
 		EmailEnabled:             s.authSvc != nil && s.authSvc.EmailEnabled(),
 		MarketplaceEnabled:       s.marketplace != nil,
+		AgoraEnabled:             s.agoraOn(),
+		LLMGatewayEnabled:        s.cfg.LLMGateway != nil && s.cfg.LLMGateway.Configured(),
 		TriggersEnabled:          s.cfg.TriggerStore != nil,
 		ConfigSharesEnabled:      s.configShares != nil && s.genericSecrets != nil && s.sealer != nil && s.authSvc != nil,
 		ForgeGitHubAppConfigured: s.forgeGitHubApp.Configured(),

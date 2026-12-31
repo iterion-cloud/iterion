@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 var retryNow = time.Date(2026, 7, 27, 6, 0, 0, 0, time.UTC)
@@ -495,6 +495,11 @@ type cancelAwareStore struct {
 	events []store.Event
 }
 
+// ObserveRunDataHeader observes the held run's header (heldRunHeader).
+func (c *cancelAwareStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return heldRunHeader(ctx, id, c.run)
+}
+
 func (c *cancelAwareStore) LoadRun(ctx context.Context, _ string) (*store.Run, error) {
 	c.calls++
 	if err := ctx.Err(); err != nil {
@@ -671,7 +676,7 @@ func TestArmUsageWindowRetry_SurvivesACancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	got := r.armUsageWindowRetry(ctx, weeklyWindowErr(time.Now().UTC().Add(30*time.Hour)), "run-a", spentNothing, iterlog.New(iterlog.LevelError, io.Discard))
+	got := r.armUsageWindowRetry(ctx, weeklyWindowErr(time.Now().UTC().Add(30*time.Hour)), usageMsg("run-a"), spentNothing, iterlog.New(iterlog.LevelError, io.Discard))
 	if got != usageRetryArmed {
 		t.Fatalf("outcome = %v, want usageRetryArmed — a cancelled ctx must not disable the carve-out", got)
 	}
@@ -691,7 +696,7 @@ func TestArmUsageWindowRetry_SlowCircuitLeavesTimeForMandatoryArm(t *testing.T) 
 	r := &Runner{cfg: Config{Store: st}}
 
 	started := time.Now()
-	got := r.armUsageWindowRetry(context.Background(), weeklyWindowErr(time.Now().UTC().Add(time.Hour)), "run-slow-circuit", spentNothing, iterlog.New(iterlog.LevelError, io.Discard))
+	got := r.armUsageWindowRetry(context.Background(), weeklyWindowErr(time.Now().UTC().Add(time.Hour)), usageMsg("run-slow-circuit"), spentNothing, iterlog.New(iterlog.LevelError, io.Discard))
 	if got != usageRetryArmed || !st.armed {
 		t.Fatalf("outcome = %v armed=%v, want mandatory per-run retry after circuit timeout", got, st.armed)
 	}
@@ -706,7 +711,7 @@ func TestArmUsageWindowRetry_NotAUsageWindow(t *testing.T) {
 	st := &cancelAwareStore{run: &store.Run{ID: "run-b", Status: store.RunStatusFailedResumable}}
 	r := &Runner{cfg: Config{Store: st}}
 
-	got := r.armUsageWindowRetry(context.Background(), errors.New("tool blew up"), "run-b", spentNothing, iterlog.New(iterlog.LevelError, io.Discard))
+	got := r.armUsageWindowRetry(context.Background(), errors.New("tool blew up"), usageMsg("run-b"), spentNothing, iterlog.New(iterlog.LevelError, io.Discard))
 	if got != usageRetryNotApplicable {
 		t.Errorf("outcome = %v, want usageRetryNotApplicable", got)
 	}
@@ -719,7 +724,7 @@ func TestArmUsageWindowRetry_NotAUsageWindow(t *testing.T) {
 // a store with no durable retry surface must not swallow the delivery.
 func TestArmUsageWindowRetry_NoRetryStoreFallsThrough(t *testing.T) {
 	r := &Runner{cfg: Config{Store: plainStore{}}}
-	got := r.armUsageWindowRetry(context.Background(), weeklyWindowErr(time.Now().UTC().Add(time.Hour)), "run-c", spentNothing, iterlog.New(iterlog.LevelError, io.Discard))
+	got := r.armUsageWindowRetry(context.Background(), weeklyWindowErr(time.Now().UTC().Add(time.Hour)), usageMsg("run-c"), spentNothing, iterlog.New(iterlog.LevelError, io.Discard))
 	if got != usageRetryNotApplicable {
 		t.Errorf("outcome = %v, want usageRetryNotApplicable", got)
 	}

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 

@@ -39,10 +39,13 @@ export const ADMIN_SECTIONS = [
     label: "Platform",
     items: [
       { path: "/llm-credentials", label: "LLM credentials" },
+      { path: "/gateway", label: "LLM gateway" },
       { path: "/forge-apps", label: "Forge OAuth apps" },
       { path: "/settings/usage-caps", label: "Usage caps" },
       { path: "/settings/bot-roles", label: "Bot roles" },
       { path: "/settings/sandbox", label: "Sandbox" },
+      { path: "/settings/run-policy", label: "Run policy" },
+      { path: "/settings/mfa-policy", label: "MFA policy" },
       { path: "/settings/bot-vars", label: "Bot vars" },
       { path: "/settings/platform-credentials", label: "Platform creds" },
       { path: "/bots", label: "Bot overrides" },

@@ -5,12 +5,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // attachedFixture is the pool fixture with the attachment surface wired: a
@@ -112,7 +112,7 @@ func newAttachedFixture(t *testing.T) *attachedFixture {
 func (f *attachedFixture) resolveAttached(t *testing.T, runID string, wf *ir.Workflow, att *store.RunPoolAttachment) (secrets.RunBundle, credResolution) {
 	t.Helper()
 	ctx := store.WithTenant(context.Background(), poolTeam)
-	creds, err := f.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, att, boundaryDerived)
+	creds, err := f.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, att, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}
@@ -279,7 +279,7 @@ func TestAttachedPool_explicitKeyKeepsItsSlot(t *testing.T) {
 		apiKeys: apiKeys, logger: iterlog.New(iterlog.LevelError, nil), rotatedOAuthKinds: rotatedClaude,
 	}
 	sctx := store.WithTenant(context.Background(), poolTeam)
-	creds, err := pub.resolveAndSealCredentials(sctx, "run-law1", poolOrg, poolTeam, "owner1", "docs-refresh", "", nil, nil, nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, frozenAttachment("pool-mix"), boundaryDerived)
+	creds, err := pub.resolveAndSealCredentials(sctx, "run-law1", poolOrg, poolTeam, "owner1", "docs-refresh", "", nil, nil, nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil, frozenAttachment("pool-mix"), boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
@@ -340,7 +340,7 @@ func TestAttachedPool_disabledBlocksTheLegacyTier(t *testing.T) {
 	}
 	sctx := store.WithTenant(context.Background(), poolTeam)
 	creds, err := pub.resolveAndSealCredentials(sctx, "run-optout", poolOrg, poolTeam, "requester", "docs-refresh", "", nil, nil, nil, model.RouteView{}, nil, store.RunTrustDefault, nil, nil,
-		&store.RunPoolAttachment{PoolID: "", ScopeID: credpool.TeamScopeID(poolTeam), Strategy: store.RunPoolStrategy{Triggers: []string{}}}, boundaryDerived)
+		&store.RunPoolAttachment{PoolID: "", ScopeID: credpool.TeamScopeID(poolTeam), Strategy: store.RunPoolStrategy{Triggers: []string{}}}, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}

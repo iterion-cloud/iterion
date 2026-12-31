@@ -12,7 +12,7 @@
 package otlpgrpc
 
 import (
-	intl "github.com/SocialGouv/iterion/pkg/claw/internal/apikit/telemetry/otlpgrpc"
+	intl "github.com/iterion-cloud/iterion/pkg/claw/internal/apikit/telemetry/otlpgrpc"
 )
 
 // EnvEndpoint is the environment variable consulted by FromEnv to

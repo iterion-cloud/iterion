@@ -23,10 +23,11 @@ import (
 	"strings"
 	"time"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // gitCmdTimeout bounds every git invocation made through gitCmd. Without
@@ -64,8 +65,35 @@ func gitCmd(args ...string) (*exec.Cmd, context.CancelFunc) {
 	cmd := exec.CommandContext(ctx, "git", gitlib.NoRunHooks(args...)...)
 	// Strip what would override the repository this command names for itself.
 	cmd.Env = append(gitlib.SanitizeEnv(os.Environ()), "LC_ALL=C", "LANG=C")
+	if len(args) >= 2 && args[0] == "-C" {
+		// A command in a root registered with gitlib.IsolateRoot keeps off
+		// the host's git config the way the root's registration says. The
+		// one failure is a GIT_CONFIG_COUNT that is no count: the command
+		// then fails on Start with that error, never runs on the host's
+		// config.
+		env, err := gitlib.HostIsolationEnv(args[1], cmd.Env)
+		if err != nil {
+			cmd.Err = err
+		} else {
+			cmd.Env = env
+		}
+	}
 	proc.DetachProcessGroup(cmd)
 	return cmd, cancel
+}
+
+// IsolateFromHostConfig makes every git command iterion runs in root
+// (`-C root` or a directory under it) read no git config of this host:
+// no global or system config file and no config handed through the
+// environment (gitlib.NoHostConfigEnv, registered with gitlib.IsolateRoot).
+// The repository's own config still applies. A server-side clone of a
+// repository someone else controls registers here, so a merge driver,
+// filter or other program its attributes select can only be one the
+// clone's own config defines. A registration lasts for the process's life,
+// the repository removed or not: a removal racing a new clone at the same
+// root never leaves that clone's commands on the host's config.
+func IsolateFromHostConfig(root string) {
+	gitlib.IsolateRoot(root, gitlib.HostIsolation{Env: gitlib.NoHostConfigEnv()})
 }
 
 // gitCommitMessage runs `git commit` in dir with message fed over STDIN
@@ -854,7 +882,7 @@ func trySquashMerge(repoRoot, target, branchToMerge, originalBranch, message str
 		// the operator (or the conflict-resolver UI) needs the
 		// markers in the worktree to drive resolution. Genuine
 		// errors (corrupt index, bad ref, etc) still get the reset.
-		if conflicts, lsErr := unmergedPaths(repoRoot); lsErr == nil && len(conflicts) > 0 {
+		if conflicts, lsErr := unmergedPaths(context.Background(), repoRoot); lsErr == nil && len(conflicts) > 0 {
 			return "", &MergeConflictError{Files: conflicts, Output: string(out)}
 		}
 		rsCmd, rsCancel := gitCmd("-C", repoRoot, "reset", "--merge")
@@ -890,16 +918,10 @@ func trySquashMerge(repoRoot, target, branchToMerge, originalBranch, message str
 	return newHead, nil
 }
 
-// BuildSquashMessage is the public form of buildSquashMessage used by
-// the HTTP merge handler when the client did not supply its own message.
-// Identical semantics — see buildSquashMessage docs.
-func BuildSquashMessage(repoRoot, base, head, runName string) string {
-	return buildSquashMessage(repoRoot, base, head, runName)
-}
-
-// BuildSquashMessageForMerge is BuildSquashMessage for a merge that knows its
-// TARGET, which is what lets the range be bounded when the run's recorded base
-// is missing or does not resolve in this repository.
+// BuildSquashMessageForMerge is the public form of buildSquashMessage used by
+// the merge paths when the client did not supply its own message. It knows the
+// merge's TARGET, which is what lets the range be bounded when the run's
+// recorded base is missing or does not resolve in this repository.
 func BuildSquashMessageForMerge(repoRoot, base, target, head, runName string) string {
 	return buildSquashMessage(repoRoot, squashRangeBase(repoRoot, base, target, head), head, runName)
 }
@@ -988,23 +1010,36 @@ const (
 	maxSquashMessageBytes = 64 << 10
 )
 
-// boundSquashMessage cuts msg at a line boundary under maxSquashMessageBytes
-// and says so in the message itself — a silent cut would read as a complete
-// report that happens to stop. The title line always survives.
+// MaxSquashMessageBytes is the bound of a squash commit message: the
+// message the server builds is cut to fit it, its truncation note included
+// (boundSquashMessage), and a merge request's own message over it is
+// refused — a request accepts every message the server can produce.
+const MaxSquashMessageBytes = maxSquashMessageBytes
+
+// squashTruncationNote is the note boundSquashMessage appends to a message
+// it cut, naming the bytes it elided.
+func squashTruncationNote(elided int) string {
+	return fmt.Sprintf("\n\n[message truncated by iterion: %d bytes elided — the run's storage branch carries the full text]\n", elided)
+}
+
+// boundSquashMessage cuts msg so that it and its truncation note fit in
+// maxSquashMessageBytes, and says so in the message itself — a silent cut
+// would read as a complete report that happens to stop. The cut lands at a
+// line boundary when the title line fits; a title line longer than the
+// bound is itself cut, at a UTF-8 rune boundary (textclip.Clip).
 func boundSquashMessage(msg string) string {
 	if len(msg) <= maxSquashMessageBytes {
 		return msg
 	}
-	cut := strings.LastIndex(msg[:maxSquashMessageBytes], "\n")
-	if firstLine := strings.Index(msg, "\n"); cut < firstLine {
-		cut = firstLine
+	// The note is reserved at its widest: it names at most len(msg) elided
+	// bytes, so the cut message and its note stay within the bound.
+	budget := maxSquashMessageBytes - len(squashTruncationNote(len(msg)))
+	kept := textclip.Clip(msg, budget, "")
+	if firstLine := strings.Index(msg, "\n"); firstLine >= 0 && firstLine < budget {
+		kept = msg[:strings.LastIndex(msg[:budget], "\n")]
 	}
-	if cut < 0 {
-		cut = maxSquashMessageBytes
-	}
-	kept := strings.TrimRight(msg[:cut], "\n")
-	return fmt.Sprintf("%s\n\n[message truncated by iterion: %d bytes elided — the run's storage branch carries the full text]\n",
-		kept, len(msg)-len(kept))
+	kept = strings.TrimRight(kept, "\r\n")
+	return kept + squashTruncationNote(len(msg)-len(kept))
 }
 
 // RunDisplayName returns the human-friendly label for a run: its

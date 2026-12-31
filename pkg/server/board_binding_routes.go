@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	forgegithub "github.com/SocialGouv/iterion/pkg/forge/github"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	forgegithub "github.com/iterion-cloud/iterion/pkg/forge/github"
 )
 
 // The team ⇄ project-board binding endpoints (ADR-097 §4).
@@ -28,7 +28,15 @@ func (s *Server) registerBoardBindingRoutes() {
 		return
 	}
 	s.mux.Handle("GET /api/teams/{id}/board-binding", s.requireAuth(http.HandlerFunc(s.handleGetBoardBinding)))
-	s.mux.Handle("PUT /api/teams/{id}/board-binding", s.requireAuth(http.HandlerFunc(s.handlePutBoardBinding)))
+	// The PUT chooses which stored forge connection the sync worker writes
+	// through, and to which board, on every pass after the request: a choice
+	// of where a stored credential is presented that outlives the credential
+	// writing it, so it asks the derivation chokepoint what a webhook's
+	// update asks (auth.MintTeamToken) — a personal access token binds no
+	// board (403), the access token of a revoked session neither (401). The
+	// DELETE stays open: a team holds one binding, and removing it presents
+	// no credential anywhere.
+	s.mux.Handle("PUT /api/teams/{id}/board-binding", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handlePutBoardBinding))))
 	s.mux.Handle("DELETE /api/teams/{id}/board-binding", s.requireAuth(http.HandlerFunc(s.handleDeleteBoardBinding)))
 }
 
@@ -88,7 +96,9 @@ func (s *Server) handlePutBoardBinding(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "%s", err.Error())
 		return
 	}
-	if err := s.boardBindings.Upsert(r.Context(), bind); err != nil {
+	if err, answered := s.teamDoor(w, r, teamID, "set-board-binding", teamID, []string{rosterInput(req)}, func(tx context.Context) error { return s.boardBindings.Upsert(tx, bind) }); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
@@ -107,7 +117,9 @@ func (s *Server) handleDeleteBoardBinding(w http.ResponseWriter, r *http.Request
 		httpError(w, http.StatusForbidden, "admin or owner required")
 		return
 	}
-	if err := s.boardBindings.Delete(r.Context(), teamID); err != nil {
+	if err, answered := s.teamDoor(w, r, teamID, "delete-board-binding", teamID, nil, func(tx context.Context) error { return s.boardBindings.Delete(tx, teamID) }); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, forge.ErrBoardBindingNotFound) {
 			httpError(w, http.StatusNotFound, "no project board bound to this team")
 			return
@@ -168,7 +180,7 @@ func (s *Server) bindTeamBoard(ctx context.Context, teamID string, req boardBind
 // the operator's own typo: GitHub answers a project the token cannot see with
 // NOT_FOUND, which `GetProject` maps to forge.ErrProjectNotFound, so without
 // this probe the most likely first-run failure of the whole feature reads as
-// "project not found: SocialGouv/203" and sends the operator to re-check a
+// "project not found: iterion-cloud/1" and sends the operator to re-check a
 // board number that was right all along. The grant is org-scoped: only an org
 // owner can approve it, so the message has to say WHICH one.
 //
@@ -220,7 +232,7 @@ func (s *Server) installationGrantsFor(ctx context.Context, conn forge.Connectio
 		// would present stale permissions as the live ones.
 		return nil, err
 	}
-	inst, err := forgegithub.InstallationInfo(ctx, s.forgeHTTPClient(),
+	inst, err := forgegithub.InstallationInfo(ctx, s.forgeConnectionEgressClient(conn),
 		forgegithub.APIBaseFor(conn.BaseURL()), cfg, conn.InstallationID, time.Now().UTC())
 	if err != nil {
 		return nil, err

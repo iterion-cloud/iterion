@@ -11,8 +11,9 @@ import (
 	"strings"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // turnDebounce coalesces a burst of turn-boundary events (a node firing
@@ -675,7 +676,12 @@ func (c *Coordinator) restoreCursor() bool {
 	var run *store.Run
 	for {
 		var err error
-		run, err = c.cursorStore.LoadRun(waitCtx, c.runID)
+		// A read of the run at each poll, through the read door, from the
+		// supervisor's own context: a context bound to the run keeps its
+		// binding there, and a successor born under the run's ID is refused.
+		// The poll writes nothing to the run, so the header is observed
+		// without the run's write lock (store.LockFreeObservation).
+		_, run, err = store.ObserveRunFrom(waitCtx, c.cursorStore, c.runID, store.LockFreeObservation())
 		if err == nil {
 			break
 		}
@@ -838,7 +844,7 @@ func (c *Coordinator) inject(text, triggerFP string) error {
 	// CUTS it: the pass runs first, because a cut hands the run's matcher
 	// half a secret, which no matcher recognises (iterlog.WithRedactor's
 	// own trap). The record's own pass is then a no-op.
-	c.info("supervise[%s]: 📨 steered run %s (node=%q): %s", c.spec.Name, c.runID, scopeNode, truncate(c.logger.Redact(text), 120))
+	c.info("supervise[%s]: 📨 steered run %s (node=%q): %s", c.spec.Name, c.runID, scopeNode, textclip.Clip(c.logger.Redact(text), 120, "…"))
 	return nil
 }
 
@@ -852,11 +858,4 @@ func (c *Coordinator) warn(format string, args ...any) {
 	if c.logger != nil {
 		c.logger.Warn(format, args...)
 	}
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }

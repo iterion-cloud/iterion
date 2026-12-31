@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/eventbus"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/runwatch"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/eventbus"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/runwatch"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 type gatedWatchSweep struct {
@@ -151,6 +151,12 @@ type blockingWatchRunLoad struct {
 	err           error
 }
 
+// ObserveRunDataHeader is the wrapped store's header observation, so the
+// read door observes through this double and blocks in its load.
+func (s *blockingWatchRunLoad) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
+}
+
 func (s *blockingWatchRunLoad) LoadRun(ctx context.Context, id string) (*store.Run, error) {
 	if id != s.target || !s.armed.CompareAndSwap(true, false) {
 		return s.RunStore.LoadRun(ctx, id)
@@ -191,7 +197,7 @@ func TestAssistantWatchShutdownBoundsJoinAndStopsFollowOnEffects(t *testing.T) {
 				f.srv.runs = newTestRunviewService(t, "", runview.WithStore(blocker))
 				f.srv.hub = NewHub(f.srv.logger)
 				f.srv.cfg.EventsBus = eventbus.NewInProcBus(f.srv.logger)
-				f.srv.shutdown = make(chan struct{})
+				f.srv.shutdown, f.srv.drainBegan = make(chan struct{}), make(chan struct{})
 				httpDrained := make(chan struct{})
 				f.srv.server = &http.Server{}
 				f.srv.server.RegisterOnShutdown(sync.OnceFunc(func() { close(httpDrained) }))

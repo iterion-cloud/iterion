@@ -8,14 +8,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/notify"
-	"github.com/SocialGouv/iterion/pkg/retrycoord"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/server/cloudpublisher"
-	"github.com/SocialGouv/iterion/pkg/store"
-	mongostore "github.com/SocialGouv/iterion/pkg/store/mongo"
-	"github.com/SocialGouv/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/notify"
+	"github.com/iterion-cloud/iterion/pkg/retrycoord"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/server/cloudpublisher"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 // Retry sweeper: the half of the usage-window retry that outlives the pod.
@@ -133,8 +134,10 @@ func (s *Server) resumeDueRetry(ctx context.Context, retryStore store.RunRetrySt
 
 	// Claim first, act second. The CAS is what makes this safe to run on
 	// every replica: the loser simply moves on, and an operator who resumed
-	// the run in the meantime has already invalidated the claim.
-	won, err := retryStore.ClaimRunRetry(runCtx, ref.ID, ref.RetryAfter())
+	// the run in the meantime has already invalidated the claim. A run born
+	// Exact × Incarnation is claimed under its binding, which the rest of the
+	// pass keeps (claimRunRetry).
+	runCtx, won, err := s.claimRunRetry(runCtx, retryStore, ref)
 	if err != nil {
 		s.warnf("retry sweeper: claim %s: %v", ref.ID, err)
 		return
@@ -156,9 +159,24 @@ func (s *Server) resumeDueRetry(ctx context.Context, retryStore store.RunRetrySt
 	// cannot answer it leaves the run's trust unknown: the gate refuses an
 	// unknown trust as transient, so the retry re-arms instead of resuming
 	// on the retry row alone.
-	run, lerr := s.cfg.Store.LoadRun(runCtx, ref.ID)
+	//
+	// It goes through the read door (store.ObserveRunFrom), with its default
+	// observation: the pass writes the run. runCtx carries the run's own
+	// binding when the claim needed one (claimRunRetry), and is what the rest
+	// of the pass keeps.
+	_, run, lerr := store.ObserveRunFrom(runCtx, s.cfg.Store, ref.ID)
+	if errors.Is(lerr, store.ErrRunDeleted) {
+		// Deleted since the scan listed it: there is no retry left to
+		// resume, re-arm or abandon.
+		s.infof("retry sweeper: run %s was deleted since the scan — its retry ends with it", ref.ID)
+		return
+	}
 	if lerr != nil {
 		s.warnf("retry sweeper: run %s: cannot read the run doc before resuming its retry (%v) — its trust is unknown, so admission defers it to a later pass", ref.ID, lerr)
+	} else if run != nil && len(run.PendingModelEffects) != 0 {
+		s.disarmRetry(runCtx, retryStore, ref,
+			"auto-retry abandoned: a model effect has no durable continuation (AMBIGUOUS_EFFECT)")
+		return
 	} else if run != nil && run.FailureCode == store.FailureDLQParked {
 		s.disarmRetry(runCtx, retryStore, ref,
 			"auto-retry abandoned: the run is parked on the DLQ (DLQ_PARKED) — its armed retry was stale; only an operator's resume (iterion remote runs resume) wakes it")
@@ -190,6 +208,19 @@ func (s *Server) resumeDueRetry(ctx context.Context, retryStore store.RunRetrySt
 			s.deferToUsageWindow(runCtx, retryStore, ref, run, notBefore)
 			return
 		}
+	}
+
+	// A started run parked on a capacity wait resumes the program it was
+	// parked with — decided before anything is metered: a deleted stored bot
+	// ends the automation, an envelope the store could not read re-arms, and
+	// anything that does not bind — a slug re-created since the parked
+	// attempt among them — takes the path below on the bot's current program.
+	// A started run parked on a usage window takes that path first, and its
+	// frozen program (usageFrozen) only if its current program is refused
+	// because its source changed or it no longer compiles.
+	frozen, usageFrozen, settled := s.frozenReadmission(runCtx, retryStore, ref, run)
+	if settled {
+		return
 	}
 
 	// An automatic resume spends real money, so it passes the same
@@ -246,27 +277,8 @@ func (s *Server) resumeDueRetry(ctx context.Context, retryStore store.RunRetrySt
 		}
 	}
 
-	filePath, source, lb, err := s.resolveResumeSource(runCtx, ref.BotSourceTenant, ref.FilePath, "", "", run)
-	if err != nil {
-		adm.rollback(s.logger)
-		if errors.Is(err, errResumeResolveTransient) {
-			// A store blip is not "the bot is gone" — re-arm within the
-			// attempt budget instead of permanently discarding a paid
-			// usage-window retry.
-			s.reArmRetry(runCtx, retryStore, ref, err)
-			return
-		}
-		// A bot removed from the catalog will never resolve; re-arming
-		// would just re-fail every 15 minutes forever.
-		s.abandonRetry(runCtx, retryStore, ref, fmt.Sprintf("auto-retry abandoned: %v", err))
-		return
-	}
-	defer lb.Cleanup()
-
 	retrySpec := runview.ResumeSpec{
-		RunID:    ref.ID,
-		FilePath: filePath,
-		Source:   source,
+		RunID: ref.ID,
 		// Machinery resume: a cancelled doc is refused even with retry_after
 		// still set on the record — the SubmitResume CAS would otherwise
 		// flip cancelled → queued (clearing run.Error) and the runner would
@@ -275,32 +287,104 @@ func (s *Server) resumeDueRetry(ctx context.Context, retryStore store.RunRetrySt
 		// What the gate above judged and metered: the run service refuses
 		// the resume when the document it re-enters names another trust.
 		Admitted: gateAdmitted(subj, adm),
+		// The parked program, republished verbatim: no source is resolved
+		// or compiled for it, and the run service and the publisher check
+		// its binding again on the documents they act on.
+		Frozen: frozen,
 	}
-	if lb != nil {
-		lb.stampResumeBundle(&retrySpec)
+	// resolved stays true unless the frozen usage program was resumed in
+	// place of a source the resolver could not provide: nothing is then
+	// left to resume below.
+	resolved := true
+	if frozen == nil {
+		// The run's recorded source is the persisted fallback, as in the
+		// HTTP resume: a launch that names no bot (a `.bot` uploaded at
+		// launch) has only that to resume on, and a server pod cannot open
+		// the client's file path. A bot the run names still resolves first,
+		// to its current row.
+		var recorded string
+		if run != nil {
+			recorded = run.WorkflowSource
+		}
+		filePath, source, lb, rerr := s.resolveResumeSource(runCtx, ref.BotSourceTenant, ref.FilePath, "", recorded, run)
+		switch {
+		case rerr == nil:
+			defer lb.Cleanup()
+			retrySpec.FilePath, retrySpec.Source = filePath, source
+			if lb != nil {
+				lb.stampResumeBundle(&retrySpec)
+			}
+		case errors.Is(rerr, errResumeResolveTransient):
+			// A store blip is not "the bot is gone" — re-arm within the
+			// attempt budget instead of permanently discarding a paid
+			// usage-window retry.
+			adm.rollback(s.logger)
+			s.reArmRetry(runCtx, retryStore, ref, rerr)
+			return
+		case usageFrozen == nil:
+			// A bot whose row is gone never resolves; re-arming would just
+			// re-fail every 15 minutes forever.
+			adm.rollback(s.logger)
+			s.abandonRetry(runCtx, retryStore, ref, fmt.Sprintf("auto-retry abandoned: %v", rerr))
+			return
+		default:
+			// A usage-window park froze the program this run was launched
+			// with. A loose run whose source was too large to be recorded
+			// has no source to resolve, and that frozen program is the only
+			// text of it there is (#3930): it is resumed here, on this
+			// admission, as it is when the bot's current program is refused.
+			resolved = false
+			frozen, err = s.resumeUsageFrozen(runCtx, resumer, ref, run, usageFrozen, retrySpec.Admitted, rerr)
+			if frozen == nil && err == rerr {
+				// The frozen program is gone or corrupt: the refusal stands,
+				// and re-arming would re-fail every cycle.
+				adm.rollback(s.logger)
+				s.abandonRetry(runCtx, retryStore, ref, fmt.Sprintf("auto-retry abandoned: %v", rerr))
+				return
+			}
+		}
 	}
-	// Narrow the race window: read the run right before the resume and refuse
-	// if it is no longer auto-resumable (cancelled by stop-on-close, moved
-	// to a paused state by another writer). The SubmitResume CAS is the
-	// authoritative close, but this pre-check spares the queue publish + a
-	// rollback on the common case.
-	if r, err := s.cfg.Store.LoadRun(runCtx, ref.ID); err == nil && r != nil && !r.Status.CanAutoResume() {
-		adm.rollback(s.logger)
-		s.abandonRetry(runCtx, retryStore, ref,
-			fmt.Sprintf("auto-retry abandoned: run is %s (%s)", r.Status, strings.TrimSpace(r.Error)))
-		return
+	if resolved {
+		// Narrow the race window: read the run right before the resume and refuse
+		// if it is no longer auto-resumable (cancelled by stop-on-close, moved
+		// to a paused state by another writer). The SubmitResume CAS is the
+		// authoritative close, but this pre-check spares the queue publish + a
+		// rollback on the common case.
+		// A run deleted since the first read has nothing left to resume.
+		_, r, lerr := store.ObserveRunFrom(runCtx, s.cfg.Store, ref.ID)
+		if errors.Is(lerr, store.ErrRunDeleted) {
+			adm.rollback(s.logger)
+			s.infof("retry sweeper: run %s was deleted during its retry pass — its retry ends with it", ref.ID)
+			return
+		}
+		if lerr == nil && r != nil && !r.Status.CanAutoResume() {
+			adm.rollback(s.logger)
+			s.abandonRetry(runCtx, retryStore, ref,
+				fmt.Sprintf("auto-retry abandoned: run is %s (%s)", r.Status, strings.TrimSpace(r.Error)))
+			return
+		}
+		_, err = resumer.Resume(runCtx, retrySpec)
+		if err != nil && usageFrozen != nil && (errors.Is(err, runtime.ErrWorkflowSourceChanged) || errors.Is(err, runview.ErrCurrentProgramUnloadable)) {
+			// The bot changed during the usage wait — its source, or into a
+			// program that no longer compiles: its current program was refused
+			// before anything moved or was published, so the program the park
+			// froze is resumed instead, in this pass and on this admission.
+			frozen, err = s.resumeUsageFrozen(runCtx, resumer, ref, run, usageFrozen, retrySpec.Admitted, err)
+		}
 	}
-	if _, err := resumer.Resume(runCtx, retrySpec); err != nil {
+	if err != nil {
 		// Could be transient (a publish blip) or permanent (the bot was
 		// redeployed and the workflow hash moved). We do NOT pass Force:
 		// resuming a checkpoint against a workflow that changed underneath
-		// is how a run silently does the wrong thing. Re-arm within the
-		// attempt budget and surface the error verbatim. The metered slot
-		// follows the error's own fact (#1725): a resume whose publish
-		// landed and then reported failure keeps the slot — the runner may
-		// already have claimed that message, and a resume meters an
-		// execution attempt by design (the same charge handleResumeRun
-		// makes). Only a resume proven not to have started hands it back.
+		// is how a run silently does the wrong thing — a park's frozen
+		// program needs none, it IS the program the checkpoint was taken
+		// under. Re-arm within the attempt budget and surface the
+		// error verbatim. The metered slot follows the error's own fact
+		// (#1725): a resume whose publish landed and then reported failure
+		// keeps the slot — the runner may already have claimed that
+		// message, and a resume meters an execution attempt by design (the
+		// same charge handleResumeRun makes). Only a resume proven not to
+		// have started hands it back.
 		if !runview.RunMayHaveStarted(err) {
 			adm.rollback(s.logger)
 		}
@@ -323,6 +407,15 @@ func (s *Server) resumeDueRetry(ctx context.Context, retryStore store.RunRetrySt
 			s.abandonRetry(runCtx, retryStore, ref, fmt.Sprintf("auto-retry abandoned: %v", err))
 			return
 		}
+		// A forge credential no run receives — a launch var of the run's
+		// stored inputs carrying a forge token, which every resume judges
+		// again, or a resolved secret the run vetter refuses — is refused
+		// identically on every cycle, before any publish: only a person
+		// removing the token, or relaunching without it, lifts it.
+		if errors.Is(err, cloudpublisher.ErrRunForgeCredentialRefused) {
+			s.abandonRetry(runCtx, retryStore, ref, fmt.Sprintf("auto-retry abandoned: resuming needs an operator (%v)", err))
+			return
+		}
 		// A slot wait is not an attempt: the key the run sealed is full of
 		// OTHER runs, the resume refused before any publish, and the only
 		// thing that ends the wait is one of those runs ending. Asked again
@@ -331,8 +424,23 @@ func (s *Server) resumeDueRetry(ctx context.Context, retryStore store.RunRetrySt
 			s.deferCredSlotRetry(runCtx, retryStore, ref, run, err)
 			return
 		}
+		// A refusal only a person lifts — an undecided effect, a scratch or
+		// a lineage that does not travel, an artifact contract the program
+		// no longer meets, a required secret that resolves to nothing — is
+		// refused identically on every cycle: automation ends here, named,
+		// instead of spending the budget on it.
+		if runview.ResumeNeedsOperator(err) {
+			s.abandonRetry(runCtx, retryStore, ref, fmt.Sprintf("auto-retry abandoned: resuming needs an operator (%v)", err))
+			return
+		}
+		if errors.Is(err, runview.ErrFrozenProgramStale) {
+			s.countRetry(retryResultFrozenStale)
+		}
 		s.reArmRetry(runCtx, retryStore, ref, err)
 		return
+	}
+	if frozen != nil {
+		s.countRetry(retryResultFrozenReadmitted)
 	}
 
 	// A PROBE's resume is speculative by construction: the preflight it
@@ -373,6 +481,144 @@ func (s *Server) resumeDueRetry(ctx context.Context, retryStore store.RunRetrySt
 	})
 	s.infof("retry sweeper: run %s (tenant %s) resumed after its provider quota window reopened (attempt %d)",
 		ref.ID, ref.TenantID, retryAttempts(ref))
+}
+
+// claimRunRetry claims ref's due retry (store.RunRetryStore.ClaimRunRetry)
+// and returns the context the pass goes on under (writeRetryBound): the rest
+// of the pass keeps it for its reads of the run, its writes to it and the
+// resume it hands it to.
+func (s *Server) claimRunRetry(ctx context.Context, retryStore store.RunRetryStore, ref mongostore.RetryDueRef) (context.Context, bool, error) {
+	return s.writeRetryBound(ctx, ref.ID, func(ctx context.Context) (bool, error) {
+		return retryStore.ClaimRunRetry(ctx, ref.ID, ref.RetryAfter())
+	})
+}
+
+// writeRetryBound makes one write of the retry of run id and returns the
+// context it was made under. A run born Exact × Incarnation refuses a write
+// made without its binding (store.ErrRunDataBindingRequired), and the refused
+// write wrote nothing: the run is read through the door (store.ObserveRun) and
+// the write made again under the binding the door returns. A protocol-0 run is
+// written under ctx, unbound.
+func (s *Server) writeRetryBound(ctx context.Context, id string, write func(context.Context) (bool, error)) (context.Context, bool, error) {
+	won, err := write(ctx)
+	if !errors.Is(err, store.ErrRunDataBindingRequired) {
+		return ctx, won, err
+	}
+	bound, _, observeErr := store.ObserveRun(ctx, s.cfg.Store, id)
+	if observeErr != nil {
+		return ctx, false, fmt.Errorf("%w, and the run could not be read through its binding: %w", err, observeErr)
+	}
+	won, err = write(bound)
+	return bound, won, err
+}
+
+// The frozen-program annotations of iterion_runs_retry_resumed_total, counted
+// beside a pass's own result.
+const (
+	retryResultFrozenReadmitted  = "frozen_readmitted"
+	retryResultFrozenStale       = "frozen_stale"
+	retryResultFrozenUnavailable = "frozen_unavailable"
+)
+
+// frozenReadmission decides, on the run read after the claim, which program
+// its resume carries (store.Run.ReadmitFrozen): frozen, the FrozenResume a
+// capacity park's record names, to republish now; usageFrozen, the record a
+// usage-window park left, resumed only if the bot's current program is
+// refused because its source changed or it no longer compiles
+// (resumeUsageFrozen); both nil for the bot's current program. settled true:
+// the retry was abandoned or re-armed here and the pass ends.
+//
+// A record that no longer binds the run (another attempt, another program) is
+// counted and ignored, never abandoned on. A bound record, capacity or usage,
+// is kept only while the stored bot it launched from still exists, as the
+// incarnation the parked attempt ran — deletion is the operator's lever to
+// stop a run's automation, frozen or not, so a deleted bot abandons the
+// retry, and a slug re-created since that attempt is another bot whose
+// predecessor's program is never re-admitted: its record is counted stale
+// and ignored. An inline or baked program has no row to delete. A bound
+// capacity record's envelope must read and verify: a store failure re-arms
+// (nothing is metered yet), an envelope that is gone or corrupt is counted
+// and the run takes the current program — refused if it changed, the same
+// answer as before any freeze. A bound usage record's envelope is read later,
+// only when needed.
+func (s *Server) frozenReadmission(ctx context.Context, retryStore store.RunRetryStore, ref mongostore.RetryDueRef, run *store.Run) (frozen *runview.FrozenResume, usageFrozen *store.FrozenProgram, settled bool) {
+	fp, verdict := run.ReadmitFrozen()
+	switch {
+	case verdict == store.FrozenStale:
+		s.countRetry(retryResultFrozenStale)
+		s.debugf("retry sweeper: run %s: its frozen program (%s) no longer binds the run — resuming its bot's current program", ref.ID, fp.Key)
+		return nil, nil, false
+	case verdict != store.FrozenBound:
+		return nil, nil, false
+	}
+	if run.BotSourceTenant != "" {
+		bs, err := s.storedResumeBot(ctx, run.BotSourceTenant, run.FilePath)
+		if err != nil {
+			if errors.Is(err, errResumeResolveTransient) {
+				s.reArmRetry(ctx, retryStore, ref, err)
+				return nil, nil, true
+			}
+			s.abandonRetry(ctx, retryStore, ref, fmt.Sprintf("auto-retry abandoned: %v", err))
+			return nil, nil, true
+		}
+		// An attempt resolves its stored bot before it is queued, so a row
+		// born after the parked attempt's marker is another incarnation of
+		// the slug: the program that attempt ran came from a row deleted
+		// since, and is never re-admitted, on either park's road. The record
+		// is ignored as a stale one is: the run takes its bot's current
+		// program, refused if it changed.
+		if bs.CreatedAt.After(fp.QueuedAt) {
+			s.countRetry(retryResultFrozenStale)
+			s.warnf("retry sweeper: run %s: its stored bot %s was re-created after its parked attempt — its frozen program (%s) is not re-admitted, resuming the bot's current program", ref.ID, bs.Slug, fp.Key)
+			return nil, nil, false
+		}
+	}
+	switch {
+	case fp.Source == store.FrozenProgramSourceUsageWindow:
+		return nil, fp, false
+	case fp.Source != store.FrozenProgramSourceCapacity:
+		s.warnf("retry sweeper: run %s: its frozen program (%s) names a park this server does not know (%q) — resuming its bot's current program", ref.ID, fp.Key, fp.Source)
+		return nil, nil, false
+	}
+	env, err := runview.LoadFrozenProgram(ctx, store.AsIRBlobStore(s.cfg.Store), run.ID, fp)
+	if errors.Is(err, runview.ErrFrozenProgramUnavailable) {
+		s.countRetry(retryResultFrozenUnavailable)
+		s.warnf("retry sweeper: run %s: %v — resuming its bot's current program instead, refused if it changed", ref.ID, err)
+		return nil, nil, false
+	}
+	if err != nil {
+		s.reArmRetry(ctx, retryStore, ref, err)
+		return nil, nil, true
+	}
+	return &runview.FrozenResume{Program: *fp, Envelope: env}, nil, false
+}
+
+// resumeUsageFrozen resumes the program a usage-window park froze (fp), once
+// the bot's current program was refused (refused) because its source changed
+// (runtime.ErrWorkflowSourceChanged) or it no longer compiles
+// (runview.ErrCurrentProgramUnloadable): the second resume of the pass, on
+// the admission the first was judged and metered under (admitted). It
+// returns the program it resumed and that resume's error, which the caller
+// handles as it handles any resume's.
+//
+// An envelope that is gone or corrupt is counted and the current program's
+// refusal stands (nil, refused): the run is re-armed on it as before any
+// freeze. Any other read error is returned as the pass's error, nothing
+// resumed: the caller refunds the admission and re-arms.
+func (s *Server) resumeUsageFrozen(ctx context.Context, resumer runResumer, ref mongostore.RetryDueRef, run *store.Run, fp *store.FrozenProgram, admitted *runview.GateAdmission, refused error) (*runview.FrozenResume, error) {
+	env, err := runview.LoadFrozenProgram(ctx, store.AsIRBlobStore(s.cfg.Store), run.ID, fp)
+	if errors.Is(err, runview.ErrFrozenProgramUnavailable) {
+		s.countRetry(retryResultFrozenUnavailable)
+		s.warnf("retry sweeper: run %s: its bot changed during its usage wait and %v — its current program's refusal stands", ref.ID, err)
+		return nil, refused
+	}
+	if err != nil {
+		return nil, fmt.Errorf("its bot changed during its usage wait (%v) and its frozen program could not be read: %w", refused, err)
+	}
+	frozen := &runview.FrozenResume{Program: *fp, Envelope: env}
+	s.infof("retry sweeper: run %s: its bot changed during its usage wait — resuming the program it was parked with", ref.ID)
+	_, err = resumer.Resume(ctx, runview.ResumeSpec{RunID: ref.ID, Automatic: true, Admitted: admitted, Frozen: frozen})
+	return frozen, err
 }
 
 // circuitRetryDelayAt spreads a circuit-delayed cohort while preserving the
@@ -422,7 +668,8 @@ func retryDenialIsTransient(reason string) bool {
 	// denyRepoQuota belongs with the other MONTHLY ceilings: it refills on
 	// the 1st like they do, so abandoning the run on it would throw work
 	// away for a condition that resolves itself on a calendar.
-	case denyMonthlyRunQuota, denyMonthlyCostCap, denyConcurrencyCap, denyLaunchRateLimited, denyRepoQuota:
+	// A team's ceilings (ADR-175 D2) refill on the same calendar.
+	case denyMonthlyRunQuota, denyMonthlyCostCap, denyTeamMonthlyRunQuota, denyTeamMonthlyCostCap, denyConcurrencyCap, denyLaunchRateLimited, denyRepoQuota:
 		return true
 	// The fork lane's fail-closed arms (ADR-162 decision 5) are all 503
 	// conditions — an unreadable team or org, a counter that cannot be
@@ -563,10 +810,10 @@ var errRetryAdmissionDeferred = errors.New("admission deferred")
 // did not resolve for a store blip (errResumeResolveTransient). Those are the
 // transient causes reArmRetry is handed; the shared circuit and a credential's
 // slot cap defer the row before it gets there (DelayRunRetry, which keeps the
-// release). A Resume error is not one: the bot redeployed under the run and
-// its workflow hash moved, which fails identically on every cycle, or a
-// publish that may have landed (runview.RunMayHaveStarted), whose admission
-// the resume kept.
+// release). A Resume error is not one: the bot redeployed under a run whose
+// park recorded no program and its workflow hash moved, which fails
+// identically on every cycle, or a publish that may have landed
+// (runview.RunMayHaveStarted), whose admission the resume kept.
 func releasedRetryRefusalIsTransient(cause error) bool {
 	return errors.Is(cause, errRetryAdmissionDeferred) || errors.Is(cause, errResumeResolveTransient)
 }
@@ -630,9 +877,11 @@ func (s *Server) backOffReleasedRetry(ctx context.Context, retryStore store.RunR
 
 // retryMaxAttempts reads the run's launch-time attempt budget. Falls back
 // to the package default when the run predates the snapshot, so a re-arm is
-// still bounded.
+// still bounded. The run is read through the read door
+// (store.ObserveRunFrom), without its write lock: the budget is read, and the
+// caller makes its own write.
 func (s *Server) retryMaxAttempts(ctx context.Context, runID string) int {
-	r, err := s.cfg.Store.LoadRun(ctx, runID)
+	_, r, err := store.ObserveRunFrom(ctx, s.cfg.Store, runID, store.LockFreeObservation())
 	if err != nil || r == nil || r.RetryPolicy == nil || r.RetryPolicy.MaxAttempts <= 0 {
 		return retrypolicy.DefaultMaxAttempts
 	}

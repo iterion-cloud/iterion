@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/recipe"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/recipe"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 func TestLiteralTemplateRenderingIsSinglePass(t *testing.T) {
@@ -70,7 +70,7 @@ func TestLiteralTemplateMultimodalAndImages(t *testing.T) {
 	wf := &ir.Workflow{Prompts: map[string]*ir.Prompt{"p": {Name: "p", Body: body}}}
 	e := NewClawExecutor(NewRegistry(), wf)
 	td := &TemplateData{Attachments: map[string]AttachmentInfo{"pic": {Name: "pic", Path: path, HostPath: path, MIME: "image/png"}}}
-	text, blocks := e.buildUserContent("p", nil, td, map[string]bool{"pic": true})
+	text, blocks := e.buildUserContent("p", e.promptContext(nil, nil, td), map[string]bool{"pic": true})
 	if text != `Show {{attachments.pic}} then `+path+` and {{` {
 		t.Fatalf("text=%q", text)
 	}

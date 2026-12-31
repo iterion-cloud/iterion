@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // TestAuthRoutes_StoreFailuresAnswerTheGenericBody drives the identity
@@ -18,6 +18,7 @@ import (
 // public invitation lookup among them, reachable with any token string. Each
 // must answer 500 with the generic body and log the cause.
 func TestAuthRoutes_StoreFailuresAnswerTheGenericBody(t *testing.T) {
+	t.Parallel()
 	authed := func(f *authRouteFixture, r *http.Request) *http.Request {
 		return r.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: f.user.User.ID, TeamID: "ta", Role: identity.RoleAdmin, OrgID: "o1", OrgRole: identity.OrgRoleAdmin}))
 	}
@@ -80,6 +81,7 @@ func TestHandleDesktopExchange_AStoreFailureIsNotAnInvalidTicket(t *testing.T) {
 // 500, the cause logged — and the link still resets the password once the
 // store answers. An unknown link stays 401.
 func TestHandlePasswordResetConfirm_AStoreFailureLeavesTheLinkUsable(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		arm  func(f *authRouteFixture)
@@ -146,7 +148,7 @@ func TestHandleInvitationAccept_AFailedOrgReadKeepsTheOwner(t *testing.T) {
 	if _, err := f.s.authStore().CreateTeam(ctx, identity.Team{ID: "tb", OrgID: "o1", Name: "TB", Slug: "tb", CreatedAt: time.Now()}); err != nil {
 		t.Fatalf("seed team tb: %v", err)
 	}
-	token, _, err := f.svc.CreateInvitation(testMintVerdictContext(ctx), "tb", fixtureEmail, identity.RoleMember, "someone-else")
+	token, _, err := f.svc.CreateInvitation(testMintVerdictContext(ctx), auth.InvitationRequest{TeamID: "tb", Email: fixtureEmail, Role: identity.RoleMember, InvitedBy: "someone-else"})
 	if err != nil {
 		t.Fatalf("CreateInvitation: %v", err)
 	}

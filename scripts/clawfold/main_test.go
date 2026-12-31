@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/clawfold"
-	"github.com/SocialGouv/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/clawfold"
+	"github.com/iterion-cloud/iterion/internal/gittest"
 )
 
 const consumer = `package main
@@ -69,7 +69,7 @@ func TestRewriteThenUnrewriteGivesTheFileBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(got), `"github.com/SocialGouv/iterion/pkg/claw/pkg/api"`) {
+	if !strings.Contains(string(got), `"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"`) {
 		t.Fatalf("after rewrite:\n%s", got)
 	}
 	stdout.Reset()
@@ -118,7 +118,7 @@ func TestApplyLandsOnlyThePlanItIsGiven(t *testing.T) {
 	pin := gittest.Run(t, src, "rev-parse", "HEAD")
 
 	root := gittest.SourceRepo(t)
-	write(root, "go.mod", "module github.com/SocialGouv/iterion\n\ngo 1.26\n")
+	write(root, "go.mod", "module github.com/iterion-cloud/iterion\n\ngo 1.26\n")
 	write(root, "vendor/modules.txt", "# github.com/SocialGouv/claw-code-go v0.0.0-20261106142829-"+pin[:12]+"\n## explicit; go 1.26\ngithub.com/SocialGouv/claw-code-go/pkg/api\n")
 	write(root, "vendor/github.com/SocialGouv/claw-code-go/LICENSE", "MIT\n")
 	write(root, "vendor/github.com/SocialGouv/claw-code-go/pkg/api/api.go", api)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -224,7 +225,7 @@ func TestClampFillsTheUnsetAndCapsTheGreedy(t *testing.T) {
 	greedy := Limits{
 		Wall: time.Hour, CPU: time.Hour,
 		Memory: 1 << 40, ScriptBytes: 1 << 30, ResultBytes: 1 << 30,
-		ToolCalls: 1 << 20, ToolResultBytes: 1 << 30,
+		ToolCalls: 1 << 20, ConcurrentToolCalls: 99, StoreEntries: 100, StoreBytes: 1 << 20, ToolResultBytes: 1 << 30,
 	}
 	got, clamped = greedy.Clamp()
 	if !clamped {
@@ -240,7 +241,7 @@ func TestClampFillsTheUnsetAndCapsTheGreedy(t *testing.T) {
 	// ceiling, honoured like any other value.
 	modest := Limits{
 		Wall: time.Second, CPU: 2 * time.Second, Memory: MemoryFloor().Memory, ScriptBytes: 10, ResultBytes: 20,
-		ToolCalls: 7, ToolResultBytes: 512,
+		ToolCalls: 7, ConcurrentToolCalls: 2, StoreEntries: 7, StoreBytes: 512, ToolResultBytes: 512,
 	}
 	got, clamped = modest.Clamp()
 	if clamped {
@@ -256,7 +257,7 @@ func TestClampFillsTheUnsetAndCapsTheGreedy(t *testing.T) {
 	// direction it moves.
 	underFloor := Limits{
 		Wall: time.Second, CPU: 2 * time.Second, Memory: 8 << 20, ScriptBytes: 10, ResultBytes: 20,
-		ToolCalls: 7, ToolResultBytes: 512,
+		ToolCalls: 7, ConcurrentToolCalls: 2, StoreEntries: 7, StoreBytes: 512, ToolResultBytes: 512,
 	}
 	got, clamped = underFloor.Clamp()
 	if !clamped {
@@ -424,11 +425,24 @@ func TestTheEvidenceInARefusalIsBoundedInBytes(t *testing.T) {
 	}
 }
 
-// The posture verdict is ONE place, and both of its refusing branches are
-// unreachable through the real syscalls on a healthy kernel and build — which
-// is exactly why they are a function with a witness.
-func TestTheConfinementVerdictRefusesBothWeakPostures(t *testing.T) {
-	healthy := Applied{LandlockABI: 4, AllThreads: true, CPUSeconds: 10, MemoryBytes: 1 << 20}
+// The bound is cut on a rune boundary (#4466): a multi-byte character at the
+// cut used to leave half of itself in the refusal message.
+func TestTheEvidenceInARefusalIsCutOnARuneBoundary(t *testing.T) {
+	// "a" then 100 × "é": byte 100 is the second byte of the 50th é.
+	got := clip("a"+strings.Repeat("é", 100), 100)
+	if want := "a" + strings.Repeat("é", 49) + "…"; got != want {
+		t.Fatalf("clip = %q (%d bytes), want the 99 bytes before the straddling é, then the marker", got, len(got))
+	}
+	if got, want := clip(strings.Repeat("y", 150), 100), strings.Repeat("y", 100)+"…"; got != want {
+		t.Fatalf("clip of 150 ASCII bytes = %q, want the 100 of the bound, then the marker", got)
+	}
+}
+
+// The posture verdict is ONE place, and its refusing branches are unreachable
+// through the real syscalls on a healthy kernel and build — which is exactly
+// why they are a function with a witness.
+func TestTheConfinementVerdictRefusesEveryWeakPosture(t *testing.T) {
+	healthy := Applied{LandlockABI: 4, SocketsDenied: true, AllThreads: true, CPUSeconds: 10, MemoryBytes: 1 << 20}
 
 	if got := confinementVerdict(healthy, Request{}); got != nil {
 		t.Errorf("a healthy posture was refused: %+v", got)
@@ -458,6 +472,24 @@ func TestTheConfinementVerdictRefusesBothWeakPostures(t *testing.T) {
 	}
 	if confinementVerdict(oneThread, Request{AllowSingleThreadConfinement: true}) != nil {
 		t.Error("the explicit allowance did not take")
+	}
+
+	// No socket wall has NO allowance: neither escape hatch the other two
+	// postures offer may admit it, alone or together.
+	open := healthy
+	open.SocketsDenied = false
+	for _, req := range []Request{{}, {AllowWithoutLandlock: true, AllowSingleThreadConfinement: true}} {
+		got = confinementVerdict(open, req)
+		if got == nil || got.Refusal != RefusalUnavailable {
+			t.Fatalf("a posture with the network open was accepted under %+v: %+v", req, got)
+		}
+	}
+	// And a kernel with no Landlock still runs with the wall: the allowance
+	// is about the filesystem only.
+	noLandlockWalled := healthy
+	noLandlockWalled.LandlockABI = 0
+	if confinementVerdict(noLandlockWalled, Request{AllowWithoutLandlock: true}) != nil {
+		t.Error("allow_without_landlock no longer admits a kernel without Landlock that still denies sockets")
 	}
 }
 
@@ -573,6 +605,30 @@ func TestADeathIsReadInOrderOfEvidence(t *testing.T) {
 			}
 			if resp.Refusal != tc.want {
 				t.Errorf("got %q, want %s (message: %s)", resp.Refusal, tc.want, resp.Message)
+			}
+		})
+	}
+}
+
+// The memory bound is room above the base (#3383). Zero is "nobody chose" and
+// must stay no bound at all: base+0 would be a limit the child already meets,
+// killing it on its next allocation. A sum past the range saturates rather than
+// wrapping to a limit under the base.
+func TestTheMemoryBoundIsRoomAboveTheBase(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		base   uint64
+		memory int64
+		want   uint64
+	}{
+		{"room above the base", 86 << 20, 64 << 20, 150 << 20},
+		{"nobody chose", 86 << 20, 0, 0},
+		{"a negative bound is not a tiny one", 86 << 20, -1, 0},
+		{"a sum past the range saturates", math.MaxUint64 - 10, 64 << 20, math.MaxUint64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := growthBound(tc.base, tc.memory); got != tc.want {
+				t.Errorf("growthBound(%d, %d) = %d, want %d", tc.base, tc.memory, got, tc.want)
 			}
 		})
 	}

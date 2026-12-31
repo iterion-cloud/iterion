@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +16,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/rendergate"
+	"github.com/iterion-cloud/iterion/internal/rendergate"
+	"github.com/iterion-cloud/iterion/pkg/cloud/metrics"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 	"gopkg.in/yaml.v3"
 )
 
@@ -578,6 +583,268 @@ func TestChartRenderCloudBotOverrideAlerts(t *testing.T) {
 	for _, r := range rules {
 		if strings.Contains(fmt.Sprint(r["expr"]), "iterion_bot_override_unorderable_version") {
 			t.Errorf("a rule alerts on the unorderable class (%v) — it is informational only", r["alert"])
+		}
+	}
+}
+
+// bootSeries is every sample a fresh metrics registry serves before any
+// event, by family: what a rule sees on a pod that has counted nothing yet.
+func bootSeries(t *testing.T) map[string][]map[string]string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	metrics.New().Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	parser := expfmt.NewTextParser(model.UTF8Validation)
+	fams, err := parser.TextToMetricFamilies(rec.Body)
+	if err != nil {
+		t.Fatalf("parse the registry's exposition: %v", err)
+	}
+	out := map[string][]map[string]string{}
+	for name, f := range fams {
+		for _, m := range f.GetMetric() {
+			labels := map[string]string{}
+			for _, l := range m.GetLabel() {
+				labels[l.GetName()] = l.GetValue()
+			}
+			out[name] = append(out[name], labels)
+		}
+	}
+	return out
+}
+
+// seriesSelector is one iterion_* vector selector of a rule expression.
+type seriesSelector struct {
+	name     string
+	matchers []labelMatcher
+	// ranged: the selector carries a range ([15m]) — the input of increase(),
+	// rate() and their kind.
+	ranged bool
+}
+
+type labelMatcher struct{ label, op, value string }
+
+func (s seriesSelector) String() string {
+	var ms []string
+	for _, m := range s.matchers {
+		ms = append(ms, fmt.Sprintf("%s%s%q", m.label, m.op, m.value))
+	}
+	return s.name + "{" + strings.Join(ms, ",") + "}"
+}
+
+var (
+	seriesSelectorRe = regexp.MustCompile(`\b(iterion_[A-Za-z0-9_]+)\s*(\{[^}]*\})?\s*(\[[^\]]+\])?`)
+	labelMatcherRe   = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(=~|!~|!=|=)\s*"((?:[^"\\]|\\.)*)"\s*$`)
+	tokenAlternation = regexp.MustCompile(`^[A-Za-z0-9_]+(\|[A-Za-z0-9_]+)*$`)
+)
+
+// seriesSelectors reads the iterion_* selectors of a rule expression.
+func seriesSelectors(t *testing.T, expr string) []seriesSelector {
+	t.Helper()
+	var out []seriesSelector
+	for _, m := range seriesSelectorRe.FindAllStringSubmatch(expr, -1) {
+		sel := seriesSelector{name: m[1], ranged: m[3] != ""}
+		if body := strings.Trim(m[2], "{}"); strings.TrimSpace(body) != "" {
+			for _, part := range strings.Split(body, ",") {
+				lm := labelMatcherRe.FindStringSubmatch(part)
+				if lm == nil {
+					t.Fatalf("expr %q: matcher %q is not one this test reads (a comma inside a value?)", expr, part)
+				}
+				sel.matchers = append(sel.matchers, labelMatcher{lm[1], lm[2], lm[3]})
+			}
+		}
+		out = append(out, sel)
+	}
+	return out
+}
+
+// matches applies Prometheus's matcher semantics (a regex matches the whole
+// value) to one served label set.
+func (m labelMatcher) matches(labels map[string]string) bool {
+	v := labels[m.label]
+	switch m.op {
+	case "=":
+		return v == m.value
+	case "!=":
+		return v != m.value
+	}
+	ok := regexp.MustCompile("^(?:" + m.value + ")$").MatchString(v)
+	return ok == (m.op == "=~")
+}
+
+func servedMatching(served []map[string]string, matchers []labelMatcher) int {
+	n := 0
+	for _, labels := range served {
+		all := true
+		for _, m := range matchers {
+			all = all && m.matches(labels)
+		}
+		if all {
+			n++
+		}
+	}
+	return n
+}
+
+// instantPerKeyGauges are the series a rule reads as they stand whose
+// children are keyed by a value no boot can know (a bot slug): a gauge child
+// born at its value is read at its first scrape, so nothing is lost. Never
+// valid for a ranged read.
+var instantPerKeyGauges = map[string]string{
+	"iterion_bot_override_shadows_newer": "one gauge per platform override's slug, set by the shadow check's pass",
+}
+
+// Every iterion_* series a chart rule reads is served by a FRESH registry, at
+// boot, before the process counted anything: a counter child born by its
+// first Inc is first scraped at 1, and increase() or rate() never sees that
+// event — a single freeze failure would not page, a single legacy resume per
+// pod would record 0 on the gate the version checklist reads. A ranged read
+// must find, at boot, a child matching its matchers, and one for each value
+// an =~ alternation names; an instant read of a per-key gauge is the one
+// exemption, by name. Red when a rule reads a series, or a value of one, that
+// is left to its first Inc.
+func TestChartRenderRuleSeriesAreServedAtBoot(t *testing.T) {
+	docs := manifests(t, mustRender(t, "-f", "values-prod.yaml", "-f", "testdata/values-datastores.yaml", "-f", "testdata/values-backup.yaml", "--set", "metrics.prometheusRule.enabled=true"))
+	boot := bootSeries(t)
+	ranged := 0
+	for group, rules := range ruleGroups(t, docs) {
+		for _, r := range rules {
+			name := fmt.Sprint(r["alert"])
+			if r["alert"] == nil {
+				name = fmt.Sprint(r["record"])
+			}
+			expr := fmt.Sprint(r["expr"])
+			sels := seriesSelectors(t, expr)
+			if strings.Contains(expr, "iterion_") && len(sels) == 0 {
+				t.Fatalf("%s/%s: expr %q names iterion_ and no selector was read: the scan is broken", group, name, expr)
+			}
+			for _, sel := range sels {
+				served := boot[sel.name]
+				if !sel.ranged {
+					if len(served) == 0 && instantPerKeyGauges[sel.name] == "" {
+						t.Errorf("%s/%s reads %s, which a fresh registry does not serve", group, name, sel.name)
+					}
+					continue
+				}
+				ranged++
+				if _, exempt := instantPerKeyGauges[sel.name]; exempt {
+					t.Errorf("%s/%s reads the per-key gauge %s through a range: its children are not created at boot", group, name, sel.name)
+				}
+				if servedMatching(served, sel.matchers) == 0 {
+					t.Errorf("%s/%s reads %s through a range, and a fresh registry serves no child it selects: the first event of each child is invisible to the rule", group, name, sel)
+					continue
+				}
+				for i, m := range sel.matchers {
+					if m.op != "=~" || !tokenAlternation.MatchString(m.value) {
+						continue
+					}
+					for _, v := range strings.Split(m.value, "|") {
+						one := slices.Clone(sel.matchers)
+						one[i] = labelMatcher{m.label, "=", v}
+						if servedMatching(served, one) == 0 {
+							t.Errorf("%s/%s reads %s{%s=%q} through a range, and a fresh registry serves no such child", group, name, sel.name, m.label, v)
+						}
+					}
+				}
+			}
+		}
+	}
+	if ranged == 0 {
+		t.Fatal("no ranged read of an iterion_* series in the render: the scan is broken")
+	}
+	for name := range instantPerKeyGauges {
+		if len(boot[name]) != 0 {
+			t.Errorf("%s is served at boot: drop its exemption", name)
+		}
+	}
+}
+
+// The capacity transit's alerts (ADR-167 T4a): each rule reads the outcome
+// the runner or the publisher really emits, aggregated across pods (every
+// runner pod and server replica publishes its own counters, so an
+// un-aggregated expr is one page per pod); that a fresh registry serves what
+// each reads is TestChartRenderRuleSeriesAreServedAtBoot's. `expired` and
+// `unheld_out_of_transit` page nobody: the first fails closed and is
+// expected, the second measures an exposure. `legacy` is recorded, never
+// alerted on: a rolling deploy expects it, and the version checklist reads
+// the recording.
+func TestChartRenderCapacityAlerts(t *testing.T) {
+	docs := manifests(t, mustRender(t, "-f", "values-prod.yaml", "--set", "metrics.prometheusRule.enabled=true"))
+	rules := ruleGroups(t, docs)["iterion.cloud"]
+	if len(rules) == 0 {
+		t.Fatal("no iterion.cloud group in the render")
+	}
+	for _, tc := range []struct{ alert, series, matcher, agg string }{
+		{"IterionCapacityReassertErrors", "iterion_capacity_reassert_total", fmt.Sprintf("outcome=%q", metrics.CapacityError), "sum by (stage) ("},
+		{"IterionCapacityLaunchReassertErrors", "iterion_capacity_launch_reassert_total", fmt.Sprintf("outcome=%q", metrics.CapacityLaunchError), "sum("},
+		{"IterionFrozenProgramNotRecorded", "iterion_capacity_frozen_program_total", fmt.Sprintf("outcome=~\"%s|%s\"", metrics.FrozenProgramFreezeFailed, metrics.FrozenProgramHashMismatch), "sum by (source, outcome) ("},
+	} {
+		r := rule(rules, tc.alert, map[string]string{"severity": "warning"})
+		if r == nil {
+			t.Errorf("no %s warning rule: the series would be scraped and read by nobody", tc.alert)
+			continue
+		}
+		expr := fmt.Sprint(r["expr"])
+		for _, want := range []string{tc.series + "{" + tc.matcher + "}", tc.agg, "> 0"} {
+			if !strings.Contains(expr, want) {
+				t.Errorf("%s expr = %q, want it to contain %q", tc.alert, expr, want)
+			}
+		}
+		if !strings.HasPrefix(expr, "sum") {
+			t.Errorf("%s expr = %q, want it aggregated across pods", tc.alert, expr)
+		}
+	}
+	var recorded map[string]any
+	for _, r := range rules {
+		expr := fmt.Sprint(r["expr"])
+		if r["alert"] != nil && strings.Contains(expr, "iterion_capacity_reassert_total") {
+			for _, quiet := range []string{metrics.CapacityExpired, metrics.CapacityUnheldOutOfTransit, metrics.CapacityLegacy} {
+				if strings.Contains(expr, quiet) {
+					t.Errorf("alert %v pages on %s: %q", r["alert"], quiet, expr)
+				}
+			}
+		}
+		if r["record"] == "iterion:capacity_reassert_legacy:increase24h" {
+			recorded = r
+		}
+	}
+	if recorded == nil {
+		t.Fatal("no recording of the legacy series: the version checklist has nothing to read")
+	}
+	if expr := fmt.Sprint(recorded["expr"]); expr != fmt.Sprintf("sum((max_over_time(iterion_capacity_reassert_total{outcome=%q}[24h]) unless present_over_time(iterion_capacity_reassert_total{outcome=%q}[24h] offset 24h)) or increase(iterion_capacity_reassert_total{outcome=%q}[24h]))", metrics.CapacityLegacy, metrics.CapacityLegacy, metrics.CapacityLegacy) {
+		t.Errorf("legacy recording expr = %q", expr)
+	}
+}
+
+// The two any-event reads — the freeze alert and the legacy recording —
+// must see an event counted before a fresh pod's first scrape (#3876). A pod
+// KEDA adds for a pending message counts its first pickup within seconds,
+// and Prometheus first scrapes it up to 30 s after discovery: the first
+// sample is already 1, and increase() over a window that holds one sample
+// counts nothing. Each expression counts a series with no sample in the
+// previous window by its whole value, and an older series by its increase()
+// over the window; neither tests freshness on the series' first sample
+// alone (`offset w`), which one failed scrape would turn into a page on a
+// lifetime count. Red when either rule goes back to a bare increase().
+func TestChartRenderAnyEventRulesSeeAnEventBeforeAFreshPodsFirstScrape(t *testing.T) {
+	docs := manifests(t, mustRender(t, "-f", "values-prod.yaml", "--set", "metrics.prometheusRule.enabled=true"))
+	rules := ruleGroups(t, docs)["iterion.cloud"]
+	frozen := fmt.Sprintf("iterion_capacity_frozen_program_total{outcome=~\"%s|%s\"}", metrics.FrozenProgramFreezeFailed, metrics.FrozenProgramHashMismatch)
+	legacy := fmt.Sprintf("iterion_capacity_reassert_total{outcome=%q}", metrics.CapacityLegacy)
+	for _, tc := range []struct{ name, expr, series, window string }{
+		{"IterionFrozenProgramNotRecorded", "sum by (source, outcome) ((", frozen, "1h"},
+		{"iterion:capacity_reassert_legacy:increase24h", "sum((", legacy, "24h"},
+	} {
+		var expr string
+		for _, r := range rules {
+			if r["alert"] == tc.name || r["record"] == tc.name {
+				expr = fmt.Sprint(r["expr"])
+			}
+		}
+		want := tc.expr + "max_over_time(" + tc.series + "[" + tc.window + "]) unless present_over_time(" + tc.series + "[" + tc.window + "] offset " + tc.window + ")) or increase(" + tc.series + "[" + tc.window + "]))"
+		if tc.name == "IterionFrozenProgramNotRecorded" {
+			want += " > 0"
+		}
+		if expr != want {
+			t.Errorf("%s expr = %q, want %q", tc.name, expr, want)
 		}
 	}
 }
@@ -1600,8 +1867,8 @@ func TestChartRenderForfaitSecret(t *testing.T) {
 // nothing changes for an install that never opted in.
 func TestChartRenderImagePinning(t *testing.T) {
 	const digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	const runnerRef = "ghcr.io/socialgouv/iterion-runner-devbox@" + digest
-	const sandboxRef = "ghcr.io/socialgouv/iterion-sandbox-full@" + digest
+	const runnerRef = "ghcr.io/iterion-cloud/iterion-runner-devbox@" + digest
+	const sandboxRef = "ghcr.io/iterion-cloud/iterion-sandbox-full@" + digest
 	prod := []string{"-f", "values-prod.yaml"}
 	pool := []string{
 		"--set", "runnerPools[0].name=alpha",
@@ -1636,7 +1903,7 @@ func TestChartRenderImagePinning(t *testing.T) {
 		docs := manifests(t, mustRender(t, prod...))
 		for _, name := range []string{"iterion", "iterion-runner"} {
 			for _, img := range containerImages(t, docs, name) {
-				if !strings.HasPrefix(img, "ghcr.io/socialgouv/iterion:") || strings.Contains(img, "@") {
+				if !strings.HasPrefix(img, "ghcr.io/iterion-cloud/iterion:") || strings.Contains(img, "@") {
 					t.Fatalf("%s image = %q, want the shared repository with a tag", name, img)
 				}
 			}
@@ -1649,7 +1916,7 @@ func TestChartRenderImagePinning(t *testing.T) {
 		docs := manifests(t, mustRender(t, append(append(prod, pool...),
 			"--set", "image.digest="+digest,
 			"--set", "runner.cache.enabled=true")...))
-		want := "ghcr.io/socialgouv/iterion@" + digest
+		want := "ghcr.io/iterion-cloud/iterion@" + digest
 		for _, name := range []string{"iterion", "iterion-runner", "iterion-runner-pool-alpha"} {
 			assertAll(t, containerImages(t, docs, name), want)
 		}
@@ -1661,15 +1928,15 @@ func TestChartRenderImagePinning(t *testing.T) {
 	t.Run("runner.image and runnerPools[].image are consumed verbatim", func(t *testing.T) {
 		docs := manifests(t, mustRender(t, append(append(prod, pool...),
 			"--set", "image.digest="+digest,
-			"--set", "runner.image=ghcr.io/socialgouv/iterion-runner-devbox:edge",
-			"--set", "runnerPools[0].image=ghcr.io/socialgouv/iterion-runner-devbox:v3.246.0")...))
-		assertAll(t, containerImages(t, docs, "iterion"), "ghcr.io/socialgouv/iterion@"+digest)
-		assertAll(t, containerImages(t, docs, "iterion-runner"), "ghcr.io/socialgouv/iterion-runner-devbox:edge")
-		assertAll(t, containerImages(t, docs, "iterion-runner-pool-alpha"), "ghcr.io/socialgouv/iterion-runner-devbox:v3.246.0")
+			"--set", "runner.image=ghcr.io/iterion-cloud/iterion-runner-devbox:edge",
+			"--set", "runnerPools[0].image=ghcr.io/iterion-cloud/iterion-runner-devbox:v3.246.0")...))
+		assertAll(t, containerImages(t, docs, "iterion"), "ghcr.io/iterion-cloud/iterion@"+digest)
+		assertAll(t, containerImages(t, docs, "iterion-runner"), "ghcr.io/iterion-cloud/iterion-runner-devbox:edge")
+		assertAll(t, containerImages(t, docs, "iterion-runner-pool-alpha"), "ghcr.io/iterion-cloud/iterion-runner-devbox:v3.246.0")
 	})
 
 	t.Run("image.digest refuses every shape but sha256:<64 hex>", func(t *testing.T) {
-		for _, bad := range []string{"sha256:abc", "v4.7.1", "ghcr.io/socialgouv/iterion@" + digest, "@" + digest} {
+		for _, bad := range []string{"sha256:abc", "v4.7.1", "ghcr.io/iterion-cloud/iterion@" + digest, "@" + digest} {
 			mustRefuse(t, "image.digest must be", append(prod, "--set", "image.digest="+bad)...)
 		}
 	})
@@ -1678,16 +1945,16 @@ func TestChartRenderImagePinning(t *testing.T) {
 		on := slices.Clip(append(prod, "--set", "image.requireDigest=true"))
 		mustRefuse(t, "image (the server image)", on...)
 		mustRefuse(t, "image.requireDigest=true", on...)
-		mustRefuse(t, "runner.image resolves to \"ghcr.io/socialgouv/iterion-runner-devbox:edge\"", append(on,
+		mustRefuse(t, "runner.image resolves to \"ghcr.io/iterion-cloud/iterion-runner-devbox:edge\"", append(on,
 			"--set", "image.digest="+digest,
-			"--set", "runner.image=ghcr.io/socialgouv/iterion-runner-devbox:edge")...)
+			"--set", "runner.image=ghcr.io/iterion-cloud/iterion-runner-devbox:edge")...)
 		mustRefuse(t, "runnerPools[alpha].image resolves to", append(append(on, pool...),
 			"--set", "image.digest="+digest,
-			"--set", "runnerPools[0].image=ghcr.io/socialgouv/iterion-runner-devbox:v3.246.0")...)
+			"--set", "runnerPools[0].image=ghcr.io/iterion-cloud/iterion-runner-devbox:v3.246.0")...)
 		// A digest in the wrong field is still a tag reference.
 		mustRefuse(t, "runner.image resolves to", append(on,
 			"--set", "image.digest="+digest,
-			"--set", "runner.image=ghcr.io/socialgouv/iterion-runner-devbox:"+digest)...)
+			"--set", "runner.image=ghcr.io/iterion-cloud/iterion-runner-devbox:"+digest)...)
 		// A bare digest without a repository is the InvalidImageName shape
 		// only kubelet would reject: the guard is anchored at both ends.
 		mustRefuse(t, "runner.image resolves to \"@"+digest+"\"", append(on,
@@ -1702,13 +1969,13 @@ func TestChartRenderImagePinning(t *testing.T) {
 		enabled := slices.Clip(append(on, "--set", "runner.sandbox.enabled=true"))
 		mustRefuse(t, "config.extraEnv.ITERION_SANDBOX_DEFAULT_IMAGE", enabled...)
 		mustRefuse(t, "config.extraEnv.ITERION_SANDBOX_DEFAULT_IMAGE", append(enabled,
-			"--set", "config.extraEnv.ITERION_SANDBOX_DEFAULT_IMAGE=ghcr.io/socialgouv/iterion-sandbox-full:edge")...)
+			"--set", "config.extraEnv.ITERION_SANDBOX_DEFAULT_IMAGE=ghcr.io/iterion-cloud/iterion-sandbox-full:edge")...)
 		pinned := slices.Clip(append(enabled, "--set", "config.extraEnv.ITERION_SANDBOX_DEFAULT_IMAGE="+sandboxRef))
 		mustRender(t, pinned...)
 		// A pool's own env block overrides the ConfigMap's value: guarded too.
 		mustRefuse(t, "runnerPools[alpha].env.ITERION_SANDBOX_DEFAULT_IMAGE", append(append(pinned, pool...),
 			"--set", "runnerPools[0].image="+runnerRef,
-			"--set", "runnerPools[0].env.ITERION_SANDBOX_DEFAULT_IMAGE=ghcr.io/socialgouv/iterion-sandbox-full:edge")...)
+			"--set", "runnerPools[0].env.ITERION_SANDBOX_DEFAULT_IMAGE=ghcr.io/iterion-cloud/iterion-sandbox-full:edge")...)
 	})
 
 	t.Run("requireDigest asks for the shared sandbox: auto image only when a pod reads it", func(t *testing.T) {
@@ -1747,7 +2014,7 @@ func TestChartRenderImagePinning(t *testing.T) {
 			"--set", "runnerPools[0].image="+runnerRef,
 			"--set", "runnerPools[0].env.ITERION_SANDBOX_DEFAULT_IMAGE="+sandboxRef)
 		docs := manifests(t, mustRender(t, args...))
-		assertAll(t, containerImages(t, docs, "iterion"), "ghcr.io/socialgouv/iterion@"+digest)
+		assertAll(t, containerImages(t, docs, "iterion"), "ghcr.io/iterion-cloud/iterion@"+digest)
 		assertAll(t, containerImages(t, docs, "iterion-runner"), runnerRef)
 		if got := len(containerImages(t, docs, "iterion-runner")); got != 2 {
 			t.Fatalf("iterion-runner renders %d container images, want 2 (init-runner-cache + iterion-runner)", got)
@@ -2019,5 +2286,59 @@ func TestChartRenderForkAuthorBound(t *testing.T) {
 				t.Errorf("%s = %q, want %q", usdKey, got, row.wantUSD)
 			}
 		})
+	}
+}
+
+// TestChartRenderAgoraLimits: each limit of the Agora relay (ADR-194) reaches
+// the server under its own name, whole and as written — a large one is no
+// "9e+09", and a 0 the server refuses at boot is carried. Unset renders no
+// key, with Agora on or off.
+//
+// Mutation: swap two names in templates/configmap.yaml, or drop an `int64` →
+// red on the row of that key.
+func TestChartRenderAgoraLimits(t *testing.T) {
+	limits := func(values string) map[string]string {
+		cm := must(t, manifests(t, mustRender(t, "-f", "values-prod.yaml", "-f", valuesFile(t, values))), "ConfigMap", "iterion-config")
+		out := map[string]string{}
+		data, _ := dig(cm, "data").(map[string]any)
+		for key, value := range data {
+			if strings.HasPrefix(key, "ITERION_AGORA_") {
+				out[key] = fmt.Sprint(value)
+			}
+		}
+		return out
+	}
+	if got := limits("config:\n  agora:\n    enabled: true\n"); len(got) != 1 || got["ITERION_AGORA_ENABLED"] != "true" {
+		t.Errorf("unset limits render %v, want the switch alone", got)
+	}
+	got := limits(`config:
+  agora:
+    limits:
+      entryBytes: 2097152
+      waitSeconds: 0
+      retentionDays: 60
+      requestsPerMinute: 700
+      takesPerMinute: 70
+      waitsPerDevice: 9
+      organisationBytes: 9000000000
+      directoryBytes: 33554432
+`)
+	want := map[string]string{
+		"ITERION_AGORA_ENTRY_BYTES":         "2097152",
+		"ITERION_AGORA_WAIT_SECONDS":        "0",
+		"ITERION_AGORA_RETENTION_DAYS":      "60",
+		"ITERION_AGORA_REQUESTS_PER_MINUTE": "700",
+		"ITERION_AGORA_TAKES_PER_MINUTE":    "70",
+		"ITERION_AGORA_WAITS_PER_DEVICE":    "9",
+		"ITERION_AGORA_ORGANISATION_BYTES":  "9000000000",
+		"ITERION_AGORA_DIRECTORY_BYTES":     "33554432",
+	}
+	for key, value := range want {
+		if got[key] != value {
+			t.Errorf("%s = %q, want %q", key, got[key], value)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("the limits render %v, want %d keys", got, len(want))
 	}
 }

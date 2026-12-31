@@ -1,11 +1,12 @@
 # ADR-129 — Per-integration routing: typed node overrides and a provider allowlist ride the routing policy, and the launch pre-flights read the run's vars by provenance
 
-- **Status**: Arbitrated (2026-10-12 — the operator chose options 2+3 of § Options; this record designs
+- **Status**: Accepted (2026-10-12 — the operator chose options 2+3 of § Options; this record designs
   them, amended by three adversarial reviews of the first draft, § Objections)
+- **Amended by**: [ADR-131](131-tenant-gateway-credential.md)
 - **Date**: 2026-10-12
 - **Deciders**: jo (direction, arbitration), Claude (analysis, design)
 - **Note on the number**: 124 is the highest published ADR; 125 is free. The live collision is open
-  PR [#2124](https://github.com/SocialGouv/iterion/pull/2124), which adds a SECOND `121-` file
+  PR [#2124](https://github.com/iterion-cloud/iterion/pull/2124), which adds a SECOND `121-` file
   (`docs/adr/121-a-lots-contract-is-a-directory-judged-on-what-lands.md`) and must renumber — 125 and
   127 are its candidates. This record claims 126 by landing with its `map-docs.md` row; a renumber at
   rebase costs a `git mv`, a `rtk proxy grep -rn ADR-129` and `task map:gen`.
@@ -14,10 +15,10 @@
   [ADR-087](087-cross-backend-model-fallback-chain.md) (per-node `fallbacks:` routes, author-owned),
   [ADR-091](091-fallback-skip-route-and-plan-peer-review.md) (`when:` route gates),
   [ADR-122](122-gateway-models-resolved-exactly.md) (a gateway model id travels verbatim)
-- **Serves**: [#2006](https://github.com/SocialGouv/iterion/issues/2006) (every Revi LLM slot
-  routable per integration), epic [#2000](https://github.com/SocialGouv/iterion/issues/2000)
-  delivery 1's acceptance line, [#2005](https://github.com/SocialGouv/iterion/issues/2005) (a
-  team's own OpenAI-compatible endpoint), [#1221](https://github.com/SocialGouv/iterion/issues/1221)
+- **Serves**: [#2006](https://github.com/iterion-cloud/iterion/issues/2006) (every Revi LLM slot
+  routable per integration), epic [#2000](https://github.com/iterion-cloud/iterion/issues/2000)
+  delivery 1's acceptance line, [#2005](https://github.com/iterion-cloud/iterion/issues/2005) (a
+  team's own OpenAI-compatible endpoint), [#1221](https://github.com/iterion-cloud/iterion/issues/1221)
   (the config half)
 
 ## Context

@@ -34,8 +34,13 @@ hand, once per connection.
 
 ## The action credential
 
-The connection's credential is only spent by action operations (the source
-does not need it). Jira authenticates those with **Basic** auth using the
+The connection's credential is spent by action operations — the webhook
+triggers do not need it. Jira authenticates those with **Basic** auth using the
 Atlassian account's email as the username and an API token you create at
 <https://id.atlassian.com/manage-profile/security/api-tokens> as the password,
 or with an OAuth 2.0 bearer token.
+
+## Polling instead of a webhook
+
+The **Issue changed (polled)** trigger needs no webhook: iterion searches the
+site on an interval. Plugging it shows its own notes instead of these.

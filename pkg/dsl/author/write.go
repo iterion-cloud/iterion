@@ -11,11 +11,11 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	"github.com/SocialGouv/iterion/pkg/dsl/spec"
-	"github.com/SocialGouv/iterion/pkg/dsl/unparse"
-	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/dsl/spec"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unparse"
+	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
 )
 
 // Write renders f as an author document: `dsl:` first, the catalog the
@@ -807,8 +807,10 @@ func (w *writer) ports(ports []*ast.PortDecl) *yaml.Node {
 		p.str("from", port.From)
 		if port.FileSpec != nil {
 			fp := w.props("contract.file")
-			fp.str("media_type", port.FileSpec.MediaType)
-			if port.FileSpec.MinBytes != 0 {
+			if port.FileSpec.HasMediaType() {
+				fp.set("media_type", str(port.FileSpec.MediaType))
+			}
+			if port.FileSpec.HasMinBytes() {
 				fp.set("min_bytes", intNode(port.FileSpec.MinBytes))
 			}
 			fp.str("schema", port.FileSpec.Schema)
@@ -1188,7 +1190,7 @@ func (w *writer) memory(m *ast.MemoryBlock) *yaml.Node {
 // also what keeps every document written before the bounds existed
 // byte-identical: `codemode: on` reads and writes as it did.
 func (w *writer) codemode(cb *ast.CodemodeBlock) *yaml.Node {
-	if !cb.Bounded() {
+	if !cb.Bounded() && cb.Defer == "" {
 		return str(cb.Mode)
 	}
 	p := w.props("codemode")
@@ -1198,13 +1200,23 @@ func (w *writer) codemode(cb *ast.CodemodeBlock) *yaml.Node {
 	if cb.Mode != "" && cb.Mode != "on" {
 		p.str("mode", cb.Mode)
 	}
+	// defer: is written as declared, empty meaning unset — there is no
+	// implied value to omit, so what the author wrote comes back.
+	p.str("defer", cb.Defer)
 	p.int64("tool_calls", cb.ToolCalls)
+	p.int64("concurrent_tool_calls", cb.ConcurrentToolCalls)
 	p.str("wall", cb.Wall)
 	p.str("cpu", cb.CPU)
 	p.int64("memory", cb.Memory)
 	p.int64("script_bytes", cb.ScriptBytes)
 	p.int64("result_bytes", cb.ResultBytes)
 	p.int64("tool_result_bytes", cb.ToolResultBytes)
+	p.int64("store_entries", cb.StoreEntries)
+	p.int64("store_bytes", cb.StoreBytes)
+	p.int64("subagents_tokens", cb.SubagentsTokens)
+	p.int64("subagents_tokens_per_agent", cb.SubagentsTokensPerAgent)
+	p.int64("subagents_concurrent", cb.SubagentsConcurrent)
+	p.int64("subagents_steps_per_agent", cb.SubagentsStepsPerAgent)
 	return p.node()
 }
 
@@ -1441,6 +1453,20 @@ func (w *writer) workflow(wf *ast.WorkflowDecl) *yaml.Node {
 	}
 	if wf.Attachments != nil {
 		p.set("attachments", w.attachments(wf.Attachments))
+	}
+	if wf.BusinessStores != nil {
+		items := make([]*yaml.Node, 0, len(wf.BusinessStores))
+		for _, declaration := range wf.BusinessStores {
+			entry := w.props("business_store")
+			entry.lead.set("id", str(declaration.ID))
+			entry.str("kind", declaration.Kind)
+			entry.str("namespace", declaration.Namespace)
+			if declaration.Required != nil {
+				entry.set("required", boolNode(*declaration.Required))
+			}
+			items = append(items, entry.node())
+		}
+		p.set("business_stores", blockSeq(items))
 	}
 	if wf.Budget != nil {
 		b := w.props("budget")

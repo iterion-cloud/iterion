@@ -15,7 +15,7 @@ change needs.
 
 | layer | proves | cost | runs |
 |---|---|---|---|
-| **deterministic** | the real seams, credential-free, stub executor | free | **every push and PR** (`go test ./e2e/...` + `-race`, `mongo-conformance`, `nats-conformance`, `cloud-e2e` on kind) |
+| **deterministic** | the real seams, credential-free, stub executor | free | **main**; PR and queue [split](../../merge-policy.md#light-runs-heavy-main) (e2e under `-race`, `mongo-conformance`, `nats-conformance`, `cloud-e2e` on kind) |
 | **live** (`-tags live`) | what a real harness actually does | real LLM spend | only when a human or an agent asks — **no CI job carries the tag** |
 
 The free layer carries **361 of the 387 rows** of
@@ -25,8 +25,8 @@ stays affordable because it is rare and targeted.
 
 ### What a session owes, by what it touched
 
-1. **Always** — `devbox run -- task check` (lint + the free layer). Not
-   negotiable, not a judgement call.
+1. **Always** — test your change; CI runs `task check`,
+   [the gate](../../merge-policy.md#the-ci-is-the-gate).
 2. **Touched a core surface** — add or adjust the **deterministic** row first.
    A capability reachable without a credential belongs in the free layer;
    moving it to `live` because that was quicker to write is how a suite
@@ -61,7 +61,7 @@ The spend is real, so it is arbitrated, not assumed:
 - **Prefer one target to a sweep.** Bounded and repeatable beats exhaustive
   and unaffordable.
 - **Record the result** — the last-green ledger
-  ([#1422](https://github.com/SocialGouv/iterion/issues/1422)) exists so the
+  ([#1422](https://github.com/iterion-cloud/iterion/issues/1422)) exists so the
   next session can answer "does this still pass?" for free. Until it lands,
   say it in the PR.
 - **If the budget says no, say no in writing.** "Not re-proven, would cost
@@ -79,7 +79,7 @@ has cost money and bought nothing.
 
 Full reference for the live layer (harness, judge panel, env knobs, authoring
 a new target): [`docs/live-e2e-coverage.md`](../../live-e2e-coverage.md).
-Chantier and current state: [epic #1421](https://github.com/SocialGouv/iterion/issues/1421).
+Chantier and current state: [epic #1410](https://github.com/iterion-cloud/iterion/issues/1410).
 
 ## Testing Patterns
 
@@ -108,6 +108,7 @@ Chantier and current state: [epic #1421](https://github.com/SocialGouv/iterion/i
   *"attested authoring commits require Git 2.46 or newer for guarded ref
   transactions"*. Re-enter devbox before diagnosing those failures as a
   regression in the code under test.
+- An **"inherited a socket"** refusal is the shell's fd, not the code ([confinement](../backends/codemode-confinement.md)).
 - **A run's workspace must be a repository the TEST owns.** `worktree: auto`
   (the IR default) registers the run's worktree in the workspace's repository,
   outliving the `t.TempDir()` holding it (#870: 1 773 entries, 2.5 GB; #2781:
@@ -147,7 +148,9 @@ Chantier and current state: [epic #1421](https://github.com/SocialGouv/iterion/i
 - **Write an executable a test execs through [testfs.WriteExecutable](../../../internal/testfs/executable.go).** It holds `syscall.ForkLock` from open to close, so no concurrent fork in the test binary (cgo's aside) copies the write descriptor and the exec cannot answer ETXTBSY ("text file busy"). Dropping `t.Parallel()` fixes one test and leaves the class.
 - **Repository sweeps resolve their root from the test process's working directory**, through [sweepwalk.ModuleRoot](../../../internal/sweepwalk/sweepwalk.go) or a relative walk. A compile-time path such as `runtime.Caller` can point at another checkout when a test binary is reused; it is not the tree being tested.
 - Table-driven subtests with standard `testing` package
-- **Mongo conformance locally** — one `mongo:8.0` replica-set container on port 27018, launched exactly as the CI job does; recipe and the two traps in [docs/development.md](../../development.md#running-the-mongo-conformance-harness-locally). A store-twin or conformance-row change is unverified until it ran there.
-- **Studio UI e2e** (`task test:e2e:ui`) — Playwright against the REAL server, seeded with genuine engine output (no LLM credential, no network); bootstrapped by the e2e-coverage bot's dogfood ([docs/bot-runs/e2e-coverage.md](../../bot-runs/e2e-coverage.md)). `ITERION_HOME`/`HOME`/`ITERION_SECRETS_KEY` are redirected into the throwaway workspace — a rule any new spec keeps. Specs assert rendered content and interactions, the store being the oracle for what the UI writes. The browser download is opt-in (`task test:e2e:ui:install`); workers: 1, so a spec that mutates state leaves it in a shape the others tolerate.
+- **Mongo conformance locally** — one `mongo:8.0` replica-set container per run, on a free port, launched exactly as the CI job does; recipe and the two traps in [docs/development.md](../../development.md#running-the-mongo-conformance-harness-locally). A store-twin or conformance-row change is unverified until it ran there.
+- **Cloud child leases** — Mongo child birth, NATS renewal, release and TTL configuration refusal, proven together: [docs/development.md](../../development.md#testing-child-leases-with-mongo-and-nats).
+- [Studio authentication](../../e2e-coverage-matrix.md#studio-authentication) (`task test:e2e:auth`) requires Chromium and an anonymous 401 first.
+- **Studio UI** (`task test:e2e:ui`) uses one Playwright worker and the real server. Install Chromium with `task test:e2e:ui:install`. Keep `ITERION_HOME`, `HOME` and `ITERION_SECRETS_KEY` in the disposable workspace. Check rendered behavior and persisted writes. Leave shared state usable by later specs. [Origins](../../bot-runs/e2e-coverage.md).
 - **E2E coverage matrix** ([docs/e2e-coverage-matrix.md](../../e2e-coverage-matrix.md)) — the feature×coverage inventory the **e2e-coverage bot (Endy)** grep-verifies; when you add a feature or an e2e test, update the matching row. Contract: [bots/e2e-coverage/skills/coverage-matrix.md](../../../bots/e2e-coverage/skills/coverage-matrix.md).
 - **Bot golden replay** (`task test:goldens`, wired into `check`) — freezes a bot's LLM node output as a committed fixture and re-validates it against the current schema + invariants with no API calls; record mode hits the real LLM (ADR-008).

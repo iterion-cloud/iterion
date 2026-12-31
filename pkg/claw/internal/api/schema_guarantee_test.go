@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/testutil/schematest"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/testutil/schematest"
 )
 
 func TestReceivedSchemaGuarantee(t *testing.T) {

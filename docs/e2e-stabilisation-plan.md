@@ -4,7 +4,7 @@
 recorded below with the decision that settles each; the order is fixed and
 the per-surface work is filed, one ticket per surface under its own epic.
 What is NOT decided here is which surface a given session picks up — that is
-the board's job ([project 203](https://github.com/orgs/SocialGouv/projects/203)).
+the board's job ([the project board](https://github.com/orgs/iterion-cloud/projects/1)).
 
 Read [docs/e2e-coverage-matrix.md](e2e-coverage-matrix.md) and
 [docs/live-e2e-coverage.md](live-e2e-coverage.md) first — the counts below are
@@ -35,12 +35,12 @@ Repeated from #1424 verbatim so the plan cannot drift from its own definition:
 |---|--:|--:|--:|--:|--:|--:|
 | runtime | 60 | 59 | 1 | 0 | 0 | 0 |
 | cli | 57 | 57 | 0 | 0 | 0 | 0 |
-| cloud | 51 | 51 | 0 | 0 | 0 | 0 |
+| cloud | 53 | 53 | 0 | 0 | 0 | 0 |
 | dsl | 51 | 49 | 0 | 0 | 2 | 0 |
 | server-api | 32 | 32 | 0 | 0 | 0 | 0 |
 | bots | 31 | 29 | 1 | 0 | 0 | 1 |
 | backends | 19 | 15 | 3 | 0 | 0 | 1 |
-| studio-ui | 15 | 15 | 0 | 0 | 0 | 0 |
+| studio-ui | 17 | 17 | 0 | 0 | 0 | 0 |
 | dispatcher | 14 | 14 | 0 | 0 | 0 | 0 |
 | reliability | 14 | 9 | 0 | 4 | 1 | 0 |
 | tools-mcp | 14 | 13 | 0 | 0 | 1 | 0 |
@@ -53,7 +53,7 @@ Repeated from #1424 verbatim so the plan cannot drift from its own definition:
 | forge | 7 | 7 | 0 | 0 | 0 | 0 |
 | integrations | 6 | 3 | 0 | 0 | 0 | 3 |
 | desktop | 1 | 0 | 0 | 0 | 1 | 0 |
-| Total | 429 | 407 | 7 | 4 | 5 | 6 |
+| Total | 433 | 411 | 7 | 4 | 5 | 6 |
 
 The surface axis is the matrix's **Family** column — the one the gate reads and
 the "front door per family" section documents. The `ID` prefix is a naming
@@ -65,7 +65,7 @@ matrix — and the one row whose family read `studio` now reads `studio-ui` (a
 label typo; the row itself did not change).
 
 `reliability` is the newest surface: the invariants of
-[#1006](https://github.com/SocialGouv/iterion/issues/1006), inventoried here
+[#1006](https://github.com/iterion-cloud/iterion/issues/1006), inventoried here
 rather than only in that design's own ledger. Its four `uncovered` rows are
 the criteria the tree does not back — the scenario matrix, the
 unchanged-fingerprint stop, the store-identity comparison and the pilot
@@ -74,7 +74,8 @@ comparison — each owned by a slice named in
 also the matrix's ONLY `uncovered` rows.
 
 **This table is not typed, it is pinned.**
-`TestTheStabilisationPlanTableIsDerivedFromTheCommittedMatrix` (`bots/`) reads
+`TestTheStabilisationPlanTableIsDerivedFromTheCommittedMatrix`
+(`internal/sweep/e2ematrix/`) reads
 the matrix with the contract parser's own rules and reddens on any
 disagreement in either direction — a count that drifted, a surface the matrix
 gained and the plan never heard about, a surface the plan kept after a rename

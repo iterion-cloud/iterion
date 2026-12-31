@@ -34,7 +34,7 @@ func Families() []Family {
 				"whole-improve-loop",
 			},
 			Variants: []Variant{
-				{"dep-update-guard", "adds §1c, mirror CI's exact strictness in BOTH directions: a bump must not be held for debt it did not create, and the verify sandbox is slower than CI so timeouts are raised, never lowered. No other campaign bounds a verdict that way."},
+				{"dep-update-guard", "adds §1c, mirror CI's exact strictness in BOTH directions: a bump must not be held for debt it did not create, and the verify sandbox is slower than CI so timeouts are raised, never lowered; and §1e, size the verify to the sandbox (never CI's parallelism, enforced by OVERSIZED PARALLELISM) and scope its tests to what the bump reaches. No other campaign bounds a verdict that way."},
 				{"e2e-coverage", "the campaign's deterministic gate replaces the improve-loop's commit gate, and the suite the run's new e2e tests live in is NOT optional — a campaign whose new tests never ran must not converge."},
 				{"test-coverage", "the same campaign gate as e2e-coverage, bounded to the suite the run's new unit tests live in, which drives coverage_complete rather than the matrix rows."},
 			},
@@ -44,8 +44,8 @@ func Families() []Family {
 			Source:  "app-dev",
 			Mirrors: []string{"branch-improve-loop", "feature-dev", "instrument", "whole-improve-loop"},
 			Variants: []Variant{
-				{"docs-refresh", "adds §6 amend mode: when the run was launched ON a pull request, it lands its commits in that PR and comments instead of opening a second one."},
-				{"product-docs", "adds §4b draft mode and its own iterion/product-docs branch prefix: functional documentation is marked ready by the people who own the product, never by the bot."},
+				{"docs-refresh", "adds §4 amend mode: when the run was launched ON a pull request, it lands its commits in that PR and writes the comment the workflow posts there, instead of a second pull request."},
+				{"product-docs", "adds §2b draft mode and its own iterion/product-docs branch prefix: functional documentation is marked ready by the people who own the product, never by the bot."},
 			},
 		},
 		{
@@ -53,9 +53,17 @@ func Families() []Family {
 			Source:  "rgaa-audit",
 			Mirrors: []string{"sec-audit-deps", "sec-audit-source", "supply-shield", "supply-shield-cve"},
 			Variants: []Variant{
-				{"evolve", "names Evoly's own emit-node capability grant (read, create, assign, label — it does not close issues) and the backlog/horizon:next defaults its tickets carry."},
+				{"evolve", "names Deep Blue's own emit-node capability grant (read, create, assign, label — it does not close issues) and the backlog/horizon:next defaults its tickets carry."},
 				{"whats-next", "carries the Nexie boundary paragraph: the conversational node holds board.read ONLY and expresses every write through the assistant_actions contract, so the mutating tools below it are not an escape hatch."},
 			},
+		},
+		{
+			// The adjudicator's ruling protocol: rgaa-review (Inclusion) puts
+			// the criteria a pull request can affect to one agent under the
+			// same engine contract and fold as rgaa-audit's batches.
+			Name:    "adjudication-protocol.md",
+			Source:  "rgaa-audit",
+			Mirrors: []string{"rgaa-review"},
 		},
 		{
 			Name:   "code-review-invariants.md",

@@ -4,27 +4,29 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
 	"io"
+	"maps"
 	"net/http"
-	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/cloudsched"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	forgegitlab "github.com/SocialGouv/iterion/pkg/forge/gitlab"
-	"github.com/SocialGouv/iterion/pkg/knowledge"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
-	"github.com/SocialGouv/iterion/pkg/webhooks/gitlab"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/cloudsched"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	forgegitlab "github.com/iterion-cloud/iterion/pkg/forge/gitlab"
+	"github.com/iterion-cloud/iterion/pkg/knowledge"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/webhooks/gitlab"
 )
 
 // registerGitLabWebhookRoute wires the inbound GitLab delivery endpoint
@@ -87,6 +89,15 @@ func (s *Server) handleGitLabMergeRequestEvent(ctx context.Context, w http.Respo
 		return
 	}
 	meta := gitlabMRMeta(p)
+
+	// A pinned webhook answers only for its forge: a payload whose merge
+	// request lives elsewhere is refused before it stops or reviews
+	// anything — the note lanes' rule (resolveForgeBaseURL).
+	if reason := webhookPinnedSubjectRefusal(cfg, p.MRURL, "merge_request"); reason != "" {
+		s.recordTerminalWebhookDelivery(ctx, cfg, meta, webhooks.StatusFiltered, payloadHash, srcIP, reason)
+		writeJSONStatus(w, http.StatusOK, map[string]string{"status": webhooks.StatusFiltered, "reason": reason})
+		return
+	}
 
 	// A CLOSED or MERGED merge request ends every review it still owes —
 	// the GitLab twin of the prforge closed lane: live runs stop, the
@@ -267,7 +278,7 @@ func (s *Server) handleGitLabMergeRequestEvent(ctx context.Context, w http.Respo
 		// refuses everything but a PROVEN same-repo head, so the default
 		// trust here is stated rather than guessed: only a payload that
 		// proves the head lives in this project reaches the launch.
-		launchProvenance{})
+		launchProvenance{DefaultBranch: p.DefaultBranch})
 
 	// Push debounce: a synchronize launch waits out a quiet window so a
 	// volley of pushes costs one review of the final head (a re-request
@@ -295,6 +306,14 @@ func (s *Server) handleGitLabIssueEvent(ctx context.Context, w http.ResponseWrit
 	}
 	meta := gitlabIssueMeta(p)
 	meta.DeliveryID = forgeDeliveryID(r, webhooks.ProviderGitLab)
+	// A pinned webhook answers only for its forge: an issue that lives on
+	// another host is refused at the lane's entry, as on the merge request
+	// and note lanes (webhookPinnedSubjectRefusal).
+	if reason := webhookPinnedSubjectRefusal(cfg, p.URL, "issues"); reason != "" {
+		s.recordTerminalWebhookDelivery(ctx, cfg, meta, webhooks.StatusFiltered, payloadHash, srcIP, reason)
+		writeJSONStatus(w, http.StatusOK, map[string]string{"status": webhooks.StatusFiltered, "reason": reason})
+		return
+	}
 	label := webhooks.FirstMatchingLabel(cfg.LabelAllowlist, p.AddedLabels)
 	if p.State != "opened" || label == "" ||
 		!webhooks.MatchEvent(cfg.EventAllowlist, "issues", "issues") ||
@@ -307,6 +326,17 @@ func (s *Server) handleGitLabIssueEvent(ctx context.Context, w http.ResponseWrit
 	// Hold-label gate (bot-agnostic, opt-in): a configured hold label on the
 	// issue vetoes the labeled auto-launch. Same escape hatch as GitHub.
 	if s.suppressedByHoldLabel(ctx, w, cfg, meta, p.Labels, payloadHash, srcIP) {
+		return
+	}
+
+	// The spine router (ADR-172): an integration whose issues lane routes by
+	// subscription answers from its projected rows. The pre-gate above (its
+	// non-empty label IS "some added label passes the gate") already ran
+	// unchanged.
+	if s.forgeRoutingFor(cfg, webhooks.LaneIssues) == webhooks.RoutingSpine {
+		d := gitlabIssueDelivery(cfg, p)
+		d.PayloadHash = payloadHash
+		s.routeIssueThroughSpine(ctx, w, r, cfg, meta, d, payloadHash, srcIP)
 		return
 	}
 
@@ -328,10 +358,21 @@ func (s *Server) handleGitLabIssueEvent(ctx context.Context, w http.ResponseWrit
 
 	route := s.boardRouteForLabel(ctx, cfg.TenantID, botID)
 	vars := applyWebhookVarLayers(gitlabIssueLabeledVars(p, nil, route.ArgsVar), cfg, store.RunTrustDefault)
+	// The lane's spine half (ADR-172 §5): once the integration has ever
+	// routed by subscription, the legacy lane also reads the elected bot's
+	// bot-scoped claims — one per added label the repository gate admits —
+	// so a rollback never launches twice. A never-flipped config passes no
+	// half, and its reads stay byte-identical.
+	var spine []laneSpineHalf
+	if cfg.SpineSince != nil {
+		d := gitlabIssueDelivery(cfg, p)
+		d.PayloadHash = payloadHash
+		spine = []laneSpineHalf{issueLaneSpineHalf(cfg, d, botID)}
+	}
 	// An issue carries no MR source branch — the bot opens its MR from the
 	// project default branch (finalize_mr cuts the branch from there).
 	s.dispatchInvocation(ctx, w, r, cfg, meta, idemKey, route, vars, p.CloneURL, p.DefaultBranch, payloadHash, srcIP, launchProvenance{},
-		newIssueTriggerLane(p.ProjectPath, meta.SubjectID, label))
+		newIssueTriggerLane(p.ProjectPath, meta.SubjectID, label), spine...)
 }
 
 // gitlabIssueLabeledVars composes the implementer-bot launch vars for a
@@ -769,8 +810,8 @@ func gitlabAuthorizeReplier(ctx context.Context, api gitlabNoteAPI, in gitlab.Re
 // gateRefused for an evaluated refusal that stays silent) — /revi approve
 // needs that distinction; every other command just checks != gateAuthorized.
 func (s *Server) realWebhookCommandGate(ctx context.Context, cfg webhooks.Config, p gitlab.ParsedNote, route webhooks.CommandRoute) (prforgeGateOutcome, string, error) {
-	token, terr := s.resolveForgeToken(ctx, cfg, route.BotID)
-	if terr != nil || token == "" {
+	cred, credOK, terr := s.resolveForgeCredential(ctx, cfg, forge.ProviderGitLab, route.BotID)
+	if terr != nil || !credOK {
 		return gateUnevaluable, "no forge token resolved (configure a forge_token binding)", nil
 	}
 	// An issue note carries no MR URL; fall back to the issue URL so the forge
@@ -784,7 +825,10 @@ func (s *Server) realWebhookCommandGate(ctx context.Context, cfg webhooks.Config
 	if refusal != "" {
 		return gateUnevaluable, refusal, nil
 	}
-	api := gitlab.API{HTTP: s.forgeHTTPClient(), BaseURL: baseURL, Token: token}
+	if refusal := s.forgeCredentialRefusal(cfg, cred, baseURL); refusal != "" {
+		return gateUnevaluable, refusal, nil
+	}
+	api := gitlab.API{HTTP: s.forgeEgressClient(cred), BaseURL: baseURL, Token: cred.token}
 	return s.gitlabCommandGateWithAPI(ctx, cfg, p, route, api)
 }
 
@@ -856,6 +900,15 @@ func (s *Server) realWebhookGitLabPRResolver(ctx context.Context, cfg webhooks.C
 // successful build can still be unable to serve a permission the
 // installation withholds); the plain fork-guard read never needs it.
 func (s *Server) gitlabGateClientFor(ctx context.Context, cfg webhooks.Config, baseURL, projectPath, botID string, need ...string) (forgeGateClient, string) {
+	gc, refusal, _ := s.gitlabGateClientForBinding(ctx, cfg, baseURL, projectPath, botID, need...)
+	return gc, refusal
+}
+
+// gitlabGateClientForBinding is gitlabGateClientFor that also reports
+// whether the refusal is the egress chokepoint's (the webhook's forge_token
+// is not bound to baseURL): a caller that tells the forge thread why it
+// refused words that case generically, as the GitHub/Forgejo twin does.
+func (s *Server) gitlabGateClientForBinding(ctx context.Context, cfg webhooks.Config, baseURL, projectPath, botID string, need ...string) (forgeGateClient, string, bool) {
 	host := hostOfURL(baseURL)
 	connRefusal := ""
 	if conn, ok := s.forgeConnectionForPR(ctx, cfg.TenantID, "", host, projectPath); ok {
@@ -870,22 +923,25 @@ func (s *Server) gitlabGateClientFor(ctx context.Context, cfg webhooks.Config, b
 				s.logger.Warn("webhooks: %s — reading through the forge_token binding instead", connRefusal)
 			}
 		case gc == nil:
-			return nil, "provider " + string(conn.Provider) + " has no commit-status capability"
+			return nil, "provider " + string(conn.Provider) + " has no commit-status capability", false
 		default:
-			return gc, ""
+			return gc, "", false
 		}
 	}
-	token, terr := s.resolveForgeToken(ctx, cfg, botID)
+	cred, credOK, terr := s.resolveForgeCredential(ctx, cfg, forge.ProviderGitLab, botID)
 	if terr != nil {
-		return nil, "forge token resolution failed: " + terr.Error()
+		return nil, "forge token resolution failed: " + terr.Error(), false
 	}
-	if token == "" {
+	if !credOK {
 		if connRefusal != "" {
-			return nil, connRefusal + ", and this webhook has no forge_token binding to fall back on"
+			return nil, connRefusal + ", and this webhook has no forge_token binding to fall back on", false
 		}
-		return nil, "no forge token resolved and no team connection covers " + host + "/" + projectPath + " (bind forge_token on the webhook, or connect a forge integration for this repo)"
+		return nil, "no forge token resolved and no team connection covers " + host + "/" + projectPath + " (bind forge_token on the webhook, or connect a forge integration for this repo)", false
 	}
-	return forgegitlab.New(s.forgeHTTPClient(), baseURL, token), ""
+	if refusal := s.forgeCredentialRefusal(cfg, cred, baseURL); refusal != "" {
+		return nil, refusal, true
+	}
+	return forgegitlab.New(s.forgeEgressClient(cred), baseURL, cred.token), "", false
 }
 
 // gitlabNoteThreadContext best-effort fetches the transcript of the
@@ -904,15 +960,18 @@ func (s *Server) gitlabNoteThreadContext(ctx context.Context, cfg webhooks.Confi
 	if p.DiscussionID == "" {
 		return "", webhooks.ThreadAnchor{}
 	}
-	token, terr := s.resolveForgeToken(ctx, cfg, botID)
-	if terr != nil || token == "" {
+	cred, credOK, terr := s.resolveForgeCredential(ctx, cfg, forge.ProviderGitLab, botID)
+	if terr != nil || !credOK {
 		return "", webhooks.ThreadAnchor{}
 	}
 	baseURL, refusal := resolveForgeBaseURL(cfg, p.MRURL)
 	if refusal != "" {
 		return "", webhooks.ThreadAnchor{}
 	}
-	api := gitlab.API{HTTP: s.forgeHTTPClient(), BaseURL: baseURL, Token: token}
+	if s.forgeCredentialRefusal(cfg, cred, baseURL) != "" {
+		return "", webhooks.ThreadAnchor{}
+	}
+	api := gitlab.API{HTTP: s.forgeEgressClient(cred), BaseURL: baseURL, Token: cred.token}
 	var botUserID int64
 	if bot, berr := api.CurrentUser(ctx); berr == nil {
 		botUserID = bot.ID
@@ -934,15 +993,18 @@ func (s *Server) gitlabNoteThreadContext(ctx context.Context, cfg webhooks.Confi
 // Resolution failures refuse (fail closed): this gate is the lane's whole
 // authorization story.
 func (s *Server) realWebhookReviewRequestGate(ctx context.Context, cfg webhooks.Config, p gitlab.Parsed, botID string) (bool, string, error) {
-	token, terr := s.resolveForgeToken(ctx, cfg, botID)
-	if terr != nil || token == "" {
+	cred, credOK, terr := s.resolveForgeCredential(ctx, cfg, forge.ProviderGitLab, botID)
+	if terr != nil || !credOK {
 		return false, "re-request refused: no forge token resolved (configure a forge_token binding)", nil
 	}
 	baseURL, refusal := resolveForgeBaseURL(cfg, p.MRURL)
 	if refusal != "" {
 		return false, refusal, nil
 	}
-	api := gitlab.API{HTTP: s.forgeHTTPClient(), BaseURL: baseURL, Token: token}
+	if refusal := s.forgeCredentialRefusal(cfg, cred, baseURL); refusal != "" {
+		return false, "re-request refused: " + refusal, nil
+	}
+	api := gitlab.API{HTTP: s.forgeEgressClient(cred), BaseURL: baseURL, Token: cred.token}
 	ok, reason, err := gitlab.AuthorizeReplier(ctx, api, gitlab.ReplierAuth{
 		AuthorID: p.SenderID, AuthorUsername: p.SenderUsername, ProjectID: p.ProjectID,
 		Allowlist: cfg.AuthorizedRepliers, MinRole: cfg.MinReplierRole,
@@ -1050,15 +1112,18 @@ const maxThreadContextChars = 16000
 func (s *Server) realWebhookNoteGate(ctx context.Context, cfg webhooks.Config, p gitlab.ParsedNote, botID string) (authorized, replyInThread bool, threadContext, reason string, anchor webhooks.ThreadAnchor, err error) {
 	// Resolve the bot's forge token (honouring per-webhook secret overrides):
 	// it authenticates the auth checks AND is the identity the bot posts as.
-	token, terr := s.resolveForgeToken(ctx, cfg, botID)
-	if terr != nil || token == "" {
+	cred, credOK, terr := s.resolveForgeCredential(ctx, cfg, forge.ProviderGitLab, botID)
+	if terr != nil || !credOK {
 		return false, false, "", "no forge token resolved (configure a forge_token binding)", webhooks.ThreadAnchor{}, nil
 	}
 	baseURL, refusal := resolveForgeBaseURL(cfg, p.MRURL)
 	if refusal != "" {
 		return false, false, "", refusal, webhooks.ThreadAnchor{}, nil
 	}
-	api := gitlab.API{HTTP: s.forgeHTTPClient(), BaseURL: baseURL, Token: token}
+	if refusal := s.forgeCredentialRefusal(cfg, cred, baseURL); refusal != "" {
+		return false, false, "", refusal, webhooks.ThreadAnchor{}, nil
+	}
+	api := gitlab.API{HTTP: s.forgeEgressClient(cred), BaseURL: baseURL, Token: cred.token}
 	return s.gitlabNoteGateWithAPI(ctx, cfg, p, api)
 }
 
@@ -1107,86 +1172,79 @@ func (s *Server) gitlabNoteGateWithAPI(ctx context.Context, cfg webhooks.Config,
 	return true, replyInThread, threadContext, authReason, anchor, nil
 }
 
-// resolveForgeToken resolves the bot's forge_token for the webhook's tenant,
-// honouring its per-webhook secret override. Used at handler time for the
-// auth checks (the per-run sealed bundle isn't available pre-launch).
-func (s *Server) resolveForgeToken(ctx context.Context, cfg webhooks.Config, botID string) (string, error) {
-	if s.genericSecrets == nil || s.sealer == nil {
-		return "", nil
-	}
-	ctx = store.WithTenant(ctx, cfg.TenantID)
-	res, err := secrets.ResolveGenericWithBindings(ctx, s.genericSecrets, s.botBindings, cfg.TenantID, "", botID, []string{"forge_token"}, cfg.SecretOverrides, s.sealer, s.logger)
-	if err != nil {
-		return "", err
-	}
-	if r, ok := res["forge_token"]; ok {
-		return string(r.Plaintext), nil
-	}
-	return "", nil
-}
-
-func hostFromURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.User != nil {
-		// Reject unparseable URLs and any URL carrying userinfo
-		// (https://user:pass@host) — the bot's forge_token must never be
-		// sent to a credential-confusing host derived from the payload.
+// forgeHostRefusal gates which payload-derived forge host a delivery on a
+// provider's lane may address when the webhook pins no forge_base_url ("" =
+// allowed): with ITERION_WEBHOOK_FORGE_HOSTS set, only a host listed for
+// that provider. Empty env = any well-formed host. This gates the ADDRESS
+// only; which credential may be presented there is decided at egress by the
+// credential's own binding (forge_egress.go), whatever this answers.
+func forgeHostRefusal(provider forge.Provider, host string) string {
+	if !operatorForgeHostsConfigured() {
 		return ""
 	}
-	return u.Host
-}
-
-// forgeHostAllowed gates which forge host the bot's forge_token may be sent
-// to. The host is derived from the (secret-authenticated) webhook payload's
-// MR URL so iterion can call back arbitrary self-hosted GitLab instances; an
-// operator running against a known, fixed set of instances can pin them via
-// ITERION_WEBHOOK_FORGE_HOSTS (comma-separated host[:port]) so a hostile
-// payload cannot exfiltrate the token elsewhere. Empty env = no restriction
-// (any well-formed host), preserving prior behaviour.
-func forgeHostAllowed(host string) bool {
-	raw := strings.TrimSpace(envOperator("ITERION_WEBHOOK_FORGE_HOSTS"))
-	if raw == "" {
-		return true
+	hosts, err := operatorForgeHosts(provider)
+	if err != nil {
+		return err.Error()
 	}
-	for _, h := range strings.Split(raw, ",") {
-		if strings.EqualFold(strings.TrimSpace(h), host) {
-			return true
+	if want := canonicalHostPort(host); want != "" {
+		for _, h := range hosts {
+			if h == want {
+				return ""
+			}
 		}
 	}
-	return false
+	refusal := "forge host not in ITERION_WEBHOOK_FORGE_HOSTS allowlist for " + string(provider)
+	if want := canonicalHostPort(host); want != "" {
+		refusal += ": the operator admits it with the entry " + operatorForgeHostEntry(provider, want)
+	}
+	return refusal
 }
 
-// resolveForgeBaseURL decides the forge base URL the bot's forge_token may be
-// sent to for a delivery, returning a non-empty refusal when it must not be
-// sent at all. Precedence:
+// pinnedForgeBase answers a webhook's pinned forge_base_url only when the
+// delivery's own payload host is that pin: a pin edited to another host
+// than the forge that signs the deliveries resolves nothing.
+//
+// The answer is the pin's canonical origin followed by its own path: a
+// webhook provisioned from a connection stores the connection's base, and a
+// forge served under a sub-path keeps it.
+func pinnedForgeBase(pin string, payload forgeOrigin, what string) (baseURL, refusal string) {
+	want, err := canonicalForgeBase(pin)
+	if err != nil {
+		return "", "webhook forge_base_url is malformed"
+	}
+	if want.hostPort() != payload.hostPort() {
+		return "", fmt.Sprintf("%s host %q does not match the webhook's pinned forge %q", what, payload.hostPort(), want.hostPort())
+	}
+	base, ok := canonicalPinnedForgeBase(pin)
+	if !ok {
+		return "", "webhook forge_base_url is malformed"
+	}
+	return base, ""
+}
+
+// resolveForgeBaseURL decides the forge base URL a GitLab delivery
+// addresses, returning a non-empty refusal when it must not address any.
+// Precedence:
 //   - cfg.ForgeBaseURL set (per-webhook pin): the payload MR-URL host MUST
-//     match the configured host, else refuse — the precise per-tenant control
-//     for multi-instance cloud deployments.
+//     match the configured host, else refuse;
 //   - otherwise: derive the host from the (secret-authenticated) payload,
-//     gated by the optional global ITERION_WEBHOOK_FORGE_HOSTS allowlist.
+//     gated by the optional global ITERION_WEBHOOK_FORGE_HOSTS allowlist
+//     (its gitlab entries).
+//
+// The base is an address, not an authorization: the bot's credential is
+// presented there only if its own binding covers the origin (forge_egress.go).
 func resolveForgeBaseURL(cfg webhooks.Config, mrURL string) (baseURL, refusal string) {
-	payloadHost := hostFromURL(mrURL)
-	if payloadHost == "" {
+	payload, err := canonicalForgeBase(mrURL)
+	if err != nil {
 		return "", "merge_request URL has no usable forge host"
 	}
-	if cfg.ForgeBaseURL != "" {
-		want := hostFromURL(cfg.ForgeBaseURL)
-		if want == "" {
-			return "", "webhook forge_base_url is malformed"
-		}
-		if !strings.EqualFold(want, payloadHost) {
-			return "", fmt.Sprintf("merge_request host %q does not match the webhook's pinned forge %q", payloadHost, want)
-		}
-		// Preserve the operator's OWN scheme (a self-hosted instance behind
-		// plain http, or a test fixture) instead of reconstructing "https://"
-		// — mirrors prforgeBaseURL, the GitHub/Forgejo twin, which returns
-		// cfg.ForgeBaseURL verbatim for the same reason.
-		return cfg.ForgeBaseURL, ""
+	if strings.TrimSpace(cfg.ForgeBaseURL) != "" {
+		return pinnedForgeBase(cfg.ForgeBaseURL, payload, "merge_request")
 	}
-	if !forgeHostAllowed(payloadHost) {
-		return "", "forge host not in ITERION_WEBHOOK_FORGE_HOSTS allowlist"
+	if refusal := forgeHostRefusal(laneForgeProvider(cfg.Provider), payload.hostPort()); refusal != "" {
+		return "", refusal
 	}
-	return "https://" + payloadHost, ""
+	return "https://" + payload.hostPort(), ""
 }
 
 // gitlabMRMeta flattens a Parsed merge-request into the generic
@@ -1321,6 +1379,12 @@ func deliveryRowEquals(a, b webhooks.Delivery) bool {
 // gate meters it on the schedule's own team.
 const scheduledLaunchActor = "cloud-scheduler"
 
+// scheduledLaunchOwner is the store owner a schedule's tick launches under —
+// the identity the credential walk resolves keys for. A schedule's key pin is
+// judged against it when the schedule routes write the pin and again at the
+// tick (judgeScheduleKeyPins), so both read the identity from here.
+func scheduledLaunchOwner(botID string) string { return "scheduler:" + botID }
+
 // launchScheduledBot is the cloudsched.LaunchFunc: it launches a recurring bot
 // run for its tenant through the run service (cloud → publisher), past the
 // shared org launch gate. The tenant identity is stamped on the ctx so the
@@ -1329,6 +1393,10 @@ const scheduledLaunchActor = "cloud-scheduler"
 // the repo before the bot starts —
 // mandatory for stateful bots that persist state to git (feed-watch
 // state_commit=true), which need a workspace with push credentials wired.
+// The launch names the repository it serves (scheduledProjectPath) — the
+// identity the credential walk's repository audience, the launch gate's
+// per-repository quota and the runner's spend meter all read — and carries
+// the key pins scheduledKeyOverrides composes.
 // Generic secrets declared by the bot (e.g. `webhooks`) resolve via the
 // publisher's bot-secret bindings, so SecretOverrides plumbing is not needed
 // here.
@@ -1336,7 +1404,7 @@ func (s *Server) launchScheduledBot(ctx context.Context, sb cloudsched.Scheduled
 	if s.runs == nil {
 		return errors.New("run service unavailable")
 	}
-	ctx = store.WithIdentity(ctx, sb.TenantID, "scheduler:"+sb.BotID)
+	ctx = store.WithIdentity(ctx, sb.TenantID, scheduledLaunchOwner(sb.BotID))
 	lb, err := s.resolveBotSource(ctx, sb.TenantID, sb.BotID)
 	if err != nil {
 		return err
@@ -1366,7 +1434,28 @@ func (s *Server) launchScheduledBot(ctx context.Context, sb cloudsched.Scheduled
 	}
 	spec := buildScheduledLaunchSpec(sb, lb.Path, lb.Source, retry, route)
 	spec.PoolAttachment = poolAttachment
-	overrides, err := s.scheduledForgeOverrides(ctx, sb)
+	binding, err := s.scheduledRepoBinding(ctx, sb)
+	if err != nil {
+		return err
+	}
+	// Before the forge-token mint and the pins: a clone off the integration's
+	// forge, or a refused pin, mints nothing.
+	repo, err := scheduledProjectPath(sb, binding)
+	if err != nil {
+		return err
+	}
+	spec.ProjectPath = repo
+	if binding != nil {
+		// The integration's forge: a hand-entered clone credential is bound
+		// to that provider's origins alone.
+		spec.CloneForgeProvider = string(binding.integration.Provider)
+	}
+	keyPins, err := s.scheduledKeyOverrides(ctx, sb, binding, pinAudience{bot: botregistry.NormalizeName(lb.BotID), repo: repo})
+	if err != nil {
+		return err
+	}
+	spec.KeyOverrides = keyPins
+	overrides, err := s.scheduledForgeOverrides(ctx, sb, binding)
 	if err != nil {
 		return err
 	}
@@ -1382,18 +1471,21 @@ func (s *Server) launchScheduledBot(ctx context.Context, sb cloudsched.Scheduled
 	if deny != nil {
 		return deny.err()
 	}
-	// A bot that declares the workflow-dispatch capability gets its publish
-	// grant here, after admission so a denied tick mints nothing; every
-	// other scheduled launch mints none, as buildScheduledLaunchSpec says.
-	// The capability is read from lb.Manifest — the bundle this tick runs —
-	// so the source and the grant come from one resolution.
-	vars, minted, err := s.scheduledDispatchGrant(ctx, sb, lb.Manifest, spec.Vars)
+	// A bot that declares a schedule-lane capability (the workflow dispatch,
+	// the security alerts) gets its publish grant here, after admission so a
+	// denied tick mints nothing. A security-alert bot is also admitted
+	// against its installation's grant here, so a tick that cannot serve it
+	// is refused typed, before the run starts. Every other scheduled launch
+	// mints none, as buildScheduledLaunchSpec says. The capabilities are read
+	// from lb.Manifest, the bundle this tick runs, so the source and the grant
+	// come from one resolution.
+	vars, minted, err := s.scheduledRunGrant(ctx, sb, lb.Manifest, spec.Vars)
 	if err != nil {
 		adm.rollback(s.logger)
 		return err
 	}
 	spec.Vars = vars
-	if _, err = s.launchRun(ctx, systemLaunch(scheduledLaunchActor), spec); err != nil {
+	if _, err = s.launchRun(ctx, systemLaunch(scheduledLaunchActor).pushing(gitPushLaneSchedule, lb.Manifest), spec); err != nil {
 		// The slot follows the error's own fact (#1725): a launch proven
 		// not to have started hands the metered unit back; a publish that
 		// landed keeps it — the run it describes exists or may be claimed.
@@ -1417,7 +1509,31 @@ func (s *Server) launchScheduledBot(ctx context.Context, sb cloudsched.Scheduled
 // its token; letting the tick limp on to a doomed clone would just move the
 // failure three minutes later and strip its cause. A schedule with no pinned
 // integration keeps the legacy bot-secret-binding resolution (nil overrides).
-func (s *Server) scheduledForgeOverrides(ctx context.Context, sb cloudsched.ScheduledBot) (map[string]string, error) {
+func (s *Server) scheduledForgeOverrides(ctx context.Context, sb cloudsched.ScheduledBot, b *scheduledBinding) (map[string]string, error) {
+	if b == nil {
+		return nil, nil
+	}
+	secID, err := s.forgeOrchestrator.ManagedSecretFor(store.WithTenant(ctx, b.connection.TenantID), &b.connection, b.integration.RepoFullName, scheduledLaunchOwner(sb.BotID))
+	if err != nil {
+		return nil, fmt.Errorf("schedule %s: forge token for the clone: %w", sb.ID, err)
+	}
+	return map[string]string{repoLaunchSecretName: secID}, nil
+}
+
+// scheduledBinding is a repo-bound schedule's integration and the forge
+// connection it rides, read once per tick and tenant-checked: the clone
+// token, the repository the launch names and the integration's key pins all
+// come from this one read.
+type scheduledBinding struct {
+	integration forge.RepoIntegration
+	connection  forge.Connection
+}
+
+// scheduledRepoBinding resolves the integration a schedule is bound to (nil,
+// nil when it names none). Explicit errors, never a silent fall-through: a
+// schedule that pinned an integration wants its token, its repository and its
+// pins, and launching without them is a launch on someone else's terms.
+func (s *Server) scheduledRepoBinding(ctx context.Context, sb cloudsched.ScheduledBot) (*scheduledBinding, error) {
 	if sb.RepoIntegrationID == "" {
 		return nil, nil
 	}
@@ -1435,11 +1551,143 @@ func (s *Server) scheduledForgeOverrides(ctx context.Context, sb cloudsched.Sche
 	if err != nil {
 		return nil, fmt.Errorf("schedule %s: resolve forge connection %s: %w", sb.ID, integ.ConnectionID, err)
 	}
-	secID, err := s.forgeOrchestrator.ManagedSecretFor(store.WithTenant(ctx, conn.TenantID), &conn, integ.RepoFullName, "scheduler:"+sb.BotID)
-	if err != nil {
-		return nil, fmt.Errorf("schedule %s: forge token for the clone: %w", sb.ID, err)
+	return &scheduledBinding{integration: integ, connection: conn}, nil
+}
+
+// scheduledProjectPath names the repository a scheduled launch serves — the
+// forge slug the credential walk's repository audience reads (a key
+// restricted to that repository funds the schedule that clones it), the
+// launch gate's per-repository quota binds and the runner's spend meter
+// charges. A schedule bound to an integration names the integration's
+// repository, spelled as the forge writes it, when its clone URL names that
+// repository by the very predicate the create route bound it with
+// (repoURLNamesRepo), or when it clones nothing. A clone URL naming another
+// repository of the integration's forge — a repo_url edited since — names
+// that repository, read through the same normalisation. A clone URL off the
+// integration's forge refuses the tick: the integration's forge token is
+// aimed at the host it belongs to only (the REST lane's rule), and the
+// integration's pins fund its forge's repositories. A schedule bound to none
+// derives the slug from its clone URL alone, the board lane's reading for a
+// card naming no integration; one that clones nothing serves no repository.
+func scheduledProjectPath(sb cloudsched.ScheduledBot, b *scheduledBinding) (string, error) {
+	if b == nil {
+		return forge.ProjectPathFromCloneURL(sb.RepoURL), nil
 	}
-	return map[string]string{"forge_token": secID}, nil
+	own := forge.CanonicalRepoSlug(b.integration.RepoFullName)
+	base := b.connection.BaseURL()
+	if strings.TrimSpace(sb.RepoURL) == "" || repoURLNamesRepo(sb.RepoURL, base, b.integration.RepoFullName) {
+		return own, nil
+	}
+	slug, onForge := repoOnForgeBase(sb.RepoURL, base)
+	if !onForge {
+		return "", fmt.Errorf("schedule %s: repo_url %q is not on %s, the forge of its repo integration %s — the integration's forge token is aimed at that forge only: point repo_url at a repository there, or recreate the schedule unbound", sb.ID, sb.RepoURL, base, b.integration.ID)
+	}
+	return slug, nil
+}
+
+// pinAudience is what a schedule's tick launches for, as the credential walk
+// reads it: the bot (botregistry's normalisation, the walk's audienceBotID)
+// and the repository the tick names (scheduledProjectPath).
+type pinAudience struct {
+	bot  string
+	repo string
+}
+
+// scheduledKeyOverrides composes the key pins a scheduled launch carries
+// (provider → api key id). A schedule bound to an integration inherits that
+// integration's pins, read LIVE from its webhook config at the tick under a
+// tenant check — never a copy frozen on the row, so a repin, a clear or the
+// delete sweep of a revoked key on the integration reaches the next tick. The
+// schedule's own pins win over them provider by provider, and are judged at
+// the tick by the rule the write applied and by the key's audiences against
+// aud (judgeScheduleKeyPins): a pin whose key is gone or no longer serves the
+// schedule refuses the tick by name instead of letting the walk spend
+// another key in its place.
+func (s *Server) scheduledKeyOverrides(ctx context.Context, sb cloudsched.ScheduledBot, b *scheduledBinding, aud pinAudience) (map[string]string, error) {
+	if err := s.judgeScheduleKeyPins(ctx, sb, aud); err != nil {
+		return nil, err
+	}
+	inherited, err := s.scheduledIntegrationKeyPins(ctx, sb, b)
+	if err != nil {
+		return nil, err
+	}
+	if len(inherited) == 0 && len(sb.KeyOverrides) == 0 {
+		return nil, nil
+	}
+	pins := make(map[string]string, len(inherited)+len(sb.KeyOverrides))
+	maps.Copy(pins, inherited)
+	maps.Copy(pins, sb.KeyOverrides)
+	return pins, nil
+}
+
+// scheduledIntegrationKeyPins reads the key pins of the integration a
+// schedule is bound to, from the integration's webhook config — where the
+// webhook lane reads them, and where the delete sweep clears a revoked key's
+// pin. An integration with no webhook config yet has no pins to give; one
+// naming a config this server cannot read, or one of another team, refuses
+// the tick: launching without the integration's pins would spend a key the
+// integration did not choose.
+func (s *Server) scheduledIntegrationKeyPins(ctx context.Context, sb cloudsched.ScheduledBot, b *scheduledBinding) (map[string]string, error) {
+	if b == nil || b.integration.WebhookID == "" {
+		return nil, nil
+	}
+	if s.webhookConfigs == nil {
+		return nil, fmt.Errorf("schedule %s: repo integration %s names webhook config %s, whose key pins this server cannot read (no webhook config store wired)", sb.ID, b.integration.ID, b.integration.WebhookID)
+	}
+	cfg, err := s.webhookConfigs.Get(store.WithoutTenantFilter(ctx), b.integration.WebhookID)
+	if err != nil {
+		return nil, fmt.Errorf("schedule %s: read the key pins of repo integration %s (webhook config %s): %w", sb.ID, b.integration.ID, b.integration.WebhookID, err)
+	}
+	if cfg.TenantID != sb.TenantID {
+		return nil, fmt.Errorf("schedule %s: repo integration %s names webhook config %s, which belongs to another tenant", sb.ID, b.integration.ID, b.integration.WebhookID)
+	}
+	return cfg.KeyOverrides, nil
+}
+
+// judgeScheduleKeyPins holds a schedule's own key pins, at the tick, to the
+// rule the schedule routes applied when they wrote them (keyPinFault against
+// scheduledLaunchOwner: the key exists, is the team's, of the pinned
+// provider and visible to the tick's identity) and to the key's audiences:
+// its `bots` must admit the bot the tick launches and its `repos` the
+// repository it names (aud). A pin does not lift an audience — the walk
+// withholds such a key and, for a vendor provider, spends the team's next
+// one — and the key PATCH route can narrow both audiences after the pin was
+// written. A schedule row is not one of the homes the key delete's sweep
+// clears — its store has no version to fence a concurrent full-row write or
+// the integration rebuild with, so a swept pin could be written back unseen
+// — so a pin is judged here, where it is spent, instead: a key deleted or
+// no longer serving the schedule refuses the tick by name, the schedule's
+// last_error says which pin, and no other key is spent in its place. Pins
+// are judged in provider order, so the refusal names the same pin every
+// tick.
+func (s *Server) judgeScheduleKeyPins(ctx context.Context, sb cloudsched.ScheduledBot, aud pinAudience) error {
+	if len(sb.KeyOverrides) == 0 {
+		return nil
+	}
+	if s.apiKeys == nil {
+		return fmt.Errorf("schedule %s pins api keys (key_overrides) but this server has no api key store to honour them", sb.ID)
+	}
+	tctx := store.WithTenant(ctx, sb.TenantID)
+	for _, prov := range slices.Sorted(maps.Keys(sb.KeyOverrides)) {
+		keyID := sb.KeyOverrides[prov]
+		k, err := s.apiKeys.Get(tctx, keyID)
+		switch {
+		case errors.Is(err, secrets.ErrApiKeyNotFound):
+			return fmt.Errorf("schedule %s: key_overrides[%s] names api key %q, which no longer exists — a schedule's pin is never replaced by another key: repin or clear the schedule's key_overrides", sb.ID, prov, keyID)
+		case err != nil:
+			return fmt.Errorf("schedule %s: key_overrides[%s]: read api key %q: %w", sb.ID, prov, keyID, err)
+		}
+		if err := keyPinFault(prov, keyID, k, sb.TenantID, scheduledLaunchOwner(sb.BotID)); err != nil {
+			return fmt.Errorf("schedule %s: %w", sb.ID, err)
+		}
+		if !k.ServesBotForLaunch(aud.bot) {
+			return fmt.Errorf("schedule %s: key_overrides[%s]: api key %q does not serve bot %q — its bots audience leaves it out, and a pin does not lift an audience: widen the key's bots, or repin or clear the schedule's key_overrides", sb.ID, prov, keyID, aud.bot)
+		}
+		if !k.ServesRepoForLaunch(aud.repo) {
+			return fmt.Errorf("schedule %s: key_overrides[%s]: api key %q does not serve repository %q — its repos audience leaves it out, and a pin does not lift an audience: widen the key's repos, or repin or clear the schedule's key_overrides", sb.ID, prov, keyID, aud.repo)
+		}
+	}
+	return nil
 }
 
 // buildScheduledLaunchSpec is the pure-data half of launchScheduledBot,
@@ -1448,10 +1696,14 @@ func (s *Server) scheduledForgeOverrides(ctx context.Context, sb cloudsched.Sche
 // the pinned repo (mandatory for stateful bots persisting state to git) and
 // stamps the BotID for the publisher's credential-resolution path.
 func buildScheduledLaunchSpec(sb cloudsched.ScheduledBot, path, source string, retry *store.RunRetryPolicy, route *store.RunLLMRoutePolicy) runview.LaunchSpec {
+	bindingKind := store.RunRepoBindingNone
+	if sb.RepoIntegrationID != "" {
+		bindingKind = store.RunRepoBindingIntegration
+	}
 	// A schedule row mints no grant: the publish bearer and the endpoints it
 	// is presented to are the server's own, minted per launch (for a bot
-	// declaring the workflow-dispatch capability, by scheduledDispatchGrant
-	// at the tick), so a value stored under those names on the row is a stale
+	// declaring a schedule-lane capability, by scheduledRunGrant at the
+	// tick), so a value stored under those names on the row is a stale
 	// token or an endpoint of someone's choosing. Dropped before
 	// TrustedVarNames too — nothing is trusted by a name that no longer
 	// reaches the run.
@@ -1485,9 +1737,11 @@ func buildScheduledLaunchSpec(sb cloudsched.ScheduledBot, path, source string, r
 		// Typed provenance: the schedgate overlap gate counts this
 		// schedule's live runs through source.schedule_id.
 		SourceRef: &store.RunSource{
-			Kind:         store.RunSourceKindSchedule,
-			ScheduleID:   sb.ID,
-			ScheduleName: sb.BotID,
+			Kind:            store.RunSourceKindSchedule,
+			ScheduleID:      sb.ID,
+			ScheduleName:    sb.BotID,
+			RepoBindingKind: bindingKind,
+			RepoBindingID:   sb.RepoIntegrationID,
 		},
 	}
 }
@@ -1503,7 +1757,9 @@ func buildScheduledLaunchSpec(sb cloudsched.ScheduledBot, path, source string, r
 // it does not already prove.
 func (s *Server) webhookLauncherFor(cfg webhooks.Config, t forgeLaunchTarget, deliveryID string, from launchOrigin) func(context.Context, string, map[string]string, string, string, string, map[string]string, map[string]string) (string, error) {
 	return func(ctx context.Context, botID string, vars map[string]string, repoURL, repoRef, projectPath string, keyOverrides, secretOverrides map[string]string) (string, error) {
-		return s.launchWebhookBot(ctx, from, cfg, botID, vars, repoURL, repoRef, projectPath, keyOverrides, secretOverrides, t.Trust, t.ExpectedSHA, t.forkAuthorSubject(), deliveryID)
+		// The target's push facts ride the origin to the launch chokepoint,
+		// which decides the run's push allowance from them.
+		return s.launchWebhookBot(ctx, from.withPullRequestHead(t.PRHead, t.DefaultBranch), cfg, botID, vars, repoURL, repoRef, projectPath, keyOverrides, secretOverrides, t.Trust, t.ExpectedSHA, t.forkAuthorSubject(), deliveryID)
 	}
 }
 
@@ -1538,6 +1794,10 @@ func (s *Server) launchWebhookBot(ctx context.Context, from launchOrigin, cfg we
 		RepoURL:     repoURL,
 		RepoRef:     repoRef,
 		ProjectPath: projectPath,
+		// The lane's forge: the publisher binds a hand-entered forge_token
+		// to that provider's origins, so a payload clone URL on another
+		// forge is refused before the run carries the token there.
+		CloneForgeProvider: webhookCloneForgeProvider(cfg.Provider),
 		// Only the config's OPERATOR layer narrows the routing gate: the
 		// lane itself seeds vars from the delivery payload (reviewPRVars,
 		// fixerPRVars, the fork lane), and a payload-written name must
@@ -1600,7 +1860,7 @@ func (s *Server) launchWebhookBot(ctx context.Context, from launchOrigin, cfg we
 		}
 	}
 	lb.Stamp(&spec)
-	res, err := s.launchRun(ctx, from, spec)
+	res, err := s.launchRun(ctx, from.pushing(gitPushLaneWebhook, lb.Manifest), spec)
 	if err != nil {
 		return "", err
 	}
@@ -1866,7 +2126,13 @@ type gitlabApproveWritePath struct {
 // forge-side failure with no other credential to fall back on.
 func (s *Server) resolveGitLabApproveWritePath(ctx context.Context, cfg webhooks.Config, reviewer, baseURL, host, projectPath string) (gitlabApproveWritePath, approveRefusal, error) {
 	conn, connOK := s.forgeConnectionForPR(ctx, cfg.TenantID, "", host, projectPath)
-	gc, writeRefusal := s.gitlabGateClientFor(ctx, cfg, baseURL, projectPath, reviewer, forgeNeedStatuses)
+	gc, writeRefusal, egressRefused := s.gitlabGateClientForBinding(ctx, cfg, baseURL, projectPath, reviewer, forgeNeedStatuses)
+	if egressRefused {
+		return gitlabApproveWritePath{conn: conn, connOK: connOK}, approveRefusal{
+			detail: "the webhook's forge_token is not presented to " + baseURL + ": " + writeRefusal,
+			reply:  approveForgeTokenUnboundReply,
+		}, nil
+	}
 	if writeRefusal != "" {
 		return gitlabApproveWritePath{conn: conn, connOK: connOK}, sameRefusal(writeRefusal), nil
 	}
@@ -1926,11 +2192,11 @@ func (s *Server) postGitLabApproveReply(ctx context.Context, cfg webhooks.Config
 	if refusal != "" {
 		return
 	}
-	token, err := s.resolveForgeToken(ctx, cfg, s.roleBots().Reviewer)
-	if err != nil || token == "" {
+	cred, credOK, err := s.resolveForgeCredential(ctx, cfg, forge.ProviderGitLab, s.roleBots().Reviewer)
+	if err != nil || !credOK || s.forgeCredentialRefusal(cfg, cred, baseURL) != "" {
 		return
 	}
-	c := forgegitlab.New(s.forgeHTTPClient(), baseURL, token)
+	c := forgegitlab.New(s.forgeEgressClient(cred), baseURL, cred.token)
 	if _, err := c.CommentPullRequest(ctx, p.ProjectPath, int(p.MRIID), body); err != nil && s.logger != nil {
 		s.logger.Debug("webhooks: gitlab approve reply to %s!%d not posted: %v", p.ProjectPath, p.MRIID, err)
 	}

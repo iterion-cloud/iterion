@@ -25,7 +25,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Factory returns a fresh, empty RunStore for one subtest. Cleanup
@@ -50,12 +51,28 @@ type Opts struct {
 	// Mongo starts at "queued" because the runner pod claims the
 	// run asynchronously.
 	InitialStatus store.RunStatus
+	// StageStoppedDeletion writes, under the finished run id it is handed
+	// (created, with one event, by the row), the state a delete that stopped
+	// part-way leaves: the run's deletion marker or tombstone standing while
+	// the record and the event are still there. Each backend stages its own
+	// shape. Nil runs the DecidedDelete row without that leg.
+	StageStoppedDeletion func(ctx context.Context, t *testing.T, s store.RunStore, id string)
+	// DecidedDeleteHeld declares that a decided delete that meets the
+	// cleanup another decided delete claimed answers
+	// store.ErrRunDeletionHeld (the Mongo store's cleanup claim). Unset,
+	// every decided delete of a race that does not finish the deletion
+	// answers (false, nil): it waits for the deletion's locks and meets the
+	// complete tombstone (the filesystem store).
+	DecidedDeleteHeld bool
 }
 
 // RunWithOpts executes the full conformance suite with backend-
 // specific overrides.
 func RunWithOpts(t *testing.T, factory Factory, opts Opts) {
+	t.Run("UnacquiredGrantBirth", func(t *testing.T) { UnacquiredGrantBirth(t, factory(t)) })
+	t.Run("ExecutionCorrection", func(t *testing.T) { RunExecutionCorrectionConformance(t, factory) })
 	t.Run("AttemptSnapshots", func(t *testing.T) { AttemptSnapshots(t, factory(t)) })
+	t.Run("BirthIdentity", func(t *testing.T) { testBirthIdentity(t, factory(t)) })
 	t.Run("CreateLoadRoundTrip", func(t *testing.T) { testCreateLoad(t, factory(t), opts) })
 	t.Run("StatusTransitions", func(t *testing.T) { testStatusTransitions(t, factory(t)) })
 	t.Run("RunTrustRoundTrip", func(t *testing.T) { testRunTrustRoundTrip(t, factory(t)) })
@@ -63,15 +80,26 @@ func RunWithOpts(t *testing.T, factory Factory, opts Opts) {
 	t.Run("ForkSuppliedInputsRoundTrip", func(t *testing.T) { testForkSuppliedInputsRoundTrip(t, factory(t)) })
 	t.Run("OutcomeSeqAndTypedCauses", func(t *testing.T) { testOutcomeSeqAndTypedCauses(t, factory(t)) })
 	t.Run("SaveRunHostileValues", func(t *testing.T) { testSaveRunHostileValues(t, factory(t)) })
+	t.Run("SaveRunBirth", func(t *testing.T) { testSaveRunBirth(t, factory(t)) })
 	t.Run("RoutingPolicyImmutable", func(t *testing.T) { testRoutingPolicyImmutable(t, factory(t)) })
 	t.Run("OutputsSurviveTerminal", func(t *testing.T) { testOutputsSurviveTerminal(t, factory(t)) })
 	t.Run("SessionLedgerSurvivesTheFailureCheckpoint", func(t *testing.T) { testSessionLedgerSurvivesTheFailureCheckpoint(t, factory(t)) })
+	t.Run("NodeFailureStreaksFollowTheCheckpoint", func(t *testing.T) { testNodeFailureStreaksFollowTheCheckpoint(t, factory(t)) })
 	t.Run("RouteDecisionRegistry", func(t *testing.T) { testRouteDecisionRegistry(t, factory(t)) })
 	t.Run("QueuedAttemptCAS", func(t *testing.T) { testQueuedAttemptCAS(t, factory(t)) })
 	t.Run("QueuedResumeRelease", func(t *testing.T) { testQueuedResumeRelease(t, factory(t)) })
 	t.Run("QueuedAttemptClaim", func(t *testing.T) { testQueuedAttemptClaim(t, factory(t)) })
+	t.Run("CodemodeQuotaResumeClaim", func(t *testing.T) { testCodemodeQuotaResumeClaim(t, factory(t)) })
+	t.Run("ResumePauseHandoff", func(t *testing.T) { testResumePauseHandoff(t, factory(t)) })
+	t.Run("CancelledGrantReplay", func(t *testing.T) { testCancelledGrantReplay(t, factory(t)) })
+	t.Run("CancelledGrantReplayAcknowledged", func(t *testing.T) { testCancelledGrantReplayAcknowledged(t, factory(t)) })
+	t.Run("CancelledCheckpointHandOver", func(t *testing.T) { testCancelledCheckpointHandOver(t, factory(t)) })
 	t.Run("QueuedFlipRevert", func(t *testing.T) { testQueuedFlipRevert(t, factory(t)) })
+	t.Run("LaunchAttemptFailure", func(t *testing.T) { testLaunchAttemptFailure(t, factory(t)) })
+	t.Run("LaunchAttemptPark", func(t *testing.T) { testLaunchAttemptPark(t, factory(t)) })
 	t.Run("MergeClaimCAS", func(t *testing.T) { testMergeClaimCAS(t, factory(t)) })
+	t.Run("MergeExitExpectedBirth", func(t *testing.T) { testMergeExitExpectedBirth(t, factory(t)) })
+	t.Run("MergeClaimExpectedBirth", func(t *testing.T) { testMergeClaimExpectedBirth(t, factory(t)) })
 	t.Run("SaveRunVersionConflicts", func(t *testing.T) { testSaveRunVersionConflicts(t, factory) })
 	t.Run("SaveRunPreservesLiveMergeClaim", func(t *testing.T) { testSaveRunPreservesLiveMergeClaim(t, factory(t)) })
 	t.Run("FailRunTerminal", func(t *testing.T) { testFailRunTerminal(t, factory(t)) })
@@ -83,6 +111,8 @@ func RunWithOpts(t *testing.T, factory Factory, opts Opts) {
 	t.Run("FinalContinuationDisarmsRetry", func(t *testing.T) { testFinalContinuationDisarmsRetry(t, factory(t)) })
 	t.Run("TombstoneRefusesWriters", func(t *testing.T) { testTombstoneRefusesWriters(t, factory(t)) })
 	t.Run("PausePointerLifecycle", func(t *testing.T) { testPausePointerLifecycle(t, factory(t)) })
+	t.Run("ModelEffects", func(t *testing.T) { testModelEffects(t, factory(t)) })
+	t.Run("ToolApprovalSpend", func(t *testing.T) { testToolApprovalSpend(t, factory(t)) })
 	t.Run("EventSeqMonotone", func(t *testing.T) { testEventSeqMonotone(t, factory(t)) })
 	t.Run("EventSeqUnderConcurrency", func(t *testing.T) { testEventSeqConcurrent(t, factory(t)) })
 	t.Run("EventDataDecodeShape", func(t *testing.T) { testEventDataDecodeShape(t, factory(t)) })
@@ -91,8 +121,12 @@ func RunWithOpts(t *testing.T, factory Factory, opts Opts) {
 	t.Run("CapabilitiesReported", func(t *testing.T) { testCapabilitiesReported(t, factory(t)) })
 	t.Run("PreEngineRefusal", func(t *testing.T) { RunPreEngineRefusalConformance(t, factory(t)) })
 	t.Run("UserMessagesInbox", func(t *testing.T) { testUserMessagesInbox(t, factory(t)) })
+	t.Run("InboxOwner", func(t *testing.T) { testInboxOwner(t, factory(t)) })
+	t.Run("InboxOwnerSettlesACancelledRun", func(t *testing.T) { testInboxOwnerSettlesACancelledRun(t, factory(t)) })
+	t.Run("MarkConsumedIdempotent", func(t *testing.T) { testMarkConsumedIdempotent(t, factory(t)) })
 	t.Run("WatchedIssues", func(t *testing.T) { testWatchedIssues(t, factory(t)) })
 	t.Run("AwaitAnswersWaits", func(t *testing.T) { RunAwaitAnswersWaitConformance(t, factory(t)) })
+	t.Run("WarmHold", func(t *testing.T) { RunWarmHoldConformance(t, factory(t)) })
 	t.Run("SubbotChildren", func(t *testing.T) { testSubbotChildren(t, factory(t)) })
 	t.Run("NodesServed", func(t *testing.T) { testNodesServed(t, factory(t)) })
 	t.Run("ReverseTreeQueries", func(t *testing.T) { testReverseTreeQueries(t, factory(t)) })
@@ -104,12 +138,23 @@ func RunWithOpts(t *testing.T, factory Factory, opts Opts) {
 	t.Run("CapacitySubjectHolder", func(t *testing.T) { testCapacitySubjectHolder(t, factory(t)) })
 	t.Run("CapacitySubjectIsNotAFingerprint", func(t *testing.T) { testCapacitySubjectIsNotAFingerprint(t, factory(t)) })
 	t.Run("CapacitySubjectStampRoundTrip", func(t *testing.T) { testCapacitySubjectStampRoundTrip(t, factory(t)) })
+	t.Run("AliveCapacityListing", func(t *testing.T) { testAliveCapacityListing(t, factory(t)) })
+	t.Run("AliveCapacityListingMirrorsTheCount", func(t *testing.T) { testAliveCapacityListingMirrorsTheCount(t, factory(t)) })
+	t.Run("CapacityTransitHolder", func(t *testing.T) { testCapacityTransitHolder(t, factory(t)) })
+	t.Run("CapacityTransitIsAdopted", func(t *testing.T) { testCapacityTransitIsAdopted(t, factory(t)) })
+	t.Run("ReassertCredSlot", func(t *testing.T) { testReassertCredSlot(t, factory(t)) })
+	t.Run("CredSlotHolders", func(t *testing.T) { testCredSlotHolders(t, factory(t)) })
+	t.Run("ReserveWritesAdmittedAt", func(t *testing.T) { testReserveWritesAdmittedAt(t, factory(t)) })
+	t.Run("CapacityTransitBeginEnd", func(t *testing.T) { testCapacityTransitBeginEnd(t, factory(t)) })
+	t.Run("ContinuationUntilFollowsTheWriters", func(t *testing.T) { testContinuationUntilFollowsTheWriters(t, factory(t)) })
 	t.Run("SetRunBudgetOverrides", func(t *testing.T) { testSetRunBudgetOverrides(t, factory(t)) })
 	t.Run("SetRunnerVersion", func(t *testing.T) { testSetRunnerVersion(t, factory(t)) })
 	t.Run("SetRunBudgetSnapshot", func(t *testing.T) { testSetRunBudgetSnapshot(t, factory(t)) })
 	t.Run("OutputCorrectionStore", func(t *testing.T) { testOutputCorrectionStore(t, factory(t)) })
 	t.Run("WatcherCursorStore", func(t *testing.T) { testWatcherCursorStore(t, factory(t)) })
 	t.Run("DeleteRun", func(t *testing.T) { testDeleteRun(t, factory(t)) })
+	t.Run("DecidedDelete", func(t *testing.T) { testDecidedDelete(t, factory(t), opts) })
+	t.Run("BoundDeleteRefusesASuccessor", func(t *testing.T) { testBoundDeleteRefusesASuccessor(t, factory(t)) })
 	t.Run("RunLogStore", func(t *testing.T) { testRunLogStore(t, factory(t)) })
 	t.Run("TurnStore", func(t *testing.T) { testTurnStore(t, factory(t)) })
 	t.Run("ToolBlobStore", func(t *testing.T) { testToolBlobStore(t, factory(t)) })
@@ -389,10 +434,16 @@ func testParallelCheckpointRoundTrip(t *testing.T, s store.RunStore) {
 	if _, err := s.CreateRun(ctx, runID, "demo", nil); err != nil {
 		t.Fatalf("CreateRun: %v", err)
 	}
+	// The pending gate's pause time, whole milliseconds in a zone of its own:
+	// the resume's cause reads it back (ADR-184).
+	pendingPausedAt := time.Date(2026, 12, 3, 18, 40, 7, 21_000_000, time.FixedZone("CET", 3600))
 	cp := &store.Checkpoint{
-		NodeID:        "dispatch",
-		InteractionID: "interaction-1",
-		FiredEvents:   map[string]map[string]any{"ready": {"value": "ok"}},
+		NodeID:             "dispatch",
+		EdgesPending:       true,
+		InteractionID:      "interaction-1",
+		VisitInteractionID: "interaction-0",
+		FiredEvents:        map[string]map[string]any{"ready": {"value": "ok"}},
+		ReplayOwed:         map[string]string{store.ReplayOwedTrunk: "cut"},
 		// The sized_by work-signal samples ride the checkpoint beside the
 		// marks (#2677): a store that drops them resumes the loop pricing
 		// unscaled.
@@ -424,6 +475,7 @@ func testParallelCheckpointRoundTrip(t *testing.T, s store.RunStore) {
 			PendingNodeID:               "gate",
 			PendingInteractionID:        "interaction-1",
 			PendingInteractionQuestions: map[string]any{"approved": "bool"},
+			PendingPausedAt:             &pendingPausedAt,
 			ArtifactAllocations:         map[string]int{"branch/gate/outer=2": 3},
 			NextArtifactVersion:         map[string]int{"gate": 4},
 			Branches: map[string]*store.BranchCheckpoint{
@@ -431,6 +483,7 @@ func testParallelCheckpointRoundTrip(t *testing.T, s store.RunStore) {
 					BranchID:           "branch_dispatch_0",
 					StartNodeID:        "work",
 					CurrentNodeID:      "gate",
+					EdgesPending:       true,
 					Outputs:            map[string]map[string]any{"work": {"result": "ok"}},
 					Artifacts:          map[string]map[string]any{"report": {"path": "report.md"}},
 					ArtifactOwners:     map[string]string{"report": "work"},
@@ -460,6 +513,15 @@ func testParallelCheckpointRoundTrip(t *testing.T, s store.RunStore) {
 	}
 	if r.Checkpoint == nil || r.Checkpoint.Parallel == nil {
 		t.Fatalf("parallel checkpoint missing after round-trip: %+v", r.Checkpoint)
+	}
+	if !r.Checkpoint.EdgesPending || !r.Checkpoint.Parallel.Branches["branch_dispatch_0"].EdgesPending {
+		t.Fatalf("pending edges lost by the round-trip: a resume would run the finished node again")
+	}
+	if r.Checkpoint.VisitInteractionID != "interaction-0" {
+		t.Fatalf("the gate visit's interaction = %q after round-trip: a resume would ask an answered gate again", r.Checkpoint.VisitInteractionID)
+	}
+	if r.Checkpoint.ReplayOwed[store.ReplayOwedTrunk] != "cut" {
+		t.Fatalf("owed replay after round-trip = %#v", r.Checkpoint.ReplayOwed)
 	}
 	if r.Checkpoint.FiredEvents["ready"]["value"] != "ok" {
 		t.Fatalf("fired events after round-trip = %#v", r.Checkpoint.FiredEvents)
@@ -493,6 +555,9 @@ func testParallelCheckpointRoundTrip(t *testing.T, s store.RunStore) {
 	branch := got.Branches["branch_dispatch_0"]
 	if got.InvocationKey != "dispatch@outer=2" || got.PendingNodeID != "gate" || got.NextArtifactVersion["gate"] != 4 {
 		t.Fatalf("parallel metadata after round-trip = %+v", got)
+	}
+	if got.PendingPausedAt == nil || !got.PendingPausedAt.Equal(pendingPausedAt) {
+		t.Fatalf("pending gate's pause time after round-trip = %v, want %v", got.PendingPausedAt, pendingPausedAt)
 	}
 	if branch == nil || branch.CurrentNodeID != "gate" || branch.Outputs["work"]["result"] != "ok" || branch.LoopCounters["retry"] != 1 {
 		t.Fatalf("branch checkpoint after round-trip = %+v", branch)
@@ -645,8 +710,8 @@ func testQueuedFlipRevert(t *testing.T, s store.RunStore) {
 		if changed, err := fl.RevertQueuedFlip(ctx, runID, later, "refused"); err != nil || !changed {
 			t.Fatalf("revert = (%t, %v), want (true, nil)", changed, err)
 		}
-		if r, err = s.LoadRun(ctx, runID); err != nil || r.QueuedAt == nil || !r.QueuedAt.Equal(previous.At) {
-			t.Fatalf("after the revert: queued_at %v (%v), want the previous attempt's %v", r.QueuedAt, err, previous.At)
+		if r = loadRunOrFatal(ctx, t, s, runID); r.QueuedAt == nil || !r.QueuedAt.Equal(previous.At) {
+			t.Fatalf("after the revert: queued_at %v, want the previous attempt's %v", r.QueuedAt, previous.At)
 		}
 	})
 
@@ -781,19 +846,173 @@ func testQueuedAttemptClaim(t *testing.T, s store.RunStore) {
 	if err != nil || changed {
 		t.Fatalf("claim by a delivery published before the attempt = (%t, %v), want (false, nil)", changed, err)
 	}
-	if got, err := s.LoadRun(ctx, runID); err != nil || got.Status != store.RunStatusQueued {
-		t.Fatalf("after the stale claim: %v (%v), want still queued", got.Status, err)
+	if got := loadRunOrFatal(ctx, t, s, runID); got.Status != store.RunStatusQueued {
+		t.Fatalf("after the stale claim: %v, want still queued", got.Status)
 	}
 	changed, err = claimer.ClaimQueuedRunIfAttempt(ctx, runID, r.QueuedAt.Add(time.Second))
 	if err != nil || !changed {
 		t.Fatalf("claim by the attempt's delivery = (%t, %v), want (true, nil)", changed, err)
 	}
-	if got, err := s.LoadRun(ctx, runID); err != nil || got.Status != store.RunStatusRunning {
-		t.Fatalf("after the claim: %v (%v), want running", got.Status, err)
+	if got := loadRunOrFatal(ctx, t, s, runID); got.Status != store.RunStatusRunning {
+		t.Fatalf("after the claim: %v, want running", got.Status)
 	}
 	changed, err = claimer.ClaimQueuedRunIfAttempt(ctx, runID, r.QueuedAt.Add(time.Second))
 	if err != nil || changed {
 		t.Fatalf("a second claim of the same attempt = (%t, %v), want (false, nil)", changed, err)
+	}
+}
+
+func testCodemodeQuotaResumeClaim(t *testing.T, s store.RunStore) {
+	ctx := testCtx()
+	claimer := store.AsCodemodeQuotaResumeClaimer(s)
+	if claimer == nil {
+		t.Fatal("backend does not implement CodemodeQuotaResumeClaimer")
+	}
+	const id = "run-codemode-quota-claim"
+	r, err := s.CreateRun(ctx, id, "wf", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior := scripthost.Limits{StoreEntries: 3, StoreBytes: 60, ToolCalls: 17}
+	r.CodemodeBoundsOverride = &prior
+	if err := s.SaveRun(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	const pointer = "pause-1"
+	if err := s.PauseRun(ctx, id, &store.Checkpoint{NodeID: "gate", InteractionID: pointer}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.UpdateRunStatusIf(ctx, id, store.RunStatusQueued, "", []store.RunStatus{store.RunStatusPausedWaitingHuman}); err != nil || !ok {
+		t.Fatalf("queue pause: changed=%v err=%v", ok, err)
+	}
+	before, err := s.LoadRun(ctx, id)
+	if err != nil || before.QueuedAt == nil {
+		t.Fatalf("read queued attempt: run=%+v err=%v", before, err)
+	}
+	claim := store.CodemodeQuotaResumeClaim{ExpectedStatus: store.RunStatusQueued, QueuedAt: *before.QueuedAt}
+	quota := store.CodemodeScratchLimits{Bytes: 100}
+	for _, marker := range []time.Time{before.QueuedAt.Add(-time.Millisecond), before.QueuedAt.Add(time.Millisecond)} {
+		stale := claim
+		stale.QueuedAt = marker
+		if got, err := claimer.ClaimResumeWithCodemodeQuota(ctx, id, stale, quota); err != nil || got != nil {
+			t.Fatalf("different marker %s: bounds=%+v err=%v", marker, got, err)
+		}
+	}
+	for _, bad := range []store.CodemodeScratchLimits{{}, {Bytes: -1}, {Entries: -1, Bytes: 100}} {
+		if got, err := claimer.ClaimResumeWithCodemodeQuota(ctx, id, claim, bad); err == nil || got != nil {
+			t.Fatalf("invalid quota %+v: bounds=%+v err=%v", bad, got, err)
+		}
+	}
+	for _, marker := range []time.Time{{}, before.QueuedAt.Add(time.Nanosecond)} {
+		invalid := claim
+		invalid.QueuedAt = marker
+		if got, err := claimer.ClaimResumeWithCodemodeQuota(ctx, id, invalid, quota); err == nil || got != nil {
+			t.Fatalf("invalid exact marker %s: bounds=%+v err=%v", marker, got, err)
+		}
+	}
+	staleMeta := store.RunOutcomeMeta{Code: store.FailureDLQParked, ExactQueuedAt: before.QueuedAt.Add(-time.Millisecond)}
+	published := before.QueuedAt.Add(time.Second)
+	if changed, err := s.UpdateRunOutcome(ctx, id, store.RunStatusFailedResumable, "stale DLQ", staleMeta, []store.RunStatus{store.RunStatusQueued}); err != nil || changed {
+		t.Fatalf("DLQ verdict for different marker: changed=%v err=%v", changed, err)
+	}
+	if rel := store.AsQueuedResumeReleaser(s); rel != nil {
+		if changed, err := rel.ReleaseQueuedRunIfAttempt(ctx, id, store.RunStatusPausedWaitingHuman, "stale refusal", published, staleMeta); err != nil || changed {
+			t.Fatalf("release for different marker: changed=%v err=%v", changed, err)
+		}
+	}
+	if recorder, ok := s.(store.PreEngineRefusalRecorder); ok {
+		if result, err := recorder.RecordPreEngineRefusal(ctx, id, store.PreEngineRefusalRequest{
+			Phase: "usage_cap", Code: store.FailureUsageLimitBlocked, Message: "stale refusal",
+			Disposition: store.PreEngineUsagePark, PublishedAt: published, ExactQueuedAt: staleMeta.ExactQueuedAt,
+		}); err != nil || result.Changed {
+			t.Fatalf("pre-engine refusal for different marker: %+v err=%v", result, err)
+		}
+	}
+	queued, err := s.LoadRun(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queued.Status != store.RunStatusQueued || queued.Checkpoint == nil || queued.Checkpoint.InteractionID != pointer || queued.CASVersion != before.CASVersion ||
+		queued.CodemodeBoundsOverride == nil || *queued.CodemodeBoundsOverride != prior {
+		t.Fatalf("losing delivery changed queued run: status=%s checkpoint=%+v version=%d bounds=%+v", queued.Status, queued.Checkpoint, queued.CASVersion, queued.CodemodeBoundsOverride)
+	}
+	want := prior
+	want.StoreBytes = 100
+	got, err := claimer.ClaimResumeWithCodemodeQuota(ctx, id, claim, quota)
+	if err != nil || got == nil || *got != want {
+		t.Fatalf("winning claim bounds=%+v, want %+v; err=%v", got, want, err)
+	}
+	if got, err := claimer.ClaimResumeWithCodemodeQuota(ctx, id, claim, store.CodemodeScratchLimits{Entries: 99}); err != nil || got != nil {
+		t.Fatalf("duplicate delivery: bounds=%+v err=%v", got, err)
+	}
+	claimed, err := s.LoadRun(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed.Status != store.RunStatusRunning || claimed.Checkpoint == nil || claimed.Checkpoint.NodeID != "gate" || claimed.Checkpoint.InteractionID != "" ||
+		claimed.CASVersion != before.CASVersion+1 || claimed.CodemodeQuotaClaimedAt == nil || !claimed.CodemodeQuotaClaimedAt.Equal(claim.QueuedAt) || claimed.CodemodeBoundsOverride == nil || *claimed.CodemodeBoundsOverride != want {
+		t.Fatalf("claim was not one durable transition: status=%s checkpoint=%+v version=%d bounds=%+v", claimed.Status, claimed.Checkpoint, claimed.CASVersion, claimed.CodemodeBoundsOverride)
+	}
+	if err := s.UpdateRunStatus(ctx, id, store.RunStatusFailedResumable, "retry"); err != nil {
+		t.Fatal(err)
+	}
+	parked, err := s.LoadRun(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := store.CodemodeQuotaResumeClaim{ExpectedStatus: parked.Status, ExpectedVersion: parked.CASVersion}
+	if changed, err := s.UpdateRunStatusIf(ctx, id, store.RunStatusQueued, "", []store.RunStatus{observed.ExpectedStatus}); err != nil || !changed {
+		t.Fatalf("concurrently queue direct resume: changed=%v err=%v", changed, err)
+	}
+	if got, err := claimer.ClaimResumeWithCodemodeQuota(ctx, id, observed, quota); err != nil || got != nil {
+		t.Fatalf("direct claim crossed into queued: bounds=%+v err=%v", got, err)
+	}
+	if err := s.UpdateRunStatus(ctx, id, store.RunStatusFailedResumable, "ABA"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := claimer.ClaimResumeWithCodemodeQuota(ctx, id, observed, quota); err != nil || got != nil {
+		t.Fatalf("direct claim crossed a same-status ABA: bounds=%+v err=%v", got, err)
+	}
+	wrongReplay := store.CodemodeQuotaResumeClaim{ExpectedStatus: store.RunStatusFailedResumable, QueuedAt: claim.QueuedAt}
+	afterABA, err := s.LoadRun(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongReplay.ExpectedVersion = afterABA.CASVersion
+	if got, err := claimer.ClaimResumeWithCodemodeQuota(ctx, id, wrongReplay, store.CodemodeScratchLimits{}); err != nil || got != nil {
+		t.Fatalf("spent retry for previous exact marker: bounds=%+v err=%v", got, err)
+	}
+	if afterABA.QueuedAt == nil {
+		t.Fatal("ABA attempt has no marker")
+	}
+	wrongReplay.QueuedAt = *afterABA.QueuedAt
+	if got, err := claimer.ClaimResumeWithCodemodeQuota(ctx, id, wrongReplay, store.CodemodeScratchLimits{}); err != nil || got != nil {
+		t.Fatalf("retry for matching but unclaimed marker: bounds=%+v err=%v", got, err)
+	}
+	parked, err = s.LoadRun(ctx, id)
+	if err != nil || parked.CodemodeBoundsOverride == nil || *parked.CodemodeBoundsOverride != want || parked.Error != "ABA" {
+		t.Fatalf("stale claims changed parked run: run=%+v err=%v", parked, err)
+	}
+	observed.ExpectedVersion = parked.CASVersion
+	want.StoreEntries = 4
+	got, err = claimer.ClaimResumeWithCodemodeQuota(ctx, id, observed, store.CodemodeScratchLimits{Entries: 4})
+	if err != nil || got == nil || *got != want {
+		t.Fatalf("direct claim of observed row: bounds=%+v, want %+v; err=%v", got, want, err)
+	}
+	const withoutPrior = "run-codemode-quota-no-prior"
+	if _, err := s.CreateRun(ctx, withoutPrior, "wf", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateRunStatus(ctx, withoutPrior, store.RunStatusFailedResumable, "retry"); err != nil {
+		t.Fatal(err)
+	}
+	withoutBounds, err := s.LoadRun(ctx, withoutPrior)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = claimer.ClaimResumeWithCodemodeQuota(ctx, withoutPrior, store.CodemodeQuotaResumeClaim{ExpectedStatus: withoutBounds.Status, ExpectedVersion: withoutBounds.CASVersion}, quota)
+	if err != nil || got == nil || *got != (scripthost.Limits{StoreBytes: 100}) {
+		t.Fatalf("claim without prior bounds: bounds=%+v err=%v", got, err)
 	}
 }
 
@@ -928,6 +1147,8 @@ func testRunTrustRoundTrip(t *testing.T, s store.RunStore) {
 	r.Trust = store.RunTrustFork
 	r.RepoSHAExpected = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
 	r.ForkAuthorSubject = conformanceForkAuthor
+	r.GitPush = conformanceGitPush()
+	r.CloneForgeProvider = "gitlab"
 	if err := s.SaveRun(ctx, r); err != nil {
 		t.Fatalf("SaveRun: %v", err)
 	}
@@ -947,6 +1168,20 @@ func testRunTrustRoundTrip(t *testing.T, s store.RunStore) {
 	if got.ForkAuthorSubject != conformanceForkAuthor {
 		t.Errorf("persisted ForkAuthorSubject = %q; want %q — a backend that drops it un-meters the fork author on every resume and on the runner's second charge", got.ForkAuthorSubject, conformanceForkAuthor)
 	}
+	// The push allowance and the lane's forge provider are what every resume
+	// re-seals: a backend that drops them pushes nothing on resume, or binds
+	// a hand-entered clone credential to every forge's origins.
+	if got.GitPush == nil || *got.GitPush != *conformanceGitPush() {
+		t.Errorf("persisted GitPush = %+v; want %+v", got.GitPush, *conformanceGitPush())
+	}
+	if got.CloneForgeProvider != "gitlab" {
+		t.Errorf("persisted CloneForgeProvider = %q; want gitlab", got.CloneForgeProvider)
+	}
+}
+
+// conformanceGitPush is a stored push allowance naming every field.
+func conformanceGitPush() *store.RunGitPush {
+	return &store.RunGitPush{Mode: "pr_head", Ref: "refs/heads/deps/bump", DefaultBranch: "main"}
 }
 
 // conformanceForkAuthor is a fork author metering subject in
@@ -988,6 +1223,8 @@ func testRunTrustImmutable(t *testing.T, s store.RunStore) {
 	marking.Trust = store.RunTrustFork
 	marking.RepoSHAExpected = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
 	marking.ForkAuthorSubject = conformanceForkAuthor
+	marking.GitPush = conformanceGitPush()
+	marking.CloneForgeProvider = "gitlab"
 	if err := s.SaveRun(ctx, marking); err != nil {
 		t.Fatalf("SaveRun (marking): %v", err)
 	}
@@ -1004,6 +1241,8 @@ func testRunTrustImmutable(t *testing.T, s store.RunStore) {
 	stale.Trust = ""
 	stale.RepoSHAExpected = ""
 	stale.ForkAuthorSubject = ""
+	stale.GitPush = nil
+	stale.CloneForgeProvider = ""
 	if err := s.SaveRun(ctx, stale); err != nil {
 		t.Fatalf("SaveRun (stale): %v", err)
 	}
@@ -1023,6 +1262,15 @@ func testRunTrustImmutable(t *testing.T, s store.RunStore) {
 	if got.ForkAuthorSubject != conformanceForkAuthor {
 		t.Errorf("ForkAuthorSubject = %q after a save that carried the zero value; want %q to survive", got.ForkAuthorSubject, conformanceForkAuthor)
 	}
+	// The launch's push allowance and lane provider: cleared, a resume
+	// pushes nothing it was allowed to, or binds the clone credential to
+	// every forge.
+	if got.GitPush == nil || *got.GitPush != *conformanceGitPush() {
+		t.Errorf("GitPush = %+v after a save that carried nil; want %+v to survive", got.GitPush, *conformanceGitPush())
+	}
+	if got.CloneForgeProvider != "gitlab" {
+		t.Errorf("CloneForgeProvider = %q after a save that carried the zero value; want gitlab to survive", got.CloneForgeProvider)
+	}
 	// And a saver carrying a DIFFERENT non-empty value must not overwrite it
 	// either: write-once means the first answer stands, whatever a later
 	// writer believes. The two store twins disagreed here — one kept the
@@ -1035,6 +1283,8 @@ func testRunTrustImmutable(t *testing.T, s store.RunStore) {
 	rival.Trust = store.RunTrustDefault + "some-other-class"
 	rival.RepoSHAExpected = "1111111111111111111111111111111111111111"
 	rival.ForkAuthorSubject = "forkauthor|org-1|github|1"
+	rival.GitPush = &store.RunGitPush{Mode: "branches"}
+	rival.CloneForgeProvider = "github"
 	if err := s.SaveRun(ctx, rival); err != nil {
 		t.Fatalf("SaveRun (rival): %v", err)
 	}
@@ -1050,6 +1300,12 @@ func testRunTrustImmutable(t *testing.T, s store.RunStore) {
 	}
 	if after.ForkAuthorSubject != conformanceForkAuthor {
 		t.Errorf("ForkAuthorSubject = %q after a rival save; want the original subject — re-pointing it moves the run's spend onto another author's bound", after.ForkAuthorSubject)
+	}
+	if after.GitPush == nil || *after.GitPush != *conformanceGitPush() {
+		t.Errorf("GitPush = %+v after a rival save; want the original %+v — a later saver must not widen what the launch allowed", after.GitPush, *conformanceGitPush())
+	}
+	if after.CloneForgeProvider != "gitlab" {
+		t.Errorf("CloneForgeProvider = %q after a rival save; want the original gitlab", after.CloneForgeProvider)
 	}
 }
 
@@ -1174,8 +1430,8 @@ func SeedParentRun(t *testing.T, s store.RunStore, parentRunID string) *store.Ru
 
 // testChildRunInheritsTrust pins the child stamp: a child run executes in its
 // parent's workspace, so CreateChildRun gives it the parent's provenance —
-// Trust, the pinned commit and the fork author's metering subject — in the
-// create write itself. The readback is
+// Trust, the pinned commit and the fork author's metering subject, and the
+// push allowance and lane provider — in the create write itself. The readback is
 // the assertion that matters: the child ENGINE adopts the document, and a
 // backend that dropped the field on insert would hand it the trusted zero
 // value.
@@ -1200,6 +1456,9 @@ func testChildRunInheritsTrust(t *testing.T, s store.RunStore) {
 		if !trust.Trusted() {
 			r.RepoSHAExpected = pin
 			r.ForkAuthorSubject = conformanceForkAuthor
+		} else {
+			r.GitPush = conformanceGitPush()
+			r.CloneForgeProvider = "gitlab"
 		}
 		if err := s.SaveRun(ctx, r); err != nil {
 			t.Fatalf("SaveRun(%s): %v", id, err)
@@ -1218,6 +1477,15 @@ func testChildRunInheritsTrust(t *testing.T, s store.RunStore) {
 	}
 	if !ok.Trust.Trusted() || ok.RepoSHAExpected != "" || ok.ForkAuthorSubject != "" {
 		t.Fatalf("a child of a trusted parent persisted Trust=%q RepoSHAExpected=%q ForkAuthorSubject=%q; want the trusted zero value, no pin and no author", ok.Trust, ok.RepoSHAExpected, ok.ForkAuthorSubject)
+	}
+	// The child executes in the parent's sandbox, behind the parent's git
+	// gateway: its document carries the parent's push allowance and lane
+	// provider, so a resume or a fork of the child re-seals them as stored.
+	if ok.GitPush == nil || *ok.GitPush != *conformanceGitPush() {
+		t.Errorf("persisted child GitPush = %+v, want the parent's %+v", ok.GitPush, *conformanceGitPush())
+	}
+	if ok.CloneForgeProvider != "gitlab" {
+		t.Errorf("persisted child CloneForgeProvider = %q, want the parent's gitlab", ok.CloneForgeProvider)
 	}
 
 	seed("child_trust_parent_fork", store.RunTrustFork)
@@ -1844,12 +2112,7 @@ func testDeleteRun(t *testing.T, s store.RunStore) {
 		t.Errorf("SaveRun after delete: err = %v, want ErrRunDeleted", err)
 	}
 	if _, err := s.CreateRun(ctx, "run_del", "zombie", nil); !errors.Is(err, store.ErrRunDeleted) {
-		// Mongo CreateRun may not exist as a distinct guard (SaveRun
-		// covers the upsert path); only enforce when the impl surfaced
-		// a typed error at all.
-		if err == nil {
-			t.Errorf("CreateRun after delete resurrected the run")
-		}
+		t.Errorf("CreateRun after delete: err = %v, want ErrRunDeleted", err)
 	}
 	if err := s.AppendQueuedMessage(ctx, "run_del", store.QueuedUserMessage{ID: "late-msg", Text: "late"}); !errors.Is(err, store.ErrRunDeleted) {
 		t.Errorf("AppendQueuedMessage after delete: err = %v, want ErrRunDeleted", err)
@@ -3109,9 +3372,10 @@ func testUserMessagesInbox(t *testing.T, s store.RunStore) {
 // human gate with an empty answer.
 func testPausePointerLifecycle(t *testing.T, s store.RunStore) {
 	ctx := testCtx()
+	pausedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	cp := func() *store.Checkpoint {
 		return &store.Checkpoint{NodeID: "gate", InteractionID: "I1",
-			InteractionQuestions: map[string]any{"approve": "yes?"}}
+			InteractionQuestions: map[string]any{"approve": "yes?"}, PausedAt: &pausedAt}
 	}
 
 	// Cancel consumes: pause → cancelled clears the pointer, keeps the node.
@@ -3120,6 +3384,10 @@ func testPausePointerLifecycle(t *testing.T, s store.RunStore) {
 	}
 	if err := s.PauseRun(ctx, "pp-cancel", cp()); err != nil {
 		t.Fatal(err)
+	}
+	// The pause's time (ADR-184) reads back as the pause wrote it.
+	if r, err := s.LoadRun(ctx, "pp-cancel"); err != nil || r.Checkpoint == nil || r.Checkpoint.PausedAt == nil || !r.Checkpoint.PausedAt.Equal(pausedAt) {
+		t.Fatalf("checkpoint paused_at did not round-trip: %v, %+v", err, r)
 	}
 	if err := s.UpdateRunStatus(ctx, "pp-cancel", store.RunStatusCancelled, "operator cancel"); err != nil {
 		t.Fatal(err)
@@ -3372,8 +3640,8 @@ func testSaveRunHostileValues(t *testing.T, s store.RunStore) {
 	}
 
 	// An upsert-create directly in a terminal status is NOT an episode:
-	// nothing transitioned, the document was born that way (fork seeds
-	// cancelled children through SaveRun on a run that does not exist).
+	// nothing transitioned, the document was born that way (a parked
+	// launch, a migrated run; testSaveRunBirth covers every status).
 	born := *got
 	born.ID = "run-born-terminal"
 	born.CASVersion = 0
@@ -3382,8 +3650,8 @@ func testSaveRunHostileValues(t *testing.T, s store.RunStore) {
 	if err := s.SaveRun(ctx, &born); err != nil {
 		t.Fatalf("SaveRun upsert-create: %v", err)
 	}
-	if b, err := s.LoadRun(ctx, "run-born-terminal"); err != nil || b.OutcomeSeq != 0 {
-		t.Fatalf("born-terminal = (seq %d, %v), want (0, nil)", b.OutcomeSeq, err)
+	if b := loadRunOrFatal(ctx, t, s, "run-born-terminal"); b.OutcomeSeq != 0 {
+		t.Fatalf("born-terminal = seq %d, want 0", b.OutcomeSeq)
 	}
 }
 
@@ -3401,7 +3669,7 @@ func testMergeClaimCAS(t *testing.T, s store.RunStore) {
 	notStale := time.Now().Add(-15 * time.Minute)
 
 	// Entry: an unset merge_status is claimable, prior comes back "".
-	claimed, prior, tokenA, err := s.ClaimMerge(ctx, runID, notStale)
+	claimed, prior, tokenA, err := s.ClaimMerge(ctx, runID, notStale, store.ExpectedBirth{})
 	if err != nil || !claimed || prior != "" {
 		t.Fatalf("first claim = (%t, %q, %v), want (true, \"\", nil)", claimed, prior, err)
 	}
@@ -3409,7 +3677,7 @@ func testMergeClaimCAS(t *testing.T, s store.RunStore) {
 		t.Fatal("claim must return its token")
 	}
 	// A held (fresh) claim refuses the second claimant.
-	claimed, prior, _, err = s.ClaimMerge(ctx, runID, notStale)
+	claimed, prior, _, err = s.ClaimMerge(ctx, runID, notStale, store.ExpectedBirth{})
 	if err != nil || claimed || prior != store.MergeStatusMerging {
 		t.Fatalf("second claim = (%t, %q, %v), want (false, merging, nil)", claimed, prior, err)
 	}
@@ -3445,7 +3713,7 @@ func testMergeClaimCAS(t *testing.T, s store.RunStore) {
 		t.Fatalf("merged record damaged: %+v", got)
 	}
 	// And "merged" is terminal for the claim too.
-	claimed, prior, _, err = s.ClaimMerge(ctx, runID, notStale)
+	claimed, prior, _, err = s.ClaimMerge(ctx, runID, notStale, store.ExpectedBirth{})
 	if err != nil || claimed || prior != store.MergeStatusMerged {
 		t.Fatalf("claim on merged = (%t, %q, %v), want (false, merged, nil)", claimed, prior, err)
 	}
@@ -3459,14 +3727,14 @@ func testMergeClaimCAS(t *testing.T, s store.RunStore) {
 	if _, err := s.CreateRun(ctx, runID2, "wf", nil); err != nil {
 		t.Fatalf("CreateRun: %v", err)
 	}
-	_, _, tokenOld, err := s.ClaimMerge(ctx, runID2, notStale)
+	_, _, tokenOld, err := s.ClaimMerge(ctx, runID2, notStale, store.ExpectedBirth{})
 	if err != nil {
 		t.Fatalf("seed claim: %v", err)
 	}
-	if claimed, _, _, err := s.ClaimMerge(ctx, runID2, notStale); err != nil || claimed {
+	if claimed, _, _, err := s.ClaimMerge(ctx, runID2, notStale, store.ExpectedBirth{}); err != nil || claimed {
 		t.Fatalf("fresh claim must hold, got steal (%t, %v)", claimed, err)
 	}
-	claimed, prior, tokenNew, err := s.ClaimMerge(ctx, runID2, time.Now().Add(time.Second))
+	claimed, prior, tokenNew, err := s.ClaimMerge(ctx, runID2, time.Now().Add(time.Second), store.ExpectedBirth{})
 	if err != nil || !claimed || prior != store.MergeStatusMerging {
 		t.Fatalf("stale steal = (%t, %q, %v), want (true, merging, nil)", claimed, prior, err)
 	}
@@ -3494,7 +3762,7 @@ func testMergeClaimCAS(t *testing.T, s store.RunStore) {
 		[]store.MergeStatus{""}); err != nil || !changed {
 		t.Fatalf("seed stampless merging = (%t, %v)", changed, err)
 	}
-	claimed, _, _, err = s.ClaimMerge(ctx, runID3, notStale)
+	claimed, _, _, err = s.ClaimMerge(ctx, runID3, notStale, store.ExpectedBirth{})
 	if err != nil || !claimed {
 		t.Fatalf("stampless merging must be claimable = (%t, %v)", claimed, err)
 	}
@@ -3510,7 +3778,7 @@ func testMergeClaimCAS(t *testing.T, s store.RunStore) {
 		if changed, err := s.UpdateRunMergeIf(ctx, id, store.RunMergeUpdate{Status: st}, []store.MergeStatus{""}); err != nil || !changed {
 			t.Fatalf("seed %s = (%t, %v)", st, changed, err)
 		}
-		claimed, prior, _, err := s.ClaimMerge(ctx, id, notStale)
+		claimed, prior, _, err := s.ClaimMerge(ctx, id, notStale, store.ExpectedBirth{})
 		if err != nil || !claimed || prior != st {
 			t.Fatalf("claim on %s = (%t, %q, %v), want (true, %s, nil)", st, claimed, prior, err, st)
 		}
@@ -3553,7 +3821,7 @@ func testSaveRunPreservesLiveMergeClaim(t *testing.T, s store.RunStore) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed, _, token, err := s.ClaimMerge(ctx, "mc-save", time.Now().UTC())
+	claimed, _, token, err := s.ClaimMerge(ctx, "mc-save", time.Now().UTC(), store.ExpectedBirth{})
 	if err != nil || !claimed {
 		t.Fatalf("claim: claimed=%v err=%v", claimed, err)
 	}
@@ -3695,6 +3963,62 @@ func testSessionLedgerSurvivesTheFailureCheckpoint(t *testing.T, s store.RunStor
 	}
 	if r.Checkpoint == nil || !reflect.DeepEqual(r.Checkpoint.SessionLedger, want) {
 		t.Fatalf("session ledger = %+v, want %+v", r.Checkpoint, want)
+	}
+}
+
+// testNodeFailureStreaksFollowTheCheckpoint: the streak of identical failures
+// a tool node's command left is what makes a resumed run — on any replica —
+// read the next identical failure as a repeat rather than as a first one. It
+// rides the checkpoint a resumable failure persists, so every backend must
+// hand it back as written; and the checkpoint written after it replaces it
+// whole, so a node that then succeeded leaves no count behind.
+func testNodeFailureStreaksFollowTheCheckpoint(t *testing.T, s store.RunStore) {
+	t.Helper()
+	ctx := testCtx()
+	const runID = "run-failure-streaks"
+	if _, err := s.CreateRun(ctx, runID, "wf", nil); err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	streaks := func() map[string]store.NodeFailureStreak {
+		r, err := s.LoadRun(ctx, runID)
+		if err != nil {
+			t.Fatalf("LoadRun: %v", err)
+		}
+		if r.Checkpoint == nil {
+			t.Fatal("the run lost its checkpoint")
+		}
+		return r.Checkpoint.NodeFailureStreaks
+	}
+	want := map[string]store.NodeFailureStreak{
+		"merge":  {Fingerprint: "sha256:5f0c1f1b8a4a4d5f8b7b6f5a3c2e1d0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b", Count: 1},
+		"verify": {Fingerprint: "sha256:0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9", Count: 4},
+	}
+	cp := &store.Checkpoint{NodeID: "merge", NodeFailureStreaks: want}
+	if err := s.FailRunResumable(ctx, runID, cp, "the runner went away", store.FailureInterrupted); err != nil {
+		t.Fatalf("FailRunResumable: %v", err)
+	}
+	if got := streaks(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("failure streaks after a resumable failure = %+v, want %+v", got, want)
+	}
+
+	// The next checkpoint carries the count the engine reached, not a merge
+	// of the two.
+	next := map[string]store.NodeFailureStreak{"merge": {Fingerprint: want["merge"].Fingerprint, Count: 2}}
+	if err := s.FailRunResumable(ctx, runID, &store.Checkpoint{NodeID: "merge", NodeFailureStreaks: next},
+		"node \"merge\" execution failed", store.FailureToolFailedPermanent); err != nil {
+		t.Fatalf("FailRunResumable (second): %v", err)
+	}
+	if got := streaks(); !reflect.DeepEqual(got, next) {
+		t.Fatalf("failure streaks after the second failure = %+v, want %+v", got, next)
+	}
+
+	// And a checkpoint with none leaves none: a node's success ends its streak
+	// durably.
+	if err := s.SaveCheckpoint(ctx, runID, &store.Checkpoint{NodeID: "done"}); err != nil {
+		t.Fatalf("SaveCheckpoint: %v", err)
+	}
+	if got := streaks(); len(got) != 0 {
+		t.Fatalf("failure streaks survived a checkpoint that carries none: %+v", got)
 	}
 }
 
@@ -4146,8 +4470,8 @@ func testCredFingerprintMeter(t *testing.T, s store.RunStore) {
 	if err := s.SetRunCredStamp(ctx, "fp_run1", store.RunCredStamp{Fingerprints: []string{"fp-zai"}}); err != nil {
 		t.Fatalf("re-stamp without reopens_at: %v", err)
 	}
-	if got, err = s.LoadRun(ctx, "fp_run1"); err != nil || got.SkippedCredReopensAt != nil {
-		t.Fatalf("a re-stamp that skipped nothing must clear SkippedCredReopensAt, got %v (%v)", got.SkippedCredReopensAt, err)
+	if got = loadRunOrFatal(ctx, t, s, "fp_run1"); got.SkippedCredReopensAt != nil {
+		t.Fatalf("a re-stamp that skipped nothing must clear SkippedCredReopensAt, got %v", got.SkippedCredReopensAt)
 	}
 
 	// Which TIERS funded the run ride the same stamp, and are replaced
@@ -4186,8 +4510,8 @@ func testCredFingerprintMeter(t *testing.T, s store.RunStore) {
 	if err := s.SetRunCredStamp(ctx, "fp_run1", store.RunCredStamp{Fingerprints: []string{"fp-zai"}}); err != nil {
 		t.Fatalf("re-stamp with no tier: %v", err)
 	}
-	if got, err = s.LoadRun(ctx, "fp_run1"); err != nil || len(got.CredentialTiers) != 0 {
-		t.Fatalf("a resolution that sealed nothing must clear CredentialTiers, got %v (%v)", got.CredentialTiers, err)
+	if got = loadRunOrFatal(ctx, t, s, "fp_run1"); len(got.CredentialTiers) != 0 {
+		t.Fatalf("a resolution that sealed nothing must clear CredentialTiers, got %v", got.CredentialTiers)
 	}
 
 	// The model-idle marker is observability: a running run executing no
@@ -4202,8 +4526,8 @@ func testCredFingerprintMeter(t *testing.T, s store.RunStore) {
 	if err := s.SetRunLLMIdle(ctx, "fp_run1", &idle); err != nil {
 		t.Fatalf("SetRunLLMIdle: %v", err)
 	}
-	if got, err = s.LoadRun(ctx, "fp_run1"); err != nil || got.LLMIdleSince == nil || !got.LLMIdleSince.Equal(idle) {
-		t.Fatalf("LLMIdleSince = %v (%v), want %v", got.LLMIdleSince, err, idle)
+	if got = loadRunOrFatal(ctx, t, s, "fp_run1"); got.LLMIdleSince == nil || !got.LLMIdleSince.Equal(idle) {
+		t.Fatalf("LLMIdleSince = %v, want %v", got.LLMIdleSince, idle)
 	}
 	if n, err = s.CountAliveRunsWithCredFingerprint(ctx, "fp-zai", ""); err != nil || n != 1 {
 		t.Fatalf("alive(fp-zai) with fp_run1 idle = %d/%v, want 1 — an idle run keeps its slot; the marker is not a release", n, err)
@@ -4212,8 +4536,8 @@ func testCredFingerprintMeter(t *testing.T, s store.RunStore) {
 	if err := s.SetRunLLMIdle(ctx, "fp_run1", nil); err != nil {
 		t.Fatalf("SetRunLLMIdle(nil): %v", err)
 	}
-	if got, err = s.LoadRun(ctx, "fp_run1"); err != nil || got.LLMIdleSince != nil {
-		t.Fatalf("SetRunLLMIdle(nil) must clear the marker, got %v (%v)", got.LLMIdleSince, err)
+	if got = loadRunOrFatal(ctx, t, s, "fp_run1"); got.LLMIdleSince != nil {
+		t.Fatalf("SetRunLLMIdle(nil) must clear the marker, got %v", got.LLMIdleSince)
 	}
 	if n, err = s.CountAliveRunsWithCredFingerprint(ctx, "fp-zai", ""); err != nil || n != 1 {
 		t.Fatalf("alive(fp-zai) after the marker cleared = %d/%v, want 1", n, err)
@@ -4226,8 +4550,8 @@ func testCredFingerprintMeter(t *testing.T, s store.RunStore) {
 	if err := s.SetRunCredStamp(ctx, "fp_run1", store.RunCredStamp{Fingerprints: []string{"fp-zai"}}); err != nil {
 		t.Fatalf("re-stamp: %v", err)
 	}
-	if got, err = s.LoadRun(ctx, "fp_run1"); err != nil || got.LLMIdleSince != nil {
-		t.Fatalf("a re-stamp must clear LLMIdleSince, got %v (%v)", got.LLMIdleSince, err)
+	if got = loadRunOrFatal(ctx, t, s, "fp_run1"); got.LLMIdleSince != nil {
+		t.Fatalf("a re-stamp must clear LLMIdleSince, got %v", got.LLMIdleSince)
 	}
 	if n, err = s.CountAliveRunsWithCredFingerprint(ctx, "fp-zai", ""); err != nil || n != 1 {
 		t.Fatalf("alive(fp-zai) after re-stamp = %d/%v, want 1", n, err)
@@ -5256,15 +5580,15 @@ func testCapacitySubjectStampRoundTrip(t *testing.T, s store.RunStore) {
 	if err := s.SaveRun(ctx, r); err != nil {
 		t.Fatalf("SaveRun %s: %v", id, err)
 	}
-	if got, err := s.LoadRun(ctx, id); err != nil || !slices.Equal(got.CapacitySubjects, []string{first, second}) {
-		t.Fatalf("after the launch's write: CapacitySubjects = %v (%v), want [%s %s]", got.CapacitySubjects, err, first, second)
+	if got := loadRunOrFatal(ctx, t, s, id); !slices.Equal(got.CapacitySubjects, []string{first, second}) {
+		t.Fatalf("after the launch's write: CapacitySubjects = %v, want [%s %s]", got.CapacitySubjects, first, second)
 	}
 
 	if err := s.SetRunCredStamp(ctx, id, store.RunCredStamp{Fingerprints: []string{"fp-key"}, CapacitySubjects: []string{moved}}); err != nil {
 		t.Fatalf("SetRunCredStamp %s: %v", id, err)
 	}
-	if got, err := s.LoadRun(ctx, id); err != nil || !slices.Equal(got.CapacitySubjects, []string{moved}) {
-		t.Fatalf("after the resume's re-stamp: CapacitySubjects = %v (%v), want [%s] alone — a re-stamp replaces, never appends", got.CapacitySubjects, err, moved)
+	if got := loadRunOrFatal(ctx, t, s, id); !slices.Equal(got.CapacitySubjects, []string{moved}) {
+		t.Fatalf("after the resume's re-stamp: CapacitySubjects = %v, want [%s] alone — a re-stamp replaces, never appends", got.CapacitySubjects, moved)
 	}
 	for name, want := range map[string]int{first: 0, second: 0, moved: 1} {
 		if n, err := s.CountAliveRunsWithCredFingerprint(ctx, name, ""); err != nil || n != want {
@@ -5275,10 +5599,209 @@ func testCapacitySubjectStampRoundTrip(t *testing.T, s store.RunStore) {
 	if err := s.SetRunCredStamp(ctx, id, store.RunCredStamp{Fingerprints: []string{"fp-key"}}); err != nil {
 		t.Fatalf("SetRunCredStamp %s: %v", id, err)
 	}
-	if got, err := s.LoadRun(ctx, id); err != nil || len(got.CapacitySubjects) != 0 {
-		t.Fatalf("after a re-stamp that sealed no gateway key: CapacitySubjects = %v (%v), want none", got.CapacitySubjects, err)
+	if got := loadRunOrFatal(ctx, t, s, id); len(got.CapacitySubjects) != 0 {
+		t.Fatalf("after a re-stamp that sealed no gateway key: CapacitySubjects = %v, want none", got.CapacitySubjects)
 	}
 	if n, err := s.CountAliveRunsWithCredFingerprint(ctx, moved, ""); err != nil || n != 0 {
 		t.Fatalf("alive(%s) after the subjects were cleared = %d/%v, want 0", moved, n, err)
 	}
+
+	// The marker that a stamp read its subjects (CapacityStampedFor) rides
+	// the unit: written by the launch's whole-document write and by a
+	// re-stamp, and replaced — cleared included — by every re-stamp, so it
+	// always qualifies the lists it was written with.
+	if r, err = s.LoadRun(ctx, id); err != nil {
+		t.Fatalf("LoadRun %s: %v", id, err)
+	}
+	store.RunCredStamp{Fingerprints: []string{"fp-launch"}, CapacitySubjects: []string{first}, CapacityStamped: true}.Apply(r)
+	if err := s.SaveRun(ctx, r); err != nil {
+		t.Fatalf("SaveRun %s: %v", id, err)
+	}
+	if got := loadRunOrFatal(ctx, t, s, id); !got.CapacitySubjectsRead() {
+		t.Fatalf("after the launch's write: CapacitySubjectsRead() = false (marker %q), want true", got.CapacityStampedFor)
+	}
+	if err := s.SetRunCredStamp(ctx, id, store.RunCredStamp{Fingerprints: []string{"fp-key"}}); err != nil {
+		t.Fatalf("SetRunCredStamp %s: %v", id, err)
+	}
+	if got := loadRunOrFatal(ctx, t, s, id); got.CapacityStampedFor != "" {
+		t.Fatalf("after a re-stamp written without the subjects: marker %q, want cleared — a stamp that did not read them must not say it did", got.CapacityStampedFor)
+	}
+	if err := s.SetRunCredStamp(ctx, id, store.RunCredStamp{Fingerprints: []string{"fp-key"}, CapacityStamped: true}); err != nil {
+		t.Fatalf("SetRunCredStamp %s: %v", id, err)
+	}
+	if got := loadRunOrFatal(ctx, t, s, id); !got.CapacitySubjectsRead() || len(got.CapacitySubjects) != 0 {
+		t.Fatalf("after a re-stamp that read the subjects and sealed no gateway key: CapacitySubjectsRead() = %v (marker %q), CapacitySubjects = %v, want true and none", got.CapacitySubjectsRead(), got.CapacityStampedFor, got.CapacitySubjects)
+	}
+
+	// A writer that does not know the marker rewrites the lists around it —
+	// a T1 replica's resume during a rolling deploy clears the subjects, a
+	// pre-T1 one rewrites the fingerprints alone. The store keeps the marker
+	// as written, never recomputes it; the run then no longer reads as one
+	// whose subjects were read, and its empty list says nothing.
+	if err := s.SetRunCredStamp(ctx, id, store.RunCredStamp{Fingerprints: []string{"fp-gw"}, CapacitySubjects: []string{first}, CapacityStamped: true}); err != nil {
+		t.Fatalf("SetRunCredStamp %s: %v", id, err)
+	}
+	r = loadRunOrFatal(ctx, t, s, id)
+	marker := r.CapacityStampedFor
+	r.CapacitySubjects = nil
+	if err := s.SaveRun(ctx, r); err != nil {
+		t.Fatalf("SaveRun %s: %v", id, err)
+	}
+	if got := loadRunOrFatal(ctx, t, s, id); got.CapacityStampedFor != marker || got.CapacitySubjectsRead() {
+		t.Fatalf("after a writer unaware of the marker cleared the subjects: marker %q (written %q), CapacitySubjectsRead() = %v, want the marker kept and not read — a cleared list it was not written for must not read as read", got.CapacityStampedFor, marker, got.CapacitySubjectsRead())
+	}
+}
+
+// loadRunOrFatal loads id or fails the test. A row whose failure message
+// reads the loaded run must not dereference the nil a failed load returns:
+// the panic would abort the conformance binary, every later row unreported.
+func loadRunOrFatal(ctx context.Context, t *testing.T, s interface {
+	LoadRun(context.Context, string) (*store.Run, error)
+}, id string) *store.Run {
+	t.Helper()
+	r, err := s.LoadRun(ctx, id)
+	if err != nil {
+		t.Fatalf("LoadRun %s: %v", id, err)
+	}
+	return r
+}
+
+func testCancelledGrantReplay(t *testing.T, s store.RunStore) {
+	ctx := testCtx()
+	fl := store.AsRevisionQueuedFlipper(s)
+	if fl == nil || store.AsRunExecutionStore(s) == nil {
+		t.Skip("requires execution and queue claims")
+	}
+	var cancellable []store.RunStatus
+	for _, status := range store.AllRunStatuses {
+		if status.CanBeCancelled() {
+			cancellable = append(cancellable, status)
+		}
+	}
+	for _, prior := range cancellable {
+		t.Run(string(prior), func(t *testing.T) {
+			id := "cancel-grant-" + string(prior)
+			if _, err := s.CreateRun(ctx, id, "wf", nil); err != nil {
+				t.Fatal(err)
+			}
+			load := func() *store.Run {
+				t.Helper()
+				_, r, err := store.ObserveRun(ctx, s, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			r := load()
+			if _, ok, err := store.AsRunExecutionStore(s).AcquireRunExecutionIf(ctx, id, store.RunExecutionExpectation{Status: r.Status, Version: r.CASVersion, Epoch: r.ExecutionEpoch, QueuedAt: r.QueuedAt}, store.ExecutionStart); err != nil || !ok {
+				t.Fatalf("acquire: %v %v", ok, err)
+			}
+			if prior != store.RunStatusRunning {
+				if err := s.UpdateRunStatus(ctx, id, prior, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if ok, err := s.UpdateRunOutcome(ctx, id, store.RunStatusCancelled, "stop", store.RunOutcomeMeta{Code: store.FailureCancelled, PublisherCancel: true}, cancellable); err != nil || !ok {
+				t.Fatalf("cancel: %v %v", ok, err)
+			}
+			r = load()
+			_, ok, err := fl.FlipToQueued(ctx, id, store.RunStatusCancelled, time.Now())
+			if err != nil || ok != (prior != store.RunStatusRunning) {
+				t.Fatalf("plain flip from %s: %v %v", prior, ok, err)
+			}
+			if prior != store.RunStatusRunning {
+				return
+			}
+			if _, ok, err := fl.FlipRevisionToQueued(ctx, id, r.Status, time.Now(), r.CASVersion); err != nil || ok {
+				t.Fatalf("revision flip: %v %v", ok, err)
+			}
+			flip, ok, err := fl.FlipAcknowledgedRevisionToQueued(ctx, id, r.Status, time.Now(), r.CASVersion)
+			if err != nil || !ok {
+				t.Fatalf("acknowledged flip: %v %v", ok, err)
+			}
+			if ok, err := fl.RevertQueuedFlip(ctx, id, flip, ""); err != nil || !ok {
+				t.Fatalf("rollback: %v %v", ok, err)
+			}
+			if _, ok, err := fl.FlipToQueued(ctx, id, r.Status, time.Now()); err != nil || ok {
+				t.Fatalf("rollback lost replay guard: %v %v", ok, err)
+			}
+		})
+	}
+}
+
+// testCancelledGrantReplayAcknowledged holds the two acts that settle the
+// replay a cancelled grant left undecided: a rewind, which names the node the
+// run replays from, and a forced resume, which outlives a park before its claim.
+func testCancelledGrantReplayAcknowledged(t *testing.T, s store.RunStore) {
+	ctx := testCtx()
+	fl := store.AsRevisionQueuedFlipper(s)
+	if fl == nil || store.AsRunExecutionStore(s) == nil {
+		t.Skip("requires execution and queue claims")
+	}
+	load := func(id string) *store.Run {
+		t.Helper()
+		_, r, err := store.ObserveRun(ctx, s, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	cancelActive := func(id string) *store.Run {
+		t.Helper()
+		if _, err := s.CreateRun(ctx, id, "wf", nil); err != nil {
+			t.Fatal(err)
+		}
+		r := load(id)
+		if _, ok, err := store.AsRunExecutionStore(s).AcquireRunExecutionIf(ctx, id, store.RunExecutionExpectation{Status: r.Status, Version: r.CASVersion, Epoch: r.ExecutionEpoch, QueuedAt: r.QueuedAt}, store.ExecutionStart); err != nil || !ok {
+			t.Fatalf("acquire: %v %v", ok, err)
+		}
+		if ok, err := s.UpdateRunOutcome(ctx, id, store.RunStatusCancelled, "stop", store.RunOutcomeMeta{Code: store.FailureCancelled, PublisherCancel: true}, []store.RunStatus{store.RunStatusRunning}); err != nil || !ok {
+			t.Fatalf("cancel: %v %v", ok, err)
+		}
+		return load(id)
+	}
+	plainFlip := func(id string, from store.RunStatus, want bool, when string) {
+		t.Helper()
+		if _, ok, err := fl.FlipToQueued(ctx, id, from, time.Now()); err != nil || ok != want {
+			t.Fatalf("plain flip %s: %v %v, want %v", when, ok, err, want)
+		}
+	}
+	t.Run("rewind", func(t *testing.T) {
+		const id = "cancel-grant-rewind"
+		r := cancelActive(id)
+		r.Name = "renamed"
+		if err := s.SaveRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		plainFlip(id, store.RunStatusCancelled, false, "after an ordinary save")
+		r = load(id)
+		at := time.Now().UTC()
+		r.LastRewindAt = &at
+		if err := s.SaveRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		plainFlip(id, store.RunStatusCancelled, true, "after a rewind")
+	})
+	t.Run("parked before its claim", func(t *testing.T) {
+		const id = "cancel-grant-parked"
+		r := cancelActive(id)
+		if _, ok, err := fl.FlipAcknowledgedRevisionToQueued(ctx, id, r.Status, time.Now(), r.CASVersion); err != nil || !ok {
+			t.Fatalf("acknowledged flip: %v %v", ok, err)
+		}
+		if ok, err := s.UpdateRunOutcome(ctx, id, store.RunStatusFailedResumable, "usage window closed", store.RunOutcomeMeta{Code: store.FailureUsageLimitBlocked}, []store.RunStatus{store.RunStatusQueued}); err != nil || !ok {
+			t.Fatalf("park: %v %v", ok, err)
+		}
+		plainFlip(id, store.RunStatusFailedResumable, true, "of an acknowledged resume parked unclaimed")
+	})
+	t.Run("cancelled again while queued", func(t *testing.T) {
+		const id = "cancel-grant-requeued"
+		r := cancelActive(id)
+		if _, ok, err := fl.FlipAcknowledgedRevisionToQueued(ctx, id, r.Status, time.Now(), r.CASVersion); err != nil || !ok {
+			t.Fatalf("acknowledged flip: %v %v", ok, err)
+		}
+		if ok, err := s.UpdateRunOutcome(ctx, id, store.RunStatusCancelled, "stop", store.RunOutcomeMeta{Code: store.FailureCancelled, PublisherCancel: true}, []store.RunStatus{store.RunStatusQueued}); err != nil || !ok {
+			t.Fatalf("cancel: %v %v", ok, err)
+		}
+		plainFlip(id, store.RunStatusCancelled, false, "after the queued resume was cancelled")
+	})
 }

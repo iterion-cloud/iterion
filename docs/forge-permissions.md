@@ -69,7 +69,7 @@ stored token.)
 | Connection kind | Token | Acts on the forge as | Repo rights = |
 |---|---|---|---|
 | `oauth_app` | OAuth user access token (refreshable) | **the user who authorized** the OAuth app | that user's repo permissions |
-| `oauth_app` + `bot_identity: project_token` (GitLab) | OAuth grant = admin credential; a **project access token iterion mints per enabled repository** = what bots post with | **the repository's own bot user** (`project_<id>_bot_…`, named iterion-bot) | Maintainer on that repository only ([forge-integrations.md](forge-integrations.md#gitlab-oauth-as-the-bootstrap-a-project-bot-per-repository)) |
+| `oauth_app` + `bot_identity: project_token` (GitLab) | OAuth grant = admin credential; a **project access token iterion mints per enabled repository** = what bots post with | **the repository's own bot user** (`project_<id>_bot_…`, named iterion-bot) | Developer on that repository only — Maintainer where a bot declares the merge-gate `merge` scope ([forge-integrations.md](forge-integrations.md#gitlab-oauth-as-the-bootstrap-a-project-bot-per-repository)) |
 | `github_app` | Installation token (minted ~1h, GitHub only) | **the GitHub App** (a bot identity) | the App's manifest permissions (narrow, least-privilege) |
 | `pat` | Personal access token (static) | **the PAT owner** (a person or a service account) | the PAT's scopes |
 

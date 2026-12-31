@@ -1,7 +1,7 @@
 ---
 name: supply-shield-cve
 description: |
-  Operating playbook for the supply-shield-cve bot (Vulny). Read this
+  Operating playbook for the supply-shield-cve bot (Code Red). Read this
   first when authoring or modifying nodes in main.bot, when running a
   CVE gate on a PR, or when adding an ecosystem/scanner. Covers the
   pipeline phases and the contract between them.
@@ -41,10 +41,12 @@ dedups through the shared cache.
    Go reachability), de-dup cross-scanner duplicates, emit verdicts, create
    kanban issues for MEDIUM+, write the findings report. Risk anchors to
    the worst applicable advisory severity.
-9. **sarif_gen** (tool) — SARIF 2.1.0 from the verdicts.
-10. **forge_report** (claude_code) — sticky comment + inline review +
-    code-scanning SARIF on the PR (native API — `[[forge-report]]`).
-    Degrades to local-only with no PR/token.
+9. **sarif_gen** (tool) — SARIF 2.1.0 from the verdicts, left in the
+   run's scratch (no code-scanning upload).
+10. **forge_report** (tool) — one review on the PR (summary + inline
+    comments on HIGH packages) through the server's publish-review run
+    grant — no forge token (`[[forge-report]]`). Stays local, and says
+    why, with no PR or no grant.
 11. **update_cache** (tool) — append one `kind: cve` line per package.
 
 ## Verdict discipline
@@ -72,9 +74,10 @@ dedups through the shared cache.
 
 - Board labels: `severity:<level>`, `type:cve`, `ecosystem:<id>`,
   `source:supply-shield-cve`.
-- Forge: a single sticky comment (marker `<!-- supply-shield-cve -->`),
-  inline review on HIGH packages, SARIF to code-scanning (trivy/osv emit
-  SARIF natively). See `[[forge-report]]`.
+- Forge: one review per run (marker `<!-- supply-shield-cve -->`; a
+  re-run posts a new one, no capability edits the earlier), inline
+  comments on HIGH packages; the SARIF is not uploaded. See
+  `[[forge-report]]`.
 
 ## Adding an ecosystem or scanner
 

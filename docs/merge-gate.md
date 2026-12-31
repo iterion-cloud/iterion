@@ -1,7 +1,7 @@
 # Merge gate — Revi arbitrates, determinism disposes
 
 Revi (`bots/review-pr`) can post a **deterministic merge-gate status** on a
-PR so an unresolved blocking finding keeps the PR out of the merge queue —
+PR so an unresolved blocking finding keeps the PR from merging —
 without ever letting an LLM be the yes/no arbiter of a merge.
 
 The split is deliberate:
@@ -45,6 +45,8 @@ PR opened / pushed ──▶ launch claims the head:  revi/review = pending
                                                (event + 1-min sweep)
        run PARKS on a provider quota ──▶ check stays claimed, pause notice
                                           comments when it resumes
+     run PAUSES for a human > 1 h ──▶ reconciler posts failure naming the
+                                          pause + one notice; no relaunch
               pull request closed/merged ──▶ its runs stop, retries disarmed
 ```
 
@@ -145,7 +147,7 @@ Webhook config ([`pkg/webhooks/types.go`](../pkg/webhooks/types.go)):
 ## <a name="review-tiers"></a>Review tiers — glance / guard / audit
 
 A repo's criticality or budget policy can pick ONE preset (`review_tier`)
-instead of tuning five separate vars ([SocialGouv/iterion#685](https://github.com/SocialGouv/iterion/issues/685)):
+instead of tuning five separate vars ([iterion-cloud/iterion#685](https://github.com/iterion-cloud/iterion/issues/685)):
 
 | Tier | severity_threshold | max_findings | post_to_board | review_mode | Reviewer model |
 |------|---------------------|--------------|----------------|-------------|-----------------|
@@ -244,7 +246,7 @@ this bot already relies on.
 
 The code posts the status unconditionally (advisory). To make it **block**,
 add the gate's context to the branch-protection ruleset's required status
-checks (for this repo, the "main protected — merge queue" ruleset — see
+checks (for this repo, ruleset 29414654, which does not require it — see
 [merge-policy.md](merge-policy.md)):
 
 ```sh
@@ -261,7 +263,7 @@ repo where a co-enabled bot declares the `statuses` scope. The field is
 still settable per webhook (`review_on_sync` on the webhook API) for the
 cases the derivation does not cover.
 
-Repo admins keep their merge-queue bypass, so a stuck gate is never a hard
+Repo admins keep their ruleset bypass, so a stuck gate is never a hard
 block for an admin.
 
 ### A paused review says so on the PR
@@ -306,14 +308,58 @@ The notice is posted for **every run that owes the gate a verdict** —
 which includes a fixer that gates the head it pushes — but its wording is
 the review's ("the verdict lands here … a new push restarts it sooner"), so
 a parked fixer reads as a parked review, and the advice is the one thing not
-to do while a fixer works. Known gap, tracked as SocialGouv/iterion#650: the
+to do while a fixer works. Known gap, tracked as iterion-cloud/iterion#650: the
 notice should name the parked run's role.
+
+### A run paused for a human answers its check within a bound
+
+A gating run that pauses for a human — a `human` node, an `await`, or the
+recovery dispatcher's pause for a failed node (`recovery_pause`, e.g. after
+`AUTH_FAILED` on an expired credential) — is `paused_waiting_human`, and the
+in-flight claim it posted at launch would read "review in progress" for as
+long as the pause lasts. Nothing resumes such a run but a person, and nothing
+told anyone: from 2026-10-12 to 2026-11-26, 25 Vetty runs on this repository
+paused (23 on `AUTH_FAILED`, 2 at `escalate`) and each held `revi/review`
+pending until its pull request closed; the operator read it as "the reviewer
+does not review" and admin-merged (#3768).
+
+So once the pause has lasted **`ITERION_GATE_PAUSE_ANSWER_AFTER`** (default
+`1h`; see [environment-variables.md](environment-variables.md#merge-gate-server)),
+the reconciler answers the claim like a dead run's — a synthetic `failure`
+through the same verdict-order authority, never over a real verdict or
+another run's live claim, only on the revision the run reviewed — with a
+description that names the pause and its cure: *"review paused (AUTH_FAILED
+at audit) — fix the cause, then answer the run's recovery prompt to resume
+it"*, or *"review paused (waiting for a human at escalate) — answer the run's
+question to resume it"*. The status links the run. The pull request gets
+**one** comment saying the same, with the run link: it is posted only by the
+pass that wrote the failure, and every later pass finds that failure on the
+head (or the run's settle mark) and stops.
+
+Unlike a dead run's repair, **nothing is relaunched and nothing is
+cancelled**: the run is alive, it waits for its human, and a second run would
+duplicate it. The failure is decided at the instant the run paused, so the
+verdict it publishes after resuming is the newer decision and replaces it.
+The setting is read at server start: a Go duration, and `0`, a negative
+duration or `off` turns the answer off (a paused run then holds its claim for
+as long as it is paused, the behaviour before #3768).
+
+Paused runs reach the sweep on every deep pass (every 30 passes at the
+default cadence) and on every fast pass whose page is not full, so the answer
+lands between the bound and about half an hour after it. Two limits: the
+answer needs the run's publish grant, which lives
+`forgePublishDefaultTTL` (9 days) from the launch, so a pause longer than
+that is answered by nobody; and an operator's own pause (`paused_operator`)
+is left alone — the operator who paused it knows, and the sweep's enumeration
+(the query the notification and ops-alert sweeps share) does not list it.
+A run that resumes and pauses again before publishing finds the first
+pause's failure still on the head and posts nothing more.
 
 Symmetrically, a pull request that **closes or merges** ends every run bound
 to it and **disarms** their retries: an in-flight review would keep spending
 quota on a diff nobody will merge, and a parked one would wake hours later
 to comment on a dead PR. See [webhooks.md](webhooks.md). Known gap
-(SocialGouv/iterion#663): a redelivery already in flight at the close can
+(iterion-cloud/iterion#663): a redelivery already in flight at the close can
 re-claim the run seconds after it was stopped — check `iterion remote runs
 list` after a merge and cancel a reviver by hand.
 
@@ -493,24 +539,25 @@ Pinned on an integration, it makes every launch of the repo an evaluation:
 write; the agents keep the surface they have in the default mode. The
 read-only contract of review-pr's reviewers and merge step stays
 prompt-enforced: the merge step keeps its `board.create` and `board.label`
-grants (only the prompt reads `post_to_board`), and the reviewers keep their
-shell beside review-pr's `forge_token`, whose declaration grants every sink;
-revi-converse's agent keeps its shell and the mounted `forge_token` file it
-may read a thread with. A model that disobeyed its prompt could write on the
-board or the forge in either mode.
+grants (only the prompt reads `post_to_board`), and the reviewers and
+revi-converse's agent keep their shells. No forge token is mounted in either
+bot — the server seals the clone credential for the runner's own git — so a
+model that disobeyed its prompt could write on the board in either mode, and
+on the forge only through the run's grant and its git gateway.
 
 ### GitHub merge queues
 
 A merge queue tests a synthetic `merge_group` SHA, not the PR head that Revi
 reviewed. A required status posted only on the PR therefore never appears on
-the queue branch. This repository handles that with
-[`.github/workflows/merge-queue-gate.yml`](../.github/workflows/merge-queue-gate.yml):
-it extracts the PR from the queue ref, reads the latest `revi/review` status on
-the PR head, and mirrors that exact state and target URL onto the queue SHA. It
-never invents success: no source status means no mirrored status, and a
-non-success verdict makes the workflow fail after publishing it.
+the queue branch. A repository with a merge queue answers that with a
+workflow on `merge_group`: it extracts the PR from the queue ref, reads the
+latest `revi/review` status on the PR head, and mirrors that exact state and
+target URL onto the queue SHA. It never invents success: no source status
+means no mirrored status, and a non-success verdict makes the workflow fail
+after publishing it. This repository ran one, `merge-queue-gate.yml`, until
+its own queue was removed (#3757); git history keeps it as a model.
 
-The workflow currently names `revi/review` explicitly. If a repository pins a
+Such a workflow names its context explicitly. If a repository pins a
 different shared `gate_context`, its merge-group workflow must mirror that same
 context (or otherwise run the gate on the merge-group SHA), or the required
 check will remain expected forever.
@@ -784,7 +831,7 @@ The close collaboration between the reviewer (Revi), the fixer
 `dep-update-guard`) on a **shared gate** is a design point, not an
 accident — but until it is written down in one place, the next agent
 re-derives it from three scattered sections. This is that place
-([SocialGouv/iterion#650](https://github.com/SocialGouv/iterion/issues/650)).
+([iterion-cloud/iterion#650](https://github.com/iterion-cloud/iterion/issues/650)).
 
 **What IS wired today:**
 
@@ -823,7 +870,7 @@ re-derives it from three scattered sections. This is that place
   a new push restarts it sooner"), the fixer's ("don't push to this branch
   meanwhile — the run re-clones the head when it resumes"), and a neutral
   one for any other role — never a bot-id branch in the engine
-  ([SocialGouv/iterion#683](https://github.com/SocialGouv/iterion/pull/683); before it, a
+  ([iterion-cloud/iterion#683](https://github.com/iterion-cloud/iterion/pull/683); before it, a
   parked Billy read as a parked Revi, observed live on PR #646).
 
 <a name="what-is-not-wired"></a>
@@ -847,7 +894,7 @@ re-derives it from three scattered sections. This is that place
   `pending` link does not cover the heal lane**, so it can never stand in
   for the run list. See
   [revi-billy-loop.md's "What to expect on the PR"](revi-billy-loop.md#what-to-expect-on-the-pr)
-  and (SocialGouv/iterion#664) for the tracking card on the two lanes that
+  and (iterion-cloud/iterion#664) for the tracking card on the two lanes that
   still have no pre-push signal.
 
 **Operator rules, one line each:**
@@ -935,8 +982,8 @@ Three ways, in order of preference:
    on the PR as **what to fix**; connection ids and the forge's own error
    text stay in the server log and on the audit row, never in the
    comment. Shipped on GitHub, Forgejo and GitLab.
-3. **Admin merge-queue bypass** — the last resort, always available to repo
-   admins.
+3. **Admin bypass** (`gh pr merge --admin`) — the last resort, always
+   available to repo admins.
 
 ## <a name="questions"></a>Questions vs findings
 
@@ -1048,13 +1095,26 @@ that from doing harm of its own:
   bots. **A repo that does not pin it gets no repair.** (Inferring it from
   contexts the server had posted before was tried and dropped: that memory is
   empty in exactly the two situations this exists for — a bot whose publish
-  step never succeeds, and a rollout that restarts every replica.)
+  step never succeeds, and a rollout that restarts every replica.) Claim and
+  repair also apply only to a bot relied on to answer the check: a launch whose
+  bot declares no `statuses` token scope (the provisioner's gating posture) is
+  stamped `gate_advisory_bot=true` at launch, and neither claims the context
+  nor owes a verdict — reading it as owed would paint a synthetic failure over
+  a reply run's silence and relaunch the wrong bot. The publish endpoint does
+  not read the declared scope, so such a bot that still posts a gate verdict
+  through its publish node is honoured, but gets no claim and no repair. A bot
+  that does not resolve (no provisioning wired, an unreadable manifest) keeps
+  the gate armed, today's behaviour.
 - **It only speaks for the revision that run reviewed.** The head moves while a
   run is alive — the author pushes a fix, a brancher commits, `review_on_sync`
   starts a fresh review. A newer head is a newer review's responsibility, so
   the run must name the revision it read (`head_sha`, stamped at launch) and
   the reconciler abstains when it does not.
-- **It leaves paused runs and ARMED retries alone — and nothing else.** A
+- **It leaves ARMED retries alone, and a paused run until its bound.** A run
+  paused for a human is answered once the pause outlasts
+  `ITERION_GATE_PAUSE_ANSWER_AFTER`, and never relaunched ([the
+  bound](#a-run-paused-for-a-human-answers-its-check-within-a-bound)); an
+  operator's pause is left alone. A
   `failed_resumable` run whose usage-window retry is armed (persisted before
   the outcome event fires) will resume and post its own verdict. One with no
   retry armed — budget exceeded, retries exhausted, a plain execution failure —
@@ -1120,8 +1180,11 @@ that from doing harm of its own:
     the record's clock, pin and check — the rule the identity replaced — so
     a refusal is still retired exactly once, never zero times.
 
-A paused run is not reconciled: it is expected to resume and post its own
-verdict.
+A run paused for a human is reconciled only once its pause outlasts the
+bound, and then without a relaunch ([the
+bound](#a-run-paused-for-a-human-answers-its-check-within-a-bound)): it is
+expected to resume and post its own verdict, which replaces the synthetic
+failure.
 
 ### No verdict on a pull request that already ended
 

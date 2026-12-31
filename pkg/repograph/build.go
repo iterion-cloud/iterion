@@ -12,14 +12,14 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
+	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
 	"time"
 	"unicode/utf8"
 
-	"github.com/SocialGouv/iterion/internal/mdcode"
-	"github.com/SocialGouv/iterion/internal/treeskip"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/internal/mdcode"
+	"github.com/iterion-cloud/iterion/internal/treeskip"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/runview"
 )
 
 // Build walks the tree once and returns the finalised graph.

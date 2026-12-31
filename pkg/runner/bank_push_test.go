@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The shim faults only the push/inspection boundary; the clone, commits,
@@ -90,7 +90,7 @@ if test "$op" = push; then
  fi
 fi
 `)
-			ctx := secrets.WithCredentials(context.Background(), secrets.Credentials{Generic: map[string]string{"forge_token": "fake-bank-token"}})
+			ctx := secrets.WithCredentials(context.Background(), secrets.Credentials{Clone: &secrets.CloneCredential{Name: "forge_token", Token: "fake-bank-token", Origins: []string{"https://gitlab.example"}}})
 			r.pushBank(ctx, msg, work, base, "finished")
 			got := loadRun(t, r, msg.RunID)
 			if got.Status != store.RunStatusFinished {
@@ -197,6 +197,12 @@ func TestBankRetryBackoffHonorsCancellation(t *testing.T) {
 type bankRetryCancelStore struct {
 	store.RunStore
 	cancel context.CancelFunc
+}
+
+// ObserveRunDataHeader serves the read door (store.ObserveRun) from the
+// backing store, and no other of its capabilities.
+func (s *bankRetryCancelStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
 }
 
 func (s *bankRetryCancelStore) AppendEvent(ctx context.Context, id string, e store.Event) (*store.Event, error) {
@@ -438,7 +444,7 @@ func TestBankFailureEventSurvivesDocumentWriteFailure(t *testing.T) {
 			r, msg, work, _, base := bankFixture(t)
 			r.cfg.Store = &parkIOProbeStore{RunStore: r.cfg.Store, saveErr: errors.New("store down")}
 			if integrity {
-				r.recordBankFailure(msg, "export refused")
+				r.recordBankFailure(context.Background(), msg, "export refused")
 			} else {
 				bankFaultGit(t, `if test "$op" = push; then echo 'push refused' >&2; exit 12; fi`)
 				r.pushBank(context.Background(), msg, work, base, "finished")

@@ -11,11 +11,11 @@ import (
 
 	"net/http/httptest"
 
-	"github.com/SocialGouv/iterion/pkg/audit"
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/audit"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 // Platform runtime settings routes: the super-admin surface that makes the
@@ -57,11 +57,11 @@ func newAdminSettingsServer(t *testing.T) (*usagecap.MemorySettingsStore, audit.
 	}, iterlog.New(iterlog.LevelError, nil))
 
 	seedPlatformAdmin(t, s.authStore(), "root")
-	adminTok, _, err := signer.IssueAccess(auth.Identity{UserID: "root", IsSuperAdmin: true, TeamID: "team-root"})
+	adminTok, _, err := issueLive(t, s, auth.Identity{UserID: "root", IsSuperAdmin: true, TeamID: "team-root"})
 	if err != nil {
 		t.Fatalf("issue admin token: %v", err)
 	}
-	userTok, _, err := signer.IssueAccess(auth.Identity{UserID: "u1", TeamID: "team-1", Role: identity.RoleAdmin})
+	userTok, _, err := issueLive(t, s, auth.Identity{UserID: "u1", TeamID: "team-1", Role: identity.RoleAdmin})
 	if err != nil {
 		t.Fatalf("issue user token: %v", err)
 	}

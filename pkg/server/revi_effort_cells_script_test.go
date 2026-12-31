@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
 )
 
 // The operator script that applies the Revi gateway effort cells
@@ -29,11 +29,33 @@ const (
 	reviEffortFixture = "cloudpublisher/testdata/revi_gateway_routing.json"
 )
 
-// reviEffortForwarder stands in for `iterion remote api METHOD PATH [--data
-// @file]`: it forwards to $ITERION_FORWARD_URL — this package's real
-// handlers — and answers as cli.RemoteAPIPrint does: the body on stdout, exit
+// Both forwarders stand in for `iterion remote api METHOD PATH [--data
+// @file]`: they forward to $ITERION_FORWARD_URL — this package's real
+// handlers — and answer as cli.RemoteAPIPrint does: the body on stdout, exit
 // 1 on a non-2xx status.
-const reviEffortForwarder = `#!/usr/bin/env python3
+const reviEffortCurlForwarder = `#!/usr/bin/env sh
+set -eu
+[ "$1" = remote ] && [ "$2" = api ] || exit 1
+method=$3 path=$4
+shift 4
+if [ "$#" -ne 0 ]; then
+    [ "$#" -eq 2 ] && [ "$1" = --data ] || exit 1
+    case "$2" in @?*) ;; *) exit 1 ;; esac
+    set -- -H 'Content-Type: application/json' --data-binary "$2"
+fi
+# Keep the body on HTTP errors. Appending the status also keeps trailing
+# newlines in the body through command substitution.
+reply=$(curl -q --noproxy '*' --globoff --path-as-is -sS -X "$method" "$@" \
+    -w ':%{http_code}' "$ITERION_FORWARD_URL$path") || exit 1
+code=${reply##*:}
+printf '%s' "${reply%:*}"
+case "$code" in
+    2??) exit 0 ;;
+    *) printf 'Error: %s %s: HTTP %s\n' "$method" "$path" "$code" >&2; exit 1 ;;
+esac
+`
+
+const reviEffortPythonForwarder = `#!/usr/bin/env python3
 import json, os, sys, urllib.request, urllib.error
 args = sys.argv[1:]
 assert args[:2] == ["remote", "api"], args
@@ -85,12 +107,24 @@ func newReviEffortInstance(t *testing.T) *reviEffortInstance {
 	if err := os.Mkdir(in.bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(in.bin, "iterion"), []byte(reviEffortForwarder), 0o755); err != nil {
+	// Discovery alone makes five requests. Avoid starting Python and importing
+	// urllib for every request on runners with curl. Keep the same coverage
+	// where only Python is installed.
+	forwarder := reviEffortPythonForwarder
+	_, curlErr := exec.LookPath("curl")
+	_, shErr := exec.LookPath("sh")
+	if curlErr == nil && shErr == nil {
+		forwarder = reviEffortCurlForwarder
+	}
+	if err := os.WriteFile(filepath.Join(in.bin, "iterion"), []byte(forwarder), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The script's requests present the super-admin's access token on a live
+	// session: the PATCH asks the derivation chokepoint, which refuses a
+	// token that names none.
+	id := withLiveSession(t, in.s, auth.Identity{UserID: "admin", IsSuperAdmin: true})
 	super := func(h http.HandlerFunc) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			id := auth.Identity{UserID: "admin", IsSuperAdmin: true, Credential: auth.CredentialAccessToken}
 			h(w, r.WithContext(testMintVerdictContext(auth.WithIdentity(r.Context(), id))))
 		})
 	}
@@ -141,7 +175,7 @@ func newReviEffortInstance(t *testing.T) *reviEffortInstance {
 func (in *reviEffortInstance) seed(glURL, teamID string, block llmroute.Policy) string {
 	in.t.Helper()
 	w := httptest.NewRecorder()
-	in.s.handleConnectForge(w, forgeReq(superAdminCtx(), "POST", "/api/teams/"+teamID+"/forge/connections",
+	in.s.handleConnectForge(w, forgeReq(liveSuperAdminCtx(in.t, in.s), "POST", "/api/teams/"+teamID+"/forge/connections",
 		`{"provider":"gitlab","mode":"pat","forge_base_url":"`+glURL+`","pat":"glpat-token"}`, teamID))
 	if w.Code != http.StatusOK {
 		in.t.Fatalf("connect %s: %d %s", teamID, w.Code, w.Body.String())
@@ -154,7 +188,7 @@ func (in *reviEffortInstance) seed(glURL, teamID string, block llmroute.Policy) 
 		`"launch_vars":{"gate_context":"revi/gate"},"hold_labels":["hold"],"overlap":"supersede",` +
 		`"routing":` + string(mustJSON(in.t, block)) + `}`
 	w = httptest.NewRecorder()
-	in.s.handleEnableForgeRepoBots(w, forgeReq(superAdminCtx(), "POST", "/api/teams/"+teamID+"/forge/repo-bots", body, teamID))
+	in.s.handleEnableForgeRepoBots(w, forgeReq(liveSuperAdminCtx(in.t, in.s), "POST", "/api/teams/"+teamID+"/forge/repo-bots", body, teamID))
 	if w.Code != http.StatusOK {
 		in.t.Fatalf("enable %s: %d %s", teamID, w.Code, w.Body.String())
 	}
@@ -177,7 +211,7 @@ func (in *reviEffortInstance) integ(id string) forge.RepoIntegration {
 // write is another writer's PATCH of a whole block, through the handler.
 func (in *reviEffortInstance) write(teamID, id string, block llmroute.Policy) {
 	in.t.Helper()
-	r := forgeReq(superAdminCtx(), "PATCH", "/api/teams/"+teamID+"/forge/repo-bots/"+id, `{"routing":`+string(mustJSON(in.t, block))+`}`, teamID)
+	r := forgeReq(liveSuperAdminCtx(in.t, in.s), "PATCH", "/api/teams/"+teamID+"/forge/repo-bots/"+id, `{"routing":`+string(mustJSON(in.t, block))+`}`, teamID)
 	r.SetPathValue("integration_id", id)
 	w := httptest.NewRecorder()
 	in.s.handleUpdateForgeRepoBots(w, r)
@@ -253,7 +287,7 @@ func cloneBlock(t *testing.T, p *llmroute.Policy) llmroute.Policy {
 // migrate-ids reads to know which node the integration ran as its reviewer.
 func (in *reviEffortInstance) writeLaunchVars(teamID, id string, vars map[string]string) {
 	in.t.Helper()
-	r := forgeReq(superAdminCtx(), "PATCH", "/api/teams/"+teamID+"/forge/repo-bots/"+id, `{"launch_vars":`+string(mustJSON(in.t, vars))+`,"launch_vars_replace":true}`, teamID)
+	r := forgeReq(liveSuperAdminCtx(in.t, in.s), "PATCH", "/api/teams/"+teamID+"/forge/repo-bots/"+id, `{"launch_vars":`+string(mustJSON(in.t, vars))+`,"launch_vars_replace":true}`, teamID)
 	r.SetPathValue("integration_id", id)
 	w := httptest.NewRecorder()
 	in.s.handleUpdateForgeRepoBots(w, r)
@@ -380,11 +414,14 @@ func TestReviEffortCellsScriptAgainstTheRealHandlers(t *testing.T) {
 	t.Cleanup(glSrv.Close)
 	in := newReviEffortInstance(t)
 	ctx := context.Background()
-	now := time.Now()
+	now := time.Now().Add(-time.Minute)
 	if _, err := in.s.authStore().CreateOrg(ctx, identity.Org{ID: "o1", Name: "SDPC", Slug: "sdpc", CreatedAt: now, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
 	for _, tm := range []identity.Team{{ID: "t1", OrgID: "o1", Name: "DomiFa", Slug: "domifa"}, {ID: "t2", OrgID: "o1", Name: "VAO", Slug: "vao"}, {ID: "t3", OrgID: "o1", Name: "Other", Slug: "other"}} {
+		// ListTeamsByOrg orders by creation time. The --all case must hit
+		// t1's failing PATCH before t2 to catch a stop at the first failure.
+		now = now.Add(time.Second)
 		tm.CreatedAt, tm.UpdatedAt = now, now
 		if _, err := in.s.authStore().CreateTeam(ctx, tm); err != nil {
 			t.Fatal(err)
@@ -681,6 +718,159 @@ func TestReviEffortCellsScriptAgainstTheRealHandlers(t *testing.T) {
 		}
 	})
 
+	t.Run("a foreign effort is replaced on apply and an identical hand edit is restored", func(t *testing.T) {
+		reset()
+		b := t.TempDir()
+		const sel = "review-pr/reviewer_alternate"
+		writeEffort := func(effort string) {
+			in.write("t1", i1, withCell(t, &prod, sel, func(o *llmroute.Override) { o.Effort = effort }))
+		}
+		writeEffort("medium")
+		if _, code, _ := in.run("backup", "--dir", b); code != 0 {
+			t.Fatal("backup failed")
+		}
+		writeEffort("xhigh")
+		out, code, sent := in.run("apply", "--dir", b, "--only", i1, "--yes")
+		if code != 0 || sent != 1 || !strings.Contains(out, sel+" xhigh->"+want[sel]) || !sameEfforts(blockEfforts(in.integ(i1).Routing), want) {
+			t.Fatalf("apply over a manual effort exited %d after %d PATCHes", code, sent)
+		}
+		writeEffort(want[sel])
+		_, code, sent = in.run("restore", "--dir", b, "--only", i1, "--yes")
+		if code != 0 || sent != 1 || !sameEfforts(blockEfforts(in.integ(i1).Routing), map[string]string{sel: "medium"}) {
+			t.Fatalf("restore over a matching manual effort exited %d after %d PATCHes", code, sent)
+		}
+	})
+
+	t.Run("verify a rollout by backup instead of guessing its targets from efforts", func(t *testing.T) {
+		reset()
+		b := t.TempDir()
+		const sel = "review-pr/reviewer_alternate"
+		// All three integrations name the same repo. The third team has
+		// always used this effort off the gateway and was never a target.
+		in.write("t3", i3, withCell(t, &elsewhere, sel, func(o *llmroute.Override) { o.Effort = want[sel] }))
+		if _, code, sent := in.run("backup", "--dir", b); code != 0 || sent != 0 {
+			t.Fatalf("backup exited %d after %d PATCHes", code, sent)
+		}
+		if _, code, sent := in.run("apply", "--dir", b, "--only", i1, "--yes"); code != 0 || sent != 1 {
+			t.Fatalf("canary exited %d after %d PATCHes", code, sent)
+		}
+		check := func(code int, wantLine string, args ...string) {
+			t.Helper()
+			out, got, sent := in.run(append([]string{"verify", "--dir", b}, args...)...)
+			if got != code || sent != 0 || !strings.Contains(out, wantLine) {
+				t.Fatalf("verify %v exited %d after %d PATCHes, want exit %d and %q", args, got, sent, code, wantLine)
+			}
+		}
+		check(0, "applied     group/api ("+i1+")", "--only", i1)
+		check(1, "NOT APPLIED group/api ("+i2+")")
+		check(2, "not a target", "--only", i3)
+		check(2, "name one by its id", "--only", "group/api")
+		if _, code, sent := in.run("apply", "--dir", b, "--all", "--yes"); code != 0 || sent != 1 {
+			t.Fatalf("rollout exited %d after %d PATCHes", code, sent)
+		}
+		check(0, "applied     group/api ("+i2+")")
+		if out, code, sent := in.run("verify"); code != 1 || sent != 0 || !strings.Contains(out, "RE-ROUTED   group/api ("+i3+")") {
+			t.Fatalf("fleet verification lost the off-route warning, exit %d, %d PATCHes", code, sent)
+		}
+
+		// The same coincidence on a backed-up integration must stay red,
+		// even if the effort is later removed along with the route.
+		applied := in.integ(i1).Routing
+		in.write("t1", i1, withCell(t, applied, sel, reRouted))
+		check(1, "RE-ROUTED   group/api ("+i1+")")
+		in.write("t1", i1, elsewhere)
+		check(1, "RE-ROUTED   group/api ("+i1+")")
+		in.write("t1", i1, withExtraCell(t, applied, "review-pr/reviewer#glm"))
+		check(1, "moved since the backup")
+	})
+
+	t.Run("verify and restore skip migration backups even in a shared directory", func(t *testing.T) {
+		reset()
+		b := t.TempDir()
+		// This third team only migrates its reviewer name. Its effort
+		// happens to match the fixture once the selector has been renamed.
+		const reviewer = "review-pr/reviewer"
+		retired := withCell(t, &prod, reviewer, func(o *llmroute.Override) {
+			o.Selector = "review-pr/reviewer_claude"
+			o.Effort = want[reviewer]
+		})
+		in.write("t3", i3, retired)
+		if _, code, _ := in.run("backup", "--dir", b); code != 0 {
+			t.Fatal("backup failed")
+		}
+		if _, code, sent := in.run("apply", "--dir", b, "--all", "--yes"); code != 0 || sent != 2 {
+			t.Fatalf("apply exited %d after %d PATCHes", code, sent)
+		}
+		if _, code, sent := in.run("migrate-ids", "--prune", "--dir", b, "--only", i3, "--yes", "--assume-family", "claude"); code != 0 || sent != 1 {
+			t.Fatalf("migration exited %d after %d PATCHes", code, sent)
+		}
+		if out, code, sent := in.run("verify", "--dir", b); code != 0 || sent != 0 || strings.Contains(out, i3) {
+			t.Fatalf("mixed-directory check exited %d after %d PATCHes", code, sent)
+		}
+		if _, code, sent := in.run("restore", "--dir", b, "--all", "--yes"); code != 0 || sent != 2 || blockEfforts(in.integ(i3).Routing)[reviewer] != want[reviewer] {
+			t.Fatalf("mixed-directory restore exited %d after %d PATCHes, want only the two effort targets restored", code, sent)
+		}
+	})
+
+	t.Run("verify and restore refuse a backup from before a selector rename", func(t *testing.T) {
+		reset()
+		b := t.TempDir()
+		const reviewer = "review-pr/reviewer"
+		retired := withCell(t, &prod, reviewer, func(o *llmroute.Override) {
+			o.Selector = "review-pr/reviewer_claude"
+			o.Effort = "medium"
+		})
+		record := map[string]any{"team_id": "t1", "id": i1, "repo": "group/api", "routing": retired}
+		if err := os.WriteFile(filepath.Join(b, i1+".json"), mustJSON(t, record), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// After migration, the old effort belongs to a different selector.
+		// The missing name in the backup cannot justify clearing the new one.
+		in.write("t1", i1, withCell(t, &prod, reviewer, func(o *llmroute.Override) { o.Effort = want[reviewer] }))
+		for _, args := range [][]string{{"verify", "--dir", b}, {"restore", "--dir", b, "--all", "--yes"}} {
+			out, code, sent := in.run(args...)
+			if code != 1 || sent != 0 || !strings.Contains(out, "backup is not a target") {
+				t.Fatalf("%s with an incompatible backup exited %d after %d PATCHes", args[0], code, sent)
+			}
+		}
+	})
+
+	t.Run("verify reports a missing integration even when discovery would omit it", func(t *testing.T) {
+		b := t.TempDir()
+		record := map[string]any{"team_id": "t1", "id": "missing", "repo": "group/api", "routing": prod}
+		if err := os.WriteFile(filepath.Join(b, "missing.json"), mustJSON(t, record), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, code, sent := in.run("verify", "--dir", b); code != 1 || sent != 0 || !strings.Contains(out, "missing is no longer listed under team t1") {
+			t.Fatalf("verify over a missing integration exited %d after %d PATCHes", code, sent)
+		}
+	})
+
+	t.Run("verify requires an effort backup even beside a migration backup", func(t *testing.T) {
+		reset()
+		b := t.TempDir()
+		if _, code, _ := in.run("backup", "--dir", b); code != 0 {
+			t.Fatal("backup failed")
+		}
+		for _, id := range []string{i1, i2} {
+			if err := os.Rename(filepath.Join(b, id+".json"), filepath.Join(b, id+".pre-migrate-ids.json")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if out, code, sent := in.run("verify", "--dir", b); code != 2 || sent != 0 || !strings.Contains(out, "no backup") {
+			t.Fatalf("verify without effort backups exited %d after %d PATCHes", code, sent)
+		}
+		for _, invalid := range []string{"null", `{"selector":[]}`} {
+			body := `{"team_id":"t1","id":"bad","repo":"group/api","routing":{"overrides":[` + invalid + `]}}`
+			if err := os.WriteFile(filepath.Join(b, "bad.json"), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if out, code, sent := in.run("verify", "--dir", b); code != 2 || sent != 0 || !strings.Contains(out, "invalid effort backup") {
+				t.Fatalf("verify over malformed backup exited %d after %d PATCHes", code, sent)
+			}
+		}
+	})
+
 	t.Run("apply rechecks the verdict on the block it re-reads", func(t *testing.T) {
 		reset()
 		b := filepath.Join(dir, "verdict")
@@ -758,7 +948,7 @@ func TestReviEffortCellsScriptAgainstTheRealHandlers(t *testing.T) {
 		in.write("t1", i1, retired)
 
 		b := filepath.Join(dir, "migrate")
-		out, code, sent := in.run("migrate-ids", "--dir", b, "--all", "--dry-run", "--assume-family", "claude")
+		out, code, sent := in.run("migrate-ids", "--prune", "--dir", b, "--all", "--dry-run", "--assume-family", "claude")
 		if code != 0 || sent != 0 {
 			t.Fatalf("a dry run exited %d after %d PATCH(es):\n%s", code, sent, out)
 		}
@@ -777,12 +967,14 @@ func TestReviEffortCellsScriptAgainstTheRealHandlers(t *testing.T) {
 			t.Fatal("the dry run wrote")
 		}
 
-		out, code, sent = in.run("migrate-ids", "--dir", b, "--only", i1, "--yes", "--assume-family", "claude")
+		out, code, sent = in.run("migrate-ids", "--prune", "--dir", b, "--only", i1, "--yes", "--assume-family", "claude")
 		if code != 0 || sent != 1 || !strings.Contains(out, "migrated group/api ("+i1+")") {
 			t.Fatalf("migrate-ids exited %d after %d PATCH(es):\n%s", code, sent, out)
 		}
 		got := blockSelectors(in.integ(i1).Routing)
-		for _, want := range []string{"review-pr/reviewer_alternate", "review-pr/reviewer", "review-pr/reviewer_glance", "review-pr/converge", "review-pr/supervisor:pacer"} {
+		// mono-claude: the pacer that watched reviewer_claude watched THE
+		// reviewer, and `reviewer` is watched by pacer_gpt now.
+		for _, want := range []string{"review-pr/reviewer_alternate", "review-pr/reviewer", "review-pr/reviewer_glance", "review-pr/converge", "review-pr/supervisor:pacer_gpt"} {
 			if !slices.Contains(got, want) {
 				t.Errorf("the migrated block does not carry %q: %v", want, got)
 			}
@@ -811,7 +1003,7 @@ func TestReviEffortCellsScriptAgainstTheRealHandlers(t *testing.T) {
 			t.Errorf("the backup does not hold the pre-migration block:\n%s", raw)
 		}
 		// A second run has nothing left to do.
-		if out, code, sent := in.run("migrate-ids", "--dir", b, "--only", i1, "--yes", "--assume-family", "claude"); code != 0 || sent != 0 || !strings.Contains(out, "no retired selector") {
+		if out, code, sent := in.run("migrate-ids", "--prune", "--dir", b, "--only", i1, "--yes", "--assume-family", "claude"); code != 0 || sent != 0 || !strings.Contains(out, "already migrated") {
 			t.Fatalf("a second migrate-ids exited %d after %d PATCH(es):\n%s", code, sent, out)
 		}
 	})
@@ -827,11 +1019,11 @@ func TestReviEffortCellsScriptAgainstTheRealHandlers(t *testing.T) {
 			{Selector: "review-pr/reviewer_gpt", Backend: "claw", Provider: "openai_compatible", Model: gw, Effort: "high"},
 		}})
 		b := filepath.Join(dir, "ambiguous-family")
-		out, code, sent := in.run("migrate-ids", "--dir", b, "--only", i1, "--yes")
+		out, code, sent := in.run("migrate-ids", "--prune", "--dir", b, "--only", i1, "--yes")
 		if code == 0 || sent != 0 || !strings.Contains(out, "AMBIGUOUS") || !strings.Contains(out, "--assume-family") {
 			t.Fatalf("migrate-ids on an integration with no mono_family exited %d after %d PATCH(es), want AMBIGUOUS and nothing written:\n%s", code, sent, out)
 		}
-		if out, code, _ := in.run("migrate-ids", "--dir", b, "--only", i1, "--yes", "--assume-family", "gpt"); code != 0 {
+		if out, code, _ := in.run("migrate-ids", "--prune", "--dir", b, "--only", i1, "--yes", "--assume-family", "gpt"); code != 0 {
 			t.Fatalf("migrate-ids --assume-family gpt exited %d:\n%s", code, out)
 		}
 		if e := blockEfforts(in.integ(i1).Routing); e["review-pr/reviewer"] != "high" {
@@ -850,11 +1042,11 @@ func TestReviEffortCellsScriptAgainstTheRealHandlers(t *testing.T) {
 			{Selector: "review-pr/reviewer_*", Backend: "claw", Provider: "openai_compatible", Model: gw, Effort: "high"},
 		}})
 		b := filepath.Join(dir, "glob")
-		out, code, sent := in.run("migrate-ids", "--dir", b, "--only", i1, "--dry-run")
+		out, code, sent := in.run("migrate-ids", "--prune", "--dir", b, "--only", i1, "--dry-run")
 		if code == 0 || sent != 0 || !strings.Contains(out, "GLOB") || !strings.Contains(out, "review-pr/reviewer_*") {
 			t.Fatalf("a dry run over a stranded glob exited %d after %d PATCH(es), want a GLOB line and a non-zero exit:\n%s", code, sent, out)
 		}
-		out, code, sent = in.run("migrate-ids", "--dir", b, "--only", i1, "--yes", "--assume-family", "claude")
+		out, code, sent = in.run("migrate-ids", "--prune", "--dir", b, "--only", i1, "--yes", "--assume-family", "claude")
 		if code == 0 || sent != 0 || !strings.Contains(out, "rewrite it by hand") {
 			t.Fatalf("a run over a stranded glob exited %d after %d PATCH(es), want it reported and nothing written:\n%s", code, sent, out)
 		}
@@ -896,7 +1088,7 @@ func TestReviEffortCellsScriptAgainstTheRealHandlers(t *testing.T) {
 				}
 				in.write("t1", i1, block)
 				b := filepath.Join(dir, "order-"+strings.ReplaceAll(tc.name, " ", "_")+"-"+strings.ReplaceAll(order[0], "/", "_"))
-				if out, code, _ := in.run("migrate-ids", "--dir", b, "--only", i1, "--yes", "--assume-family", "claude"); code != 0 {
+				if out, code, _ := in.run("migrate-ids", "--prune", "--dir", b, "--only", i1, "--yes", "--assume-family", "claude"); code != 0 {
 					t.Fatalf("%s, order %v: migrate-ids exited %d:\n%s", tc.name, order, code, out)
 				}
 				got := blockSelectors(in.integ(i1).Routing)
@@ -928,7 +1120,7 @@ func TestReviEffortCellsScriptAgainstTheRealHandlers(t *testing.T) {
 			{Selector: "review-pr/reviewer_claude", Backend: "claw", Provider: "openai_compatible", Model: gw, Effort: "medium"},
 		}})
 		b := filepath.Join(dir, "mono-gpt")
-		if out, code, _ := in.run("migrate-ids", "--dir", b, "--only", i1, "--yes", "--assume-family", "claude"); code != 0 {
+		if out, code, _ := in.run("migrate-ids", "--prune", "--dir", b, "--only", i1, "--yes", "--assume-family", "claude"); code != 0 {
 			t.Fatalf("migrate-ids exited %d:\n%s", code, out)
 		}
 		if e := blockEfforts(in.integ(i1).Routing); e["review-pr/reviewer"] != "xhigh" || e["review-pr/reviewer_alternate"] != "medium" {
@@ -948,7 +1140,7 @@ func TestReviEffortCellsScriptAgainstTheRealHandlers(t *testing.T) {
 		in.write("t1", i1, llmroute.Policy{Overrides: []llmroute.Override{
 			{Selector: "review-pr/reviewer_claude", Backend: "claw", Provider: "openai_compatible", Model: gw, Effort: "high"},
 		}})
-		if out, code, _ := in.run("migrate-ids", "--dir", b, "--only", i1, "--yes", "--assume-family", "claude"); code != 0 {
+		if out, code, _ := in.run("migrate-ids", "--prune", "--dir", b, "--only", i1, "--yes", "--assume-family", "claude"); code != 0 {
 			t.Fatalf("migrate-ids exited %d:\n%s", code, out)
 		}
 		raw, err := os.ReadFile(filepath.Join(b, i1+".pre-migrate-ids.json"))
@@ -959,8 +1151,185 @@ func TestReviEffortCellsScriptAgainstTheRealHandlers(t *testing.T) {
 		in.write("t1", i1, llmroute.Policy{Overrides: []llmroute.Override{
 			{Selector: "review-pr/reviewer_gpt", Backend: "claw", Provider: "openai_compatible", Model: gw, Effort: "low"},
 		}})
-		if out, code, sent := in.run("migrate-ids", "--dir", b, "--only", i1, "--yes", "--assume-family", "claude"); code == 0 || sent != 0 || !strings.Contains(out, "DIFFERENT pre-migration backup") {
+		if out, code, sent := in.run("migrate-ids", "--prune", "--dir", b, "--only", i1, "--yes", "--assume-family", "claude"); code == 0 || sent != 0 || !strings.Contains(out, "changed since its pre-migration backup") {
 			t.Fatalf("migrate-ids over a different pre-migration backup exited %d after %d PATCH(es):\n%s", code, sent, out)
+		}
+	})
+
+	// The catalogue serves ONE review-pr version to every integration: the
+	// roll that ships the rename moves them all at once, and a block spelled
+	// for either vocabulary is inert under the other. --stage writes the
+	// role cells BESIDE the retired ones so both bundles find theirs while
+	// the fleet moves; --prune, after the roll, leaves the roles alone.
+	t.Run("migrate-ids stages both vocabularies before the roll and prunes after it", func(t *testing.T) {
+		reset()
+		const gw = "openai_compatible/scaleway/deepseek-v4.1-flash"
+		in.writeLaunchVars("t1", i1, map[string]string{"gate_context": "revi/gate", "mono_family": "gpt"})
+		defer in.writeLaunchVars("t1", i1, map[string]string{"gate_context": "revi/gate"})
+		// A mono-gpt gateway integration as production stores it: the claude
+		// merge cell beside the gpt twin, on different models here so the
+		// one `converge` keeps is visible.
+		retired := llmroute.Policy{Overrides: []llmroute.Override{
+			{Selector: "review-pr/reviewer_gpt", Backend: "claw", Provider: "openai_compatible", Model: gw, Effort: "high"},
+			{Selector: "review-pr/reviewer_gpt_glance", Backend: "claw", Provider: "openai_compatible", Model: gw, Effort: "low"},
+			{Selector: "review-pr/reviewer_claude", Backend: "claw", Provider: "openai_compatible", Model: gw, Effort: "medium"},
+			{Selector: "review-pr/reviewer_claude_glance", Backend: "claw", Provider: "openai_compatible", Model: gw, Effort: "low"},
+			{Selector: "review-pr/converge", Backend: "claw", Provider: "openai_compatible", Model: "openai_compatible/scaleway/claude-merge", Effort: "xhigh"},
+			{Selector: "review-pr/converge_gpt", Backend: "claw", Provider: "openai_compatible", Model: gw, Effort: "low"},
+			{Selector: "review-pr/converge#glm", Backend: "claw", Provider: "openai_compatible", Model: gw},
+			{Selector: "review-pr/supervisor:pacer_gpt", Model: gw},
+		}}
+		in.write("t1", i1, retired)
+		// An integration with no block at all has nothing to stage.
+		in.write("t2", i2, llmroute.Policy{})
+		b := filepath.Join(dir, "two-phase")
+
+		out, code, sent := in.run("migrate-ids", "--stage", "--dir", b, "--all", "--dry-run")
+		if code != 0 || sent != 0 {
+			t.Fatalf("a staging dry run exited %d after %d PATCH(es):\n%s", code, sent, out)
+		}
+		if !strings.Contains(out, "unchanged group/api ("+i2+"): no retired selector") {
+			t.Errorf("an integration with no block is reported as work to do:\n%s", out)
+		}
+		// A block already in the role vocabulary, pacers included, is left
+		// alone under either family reading — a migration must be a fixed
+		// point of itself, or the second run swaps the pacers back.
+		if !strings.Contains(out, "unchanged group/api ("+i3+"): no retired selector") {
+			t.Errorf("a block already spelled with the roles is reported as work to do:\n%s", out)
+		}
+		if _, err := os.Stat(filepath.Join(b, i1+".pre-migrate-ids.json")); err == nil {
+			t.Error("a staging dry run wrote a backup")
+		}
+
+		out, code, sent = in.run("migrate-ids", "--stage", "--dir", b, "--only", i1, "--yes")
+		if code != 0 || sent != 1 || !strings.Contains(out, "staged") {
+			t.Fatalf("--stage exited %d after %d PATCH(es):\n%s", code, sent, out)
+		}
+		staged := in.integ(i1).Routing
+		got := blockSelectors(staged)
+		// Every selector the block carried is still there for the bundle
+		// before the roll — the retired names, their routes, the pacer.
+		for _, o := range retired.Overrides {
+			if !slices.Contains(got, o.Selector) {
+				t.Errorf("the staged block lost the retired %q, which the bundle before the roll still reads: %v", o.Selector, got)
+			}
+		}
+		// And the bundle after it finds its roles, with the cells the
+		// integration ran: reviewer_gpt was its reviewer.
+		e := blockEfforts(staged)
+		if e["review-pr/reviewer"] != "high" || e["review-pr/reviewer_glance"] != "low" || e["review-pr/reviewer_alternate"] != "medium" {
+			t.Errorf("the staged role cells: %v, want reviewer=high (reviewer_gpt), reviewer_glance=low, reviewer_alternate=medium (reviewer_claude)", e)
+		}
+		// mono-gpt merged on the gpt twin: `converge` takes ITS cell.
+		if e["review-pr/converge"] != "low" {
+			t.Errorf("the staged converge carries effort %q, want low — the gpt twin's cell, the merge a mono-gpt integration runs after the roll", e["review-pr/converge"])
+		}
+		if n := len(got); n != len(slices.Compact(slices.Sorted(slices.Values(got)))) {
+			t.Errorf("the staged block names a selector twice: %v", got)
+		}
+
+		// A second --stage has nothing to add.
+		if out, code, sent := in.run("migrate-ids", "--stage", "--dir", b, "--only", i1, "--yes"); code != 0 || sent != 0 || !strings.Contains(out, "already staged") {
+			t.Fatalf("a second --stage exited %d after %d PATCH(es):\n%s", code, sent, out)
+		}
+
+		// After the roll: --prune leaves the role view, computed from the
+		// block as it was before staging.
+		out, code, sent = in.run("migrate-ids", "--prune", "--dir", b, "--only", i1, "--yes")
+		if code != 0 || sent != 1 {
+			t.Fatalf("--prune exited %d after %d PATCH(es):\n%s", code, sent, out)
+		}
+		got = blockSelectors(in.integ(i1).Routing)
+		for _, gone := range []string{"review-pr/reviewer_gpt", "review-pr/reviewer_gpt_glance", "review-pr/reviewer_claude", "review-pr/reviewer_claude_glance", "review-pr/converge_gpt", "review-pr/converge#glm"} {
+			if slices.Contains(got, gone) {
+				t.Errorf("the pruned block still carries the retired %q: %v", gone, got)
+			}
+		}
+		if e := blockEfforts(in.integ(i1).Routing); e["review-pr/reviewer"] != "high" || e["review-pr/converge"] != "low" {
+			t.Errorf("the pruned role cells: %v, want reviewer=high and converge=low", e)
+		}
+		if !hasCell(in.integ(i1).Routing, "review-pr/supervisor:pacer_gpt") {
+			t.Errorf("the pruned block lost the pacer cell: %v", got)
+		}
+		if out, code, sent := in.run("migrate-ids", "--prune", "--dir", b, "--only", i1, "--yes"); code != 0 || sent != 0 || !strings.Contains(out, "already migrated") {
+			t.Fatalf("a second --prune exited %d after %d PATCH(es):\n%s", code, sent, out)
+		}
+	})
+
+	// Between the phases the block is the operator's as much as the
+	// script's: one changed after --stage is neither the origin nor its
+	// staged form, and --prune refuses it rather than overwrite the change.
+	// A block staged from ANOTHER dir is refused too: the dir given holds no
+	// origin, and one derived from the staged block would lose what a pacer
+	// swap set aside.
+	t.Run("migrate-ids refuses to prune a block changed since the stage, or staged from another dir", func(t *testing.T) {
+		reset()
+		in.writeLaunchVars("t1", i1, map[string]string{"gate_context": "revi/gate"})
+		const gw = "openai_compatible/scaleway/deepseek-v4.1-flash"
+		in.write("t1", i1, llmroute.Policy{Overrides: []llmroute.Override{
+			{Selector: "review-pr/reviewer_claude", Backend: "claw", Provider: "openai_compatible", Model: gw, Effort: "high"},
+		}})
+		b := filepath.Join(dir, "two-phase-moved")
+		if out, code, _ := in.run("migrate-ids", "--stage", "--dir", b, "--only", i1, "--yes", "--assume-family", "claude"); code != 0 {
+			t.Fatalf("--stage exited %d:\n%s", code, out)
+		}
+		if out, code, sent := in.run("migrate-ids", "--prune", "--dir", filepath.Join(dir, "two-phase-other"), "--only", i1, "--yes", "--assume-family", "claude"); code == 0 || sent != 0 || !strings.Contains(out, "staged with another --dir") {
+			t.Fatalf("--prune with a dir that holds no stage exited %d after %d PATCH(es), want it refused:\n%s", code, sent, out)
+		}
+		moved := withCell(t, in.integ(i1).Routing, "review-pr/reviewer", func(o *llmroute.Override) { o.Effort = "max" })
+		in.write("t1", i1, moved)
+		if out, code, sent := in.run("migrate-ids", "--prune", "--dir", b, "--only", i1, "--yes", "--assume-family", "claude"); code == 0 || sent != 0 || !strings.Contains(out, "changed since its pre-migration backup") {
+			t.Fatalf("--prune over a block changed since the stage exited %d after %d PATCH(es), want it refused:\n%s", code, sent, out)
+		}
+		if e := blockEfforts(in.integ(i1).Routing); e["review-pr/reviewer"] != "max" {
+			t.Errorf("the refused prune overwrote the operator's change: %v", e)
+		}
+	})
+
+	// Supervisor names say which ROUTE they watch, not which role: `pacer`
+	// watches the claude-route node, `pacer_gpt` the gpt-route one, in both
+	// vocabularies. A mono-claude integration's reviewer crosses that line
+	// (reviewer_claude becomes `reviewer`, which `pacer_gpt` watches), so its
+	// pacer cells swap — and while both bundles run, the stage keeps the
+	// stored `pacer` cell, whose old meaning is the one that runs.
+	t.Run("migrate-ids swaps a mono-claude integration's pacer cells with its reviewer", func(t *testing.T) {
+		reset()
+		in.writeLaunchVars("t1", i1, map[string]string{"gate_context": "revi/gate"})
+		defer in.writeLaunchVars("t1", i1, map[string]string{"gate_context": "revi/gate"})
+		block := llmroute.Policy{Overrides: []llmroute.Override{
+			{Selector: "review-pr/reviewer_claude", Backend: "claw", Provider: "openai_compatible", Model: "openai_compatible/gw/claude-route", Effort: "high"},
+			{Selector: "review-pr/supervisor:pacer", Model: "openai_compatible/gw/claude-pacer"},
+			{Selector: "review-pr/supervisor:pacer_gpt", Model: "openai_compatible/gw/gpt-pacer"},
+		}}
+		in.write("t1", i1, block)
+		models := func() map[string]string {
+			out := map[string]string{}
+			for _, o := range in.integ(i1).Routing.Overrides {
+				out[o.Selector] = o.Model
+			}
+			return out
+		}
+		b := filepath.Join(dir, "pacer-swap")
+		if out, code, _ := in.run("migrate-ids", "--stage", "--dir", b, "--only", i1, "--yes", "--assume-family", "claude"); code != 0 {
+			t.Fatalf("--stage exited %d:\n%s", code, out)
+		}
+		if m := models(); m["review-pr/supervisor:pacer"] != "openai_compatible/gw/claude-pacer" || m["review-pr/supervisor:pacer_gpt"] != "openai_compatible/gw/claude-pacer" {
+			t.Errorf("the staged pacers: %v, want pacer kept (it watches reviewer_claude until the roll) and pacer_gpt on the claude pacer's model (it watches `reviewer` after it)", m)
+		}
+		if out, code, _ := in.run("migrate-ids", "--prune", "--dir", b, "--only", i1, "--yes", "--assume-family", "claude"); code != 0 {
+			t.Fatalf("--prune exited %d:\n%s", code, out)
+		}
+		if m := models(); m["review-pr/supervisor:pacer_gpt"] != "openai_compatible/gw/claude-pacer" || m["review-pr/supervisor:pacer"] != "openai_compatible/gw/gpt-pacer" {
+			t.Errorf("the pruned pacers: %v, want pacer_gpt=claude-pacer (the reviewer's) and pacer=gpt-pacer (the alternate's)", m)
+		}
+		// A mono-gpt integration's reviewer stays on its route: no swap.
+		in.writeLaunchVars("t1", i1, map[string]string{"gate_context": "revi/gate", "mono_family": "gpt"})
+		in.write("t1", i1, block)
+		if out, code, _ := in.run("migrate-ids", "--prune", "--dir", filepath.Join(dir, "pacer-noswap"), "--only", i1, "--yes"); code != 0 {
+			t.Fatalf("--prune exited %d:\n%s", code, out)
+		}
+		if m := models(); m["review-pr/supervisor:pacer"] != "openai_compatible/gw/claude-pacer" || m["review-pr/supervisor:pacer_gpt"] != "openai_compatible/gw/gpt-pacer" {
+			t.Errorf("a mono-gpt integration's pacers moved: %v", m)
 		}
 	})
 }

@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/internal/mdcode"
+	"github.com/iterion-cloud/iterion/internal/mdcode"
 )
 
 // A drawing nothing checks is a drawing that describes the schema of some
@@ -51,7 +51,7 @@ import (
 // modulePrefix maps an import path of this module onto a directory of this
 // tree, which is how a `pkg.Const` argument is resolved to the package that
 // declares it.
-const modulePrefix = "github.com/SocialGouv/iterion/"
+const modulePrefix = "github.com/iterion-cloud/iterion/"
 
 // diagramsDir holds the pages this guard reads. The ER pages are globbed, so
 // the model may be split across as many pages as it needs.
@@ -154,7 +154,7 @@ func IterionSpec() Spec {
 				"teamScopedCollections and orgScopedCollections, plus secrets.OAuthCollectionName, " +
 				"platformcfg.ColRoutingPolicies, \"api_keys\" and \"org_usage\" directly.",
 			Names: []string{
-				"runs", "run_seq", "events", "interactions", "user_messages",
+				"runs", "run_seq", "events", "interactions", "user_messages", "run_data_v1_user_messages",
 				"memory_docs", "memory_spaces", "memory_tenant_usage",
 				"forge_connections", "forge_oauth_apps", "repo_integrations",
 				"api_keys", "generic_secrets", "run_secrets", "bot_secret_bindings",
@@ -181,6 +181,12 @@ func IterionSpec() Spec {
 				"at its own .Collection site, which resolves the name for the swept lists; NewMongoStoreIn's other " +
 				"caller is store_conformance_test.go, which passes a fresh per-build name no page draws.",
 			Names: []string{"connections"},
+		}, {
+			Site: "pkg/migrate/readonly.go:Collection",
+			Evidence: "the read-only census handle takes the name a migration item asks for. The census items in " +
+				"pkg/migrate/preflight reach collections through it, each named at its own static .Collection site " +
+				"that resolves the name, so this row names none; an item that passes a computed name adds it here.",
+			Names: []string{},
 		}},
 		Gates: []GateRef{
 			{"canViewTeam", "pkg/server/auth_authz.go"},
@@ -207,7 +213,10 @@ func IterionSpec() Spec {
 			// access page explains, not only the can* predicates.
 			{"requireAuth", "pkg/server/middleware.go"},
 			{"stampAuthedContext", "pkg/server/middleware.go"},
-			{"isSuperAdmin", "pkg/server/middleware.go"},
+			{"platformAuthority", "pkg/server/derivation_gate.go"},
+			{"platformAuthorityStands", "pkg/server/derivation_gate.go"},
+			{"platformBranch", "pkg/server/derivation_gate.go"},
+			{"mayExercisePlatform", "pkg/server/derivation_gate.go"},
 			{"originGateAllows", "pkg/server/middleware.go"},
 			{"ghostTeamMutatingRefusal", "pkg/server/middleware.go"},
 			{"requireSafeOrigin", "pkg/server/server_files.go"},

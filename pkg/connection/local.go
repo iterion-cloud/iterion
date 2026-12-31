@@ -13,10 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/connector/exec"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/secure/httpdial"
+	"github.com/iterion-cloud/iterion/pkg/connector/exec"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 )
 
 // The LOCAL tier: how a laptop, a desktop app or a CLI run gets a resolver.
@@ -343,9 +344,12 @@ func LocalResolver(paths LocalPaths, storeDir string, sealer secrets.Sealer, tru
 		return nil, err
 	}
 	return &Resolver{
-		Catalog:  NewLayeredCatalog(catalogs...),
-		Store:    st,
-		Sealer:   sealer,
+		Catalog: NewLayeredCatalog(catalogs...),
+		Store:   st,
+		Sealer:  sealer,
+		// A local resolver records its uses on the store it reads, logging
+		// a failed write to stderr like the rest of a local launch.
+		Uses:     secrets.NewUseLedger(iterlog.NewFromEnv(os.Stderr), map[secrets.CredentialKind]secrets.UseMarker{secrets.CredentialConnection: ConnectionUseMarker(st)}),
 		TenantID: LocalTenant,
 		Trust:    trust,
 	}, nil

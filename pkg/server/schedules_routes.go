@@ -1,23 +1,27 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/cloudsched"
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/schedgate"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/cloudsched"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
 )
 
 // registerScheduleRoutes wires the team-scoped CRUD REST API for cloud
@@ -65,6 +69,11 @@ type createScheduleReq struct {
 	// opt-in, decoded STRICTLY through decodePoolBlock like the routing
 	// block beside it. On create, `null` and absent both mean no block.
 	Pool json.RawMessage `json:"pool,omitempty"`
+	// KeyOverrides pins a BYOK api key per LLM provider (provider → api key
+	// id) for this schedule's runs, over the bound integration's own pins.
+	// Validated like a webhook's or a trigger subscription's pin
+	// (validateKeyOverrides), against the identity the tick launches under.
+	KeyOverrides map[string]string `json:"key_overrides,omitempty"`
 }
 
 type updateScheduleReq struct {
@@ -104,6 +113,35 @@ type updateScheduleReq struct {
 	// is the machine lane's grant: the schedule's launches draw the named
 	// pool because an admin of this team wrote it.
 	Pool json.RawMessage `json:"pool,omitempty"`
+	// KeyOverrides (provider → api key id): ABSENT leaves the stored pins
+	// untouched, `null` or `{}` clears them (the schedule inherits its
+	// integration's pins again), an object replaces them wholesale —
+	// validated before it lands, like the create lane.
+	KeyOverrides json.RawMessage `json:"key_overrides,omitempty"`
+}
+
+// decodeScheduleKeyPins reads a PATCH's key_overrides block: spoke is false
+// when the request left the field out, pins is nil when it cleared them.
+func decodeScheduleKeyPins(raw json.RawMessage) (map[string]string, bool, error) {
+	if len(raw) == 0 {
+		return nil, false, nil
+	}
+	var pins map[string]string
+	if err := json.Unmarshal(raw, &pins); err != nil {
+		return nil, false, fmt.Errorf("key_overrides: want an object of provider → api key id: %w", err)
+	}
+	if len(pins) == 0 {
+		return nil, true, nil
+	}
+	return pins, true, nil
+}
+
+// validateScheduleKeyPins judges a schedule's key pins for the write: the
+// rule every machine lane's pin passes (validateKeyOverrides), against the
+// identity the schedule's tick resolves credentials under — the tick holds
+// the stored pins to that same rule again when it spends them.
+func (s *Server) validateScheduleKeyPins(ctx context.Context, teamID, botID string, pins map[string]string) error {
+	return s.validateKeyOverrides(teamTenantCtx(ctx, teamID), teamID, scheduledLaunchOwner(botID), pins)
 }
 
 // decodeScheduleRouting decodes a schedule request's routing block through
@@ -148,7 +186,7 @@ func (s *Server) handleListSchedules(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, struct {
 		Schedules []cloudsched.ScheduledBot `json:"schedules"`
-	}{Schedules: rows})
+	}{Schedules: cloudsched.SchedulesForRead(rows)})
 }
 
 func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
@@ -231,6 +269,19 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	if !s.schedulePoolBindingAdmitted(w, r, id, teamID, createPool) {
 		return
 	}
+	if err := s.validateScheduleKeyPins(r.Context(), teamID, botID, req.KeyOverrides); err != nil {
+		httpError(w, http.StatusBadRequest, "%s", err.Error())
+		return
+	}
+	if len(req.KeyOverrides) > 0 || strings.TrimSpace(req.RepoURL) != "" || routing != nil || createPool != nil {
+		if !s.scheduleCredentialAimAdmitted(w, r, id) {
+			return
+		}
+	}
+	var keyPins map[string]string
+	if len(req.KeyOverrides) > 0 {
+		keyPins = req.KeyOverrides
+	}
 	now := s.scheduleNow()
 	sb := cloudsched.ScheduledBot{
 		ID:              uuid.NewString(),
@@ -258,6 +309,7 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		RetryJitter:       req.RetryJitter,
 		Routing:           routing,
 		Pool:              createPool,
+		KeyOverrides:      keyPins,
 		CreatedBy:         id.UserID,
 		CreatedAt:         now,
 		UpdatedAt:         now,
@@ -268,16 +320,92 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sb.NextFireAt = next
-	if err := s.cfg.ScheduledBots.Create(r.Context(), sb); err != nil {
+	// The receipt names the request as sent, not only the cron it carries.
+	if err, answered := s.teamDoor(w, r, teamID, "create-schedule", botID, []string{sb.Cron, rosterInput(req)}, func(tx context.Context) error {
+		if err := s.validateScheduleKeyPins(tx, teamID, botID, sb.KeyOverrides); err != nil {
+			return err
+		}
+		if err := s.validatePoolBindingWrite(tx, teamID, sb.Pool); err != nil {
+			return err
+		}
+		return s.cfg.ScheduledBots.Create(tx, sb)
+	}); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	s.auditTenant(r, teamID, "schedule.created", "schedule", sb.ID, map[string]any{
-		"bot_id": botID, "cron": cronExpr, "repo_url": sb.RepoURL != "", "disabled": sb.Disabled,
-		"routing_set": sb.Routing != nil,
-	})
+	createMeta := map[string]any{
+		"bot_id": botID, "cron": cronExpr, "disabled": sb.Disabled,
+		"routing_set": sb.Routing != nil, "key_overrides_set": len(sb.KeyOverrides) > 0,
+	}
+	schedulePinAudit(sb).put(createMeta, nil)
+	s.auditTenant(r, teamID, "schedule.created", "schedule", sb.ID, createMeta)
 	w.WriteHeader(http.StatusCreated)
-	writeJSON(w, sb)
+	s.writeScheduleResult(w, r, sb, routing)
+}
+
+// Only the scheduled bot can consume this binding. A schedule can be
+// saved before the bot is available, so resolution is advisory.
+func (s *Server) writeScheduleResult(w http.ResponseWriter, r *http.Request, sb cloudsched.ScheduledBot, policy *llmroute.Policy) {
+	var warnings []string
+	if needsBotSpellings(policy) {
+		// Read just this bot, without freezing its children for dispatch.
+		if lb, err := s.resolveBotTieredRaw(r.Context(), sb.TenantID, sb.BotID, ""); err == nil && lb != nil {
+			defer lb.Cleanup()
+			warnings = botSpellingWarnings(policy, []llmroute.BotIdentity{lb.botIdentity()})
+		}
+	}
+	writeJSON(w, struct {
+		cloudsched.ScheduledBot
+		Warnings []string `json:"warnings,omitempty"`
+	}{cloudsched.ScheduleForRead(sb), warnings})
+}
+
+// scheduleCredentialAimAdmitted asks the derivation chokepoint whether the
+// request's credential may choose what a schedule's runs spend and where:
+// its key_overrides pick the stored api keys every tick spends, its routing
+// block the (harness, credential) pairs and providers the launch fold picks
+// a key among (llmroute.Policy), its pool block the shared credential pool
+// every tick draws or opts out of (credpool.Binding), and its repo_url the
+// repository every tick works on with the stored credentials its launch
+// resolves for it. Each choice outlives the credential that writes it, as a
+// webhook's pins do, so a write that sets or changes one asks the question
+// the webhook update asks (auth.MintTeamToken): a personal access token aims
+// no schedule (403), the access token of a revoked session neither (401).
+// Every other field of a schedule — its cadence, vars, policy, pause state —
+// stays open to a personal access token. Reports whether the write may
+// proceed, having answered the refusal when it may not.
+func (s *Server) scheduleCredentialAimAdmitted(w http.ResponseWriter, r *http.Request, id auth.Identity) bool {
+	if _, err := s.checkDerivation(r.Context(), id, auth.MintTeamToken); err != nil {
+		s.derivationError(w, r, err)
+		return false
+	}
+	return true
+}
+
+// scheduleRoutingChanged reports whether a PATCH's routing block changes the
+// stored one: absent changes nothing, null clears a stored block, an object
+// changes the row unless it says what the row says. An edit dialog sends the
+// whole record back, so an echoed block is no routing write; the comparison
+// is on the JSON the route reads and writes, where a nil list and an empty
+// one are the same answer.
+func scheduleRoutingChanged(spoke bool, patch, stored *llmroute.Policy) (bool, error) {
+	if !spoke {
+		return false, nil
+	}
+	if patch == nil || stored == nil {
+		return patch != stored, nil
+	}
+	a, err := json.Marshal(patch)
+	if err != nil {
+		return false, err
+	}
+	b, err := json.Marshal(stored)
+	if err != nil {
+		return false, err
+	}
+	return !bytes.Equal(a, b), nil
 }
 
 // resolveRepoIntegrationID maps a schedule's repo_url onto the team's
@@ -286,8 +414,7 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 // URL-bound, which the ticker handles identically — the integration id
 // only improves grouping and lifecycle (DeleteByIntegration).
 func (s *Server) resolveRepoIntegrationID(ctx context.Context, teamID, repoURL string) string {
-	target := normalizeRepoURL(repoURL)
-	if target == "" || s.forgeIntegrations == nil || s.forgeConnections == nil {
+	if normalizeRepoURL(repoURL) == "" || s.forgeIntegrations == nil || s.forgeConnections == nil {
 		return ""
 	}
 	integrations, err := s.forgeIntegrations.ListByTenant(ctx, teamID)
@@ -301,22 +428,58 @@ func (s *Server) resolveRepoIntegrationID(ctx context.Context, teamID, repoURL s
 		if cerr != nil || conn.IsSecurityReadOnly() {
 			continue
 		}
-		if normalizeRepoURL(forge.CloneURLFor(conn.BaseURL(), ri.RepoFullName)) == target {
+		if repoURLNamesRepo(repoURL, conn.BaseURL(), ri.RepoFullName) {
 			return ri.ID
 		}
 	}
 	return ""
 }
 
+// repoURLNamesRepo reports whether a schedule's repo_url names the
+// repository fullName of the forge served at baseURL, read through
+// normalizeRepoURL. It is the one predicate the create route binds a
+// schedule to an integration by (resolveRepoIntegrationID) and the tick
+// names the integration's repository by (scheduledProjectPath), so a URL
+// bound to an integration is stamped with that integration's repository
+// whatever its spelling.
+func repoURLNamesRepo(repoURL, baseURL, fullName string) bool {
+	target := normalizeRepoURL(repoURL)
+	return target != "" && normalizeRepoURL(forge.CloneURLFor(baseURL, fullName)) == target
+}
+
+// repoOnForgeBase reads a repo_url against a forge base through the same
+// normalizeRepoURL: ok is false when the URL is not hosted under that base —
+// another host, a userinfo other than the git@ of an ssh URL, a port the
+// base does not carry — and slug is the URL's repository path under the
+// base, case-folded by the normalisation, when it is. Every URL
+// repoURLNamesRepo matches for that base is on it: such a URL normalises to
+// the base's own normalisation followed by the repository.
+func repoOnForgeBase(repoURL, baseURL string) (slug string, ok bool) {
+	base, target := normalizeRepoURL(baseURL), normalizeRepoURL(repoURL)
+	if base == "" || !strings.HasPrefix(target, base+"/") {
+		return "", false
+	}
+	return forge.CanonicalRepoSlug(strings.TrimPrefix(target, base+"/")), true
+}
+
 // normalizeRepoURL canonicalizes a repo URL for equality: lowercase,
-// scheme-less, no trailing ".git" or "/".
+// scheme-less, no trailing ".git" or "/". The scp-like form's colon is its
+// path separator (git@host:owner/repo → host/owner/repo); a scheme URL's
+// colon is its port and stays in the host (https://host:8443/owner/repo →
+// host:8443/owner/repo), so a URL on another port of the host never reads as
+// the host's own.
 func normalizeRepoURL(u string) string {
 	u = strings.ToLower(strings.TrimSpace(u))
+	scheme := false
 	for _, p := range []string{"https://", "http://", "ssh://"} {
-		u = strings.TrimPrefix(u, p)
+		if strings.HasPrefix(u, p) {
+			u, scheme = u[len(p):], true
+		}
 	}
 	u = strings.TrimPrefix(u, "git@")
-	u = strings.Replace(u, ":", "/", 1) // git@host:owner/repo → host/owner/repo
+	if !scheme {
+		u = strings.Replace(u, ":", "/", 1)
+	}
 	u = strings.TrimSuffix(strings.TrimSuffix(u, "/"), ".git")
 	return u
 }
@@ -341,12 +504,20 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scheduleID := r.PathValue("sid")
-	cur, ok := s.scheduleForTeam(w, r, teamID, scheduleID)
-	if !ok {
-		return
-	}
 	var req updateScheduleReq
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	// The receipt names the patch as sent. It is asked before the row is
+	// read, so the retry of a committed edit is answered even when the row
+	// has since gone.
+	receipt := []string{rosterInput(req)}
+	starter, prepared := s.prepareTeamDoor(w, r, teamID, mfa.Manage, "update-schedule", scheduleID, receipt)
+	if !prepared {
+		return
+	}
+	cur, ok := s.scheduleForTeam(w, r, teamID, scheduleID)
+	if !ok {
 		return
 	}
 	// Validate the MERGED policy (current row + patch) so a partial
@@ -427,6 +598,24 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clearPool := patchPool == nil && poolSpoke
+	// Key pins: absent leaves the stored pins, null or {} clears, an object
+	// replaces wholesale. An edit dialog echoing the stored pins back writes
+	// nothing and is not judged — a pin whose key was deleted since must not
+	// refuse a pause; the tick refuses it by name (judgeScheduleKeyPins).
+	patchKeyPins, keyPinsSpoke, keyPinsErr := decodeScheduleKeyPins(req.KeyOverrides)
+	if keyPinsErr != nil {
+		httpError(w, http.StatusBadRequest, "%s", keyPinsErr.Error())
+		return
+	}
+	if keyPinsSpoke && maps.Equal(patchKeyPins, cur.KeyOverrides) {
+		patchKeyPins, keyPinsSpoke = nil, false
+	}
+	if keyPinsSpoke {
+		if err := s.validateScheduleKeyPins(r.Context(), teamID, cur.BotID, patchKeyPins); err != nil {
+			httpError(w, http.StatusBadRequest, "%s", err.Error())
+			return
+		}
+	}
 	// Same merge-then-validate for the retry policy: a patch touching one
 	// retry field must not be able to leave the row incoherent.
 	mergedRetry := cur.RetryPolicy()
@@ -446,6 +635,17 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "%s", err.Error())
 		return
 	}
+	repoURLChanged := req.RepoURL != nil && strings.TrimSpace(*req.RepoURL) != cur.RepoURL
+	routingChanged, err := scheduleRoutingChanged(routingSpoke, patchRouting, cur.Routing)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "compare the routing block with the stored one: %v", err)
+		return
+	}
+	if keyPinsSpoke || repoURLChanged || routingChanged || poolSpoke {
+		if !s.scheduleCredentialAimAdmitted(w, r, id) {
+			return
+		}
+	}
 	now := s.scheduleNow()
 	patch := cloudsched.SchedulePatch{UpdatedAt: now}
 	patch.Overlap = req.Overlap
@@ -462,6 +662,9 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	patch.ClearRouting = clearRouting
 	patch.Pool = patchPool
 	patch.ClearPool = clearPool
+	if keyPinsSpoke {
+		patch.KeyOverrides = &patchKeyPins
+	}
 	// cron and interval_seconds are mutually exclusive cadences; whichever
 	// the request provides recomputes NextFireAt and clears the other. The
 	// exclusive switch (not two independent ifs) makes each patch field set
@@ -512,8 +715,25 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	if req.Disabled != nil {
 		patch.Disabled = req.Disabled
 	}
-	updated, err := s.cfg.ScheduledBots.Update(r.Context(), scheduleID, patch)
-	if err != nil {
+	var updated cloudsched.ScheduledBot
+	if err, answered := s.commitDoor(w, r, starter, receipt, func(tx context.Context) error {
+		if err := s.checkScheduleRevision(tx, cur); err != nil {
+			return err
+		}
+		if keyPinsSpoke {
+			if err := s.validateScheduleKeyPins(tx, teamID, cur.BotID, patchKeyPins); err != nil {
+				return err
+			}
+		}
+		if err := s.validatePoolBindingWrite(tx, teamID, patchPool); err != nil {
+			return err
+		}
+		var err error
+		updated, err = s.cfg.ScheduledBots.Update(tx, scheduleID, patch)
+		return err
+	}); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, cloudsched.ErrNotFound) {
 			httpError(w, http.StatusNotFound, "schedule not found")
 			return
@@ -521,11 +741,14 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	s.auditTenant(r, teamID, "schedule.updated", "schedule", updated.ID, map[string]any{
+	updateMeta := map[string]any{
 		"bot_id": updated.BotID, "cron_changed": req.Cron != nil, "disabled_changed": req.Disabled != nil,
 		"routing_set": updated.Routing != nil, "routing_changed": len(req.Routing) > 0,
-	})
-	writeJSON(w, updated)
+		"key_overrides_set": len(updated.KeyOverrides) > 0, "key_overrides_changed": keyPinsSpoke,
+	}
+	schedulePinAudit(updated).put(updateMeta, schedulePinAudit(cur))
+	s.auditTenant(r, teamID, "schedule.updated", "schedule", updated.ID, updateMeta)
+	s.writeScheduleResult(w, r, updated, patchRouting)
 }
 
 func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
@@ -536,11 +759,24 @@ func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scheduleID := r.PathValue("sid")
+	// The receipt is asked before the row is read: the retry of a committed
+	// deletion is answered, although the row is gone.
+	starter, prepared := s.prepareTeamDoor(w, r, teamID, mfa.Manage, "delete-schedule", scheduleID, nil)
+	if !prepared {
+		return
+	}
 	sb, ok := s.scheduleForTeam(w, r, teamID, scheduleID)
 	if !ok {
 		return
 	}
-	if err := s.cfg.ScheduledBots.Delete(r.Context(), scheduleID); err != nil {
+	if err, answered := s.commitDoor(w, r, starter, nil, func(tx context.Context) error {
+		if err := s.checkScheduleRevision(tx, sb); err != nil {
+			return err
+		}
+		return s.cfg.ScheduledBots.Delete(tx, scheduleID)
+	}); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, cloudsched.ErrNotFound) {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -548,7 +784,9 @@ func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	s.auditTenant(r, teamID, "schedule.deleted", "schedule", sb.ID, map[string]any{"bot_id": sb.BotID})
+	deleteMeta := map[string]any{"bot_id": sb.BotID}
+	schedulePinAudit(sb).put(deleteMeta, nil)
+	s.auditTenant(r, teamID, "schedule.deleted", "schedule", sb.ID, deleteMeta)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -575,4 +813,17 @@ func (s *Server) schedulePoolBindingAdmitted(w http.ResponseWriter, r *http.Requ
 		return false
 	}
 	return true
+}
+
+// checkScheduleRevision keeps an edit judged against one launch and its
+// pins from being applied to a replacement. A tick does not edit the config.
+func (s *Server) checkScheduleRevision(tx context.Context, before cloudsched.ScheduledBot) error {
+	cur, err := s.cfg.ScheduledBots.Get(tx, before.ID)
+	if err != nil {
+		return err
+	}
+	if cur.TenantID != before.TenantID || cur.BotID != before.BotID || cur.Vars["category"] != before.Vars["category"] || !cur.UpdatedAt.Equal(before.UpdatedAt) || !maps.Equal(cur.KeyOverrides, before.KeyOverrides) || !cur.Pool.Equal(before.Pool) {
+		return errPlatformCAS
+	}
+	return nil
 }

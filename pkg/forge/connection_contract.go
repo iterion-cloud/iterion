@@ -1,7 +1,7 @@
 package forge
 
 import (
-	"github.com/SocialGouv/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connection"
 )
 
 // The forge connection MODEL — the record, its enums, its store and its
@@ -65,4 +65,10 @@ func DefaultBaseURL(p Provider) string { return connection.DefaultBaseURL(p) }
 // CanonicalBaseURL is connection.CanonicalBaseURL.
 func CanonicalBaseURL(p Provider, raw string) string {
 	return connection.CanonicalBaseURL(p, raw)
+}
+
+// ParseForgeBaseURL is connection.ParseForgeBaseURL: the gate every write of
+// a caller-supplied forge base URL passes.
+func ParseForgeBaseURL(p Provider, raw string) (string, error) {
+	return connection.ParseForgeBaseURL(p, raw)
 }

@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
 // A tool node's command is the BOT's text, and backgrounding a process in it
@@ -755,6 +755,7 @@ func TestABackgroundJobThatKeepsWritingDiesAtTheBoundAndRedirectionIsHowItOutliv
 			if elapsed >= job.pause {
 				t.Fatalf("the node came back in %s, no sooner than the job's next write (%s): the bound did not fire before it, so this run cannot say whether the write survived", elapsed, job.pause)
 			}
+			writeWait := job.pause + 5*time.Second
 			if !tc.wantSurvives {
 				// The kill lands AT the bound (#2883): the job's pid stops
 				// naming a live process long before its second write was
@@ -768,9 +769,13 @@ func TestABackgroundJobThatKeepsWritingDiesAtTheBoundAndRedirectionIsHowItOutliv
 				}
 				if !job.deadWithin(remaining - time.Second) {
 					t.Errorf("the job (pid %d) is still alive %s after the node returned: the teardown did not kill the group the command led", job.pid(), remaining-time.Second)
+				} else {
+					// Only the recorded shell writes the markers. Once it is
+					// dead we can check the second marker immediately.
+					writeWait = 0
 				}
 			}
-			survived := job.wrote(2, job.pause+5*time.Second)
+			survived := job.wrote(2, writeWait)
 			if survived != tc.wantSurvives {
 				t.Errorf("the job wrote again past the bound: %v, want %v — on the host the bound's cut kills the group the command led, and only a job that redirected its streams outlives the node", survived, tc.wantSurvives)
 			}

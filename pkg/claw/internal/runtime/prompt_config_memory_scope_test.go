@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/config"
-	clawctx "github.com/SocialGouv/iterion/pkg/claw/internal/context"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/config"
+	clawctx "github.com/iterion-cloud/iterion/pkg/claw/internal/context"
 )
 
 // scopedPromptConfig has every memory scope field set to a value no other

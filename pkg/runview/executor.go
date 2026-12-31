@@ -10,35 +10,76 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
-	clawtools "github.com/SocialGouv/iterion/pkg/claw/pkg/api/tools"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/permissions"
+	clawtools "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/permissions"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/mcp"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/backend/rewrite"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/backend/tool/privacy"
-	"github.com/SocialGouv/iterion/pkg/backend/tool/privacy/detector"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native/boardops"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/knowledge"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/plugin"
-	"github.com/SocialGouv/iterion/pkg/runops"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/backend/acp"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/mcp"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/rewrite"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool/privacy"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool/privacy/detector"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native/boardops"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/knowledge"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/plugin"
+	"github.com/iterion-cloud/iterion/pkg/runops"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
 )
+
+// bindACPProviders keeps the claw dispatcher and its policy, checkpoint and
+// billing paths. Bind by exact model ID in this executor's private registry.
+func bindACPProviders(reg *model.Registry, providers []acp.TurnProvider, resolve func() ([]acp.TurnProvider, error)) error {
+	byModel := make(map[string]acp.TurnProvider, len(providers))
+	add := func(entries []acp.TurnProvider) error {
+		for _, p := range entries {
+			_, duplicate := byModel[p.Model]
+			if duplicate || strings.TrimSpace(p.Model) == "" || p.Agent.Name == "" || p.Agent.Version == "" || p.Open == nil {
+				return errors.New("acp: duplicate or incomplete per-run provider binding")
+			}
+			byModel[p.Model] = p
+		}
+		return nil
+	}
+	if err := add(providers); err != nil {
+		return err
+	}
+	// Registry caches per model. Resolve once across model IDs, only if
+	// an ACP route is actually selected. A failed or partial host binding
+	// exposes neither its entries nor its private diagnostics.
+	ready := sync.OnceValue(func() bool {
+		if resolve == nil {
+			return true
+		}
+		entries, err := resolve()
+		return err == nil && add(entries) == nil
+	})
+	reg.Register("acp", func(id string) (api.APIClient, error) {
+		if ready() {
+			if p, ok := byModel[id]; ok {
+				return &p, nil
+			}
+		}
+		return nil, &delegate.ErrCapabilityUnsupported{Backend: "acp", Capability: "one-turn model " + id, Remedy: "bind a qualified ACP adapter and accounting gateway on this runner"}
+	})
+	return nil
+}
 
 // rewriteChainFromPlugins loads the plugin registry and builds the command-
 // output rewriter chain from every enabled rewriter plugin (rtk by default,
@@ -68,8 +109,19 @@ type ExecutorSpec struct {
 	// (Mongo) stores honor it for cancellation/timeout.
 	Ctx      context.Context
 	Workflow *ir.Workflow
-	Vars     map[string]string
-	Store    model.EventEmitter // typically *store.RunStore
+	// ACPProviders are qualified one-turn launchers supplied by this run's
+	// host. They are never populated from workflow data or the ambient PATH.
+	// A replacement runner must supply its own bindings when it rebuilds.
+	ACPProviders []acp.TurnProvider
+	// ResolveACPProviders supplies additional bindings at first ACP use.
+	// An unavailable or invalid set refuses ACP only in this executor.
+	ResolveACPProviders func() ([]acp.TurnProvider, error)
+	Vars                map[string]string
+	// RouteInputs are the engine's inputs after presets and topology, or
+	// the stored inputs on resume. For route checks only. Vars remains
+	// the launch text supplied to the executor and the run's guard.
+	RouteInputs map[string]any
+	Store       model.EventEmitter // typically *store.RunStore
 	// Runs reads the run's record where Store cannot: a caller whose Store
 	// wraps the run store (the cloud runner's metrics emitter) passes the
 	// store itself. guardVars recovers a resumed run's server-minted
@@ -99,10 +151,20 @@ type ExecutorSpec struct {
 	// Nil builds a fresh stderr logger, whose slot is its own by construction.
 	Logger   *iterlog.Logger
 	StoreDir string
+	// HostBoard says the host resolved the board of this run, BoardStore: a
+	// cloud runner, whose board is the team's. A nil BoardStore is then a run
+	// without a board, and its nodes get no board tool. The run store is the
+	// host's too: StoreDir holds neither. False leaves the local default, the
+	// file stores under StoreDir.
+	HostBoard  bool
+	BoardStore native.BoardStore
 	// WorkDir is the effective workspace of this run. It is the root used by
 	// Claw's relative file tools. Empty preserves the historical os.Getwd()
 	// fallback for callers that execute in their intended workspace.
 	WorkDir string
+	// ProjectDir names the project of a run whose directories are its own
+	// (model.WithProjectDir). Empty keeps WorkDir.
+	ProjectDir string
 	// SandboxProbeWorkDir is the directory the ENGINE will root this run at
 	// — the value the surface passes to runtime.WithWorkDir. The fallback
 	// screen's sandbox probe derives its repository root from it
@@ -143,6 +205,8 @@ type ExecutorSpec struct {
 	// below). Engine-level events reach the same observers through
 	// runtime.WithEventObserver; the two event sets are disjoint.
 	EventObservers []func(store.Event)
+	// EventBroker is the runtime-owned, non-reentrant live event fan-out.
+	EventBroker *EventBroker
 	// Inbox, when non-nil, wires the operator chatbox plumbing into
 	// the claw backend so queued messages are delivered between
 	// agent-loop iterations. Nil disables the inbox (CLI mode +
@@ -292,8 +356,8 @@ type ExecutorSpec struct {
 	// highest-priority rung of ir.ResolveCodemode (ADR-165): it wins over
 	// node and workflow DSL in both directions, and there is deliberately no
 	// environment rung. CodemodeBounds is the launch's field-by-field bounds
-	// raise (the seven scripthost.Limits numbers; a zero field means the
-	// launch did not choose). Both travel on the queue message (schema v33) —
+	// raise (the scripthost.Limits numbers; a zero field means the
+	// launch did not choose). Both travel on the queue message (schema v33 onward) —
 	// a stale runner ignoring an explicit off would run the capability the
 	// operator asked away: the knob failing open.
 	Codemode       string
@@ -410,7 +474,7 @@ func StampLocalCredentials(
 			haveValue[name] = true
 		}
 	}
-	if missing := secrets.UnresolvedRequired(requiredSecretNames(wf), haveValue); len(missing) > 0 {
+	if missing := secrets.UnresolvedRequired(wf.RequiredSecretNames(), haveValue); len(missing) > 0 {
 		return nil, secrets.RequiredSecretsError(missing, "this workspace")
 	}
 	return secrets.WithCredentials(ctx, creds), nil
@@ -473,26 +537,6 @@ func warnShadowedStoreEntries(ctx context.Context, wf *ir.Workflow, store secret
 	return nil
 }
 
-// requiredSecretNames returns the declared secret names that MUST resolve to a
-// non-empty value for the run to proceed: non-`optional` and with no inline
-// literal `value:` (a literal is materialised at exec, never resolved from the
-// store). These feed the launch-time required-secret gate — mirroring the cloud
-// publisher's requiredSecretNamesForWorkflow so a required secret that resolves
-// to nothing fails identically on either launch path. Nil-safe.
-func requiredSecretNames(wf *ir.Workflow) []string {
-	if wf == nil || len(wf.Secrets) == 0 {
-		return nil
-	}
-	names := make([]string, 0, len(wf.Secrets))
-	for name, s := range wf.Secrets {
-		if s == nil || s.Optional || s.HasInlineValue() {
-			continue
-		}
-		names = append(names, name)
-	}
-	return names
-}
-
 func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	if spec.Workflow == nil {
 		return nil, fmt.Errorf("runview: workflow is required")
@@ -507,8 +551,22 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	// it: a run-level backend replaces the workflow's default
 	// (model.WithDefaultBackend below).
 	runWF := withRunDefaultBackend(spec.Workflow, spec.Backend)
-	if err := ValidateModelOverridePermissions(runWF, spec.ModelOverrides, spec.Permission); err != nil {
-		return nil, err
+	var routeView model.RouteView
+	if !spec.ModelOverrides.Empty() || len(spec.RunFallback) > 0 || len(spec.PolicyLadder) > 0 {
+		values, err := ir.RunValueContract(spec.Ctx, spec.RunID)
+		if err != nil {
+			return nil, err
+		}
+		inputs := spec.RouteInputs
+		if inputs == nil {
+			inputs = ir.DeclaredVarsOnly(runWF, spec.Vars)
+		}
+		routeView = model.RouteViewForDispatchUnder(spec.Ctx, values, runWF, spec.ModelOverrides, nil, inputs)
+	}
+	if !spec.ModelOverrides.Empty() {
+		if err := validateOverrideView(routeView, spec.Permission); err != nil {
+			return nil, err
+		}
 	}
 	// Every plane builds its executor here — the CLI, the launch API, a
 	// resume, a subbot, the dispatcher, the cloud runner, a replay — so this
@@ -526,7 +584,7 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	// is opened. An explicit ActionTransports entry — the cloud runner's
 	// Mongo board (#2465) — always wins over the fs default.
 	admitTransports := spec.ActionTransports
-	boardDefaultApplies := spec.StoreDir != "" && WorkflowHasNativeBoardAction(spec.Workflow) &&
+	boardDefaultApplies := spec.StoreDir != "" && !spec.HostBoard && WorkflowHasNativeBoardAction(spec.Workflow) &&
 		!actionTransportsOwn(spec.ActionTransports, boardops.ConnectorID)
 	if boardDefaultApplies {
 		admitTransports = append(admitTransports, boardops.NewActionTransport(nil, boardops.CallEnv{}))
@@ -541,6 +599,19 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// The caller owns preparation and keeps this original binding for the
+	// engine as well. A format intention alone does not authorize credentials,
+	// callbacks or filesystem effects: an existing row must still match it.
+	if err := store.RequireRunValueFormat(ctx, spec.RunID); err != nil {
+		return nil, err
+	}
+	runs := spec.Runs
+	if runs == nil {
+		runs, _ = spec.Store.(RunLoader)
+	}
+	if _, _, err := store.LoadRunWithValueFormat(ctx, runs, spec.RunID); err != nil {
+		return nil, err
+	}
 	// Local (desktop / CLI / non-cloud studio) secret injection: resolve the
 	// workflow's declared `secrets:` names from the local sealed store and
 	// stamp them into ctx — the in-process equivalent of the cloud runner's
@@ -551,6 +622,12 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 		return nil, err
 	}
 	ctx = stamped
+	// The cloud inline-secret policy, on the values the guard below
+	// materialises: refused here, before the engine, so a cloud runner
+	// records the refusal pre-engine and nothing of the run starts.
+	if err := runtime.RefuseInlineSecrets(spec.Workflow, spec.Vars); err != nil {
+		return nil, err
+	}
 	// Build the per-run secret guard (Layer 0/1/2) from the resolved
 	// credentials in ctx + sensitive host env + declared workflow
 	// secrets, then thread it through the event hooks so every sink is
@@ -608,10 +685,19 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 		flooredWorkflow(spec), spec.SandboxOverride, spec.SandboxDefault,
 		runtime.EngineRepoRoot(spec.sandboxProbeRoot()), spec.SandboxDrivers)
 	overrides := spec.ModelOverrides
-	fallbackRefusals := ir.ApplyRunFallback(runWF, spec.RunFallback, sandboxedHere, spec.Vars, func(n ir.LLMNode) string {
-		ov := overrides.ForNode(n.NodeID(), n.NodeKind())
-		return ov.Backend
-	})
+	if sandboxedHere && !overrides.Empty() {
+		for _, warning := range overrideSandboxWarnings(routeView, spec.Permission, spec.PermissionAsk) {
+			spec.Logger.Warn("%s", warning)
+		}
+	}
+	// A resume message can lack the launch text. Reuse the route view
+	// with its stored inputs and numeric contract for both screens. Vars
+	// still seeds the executor and the guard separately below.
+	reading := ir.PolicyLadderFromView(routeView.Vars)
+	nodeBackend := func(n ir.LLMNode) string {
+		return overrides.ForNode(n.NodeID(), n.NodeKind()).Backend
+	}
+	fallbackRefusals := reading.ApplyRunFallback(runWF, spec.RunFallback, sandboxedHere, nodeBackend)
 	for _, refusal := range fallbackRefusals {
 		spec.Logger.Warn("run-level fallback not applied — %s", refusal)
 	}
@@ -620,13 +706,8 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	// node's own model, and the stage's On carries the resolved policy's
 	// trigger set — the chain's default set would stop the auth-typed
 	// failure the launch-time selection exists to fall through.
-	policyRefusals := ir.ApplyPolicyLadder(runWF, spec.PolicyLadder, sandboxedHere, spec.Vars, overrides.LadderRoute, func(n ir.LLMNode) string {
-		// The dispatch reads the override backend FIRST — the screen reads
-		// the same, or a cross-backend crossing crosses a session-bearing
-		// node unscreened (the review's F2).
-		ov := overrides.ForNode(n.NodeID(), n.NodeKind())
-		return ov.Backend
-	}, llmroute.ResolveClasses(spec.LLMRouteClasses), spec.ContentBoundary.TeamGateway())
+	policyRefusals := reading.ApplyPolicyLadder(runWF, spec.PolicyLadder, sandboxedHere, overrides.LadderRoute, nodeBackend,
+		llmroute.ResolveClasses(spec.LLMRouteClasses), spec.ContentBoundary.TeamGateway())
 	for _, refusal := range policyRefusals {
 		spec.Logger.Warn("policy ladder stage not applied — %s", refusal)
 	}
@@ -651,6 +732,9 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	}
 
 	reg := model.NewRegistry()
+	if err := bindACPProviders(reg, spec.ACPProviders, spec.ResolveACPProviders); err != nil {
+		return nil, err
+	}
 	backendReg := delegate.DefaultRegistry(spec.Logger)
 
 	// Best effort on purpose: a timeline that cannot take the refusal must
@@ -673,18 +757,50 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	// hooks observe post-redaction copies of the neutral event types.
 	var handoff *model.HandoffRecorder
 	artifactDir := ""
-	if fs, ok := spec.Store.(store.RunFilesStore); ok {
+	var runFilesGrant store.RunFilesGrant
+	grantTransferred := false
+	defer func() {
+		if runFilesGrant != nil && !grantTransferred {
+			_ = runFilesGrant.Close()
+		}
+	}()
+	if binding, ok := store.RunDataBindingFrom(ctx); ok && binding.Header().Protocol == store.IncarnationRunData {
+		filesStore, _ := spec.Runs.(store.RunStore)
+		if filesStore == nil {
+			filesStore, _ = spec.Store.(store.RunStore)
+		}
+		{
+			grants := store.AsRunFilesGrantStore(filesStore)
+			if grants == nil {
+				return nil, store.ErrRunDataCapability
+			}
+			var grantErr error
+			runFilesGrant, grantErr = grants.OpenRunFilesGrant(ctx, spec.RunID)
+			if grantErr != nil {
+				return nil, grantErr
+			}
+			if runFilesGrant == nil {
+				return nil, store.ErrRunDataCapability
+			}
+			artifactDir = runFilesGrant.HostPath()
+		}
+	} else if fs, ok := spec.Store.(store.RunFilesStore); ok {
 		if dir, derr := fs.EnsureRunFilesDir(ctx, spec.RunID); derr == nil && dir != "" {
 			artifactDir = dir
 		}
 	}
+
 	if llmroute.CrossHarnessActive(spec.LLMRouteCrossHarness) {
 		handoff = model.NewHandoffRecorder(artifactDir, guard)
 	}
 	// The recorder rides INSIDE the hooks constructor: the capability
 	// detection must see the store's own interfaces, and the wrap lands
 	// between the redaction boundary and the store.
-	hooks := model.NewStoreEventHooks(ctx, spec.Store, spec.RunID, spec.Logger, guard, handoff, spec.EventObservers...)
+	var publish func(store.Event)
+	if spec.EventBroker != nil {
+		publish = spec.EventBroker.Publish
+	}
+	hooks := model.NewStoreEventHooksWithBroker(ctx, spec.Store, spec.RunID, spec.Logger, guard, handoff, publish, spec.EventObservers...)
 	for _, extra := range spec.ExtraHooks {
 		hooks = model.ChainHooks(hooks, extra)
 	}
@@ -752,11 +868,17 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	}
 	readScope := tool.NewReadScopeWithProvider(workspaceProvider)
 
+	// Plan mode keeps its state under the run's store. With no store dir it
+	// keeps it in memory (claw's empty state dir), where a join would root
+	// the state at the process's working directory.
 	planActive := false
-	planDir := filepath.Join(spec.StoreDir, "plan-mode")
-	if err := os.MkdirAll(planDir, 0o755); err != nil {
-		spec.Logger.Warn("runview: prepare plan_mode dir: %v — plan_mode tools disabled", err)
-		planDir = ""
+	planMode := &clawtools.PlanModeState{Active: &planActive}
+	if spec.StoreDir != "" {
+		planMode.Dir = filepath.Join(spec.StoreDir, "plan-mode")
+		if err := os.MkdirAll(planMode.Dir, 0o755); err != nil {
+			spec.Logger.Warn("runview: prepare plan_mode dir: %v — plan_mode tools disabled", err)
+			planMode = nil
+		}
 	}
 
 	// Dispatcher sub-store: capability-gated tools (the board MCP server) read
@@ -767,6 +889,10 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	dispatcherStoreDir := ""
 	if spec.StoreDir != "" {
 		dispatcherStoreDir = filepath.Join(spec.StoreDir, "dispatcher")
+	}
+	runStoreDir := spec.StoreDir
+	if spec.HostBoard {
+		runStoreDir = ""
 	}
 
 	opts := []model.ClawExecutorOption{
@@ -784,7 +910,9 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 		model.WithLogger(spec.Logger),
 		model.WithLifecycleHooks(lifecycle),
 		model.WithStoreDir(dispatcherStoreDir),
-		model.WithRunStoreDir(spec.StoreDir),
+		model.WithHostBoard(spec.HostBoard),
+		model.WithRunStoreDir(runStoreDir),
+		model.WithProjectDir(spec.ProjectDir),
 		model.WithSecretGuard(guard),
 		model.WithCompressOverride(spec.Compress),
 		model.WithAutoMemoryOverride(spec.AutoMemory),
@@ -852,6 +980,9 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	if artifactDir != "" {
 		opts = append(opts, model.WithArtifactFilesDir(artifactDir))
 	}
+	if runFilesGrant != nil {
+		opts = append(opts, model.WithRunFilesGrant(runFilesGrant))
+	}
 	if handoff != nil {
 		opts = append(opts, model.WithHandoffRecorder(handoff))
 	}
@@ -888,7 +1019,21 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	// family that serves it. Iterion's own servers answer to that grant and
 	// not to the node's `mcp:` scope, which bounds the servers the host may
 	// START and can never name an in-process family.
-	if dispatcherStoreDir != "" {
+	registerBoard := func(board native.BoardStore) {
+		boardCfg := &tool.BoardConfig{
+			Store:        board,
+			Capabilities: boardops.AllCapabilities(),
+			// The owning ticket travels with the tools so board.create
+			// auto-stamps parent_id / spawned_from on spawned children.
+			SourceIssueID: SourceIssueIDOf(spec),
+		}
+		if err := tool.RegisterClawBoardTools(toolReg, boardCfg); err != nil {
+			spec.Logger.Warn("runview: RegisterClawBoardTools: %v", err)
+		}
+	}
+	if spec.HostBoard {
+		registerBoard(spec.BoardStore)
+	} else if dispatcherStoreDir != "" {
 		ns, err := native.NewStore(dispatcherStoreDir)
 		if err != nil {
 			spec.Logger.Warn("runview: open native board store at %s: %v — board MCP tools disabled", dispatcherStoreDir, err)
@@ -898,16 +1043,7 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 			// BuildExecutor call leaks one — acute under parallel subbot
 			// fan-out (one executor per child).
 			opts = append(opts, model.WithExtraClosers(ns))
-			boardCfg := &tool.BoardConfig{
-				Store:        ns,
-				Capabilities: boardops.AllCapabilities(),
-				// The owning ticket travels with the tools so board.create
-				// auto-stamps parent_id / spawned_from on spawned children.
-				SourceIssueID: SourceIssueIDOf(spec),
-			}
-			if err := tool.RegisterClawBoardTools(toolReg, boardCfg); err != nil {
-				spec.Logger.Warn("runview: RegisterClawBoardTools: %v", err)
-			}
+			registerBoard(ns)
 			// The board's NATIVE action transport (ADR-151): same store the
 			// claw tools just got, so a `tool … action: board.*` node and an
 			// agent's board MCP call read ONE board. An explicit
@@ -993,9 +1129,7 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	clawDefaults.SkillAllowlist = func() (map[string]string, bool) {
 		return executor.SkillAllowlist()
 	}
-	if planDir != "" {
-		clawDefaults.PlanMode = &clawtools.PlanModeState{Active: &planActive, Dir: planDir}
-	}
+	clawDefaults.PlanMode = planMode
 	if mcpManager != nil {
 		clawDefaults.MCPProvider = mcpManager.ClawProvider(oauthBroker)
 	}
@@ -1048,6 +1182,7 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 		executor.SetLaunchVars(ir.DeclaredVarsOnly(spec.Workflow, spec.Vars))
 	}
 
+	grantTransferred = true
 	return executor, nil
 }
 

@@ -1,7 +1,15 @@
 name: golden-master
 display_name: Goldy
 icon: 🪞
-version: 0.1.6
+version: 0.2.0
+## 0.2.0 — every route is a literal (ADR-169, #2699): the
+## `${ITERION_VIBE_*}` dials that read the model, backend, provider and
+## effort from the process environment are gone, each replaced by the
+## default it carried, so a run with no pin set routes exactly as before. A
+## deployment that pinned one (pod env, `ITERION_BOT_VARS_ENV_PINS`, a
+## bot-var override) re-expresses it as a routing cell, an `llmroute`
+## override at the platform, org, team, binding or launch level: the pin
+## alone no longer moves the bot.
 ## 0.1.6 — the harness sends JSON request bodies (`json`, numbers as a
 ## browser writes them) and honours an anti-forgery token on every request
 ## whose method is not safe, read tag-exactly from an input, a meta or the
@@ -53,6 +61,7 @@ when_to_use: |
   is exactly what a migration must preserve.
 author: SocialGouv (devthejo) — golden-master/main.bot
 category: harden
+tier: beta
 tags: [tests, ships-code]
 schema_version: 1
 
@@ -77,5 +86,16 @@ launch:
 ## Profile 2 (`dsl: 2` at the head of each of the four .bot files): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= 7.57.0"
+
+## The run writes its repository: the oracle campaign commits in stride and
+## promote_audit/emit_runner commit in the run's workspace. The runner banks
+## those commits to refs/heads/iterion/run-<id>, so the run's per-run forge
+## token needs contents write; the bot pushes nothing through the git gateway.
+forge:
+  token_scopes:
+    repository: write

@@ -40,16 +40,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 const (
@@ -110,7 +110,7 @@ func gatewayLaunchCtx() context.Context {
 
 func resolveGatewayRun(t *testing.T, p *Publisher, runID string, wf *ir.Workflow, policy *store.RunLLMRoutePolicy) (credResolution, error) {
 	t.Helper()
-	return p.resolveAndSealCredentials(gatewayLaunchCtx(), runID, "", "team1", "owner1", gwBot, "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, policy, nil, boundaryDerived)
+	return p.resolveAndSealCredentials(gatewayLaunchCtx(), runID, "", "team1", "owner1", gwBot, "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, policy, nil, boundaryDerived, cloneTarget{})
 }
 
 // openGatewayBundle opens what a resolution sealed; an empty ref is the empty
@@ -260,7 +260,7 @@ func TestGatewayKey_ThePreviewAnswersTheWalksPredicate(t *testing.T) {
 	if got := selectedDescriptions(preview); !slices.Contains(got, "team:api_key:openai_compatible") {
 		t.Fatalf("preview selected %v, want the team's gateway key", got)
 	}
-	creds, err := p.resolveAndSealCredentials(store.WithTenant(context.Background(), "team1"), "run-gw-4", "", "team1", spec.OwnerID, spec.Context.BotID, "", envFundedWorkflow, nil, nil, model.RouteView{Workflow: envFundedWorkflow}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+	creds, err := p.resolveAndSealCredentials(store.WithTenant(context.Background(), "team1"), "run-gw-4", "", "team1", spec.OwnerID, spec.Context.BotID, "", envFundedWorkflow, nil, nil, model.RouteView{Workflow: envFundedWorkflow}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
@@ -333,7 +333,7 @@ func TestGatewayKey_AFrozenPreUpgradeOrderReplaysAsStoredAndSaysSoOnce(t *testin
 	f.pub.apiKeys = secrets.NewMemoryApiKeyStore()
 	seedGatewayKey(t, f.pub.apiKeys, f.sealer, poolTeam, nil)
 	ctx := store.WithTenant(context.Background(), poolTeam)
-	creds, err := f.pub.resolveAndSealCredentials(ctx, "run-gw-6", poolOrg, poolTeam, "owner1", gwBot, "", envFundedWorkflow, nil, nil, model.RouteView{Workflow: envFundedWorkflow}, nil, store.RunTrustDefault, nil, preUpgradePolicy(), nil, boundaryDerived)
+	creds, err := f.pub.resolveAndSealCredentials(ctx, "run-gw-6", poolOrg, poolTeam, "owner1", gwBot, "", envFundedWorkflow, nil, nil, model.RouteView{Workflow: envFundedWorkflow}, nil, store.RunTrustDefault, nil, preUpgradePolicy(), nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}
@@ -391,7 +391,7 @@ func TestGatewayKey_AnEnvTemplatedRouteSealsTheKeyOnlyUnderARunnerPool(t *testin
 			t.Run(dial+"/"+row.name, func(t *testing.T) {
 				p, buf := gatewayKeyPublisher(t)
 				seedGatewayKey(t, p.apiKeys, p.sealer, "team1", row.shape)
-				creds, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), "run-gw-7", "", "team1", "owner1", gwBot, row.runnerPool, wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+				creds, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), "run-gw-7", "", "team1", "owner1", gwBot, row.runnerPool, wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 				if err != nil {
 					t.Fatalf("resolveAndSealCredentials: %v", err)
 				}
@@ -447,7 +447,7 @@ func TestGatewayKey_AnEnvDialRunUnderARunnerPoolHoldsTheSealedKeysSlot(t *testin
 	}}
 	p, buf := gatewayKeyPublisher(t)
 	seedGatewayKey(t, p.apiKeys, p.sealer, "team1", func(k *secrets.ApiKey) { k.MaxConcurrentRuns = 1 })
-	creds, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), "run-gw-7d", "", "team1", "owner1", gwBot, "pool-a", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+	creds, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), "run-gw-7d", "", "team1", "owner1", gwBot, "pool-a", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}
@@ -474,7 +474,7 @@ func TestGatewayKey_AnEnvDialRunCountsNoVendorKeyItsRoutesDoNotName(t *testing.T
 	p, buf := gatewayKeyPublisher(t)
 	seedGatewayKey(t, p.apiKeys, p.sealer, "team1", nil)
 	seedKeyFP(t, p.apiKeys, p.sealer, "team1", secrets.ProviderOpenAI, "sk-openai-team", "fp-openai-team")
-	creds, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), "run-gw-7e", "", "team1", "owner1", gwBot, "pool-a", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+	creds, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), "run-gw-7e", "", "team1", "owner1", gwBot, "pool-a", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}
@@ -586,7 +586,7 @@ func TestGatewayKey_TheSovereignPostureOwesTheGatewayRoutesAKey(t *testing.T) {
 		t.Helper()
 		wf := compileTestSource(t, gatewayBot)
 		ctx := store.WithTenant(context.Background(), "team1")
-		return p.resolveAndSealCredentials(ctx, "run-gw-9", "", "team1", "owner1", "", runnerPool, wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+		return p.resolveAndSealCredentials(ctx, "run-gw-9", "", "team1", "owner1", "", runnerPool, wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	}
 	t.Run("no key, no runner pool: refused by name", func(t *testing.T) {
 		p, _ := llmFallbackPublisher(t, map[string]string{"team1": "none"})
@@ -743,7 +743,7 @@ func TestGatewayKey_AGatewayKeyDoesNotCloseTheLegacyPool(t *testing.T) {
 		"review": &ir.AgentNode{BaseNode: ir.BaseNode{ID: "review"}, LLMFields: ir.LLMFields{Backend: "claw", Model: "anthropic/claude-opus-5"}},
 	}}
 	ctx := store.WithTenant(context.Background(), poolTeam)
-	creds, err := f.pub.resolveAndSealCredentials(ctx, "run-gw-13", poolOrg, poolTeam, "owner1", gwBot, "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+	creds, err := f.pub.resolveAndSealCredentials(ctx, "run-gw-13", poolOrg, poolTeam, "owner1", gwBot, "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}
@@ -816,7 +816,7 @@ func TestGatewayKey_AGatewayOnlyRunNeverReachesTheFallbackDoor(t *testing.T) {
 		Triggers:  []string{llmroute.TriggerUsageWindow},
 	}
 	tctx := store.WithTenant(ctx, poolTeam)
-	creds, err := p.resolveAndSealCredentials(tctx, "run-gw-14", poolOrg, poolTeam, "owner1", gwBot, "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, policy, nil, boundaryDerived)
+	creds, err := p.resolveAndSealCredentials(tctx, "run-gw-14", poolOrg, poolTeam, "owner1", gwBot, "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, policy, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}

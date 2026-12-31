@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // reclaimEarlyRefusalWorktree removes only a terminal run's untouched
@@ -85,8 +85,12 @@ func (e *Engine) reclaimEarlyRefusalWorktree(ctx context.Context, runID string, 
 	}
 	// Persist BEFORE removal: a crash may leave a marked checkout in place,
 	// which restoration accepts; it must never leave an unmarked missing one.
-	run.WorktreeReclaimed = true
-	if err := e.store.SaveRun(ctx, run); err != nil {
+	markReclaimed := func(r *store.Run) error {
+		r.WorktreeReclaimed = true
+		return nil
+	}
+	_ = markReclaimed(run) // cannot fail: the error is saveRunOwned's signature
+	if err := e.saveRunOwned(ctx, run, markReclaimed); err != nil {
 		return false
 	}
 	cleanup()

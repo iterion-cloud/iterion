@@ -1,7 +1,57 @@
 name: rgaa-audit
 display_name: Acci
 icon: ♿
-version: 3.2.0
+version: 3.4.0
+## 3.4.0 — shorter, cheaper runs; the rest is listed « à revérifier ». The
+## worklist triages out, at zero tokens, every criterion the engine says only
+## a rendered page decides when the audit read no page and the source
+## yielded no evidence (the engine's own unrenderedResidual rule): it stays
+## « à évaluer », untouched, and the coverage annex lists it. The first pass
+## is ONE fan-out (wave_batches 0, from 4: seven rounds for 92 criteria on
+## the production route), and a re-ask is spent only on a criterion with
+## evidence to cite, one the engine flags without subject, or one whose
+## batch was lost whole (never answered). The annex's
+## « Points à revérifier » names every open criterion with its title and why
+## it stayed open. An incomplete trial (a refutation batch lost after its
+## re-ask) is applied: the engine prunes what was refuted and reopens the
+## untried conformities, where the whole trial used to be dropped. The two
+## re-ask loops are priced by their own size from their first crossing
+## (sized_by reads the dispatched worklist / the trial's claims at entry),
+## and the caps move to 6h and $45 (80M tokens kept): at 3h a production
+## run's refutation re-ask was declined by the duration guard. The browser
+## probe and an unexpected render failure under `rendered=auto` degrade the
+## rendered layer instead of killing the run.
+## 3.3.0 — ultra11y 9.6.6 (from 7.2.0). Two outcomes now exit 1 with their
+## result written, and the bot reads them as data: a fold the gate refused
+## part of (accepted verdicts written, ok: false; SocialGouv/ultra11y#223),
+## checked by L.foldJSON at every verify --apply call — exit 2, a signal, no
+## JSON or an exit that contradicts ok is a crash — and a partial
+## scan --sample (a page refused and named, the merged audit written):
+## render counts the engine's refused pages and the annex names them. The
+## verdict contract the briefs share is written once as
+## ADJUDICATE.contract.md; the worklist hands its path to the adjudicators.
+## 9.0.1 decides 1.1 itself on an <img> without alt. Nothing the bot calls
+## was removed in 8.x/9.x (capture write, render --setup/--scaffold, pack,
+## --pack/--override/--guidance, WCAG output); it already read results
+## under `core`. 9.6.2–9.6.6 (page verdicts on still-manual criteria,
+## absence-grounded page NA, decision protocols in the briefs, report page
+## counts and no-page labels, axe-core's French messages under --lang fr)
+## moved nothing the bot reads.
+## 3.2.1 — ultra11y 7.2.0 (from 5.49.0). The fold names a coverage gap — an
+## open criterion the adjudication never mentions — apart from its
+## refusals, in notInWorklist (SocialGouv/ultra11y#136): fold_probe re-asks
+## those ids like a refusal, and the annex's « refusés » now lists only what
+## the engine's gate refused. report --json carries the RGAA rate; the bot
+## keeps computing it from criteria[]. ultra11y's own GitHub Action and
+## GitLab template are gone (6.0.0): CI audits run this bot (README, « Run
+## Acci in your CI »). 7.x removed commands and flags the bot never called
+## (mcp, dev, judge, affected, import, audit --lite, --format sarif|github,
+## scan --runtime docker); audit now also reads Jest/Vitest
+## __snapshots__/*.snap files in scope as component renders (7.1.0), and
+## scan injects ultra11y's own exact axe-core 4.13.0, recorded as
+## scope.axe (7.2.0). The route inventory (pages discover --write,
+## scan --all-routes, annex section F) is available; the bot does not
+## call it yet.
 ## 3.2.0 — the board publication is deterministic (#2388): the transcription
 ## judge is gone, and with it the self-report publish_verify held it to. The
 ## plan is filed by native board actions on tool nodes (ADR-151:
@@ -94,6 +144,7 @@ when_to_use: |
   preset on the issues this bot files.
 author: SocialGouv (devthejo) — bots/rgaa-audit/main.bot
 category: verify
+tier: beta
 tags: [a11y, read-only]
 schema_version: 1
 triggers: [rgaa, wcag, accessibilité, accessibility, a11y, ultra11y]
@@ -132,5 +183,8 @@ launch:
 ## hands the transcription judge the whole CLI toolset); the `run.*` budget
 ## namespace, expression loop caps and compute collection literals all land
 ## before 3.225.0, which also reads category/tags.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= 7.57.0"

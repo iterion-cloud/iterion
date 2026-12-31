@@ -39,7 +39,7 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/runview"
 )
 
 // perRunCostEntry is one memoized run: the cost-by-day map and the run
@@ -55,10 +55,14 @@ type perRunCostEntry struct {
 type runStatsCache struct {
 	mu      sync.Mutex
 	entries map[string]perRunCostEntry
+	// warned is, per run, the version whose failed cost scan was last
+	// said (firstFailure): a failed scan is never cached, so the memory
+	// of having warned lives beside the entries.
+	warned map[string]string
 }
 
 func newRunStatsCache() *runStatsCache {
-	return &runStatsCache{entries: make(map[string]perRunCostEntry)}
+	return &runStatsCache{entries: make(map[string]perRunCostEntry), warned: make(map[string]string)}
 }
 
 // get returns the cached cost-by-day map for runID, but only when the
@@ -88,6 +92,38 @@ func (c *runStatsCache) put(runID, version string, byDay map[string]float64) {
 	c.entries[runID] = perRunCostEntry{version: version, byDay: byDay}
 }
 
+// firstFailure marks that runID's cost scan failed at version, and reports
+// whether that version had failed before: the caller warns on the first
+// only. A terminal run whose scan fails is re-scanned on every dashboard
+// load (nothing is memoized for it), and one warning per load would be
+// noise; a run that moves to a new version — a forced resume re-finishing
+// it — is said anew, and so is a failure that follows a success
+// (forgetFailure). A nil cache remembers nothing: every call is a first.
+func (c *runStatsCache) firstFailure(runID, version string) bool {
+	if c == nil {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.warned[runID] == version {
+		return false
+	}
+	c.warned[runID] = version
+	return true
+}
+
+// forgetFailure ends runID's failed episode: a scan that succeeds after one
+// that failed makes the next failure a first again, whatever the version —
+// a live run's trail that fails, heals and fails is said twice, not once.
+func (c *runStatsCache) forgetFailure(runID string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.warned, runID)
+}
+
 // clear drops every entry. Called on a project switch, where the run set
 // changes wholesale and old per-run cost would otherwise linger (and the
 // map grow unbounded across switches).
@@ -98,6 +134,7 @@ func (c *runStatsCache) clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.entries = make(map[string]perRunCostEntry)
+	c.warned = make(map[string]string)
 }
 
 // runVersion derives the cache version for a run. The status transition

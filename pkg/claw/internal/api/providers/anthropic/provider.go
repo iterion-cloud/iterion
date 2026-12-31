@@ -3,7 +3,7 @@
 package anthropic
 
 import (
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 )
 
 const defaultBaseURL = "https://api.anthropic.com"

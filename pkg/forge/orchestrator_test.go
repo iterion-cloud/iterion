@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/cloudsched"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/cloudsched"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // --- fake admin client ---
@@ -228,12 +228,12 @@ func TestNarrowGitHubAppSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Initially holds the broad connect-time token, egress-locked to github.com.
+	// Initially holds the broad connect-time token, egress-locked to github.com's token hosts.
 	gs, _ := o.Secrets.Get(ctx, secID)
 	if pt, _ := secrets.OpenGenericSecret(sealer, secID, gs.SealedSecret); string(pt) != "ghs_broad" {
 		t.Fatalf("pre-narrow token = %q, want ghs_broad", pt)
 	}
-	if !sameSet(gs.AllowedHosts, []string{"github.com"}) {
+	if !sameSet(gs.AllowedHosts, githubDotComTokenHosts) {
 		t.Fatalf("pre-narrow AllowedHosts = %v", gs.AllowedHosts)
 	}
 
@@ -249,7 +249,7 @@ func TestNarrowGitHubAppSecret(t *testing.T) {
 	if pt, _ := secrets.OpenGenericSecret(sealer, secID, gs2.SealedSecret); string(pt) != "ghs_scoped" {
 		t.Fatalf("post-narrow token = %q, want ghs_scoped", pt)
 	}
-	if !sameSet(gs2.AllowedHosts, []string{"github.com"}) {
+	if !sameSet(gs2.AllowedHosts, githubDotComTokenHosts) {
 		t.Errorf("egress lock lost after narrowing: %v", gs2.AllowedHosts)
 	}
 

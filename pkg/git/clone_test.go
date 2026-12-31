@@ -101,7 +101,7 @@ func TestShallowCloneCommitFetchesAndChecksOutExactSHA(t *testing.T) {
 	gitCloneTest(t, source, "clone", "--bare", source, bare)
 
 	dest := filepath.Join(t.TempDir(), "checkout")
-	if err := shallowCloneCommit(context.Background(), "file://"+bare, sha, dest); err != nil {
+	if err := shallowCloneCommit(context.Background(), nil, "file://"+bare, sha, dest); err != nil {
 		t.Fatalf("shallowCloneCommit: %v", err)
 	}
 	if got := strings.TrimSpace(gitCloneTest(t, dest, "rev-parse", "HEAD")); got != sha {
@@ -110,7 +110,7 @@ func TestShallowCloneCommitFetchesAndChecksOutExactSHA(t *testing.T) {
 	if body := string(readCloneTestFile(t, filepath.Join(dest, "bundle.txt"))); body != "pinned\n" {
 		t.Fatalf("checked out content = %q", body)
 	}
-	if err := shallowCloneCommit(context.Background(), "file://"+bare, strings.Repeat("d", 40), filepath.Join(t.TempDir(), "missing")); err == nil || !strings.Contains(err.Error(), "fetch exact commit") {
+	if err := shallowCloneCommit(context.Background(), nil, "file://"+bare, strings.Repeat("d", 40), filepath.Join(t.TempDir(), "missing")); err == nil || !strings.Contains(err.Error(), "fetch exact commit") {
 		t.Fatalf("unreachable commit error = %v", err)
 	}
 }

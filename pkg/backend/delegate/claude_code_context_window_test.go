@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate/claudesdk"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate/claudesdk"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // The review-pool incident this pins: a CLI harness that never learns the

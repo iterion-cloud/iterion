@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/connectors"
+	"github.com/iterion-cloud/iterion/connectors"
 )
 
 // The baked floor is ONE instance per process (#2757 round-1 review): the

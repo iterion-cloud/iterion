@@ -19,11 +19,6 @@ var knownEfforts = map[string]bool{
 	"max":     true,
 }
 
-// IsKnownEffort reports whether level is a recognised reasoning-effort value.
-func IsKnownEffort(level string) bool {
-	return knownEfforts[strings.ToLower(strings.TrimSpace(level))]
-}
-
 // ValidateEffortForModel checks that level is a recognised effort level and,
 // when the model declares an effort matrix, that the model accepts it. An
 // empty level is valid (means "use the API default"). Models with no matrix

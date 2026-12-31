@@ -15,13 +15,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/audit"
-	"github.com/SocialGouv/iterion/pkg/botsource"
-	"github.com/SocialGouv/iterion/pkg/cloudsched"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/audit"
+	"github.com/iterion-cloud/iterion/pkg/botsource"
+	"github.com/iterion-cloud/iterion/pkg/cloudsched"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The dispatch grant's bindings (#3130, review round 1): the workflow the
@@ -91,7 +91,7 @@ func TestWorkflowDispatch_AGrantBoundToNoWorkflowDispatchesNothing(t *testing.T)
 // A schedule row naming no workflow mints nothing: there is nothing the grant
 // could be bound to, and the bot ends NO_WORKFLOW on its own.
 //
-// Mutation witnessed: the empty-workflow branch of scheduledDispatchGrant
+// Mutation witnessed: the empty-workflow branch of scheduledRunGrant
 // removed → a grant bound to "" is minted → red.
 func TestScheduledDispatchGrant_AScheduleNamingNoWorkflowMintsNothing(t *testing.T) {
 	w := newDispatchWorld(t)
@@ -224,8 +224,8 @@ func TestPullRequestGrant_TheGesturesAreTheRunningBundles(t *testing.T) {
 	w := newDispatchWorld(t)
 	prVars := func() map[string]string { return map[string]string{"pr_url": w.f.srv.URL + "/acme/widgets/pull/7"} }
 	before := w.s.pullRequestGrantCapabilitiesFor(context.Background(), "team1", "gitops-warden")
-	if !slices.Equal(before, []string{publishCapApprove, publishCapMerge, publishCapReviewers}) {
-		t.Fatalf("the catalogue's gitops-warden mints %v, want its three gestures — the fixture must have something to lose", before)
+	if !slices.Equal(before, []string{publishCapApprove, publishCapGateHistoryRead, publishCapGateStatus, publishCapMerge, publishCapMergeDequeue, publishCapMergeDisarm, publishCapMergeEnqueue, publishCapMergeNow, publishCapPRThreadRead, publishCapPRThreadReply, publishCapReviewers}) {
+		t.Fatalf("the catalogue's gitops-warden mints %v, want its three gestures, its gate status, its four merge gestures, its two pull-request reads and its thread reply — the fixture must have something to lose", before)
 	}
 	shadowRow(t, w.s, "team1", "gitops-warden")
 	_, minted, err := w.s.injectForgePublishVars(context.Background(), "team1", "conn1", "gitops-warden", prVars(), nil, store.RunTrustDefault)
@@ -319,7 +319,7 @@ func scheduledKickServer(t *testing.T, bundles map[string]map[string]string) (*S
 // shadows a catalogue slug declaring `actions` — without a manifest of its
 // own — runs the team's code and is minted nothing.
 //
-// Mutation witnessed: launchScheduledBot handing scheduledDispatchGrant
+// Mutation witnessed: launchScheduledBot handing scheduledRunGrant
 // botManifestFor's answer instead of lb.Manifest → the shadow's run holds a
 // dispatch grant → red.
 func TestLaunchScheduledBot_TheGrantFollowsTheBundleTheTickLaunches(t *testing.T) {
@@ -348,7 +348,7 @@ const kickWideManifest = "name: kick-wide\nversion: 0.1.0\nschema_version: 1\nfo
 // manifest declares: least privilege, independent of the pull-request
 // binding that would refuse the verdict verbs anyway.
 //
-// Mutation witnessed: scheduledDispatchGrant minting the manifest's gestures
+// Mutation witnessed: scheduledRunGrant minting the manifest's gestures
 // beside the dispatch → red.
 func TestLaunchScheduledBot_TheScheduleGrantCarriesTheDispatchOnly(t *testing.T) {
 	s, fire, _ := scheduledKickServer(t, map[string]map[string]string{
@@ -466,7 +466,7 @@ func TestScheduledDispatchGrant_EachGuardOnItsOwn(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		_, minted, err := w.s.scheduledDispatchGrant(context.Background(), cloudsched.ScheduledBot{
+		_, minted, err := w.s.scheduledRunGrant(context.Background(), cloudsched.ScheduledBot{
 			ID: "sch-cross", TenantID: "team1", BotID: "workflow-kick", RepoIntegrationID: "integ-team2",
 		}, w.manifestOf(t, "workflow-kick"), map[string]string{"workflow": "renovate.yml"})
 		if err == nil || !strings.Contains(err.Error(), "belongs to another tenant") || minted != "" {
@@ -478,7 +478,7 @@ func TestScheduledDispatchGrant_EachGuardOnItsOwn(t *testing.T) {
 	t.Run("a schedule pinning no integration launches without a grant", func(t *testing.T) {
 		w := newDispatchWorld(t)
 		in := map[string]string{"workflow": "renovate.yml"}
-		out, minted, err := w.s.scheduledDispatchGrant(context.Background(), cloudsched.ScheduledBot{
+		out, minted, err := w.s.scheduledRunGrant(context.Background(), cloudsched.ScheduledBot{
 			ID: "sch-loose", TenantID: "team1", BotID: "workflow-kick",
 		}, w.manifestOf(t, "workflow-kick"), in)
 		if err != nil || minted != "" || len(out) != len(in) {

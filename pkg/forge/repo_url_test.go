@@ -1,6 +1,10 @@
 package forge
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/iterion-cloud/iterion/pkg/store"
+)
 
 // ProjectPathFromCloneURL is the identity bridge of the per-repo quota: the
 // board lane's card carries a clone URL, and the meter the quota reads keys
@@ -34,6 +38,8 @@ func TestProjectPathFromCloneURL(t *testing.T) {
 		{"https://github.com", ""},
 		{"https://github.com/", ""},
 		{"git@github.com", ""},
+		{"https://github.com/x/../acme/widgets.git", "acme/widgets"},
+		{"https://github.com/./acme/widgets.git", "acme/widgets"},
 	}
 	for _, c := range cases {
 		if got := ProjectPathFromCloneURL(c.in); got != c.want {
@@ -49,6 +55,30 @@ func TestProjectPathFromCloneURL_RoundTripsCloneURLFor(t *testing.T) {
 	for _, slug := range []string{"acme/widgets", "Acme/Widgets", "group/sub/repo"} {
 		if got := ProjectPathFromCloneURL(CloneURLFor("https://gitlab.example.com", slug)); got != slug {
 			t.Errorf("round-trip of %q = %q", slug, got)
+		}
+	}
+}
+
+// ProjectPathOnBase is the derivation every launch surface holding a forge
+// base shares: the base is stripped whole (a sub-path forge's own path is
+// never read as a subgroup), and a clone URL off the base is read on its own
+// — the repository the run clones is the one it is metered by.
+func TestProjectPathOnBase(t *testing.T) {
+	cases := []struct{ base, in, want string }{
+		{"https://github.com", "https://github.com/Acme/Widgets.git", "Acme/Widgets"},
+		{"https://github.com/", "https://github.com/acme/widgets.git/", "acme/widgets"},
+		// The sub-path base: stripped whole, so its own path is not a
+		// subgroup of the slug.
+		{"https://host.example/gitlab", "https://host.example/gitlab/group/sub/repo.git", "group/sub/repo"},
+		// Off the base: the clone URL is read on its own.
+		{"https://host.example/gitlab", "https://github.com/acme/widgets.git", "acme/widgets"},
+		// No base: the base-less derivation.
+		{"", "git@github.com:acme/widgets.git", "acme/widgets"},
+		{"https://github.com", "", ""},
+	}
+	for _, c := range cases {
+		if got := ProjectPathOnBase(c.base, c.in); got != c.want {
+			t.Errorf("ProjectPathOnBase(%q, %q) = %q, want %q", c.base, c.in, got, c.want)
 		}
 	}
 }
@@ -76,6 +106,18 @@ func TestCanonicalRepoSlug(t *testing.T) {
 		{"", ""},
 		{"/", ""},
 		{".git", ""},
+		// git (libcurl) collapses "." and ".." segments and doubled slashes
+		// before it asks the forge: the key is the repository it clones.
+		{"x/../acme/widgets", "acme/widgets"},
+		{"./acme/widgets.git", "acme/widgets"},
+		{"acme/./widgets", "acme/widgets"},
+		{"acme//widgets.git/", "acme/widgets"},
+		{"../acme/widgets", "acme/widgets"},
+		{"acme/widgets/x/..", "acme/widgets"},
+		// A dot inside a name is the name's own.
+		{"my.org/my.repo", "my.org/my.repo"},
+		{"acme/widgets.js.git", "acme/widgets.js"},
+		{"acme/..widgets", "acme/..widgets"},
 	}
 	for _, c := range cases {
 		if got := CanonicalRepoSlug(c.in); got != c.want {
@@ -87,5 +129,51 @@ func TestCanonicalRepoSlug(t *testing.T) {
 		if got := CanonicalRepoSlug(CanonicalRepoSlug(s)); got != CanonicalRepoSlug(s) {
 			t.Errorf("CanonicalRepoSlug(%q) = %q, not a fixed point", s, got)
 		}
+	}
+}
+
+// TestHostedPath gives one name to a repository, whichever URL it is cloned
+// from.
+func TestHostedPath(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://github.com/Acme/Widgets.git":            "/github.com/acme/widgets",
+		"https://user:pass@GitHub.com:443/acme/widgets/": "/github.com/acme/widgets",
+		"https://github.com./acme/widgets":               "/github.com/acme/widgets",
+		"ssh://git@github.com:22/acme/widgets.git":       "/github.com/acme/widgets",
+		"git@github.com:acme/widgets.git":                "/github.com/acme/widgets",
+		"org-42@github.com:acme/widgets.git":             "/github.com/acme/widgets",
+		" github.com:acme/widgets ":                      "/github.com/acme/widgets",
+		"https://forge.example/group/sub/repo":           "/forge.example/group/sub/repo",
+		"https://forge.example/x/../../acme/widgets":     "/forge.example/acme/widgets",
+		"https://bücher.example/acme/widgets":            "/xn~~bcher~kva.example/acme/widgets",
+		"https://[::1]:8443/acme/widgets":                "/%3a%3a1/acme/widgets",
+		"https://my-forge.example/acme-corp/my-widgets":  "/my~forge.example/acme~corp/my~widgets",
+		"https://forge.example/":                         "",
+		"/srv/git/acme/widgets.git":                      "",
+		"acme/widgets":                                   "",
+		" ":                                              "",
+	} {
+		if got := HostedPath(in); got != want {
+			t.Errorf("HostedPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestHostedPathKeepsRepositoriesApart gives each repository a project key of
+// its own, however its name reads once the separators are gone.
+func TestHostedPathKeepsRepositoriesApart(t *testing.T) {
+	keys := map[string]string{}
+	for _, repo := range []string{
+		"https://forge.example/platform/api/client", "https://forge.example/platform/api-client", "https://forge.example/platform-api/client",
+		"https://forge.example/platform/api--client", "https://forge.example/platform/api-/client", "https://forge.example/platform/api/-client",
+		"https://forge.example/platform/api~client", "https://forge.example/platform/api%7eclient", "https://forge.example/platform/api%257eclient",
+		`https://forge.example/platform/api\client`, "https://forge.example/platform/api:client", "https://forge.example/platform/api%2fclient",
+		"https://forge.example-platform/api/client", "https://other.example/platform/api/client",
+	} {
+		key := store.EncodeWorkDirKey(HostedPath(repo))
+		if twin := keys[key]; twin != "" || key == "-" {
+			t.Errorf("%s and %s have the key %q", repo, twin, key)
+		}
+		keys[key] = repo
 	}
 }

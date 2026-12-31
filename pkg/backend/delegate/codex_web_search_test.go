@@ -145,7 +145,7 @@ func TestEmitCodexToolHooksSurfacesWebSearchLifecycle(t *testing.T) {
 			"id":      "search-1",
 			"query":   "latest Iterion release",
 			"action":  map[string]any{"type": "search", "query": "latest Iterion release"},
-			"results": []any{map[string]any{"url": "https://github.com/SocialGouv/iterion/releases"}},
+			"results": []any{map[string]any{"url": "https://github.com/iterion-cloud/iterion/releases"}},
 		},
 	})
 	if err != nil {
@@ -164,7 +164,7 @@ func TestEmitCodexToolHooksSurfacesWebSearchLifecycle(t *testing.T) {
 	if len(completed) != 1 || completed[0].name != "WebSearch" || completed[0].id != "search-1" || completed[0].isError {
 		t.Fatalf("completed = %+v", completed)
 	}
-	if !strings.Contains(completed[0].output, "https://github.com/SocialGouv/iterion/releases") {
+	if !strings.Contains(completed[0].output, "https://github.com/iterion-cloud/iterion/releases") {
 		t.Fatalf("completed output lost Web search source: %s", completed[0].output)
 	}
 	if len(inFlight) != 0 {

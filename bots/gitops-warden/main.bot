@@ -118,11 +118,11 @@ vars:
   merge_method: string [enum: "merge", "squash"] = "squash"
   ## Remove the source branch when the merge completes.
   remove_source_branch: bool = false
-  ## OCI registry hosts the helm render may authenticate to when pulling a
-  ## chart dependency (comma-separated, exact hostnames). Empty = the
-  ## render never presents the registry credential to any host — the
-  ## diff names the host, so an unpinned host is an exfiltration channel.
-  ## Pin per repo via the integration's launch_vars.
+  ## Repository hosts the helm render may pull a chart dependency from
+  ## (comma-separated, exact hostnames), anonymously. Empty = the render
+  ## pulls nothing — the diff names the host, so an unpinned host is a
+  ## channel out of the runner. Pin per repo via the integration's
+  ## launch_vars.
   render_registry_hosts: string = ""
   ## Deterministic forge publish grant — INJECTED BY THE ITERION SERVER at
   ## launch (the same grant review-pr uses). forge_pr_state_url is the
@@ -132,27 +132,31 @@ vars:
   forge_publish_token: string = ""
   forge_pr_state_url: string = ""
 
-secrets:
-  ## The connection's forge token, bound automatically at provisioning.
-  ## Used ONLY for cloning the private repository into the workspace —
-  ## every forge WRITE (comment, gate status, gestures) crosses the
-  ## server's deterministic publish endpoint, which holds the live
-  ## connection client. Never read into a prompt.
-  forge_token:
-    as: file
-    optional: true
-  ## Optional registry credentials (a GitLab token with read_registry on
-  ## the charts' registry). Needed ONLY to render gitops wrappers whose
-  ## Chart.yaml bumps an OCI dependency: helm pulls the old and new
-  ## versions before diffing the renders. Consumed by the deterministic
-  ## tool node through the mounted secret files, never read into a
-  ## prompt.
-  registry_user:
-    as: file
-    optional: true
-  registry_token:
-    as: file
-    optional: true
+## No secret is declared. The server resolves and seals the run's clone
+## credential itself; every forge WRITE (comment, gate status, gestures)
+## crosses the server's deterministic publish endpoint. No registry
+## credential either: the run vetter refuses a `registry_token` to a
+## workflow a model drives (docs/secrets.md), and this one has a judge. A
+## chart dependency on a private registry leaves the helm render
+## unavailable, said in the verdict comment; the verdict does not read the
+## render.
+
+## A run that held the merge-gate claim and did not answer it, typed on the
+## RUN: the run list, the studio and the server's gate reconciler read
+## `failure_code`, and a run that ended `finished` read as a verdict that
+## answered. The reconciler answers the claim with a status that says the
+## verdict is on the pull request, then relaunches once for the head.
+## Terminal: a resume re-reads the same publish answer.
+fail gate_status_not_posted:
+  description: "the verdict landed on the pull request, but its merge-gate status did not"
+  code: GATE_STATUS_NOT_POSTED
+  message: "{{outputs.publish_health.gate_reason}}"
+
+## Neither the verdict nor the status reached the pull request.
+fail verdict_not_published:
+  description: "neither the verdict nor the merge-gate status reached the pull request"
+  code: VERDICT_NOT_PUBLISHED
+  message: "{{outputs.publish_health.gate_reason}}"
 
 ## ─── Workflow ───────────────────────────────────────────────────
 workflow gitops_warden:
@@ -260,11 +264,19 @@ workflow gitops_warden:
     gate_posted: "{{outputs.publish_verdict.gate_posted}}",
     gate_state: "{{outputs.publish_verdict.gate_state}}",
     gate_skipped_reason: "{{outputs.publish_verdict.gate_skipped_reason}}",
+    gate_disposition: "{{outputs.publish_verdict.gate_disposition}}",
+    review_url: "{{outputs.publish_verdict.review_url}}",
     escalate_reasons: "{{outputs.publish_verdict.escalate_reasons}}",
     blocking: "{{outputs.publish_verdict.blocking}}",
     approve_posted: "{{outputs.publish_verdict.approve_posted}}",
     merge_armed: "{{outputs.publish_verdict.merge_armed}}",
     reviewers_added: "{{outputs.publish_verdict.reviewers_added}}",
   }
+
+  ## The gate claim left unanswered, typed on the run (publish_health says
+  ## which). Everything else ends as before.
+  publish_health -> gate_status_not_posted when "outputs.publish_health.gate_outcome == 'status_not_posted'"
+
+  publish_health -> verdict_not_published when "outputs.publish_health.gate_outcome == 'nothing_published'"
 
   publish_health -> done

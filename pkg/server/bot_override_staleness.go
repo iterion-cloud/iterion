@@ -8,10 +8,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/botregistry"
-	"github.com/SocialGouv/iterion/pkg/botsource"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	"github.com/iterion-cloud/iterion/pkg/botsource"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // A stored bundle (team or platform botsource row) OUTRANKS the baked catalog
@@ -467,7 +467,19 @@ func (s *Server) runOverrideShadowObserver(ctx context.Context, interval time.Du
 	// pod's start time, so a whole interval would otherwise pass with the
 	// per-slug gauges carrying no series at all — which an alert on `> 0`
 	// reads as "no shadow", the one answer this loop exists to stop guessing.
-	s.observePlatformOverrideShadows(ctx)
+	// Each pass is bounded (samplePass): a row listing that hangs fails its
+	// pass and raises the unavailable gauge rather than freezing the per-slug
+	// values unflagged.
+	// A loop stopped before it starts still owes one observation. Keep
+	// that pass within the shutdown join window as well as the usual
+	// sample deadline. A running observer stays cancellable throughout.
+	if ctx.Err() != nil {
+		boot, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.backgroundJoinBudget())
+		defer cancel()
+		samplePass(boot, interval, s.observePlatformOverrideShadows)
+		return
+	}
+	samplePass(ctx, interval, s.observePlatformOverrideShadows)
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -475,7 +487,7 @@ func (s *Server) runOverrideShadowObserver(ctx context.Context, interval time.Du
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.observePlatformOverrideShadows(ctx)
+			samplePass(ctx, interval, s.observePlatformOverrideShadows)
 		}
 	}
 }

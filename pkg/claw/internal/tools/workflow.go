@@ -1,6 +1,6 @@
 package tools
 
-import "github.com/SocialGouv/iterion/pkg/claw/internal/api"
+import "github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 
 // WorkflowTool returns the tool definition for the JavaScript orchestration
 // engine (executed by the conversation loop's workflow runtime).

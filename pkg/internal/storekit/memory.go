@@ -10,7 +10,12 @@
 // comparing with errors.Is exactly as before.
 package storekit
 
-import "sync"
+import (
+	"context"
+	"sync"
+
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+)
 
 // Memory is a mutex-guarded map keyed by a caller-supplied string ID —
 // the generic core of the in-process store backends used in tests and
@@ -154,4 +159,12 @@ func (m *Memory[T]) DeleteWhere(match func(T) bool) {
 			delete(m.items, id)
 		}
 	}
+}
+
+// TransactionView is used by stores whose operations all share the
+// credential coordinator. A nested map or pointer must not escape rollback.
+func (m *Memory[T]) TransactionView(ctx context.Context) (*Memory[T], func()) {
+	return credentialtx.View(ctx, credentialtx.SharedMemory(), m, func() *Memory[T] {
+		return &Memory[T]{items: Snapshot(m.items), notFound: m.notFound}
+	}, func(v *Memory[T]) { m.items = v.items })
 }

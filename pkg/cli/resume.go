@@ -7,15 +7,16 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/ambient"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/git"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/supervise"
+	"github.com/iterion-cloud/iterion/pkg/backend/ambient"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/git"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/supervise"
 )
 
 // forceStaleStaleAfter is the minimum time since the last events.jsonl
@@ -49,9 +50,16 @@ type ResumeOptions struct {
 	ForceStale bool
 	Executor   runtime.NodeExecutor
 	// Background marks this invocation as a managed-runner subprocess
-	// spawned by the studio server. The CLI writes a .pid file so the
-	// server can detect liveness across its own restart.
+	// spawned by a detached launcher (the studio server, the operator
+	// MCP's local_resume). Its spawner writes the run's .pid; the CLI
+	// removes it as the resume ends, under the run's binding
+	// (removeManagedRunnerPID).
 	Background bool
+	// Automatic marks a resume the platform scheduled once capacity came
+	// back (the studio server's detached runner, runview.ResumeSpec's
+	// Automatic): the attempt it opens is a capacity retry (ADR-184), as
+	// the in-process and cloud paths name it.
+	Automatic bool
 	// Budget carries CLI overrides for the workflow's budget: block,
 	// mirroring `iterion run`. The documented "budget exceeded → raise the
 	// budget + resume" recovery relies on this. Non-zero wins; zero
@@ -118,12 +126,9 @@ type ResumeOptions struct {
 	BranchName    string
 	MergeStrategy string
 	AutoMerge     *bool
-	// ModelFor / BackendFor re-apply the launch-time per-node/-group model+
-	// backend overrides on resume (repeatable --model / --backend,
-	// "selector=value" or bare "value"). Resume does NOT persist the original
-	// run's overrides, so a run launched with e.g. `--model 'judge=...'` falls
-	// back to the node's DSL model unless the same flags are passed again here.
-	// Parsed via model.ParseModelOverrides in buildResumeExecutor.
+	// ModelFor / BackendFor override the run's recorded rows for this
+	// attempt (repeatable --model / --backend, "selector=value" or a bare
+	// "value"). Only these flags get a fresh reach warning.
 	ModelFor   []string
 	BackendFor []string
 	// Fallback re-applies the launch-time run-level fallback route
@@ -195,21 +200,24 @@ func RunResumeWithFile(ctx context.Context, iterFile string, opts ResumeOptions,
 		}
 	}
 
-	// Tee log output to run.log so the studio's Logs panel sees
-	// output for resumed runs. Resume re-uses the same file via
-	// O_APPEND so the original run.log + resume sessions stack into
-	// one timeline, matching what the daemon-launched path produces.
-	logger, logCloser := teeRunLog(logger, level, storeDir, opts.RunID)
-	if logCloser != nil {
-		defer logCloser.Close()
-	}
-
 	s, err := store.New(storeDir, store.WithLogger(logger))
 	if err != nil {
 		return fmt.Errorf("cannot open store: %w", err)
 	}
 
-	r, err := s.LoadRun(ctx, opts.RunID)
+	// Every read of the run here goes through the read door. The first leaves
+	// the run's write lock alone: a mistyped --run-id must leave no lock file.
+	// The others take the default observation: the resume writes the run next,
+	// under the context the first one returned. A run whose deletion has begun
+	// is refused by each, before the engine, with what the operator can do.
+	const deleted = "it can no longer be resumed; launch a new run to redo its work"
+	bound, r, err := store.ObserveRunFrom(ctx, s, opts.RunID, store.LockFreeObservation())
+	if refusal := deletionBegun(s, opts.RunID, err, deleted); refusal != nil {
+		return refusal
+	}
+	if err == nil {
+		ctx, err = runExecutionContext(ctx, bound, r)
+	}
 	if err != nil {
 		return fmt.Errorf("cannot load run: %w", err)
 	}
@@ -223,11 +231,22 @@ func RunResumeWithFile(ctx context.Context, iterFile string, opts ResumeOptions,
 	// launch persisted it, the resume replays it, a re-state wins. (Both
 	// AFTER the load check — revi Rf4566c: the first draft dereferenced r
 	// before this check and panicked on an unloadable run.)
+	quotaPatch := runview.CodemodeResumeQuota(opts.CodemodeBounds)
 	opts.Codemode = pickString(opts.Codemode, r.CodemodeOverride)
-	if opts.CodemodeBounds == nil {
-		opts.CodemodeBounds = r.CodemodeBoundsOverride
-	}
+	opts.CodemodeBounds = ir.ReplayCodemodeBounds(opts.CodemodeBounds, r.CodemodeBoundsOverride)
 	opts.Permission = pickString(opts.Permission, r.PermissionOverride)
+
+	// Tee log output to run.log so the studio's Logs panel sees
+	// output for resumed runs. Resume re-uses the same file via
+	// O_APPEND so the original run.log + resume sessions stack into
+	// one timeline, matching what the daemon-launched path produces.
+	logger, logCloser, logErr := teeRunLogContext(ctx, logger, level, storeDir, opts.RunID)
+	if logErr != nil {
+		return fmt.Errorf("open run.log: %w", logErr)
+	}
+	if logCloser != nil {
+		defer logCloser.Close()
+	}
 
 	// Fall back to the FilePath persisted at launch when --file was omitted.
 	// Inline-launched runs have this pointing at the server's inline-source
@@ -265,7 +284,10 @@ func RunResumeWithFile(ctx context.Context, iterFile string, opts ResumeOptions,
 			return fmt.Errorf("force-stale promote: %w", casErr)
 		} else if !changed {
 			// Reload — something else changed it between LoadRun and now.
-			r, err = s.LoadRun(ctx, opts.RunID)
+			_, r, err = store.ObserveRunFrom(ctx, s, opts.RunID)
+			if refusal := deletionBegun(s, opts.RunID, err, deleted); refusal != nil {
+				return refusal
+			}
 			if err != nil {
 				return fmt.Errorf("reload after CAS: %w", err)
 			}
@@ -303,6 +325,14 @@ func RunResumeWithFile(ctx context.Context, iterFile string, opts ResumeOptions,
 	if err != nil {
 		return err
 	}
+	attemptFlags, err := model.ParseModelOverrides(opts.ModelFor, opts.BackendFor, opts.EffortFor)
+	if err != nil {
+		return err
+	}
+	if err := screenRootLaunchRows(ctx, p, r.ID, wf, runview.BotIDForRun(r), r.Inputs, attemptFlags, r.ModelOverrides); err != nil {
+		return fmt.Errorf("cannot resume run %q: %w", r.ID, err)
+	}
+
 	// `--answer field=@./file.mp3` attaches a local file to the gate, the
 	// CLI counterpart of the studio's upload widget. Done after the
 	// compile so the '@' convention can be scoped to the fields the
@@ -355,8 +385,14 @@ func RunResumeWithFile(ctx context.Context, iterFile string, opts ResumeOptions,
 	if opts.Codemode != "" || opts.CodemodeBounds != nil {
 		resumeOpts = append(resumeOpts, runtime.WithCodemodeOverride(opts.Codemode, opts.CodemodeBounds))
 	}
+	if quotaPatch != (store.CodemodeScratchLimits{}) {
+		resumeOpts = append(resumeOpts, runtime.WithResumeCodemodeQuota(quotaPatch))
+	}
 	if raw := runview.RunBudgetOverrides(&opts.Budget); raw != nil {
 		resumeOpts = append(resumeOpts, runtime.WithBudgetOverrides(raw))
+	}
+	if opts.Automatic {
+		resumeOpts = append(resumeOpts, runtime.WithResumeCause(store.AttemptCapacityRetry))
 	}
 	var superviseHub *supervise.EventHub
 	var hookObservers []func(store.Event)
@@ -366,10 +402,24 @@ func RunResumeWithFile(ctx context.Context, iterFile string, opts ResumeOptions,
 		hookObservers = []func(store.Event){superviseHub.Publish}
 	}
 
-	executor, err := buildResumeExecutor(opts, wf, s, storeDir, logger, r, hookObservers)
+	executor, err := buildResumeExecutor(ctx, opts, wf, s, storeDir, logger, r, hookObservers)
 	if err != nil {
 		return err
 	}
+	executorClosed := false
+	closeExecutor := func() {
+		if executorClosed || opts.Executor != nil {
+			return
+		}
+		executorClosed = true
+		if c, ok := executor.(interface{ Close() error }); ok {
+			if err := c.Close(); err != nil {
+				logger.Warn("executor close: %v", err)
+			}
+		}
+	}
+	defer closeExecutor()
+
 	// Keep capturing across a resume: stopping here would leave a hole in
 	// the workspace history exactly where the operator is iterating.
 	if tracker := runview.WorkspaceTrackerFor(storeDir); tracker != nil {
@@ -469,12 +519,15 @@ func RunResumeWithFile(ctx context.Context, iterFile string, opts ResumeOptions,
 		return fmt.Errorf("cannot acquire run lock: %w", err)
 	}
 	defer func() { _ = lock.Unlock() }()
+	defer closeExecutor() // close while the run lock still excludes successors
 
-	// Managed-runner mode: the studio server writes the .pid file on
-	// our behalf at spawn time, so we only need to remove it on exit.
+	// Managed-runner mode: the spawner (the studio server, the operator
+	// MCP) writes the .pid file on our behalf at spawn time, so we only
+	// need to remove it on exit, under the run's binding.
 	if opts.Background {
+		bound := ctx
 		defer func() {
-			if rmErr := s.RemovePIDFile(opts.RunID); rmErr != nil {
+			if rmErr := removeManagedRunnerPID(bound, s, opts.RunID); rmErr != nil {
 				logger.Warn("background: remove .pid: %v", rmErr)
 			}
 		}()
@@ -482,7 +535,10 @@ func RunResumeWithFile(ctx context.Context, iterFile string, opts ResumeOptions,
 
 	// Re-check run status under the lock to prevent a TOCTOU race
 	// against a concurrent process that flipped the run to terminal.
-	r, err = s.LoadRun(ctx, opts.RunID)
+	_, r, err = store.ObserveRunFrom(ctx, s, opts.RunID)
+	if refusal := deletionBegun(s, opts.RunID, err, deleted); refusal != nil {
+		return refusal
+	}
 	if err != nil {
 		return fmt.Errorf("cannot reload run: %w", err)
 	}

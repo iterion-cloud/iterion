@@ -11,9 +11,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // workflow-kick's one tool node, run by the engine's own tool executor — the
@@ -64,7 +65,7 @@ func (k *kickStub) calls() ([]map[string]any, []string) {
 // in workDir, and returns its output.
 func runKick(t *testing.T, workDir string, launch map[string]any) map[string]any {
 	t.Helper()
-	pr := parseBotUnit("workflow-kick/main.bot")
+	pr := catalogtest.ParseBotUnit("workflow-kick/main.bot")
 	if pr.File == nil {
 		t.Fatal("parse produced no File")
 	}

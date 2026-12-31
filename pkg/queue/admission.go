@@ -3,8 +3,8 @@ package queue
 import (
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Drop is why a runner drops a delivery on admission without executing it.
@@ -15,6 +15,9 @@ const (
 	// published — only a publication queues a run, so the message belongs to
 	// an attempt that is over, whatever the run's status now.
 	DropSupersededAttempt Drop = "superseded_attempt"
+	// DropPendingModelEffect protects an invocation that has no durable
+	// continuation yet. Only its current owner may finish it.
+	DropPendingModelEffect Drop = "pending_model_effect"
 	// DropExplicitResumeRequired: a rewound run waits for an operator's
 	// resume; a launch message does not resume it.
 	DropExplicitResumeRequired Drop = "explicit_resume_required"
@@ -27,6 +30,16 @@ const (
 	// DropSettled: the run finished, failed, or waits for a human's answer —
 	// there is nothing for the message to execute.
 	DropSettled Drop = "settled"
+	// DropOperatorPausedHoldsCapacity: an operator paused the run, and the
+	// message carries the places its admission reserved. The pause released
+	// them; a redelivery resuming the run would run it on places nobody holds
+	// for it, past the cap. The operator's resume re-admits it.
+	DropOperatorPausedHoldsCapacity Drop = "operator_paused_holds_capacity"
+	// DropRetryArmed: the run is parked with a durable retry armed, and the
+	// message is a guarded publication's (RunMessage.Capacity set). The retry
+	// sweeper's re-admission resumes it; a redelivery would resume it beside
+	// that retry, on places nobody re-admitted.
+	DropRetryArmed Drop = "retry_armed"
 )
 
 // Admission is a runner's verdict on a delivery of msg, read against the
@@ -52,12 +65,29 @@ func (a Admission) Proceeds() bool { return a.Drop == "" }
 // run's resume publication, a queued first attempt, a running doc (an orphan
 // or a live owner, told apart under the run's lock) and any status the rule
 // does not know proceed.
+//
+// A message that carries its admission's places (RunMessage.Capacity) is a
+// guarded publication: it never resumes an operator-paused run that holds
+// capacity (DropOperatorPausedHoldsCapacity) nor a run whose retry is armed
+// (DropRetryArmed), whether it is a launch or a resume — the rule is read
+// before either is told apart.
 func Admit(msg *RunMessage, run *store.Run) Admission {
 	if Superseded(msg, run) {
 		return Admission{Drop: DropSupersededAttempt}
 	}
+	if len(run.PendingModelEffects) != 0 {
+		return Admission{Drop: DropPendingModelEffect}
+	}
 	if run.ResumeRequiresExplicit && msg.Resume == nil {
 		return Admission{Drop: DropExplicitResumeRequired}
+	}
+	if msg.Capacity != nil {
+		switch {
+		case run.Status == store.RunStatusPausedOperator && len(msg.Capacity.Holds) > 0:
+			return Admission{Drop: DropOperatorPausedHoldsCapacity}
+		case run.Status == store.RunStatusFailedResumable && run.ContinuationState == store.ContinuationRetryArmed:
+			return Admission{Drop: DropRetryArmed}
+		}
 	}
 	switch run.Status {
 	case store.RunStatusCancelled:
@@ -79,13 +109,18 @@ func Admit(msg *RunMessage, run *store.Run) Admission {
 	return Admission{}
 }
 
-// Superseded is the identity rule of a delivery: every transition into
-// queued refreshes QueuedAt, and only a publication makes one — so a run
-// queued after msg was published belongs to a newer attempt. A document
-// without the marker, or a publication time that cannot be read, has no
-// identity to tell.
+// Superseded compares a quota patch's exact queue marker. For older
+// delivery shapes, only the historical publication-time fence is available:
+// a marker newer than the publication supersedes it.
 func Superseded(msg *RunMessage, run *store.Run) bool {
-	if msg == nil || run == nil || run.QueuedAt == nil {
+	if msg == nil || run == nil {
+		return false
+	}
+	if msg.Resume != nil && msg.Resume.CodemodeQuota != nil {
+		marker := msg.Resume.CodemodeQuota.QueuedAt
+		return marker.IsZero() || !store.MatchesExactQueuedAt(run.QueuedAt, marker)
+	}
+	if run.QueuedAt == nil {
 		return false
 	}
 	published, err := time.Parse(time.RFC3339Nano, msg.PublishedAtRFC)

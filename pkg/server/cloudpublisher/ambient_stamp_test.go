@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The ambient stamp on trust (ADR-162 decision 7): every UNTRUSTED run's
@@ -53,7 +53,7 @@ func TestEveryUntrustedRunCarriesTheAmbientStamp(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			runID := "run-stamp-" + row.name
-			creds, err := p.resolveAndSealCredentials(ctx, runID, "", "team1", "owner1", "", "", nil, nil, nil, model.RouteView{}, nil, row.trust, nil, nil, nil, boundaryDerived)
+			creds, err := p.resolveAndSealCredentials(ctx, runID, "", "team1", "owner1", "", "", nil, nil, nil, model.RouteView{}, nil, row.trust, nil, nil, nil, boundaryDerived, cloneTarget{})
 			if err != nil {
 				t.Fatalf("resolveAndSealCredentials: %v", err)
 			}

@@ -1,0 +1,13 @@
+dsl: 2
+
+## A bundle whose lib/ fragment declares a script node in a language
+## alias: main.bot runs it under no policy, extend.bot under a policy
+## that spells the canonical language, solo.bot does not import it.
+
+import "lib/tools.bot"
+
+workflow main_flow:
+  worktree: none
+  sandbox: none
+  entry: hello
+  hello -> done

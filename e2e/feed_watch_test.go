@@ -15,8 +15,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/store"
 	"time"
 )
 
@@ -263,7 +263,7 @@ func TestFeedWatch_ScriptsStateMachine(t *testing.T) {
 	loadInputs := map[string]any{
 		"category": "demo", "editorial": plan["editorial"], "digest_title": plan["digest_title"],
 		"sinks": plan["sinks"], "workspace": ws, "state_dir": ".feed-watch", "max_items": 150,
-		"silence_alert_days": 3,
+		"silence_alert_days": 3, "state_commit": false,
 	}
 	pending, stderr, err := runPy(t, ws, subScript(t, loadScript, loadInputs, ""))
 	if err != nil {
@@ -289,7 +289,8 @@ func TestFeedWatch_ScriptsStateMachine(t *testing.T) {
 	notifyScript := feedWatchTool(t, wf, "notify").Script
 	notifyInputs := map[string]any{
 		"message_markdown": "**digest**", "sinks": plan["sinks"], "dry_run": true,
-		"category": "demo", "digest_title": "Demo Watch",
+		"allowed_hosts": []any{"example.com"},
+		"category":      "demo", "digest_title": "Demo Watch",
 		"max_message_chars": 14000, "max_messages": 5,
 		"ai_model": "claude-fable-x", "ai_backend": "claude_code",
 		"ai_tokens": 15340, "ai_fallback_used": false, "ai_served_by": "",
@@ -906,7 +907,8 @@ func TestFeedWatch_NotifySplitsLongDigest(t *testing.T) {
 		}
 		inputs := map[string]any{
 			"message_markdown": msg, "sinks": sinks, "dry_run": false,
-			"category": "demo", "digest_title": "Demo Watch",
+			"allowed_hosts": []any{"example.com"},
+			"category":      "demo", "digest_title": "Demo Watch",
 			"max_message_chars": maxChars, "max_messages": maxMessages,
 		}
 		for k, v := range aiDefaults {
@@ -1393,7 +1395,7 @@ func TestFeedWatch_OverflowItemsSurviveCommit(t *testing.T) {
 	loadInputs := map[string]any{
 		"category": "demo", "editorial": plan["editorial"], "digest_title": plan["digest_title"],
 		"sinks": plan["sinks"], "workspace": ws, "state_dir": ".feed-watch", "max_items": 3,
-		"silence_alert_days": 3,
+		"silence_alert_days": 3, "state_commit": false,
 	}
 	pending, stderr, err := runPy(t, ws, subScript(t, loadScript, loadInputs, ""))
 	if err != nil {

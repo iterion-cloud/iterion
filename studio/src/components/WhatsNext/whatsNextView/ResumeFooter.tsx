@@ -1,20 +1,28 @@
 import { Button } from "@/components/ui/Button";
+import type { ResumeOptions } from "@/lib/whats-next/useSessionSteering";
 
 // ResumeFooter is the bottom-of-chat call-to-action when the run is
 // in failed_resumable or cancelled state. It takes priority over the
 // always-on composer so the operator's next action is obvious:
-// re-enter the run from its last checkpoint.
+// re-enter the run from its last checkpoint. After a resume or an answer
+// refused for the work it may replay, the same button carries the operator's
+// consent to it — the one case a paused run reaches it (resumableStop).
 export default function ResumeFooter({
   runStatus,
   busy,
+  replayConsentRequired = false,
   onResume,
 }: {
-  runStatus: "failed_resumable" | "cancelled";
+  runStatus: "failed_resumable" | "cancelled" | "paused_waiting_human";
   busy: boolean;
-  onResume: () => void;
+  replayConsentRequired?: boolean;
+  onResume: (opts?: ResumeOptions) => void;
 }) {
-  const explainer =
-    runStatus === "failed_resumable"
+  const explainer = replayConsentRequired
+    ? `Steps that already ran may run again. Check what they changed before you accept.${
+        runStatus === "paused_waiting_human" ? " Your answer is sent with it." : ""
+      }`
+    : runStatus === "failed_resumable"
       ? "A step failed. The run kept its checkpoint — Resume retries from that point."
       : "Run was cancelled. Resume picks up from the last checkpoint.";
   return (
@@ -25,9 +33,11 @@ export default function ResumeFooter({
           variant="primary"
           size="sm"
           disabled={busy}
-          onClick={onResume}
+          onClick={() =>
+            onResume(replayConsentRequired ? { acceptReplay: true } : undefined)
+          }
         >
-          {busy ? "…" : "Resume"}
+          {busy ? "…" : replayConsentRequired ? "Accept replay and resume" : "Resume"}
         </Button>
       </div>
     </div>

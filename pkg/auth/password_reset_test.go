@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/mail"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/mail"
 )
 
 // captureMailer records sent messages for assertions.
@@ -56,7 +56,7 @@ func newResetTestService(t *testing.T) (*Service, *captureMailer, identity.Store
 	if err != nil {
 		t.Fatal(err)
 	}
-	hash, _ := HashPassword("old-password-123")
+	hash, _ := hashForTest("old-password-123")
 	if _, err := store.CreateUser(context.Background(), identity.User{
 		ID: "u1", Email: "user@example.org", PasswordHash: hash, Status: identity.UserStatusActive,
 	}); err != nil {
@@ -134,7 +134,7 @@ func TestPasswordResetAntiEnumeration(t *testing.T) {
 		t.Fatal("email sent for unknown account")
 	}
 	// Disabled account: same silence.
-	hash, _ := HashPassword("x-password-123")
+	hash, _ := hashForTest("x-password-123")
 	_, _ = svc.store.CreateUser(ctx, identity.User{ID: "u2", Email: "off@example.org", PasswordHash: hash, Status: identity.UserStatusDisabled})
 	if err := svc.RequestPasswordReset(ctx, "off@example.org"); err != nil {
 		t.Fatalf("disabled account must return nil, got %v", err)

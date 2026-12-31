@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/pkg/cli"
 	"github.com/spf13/cobra"
 )
 
@@ -113,7 +113,8 @@ var remoteAdminUsersCmd = &cobra.Command{
 		"no outbound email; hand the password over out-of-band. The instance\n" +
 		"refuses it (403) on YOUR OWN account when the CLI presents a personal\n" +
 		"access token — which is what a login stores: change your own password\n" +
-		"from the studio (Account → Profile → Change password).\n\n" +
+		"from the studio (Account → Profile → Change password). A protected\n" +
+		"target requires an interactive platform session or the offline reset.\n\n" +
 		"`erase` erases an account by anonymization (GDPR art. 17): the row keeps\n" +
 		"its id as a pseudonym under an erased-<id>@erased.invalid marker; name,\n" +
 		"password, SSO links, memberships, invitations, sessions, personal access\n" +
@@ -229,7 +230,13 @@ var remoteAdminLLMCmd = &cobra.Command{
 var remoteAdminLLMKeysCmd = &cobra.Command{
 	Use:   "api-keys [list|create|rotate|update|delete] [key-id]",
 	Short: "Platform provider API keys: list (default) or act on one (values from --from-env/--from-file/stdin)",
-	Args:  cobra.MaximumNArgs(2),
+	Long: "Platform provider API keys: list (default) or act on one. A create as the " +
+		"default or with --base-url, an update of is_default, bots or repos, a rotate " +
+		"whose --base-url moves the gateway, and a delete choose which stored key every " +
+		"tenant's lanes spend or where it sends them: they take a live session, and from " +
+		"the personal access token the CLI stores the instance answers 403, a " +
+		"super-admin's included.",
+	Args: cobra.MaximumNArgs(2),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		action := "list"
 		if len(args) > 0 {
@@ -435,7 +442,14 @@ the next launch; deleting it reverts to the baked catalog.
   iterion remote admin bots rm review-pr          # revert to the baked catalog
 
 An override is deployment-trusted code (the same trust as the image);
-every mutation lands on the platform audit log with a content digest.`,
+every mutation lands on the platform audit log with a content digest.
+
+A push, fork or rm that changes the bot's credential facts (routing, forge
+secret, token scopes, review bots, dependencies, or a workflow's secrets,
+MCP servers, sandbox, backend, model, capabilities or connection; rm is
+judged against the baked bot it reverts to) takes a live session: from the
+personal access token the CLI stores the instance answers 403, a
+super-admin's included.`,
 	Args: cobra.MaximumNArgs(2),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		if len(args) == 0 {
@@ -593,12 +607,13 @@ var remoteAdminVarsCmd = &cobra.Command{
 	Use:   "vars [set NAME VALUE | rm NAME]",
 	Short: "Bot-var overrides: resolve ${ITERION_X:-default} from the DB before the pod env — re-tune a bot without a rollout",
 	Long: `Platform bot vars — DB-backed overrides for the ` + "`${ITERION_X:-default}`" + ` .bot
-expansions (model pins, reasoning effort, tunables). Precedence:
-setting > pod env var > the .bot's own default.
+expansions (tunables: a bound, a threshold, a flag). Precedence:
+setting > pod env var > the .bot's own default. A route (model, backend,
+provider, reasoning effort) is an llmroute override cell instead (ADR-169).
 
   iterion remote admin vars                                  # stored + origin
-  iterion remote admin vars set ITERION_VIBE_EFFORT_CLAUDE max
-  iterion remote admin vars rm  ITERION_VIBE_EFFORT_CLAUDE   # back to env/default
+  iterion remote admin vars set ITERION_RGAA_MAX_DURATION 4h
+  iterion remote admin vars rm  ITERION_RGAA_MAX_DURATION    # back to env/default
 
 A bot var tunes how runs behave. The names the platform keeps for itself are
 refused at write time — those that lift or weaken a guard (security, spend
@@ -724,6 +739,10 @@ does not by itself cut the fleet off from its only credential.
 
 Enforcing an audience that names nobody is refused: its symptom would be
 every credential-less run failing at its first LLM call.
+
+` + "`set`" + ` decides which tenants spend the platform's stored credentials and
+in which order, so it takes a live session: from the personal access token
+the CLI stores the instance answers 403, a super-admin's included.
 
 --keys-first sets the shared-tier fill order on one wire family (platform and
 org tiers). By default a forfait takes the family and an API key funds only
@@ -852,7 +871,10 @@ var remoteAdminSandboxCmd = &cobra.Command{
 	Long: `Platform sandbox settings — the runtime-settings form of
 ITERION_SANDBOX_DEFAULT_IMAGE. The effective image is resolved at PUBLISH
 time and pinned on each queued run, so a redelivery reruns in the same
-environment. Prefer an @sha256 digest ref in cloud.
+environment. In cloud the value must be pinned by digest (repo@sha256:<64 hex>)
+and its repository must be listed in the deployment's
+ITERION_SANDBOX_IMAGE_ALLOW: the server refuses anything else with 400, and the
+runner refuses a run pinned to a value stored before that rule.
 
   iterion remote admin sandbox
   iterion remote admin sandbox set --default-image ghcr.io/…/iterion-sandbox-slim@sha256:…

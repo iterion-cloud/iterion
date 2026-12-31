@@ -37,7 +37,7 @@ import { isEndedRunStatus, type WhatsNextStatus } from "./sessionStatus";
 import { useSessionDiscovery } from "./useSessionDiscovery";
 import { useSessionLifecycle } from "./useSessionLifecycle";
 import { useSessionMessages } from "./useSessionMessages";
-import { useSessionSteering } from "./useSessionSteering";
+import { type SessionSteering, useSessionSteering } from "./useSessionSteering";
 
 export type { WhatsNextStatus } from "./sessionStatus";
 
@@ -95,7 +95,9 @@ export interface UseWhatsNextSession {
   // Resume button so the operator doesn't have to flip to /runs/<id>
   // to recover from a transient backend error (the rest of the
   // submit machinery already lives on submitHumanAnswer).
-  resume: () => Promise<void>;
+  resume: SessionSteering["resume"];
+  // The last resume needs the operator to accept a replay first.
+  replayConsentRequired: boolean;
 }
 
 export interface WhatsNextSessionOptions {
@@ -319,7 +321,7 @@ export function useWhatsNextSession(
     beforeLaunch: options?.beforeLaunch,
   });
 
-  const { submitHumanAnswer, resume } = useSessionSteering({
+  const { submitHumanAnswer, resume, replayConsentRequired } = useSessionSteering({
     runId,
     setStatus,
     setBusyMessageId,
@@ -343,5 +345,6 @@ export function useWhatsNextSession(
     submitHumanAnswer,
     newSession,
     resume,
+    replayConsentRequired,
   };
 }

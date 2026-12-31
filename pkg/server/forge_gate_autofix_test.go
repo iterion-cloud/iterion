@@ -11,14 +11,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/knowledge"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/knowledge"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // The auto-fix lane launches a code-mutating bot with no human in the loop, on
@@ -68,7 +68,7 @@ func TestAutofixRefusesWhatItMust(t *testing.T) {
 			BotIDs: []string{"fixer-bot"}, WebhookID: "w1", AutoFixOnGateFailure: true,
 			LaunchVars: map[string]string{gateContextVar: gateNm},
 		}
-		cfg := webhooks.Config{ID: "w1", TenantID: team, BotIDs: []string{"fixer-bot"}}
+		cfg := webhooks.Config{ID: "w1", TenantID: team, Enabled: true, BotIDs: []string{"fixer-bot"}}
 		if tune != nil {
 			tune(s, &integ, &cfg)
 		}
@@ -158,7 +158,7 @@ func TestAutofixRefusesWhatItMust(t *testing.T) {
 			},
 			botID: "reviewer-bot",
 			tune: func(s *Server, _ *forge.RepoIntegration, _ *webhooks.Config) {
-				// The record scheduledDispatchGrant mints (#3130).
+				// The record scheduledRunGrant mints (#3130).
 				if err := s.forgePublishTokens.Register("schedule-token", ForgePublishGrant{
 					TeamID: team, ConnectionID: "c1", Repo: repo,
 					Capabilities: []string{publishCapDispatchWorkflow}, NoPullRequest: true,
@@ -176,6 +176,18 @@ func TestAutofixRefusesWhatItMust(t *testing.T) {
 			},
 			botID:   "reviewer-bot",
 			because: "pr_url is a caller-chosen launch var; unchecked it would aim a mutating bot at any repo the connection reaches",
+		},
+		{
+			// Mutation witnessed: the webhookLiveness check in the auto-fix
+			// lane removed → the fixer launches → red (both cases).
+			name: "the webhook is disabled", inputs: gatingInputs, botID: "reviewer-bot",
+			tune:    func(_ *Server, _ *forge.RepoIntegration, c *webhooks.Config) { c.Enabled = false },
+			because: "a disabled webhook launches nothing at ingress, so no lane may launch through it (#4024)",
+		},
+		{
+			name: "the webhook's provisioning epoch is retired", inputs: gatingInputs, botID: "reviewer-bot",
+			tune:    func(_ *Server, _ *forge.RepoIntegration, c *webhooks.Config) { c.ProvisionIntegrationID = "i-retired" },
+			because: "a retired epoch launches nothing at ingress, so no lane may launch through it (#4024)",
 		},
 		{
 			name: "the fixer is not permitted on the webhook", inputs: gatingInputs, botID: "reviewer-bot",
@@ -549,7 +561,7 @@ func TestAutofixLaunchesTheFixerOnARedGate(t *testing.T) {
 	}
 	s.forgeIntegrations = ints
 	if err := s.webhookConfigs.Create(context.Background(), webhooks.Config{
-		ID: "w1", TenantID: team, BotIDs: []string{"fixer-bot"},
+		ID: "w1", TenantID: team, Enabled: true, BotIDs: []string{"fixer-bot"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -694,7 +706,7 @@ func TestAutofixOnGitLabResolvesTheHeadRepo(t *testing.T) {
 			}
 			s.forgeIntegrations = ints
 			if err := s.webhookConfigs.Create(context.Background(), webhooks.Config{
-				ID: "w1", TenantID: team, BotIDs: []string{"fixer-bot"},
+				ID: "w1", TenantID: team, Enabled: true, BotIDs: []string{"fixer-bot"},
 			}); err != nil {
 				t.Fatal(err)
 			}

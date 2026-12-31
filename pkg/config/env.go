@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/internal/isolationenv"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/internal/isolationenv"
 )
 
 // loadEnv overlays ITERION_* env vars onto cfg. An empty / unset env
@@ -49,6 +49,17 @@ func loadEnv(cfg *Config) error {
 	lookupString("ITERION_MONGO_URI", &cfg.Mongo.URI)
 	lookupString("ITERION_MONGO_DB", &cfg.Mongo.DB)
 	if err := lookupInt("ITERION_MONGO_EVENTS_TTL_DAYS", &cfg.Mongo.EventsTTLDays); err != nil {
+		return err
+	}
+
+	lookupString("ITERION_LLM_GATEWAY_ADMIN_MONGO_URI", &cfg.LLMGateway.URI)
+	lookupString("ITERION_LLM_GATEWAY_ADMIN_MONGO_DB", &cfg.LLMGateway.DB)
+	lookupString("ITERION_LLM_GATEWAY_ADMIN_TIMEZONE", &cfg.LLMGateway.Timezone)
+	lookupString("ITERION_LLM_GATEWAY_ADMIN_PUBLIC_URL", &cfg.LLMGateway.PublicURL)
+	lookupString("ITERION_LLM_GATEWAY_ADMIN_SECRETS_KEY", &cfg.LLMGateway.SecretsKey)
+	lookupString("ITERION_LLM_GATEWAY_ADMIN_SECRETS_KEYS", &cfg.LLMGateway.SecretsKeys)
+	lookupString("ITERION_LLM_GATEWAY_ADMIN_SECRETS_KEY_ID", &cfg.LLMGateway.SecretsKeyID)
+	if err := lookupBool("ITERION_LLM_GATEWAY_ADMIN_ALLOW_PRIVATE_PROVIDERS", &cfg.LLMGateway.AllowPrivateProviders); err != nil {
 		return err
 	}
 
@@ -145,6 +156,12 @@ func loadEnv(cfg *Config) error {
 	lookupString("ITERION_SECRETS_KEY", &cfg.Auth.SecretsKey)
 	lookupString("ITERION_SECRETS_KEYS", &cfg.Auth.SecretsKeys)
 	lookupString("ITERION_SECRETS_KEY_ID", &cfg.Auth.SecretsKeyID)
+	if err := lookupDuration("ITERION_CREDENTIAL_ACT_TIMEOUT", &cfg.Auth.CredentialActTimeout); err != nil {
+		return err
+	}
+	if err := lookupDuration("ITERION_CREDENTIAL_ACT_ID_TTL", &cfg.Auth.CredentialActIDTTL); err != nil {
+		return err
+	}
 	if err := lookupDuration("ITERION_ACCESS_TTL", &cfg.Auth.AccessTTL); err != nil {
 		return err
 	}
@@ -153,6 +170,33 @@ func loadEnv(cfg *Config) error {
 	}
 	if err := lookupDuration("ITERION_REFRESH_REUSE_GRACE", &cfg.Auth.RefreshReuseGrace); err != nil {
 		return err
+	}
+	if err := lookupUint32("ITERION_PASSWORD_ARGON2_MEMORY_KIB", &cfg.Auth.PasswordHash.MemoryKiB); err != nil {
+		return err
+	}
+	if err := lookupUint32("ITERION_PASSWORD_ARGON2_TIME", &cfg.Auth.PasswordHash.Time); err != nil {
+		return err
+	}
+	if err := lookupUint8("ITERION_PASSWORD_ARGON2_THREADS", &cfg.Auth.PasswordHash.Threads); err != nil {
+		return err
+	}
+	if err := lookupUint64("ITERION_PASSWORD_HASH_BUDGET_KIB", &cfg.Auth.PasswordHash.BudgetKiB); err != nil {
+		return err
+	}
+	if err := lookupDuration("ITERION_PASSWORD_HASH_WAIT", &cfg.Auth.PasswordHash.Wait); err != nil {
+		return err
+	}
+	if err := lookupDuration("ITERION_PASSWORD_HASH_ARM_POLL", &cfg.Auth.PasswordHash.ArmPoll); err != nil {
+		return err
+	}
+	for name, dst := range map[string]*time.Duration{
+		"ITERION_MIGRATE_LEDGER_WRITE_TIMEOUT":  &cfg.Auth.PasswordHash.LedgerWriteTimeout,
+		"ITERION_SECRETS_KEY_PIN_WRITE_TIMEOUT": &cfg.Auth.PasswordHash.KeyPinWriteTimeout,
+		"ITERION_SECRETS_KEY_AGREEMENT_TIMEOUT": &cfg.Auth.PasswordHash.KeyAgreementTimeout,
+	} {
+		if err := lookupDuration(name, dst); err != nil {
+			return err
+		}
 	}
 	if v, ok := lookup("ITERION_BOOTSTRAP_ADMIN_EMAIL"); ok {
 		cfg.Auth.BootstrapAdminEmail = strings.ToLower(strings.TrimSpace(v))
@@ -176,6 +220,9 @@ func loadEnv(cfg *Config) error {
 	}
 	if v, ok := lookup("ITERION_AUTH_TRUSTED_PROXY_CIDRS"); ok {
 		cfg.Auth.TrustedProxyCIDRs = splitCSV(v)
+	}
+	if err := lookupInt("ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS", &cfg.Auth.MaxAccountCredentials); err != nil {
+		return err
 	}
 	if err := lookupInt("ITERION_AUTH_TRUSTED_PROXY_HOPS", &cfg.Auth.TrustedProxyHops); err != nil {
 		return err
@@ -216,6 +263,27 @@ func loadEnv(cfg *Config) error {
 	lookupString("ITERION_WEBPUSH_VAPID_PUBLIC_KEY", &cfg.WebPush.VAPIDPublicKey)
 	lookupString("ITERION_WEBPUSH_VAPID_PRIVATE_KEY", &cfg.WebPush.VAPIDPrivateKey)
 	lookupString("ITERION_WEBPUSH_SUBSCRIBER", &cfg.WebPush.Subscriber)
+	if err := lookupInt("ITERION_WEBPUSH_MAX_SUBSCRIPTIONS", &cfg.WebPush.MaxSubscriptions); err != nil {
+		return err
+	}
+
+	for _, setting := range []struct {
+		key string
+		dst *int64
+	}{
+		{"ITERION_AGORA_ENTRY_BYTES", &cfg.Agora.EntryBytes},
+		{"ITERION_AGORA_WAIT_SECONDS", &cfg.Agora.WaitSeconds},
+		{"ITERION_AGORA_RETENTION_DAYS", &cfg.Agora.RetentionDays},
+		{"ITERION_AGORA_REQUESTS_PER_MINUTE", &cfg.Agora.RequestsPerMinute},
+		{"ITERION_AGORA_TAKES_PER_MINUTE", &cfg.Agora.TakesPerMinute},
+		{"ITERION_AGORA_WAITS_PER_DEVICE", &cfg.Agora.WaitsPerDevice},
+		{"ITERION_AGORA_ORGANISATION_BYTES", &cfg.Agora.OrganisationBytes},
+		{"ITERION_AGORA_DIRECTORY_BYTES", &cfg.Agora.DirectoryBytes},
+	} {
+		if err := lookupInt64(setting.key, setting.dst); err != nil {
+			return err
+		}
+	}
 
 	lookupString("ITERION_LEGAL_DOCUMENTS_DIR", &cfg.Legal.DocumentsDir)
 	lookupString("ITERION_LEGAL_CONTACT_EMAIL", &cfg.Legal.ContactEmail)
@@ -251,6 +319,20 @@ func lookupInt(key string, dst *int) error {
 	return nil
 }
 
+// lookupInt64 is lookupInt for a number that may not fit an int.
+func lookupInt64(key string, dst *int64) error {
+	v, ok := lookup(key)
+	if !ok {
+		return nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	*dst = n
+	return nil
+}
+
 // lookupUint64 overlays a non-negative base-10 integer. The rollout epoch is
 // deliberately unsigned so a regressive value cannot survive parsing and be
 // reinterpreted later.
@@ -264,6 +346,34 @@ func lookupUint64(key string, dst *uint64) error {
 		return fmt.Errorf("%s: %w", key, err)
 	}
 	*dst = n
+	return nil
+}
+
+// lookupUint32 overlays a non-negative base-10 integer that fits 32 bits.
+func lookupUint32(key string, dst *uint32) error {
+	v, ok := lookup(key)
+	if !ok {
+		return nil
+	}
+	n, err := strconv.ParseUint(v, 10, 32)
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	*dst = uint32(n)
+	return nil
+}
+
+// lookupUint8 overlays a non-negative base-10 integer that fits 8 bits.
+func lookupUint8(key string, dst *uint8) error {
+	v, ok := lookup(key)
+	if !ok {
+		return nil
+	}
+	n, err := strconv.ParseUint(v, 10, 8)
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	*dst = uint8(n)
 	return nil
 }
 

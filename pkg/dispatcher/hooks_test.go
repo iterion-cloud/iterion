@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/hometest"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/internal/hometest"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 func newTestLogger() *iterlog.Logger {

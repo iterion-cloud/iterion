@@ -2,15 +2,15 @@ package cloudpublisher
 
 import (
 	"context"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"hash/fnv"
 	"io"
 	"testing"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func testLogger() *iterlog.Logger { return iterlog.New(iterlog.LevelError, io.Discard) }
@@ -59,7 +59,7 @@ func resolveBundle(t *testing.T, p *Publisher, runSecrets *secrets.MemoryRunSecr
 func resolveBundlePinned(t *testing.T, p *Publisher, runSecrets *secrets.MemoryRunSecretsStore, sealer secrets.Sealer, runID, tenant, owner string, pinned []string) secrets.RunBundle {
 	t.Helper()
 	ctx := store.WithTenant(context.Background(), tenant)
-	creds, err := p.resolveAndSealCredentials(ctx, runID, "", tenant, owner, "", "", nil, nil, nil, model.RouteView{}, nil, store.RunTrustDefault, pinned, nil, nil, boundaryDerived)
+	creds, err := p.resolveAndSealCredentials(ctx, runID, "", tenant, owner, "", "", nil, nil, nil, model.RouteView{}, nil, store.RunTrustDefault, pinned, nil, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}

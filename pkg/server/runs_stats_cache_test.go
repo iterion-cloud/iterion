@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // countingStore wraps a real RunStore and counts ScanEvents calls so the
@@ -58,9 +58,35 @@ func TestRunStatsCacheGetPutVersionClear(t *testing.T) {
 		t.Fatal("unknown run must miss")
 	}
 
+	// A version's failed scan is a first failure once; another version's
+	// is its own first; a nil cache has no memory.
+	if !c.firstFailure("r1", "v1") {
+		t.Fatal("the first failure of a version is a first")
+	}
+	if c.firstFailure("r1", "v1") {
+		t.Fatal("the same version must not be a first failure twice")
+	}
+	if !c.firstFailure("r1", "v2") {
+		t.Fatal("another version is a first failure of its own")
+	}
+	c.forgetFailure("r1")
+	if !c.firstFailure("r1", "v2") {
+		t.Fatal("a success ends the episode: the same version's next failure is a first")
+	}
+	var none *runStatsCache
+	none.forgetFailure("r1")
+	for call := 1; call <= 2; call++ {
+		if !none.firstFailure("r1", "v1") {
+			t.Fatalf("call %d on a nil cache: a nil cache remembers nothing, every call is a first", call)
+		}
+	}
+
 	c.clear()
 	if _, ok := c.get("r1", "v1"); ok {
 		t.Fatal("clear must drop all entries")
+	}
+	if !c.firstFailure("r1", "v2") {
+		t.Fatal("clear must forget the versions whose failure was said")
 	}
 }
 
@@ -128,7 +154,7 @@ func TestAggregateRunStatsCachesTerminalRunScan(t *testing.T) {
 	summaries := []runview.RunSummary{summaryOf(term), summaryOf(live)}
 	cache := newRunStatsCache()
 
-	out1 := aggregateRunStats(ctx, svc, summaries, 30, cache)
+	out1 := aggregateRunStats(ctx, svc, summaries, 30, cache, nil)
 	if got := atomic.LoadInt32(&scans); got != 2 {
 		t.Fatalf("first pass should scan both runs once: got %d scans", got)
 	}
@@ -136,7 +162,7 @@ func TestAggregateRunStatsCachesTerminalRunScan(t *testing.T) {
 		t.Fatalf("first pass total cost = %v, want 3.0", out1.TotalCostUSD)
 	}
 
-	out2 := aggregateRunStats(ctx, svc, summaries, 30, cache)
+	out2 := aggregateRunStats(ctx, svc, summaries, 30, cache, nil)
 	// Terminal run served from cache (no scan); live run re-scanned.
 	if got := atomic.LoadInt32(&scans); got != 3 {
 		t.Fatalf("second pass should scan only the live run: got %d total scans, want 3", got)
@@ -166,7 +192,7 @@ func TestAggregateRunStatsCacheVersionBust(t *testing.T) {
 	cache := newRunStatsCache()
 	sum := summaryOf(term)
 
-	out1 := aggregateRunStats(ctx, svc, []runview.RunSummary{sum}, 30, cache)
+	out1 := aggregateRunStats(ctx, svc, []runview.RunSummary{sum}, 30, cache, nil)
 	if out1.TotalCostUSD != 1.0 || atomic.LoadInt32(&scans) != 1 {
 		t.Fatalf("first pass: cost=%v scans=%d, want 1.0/1", out1.TotalCostUSD, scans)
 	}
@@ -181,7 +207,7 @@ func TestAggregateRunStatsCacheVersionBust(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AppendEvent: %v", err)
 	}
-	out2 := aggregateRunStats(ctx, svc, []runview.RunSummary{sum}, 30, cache)
+	out2 := aggregateRunStats(ctx, svc, []runview.RunSummary{sum}, 30, cache, nil)
 	if out2.TotalCostUSD != 1.0 || atomic.LoadInt32(&scans) != 1 {
 		t.Fatalf("same version must hit cache: cost=%v scans=%d, want 1.0/1", out2.TotalCostUSD, scans)
 	}
@@ -189,7 +215,7 @@ func TestAggregateRunStatsCacheVersionBust(t *testing.T) {
 	// Now bump UpdatedAt (resume --force re-finish): the version changes,
 	// the cache misses, and the recomputed total includes the new event.
 	sum.UpdatedAt = sum.UpdatedAt.Add(time.Minute)
-	out3 := aggregateRunStats(ctx, svc, []runview.RunSummary{sum}, 30, cache)
+	out3 := aggregateRunStats(ctx, svc, []runview.RunSummary{sum}, 30, cache, nil)
 	if out3.TotalCostUSD != 1.5 || atomic.LoadInt32(&scans) != 2 {
 		t.Fatalf("version bump must recompute: cost=%v scans=%d, want 1.5/2", out3.TotalCostUSD, scans)
 	}
@@ -213,8 +239,8 @@ func TestAggregateRunStatsDoesNotCacheFailedScan(t *testing.T) {
 
 	cache := newRunStatsCache()
 	sum := summaryOf(term)
-	_ = aggregateRunStats(ctx, svc, []runview.RunSummary{sum}, 30, cache)
-	_ = aggregateRunStats(ctx, svc, []runview.RunSummary{sum}, 30, cache)
+	_ = aggregateRunStats(ctx, svc, []runview.RunSummary{sum}, 30, cache, nil)
+	_ = aggregateRunStats(ctx, svc, []runview.RunSummary{sum}, 30, cache, nil)
 	if got := atomic.LoadInt32(&scans); got != 2 {
 		t.Fatalf("failed scan must not be cached: got %d scans, want 2", got)
 	}

@@ -4,8 +4,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -13,12 +11,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	cloudmetrics "github.com/SocialGouv/iterion/pkg/cloud/metrics"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/internal/routescan"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	cloudmetrics "github.com/iterion-cloud/iterion/pkg/cloud/metrics"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // The cloud board's Ready column IS a launch queue: the board dispatcher
@@ -69,7 +69,7 @@ func boardRungFixture(t *testing.T) (*Server, *httptest.Server, *native.Store) {
 // reason token of the response envelope.
 func boardReq(t *testing.T, srv *Server, ts *httptest.Server, method, path, body string, id auth.Identity) (int, string) {
 	t.Helper()
-	token, _, err := srv.signer.IssueAccess(id)
+	token, _, err := issueLive(t, srv, id)
 	if err != nil {
 		t.Fatalf("mint bearer: %v", err)
 	}
@@ -106,28 +106,23 @@ func boardProbePath(pattern string) string {
 }
 
 // nativeBoardAPIRoutes derives the cloud board's routes from the registrar
-// that mounts them. They are registered on the raw *http.ServeMux
-// (board_cloud_routes.go hands it s.mux.ServeMux), so the recording mux
-// never sees them — a list written out here instead would go stale the day a
-// route is added, which is the hole the class witness exists to refuse. Each
-// derived route is checked against the server's own routing table by the
-// caller, so a parse that drifts from the code fails loudly rather than
-// covering nothing.
+// that mounts them (routescan.NativeBoardAPIRoutes). They are registered on
+// the raw *http.ServeMux (board_cloud_routes.go hands it s.mux.ServeMux), so
+// the recording mux never sees them — a list written out here instead would
+// go stale the day a route is added, which is the hole the class witness
+// exists to refuse. Each derived route is checked against the server's own
+// routing table by the caller, so a parse that drifts from the code fails
+// loudly rather than covering nothing.
 func nativeBoardAPIRoutes(t *testing.T) []RouteInfo {
 	t.Helper()
-	src := filepath.Join("..", "dispatcher", "native", "http.go")
-	code, calls := registrarSource(t, src)
-	re := regexp.MustCompile(`mux\.Handle\("([A-Z]+) "\+p\+"([^"]*)"`)
-	matches := re.FindAllStringSubmatch(code, -1)
-	if len(matches) != calls {
-		t.Fatalf("%s holds %d registration call(s) and this witness parsed %d — a registration it cannot read is one it cannot guard; spell the route as one literal pattern on mux.Handle", src, calls, len(matches))
-	}
-	if len(matches) < 20 {
-		t.Fatalf("derived %d routes from %s — the registrar's shape changed and this enumeration now covers almost nothing", len(matches), src)
-	}
-	out := make([]RouteInfo, 0, len(matches))
-	for _, m := range matches {
-		out = append(out, RouteInfo{Method: m[1], Pattern: "/api/v1/native" + m[2]})
+	return routeInfos(routescan.NativeBoardAPIRoutes(t, sweepwalk.ModuleRoot(t)))
+}
+
+// routeInfos converts the shared scanner's routes to this package's type.
+func routeInfos(routes []routescan.Route) []RouteInfo {
+	out := make([]RouteInfo, 0, len(routes))
+	for _, r := range routes {
+		out = append(out, RouteInfo{Method: r.Method, Pattern: r.Pattern})
 	}
 	return out
 }
@@ -181,27 +176,19 @@ func boardRegistrarRoutes(t *testing.T) []RouteInfo {
 }
 
 // registrarSource reads one registrar's source with its line comments
-// stripped — a retired route quoted in a comment is not a registration — and
-// counts the registration CALLS it holds, whatever the receiver is called —
-// s.mux, s.mux.ServeMux, a local alias of either — so an alias cannot hide a
-// registration from the count. A derivation parses one literal spelling; a
-// call it counted but did not parse is a route it cannot guard, and the
-// caller reddens on the difference rather than certifying a file it only
-// half read.
+// stripped and counts the registration CALLS it holds
+// (routescan.RegistrarSource, the reader the source-derived route table is
+// built with). A derivation parses one literal spelling; a call it counted
+// but did not parse is a route it cannot guard, and the caller reddens on
+// the difference rather than certifying a file it only half read.
 func registrarSource(t *testing.T, path string) (string, int) {
 	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read the registrar %s: %v", path, err)
-	}
-	code := lineComments.ReplaceAllString(string(raw), "")
-	return code, len(registrationCalls.FindAllString(code, -1))
+	return routescan.RegistrarSource(t, path)
 }
 
-var (
-	lineComments      = regexp.MustCompile(`(?m)//.*$`)
-	registrationCalls = regexp.MustCompile(`\.Handle(?:Func)?\(`)
-)
+// lineComments strips Go line comments from a source this package's
+// witnesses read: a retired route quoted in a comment is not a registration.
+var lineComments = regexp.MustCompile(`(?m)//.*$`)
 
 // missingFromTable reports the routes a registrar mounts that the recording
 // mux never saw. Both families' witnesses call it: such a route is served by
@@ -460,11 +447,11 @@ func TestLocalBoardWritesAreUntouchedByTheRung(t *testing.T) {
 }
 
 // launchDeniedSeries reads the whole iterion_launch_denied_total series —
-// every reason child with its value — because that is what the alert reads:
-// IterionLaunchDeniesSpiking sums the counter with NO reason filter
-// (charts/iterion/templates/prometheus-rule.yaml). A refusal that landed
-// under another token would still move the alert, so the witness below reads
-// the sum rather than one child.
+// every reason child that moved, with its value (the registry creates every
+// reason at 0) — rather than one child: a refusal that landed under another
+// token would still move the series, and IterionLaunchDeniesSpiking sums it
+// over every reason but member_role_required
+// (charts/iterion/templates/prometheus-rule.yaml).
 func launchDeniedSeries(t *testing.T, reg *cloudmetrics.Registry) map[string]float64 {
 	t.Helper()
 	ch := make(chan prometheus.Metric, 64)
@@ -482,7 +469,9 @@ func launchDeniedSeries(t *testing.T, reg *cloudmetrics.Registry) map[string]flo
 				reason = l.GetValue()
 			}
 		}
-		out[reason] = pb.GetCounter().GetValue()
+		if v := pb.GetCounter().GetValue(); v != 0 {
+			out[reason] = v
+		}
 	}
 	return out
 }

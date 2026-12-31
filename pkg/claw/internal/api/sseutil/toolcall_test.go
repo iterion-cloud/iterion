@@ -3,7 +3,7 @@ package sseutil
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 )
 
 // expect asserts that got matches the wanted shape on the fields that matter

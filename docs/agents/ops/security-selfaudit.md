@@ -32,7 +32,7 @@ onto that base — on every push to `main` by
 [_finalize.yml](../../../.github/workflows/_finalize.yml) (and at `:vX.Y.Z`
 on release tags); [sandbox-images.yml](../../../.github/workflows/sandbox-images.yml)
 rebuilds the tool base only when `sandbox/**` changes. For a local-only loop, build it yourself and `docker tag`
-it to `ghcr.io/socialgouv/iterion-sandbox-sec:edge`.
+it to `ghcr.io/iterion-cloud/iterion-sandbox-sec:edge`.
 
 **Recurring audit.** The weekly schedule (sec-audit-source Mon 02:00
 UTC, sec-audit-deps Mon 03:00 UTC) is wired through
@@ -78,7 +78,7 @@ so the scanned runs find their tools.
 For a one-time audit by hand, a direct scanner pass in the sec image is
 reliable —
 `docker run --rm -v "$PWD":/src:ro -w /src
-ghcr.io/socialgouv/iterion-sandbox-sec:edge gosec -severity=high
+ghcr.io/iterion-cloud/iterion-sandbox-sec:edge gosec -severity=high
 -confidence=high -exclude-dir=vendor -exclude-dir=.iterion ./...`.
 
 The 2026-05-31 self-audit surfaced 6 high-severity gosec taint findings

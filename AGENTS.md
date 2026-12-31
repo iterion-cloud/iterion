@@ -3,7 +3,7 @@
 iterion: build, run and orchestrate agentic AI workflows, written in a DSL —
 `.bot` files ([`pkg/dsl/workflowfile`](pkg/dsl/workflowfile/workflowfile.go)
 owns the accepted extension) and `.botz` bundles. Go module
-`github.com/SocialGouv/iterion`, MIT. This is the one instruction file every
+`github.com/iterion-cloud/iterion`, MIT. This is the one instruction file every
 session loads — Codex and pi natively, Claude Code through `CLAUDE.md`.
 Everything else is read on demand from [the tree](docs/agents/README.md): open
 the page your task names before you start. Automated bot runs follow their
@@ -26,11 +26,11 @@ interactive sessions).
 - Tooling comes from devbox, never the host: `devbox run -- task <name>`
   (direnv works); `task` lists every command ([development](docs/development.md)).
   CLI map: [cli-reference](docs/cli-reference.md), [cloud-cli](docs/cloud-cli.md).
-- `task check` — lint and the free deterministic layer (tests, goldens, studio,
-  pi extension, brand, DSL and map checks) — is owed by every session; CI also
-  runs `race`, `vendor-check` and `mongo-conformance`. The `live` layer costs
-  real LLM money and no CI job runs it: only when a real model alone can prove
-  the change — and say which target and what it cost ([proof discipline](docs/agents/testing/testing.md#the-proof-discipline)).
+- `task check` — lint and the free deterministic layer (bot format, tests,
+  goldens, studio, pi extension, brand, DSL and map checks) — runs in CI,
+  [the gate](docs/merge-policy.md#the-ci-is-the-gate): before a push, test
+  what you touched. The `live` layer costs LLM money; no CI job runs it:
+  only when a real model alone can prove the change — and say which target and what it cost ([proof discipline](docs/agents/testing/testing.md#the-proof-discipline)).
 
 ## Non-negotiables
 
@@ -77,12 +77,13 @@ interactive sessions).
 5. **Views are additive** — read models over execution and git, never a
    second source of truth.
 
-**Backend parity:** `claw` ↔ `claude_code` are interchangeable; a capability
-wired for one is wired, or typed-refused, for the other.
+**One harness:** `claw` is the only harness; `claude_code` is a frozen
+bridge until v9: nothing new is wired for it, a capability it lacks is
+typed-refused ([ADR-178](docs/adr/178-claw-is-the-only-harness.md)).
 
 ## Work tracking — interactive sessions
 
-The [project board](https://github.com/orgs/SocialGouv/projects/203) is the
+The [project board](https://github.com/orgs/iterion-cloud/projects/1) is the
 truth for ongoing work: every non-trivial task is an issue under an `epic:`,
 as a sub-issue **and** through the `Epic` field ([mechanics](docs/board-epics.md)).
 
@@ -96,9 +97,10 @@ as a sub-issue **and** through the `Epic` field ([mechanics](docs/board-epics.md
   code directly — in a dedicated worktree, never the shared primary checkout
   ([worktrees](docs/agents/workflow/worktrees.md); bot runs are out of
   scope: the engine owns their workspace).
-- **C — close.** Link the evidence (PR, commit, bilan), update the status and
-  release the claim: Done, or Planned with a state-of-work comment. An In
-  progress ticket nobody holds is a board bug — fix it.
+- **C — close.** Link the evidence (PR, commit, bilan), set the status,
+  release the claim: Done (a chantier: its
+  [debt balanced](docs/agents/workflow/debt-balance.md)) or Planned with a
+  state-of-work comment. An unheld In progress ticket is a board bug.
 
 ## The tree
 

@@ -8,10 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
+	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
 )
 
 // RunAttempt is the small, append-only index of an execution's provenance.
@@ -21,6 +20,68 @@ type RunAttempt struct {
 	StartedAt    time.Time  `json:"started_at" bson:"started_at"`
 	WorkflowHash string     `json:"workflow_hash,omitempty" bson:"workflow_hash,omitempty"`
 	Budget       *RunBudget `json:"budget,omitempty" bson:"budget,omitempty"`
+	// Cause is why the attempt was opened (ADR-184), written by the producer
+	// that opened it. Nil on an attempt recorded before causes existed.
+	Cause *AttemptCause `json:"cause,omitempty" bson:"cause,omitempty"`
+}
+
+// AttemptCauseKind names why an attempt was opened.
+type AttemptCauseKind string
+
+const (
+	// AttemptStarted is the run's launch.
+	AttemptStarted AttemptCauseKind = "started"
+	// AttemptResumedAfterAnswer is a resume a human answer drove, at the
+	// node and interaction the run waited on.
+	AttemptResumedAfterAnswer AttemptCauseKind = "resumed_after_answer"
+	// AttemptResumedAfterFailure is a resume of a run that failed (or
+	// paused to recover from a failure).
+	AttemptResumedAfterFailure AttemptCauseKind = "resumed_after_failure"
+	// AttemptOperatorResume is an operator resuming a run they paused or
+	// cancelled.
+	AttemptOperatorResume AttemptCauseKind = "operator_resume"
+	// AttemptCapacityRetry is a resume the platform scheduled once capacity
+	// (a usage window, a credential slot) came back.
+	AttemptCapacityRetry AttemptCauseKind = "capacity_retry"
+	// AttemptRecovered is a resume after the runner executing the run was
+	// lost: its delivery came back to another runner.
+	AttemptRecovered AttemptCauseKind = "recovered"
+)
+
+// ParkCause is why an automatic re-drive of a run parked on code resumes it
+// (ADR-184), and only what the code proves: a capacity park (a usage window,
+// a credential slot, a rate limit, sandbox capacity) is a capacity retry; a
+// runner the run's owner lost (interrupted, orphaned) is a recovery. Any
+// other park names nothing: the claim path does, which sees whether the
+// resume replays an answered gate. Every re-driver reads it — a cloud
+// redelivery, the CLI's --auto-resume, the board dispatcher's retry — so the
+// same park gets the same cause wherever it is re-driven.
+func ParkCause(code FailureCode) AttemptCauseKind {
+	switch code {
+	case FailureUsageLimitBlocked, FailureCredSlotWait, FailureRateLimited, FailureSandboxCapacity:
+		return AttemptCapacityRetry
+	case FailureInterrupted, FailureProcessOrphaned:
+		// A liveness probe found the run's owner dead, or a stop of the
+		// runner itself parked the run.
+		return AttemptRecovered
+	}
+	return ""
+}
+
+// AttemptCause is why an attempt was opened, and the gap it closed. A warm
+// continuation (ADR-183) opens no attempt: its gap is on its run_resumed
+// event, which carries the same cause with Warm set.
+type AttemptCause struct {
+	Kind AttemptCauseKind `json:"kind" bson:"kind"`
+	// NodeID and InteractionID name the human gate an answer resumed.
+	NodeID        string `json:"node_id,omitempty" bson:"node_id,omitempty"`
+	InteractionID string `json:"interaction_id,omitempty" bson:"interaction_id,omitempty"`
+	// PausedAt is when the run paused at that gate, when the pause recorded
+	// it; the resume's own time is the attempt's StartedAt.
+	PausedAt *time.Time `json:"paused_at,omitempty" bson:"paused_at,omitempty"`
+	// Warm is a continuation in the sandbox the pause kept (ADR-183);
+	// false is a cold resume in a new sandbox.
+	Warm bool `json:"warm,omitempty" bson:"warm,omitempty"`
 }
 
 // AttemptSnapshot is authoritative even when Source is absent (a programmatic
@@ -30,6 +91,7 @@ type AttemptSnapshot struct {
 	WorkflowHash string                 `json:"workflow_hash,omitempty"`
 	Source       *workflowfile.Snapshot `json:"source,omitempty"`
 	Budget       *RunBudget             `json:"budget,omitempty"`
+	Cause        *AttemptCause          `json:"cause,omitempty"`
 }
 
 // AttemptStore persists content-addressed snapshots before indexing them on
@@ -50,7 +112,7 @@ func EncodeAttempt(a *AttemptSnapshot) (RunAttempt, []byte, error) {
 		return RunAttempt{}, nil, err
 	}
 	digest := sha256.Sum256(body)
-	return RunAttempt{ID: hex.EncodeToString(digest[:]), StartedAt: a.StartedAt, WorkflowHash: a.WorkflowHash, Budget: a.Budget}, body, nil
+	return RunAttempt{ID: hex.EncodeToString(digest[:]), StartedAt: a.StartedAt, WorkflowHash: a.WorkflowHash, Budget: a.Budget, Cause: a.Cause}, body, nil
 }
 
 func DecodeAttempt(id string, body []byte) (*AttemptSnapshot, error) {
@@ -70,25 +132,26 @@ func ValidAttemptID(id string) bool {
 	return err == nil && len(b) == sha256.Size
 }
 
-func (s *FilesystemRunStore) RecordAttempt(_ context.Context, runID string, a *AttemptSnapshot) (RunAttempt, error) {
+func (s *FilesystemRunStore) RecordAttempt(ctx context.Context, runID string, a *AttemptSnapshot) (RunAttempt, error) {
 	meta, body, err := EncodeAttempt(a)
 	if err != nil {
 		return meta, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r, err := s.loadRunRaw(runID)
+	r, unlock, err := s.lockExistingRunMetadata(ctx, runID)
 	if err != nil {
 		return meta, err
 	}
-	dir := filepath.Join(s.root, "runs", runID, "attempts")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	defer unlock()
+	p, err := s.openRunPayloadPath(ctx, runID, true, "attempts", meta.ID+".json")
+	if err != nil {
 		return meta, err
 	}
+	defer p.Close()
 	// A partial write is never indexed. Retrying the same content is safe.
-	if err := WriteFileAtomic(filepath.Join(dir, meta.ID+".json"), body, 0o600); err != nil {
+	if err := p.WriteAtomic(ctx, body, 0o600); err != nil {
 		return meta, err
 	}
+
 	for _, previous := range r.Attempts {
 		if previous.ID == meta.ID {
 			return meta, nil
@@ -96,7 +159,7 @@ func (s *FilesystemRunStore) RecordAttempt(_ context.Context, runID string, a *A
 	}
 	r.Attempts = append(r.Attempts, meta)
 	r.UpdatedAt = time.Now().UTC()
-	return meta, s.writeRun(r)
+	return meta, s.writeRunLockedContext(ctx, r, false, nil)
 }
 
 func (s *FilesystemRunStore) LoadAttempt(ctx context.Context, runID, id string) (*AttemptSnapshot, error) {
@@ -106,7 +169,12 @@ func (s *FilesystemRunStore) LoadAttempt(ctx context.Context, runID, id string) 
 	if _, err := s.LoadRun(ctx, runID); err != nil {
 		return nil, err
 	}
-	body, err := os.ReadFile(filepath.Join(s.root, "runs", runID, "attempts", id+".json"))
+	path, err := s.openRunPayloadPath(ctx, runID, false, "attempts", id+".json")
+	if err != nil {
+		return nil, err
+	}
+	defer path.Close()
+	body, err := path.ReadFile()
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrAttemptNotFound
 	}

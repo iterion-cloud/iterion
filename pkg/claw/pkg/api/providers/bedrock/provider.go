@@ -2,7 +2,7 @@
 package bedrock
 
 import (
-	internal "github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/bedrock"
+	internal "github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/bedrock"
 )
 
 // Provider implements api.Provider for AWS Bedrock (stub).

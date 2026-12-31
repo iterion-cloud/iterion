@@ -7,14 +7,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/deeplink"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/knowledge"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/deeplink"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/knowledge"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // blindListBoard simulates the cross-replica race window: List never sees
@@ -77,7 +78,7 @@ func TestGateRelaunch(t *testing.T) {
 			BotIDs: []string{botID}, WebhookID: "w1",
 			LaunchVars: map[string]string{gateContextVar: gateNm},
 		}
-		cfg := webhooks.Config{ID: "w1", TenantID: team, BotIDs: []string{botID}}
+		cfg := webhooks.Config{ID: "w1", TenantID: team, Enabled: true, BotIDs: []string{botID}}
 		if tune != nil {
 			tune(s, &integ, &cfg)
 		}
@@ -229,6 +230,52 @@ func TestGateRelaunch(t *testing.T) {
 			t.Error("the head's relaunch claim was written — a quota wall must not spend the head's one relaunch")
 		}
 	}
+	// A run paused for a human past the bound gets its claim answered (#3768),
+	// in a world where a dead run IS relaunched: the paused one is not — it is
+	// alive and waits for its human, and a second run would duplicate it. Nor
+	// on the next offer, which finds the answer on the head.
+	t.Run("a paused run past the bound is answered and never relaunched", func(t *testing.T) {
+		w := build(t, nil)
+		id, err := store.GenerateRunID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := w.s.cfg.Store.CreateRun(context.Background(), id, "dep_update_guard", deadInputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run.BotID = botID
+		run.Status = store.RunStatusPausedWaitingHuman
+		run.Checkpoint = &store.Checkpoint{NodeID: "escalate"}
+		if err := w.s.cfg.Store.SaveRun(context.Background(), run); err != nil {
+			t.Fatal(err)
+		}
+		if run, err = w.s.cfg.Store.LoadRun(context.Background(), id); err != nil {
+			t.Fatal(err)
+		}
+		now := run.UpdatedAt.Add(defaultGatePauseAnswerAfter + time.Minute)
+		w.s.gateClock = func() time.Time { return now }
+		if err := w.s.reconcileGateForRunID(context.Background(), id, gateTriggerSweep); err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		if w.gc.setCalls != 1 || !strings.HasPrefix(w.gc.last.Description, gatePausedDescriptionPrefix) {
+			t.Fatalf("posted %d statuses, last %q — want exactly the pause's failure", w.gc.setCalls, w.gc.last.Description)
+		}
+		w.gc.statuses = []forge.CommitStatus{w.gc.last}
+		w.s.gateSettles = nil // the forge alone must stop the second offer
+		if err := w.s.reconcileGateForRunID(context.Background(), id, gateTriggerSweep); err != nil {
+			t.Fatalf("second offer: %v", err)
+		}
+		if *w.launched != 0 {
+			t.Fatalf("launched %d runs — a paused run waits for its human, and a relaunch duplicates it", *w.launched)
+		}
+		if w.gc.setCalls != 1 {
+			t.Errorf("posted %d statuses in all, want the one answer", w.gc.setCalls)
+		}
+		if _, err := w.s.webhookDeliveries.GetByIdempotencyKey(context.Background(), relaunchIdem); err == nil {
+			t.Error("the head's relaunch claim was written for a paused run")
+		}
+	})
 	// The sweep tick lands between the engine's write and the runner's
 	// arming: the outcome event that follows the arming is the next offer.
 	t.Run("a run parked on a usage window is not dead while its arming settles", func(t *testing.T) {
@@ -381,6 +428,39 @@ func TestGateRelaunch(t *testing.T) {
 	// sweeps across a lease hand-over. The deterministic card id is what
 	// serialises them: the loser's Create is refused by the store, and neither
 	// a second card NOR a second PR comment lands.
+	// A run parked by a runner that named the capped key in its Error: the
+	// escalation card and its pull-request comment cite the error unnamed.
+	t.Run("the escalation cites a stored park error without its key", func(t *testing.T) {
+		w := build(t, nil)
+		w.s.forgeReviewClientFor = func(context.Context, forge.Connection) (forge.ReviewClient, error) {
+			return &fakeReviewClient{}, nil
+		}
+		runID := seedDeadRun(t, w.s)
+		run, err := w.s.cfg.Store.LoadRun(context.Background(), runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run.Error = "parked: the capacity place its admission reserved on fp-gate-capped was taken while the queue redelivered it"
+		d := deadGateRun{
+			run:   run,
+			grant: ForgePublishGrant{TeamID: team, ConnectionID: "c1", Repo: repo},
+			conn:  forge.Connection{ID: "c1", TenantID: team, Provider: forge.ProviderGitHub},
+			repo:  repo, number: 7,
+			pr:      forge.PullRef{HeadSHA: head},
+			gateCtx: gateNm, prURL: prURL,
+		}
+		if filed := w.s.escalateDeadGateToBoard(context.Background(), d, "", "recovery exhausted"); !filed {
+			t.Fatal("the escalation filed no card")
+		}
+		cards, err := w.board.List(native.ListFilter{Labels: []string{gateRelaunchLabel}})
+		if err != nil || len(cards) != 1 {
+			t.Fatalf("board cards = %d (%v), want 1", len(cards), err)
+		}
+		if strings.Contains(cards[0].Body, "fp-gate-capped") || !strings.Contains(cards[0].Body, "reserved on one of its capped credentials") {
+			t.Fatalf("the escalation card cites the park error with its key, or not at all: %s", cards[0].Body)
+		}
+	})
+
 	t.Run("two replicas racing the escalation file one card and one comment", func(t *testing.T) {
 		w := build(t, nil)
 		rc := &fakeReviewClient{}
@@ -582,6 +662,24 @@ func TestGateRelaunch(t *testing.T) {
 		}
 	})
 
+	// Ingress's liveness verdict governs the replay too (#4024).
+	//
+	// Mutation witnessed: the webhookLiveness check in the relaunch lane
+	// removed → relaunched → red (both cases).
+	for name, off := range map[string]func(*webhooks.Config){
+		"disabled":             func(c *webhooks.Config) { c.Enabled = false },
+		"provisioning retired": func(c *webhooks.Config) { c.ProvisionIntegrationID = "i-retired" },
+	} {
+		t.Run("a webhook "+name+" relaunches nothing", func(t *testing.T) {
+			w := build(t, func(_ *Server, _ *forge.RepoIntegration, c *webhooks.Config) { off(c) })
+			runID := seedDeadRun(t, w.s)
+			_ = w.s.reconcileGateForRun(context.Background(), terminalEvent(runID))
+			if *w.launched != 0 {
+				t.Fatalf("relaunched through a webhook that is %s", name)
+			}
+		})
+	}
+
 	// A relaunch that cannot START — a deploy window, a queue blip, the
 	// 2026-08-26 plugin-source parse error — is retried on a backoff and
 	// escalated once its budget is spent, then left alone. The budget lives on
@@ -715,6 +813,40 @@ func TestGateRelaunch(t *testing.T) {
 			t.Fatalf("relaunched a run that declined its task — the recovery run re-derives the same refusal (%d launches)", *w.launched)
 		}
 	})
+
+	// #3048: a review the provider refused deterministically — a model that
+	// takes no image, a schema the gateway cannot compile, a request it
+	// refuses — meets the same refusal on the same head. Same shape as the
+	// case above that DOES relaunch; only the typed code differs.
+	for _, code := range []store.FailureCode{store.FailureCapabilityUnsupported, store.FailureSchemaUnusable, store.FailureProviderRequestInvalid} {
+		t.Run("a provider refusal is not relaunched: "+string(code), func(t *testing.T) {
+			w := build(t, nil)
+			runID := seedDeadRun(t, w.s)
+			run, err := w.s.cfg.Store.LoadRun(context.Background(), runID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run.FailureCode = code
+			run.Error = "litellm.BadRequestError: OpenAIException - glm-5.3 is not a multimodal model"
+			if err := w.s.cfg.Store.SaveRun(context.Background(), run); err != nil {
+				t.Fatal(err)
+			}
+			w.s.relaunchDeadGateRun(context.Background(), deadGateRun{
+				run:   run,
+				grant: ForgePublishGrant{TeamID: team, ConnectionID: "c1", Repo: repo, Bot: botID},
+				conn:  forge.Connection{ID: "c1", TenantID: team, Provider: forge.ProviderGitHub},
+				repo:  repo, number: 7,
+				pr:      forge.PullRef{HeadSHA: head, SourceBranch: "feat/x", TargetBranch: "main", HeadRepoFullName: repo},
+				gateCtx: gateNm, prURL: prURL,
+			})
+			if *w.launched != 0 {
+				t.Fatalf("relaunched a review the provider refused deterministically (%d launches) — the relaunch meets the same refusal", *w.launched)
+			}
+			if desc := gateInterruptedDescriptionFor(run); !strings.HasSuffix(desc, gateProviderRefusalRemedy) && !strings.HasSuffix(desc, gateDeterministicRefusalRemedy) || utf8.RuneCountInString(desc) > 140 {
+				t.Errorf("status description %q does not name the remedy of a provider refusal within 140 runes", desc)
+			}
+		})
+	}
 
 	// #788: a review that dies at its own cost cap, is relaunched, and dies at
 	// the same cap has proven the cap short for THIS diff. A third launch
@@ -926,6 +1058,30 @@ func TestEscalationRefusesToCiteAnotherTeamsRun(t *testing.T) {
 	}
 	if got, ok := s.gateRunError(context.Background(), "t1", "run-mine"); !ok || got != "budget exceeded" {
 		t.Fatalf("gateRunError on the team's OWN run = (%q, %v), want (\"budget exceeded\", true)", got, ok)
+	}
+}
+
+// The error an escalation cites from another run is published on a pull
+// request: a park error that named the capped key is cited unnamed.
+func TestEscalationCitesAParkErrorWithoutItsKey(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newForgeGateTestServer(t, st)
+	parked, err := st.CreateRun(context.Background(), "run-parked", "dep_update_guard", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parked.TenantID = "t1"
+	parked.Status = store.RunStatusFailedResumable
+	parked.Error = "parked: the capacity place its admission reserved on fp-cited-capped was taken while the queue redelivered it"
+	if err := st.SaveRun(context.Background(), parked); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := s.gateRunError(context.Background(), "t1", "run-parked")
+	if !ok || strings.Contains(got, "fp-cited-capped") || !strings.Contains(got, "reserved on one of its capped credentials") {
+		t.Fatalf("gateRunError = (%q, %v), want the park error cited without its key", got, ok)
 	}
 }
 

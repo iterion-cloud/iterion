@@ -4,9 +4,9 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/bundlelint"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/bundlelint"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // wf builds a minimal workflow with the given declared var names, file
@@ -80,14 +80,14 @@ func TestCheckConsistency(t *testing.T) {
 		{
 			name: "dispatch_var declared is clean",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", DispatchVars: map[string]string{"feat": "{{issue.title}}"}},
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", DispatchVars: map[string]string{"feat": "{{issue.title}}"}},
 				Workflow: wf("b", []string{"feat"}, nil, nil),
 			},
 		},
 		{
 			name: "dispatch_var typo trips C200",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", DispatchVars: map[string]string{"feet": "{{issue.title}}"}},
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", DispatchVars: map[string]string{"feet": "{{issue.title}}"}},
 				Workflow: wf("b", []string{"feat"}, nil, nil),
 			},
 			codes: []string{"C200"},
@@ -95,7 +95,7 @@ func TestCheckConsistency(t *testing.T) {
 		{
 			name: "context_var typo trips C201",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Invocations: []bundle.Invocation{
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Invocations: []bundle.Invocation{
 					{Kind: bundle.InvocationKindCommand, ContextVars: map[string]string{"nope": "x"}},
 				}},
 				Workflow: wf("b", []string{"yes"}, nil, nil),
@@ -105,7 +105,7 @@ func TestCheckConsistency(t *testing.T) {
 		{
 			name: "schedule default_var typo trips C202",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Invocations: []bundle.Invocation{
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Invocations: []bundle.Invocation{
 					{Kind: bundle.InvocationKindSchedule, Schedule: &bundle.InvocationSchedule{DefaultVars: map[string]string{"nope": "x"}}},
 				}},
 				Workflow: wf("b", []string{"yes"}, nil, nil),
@@ -115,7 +115,7 @@ func TestCheckConsistency(t *testing.T) {
 		{
 			name: "launch_var typo trips C203",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Forge: &bundle.ForgeRequirements{
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Forge: &bundle.ForgeRequirements{
 					Webhook: &bundle.ForgeWebhookHints{LaunchVars: map[string]string{"nope": "x"}},
 				}},
 				Workflow: wf("b", []string{"yes"}, nil, nil),
@@ -125,7 +125,7 @@ func TestCheckConsistency(t *testing.T) {
 		{
 			name: "args_var declared is clean",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Invocations: []bundle.Invocation{
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Invocations: []bundle.Invocation{
 					{Kind: bundle.InvocationKindCommand, ArgsVar: "scope_notes"},
 				}},
 				Workflow: wf("b", []string{"scope_notes"}, nil, nil),
@@ -134,7 +134,7 @@ func TestCheckConsistency(t *testing.T) {
 		{
 			name: "args_var typo trips C204",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Invocations: []bundle.Invocation{
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Invocations: []bundle.Invocation{
 					{Kind: bundle.InvocationKindCommand, ArgsVar: "scope_notes"},
 				}},
 				Workflow: wf("b", []string{"other"}, nil, nil),
@@ -144,7 +144,7 @@ func TestCheckConsistency(t *testing.T) {
 		{
 			name: "connector vars declared are clean",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Invocations: []bundle.Invocation{
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Invocations: []bundle.Invocation{
 					{Kind: bundle.InvocationKindConnector, Connector: &bundle.InvocationConnector{
 						Trigger: "linear.issue.created", Vars: map[string]string{"title": "event.title"},
 					}},
@@ -155,7 +155,7 @@ func TestCheckConsistency(t *testing.T) {
 		{
 			name: "connector var typo trips C214",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Invocations: []bundle.Invocation{
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Invocations: []bundle.Invocation{
 					{Kind: bundle.InvocationKindConnector, Connector: &bundle.InvocationConnector{
 						Trigger: "linear.issue.created", Vars: map[string]string{"titel": "event.title"},
 					}},
@@ -167,7 +167,7 @@ func TestCheckConsistency(t *testing.T) {
 		{
 			name: "mode deliver trips C215",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Invocations: []bundle.Invocation{
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Invocations: []bundle.Invocation{
 					{Kind: bundle.InvocationKindCommand, Mode: bundle.ExecutionDeliver},
 				}},
 				Workflow: wf("b", nil, nil, nil),
@@ -177,7 +177,7 @@ func TestCheckConsistency(t *testing.T) {
 		{
 			name: "mode board on a connector invocation trips C215",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Invocations: []bundle.Invocation{
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Invocations: []bundle.Invocation{
 					{Kind: bundle.InvocationKindConnector, Mode: bundle.ExecutionBoard, Connector: &bundle.InvocationConnector{Trigger: "linear.issue.created"}},
 				}},
 				Workflow: wf("b", nil, nil, nil),
@@ -187,7 +187,7 @@ func TestCheckConsistency(t *testing.T) {
 		{
 			name: "modes every path honours are clean",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Invocations: []bundle.Invocation{
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Invocations: []bundle.Invocation{
 					{Kind: bundle.InvocationKindCommand},
 					{Kind: bundle.InvocationKindCommand, Mode: bundle.ExecutionDirect},
 					{Kind: bundle.InvocationKindBoard, Mode: bundle.ExecutionBoard},
@@ -196,49 +196,39 @@ func TestCheckConsistency(t *testing.T) {
 			},
 		},
 		{
-			name: "forge secret declared as file is clean",
+			name: "a forge-active bot declaring no clone credential is clean",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Forge: &bundle.ForgeRequirements{Events: []string{bundle.ForgeEventPullRequest}}},
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Forge: &bundle.ForgeRequirements{Events: []string{bundle.ForgeEventPullRequest}}},
+				Workflow: wf("b", nil, nil, nil),
+			},
+		},
+		{
+			name: "a forge-active bot declaring forge_token as a file trips C216",
+			in: bundlelint.Input{
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Forge: &bundle.ForgeRequirements{Events: []string{bundle.ForgeEventPullRequest}}},
 				Workflow: wf("b", nil, map[string]string{"forge_token": "file"}, nil),
 			},
+			codes: []string{"C216"},
 		},
 		{
-			name: "forge secret missing trips C210",
+			name: "a bot with no forge block declaring gitlab_token as env trips C216",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Forge: &bundle.ForgeRequirements{Events: []string{bundle.ForgeEventPullRequest}}},
-				Workflow: wf("b", nil, nil, nil),
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b"},
+				Workflow: wf("b", nil, map[string]string{"gitlab_token": "env"}, nil),
 			},
-			codes: []string{"C210"},
+			codes: []string{"C216"},
 		},
 		{
-			name: "forge secret via kind:forge invocation, missing, trips C210",
+			name: "a secret of another name is not a clone credential",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Invocations: []bundle.Invocation{
-					{Kind: bundle.InvocationKindForge, Forge: &bundle.InvocationForge{Event: bundle.ForgeEventPullRequest}},
-				}},
-				Workflow: wf("b", nil, nil, nil),
-			},
-			codes: []string{"C210"},
-		},
-		{
-			name: "forge secret declared as env trips C211",
-			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Forge: &bundle.ForgeRequirements{Events: []string{bundle.ForgeEventPullRequest}, Secret: "gl_pat"}},
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Forge: &bundle.ForgeRequirements{Events: []string{bundle.ForgeEventPullRequest}}},
 				Workflow: wf("b", nil, map[string]string{"gl_pat": "env"}, nil),
-			},
-			codes: []string{"C211"},
-		},
-		{
-			name: "no forge block, no forge invocation: forge secret unchecked",
-			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b"},
-				Workflow: wf("b", nil, nil, nil),
 			},
 		},
 		{
 			name: "manifest cap granted by a node is clean",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Capabilities: []string{"board.create"}},
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Capabilities: []string{"board.create"}},
 				Workflow: wf("b", nil, nil, nil, agentWithCaps("a", "board.create")),
 			},
 		},
@@ -250,21 +240,21 @@ func TestCheckConsistency(t *testing.T) {
 			// shipped rgaa-audit grants board.* on tool nodes alone.
 			name: "manifest cap granted by a TOOL node is clean",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Capabilities: []string{"board.create"}},
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Capabilities: []string{"board.create"}},
 				Workflow: wf("b", nil, nil, nil, &ir.ToolNode{BaseNode: ir.BaseNode{ID: "file"}, Action: "board.issue.create", Capabilities: []string{"board.create"}}),
 			},
 		},
 		{
 			name: "manifest cap granted by workflow-level is clean",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Capabilities: []string{"board.create"}},
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Capabilities: []string{"board.create"}},
 				Workflow: wf("b", nil, nil, []string{"board.create"}),
 			},
 		},
 		{
 			name: "manifest cap granted by nobody trips C220",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Capabilities: []string{"board.create"}},
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Capabilities: []string{"board.create"}},
 				Workflow: wf("b", nil, nil, nil, agentWithCaps("a", "board.read")),
 			},
 			codes: []string{"C220"},
@@ -272,7 +262,7 @@ func TestCheckConsistency(t *testing.T) {
 		{
 			name: "frontmatter caps differ from manifest trips C221",
 			in: bundlelint.Input{
-				Manifest:    &bundle.Manifest{Name: "b", Capabilities: []string{"board.read"}},
+				Manifest:    &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Capabilities: []string{"board.read"}},
 				Workflow:    wf("b", nil, nil, nil, agentWithCaps("a", "board.move")),
 				Frontmatter: &bundle.Frontmatter{Capabilities: []string{"board.move"}},
 			},
@@ -283,7 +273,7 @@ func TestCheckConsistency(t *testing.T) {
 		{
 			name: "frontmatter caps equal to manifest: no C221",
 			in: bundlelint.Input{
-				Manifest:    &bundle.Manifest{Name: "b", Capabilities: []string{"board.move"}},
+				Manifest:    &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Capabilities: []string{"board.move"}},
 				Workflow:    wf("b", nil, nil, nil, agentWithCaps("a", "board.move")),
 				Frontmatter: &bundle.Frontmatter{Capabilities: []string{"board.move"}},
 			},
@@ -291,7 +281,7 @@ func TestCheckConsistency(t *testing.T) {
 		{
 			name: "frontmatter override detectable with nil workflow",
 			in: bundlelint.Input{
-				Manifest:    &bundle.Manifest{Name: "b", Capabilities: []string{"board.read"}},
+				Manifest:    &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", Capabilities: []string{"board.read"}},
 				Workflow:    nil,
 				Frontmatter: &bundle.Frontmatter{Capabilities: []string{"board.move"}},
 			},
@@ -300,7 +290,7 @@ func TestCheckConsistency(t *testing.T) {
 		{
 			name: "per-bot memory with matching names is clean",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "mybot"},
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "mybot"},
 				Workflow: wf("mybot", nil, nil, nil, agentWithBotMemory("a")),
 				DirName:  "mybot",
 			},
@@ -308,7 +298,7 @@ func TestCheckConsistency(t *testing.T) {
 		{
 			name: "per-bot memory name mismatch trips C230 (error)",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "mybot"},
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "mybot"},
 				Workflow: wf("my_workflow", nil, nil, nil, agentWithBotMemory("a")),
 				DirName:  "mybot",
 			},
@@ -321,7 +311,7 @@ func TestCheckConsistency(t *testing.T) {
 			// so the same stability rule has to cover it.
 			name: "auto_memory name mismatch trips C230 too",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "mybot"},
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "mybot"},
 				Workflow: wf("my_workflow", nil, nil, nil, agentWithAutoMemory("a")),
 				DirName:  "mybot",
 			},
@@ -330,7 +320,7 @@ func TestCheckConsistency(t *testing.T) {
 		{
 			name: "auto_memory with matching names is clean",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "mybot"},
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "mybot"},
 				Workflow: wf("mybot", nil, nil, nil, agentWithAutoMemory("a")),
 				DirName:  "mybot",
 			},
@@ -338,7 +328,7 @@ func TestCheckConsistency(t *testing.T) {
 		{
 			name: "name mismatch without per-bot memory is clean",
 			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "mybot"},
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "mybot"},
 				Workflow: wf("my_workflow", nil, nil, nil, agentWithCaps("a")),
 				DirName:  "mybot",
 			},
@@ -375,7 +365,7 @@ func TestChatSurfaceConsistency(t *testing.T) {
 		return w
 	}
 	valid := func() *bundle.Manifest {
-		return &bundle.Manifest{Name: "chatbot", Chat: &bundle.ChatSurface{
+		return &bundle.Manifest{Tier: bundle.TierBeta, Name: "chatbot", Chat: &bundle.ChatSurface{
 			SeedVar:      "seed",
 			LauncherVars: []bundle.ChatLauncherVar{{Name: "scope"}},
 			Nodes: map[string]bundle.ChatNode{
@@ -440,7 +430,7 @@ func TestChatSurfaceConsistency(t *testing.T) {
 // warning so the catalog never breaks on first roll-out.
 func TestSeverities(t *testing.T) {
 	mismatch := bundlelint.CheckConsistency(bundlelint.Input{
-		Manifest: &bundle.Manifest{Name: "mybot"},
+		Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "mybot"},
 		Workflow: wf("other", nil, nil, nil, agentWithBotMemory("a")),
 		DirName:  "mybot",
 	})
@@ -452,7 +442,7 @@ func TestSeverities(t *testing.T) {
 	}
 
 	warnOnly := bundlelint.CheckConsistency(bundlelint.Input{
-		Manifest: &bundle.Manifest{Name: "b", DispatchVars: map[string]string{"typo": "x"}},
+		Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b", DispatchVars: map[string]string{"typo": "x"}},
 		Workflow: wf("b", []string{"real"}, nil, nil),
 	})
 	if len(warnOnly) != 1 || warnOnly[0].Severity != bundlelint.SeverityWarning {
@@ -526,7 +516,7 @@ func TestCheckSkills(t *testing.T) {
 			// Manifest is required (CheckConsistency returns nil without it);
 			// the skill checks are independent of the workflow.
 			got := codesOf(bundlelint.CheckConsistency(bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b"},
+				Manifest: &bundle.Manifest{Tier: bundle.TierBeta, Name: "b"},
 				Skills:   tc.skills,
 			}))
 			if !eqCodes(got, tc.want) {

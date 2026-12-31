@@ -16,13 +16,13 @@ import (
 	"testing"
 	"time"
 
-	clawapi "github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	clawanthropic "github.com/SocialGouv/iterion/pkg/claw/pkg/api/providers/anthropic"
-	clawmoonshot "github.com/SocialGouv/iterion/pkg/claw/pkg/api/providers/moonshot"
-	clawopenai "github.com/SocialGouv/iterion/pkg/claw/pkg/api/providers/openai"
+	clawapi "github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	clawanthropic "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/providers/anthropic"
+	clawmoonshot "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/providers/moonshot"
+	clawopenai "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/providers/openai"
 
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	"github.com/SocialGouv/iterion/pkg/sandbox/netproxy"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/netproxy"
 )
 
 // childPlaceholderEnv switches the test binary into the child that runs the

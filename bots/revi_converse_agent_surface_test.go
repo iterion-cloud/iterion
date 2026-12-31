@@ -8,17 +8,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/unit"
-	"github.com/SocialGouv/iterion/pkg/dsl/unit/unittest"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit/unittest"
 )
 
 // reviConverseAgent is revi-converse's converse_agent as the compiler reads
 // it, imports included.
 func reviConverseAgent(t *testing.T) *ir.AgentNode {
 	t.Helper()
-	wf := compileBotFile(t, filepath.Join(botsDir(t), "revi-converse", "main.bot"))
+	wf := catalogtest.CompileBotFile(t, filepath.Join(botsDir(t), "revi-converse", "main.bot"))
 	raw, ok := wf.Nodes["converse_agent"]
 	if !ok {
 		t.Fatal("revi-converse has no converse_agent node")
@@ -107,7 +108,7 @@ prompt `).FindSubmatch(f.Source); m != nil {
 // (VAO !48, 2026-11-14). The floor is the step bound at 30 s a step.
 func TestReviConverseBudgetOutlivesTheToolLoop(t *testing.T) {
 	const perStep = 30 * time.Second
-	wf := compileBotFile(t, filepath.Join(botsDir(t), "revi-converse", "main.bot"))
+	wf := catalogtest.CompileBotFile(t, filepath.Join(botsDir(t), "revi-converse", "main.bot"))
 	if wf.Budget == nil || wf.Budget.MaxDuration == "" {
 		t.Fatal("revi-converse declares no max_duration")
 	}

@@ -13,9 +13,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/docsguard"
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/internal/mdcode"
+	"github.com/iterion-cloud/iterion/internal/docsguard"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/mdcode"
 )
 
 // The agent instruction tree is paid on every turn of every session:

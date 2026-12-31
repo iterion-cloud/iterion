@@ -40,8 +40,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/internal/dotenv"
-	"github.com/SocialGouv/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/internal/dotenv"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
 )
 
 var reserved = map[string]struct{}{

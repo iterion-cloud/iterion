@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
-	otellog "go.opentelemetry.io/otel/log"
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -18,7 +18,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/apikit"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/apikit"
 )
 
 // fakeCollector is an in-memory gRPC server implementing the OTLP logs
@@ -372,8 +372,8 @@ func TestEventToRecord_AttributesPopulated(t *testing.T) {
 	}
 	rec := eventToRecord(ev)
 	got := map[string]string{}
-	rec.WalkAttributes(func(kv otellog.KeyValue) bool {
-		got[kv.Key] = kv.Value.String()
+	rec.WalkAttributes(func(kv attribute.KeyValue) bool {
+		got[string(kv.Key)] = kv.Value.String()
 		return true
 	})
 

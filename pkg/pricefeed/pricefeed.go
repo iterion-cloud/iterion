@@ -31,7 +31,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
 )
 
 // Source type names — the adapters behind the Source seam (ADR-163 §4).
@@ -91,11 +91,14 @@ const (
 
 // StateRecord is one feed's durable sync state, written by the elected
 // reconciler and by the manual sync endpoint (both idempotent) for a
-// FETCHED feed only: a static feed (a declaration) writes none. Type
-// stamps the source type the record was written for (Of).
+// FETCHED feed only: a static feed (a declaration) writes none. Type and
+// SourceID identify the source that was refreshed (For). Revision is the
+// store's opaque concurrency token.
 type StateRecord struct {
 	Feed        string                     `json:"feed" bson:"feed"`
 	Type        string                     `json:"type,omitempty" bson:"type,omitempty"`
+	SourceID    string                     `json:"-" bson:"source_id,omitempty"`
+	Revision    string                     `json:"-" bson:"revision,omitempty"`
 	Status      string                     `json:"status" bson:"status"`
 	Entries     map[string]modelspecs.Spec `json:"entries,omitempty" bson:"entries,omitempty"`
 	RefreshedAt time.Time                  `json:"refreshed_at,omitempty" bson:"refreshed_at,omitempty"`
@@ -105,12 +108,11 @@ type StateRecord struct {
 	UpdatedAt   time.Time                  `json:"updated_at" bson:"updated_at"`
 }
 
-// Of answers the record when it was written for a feed of source type
-// typ, nil otherwise. A state document is keyed by (scope, feed name)
-// alone, so a feed retyped under the same name finds its predecessor's
-// document there; that document is not the feed's word — not its answer,
-// not the entries a failing refresh retains, not its status. A record
-// with no stamp predates the stamp and counts as the feed's own.
+// Of checks the source type alone, accepting a missing type for backwards
+// compatibility.
+//
+// Deprecated: use For to read a feed's state. Of cannot establish which
+// source supplied the entries.
 func (s *StateRecord) Of(typ string) *StateRecord {
 	if s == nil || (s.Type != "" && s.Type != typ) {
 		return nil
@@ -280,9 +282,11 @@ func NormalizeID(id string) string { return strings.ToLower(strings.TrimSpace(id
 // "max_output_tokens": N, "input_usd_per_mtok": F, "output_usd_per_mtok": F,
 // "cache_read_usd_per_mtok": F, "reasoning": B, "tool_call": B,
 // "temperature": B}}`. Unknown fields are refused (a typo'd price silently
-// ignored is worse than a refusal) — reasoning_efforts among them: accepted
-// efforts are not this table's field (a feed's entries carry them, and the
-// runner's env fallback has its own name, OPENAI_COMPATIBLE_REASONING_EFFORTS).
+// ignored is worse than a refusal) — reasoning_efforts and image_input among
+// them: they are not this table's fields (a feed's entries carry them, and
+// the runner's env fallback for efforts has its own name,
+// OPENAI_COMPATIBLE_REASONING_EFFORTS). A runner reads this table, and an
+// older runner's strict parser would refuse a table carrying either whole.
 // Prices arrive as a pair or not at all, negatives are refused. compatgw's
 // operator table parses through this function; a feed's entries parse
 // through ParseFeedEntries, the same body with one more field. `what` names
@@ -294,8 +298,9 @@ func ParseEntries(raw, what string) (map[string]modelspecs.Spec, error) {
 
 // ParseFeedEntries is the strict parser of a feed's entries — an exec
 // feed's stdout and a declared feed's document: the operator-table format
-// plus `"reasoning_efforts": [...]`, the model's accepted efforts in
-// modelspecs.ParseEffortLevels' vocabulary. Every ParseEntries rule holds;
+// plus `"image_input": B` and `"reasoning_efforts": [...]`, the model's
+// accepted efforts in modelspecs.ParseEffortLevels' vocabulary. Every
+// ParseEntries rule holds;
 // on top, an effort list that is empty, null, repeats a level or names one
 // outside the vocabulary refuses, naming the id, and so does an id that
 // normalizes to nothing — the fold would drop it unsaid. ParseEntries
@@ -344,14 +349,17 @@ func (e operatorEntry) spec(what, id string) (modelspecs.Spec, error) {
 }
 
 // feedEntry is a feed's field set: the operator table's plus the accepted
-// efforts. Absent reasoning_efforts leaves the spec's list nil (unstated).
+// efforts and the image_input flag. Absent reasoning_efforts leaves the
+// spec's list nil (unstated), absent image_input the flag nil (unknown).
 type feedEntry struct {
 	operatorEntry
+	ImageInput       *bool           `json:"image_input"`
 	ReasoningEfforts json.RawMessage `json:"reasoning_efforts"`
 }
 
 func (e feedEntry) spec(what, id string) (modelspecs.Spec, error) {
 	spec, err := e.operatorEntry.spec(what, id)
+	spec.ImageInput = e.ImageInput
 	if err != nil || e.ReasoningEfforts == nil {
 		return spec, err
 	}
@@ -827,7 +835,7 @@ func feedRef(feed, scope string) string {
 
 // fieldOrder is the format's field order, the order a warning names
 // fields in.
-var fieldOrder = []string{"input_usd_per_mtok", "output_usd_per_mtok", "context_window", "max_output_tokens", "cache_read_usd_per_mtok", "reasoning", "tool_call", "temperature"}
+var fieldOrder = []string{"input_usd_per_mtok", "output_usd_per_mtok", "context_window", "max_output_tokens", "cache_read_usd_per_mtok", "reasoning", "tool_call", "temperature", "image_input"}
 
 // statedFields names the fields a price entry states, efforts aside.
 func statedFields(spec modelspecs.Spec) []string {
@@ -849,7 +857,7 @@ type feedAnswered struct {
 
 // feedAnswer reads what one enabled feed answers at the fold's instant:
 // a static feed its config's params (declared, stamped with the config's
-// UpdatedAt, no window), a fetched feed its own state (StateRecord.Of)
+// UpdatedAt, no window), a fetched feed its own state (StateRecord.For)
 // while fresh.
 func feedAnswer(cfg FoldConfig, scope ScopeState, feed FeedConfig) (feedAnswered, bool) {
 	if src, ok := SourceFor(feed.Type); ok {
@@ -864,7 +872,7 @@ func feedAnswer(cfg FoldConfig, scope ScopeState, feed FeedConfig) (feedAnswered
 			return feedAnswered{specs: specs, refreshedAt: scope.Config.UpdatedAt, declared: true}, true
 		}
 	}
-	state := scope.States[feed.Name].Of(feed.Type)
+	state := scope.States[feed.Name].For(feed)
 	if !state.Fresh(cfg.Now) {
 		return feedAnswered{}, false
 	}

@@ -1,6 +1,8 @@
 // BYOK + OAuth-forfait API client.
 
+import { prepareRequest } from "./credentialAct";
 import { apiBase } from "@/lib/scope";
+import type { InvitationMinted } from "./orgMembers";
 
 const BASE = apiBase().replace(/\/$/, "");
 
@@ -69,11 +71,9 @@ export interface OAuthConnection {
 }
 
 async function send<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
-    credentials: "include",
-    headers: init?.body ? { "Content-Type": "application/json", ...(init?.headers ?? {}) } : init?.headers,
-    ...init,
-  });
+  const headers = new Headers(init?.headers);
+  if (init?.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  const { res } = await prepareRequest(BASE + path, { credentials: "include", ...init, headers })();
   if (!res.ok) {
     let msg: string | undefined;
     try {
@@ -281,6 +281,8 @@ export interface InvitationView {
   id: string;
   email: string;
   role: string;
+  /** The org membership accepting writes; absent on rows minted before it existed (member). */
+  org_role?: string;
   team_id: string;
   expires_at: string;
   accepted_at?: string;
@@ -291,13 +293,7 @@ export async function listInvitations(teamID: string): Promise<InvitationView[]>
   return res.invitations ?? [];
 }
 
-export async function createInvitation(teamID: string, input: { email: string; role: string }): Promise<{
-  id: string;
-  token: string;
-  email: string;
-  role: string;
-  expires_at: string;
-}> {
+export async function createInvitation(teamID: string, input: { email: string; role: string }): Promise<InvitationMinted> {
   return send(`/teams/${encodeURIComponent(teamID)}/invitations`, {
     method: "POST",
     body: JSON.stringify(input),

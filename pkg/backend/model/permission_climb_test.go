@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // TestTheClawToolLoopRefusesAClimbOutOfANarrowAllow is claw's half of

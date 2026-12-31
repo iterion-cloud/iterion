@@ -12,23 +12,23 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/ambient"
-	"github.com/SocialGouv/iterion/pkg/backend/detect"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/reviewtopology"
-	"github.com/SocialGouv/iterion/pkg/routing"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/scripthost"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/supervise"
+	"github.com/iterion-cloud/iterion/pkg/backend/ambient"
+	"github.com/iterion-cloud/iterion/pkg/backend/detect"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/reviewtopology"
+	"github.com/iterion-cloud/iterion/pkg/routing"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/supervise"
 )
 
 // LaunchResult is returned by Launch on success.
@@ -204,7 +204,9 @@ func (s *Service) answerSubmission(parent context.Context, spec *LaunchSpec) (*L
 	spec.RunID = runID
 	// Team-blind like the taken-id lookup: the id must be judged against the
 	// run that holds it in ANY team, which a tenant-scoped read cannot see.
-	r, err := s.store.LoadRun(store.TeamBlind(context.WithoutCancel(parent)), runID)
+	// The run is read through the read door, so an Exact run is judged, not
+	// refused; the judgement writes nothing, so it takes no run write lock.
+	_, r, err := store.ObserveRunFrom(store.TeamBlind(context.WithoutCancel(parent)), s.store, runID, store.LockFreeObservation())
 	switch {
 	case errors.Is(err, store.ErrRunNotFound):
 		return nil, nil
@@ -269,7 +271,15 @@ func (s *Service) Launch(parent context.Context, spec LaunchSpec) (*LaunchResult
 			return res, err
 		}
 	} else if IsSubmissionRunID(spec.RunID) {
-		return nil, fmt.Errorf("%w: %q", ErrRunIDReserved, spec.RunID)
+		return nil, fmt.Errorf("%w for idempotent submissions: %q", ErrRunIDReserved, spec.RunID)
+	} else if store.RunIDCarriesIRBlobFamilyInfix(spec.RunID) && store.AsIRBlobStore(s.store) != nil {
+		// Refused before the taken-id lookup and everything that acts on the
+		// id, on a store with an IR blob key space: a run named
+		// "<other run>-bundle-<suffix>" would own that run's IR blob key as
+		// its own, and the deletion of "<other run>" would sweep the IR
+		// objects of a run named "<other run>-bundle". A local store has no
+		// IR blob key space, and takes either id.
+		return nil, fmt.Errorf("%w: %q carries %q, the infix of a run's IR blob ids, or ends with %q", ErrRunIDReserved, spec.RunID, store.IRBlobFamilyInfix, strings.TrimSuffix(store.IRBlobFamilyInfix, "-"))
 	}
 	// A run launched FROM another works on what that run produced, so it is
 	// never more trusted than it (inheritSourceTrust) — settled before the
@@ -290,6 +300,14 @@ func (s *Service) Launch(parent context.Context, spec LaunchSpec) (*LaunchResult
 	// author's dollars on every later re-entry.
 	if (!spec.Trust.Trusted() || spec.RepoSHAExpected != "" || spec.ForkAuthorSubject != "") && s.publisher == nil {
 		return nil, fmt.Errorf("%w (trust=%q, pinned_commit=%v, fork_author=%v): it persists none of the three, so the run would read as trusted, unpinned and unmetered", ErrInProcessCannotDescribe, string(spec.Trust), spec.RepoSHAExpected != "", spec.ForkAuthorSubject != "")
+	}
+	// A pin rides the same refusal: only the publisher lane runs the program
+	// its compile read (ErrLaunchPinUnsupported says why), and this is the one
+	// place every other lane — detached, parked behind the pipeline cap, in
+	// process — is still ahead, before a compile, a run document or a queue
+	// slot exists.
+	if spec.ExpectProgramHash != "" && s.publisher == nil {
+		return nil, ErrLaunchPinUnsupported
 	}
 	// The trust is settled: the launch is published under it only on an
 	// admission that judged it (ADR-162 decision 5). The one choke point every
@@ -326,6 +344,9 @@ func (s *Service) Launch(parent context.Context, spec LaunchSpec) (*LaunchResult
 	if !ir.ValidCodemode(spec.Codemode) {
 		return nil, fmt.Errorf("codemode: %q is not a codemode value (on|off, empty inherits the DSL)", spec.Codemode)
 	}
+	if field := ir.CodemodeBoundsNegativeField(spec.CodemodeBounds); field != "" {
+		return nil, fmt.Errorf("codemode_bounds.%s: bound must be non-negative", field)
+	}
 	// A keyed submission's id was derived and its run judged by
 	// answerSubmission — no run, or a queued cloud run this launch
 	// completes — so only an id a caller chose is looked up here.
@@ -337,22 +358,31 @@ func (s *Service) Launch(parent context.Context, spec LaunchSpec) (*LaunchResult
 		}
 		runID = generated
 	} else if spec.SubmissionKey == "" {
-		if _, err := s.store.LoadRun(store.TeamBlind(context.WithoutCancel(parent)), runID); err == nil || errors.Is(err, store.ErrRunDeleted) {
-			// The id names a run in ANY team: refuse it before the launch
-			// reaches anything that acts on the id — the credential pool
-			// supersedes a run id's leases, and its lease query knows no
-			// team. The lookup is team-blind on purpose: a plain detached
-			// context would keep the caller's tenant stamp, and the query
-			// would only see the caller's own team.
+		// The id names a run in ANY team: refuse it before the launch
+		// reaches anything that acts on the id — the credential pool
+		// supersedes a run id's leases, and its lease query knows no team.
+		// The lookup is team-blind on purpose: a plain detached context
+		// would keep the caller's tenant stamp, and the query would only
+		// see the caller's own team. It goes through the read door, so an
+		// Exact run holds its id as a legacy one does, and takes no run
+		// write lock: it writes nothing. Only an absent run frees the id: a
+		// lookup that cannot tell (a store that observes no header, an
+		// unreadable record) refuses the launch with its cause.
+		_, _, err := store.ObserveRunFrom(store.TeamBlind(context.WithoutCancel(parent)), s.store, runID, store.LockFreeObservation())
+		switch {
+		case err == nil, errors.Is(err, store.ErrRunDeleted):
 			return nil, fmt.Errorf("%w: %q", ErrRunIDTaken, runID)
+		case !errors.Is(err, store.ErrRunNotFound):
+			return nil, fmt.Errorf("runview: look up run id %q before the launch: %w", runID, err)
 		}
 	}
 
 	// Cloud-mode: hand off to the runner pool via the queue. The
 	// publisher persists the run in Mongo as queued + emits the
 	// RunMessage; the runner pod takes it from there. We compile
-	// the workflow here so the wire payload carries an inline IR
-	// (the runner currently doesn't support IRRef fallback). When
+	// the workflow here so the wire payload carries the IR (inline,
+	// or offloaded under its content id when it exceeds the queue
+	// payload — the publisher's IRRef fallback). When
 	// Source is supplied (cloud HTTP API) we compile from memory
 	// instead of reading from disk — the server pod has no shared
 	// filesystem with the client.
@@ -367,6 +397,10 @@ func (s *Service) Launch(parent context.Context, spec LaunchSpec) (*LaunchResult
 		if err != nil {
 			return nil, err
 		}
+		if err := checkPinnedProgram(spec, cs); err != nil {
+			return nil, err
+		}
+		settleWorkflowRepositoryWrite(&spec, wf)
 		// Fail before persisting/publishing a queued run. The runner repeats
 		// this check in BuildExecutor, but discovering an unsafe backend only
 		// after queue admission would leave a paid launch to fail remotely.
@@ -440,6 +474,16 @@ func (s *Service) Launch(parent context.Context, spec LaunchSpec) (*LaunchResult
 	// queued doc (surfaced on the board's TODO lane) and started later by
 	// the scheduler when a slot frees.
 	if spec.ParentRunID == "" && s.pipelineQueue != nil {
+		// A queued document is already a launch commitment. Resolve before
+		// admitting it; the scheduler revalidates the source when it starts.
+		wf, cs, _, err := compileForLaunch(spec.FilePath, spec.Source, spec.BundleDir, spec.BundleEntry, s.effectiveWorkDir(spec.WorkDir), spec.Trust)
+		if err != nil {
+			return nil, err
+		}
+		spec.ExecutionContext, err = s.resolveExecutionContext(parent, runID, spec, wf, cs.Hash)
+		if err != nil {
+			return nil, err
+		}
 		admitted, pos := s.pipelineQueue.admitOrEnqueue(runID, spec)
 		if !admitted {
 			return s.enqueuePipeline(parent, runID, spec, pos)
@@ -526,6 +570,11 @@ func (s *Service) LaunchSourceAdmission(ctx context.Context, parentRunID, delega
 // runs inherits, read off their documents once. The pool is "" when no
 // untrusted source carries one; two untrusted sources on two pools are
 // refused.
+//
+// Each source is read through the read door (store.ObserveRunFrom), so a
+// launch from an Exact run reads its facts instead of being refused before
+// its birth. The reading writes nothing to a source, so it takes no run
+// write lock (store.LockFreeObservation).
 func (s *Service) launchSourceFacts(ctx context.Context, parentRunID, delegationSourceRunID string) (GateAdmission, string, error) {
 	var out GateAdmission
 	pool := ""
@@ -536,7 +585,7 @@ func (s *Service) launchSourceFacts(ctx context.Context, parentRunID, delegation
 		if strings.TrimSpace(src.id) == "" {
 			continue
 		}
-		r, err := s.store.LoadRun(ctx, src.id)
+		_, r, err := store.ObserveRunFrom(ctx, s.store, src.id, store.LockFreeObservation())
 		if err != nil {
 			return GateAdmission{}, "", fmt.Errorf("runview: %w: the launch's %s %q: %w", store.ErrChildParentUnreadable, src.role, src.id, err)
 		}
@@ -559,18 +608,6 @@ func (s *Service) launchSourceFacts(ctx context.Context, parentRunID, delegation
 		out.ForkAuthorSubject = r.ForkAuthorSubject
 	}
 	return out, pool, nil
-}
-
-// hookEventObservers builds ExecutorSpec.EventObservers for every
-// in-process execution (launch AND resume): the caller's extra observers
-// plus the broker. Backend-hook events (assistant_text, tool_*, llm_*)
-// never fire the engine's observer, so without the broker here a
-// declared supervisor observing via ObserveRun — and any live broker
-// subscriber of an in-process run — is blind to the agent's own words.
-// Subscribers dedup by Seq, and the two event sets are disjoint, so
-// nothing arrives twice.
-func (s *Service) hookEventObservers(extra []func(store.Event)) []func(store.Event) {
-	return append(append([]func(store.Event){}, extra...), s.broker.Publish)
 }
 
 // foldAndScreen folds the resolved routing policy's override cells under
@@ -620,27 +657,44 @@ func foldAndScreen(wf *ir.Workflow, spec *LaunchSpec, runBackend string) ([]stri
 	spec.LaunchModelOverrides = slices.Clone(spec.ModelOverrides)
 	sourced := foldSourcedOverrides(spec.ModelOverrides, spec.LLMRoutePolicy, bot)
 	spec.ModelOverrides = plainModelOverrideEntries(sourced)
-	// A finding a slot dial decides at the runner warns; the first decided
-	// one refuses.
-	var warnings []string
-	for _, f := range composedPairFindings(wf, sourced, runBackend, bot, spec.LLMRoutePolicy) {
-		if f.undecided {
-			warnings = append(warnings, "the launch's override cells "+f.sentence())
-			continue
-		}
-		return nil, fmt.Errorf("runview: model overrides for %s: %w", f.subject(), f.err)
+	warnings, err := screenComposedPairs(composedPairFindings(wf, sourced, runBackend, bot, spec))
+	if err != nil {
+		return nil, err
 	}
 	if spec.RefuseUndecidedRoutingFields {
 		if err := refuseUndecidedRoutingFields(wf, spec); err != nil {
 			return nil, err
 		}
 	}
-	screenWarnings, err := screenModelOverridePermissions(wf, toModelOverrides(spec.ModelOverrides), spec.Permission)
+	overrides := toModelOverrides(spec.ModelOverrides)
+	screenWarnings, err := screenModelOverridePermissions(wf, overrides, spec.Permission)
 	if err != nil {
 		return nil, err
 	}
 	warnings = append(warnings, screenWarnings...)
+	// As at compile time, predict the shipped sandbox default. Only the
+	// runner can check the actual driver, operator override and final vars.
+	effective, _ := runtime.ApplySandboxFloor(wf, spec.BotSourceTier, "")
+	if runtime.WorkflowSandboxActive(effective, "", "auto") {
+		view := model.RouteViewForLaunch(wf, overrides, nil, spec.Vars, spec.TrustedVarNames)
+		view.Vars = view.DecidedVars()
+		warnings = append(warnings, overrideSandboxWarnings(view, spec.Permission, nil)...)
+	}
 	warnings = append(warnings, codemodeLaunchWarnings(wf, spec.Codemode, spec.CodemodeBounds)...)
+	// A launch knows only its own bot. The integration write screen
+	// instead asks about all enabled bots together so an exact match on
+	// another bot always wins over a spelling hint.
+	if pol := spec.LLMRoutePolicy; pol != nil {
+		for _, cell := range pol.Overrides {
+			sel, err := llmroute.ParseSelector(cell.Selector)
+			if err != nil {
+				continue
+			}
+			if hint := BotSelectorHint(sel, []llmroute.BotIdentity{bot}); hint != "" {
+				warnings = append(warnings, fmt.Sprintf("routing: override cell %q does not match this launch of bot %q — %s", cell.Selector, bot.ID, hint))
+			}
+		}
+	}
 	return append(warnings, zeroMatchWarnings(wf, spec.LLMRoutePolicy, bot)...), nil
 }
 
@@ -655,15 +709,6 @@ func foldAndScreen(wf *ir.Workflow, spec *LaunchSpec, runBackend string) ([]stri
 // MODE: what the caller expressed, else what the doc carries.
 func firstNonEmpty(restated, replayed string) string {
 	if restated != "" {
-		return restated
-	}
-	return replayed
-}
-
-// firstNonNullBounds is firstNonEmpty for the bounds raise: the re-stating
-// pointer wins, the doc's persisted pointer fills the silence.
-func firstNonNullBounds(restated, replayed *ir.CodemodeBounds) *ir.CodemodeBounds {
-	if restated != nil {
 		return restated
 	}
 	return replayed
@@ -697,7 +742,7 @@ func codemodeLaunchWarnings(wf *ir.Workflow, codemode string, bounds *ir.Codemod
 // foldAndScreenLaunch is foldAndScreen for a launch of its own rows — the
 // cloud and in-process launches and the preview — warning, after its
 // warnings, on each row that reaches nothing in wf
-// (unreachedLaunchRowWarnings). A subbot child folds its root's rows
+// (UnreachedLaunchRowWarnings). A subbot child folds its root's rows
 // through foldAndScreen alone: a root row names the root's sites as well as
 // a child's, so one that pins nothing in a child is no typo.
 func foldAndScreenLaunch(wf *ir.Workflow, spec *LaunchSpec, runBackend string) ([]string, error) {
@@ -706,16 +751,32 @@ func foldAndScreenLaunch(wf *ir.Workflow, spec *LaunchSpec, runBackend string) (
 	if err != nil {
 		return nil, err
 	}
-	return append(warnings, unreachedLaunchRowWarnings(wf, rows, launchBotIdentity(spec))...), nil
+	return append(warnings, UnreachedLaunchRowWarnings(wf, rows, launchBotIdentity(spec))...), nil
+}
+
+// queuedBirthKey marks the context of a queued birth (withQueuedBirth).
+type queuedBirthKey struct{}
+
+// withQueuedBirth marks ctx for startInProcess to birth a queued document
+// from the launch preimage of the engine the scheduler's later start builds,
+// and to start nothing: a root the concurrency gate parks on a store whose
+// birth policy births Exact (enqueuePipeline). Its first start then finds the
+// birth equal to its stamp (ADR-181 D3).
+func withQueuedBirth(ctx context.Context) context.Context {
+	return context.WithValue(ctx, queuedBirthKey{}, true)
 }
 
 // startInProcess compiles + builds + spawns a run in this process. It is
-// the shared body of an immediate Launch and the scheduler's start of a
-// previously-queued root. precreate controls doc creation: true mints a
-// fresh running doc (the normal launch path); false starts against an
-// existing queued doc (the engine's runResolveDoc transitions it
-// queued→running), used when the concurrency gate deferred the launch.
-func (s *Service) startInProcess(parent context.Context, runID string, spec LaunchSpec, precreate bool) (*LaunchResult, error) {
+// the shared body of an immediate Launch, the queued birth of a root the
+// concurrency gate parks, and the scheduler's start of a previously-queued
+// root. precreate controls doc creation: true mints a fresh running doc (the
+// normal launch path), or a queued one it does not start under a context
+// marked withQueuedBirth; false starts against an existing queued doc (the
+// engine's runResolveDoc transitions it queued→running), used when the
+// concurrency gate deferred the launch.
+func (s *Service) startInProcess(parent context.Context, runID string, spec LaunchSpec, precreate bool) (result *LaunchResult, returnErr error) {
+	queuedBirth, _ := parent.Value(queuedBirthKey{}).(bool)
+	queuedBirth = queuedBirth && precreate
 	// The in-process engine roots at the effective workdir (the launch's
 	// override, else the service root) — the same directory the plugin
 	// `{{workspace}}` placeholders resolve against at compile time,
@@ -755,14 +816,188 @@ func (s *Service) startInProcess(parent context.Context, runID string, spec Laun
 		return nil, err
 	}
 	logZeroMatchOnce(s.logger, foldWarnings)
+
+	ctxContract, contextErr := s.resolveExecutionContext(parent, runID, spec, wf, hash)
+	if contextErr != nil {
+		return nil, contextErr
+	}
+	// Fold the bundle's file-based presets (presets/<name>.md) into wf so a
+	// studio `--preset <name>` selection resolves a file-based sous-bot — not
+	// just an in-source presets: entry — and its var overrides apply below.
+	// The engine re-applies this as a backstop and also pushes the prompt
+	// bias + skill hints into every model task it builds ("## Focus"). The
+	// bundle is the one the compile used — one open, one truth.
+	if launchBundle != nil {
+		runtime.MergeBundlePresets(wf, launchBundle, spec.Preset, s.runLoggerFor(runID))
+	}
+
+	inputs := make(map[string]any, len(spec.Vars))
+	if spec.Preset != "" {
+		preset, ok := wf.Presets[spec.Preset]
+		if !ok {
+			available := make([]string, 0, len(wf.Presets))
+			for name := range wf.Presets {
+				available = append(available, name)
+			}
+			sort.Strings(available)
+			if len(available) == 0 {
+				return nil, fmt.Errorf("preset %q: workflow has no presets declared", spec.Preset)
+			}
+			return nil, fmt.Errorf("preset %q: unknown preset (available: %s)", spec.Preset, strings.Join(available, ", "))
+		}
+		for k, v := range preset.Values {
+			inputs[k] = v
+		}
+	}
+	for k, v := range spec.Vars {
+		inputs[k] = v
+	}
+	// An input that names no var of the workflow is refused, not dropped:
+	// the run would execute on defaults while the operator believes it was
+	// parameterised (#1757) — the verdict, the report and the journal would
+	// all be about a configuration that was never applied. Naming the key
+	// and the declared set. Spec.AllowUnknownInputs is the operator's
+	// explicit opt-out (CLI --allow-unknown-inputs, the dispatcher's
+	// warn-and-proceed contract): the keys ride, said at warn — forwarding
+	// an undeclared payload key to a subbot through {{input.*}} is their
+	// legitimate use (C149), a typo'd key is the default's refusal. The
+	// runner re-applies the same check on the queued path, so a cloud run
+	// cannot skip it by having been admitted here.
+	//
+	// The engine-injected names are NOT unknowns (#2416): an env-shaped
+	// bot-var name (a provision's stamped ITERION_VIBE_* dials) is answered
+	// by the engine's expansion through the bot-vars ladder, so refusing it
+	// refused every API launch of a provisioned bot. The classification is
+	// platformcfg's, shared by every door so the check cannot drift.
+	if unknown := ir.UnknownInputNames(wf, spec.Vars); len(unknown) > 0 {
+		if _, refused := platformcfg.SplitEngineInjectedInputs(unknown); len(refused) > 0 {
+			if !spec.AllowUnknownInputs {
+				return nil, fmt.Errorf("launch input %s names no var of the workflow (declared: %s)",
+					strings.Join(refused, ", "), strings.Join(ir.DeclaredVarNames(wf), ", "))
+			}
+			s.logger.Warn("launch input %s name(s) no var of the workflow — riding the launch on the operator's opt-out (declared: %s)",
+				strings.Join(refused, ", "), strings.Join(ir.DeclaredVarNames(wf), ", "))
+		}
+	}
+
+	// Resolve the credential-derived topology vars (review_mode,
+	// plan_review, llm_families; no-op unless the workflow declares the
+	// matching var). Mirrors the CLI so studio/API/dispatcher launches
+	// resolve the same way. The spec override (studio toggle) wins over a
+	// --var review_mode; both win over auto.
+	if inj := reviewtopology.InjectAll(wf, inputs, reviewtopology.InventoryFromReport(detect.Detect(parent)), spec.ReviewMode); inj.Summary() != "" {
+		s.logger.Info("%s", inj.Summary())
+	}
+
 	// The tenant's providers lock holds on this lane too (#2665 item 7):
 	// the publisher's gate, read before it seals, is read here before the
-	// executor is built.
-	if err := refuseOutsideAllowlist(wf, &spec); err != nil {
+	// executor is built — on the inputs the run stores, after the preset
+	// merge and the topology injection, so the launch walks exactly the
+	// vars the resume gate later reads back and a run the launch admits is
+	// never refused at the resume of its unchanged document. A value the
+	// launch did not set — a preset's, written by the bot author, or one the
+	// engine injected — narrows as trusted; a key the launch also sets keeps
+	// the launch's own trust.
+	gateTrusted := append([]string(nil), spec.TrustedVarNames...)
+	for k := range inputs {
+		if _, launched := spec.Vars[k]; !launched {
+			gateTrusted = append(gateTrusted, k)
+		}
+	}
+	if err := refuseOutsideAllowlistOn(wf, &spec, inputs, gateTrusted); err != nil {
 		return nil, err
 	}
 
-	_, runLogger := s.prepareRunLog(runID)
+	// The var constraints, on the values the engine will start with, before
+	// the run is spawned: refused on the request, as the cloud publisher
+	// refuses them, rather than by the engine a moment after the launch was
+	// accepted. The engine judges them again.
+	if err := GateLaunchVars(wf, inputs); err != nil {
+		return nil, err
+	}
+
+	runName := store.GenerateRunName(spec.FilePath + ":" + runID)
+	fin := finalizationOpts{
+		mergeInto:     spec.MergeInto,
+		branchName:    spec.BranchName,
+		mergeStrategy: spec.MergeStrategy,
+		autoMerge:     spec.AutoMerge,
+	}
+	cb := callbackOpts{
+		url:        spec.CallbackURL,
+		token:      spec.CallbackToken,
+		answerNode: spec.CallbackAnswerNode,
+	}
+	ex := launchExtras{workDir: workDir, dailyCap: spec.DailyCap, source: spec.SourceRef, routingPolicy: spec.RoutingPolicy, routePolicy: spec.LLMRoutePolicy, launchRows: RunModelOverrides(spec.LaunchModelOverrides), poolAttachment: spec.PoolAttachment, onOutcome: spec.OnOutcome, observers: spec.ExtraObservers, loopBudgetGuard: spec.LoopBudgetGuard, supervisors: spec.Supervisors, budgetAsk: spec.Budget, executionContext: ctxContract, permission: spec.Permission, codemode: spec.Codemode, codemodeBounds: spec.CodemodeBounds, worktreeBaseCommit: spec.WorktreeBaseCommit, botOrigin: spec.BotOrigin, delegation: spec.Delegation, budgetOverrides: rawBudget, compiled: cs, botSourceTier: spec.BotSourceTier}
+
+	var preparation store.RunInvocationPreparation = store.ExistingRunInvocation{ID: runID}
+	birthCtx := parent
+	if precreate {
+		var preimage *store.RunLaunchPreimage
+		var status store.RunStatus
+		if queuedBirth {
+			status = store.RunStatusQueued
+		}
+		birthCtx, preimage, err = s.launchPreimage(parent, runID, spec, wf, inputs, hash, runName, launchBundle, fin, cb, ex, status)
+		if err != nil {
+			return nil, err
+		}
+		preparation = store.LaunchBirthInvocation{Preimage: preimage}
+		// A store that births no preimage births the launch's creation spec
+		// alone (store.LaunchBirthInvocation): spawnRun then writes the
+		// launch facts the preimage carries, as it always has.
+		ex.launchBorn = store.AsRunLaunchCreator(s.store) != nil
+	}
+	invocation, err := store.PrepareRunInvocation(birthCtx, s.store, preparation)
+	if err != nil {
+		if invocation.Context != nil {
+			err = runtime.AbortPreparedRun(invocation.Context, s.store, invocation, err)
+		}
+		if invocation.OwnedBirth && !store.IsValueFormatRefusal(err) {
+			return nil, &RunPersistedError{RunID: runID, Err: err}
+		}
+		return nil, err
+	}
+	if queuedBirth {
+		// Born queued: the scheduler starts it when a slot frees.
+		return &LaunchResult{RunID: runID}, nil
+	}
+	if !precreate {
+		// A queued run born Exact × Incarnation was born from this launch's
+		// preimage (withQueuedBirth): it carries the launch facts spawnRun
+		// would otherwise write after the birth, and its start compares
+		// them, never saves them. A legacy queued run keeps those writes.
+		format, protocol := store.ExactBirths.Binding()
+		ex.launchBorn = invocation.Run != nil && store.ValueFormat(invocation.Run.FormatVersion) == format && invocation.Run.DataProtocol == protocol
+	}
+	parent = invocation.Context
+	defer func() {
+		if returnErr == nil {
+			return
+		}
+		var persisted *RunPersistedError
+		if runtime.PreparedCancellation(parent, returnErr) {
+			// A cancelled launch retires its birth against the original.
+			returnErr = runtime.AbortPreparedRun(parent, s.store, invocation, returnErr)
+		} else if invocation.OwnedBirth && !store.IsValueFormatRefusal(returnErr) && !errors.As(returnErr, &persisted) {
+			// Any other failure before the engine starts ends the run this
+			// launch made as never having left its launch path, written under
+			// the birth's binding: a submission key's next attempt then reads
+			// it spent, never handed on. spawnRun ends the run of each failure
+			// it reports as a RunPersistedError.
+			returnErr = s.endCreatedRun(context.WithoutCancel(parent), runID, returnErr)
+			return
+		}
+		if returnErr != nil && invocation.OwnedBirth && !store.IsValueFormatRefusal(returnErr) && !errors.As(returnErr, &persisted) {
+			returnErr = &RunPersistedError{RunID: runID, Err: returnErr}
+		}
+	}()
+
+	runLog, runLogger := s.prepareRunLog(parent, runID)
+	// The bail stays the launcher's until spawnRun hands the run to its
+	// goroutine: an error before that releases it and classifies the run.
+	logOwner := s.ownRunLog(parent, runID, runLog, logMemoryOnly)
+	defer logOwner.Abandon()
 
 	// The connector catalog an `action:` node resolves through, on the same
 	// terms as the CLI: without it the same `.bot` runs from `iterion run` and
@@ -774,7 +1009,7 @@ func (s *Service) startInProcess(parent context.Context, runID string, spec Laun
 	// that ever reaches it (#1802).
 	connectors, connectorClient, err := s.localConnectors(wf, spec.WorkDir, connection.TrustOfRun(spec.Trust))
 	if err != nil {
-		s.dropRunLog(runID)
+		// logOwner.Abandon (deferred) returns the bail and classifies the run.
 		return nil, err
 	}
 
@@ -787,14 +1022,13 @@ func (s *Service) startInProcess(parent context.Context, runID string, spec Laun
 	// via runtime.WithEventObserver (wired in engineOptions from
 	// launchExtras.observers). The raw store keeps every capability.
 	executor, err := BuildExecutor(ExecutorSpec{
-		// The launch's identity, detached from its cancellation: the
-		// executor's store calls outlive the request and are tenant-scoped,
-		// and on the Mongo store a tenantless one panics (see spawnRun).
 		Ctx:            context.WithoutCancel(parent),
 		Workflow:       wf,
 		Vars:           spec.Vars,
+		RouteInputs:    inputs,
 		Store:          s.store,
-		EventObservers: s.hookEventObservers(spec.ExtraObservers),
+		EventObservers: spec.ExtraObservers,
+		EventBroker:    s.broker,
 		RunID:          runID,
 		Logger:         runLogger,
 		StoreDir:       s.storeDir,
@@ -838,120 +1072,55 @@ func (s *Service) startInProcess(parent context.Context, runID string, spec Laun
 		UsageCapSource:  s.usageCapSource,
 	})
 	if err != nil {
-		s.dropRunLog(runID)
 		return nil, err
 	}
 	executor.SetRunExtraEnv(s.runEnv)
 
-	// Fold the bundle's file-based presets (presets/<name>.md) into wf so a
-	// studio `--preset <name>` selection resolves a file-based sous-bot — not
-	// just an in-source presets: entry — and its var overrides apply below.
-	// The engine re-applies this as a backstop and also pushes the prompt
-	// bias + skill hints into every model task it builds ("## Focus"). The
-	// bundle is the one the compile used — one open, one truth.
-	if launchBundle != nil {
-		runtime.MergeBundlePresets(wf, launchBundle, spec.Preset, runLogger)
-	}
-
-	inputs := make(map[string]any, len(spec.Vars))
-	if spec.Preset != "" {
-		preset, ok := wf.Presets[spec.Preset]
-		if !ok {
-			s.dropRunLog(runID)
-			available := make([]string, 0, len(wf.Presets))
-			for name := range wf.Presets {
-				available = append(available, name)
-			}
-			sort.Strings(available)
-			if len(available) == 0 {
-				return nil, fmt.Errorf("preset %q: workflow has no presets declared", spec.Preset)
-			}
-			return nil, fmt.Errorf("preset %q: unknown preset (available: %s)", spec.Preset, strings.Join(available, ", "))
-		}
-		for k, v := range preset.Values {
-			inputs[k] = v
-		}
-	}
-	for k, v := range spec.Vars {
-		inputs[k] = v
-	}
-
-	// An input that names no var of the workflow is refused, not dropped:
-	// the run would execute on defaults while the operator believes it was
-	// parameterised (#1757) — the verdict, the report and the journal would
-	// all be about a configuration that was never applied. Naming the key
-	// and the declared set. Spec.AllowUnknownInputs is the operator's
-	// explicit opt-out (CLI --allow-unknown-inputs, the dispatcher's
-	// warn-and-proceed contract): the keys ride, said at warn — forwarding
-	// an undeclared payload key to a subbot through {{input.*}} is their
-	// legitimate use (C149), a typo'd key is the default's refusal. The
-	// runner re-applies the same check on the queued path, so a cloud run
-	// cannot skip it by having been admitted here.
-	//
-	// The engine-injected names are NOT unknowns (#2416): an env-shaped
-	// bot-var name (a provision's stamped ITERION_VIBE_* dials) is answered
-	// by the engine's expansion through the bot-vars ladder, so refusing it
-	// refused every API launch of a provisioned bot. The classification is
-	// platformcfg's, shared by every door so the check cannot drift.
-	if unknown := ir.UnknownInputNames(wf, spec.Vars); len(unknown) > 0 {
-		if _, refused := platformcfg.SplitEngineInjectedInputs(unknown); len(refused) > 0 {
-			if !spec.AllowUnknownInputs {
-				s.dropRunLog(runID)
-				return nil, fmt.Errorf("launch input %s names no var of the workflow (declared: %s)",
-					strings.Join(refused, ", "), strings.Join(ir.DeclaredVarNames(wf), ", "))
-			}
-			runLogger.Warn("launch input %s name(s) no var of the workflow — riding the launch on the operator's opt-out (declared: %s)",
-				strings.Join(refused, ", "), strings.Join(ir.DeclaredVarNames(wf), ", "))
-		}
-	}
-
-	// Resolve the credential-derived topology vars (review_mode,
-	// plan_review, llm_families; no-op unless the workflow declares the
-	// matching var). Mirrors the CLI so studio/API/dispatcher launches
-	// resolve the same way. The spec override (studio toggle) wins over a
-	// --var review_mode; both win over auto.
-	if inj := reviewtopology.InjectAll(wf, inputs, reviewtopology.InventoryFromReport(detect.Detect(parent)), spec.ReviewMode); inj.Summary() != "" {
-		runLogger.Info("%s", inj.Summary())
-	}
-
-	// The var constraints, on the values the engine will start with, before
-	// the run is spawned: refused on the request, as the cloud publisher
-	// refuses them, rather than by the engine a moment after the launch was
-	// accepted. The engine judges them again.
-	if err := GateLaunchVars(wf, inputs); err != nil {
-		s.dropRunLog(runID)
-		return nil, err
-	}
-
-	runName := store.GenerateRunName(spec.FilePath + ":" + runID)
-	fin := finalizationOpts{
-		mergeInto:     spec.MergeInto,
-		branchName:    spec.BranchName,
-		mergeStrategy: spec.MergeStrategy,
-		autoMerge:     spec.AutoMerge,
-	}
-	cb := callbackOpts{
-		url:        spec.CallbackURL,
-		token:      spec.CallbackToken,
-		answerNode: spec.CallbackAnswerNode,
-	}
-	ctxContract := s.resolveExecutionContext(parent, runID, spec, wf, hash)
-
-	precreateInputs := inputs
-	if !precreate {
-		// The queued doc already exists; let the engine claim it
-		// (queued→running via runResolveDoc) instead of re-creating.
-		precreateInputs = nil
-	}
-	return s.spawnRun(parent, runID, wf, hash, spec.FilePath, runName, launchBundle, fin, cb, executor, runLogger, spec.Timeout, false,
+	return s.spawnRun(parent, runID, wf, hash, spec.FilePath, runName, launchBundle, fin, cb, executor, runLogger, runLog, logOwner, spec.Timeout, false,
 		spec.AttachmentPromote, spec.Preset, RunModelOverrides(spec.ModelOverrides),
 		spec.ParentRunID,
-		precreateInputs,
-		launchExtras{workDir: workDir, dailyCap: spec.DailyCap, source: spec.SourceRef, routingPolicy: spec.RoutingPolicy, routePolicy: spec.LLMRoutePolicy, launchRows: RunModelOverrides(spec.LaunchModelOverrides), poolAttachment: spec.PoolAttachment, onOutcome: spec.OnOutcome, observers: spec.ExtraObservers, loopBudgetGuard: spec.LoopBudgetGuard, supervisors: spec.Supervisors, budgetAsk: spec.Budget, executionContext: ctxContract, permission: spec.Permission, codemode: spec.Codemode, codemodeBounds: spec.CodemodeBounds, worktreeBaseCommit: spec.WorktreeBaseCommit, botOrigin: spec.BotOrigin, delegation: spec.Delegation, budgetOverrides: rawBudget, compiled: cs, botSourceTier: spec.BotSourceTier},
+		invocation.OwnedBirth,
+		ex,
 		s.store,
 		func(ctx, _ context.Context, eng *runtime.Engine) error {
-			return eng.Run(ctx, runID, inputs)
+			return eng.RunPrepared(ctx, runID, inputs, invocation)
 		})
+}
+
+// launchPreimage is phase 0 of an in-process launch's birth (ADR-181 D3):
+// the launch preimage of the engine spawnRun builds for the run, from the
+// same options (runEngineOptions), on the launch's own facts: its run ID,
+// its inputs, its bot, its parent, its birth status (empty: the store's
+// default), and the routing-policy snapshot and pool attachment the launch
+// resolved, which no engine option states. A child's
+// preimage shares its parent's binding, observed through the store's read
+// door; a parent that cannot be read refuses the launch
+// (store.ErrChildParentUnreadable), as the store refuses a child whose
+// parent it cannot read. The returned context is the one the birth is made
+// under.
+func (s *Service) launchPreimage(ctx context.Context, runID string, spec LaunchSpec, wf *ir.Workflow, inputs map[string]any, hash, runName string, launchBundle *bundle.Bundle, fin finalizationOpts, cb callbackOpts, ex launchExtras, status store.RunStatus) (context.Context, *store.RunLaunchPreimage, error) {
+	launch := store.Run{ID: runID, ParentRunID: spec.ParentRunID, Inputs: inputs, BotID: ResolveBotID(spec.BotID, BundleNameForPath(spec.FilePath), spec.FilePath), Status: status}
+	if spec.LLMRoutePolicy != nil {
+		lp := *spec.LLMRoutePolicy // copy: never share the caller's pointer
+		launch.LLMRoutePolicy = &lp
+	}
+	if spec.PoolAttachment != nil {
+		pa := *spec.PoolAttachment // copy: never share the caller's pointer
+		launch.PoolAttachment = &pa
+	}
+	if spec.ParentRunID != "" {
+		bound, _, err := store.ObserveRun(store.WithoutRunDataBinding(ctx), s.store, spec.ParentRunID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: run %s names parent %q: %w", store.ErrChildParentUnreadable, runID, spec.ParentRunID, err)
+		}
+		ctx = bound
+	}
+	opts := s.runEngineOptions(nil, hash, spec.FilePath, runName, fin, cb, &ex, launchBundle, false, spec.AttachmentPromote, spec.Preset, RunModelOverrides(spec.ModelOverrides), spec.ParentRunID)
+	p, err := runtime.LaunchPreimageOf(ctx, wf, s.store, launch, opts...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("runview: launch preimage of run %s: %w", runID, err)
+	}
+	return ctx, p, nil
 }
 
 // resumeSourceRefusal is what the source check refuses without --force, nil
@@ -973,10 +1142,14 @@ func resumeSourceRefusal(r *store.Run, hash string, b *bundle.Bundle, identityEr
 	return err, false
 }
 
-// alsoNamingSourceChange is a scratch or lineage refusal that also names
-// the source check's refusal when there is one, as the engine's does: the
-// operator sees every consent the resume needs before giving any.
-func alsoNamingSourceChange(refusal, sourceRefusal error, forced bool) error {
+// alsoNamingForceable is a scratch or lineage refusal that also names what
+// --force accepts besides, as the engine's does — a replay the run's record
+// calls for, the source check's refusal when there is one: the operator sees
+// every consent the resume needs before giving any.
+func alsoNamingForceable(r *store.Run, refusal, sourceRefusal error, forced bool) error {
+	if forced {
+		refusal = runtime.WithAcceptedReplay(r, refusal)
+	}
 	if sourceRefusal == nil {
 		return refusal
 	}
@@ -984,6 +1157,16 @@ func alsoNamingSourceChange(refusal, sourceRefusal error, forced bool) error {
 		return runtime.WithSourceChangeForced(refusal)
 	}
 	return runtime.WithSourceChange(refusal)
+}
+
+// replayRefusal is runtime.ReplayRefusal for a resume --force was not given to.
+func (s *Service) replayRefusal(ctx context.Context, r *store.Run, wf *ir.Workflow, hash string, legacy bool, spec ResumeSpec, sourceErr error) error {
+	if spec.Force {
+		return nil
+	}
+	return runtime.ReplayRefusal(ctx, s.store, r, runtime.ReplayLosses{
+		Workflow: wf, Hash: hash, SourceChanged: sourceErr != nil, LegacyDigest: legacy, KeepsScratch: spec.AcceptScratchLoss,
+	})
 }
 
 // PreflightResume runs the checks Resume performs before it takes any
@@ -1006,16 +1189,24 @@ func (s *Service) PreflightResume(parent context.Context, spec ResumeSpec) error
 	if spec.RunID == "" {
 		return errors.New("runview: run_id is required")
 	}
-	if spec.FilePath == "" {
-		return errors.New("runview: file_path is required")
+	// A source with no path resumes, as it launches (#3924): a cloud launch
+	// may send its source alone.
+	if spec.FilePath == "" && spec.Source == "" {
+		return errors.New("runview: file_path or source is required")
 	}
-	r, err := s.store.LoadRun(parent, spec.RunID)
+	parent, r, err := store.LoadRunWithValueFormat(parent, s.store, spec.RunID)
 	if err != nil {
+		return err
+	}
+	if err := spec.ExpectOrigin.Verify(r); err != nil {
 		return err
 	}
 	// Resume's own choke point, answered here too: the preflight exists so
 	// a resume Resume would refuse never consumes what the caller staged.
 	if err := CheckResumeAdmitted(r, spec.Admitted); err != nil {
+		return err
+	}
+	if err := runtime.CheckModelEffectReplay(r); err != nil {
 		return err
 	}
 	if err := validateResumable(r, spec.Answers, spec.Automatic); err != nil {
@@ -1036,14 +1227,23 @@ func (s *Service) PreflightResume(parent context.Context, spec ResumeSpec) error
 	// source would otherwise waive a loss the operator was never shown.
 	hash := pfSources.Hash
 	sourceErr, legacy := resumeSourceRefusal(r, hash, pfBundle, identityErr)
+	if err := s.replayRefusal(parent, r, wf, hash, legacy, spec, sourceErr); err != nil {
+		return err
+	}
 	if err := runtime.ValidateResumeScratch(parent, s.store, r, wf, spec.AcceptScratchLoss); err != nil {
-		return alsoNamingSourceChange(err, sourceErr, spec.Force)
+		return alsoNamingForceable(r, err, sourceErr, spec.Force)
 	}
 	if err := runtime.ValidateResumeLineage(parent, s.store, r, spec.Force, spec.AcceptScratchLoss); err != nil {
-		return alsoNamingSourceChange(err, sourceErr, spec.Force)
+		return alsoNamingForceable(r, err, sourceErr, spec.Force)
 	}
 	if sourceErr != nil && !spec.Force {
 		return s.scratchBeforeForce(parent, r, wf, spec, runtime.WithSourceChange, sourceErr)
+	}
+	// The providers lock, restated before anything consumes the staged
+	// uploads: on a publisher it anticipates SubmitResume's own walk (same
+	// frozen list, same dispatch view).
+	if err := refuseResumeOutsideAllowlist(wf, r); err != nil {
+		return err
 	}
 	_, err = runtime.ValidateResumeArtifactsPreflight(parent, s.store, r, wf, hash, spec.Force || legacy)
 	if errors.Is(err, runtime.ErrArtifactContractIncompatible) && !spec.Force {
@@ -1076,8 +1276,18 @@ func (s *Service) Resume(parent context.Context, spec ResumeSpec) (*LaunchResult
 	if spec.ExpectedStatus == store.RunStatusCancelled {
 		return nil, fmt.Errorf("runview: durable resume refuses cancelled run %q", spec.RunID)
 	}
-	if spec.FilePath == "" {
-		return nil, errors.New("runview: file_path is required")
+	// A frozen re-admission carries its program, not a path to compile, and
+	// a source with no path resumes as it launches (#3924).
+	if spec.FilePath == "" && spec.Source == "" && spec.Frozen == nil {
+		return nil, errors.New("runview: file_path or source is required")
+	}
+	if spec.Frozen != nil {
+		if s.publisher == nil {
+			return nil, fmt.Errorf("runview: resume %s: %w", spec.RunID, ErrFrozenResumeNotCloud)
+		}
+		if spec.Force {
+			return nil, fmt.Errorf("runview: resume %s: a frozen-program re-admission is never forced", spec.RunID)
+		}
 	}
 	if err := supervise.ValidateSupervisorsMode(spec.Supervisors); err != nil {
 		return nil, fmt.Errorf("supervisors: %w", err)
@@ -1089,6 +1299,9 @@ func (s *Service) Resume(parent context.Context, spec ResumeSpec) (*LaunchResult
 	// "inherit" in-process while the CLI refuses it at parse time.
 	if !ir.ValidCodemode(spec.Codemode) {
 		return nil, fmt.Errorf("codemode: %q is not a codemode value (on|off, empty inherits the DSL)", spec.Codemode)
+	}
+	if field := ir.CodemodeBoundsNegativeField(spec.CodemodeBounds); field != "" {
+		return nil, fmt.Errorf("codemode_bounds.%s: bound must be non-negative", field)
 	}
 	// E3 (part of #652 review round 1): validate the resume budget
 	// ask synchronously — a malformed max_duration ("4 hours") would
@@ -1114,8 +1327,14 @@ func (s *Service) Resume(parent context.Context, spec ResumeSpec) (*LaunchResult
 	// Propagate parent so the mongo backend's tenant filter applies:
 	// a cross-tenant Resume must resolve to not-found, not panic on a
 	// missing tenant_id in ctx (which Background carries).
-	r, err := s.store.LoadRun(parent, spec.RunID)
+	parent, r, err := store.LoadRunWithValueFormat(parent, s.store, spec.RunID)
 	if err != nil {
+		return nil, err
+	}
+	// A checked resume re-enters the run its surface admitted or nothing:
+	// compared before the admission and the reconcile below, which would
+	// otherwise judge and move a successor recreated under the ID.
+	if err := spec.ExpectOrigin.Verify(r); err != nil {
 		return nil, err
 	}
 	// The one choke point every resume surface crosses, judged on the
@@ -1131,37 +1350,55 @@ func (s *Service) Resume(parent context.Context, spec ResumeSpec) (*LaunchResult
 		// restart, abrupt goroutine exit) into a resumable status
 		// before validating, so the user doesn't have to wait for
 		// the next NewService call to clean it up.
-		reconciled, didReconcile, rcErr := s.reconcileRun(spec.RunID)
+		reconciled, didReconcile, rcErr := s.reconcileRun(parent, spec.RunID)
 		if rcErr != nil {
 			return nil, rcErr
 		}
 		if didReconcile {
+			if _, err := store.BindRunValueFormat(parent, reconciled); err != nil {
+				return nil, err
+			}
 			r = reconciled
 		}
 	}
 	if spec.ExpectedStatus != "" && r.Status != spec.ExpectedStatus {
 		return nil, fmt.Errorf("runview: run %q status changed: got %s, expected %s", r.ID, r.Status, spec.ExpectedStatus)
 	}
+	if err := runtime.CheckModelEffectReplay(r); err != nil {
+		return nil, err
+	}
 	if err := validateResumable(r, spec.Answers, spec.Automatic); err != nil {
 		return nil, err
+	}
+	// A frozen re-admission resumes the program its record names, bound to
+	// THIS document: an operator's resume or a re-admission since moved its
+	// attempt, and the record no longer speaks for the run.
+	if spec.Frozen != nil {
+		if err := spec.Frozen.Bind(r); err != nil {
+			return nil, err
+		}
 	}
 
 	// A bare spec (answer-human HTTP/WS, the async auto-resume) carries no
 	// source: re-derive it from the persisted run so a stored-bot run
 	// resumes on ITS bundle, not the pod's baked twin. Callers that already
 	// resolved (the resume handler, the retry sweeper) are left untouched.
-	if s.resumeFiller != nil && spec.Source == "" && spec.BundleDir == "" && spec.BotBundle == nil {
-		cleanup, ferr := s.resumeFiller(parent, r, &spec)
-		if ferr != nil {
-			return nil, fmt.Errorf("runview: resolve resume source: %w", ferr)
+	// A frozen re-admission resolves no source: its program travels with it.
+	var identityErr error
+	if spec.Frozen == nil {
+		if s.resumeFiller != nil && spec.Source == "" && spec.BundleDir == "" && spec.BotBundle == nil {
+			cleanup, ferr := s.resumeFiller(parent, r, &spec)
+			if ferr != nil {
+				return nil, fmt.Errorf("runview: resolve resume source: %w", ferr)
+			}
+			if cleanup != nil {
+				defer cleanup()
+			}
 		}
-		if cleanup != nil {
-			defer cleanup()
+		identityErr, err = resolveSharedResumeSpec(r, &spec)
+		if err != nil {
+			return nil, err
 		}
-	}
-	identityErr, err := resolveSharedResumeSpec(r, &spec)
-	if err != nil {
-		return nil, err
 	}
 	if s.resumePolicyFiller != nil {
 		if err := s.resumePolicyFiller(parent, r, &spec); err != nil {
@@ -1180,14 +1417,34 @@ func (s *Service) Resume(parent context.Context, spec ResumeSpec) (*LaunchResult
 	//
 	// Engine.Resume repeats the same check after acquiring the run lock, so a
 	// source/status change between this point and execution still fails closed.
-	spec.BundleDir = resumeBundleDir(r, spec)
-	wf, cs, resumeBundle, err := compileForLaunch(spec.FilePath, spec.Source, spec.BundleDir, spec.BundleEntry, s.effectiveWorkDir(r.WorkDir), r.Trust)
+	var wf *ir.Workflow
+	var cs *CompiledSource
+	var resumeBundle *bundle.Bundle
+	if spec.Frozen != nil {
+		// The parked program, decoded as the runner decodes it, its identity
+		// the envelope's — equal to the run's by the binding above, so no
+		// source check follows.
+		wf, err = DecodeTransportWorkflow(spec.Frozen.Envelope.IR)
+		if err != nil {
+			return nil, fmt.Errorf("runview: resume %s: decode its frozen program: %w", spec.RunID, err)
+		}
+		cs = &CompiledSource{Hash: spec.Frozen.Envelope.WorkflowHash}
+	} else {
+		spec.BundleDir = resumeBundleDir(r, spec)
+		wf, cs, resumeBundle, err = compileForLaunch(spec.FilePath, spec.Source, spec.BundleDir, spec.BundleEntry, s.effectiveWorkDir(r.WorkDir), r.Trust)
+		if err != nil {
+			// Typed here, at the resume's own refusal: compileForLaunch
+			// serves every launch, and only a resume reads its failure
+			// as an unloadable current program.
+			err = currentProgramUnloadable{err}
+		}
+	}
 	if err == nil {
 		// The launch's codemode warnings, restated — judged on the EFFECTIVE
 		// values (the re-state coalesced over the doc's replay, exactly what
 		// the executor will carry): bounds beside an off warn inert,
 		// above-ceiling bounds warn the ceiling, silence otherwise.
-		for _, w := range codemodeLaunchWarnings(wf, firstNonEmpty(spec.Codemode, r.CodemodeOverride), firstNonNullBounds(spec.CodemodeBounds, r.CodemodeBoundsOverride)) {
+		for _, w := range codemodeLaunchWarnings(wf, firstNonEmpty(spec.Codemode, r.CodemodeOverride), ir.ReplayCodemodeBounds(spec.CodemodeBounds, r.CodemodeBoundsOverride)) {
 			s.logger.Warn("runview: resume %s: %s", spec.RunID, w)
 		}
 	}
@@ -1204,15 +1461,34 @@ func (s *Service) Resume(parent context.Context, spec ResumeSpec) (*LaunchResult
 	// never rewrites the run — a whole-document save outside the claim
 	// would race every other writer).
 	hash := cs.Hash
-	sourceErr, legacy := resumeSourceRefusal(r, hash, resumeBundle, identityErr)
+	var sourceErr error
+	var legacy bool
+	if spec.Frozen == nil {
+		sourceErr, legacy = resumeSourceRefusal(r, hash, resumeBundle, identityErr)
+	}
+	if err := s.replayRefusal(parent, r, wf, hash, legacy, spec, sourceErr); err != nil {
+		return nil, err
+	}
 	if err := runtime.ValidateResumeScratch(parent, s.store, r, wf, spec.AcceptScratchLoss); err != nil {
-		return nil, alsoNamingSourceChange(err, sourceErr, spec.Force)
+		return nil, alsoNamingForceable(r, err, sourceErr, spec.Force)
 	}
 	if err := runtime.ValidateResumeLineage(parent, s.store, r, spec.Force, spec.AcceptScratchLoss); err != nil {
-		return nil, alsoNamingSourceChange(err, sourceErr, spec.Force)
+		return nil, alsoNamingForceable(r, err, sourceErr, spec.Force)
 	}
 	if sourceErr != nil && !spec.Force {
 		return nil, s.scratchBeforeForce(parent, r, wf, spec, runtime.WithSourceChange, sourceErr)
+	}
+	// The tenant's providers lock holds on the local lanes' resume too: the
+	// cloud resume runs the same walk in SubmitResume before it republishes,
+	// so a deployment that publishes holds none here. Read before anything
+	// moves the run — before the budget writes, resumeDetached (no
+	// subprocess is spawned past this line) and spawnRun — on the run's own
+	// frozen policy, so a source edited between park and resume cannot add a
+	// shape the launch's gate never walked.
+	if s.publisher == nil {
+		if err := refuseResumeOutsideAllowlist(wf, r); err != nil {
+			return nil, err
+		}
 	}
 	inProcessResume := s.publisher == nil && !detachedEnabled()
 	validateArtifacts := runtime.ValidateResumeArtifactsPreflight
@@ -1224,8 +1500,15 @@ func (s *Service) Resume(parent context.Context, spec ResumeSpec) (*LaunchResult
 		validateArtifacts = runtime.ValidateResumeArtifacts
 	}
 	// A legacy digest waives the revision the run's artifacts were published
-	// under, exactly as --force would: nothing else changed.
-	artifactPreflight, err := validateArtifacts(parent, s.store, r, wf, hash, spec.Force || legacy)
+	// under, exactly as --force would: nothing else changed. A checked
+	// resume's pass reads and reports on the run it verified: bound to its
+	// origin, a successor recreated under the ID since refuses its reads and
+	// the violation event it reports.
+	artifactCtx, err := spec.ExpectOrigin.Bind(parent, s.store)
+	if err != nil {
+		return nil, err
+	}
+	artifactPreflight, err := validateArtifacts(artifactCtx, s.store, r, wf, hash, spec.Force || legacy)
 	if errors.Is(err, runtime.ErrArtifactContractIncompatible) && !spec.Force {
 		return nil, s.scratchBeforeForce(parent, r, wf, spec, runtime.WithArtifactContractChange, err)
 	}
@@ -1279,15 +1562,35 @@ func (s *Service) Resume(parent context.Context, spec ResumeSpec) (*LaunchResult
 	// granular on purpose: a whole-doc SaveRun from the
 	// copy loaded at the top of this method would revert any transition
 	// that landed since (a cancel, a finish). Best-effort: a store blip
-	// here does not fail the resume.
+	// here does not fail the resume. A checked resume writes the run it
+	// verified: both writes are bound to its origin, and a write refused
+	// because the run behind the ID is no longer that origin refuses the
+	// resume — in every local mode, before a detached subprocess that would
+	// re-read the run by ID is spawned.
 	if raised {
+		bctx, berr := spec.ExpectOrigin.Bind(parent, s.store)
+		if berr != nil {
+			return nil, berr
+		}
+		failed := func(what string, err error) error {
+			if err == nil {
+				return nil
+			}
+			if spec.ExpectOrigin.Checked() && originRefused(err) {
+				return fmt.Errorf("runview: resume: %s on %s: %w", what, spec.RunID, err)
+			}
+			if s.logger != nil {
+				s.logger.Warn("runview: resume: %s on %s: %v", what, spec.RunID, err)
+			}
+			return nil
+		}
 		merged := runtime.MergeResumeBudgetAsk(spec.Budget, r.BudgetOverrides)
-		if perr := s.store.SetRunBudgetOverrides(parent, spec.RunID, runtime.RunBudgetOverridesOf(merged)); perr != nil && s.logger != nil {
-			s.logger.Warn("runview: resume: persist merged budget ask on %s: %v", spec.RunID, perr)
+		if err := failed("persist merged budget ask", s.store.SetRunBudgetOverrides(bctx, spec.RunID, runtime.RunBudgetOverridesOf(merged))); err != nil {
+			return nil, err
 		}
 		if snap := runtime.SnapshotBudgetForPersist(wf.Budget); snap != nil {
-			if serr := s.store.SetRunBudgetSnapshot(parent, spec.RunID, snap); serr != nil && s.logger != nil {
-				s.logger.Warn("runview: resume: refresh budget snapshot on %s: %v", spec.RunID, serr)
+			if err := failed("refresh budget snapshot", s.store.SetRunBudgetSnapshot(bctx, spec.RunID, snap)); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -1297,17 +1600,23 @@ func (s *Service) Resume(parent context.Context, spec ResumeSpec) (*LaunchResult
 	}
 	if detachedEnabled() {
 		spec.Budget = rawBudget
-		// The permission gate is replayed from the run doc, exactly as
-		// resumeExecutorSpec does for the in-process path. ResumeSpec
-		// carries no Permission of its own and `iterion resume` never
-		// reads the persisted override, so without this the subprocess
-		// re-resolves the gate from the workflow — usually `off` — and an
-		// operator's launch-time "deny" quietly stops applying at the
-		// first resume.
-		return s.resumeDetached(parent, spec, r.PermissionOverride, r)
+		return s.resumeDetached(parent, spec, r.PermissionOverride)
 	}
 
-	_, runLogger := s.prepareRunLog(spec.RunID)
+	// The steps below are the first to touch the run's directory: the log
+	// opened for append, the files directory, the lock file. A checked
+	// resume verifies the run behind the ID again right before them, so a
+	// successor recreated since the check at the top gains no entry of a
+	// resume refused later (the check under the spawn lock, the engine's).
+	if err := s.verifyOrigin(parent, spec.RunID, spec.ExpectOrigin); err != nil {
+		return nil, err
+	}
+	runLog, runLogger := s.prepareRunLog(parent, spec.RunID)
+	// Armed until spawnRun hands the run over: an error before that releases
+	// the bail and classifies the run (a failed resume of a paused run keeps
+	// logEndPaused, it does not read as a terminal finish).
+	logOwner := s.ownRunLog(parent, spec.RunID, runLog, logMemoryOnly)
+	defer logOwner.Abandon()
 
 	// A resume rebuilds the executor from scratch, so it needs the catalog
 	// too: without it a run that launched fine dies at the first action node
@@ -1319,7 +1628,6 @@ func (s *Service) Resume(parent context.Context, spec ResumeSpec) (*LaunchResult
 	// arriving through a different surface.
 	connectors, connectorClient, err := s.localConnectors(wf, "", connection.TrustOfRun(r.Trust))
 	if err != nil {
-		s.dropRunLog(spec.RunID)
 		return nil, err
 	}
 
@@ -1336,12 +1644,11 @@ func (s *Service) Resume(parent context.Context, spec ResumeSpec) (*LaunchResult
 		executorSpec.Codemode = spec.Codemode
 	}
 	if spec.CodemodeBounds != nil {
-		executorSpec.CodemodeBounds = spec.CodemodeBounds
+		executorSpec.CodemodeBounds = ir.ReplayCodemodeBounds(spec.CodemodeBounds, r.CodemodeBoundsOverride)
 	}
 	executorSpec.Connectors, executorSpec.ConnectorClient = connectors, connectorClient
 	executor, err := BuildExecutor(executorSpec)
 	if err != nil {
-		s.dropRunLog(spec.RunID)
 		return nil, err
 	}
 	executor.SetRunExtraEnv(s.runEnv)
@@ -1376,35 +1683,38 @@ func (s *Service) Resume(parent context.Context, spec ResumeSpec) (*LaunchResult
 		autoMerge:     r.AutoMerge,
 	}
 	claim := newResumeClaim()
-	res, err := s.spawnRun(parent, spec.RunID, wf, hash, spec.FilePath, runName, resumeBundle, resumeFin, callbackOpts{}, executor, runLogger, spec.Timeout, spec.Force,
+	res, err := s.spawnRun(parent, spec.RunID, wf, hash, spec.FilePath, runName, resumeBundle, resumeFin, callbackOpts{}, executor, runLogger, runLog, logOwner, spec.Timeout, spec.Force,
 		nil, r.Preset, nil,
 		r.ParentRunID,
-		nil,
+		false,
 		// r.ExtraSkills, re-read from the run record, is what makes an
 		// operator-added skill survive the SECOND turn of a conversation:
 		// the dock drives one resume per message.
 		launchExtras{
 			acceptScratchLoss: spec.AcceptScratchLoss,
+			automatic:         spec.Automatic,
 			onResumeAdmitted:  claim.admit,
 			onResumeClaimed:   claim.claim,
-			onOutcome:         claim.end,
-			loopBudgetGuard:   spec.LoopBudgetGuard, supervisors: spec.Supervisors,
+			// The caller's OnOutcome first: a refusal Resume returns through
+			// the claim has reached it by then.
+			onOutcome: func(err error) {
+				if spec.OnOutcome != nil {
+					spec.OnOutcome(err)
+				}
+				claim.end(err)
+			},
+			loopBudgetGuard: spec.LoopBudgetGuard, supervisors: spec.Supervisors,
 			expectedResumeStatus: spec.ExpectedStatus, resumeReceiptID: spec.ReceiptID,
 			artifactResumePreflight: artifactPreflight,
 			budgetOverrides:         RunBudgetOverrides(rawBudget),
+			expectOrigin:            spec.ExpectOrigin,
 			compiled:                cs,
 			extraSkills:             r.ExtraSkills, extraSkillsOrigin: "resume", permission: r.PermissionOverride,
-			// The codemode launch choice replays from the run doc, and a
-			// ResumeSpec that re-states wins — COALESCED HERE, not at the
-			// executor merge below, for a reason tour 2 proved by
-			// execution: the value this struct carries is what the engine
-			// stamps back onto the doc. Carrying the doc's value alone made
-			// a re-state one-shot — live for the resume that asked, gone
-			// from the doc, and the NEXT silent resume replayed the launch's
-			// original decision, re-arming a capability the operator had
-			// killed at that first resume.
-			codemode:       firstNonEmpty(spec.Codemode, r.CodemodeOverride),
-			codemodeBounds: firstNonNullBounds(spec.CodemodeBounds, r.CodemodeBoundsOverride),
+			// Execution bounds replay the doc, but a quota patch only comes
+			// from the resume request. Replayed dimensions are not writes.
+			codemode:            executorSpec.Codemode,
+			codemodeBounds:      executorSpec.CodemodeBounds,
+			resumeCodemodeQuota: CodemodeResumeQuota(spec.CodemodeBounds),
 			// The launch's sandbox choices, replayed off the record so
 			// the studio's in-process resume respects `--sandbox none`
 			// the same way the CLI resume now does (#1435).
@@ -1418,12 +1728,21 @@ func (s *Service) Resume(parent context.Context, spec ResumeSpec) (*LaunchResult
 			// guard against a concurrent resume / state change), under the
 			// resume's identity: on the Mongo store a tenantless read here
 			// panics, and nothing recovers in the run goroutine.
-			r2, err := s.store.LoadRun(sctx, spec.RunID)
+			_, r2, err := store.LoadRunWithValueFormat(sctx, s.store, spec.RunID)
 			if err != nil {
+				return err
+			}
+			if err := spec.ExpectOrigin.Verify(r2); err != nil {
 				return err
 			}
 			if spec.ExpectedStatus != "" && r2.Status != spec.ExpectedStatus {
 				return fmt.Errorf("runview: run %q status changed: got %s, expected %s", r2.ID, r2.Status, spec.ExpectedStatus)
+			}
+			if err := runtime.CheckModelEffectReplay(r2); err != nil {
+				return err
+			}
+			if err := runtime.CheckOperatorReplay(r2); err != nil && !spec.Force {
+				return err
 			}
 			if err := validateResumable(r2, spec.Answers, spec.Automatic); err != nil {
 				return err
@@ -1577,6 +1896,10 @@ func (s *Service) resumeExecutorSpec(wf *ir.Workflow, r *store.Run, runLogger *i
 	}
 	spec := ExecutorSpec{
 		Workflow: wf,
+		// A resume passes no launch vars; the run's minted grant (its forge
+		// publish bearer and endpoints) is replayed from the record the fields
+		// below already read, where the engine reads every other input.
+		Vars:     store.MintedLaunchVarsOfRun(r),
 		Store:    s.store,
 		Logger:   runLogger,
 		StoreDir: s.storeDir,
@@ -1601,18 +1924,18 @@ func (s *Service) resumeExecutorSpec(wf *ir.Workflow, r *store.Run, runLogger *i
 		// Same hook-seam wiring as a launch: a resume-spawned supervisor
 		// (or any live subscriber) is otherwise blind to assistant_text /
 		// tool_* events, which never fire the engine's observer.
-		EventObservers: s.hookEventObservers(nil),
+		EventBroker:    s.broker,
 		AutoMemory:     autoMemory,
 		BoardRegister:  s.boardRegister,
 		BoardRevoke:    s.boardRevoke,
 		LocalSecrets:   s.localSecrets,
 		LocalSealer:    s.localSealer,
 		UsageCapSource: s.usageCapSource,
-		// Resolved, not read raw: only a cloud launch persists BotID, so a
-		// studio-launched bundle would otherwise fall back to the workflow
-		// name here and aim the resumed run at a different space than its own
-		// earlier nodes wrote to — an empty memory, and notes landing where
-		// nothing will read them again. It stays IN the literal (nil-safe)
+		// Resolved, not read raw: a run record that carries no BotID would
+		// otherwise fall back to the workflow name here and aim the resumed
+		// run at a different space than its own earlier nodes wrote to — an
+		// empty memory, and notes landing where nothing will read them again.
+		// BotIDForRun applies the launch's rule. It stays IN the literal (nil-safe)
 		// rather than being assigned below: the bot-identity guard reads the
 		// composite literal, and a field-by-field BotID reads to it as a site
 		// that decided nothing.
@@ -1620,6 +1943,7 @@ func (s *Service) resumeExecutorSpec(wf *ir.Workflow, r *store.Run, runLogger *i
 	}
 	if r != nil {
 		spec.RunID = r.ID
+		spec.RouteInputs = r.Inputs
 		spec.ModelOverrides = ModelOverridesFromRun(r.ModelOverrides)
 		spec.LaunchModelOverrides = knownLaunchOverrides(LaunchOverridesOfRun(r))
 		spec.Permission = r.PermissionOverride
@@ -1687,17 +2011,34 @@ func (s *Service) spawnRun(
 	cb callbackOpts,
 	executor *model.ClawExecutor,
 	runLogger *iterlog.Logger,
+	runLog *RunLogBuffer,
+	logOwner *runLogOwner,
 	timeout time.Duration,
 	force bool,
 	promote runtime.AttachmentPromoteFunc,
 	preset string,
 	modelOverrides []store.RunModelOverride,
 	parentRunID string,
-	precreateInputs map[string]any,
+	startedRun bool,
 	ex launchExtras,
 	emitStore store.RunStore,
 	body func(ctx, sctx context.Context, eng *runtime.Engine) error,
 ) (*LaunchResult, error) {
+	executorClosed := false
+	closeExecutor := func() {
+		if executorClosed {
+			return
+		}
+		executorClosed = true
+		_ = executor.Close()
+	}
+	transferred := false
+	defer func() {
+		if !transferred {
+			closeExecutor()
+		}
+	}()
+
 	// emitStore is the store the engine writes events through. It is the
 	// raw s.store — ADR-046 ExtraObservers ride the WithEventObserver /
 	// ExecutorSpec.EventObservers seams (see startInProcess), not a store
@@ -1714,89 +2055,60 @@ func (s *Service) spawnRun(
 	// provenance, so a parented launch would reach that panic on its first
 	// write. WithoutCancel drops only the cancellation and the deadline.
 	sctx := context.WithoutCancel(parent)
+	if _, _, err := store.LoadRunWithValueFormat(sctx, s.store, runID); err != nil {
+		// The bail was armed before this call: a refusal here returns it, so
+		// no lane is left with a producer that never started.
+		logOwner.Abandon()
+		return nil, err
+	}
 	lock, err := s.store.LockRun(sctx, runID)
 	if err != nil {
-		s.dropRunLog(runID)
+		logOwner.Abandon()
 		return nil, fmt.Errorf("runview: lock run: %w", err)
 	}
 
 	ctx, regErr := s.manager.Register(parent, runID)
 	if regErr != nil {
-		_ = lock.Unlock()
-		s.dropRunLog(runID)
+		func() { defer func() { _ = lock.Unlock() }(); closeExecutor() }()
+		logOwner.Abandon()
 		return nil, regErr
 	}
-
-	// startedRun records the one fact a caller cannot reconstruct: whether
-	// THIS call brought a run into being. Written from what each write
-	// returned, never re-read from the store — see RunPersistedError.
-	startedRun := false
-
-	// Launch path only (nil on resume, whose doc already exists): persist
-	// the run doc BEFORE returning, so a GET /api/runs/{id} issued right
-	// after the launch response never 404s on the engine goroutine still
-	// being scheduled. The engine's runResolveDoc sees the running doc and
-	// claims it instead of re-creating.
-	if precreateInputs != nil {
-		// ParentRunID is part of the launch identity, so persist it in the
-		// SAME create write when the store supports it (ParentedRunCreator).
-		// Otherwise a running child doc would exist between CreateRun and the
-		// follow-up SaveRun — if that second write failed, the doc stayed
-		// `running` with no goroutine until the orphan reconciler caught it
-		// (PR #193 M3). The engine option below remains the authoritative path
-		// for direct/non-precreated runs.
-		var createErr error
-		if parentRunID != "" {
-			if pc := store.AsParentedRunCreator(s.store); pc != nil {
-				_, createErr = pc.CreateChildRun(sctx, runID, wf.Name, parentRunID, precreateInputs)
-				startedRun = createErr == nil
-			} else {
-				var created *store.Run
-				created, createErr = s.store.CreateRun(sctx, runID, wf.Name, precreateInputs)
-				if createErr == nil {
-					// THIS call made the document. Recorded here, from what
-					// the call returned, and never re-read from the store: a
-					// launch whose client-supplied run_id already exists
-					// creates nothing (CreateRun is an exclusive create) and
-					// a store probe would find someone else's run and charge
-					// for it, once per attempt.
-					startedRun = true
-					created.ParentRunID = parentRunID
-					createErr = s.store.SaveRun(sctx, created)
-				}
-			}
-		} else {
-			_, createErr = s.store.CreateRun(sctx, runID, wf.Name, precreateInputs)
-			startedRun = createErr == nil
+	// The alert registration joins the lifecycle registration: the run's
+	// observation is captured and adopted BEFORE any engine event exists,
+	// so every alert of this episode carries the birth's truth. releaseAlerts
+	// rolls it back on the abort paths below; the normal termination
+	// releases through closeRunAndReleaseAlerts (the spawnRun defer). A
+	// failure keeps the launch (its event bridging is unaffected) and turns
+	// alerting off for the run — honest degradation, never a by-ID route.
+	releaseAlerts, alertErr := s.registerRunAlertOrigin(ctx, runID)
+	if alertErr != nil {
+		if s.logger != nil {
+			s.logger.Warn("runview: alert registration of %s: %v — alerts stay off for this run", runID, alertErr)
 		}
-		if createErr != nil {
-			s.manager.Deregister(runID)
-			_ = lock.Unlock()
-			s.dropRunLog(runID)
-			err := fmt.Errorf("runview: create run: %w", createErr)
-			if startedRun {
-				return nil, s.endCreatedRun(sctx, runID, err)
-			}
-			return nil, err
-		}
+		releaseAlerts = func() {}
 	}
+
+	// Birth (if any) completed before the executor was built. startedRun is
+	// supplied only by the exclusive preparation response, never a reload.
 
 	// Persist the launch's resolved routing policy on the run document, as
 	// the cloud publisher stamps its own (#2665 item 7): a local resume
 	// replays the frozen providers list from here (resumeExecutorSpec), the
 	// way the cloud runner replays RunMessage.LLMProviders. Nil on a resume
-	// and on a CLI launch, which resolved none: nothing to stamp.
-	if ex.routePolicy != nil {
-		doc, stampErr := s.store.LoadRun(sctx, runID)
+	// and on a CLI launch, which resolved none: nothing to stamp. A run born
+	// from this launch's preimage carries it from its birth.
+	if ex.routePolicy != nil && !ex.launchBorn {
+		_, doc, stampErr := store.LoadRunWithValueFormat(sctx, s.store, runID)
 		if stampErr == nil {
 			lp := *ex.routePolicy // copy: never share the caller's pointer
 			doc.LLMRoutePolicy = &lp
 			stampErr = s.store.SaveRun(sctx, doc)
 		}
 		if stampErr != nil {
+			releaseAlerts()
 			s.manager.Deregister(runID)
-			_ = lock.Unlock()
-			s.dropRunLog(runID)
+			func() { defer func() { _ = lock.Unlock() }(); closeExecutor() }()
+			logOwner.Abandon()
 			err := fmt.Errorf("runview: persist routing policy: %w", stampErr)
 			if startedRun {
 				return nil, s.endCreatedRun(sctx, runID, err)
@@ -1810,8 +2122,9 @@ func (s *Service) spawnRun(
 	// above. Non-nil even when disabled: the disabled answer (an empty
 	// PoolID) must reach the doc, or a level's opt-out would vanish on the
 	// way to the run — and a resume must replay the frozen pool even after
-	// a detach.
-	if ex.poolAttachment != nil {
+	// a detach. A run born from this launch's preimage carries it from its
+	// birth.
+	if ex.poolAttachment != nil && !ex.launchBorn {
 		doc, stampErr := s.store.LoadRun(sctx, runID)
 		if stampErr == nil {
 			pa := *ex.poolAttachment // copy: never share the caller's pointer
@@ -1819,9 +2132,10 @@ func (s *Service) spawnRun(
 			stampErr = s.store.SaveRun(sctx, doc)
 		}
 		if stampErr != nil {
+			releaseAlerts()
 			s.manager.Deregister(runID)
-			_ = lock.Unlock()
-			s.dropRunLog(runID)
+			func() { defer func() { _ = lock.Unlock() }(); closeExecutor() }()
+			logOwner.Abandon()
 			err := fmt.Errorf("runview: persist pool attachment: %w", stampErr)
 			if startedRun {
 				return nil, s.endCreatedRun(sctx, runID, err)
@@ -1836,24 +2150,33 @@ func (s *Service) spawnRun(
 	// activation would enforce correctly for one turn and then disappear on the
 	// next HTTP/WS/watch-driven resume. SaveRun is a full-document replacement,
 	// hence doing it here rather than in the HTTP handler is the race-safe seam.
-	if ex.budgetOverrides != nil {
+	// A checked resume's write is bound to the origin its surface admitted:
+	// a successor recreated under the ID since its check refuses it, and the
+	// resume with it, before anything executes. A run born from this
+	// launch's preimage carries the intent from its birth.
+	if ex.budgetOverrides != nil && !ex.launchBorn {
 		var saveErr error
-		if patcher := store.AsRunBudgetOverridesPatcher(s.store); patcher != nil {
-			saveErr = patcher.PatchRunBudgetOverrides(sctx, runID, ex.budgetOverrides)
-		} else {
-			r, loadErr := s.store.LoadRun(sctx, runID)
+		pctx, bindErr := ex.expectOrigin.Bind(sctx, s.store)
+		switch patcher := store.AsRunBudgetOverridesPatcher(s.store); {
+		case bindErr != nil:
+			saveErr = bindErr
+		case patcher != nil:
+			saveErr = patcher.PatchRunBudgetOverrides(pctx, runID, ex.budgetOverrides)
+		default:
+			_, r, loadErr := store.LoadRunWithValueFormat(pctx, s.store, runID)
 			if loadErr != nil {
 				saveErr = loadErr
 			} else {
 				copy := *ex.budgetOverrides
 				r.BudgetOverrides = &copy
-				saveErr = s.store.SaveRun(sctx, r)
+				saveErr = s.store.SaveRun(pctx, r)
 			}
 		}
 		if saveErr != nil {
+			releaseAlerts()
 			s.manager.Deregister(runID)
-			_ = lock.Unlock()
-			s.dropRunLog(runID)
+			func() { defer func() { _ = lock.Unlock() }(); closeExecutor() }()
+			logOwner.Abandon()
 			err := fmt.Errorf("runview: persist budget override: %w", saveErr)
 			// Only when THIS call made the run. On a resume the document
 			// existed all along and nothing has been published yet, so
@@ -1871,18 +2194,225 @@ func (s *Service) spawnRun(
 		ctx, cancelTimeout = context.WithTimeout(ctx, timeout)
 	}
 
-	opts := s.engineOptions(runLogger, hash, filePath, runName, fin, ex, launchBundle)
-	opts = consumeArtifactResumePreflight(opts, &ex)
+	opts := s.runEngineOptions(runLogger, hash, filePath, runName, fin, cb, &ex, launchBundle, force, promote, preset, modelOverrides, parentRunID)
 	// Subbot nodes need a host-supplied runner (the bare engine can't compile
 	// a child .bot — import cycle with runview). Wired on BOTH the launch and
 	// resume paths; without it, in-process studio runs of subbot-bearing bots
 	// died with "no SubbotRunner is wired" (only the CLI paths were covered).
 	opts = append(opts, runtime.WithSubbotRunner(s.subbotRunnerFor(filePath, runLogger)))
+	// Wire the operator-pause channel so POST /api/runs/{id}/pause
+	// can interrupt this run at the next safe boundary. The Manager
+	// owns the channel (created in Register above); we hand a
+	// receive-only view to the engine via WithPauseSignal.
+	if pauseCh, perr := s.manager.PauseSignal(runID); perr == nil {
+		opts = append(opts, runtime.WithPauseSignal(pauseCh))
+	}
+	// Live-steering channel (bump_loop / raise_budget): buffered so a
+	// burst of commands never blocks the HTTP handler; the engine
+	// drains it at the same safe boundary as the pause signal.
+	steerCh := make(chan *runtime.OverrideMsg, 8)
+	opts = append(opts, runtime.WithOverrideChannel(steerCh))
+	eng := runtime.New(wf, emitStore, executor, opts...)
+	// Publish the engine so the store's Event.ActiveMs stamping can read
+	// this run's monotonic active elapsed. Removed when the goroutine exits.
+	s.registerRunEngine(runID, eng, steerCh)
+
+	done := make(chan struct{})
+	// The bail changes hands HERE, synchronously before the goroutine exists:
+	// a launcher's deferred Abandon that runs after this point is a no-op, so
+	// it can never release the log lane of a run that is alive.
+	logOwner.Transfer()
+	transferred = true
+	go func() {
+		var paused bool
+		defer close(done)
+		// Deregister runs LAST of the teardown (defers are LIFO, so the
+		// earliest-registered manager defer executes latest). It closes the
+		// handle's done channel, which is what AwaitHandoff releases on — so it
+		// has to mean "this goroutine is finished", not "it is partway through
+		// its teardown". Registered below dropRunLog / unregisterRunEngine, a
+		// released successor raced them: those two are keyed on runID alone,
+		// and the successor has already installed its own log buffer and engine
+		// by then, so they tore down the NEW run's — a resume that reported
+		// success with a dead log tail and no steering channel. That is worse
+		// than the "already registered" it replaced, because it is silent.
+		defer s.manager.Deregister(runID)
+		defer s.unregisterRunEngine(runID)
+		defer s.dropRunLog(runID, runLog)
+		// Keep WS subscribers across a pause: the goroutine exits on
+		// ErrRunPaused(Operator) like on any outcome, but the run is only
+		// dormant — the resume's goroutine publishes to the same broker
+		// runID, and dropping subscribers here loses the very events that
+		// announce the pause/resume (the human-gate form then lags until a
+		// reload). Terminal outcomes still close the stream — and release
+		// the alert registration with it: the epoch ends with the episode.
+		defer func() {
+			if !paused {
+				s.closeRunAndReleaseAlerts(runID)
+				return
+			}
+			// A pause keeps the broker (subscribers must see the resume),
+			// but the PRODUCER's bail ends here: the resume takes a fresh
+			// one, and a bail outliving its producer would orphan the
+			// epoch (H5 / codex-F1).
+			//
+			// The log epoch ends PAUSED, not terminal: a dormant run is not a
+			// finished one, and the retained value says so before dropRunLog
+			// releases the bail (this defer runs first, LIFO).
+			runLog.setLogEnd(logEndPaused)
+			releaseAlerts()
+		}()
+		// Release this root's pipeline-concurrency slot. A no-op for run IDs
+		// that never held a slot (children, resumes, or when the cap is
+		// disabled). It runs before Deregister now; harmless, because the
+		// waiter it admits is a DIFFERENT run and pipelineQueue keeps its own
+		// accounting — it never consults the Manager.
+		defer s.pipelineQueue.slotFreed(runID)
+		// Defers run LIFO, so this fires BEFORE slotFreed above — deliberately.
+		// slotFreed wakes the FIFO drain, and if that drain still saw a cached
+		// reservation set computed before this run died, it would hand the slot
+		// this very failure just reserved to the next waiter. Dropping the cache
+		// first makes the drain recompute against a store that already carries
+		// the terminal status (the engine wrote it before body() returned).
+		defer s.invalidatePipelineReserved()
+		defer func() { _ = lock.Unlock() }()
+		defer closeExecutor()
+		if cancelTimeout != nil {
+			defer cancelTimeout()
+		}
+
+		// Spawn any DSL-declared supervisors for the lifetime of the run.
+		// They observe via the broker (in-process) and steer via
+		// QueueMessage; Close drains them before the goroutine exits.
+		// The spawn map is the run's stored inputs — the same map the
+		// engine re-resolves for its nodes — never the precreateInputs
+		// nil-out, which is a doc-creation knob: a resume (or a
+		// pipeline-launched run) would otherwise resolve a supervisor
+		// model pin against the defaults alone, diverging from the nodes
+		// it watches.
+		var spawnVars map[string]any
+		_, spawnRun, spawnErr := store.LoadRunWithValueFormat(sctx, s.store, runID)
+		if store.IsValueFormatRefusal(spawnErr) {
+			// A refused original invocation cannot start auxiliaries for the
+			// successor now stored at this ID. Preserve the outcome channel,
+			// but emit no completion or trigger for work that never started.
+			s.manager.MarkLeaving(runID)
+			// The producer never started: its epoch is LOST, not a run that
+			// finished (the sibling Abandon classifies the same way).
+			runLog.setLogEnd(logEndLost)
+			if ex.onOutcome != nil {
+				ex.onOutcome(spawnErr)
+			}
+			return
+		}
+		if spawnErr == nil && spawnRun.Inputs != nil {
+			spawnVars = spawnRun.Inputs
+		}
+		// The supervisors and the session board below read the overrides
+		// the executor dispatches with — on a resume, the run document's
+		// folded rows (resumeExecutorSpec) — never modelOverrides, the
+		// launch-only stamp that is nil on a resume.
+		stopSupervisors := s.startDeclaredSupervisors(ctx, runID, wf, eng.ResolveVars(spawnVars), executor.ModelOverrides(), runLogger, ex.supervisors)
+		defer stopSupervisors()
+
+		// Spawn the Session-board curation coordinator (opt-in via
+		// ITERION_SESSION_BOARD). No-op when disabled — the deterministic
+		// task-list board (Phase 1) runs in the studio regardless.
+		stopBoard := s.startSessionBoard(ctx, runID, runName, supervise.WorkflowNamesGateway(wf, executor.ModelOverrides()), runLogger)
+		defer stopBoard()
+
+		bodyErr := body(ctx, sctx, eng)
+		// The engine has written its terminal/paused status to the store, so
+		// the run now READS resumable while this handle is still held through
+		// the teardown below (a completion webhook, a supervisor drain). Say
+		// so, and a resume arriving in that window waits the handoff out
+		// instead of failing on "already registered".
+		s.manager.MarkLeaving(runID)
+		paused = errors.Is(bodyErr, runtime.ErrRunPaused) || errors.Is(bodyErr, runtime.ErrRunPausedOperator)
+		s.logRunOutcome(runID, bodyErr)
+		// Hand the terminal error to a blocking caller (ADR-046: the
+		// dispatcher's EngineRunner routing through Launch) BEFORE Done
+		// closes, so it returns the same typed error the direct engine.Run
+		// would have. No-op for fire-and-forget launches.
+		if ex.onOutcome != nil {
+			ex.onOutcome(bodyErr)
+		}
+		// A rejected original invocation did not finish the successor now at
+		// this ID. Return its error to the launcher, but publish no completion,
+		// trigger or recovery based on a new unbound read of that successor.
+		if store.IsValueFormatRefusal(bodyErr) || errors.Is(bodyErr, runtime.ErrAdmissionStopped) || (startedRun && errors.Is(bodyErr, store.ErrRunConflict)) {
+			return
+		}
+		// Fire the run-completion webhook (no-op unless the run carries a
+		// callback URL). Uses the detached launch context, not the run ctx,
+		// which may be cancelled at this point; WithoutTenantFilter keeps a
+		// launch that carried no tenant (a local one) able to read its own
+		// run, and a tenant it carried still scopes the read. FireForRun
+		// re-reads the persisted run, so it sees the terminal status the
+		// engine just wrote regardless of bodyErr's shape.
+		if s.completionNotifier != nil {
+			nctx := store.WithoutTenantFilter(sctx)
+			s.completionNotifier.FireForRun(nctx, s.store, runID)
+		}
+		// Emit the run-outcome trigger event ("runned by iterion"): a
+		// finished/failed/cancelled run can fire downstream runs (pipelines,
+		// on-failure escalation), and a paused run marks its board card
+		// "awaiting input". No-op unless an event publisher is wired.
+		s.emitRunOutcome(runID, bodyErr)
+		// On cancel, the engine flipped run.Status to cancelled but didn't
+		// run finalizeWorktree (that's the success path only). If the run
+		// produced commits, RecoverFinalize promotes the worktree HEAD to
+		// a storage branch so the studio's "Squash and merge" button can
+		// act on it without waiting for a daemon restart. Idempotent +
+		// scoped to worktree runs with no FinalBranch yet, so it's safe to
+		// call unconditionally.
+		if errors.Is(bodyErr, runtime.ErrRunCancelled) {
+			// Post-cancel housekeeping: the run ctx is cancelled at
+			// this point, so use the detached launch context with
+			// WithoutTenantFilter — the runID is already known, and this
+			// is a system-level recovery operation, not a
+			// tenant-discovery lookup.
+			fctx := store.WithoutTenantFilter(sctx)
+			if _, r, loadErr := store.LoadRunWithValueFormat(fctx, s.store, runID); loadErr == nil {
+				// This run's logger, not the service's: RecoverFinalize logs
+				// the worktree's git output on the handle it is given, and
+				// only this one carries the run's secret matcher
+				// (iterion#2822).
+				if recErr := runtime.RecoverFinalize(fctx, s.store, r, runLogger); recErr != nil {
+					runLogger.Warn("runview: post-cancel finalize for %s: %v", runID, recErr)
+				}
+			}
+		}
+	}()
+
+	return &LaunchResult{RunID: runID, Done: done}, nil
+}
+
+// runEngineOptions is the option set spawnRun builds a run's engine from,
+// apart from the options its registration and its run log decide (the
+// subbot runner, the pause and steering channels). A launch that births its
+// run builds the run's launch preimage from the same set before the birth
+// (launchPreimage), so the engine spawnRun builds starts the run on it.
+// consumeArtifactResumePreflight clears ex's one-shot resume snapshot.
+func (s *Service) runEngineOptions(runLogger *iterlog.Logger, hash, filePath, runName string, fin finalizationOpts, cb callbackOpts, ex *launchExtras, launchBundle *bundle.Bundle, force bool, promote runtime.AttachmentPromoteFunc, preset string, modelOverrides []store.RunModelOverride, parentRunID string) []runtime.EngineOption {
+	opts := s.engineOptions(runLogger, hash, filePath, runName, fin, *ex, launchBundle)
+	opts = consumeArtifactResumePreflight(opts, ex)
 	if force {
 		opts = append(opts, runtime.WithForceResume(true))
 	}
 	if ex.acceptScratchLoss {
 		opts = append(opts, runtime.WithAcceptScratchLoss(true))
+	}
+	if ex.automatic {
+		opts = append(opts, runtime.WithResumeCause(store.AttemptCapacityRetry))
+	}
+	// A checked resume's engine checks the run it loads against the origin
+	// its surface admitted: the run lock does not hold a successor off, so
+	// one recreated after the check under it is refused by the engine,
+	// before its claim. The check reads the document; it binds nothing the
+	// execution keeps.
+	if ex.expectOrigin.Checked() || ex.expectOrigin.pause != nil {
+		opts = append(opts, runtime.WithResumeRunCheck(ex.expectOrigin.Verify))
 	}
 	if ex.onResumeAdmitted != nil {
 		opts = append(opts, runtime.WithOnResumeAdmitted(ex.onResumeAdmitted))
@@ -1929,154 +2459,7 @@ func (s *Service) spawnRun(
 	if cb.url != "" {
 		opts = append(opts, runtime.WithCallback(cb.url, cb.token, cb.answerNode))
 	}
-	// Wire the operator-pause channel so POST /api/runs/{id}/pause
-	// can interrupt this run at the next safe boundary. The Manager
-	// owns the channel (created in Register above); we hand a
-	// receive-only view to the engine via WithPauseSignal.
-	if pauseCh, perr := s.manager.PauseSignal(runID); perr == nil {
-		opts = append(opts, runtime.WithPauseSignal(pauseCh))
-	}
-	// Live-steering channel (bump_loop / raise_budget): buffered so a
-	// burst of commands never blocks the HTTP handler; the engine
-	// drains it at the same safe boundary as the pause signal.
-	steerCh := make(chan *runtime.OverrideMsg, 8)
-	opts = append(opts, runtime.WithOverrideChannel(steerCh))
-	eng := runtime.New(wf, emitStore, executor, opts...)
-	// Publish the engine so the store's Event.ActiveMs stamping can read
-	// this run's monotonic active elapsed. Removed when the goroutine exits.
-	s.registerRunEngine(runID, eng, steerCh)
-
-	done := make(chan struct{})
-	go func() {
-		var paused bool
-		defer close(done)
-		// Deregister runs LAST of the teardown (defers are LIFO, so the
-		// earliest-registered manager defer executes latest). It closes the
-		// handle's done channel, which is what AwaitHandoff releases on — so it
-		// has to mean "this goroutine is finished", not "it is partway through
-		// its teardown". Registered below dropRunLog / unregisterRunEngine, a
-		// released successor raced them: those two are keyed on runID alone,
-		// and the successor has already installed its own log buffer and engine
-		// by then, so they tore down the NEW run's — a resume that reported
-		// success with a dead log tail and no steering channel. That is worse
-		// than the "already registered" it replaced, because it is silent.
-		defer s.manager.Deregister(runID)
-		defer s.unregisterRunEngine(runID)
-		defer s.dropRunLog(runID)
-		// Keep WS subscribers across a pause: the goroutine exits on
-		// ErrRunPaused(Operator) like on any outcome, but the run is only
-		// dormant — the resume's goroutine publishes to the same broker
-		// runID, and dropping subscribers here loses the very events that
-		// announce the pause/resume (the human-gate form then lags until a
-		// reload). Terminal outcomes still close the stream.
-		defer func() {
-			if !paused {
-				s.broker.CloseRun(runID)
-			}
-		}()
-		// Release this root's pipeline-concurrency slot. A no-op for run IDs
-		// that never held a slot (children, resumes, or when the cap is
-		// disabled). It runs before Deregister now; harmless, because the
-		// waiter it admits is a DIFFERENT run and pipelineQueue keeps its own
-		// accounting — it never consults the Manager.
-		defer s.pipelineQueue.slotFreed(runID)
-		// Defers run LIFO, so this fires BEFORE slotFreed above — deliberately.
-		// slotFreed wakes the FIFO drain, and if that drain still saw a cached
-		// reservation set computed before this run died, it would hand the slot
-		// this very failure just reserved to the next waiter. Dropping the cache
-		// first makes the drain recompute against a store that already carries
-		// the terminal status (the engine wrote it before body() returned).
-		defer s.invalidatePipelineReserved()
-		defer func() { _ = lock.Unlock() }()
-		if cancelTimeout != nil {
-			defer cancelTimeout()
-		}
-
-		// Spawn any DSL-declared supervisors for the lifetime of the run.
-		// They observe via the broker (in-process) and steer via
-		// QueueMessage; Close drains them before the goroutine exits.
-		// The spawn map is the run's stored inputs — the same map the
-		// engine re-resolves for its nodes — never the precreateInputs
-		// nil-out, which is a doc-creation knob: a resume (or a
-		// pipeline-launched run) would otherwise resolve a supervisor
-		// model pin against the defaults alone, diverging from the nodes
-		// it watches.
-		spawnVars := precreateInputs
-		if run, err := s.store.LoadRun(sctx, runID); err == nil && run.Inputs != nil {
-			spawnVars = run.Inputs
-		}
-		// The supervisors and the session board below read the overrides
-		// the executor dispatches with — on a resume, the run document's
-		// folded rows (resumeExecutorSpec) — never modelOverrides, the
-		// launch-only stamp that is nil on a resume.
-		stopSupervisors := s.startDeclaredSupervisors(ctx, runID, wf, eng.ResolveVars(spawnVars), executor.ModelOverrides(), runLogger, ex.supervisors)
-		defer stopSupervisors()
-
-		// Spawn the Session-board curation coordinator (opt-in via
-		// ITERION_SESSION_BOARD). No-op when disabled — the deterministic
-		// task-list board (Phase 1) runs in the studio regardless.
-		stopBoard := s.startSessionBoard(ctx, runID, runName, supervise.WorkflowNamesGateway(wf, executor.ModelOverrides()), runLogger)
-		defer stopBoard()
-
-		bodyErr := body(ctx, sctx, eng)
-		// The engine has written its terminal/paused status to the store, so
-		// the run now READS resumable while this handle is still held through
-		// the teardown below (a completion webhook, a supervisor drain). Say
-		// so, and a resume arriving in that window waits the handoff out
-		// instead of failing on "already registered".
-		s.manager.MarkLeaving(runID)
-		paused = errors.Is(bodyErr, runtime.ErrRunPaused) || errors.Is(bodyErr, runtime.ErrRunPausedOperator)
-		s.logRunOutcome(runID, bodyErr)
-		// Hand the terminal error to a blocking caller (ADR-046: the
-		// dispatcher's EngineRunner routing through Launch) BEFORE Done
-		// closes, so it returns the same typed error the direct engine.Run
-		// would have. No-op for fire-and-forget launches.
-		if ex.onOutcome != nil {
-			ex.onOutcome(bodyErr)
-		}
-		// Fire the run-completion webhook (no-op unless the run carries a
-		// callback URL). Uses the detached launch context, not the run ctx,
-		// which may be cancelled at this point; WithoutTenantFilter keeps a
-		// launch that carried no tenant (a local one) able to read its own
-		// run, and a tenant it carried still scopes the read. FireForRun
-		// re-reads the persisted run, so it sees the terminal status the
-		// engine just wrote regardless of bodyErr's shape.
-		if s.completionNotifier != nil {
-			nctx := store.WithoutTenantFilter(sctx)
-			s.completionNotifier.FireForRun(nctx, s.store, runID)
-		}
-		// Emit the run-outcome trigger event ("runned by iterion"): a
-		// finished/failed/cancelled run can fire downstream runs (pipelines,
-		// on-failure escalation), and a paused run marks its board card
-		// "awaiting input". No-op unless an event publisher is wired.
-		s.emitRunOutcome(runID, bodyErr)
-		// On cancel, the engine flipped run.Status to cancelled but didn't
-		// run finalizeWorktree (that's the success path only). If the run
-		// produced commits, RecoverFinalize promotes the worktree HEAD to
-		// a storage branch so the studio's "Squash and merge" button can
-		// act on it without waiting for a daemon restart. Idempotent +
-		// scoped to worktree runs with no FinalBranch yet, so it's safe to
-		// call unconditionally.
-		if errors.Is(bodyErr, runtime.ErrRunCancelled) {
-			// Post-cancel housekeeping: the run ctx is cancelled at
-			// this point, so use the detached launch context with
-			// WithoutTenantFilter — the runID is already known, and this
-			// is a system-level recovery operation, not a
-			// tenant-discovery lookup.
-			fctx := store.WithoutTenantFilter(sctx)
-			if r, loadErr := s.store.LoadRun(fctx, runID); loadErr == nil {
-				// This run's logger, not the service's: RecoverFinalize logs
-				// the worktree's git output on the handle it is given, and
-				// only this one carries the run's secret matcher
-				// (iterion#2822).
-				if recErr := runtime.RecoverFinalize(fctx, s.store, r, runLogger); recErr != nil {
-					runLogger.Warn("runview: post-cancel finalize for %s: %v", runID, recErr)
-				}
-			}
-		}
-	}()
-
-	return &LaunchResult{RunID: runID, Done: done}, nil
+	return opts
 }
 
 // finalizationOpts groups the worktree-finalization params Launch (and
@@ -2106,6 +2489,14 @@ type launchExtras struct {
 	// acceptScratchLoss is a resume's consent to go on although the run's
 	// scratch does not travel (ResumeSpec.AcceptScratchLoss).
 	acceptScratchLoss bool
+	// automatic is a resume the platform scheduled once capacity came back:
+	// its attempt is a capacity retry (ADR-184).
+	automatic bool
+	// expectOrigin is a checked resume's admitted origin
+	// (ResumeSpec.ExpectOrigin): the write spawnRun makes before the
+	// execution starts is bound to it, and the engine checks the run it
+	// loads against it (runtime.WithResumeRunCheck). Zero on every launch.
+	expectOrigin ActionOrigin
 	// compiled is what the launch's compile read — the unit's files — so
 	// the run records them from the same read as its identity: a studio
 	// run's FilePath is the store's copy of its main, beside which no
@@ -2181,8 +2572,9 @@ type launchExtras struct {
 	// resume — the run doc stamp (engine_run.go) is what makes the replay
 	// possible for the surfaces that cannot re-state an override (the
 	// studio's answers, the retry sweeper).
-	codemode       string
-	codemodeBounds *scripthost.Limits
+	codemode            string
+	codemodeBounds      *scripthost.Limits
+	resumeCodemodeQuota store.CodemodeScratchLimits
 	// sandboxOverride, sandboxDefaultImage, sandboxHostStateOverride are
 	// the launch-time --sandbox / --sandbox-default-image /
 	// --sandbox-host-state choices, persisted on the run at launch
@@ -2209,6 +2601,11 @@ type launchExtras struct {
 	budgetOverrides      *store.RunBudgetOverrides
 	expectedResumeStatus store.RunStatus
 	resumeReceiptID      string
+	// launchBorn says this launch's store birthed its run from the launch
+	// preimage (launchPreimage), which carries the routing-policy snapshot,
+	// the pool attachment and the raw budget intent: spawnRun writes none of
+	// them again.
+	launchBorn bool
 }
 
 // engineOptions builds the standard option set for both Launch and
@@ -2267,6 +2664,9 @@ func (s *Service) engineOptions(runLogger *iterlog.Logger, hash, filePath, runNa
 	}
 	if ex.codemode != "" || ex.codemodeBounds != nil {
 		opts = append(opts, runtime.WithCodemodeOverride(ex.codemode, ex.codemodeBounds))
+	}
+	if ex.resumeCodemodeQuota != (store.CodemodeScratchLimits{}) {
+		opts = append(opts, runtime.WithResumeCodemodeQuota(ex.resumeCodemodeQuota))
 	}
 	if ex.budgetOverrides != nil {
 		opts = append(opts, runtime.WithBudgetOverrides(ex.budgetOverrides))
@@ -2533,4 +2933,29 @@ func withRunDefaultBackend(wf *ir.Workflow, runBackend string) *ir.Workflow {
 	run := *wf
 	run.DefaultBackend = runBackend
 	return &run
+}
+
+// settleWorkflowRepositoryWrite completes the run's push allowance with the
+// one fact only the served workflow holds: a workflow that declares
+// `worktree: auto` commits its work in stride, and the runner banks those
+// commits host-side to refs/heads/iterion/run-<id>, so the run's host-side
+// clone credential must write the repository (RepositoryWrite) even when
+// the agent itself may push nothing. The server's launch chokepoint decided
+// the rest of the allowance (mode, ref, the manifest's repository write)
+// before the compile; this runs on the workflow just compiled for the
+// publish, never on a launch var. An untrusted run never gets it: its
+// runner writes nothing to the repository.
+func settleWorkflowRepositoryWrite(spec *LaunchSpec, wf *ir.Workflow) {
+	if spec.GitPush == nil || spec.GitPush.RepositoryWrite || !wf.DeclaresWorktreeAuto() {
+		return
+	}
+	// spec.Trust is the trust the run is published under: Launch has
+	// settled the source's trust onto it and held it to its admission
+	// (CheckLaunchAdmitted) before the compile.
+	if !spec.Trust.Trusted() {
+		return
+	}
+	gp := *spec.GitPush
+	gp.RepositoryWrite = true
+	spec.GitPush = &gp
 }

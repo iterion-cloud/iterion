@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
 )
 
 // codexInstructionFiles are the operator-level instruction files codex reads

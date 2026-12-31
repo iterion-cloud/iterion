@@ -19,9 +19,9 @@ package tools
 import (
 	"context"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/permissions"
-	intl "github.com/SocialGouv/iterion/pkg/claw/internal/tools"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/permissions"
+	intl "github.com/iterion-cloud/iterion/pkg/claw/internal/tools"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 )
 
 // ----- read_file -----

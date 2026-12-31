@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/internal/strutil"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/internal/strutil"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // review.go — the guided review-&-merge gate (interaction: review).
@@ -95,7 +95,7 @@ func (e *Engine) execReviewGate(ctx context.Context, rs *runState, nodeID string
 // resumeReviewGate handles resuming a paused review gate. The answers carry a
 // __review_action that decides whether to continue the dialogue (reply),
 // squash-merge (approve_merge / force_merge), or request changes.
-func (e *Engine) resumeReviewGate(ctx context.Context, r *store.Run, cp *store.Checkpoint, hn *ir.HumanNode, answers map[string]any, preparedArtifacts *resumeArtifactState) error {
+func (e *Engine) resumeReviewGate(ctx context.Context, r *store.Run, cp *store.Checkpoint, hn *ir.HumanNode, answers map[string]any, preparedArtifacts *resumeArtifactState) (resultErr error) {
 	runID := r.ID
 	nodeID := cp.NodeID
 	action := reviewActionOf(answers)
@@ -120,7 +120,9 @@ func (e *Engine) resumeReviewGate(ctx context.Context, r *store.Run, cp *store.C
 	// A review interaction may itself be resumed against edited source. Keep
 	// rewind auto-targeting and any forced artifact migration acknowledgement
 	// aligned with every other resume path before the gate can re-pause.
-	e.restampWorkflowSource(ctx, r)
+	if err := e.restampWorkflowSource(ctx, r); err != nil {
+		return err
+	}
 
 	outputs := copyOutputs(cp.Outputs)
 	if outputs == nil {
@@ -138,6 +140,9 @@ func (e *Engine) resumeReviewGate(ctx context.Context, r *store.Run, cp *store.C
 		return rbErr
 	}
 	defer sandboxCleanup()
+	// The run state — the refusal latch its restore may have set — travels
+	// with what this arm returns to the resume's stop writer (carryRunState).
+	defer func() { resultErr = carryRunState(rs, nodeID, resultErr) }()
 
 	switch action {
 	case reviewActionApproveMerge, reviewActionForceMerge:
@@ -179,7 +184,13 @@ func (e *Engine) resumeReviewGate(ctx context.Context, r *store.Run, cp *store.C
 		}
 
 		// Otherwise keep the dialogue going — re-pause with the full thread.
-		return e.pauseReviewGate(rs, nodeID, hn, companion, turns)
+		// The resume ends on that pause as every other resume does: with
+		// ErrRunPaused, which its caller reads as "waits again" (the warm
+		// holder keeps the sandbox, a runner acknowledges a paused run).
+		if err := e.pauseReviewGate(rs, nodeID, hn, companion, turns); err != nil {
+			return err
+		}
+		return ErrRunPaused
 	}
 }
 
@@ -196,6 +207,9 @@ func (e *Engine) gateResolveAndRun(ctx context.Context, r *store.Run, rs *runSta
 		next, err = e.gateSelectEdge(ctx, rs, hn, nodeID, interactionID, verdict)
 	}
 	if err != nil {
+		return err
+	}
+	if err := e.commitModelSuccessor(rs, next); err != nil {
 		return err
 	}
 	loopErr := e.execLoop(ctx, rs, next)
@@ -215,8 +229,7 @@ func (e *Engine) gateMergeAndSelectEdge(ctx context.Context, rs *runState, hn *i
 	if err := e.performGateMerge(ctx, rs, hn, nodeID, answers); err != nil {
 		// A merge failure is resumable: preserve the checkpoint so the
 		// operator can fix the tree and re-approve / force.
-		return "", e.failRunWithCheckpoint(rs, nodeID,
-			fmt.Sprintf("review gate %q merge failed: %v", nodeID, err))
+		return "", e.failRunErrWithCheckpoint(rs, nodeID, fmt.Errorf("review gate %q merge failed: %w", nodeID, err))
 	}
 	return e.gateSelectEdge(ctx, rs, hn, nodeID, interactionID, verdict)
 }
@@ -329,6 +342,7 @@ func (e *Engine) performGateMerge(ctx context.Context, rs *runState, hn *ir.Huma
 		return e.persistGateMerge(ctx, rs.runID, "", "", "", "", string(store.MergeStatusSkipped), strategy)
 	}
 
+	rs.beginNode()
 	created, finalName := createBranchSafely(wtCtx.repoRoot, branchName, finalSHA, e.logger)
 	if !created {
 		return fmt.Errorf("could not create storage branch %q for %s", branchName, shortSHA(finalSHA))
@@ -373,19 +387,23 @@ func (e *Engine) persistGateMerge(ctx context.Context, runID, finalCommit, final
 	if err != nil {
 		return fmt.Errorf("load run for merge persist: %w", err)
 	}
-	if finalCommit != "" {
-		r.FinalCommit = finalCommit
+	applyMerge := func(doc *store.Run) error {
+		if finalCommit != "" {
+			doc.FinalCommit = finalCommit
+		}
+		if finalBranch != "" {
+			doc.FinalBranch = finalBranch
+		}
+		doc.MergedInto = mergedInto
+		doc.MergedCommit = mergedCommit
+		doc.MergeStatus = store.MergeStatus(status)
+		if strategy != "" {
+			doc.MergeStrategy = store.MergeStrategy(strategy)
+		}
+		return nil
 	}
-	if finalBranch != "" {
-		r.FinalBranch = finalBranch
-	}
-	r.MergedInto = mergedInto
-	r.MergedCommit = mergedCommit
-	r.MergeStatus = store.MergeStatus(status)
-	if strategy != "" {
-		r.MergeStrategy = store.MergeStrategy(strategy)
-	}
-	if err := e.store.SaveRun(ctx, r); err != nil {
+	_ = applyMerge(r) // cannot fail: the error is saveRunOwned's signature
+	if err := e.saveRunOwned(ctx, r, applyMerge); err != nil {
 		return fmt.Errorf("persist gate merge: %w", err)
 	}
 	return nil
@@ -448,7 +466,8 @@ func (e *Engine) runReviewCompanion(ctx context.Context, rs *runState, hn *ir.Hu
 	}
 	userMessage := e.buildCompanionMessage(rs, hn, turns)
 
-	out, err := rc.ExecuteReviewCompanion(ctx, hn, systemText, userMessage)
+	rs.beginNode()
+	out, err := rc.ExecuteReviewCompanion(rs.withModelEffect(ctx), hn, systemText, userMessage)
 	if err != nil {
 		if e.logger != nil {
 			e.logger.Warn("runtime: review gate %q: companion failed: %v — pausing for human", nodeID, err)

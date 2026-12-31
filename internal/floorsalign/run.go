@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // Options is one run of the aligner.
@@ -22,7 +22,8 @@ type Options struct {
 	// holds the tree to the release test's rule.
 	Apply bool
 	// Floors overrides the registry (tests inject a fixture's pins); nil is
-	// bundle.SyntaxFloors.
+	// bundle.SyntaxFloors. Only its names are read: each pin's value is the
+	// tree's declaration at Root (ResolvePins).
 	Floors func() map[string]string
 	// Stdout receives the report lines; nil discards them.
 	Stdout io.Writer
@@ -47,7 +48,7 @@ func Run(opts Options) error {
 	if len(registry) == 0 {
 		return errors.New("the floor registry is empty: this is not the tree the release step realigns")
 	}
-	pins, err := ResolvePins(root, registry)
+	pins, err := ResolvePins(root, registryNames(registry))
 	if err != nil {
 		return err
 	}

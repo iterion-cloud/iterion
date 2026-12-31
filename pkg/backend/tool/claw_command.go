@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	clawcmds "github.com/SocialGouv/iterion/pkg/claw/pkg/api/commands"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	clawcmds "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/commands"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // DefaultWorkspaceCommandMaxBytes is the built-in ceiling on a workspace
@@ -21,6 +21,10 @@ import (
 // checkout the run does not control, so the file is untrusted input that
 // turns straight into a billed request.
 const DefaultWorkspaceCommandMaxBytes = 256 << 10
+
+// CommandToolName is the name the `command` tool is registered under: the
+// one tool whose invocation narrows the node's tool surface (CommandScope).
+const CommandToolName = "command"
 
 // commandArgsPrefix introduces the arguments appended to a command body
 // that consumes none — what Claude Code 2.1.x does rather than drop them,
@@ -91,7 +95,7 @@ func RegisterClawCommandWithTrust(reg *Registry, workspace func() string, maxByt
 		workspace = staticWorkspaceProvider("")
 	}
 	t := api.Tool{
-		Name: "command",
+		Name: CommandToolName,
 		Description: "Invoke a workspace slash command from .claude/commands/ by name (without the leading slash), " +
 			"with optional arguments. The command's body — a curated prompt the workspace defines — is returned to you to follow. " +
 			"Invoke it when the task matches a command the workspace carries, instead of improvising the procedure it encodes.",

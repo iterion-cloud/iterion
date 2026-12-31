@@ -3,17 +3,12 @@ package cli
 import (
 	"encoding/json"
 	"errors"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
-	"io/fs"
+	"github.com/iterion-cloud/iterion/internal/clifixture"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"testing"
-
-	"github.com/SocialGouv/iterion/pkg/dsl/author"
-	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
 )
 
 // diagramJSON runs RunDiagram in JSON mode and decodes its result.
@@ -41,7 +36,7 @@ const loopDoc = "dsl: 2\nprompts:\n  ask: Say hello.\n  judge_it: Is it right?\n
 // document was named.
 func TestDiagramDrawsTheBotADocumentStandsFor(t *testing.T) {
 	inTempWorkspace(t)
-	doc := writeBot(t, "d/hello.bot.yaml", loopDoc)
+	doc := clifixture.WriteBot(t, "d/hello.bot.yaml", loopDoc)
 	named := "d/hello.bot"
 	views := []string{"compact", "detailed", "full"}
 	fromDoc := map[string]DiagramResult{}
@@ -92,23 +87,23 @@ func TestDiagramDrawsTheBotADocumentStandsFor(t *testing.T) {
 // file belongs to, as the .bot's own diagram draws it.
 func TestDiagramReadsADocumentInItsBundle(t *testing.T) {
 	inTempWorkspace(t)
-	writeBot(t, "b/manifest.yaml", "schema_version: 1\nname: probe\n")
-	writeBot(t, "b/prompts/ask.md", "Say hello.\n")
+	clifixture.WriteBot(t, "b/manifest.yaml", "schema_version: 1\nname: probe\n")
+	clifixture.WriteBot(t, "b/prompts/ask.md", "Say hello.\n")
 	body := "dsl: 2\nnodes:\n  - agent: hello\n    model: m\n    system: ask\nworkflow:\n  name: hello\n  entry: hello\n  edges:\n    - hello -> done\n"
-	main := writeBot(t, "b/main.bot.yaml", body)
+	main := clifixture.WriteBot(t, "b/main.bot.yaml", body)
 	if _, err := diagramJSON(t, main, ""); err != nil {
 		t.Fatalf("the bundle's prompt was not in scope for the main's document: %v", err)
 	}
 	if _, err := os.Stat("b/main.bot"); err == nil {
 		t.Fatal("diagram wrote main.bot")
 	}
-	writeBot(t, "b/main.bot", "dsl: 2\n\nagent hello:\n  model: \"m\"\n  system: ask\n\nworkflow hello:\n  entry: hello\n  hello -> done\n")
-	other := writeBot(t, "b/other.bot.yaml", body)
+	clifixture.WriteBot(t, "b/main.bot", "dsl: 2\n\nagent hello:\n  model: \"m\"\n  system: ask\n\nworkflow hello:\n  entry: hello\n  hello -> done\n")
+	other := clifixture.WriteBot(t, "b/other.bot.yaml", body)
 	res, err := diagramJSON(t, other, "")
 	if err != nil {
 		t.Fatalf("the bundle's prompt was not in scope for another workflow's document: %v", err)
 	}
-	writeBot(t, "b/other.bot", "dsl: 2\n\nagent hello:\n  model: \"m\"\n  system: ask\n\nworkflow hello:\n  entry: hello\n  hello -> done\n")
+	clifixture.WriteBot(t, "b/other.bot", "dsl: 2\n\nagent hello:\n  model: \"m\"\n  system: ask\n\nworkflow hello:\n  entry: hello\n  hello -> done\n")
 	fromBot, err := diagramJSON(t, "b/other.bot", "")
 	if err != nil {
 		t.Fatalf("the .bot's own diagram: %v", err)
@@ -122,8 +117,8 @@ func TestDiagramReadsADocumentInItsBundle(t *testing.T) {
 // fragment declares is drawn.
 func TestDiagramReadsADocumentsFragments(t *testing.T) {
 	inTempWorkspace(t)
-	writeBot(t, "u/lib/nodes.bot", "dsl: 2\n\nprompt ask:\n  Say hello.\n\nagent helper:\n  model: \"m\"\n  system: ask\n")
-	doc := writeBot(t, "u/main.bot.yaml", "dsl: 2\nimports: [lib/nodes.bot]\nworkflow:\n  name: w\n  entry: helper\n  edges:\n    - helper -> done\n")
+	clifixture.WriteBot(t, "u/lib/nodes.bot", "dsl: 2\n\nprompt ask:\n  Say hello.\n\nagent helper:\n  model: \"m\"\n  system: ask\n")
+	doc := clifixture.WriteBot(t, "u/main.bot.yaml", "dsl: 2\nimports: [lib/nodes.bot]\nworkflow:\n  name: w\n  entry: helper\n  edges:\n    - helper -> done\n")
 	res, err := diagramJSON(t, doc, "")
 	if err != nil {
 		t.Fatalf("the document's fragment was not read: %v", err)
@@ -149,7 +144,7 @@ func TestDiagramRefusesWhatLeavesNoBotToDraw(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := strings.ReplaceAll(name, " ", "_")
-			doc := writeBot(t, dir+"/x.bot.yaml", tc.doc)
+			doc := clifixture.WriteBot(t, dir+"/x.bot.yaml", tc.doc)
 			if _, err := diagramJSON(t, doc, ""); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want a refusal naming %q", err, tc.want)
 			}
@@ -158,16 +153,10 @@ func TestDiagramRefusesWhatLeavesNoBotToDraw(t *testing.T) {
 			}
 		})
 	}
-	writeBot(t, "z/x.yaml", authorHelloDoc)
+	clifixture.WriteBot(t, "z/x.yaml", authorHelloDoc)
 	if _, err := diagramJSON(t, "z/x.yaml", ""); err == nil || !strings.Contains(err.Error(), ".bot.yaml") {
 		t.Fatalf("a .yaml that is not a document: %v, want the refusal naming both kinds", err)
 	}
-}
-
-// helloDocWith is a document of one agent whose prompt is declared, with
-// extra lines under its workflow.
-func helloDocWith(workflowLines string) string {
-	return "dsl: 2\nprompts:\n  ask: Say hello.\nnodes:\n  - agent: hello\n    model: m\n    system: ask\nworkflow:\n  name: hello\n  entry: hello\n" + workflowLines + "  edges:\n    - hello -> done\n"
 }
 
 // What refuses the .bot after its compile refuses the document read as it,
@@ -176,14 +165,14 @@ func helloDocWith(workflowLines string) string {
 func TestDiagramRefusesADocumentAsItsBotIsRefused(t *testing.T) {
 	inTempWorkspace(t)
 	for name, tc := range map[string]struct{ doc, mcpJSON string }{
-		"an MCP server nobody declares":   {doc: helloDocWith("  mcp:\n    servers: [github]\n")},
-		"a .mcp.json that does not parse": {doc: helloDocWith(""), mcpJSON: `{ "mcpServers": { "broken":`},
+		"an MCP server nobody declares":   {doc: clifixture.HelloDocWith("  mcp:\n    servers: [github]\n")},
+		"a .mcp.json that does not parse": {doc: clifixture.HelloDocWith(""), mcpJSON: `{ "mcpServers": { "broken":`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := strings.ReplaceAll(name, " ", "_")
-			doc := writeBot(t, dir+"/x.bot.yaml", tc.doc)
+			doc := clifixture.WriteBot(t, dir+"/x.bot.yaml", tc.doc)
 			if tc.mcpJSON != "" {
-				writeBot(t, dir+"/.mcp.json", tc.mcpJSON)
+				clifixture.WriteBot(t, dir+"/.mcp.json", tc.mcpJSON)
 			}
 			_, docErr := diagramJSON(t, doc, "")
 			if docErr == nil {
@@ -209,13 +198,13 @@ func TestDiagramRefusesADocumentAsItsBotIsRefused(t *testing.T) {
 func TestDiagramReadsADocumentAManifestExports(t *testing.T) {
 	inTempWorkspace(t)
 	agentDoc := "dsl: 2\nnodes:\n  - agent: hello\n    model: m\n    system: ask\nworkflow:\n  name: hello\n  entry: hello\n  edges:\n    - hello -> done\n"
-	writeBot(t, "m/manifest.yaml", "schema_version: 1\nname: probe\nexports:\n  workflows:\n    - id: main\n      path: main.bot\n")
-	writeBot(t, "m/prompts/ask.md", "Say hello.\n")
-	writeBot(t, "x/manifest.yaml", "schema_version: 1\nname: probe\nexports:\n  workflows:\n    - id: other\n      path: workflows/other.bot\n")
-	writeBot(t, "x/prompts/ask.md", "Say hello.\n")
-	writeBot(t, "x/main.bot", "dsl: 2\n\nagent hello:\n  model: \"m\"\n  system: ask\n\nworkflow hello:\n  entry: hello\n  hello -> done\n")
+	clifixture.WriteBot(t, "m/manifest.yaml", "schema_version: 1\nname: probe\nexports:\n  workflows:\n    - id: main\n      path: main.bot\n")
+	clifixture.WriteBot(t, "m/prompts/ask.md", "Say hello.\n")
+	clifixture.WriteBot(t, "x/manifest.yaml", "schema_version: 1\nname: probe\nexports:\n  workflows:\n    - id: other\n      path: workflows/other.bot\n")
+	clifixture.WriteBot(t, "x/prompts/ask.md", "Say hello.\n")
+	clifixture.WriteBot(t, "x/main.bot", "dsl: 2\n\nagent hello:\n  model: \"m\"\n  system: ask\n\nworkflow hello:\n  entry: hello\n  hello -> done\n")
 	jp, _ := jsonPrinter()
-	for _, doc := range []string{writeBot(t, "m/main.bot.yaml", agentDoc), writeBot(t, "x/workflows/other.bot.yaml", agentDoc)} {
+	for _, doc := range []string{clifixture.WriteBot(t, "m/main.bot.yaml", agentDoc), clifixture.WriteBot(t, "x/workflows/other.bot.yaml", agentDoc)} {
 		fromDoc, err := diagramJSON(t, doc, "full")
 		if err != nil {
 			t.Fatalf("%s: the document of an exported workflow is refused: %v", doc, err)
@@ -241,11 +230,11 @@ func TestDiagramReadsADocumentAManifestExports(t *testing.T) {
 // document as `validate` reads that .bot — the same verdict.
 func TestDiagramReadsADocumentsFragmentsWhereItsBotDoes(t *testing.T) {
 	root := inTempWorkspace(t)
-	writeBot(t, "s/bundle/manifest.yaml", "schema_version: 1\nname: probe\n")
-	writeBot(t, "s/bundle/prompts/ask.md", "Say hello.\n")
-	writeBot(t, "s/bundle/lib/nodes.bot", "dsl: 2\n\nagent helper:\n  model: \"m\"\n  system: ask\n")
-	writeBot(t, "s/bundle/main.bot", "dsl: 2\n\nimport \"lib/nodes.bot\"\n\nworkflow main_wf:\n  entry: helper\n  helper -> done\n")
-	writeBot(t, "s/elsewhere/wf/other.bot.yaml", "dsl: 2\nimports: [lib/nodes.bot]\nworkflow:\n  name: other_wf\n  entry: helper\n  edges:\n    - helper -> done\n")
+	clifixture.WriteBot(t, "s/bundle/manifest.yaml", "schema_version: 1\nname: probe\n")
+	clifixture.WriteBot(t, "s/bundle/prompts/ask.md", "Say hello.\n")
+	clifixture.WriteBot(t, "s/bundle/lib/nodes.bot", "dsl: 2\n\nagent helper:\n  model: \"m\"\n  system: ask\n")
+	clifixture.WriteBot(t, "s/bundle/main.bot", "dsl: 2\n\nimport \"lib/nodes.bot\"\n\nworkflow main_wf:\n  entry: helper\n  helper -> done\n")
+	clifixture.WriteBot(t, "s/elsewhere/wf/other.bot.yaml", "dsl: 2\nimports: [lib/nodes.bot]\nworkflow:\n  name: other_wf\n  entry: helper\n  edges:\n    - helper -> done\n")
 	if err := os.Symlink(filepath.Join(root, "s", "elsewhere", "wf"), filepath.Join(root, "s", "bundle", "workflows")); err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +276,7 @@ func TestADocumentWhoseBotFmtWillNotWriteOverIsRefused(t *testing.T) {
 			if os.Geteuid() == 0 {
 				t.Skip("root reads a file whatever its mode")
 			}
-			writeBot(t, bot, "dsl: 2\n")
+			clifixture.WriteBot(t, bot, "dsl: 2\n")
 			if err := os.Chmod(bot, 0o000); err != nil {
 				t.Fatal(err)
 			}
@@ -296,7 +285,7 @@ func TestADocumentWhoseBotFmtWillNotWriteOverIsRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := strings.ReplaceAll(name, " ", "_")
-			doc := writeBot(t, dir+"/x.bot.yaml", helloDocWith(""))
+			doc := clifixture.WriteBot(t, dir+"/x.bot.yaml", clifixture.HelloDocWith(""))
 			tc.place(t, dir+"/x.bot")
 			// The one sentence that names both files names them in one
 			// form: the document as it was given, and its .bot the same
@@ -324,7 +313,7 @@ func TestADocumentWhoseBotFmtWillNotWriteOverIsRefused(t *testing.T) {
 // reads back — through validate, the walks and `--to yaml`.
 func TestDiagramTakesADocumentWhoseBotEverySurfaceReadsBack(t *testing.T) {
 	inTempWorkspace(t)
-	doc := writeBot(t, "u/UPPER.BOT.YAML", helloDocWith(""))
+	doc := clifixture.WriteBot(t, "u/UPPER.BOT.YAML", clifixture.HelloDocWith(""))
 	if _, err := diagramJSON(t, doc, ""); err != nil {
 		t.Fatalf("diagram refuses UPPER.BOT.YAML: %v", err)
 	}
@@ -346,10 +335,10 @@ func TestDiagramTakesADocumentWhoseBotEverySurfaceReadsBack(t *testing.T) {
 // that bundle carries is out of scope for both.
 func TestDiagramDoesNotDrawAMainDocumentInABundleAbove(t *testing.T) {
 	inTempWorkspace(t)
-	writeBot(t, "outer/manifest.yaml", "schema_version: 1\nname: probe\n")
-	writeBot(t, "outer/prompts/ask.md", "Say hello.\n")
-	writeBot(t, "outer/main.bot", "dsl: 2\n\nagent hello:\n  model: \"m\"\n  system: ask\n\nworkflow hello:\n  entry: hello\n  hello -> done\n")
-	doc := writeBot(t, "outer/sub/main.bot.yaml", "dsl: 2\nnodes:\n  - agent: hello\n    model: m\n    system: ask\nworkflow:\n  name: hello\n  entry: hello\n  edges:\n    - hello -> done\n")
+	clifixture.WriteBot(t, "outer/manifest.yaml", "schema_version: 1\nname: probe\n")
+	clifixture.WriteBot(t, "outer/prompts/ask.md", "Say hello.\n")
+	clifixture.WriteBot(t, "outer/main.bot", "dsl: 2\n\nagent hello:\n  model: \"m\"\n  system: ask\n\nworkflow hello:\n  entry: hello\n  hello -> done\n")
+	doc := clifixture.WriteBot(t, "outer/sub/main.bot.yaml", "dsl: 2\nnodes:\n  - agent: hello\n    model: m\n    system: ask\nworkflow:\n  name: hello\n  entry: hello\n  edges:\n    - hello -> done\n")
 	_, docErr := diagramJSON(t, doc, "")
 	if docErr == nil || !strings.Contains(docErr.Error(), `unknown prompt "ask"`) {
 		t.Fatalf("the document was drawn in the bundle above: %v", docErr)
@@ -367,8 +356,8 @@ func TestDiagramDoesNotDrawAMainDocumentInABundleAbove(t *testing.T) {
 // diagram and by validate.
 func TestADocumentOfAMainWhoseBundleDoesNotOpenIsRefusedAsItsBot(t *testing.T) {
 	inTempWorkspace(t)
-	writeBot(t, "m/manifest.yaml", "schema_version: 1\nname: probe\nexports: [not: a mapping\n")
-	doc := writeBot(t, "m/main.bot.yaml", helloDocWith(""))
+	clifixture.WriteBot(t, "m/manifest.yaml", "schema_version: 1\nname: probe\nexports: [not: a mapping\n")
+	doc := clifixture.WriteBot(t, "m/main.bot.yaml", clifixture.HelloDocWith(""))
 	if _, err := RunFmt(t.Context(), FmtOptions{Paths: []string{doc}, To: "bot"}); err != nil {
 		t.Fatalf("fmt --to bot: %v", err)
 	}
@@ -381,221 +370,5 @@ func TestADocumentOfAMainWhoseBundleDoesNotOpenIsRefusedAsItsBot(t *testing.T) {
 		if err := RunValidate(path, jp); err == nil || !strings.Contains(err.Error(), remedy) {
 			t.Errorf("validate %s: %v, want the refusal with its remedy", path, err)
 		}
-	}
-}
-
-// Over every .bot of bots/ and examples/ — fragments included — the diagram
-// of its author document is measured in the state the contract is about:
-// the document written beside a .bot that is NOT there (removed, the bundle
-// and fragments around it the corpus's own), drawn in every view, named
-// relative and absolute; then `fmt --to bot` writes the .bot and it is drawn
-// the same way. The two agree on the verdict, on the diagram, and on the
-// words of a refusal once the document's name is read as the .bot's and
-// positions — the document's own lines — are set aside; where `fmt` refuses
-// to write, the document was refused too. The original .bot is restored
-// after each. The counts are reported, and a bench that measured too few
-// fails: a corpus that stopped converting would pass green otherwise.
-func TestTheDiagramOfADocumentIsTheDiagramOfItsBotOverTheCorpus(t *testing.T) {
-	if testing.Short() {
-		t.Skip("corpus bench")
-	}
-	repo, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := inTempWorkspace(t)
-	for _, tree := range []string{"bots", "examples"} {
-		copyAuthoringCorpusForTest(t, filepath.Join(repo, tree), filepath.Join(root, tree))
-	}
-	var bots []string
-	for _, tree := range []string{"bots", "examples"} {
-		err := filepath.WalkDir(tree, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if !d.IsDir() && workflowfile.IsWorkflowFile(p) {
-				bots = append(bots, p)
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	sort.Strings(bots)
-	position := regexp.MustCompile(`:\d+:\d+:`)
-	type side struct{ mermaid, err string }
-	draw := func(path, view string) side {
-		res, err := diagramJSON(t, path, view)
-		if err != nil {
-			return side{err: err.Error()}
-		}
-		return side{mermaid: res.Mermaid}
-	}
-	views := []string{"compact", "detailed", "full"}
-	compared, bothRefuse, fmtRefused, notWritten := 0, 0, 0, 0
-	for _, bot := range bots {
-		orig, err := os.ReadFile(bot)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pr := parsertest.Parse(bot, string(orig))
-		if diagnosticErrors(pr.Diagnostics) != "" {
-			notWritten++
-			continue
-		}
-		out, err := author.Write(pr.File)
-		if err != nil {
-			notWritten++
-			continue
-		}
-		doc := bot + ".yaml"
-		absDoc, err := filepath.Abs(doc)
-		if err != nil {
-			t.Fatal(err)
-		}
-		absBot := absDoc[:len(absDoc)-len(".yaml")]
-		if err := os.WriteFile(doc, out, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Remove(bot); err != nil {
-			t.Fatal(err)
-		}
-		fromDoc := map[string]side{}
-		for _, view := range views {
-			fromDoc[view+" rel"] = draw(doc, view)
-			fromDoc[view+" abs"] = draw(absDoc, view)
-		}
-		if _, err := os.Stat(bot); err == nil {
-			t.Fatalf("%s: the diagram of its document wrote it", bot)
-		}
-		drawn, refused := 0, 0
-		if _, err := RunFmt(t.Context(), FmtOptions{Paths: []string{doc}, To: "bot"}); err != nil {
-			fmtRefused++
-			for key, s := range fromDoc {
-				if s.err == "" {
-					t.Errorf("%s (%s): fmt --to bot refuses to write it (%v) and its document draws", bot, key, err)
-				}
-			}
-		} else {
-			for _, view := range views {
-				for _, form := range []string{"rel", "abs"} {
-					path := bot
-					if form == "abs" {
-						path = absBot
-					}
-					d, b := fromDoc[view+" "+form], draw(path, view)
-					switch {
-					case (d.err == "") != (b.err == ""):
-						t.Errorf("%s --view %s (%s): one side draws and the other refuses — the document: %q; the .bot: %q", bot, view, form, d.err, b.err)
-					case d.err != "":
-						asBot := strings.ReplaceAll(strings.ReplaceAll(d.err, absDoc, absBot), doc, bot)
-						if position.ReplaceAllString(asBot, ":") != position.ReplaceAllString(b.err, ":") {
-							t.Errorf("%s --view %s (%s): refused in other words — the document: %q; the .bot: %q", bot, view, form, d.err, b.err)
-						}
-						refused++
-					case d.mermaid != b.mermaid:
-						t.Errorf("%s --view %s (%s): the document's diagram is not the .bot's", bot, view, form)
-					default:
-						drawn++
-					}
-				}
-			}
-		}
-		switch 2 * len(views) {
-		case drawn:
-			compared++
-		case refused:
-			bothRefuse++
-		}
-		if err := os.WriteFile(bot, orig, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Remove(doc); err != nil {
-			t.Fatal(err)
-		}
-	}
-	measured := len(bots) - notWritten
-	t.Logf("bots=%d compared=%d bothRefuse=%d fmtRefused=%d notWrittenAsDocument=%d", len(bots), compared, bothRefuse, fmtRefused, notWritten)
-	if notWritten*10 > len(bots) || compared*10 < measured*8 {
-		t.Fatalf("%d of %d .bot measured, %d compared: the bench no longer measures the corpus", measured, len(bots), compared)
-	}
-}
-
-func TestAuthoringCorpusCopyOwnsItsRuntimeState(t *testing.T) {
-	src, dst := t.TempDir(), t.TempDir()
-	doc := writeBot(t, filepath.Join(src, "main.bot.yaml"), helloDocWith(""))
-	if result, err := RunFmt(t.Context(), FmtOptions{Paths: []string{doc}, To: "bot"}); err != nil {
-		t.Fatalf("prepare the source with the real formatter: %v (%v)", err, result.Refused)
-	}
-	state := filepath.Join(src, ".iterion", "authoring")
-	if info, err := os.Stat(state); err != nil || !info.IsDir() {
-		t.Fatalf("the formatter did not establish source authoring state: %v", err)
-	}
-	private := []string{
-		filepath.Join(".iterion", "authoring", "host-only-state"),
-		filepath.Join("fragments", ".iterion", "run", "host-only-state"),
-	}
-	for _, path := range private {
-		writeBot(t, filepath.Join(src, path), "source session state\n")
-	}
-	resources := map[string]string{
-		filepath.Join("prompts", "context.md"):              "author context\n",
-		filepath.Join("assets", ".iterion"):                 "a regular authored file\n",
-		filepath.Join("assets", ".iterion-example", "data"): "an authored resource directory\n",
-	}
-	for path, body := range resources {
-		writeBot(t, filepath.Join(src, path), body)
-	}
-	copyAuthoringCorpusForTest(t, src, dst)
-	if err := os.Remove(filepath.Join(dst, "main.bot")); err != nil {
-		t.Fatal(err)
-	}
-	if result, err := RunFmt(t.Context(), FmtOptions{Paths: []string{filepath.Join(dst, "main.bot.yaml")}, To: "bot"}); err != nil {
-		t.Fatalf("the copied corpus must acquire its own authoring lock: %v (%v)", err, result.Refused)
-	}
-	for _, path := range private {
-		if _, err := os.Stat(filepath.Join(dst, path)); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("source session state crossed the corpus boundary at %s: %v", path, err)
-		}
-	}
-	for path, want := range resources {
-		got, err := os.ReadFile(filepath.Join(dst, path))
-		if err != nil || string(got) != want {
-			t.Errorf("authored resource %s = %q, %v; want %q", path, got, err, want)
-		}
-	}
-}
-
-// copyAuthoringCorpusForTest copies regular authoring files, excluding the
-// source session's .iterion directories and symlinks. The copy owns its state.
-func copyAuthoringCorpusForTest(t *testing.T, src, dst string) {
-	t.Helper()
-	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() && d.Name() == ".iterion" {
-			return filepath.SkipDir
-		}
-		rel, err := filepath.Rel(src, p)
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(dst, rel)
-		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
-		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		data, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(target, data, 0o644)
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 }

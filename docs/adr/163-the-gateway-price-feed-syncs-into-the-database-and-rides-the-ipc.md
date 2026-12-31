@@ -4,7 +4,7 @@
 - **Date**: 2026-11-07
 - **Deciders**: jo (architecture), Claude (options, analysis)
 - **Relates to**: [ADR-122](122-gateway-models-resolved-exactly.md) (the gateway catalog and its pricing) · [ADR-131](131-tenant-gateway-credential.md) (gateway routes) · [ADR-161](161-one-resolver-decides-the-credential-a-call-spends.md) (cost lands on the credential that served)
-- **Serves**: [#3105](https://github.com/SocialGouv/iterion/issues/3105); proof chain #3099 → #3103 → v5.12.2
+- **Serves**: [#3105](https://github.com/iterion-cloud/iterion/issues/3105); proof chain #3099 → #3103 → v5.12.2
 
 ## Context
 

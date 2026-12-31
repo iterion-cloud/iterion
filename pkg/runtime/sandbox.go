@@ -33,44 +33,46 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/internal/isolationenv"
-	"github.com/SocialGouv/iterion/pkg/askusermcp"
-	"github.com/SocialGouv/iterion/pkg/backend/compatgw"
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/runops"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/sandbox/devcontainer"
-	"github.com/SocialGouv/iterion/pkg/sandbox/netproxy"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/internal/isolationenv"
+	"github.com/iterion-cloud/iterion/pkg/askusermcp"
+	"github.com/iterion-cloud/iterion/pkg/backend/compatgw"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/secrethost"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runops"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/devcontainer"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/netproxy"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // activeSandbox bundles a sandbox.Run with the optional network proxy
 // that backs it. Both lifecycle handles are owned by the engine and
 // must be shut down on Run() exit.
 type activeSandbox struct {
-	run               sandbox.Run
-	proxy             *netproxy.Proxy
-	workspaceFolder   string                     // in-container path the host worktree is bind-mounted to (Spec.WorkspaceFolder, e.g. "/workspace"); used by Engine to remap ${PROJECT_DIR}
-	attachmentsDir    string                     // in-container path the run's attachments dir ACTUALLY landed at; empty when nothing was mounted (no attachments yet, or a driver that drops host binds) — the authority behind Engine.attachmentPath
-	sharedStateDir    string                     // host ~/.iterion path host_state actually bind-mounted, at the same absolute path in-container; empty when not mounted — lets a backend keep per-run state OUT of the target repo's checkout
-	scratchHostDir    string                     // host dir bind-mounted onto ${PROJECT_SCRATCH_DIR}; empty when the scratch is container-local and dies with the sandbox — then banked at teardown (ADR-106)
-	credentialHome    credroute.SandboxHomeState // what this sandbox binds of the operator's home, as its credential admission read it — a subbot child adopting it is judged on the same mount
-	boardEndpoint     string                     // http URL of the per-run gateway-reachable board MCP listener (C082); empty when not started (no handler / not sandboxed)
-	connectorEndpoint string                     // http URL of the connector facade on the SAME listener; empty when the handler does not serve /api/v1/mcp/connectors (the cloud runner pod's mux — #2632) so the executor never wires an endpoint that 404s
-	boardListener     *http.Server               // the board listener to shut down at teardown; nil when not started
-	askUserEndpoint   string                     // http URL of the per-run gateway-reachable ask-user MCP listener (ADR-082 Phase 3); empty when not started (no interactive node / bind failure)
-	askUserToken      string                     // per-run bearer token authorizing calls to askUserEndpoint (X-Iterion-Run)
-	askUserListener   *http.Server               // the ask-user listener to shut down at teardown; nil when not started
+	run                sandbox.Run
+	proxy              *netproxy.Proxy
+	workspaceFolder    string                     // in-container path the host worktree is bind-mounted to (Spec.WorkspaceFolder, e.g. "/workspace"); used by Engine to remap ${PROJECT_DIR}
+	attachmentsDir     string                     // in-container path the run's attachments dir ACTUALLY landed at; empty when nothing was mounted (no attachments yet, or a driver that drops host binds) — the authority behind Engine.attachmentPath
+	sharedStateDir     string                     // host ~/.iterion path host_state actually bind-mounted, at the same absolute path in-container; empty when not mounted — lets a backend keep per-run state OUT of the target repo's checkout
+	scratchHostDir     string                     // host dir bind-mounted onto ${PROJECT_SCRATCH_DIR}; empty when the scratch is container-local and dies with the sandbox — then banked at teardown (ADR-106)
+	credentialHome     credroute.SandboxHomeState // what this sandbox binds of the operator's home, as its credential admission read it — a subbot child adopting it is judged on the same mount
+	boardEndpoint      string                     // http URL of the per-run gateway-reachable board MCP listener (C082); empty when not started (no handler / not sandboxed)
+	connectorEndpoint  string                     // http URL of the connector facade on the SAME listener; empty when the handler does not serve /api/v1/mcp/connectors (the cloud runner pod's mux — #2632) so the executor never wires an endpoint that 404s
+	boardListener      *http.Server               // the board listener to shut down at teardown; nil when not started
+	askUserEndpoint    string                     // http URL of the per-run gateway-reachable ask-user MCP listener (ADR-082 Phase 3); empty when not started (no interactive node / bind failure)
+	askUserToken       string                     // per-run bearer token authorizing calls to askUserEndpoint (X-Iterion-Run)
+	askUserListener    *http.Server               // the ask-user listener to shut down at teardown; nil when not started
+	gitGatewayListener *http.Server               // the run's git gateway listener to shut down at teardown; nil when not started (no gateway, untrusted run)
 	// hostGuardCleanup removes the #2069 per-run config copies at teardown;
 	// nil-safe (no guard, or a driver with no host binds staged nothing).
 	hostGuardCleanup func()
@@ -100,6 +102,11 @@ func (a *activeSandbox) shutdown(ctx context.Context, logger *iterlog.Logger) {
 	if a.askUserListener != nil {
 		if err := a.askUserListener.Shutdown(ctx); err != nil && logger != nil {
 			logger.Warn("runtime: sandbox ask-user listener shutdown: %v", err)
+		}
+	}
+	if a.gitGatewayListener != nil {
+		if err := a.gitGatewayListener.Shutdown(ctx); err != nil && logger != nil {
+			logger.Warn("runtime: sandbox git gateway listener shutdown: %v", err)
 		}
 	}
 	if a.hostGuardCleanup != nil {
@@ -266,6 +273,9 @@ type SandboxParams struct {
 	RepoRoot      string
 	WorkspacePath string
 	SecretVars    map[string]any
+	// SecretInputs are the launch values SecretVars were resolved from: the
+	// cloud inline-secret policy reads a var's own text (inlineSecretRefusal).
+	SecretInputs  map[string]any
 	CLIOverride   string            // "" means no override
 	GlobalDefault string            // "" means no global default
 	DefaultImage  string            // "" lets the runtime pick the built-in default
@@ -315,6 +325,7 @@ type SandboxParams struct {
 	// the bench repo's worktree with `docs/renovacy/` commits. Empty
 	// disables the mount (cloud mode: cross-machine bind isn't
 	// supportable; needs an S3-backed scratch area instead).
+	RunFilesGrant         store.RunFilesGrant
 	RunFilesHostDir       string
 	RunFilesContainerPath string
 
@@ -384,11 +395,23 @@ type SandboxParams struct {
 	// reading of an executor that applies none of its own.
 	Routes model.RouteView
 
+	// runnerRoutes keeps the run's numeric contract and unresolved
+	// engine-supplied names for the runner mount and routing event.
+	// Credential admission retains its own view above.
+	runnerRoutes model.RouteView
+
 	// DetectedClawSpec is the model the dispatch sends for a claw node that
 	// names none (model.ClawExecutor.DetectedClawSpec), which the credential
 	// admission judges in its place. Nil — an executor that picks none — and
 	// such a node's spec stays empty.
 	DetectedClawSpec func(nodeID string) (string, error)
+
+	// GitGateway is the run's per-run git gateway (WithSandboxGitGateway).
+	// A trusted run on a real driver binds its listener before the container
+	// starts and points the container's git at it; an untrusted run never
+	// does (ADR-162 decision 6: a fork run does not reach the forge). Nil
+	// wires nothing.
+	GitGateway *SandboxGitGateway
 }
 
 // workflowMaxDurationSeconds returns the workflow budget's max_duration
@@ -620,6 +643,13 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 			if err := admitSandboxImageBackends(p.Workflow, spec, p.EffectiveBackend); err != nil {
 				return nil, err
 			}
+			// The image policy (pkg/sandbox/imagepolicy), at the same site
+			// and for the same reason: the image is resolved, the sandbox
+			// will start, nothing is pulled yet. A value stored before the
+			// write-time checks existed is refused here.
+			if err := admitSandboxImagePolicy(res, p.DefaultImage); err != nil {
+				return nil, err
+			}
 			caps = driver.Capabilities()
 		}
 	}
@@ -724,6 +754,18 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 	botRunFilesDir := ""
 	var readBackDirs []sandbox.ReadBackDir
 	if p.RunFilesHostDir != "" {
+		if p.RunFilesGrant != nil {
+			if p.RunFilesHostDir != p.RunFilesGrant.HostPath() {
+				return nil, store.ErrRunDataIdentityChanged
+			}
+			bound, err := p.RunFilesGrant.Bind(ctx, p.RunID)
+			if err != nil {
+				return nil, err
+			}
+			if err = p.RunFilesGrant.ValidateHostPath(bound); err != nil {
+				return nil, err
+			}
+		}
 		if _, statErr := os.Stat(p.RunFilesHostDir); statErr == nil {
 			target := p.RunFilesContainerPath
 			if target == "" {
@@ -737,6 +779,12 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 			switch {
 			case caps.SupportsHostBindMounts:
 				runFilesContainerPath = addOptionalBindMount(spec, p.RunFilesHostDir, target, target, "run-files", false, logger)
+				if p.RunFilesGrant != nil {
+					if runFilesContainerPath == "" {
+						return nil, store.ErrRunDataIdentityChanged
+					}
+					spec.BindSourceChecks = append(spec.BindSourceChecks, sandbox.BindSourceCheck{Root: filepath.Dir(p.RunFilesHostDir), Path: p.RunFilesHostDir, Identity: p.RunFilesGrant})
+				}
 			case !caps.SupportsReadBackDrain:
 				// No host filesystem to bind the path with and no drain to
 				// bring its content back (noop runs its commands on the
@@ -816,6 +864,7 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 				readBackDirs = append(readBackDirs, sandbox.ReadBackDir{
 					ContainerPath: target,
 					HostDir:       p.RunFilesHostDir,
+					RootOpener:    p.RunFilesGrant,
 					CapBytes: sandbox.ReadBackCapFor(servingMount, func(format string, args ...any) {
 						if logger != nil {
 							logger.Warn(format, args...)
@@ -823,6 +872,8 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 					}),
 				})
 			}
+		} else if p.RunFilesGrant != nil {
+			return nil, fmt.Errorf("runtime: retained run-files directory unavailable: %w", statErr)
 		} else if !errors.Is(statErr, fs.ErrNotExist) && logger != nil {
 			// Same report addOptionalBindMount gives its optional mounts.
 			logger.Warn("runtime: sandbox run-files host dir %s: %v — skipping mount", p.RunFilesHostDir, statErr)
@@ -904,6 +955,9 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 	if caps.SupportsPostCreate {
 		applyDevboxProvisioning(spec, p, bundleContainerPath, emitEvent, logger)
 	}
+	// Decide once for both the bind and the routing event. A driver without
+	// host mounts still routes through the runner baked into its image.
+	needsClaw := p.needsClawRunner()
 	// Host-convenience bind mounts — the claw/rtk runner binaries and the
 	// worktree .git — require a driver with a shared host filesystem. On
 	// kubernetes (SupportsHostBindMounts=false) type=bind is rejected at
@@ -913,11 +967,11 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 	// layering (a tmpfs at a bind's destination shadows the bind), and its
 	// #2069 shadows were already applied there.
 	if caps.SupportsHostBindMounts {
-		addClawBinaryMount(spec, p.Workflow, p.EffectiveBackend)
+		addClawBinaryMount(spec, needsClaw, logger)
 		addRewriterMounts(spec)
 		addWorktreeGitMount(spec, p.WorktreeGitDir, logger, p.Trust)
 	}
-	if err := addSecretFileMounts(ctx, spec, p.Workflow, p.SecretVars); err != nil {
+	if err := addSecretFileMounts(ctx, spec, p.Workflow, p.SecretVars, p.SecretInputs); err != nil {
 		return nil, err
 	}
 
@@ -992,7 +1046,7 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 	// edits) execute inside the sandbox. Surface the routing decision
 	// so operators can audit it and opt out by setting `backend:` on
 	// the affected nodes.
-	if p.Workflow != nil && containsClawNode(p.Workflow, p.EffectiveBackend) {
+	if needsClaw {
 		_ = emitEvent(store.EventSandboxClawRoutedViaRunner, map[string]any{
 			"reason":         "claw nodes will run via iterion-claw-runner inside the container",
 			"limitations_v1": "MCP tools and ask_user run on the launcher, proxied over the runner channel: a stdio MCP server starts on the launcher, only the operator's servers start for a sandboxed run, and interaction: async is refused — see docs/sandbox.md",
@@ -1095,6 +1149,29 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 	wantsBoardListener := p.BoardMCPHandler != nil && workflowHasHostCapability(p.Workflow, p.Trust)
 	wantsAskUserListener := workflowHasInteractiveNode(p.Workflow)
 
+	// The run's git gateway: bound BEFORE the container starts, like the
+	// untrusted ask-user listener below, because the container's git config
+	// names its endpoint and Driver.Prepare/Start render that env. Only a
+	// trusted run gets one — an untrusted run's container never reaches the
+	// forge (ADR-162 decision 6), so neither the listener nor a single
+	// GIT_CONFIG entry exists for it. A trusted run handed a gateway that
+	// cannot bind is refused: its pushes would otherwise reach no door.
+	gitGatewayListener, err := startSandboxGitGateway(spec, driver, p)
+	if err != nil {
+		if proxy != nil {
+			_ = proxy.Shutdown(ctx)
+		}
+		return nil, err
+	}
+	gitGatewayAdopted := false
+	defer func() {
+		if gitGatewayListener != nil && !gitGatewayAdopted {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = gitGatewayListener.Shutdown(shutdownCtx)
+		}
+	}()
+
 	// ADR-162 decision 7 — the untrusted run's per-run policy names
 	// EXACTLY the proxy's port and the run's own listener ports, so an
 	// interactive workflow's ask-user listener binds BEFORE the driver
@@ -1140,7 +1217,7 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 		ProxyEndpoint:      proxyEndpoint,
 		ProxyCACert:        proxyCACert,
 		MaxDurationSeconds: workflowMaxDurationSeconds(p.Workflow),
-		HostGatewayAlias:   wantsBoardListener || wantsAskUserListener,
+		HostGatewayAlias:   wantsBoardListener || wantsAskUserListener || gitGatewayListener != nil,
 		SeedDirs:           seeds,
 		// The drain manifest mirrors the declaration: the container path
 		// the runtime named and the run file store's scratch dir it will
@@ -1259,6 +1336,10 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 		active.askUserToken = preboundAskUserToken
 		active.askUserListener = preboundAskUser
 		preboundAskUserAdopted = true
+	}
+	if gitGatewayListener != nil {
+		active.gitGatewayListener = gitGatewayListener
+		gitGatewayAdopted = true
 	}
 
 	// Second half of the Claude forfait delivery: copy the read-only mount
@@ -1434,9 +1515,15 @@ func sandboxModelHosts(logger *iterlog.Logger) []string {
 // secretEgressHostCandidates unions the AllowedHosts of every generic
 // secret the run sealed (a bot-secret binding's egress lock — the forge
 // host of the repo's connection among them) into sandbox network rule
-// candidates. An entry that is no host pattern is dropped with a warning
-// naming its secret: the run keeps no egress to it — fail closed — and
-// the operator sees the value to fix.
+// candidates. An entry is judged by the secret host rule
+// (secrethost.Validate) the secret guard matches it with, not by the
+// network grammar: the network admits forms the guard matches nothing for
+// (a bare `**`, a CIDR, a mid-name wildcard), and an entry the guard would
+// never send the secret toward must not open the network either — on the
+// trusted lane nor on the fork lane's floor, which both read this list.
+// Such an entry is dropped with a warning naming its secret: the run keeps
+// no egress to it — fail closed — and the operator sees the value to fix.
+// The empty entry is secrethost.DenyAll's marker, skipped without a word.
 func secretEgressHostCandidates(hosts map[string][]string, logger *iterlog.Logger) []string {
 	if len(hosts) == 0 {
 		return nil
@@ -1445,13 +1532,22 @@ func secretEgressHostCandidates(hosts map[string][]string, logger *iterlog.Logge
 	out := make([]string, 0, len(hosts))
 	for name, list := range hosts {
 		for _, raw := range list {
-			host := strings.TrimSpace(raw)
-			if host == "" || seen[host] {
+			if strings.TrimSpace(raw) == "" {
+				continue
+			}
+			if err := secrethost.Validate(raw); err != nil {
+				if logger != nil {
+					logger.Warn("runtime: sandbox: secret %q carries an egress host %q the secret host rule refuses — dropped, the run keeps no egress to it (%v)", name, raw, err)
+				}
+				continue
+			}
+			host := secrethost.Canonical(raw)
+			if seen[host] {
 				continue
 			}
 			if _, err := netproxy.Compile(netproxy.ModeAllowlist, []string{host}); err != nil {
 				if logger != nil {
-					logger.Warn("runtime: sandbox: secret %q carries an egress host %q that is no host pattern — dropped, the run keeps no egress to it (%v)", name, host, err)
+					logger.Warn("runtime: sandbox: secret %q carries an egress host %q that is no network host pattern — dropped, the run keeps no egress to it (%v)", name, raw, err)
 				}
 				continue
 			}
@@ -1879,6 +1975,12 @@ type resolvedSpec struct {
 	// workflow — the workflow declared no network: block, an empty
 	// one, or rules without a preset, on a repo-defined sandbox.
 	repoNetworkDefaulted bool
+	// imageFrom / buildFrom name who chose spec.Image and spec.Build, for
+	// the sandbox image policy (admitSandboxImagePolicy). Carried with the
+	// spec rather than reconstructed from the reference: the same string
+	// can be the deployment's own default or a writable source's choice.
+	imageFrom imageOrigin
+	buildFrom imageOrigin
 }
 
 // resolveSandboxSpecWithFallback carries the registry fallback for a
@@ -1938,7 +2040,7 @@ func resolveSandboxSpecWithFallback(
 			spec.Image = defaultImage
 			spec.ImageFallback = defaultImageFallback
 			expandSandboxSpec(&spec, repoRoot)
-			return resolvedSpec{spec: &spec, source: source + " (untrusted workspace: repo devcontainer ignored; default image: " + defaultImage + ")"}, nil
+			return resolvedSpec{spec: &spec, source: source + " (untrusted workspace: repo devcontainer ignored; default image: " + defaultImage + ")", imageFrom: imageFromDefault, buildFrom: workflowBuildOrigin(spec)}, nil
 		}
 		dc, path, err := devcontainer.ReadFromRepo(repoRoot)
 		if err != nil {
@@ -1956,7 +2058,7 @@ func resolveSandboxSpecWithFallback(
 					spec.Image = defaultImage
 					spec.ImageFallback = defaultImageFallback
 					expandSandboxSpec(&spec, repoRoot)
-					return resolvedSpec{spec: &spec, source: source + " (default image: " + defaultImage + ")"}, nil
+					return resolvedSpec{spec: &spec, source: source + " (default image: " + defaultImage + ")", imageFrom: imageFromDefault, buildFrom: workflowBuildOrigin(spec)}, nil
 				}
 				// Reached only by a caller that resolves no default image:
 				// every product entry point routes through
@@ -1981,7 +2083,7 @@ func resolveSandboxSpecWithFallback(
 				spec.Image = defaultImage
 				spec.ImageFallback = defaultImageFallback
 				expandSandboxSpec(&spec, repoRoot)
-				return resolvedSpec{spec: &spec, source: source + fmt.Sprintf(" (devcontainer unusable — %v — default image: %s)", err, defaultImage)}, nil
+				return resolvedSpec{spec: &spec, source: source + fmt.Sprintf(" (devcontainer unusable — %v — default image: %s)", err, defaultImage), imageFrom: imageFromDefault, buildFrom: workflowBuildOrigin(spec)}, nil
 			}
 			return resolvedSpec{source: source, skipReason: fmt.Sprintf("devcontainer.json unreadable: %v", err)}, nil
 		}
@@ -2007,8 +2109,15 @@ func resolveSandboxSpecWithFallback(
 		// A bare class name (`image: rgaa`, #2632) resolves to the published
 		// variant image here — where the tag of the running binary is known.
 		// Everything else is the author's own reference, honoured verbatim.
+		declared := spec.Image
 		spec.Image, spec.ImageFallback = resolveSandboxImageClass(spec.Image)
-		return resolvedSpec{spec: &spec, source: source}, nil
+		imageFrom := imageFromWorkflow
+		if spec.Image != declared {
+			// A stock class the binary resolved to its own release: the
+			// deployment's choice, not the author's reference.
+			imageFrom = imageFromClass
+		}
+		return resolvedSpec{spec: &spec, source: source, imageFrom: imageFrom, buildFrom: workflowBuildOrigin(spec)}, nil
 	}
 
 	return resolvedSpec{source: source}, fmt.Errorf("runtime: sandbox: unknown mode %q", mode)
@@ -2054,9 +2163,14 @@ func fuseDevcontainerSpec(wf *ir.Workflow, dc *devcontainer.File, source, repoRo
 	}
 	spec.Mode = sandbox.ModeAuto
 
+	res.imageFrom, res.buildFrom = imageFromWorkflow, workflowBuildOrigin(spec)
 	if dcSpec.Image != "" || dcSpec.Build != nil {
 		spec.Image = dcSpec.Image
 		spec.Build = dcSpec.Build
+		res.imageFrom, res.buildFrom = imageFromDevcontainer, imageFromNone
+		if spec.Build != nil {
+			res.buildFrom = imageFromDevcontainer
+		}
 	}
 	if len(dcSpec.Mounts) > 0 {
 		spec.Mounts = dcSpec.Mounts
@@ -2566,6 +2680,55 @@ func cloneStringMap(m map[string]string) map[string]string {
 	return cloneMap(m)
 }
 
+// startSandbox precedes pushExecutorVars. For pins the launch view can
+// open OR close a gate over the executor's seed. When we have that view,
+// use the same gated fallback pins as the launch diagnostics and ask the
+// executor only for primaries. Keep the authored union in either case.
+func (p SandboxParams) needsClawRunner() bool {
+	if p.Workflow == nil {
+		return false
+	}
+	resolver := p.EffectiveBackend
+	routes := p.runnerRoutes
+	if routes.Workflow == nil {
+		routes = p.Routes
+	}
+	useLaunch := routes.Workflow != nil && !routes.Overrides.Empty()
+	if _, ok := resolver.(credentialRouteViewer); ok && useLaunch {
+		// Expose only the primary seam, hiding EffectiveFallbackResolver.
+		type primaryOnly struct{ effectiveBackendResolver }
+		resolver = primaryOnly{resolver}
+	}
+	if containsClawNode(p.Workflow, resolver) {
+		return true
+	}
+	for _, site := range model.OverrideSites(routes) {
+		n, ok := site.Node.(ir.LLMNode)
+		if !ok {
+			continue
+		}
+		// The recovery agent is synthetic. Resolve it as a primary,
+		// including the run's replacement for default_backend.
+		if routes.Workflow.Nodes[n.NodeID()] != n {
+			if r, ok := p.EffectiveBackend.(interface {
+				EffectiveBackendNameWithVars(ir.Node, map[string]any) string
+			}); ok {
+				if name := r.EffectiveBackendNameWithVars(n, routes.Vars); name != "" && backendIsClaw(name) {
+					return true
+				}
+			} else if resolverRoutesToClaw(n, resolver) {
+				return true
+			}
+		}
+		for _, pin := range routes.PinnedFallbacks(n) {
+			if backendIsClaw(pin.Route.Backend) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // containsClawNode reports whether any route this run may take executes
 // on the in-process claw backend — the predicate the in-container
 // iterion bind-mount and the `sandbox_claw_routed_via_runner` event are
@@ -2576,7 +2739,8 @@ func cloneStringMap(m map[string]string) map[string]string {
 //
 //   - the IR as authored — the node's `backend:` (empty meaning claw, the
 //     implicit default) and its `fallbacks:` routes;
-//   - the backend DISPATCH will resolve, resolver being the executor's own
+//   - the primary and fallback backends DISPATCH will resolve, including
+//     route pins such as `--backend work#rescue=claw`, through the executor's
 //     chain (launch `--backend` overrides → DSL → workflow
 //     default → env → auto-detection). Overrides are applied at dispatch
 //     and never folded into the IR, so `--backend '*=claw'` on a workflow
@@ -2635,16 +2799,29 @@ func resolverRoutesToClaw(n ir.Node, resolver effectiveBackendResolver) bool {
 	default:
 		return false
 	}
-	name := strings.ToLower(strings.TrimSpace(resolver.EffectiveBackendName(n)))
-	return name == delegate.BackendClaw
+	if strings.EqualFold(strings.TrimSpace(resolver.EffectiveBackendName(n)), delegate.BackendClaw) {
+		return true
+	}
+	llm, ok := n.(ir.LLMNode)
+	if !ok || len(llm.GetFallbacks()) == 0 {
+		return false
+	}
+	if routes, ok := resolver.(EffectiveFallbackResolver); ok {
+		for _, name := range routes.EffectiveFallbackBackends(n) {
+			if strings.EqualFold(strings.TrimSpace(name), delegate.BackendClaw) || strings.Contains(name, "{{") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // fallbacksReachClaw reports whether any of a node's `fallbacks:` routes
 // (ADR-087) runs on claw.
 //
-// The mount decision is taken ONCE, before the run, from static backend
-// strings — so a claw route that exists only inside a fallbacks block
-// would otherwise get no in-container iterion binary and die with
+// The mount decision is taken ONCE, before the run — so a claw route
+// that exists only inside a fallbacks block would otherwise get no
+// in-container iterion binary and die with
 // `exec: iterion: not found`, at the worst possible moment: the primary
 // has just exhausted its quota and the chain is advancing.
 //
@@ -2705,7 +2882,9 @@ func backendIsClaw(name string) bool {
 // (sibling of the running executable, volatile build paths skipped,
 // ITERION_BIN, the standard install paths) and the same one-absolute-path
 // contract — a relative ITERION_BIN would be read as a named volume by the
-// container run, not a bind-mount source.
+// container run, not a bind-mount source. It does not read the file's
+// format: addClawBinaryMount mounts it only when CheckEngineBinaryMountable
+// accepts it.
 func locateHostIterionBinary() string {
 	return proc.LocateIterionBinary()
 }
@@ -2856,7 +3035,12 @@ func (e *Engine) startSandbox(ctx context.Context, runID string, repoRoot string
 	// A hold on the scratch bank protects the sandbox a failed restore
 	// started (restoreBankedScratch); a new sandbox starts without one.
 	e.scratchBankHeld = false
+	e.sandboxAdopted = false
 	noopCleanup := func() {}
+	// A warm continuation (ADR-183) adopts the sandbox its pause kept.
+	if h := e.adoptedSandbox; h != nil {
+		return e.adoptHeldSandbox(ctx, runID, h)
+	}
 	emitForSandbox := func(t store.EventType, data map[string]any) error {
 		return e.emit(ctx, runID, t, "", data)
 	}
@@ -2868,6 +3052,18 @@ func (e *Engine) startSandbox(ctx context.Context, runID string, repoRoot string
 			return noopCleanup, err
 		}
 		if adopt {
+			// The child's git goes through the parent's gateway, which
+			// enforces the parent's push allowance: a child sealed a wider
+			// one would run on an allowance nothing enforces.
+			if err := refuseWiderChildGitPush(e.gitPushAllowance, e.sharedSandbox.GitPush); err != nil {
+				return noopCleanup, err
+			}
+			// A parent's artifact-files mount cannot carry this child's birth.
+			// Until shared placement can serve a child-owned grant, refuse only
+			// incarnation-scoped adoption; legacy placement is unchanged.
+			if binding, ok := store.RunDataBindingFrom(ctx); ok && binding.Header().Protocol == store.IncarnationRunData {
+				return noopCleanup, fmt.Errorf("runtime: shared sandbox cannot serve a child-owned run-files grant: %w", store.ErrRunDataCapability)
+			}
 			// A child adopting the parent's sandbox goes out through the
 			// parent's proxy, whose rewriter is the parent's guard — the
 			// child's secrets are unknown to it — and mounts nothing of its
@@ -2914,31 +3110,36 @@ func (e *Engine) startSandbox(ctx context.Context, runID string, repoRoot string
 			}
 		}
 	}
-	// Pre-create the per-run artifact-files directory so the bind mount
-	// has a source to point at. Both the filesystem store and the Mongo
-	// (cloud) store satisfy RunFilesStore — the filesystem store's dir IS
-	// the read source, while the Mongo store returns a runner-local
-	// scratch dir it later bridges to S3 (see pkg/store/mongo/runfiles.go).
-	// A store that doesn't satisfy the interface leaves runFilesHost empty
-	// and resolveAndStartSandbox skips the mount silently. Errors
-	// from EnsureRunFilesDir are logged but not fatal: the worst case is
-	// in-sandbox tools see ITERION_ARTIFACT_FILES_DIR unset and either
-	// fall back to a tmpdir or skip writing — far less disruptive than
-	// failing the whole sandbox boot over a feature one tool may not use.
-	var runFilesHost string
-	if rfs := store.AsRunFilesStore(e.store); rfs != nil {
-		dir, ensureErr := rfs.EnsureRunFilesDir(ctx, runID)
-		if ensureErr != nil {
-			e.logger.Warn("runtime: ensure run-files dir failed for run %s: %v", runID, ensureErr)
-		} else {
-			runFilesHost = dir
-		}
+	runFilesHost, runFilesGrant, closeRunFiles, grantErr := e.runFilesForSandbox(ctx, runID)
+	if grantErr != nil {
+		localAttachmentsCleanup()
+		return noopCleanup, grantErr
 	}
+	grantTransferred := false
+	defer func() {
+		if !grantTransferred {
+			closeRunFiles()
+		}
+	}()
 
 	bundleHost := e.resourceDirForRun()
-	var secretVars map[string]any
+	var secretVars, secretInputs map[string]any
 	if workflowHasFileSecrets(e.workflow) {
 		secretVars = e.resolveVars(inputs)
+		secretInputs = inputs
+	}
+	routes := e.credentialRouteView(inputs)
+	var runnerRoutes model.RouteView
+	if !routes.Overrides.Empty() {
+		// The executor has not received the run's numeric contract yet.
+		// A gate depending on PROJECT_DIR cannot be decided until the
+		// driver has chosen the container workspace. Keep it reachable.
+		values, err := ir.RunValueContract(ctx, runID)
+		if err != nil {
+			localAttachmentsCleanup()
+			return noopCleanup, err
+		}
+		runnerRoutes = model.RouteViewForDispatchUnder(ctx, values, e.workflow, routes.Overrides, routes.RunFallbacks, inputs)
 	}
 	active, sbErr := resolveAndStartSandbox(ctx, SandboxParams{
 		Workflow:                 e.workflow,
@@ -2948,6 +3149,7 @@ func (e *Engine) startSandbox(ctx context.Context, runID string, repoRoot string
 		WorkspacePath:            e.workDir,
 		Trust:                    e.trust,
 		SecretVars:               secretVars,
+		SecretInputs:             secretInputs,
 		CLIOverride:              e.sandboxOverride,
 		GlobalDefault:            e.sandboxDefault,
 		DefaultImage:             e.sandboxDefaultImage,
@@ -2961,6 +3163,7 @@ func (e *Engine) startSandbox(ctx context.Context, runID string, repoRoot string
 		AttachmentsHostDir:       attachHost,
 		AttachmentsContainerPath: attachmentsContainerPath,
 		RunFilesHostDir:          runFilesHost,
+		RunFilesGrant:            runFilesGrant,
 		RunFilesContainerPath:    "/iterion/artifact-files",
 		BundleHostDir:            bundleHost,
 		BundleContainerPath:      "/run/iterion/bundle",
@@ -2971,12 +3174,24 @@ func (e *Engine) startSandbox(ctx context.Context, runID string, repoRoot string
 		BoardMCPHandler:          e.boardMCPHandler,
 		BoardMCPConnectors:       e.boardMCPConnectors,
 		EffectiveBackend:         e.backendResolver(),
-		Routes:                   e.credentialRouteView(inputs),
+		Routes:                   routes,
+		runnerRoutes:             runnerRoutes,
 		DetectedClawSpec:         e.detectedClawSpec(),
+		GitGateway:               e.sandboxGitGateway,
 	})
 	if sbErr != nil {
 		localAttachmentsCleanup()
 		return noopCleanup, sbErr
+	}
+	// What actually started is judged before anything runs on this host:
+	// in cloud mode a run with no container sandbox is refused here even
+	// if admission's prediction said otherwise.
+	if err := e.refuseCloudRunWithoutSandbox(runID, active); err != nil {
+		if active != nil {
+			active.shutdown(ctx, e.logger)
+		}
+		localAttachmentsCleanup()
+		return noopCleanup, err
 	}
 	// No sandbox → every command of this run executes directly on this
 	// host (the cloud runner pod under ITERION_SANDBOX_OVERRIDE=none, or
@@ -2996,6 +3211,25 @@ func (e *Engine) startSandbox(ctx context.Context, runID string, repoRoot string
 	// that outcome or it hands agents container paths a host run cannot
 	// open — the ENOENT-and-improvise failure attachment_path.go exists to
 	// prevent, inverted.
+	e.pinSandbox(active, true)
+	cleanup := e.sandboxCleanup(ctx, runID, active, sandboxClosers{
+		runFiles:            closeRunFiles,
+		hostDevbox:          hostDevboxCleanup,
+		localAttachments:    localAttachmentsCleanup,
+		attachmentsLocalDir: e.attachmentsLocalDir,
+	})
+	grantTransferred = true
+	return cleanup, nil
+}
+
+// pinSandbox settles the engine on the sandbox the run executes in — or on
+// none — from what actually started: the attachments mapping, the share a
+// subbot child adopts, the executor's sandbox, state dir and per-run
+// listeners, and the in-container workspace. observe hands the live sandbox
+// to the host observer: false when the sandbox is adopted, whose observer
+// already watches it (a second checkpoint loop would push the same tree
+// twice).
+func (e *Engine) pinSandbox(active *activeSandbox, observe bool) {
 	e.sandboxSettled = true
 	e.attachmentsContainerDir = ""
 	e.activeShare = nil
@@ -3020,6 +3254,7 @@ func (e *Engine) startSandbox(ctx context.Context, runID string, repoRoot string
 			AskUserEndpoint: active.askUserEndpoint, AskUserToken: active.askUserToken,
 			ScratchContainerLocal: active.scratchHostDir == "",
 			CredentialHome:        active.credentialHome,
+			GitPush:               e.gitPushAllowance,
 		}
 		if s, ok := e.executor.(sandboxSetter); ok {
 			s.SetSandbox(active.run)
@@ -3031,7 +3266,7 @@ func (e *Engine) startSandbox(ctx context.Context, runID string, repoRoot string
 		// start mid-run file-secret refresh against the driver's
 		// SecretFileRefresher. Must not block — the runner spawns its
 		// refresh loop on a goroutine keyed to the run ctx.
-		if e.sandboxRunObserver != nil {
+		if observe && e.sandboxRunObserver != nil {
 			e.sandboxRunObserver(active.run)
 		}
 		// C082: hand the per-run board MCP endpoint to the executor so it
@@ -3070,23 +3305,52 @@ func (e *Engine) startSandbox(ctx context.Context, runID string, repoRoot string
 			e.logger.Info("runtime: sandbox active (driver=%s, workspace=%s)", active.run.Driver(), active.workspaceFolder)
 		}
 	}
-	cleanup := func() {
-		hostDevboxCleanup()
-		localAttachmentsCleanup()
-		if active == nil {
+}
+
+// sandboxClosers are the host-side resources a sandbox's teardown releases
+// beside the sandbox itself, created with it in startSandbox.
+type sandboxClosers struct {
+	runFiles, hostDevbox, localAttachments func()
+	// attachmentsLocalDir is the directory the run's attachments were
+	// fetched into ("" when the store has a root to bind from).
+	attachmentsLocalDir string
+}
+
+// sandboxCleanup is the teardown startSandbox hands its caller: it offers a
+// run paused at an eligible human gate to the warm holder (ADR-183), which
+// then owns the sandbox, and tears everything down otherwise.
+func (e *Engine) sandboxCleanup(ctx context.Context, runID string, active *activeSandbox, c sandboxClosers) func() {
+	return func() {
+		if e.offerWarmHold(ctx, runID, active, c) {
 			return
 		}
-		if active.run != nil {
-			e.captureSandboxWorkspaceIntegrity(active.run)
-			exportSandboxWorkspaceOnCleanup(active.run, e.logger, emitForSandbox)
-			drainRunFilesOnCleanup(active.run, e.logger, emitForSandbox)
-			e.bankScratchOnCleanup(ctx, runID, active)
-		}
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), sandboxShutdownTimeout)
-		defer cancel()
-		active.shutdown(cleanupCtx, e.logger)
+		e.teardownSandbox(ctx, runID, active, c)
 	}
-	return cleanup, nil
+}
+
+// teardownSandbox ends a sandbox and the host resources started with it, on
+// behalf of e — the engine that owns it last, whose workspace integrity the
+// runner reads: the workspace HEAD and export, the run files, the scratch's
+// bank (ADR-106), the shutdown.
+func (e *Engine) teardownSandbox(ctx context.Context, runID string, active *activeSandbox, c sandboxClosers) {
+	emitForSandbox := func(t store.EventType, data map[string]any) error {
+		return e.emit(ctx, runID, t, "", data)
+	}
+	defer c.runFiles()
+	c.hostDevbox()
+	c.localAttachments()
+	if active == nil {
+		return
+	}
+	if active.run != nil {
+		e.captureSandboxWorkspaceIntegrity(active.run)
+		exportSandboxWorkspaceOnCleanup(active.run, e.logger, emitForSandbox)
+		drainRunFilesOnCleanup(ctx, active.run, e.logger, emitForSandbox)
+		e.bankScratchOnCleanup(ctx, runID, active)
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), sandboxShutdownTimeout)
+	defer cancel()
+	active.shutdown(cleanupCtx, e.logger)
 }
 
 // sandboxWorkspaceExportTimeout bounds the end-of-run pod→host workspace
@@ -3231,6 +3495,7 @@ const sandboxRunFilesDrainTimeout = 2 * time.Minute
 // that wrote nothing, and an empty or partial artifact-files panel is
 // exactly the silence this ticket is about.
 func drainRunFilesOnCleanup(
+	originalCtx context.Context,
 	run sandbox.Run,
 	logger *iterlog.Logger,
 	emitEvent func(store.EventType, map[string]any) error,
@@ -3239,7 +3504,7 @@ func drainRunFilesOnCleanup(
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), sandboxRunFilesDrainTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(originalCtx), sandboxRunFilesDrainTimeout)
 	defer cancel()
 	if err := exporter.ExportRunFiles(ctx); err != nil {
 		// Every fact is read off the error the driver typed, never off

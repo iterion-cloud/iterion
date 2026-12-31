@@ -17,20 +17,20 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/SocialGouv/iterion/pkg/audit"
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/auth/oidc"
-	"github.com/SocialGouv/iterion/pkg/auth/orgsso"
-	"github.com/SocialGouv/iterion/pkg/auth/wsticket"
-	"github.com/SocialGouv/iterion/pkg/botsource"
-	"github.com/SocialGouv/iterion/pkg/budgetfloor"
-	"github.com/SocialGouv/iterion/pkg/credusage"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/marketplace"
-	"github.com/SocialGouv/iterion/pkg/pat"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/audit"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
+	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
+	"github.com/iterion-cloud/iterion/pkg/auth/wsticket"
+	"github.com/iterion-cloud/iterion/pkg/botsource"
+	"github.com/iterion-cloud/iterion/pkg/budgetfloor"
+	"github.com/iterion-cloud/iterion/pkg/credusage"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/marketplace"
+	"github.com/iterion-cloud/iterion/pkg/pat"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 // The routes that mint a credential, grant or exercise platform authority, or
@@ -42,8 +42,15 @@ import (
 // to the server's Config on top of personal access tokens and WS tickets.
 func newDerivationFixtureWith(t *testing.T, configure func(*Config)) *derivationFixture {
 	t.Helper()
+	return newDerivationFixtureWithAuth(t, nil, configure)
+}
+
+// newDerivationFixtureWithAuth is newDerivationFixtureWith with authConfigure
+// applied to the auth service's Config too (a mailer, a public URL).
+func newDerivationFixtureWithAuth(t *testing.T, authConfigure func(*auth.Config), configure func(*Config)) *derivationFixture {
+	t.Helper()
 	pats := &hookedPATs{MemoryStore: pat.NewMemoryStore()}
-	f := &derivationFixture{authRouteFixture: newAuthRouteFixtureWith(t, func(c *Config) {
+	f := &derivationFixture{authRouteFixture: newAuthRouteFixtureWithAuth(t, authConfigure, func(c *Config) {
 		c.PATs = pats
 		c.WSTickets = wsticket.NewMemoryStore(time.Minute)
 		configure(c)
@@ -309,6 +316,7 @@ func TestPlatformAdmin_APersonalAccessTokenResetsAnotherAccountsPasswordNotItsOw
 // everywhere" and an admin disable remove every such link, and the link an
 // SSO sign-in wrote itself — what an SSO-only account signs in with — stays.
 func TestSSOLinks_SignOutEverywhereAndADisableRemoveWhatASessionLinked(t *testing.T) {
+	t.Parallel()
 	f := newDerivationFixture(t)
 	ctx := context.Background()
 	if err := f.s.authStore().UpsertOIDCLink(ctx, identity.OIDCLink{Provider: "google", ProviderUserID: "signup-sub", UserID: f.user.User.ID, CreatedAt: time.Now().UTC()}); err != nil {
@@ -415,8 +423,8 @@ func TestSSOLinks_TheCallbackAsksAgainOnceTheLinkIsWritten(t *testing.T) {
 }
 
 // TestSSOLinks_AnAccessTokenNamingNoSessionLinksNothing: an access token
-// minted before access tokens named their session starts no link — a link
-// outlives every expiry, and nothing ties it to a session to revoke.
+// that names no session starts no link — it is refused at the identity, as
+// on every route (401), before the link route runs.
 func TestSSOLinks_AnAccessTokenNamingNoSessionLinksNothing(t *testing.T) {
 	f := newDerivationFixture(t)
 	f.withStubSSO(oidc.ExternalUser{Provider: "testsso", Subject: "legacy-sub", Email: "legacy@evil.example"})
@@ -429,8 +437,8 @@ func TestSSOLinks_AnAccessTokenNamingNoSessionLinksNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code, _, body := f.call(t, http.MethodGet, "/api/me/sso/testsso/link/start", legacy, ""); code != http.StatusForbidden {
-		t.Fatalf("a link started by an access token naming no session: %d %s, want 403", code, body)
+	if code, _, body := f.call(t, http.MethodGet, "/api/me/sso/testsso/link/start", legacy, ""); code != http.StatusUnauthorized {
+		t.Fatalf("a link started by an access token naming no session: %d %s, want 401", code, body)
 	}
 	if _, err := f.s.authStore().GetOIDCLink(context.Background(), "testsso", "legacy-sub"); err == nil {
 		t.Fatal("an access token naming no session linked an identity")
@@ -548,6 +556,7 @@ func TestWSTicket_APersonalAccessTokensTicketDiesWithTheToken(t *testing.T) {
 // session is minted: a password change or a disable landing between the IdP
 // callback and the exchange leaves the ticket nothing to mint.
 func TestDesktopExchange_ATicketWhoseSessionWasRevokedSinceDeliversNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		revoke func(t *testing.T, f *derivationFixture)

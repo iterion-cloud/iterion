@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // TestNotes_Endpoint pins the /api/runs/:id/notes contract: POST persists
@@ -63,7 +63,7 @@ func TestNotes_Endpoint(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open store: %v", err)
 		}
-		got, err := st.ListRunNotes(nil, runID) //nolint:staticcheck // fs impl ignores ctx
+		got, err := st.ListRunNotes(t.Context(), runID)
 		if err != nil {
 			t.Fatalf("ListRunNotes: %v", err)
 		}

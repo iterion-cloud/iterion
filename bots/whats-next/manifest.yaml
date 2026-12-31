@@ -1,7 +1,11 @@
 name: whats-next
 display_name: Nexie
 icon: 🧭
-version: 0.3.11
+version: 0.3.12
+## 0.3.12 — the DSL quickref teaches the tool-node contract as the
+## engine holds it (#3421): a `command:` / `script:` under `output:` prints
+## ONE JSON object and sends the rest to stderr, its commit example
+## included; a fan-in keeps the last branch by id.
 ## 0.3.11 — the declared tools and permission gate admit the subagent
 ## calls the roadmap-study audit asks Nexie to make.
 ## 0.3.10 — the bundle stops selling a durable CONTEXT_BRIEF it has no path
@@ -54,6 +58,7 @@ when_to_use: |
   bot.
 author: SocialGouv (devthejo) — whats-next/main.bot
 category: steer
+tier: stable
 tags: [conversational, board]
 schema_version: 1
 
@@ -105,5 +110,8 @@ chat:
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= 7.57.0"

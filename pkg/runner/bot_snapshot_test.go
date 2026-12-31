@@ -7,12 +7,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/store/storetest"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 func TestSnapshotRunnerIgnoresDivergentCatalog(t *testing.T) {
@@ -43,7 +43,7 @@ func TestSnapshotRunnerIgnoresDivergentCatalog(t *testing.T) {
 	defer cleanup()
 	storetest.SeedParentRun(t, r.cfg.Store, msg.RunID)
 	run := r.subbotRunnerFor(msg, b.Dir, t.TempDir(), iterlog.Nop(), filepath.Dir(b.Dir))
-	out, err := run(context.Background(), runtime.SubbotRequest{Source: "../child/main.bot", Vars: map[string]any{"ticket": "snapshot"}, ParentRunID: msg.RunID, NodeID: "child", ReattachKey: "child"})
+	out, err := run(boundLegacySubbotFixture(t, context.Background(), msg.RunID), runtime.SubbotRequest{Source: "../child/main.bot", Vars: map[string]any{"ticket": "snapshot"}, ParentRunID: msg.RunID, NodeID: "child", ReattachKey: "child"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestSnapshotRunnerIgnoresDivergentCatalog(t *testing.T) {
 	if err := os.Remove(filepath.Join(b.Dir, "../child/main.bot")); err != nil {
 		t.Fatal(err)
 	}
-	_, err = run(context.Background(), runtime.SubbotRequest{Source: "../child/main.bot", ParentRunID: msg.RunID, NodeID: "missing", ReattachKey: "missing"})
+	_, err = run(boundLegacySubbotFixture(t, context.Background(), msg.RunID), runtime.SubbotRequest{Source: "../child/main.bot", ParentRunID: msg.RunID, NodeID: "missing", ReattachKey: "missing"})
 	if err == nil || !strings.Contains(err.Error(), "snapshot") {
 		t.Fatalf("fell back to runner catalog: %v", err)
 	}

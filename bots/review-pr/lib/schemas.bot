@@ -3,10 +3,10 @@
 dsl: 2
 
 schema review_output:
-  ## family is enum-constrained so a hallucinated third value fails
-  ## structured-output validation (triggering the retry path) instead
-  ## of silently breaking the cross-family agreement signal.
-  family: string [enum: "claude", "gpt"]
+  ## Legacy field name: identifies the review ROLE, never the served vendor.
+  ## Engine telemetry records the actual model. Internal claude_*/gpt_*
+  ## collector fields remain transport aliases for alternate/primary.
+  family: string [enum: "alternate", "primary"]
   ## findings is a free-form JSON array of finding objects (the schema
   ## DSL has no object-array type); the per-object shape is specified
   ## in review_system. emit reads it as JSON.
@@ -111,6 +111,19 @@ schema tier_resolution:
   ## router, and publish_review's cross-confirmation wording, agree with
   ## what really ran. See publish_review's REVIEW_MODE env var below.
   effective_review_mode: string
+
+## What ticket_fetch hands the reviewers: the tickets it read and every
+## reference it could not read, with the reason, as one block of DATA.
+schema ticket_fetch_output:
+  ## "off" (ticket_context=off), "none" (nothing to read from: no
+  ## pr_url and no tracker), "forge" (the forge's own issues) or
+  ## "external" (an external tracker, never read).
+  mode: string
+  ## The rendered block the reviewers' user message carries verbatim.
+  block: string
+  ## How many tickets were read, and how many references are unverifiable.
+  read: int
+  unverifiable: int
 
 ## ─── Forge PR review (v0.3.0) schemas ───────────────────────────
 
@@ -312,6 +325,10 @@ schema publish_output:
   gate_requested: bool
   gate_posted: bool
   gate_skipped_reason: string
+  ## gate_disposition: what the iterion server says became of the gate:
+  ## posted | deferred | superseded | refused | failed ('' when the server
+  ## was not reached, or no gate was asked for).
+  gate_disposition: string
   ## evaluation: the review was built and publish_mode=off withheld it --
   ## no request reached the forge-publish endpoint, by design. False on every
   ## other exit; gate_requested is false on every exit of such a run, since
@@ -346,6 +363,7 @@ schema publish_health_input:
   gate_requested: bool
   gate_posted: bool
   gate_skipped_reason: string
+  gate_disposition: string
   ## publish_output.evaluation: a review withheld by publish_mode=off reads
   ## as evaluation mode, neither a lost publish nor a healthy one.
   evaluation: bool
@@ -358,3 +376,10 @@ schema publish_health_input:
 schema publish_health_output:
   degraded: bool
   banner: string
+  ## gate_outcome: how the merge-gate claim ended, read by the run's last
+  ## edges. '' = answered (posted, or held or answered by the server), or no
+  ## gate was asked for; 'status_not_posted' = the review landed and its
+  ## status did not; 'nothing_published' = neither did. gate_reason: the
+  ## cause, then where the verdict is: the message the run's failure carries.
+  gate_outcome: string
+  gate_reason: string

@@ -20,7 +20,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/SocialGouv/iterion/internal/rendergate"
+	"github.com/iterion-cloud/iterion/internal/rendergate"
 )
 
 func main() {

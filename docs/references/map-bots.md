@@ -9,43 +9,45 @@ The bundles under `bots/`, then the skills they carry.
 
 | Bot | Persona | What it does | Version |
 |---|---|---|---|
-| `adr-cartograph` | 🗺️ Adry | Observes the code-as-implemented and produces committable ADR markdown (Nygard format) in docs/adr/ — one capable agent over a… | 2.1.2 |
-| `adr-rechallenge` | ⚖️ ReArchi | Human-in-the-loop ADR re-challenge. | 0.1.3 |
-| `app-dev` | 🏗️ Appy | Autonomous end-to-end APPLICATION development from a prompt — greenfield. | 0.4.5 |
-| `arbitrate` | ⚖️ Themis | Judges the divergence cases a modernisation programme leaves blocked, by applying the target repository's own written arbitration doctrine… | 0.1.4 |
+| `adr-cartograph` | 🗺️ Adry | Observes the code-as-implemented and produces committable ADR markdown (Nygard format) in docs/adr/ — one capable agent over a… | 2.1.3 |
+| `adr-rechallenge` | 🐘 White Elephant | Human-in-the-loop ADR re-challenge. | 0.1.4 |
+| `app-dev` | 🏗️ Appy | Autonomous end-to-end APPLICATION development from a prompt — greenfield. | 0.5.0 |
+| `arbitrate` | ⚖️ Grey Area | Judges the divergence cases a modernisation programme leaves blocked, by applying the target repository's own written arbitration doctrine… | 0.1.4 |
 | `assessment` | 🧭 Assessy | Assesses a repository at the START of a modernisation campaign and writes the contract the execution bot then carries out: the state of the… | 0.1.4 |
-| `bmady` | 🎭 Bmady | BMAD-METHOD-inspired agile delivery bot. | 0.1.4 |
-| `branch-improve-loop` | 🌿 Billy | Branch-scoped REVIEW-AND-IMPROVE campaign — one capable agent, its natural flow, minimal framing. | 1.9.9 |
+| `bmady` | 🎭 Bmady | BMAD-METHOD-inspired agile delivery bot. | 0.1.5 |
+| `branch-improve-loop` | 🌿 Billy | Branch-scoped REVIEW-AND-IMPROVE campaign — one capable agent, its natural flow, minimal framing. | 1.11.0 |
 | `campaign` | 🧭 Campy | Supervises a WHOLE modernisation programme, lot after lot, by running the modernize bot as a subbot in a bounded loop — and holding the… | 0.1.4 |
 | `copilot` | 💬 Copi | Conversational iterion assistant. | 0.2.14 |
-| `dep-update-guard` | 💂 Vetty | Reactive security + alignment guard for automated dependency-update PRs (Dependabot / Renovate). | 2.12.3 |
-| `devbox-setup` | 🧰 Devy | Bootstraps a reproducible dev environment for a repository. | 0.1.4 |
+| `dep-update-guard` | 💂 Vetty | Reactive security + alignment guard for automated dependency-update PRs (Dependabot / Renovate). | 2.17.0 |
+| `devbox-setup` | 🥊 Devboxing | Bootstraps a reproducible dev environment for a repository. | 0.1.4 |
 | `docs-refresh` | 📚 Doki | Documentation alignment bot — one capable agent + a mission + truth gates only. | 3.8.0 |
-| `e2e-coverage` | 🕸️ Endy | Autonomous end-to-end coverage completion — one capable agent, its natural flow, minimal framing. | 0.5.4 |
-| `evolve` | 🧬 Evoly | Strategic / architectural / visionary partner. | 0.2.0 |
-| `feature-dev` | 🛠️ Featurly | Autonomous end-to-end feature development — one capable agent, its natural flow, minimal framing. | 2.7.6 |
-| `feature-gap-fill` | 🧩 Fini | Gap-driven feature completer — one capable agent, its natural flow, minimal framing. | 2.4.4 |
-| `feed-watch` | 🔭 Vigie | Universal feed-watch + digest bot (Huginn-style veille pipeline as a single bot). | 1.7.0 |
-| `gitops-warden` | 🛡 Warden | GitOps merge gate. | 0.2.0 |
-| `golden-master` | 🪞 Goldy | Builds a behavioural non-regression net for an EXISTING application, and PROVES it is not blind. | 0.1.6 |
-| `instrument` | 📡 Obsy | Observability instrumentation campaign — one capable agent wires a repo for error tracking and standardized logs, one verified semantic… | 0.2.3 |
-| `issue-triage` | 🏷️ Triagy | Lightweight single-shot card triage. | 0.2.3 |
-| `modernize` | 🧱 Morphy | Carries a repository through a programme of modernisation LOTS — steps whose entry and exit are both deterministic gates — one… | 0.7.1 |
-| `prod-watch` | 👁️ Argus | Production watchdog for ONE deployed application (scheduled ticks, zero LLM in this slice — the compiled workflow contains no agent or… | 0.4.0 |
+| `e2e-coverage` | 🕸️ Endy | Autonomous end-to-end coverage completion — one capable agent, its natural flow, minimal framing. | 0.6.0 |
+| `evolve` | ♟️ Deep Blue | Strategic / architectural / visionary partner. | 0.2.0 |
+| `feature-dev` | 🛠️ Featurly | Autonomous end-to-end feature development — one capable agent, its natural flow, minimal framing. | 2.8.0 |
+| `feature-gap-fill` | 🧩 Fini | Gap-driven feature completer — one capable agent, its natural flow, minimal framing. | 2.5.0 |
+| `feed-watch` | 🔭 Vigie | Universal feed-watch + digest bot (Huginn-style veille pipeline as a single bot). | 1.10.0 |
+| `gitops-warden` | 🛡 Warden | GitOps merge gate. | 0.5.0 |
+| `golden-master` | 🪞 Goldy | Builds a behavioural non-regression net for an EXISTING application, and PROVES it is not blind. | 0.2.0 |
+| `instrument` | 📡 Obsy | Observability instrumentation campaign — one capable agent wires a repo for error tracking and standardized logs, one verified semantic… | 0.3.0 |
+| `issue-triage` | 🏷️ Right Direction | Lightweight single-shot card triage. | 0.2.3 |
+| `modernize` | 🧱 Morphy | Carries a repository through a programme of modernisation LOTS — steps whose entry and exit are both deterministic gates — one… | 0.8.0 |
+| `prod-watch` | 👁️ Argus | Production watchdog for ONE deployed application (scheduled ticks, zero LLM in this slice — the compiled workflow contains no agent or… | 0.5.0 |
 | `product-docs` | 🧭 Prody | Functional documentation bot — one capable agent writes and maintains the BUSINESS-AUDIENCE documentation of a product ("what it does for… | 1.6.0 |
-| `revi-converse` | 💬 Revi (converse) | Conversational sibling of Revi (review-pr). | 0.1.11 |
-| `review-env` | 🌐 Envy | Deploys the CURRENT workspace's already-CI-published image to the operator-attached platform and hands back a LIVE https URL — a real… | 0.1.4 |
-| `review-pr` | 🔎 Revi | Read-only cross-family code reviewer. | 0.10.0 |
-| `rgaa-audit` | ♿ Acci | RGAA 4.1.2 / WCAG 2.2 AA accessibility audit (read-only) on the ultra11y engine. | 3.2.0 |
+| `revi-converse` | 💬 Revi (converse) | Conversational sibling of Revi (review-pr). | 0.4.0 |
+| `review-env` | 🌐 Green Room | Deploys the CURRENT workspace's already-CI-published image to the operator-attached platform and hands back a LIVE https URL — a real… | 0.1.4 |
+| `review-pr` | 🔎 Revi | Read-only cross-family code reviewer. | 0.14.0 |
+| `rgaa-audit` | ♿ Acci | RGAA 4.1.2 / WCAG 2.2 AA accessibility audit (read-only) on the ultra11y engine. | 3.4.0 |
+| `rgaa-review` | 🤝 Inclusion | Read-only RGAA 4.1.2 accessibility review of a pull request, scoped to its diff so it costs a few criteria, not a whole audit. | 0.2.0 |
 | `sec-audit-deps` | 📦 Depsy | Universal supply-chain malware auditor. | 0.1.5 |
 | `sec-audit-source` | 🛡️ Seki | Universal source-code security auditor. | 0.1.11 |
 | `secured-renovacy` | ⬆️ Renovacy | Multi-stack agentic dependency upgrade pipeline. | 0.3.6 |
-| `supply-shield` | ⛓️ Shieldy | Global supply-chain MALWARE shield. | 0.1.6 |
-| `supply-shield-cve` | 🚨 Vulny | Global supply-chain CVE shield. | 0.1.6 |
-| `test-coverage` | 🧪 Testy | Autonomous test-coverage augmentation — one capable agent, its natural flow, minimal framing. | 2.4.4 |
-| `vuln-watch` | 🛡️ Senti | Inventory-scoped vulnerability sentinel (hourly watch, zero LLM). | 0.1.2 |
-| `whats-next` | 🧭 Nexie | Conversational co-CTO. | 0.3.11 |
-| `whole-improve-loop` | 🌍 Willy | Whole-codebase improvement CAMPAIGN on one axis — one capable agent, its natural flow, minimal framing. | 2.5.5 |
+| `security-posture` | 🟨 Yellow Card | Keeps a repository's security posture in view, every week. | 0.1.0 |
+| `supply-shield` | ⛓️ Shieldy | Global supply-chain MALWARE shield. | 0.2.1 |
+| `supply-shield-cve` | 🚨 Code Red | Global supply-chain CVE shield. | 0.2.1 |
+| `test-coverage` | 🧪 Testy | Autonomous test-coverage augmentation — one capable agent, its natural flow, minimal framing. | 2.5.0 |
+| `vuln-watch` | 🛡️ Senti | Inventory-scoped vulnerability sentinel (hourly watch, zero LLM). | 0.2.0 |
+| `whats-next` | 🧭 Nexie | Conversational co-CTO. | 0.3.12 |
+| `whole-improve-loop` | 🌍 Willy | Whole-codebase improvement CAMPAIGN on one axis — one capable agent, its natural flow, minimal framing. | 2.6.0 |
 | `wiki-gen` | 📖 Wikky | Wiki generator — one capable agent builds and incrementally maintains a navigable, Open-Knowledge-Format wiki for whatever repository it… | 1.0.7 |
 | `workflow-kick` | ⏱️ Kicky | Dispatches one GitHub Actions workflow of the target repository on a schedule — the external trigger for a workflow whose own `schedule:`… | 0.1.0 |
 
@@ -61,10 +63,10 @@ The pair a model sees before it decides to open the file.
 | `adr-cartograph` | `completeness-taxonomy` | The 8 enum-locked kinds of feature gap Adry recognises in the completeness audit. |
 | `adr-cartograph` | `decision-vs-mechanic` | The dam against ADR-spam. |
 | `adr-cartograph` | `verify-build` | Detect and run a repository's OWN build + test so a deterministic gate can confirm the tree actually compiles and passes before… |
-| `adr-rechallenge` | `argument-framing` | ReArchi's contract for honest re-challenge arguments. |
-| `adr-rechallenge` | `rearchi` | Operating playbook for ReArchi — the human-in-the-loop ADR re-challenger. |
+| `adr-rechallenge` | `argument-framing` | White Elephant's contract for honest re-challenge arguments. |
+| `adr-rechallenge` | `rearchi` | Operating playbook for White Elephant — the human-in-the-loop ADR re-challenger. |
 | `app-dev` | `code-review-invariants` | The cross-cutting invariants an adversarial self-review must check on a code diff before it ships — the defect classes that… |
-| `app-dev` | `forge-mr-create` | How to push the current run's branch and open ONE pull request (merge request on GitLab) on GitHub (gh), GitLab (glab) or… |
+| `app-dev` | `forge-mr-create` | How to push the current run's branch with plain git and write the title and body of the ONE pull request (merge request on… |
 | `app-dev` | `greenfield-bootstrap` | Stack-agnostic scaffold and walking-skeleton discipline for creating a NEW application in a bare workspace — stack detection,… |
 | `app-dev` | `interview-playbook` | Adaptive interview method for converging a decision-quality application spec (SPEC.md) with the operator before development… |
 | `app-dev` | `rgaa-dsfr` | Exploiter le Système de Design de l'État (DSFR) comme baseline d'accessibilité RGAA via les outils MCP DSFR. |
@@ -85,7 +87,7 @@ The pair a model sees before it decides to open the file.
 | `bmady` | `bmady-qa` | Quinn, the Bmady QA architect — judges the UNCOMMITTED work (git diff HEAD, never HEAD^) against the selected stories'… |
 | `bmady` | `bmady` | Operating playbook for the Bmady bot — the BMAD-inspired Analyst→PM→Architect→Dev→QA pipeline, the five human gates,… |
 | `branch-improve-loop` | `code-review-invariants` | The cross-cutting invariants an adversarial self-review must check on a code diff before it ships — the defect classes that… |
-| `branch-improve-loop` | `forge-mr-create` | How to push the current run's branch and open ONE pull request (merge request on GitLab) on GitHub (gh), GitLab (glab) or… |
+| `branch-improve-loop` | `forge-mr-create` | How to push the current run's branch with plain git and write the title and body of the ONE pull request (merge request on… |
 | `branch-improve-loop` | `verify-build` | Detect and run a repository's OWN build + test so a deterministic gate can confirm the tree actually compiles and passes before… |
 | `copilot` | `copi-conversation` | Copi's conversational playbook — opening and resuming a session, maintaining a compact continuity brief, presenting drafts and… |
 | `copilot` | `iterion-bot-architecture` | Complete embedded victor/iterion-bot-authoring/v1 standard for designing .bot graphs — responsibilities, contracts,… |
@@ -95,7 +97,7 @@ The pair a model sees before it decides to open the file.
 | `dep-update-guard` | `dependency-pr-guard` | Operating playbook for Vetty — guarding an automated dependency-update PR (Dependabot/Renovate). |
 | `dep-update-guard` | `package-managers` | Reference for package-manager operations across common ecosystems — discovery (what's outdated), upgrade (bump one or many),… |
 | `dep-update-guard` | `verify-build` | Detect and run a repository's OWN build + test so a deterministic gate can confirm the tree actually compiles and passes before… |
-| `devbox-setup` | `devbox-setup` | Playbook for authoring a pinned devbox.json that reproduces a repo's build/test/e2e toolchain, for use by Devy (devbox-setup) and… |
+| `devbox-setup` | `devbox-setup` | Playbook for authoring a pinned devbox.json that reproduces a repo's build/test/e2e toolchain, for use by Devboxing… |
 | `docs-refresh` | `anti-facade-fix-rules` | Evidence and editing discipline for Doki's single documentation-alignment campaign. |
 | `docs-refresh` | `context-sources` | Reading the run's optional product-context material (reference repos, tracker snapshot) — what it grounds, how to read it per… |
 | `docs-refresh` | `doc-enrichment` | Discipline for the code→docs half of a Doki campaign — what deserves documentation, where to put it, how to write it, when to… |
@@ -103,28 +105,28 @@ The pair a model sees before it decides to open the file.
 | `docs-refresh` | `doc-scope-enumeration` | Contract for Doki's deterministic documentation footprint, incremental base detection, advisory hints, and writeable set. |
 | `docs-refresh` | `doc-verification-checklist` | Per-pass verification checklist for Doki v3's adaptive campaign and deterministic truth gates. |
 | `docs-refresh` | `docs-refresh` | Operating playbook for Doki v3 — one adaptive documentation-alignment campaign guided by an advisory scan and gated only by… |
-| `docs-refresh` | `forge-mr-create` | How to push the current run's branch and open ONE pull request (merge request on GitLab) on GitHub (gh), GitLab (glab) or… |
+| `docs-refresh` | `forge-mr-create` | How to push the current run's branch with plain git and write the title and body of the ONE pull request (merge request on… |
 | `e2e-coverage` | `coverage-matrix` | THE CONTRACT of the feature×coverage matrix file — exact table format, allowed statuses, which statuses require test… |
 | `e2e-coverage` | `e2e-coverage` | Endy's operating playbook for driving an application's FEATURE-level e2e coverage to complete in ANY repo. |
 | `e2e-coverage` | `feature-inventory` | How to enumerate an application's FEATURES from the outside (docs, CLI surface, API routes, configuration, grammar/DSL, UI… |
 | `e2e-coverage` | `verify-build` | Detect and run a repository's OWN build + test so a deterministic gate can confirm the tree actually compiles and passes before… |
 | `e2e-coverage` | `verify-tests` | Detect and run a repository's OWN test suite so a deterministic gate can confirm the new tests actually pass before the campaign… |
-| `evolve` | `architectural-axes` | A vocabulary of evolution axes Evoly draws from when synthesising a vision — reliability, performance, DX, modularity, and more. |
-| `evolve` | `backlog-handoff` | How Evoly hands proposed evolutions to Nexie and the operator — one deep artifact per evolution in the shared findings/ memory… |
-| `evolve` | `elicitation-discipline` | How Evoly interrogates the operator mid-investigation with ask_user — when to ask, when not to, one-shot question shape, and… |
-| `evolve` | `evolve-memory-layout` | The contract for Evoly's two memory scopes — the PER-BOT vision tree (private across sessions) and the SHARED findings inbox… |
-| `evolve` | `evolve-playbook` | Operating playbook for Evoly — survey a mature repo, investigate with ask_user, accumulate a long-horizon vision in per-bot… |
+| `evolve` | `architectural-axes` | A vocabulary of evolution axes Deep Blue draws from when synthesising a vision — reliability, performance, DX, modularity, and… |
+| `evolve` | `backlog-handoff` | How Deep Blue hands proposed evolutions to Nexie and the operator — one deep artifact per evolution in the shared findings/… |
+| `evolve` | `elicitation-discipline` | How Deep Blue interrogates the operator mid-investigation with ask_user — when to ask, when not to, one-shot question shape,… |
+| `evolve` | `evolve-memory-layout` | The contract for Deep Blue's two memory scopes — the PER-BOT vision tree (private across sessions) and the SHARED findings… |
+| `evolve` | `evolve-playbook` | Operating playbook for Deep Blue — survey a mature repo, investigate with ask_user, accumulate a long-horizon vision in per-bot… |
 | `evolve` | `iterion-board` | How to write to the iterion native kanban board from inside a `.bot` workflow. |
 | `evolve` | `repo-maturity-assessment` | Heuristic for deciding whether a repository is mature/stable enough to warrant a long-horizon vision. |
 | `evolve` | `session-continuity` | How to use the iterion workspace memory tools (memory_read, memory_write, memory_list) to keep a compact, frontmatter-tagged… |
 | `feature-dev` | `code-review-invariants` | The cross-cutting invariants an adversarial self-review must check on a code diff before it ships — the defect classes that… |
-| `feature-dev` | `forge-mr-create` | How to push the current run's branch and open ONE pull request (merge request on GitLab) on GitHub (gh), GitLab (glab) or… |
+| `feature-dev` | `forge-mr-create` | How to push the current run's branch with plain git and write the title and body of the ONE pull request (merge request on… |
 | `feature-dev` | `verify-build` | Detect and run a repository's OWN build + test so a deterministic gate can confirm the tree actually compiles and passes before… |
 | `feature-gap-fill` | `fini` | Operating playbook for Fini's adaptive gap-closing campaign. |
 | `feature-gap-fill` | `gap-vs-feature` | When to use Fini (feature-gap-fill) vs Featurly (feature_dev), and the schema of a valid gap spec. |
 | `feature-gap-fill` | `verify-build` | Detect and run a repository's OWN build + test so a deterministic gate can confirm the tree actually compiles and passes before… |
 | `feed-watch` | `feed-config` | feed-watch (Vigie) workspace configuration — the config file format (categories, feeds, editorial, sinks), the state layout,… |
-| `feed-watch` | `notify-webhooks` | feed-watch delivery mechanics — Mattermost/Slack incoming-webhook payloads, the webhooks secret map, dry-run, partial-failure… |
+| `feed-watch` | `notify-webhooks` | feed-watch delivery mechanics — Mattermost/Slack incoming-webhook payloads, Matrix (Tchap) room events, the webhooks secret… |
 | `feed-watch` | `synthesis-scoring` | Editorial rubric for the feed-watch digest agent — how to group, rank, semantically dedup and write a chat digest that respects… |
 | `gitops-warden` | `ci-and-argocd` | The gitops CD layout: apps/<app>-<env>/ wrappers, main/rendered branches, CI components and ArgoCD definitions — the structural… |
 | `gitops-warden` | `context-and-access` | Platform context: what product teams are given self-service, the vocabulary (PIC, ESO, CNPG, XRD), and a known-good gitops shape… |
@@ -141,7 +143,7 @@ The pair a model sees before it decides to open the file.
 | `golden-master` | `oracle-mutation` | Write mutants that prove the oracle is not blind — required archetypes, the apply/revert contract, and the sealed held-out set. |
 | `golden-master` | `surface-discovery` | Enumerate an application's observable surface and choose a corpus with real width — how to find routes, which personas to open,… |
 | `instrument` | `code-review-invariants` | The cross-cutting invariants an adversarial self-review must check on a code diff before it ships — the defect classes that… |
-| `instrument` | `forge-mr-create` | How to push the current run's branch and open ONE pull request (merge request on GitLab) on GitHub (gh), GitLab (glab) or… |
+| `instrument` | `forge-mr-create` | How to push the current run's branch with plain git and write the title and body of the ONE pull request (merge request on… |
 | `instrument` | `instrumentation` | The observability-instrumentation playbook — how to survey a repo, what "done" means for the errors / logs / tracing families,… |
 | `instrument` | `lang-go` | Go reference for the instrument campaign — sentry-go for error tracking (init, recover, flush, mock transport tests), log/slog… |
 | `instrument` | `lang-js` | Node.js / TypeScript reference for the instrument campaign — @sentry/node for error tracking (init order, process handlers,… |
@@ -149,7 +151,7 @@ The pair a model sees before it decides to open the file.
 | `instrument` | `metrics` | The metrics family — what "done" means for a /metrics surface (HTTP request count and latency by route and status, process… |
 | `instrument` | `tracing` | Opt-in tracing family for the instrument campaign — Sentry-first transactions/spans, env-tunable sampling with a conservative… |
 | `instrument` | `verify-build` | Detect and run a repository's OWN build + test so a deterministic gate can confirm the tree actually compiles and passes before… |
-| `issue-triage` | `issue-triage` | Triagy's single-shot routing procedure — read one board card, stamp the handler bot + labels, comment the rationale, never move… |
+| `issue-triage` | `issue-triage` | Right Direction's single-shot routing procedure — read one board card, stamp the handler bot + labels, comment the rationale,… |
 | `issue-triage` | `iterion-bot-catalog` | Catalog of iterion bots — walk the decision tree to pick which bot handles a board card, then stamp it with set_bot. |
 | `issue-triage` | `iterion-label-vocabulary` | Canonical label namespaces for the iterion native kanban board. |
 | `modernize` | `modernize-lots` | What a modernisation lot is, why the unit is the lot and not the package, the ordering constraints that make or break a… |
@@ -158,18 +160,19 @@ The pair a model sees before it decides to open the file.
 | `prod-watch` | `argus-config` | prod-watch (Argus) workspace configuration — the prod-watch.json format (app, release, grafana, loki, prometheus, probes,… |
 | `prod-watch` | `signals-and-queries` | prod-watch (Argus) signal lanes — the Loki window and cursor contract, the Sentry lists and what posts when, what the redaction… |
 | `product-docs` | `blocs-gitbook` | Default GitBook block vocabulary for published functional pages — which blocks are allowed, what each one means to the reader,… |
-| `product-docs` | `forge-mr-create` | How to push the current run's branch and open ONE pull request (merge request on GitLab) on GitHub (gh), GitLab (glab) or… |
+| `product-docs` | `forge-mr-create` | How to push the current run's branch with plain git and write the title and body of the ONE pull request (merge request on… |
 | `product-docs` | `glossaire-produit` | How to build and maintain the per-product glossary page — which terms earn an entry, how each entry is written and grounded in… |
 | `product-docs` | `modele-documentaire` | Default documentary model for functional product pages — structure by user roles and journeys, one hub page per role/journey… |
 | `product-docs` | `product-docs` | Operating playbook for Prody — writing functional, business-audience product documentation in a dedicated docs repository from… |
 | `product-docs` | `publish-static-site` | Build the product documentation into a static site (GitBook blocks → MkDocs Material) and package it as a non-root nginx… |
 | `product-docs` | `ton-et-style` | Default tone and style rules for published functional pages — person, tense, sentence shape, the sourced-or-[à confirmer]… |
-| `review-pr` | `ticket-context` | How to obtain the ticket(s) a PR claims to deliver — from an external tracker (Jira Cloud/DC) or, with no configuration, from… |
+| `review-pr` | `ticket-context` | How to judge whether a PR's diff answers the ticket(s) it claims to deliver. |
 | `rgaa-audit` | `adjudication-protocol` | How to rule on one batch of criteria the engine could not decide: reading a brief and an evidence file, the four verdicts and… |
 | `rgaa-audit` | `iterion-board` | How to write to the iterion native kanban board from inside a `.bot` workflow. |
 | `rgaa-audit` | `refutation-protocol` | The second reader's protocol: a draft report's claims — every stated non-conformity and every conformity an agent landed —… |
 | `rgaa-audit` | `rgaa-audit` | The playbook of the rgaa-audit bot (Acci): who finds the non-conformities (the ultra11y engine), who judges the criteria a static… |
 | `rgaa-audit` | `ultra11y-engine` | The ultra11y engine as this bot uses it: what it decided before you were started, what it hands you (evidence files, normative… |
+| `rgaa-review` | `adjudication-protocol` | How to rule on one batch of criteria the engine could not decide: reading a brief and an evidence file, the four verdicts and… |
 | `sec-audit-deps` | `iterion-board` | How to write to the iterion native kanban board from inside a `.bot` workflow. |
 | `sec-audit-deps` | `lang-generic` | Language-agnostic supply-chain heuristics for sec-audit-deps. |
 | `sec-audit-deps` | `lang-go` | Go modules heuristic reference for sec-audit-deps. |
@@ -206,7 +209,7 @@ The pair a model sees before it decides to open the file.
 | `secured-renovacy` | `package-managers` | Reference for package-manager operations across common ecosystems — discovery (what's outdated), upgrade (bump one or many),… |
 | `secured-renovacy` | `verify-build` | Detect and run a repository's OWN build + test so a deterministic gate can confirm the tree actually compiles and passes before… |
 | `supply-shield` | `diff-scope` | How supply-shield scopes a run to the dependency versions a PR / push ADDED or UPGRADED. |
-| `supply-shield` | `forge-report` | How supply-shield reports findings back onto a PR (merge request on GitLab) via the native forge API — GitHub, GitLab,… |
+| `supply-shield` | `forge-report` | How supply-shield reports findings back onto a PR (merge request on GitLab): the deterministic forge_report node publishes ONE… |
 | `supply-shield` | `iterion-board` | How to write to the iterion native kanban board from inside a `.bot` workflow. |
 | `supply-shield` | `js-xray` | js-x-ray AST malware analysis for npm/ts/js packages — the @nodesecure analyzer the no-package-malware project relied on. |
 | `supply-shield` | `lang-generic` | Language-agnostic supply-chain heuristics for sec-audit-deps. |
@@ -218,7 +221,7 @@ The pair a model sees before it decides to open the file.
 | `supply-shield` | `supply-shield` | Operating playbook for the supply-shield bot (Shieldy). |
 | `supply-shield-cve` | `cve-scanning` | The CVE floor for supply-shield-cve — trivy fs + osv-scanner over lockfiles (cross-ecosystem, no install) — and how the… |
 | `supply-shield-cve` | `diff-scope` | How supply-shield scopes a run to the dependency versions a PR / push ADDED or UPGRADED. |
-| `supply-shield-cve` | `forge-report` | How supply-shield reports findings back onto a PR (merge request on GitLab) via the native forge API — GitHub, GitLab,… |
+| `supply-shield-cve` | `forge-report` | How supply-shield reports findings back onto a PR (merge request on GitLab): the deterministic forge_report node publishes ONE… |
 | `supply-shield-cve` | `iterion-board` | How to write to the iterion native kanban board from inside a `.bot` workflow. |
 | `supply-shield-cve` | `lang-generic` | Language-agnostic supply-chain heuristics for sec-audit-deps. |
 | `supply-shield-cve` | `lang-go` | Go modules heuristic reference for sec-audit-deps. |
@@ -226,7 +229,7 @@ The pair a model sees before it decides to open the file.
 | `supply-shield-cve` | `lang-py` | pip / poetry / uv heuristic reference for sec-audit-deps. |
 | `supply-shield-cve` | `malware-signals` | Canonical catalogue of supply-chain malware signal ids emitted by the heuristic_scan tool nodes. |
 | `supply-shield-cve` | `package-cache` | Cross-run host-wide package analysis cache, located at ~/.iterion/security-cache/packages.jsonl. |
-| `supply-shield-cve` | `supply-shield-cve` | Operating playbook for the supply-shield-cve bot (Vulny). |
+| `supply-shield-cve` | `supply-shield-cve` | Operating playbook for the supply-shield-cve bot (Code Red). |
 | `test-coverage` | `test-coverage` | Testy's operating playbook for adding/augmenting test coverage in ANY repo. |
 | `test-coverage` | `test-types` | What each test type means (unit / integration / e2e / property / contract / snapshot / smoke / performance) and how to write +… |
 | `test-coverage` | `verify-build` | Detect and run a repository's OWN build + test so a deterministic gate can confirm the tree actually compiles and passes before… |
@@ -243,7 +246,7 @@ The pair a model sees before it decides to open the file.
 | `whats-next` | `roadmap-synthesis` | Compose a roadmap study's synthesis — 6-9 named chantiers tiered now/next/later, quick-wins, an argued top-3, explicit blind… |
 | `whats-next` | `session-continuity` | Why this bundle keeps nothing of its own across sessions, where its durable record lives instead, and how to read the cross-bot… |
 | `whats-next` | `whats-next` | Operating playbook for Nexie, the conversational co-CTO — recommendation-first board intelligence, ticket curation against code… |
-| `whole-improve-loop` | `forge-mr-create` | How to push the current run's branch and open ONE pull request (merge request on GitLab) on GitHub (gh), GitLab (glab) or… |
+| `whole-improve-loop` | `forge-mr-create` | How to push the current run's branch with plain git and write the title and body of the ONE pull request (merge request on… |
 | `whole-improve-loop` | `lang-js-fallow` | Static analysis for JavaScript/TypeScript repos using fallow (dead code, duplication, complexity). |
 | `whole-improve-loop` | `verify-build` | Detect and run a repository's OWN build + test so a deterministic gate can confirm the tree actually compiles and passes before… |
 | `wiki-gen` | `okf-format` | The Open Knowledge Format (OKF v0.1) contract for wiki pages — required YAML frontmatter, Markdown-links-as-concept-edges,… |

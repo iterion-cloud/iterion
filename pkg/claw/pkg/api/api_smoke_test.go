@@ -4,8 +4,8 @@ import (
 	"reflect"
 	"testing"
 
-	internalapi "github.com/SocialGouv/iterion/pkg/claw/internal/api"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	internalapi "github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 )
 
 // TestTypeIdentity verifies that pkg/api types are true aliases of

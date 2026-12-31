@@ -4,13 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/tracker"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Board returns a defensive copy of the current board config. The
@@ -55,6 +55,10 @@ func (s *Store) SetBoard(b *Board) (err error) {
 // still holds issues and no migration target was supplied. The HTTP
 // layer maps it to 409 so the UI can prompt for a destination column.
 var ErrStateNotEmpty = errors.New("native store: state has issues; migration target required")
+
+// ErrBoardConflict means another editor changed the board configuration
+// after this operation read it. Re-read the board before retrying.
+var ErrBoardConflict = errors.New("board configuration changed concurrently, reload the board and retry")
 
 // setBoardLocked validates a candidate board, swaps it in, and persists
 // it, rolling back to the previous board on a write failure (mirrors

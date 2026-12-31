@@ -1,6 +1,6 @@
 # @iterion/sdk
 
-TypeScript SDK for the [iterion](https://github.com/SocialGouv/iterion)
+TypeScript SDK for the [iterion](https://github.com/iterion-cloud/iterion)
 engine that builds, runs and orchestrates agentic AI workflows. The SDK
 is a thin, typed wrapper around
 the `iterion` CLI binary — every method shells out and parses the
@@ -15,7 +15,7 @@ npm install @iterion/sdk
 ```
 
 You also need the `iterion` binary on your machine. Either install it
-([release page](https://github.com/SocialGouv/iterion/releases)) and
+([release page](https://github.com/iterion-cloud/iterion/releases)) and
 make sure it is on `PATH`, or set the `ITERION_BIN` environment variable
 to its absolute path.
 

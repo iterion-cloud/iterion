@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth/oidc"
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // A credential change — a password change, a reset confirm, the forced
@@ -323,11 +323,11 @@ type failingRecord struct {
 	armed bool
 }
 
-func (s *failingRecord) RecordAccountRevocation(ctx context.Context, userID string, at time.Time) (int64, error) {
+func (s *failingRecord) RecordAccountRevocation(ctx context.Context, userID string, at time.Time, floorLinks bool) (int64, error) {
 	if s.armed {
 		return 0, errStoreUnreachable
 	}
-	return s.MemorySessionStore.RecordAccountRevocation(ctx, userID, at)
+	return s.MemorySessionStore.RecordAccountRevocation(ctx, userID, at, floorLinks)
 }
 
 // TestConfirmPasswordReset_ARevocationThatFailsGivesTheLinkBack: the link is
@@ -414,9 +414,10 @@ func TestRevocation_ThePassIsNotTheAnswer(t *testing.T) {
 		t.Fatalf("the signed-out session: got %v, want ErrSessionRevoked", err)
 	}
 	svc.WaitRevocationPasses()
-	sessions.mu.Lock()
+	_, releaseView, viewErr := sessions.view(context.Background())
+	checkRecord(t, viewErr)
 	attempts := sessions.attempts
-	sessions.mu.Unlock()
+	releaseView()
 	if want := 3 * revocationPassAttempts; attempts != want {
 		t.Fatalf("the passes ran %d attempt(s), want %d (three revocations, each retried)", attempts, want)
 	}

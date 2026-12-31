@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/treeskip"
-	"github.com/SocialGouv/iterion/pkg/repograph"
-	"github.com/SocialGouv/iterion/pkg/repomap"
+	"github.com/iterion-cloud/iterion/internal/treeskip"
+	"github.com/iterion-cloud/iterion/pkg/repograph"
+	"github.com/iterion-cloud/iterion/pkg/repomap"
 )
 
 // candidates are the directory names the fixture plants a canary in. It is

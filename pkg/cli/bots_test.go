@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/mdcode"
+	"github.com/iterion-cloud/iterion/internal/mdcode"
 )
 
 func writeFile(t *testing.T, path, content string) {

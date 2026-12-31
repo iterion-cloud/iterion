@@ -1,7 +1,7 @@
 package tools
 
 import (
-	"github.com/SocialGouv/iterion/pkg/claw/internal/permissions"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/permissions"
 	"strings"
 	"testing"
 )

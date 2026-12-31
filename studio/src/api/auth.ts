@@ -5,7 +5,10 @@
 // explicitly. We send `credentials: "include"` on every request so
 // cross-origin dev (vite proxy) still attaches them.
 
+import { prepareRequest } from "./credentialAct";
 import { apiBase } from "@/lib/scope";
+import { ApiError as TransportApiError } from "@/api/client";
+import { errorMessage } from "@/lib/errorHints";
 
 const BASE = apiBase().replace(/\/$/, "");
 
@@ -13,7 +16,7 @@ const BASE = apiBase().replace(/\/$/, "");
 // config-shares (via the ConfigEditorShell), nothing else in the studio. It
 // sits below `viewer` in the access ladder (a viewer reads the whole studio;
 // a config_editor reaches only the config editor).
-export type Role = "owner" | "admin" | "member" | "viewer" | "config_editor";
+export type Role = "owner" | "admin" | "member" | "viewer" | "config_editor" | "config_curator";
 // `erased` is terminal: the account was erased by anonymization (GDPR
 // art. 17) and keeps only its id as a pseudonym under an
 // erased-<id>@erased.invalid marker. Nothing signs it in and no console
@@ -21,11 +24,14 @@ export type Role = "owner" | "admin" | "member" | "viewer" | "config_editor";
 export type UserStatus = "active" | "disabled" | "pending_password_change" | "erased";
 
 export interface UserView {
+  recovery_pending?: boolean;
   id: string;
   email: string;
   name?: string;
   status: UserStatus;
   is_super_admin: boolean;
+  // The role that administers the LLM gateway over the whole platform (ADR-196).
+  gateway_admin?: boolean;
   created_at?: string;
   updated_at?: string;
   // Absent when the account has never completed a sign-in — which is a
@@ -52,7 +58,11 @@ export interface OrgTreeView {
   org_name: string;
   org_slug: string;
   org_role: OrgRole | "";
+  // The role that administers the LLM gateway over this organization.
+  gateway_admin?: boolean;
   personal?: boolean;
+  /** True when the caller is known to be alone in a personal space. */
+  only_member?: boolean;
   teams: MembershipView[];
   unavailable?: boolean;
 }
@@ -60,6 +70,8 @@ export interface OrgTreeView {
 // AuthIdentity is GET /api/auth/me: the account, its org→teams tree and the
 // active context. /api/auth/me is the one route that answers the tree.
 export interface AuthIdentity {
+  restricted?: boolean;
+  mfa_records_armed?: boolean;
   user: UserView;
   orgs: OrgTreeView[];
   active_org_id?: string;
@@ -86,6 +98,7 @@ export interface AuthIdentity {
 // account and the active context of the new access token — never the org
 // tree, which is read from getMe().
 export interface AuthSession {
+  restricted?: boolean;
   user: UserView;
   active_org_id?: string;
   active_org_role?: OrgRole | "";
@@ -106,12 +119,22 @@ interface ApiErrorBody {
   [k: string]: unknown;
 }
 
+// SIGN_IN_POLICY_NOT_MET answers a sign-in the MFA policy asks a further
+// proof of when no method the account holds can be offered after it
+// (403 mfa_policy_not_met): the user signs in another way or asks an
+// administrator.
+export const SIGN_IN_POLICY_NOT_MET =
+  "Your sign-in policy asks for a further proof that none of your sign-in methods can give after this sign-in. Sign in another way, such as with an SSO identity connected to this account, or ask your administrator.";
+
 async function send<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
+  const headers = new Headers(init?.headers);
+  if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  const { res } = await prepareRequest(BASE + path, {
     credentials: "include",
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     ...init,
-  });
+    // Preserve the keychain retry header's spelling on identity reads.
+    headers: init?.method ? headers : { "Content-Type": "application/json", ...init?.headers },
+  })();
   if (!res.ok) {
     let body: ApiErrorBody | null = null;
     try {
@@ -119,13 +142,23 @@ async function send<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // body wasn't JSON; fall back to text
     }
-    const msg = body?.error ?? body?.message ?? res.statusText;
+    const msg = body?.error_code === "mfa_state_unknown"
+      ? "MFA status is unavailable. Try again when the server can check your sign-in requirements."
+      : body?.error_code === "mfa_policy_not_met"
+        ? SIGN_IN_POLICY_NOT_MET
+        : body?.error ?? body?.message ?? res.statusText;
     const err = new ApiError(msg || `HTTP ${res.status}`, res.status, body);
     throw err;
   }
   if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
+  const body = await res.json();
+  if (body?.done === true && ["/me/password", "/auth/password/change", "/auth/password/reset/confirm"].includes(path)) {
+    throw new ApiError("Password changed. Sign in with your new password.", 409, { error_code: PASSWORD_CHANGED_SIGN_IN_CODE });
+  }
+  return body as T;
 }
+
+export { send as sendAuth };
 
 export class ApiError extends Error {
   status: number;
@@ -137,9 +170,10 @@ export class ApiError extends Error {
   }
 }
 
-export async function login(email: string, password: string): Promise<AuthSession> {
+export async function login(email: string, password: string, signal?: AbortSignal): Promise<AuthSession> {
   return send("/auth/login", {
     method: "POST",
+    signal,
     body: JSON.stringify({ email, password }),
   });
 }
@@ -149,9 +183,10 @@ export async function register(input: {
   password: string;
   name?: string;
   invitation?: string;
-}): Promise<AuthSession> {
+}, signal?: AbortSignal): Promise<AuthSession> {
   return send("/auth/register", {
     method: "POST",
+    signal,
     body: JSON.stringify(input),
   });
 }
@@ -285,18 +320,27 @@ export async function unlinkSSO(
   );
 }
 
-// ssoLinkStartURL is the top-level navigation that begins connecting a new SSO
-// identity to the signed-in account (the exit from the 409 link-required
-// dead-end). It's a GET redirect, so the caller assigns window.location.
-export function ssoLinkStartURL(provider: string): string {
-  return `${BASE}/me/sso/${encodeURIComponent(provider)}/link/start`;
+// Request the redirect as data so a step-up stays in the account form.
+export async function beginSSOLink(provider: string) {
+  const reply = await send<{ authorize_url: string }>(
+    `/me/sso/${encodeURIComponent(provider)}/link/start?format=json`,
+  );
+  const target = new URL(reply.authorize_url);
+  if (!["https:", "http:"].includes(target.protocol) || target.username || target.password) throw new Error();
+  window.location.assign(target.href);
 }
 
 export interface InvitationLookup {
   email: string;
   role: Role;
+  /** The org membership accepting writes; none for a config editor. */
+  org_role?: OrgRole;
   team_id: string;
   team_name: string;
+  /** The team's org, absent for a team with no org. */
+  org_name?: string;
+  /** The inviter's address, as the invitation email shows it. */
+  invited_by?: string;
 }
 
 export async function lookupInvitation(token: string): Promise<InvitationLookup> {
@@ -309,6 +353,21 @@ export async function acceptInvitationLoggedIn(token: string): Promise<Membershi
     method: "POST",
     body: JSON.stringify({ token }),
   });
+}
+
+// INVITATION_ACCEPTED_BY_YOU is the error_code of the 409 an accept answers
+// when the signed-in account itself already accepted the invitation and
+// still holds the grant; that body alone names the team it joined.
+export const INVITATION_ACCEPTED_BY_YOU = "invitation_accepted_by_you";
+
+// teamOfOwnAcceptedInvitation answers the team an accept's error names when
+// the invitation was already accepted by the signed-in account, null for any
+// other error.
+export function teamOfOwnAcceptedInvitation(err: unknown): string | null {
+  if (!(err instanceof ApiError) || err.status !== 409) return null;
+  if (err.body?.error_code !== INVITATION_ACCEPTED_BY_YOU) return null;
+  const team = err.body.team_id;
+  return typeof team === "string" && team !== "" ? team : null;
 }
 
 // ---- Password flows ----
@@ -366,6 +425,98 @@ export async function changeMyPassword(
       current_password: currentPassword,
       new_password: newPassword,
     }),
+  });
+}
+
+// ---- Email change ----
+
+// EMAIL_TAKEN_CODE is the 409 an email change answers when another account
+// already holds the requested address.
+export const EMAIL_TAKEN_CODE = "email_taken";
+
+// PASSWORD_REQUIRED_CODE is the 409 a self-service email change answers for
+// an account with no password (SSO-only): the change is confirmed by the
+// current password, so the user sets one first through "Forgot password".
+export const PASSWORD_REQUIRED_CODE = "password_required";
+
+// EMAIL_DELIVERY_UNAVAILABLE_CODE is the 409 a self-service email change
+// answers when the server has no mailer: the confirmation link cannot be
+// sent, so only a platform administrator can move the address.
+export const EMAIL_DELIVERY_UNAVAILABLE_CODE = "email_delivery_unavailable";
+
+// EMAIL_DECLARED_BY_OPERATOR_CODE is the 409 an email change answers for the
+// bootstrap admin address, which the operator's configuration owns.
+export const EMAIL_DECLARED_BY_OPERATOR_CODE = "email_declared_by_operator";
+
+// EMAIL_CHANGE_LINK_INVALID_CODE is the 400 the confirmation answers for a
+// link that is unknown, already used, expired or replaced by a newer request.
+export const EMAIL_CHANGE_LINK_INVALID_CODE = "email_change_link_invalid";
+
+// INVALID_EMAIL_CODE is the 400 an email change answers for an address that
+// is not one single valid email.
+export const INVALID_EMAIL_CODE = "invalid_email";
+
+// EMAIL_UNCHANGED_CODE is the 400 an email change answers when the new
+// address is the account's current one.
+export const EMAIL_UNCHANGED_CODE = "email_unchanged";
+
+// EMAIL_CHANGED_MEANWHILE_CODE is the 409 the operator's email change answers
+// when the account's address moved between the read and the write.
+export const EMAIL_CHANGED_MEANWHILE_CODE = "email_changed_meanwhile";
+
+const EMAIL_CHANGE_TEXT: Record<string, string> = {
+  [INVALID_EMAIL_CODE]: "Enter a single valid email address.",
+  [EMAIL_UNCHANGED_CODE]: "This is already your email address.",
+  [EMAIL_TAKEN_CODE]: "This address belongs to another account.",
+  [EMAIL_DECLARED_BY_OPERATOR_CODE]:
+    "This account's address is set by the server's configuration and can't be changed here.",
+  [EMAIL_CHANGED_MEANWHILE_CODE]: "The account's address changed meanwhile. Reload and try again.",
+  [EMAIL_CHANGE_LINK_INVALID_CODE]:
+    "This link is invalid, already used or expired. Request a new link from your account settings.",
+  [EMAIL_DELIVERY_UNAVAILABLE_CODE]:
+    "This server sends no email; ask a platform administrator to change your address.",
+  [PASSWORD_REQUIRED_CODE]:
+    "Your account has no password yet, and an email change is confirmed with it. Set one first through Forgot password, then come back here.",
+};
+
+// emailChangeMessage is the user-facing sentence for a refused email change,
+// self-service or operator, keyed on the envelope's error_code. An uncoded
+// refusal falls back to the server's message. It reads both error classes:
+// this module's (self-service routes) and the transport's (admin routes).
+export function emailChangeMessage(err: unknown): string {
+  const code =
+    errorCodeOf(err) || (err instanceof TransportApiError ? (err.errorCode ?? "") : "");
+  const mapped = EMAIL_CHANGE_TEXT[code];
+  if (mapped) return mapped;
+  if (err instanceof ApiError) return err.message;
+  if (err instanceof TransportApiError) return err.detail || err.message;
+  return errorMessage(err);
+}
+
+export interface EmailChangePending {
+  pending_email: string;
+  expires_at: string;
+}
+
+// requestMyEmailChange asks for the signed-in account's address to move to
+// newEmail. Nothing changes yet: the server mails a one-shot confirmation
+// link to the NEW address, and a later request replaces the pending one.
+export async function requestMyEmailChange(
+  newEmail: string,
+  currentPassword: string,
+): Promise<EmailChangePending> {
+  return send("/me/email", {
+    method: "POST",
+    body: JSON.stringify({ new_email: newEmail, current_password: currentPassword }),
+  });
+}
+
+// confirmEmailChange redeems the emailed token. The route is public and opens
+// no session: it answers the account's new address.
+export async function confirmEmailChange(token: string): Promise<{ email: string }> {
+  return send("/auth/email/confirm", {
+    method: "POST",
+    body: JSON.stringify({ token }),
   });
 }
 

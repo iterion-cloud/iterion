@@ -1,10 +1,11 @@
 # ADR-121: adaptive routing — a multi-level policy that picks the (harness, credential) pair, at launch and mid-run
 
-- **Status**: Arbitrated (2026-10-02 — the operator's four decisions recorded in § Arbitrated; the design ticket gates implementation)
+- **Status**: Accepted (2026-10-02 — the operator's four decisions recorded in § Arbitrated; the design ticket gates implementation)
+- **Amended by**: [ADR-131](131-tenant-gateway-credential.md)
 - **Date**: 2026-10-02
 - **Authors**: Claude (draft), Jo (arbitration recorded 2026-10-02, § Arbitrated)
 - **Extends**: [ADR-087](087-cross-backend-model-fallback-chain.md) (cross-backend fallback routes), [ADR-091](091-fallback-skip-route-and-plan-peer-review.md) (`action: skip`, `when:` gates), [ADR-090](090-runtime-operational-settings-db-backed.md) (db-backed operational settings — the record the facade and keys-first knobs ride), #1956 (route-aware shared tiers)
-- **Serves**: epic [#2000](https://github.com/SocialGouv/iterion/issues/2000), slice [#1999](https://github.com/SocialGouv/iterion/issues/1999)
+- **Serves**: epic [#2000](https://github.com/iterion-cloud/iterion/issues/2000), slice [#1999](https://github.com/iterion-cloud/iterion/issues/1999)
 - **First delivery**: the policy foundation, launch-time harness selection, same-harness mid-run fallback, and the per-family pool fallback door (§ Arbitrated 4). Cross-harness relaunch with transcript handoff is the next delivery on this foundation (§ Out of scope).
 
 ### Context

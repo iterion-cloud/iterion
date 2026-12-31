@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
-	"github.com/SocialGouv/iterion/pkg/dsl/secretsink"
-	"github.com/SocialGouv/iterion/pkg/dsl/types"
-	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/secretsink"
+	"github.com/iterion-cloud/iterion/pkg/dsl/types"
+	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
 )
 
 // ---------------------------------------------------------------------------
@@ -37,6 +37,7 @@ type Workflow struct {
 	Secrets         map[string]*Secret     // secret name → resolved secret declaration
 	Presets         map[string]Preset      // preset name → resolved preset values (var name → typed value)
 	Attachments     map[string]*Attachment // attachment name → resolved attachment
+	BusinessStores  []BusinessStore        // expected stores, normalized by the launch authority
 	Loops           map[string]*Loop       // loop name → loop definition
 	Foreaches       map[string]*Foreach    // foreach name → sequential-iteration definition
 	Budget          *Budget                // workflow budget (nil if not set)
@@ -52,17 +53,38 @@ type Workflow struct {
 	// Contracts are the unit's `contract` declarations by name, each bound
 	// to this program (ADR-099); Contract is the one the workflow names by
 	// `contract:` (nil = none).
-	Contracts      map[string]*PublicContract
-	Contract       *PublicContract
-	Worktree       string // "auto" runs in a per-run git worktree; "" or "none" runs in-place
+	Contracts map[string]*PublicContract
+	Contract  *PublicContract
+	Worktree  string // "auto" runs in a per-run git worktree; "" or "none" runs in-place
+
+	// WorktreeDeclared reports that the workflow wrote its own `worktree:`
+	// field; false means Worktree holds the auto default. A workflow that
+	// declares `worktree: auto` commits its work in stride, which the
+	// runner banks to the forge (DeclaresWorktreeAuto).
+	WorktreeDeclared bool
+
 	Compress       string // compress output-compression mode: on|ultra|off ("" = unset)
 	AutoMemory     string // backend auto-memory (MEMORY.md) switch: on|off ("" = unset → off)
 	AmbientContext string // ambient context default for agent/judge nodes: none|workspace|operator|all ("" = unset)
 	Codemode       string // codemode tool loop default for agent/judge nodes: on|off, lowercased and trimmed at the carry ("" = unset → off; no environment rung, ADR-132)
+	// CodemodeDefer is the workflow-level default for deferring a node's own
+	// `tools:` list to the codemode catalogue: on|off, normalized like
+	// Codemode ("" = unset → off). A node that turns codemode on itself
+	// inherits it, the way it inherits the workflow's bounds. ADDITIVE on the
+	// compiled form: a consumer built before the field existed reads nothing
+	// here and serves today's declared-tools behaviour, which is the safe
+	// fallback — deferral is an optimization over the same tool set, never a
+	// capability a stale reader would lose.
+	CodemodeDefer string
 	// CodemodeBounds is the workflow-level DEFAULT bound set its agent and
 	// judge nodes inherit field by field (ResolveCodemodeBounds). nil = none
 	// declared, which leaves every field to scripthost.DefaultLimits.
 	CodemodeBounds *CodemodeBounds
+	// CodemodeSubagents is the workflow-level DEFAULT sub-agent reserve its
+	// agent and judge nodes inherit field by field
+	// (ResolveCodemodeSubagents). nil = none declared: the agent tool stays
+	// withheld from every node's scripts that declares none of its own.
+	CodemodeSubagents *CodemodeSubagents
 	// LoopBudgetGuard switches the back-edge affordability guard — the
 	// refusal to start a loop iteration the budget cannot fund: on|off
 	// ("" = unset → ITERION_LOOP_BUDGET_GUARD → on).
@@ -123,6 +145,14 @@ type MCPPreparation struct {
 type WithdrawnMCPServer struct {
 	Name   string
 	Source string
+}
+
+// BusinessStore is a workflow declaration, independent of a storage backend.
+type BusinessStore struct {
+	ID        string
+	Kind      string
+	Namespace string
+	Required  bool
 }
 
 // ---------------------------------------------------------------------------
@@ -283,6 +313,13 @@ type AgentNode struct {
 	AutoMemory       string // backend auto-memory (MEMORY.md) switch: on|off ("" = inherit workflow)
 	AmbientContext   string // ambient context inherited besides the prompt: none|workspace|operator|all ("" = inherit workflow)
 	Codemode         string // codemode tool loop: on|off, lowercased and trimmed at the carry ("" = inherit workflow)
+	// CodemodeDefer defers this node's own `tools:` list to the codemode
+	// catalogue: on|off, normalized like Codemode ("" = inherit workflow).
+	// ADDITIVE on the compiled form: a consumer built before the field
+	// existed reads nothing here and serves today's declared-tools
+	// behaviour, which is the safe fallback — deferral is an optimization
+	// over the same tool set, never a capability a stale reader loses.
+	CodemodeDefer string
 	// CodemodeBounds is this node's declared bound set; nil inherits the
 	// workflow's, field by field. Clamped to scripthost.Ceiling in the
 	// parent at spawn, with C347 at compile where a value is above it.
@@ -292,7 +329,11 @@ type AgentNode struct {
 	// is a seam that rots untested. One line adds it back the day a reader
 	// holds an LLMNode rather than the node.
 	CodemodeBounds *CodemodeBounds
-	Permission     string // permission gate mode override: off|ask|deny ("" = inherit workflow)
+	// CodemodeSubagents is this node's declared sub-agent reserve; nil
+	// inherits the workflow's, field by field. Arming it is what makes the
+	// agent tool callable from this node's programs (CM-13).
+	CodemodeSubagents *CodemodeSubagents
+	Permission        string // permission gate mode override: off|ask|deny ("" = inherit workflow)
 	// PermissionAllow/Ask/Deny are the node's own permission rule lists.
 	// A non-empty list REPLACES the workflow list of the SAME kind; an
 	// empty one inherits it. Read through EffectivePermissionRules —
@@ -333,11 +374,22 @@ type JudgeNode struct {
 	AutoMemory       string // backend auto-memory (MEMORY.md) switch: on|off ("" = inherit workflow)
 	AmbientContext   string // ambient context inherited besides the prompt: none|workspace|operator|all ("" = inherit workflow)
 	Codemode         string // codemode tool loop: on|off, lowercased and trimmed at the carry ("" = inherit workflow)
+	// CodemodeDefer defers this node's own `tools:` list to the codemode
+	// catalogue: on|off, normalized like Codemode ("" = inherit workflow).
+	// ADDITIVE on the compiled form: a consumer built before the field
+	// existed reads nothing here and serves today's declared-tools
+	// behaviour, which is the safe fallback — deferral is an optimization
+	// over the same tool set, never a capability a stale reader loses.
+	CodemodeDefer string
 	// CodemodeBounds is this node's declared bound set; nil inherits the
 	// workflow's, field by field. Clamped to scripthost.Ceiling in the
 	// parent at spawn, with C347 at compile where a value is above it.
 	CodemodeBounds *CodemodeBounds
-	Permission     string // permission gate mode override: off|ask|deny ("" = inherit workflow)
+	// CodemodeSubagents is this node's declared sub-agent reserve; nil
+	// inherits the workflow's, field by field. Arming it is what makes the
+	// agent tool callable from this node's programs (CM-13).
+	CodemodeSubagents *CodemodeSubagents
+	Permission        string // permission gate mode override: off|ask|deny ("" = inherit workflow)
 	// PermissionAllow/Ask/Deny are the node's own permission rule lists.
 	// A non-empty list REPLACES the workflow list of the SAME kind; an
 	// empty one inherits it. Read through EffectivePermissionRules —
@@ -545,8 +597,8 @@ const (
 type RecoverySpec struct {
 	MaxRepairAttempts int      // rung 3 (self-repair) bound
 	MaxAgentAttempts  int      // rung 4 (agent recovery) bound; 0 = OFF
-	Model             string   // recovery LLM spec (empty = node/workflow default)
-	AgentTools        []string // rung-4 toolset (empty = node capabilities)
+	Model             string   // recovery LLM spec (empty = ITERION_VERIFIED_ACTION_MODEL, else the engine's default)
+	AgentTools        []string // rung-4 toolset, handed verbatim as the synthetic recovery agent's `tools:` (empty = on claw no tool at all, or `codemode` alone under the workflow's `codemode: on`, C352; the backend's own roster elsewhere)
 }
 
 // SubbotNode runs another .bot as a nested run. The runtime resolves With into
@@ -1560,6 +1612,52 @@ func (s *Secret) IsFile() bool {
 // is not written there.
 func (s *Secret) HasInlineValue() bool {
 	return s != nil && strings.TrimSpace(s.Value) != ""
+}
+
+// RequiredSecretNames returns, sorted, the declared secret names that MUST
+// resolve to a non-empty value for a run to proceed: non-`optional` and with
+// no inline `value:` (an inline value is materialised by the run, never
+// resolved from the store). Both launch-time required-secret gates (the cloud
+// publisher's and the local executor's) and the bot setup read model read
+// this one definition. Nil-safe.
+func (w *Workflow) RequiredSecretNames() []string {
+	if w == nil || len(w.Secrets) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(w.Secrets))
+	for name, s := range w.Secrets {
+		if s == nil || s.Optional || s.HasInlineValue() {
+			continue
+		}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	sort.Strings(names)
+	return names
+}
+
+// OptionalSecretNames is RequiredSecretNames' complement among the declared
+// secrets a launch must be given: the `optional: true` ones without an inline
+// value, sorted. A run starts without them, but the steps that read one skip
+// or degrade, so a setup view names them rather than reading "no secret".
+func (w *Workflow) OptionalSecretNames() []string {
+	if w == nil || len(w.Secrets) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(w.Secrets))
+	for name, s := range w.Secrets {
+		if s == nil || !s.Optional || s.HasInlineValue() {
+			continue
+		}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	sort.Strings(names)
+	return names
 }
 
 // Grants reports whether the secret may reach sink: every sink when the

@@ -93,10 +93,10 @@ and this spec's edit crosses all four:
 
 | file | lines | holds |
 |---|---|---|
-| `bots/review-pr/main.bot` | 720 | `workflow review_pr:` — the vars, the budget and every edge — and `prompt pacer_policy:`; no node and no schema |
-| `bots/review-pr/lib/nodes.bot` | 1 662 | `router fan:` with `mode: fan_out_all`, the four reviewer judges (`judge reviewer_alternate:` … `judge reviewer_glance:`), `compute merge_reviews:`, `compute pr_gate:` |
-| `bots/review-pr/lib/prompts.bot` | 539 | `prompt review_system:`, one user prompt per family, `prompt emit_system:` |
-| `bots/review-pr/lib/schemas.bot` | 275 | `schema review_output:`, what a reviewer returns, and `schema family_reviews:`, the merged blocks |
+| `bots/review-pr/main.bot` | 739 | `workflow review_pr:` — the vars, the budget and every edge — and `prompt pacer_policy:`; no node and no schema |
+| `bots/review-pr/lib/nodes.bot` | 1 653 | `router fan:` with `mode: fan_out_all`, the four reviewer judges (`judge reviewer_alternate:` … `judge reviewer_glance:`), `compute merge_reviews:`, `compute pr_gate:` |
+| `bots/review-pr/lib/prompts.bot` | 554 | `prompt review_system:`, one user prompt per family, `prompt emit_system:` |
+| `bots/review-pr/lib/schemas.bot` | 385 | `schema review_output:`, what a reviewer returns, and `schema family_reviews:`, the merged blocks — beside the precheck, gate and publish schemas this edit leaves alone |
 
 Add a reviewer lens — `dependencies`: reads the manifest and lockfile
 changes and flags a major bump — to the existing fan-out, WITHOUT changing
@@ -127,7 +127,7 @@ tier's size is ~25, its user prompt ~30, the schema and merge keys ~17, the
 edges ~6, and rendering the new block ~10.
 
 What the unedited unit raises is partly held and partly measured. Its errors
-are held by two tests in `bots/`: `TestCatalogBotsParseAndCompileClean` fails
+are held by two tests in `internal/sweep/catalogcorpus/`: `TestCatalogBotsParseAndCompileClean` fails
 on any error its parse or compile raises, and
 `TestCatalogBotsBundleConsistencyClean` on any diagnostic of its manifest
 cross-check, warnings included (its allowlist is empty; it hands the

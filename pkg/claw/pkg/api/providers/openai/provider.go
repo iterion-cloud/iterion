@@ -2,7 +2,7 @@
 package openai
 
 import (
-	internal "github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/openai"
+	internal "github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/openai"
 )
 
 // Provider implements api.Provider for the OpenAI API.

@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	natsq "github.com/SocialGouv/iterion/pkg/queue/nats"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	natsq "github.com/iterion-cloud/iterion/pkg/queue/nats"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // decodeOrTerm decodes the delivery payload into a queue.RunMessage.
@@ -35,9 +35,11 @@ func (r *Runner) decodeOrTerm(delivery *natsq.Delivery) (*queue.RunMessage, bool
 		// into this build's RunMessage (a bump may change a field's JSON
 		// type), so the version is also peeked from the raw envelope —
 		// otherwise such a message takes the malformed branch below and
-		// is Termed away, which is exactly the loss #481 closes.
-		if env, envErr := delivery.Envelope(); envErr == nil && env.V > 0 && (env.V < queue.MinSchemaVersion || env.V > queue.SchemaVersion) {
-			r.handleSchemaMismatch(delivery, fmt.Errorf("%w: %d unsupported (want %d–%d)", queue.ErrSchemaVersion, env.V, queue.MinSchemaVersion, queue.SchemaVersion))
+		// is Termed away, which is exactly the loss #481 closes. The window
+		// is the consumer's, [MinSchemaVersion, MaxSchemaVersion]: a
+		// release build refuses an ExactSchemaVersion message here too.
+		if env, envErr := delivery.Envelope(); envErr == nil && env.V > 0 && (env.V < queue.MinSchemaVersion || env.V > queue.MaxSchemaVersion) {
+			r.handleSchemaMismatch(delivery, fmt.Errorf("%w: %d unsupported (want %d–%d)", queue.ErrSchemaVersion, env.V, queue.MinSchemaVersion, queue.MaxSchemaVersion))
 			return nil, false
 		}
 		r.cfg.Logger.Error("runner: decode delivery: %v", err)
@@ -59,6 +61,27 @@ func (r *Runner) decodeOrTerm(delivery *natsq.Delivery) (*queue.RunMessage, bool
 
 func runnerEpochAccepted(selfEpoch, messageEpoch uint64) bool {
 	return messageEpoch <= selfEpoch
+}
+
+// deliveryRunContext returns ctx carrying the binding msg's run data header
+// names (queue.RunMessage.RunDataBinding) as the binding of the run the
+// delivery picks up (withPickedRun): the pickup observes the run under it and
+// compares, never replaces it (resolveDeliveryPreconditions). Every delivery
+// of an ExactSchemaVersion message, redeliveries included, then reaches the
+// birth its publication named, and a successor born under the same ID is
+// refused at the pickup. A message that names no header (below
+// queue.ExactSchemaVersion) returns ctx as is: its pickup observes the ID
+// afresh. msg is a message decodeOrTerm returned, whose header Validate
+// accepted; a header the store cannot bind is an error.
+func deliveryRunContext(ctx context.Context, msg *queue.RunMessage) (context.Context, error) {
+	b, ok, err := msg.RunDataBinding()
+	if err != nil {
+		return nil, fmt.Errorf("runner: run %s: bind the delivery to its message's run data header: %w", msg.RunID, err)
+	}
+	if !ok {
+		return ctx, nil
+	}
+	return withPickedRun(ctx, b), nil
 }
 
 // handleSchemaMismatch answers a delivery whose schema version this build
@@ -88,12 +111,12 @@ func runnerEpochAccepted(selfEpoch, messageEpoch uint64) bool {
 //     rolling. Parked messages replay verbatim once the fleet speaks their
 //     version (see docs/cloud-queue-schema-rollout.md).
 func (r *Runner) handleSchemaMismatch(delivery *natsq.Delivery, decodeErr error) {
-	r.handleAdmissionMismatch(delivery, admissionMismatchSchema, decodeErr, r.cfg.SchemaMismatchDelay)
+	r.handleAdmissionMismatch(context.Background(), delivery, admissionMismatchSchema, decodeErr, r.cfg.SchemaMismatchDelay)
 }
 
 func (r *Runner) handleEpochMismatch(delivery *natsq.Delivery, msg *queue.RunMessage) {
 	err := fmt.Errorf("message epoch %d is newer than runner epoch %d", msg.RunnerEpoch, r.cfg.RunnerEpoch)
-	r.handleAdmissionMismatch(delivery, admissionMismatchFutureEpoch, err, r.cfg.EpochMismatchDelay)
+	r.handleAdmissionMismatch(context.Background(), delivery, admissionMismatchFutureEpoch, err, r.cfg.EpochMismatchDelay)
 }
 
 type admissionMismatchKind string
@@ -192,7 +215,10 @@ func admissionParkOutcome(kind admissionMismatchKind, payloadParked bool) store.
 // handleAdmissionMismatch is the common recoverable disposition for schema
 // and generation fences. Both conditions are expected during a mixed-fleet
 // rollout and both become explicit, resumable failures if MaxDeliver is spent.
-func (r *Runner) handleAdmissionMismatch(delivery *natsq.Delivery, kind admissionMismatchKind, mismatchErr error, delay time.Duration) {
+// src carries the binding of the run its delivery's pickup observed
+// (withPickedRun), and none when the delivery parks before any pickup: the
+// park takes the binding alone (parkedRunContext), never src's cancellation.
+func (r *Runner) handleAdmissionMismatch(src context.Context, delivery *natsq.Delivery, kind admissionMismatchKind, mismatchErr error, delay time.Duration) {
 	logger := r.cfg.Logger
 	env, envErr := delivery.Envelope()
 	maxDeliver := 0
@@ -243,6 +269,11 @@ func (r *Runner) handleAdmissionMismatch(delivery *natsq.Delivery, kind admissio
 	// store context.
 	var outcomeMsg *queue.RunMessage
 	var poolRelease *credpool.ReleaseGuard
+	// parked carries the binding of the run the park flips, its pickup's
+	// or its own observation's (parkedRunContext): the flip and the
+	// announcements of a run under the incarnation data protocol are made
+	// under it (detachedRunContext).
+	parked := context.Background()
 	switch {
 	case envErr != nil:
 		// Already logged above.
@@ -261,11 +292,17 @@ func (r *Runner) handleAdmissionMismatch(delivery *natsq.Delivery, kind admissio
 			logger.Warn("runner: store cannot compare queue attempts for run %s — run document not flipped", env.RunID)
 			break
 		}
+		parked = r.parkedRunContext(src, env, logger)
+		flipBase, bindErr := detachedRunContext(parked, env.RunID)
+		if bindErr != nil {
+			logger.Warn("runner: %s admission-rejection status flip for %s made unbound: %v", plan.reason, env.RunID, bindErr)
+			flipBase = context.Background()
+		}
 		// PublishDLQ is bounded by its context alone and can consume the full
 		// park deadline during a broker outage. The status flip is the only
 		// actionable trail when that happens, so it needs an independent
 		// deadline rather than inheriting an already-expired parkCtx.
-		flipCtx, flipCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		flipCtx, flipCancel := context.WithTimeout(flipBase, 10*time.Second)
 		sctx := store.WithIdentity(flipCtx, env.TenantID, env.OwnerID)
 		if !payloadParked {
 			// With no replayable payload, this sealed bundle will never run.
@@ -274,7 +311,16 @@ func (r *Runner) handleAdmissionMismatch(delivery *natsq.Delivery, kind admissio
 			// lookup could otherwise close that successor.
 			poolRelease = r.cfg.CredPool.CaptureRelease(flipCtx, env.RunID)
 		}
-		changed, serr := attempts.FailQueuedRunIfAttempt(sctx, env.RunID, runErr, publishedAt, admissionParkOutcome(kind, payloadParked))
+		meta := admissionParkOutcome(kind, payloadParked)
+		if env.Resume != nil && env.Resume.CodemodeQuota != nil {
+			meta.ExactQueuedAt = env.Resume.CodemodeQuota.QueuedAt
+			if meta.ExactQueuedAt.IsZero() {
+				flipCancel()
+				logger.Warn("runner: mismatched quota resume for run %s has no exact queued marker — run document not flipped", env.RunID)
+				break
+			}
+		}
+		changed, serr := attempts.FailQueuedRunIfAttempt(sctx, env.RunID, runErr, publishedAt, meta)
 		flipCancel()
 		if serr != nil {
 			logger.Warn("runner: %s admission-rejection status flip for %s: %v", plan.reason, env.RunID, serr)
@@ -301,8 +347,8 @@ func (r *Runner) handleAdmissionMismatch(delivery *natsq.Delivery, kind admissio
 		if !payloadParked {
 			r.cfg.CredPool.ReleaseCaptured(context.Background(), poolRelease)
 		}
-		r.fireCompletionNotifier(outcomeMsg)
-		r.fireOutcomeEvent(outcomeMsg, mismatchErr)
+		r.fireCompletionNotifier(parked, outcomeMsg)
+		r.fireOutcomeEvent(parked, outcomeMsg, mismatchErr)
 	}
 }
 
@@ -330,13 +376,16 @@ func parksOnDLQ(err error, runID string) bool {
 // `defer cancel()`. Returns (true, finalStatus) when the caller must
 // stop processing the delivery (DLQ dispatch already issued);
 // (false, "") otherwise to fall through to classifyExecResult.
-func (r *Runner) parkOnDLQOnFinalDelivery(err error, delivery *natsq.Delivery, msg *queue.RunMessage, logger *iterlog.Logger) (bool, string) {
+func (r *Runner) parkOnDLQOnFinalDelivery(ctx context.Context, err error, delivery *natsq.Delivery, msg *queue.RunMessage, logger *iterlog.Logger) (bool, string) {
 	if !parksOnDLQ(err, msg.RunID) || r.cfg.NATS == nil || delivery.NumDelivered() < r.cfg.NATS.MaxDeliver() {
 		return false, ""
 	}
 	logger.Error("runner: run %s failed on final delivery %d/%d — parking on DLQ: %v",
 		msg.RunID, delivery.NumDelivered(), r.cfg.NATS.MaxDeliver(), err)
-	bg, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	r.referenceParkedIRCopy(msg, logger)
+	// One window for the publish and the status flip that follows it.
+	deadline := time.Now().Add(10 * time.Second)
+	bg, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	if perr := r.cfg.NATS.PublishDLQ(bg, delivery, err.Error()); perr != nil {
 		// DLQ unavailable: keep the JetStream redelivery as
@@ -345,23 +394,37 @@ func (r *Runner) parkOnDLQOnFinalDelivery(err error, delivery *natsq.Delivery, m
 		nakTerminal(logger, delivery, "nak-dlq-failed", msg.RunID)
 		return true, "dlq"
 	}
-	sctx := store.WithIdentity(bg, msg.TenantID, msg.OwnerID)
-	// failed_resumable is in the expected set because on the NOMINAL
-	// path the engine has already written it before this park runs —
-	// a CAS from [running, queued] alone could never land, and the
-	// DLQ_PARKED cause died silently (adversarial gate F4). The
-	// abstention is logged: a filter miss here means the document's
-	// story and the queue's diverged.
+	r.markDLQParked(ctx, msg, err, deadline, logger)
+	termTerminal(logger, delivery, "term-dlq-parked", msg.RunID)
+	return true, "dlq"
+}
+
+// markDLQParked writes the DLQ park on the run its delivery parked: the run
+// is failed_resumable with the DLQ_PARKED code and a final continuation. The
+// write is detached from ctx's cancellation, bounded by deadline, and carries
+// the binding its delivery picked up (detachedRunContext). failed_resumable is in the
+// expected set because on the NOMINAL path the engine has already written it
+// before this park runs — a CAS from [running, queued] alone could never
+// land, and the DLQ_PARKED cause died silently (adversarial gate F4). The
+// abstention is logged: a filter miss here means the document's story and
+// the queue's diverged.
+func (r *Runner) markDLQParked(ctx context.Context, msg *queue.RunMessage, err error, deadline time.Time, logger *iterlog.Logger) {
+	base, berr := detachedRunContext(ctx, msg.RunID)
+	if berr != nil {
+		logger.Warn("runner: DLQ status flip for %s: %v", msg.RunID, berr)
+		return
+	}
+	wctx, cancel := context.WithDeadline(base, deadline)
+	defer cancel()
+	sctx := store.WithIdentity(wctx, msg.TenantID, msg.OwnerID)
 	if changed, serr := r.cfg.Store.UpdateRunOutcome(sctx, msg.RunID, store.RunStatusFailedResumable,
 		fmt.Sprintf("max deliveries exhausted: %v (parked on DLQ — resume the run to retry it; a replay of the parked copy is refused)", err),
-		store.RunOutcomeMeta{Code: store.FailureDLQParked, Continuation: store.ContinuationFinal},
+		store.RunOutcomeMeta{Code: store.FailureDLQParked, Continuation: store.ContinuationFinal, ExactQueuedAt: codemodeQuotaQueuedAt(msg)},
 		store.RunnerVerdictFromStatuses()); serr != nil {
 		logger.Warn("runner: DLQ status flip for %s: %v", msg.RunID, serr)
 	} else if !changed {
 		logger.Warn("runner: DLQ status flip for %s declined (status drifted) — the document does not carry DLQ_PARKED", msg.RunID)
 	}
-	termTerminal(logger, delivery, "term-dlq-parked", msg.RunID)
-	return true, "dlq"
 }
 
 // pollPending samples the JetStream consumer info on a fixed cadence
@@ -423,7 +486,10 @@ func (r *Runner) pollPending(ctx context.Context) {
 				inflowKnown = true
 			}
 			hasWork := sample.Pending > 0 || sample.AckPending > 0
-			stalled, edge := tr.observe(hasWork, progress, time.Now())
+			stalled, edge, observed := tr.sample(r.presencePaused.Load(), hasWork, progress, time.Now())
+			if !observed {
+				continue
+			}
 			r.cfg.Metrics.NATSStalled.Set(stalledGaugeValue(stalled))
 			switch edge {
 			case stallOnset:
@@ -561,6 +627,22 @@ func stalledGaugeValue(stalled bool) float64 {
 		return 1
 	}
 	return 0
+}
+
+// sample feeds one poll to the tracker. A poll taken while this runner's
+// loop is paused on its fleet-registry record carries no information: the
+// loop pulls nothing, so the deliveries it does not see say nothing about the
+// consumer. Like a failed sample it is skipped (observed false) — the episode
+// clock neither advances nor resets and a raised stall stays raised. Without
+// the skip, a fleet-wide pause (the registry unwritable) reads as the wedge on
+// every pod, each recreating the shared consumer over its own pause; and
+// reading the pause as progress instead would clear a real wedge's alarm.
+func (s *stallTracker) sample(paused, hasWork, progress bool, now time.Time) (stalled bool, edge stallEdge, observed bool) {
+	if paused {
+		return s.stalled, stallNone, false
+	}
+	stalled, edge = s.observe(hasWork, progress, now)
+	return stalled, edge, true
 }
 
 // observe records one sample and returns whether the tracker is in the

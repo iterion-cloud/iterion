@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/auth/orgsso"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/secure/httpdial"
+	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 )
 
 // The server's outbound callers decide the shared (CGNAT) space and a
@@ -44,7 +44,7 @@ func TestOutboundClientsDecideTheSharedAndTransitionClasses(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, target := range targets {
-		conn, err := cloud.buildOrgOIDCConnector(orgsso.OrgSSOProvider{ID: "p-classes", Kind: orgsso.KindOIDC, Enabled: true, IssuerURL: "http://" + target, ClientID: "c", SealedSecret: sealed})
+		conn, err := cloud.buildOrgOIDCConnector(context.Background(), orgsso.OrgSSOProvider{ID: "p-classes", Kind: orgsso.KindOIDC, Enabled: true, IssuerURL: "http://" + target, ClientID: "c", SealedSecret: sealed})
 		if err != nil {
 			t.Fatalf("build the per-org connector: %v", err)
 		}

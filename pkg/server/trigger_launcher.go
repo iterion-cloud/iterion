@@ -5,13 +5,15 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 // serviceLauncher is the trigger.Launcher for direct-mode subscriptions: it
@@ -25,7 +27,7 @@ type serviceLauncher struct {
 	// launch is the server's audited launch (Server.launchTriggered), bound
 	// rather than the run service itself: the launcher holds no *Server, and
 	// a raw run service here would be the one launch nobody audited.
-	launch func(ctx context.Context, spec runview.LaunchSpec) (*runview.LaunchResult, error)
+	launch func(ctx context.Context, spec runview.LaunchSpec, m *bundle.Manifest) (*runview.LaunchResult, error)
 	logger *iterlog.Logger
 	// resolveRetry folds the plan's binding-level retry policy together
 	// with the bot manifest, the machine default and the platform ceiling.
@@ -54,6 +56,11 @@ type serviceLauncher struct {
 	// (runview.Service.AnswerSubmission): a run its key already handed on is
 	// that launch's answer, and the gate is not charged for it again.
 	answer func(ctx context.Context, spec *runview.LaunchSpec) (*runview.LaunchResult, error)
+	// repoURL is the clone URL a plan that pins secrets launches with
+	// (Server.triggerRepoURL): a pinned forge connection's managed secret
+	// clones from that connection's own instance, never from the URL the
+	// event carried. REQUIRED for a plan with secret_overrides.
+	repoURL func(ctx context.Context, plan trigger.LaunchPlan) (string, forge.Provider, error)
 }
 
 // triggerSpineActor is the identity the trigger spine launches under: the
@@ -75,6 +82,7 @@ func (s *Server) triggerLauncher() *serviceLauncher {
 		resolveBot:            s.resolveBotSource,
 		gate:                  s.gateLaunch,
 		answer:                s.answerTriggeredSubmission,
+		repoURL:               s.triggerRepoURL,
 	}
 }
 
@@ -90,13 +98,29 @@ func (l *serviceLauncher) Launch(ctx context.Context, plan trigger.LaunchPlan) (
 	if poolErr != nil {
 		return "", poolErr
 	}
+	repoURL := plan.RepoURL
+	// The forge provider of the connection a managed pin names, when one
+	// does: the publisher binds a hand-entered clone credential to that
+	// provider's origins. A plan without one names no forge — the event
+	// carries none the server verified — and binds it to every provider's.
+	var cloneProvider forge.Provider
+	if len(plan.SecretOverrides) > 0 {
+		if l.repoURL == nil {
+			return "", errors.New("trigger: no repository URL resolver wired for a direct launch that pins secrets")
+		}
+		u, prov, err := l.repoURL(ctx, plan)
+		if err != nil {
+			return "", fmt.Errorf("trigger: %w", err)
+		}
+		repoURL, cloneProvider = u, prov
+	}
 	spec := runview.LaunchSpec{
 		// The spine mints nothing, so a grant var in a plan's vars came from
 		// outside — an emit payload, a promoted card — and naming an endpoint
 		// while the run keeps a bearer is how a live grant gets aimed
 		// elsewhere. The launch mints its own where it needs one.
 		Vars:            store.DropServerMintedVars(plan.Vars),
-		RepoURL:         plan.RepoURL,
+		RepoURL:         repoURL,
 		RepoRef:         plan.RepoRef,
 		ProjectPath:     plan.Repo,
 		KeyOverrides:    plan.KeyOverrides,
@@ -111,6 +135,7 @@ func (l *serviceLauncher) Launch(ctx context.Context, plan trigger.LaunchPlan) (
 		// review). Operator-typed launches keep the default refusal.
 		AllowUnknownInputs: true,
 	}
+	spec.CloneForgeProvider = string(cloneProvider)
 	if l.resolveBot == nil {
 		return "", errors.New("trigger: no bot resolver wired for direct launch")
 	}
@@ -149,7 +174,7 @@ func (l *serviceLauncher) Launch(ctx context.Context, plan trigger.LaunchPlan) (
 	if deny != nil {
 		return "", deny.err()
 	}
-	res, err := l.launch(ctx, spec)
+	res, err := l.launch(ctx, spec, lb.Manifest)
 	if err != nil {
 		// The fact travels on the error, never inferred from err != nil:
 		// a cloud publish can report failure after the message LANDED (the

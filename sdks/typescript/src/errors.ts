@@ -28,7 +28,7 @@ export class IterionError extends Error {
 export class IterionBinaryNotFoundError extends IterionError {
   constructor(
     public readonly searchedPaths: string[],
-    public readonly hint = "Install iterion from https://github.com/SocialGouv/iterion or set the ITERION_BIN environment variable.",
+    public readonly hint = "Install iterion from https://github.com/iterion-cloud/iterion or set the ITERION_BIN environment variable.",
   ) {
     super(
       `iterion binary not found. Searched: ${searchedPaths.join(", ") || "(none)"}. ${hint}`,

@@ -39,7 +39,7 @@ When a node declares `reasoning_effort: ultracode`, iterion:
    **serves it**: a child conversation needs a host-wired subagent runner,
    and iterion wires one at both hosts (in process and in the sandbox
    container), so the dispatch returns the child's real answer
-   ([#1940](https://github.com/SocialGouv/iterion/issues/1940)). The child
+   ([#1940](https://github.com/iterion-cloud/iterion/issues/1940)). The child
    runs SYNCHRONOUSLY, within the node's own effective tools, permission
    policy and step budget, and its spend is debited to the node — an
    ultracode claw node orchestrates for real, and pays for its subagents
@@ -48,10 +48,10 @@ When a node declares `reasoning_effort: ultracode`, iterion:
    holds no `ask_user`/`ask_user_async`/`await_answers`, since a question
    raised from inside a tool call would pause the run unattributed, with no
    child conversation persisted for the resume
-   ([#2812](https://github.com/SocialGouv/iterion/issues/2812)); the child
+   ([#2812](https://github.com/iterion-cloud/iterion/issues/2812)); the child
    reports the question to its parent, whose own channel is intact. The
    policy's ask VERDICT takes the same route
-   ([#2877](https://github.com/SocialGouv/iterion/issues/2877)): an `ask`
+   ([#2877](https://github.com/iterion-cloud/iterion/issues/2877)): an `ask`
    rule matching a tool the child holds degrades to a refusal naming the
    rule at the delegation's gate, instead of pausing the run from inside
    the parent's tool call. Holding
@@ -60,7 +60,7 @@ When a node declares `reasoning_effort: ultracode`, iterion:
    node's own list is the host's wiring, which the guard's name reading
    cannot see, so an ultracode claw node shares no worktree unless it
    declares `readonly:`
-   ([#2811](https://github.com/SocialGouv/iterion/issues/2811)). An embedding
+   ([#2811](https://github.com/iterion-cloud/iterion/issues/2811)). An embedding
    that wires no runner earns
    the typed refusal `backend "claw" cannot serve the agent tool
    (subagents)` instead, and the `## Workflow Orchestration` grant says
@@ -97,11 +97,12 @@ extra configuration.
 
 ```iter fragment
 agent implementer:
-  backend: "claude_code"
+  backend: "claw"
   model: "anthropic/claude-opus-4-8"
   reasoning_effort: ultracode
   system: build_system
   user: build_task
+  tools: [read_file, file_edit, write_file, bash, glob, grep]   ## non-empty: `agent` joins it
 ```
 
 Ultracode fits **implementer/agent nodes** that benefit from spawning helpers

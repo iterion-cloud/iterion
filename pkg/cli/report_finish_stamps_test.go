@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
 )
 
 type summaryExecutor struct{}
@@ -45,7 +45,7 @@ func TestReport_countsTheNodesThatProducedSomething(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := buildReport(r, evs, s).Metrics.NodeCount; n != 1 {
+	if n := buildReport(t.Context(), r, evs, s).Metrics.NodeCount; n != 1 {
 		t.Fatalf("Node Executions = %d for one agent node, want 1", n)
 	}
 }

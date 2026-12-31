@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/queue"
-	natsq "github.com/SocialGouv/iterion/pkg/queue/nats"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	natsq "github.com/iterion-cloud/iterion/pkg/queue/nats"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func TestRunnerEpochAdmissionRelation(t *testing.T) {
@@ -142,7 +142,7 @@ func TestPlanAdmissionMismatch_AStaleProducerParkNamesTheServerRemedy(t *testing
 	both := base(queue.ForkAuthorSubjectSchemaVersion - 1)
 	both.Trust = store.RunTrustFork
 	both.ContentBoundary = &store.RunContentBoundary{Kind: store.ContentBoundaryTeamGateway}
-	future := base(queue.SchemaVersion + 1)
+	future := base(queue.MaxSchemaVersion + 1)
 	for _, row := range []struct {
 		name      string
 		msg       queue.RunMessage

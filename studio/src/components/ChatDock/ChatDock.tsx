@@ -78,6 +78,7 @@ import {
   useAssistantComposer,
 } from "@/lib/whats-next/useAssistantComposer";
 import { useNewSessionAction } from "@/lib/whats-next/useNewSessionAction";
+import { resumableStop } from "@/lib/whats-next/useSessionSteering";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { sidebarWidthPx } from "@/components/shared/sidebarWidth";
@@ -520,6 +521,7 @@ function AssistantDock({
     hasPendingHumanQuestion: !!composer.pendingHumanQuestion,
     pendingIsAskUser: composer.pendingIsAskUser,
   });
+  const resumable = resumableStop(session);
   const unreadMessages = useUnreadWhileClosed(dock, session.messages.length);
   const activeWatchAlreadyCounted = unreadMessages > 0 &&
     !!strip.activeConversationId && strip.unreadWatchConversationIds.has(strip.activeConversationId);
@@ -703,17 +705,16 @@ function AssistantDock({
           {session.errorMessage}
         </div>
       )}
-      {session.runId &&
-      (session.runStatus === "failed_resumable" ||
-        session.runStatus === "cancelled") ? (
+      {session.runId && resumable ? (
         // Terminal-but-resumable wins over the composer, same rule as the
         // route view: queueing into a dead run only produces an error,
         // and a `failed_resumable` run is NOT one the composer re-seeds.
         <div className="shrink-0">
           <ResumeFooter
-            runStatus={session.runStatus}
+            runStatus={resumable}
             busy={session.status === "submitting"}
-            onResume={() => void session.resume()}
+            replayConsentRequired={session.replayConsentRequired}
+            onResume={(opts) => void session.resume(opts)}
           />
         </div>
       ) : (

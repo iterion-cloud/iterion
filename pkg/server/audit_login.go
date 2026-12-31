@@ -4,11 +4,11 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/SocialGouv/iterion/pkg/audit"
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/auth/desktopsso"
-	"github.com/SocialGouv/iterion/pkg/auth/oidc"
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/audit"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/desktopsso"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // The sign-in events of the audit log (ADR-157). A success is a tenant row
@@ -45,6 +45,10 @@ const (
 	// signed-in account rather than opening a session; it is audited only
 	// where the callback's login-CSRF guard refuses it.
 	loginFlowSSOLink = "sso_link"
+	// loginFlowEmailChange is the current-password proof of an address
+	// change: no session comes of it, but a wrong password is a refusal of
+	// the sign-in's proof and audited as one.
+	loginFlowEmailChange = "email_change"
 )
 
 // errAgentBindingMismatch is the OIDC callback's login-CSRF refusal: the
@@ -135,6 +139,9 @@ func (s *Server) auditLoginFailed(r *http.Request, a loginAttempt, err error) {
 	}
 	meta := a.meta()
 	meta["reason"] = loginFailureReason(err)
+	if detail := loginFailureDetail(err); detail != "" {
+		meta["detail"] = detail
+	}
 	if a.subject != "" && s.authSvc != nil {
 		if digest, ok := s.authSvc.SubjectDigest(a.subject); ok {
 			meta["subject_hash"] = digest
@@ -172,6 +179,17 @@ func actorKindOf(u identity.User) string {
 	return "user"
 }
 
+// loginFailureDetail names what kept a refusal's typed reason from its usual
+// answer: a wrong password whose remaining work met a busy hashing budget is
+// audited bad_password — the guess is the security signal — and answered
+// busy, which meta.detail records as hashing_busy. Empty otherwise.
+func loginFailureDetail(err error) string {
+	if _, typed := auth.ReasonOf(err); typed && errors.Is(err, auth.ErrPasswordHashingBusy) {
+		return "hashing_busy"
+	}
+	return ""
+}
+
 // loginFailureReason maps a refused sign-in to the stable token meta.reason
 // carries: a committed credential change that opened no session first — it
 // wraps whatever cause stopped the session, refusal reasons included, and
@@ -201,6 +219,10 @@ func loginFailureReason(err error) string {
 		return "link_required"
 	case errors.Is(err, auth.ErrLinkAlreadyOwned):
 		return "link_owned"
+	case errors.Is(err, auth.ErrCredentialLimit):
+		return "credential_limit"
+	case errors.Is(err, auth.ErrSSOLinkRemoved):
+		return "sso_link_removed"
 	case errors.Is(err, auth.ErrSSORestricted):
 		return "sso_restricted"
 	case errors.Is(err, auth.ErrInvitationNotFound),
@@ -218,8 +240,10 @@ func loginFailureReason(err error) string {
 		errors.Is(err, auth.ErrNotAnOrgMember),
 		errors.Is(err, auth.ErrNoTeamInOrg):
 		return "no_membership"
-	case errors.Is(err, auth.ErrCredentialChangeBusy):
+	case errors.Is(err, auth.ErrCredentialChangeBusy), errors.Is(err, auth.ErrCredentialConflict):
 		return "busy"
+	case errors.Is(err, auth.ErrPasswordHashingBusy):
+		return "hashing_busy"
 	case errors.Is(err, desktopsso.ErrTicketNotFound):
 		return "ticket_invalid"
 	case errors.Is(err, oidc.ErrEmailMissing):

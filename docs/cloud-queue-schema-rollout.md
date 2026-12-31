@@ -27,8 +27,10 @@ for the dated super-admin API, existing-run resume exemption and local
 ## Wire compatibility policy
 
 - **Explicit compatibility window.** A consumer accepts only
-  `[MinSchemaVersion, SchemaVersion]` and rejects anything outside it in both
-  directions. The current v32 consumer accepts v27 through v32: a v27
+  `[MinSchemaVersion, MaxSchemaVersion]` and rejects anything outside it in
+  both directions. `MaxSchemaVersion` is `SchemaVersion` in every release
+  build; only an `iterion_exact` build reads one version further (see v36
+  below). The current v32 consumer accepts v27 through v32: a v27
   message predates the wire-carried `bot_source_tier`, and the run document
   its publisher persisted already carries the stamp — the runner re-reads the
   tier from there, so the #1959 floor never silently drops; a v28 message
@@ -38,9 +40,9 @@ for the dated super-admin API, existing-run resume exemption and local
   the v29 section); a v27, v28 or v29 publisher never derives a
   `content_boundary`, and one that REPLAYS a frozen `team_gateway` stamp on a
   resume — an old server replica resuming a run a v30 replica stamped — is
-  parked as a version mismatch (see the v30 section; a v27 publisher, or a
-  v28 one built before PR-B'2, replays none); every other v27–v29 message
-  carries `own_keys` or no stamp, the readings the v30 runner applies.
+  parked as a version mismatch. On pickup the runner also compares the
+  delivery with the run document. A missing `team_gateway` boundary parks
+  even if the publisher omitted the stamp entirely (see the v30 section).
 - **Server first by default.** Both orders can park a message, and a resume
   recovers the run either way — but not at the same moment. Old runners
   rejecting the new version park runs a resume recovers as soon as the fleet
@@ -190,12 +192,16 @@ environment. The v30 runner parks such a message as a version mismatch
 (`ContentBoundaryProducerSchemaVersion`); the run document tells the operator
 to resume it from a server replica that publishes v30, which recovers it. As a
 second layer, the runner reads the message's `team_gateway` stamp as the
-ambient refusal whatever the bundle says, an empty bundle included. Every
-other v27–v29 message carries `own_keys` or no stamp, the readings the v30
-runner applies. A v27 publisher, or a v28 one built before PR-B'2, replays
-nothing: its resume of a stamped run publishes no stamp, which the runner —
-reading the message alone — cannot tell from an unstamped run. Do not roll
-the server back below PR-B'2 while `team_gateway` runs are resumable.
+ambient refusal whatever the bundle says, an empty bundle included.
+
+A v27 publisher, or a v28 one built before PR-B'2, can omit the stamp
+entirely on resume. Runners with #3246 check the frozen run document at
+pickup. If it says `team_gateway` and the delivery does not, they apply the
+same schema mismatch procedure before execution, whatever the wire version.
+Resume from a server that republishes the boundary at v30 or later. Replaying
+the old delivery cannot restore the missing funding decision. Unstamped and
+`own_keys` runs retain their previous behavior. While any runner lacks this
+check, keep servers at or above PR-B'2 whenever `team_gateway` runs can resume.
 
 Roll **runners and pools first**, the server after. With the minimum
 unchanged a v30 runner admits every trusted message an old server still
@@ -328,7 +334,7 @@ per-runner image override to sequence the phases — here in runner-first order:
 # Phase 1 — pin the runners to the NEW image, leaving the server on the old tag.
 helm upgrade iterion ./charts/iterion \
   --set image.tag=<old-tag> \
-  --set runner.image=ghcr.io/socialgouv/iterion:<new-tag>
+  --set runner.image=ghcr.io/iterion-cloud/iterion:<new-tag>
 
 # Phase 2 — once every runner is Ready on <new-tag>, roll the server.
 helm upgrade iterion ./charts/iterion --set image.tag=<new-tag>
@@ -344,7 +350,7 @@ command, not a swap of the two values (`image.tag` takes a tag,
 # Phase 1 — roll the server, holding the runners on the OLD image.
 helm upgrade iterion ./charts/iterion \
   --set image.tag=<new-tag> \
-  --set runner.image=ghcr.io/socialgouv/iterion:<old-tag>
+  --set runner.image=ghcr.io/iterion-cloud/iterion:<old-tag>
 
 # Phase 2 — once the server is Ready on <new-tag>, release the runners.
 helm upgrade iterion ./charts/iterion --set image.tag=<new-tag>
@@ -459,6 +465,172 @@ leaves `MinSchemaVersion` alone, so nothing below the new runner's minimum can
 still be queued — a new runner accepts every message the old server still
 publishes (those never carry the override), and an old runner never sees a v33
 message.
+
+## v34: codemode tool-call concurrency
+
+**What rose.** `concurrent_tool_calls` travels in compiled codemode bounds
+(workflow and node) and in the launch-time `codemode_bounds` override. When
+the field is absent or zero, it inherits; the platform default is 1.
+
+**Why a bump.** A v33 runner would drop the field and silently run serially
+under the default instead of honoring the configured concurrency.
+`MinSchemaVersion` stays **27**: older messages do not need the field.
+
+**Order: runner-first.** An upgraded runner accepts all versions the previous
+server could publish; upgrade the runners before publishing v34 messages.
+
+## v35: codemode run bank quotas
+
+**What rose.** `store_entries` and `store_bytes` travel in compiled workflow
+bounds and in the launch-time `codemode_bounds` override. A resume carries
+its explicit quota restatement separately in `resume.codemode_quota`, so
+omitted or zero dimensions keep the values held when the attempt claims.
+
+**Why a bump.** A v34 runner cannot honor the run bank's quotas.
+`MinSchemaVersion` stays **27**: older messages without the new fields
+remain readable. A pre-v35 envelope that explicitly carries a bank quota
+in its launch override is refused rather than run with an ambiguous contract.
+
+**Order: runner-first.** Upgrade the runners before publishing v35 messages.
+The separate delegated runner handshake is not negotiated by this queue version.
+
+## `ir_ref.digest`: additive inside v35, no bump
+
+**What rose.** `ir_ref.digest`, the SHA-256 of the compiled IR the publisher
+offloads out of band, beside the key it is stored under,
+`ir/<run_id>-bundle-ir-<digest>-<nonce>.json`, the nonce being 128 random
+bits drawn for each publication (#3835). The runner refuses fetched bytes
+that miss the digest (`ErrIRDigestMismatch`, an `IR_UNLOADABLE` verdict,
+acked; a resume republishes the run's program).
+
+**Why no bump — the exemption, both conditions.** A runner that ignores the
+field still fetches the publication's own key, and no other publication
+writes there. The one way a caller can write a chosen `ir/` key is to name a
+run after it: a server of the previous release refuses no run id, and its
+publisher stashes a run's oversized IR under `ir/<run_id>.json`. The nonce
+makes the key unguessable, whichever servers and runners are rolled or
+rolled back: it is named only on the run's own queue message, in operator
+logs, and in the run's own error once loading it failed. An old runner
+therefore cannot load another publication's program through a guessed key,
+so it cannot fail open on what the digest guards, but for the residual
+below. And the publisher derives the value; no operator chose it.
+`SchemaVersion` and `MinSchemaVersion` stay where they are.
+
+**Mixed fleet.** The key sits in the run's `-bundle-` family, which the
+previous release already validates, tenant-mediates and sweeps: an old
+runner loads a new message's IR without the check, as it loads every IR. A
+new runner loads a message an old publisher queued (`ir/<run_id>.json`, no
+digest) and logs `carries no digest` for it.
+
+**Order: either; runner-first advised.** No roll order lets a caller guess
+the key, and a rollback needs no queue or DLQ drain to keep a guessed key
+out. One narrow residual does depend on the order: a fetch that fails
+records the key in the run's own error, which the run's tenant reads while
+the message awaits redelivery. While a server of the previous release still
+serves, a reader of that error could launch a run named after the key, and
+that server's publisher would store the reader's oversized program there
+before the next fetch. A new runner refuses those bytes on the digest; an old runner
+would load them as the run's program. Rolled runner-first, no old runner
+takes such a redelivery during the upgrade; a rollback that brings old
+runners back while such a redelivery is pending reopens it.
+
+Once the servers are rolled, check that
+`db.runs.countDocuments({_id: /-bundle(-|$)/})` returns 0. A server of the
+previous release lets a run take an id that carries `-bundle-` or ends with
+`-bundle`; the new release refuses both on a cloud launch. A run with the
+first shape names another run's IR object as its own: its tenant reads it,
+and its deletion deletes it. A run with the second has its IR objects swept
+by the deletion of the run named before that ending.
+
+## `capacity` (no bump): the places a publication's admission reserved
+
+**What it carries.** `RunMessage.capacity.holds` names each capped subject the
+publication's admission reserved on the run-admission ledger, by the identity
+of the ledger entry it wrote (`subject`, `token` — the entry's `admitted_at`).
+A runner picking up a redelivery re-asserts each hold before it resumes and
+parks the run on `CRED_SLOT_WAIT` when one is gone (ADR-167 T4a,
+[byok.md](byok.md#concurrency-ceiling--what-counts)). An admission that
+reserved nothing publishes `capacity: {}`; a publisher older than the field
+publishes none.
+
+**Why no bump.** The field carries no operator choice, and both stale sides
+fall back to the behaviour every run had before it: a runner that does not
+know it resumes the redelivery unguarded, and a message without it is resumed
+unguarded by a runner that does (counted
+`iterion_capacity_reassert_total{outcome="legacy"}`). That is the ledger's
+observe-phase stance on a mixed fleet; the version checklist before a
+per-gateway bound moves to `enforce` requires every runner upgraded and the
+`legacy` series at 0 (messages already in the stream age out at its
+`MaxAge`) — the chart's alert pack records it as
+`iterion:capacity_reassert_legacy:increase24h`, an event a fresh runner pod
+counted before its first scrape included (a relabel change, or an outage
+longer than 24 h, counts a series' lifetime value once).
+
+## v36: an Exact run's message, read under `iterion_exact`, never emitted
+
+**What it is.** `queue.ExactSchemaVersion` (ADR-181 D8, P11a). A v36 message
+names the data header of its run in `run_data`: its value format, its data
+protocol and its birth (`birth_id`). It carries `vars`, `resume.answers` and
+`resume.host_inputs` as exact-value frames (`iterion.exact-values/1`), so
+their numbers keep the lexemes they were written with (`9007199254740993`,
+`1.10`). Every other field is ordinary JSON: the identity envelope a
+rejecting consumer parks a message by reads from a v36 payload as from any
+other.
+
+**Who reads it.** A consumer reads `[MinSchemaVersion, MaxSchemaVersion]`.
+In a release build `MaxSchemaVersion` is `SchemaVersion`: a v36 message is
+the ordinary mismatch described above, refused before any of its fields is
+read, re-offered with a delayed Nak, parked verbatim on the DLQ on its final
+delivery, its run `failed_resumable` with `DLQ_PARKED`. It is never decoded.
+Only a build with the `iterion_exact` tag, which the qualification lane alone
+compiles (`task test:exact`), sets `MaxSchemaVersion` to `ExactSchemaVersion`
+and reads it (`queue.DecodeRunMessage`). Such a consumer treats as malformed,
+and Terms like any payload no consumer can decode:
+
+- a v36 message without `run_data`;
+- a v36 header that does not state its value format, `format` 1 or 2 (an
+  empty `run_data`, a header without `format`, a `format` of 0): the zero the
+  store reads as a legacy run's absent header would deliver an Exact run's
+  numbers rounded to float64;
+- a v36 header the store cannot bind (an incarnation without a birth, an
+  unknown format or protocol);
+- a v36 payload that is not an exact-value frame;
+- a message below v36 that carries `run_data`.
+
+A v36 message whose header names the legacy value format delivers its
+payload values in the class encoding/json gives them, the values every older
+version delivers: a legacy run executes what it always did.
+
+**The binding.** A runner binds each delivery of a v36 message to the
+birth its header names before the pickup observes the run
+(`deliveryRunContext`, from `processOne`): the pickup compares its
+observation with that birth and never replaces it. A redelivery keeps the
+birth, and a run born again under the same ID between two deliveries is
+dropped as `incarnation_changed`, acknowledged, never served. A message
+below v36 names no birth: each of its deliveries observes the ID afresh.
+
+**Who emits it.** Nobody. Every producer emits `SchemaVersion`, and
+`PublishRun` refuses a message above it. The emission ships with the switch
+(ADR-181 P11b, inside P17), with the reseed that raises the minimum to the
+maximum (L6-04), and its rollout entry goes with it. Two preconditions
+block it, each a reader or a measure of the v35 wire:
+
+- The DLQ replay's admission (`pkg/server/queue_sweeper.go`) decodes a
+  parked payload with encoding/json, which refuses a frame: a parked v36
+  message cannot be replayed until it moves to `queue.DecodeRunMessage`.
+- The publisher's payload-size gates (`offloadOversizedIR`,
+  `offloadBundleSnapshot`, `pkg/server/cloudpublisher`) measure
+  `json.Marshal` of the message, while a v36 body is several times larger
+  for the same values (an exact-value frame names each value's kind): a
+  message they judge to fit could exceed NATS `max_payload` at `PublishRun`.
+  They measure `queue.EncodeRunMessage` before v36 is emitted.
+
+The DLQ admin view (`redactDLQPayload`, `pkg/server/queue_sweeper.go`) masks the forge publish
+grant in a parked message's `vars` and withholds a payload whose `vars` is
+not a JSON object, a v36 frame included: an admin reads the parked
+message's metadata, never a grant it cannot mask.
+
+**Order.** None in v7: no release build reads or emits v36.
 
 ## Rollout procedure for a schema bump vN → vN+1
 

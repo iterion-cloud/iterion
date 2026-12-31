@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // TestLive_Feat_OpenCodeProjectScreen is a CONFORMANCE bench, not a unit

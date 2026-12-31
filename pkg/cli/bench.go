@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/benchmark/asymptote"
-	"github.com/SocialGouv/iterion/pkg/benchmark/discovery"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/benchmark/asymptote"
+	"github.com/iterion-cloud/iterion/pkg/benchmark/discovery"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // BenchAsymptoteOptions configures the `iterion bench asymptote` command.
@@ -233,12 +233,12 @@ func recentRunIDs(ctx context.Context, s store.RunStore, n int) (ids, skipped []
 	}
 	rows := make([]dated, 0, len(all))
 	for _, id := range all {
-		run, err := s.LoadRun(ctx, id)
+		listed, err := store.ObserveListedRun(ctx, s, id)
 		if err != nil {
 			skipped = append(skipped, id)
 			continue
 		}
-		rows = append(rows, dated{id, run.CreatedAt})
+		rows = append(rows, dated{id, listed.Run.CreatedAt})
 	}
 	sort.Slice(rows, func(i, j int) bool {
 		if !rows[i].at.Equal(rows[j].at) {

@@ -7,12 +7,11 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/SocialGouv/iterion/internal/httpx"
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/botregistry"
-	"github.com/SocialGouv/iterion/pkg/botscaffold"
-	"github.com/SocialGouv/iterion/pkg/botsource"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/httpx"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	"github.com/iterion-cloud/iterion/pkg/botscaffold"
+	"github.com/iterion-cloud/iterion/pkg/botsource"
 )
 
 // handleBotTemplates serves the builder's "start from a template"
@@ -127,6 +126,10 @@ func (s *Server) handleBotCreateCloud(w http.ResponseWriter, r *http.Request) {
 		s.httpErrorFor(w, r, http.StatusBadRequest, "%v", err)
 		return
 	}
+	intent, ok := s.beginBotSource(w, r, teamID, spec.Slug, "bot-source-scaffold", spec)
+	if !ok {
+		return
+	}
 	tmp, err := os.MkdirTemp("", "iterion-bot-create-*")
 	if err != nil {
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "bots: scaffold: %v", err)
@@ -144,8 +147,10 @@ func (s *Server) handleBotCreateCloud(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bs := botsource.BotSource{TenantID: teamID, Slug: spec.Slug, Files: files, CreatedBy: id.UserID}
-	if _, err := s.botSources.Create(store.WithTenant(r.Context(), teamID), bs); err != nil {
-		s.botSourceError(w, r, err)
+	if _, err := s.createBotSource(w, r, intent, bs); err != nil {
+		if !s.writeBotCredentialRefusal(w, r, err) {
+			s.botSourceError(w, r, err)
+		}
 		return
 	}
 	// Return the discovered entry (metadata + schema), marked editable, so the

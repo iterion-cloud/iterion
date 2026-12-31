@@ -6,9 +6,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/cli"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	"github.com/SocialGouv/iterion/pkg/dsl/spec"
+	"github.com/iterion-cloud/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/dsl/spec"
 	"github.com/spf13/cobra"
 )
 
@@ -113,7 +113,8 @@ var dslMigrateCmd = &cobra.Command{
 		"A bundle's manifest gets `requires.iterion` raised to this build's version —\n" +
 		"the one that reads the profile — so an older runner refuses it at admission.\n" +
 		"--dry-run lists every change and writes nothing; --check writes nothing and\n" +
-		"exits non-zero when a file would change.",
+		"exits non-zero when a file would change. `iterion fix --to v8` carries this\n" +
+		"rewrite with every other v8 rewrite.",
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		dslMigrateOpts.Paths = args

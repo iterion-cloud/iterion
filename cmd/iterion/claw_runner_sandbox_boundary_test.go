@@ -14,10 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ---------------------------------------------------------------------------
@@ -314,7 +315,7 @@ func TestHybridToolDefs_RefusesWhatTheContainerCannotExecute(t *testing.T) {
 		name string
 		want string
 	}{
-		{"lsp", "child processes of the launcher"},
+		{"lsp", "no language server"},
 		{"screenshot", "display"},
 		{"worker_create", "working directory the model supplies"},
 		// Fail closed: a name from a claw bump nobody classified yet is
@@ -328,6 +329,14 @@ func TestHybridToolDefs_RefusesWhatTheContainerCannotExecute(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%q: error does not say why it cannot run in-container: %v", tc.name, err)
+		}
+		// A name the launcher typed-refuses on every host (lsp) gains nothing
+		// unsandboxed, so its remedy must not offer that; every other refused
+		// name keeps it.
+		_, refusedEverywhere := toolcatalog.ClawRefusesBuiltin(tc.name)
+		if offers := strings.Contains(err.Error(), "run the workflow unsandboxed"); offers == refusedEverywhere {
+			t.Errorf("%q: the remedy offers running unsandboxed = %v, but the tool is refused on every host = %v: %v",
+				tc.name, offers, refusedEverywhere, err)
 		}
 		// The refusal is addressed to the workflow author: it must carry the
 		// refused tool's name, so the offending `tools:` entry is greppable.
@@ -458,5 +467,31 @@ func TestRegisterSandboxLocalTools_CommandRegistersWithTheLaunchersCeiling(t *te
 	// body is far below, so it is served.
 	if out := answer(t, 0); !strings.Contains(out, strings.TrimSpace(body)) {
 		t.Errorf("with no dial the answer is %q, want the body under the built-in default", out)
+	}
+}
+
+// TestHybridToolDefs_ImageResultRidesTheLocalRegistration: the runner serves
+// read_image from its own registration, and the definition it hands the tool
+// loop must keep that registration's image-result attestation — without it
+// the loop would hand the model the image's base64 as text.
+func TestHybridToolDefs_ImageResultRidesTheLocalRegistration(t *testing.T) {
+	dispatcher, _ := newStubLauncher(t)
+	workspace := t.TempDir()
+	register := func(reg *tool.Registry, ws string) error {
+		return registerSandboxLocalTools(reg, ws, sandboxScratchScope{}, nil, 0, nil, false, store.RunTrustDefault)
+	}
+	defs, err := buildHybridToolDefs(advertise([]string{"read_image", "read_file"}), dispatcher, workspace, register)
+	if err != nil {
+		t.Fatalf("buildHybridToolDefs: %v", err)
+	}
+	got := map[string]bool{}
+	for _, d := range defs {
+		got[d.Name] = d.ImageResult
+	}
+	if !got["read_image"] {
+		t.Error("read_image lost its image-result attestation in the sandbox runner")
+	}
+	if got["read_file"] {
+		t.Error("read_file claims an image result it does not produce")
 	}
 }

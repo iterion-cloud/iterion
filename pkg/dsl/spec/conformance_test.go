@@ -2,7 +2,7 @@ package spec_test
 
 import (
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
 	goast "go/ast"
 	goparser "go/parser"
 	"go/token"
@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	"github.com/SocialGouv/iterion/pkg/dsl/spec"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/dsl/spec"
 )
 
 // probes puts `<name>: 1` in the body of each kind that has a fixed property
@@ -44,6 +44,7 @@ var probes = map[string]string{
 	"auth":               "mcp_server m:\n  auth:\n    %s: 1\n",
 	"mcp":                "workflow w:\n  mcp:\n    %s: 1\n",
 	"budget":             "workflow w:\n  budget:\n    %s: 1\n",
+	"business_store":     "workflow w:\n  business_stores:\n    x:\n      %s: 1\n",
 	"compaction":         "workflow w:\n  compaction:\n    %s: 1\n",
 	"memory":             "agent a:\n  memory:\n    %s: 1\n",
 	"codemode":           "workflow w:\n  codemode:\n    %s: 1\n",
@@ -70,6 +71,7 @@ var freeEntryProbes = map[string]string{
 	"attachments":       "attachments:\n  zz_probe: file\n",
 	"secrets":           "secrets:\n  zz_probe: \"v\"\n",
 	"resources":         "workflow w:\n  resources:\n    zz_probe: 1\n",
+	"business_stores":   "workflow w:\n  business_stores:\n    zz_probe:\n      kind: postgres\n",
 	"expr":              "compute c:\n  expr:\n    zz_probe: \"1\"\n",
 	"params":            "tool t:\n  params:\n    zz_probe: \"1\"\n",
 	"cursors":           "agent a:\n  cursors:\n    zz_probe: 1\n",

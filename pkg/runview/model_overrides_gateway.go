@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The gateway crossing check. Dispatch judges every chain element it
@@ -43,9 +43,12 @@ type gatewayField struct {
 	botSource string
 	// routePin marks a value a route-scoped entry (`<node>#<route>`) wrote.
 	routePin bool
+	// Dispatch applies a node's model override verbatim after expansion.
+	literal bool
 }
 
 func (f gatewayField) fromOverride() bool { return f.origin != "" }
+func (f gatewayField) undecided() bool    { return !f.literal && undecidedText(f.value) }
 
 func (f gatewayField) describe(name string) string {
 	from := f.origin
@@ -55,10 +58,18 @@ func (f gatewayField) describe(name string) string {
 	return fmt.Sprintf("%s %q from %s", name, f.value, from)
 }
 
-// undecidedText reports whether a field's text is decided at the runner: a
-// `${…}` slot dial the pod's environment expands, or a `{{…}}` reference.
+// undecidedText recognizes the same environment references as dispatch
+// (including $NAME), without consulting the launch process's environment.
 func undecidedText(v string) bool {
-	return strings.Contains(v, "${") || strings.Contains(v, "{{")
+	if strings.Contains(v, "{{") {
+		return true
+	}
+	found := false
+	ir.ExpandWithDefault(v, func(string) string {
+		found = true
+		return ""
+	})
+	return found
 }
 
 // gatewayElement is one chain element as dispatch builds it.
@@ -91,11 +102,10 @@ func launchGatewayAllowlist(pol *store.RunLLMRoutePolicy) gatewayAllowlist {
 
 // drops reports whether dispatch drops el under the list. A model a dial
 // decides beside no hint keeps the element: the runner's expansion names
-// the provider the drop reads. (A provider a dial decides never reaches
-// here: judge reads the elements of a dialed provider under no list, or on
-// its default.)
+// the provider the drop reads. A chain's fixed prefix and its expanded
+// defaults are filtered under the same list.
 func (a gatewayAllowlist) drops(el gatewayElement) bool {
-	if a.set == nil || (el.hint.value == "" && undecidedText(el.model.value)) {
+	if a.set == nil || (el.hint.value == "" && el.model.undecided()) {
 		return false
 	}
 	return model.AllowlistDrops(a.set, el.hint.value, el.model.value)
@@ -117,7 +127,8 @@ func (a gatewayAllowlist) promoted() string {
 // the head alone on any other (collapseHintOnlyChain); a route carries one
 // hint.
 type gatewaySite struct {
-	route string
+	modelDefault string
+	route        string
 	// routeCell is the selector a cell names the route by; "" on a node's
 	// own site.
 	routeCell string
@@ -125,6 +136,10 @@ type gatewaySite struct {
 	// `hint[:model]` steps; a route's provider is one hint.
 	chain                   bool
 	backend, provider, base gatewayField
+	// A route whose model expands to empty inherits its node's model.
+	nodeModel gatewayField
+	// The runner can supply an LLM router's own default model.
+	router bool
 	// botBackend is the backend the node's elements inherit under no
 	// override: whether the bot's own reading collapses its chain.
 	botBackend gatewayField
@@ -197,57 +212,145 @@ func normalizedHint(f gatewayField) gatewayField {
 	return f
 }
 
-// judge returns the site's first element dispatch refuses, as a finding
-// body: the refusal with the provenance of the fields its arm read.
-// undecided reports a refusal judged on a dial's default; an element
-// dispatch refuses whatever its model dial expands to is decided.
-func (s gatewaySite) judge() (undecided bool, err error) {
-	// Decided: a field a dial decides is read as the value that refuses
-	// nothing on its own — a backend "" serves a gateway route, a hint ""
-	// names no wire — so a refusal here holds whatever the dial expands to.
-	decided := s
-	if undecidedText(decided.backend.value) {
-		decided.backend.value = ""
-	}
-	if undecidedText(decided.provider.value) {
-		decided.provider = gatewayField{origin: s.provider.origin, botSource: s.provider.botSource}
-		// The steps the dial expands to decide what the allowlist drops.
-		decided.allowlist = gatewayAllowlist{}
-	}
-	for _, el := range decided.elements() {
-		if el.model.value == "" {
-			continue
+// decidedRefusal keeps only crossings independent of runner choices.
+// A provider chain can expand to hint:model steps that replace the base
+// model. Even a single route hint can change which routes the list keeps.
+func (s gatewaySite) decidedRefusal() error {
+	if s.provider.undecided() {
+		switch {
+		case s.chain:
+			// Only complete steps before the first expansion are fixed.
+			// A comma inside a dial's default is not a step boundary here.
+			prefix := s.provider.value[:strings.IndexAny(s.provider.value, "${")]
+			end := strings.LastIndexByte(prefix, ',')
+			if end < 0 || strings.TrimSpace(strings.ReplaceAll(prefix[:end], ",", "")) == "" {
+				return nil
+			}
+			s.provider.value = prefix[:end]
+		case s.allowlist.set != nil:
+			return nil
+		default:
+			// An unfiltered fallback carries one hint and cannot replace its
+			// model. A backend refusal independent of the hint still holds.
+			s.provider.value = ""
 		}
-		if undecidedText(el.model.value) {
+	}
+	if s.backend.undecided() {
+		s.backend.value = ""
+	}
+	for _, el := range s.elements() {
+		if el.model.undecided() {
 			if err := refusedWhateverTheModel(el); err != nil {
-				return false, err
+				return err
 			}
 			continue
 		}
-		if err := causedRefusal(el); err != nil {
-			return false, err
+		if err := s.refusal(el); err != nil {
+			return err
 		}
 	}
-	if !undecidedText(s.backend.value) && !undecidedText(s.provider.value) && !undecidedText(s.base.value) {
+	return nil
+}
+
+func (s gatewaySite) refusal(el gatewayElement) error {
+	if el.model.value == "" {
+		// Unlike agents and judges, routers can receive a gateway model
+		// from ITERION_DEFAULT_SUPERVISOR_MODEL (model.routerModelFallback).
+		if s.router {
+			return nil
+		}
+		// Claw's detector never suggests a gateway ID. The empty spec has
+		// the same gateway verdict, without inventing a model or reading
+		// the launch host's providers.
+		el.model.botSource = "the node's default model"
+	}
+	return causedRefusal(el)
+}
+
+// judge returns the first decided refusal, otherwise a warning on the
+// runner dials' defaults, with the provenance of the fields involved.
+func (s gatewaySite) judge(view compositionView) (undecided bool, err error) {
+	if err := s.decidedRefusal(); err != nil {
+		return false, err
+	}
+	if !s.backend.undecided() && !s.provider.undecided() && !s.base.undecided() {
 		return false, nil
 	}
-	// A dial decides a field at the runner: its default text is the
-	// reading this launch can name.
-	dial := s
-	for _, f := range []*gatewayField{&dial.backend, &dial.provider, &dial.base, &dial.botBackend} {
-		if undecidedText(f.value) {
-			f.value = strings.TrimSpace(ir.ExpandWithDefault(f.value, func(string) string { return "" }))
+	// Resolve templates separately from environment defaults. Even with
+	// an undecided backend, a CLI provider can make a model impossible.
+	resolved := s
+	usedVars := resolved.expandFields(view.ResolvedRoutingField)
+	if resolved.base.value == "" {
+		resolved.base.value = s.modelDefault
+	}
+	// Dispatch errors quote resolved values. Diagnostics for these inputs
+	// may name only the authored references and the selectors that pinned them.
+	inputConflict := func(inherited bool) error {
+		refs := s.dialTexts()
+		if inherited && s.nodeModel.undecided() {
+			refs += fmt.Sprintf(", inherited model %q", s.nodeModel.value)
+		}
+		for _, field := range []gatewayField{s.backend, s.provider, s.base, s.nodeModel} {
+			if field.fromOverride() {
+				refs += ", " + field.origin
+			}
+		}
+		return fmt.Errorf("incompatible routing fields under the current vars (%s). Check the backend, provider and model together", refs)
+	}
+	if usedVars && view.finalInputs {
+		inherited := !resolved.chain && resolved.base.value == ""
+		if inherited {
+			resolved.base = resolved.nodeModel
+		}
+		if resolved.decidedRefusal() != nil {
+			return false, inputConflict(inherited)
 		}
 	}
+	// Defaults on the runner's environment and the server's view before
+	// preset and topology injection can support only a warning.
+	dial := resolved
+	dial.expandFields(func(raw string) string {
+		return ir.ExpandWithDefault(raw, func(string) string { return "" })
+	})
+	if dial.base.value == "" {
+		dial.base.value = s.modelDefault
+	}
+	if dial.provider.undecided() {
+		return false, nil // unresolved template, no chain to split yet
+	}
+	inherited := !dial.chain && dial.base.value == ""
+	if inherited {
+		dial.base = dial.nodeModel
+	}
 	for _, el := range dial.elements() {
-		if el.model.value == "" || undecidedText(el.model.value) || undecidedText(el.backend.value) || undecidedText(el.hint.value) {
+		if el.model.undecided() || el.backend.undecided() || el.hint.undecided() {
 			continue
 		}
-		if err := causedRefusal(el); err != nil {
-			return true, fmt.Errorf("%w — read on the defaults of the dials the runner expands (%s)", err, s.dialTexts())
+		if err := dial.refusal(el); err != nil {
+			if usedVars {
+				return true, inputConflict(inherited)
+			}
+			refs := s.dialTexts()
+			if inherited && s.nodeModel.undecided() {
+				refs += fmt.Sprintf(", inherited model %q", s.nodeModel.value)
+			}
+			return true, fmt.Errorf("%w — read on the defaults of the dials the runner expands (%s)", err, refs)
 		}
 	}
 	return false, nil
+}
+
+// expandFields keeps node model overrides literal through both passes.
+func (s *gatewaySite) expandFields(expand func(string) string) bool {
+	changed := false
+	for _, f := range []*gatewayField{&s.backend, &s.provider, &s.base, &s.botBackend, &s.nodeModel} {
+		if f.undecided() {
+			value := strings.TrimSpace(expand(f.value))
+			changed = changed || value != f.value
+			f.value = value
+		}
+	}
+	return changed
 }
 
 // gatewayModelProbe and otherModelProbe stand for every value a model
@@ -283,7 +386,7 @@ func (s gatewaySite) dialTexts() string {
 		name string
 		f    gatewayField
 	}{{"backend", s.backend}, {"provider", s.provider}, {"model", s.base}} {
-		if undecidedText(f.f.value) {
+		if f.f.undecided() {
 			out = append(out, fmt.Sprintf("%s %q", f.name, f.f.value))
 		}
 	}
@@ -360,14 +463,13 @@ func causedRefusal(el gatewayElement) error {
 // compose, per node (its provider chain's steps) and per authored route,
 // under the run's provider allowlist; bot names the launch's bot for the
 // route cell a remedy names.
-func gatewayCrossingFindings(wf *ir.Workflow, overrides model.ModelOverrides, folded []sourcedOverrideEntry, runBackend string, bot llmroute.BotIdentity, allowlist gatewayAllowlist) []composedPairFinding {
+func gatewayCrossingFindings(view compositionView, nodes []model.OverrideSite, folded []sourcedOverrideEntry, runBackend string, bot llmroute.BotIdentity, allowlist gatewayAllowlist) []composedPairFinding {
+	wf, overrides := view.Workflow, view.Overrides
+	vars := view.DecidedVars()
 	var out []composedPairFinding
-	for _, id := range overrideSiteNodeIDs(wf) {
-		node := wf.Nodes[id]
-		fields := routingFieldsOf(node)
-		if fields == nil {
-			continue
-		}
+	for _, n := range nodes {
+		node, fields := n.Node, n.Fields
+		id := node.NodeID()
 		res, src := overrides.ForNodeFieldSources(id, node.NodeKind())
 		origin := func(fs model.FieldSource, value, field string) string {
 			if value == "" {
@@ -380,16 +482,14 @@ func gatewayCrossingFindings(wf *ir.Workflow, overrides model.ModelOverrides, fo
 		if res.Provider != "" {
 			provider = gatewayField{value: res.Provider, origin: origin(src.Provider, res.Provider, llmroute.OverrideFieldProvider)}
 		}
-		base := gatewayField{value: fields.Model, botSource: "the node's own model field"}
+		base := gatewayField{value: strings.TrimSpace(fields.Model), botSource: "the node's own model field"}
 		if res.Model != "" {
-			base = gatewayField{value: res.Model, origin: origin(src.Model, res.Model, llmroute.OverrideFieldModel)}
+			base = gatewayField{value: res.Model, origin: origin(src.Model, res.Model, llmroute.OverrideFieldModel), literal: true}
 		}
 		botBackend := nodeGatewayBackend(wf, fields, runBackend, "", "")
-		sites := []gatewaySite{{chain: true, backend: backend, provider: provider, base: base, botBackend: botBackend, allowlist: allowlist}}
-		for _, r := range authoredRoutes(node, overrides) {
-			if r.authored.Action == ir.FallbackActionSkip {
-				continue
-			}
+		_, router := node.(*ir.RouterNode)
+		sites := []gatewaySite{{chain: true, modelDefault: n.ModelDefault, backend: backend, provider: provider, base: base, router: router, botBackend: botBackend, allowlist: allowlist}}
+		for _, r := range view.activeRoutes(node, vars) {
 			// The route as the run pins it (EffectiveFallback); a field the
 			// route names neither way is its node's.
 			site := model.FieldSource{Selector: r.site}
@@ -401,18 +501,19 @@ func gatewayCrossingFindings(wf *ir.Workflow, overrides model.ModelOverrides, fo
 				}
 				return f
 			}
-			rs := gatewaySite{route: r.site, routeCell: routeCellSelector(bot, r.site), backend: backend, base: base, allowlist: allowlist}
+			rs := gatewaySite{route: r.site, routeCell: routeCellSelector(bot, r.site), backend: backend, base: base, router: router, allowlist: allowlist}
 			if r.effective.Backend != "" {
 				rs.backend = routeField(r.effective.Backend, r.pin.Backend, llmroute.OverrideFieldBackend)
 			}
 			rs.provider = routeField(r.effective.Provider, r.pin.Provider, llmroute.OverrideFieldProvider)
 			if r.effective.Model != "" {
 				rs.base = routeField(r.effective.Model, r.pin.Model, llmroute.OverrideFieldModel)
+				rs.nodeModel = base
 			}
 			sites = append(sites, rs)
 		}
 		for _, s := range sites {
-			if undecided, err := s.judge(); err != nil {
+			if undecided, err := s.judge(view); err != nil {
 				out = append(out, composedPairFinding{kind: node.NodeKind(), id: id, route: s.route, err: err, element: true, undecided: undecided})
 			}
 		}

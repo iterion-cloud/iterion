@@ -832,12 +832,12 @@ supervisor persy:
 ## remain the backstop.
 agent plan:
   description: "Author the implementation plan (read-only)"
-  model: "${ITERION_VIBE_MODEL_CLAUDE:-claude-opus-5-5}"
+  model: "claude-opus-5-5"
   backend: "claude_code"
   output: plan_output
   system: plan_system
   user: plan_user
-  reasoning_effort: "${ITERION_VIBE_EFFORT_CLAUDE:-high}"
+  reasoning_effort: high
   readonly: true
 
 ## plan_revise — the AUTHOR again, challenging the peer's critique. The
@@ -846,14 +846,14 @@ agent plan:
 ## Read-only.
 agent plan_revise:
   description: "Author challenges & integrates the critique"
-  model: "${ITERION_VIBE_MODEL_CLAUDE:-claude-opus-5-5}"
+  model: "claude-opus-5-5"
   backend: "claude_code"
   input: plan_revise_input
   output: plan_revised_output
   system: plan_revise_system
   user: plan_revise_user
   session: inherit_if_available
-  reasoning_effort: "${ITERION_VIBE_EFFORT_CLAUDE:-high}"
+  reasoning_effort: high
   readonly: true
 
 ## campaign — the one adaptive agent. claude_code with the full native
@@ -865,25 +865,25 @@ agent plan_revise:
 ## not the model tier, is the lever. interaction: human — kept rare by
 ## the contract.
 agent campaign:
-  model: "${ITERION_VIBE_MODEL_CLAUDE:-claude-opus-5-5}"
+  model: "claude-opus-5-5"
   backend: "claude_code"
   input: campaign_input
   output: campaign_output
   system: campaign_system
   user: campaign_user
-  reasoning_effort: "${ITERION_VIBE_EFFORT_CLAUDE:-high}"
+  reasoning_effort: high
   interaction: human
 
 ## verify_build — adaptive, stack-agnostic gate authoring (writes
 ## <scratch_dir>/verify.sh). fresh: whole-tree buildability, not a
 ## per-gap session.
 agent verify_build:
-  model: "${ITERION_VIBE_MODEL_CLAUDE:-claude-opus-5-5}"
+  model: "claude-opus-5-5"
   backend: "claude_code"
   output: verify_plan
   system: verify_system
   user: verify_user
-  reasoning_effort: "${ITERION_VIBE_EFFORT_CLAUDE:-high}"
+  reasoning_effort: high
   interaction: human
 
 ## plan_review — the PEER, pinned to the other family. claw because
@@ -901,7 +901,7 @@ judge plan_review:
   user: plan_review_user
   tools: [bash, read_file, glob, grep]
   tool_max_steps: 30
-  reasoning_effort: "${ITERION_VIBE_EFFORT_GPT:-high}"
+  reasoning_effort: high
   fallbacks:
     ## The plan_review_policy switch, expressed as a route gate:
     ## policy "skip" arms this terminal route — a peer failure completes
@@ -1088,6 +1088,11 @@ else:
             return set(l for l in p.stdout.splitlines() if l.strip() and not is_scaffold(l))
         except Exception:
             return None
+    # A refusal is a verify_result like any verdict: it carries every declared
+    # field, so strict output validation reads it as one instead of failing
+    # the node (#3047). The matrix was not read, so matrix_ok is false and the
+    # counts are the ones a refusal owes, not a measurement: the gate reads
+    # passed and matrix_ok first, and log_tail names the reason.
     # Deterministic exit-status-masking precheck. A verify script whose gate is
     # piped into an output filter reports the filter, so a failing check reads as
     # success -- the one defect a GREEN verify can never reveal, which is why it is
@@ -1105,7 +1110,7 @@ else:
             os.replace(script, rejected)
         except OSError:
             rejected = script
-        print(json.dumps({'passed': False, 'skipped': False, 'exit_code': 5, 'log_tail': 'MASKED EXIT STATUS: ' + str(len(masked)) + ' line(s) of ' + script + ' pipe a gating command into an output filter, so the pipeline reports the FILTER and a failed check reads as success (pipefail is not POSIX -- this runs under /bin/sh). Capture the status FIRST and filter the log after: <cmd> >step.log 2>&1 || { tail -50 step.log >&2; exit 1; } -- or append  ' + chr(124) + chr(124) + ' true  to a pipeline that is deliberately not a gate. The script was moved to ' + rejected + ' and is regenerated next pass. Offending lines:' + chr(10) + chr(10).join(masked[:20])}))
+        print(json.dumps({'passed': False, 'skipped': False, 'matrix_ok': False, 'matrix_rows': 0, 'uncovered_rows': 0, 'scoped': False, 'new_test_code': False, 'exit_code': 5, 'log_tail': 'MASKED EXIT STATUS: ' + str(len(masked)) + ' line(s) of ' + script + ' pipe a gating command into an output filter, so the pipeline reports the FILTER and a failed check reads as success (pipefail is not POSIX -- this runs under /bin/sh). Capture the status FIRST and filter the log after: <cmd> >step.log 2>&1 || { tail -50 step.log >&2; exit 1; } -- or append  ' + chr(124) + chr(124) + ' true  to a pipeline that is deliberately not a gate. The script was moved to ' + rejected + ' and is regenerated next pass. Offending lines:' + chr(10) + chr(10).join(masked[:20])}))
         raise SystemExit(0)
     pre = tree_state()
     # NET DIRTY REFUSAL (issue #799): a dirty tree at verify start is the
@@ -1118,7 +1123,7 @@ else:
     # already fails open there.
     if pre:
         dirty_paths = sorted(pre)
-        print(json.dumps({'passed': False, 'skipped': False, 'exit_code': 2, 'net_dirty': True, 'log_tail': 'NET DIRTY: ' + str(len(dirty_paths)) + ' path(s) uncommitted at verify start; this gate judges HEAD, so a dirty tree is refused BEFORE the build runs (the campaign contract ends every pass on a clean tree). End on a commit (git commit -m ...) or discard the edits (git restore --staged --worktree <paths>), then relaunch. Paths:' + chr(10) + chr(10).join(dirty_paths[:50])}))
+        print(json.dumps({'passed': False, 'skipped': False, 'matrix_ok': False, 'matrix_rows': 0, 'uncovered_rows': 0, 'scoped': False, 'new_test_code': False, 'exit_code': 2, 'net_dirty': True, 'log_tail': 'NET DIRTY: ' + str(len(dirty_paths)) + ' path(s) uncommitted at verify start; this gate judges HEAD, so a dirty tree is refused BEFORE the build runs (the campaign contract ends every pass on a clean tree). End on a commit (git commit -m ...) or discard the edits (git restore --staged --worktree <paths>), then relaunch. Paths:' + chr(10) + chr(10).join(dirty_paths[:50])}))
         # A refusal must not leave the PREVIOUS pass's verify.log looking
         # current: the operator opens it to see why, and would read an
         # unrelated build.

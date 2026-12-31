@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The executor seeding takes the same contract resolveVars runs the run by:
@@ -38,7 +38,7 @@ func TestBuildExecutor_UndeclaredLaunchVarDoesNotReachTheExecutorVars(t *testing
 		},
 		Vars: map[string]string{"zz": "claw", "b": "kimi"},
 	}
-	executor, err := BuildExecutor(spec)
+	executor, err := BuildExecutor(preparedExecutorFixture(t, spec))
 	if err != nil {
 		t.Fatalf("BuildExecutor: %v", err)
 	}

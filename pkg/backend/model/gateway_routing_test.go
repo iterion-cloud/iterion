@@ -9,18 +9,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	clawrt "github.com/SocialGouv/iterion/pkg/claw/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	clawrt "github.com/iterion-cloud/iterion/pkg/claw/pkg/runtime"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/backend/compatgw"
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/backend/compatgw"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // clearGatewayEnv pins the gateway variables to empty for a test: the host
@@ -587,7 +587,7 @@ func TestClawBackend_TheCatalogRecordRidesTheResult(t *testing.T) {
 		t.Errorf("_gateway_spec = %s, want the operator provenance and window", raw)
 	}
 	// The record must carry the cache rate the pricer used: this stamp is
-	// the operator's answer to "WHICH table priced this run" (SocialGouv/
+	// the operator's answer to "WHICH table priced this run" (iterion-cloud/
 	// iterion#3103 — a record without the rate contradicted the price).
 	if !strings.Contains(string(raw), `"cache_read_usd_per_mtok":0.25`) {
 		t.Errorf("_gateway_spec = %s, want the cache read rate the pricing used", raw)

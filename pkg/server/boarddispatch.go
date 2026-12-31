@@ -9,20 +9,20 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dispatcher"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/boardmongo"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/tracker"
-	"github.com/SocialGouv/iterion/pkg/errtrack"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/boardmongo"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // boardCoordinator is the cross-tenant board view the cloud dispatcher needs.
@@ -121,6 +121,10 @@ var errCardContinuable = errors.New("board dispatcher: run continuable")
 //     awaiting-input column.
 //   - errCardContinuable — the run ended failed_resumable / cancelled → the
 //     card stays where it is; the retry machinery or the operator continues.
+//   - cardRunGone — the run was deleted while the card waited on it →
+//     `blocked` under the machine ReasonWatchdog with a give-up stamp naming
+//     the run, as the watchdog files a card whose recorded run is gone
+//     (dispatcher.StuckGiveUp): no downstream chain fires as if a run failed.
 //   - a cancelled parent context — this replica is draining → the card
 //     stays where it is, the claim is released.
 //   - anything else — the run was launched and ended in a terminal failure
@@ -153,6 +157,18 @@ func (e *launchRefusal) Error() string {
 }
 func (e *launchRefusal) Is(target error) bool { return target == errCardLaunchRefused }
 func (e *launchRefusal) Unwrap() error        { return e.cause }
+
+// cardRunGone is processBoardCard's answer for a run deleted while the card
+// waited on it: no verdict of the run is left to read. See the taxonomy above.
+type cardRunGone struct {
+	runID string
+	cause error
+}
+
+func (e *cardRunGone) Error() string {
+	return fmt.Sprintf("run %s was deleted before its end was read: %v", e.runID, e.cause)
+}
+func (e *cardRunGone) Unwrap() error { return e.cause }
 
 // launchRefusalReason is the refusal's own text — what the card's ledger and
 // the give-up stamp record — falling back to the whole error for a refusal
@@ -404,6 +420,7 @@ func (d *boardDispatcher) processCard(ctx context.Context, c boardmongo.Candidat
 	finalReason := ""
 	var ledger *native.LaunchRefusal
 	var giveUp *native.GiveUp
+	var gone *cardRunGone
 	switch {
 	case runErr != nil && errors.Is(runErr, errCardUnlaunchable):
 		// Nothing ran (the taxonomy on errCardUnlaunchable): no verdict
@@ -452,6 +469,12 @@ func (d *boardDispatcher) processCard(ctx context.Context, c boardmongo.Candidat
 		// A pause is not a failure: route the card to the awaiting-input
 		// column so the operator answers it there, not to blocked.
 		final = d.awaitingState
+	case errors.As(runErr, &gone):
+		// Nobody can tell any more whether the run's work was delivered: the
+		// card is given up as the watchdog gives it up (the taxonomy above).
+		final, finalReason = d.blockedState, tracker.ReasonWatchdog
+		giveUp = &native.GiveUp{RunID: gone.runID, State: d.blockedState, Reason: gone.Error()}
+		d.warn("card %s/%s given up: %v", c.Tenant, c.Issue.ID, runErr)
 	case runErr != nil && errors.Is(runErr, errCardContinuable):
 		// The run is continuable (failed_resumable / cancelled): the retry
 		// machinery or the operator picks it back up. Leave the card in
@@ -475,7 +498,7 @@ func (d *boardDispatcher) processCard(ctx context.Context, c boardmongo.Candidat
 		final = d.blockedState
 		d.warn("card %s/%s run failed: %v", c.Tenant, c.Issue.ID, runErr)
 	}
-	if finalReason == "" {
+	if finalReason == "" || gone != nil {
 		// The card ran (or is running): whatever kept it from launching
 		// before is over, and a later refusal must be said again.
 		d.clearUnlaunchable(c.Tenant, c.Issue.ID)
@@ -509,7 +532,7 @@ func (d *boardDispatcher) processCard(ctx context.Context, c boardmongo.Candidat
 		// After the filing: the stamp only lands on a card sitting in the
 		// state it names (GiveUpToRecord), which is the write just above.
 		if err := d.coord.SetGaveUpOwned(finCtx, c.Tenant, c.Issue.ID, giveUp, tok); err != nil {
-			d.warn("card %s/%s launch give-up stamp: %v", c.Tenant, c.Issue.ID, err)
+			d.warn("card %s/%s give-up stamp: %v", c.Tenant, c.Issue.ID, err)
 		}
 	}
 	// Announce the release BEFORE it lands (the local twin's rule, see
@@ -1382,7 +1405,18 @@ func (d *boardDispatcher) reapOne(ctx context.Context, cand boardmongo.ExpiredCa
 	case dispatcher.StuckComplete:
 		filed = d.fileReapedCard(ctx, cand, card, d.doneState, tok, tracker.ReasonRunFinished)
 	case dispatcher.StuckFail:
-		filed = d.fileReapedCard(ctx, cand, card, d.blockedState, tok, tracker.ReasonRunFailed)
+		// A terminal failure carries the run's descriptive verdict: the
+		// living owner would have filed it blocked, so its chain fires. A
+		// failed_resumable run (settled on a fleet verdict) is filed by the
+		// machine alone — the living owner files nothing for it (the
+		// continuable arm) and the fork-adoption sweep files it under the
+		// watchdog reason — so "" (the reaper marker derives watchdog): no
+		// downstream chain fires on this filing.
+		reason := tracker.ReasonRunFailed
+		if run.Status == store.RunStatusFailedResumable {
+			reason = ""
+		}
+		filed = d.fileReapedCard(ctx, cand, card, d.blockedState, tok, reason)
 	case dispatcher.StuckGiveUp:
 		filed = d.giveUpReapedCard(ctx, cand, card, tok, dec.Reason)
 	case dispatcher.StuckRepark, dispatcher.StuckReleaseOnly:
@@ -1661,6 +1695,14 @@ const (
 	boardKeyOverridesKey    = "__iterion_key_overrides"
 	boardSecretOverridesKey = "__iterion_secret_overrides"
 	boardWebhookIDKey       = "__iterion_webhook_id"
+	// boardOwnVarsKey marks a card whose BotArgs carry the invocation's own
+	// context vars (a spine card, ADR-172 §6): its launch skips the
+	// integration's cfg.LaunchVars — on a spine-routed config the manifest
+	// union, a cross-bot leak — and keeps the live operator layer. The
+	// marker is reserved (native.ReservedLaunchArgs), so no client board
+	// write can set it, and lifted at launch (liftBoardLaunchContext), so it
+	// never reaches the run as a launch var.
+	boardOwnVarsKey = "__iterion_own_vars"
 	// boardProjectPathKey carries the forge slug the card's repo belongs to
 	// (the webhook payload's own project path, stamped by ensureBoardCard).
 	// It is the run's ProjectPath — the identity pkg/credusage meters and
@@ -1683,6 +1725,10 @@ type boardLaunchContext struct {
 	KeyOverrides    map[string]string
 	SecretOverrides map[string]string
 	WebhookID       string
+	// OwnVars is the lifted boardOwnVarsKey marker: the card carries the
+	// invocation's own context vars, so its launch skips the integration's
+	// cfg.LaunchVars and keeps the live operator layer (ADR-172 §6).
+	OwnVars bool
 }
 
 // cardLaunchPolicyLayers reads the LAUNCH-POLICY layers of the integration a
@@ -1749,6 +1795,16 @@ func retryLayerPolicy(cfg webhooks.Config) *retrypolicy.Policy {
 	return &p
 }
 
+// boardCloneForgeProvider is the forge provider a carded run's clone
+// credential is bound under: the card's integration's, "" when the card
+// names none.
+func boardCloneForgeProvider(integration *webhooks.Config) string {
+	if integration == nil {
+		return ""
+	}
+	return webhookCloneForgeProvider(integration.Provider)
+}
+
 // boardCardRepoIdentity derives the repository identity a carded run is
 // metered and bounded by (#2371, D33): the slug the launch's spend counts
 // against and the per-repo quota reads. integration is the card's own
@@ -1775,17 +1831,13 @@ func boardCardRepoIdentity(integration *webhooks.Config, lc boardLaunchContext) 
 		return ""
 	}
 	if lc.RepoURL != "" {
-		base := strings.TrimSuffix(forge.CanonicalBaseURL(forge.Provider(integration.Provider), integration.ForgeBaseURL), "/")
-		if strings.HasPrefix(lc.RepoURL, base+"/") {
-			// The same canonicalisation whatever the URL's spelling: a
-			// "…/widgets.git/" tail that kept its own trim would split the
-			// quota key and launch the over-quota repository under a key
-			// no ceiling aims at. Fixed point + any-case suffix, and the
-			// slug's own case folds at the reads (see CanonicalRepoSlug) —
-			// the same contract the REST lane stamps under.
-			return forge.CanonicalRepoSlug(strings.TrimPrefix(lc.RepoURL, base+"/"))
-		}
-		return forge.ProjectPathFromCloneURL(lc.RepoURL)
+		// The same canonicalisation whatever the URL's spelling: a
+		// "…/widgets.git/" tail that kept its own trim would split the quota
+		// key and launch the over-quota repository under a key no ceiling
+		// aims at. Fixed point + any-case suffix, and the slug's own case
+		// folds at the reads (see CanonicalRepoSlug) — the derivation the
+		// REST and scheduled lanes stamp under.
+		return forge.ProjectPathOnBase(forge.CanonicalBaseURL(forge.Provider(integration.Provider), integration.ForgeBaseURL), lc.RepoURL)
 	}
 	return stamp
 }
@@ -1801,6 +1853,7 @@ func liftBoardLaunchContext(botArgs map[string]string) (boardLaunchContext, erro
 		RepoRef:     botArgs[boardRepoRefKey],
 		ProjectPath: botArgs[boardProjectPathKey],
 		WebhookID:   botArgs[boardWebhookIDKey],
+		OwnVars:     botArgs[boardOwnVarsKey] == "1",
 	}
 	if blob := botArgs[boardKeyOverridesKey]; blob != "" {
 		if err := json.Unmarshal([]byte(blob), &lc.KeyOverrides); err != nil {
@@ -1815,7 +1868,7 @@ func liftBoardLaunchContext(botArgs map[string]string) (boardLaunchContext, erro
 	lc.Vars = make(map[string]string, len(botArgs))
 	for k, v := range botArgs {
 		switch k {
-		case boardRepoURLKey, boardRepoRefKey, boardProjectPathKey, boardKeyOverridesKey, boardSecretOverridesKey, boardWebhookIDKey:
+		case boardRepoURLKey, boardRepoRefKey, boardProjectPathKey, boardKeyOverridesKey, boardSecretOverridesKey, boardWebhookIDKey, boardOwnVarsKey:
 			continue
 		}
 		lc.Vars[k] = v
@@ -2010,10 +2063,11 @@ func (s *Server) processBoardCard(ctx context.Context, tenant string, iss native
 	}
 	// The integration's var layers reach the carded run as they reach the
 	// direct lane (#2665 item 1): operator layer over the card's bot_args
-	// over launch_vars, the operator's names trusted for the routing gate.
+	// over launch_vars — unless the card carries its own invocation vars
+	// (lc.OwnVars, the spine's marker), and cfg.LaunchVars is then skipped.
 	var trustedVars []string
 	if integration != nil {
-		lc.Vars, trustedVars = applyCardIntegrationVarLayers(lc.Vars, *integration, func(format string, args ...any) {
+		lc.Vars, trustedVars = applyCardIntegrationVarLayers(lc.Vars, *integration, lc.OwnVars, func(format string, args ...any) {
 			if s.logger != nil {
 				s.logger.Warn("board dispatcher: card "+iss.ID+": "+format, args...)
 			}
@@ -2040,8 +2094,13 @@ func (s *Server) processBoardCard(ctx context.Context, tenant string, iss native
 	if err == nil {
 		lc.Vars, minted, err = s.applyPRLaunchContext(ctx, tenant, "", iss.Bot, lc.Vars, nil)
 	}
+	// A card naming no pull request gets the repo read grant of its
+	// repository on the integration it names, for a bot declaring a run read.
+	if err == nil && minted == "" && integration != nil {
+		lc.Vars, minted, err = s.injectRepoGrant(ctx, tenant, "", iss.Bot, hostOfURL(integration.ForgeBaseURL), boardCardRepoIdentity(integration, lc), lc.Vars, nil, store.RunTrustDefault)
+	}
 	if err != nil {
-		if errors.Is(err, errPRLaunchForkGuard) || errors.Is(err, errForgePublishGrantTenant) {
+		if errors.Is(err, errPRLaunchForkGuard) || errors.Is(err, errForgePublishGrantTenant) || errors.Is(err, errGateContextNotPinned) {
 			return fmt.Errorf("card %s: %w", iss.ID, err)
 		}
 		return &launchRefusal{cardID: iss.ID, cause: err}
@@ -2065,6 +2124,8 @@ func (s *Server) processBoardCard(ctx context.Context, tenant string, iss native
 		RefuseUndecidedRoutingFields: true,
 		RepoURL:                      lc.RepoURL,
 		RepoRef:                      lc.RepoRef,
+		// The forge of the integration the card names, when it names one.
+		CloneForgeProvider: boardCloneForgeProvider(integration),
 		// ProjectPath is what the runner's spend meter reads back off the
 		// run document (repoForSpend): stamping it here is what CHARGES the
 		// board run to its repository, and the gate subject below is what
@@ -2111,7 +2172,7 @@ func (s *Server) processBoardCard(ctx context.Context, tenant string, iss native
 		s.revokeUnlaunchedGrant(minted)
 		return &launchRefusal{cardID: iss.ID, cause: deny.err()}
 	}
-	res, err := s.launchRun(ctx, systemLaunch(boardDispatcherActor), spec)
+	res, err := s.launchRun(ctx, systemLaunch(boardDispatcherActor).pushing(gitPushLaneBoard, lb.Manifest), spec)
 	if err != nil {
 		// The fact travels on the error (RunPersistedError, or a queue
 		// publish that landed and then reported failure — the publisher
@@ -2149,6 +2210,11 @@ func (s *Server) processBoardCard(ctx context.Context, tenant string, iss native
 				s.setCardAwaitingInput(tenant, iss.ID, true)
 				return fmt.Errorf("run %s paused (%s): %w", runID, st, errCardPaused)
 			}
+		} else if errors.Is(lerr, store.ErrRunDeleted) {
+			// Deleted between two polls: no terminal status will ever be
+			// read. Any other error, a run not found included, is polled
+			// again.
+			return &cardRunGone{runID: runID, cause: lerr}
 		}
 		select {
 		case <-ctx.Done():

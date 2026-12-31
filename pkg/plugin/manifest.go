@@ -22,11 +22,12 @@ package plugin
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode"
 
-	"github.com/SocialGouv/iterion/internal/yamlx"
+	"github.com/iterion-cloud/iterion/internal/yamlx"
 )
 
 // SchemaVersion is the current plugin.yaml schema. Unknown future versions are
@@ -224,6 +225,11 @@ func ParseManifest(data []byte) (*Manifest, error) {
 func (m *Manifest) Validate() error {
 	if strings.TrimSpace(m.Name) == "" {
 		return fmt.Errorf("plugin: manifest missing name")
+	}
+	// The name is a path element of the iterion home (the install and cache
+	// directories): one element, never a separator or a parent reference.
+	if m.Name == "." || strings.ContainsAny(m.Name, `/\`) || !filepath.IsLocal(m.Name) {
+		return fmt.Errorf("plugin: name %q must be a single path element: it names the plugin's install directory", m.Name)
 	}
 	if m.SchemaVersion > SchemaVersion {
 		return fmt.Errorf("plugin %q: schema_version %d newer than supported %d (upgrade iterion)", m.Name, m.SchemaVersion, SchemaVersion)

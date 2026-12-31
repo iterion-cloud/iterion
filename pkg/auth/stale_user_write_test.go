@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth/oidc"
-	"github.com/SocialGouv/iterion/pkg/auth/orgsso"
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
+	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // injectOnUserWrite commits a mutation to the stored user the moment a write
@@ -61,6 +61,11 @@ func (d *injectOnUserWrite) UpdateUser(ctx context.Context, u identity.User) err
 func (d *injectOnUserWrite) PatchUser(ctx context.Context, id string, p identity.UserPatch) (identity.User, error) {
 	d.inject(id)
 	return d.Store.PatchUser(ctx, id, p)
+}
+
+func (d *injectOnUserWrite) RecordFailedLogin(ctx context.Context, id string, threshold int, lockUntil time.Time) (identity.User, error) {
+	d.inject(id)
+	return d.Store.RecordFailedLogin(ctx, id, threshold, lockUntil)
 }
 
 func (d *injectOnUserWrite) assertInjected() {
@@ -216,7 +221,7 @@ func TestSwitchTeamDoesNotRestoreARevokedSuperAdmin(t *testing.T) {
 		cur.IsSuperAdmin = false
 		cur.PasswordHash = rotated
 	})
-	if _, err := svc.SwitchTeam(ctx, Identity{Credential: CredentialAccessToken, UserID: u.ID}, res.ActiveTeamID); err != nil {
+	if _, err := svc.SwitchTeam(ctx, liveAccess(t, svc, u.ID), res.ActiveTeamID); err != nil {
 		t.Fatalf("SwitchTeam: %v", err)
 	}
 	d.assertInjected()
@@ -307,7 +312,7 @@ func TestBestEffortUserWritesCannotUndoADeactivation(t *testing.T) {
 			cur.IsSuperAdmin = false
 			cur.PasswordHash = rotated
 		})
-		if _, err := svc.SwitchOrg(ctx, Identity{Credential: CredentialAccessToken, UserID: u.ID}, org2.ID); err != nil {
+		if _, err := svc.SwitchOrg(ctx, liveAccess(t, svc, u.ID), org2.ID); err != nil {
 			t.Fatalf("SwitchOrg: %v", err)
 		}
 		d.assertInjected()

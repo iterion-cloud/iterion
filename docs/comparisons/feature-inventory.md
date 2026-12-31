@@ -19,7 +19,7 @@ September 11, 2026 · Capabilities, use cases and limitations of the reviewed ve
 
 > **Status key.** ✅ Documented in the reviewed version. 🟡 Available with a material restriction on backend, deployment, scope or activation. 🧩 A method supplied as a bot using engine capabilities. Deferred work is listed separately and excluded from the total.
 >
-> **Evidence.** Documentation review and targeted code inspection: 139 criteria at commit `bbc1ddc7844b81582b6dfc4d0b7f381680bb284b`, plus connector criterion X09 at `603d2a1e3314252dd2995e3bfaa4a7394e13093b`; no execution tests were performed for this inventory. A checkmark does not imply parity across backends, managed availability or certified reliability. The project describes itself as experimental. [current-state]
+> **Evidence.** Documentation review and targeted code inspection: 139 criteria at commit `bbc1ddc7844b81582b6dfc4d0b7f381680bb284b`, plus connector criterion X09 at `603d2a1e3314252dd2995e3bfaa4a7394e13093b` and the backend wording of B01, B06 and B11 at `20e4d6bfb4e8e24e958ec594ae5a1103f08ff7b7`; no execution tests were performed for this inventory. A checkmark does not imply parity across backends, managed availability or certified reliability. The project describes itself as experimental. [current-state]
 
 ## ⭐ Capabilities to explore
 
@@ -97,17 +97,17 @@ These categories help you assess fit. Their presence in Iterion does not establi
 
 | ID | Feature | Status | Usage and scope |
 |---|---|:---:|---|
-| <a id="b01"></a>B01 | **Six execution backends** | 🟡 | `claw`, `claude_code`, `pi`, `codex`, `kimi`, `grok`, with different capabilities and support levels. [backends] [delegation] |
+| <a id="b01"></a>B01 | **One harness, with legacy CLI bridges** | 🟡 | `claw` is the only harness; `claude_code` is a frozen subscription bridge until v9, and `pi`, `codex`, `kimi`, `grok` and `opencode` are deprecated and retire in v8. Each runs until its retirement ships, with different capabilities and support levels. [claw-only] |
 | <a id="b02"></a>B02 | **Model and backend selection per node** | ✅ | Mix executors in one workflow, select the model independently of the backend and apply launch overrides. [backends] |
 | <a id="b03"></a>B03 | **Provider or credential fallback** | 🟡 | Configurable fallback chains when the initial access is unsuitable; changes should remain observable. [backends] |
 | <a id="b04"></a>B04 | **Cross-backend fallback and skip routes** | 🟡 | Declare a fallback executor or a workflow-defined `skip` route; prerequisites are validated. Codex is excluded from the first cross-backend fallback version. [backends] |
-| <a id="b05"></a>B05 | **Fresh, inherited or forked sessions** | 🟡 | Choose conversational continuity between steps; session resume and fork are not wired for Kimi/Grok. [dsl] [delegation] |
-| <a id="b06"></a>B06 | **Persistent sessions on node re-entry** | 🟡 | `session: persist` reuses a node's conversation in a loop; supported on Claude Code, pi and Codex along the main workflow path. [session-persist] |
+| <a id="b05"></a>B05 | **Fresh, inherited or forked sessions** | 🟡 | Choose conversational continuity between steps; resume and fork by session id are wired on the claude_code bridge and inert on claw (a claw node keeps its own conversation with session: persist); they are not wired for Kimi/Grok. [dsl] [delegation] |
+| <a id="b06"></a>B06 | **Persistent sessions on node re-entry** | 🟡 | `session: persist` reuses a node's conversation in a loop; supported on claw, Claude Code, pi and Codex along the main workflow path. [session-persist] [persist-code] |
 | <a id="b07"></a>B07 | **Artifact-only handoff** | ✅ | `artifacts_only` passes the useful result without carrying the previous step's conversation history. [dsl] |
 | <a id="b08"></a>B08 | **Context compaction** | 🟡 | Configurable threshold and retention of recent exchanges; depends on the executor and can support error recovery. [dsl] [run-recovery] |
 | <a id="b09"></a>B09 | **Behavior dials** | ✅ | Qualitative or numeric prompt settings for depth, caution, style and more. They guide the model without enforcing permissions or guaranteeing quality. [cursors] |
 | <a id="b10"></a>B10 | **Reasoning effort settings** | 🟡 | Choose `reasoning_effort` per node or through input data; levels adapt to model and backend support, independently of behavior dials. [ultracode] [effort-code] |
-| <a id="b11"></a>B11 | **Sub-agents and workflows created within a node** | 🟡 | `ultracode` enables dynamic orchestration on claw and Claude Code depending on model, harness and tools; separate from declared fan-out and sub-bots. Pi does not provide this capability. [ultracode] [subagents-code] [pi-code] |
+| <a id="b11"></a>B11 | **Sub-agents and workflows created within a node** | 🟡 | `ultracode` enables dynamic orchestration on claw (and on the Claude Code bridge) depending on model and tools; separate from declared fan-out and sub-bots. Pi, deprecated, does not provide this capability. [ultracode] [subagents-code] [pi-code] |
 
 </div>
 
@@ -398,7 +398,7 @@ These categories help you assess fit. Their presence in Iterion does not establi
 | Automatic master-key rotation and per-tenant KMS | Unavailable; current sealed storage does not provide this capability. [secrets-reference] |
 | Native desktop notifications | Deferred; Web Push is separate from native application notifications. [notifications] |
 | Automatic remediation bot triggered by Sentry | Described as an intention; `error-watch` does not yet exist. Error reporting and Sentry MCP access are separate capabilities. [sentry-feedback-loop] |
-| Broader business connector catalog | The local deterministic foundation is available in [X09](#x09). Broader packaged coverage, the catalog MCP facade and cloud transport remain outside this delivered scope; future connectors are not counted as installable. Tracking: [connector catalog, issue #1072](https://github.com/SocialGouv/iterion/issues/1072). |
+| Broader business connector catalog | The local deterministic foundation is available in [X09](#x09). Broader packaged coverage, the catalog MCP facade and cloud transport remain outside this delivered scope; future connectors are not counted as installable. Tracking: [connector catalog, issue #1072](https://github.com/iterion-cloud/iterion/issues/1072). |
 
 </div>
 
@@ -443,7 +443,7 @@ Documentation and targeted implementation checks underpin this inventory. Capabi
 
 Counted from `bots/*/main.bot` at the reviewed commit. These are source bundles; not every binary embeds all 35, and some support other workflows.
 
-[adr-cartograph](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/adr-cartograph/main.bot) · [adr-rechallenge](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/adr-rechallenge/main.bot) · [app-dev](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/app-dev/main.bot) · [arbitrate](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/arbitrate/main.bot) · [bmady](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/bmady/main.bot) · [branch-improve-loop](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/branch-improve-loop/main.bot) · [campaign](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/campaign/main.bot) · [dep-update-guard](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/dep-update-guard/main.bot) · [devbox-setup](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/devbox-setup/main.bot) · [docs-refresh](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/docs-refresh/main.bot) · [e2e-coverage](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/e2e-coverage/main.bot) · [evolve](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/evolve/main.bot) · [feature-dev](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/feature-dev/main.bot) · [feature-gap-fill](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/feature-gap-fill/main.bot) · [feed-watch](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/feed-watch/main.bot) · [golden-master](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/golden-master/main.bot) · [instrument](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/instrument/main.bot) · [issue-triage](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/issue-triage/main.bot) · [modernize](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/modernize/main.bot) · [product-docs](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/product-docs/main.bot) · [revi-converse](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/revi-converse/main.bot) · [review-env](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/review-env/main.bot) · [review-pr](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/review-pr/main.bot) · [rgaa-audit](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/rgaa-audit/main.bot) · [sec-audit-deps](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/sec-audit-deps/main.bot) · [sec-audit-source](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/sec-audit-source/main.bot) · [secured-renovacy](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/secured-renovacy/main.bot) · [supply-shield](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/supply-shield/main.bot) · [supply-shield-cve](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/supply-shield-cve/main.bot) · [test-coverage](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/test-coverage/main.bot) · [ultra11y](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/ultra11y/main.bot) · [vuln-watch](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/vuln-watch/main.bot) · [whats-next](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/whats-next/main.bot) · [whole-improve-loop](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/whole-improve-loop/main.bot) · [wiki-gen](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/wiki-gen/main.bot)
+[adr-cartograph](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/adr-cartograph/main.bot) · [adr-rechallenge](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/adr-rechallenge/main.bot) · [app-dev](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/app-dev/main.bot) · [arbitrate](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/arbitrate/main.bot) · [bmady](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/bmady/main.bot) · [branch-improve-loop](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/branch-improve-loop/main.bot) · [campaign](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/campaign/main.bot) · [dep-update-guard](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/dep-update-guard/main.bot) · [devbox-setup](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/devbox-setup/main.bot) · [docs-refresh](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/docs-refresh/main.bot) · [e2e-coverage](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/e2e-coverage/main.bot) · [evolve](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/evolve/main.bot) · [feature-dev](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/feature-dev/main.bot) · [feature-gap-fill](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/feature-gap-fill/main.bot) · [feed-watch](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/feed-watch/main.bot) · [golden-master](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/golden-master/main.bot) · [instrument](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/instrument/main.bot) · [issue-triage](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/issue-triage/main.bot) · [modernize](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/modernize/main.bot) · [product-docs](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/product-docs/main.bot) · [revi-converse](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/revi-converse/main.bot) · [review-env](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/review-env/main.bot) · [review-pr](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/review-pr/main.bot) · [rgaa-audit](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/rgaa-audit/main.bot) · [sec-audit-deps](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/sec-audit-deps/main.bot) · [sec-audit-source](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/sec-audit-source/main.bot) · [secured-renovacy](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/secured-renovacy/main.bot) · [supply-shield](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/supply-shield/main.bot) · [supply-shield-cve](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/supply-shield-cve/main.bot) · [test-coverage](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/test-coverage/main.bot) · [ultra11y](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/ultra11y/main.bot) · [vuln-watch](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/vuln-watch/main.bot) · [whats-next](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/whats-next/main.bot) · [whole-improve-loop](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/whole-improve-loop/main.bot) · [wiki-gen](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/wiki-gen/main.bot)
 
 The [CSV inventory](../public/comparisons/feature-inventory.csv) contains the same criteria, statuses, limitations and references for further comparisons.
 
@@ -589,148 +589,150 @@ The short references above resolve to the following documents and files.
 - [worktree-pool] : `docs/worktree-pool.md`.
 
 
-[asymptote-bench]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/asymptote-bench.md
-[async-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/backend/model/async_ask.go
-[async-interaction]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/async-interaction.md
-[attachments]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/attachments.md
-[backends]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/backends.md
-[bot-adr-cartograph]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/adr-cartograph/main.bot
-[bot-adr-rechallenge]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/adr-rechallenge/main.bot
-[bot-app-dev]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/app-dev/main.bot
-[bot-bmady]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/bmady/main.bot
-[bot-branch-improve-loop]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/branch-improve-loop/main.bot
-[bot-bundle-snapshots]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/bot-bundle-snapshots.md
-[bot-campaign]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/campaign/main.bot
-[bot-dep-update-guard]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/dep-update-guard/main.bot
-[bot-docs-refresh]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/docs-refresh/main.bot
-[bot-e2e-coverage]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/e2e-coverage/main.bot
-[bot-evolve]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/evolve/main.bot
-[bot-feature-dev]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/feature-dev/main.bot
-[bot-feature-gap-fill]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/feature-gap-fill/main.bot
-[bot-feed-watch]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/feed-watch/main.bot
-[bot-golden-master]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/golden-master/main.bot
-[bot-instrument]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/instrument/main.bot
-[bot-invocations]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/bot-invocations.md
-[bot-issue-triage]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/issue-triage/main.bot
-[bot-modernize]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/modernize/main.bot
-[bot-product-docs]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/product-docs/main.bot
-[bot-revi-converse]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/revi-converse/main.bot
-[bot-review-pr]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/review-pr/main.bot
-[bot-rgaa-audit]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/rgaa-audit/main.bot
-[bot-sec-audit-deps]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/sec-audit-deps/main.bot
-[bot-sec-audit-source]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/sec-audit-source/main.bot
-[bot-supply-shield]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/supply-shield/main.bot
-[bot-test-coverage]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/test-coverage/main.bot
-[bot-ultra11y]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/ultra11y/main.bot
-[bot-vuln-watch]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/vuln-watch/main.bot
-[bot-whats-next]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/whats-next/main.bot
-[bot-whole-improve-loop]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/whole-improve-loop/main.bot
-[bot-wiki-gen]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/wiki-gen/main.bot
-[browser-pane]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/browser-pane.md
-[bundles]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/bundles.md
-[byok]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/byok.md
-[cli-reference]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/cli-reference.md
-[cloud-architecture]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/cloud-architecture.md
-[cloud-git]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/068-persist-run-diff-content-for-cloud-panels.md
-[cloud-overview]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/cloud-overview.md
-[cloud-rest-api]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/cloud-rest-api.md
-[config-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/configshare/service.go
-[config-share]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/config-share.md
-[credential-pool]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/credential-pool.md
-[credpool-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/credpool/broker.go
-[current-state]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/current-state.md
-[cursors]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/cursors.md
-[delegation]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/delegation.md
-[desktop]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/desktop.md
-[desktop-projects-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/cmd/iterion-desktop/bindings.go
-[devbox]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/017-devbox-first-bot-toolchain.md
-[dispatcher]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/dispatcher.md
-[dsl]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/dsl.md
-[dsl-roadmap]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/098-dsl-versioning-and-authoring-surface.md
-[effort-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/backend/model/effort.go
-[event-primitives]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/051-in-bot-event-driven-primitives.md
-[file-secret-refresh]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/069-mid-run-file-secret-refresh-for-sandboxed-runs.md
-[forge-conversations]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/forge-conversations.md
-[fork-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runview/fork.go
-[github-board-sync]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/github-board-sync.md
-[groups-iteration-subbots]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/groups-iteration-subbots.md
-[human-in-the-loop]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/human-in-the-loop.md
-[import]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/import.md
-[improvement-ratchet]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/improvement-ratchet.md
-[keychain-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/cmd/iterion-desktop/keychain.go
-[knowledge-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/knowledge/iface.go
-[license]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/LICENSE
-[mcp-server]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/mcp-server.md
-[memory-and-knowledge]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/memory-and-knowledge.md
-[memory-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/backend/model/memory_tools.go
-[native-tracker]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/native-tracker.md
-[notifications]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/notifications.md
-[oauth-forfait]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/oauth-forfait.md
-[observability]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/observability.md
-[observability-stack]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/observability/README.md
-[outbound-callbacks]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/outbound-callbacks.md
-[outbox-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/trigger/effects_worker.go
-[outcome-router]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/outcome-router.md
-[pause-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runview/service_control.go
-[permissions]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/permissions.md
-[persisted-formats]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/persisted-formats.md
-[pi-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/backend/delegate/pi.go
-[plugin-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/plugin/manifest.go
-[plugins]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/plugins.md
-[post-mortem-shell]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/post-mortem-shell.md
-[privacy-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/backend/tool/privacy/register.go
-[privacy_filter]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/privacy_filter.md
-[quotas-and-limits]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/quotas-and-limits.md
-[readme]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/README.md
-[recipes]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/recipes.md
-[recovery-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runtime/recovery_dispatch.go
-[repo-scope]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/repo-scope.md
-[resume]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/resume.md
-[review-merge-gate]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/review-merge-gate.md
-[routers]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/routers.md
-[run-file-editor]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/016-in-run-worktree-file-editor.md
-[run-recovery]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/056-adaptive-run-level-recovery.md
-[runner-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runner/loop.go
-[sandbox]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/sandbox.md
-[scheduling]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/scheduling.md
-[scope-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/knowledge/scope.go
-[secrets-reference]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/secrets-reference.md
-[sentry-feedback-loop]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/sentry-feedback-loop.md
-[session-board]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/session-board.md
-[session-persist]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/089-session-persist.md
-[settings-precedence]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/settings-precedence.md
-[skills-library]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/skills-library.md
-[sso]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/035-per-org-sso-generic-oidc-plus-dedicated-connectors.md
-[steering-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runview/steer.go
-[subagents-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/backend/model/executor_build_task.go
-[subbot-reattach]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/084-subbot-reattach-across-restarts.md
-[supervise-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/supervise/coordinator.go
-[supervisors]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/supervisors.md
-[tracker-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/workspacetrack/tracker.go
-[tracker-wiring-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runview/service_launch.go
-[trigger-outbox]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/094-trigger-effect-outbox.md
-[trigger-spine]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/046-event-driven-runs-trigger-spine.md
-[ultracode]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/ultracode.md
-[updater-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/cmd/iterion-desktop/updater.go
-[usage-caps]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/usage-caps.md
-[vault-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/backend/tool/privacy/vault.go
-[verified-actions]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/044-adaptive-recovery-for-deterministic-action-nodes.md
-[verified-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/backend/model/executor_verified_action.go
-[visual-editor]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/visual-editor.md
-[web-search]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/web-search.md
-[webhooks]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/webhooks.md
-[workspace-versioning]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/workspace-versioning.md
-[worktree-finalization]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/064-worktree-finalization-requires-delegated-authority.md
-[worktree-pool]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/worktree-pool.md
+[asymptote-bench]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/asymptote-bench.md
+[async-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/backend/model/async_ask.go
+[async-interaction]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/async-interaction.md
+[attachments]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/attachments.md
+[backends]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/backends.md
+[bot-adr-cartograph]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/adr-cartograph/main.bot
+[bot-adr-rechallenge]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/adr-rechallenge/main.bot
+[bot-app-dev]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/app-dev/main.bot
+[bot-bmady]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/bmady/main.bot
+[bot-branch-improve-loop]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/branch-improve-loop/main.bot
+[bot-bundle-snapshots]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/bot-bundle-snapshots.md
+[bot-campaign]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/campaign/main.bot
+[bot-dep-update-guard]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/dep-update-guard/main.bot
+[bot-docs-refresh]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/docs-refresh/main.bot
+[bot-e2e-coverage]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/e2e-coverage/main.bot
+[bot-evolve]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/evolve/main.bot
+[bot-feature-dev]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/feature-dev/main.bot
+[bot-feature-gap-fill]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/feature-gap-fill/main.bot
+[bot-feed-watch]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/feed-watch/main.bot
+[bot-golden-master]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/golden-master/main.bot
+[bot-instrument]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/instrument/main.bot
+[bot-invocations]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/bot-invocations.md
+[bot-issue-triage]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/issue-triage/main.bot
+[bot-modernize]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/modernize/main.bot
+[bot-product-docs]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/product-docs/main.bot
+[bot-revi-converse]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/revi-converse/main.bot
+[bot-review-pr]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/review-pr/main.bot
+[bot-rgaa-audit]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/rgaa-audit/main.bot
+[bot-sec-audit-deps]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/sec-audit-deps/main.bot
+[bot-sec-audit-source]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/sec-audit-source/main.bot
+[bot-supply-shield]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/supply-shield/main.bot
+[bot-test-coverage]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/test-coverage/main.bot
+[bot-ultra11y]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/ultra11y/main.bot
+[bot-vuln-watch]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/vuln-watch/main.bot
+[bot-whats-next]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/whats-next/main.bot
+[bot-whole-improve-loop]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/whole-improve-loop/main.bot
+[bot-wiki-gen]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/bots/wiki-gen/main.bot
+[browser-pane]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/browser-pane.md
+[bundles]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/bundles.md
+[byok]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/byok.md
+[claw-only]: https://github.com/iterion-cloud/iterion/blob/20e4d6bfb4e8e24e958ec594ae5a1103f08ff7b7/docs/adr/178-claw-is-the-only-harness.md
+[cli-reference]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/cli-reference.md
+[cloud-architecture]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/cloud-architecture.md
+[cloud-git]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/068-persist-run-diff-content-for-cloud-panels.md
+[cloud-overview]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/cloud-overview.md
+[cloud-rest-api]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/cloud-rest-api.md
+[config-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/configshare/service.go
+[config-share]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/config-share.md
+[credential-pool]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/credential-pool.md
+[credpool-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/credpool/broker.go
+[current-state]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/current-state.md
+[cursors]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/cursors.md
+[delegation]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/delegation.md
+[desktop]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/desktop.md
+[desktop-projects-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/cmd/iterion-desktop/bindings.go
+[devbox]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/017-devbox-first-bot-toolchain.md
+[dispatcher]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/dispatcher.md
+[dsl]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/dsl.md
+[dsl-roadmap]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/098-dsl-versioning-and-authoring-surface.md
+[effort-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/backend/model/effort.go
+[event-primitives]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/051-in-bot-event-driven-primitives.md
+[file-secret-refresh]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/069-mid-run-file-secret-refresh-for-sandboxed-runs.md
+[forge-conversations]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/forge-conversations.md
+[fork-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runview/fork.go
+[github-board-sync]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/github-board-sync.md
+[groups-iteration-subbots]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/groups-iteration-subbots.md
+[human-in-the-loop]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/human-in-the-loop.md
+[import]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/import.md
+[improvement-ratchet]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/improvement-ratchet.md
+[keychain-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/cmd/iterion-desktop/keychain.go
+[knowledge-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/knowledge/iface.go
+[license]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/LICENSE
+[mcp-server]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/mcp-server.md
+[memory-and-knowledge]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/memory-and-knowledge.md
+[memory-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/backend/model/memory_tools.go
+[native-tracker]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/native-tracker.md
+[notifications]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/notifications.md
+[oauth-forfait]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/oauth-forfait.md
+[observability]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/observability.md
+[observability-stack]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/observability/README.md
+[outbound-callbacks]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/outbound-callbacks.md
+[outbox-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/trigger/effects_worker.go
+[outcome-router]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/outcome-router.md
+[pause-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runview/service_control.go
+[permissions]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/permissions.md
+[persist-code]: https://github.com/iterion-cloud/iterion/blob/20e4d6bfb4e8e24e958ec594ae5a1103f08ff7b7/pkg/backend/model/executor_persist.go
+[persisted-formats]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/persisted-formats.md
+[pi-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/backend/delegate/pi.go
+[plugin-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/plugin/manifest.go
+[plugins]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/plugins.md
+[post-mortem-shell]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/post-mortem-shell.md
+[privacy-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/backend/tool/privacy/register.go
+[privacy_filter]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/privacy_filter.md
+[quotas-and-limits]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/quotas-and-limits.md
+[readme]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/README.md
+[recipes]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/recipes.md
+[recovery-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runtime/recovery_dispatch.go
+[repo-scope]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/repo-scope.md
+[resume]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/resume.md
+[review-merge-gate]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/review-merge-gate.md
+[routers]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/routers.md
+[run-file-editor]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/016-in-run-worktree-file-editor.md
+[run-recovery]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/056-adaptive-run-level-recovery.md
+[runner-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runner/loop.go
+[sandbox]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/sandbox.md
+[scheduling]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/scheduling.md
+[scope-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/knowledge/scope.go
+[secrets-reference]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/secrets-reference.md
+[sentry-feedback-loop]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/sentry-feedback-loop.md
+[session-board]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/session-board.md
+[session-persist]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/089-session-persist.md
+[settings-precedence]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/settings-precedence.md
+[skills-library]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/skills-library.md
+[sso]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/035-per-org-sso-generic-oidc-plus-dedicated-connectors.md
+[steering-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runview/steer.go
+[subagents-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/backend/model/executor_build_task.go
+[subbot-reattach]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/084-subbot-reattach-across-restarts.md
+[supervise-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/supervise/coordinator.go
+[supervisors]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/supervisors.md
+[tracker-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/workspacetrack/tracker.go
+[tracker-wiring-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runview/service_launch.go
+[trigger-outbox]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/094-trigger-effect-outbox.md
+[trigger-spine]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/046-event-driven-runs-trigger-spine.md
+[ultracode]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/ultracode.md
+[updater-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/cmd/iterion-desktop/updater.go
+[usage-caps]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/usage-caps.md
+[vault-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/backend/tool/privacy/vault.go
+[verified-actions]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/044-adaptive-recovery-for-deterministic-action-nodes.md
+[verified-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/backend/model/executor_verified_action.go
+[visual-editor]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/visual-editor.md
+[web-search]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/web-search.md
+[webhooks]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/webhooks.md
+[workspace-versioning]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/workspace-versioning.md
+[worktree-finalization]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/064-worktree-finalization-requires-delegated-authority.md
+[worktree-pool]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/worktree-pool.md
 
 </div>
 
-[output-validation-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runtime/node_output.go
-[output-options-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runtime/engine_options.go
-[compute-types-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runtime/special_node.go
-[loop-fuel-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runtime/engine_resolve.go
-[loop-edges-code]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runtime/edges.go
+[output-validation-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runtime/node_output.go
+[output-options-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runtime/engine_options.go
+[compute-types-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runtime/special_node.go
+[loop-fuel-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runtime/engine_resolve.go
+[loop-edges-code]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/pkg/runtime/edges.go
 
-[connector-dsl]: https://github.com/SocialGouv/iterion/blob/603d2a1e3314252dd2995e3bfaa4a7394e13093b/docs/dsl.md#tool
-[connector-local-code]: https://github.com/SocialGouv/iterion/blob/603d2a1e3314252dd2995e3bfaa4a7394e13093b/pkg/runview/localconnectors.go
-[connector-cli-code]: https://github.com/SocialGouv/iterion/blob/603d2a1e3314252dd2995e3bfaa4a7394e13093b/cmd/iterion/connectors.go
+[connector-dsl]: https://github.com/iterion-cloud/iterion/blob/603d2a1e3314252dd2995e3bfaa4a7394e13093b/docs/dsl.md#tool
+[connector-local-code]: https://github.com/iterion-cloud/iterion/blob/603d2a1e3314252dd2995e3bfaa4a7394e13093b/pkg/runview/localconnectors.go
+[connector-cli-code]: https://github.com/iterion-cloud/iterion/blob/603d2a1e3314252dd2995e3bfaa4a7394e13093b/cmd/iterion/connectors.go

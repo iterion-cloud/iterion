@@ -6,17 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/configshare"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	forgegithub "github.com/SocialGouv/iterion/pkg/forge/github"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/configshare"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	forgegithub "github.com/iterion-cloud/iterion/pkg/forge/github"
 )
 
 const (
@@ -71,8 +68,9 @@ func (s *Server) handleConfigShareGet(w http.ResponseWriter, r *http.Request) {
 }
 
 type configSharePatchReq struct {
-	Patch map[string]any `json:"patch"`
-	SHA   string         `json:"sha"`
+	interactionID string         // server-derived preview receipt, never accepted from JSON
+	Patch         map[string]any `json:"patch"`
+	SHA           string         `json:"sha"`
 }
 
 func (s *Server) handleConfigSharePatch(w http.ResponseWriter, r *http.Request) {
@@ -100,26 +98,42 @@ func (s *Server) handleConfigSharePatch(w http.ResponseWriter, r *http.Request) 
 		httpError(w, http.StatusBadRequest, "sha required")
 		return
 	}
-	msg := "chore(config-share): edit " + sh.ConfigPath + " via share " + sh.TokenLast4
-	s.applyShareEditAndRespond(w, r, sh, req, msg)
+	// The share is named by its id, never by its token's last four
+	// characters: the commit message lands in the repository, whose readers
+	// do not all administer the share, and last4 is a descriptor of the token.
+	msg := "chore(config-share): edit " + sh.ConfigPath + " via share " + sh.ID
+	s.applyShareEditAndRespond(w, r, sh, req, msg, nil)
 }
 
 // applyShareEditAndRespond runs ApplyEdit for BOTH the public token path and
 // the authenticated config-editor path (ADR-078), recording the delivery and
 // writing the response identically so the two surfaces can never drift. The
 // caller validates read_only / patch / sha and supplies the commit message.
-func (s *Server) applyShareEditAndRespond(w http.ResponseWriter, r *http.Request, sh *configshare.Share, req configSharePatchReq, msg string) {
+func (s *Server) applyShareEditAndRespond(w http.ResponseWriter, r *http.Request, sh *configshare.Share, req configSharePatchReq, msg string, edit *standingEdit) {
 	fc, err := s.resolveShareFC(r.Context(), sh)
 	if err != nil {
 		httpError(w, http.StatusBadGateway, "config source unavailable")
 		return
 	}
+	if edit != nil {
+		edit.FileClient = fc
+		fc = edit
+	}
 	newSHA, changed, err := s.configShareSvc.ApplyEdit(r.Context(), fc, sh, req.Patch, req.SHA, msg, shareCommitAuthorName, shareCommitAuthorEmail)
+	if edit != nil && !edit.release(w, r, err, newSHA, changed, req.interactionID) {
+		return
+	}
 	switch {
 	case errors.Is(err, forge.ErrFileConflict):
 		// 409: return the fresh projection so the editor can diff — never clobber.
 		s.recordShareDelivery(r, sh, http.StatusConflict, req.SHA, "", nil, "conflict")
 		if proj, sha, rerr := s.configShareSvc.ProjectedRead(r.Context(), fc, sh); rerr == nil {
+			if edit != nil {
+				if err := edit.check(r.Context()); err != nil {
+					s.editRefusal(w, r, err)
+					return
+				}
+			}
 			w.WriteHeader(http.StatusConflict)
 			writeJSON(w, map[string]any{"error": "conflict", "config": proj, "sha": sha})
 			return
@@ -136,12 +150,14 @@ func (s *Server) applyShareEditAndRespond(w http.ResponseWriter, r *http.Request
 		s.recordShareDelivery(r, sh, http.StatusBadGateway, req.SHA, "", nil, err.Error())
 		httpError(w, http.StatusBadGateway, "config write failed")
 	default:
-		s.recordShareDelivery(r, sh, http.StatusOK, req.SHA, newSHA, changed, "")
+		if edit == nil {
+			s.recordShareDelivery(r, sh, http.StatusOK, req.SHA, newSHA, changed, "", req.interactionID)
+		}
 		writeJSON(w, map[string]any{"sha": newSHA, "changed": changed})
 	}
 }
 
-func (s *Server) recordShareDelivery(r *http.Request, sh *configshare.Share, status int, beforeSHA, afterSHA string, changed []string, errMsg string) {
+func (s *Server) shareDelivery(r *http.Request, sh *configshare.Share, status int, beforeSHA, afterSHA string, changed []string, errMsg string, interactionID ...string) *configshare.Delivery {
 	// Attribute the edit from the request principal: the token middleware
 	// stamps a "share:<id>" UserID (KindShare); an authenticated config-editor
 	// is a real user (ADR-078).
@@ -158,6 +174,14 @@ func (s *Server) recordShareDelivery(r *http.Request, sh *configshare.Share, sta
 		SourceIP: s.clientIP(r), UserAgent: r.UserAgent(), Method: r.Method, Actor: actor,
 		Status: status, BeforeSHA: beforeSHA, AfterSHA: afterSHA, ChangedPaths: changed, Error: errMsg,
 	}
+	if len(interactionID) > 0 {
+		d.InteractionID = interactionID[0]
+	}
+	return d
+}
+
+func (s *Server) recordShareDelivery(r *http.Request, sh *configshare.Share, status int, beforeSHA, afterSHA string, changed []string, errMsg string, interactionID ...string) {
+	d := s.shareDelivery(r, sh, status, beforeSHA, afterSHA, changed, errMsg, interactionID...)
 	// Synchronous + detached ctx: the audit trail is the forensic record after
 	// a token leak, so it must land even if the client disconnects.
 	if err := s.configShares.RecordDelivery(context.Background(), d); err != nil {
@@ -175,32 +199,66 @@ func (s *Server) resolveShareFC(ctx context.Context, sh *configshare.Share) (for
 }
 
 // shareFileClient resolves the team's forge_token (the same PAT the bot pushes
-// with) and builds a FileClient for the share's repo. MVP: GitHub over the team
-// generic secret; a repo-narrowed github-app token is a follow-up hardening.
+// with), bound to its origins, and builds a FileClient for the share's repo.
+// MVP: GitHub over the team generic secret; a repo-narrowed github-app token
+// is a follow-up hardening.
 func (s *Server) shareFileClient(ctx context.Context, sh *configshare.Share) (forge.FileClient, error) {
 	if s.genericSecrets == nil || s.sealer == nil {
 		return nil, fmt.Errorf("forge credentials not configured")
 	}
-	ctx = store.WithTenant(ctx, sh.TenantID)
-	res, err := secrets.ResolveGenericWithBindings(ctx, s.genericSecrets, s.botBindings, sh.TenantID, "", sh.BotID, []string{"forge_token"}, nil, s.sealer, s.logger)
+	cred, base, ok, err := s.shareForgeCredential(ctx, sh)
 	if err != nil {
 		return nil, err
 	}
-	tok, ok := res["forge_token"]
-	if !ok || len(tok.Plaintext) == 0 {
+	if !ok {
 		return nil, fmt.Errorf("no forge_token bound for team/bot")
 	}
-	base, err := shareRepoBase(sh.RepoURL)
-	if err != nil {
-		return nil, err
-	}
-	return forgegithub.New(s.forgeHTTPClient(), base, string(tok.Plaintext)), nil
+	return forgegithub.New(s.forgeEgressClient(cred), base, cred.token), nil
 }
 
-func shareRepoBase(repoURL string) (string, error) {
-	u, err := url.Parse(repoURL)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return "", fmt.Errorf("bad repo url %q", repoURL)
+// errShareRepoURL is the identity of a share repo_url refused on its shape or
+// scheme, before any credential is resolved.
+var errShareRepoURL = errors.New("config share repo url refused")
+
+// shareForgeCredential checks a share's repo_url and binds the bot's
+// forge_token to it, sending nothing. The URL must have the configshare shape
+// (no userinfo, query or fragment), be https (plain http only outside strict
+// outbound mode), and its origin must be one the credential is bound to. ok
+// is false when no forge_token resolves for the share's team and bot: no
+// credential, nothing to present. A refused URL wraps errShareRepoURL, a
+// refused origin errForgeEgressRefused; any other error is a store failure.
+// Every refusal returns the zero credential none: a boundForgeCredential is
+// built only by the constructors of forge_egress.go.
+func (s *Server) shareForgeCredential(ctx context.Context, sh *configshare.Share) (none boundForgeCredential, base string, ok bool, err error) {
+	strict := s.outboundStrict()
+	base, err = shareRepoBase(sh.RepoURL, strict)
+	if err != nil {
+		return none, "", false, err
 	}
-	return u.Scheme + "://" + u.Host, nil
+	if s.genericSecrets == nil || s.sealer == nil {
+		return none, base, false, nil
+	}
+	cred, ok, err := s.resolveBotForgeCredential(ctx, sh.TenantID, sh.BotID, forge.ProviderGitHub, nil)
+	if err != nil || !ok {
+		return none, base, false, err
+	}
+	if err := cred.permits(base, strict); err != nil {
+		return none, base, true, err
+	}
+	return cred, base, true, nil
+}
+
+// shareRepoBase is the forge web origin of a share's repository URL, through
+// the configshare shape check and the egress chokepoint's canonicalisation
+// under the server's scheme policy. Errors wrap errShareRepoURL and never
+// echo the raw URL.
+func shareRepoBase(repoURL string, strict bool) (string, error) {
+	if _, err := configshare.ValidateRepoURL(repoURL); err != nil {
+		return "", fmt.Errorf("%w: %v", errShareRepoURL, err)
+	}
+	o, err := parseForgeOrigin(repoURL, strict)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", errShareRepoURL, err)
+	}
+	return o.String(), nil
 }

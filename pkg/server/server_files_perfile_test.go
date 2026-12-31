@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
-	"github.com/SocialGouv/iterion/pkg/dsl/unit/unittest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit/unittest"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,10 +13,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	"github.com/SocialGouv/iterion/pkg/dsl/unit"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit"
 )
 
 // A fragment the writer cannot reproduce: profile 2 escapes every string,
@@ -432,7 +432,7 @@ func TestPerFileFixturesParse(t *testing.T) {
 func TestPuttingABotSourceFileRefusesAWriteThatFoldsAStoredValue(t *testing.T) {
 	pinServerBuild(t, "v"+parser.ImportSince+"+deadbeef")
 	s, editor, _ := newBotSourceTestServer(t)
-	s.runnerBuilds = &fakeBuildObserver{builds: []string{"v" + parser.ImportSince + "+abc123"}}
+	s.fleet = liveRunners("v" + parser.ImportSince + "+abc123")
 	edCtx := auth.WithIdentity(context.Background(), editor)
 	stored := "dsl: 2\n\ntool t:\n  description: \"probe\"\n  command: |\n    line one\n    line\r two\n"
 	files := map[string]string{
@@ -535,7 +535,7 @@ func TestRenderingABotInOneFileShowsTheFileWhenTheWriterWouldFoldIt(t *testing.T
 func TestPuttingAWholeBundleRefusesAWriteThatFoldsAStoredValue(t *testing.T) {
 	pinServerBuild(t, "v"+parser.ImportSince+"+deadbeef")
 	s, editor, _ := newBotSourceTestServer(t)
-	s.runnerBuilds = &fakeBuildObserver{builds: []string{"v" + parser.ImportSince + "+abc123"}}
+	s.fleet = liveRunners("v" + parser.ImportSince + "+abc123")
 	edCtx := auth.WithIdentity(context.Background(), editor)
 	stored := "dsl: 2\n\ntool t:\n  description: \"probe\"\n  command: |\n    line one\n    line\r two\n"
 	files := map[string]string{

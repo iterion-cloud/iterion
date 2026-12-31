@@ -10,7 +10,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongotest"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
 )
 
 // An intake and its pairs leave together at their expiry, on the twins that
@@ -20,7 +20,7 @@ func TestExpiredRowsAreDropped(t *testing.T) {
 	ctx := context.Background()
 	clock := t0
 	stores := map[string]func() Store{
-		"memory": func() Store { m := NewMemoryStore(); m.now = func() time.Time { return clock }; return m },
+		"memory": func() Store { return NewMemoryStoreWithClock(func() time.Time { return clock }) },
 		"file": func() Store {
 			f := NewFileStore(filepath.Join(t.TempDir(), "intake.json"))
 			f.now = func() time.Time { return clock }

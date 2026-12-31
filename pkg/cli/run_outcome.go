@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // runInteractiveResumeLoop drives the human-pause TTY resume cycle: as
@@ -31,14 +31,23 @@ func runInteractiveResumeLoop(
 	err error,
 ) error {
 	for errors.Is(err, runtime.ErrRunPaused) && !noInteractive && IsTTY() {
-		r, loadErr := s.LoadRun(context.Background(), runID)
+		// Read through the read door with its default observation: the
+		// answers resume the run, under the context kept here. A run whose
+		// deletion has begun ends the loop before the operator is prompted.
+		bound, r, loadErr := store.ObserveRunFrom(ctx, s, runID)
+		if refusal := deletionBegun(s, runID, loadErr, "its question can no longer be answered; launch a new run to redo its work"); refusal != nil {
+			return refusal
+		}
+		if loadErr == nil {
+			ctx, loadErr = runExecutionContext(ctx, bound, r)
+		}
 		if loadErr != nil {
 			return fmt.Errorf("interactive resume: load run: %w", loadErr)
 		}
 		if r.Checkpoint == nil {
 			return fmt.Errorf("interactive resume: run %q has no checkpoint", runID)
 		}
-		interaction, loadErr := s.LoadInteraction(context.Background(), runID, r.Checkpoint.InteractionID)
+		interaction, loadErr := s.LoadInteraction(ctx, runID, r.Checkpoint.InteractionID)
 		if loadErr != nil {
 			return fmt.Errorf("interactive resume: load interaction: %w", loadErr)
 		}
@@ -76,6 +85,9 @@ func reportRunOutcome(
 			p.JSON(runResult)
 		} else {
 			p.Line("  Status: PAUSED (waiting for human input)")
+			if printPauseLost(p, runResult) {
+				return nil
+			}
 			printPausedQuestions(p, runResult)
 			p.Line("  Resume: iterion resume --run-id %s --store-dir %s --answers-file <file>", runID, storeDir)
 		}
@@ -104,6 +116,9 @@ func reportResumeOutcome(
 			p.JSON(result)
 		} else {
 			p.Line("  Status: PAUSED (waiting for human input again)")
+			if printPauseLost(p, result) {
+				return nil
+			}
 			printPausedQuestions(p, result)
 		}
 		return nil

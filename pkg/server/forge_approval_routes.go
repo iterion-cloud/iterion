@@ -9,13 +9,14 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Org-side ex-ante validation of repo-bot provisioning
@@ -28,12 +29,11 @@ import (
 //
 // The approval REPLAYS the parked request through forge.Orchestrator.Provision,
 // so it mints the repo's webhook token exactly as the enable it stands for
-// does — when that enable mints one. An approval standing for a new repo
-// reserves a hook identity and answers to the derivation chokepoint
-// (auth.MintTeamToken, asked at the reservation itself through
-// forge.Orchestrator.ApproveTeamTokenMint); one standing for an UPDATE of a
-// live integration reuses its sealed secret and mints nothing, so it is not
-// refused. The reject deletes the record and mints nothing.
+// does — when that enable mints one — and applies the bots, routing and pool
+// it chose. Every approval answers to the derivation chokepoint
+// (auth.MintTeamToken) before it replays anything, whether it stands for a
+// new repo or an update: the approver's live session decides the credentials
+// the parked request chose. The reject deletes the record and mints nothing.
 func (s *Server) registerForgeApprovalRoutes() {
 	s.mux.Handle("GET /api/orgs/{id}/provision-approvals", s.requireAuth(http.HandlerFunc(s.handleListOrgProvisionApprovals)))
 	s.mux.Handle("POST /api/orgs/{id}/provision-approvals/{approval_id}/approve", s.requireAuth(http.HandlerFunc(s.handleApproveProvision)))
@@ -53,26 +53,31 @@ func (s *Server) registerForgeApprovalRoutes() {
 // parent org (local mode, legacy rows) legitimately has no approval
 // authority and provisions directly.
 func (s *Server) provisionOrgRequiringApproval(ctx context.Context, id auth.Identity, teamID string, drawsShared bool) (string, error) {
+	org, _, err := s.provisionDecision(ctx, id, teamID, drawsShared)
+	return org, err
+}
+
+// Bypassing the queue on the strength of the org role is a separate
+// authority, even when the actor also has a team membership.
+func (s *Server) provisionDecision(ctx context.Context, id auth.Identity, teamID string, drawsShared bool) (string, string, error) {
 	if s.provisionApprovals == nil || s.authSvc == nil {
-		return "", nil
+		return "", mfa.Manage, nil
 	}
 	t, err := s.authStore().GetTeam(ctx, teamID)
 	if err != nil {
-		return "", fmt.Errorf("resolve team %s for the provision-approval gate: %w", teamID, err)
+		return "", mfa.Manage, fmt.Errorf("resolve team %s for the provision-approval gate: %w", teamID, err)
 	}
 	if t.OrgID == "" {
-		return "", nil
+		return "", mfa.Manage, nil
 	}
 	o, err := s.authStore().GetOrg(ctx, t.OrgID)
 	if err != nil {
-		return "", fmt.Errorf("resolve org %s for the provision-approval gate: %w", t.OrgID, err)
+		return "", mfa.Manage, fmt.Errorf("resolve org %s for the provision-approval gate: %w", t.OrgID, err)
 	}
 	if !o.RequireProvisionApproval {
-		return "", nil
+		return "", mfa.Manage, nil
 	}
-	if s.canManageOrg(ctx, id, t.OrgID) {
-		return "", nil // org admin / super-admin: auto-approved by right
-	}
+
 	// A team that funds its OWN runs answers to nobody for what it spends,
 	// so an org that scoped its gate to shared credentials lets it through
 	// — unless THIS request binds the repo's runs to a shared key pool
@@ -83,13 +88,18 @@ func (s *Server) provisionOrgRequiringApproval(ctx context.Context, id auth.Iden
 	if o.EffectiveProvisionApprovalScope() == identity.ProvisionApprovalSharedCredentials && !drawsShared {
 		funded, err := s.teamFundsItsOwnRuns(ctx, teamID)
 		if err != nil {
-			return "", fmt.Errorf("resolve team %s credentials for the provision-approval gate: %w", teamID, err)
+			return "", mfa.Manage, fmt.Errorf("resolve team %s credentials for the provision-approval gate: %w", teamID, err)
 		}
 		if funded {
-			return "", nil
+			return "", mfa.Manage, nil
 		}
 	}
-	return t.OrgID, nil
+	if can, err := s.canManageOrgOrFail(ctx, id, t.OrgID); err != nil {
+		return "", "", err
+	} else if can {
+		return "", mfa.ManageOrg, nil
+	}
+	return t.OrgID, mfa.Manage, nil
 }
 
 // teamFundsItsOwnRuns reports whether the team holds a credential of its
@@ -160,8 +170,9 @@ func (s *Server) teamFundsItsOwnRuns(ctx context.Context, teamID string) (bool, 
 // three Set flags record that the body NAMED launch_vars / hold_labels /
 // label_allowlist, the fact the empty value itself cannot carry across
 // the json wire the approver's card reads.
-func (s *Server) parkProvisionRequest(w http.ResponseWriter, r *http.Request, id auth.Identity, orgID, teamID string, req forgeEnableReq, integrationID string, replace bool, baseBotIDs, baseHoldLabels, baseLabelAllowlist []string, routing *llmroute.Policy, routingSpoke bool, pool *credpool.Binding, poolSpoke bool) {
+func (s *Server) parkProvisionRequest(w http.ResponseWriter, r *http.Request, start auth.Starter, public []string, conn forge.Connection, base forge.RepoIntegration, id auth.Identity, orgID, teamID string, req forgeEnableReq, integrationID string, replace bool, baseBotIDs, baseHoldLabels, baseLabelAllowlist []string, routing *llmroute.Policy, routingSpoke bool, pool *credpool.Binding, poolSpoke bool) {
 	a := forge.ProvisionApproval{
+		Expected:           req.Expected,
 		ID:                 uuid.NewString(),
 		OrgID:              orgID,
 		TenantID:           teamID,
@@ -183,6 +194,7 @@ func (s *Server) parkProvisionRequest(w http.ResponseWriter, r *http.Request, id
 		HoldLabelsSet:      req.HoldLabels != nil,
 		LabelAllowlist:     req.LabelAllowlist,
 		LabelAllowlistSet:  req.LabelAllowlist != nil,
+		BotTriggers:        req.BotTriggers,
 		Routing:            routing,
 		RoutingSet:         routingSpoke,
 		Pool:               pool,
@@ -190,7 +202,26 @@ func (s *Server) parkProvisionRequest(w http.ResponseWriter, r *http.Request, id
 		RequestedBy:        id.UserID,
 		CreatedAt:          time.Now().UTC(),
 	}
-	if err := s.provisionApprovals.Create(r.Context(), a); err != nil {
+	if err, answered := s.commitDoor(w, r, start, public, func(tx context.Context) error {
+		if start.Version != 0 {
+			tx = store.WithTenant(tx, teamID)
+			if start.Action.Destination.OrgID != orgID {
+				return errPlatformCAS
+			}
+			if _, err := s.currentForgeTarget(tx, conn); err != nil {
+				return err
+			}
+			if err := s.requireForgeEpoch(tx, teamID, conn.ID, a.RepoFullName, base); err != nil {
+				return err
+			}
+			if err := s.forgeConnections.FenceProvision(tx, teamID, conn.ID); err != nil {
+				return err
+			}
+		}
+		return s.provisionApprovals.Create(tx, a)
+	}); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusConflict, "%s", err.Error())
 		return
 	}
@@ -210,6 +241,42 @@ func (s *Server) parkProvisionRequest(w http.ResponseWriter, r *http.Request, id
 	})
 }
 
+// provisionApprovalView is a parked request as the approval queue answers
+// it: the record, and the credential choices approving it makes
+// (provisionCredentialChoices), so the approver sees them before deciding.
+type provisionApprovalView struct {
+	forge.ProvisionApproval
+	// CredentialChoices names what approving the request decides about the
+	// stored credentials the repo's launches spend: "bots" (each bot's
+	// forge secret binding and token scopes), "routing" and "pool" when the
+	// request set those blocks. The approval asks the approver's live
+	// session for them, whoever parked the request.
+	CredentialChoices []string `json:"credential_choices"`
+}
+
+// provisionCredentialChoices names the credential choices a parked request
+// makes once approved: its bot set always, its routing and pool blocks when
+// the request spoke them.
+func provisionCredentialChoices(a forge.ProvisionApproval) []string {
+	choices := []string{"bots"}
+	if a.RoutingSet {
+		choices = append(choices, "routing")
+	}
+	if a.PoolSet {
+		choices = append(choices, "pool")
+	}
+	return choices
+}
+
+// provisionApprovalViews wraps each record with its credential choices.
+func provisionApprovalViews(list []forge.ProvisionApproval) []provisionApprovalView {
+	out := make([]provisionApprovalView, 0, len(list))
+	for _, a := range list {
+		out = append(out, provisionApprovalView{ProvisionApproval: a, CredentialChoices: provisionCredentialChoices(a)})
+	}
+	return out
+}
+
 func (s *Server) handleListOrgProvisionApprovals(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	orgID := r.PathValue("id")
@@ -219,21 +286,26 @@ func (s *Server) handleListOrgProvisionApprovals(w http.ResponseWriter, r *http.
 	}
 	if s.provisionApprovals == nil {
 		writeJSON(w, struct {
-			Approvals []forge.ProvisionApproval `json:"approvals"`
-		}{Approvals: []forge.ProvisionApproval{}})
+			Approvals []provisionApprovalView `json:"approvals"`
+		}{Approvals: []provisionApprovalView{}})
 		return
 	}
-	list, err := s.provisionApprovals.ListByOrg(r.Context(), orgID)
+	all, err := s.provisionApprovals.ListByOrg(r.Context(), orgID)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	if list == nil {
-		list = []forge.ProvisionApproval{}
+	// A credential pinned to one team reads that team's requests only, as
+	// the team route answers it.
+	list := make([]forge.ProvisionApproval, 0, len(all))
+	for _, a := range all {
+		if !id.PinRefusesTeam(a.TenantID) {
+			list = append(list, a)
+		}
 	}
 	writeJSON(w, struct {
-		Approvals []forge.ProvisionApproval `json:"approvals"`
-	}{Approvals: list})
+		Approvals []provisionApprovalView `json:"approvals"`
+	}{Approvals: provisionApprovalViews(list)})
 }
 
 func (s *Server) handleListTeamProvisionApprovals(w http.ResponseWriter, r *http.Request) {
@@ -245,8 +317,8 @@ func (s *Server) handleListTeamProvisionApprovals(w http.ResponseWriter, r *http
 	}
 	if s.provisionApprovals == nil {
 		writeJSON(w, struct {
-			Approvals []forge.ProvisionApproval `json:"approvals"`
-		}{Approvals: []forge.ProvisionApproval{}})
+			Approvals []provisionApprovalView `json:"approvals"`
+		}{Approvals: []provisionApprovalView{}})
 		return
 	}
 	list, err := s.provisionApprovals.ListByTenant(r.Context(), teamID)
@@ -258,18 +330,73 @@ func (s *Server) handleListTeamProvisionApprovals(w http.ResponseWriter, r *http
 		list = []forge.ProvisionApproval{}
 	}
 	writeJSON(w, struct {
-		Approvals []forge.ProvisionApproval `json:"approvals"`
-	}{Approvals: list})
+		Approvals []provisionApprovalView `json:"approvals"`
+	}{Approvals: provisionApprovalViews(list)})
 }
 
-// approvalForOrg loads the record and confirms it belongs to the route org.
-func (s *Server) approvalForOrg(w http.ResponseWriter, r *http.Request, orgID, approvalID string) (forge.ProvisionApproval, bool) {
+// The route supplies the immutable approval ID and any rejection reason.
+// Only the original team and parent must survive consumption of the request.
+// Recheck the approver's grant, mint eligibility and freshness on that team.
+func (s *Server) replayProvisionDecision(w http.ResponseWriter, r *http.Request, id auth.Identity, op string, public []string) bool {
+	if !s.storedStanding(r.Context()) {
+		return false
+	}
+	kinds := []string{op}
+	if op == "forge-approve" {
+		kinds = append(kinds, "forge-approval-refused")
+	}
+	refused := false
+	done, err := s.authSvc.ReplayRemoval(r.Context(), id, kinds, func(ctx context.Context, kind string, scope auth.RemovalScope) (auth.Starter, []string, error) {
+		if scope.Destination.Kind != mfa.ScopeTeam || scope.Destination.OrgID != r.PathValue("id") {
+			return auth.Starter{}, nil, auth.ErrIdempotencyKeyMismatch
+		}
+		if op == "forge-approve" {
+			if _, err := s.checkDerivation(ctx, id, auth.MintTeamToken); err != nil {
+				return auth.Starter{}, nil, err
+			}
+		}
+		refused = kind == "forge-approval-refused"
+		start, err := s.authSvc.PlanAction(ctx, id, mfa.Action{
+			Operation: kind, Target: r.PathValue("approval_id"), Scope: scope.Destination, Grant: mfa.ManageOrg, Category: mfa.Credentials,
+		})
+		return start, public, err
+	})
+	switch {
+	case err != nil:
+		s.authError(w, r, err)
+	case !done:
+		return false
+	case refused:
+		approvalRefused(w)
+	default:
+		actDone(w, r)
+	}
+	return true
+}
+
+func approvalRefused(w http.ResponseWriter) {
+	httpError(w, http.StatusConflict, "the recorded request was refused and removed from the queue. The team must resubmit it")
+}
+
+// approvalForOrg loads the record and confirms it belongs to the route org
+// and to a team the credential reaches: a credential pinned to one team
+// decides that team's requests only, and a sibling team's is one it cannot
+// even read.
+func (s *Server) approvalForOrg(w http.ResponseWriter, r *http.Request, id auth.Identity, op string, public []string) (forge.ProvisionApproval, bool) {
+	if s.replayProvisionDecision(w, r, id, op, public) {
+		return forge.ProvisionApproval{}, false
+	}
+	orgID, approvalID := r.PathValue("id"), r.PathValue("approval_id")
 	if s.provisionApprovals == nil {
 		httpError(w, http.StatusNotFound, "approval not found")
 		return forge.ProvisionApproval{}, false
 	}
 	a, err := s.provisionApprovals.Get(r.Context(), approvalID)
-	if err != nil || a.OrgID != orgID {
+	// A concurrent decision can consume it between the two reads.
+	if errors.Is(err, forge.ErrProvisionApprovalNotFound) && s.replayProvisionDecision(w, r, id, op, public) {
+		return forge.ProvisionApproval{}, false
+	}
+	if err != nil || a.OrgID != orgID || id.PinRefusesTeam(a.TenantID) {
 		httpError(w, http.StatusNotFound, "approval not found")
 		return forge.ProvisionApproval{}, false
 	}
@@ -283,12 +410,40 @@ func (s *Server) handleApproveProvision(w http.ResponseWriter, r *http.Request) 
 		httpError(w, http.StatusForbidden, "org admin or owner required")
 		return
 	}
-	a, ok := s.approvalForOrg(w, r, orgID, r.PathValue("approval_id"))
+	var public []string
+	a, ok := s.approvalForOrg(w, r, id, "forge-approve", public)
 	if !ok {
+		return
+	}
+	// An approval replays the parked request whole: its bot set (the forge
+	// secret each bot is bound under, the token scopes requested), its
+	// routing and pool blocks — the credentials every launch of the repo
+	// spends. A request parked before its own route asked the chokepoint
+	// for those blocks may have been parked by a personal access token, so
+	// the approval itself asks it, every time (auth.MintTeamToken): the
+	// approver's live session is what decides them, and a personal access
+	// token approves nothing (403). What the approval decides is named on
+	// the record (provisionApprovalView.CredentialChoices) and on the org's
+	// audit entry.
+	if _, err := s.checkDerivation(r.Context(), id, auth.MintTeamToken); err != nil {
+		s.derivationError(w, r, err)
 		return
 	}
 	if s.forgeOrchestrator == nil {
 		httpError(w, http.StatusServiceUnavailable, "forge orchestrator not configured")
+		return
+	}
+	start, ok := s.prepareTeamDoor(w, r, a.TenantID, mfa.ManageOrg, "forge-approve", a.ID, public)
+	if !ok {
+		return
+	}
+	if start.Version != 0 && start.Action.Destination.OrgID != orgID {
+		s.authError(w, r, auth.ErrNotDerivable)
+		return
+	}
+	base, err := s.provisionBase(r.Context(), a.TenantID, a.ConnectionID, a.RepoFullName)
+	if err != nil {
+		httpError(w, http.StatusServiceUnavailable, "provisioning snapshot unavailable")
 		return
 	}
 	// Staleness chokepoint: the record replays a request captured earlier,
@@ -323,8 +478,9 @@ func (s *Server) handleApproveProvision(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	var conn forge.Connection
 	if s.forgeConnections != nil {
-		if _, err := s.forgeConnections.Get(ctx, a.TenantID, a.ConnectionID); err != nil {
+		if conn, err = s.forgeConnections.Get(ctx, a.TenantID, a.ConnectionID); err != nil {
 			httpError(w, http.StatusConflict,
 				"the forge connection this request uses no longer exists — reject the request instead of approving it")
 			return
@@ -342,7 +498,8 @@ func (s *Server) handleApproveProvision(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	res, err := s.forgeOrchestrator.Provision(ctx, forge.ProvisionRequest{
+	res, err, answered := s.applyProvision(w, r, start, public, forge.ProvisionRequest{
+		Expected:          a.Expected,
 		TenantID:          a.TenantID,
 		ConnectionID:      a.ConnectionID,
 		RepoFullName:      a.RepoFullName,
@@ -354,13 +511,17 @@ func (s *Server) handleApproveProvision(w http.ResponseWriter, r *http.Request) 
 		AutoFix:           a.AutoFix,
 		HoldLabels:        a.HoldLabels,
 		LabelAllowlist:    a.LabelAllowlist,
+		BotTriggers:       a.BotTriggers,
 		Routing:           a.Routing,
 		RoutingSet:        a.RoutingSet,
 		Pool:              a.Pool,
 		PoolSet:           a.PoolSet,
 		ActorID:           id.UserID,
 		Replace:           a.Replace,
-	})
+	}, conn, base, false, false, &a)
+	if answered {
+		return
+	}
 	if err != nil {
 		// A DETERMINISTIC refusal: the recorded request is inadmissible, and
 		// NO retry of this record can land it — the launch-vars drop names
@@ -378,7 +539,11 @@ func (s *Server) handleApproveProvision(w http.ResponseWriter, r *http.Request) 
 		// flavors, whose remedy text — re-run the same request — is exactly
 		// what consuming the record would destroy.
 		if deterministicProvisionRefusal(err) {
-			if derr := s.provisionApprovals.Delete(r.Context(), a.ID); derr != nil && !errors.Is(derr, forge.ErrProvisionApprovalNotFound) {
+			// Deleting an inadmissible request must never acknowledge activation.
+			start.Action.Operation = "forge-approval-refused"
+			if derr, answered := s.consumeProvisionApproval(w, r, start, public, a); answered {
+				return
+			} else if derr != nil {
 				// The record stays: say so, instead of a 409 claiming a
 				// removal that did not happen.
 				s.logWarn("forge: provision approval %s refused deterministically but not deleted: %v", a.ID, derr)
@@ -401,11 +566,17 @@ func (s *Server) handleApproveProvision(w http.ResponseWriter, r *http.Request) 
 		s.writeForgeProvisionError(w, r, err)
 		return
 	}
-	if derr := s.provisionApprovals.Delete(r.Context(), a.ID); derr != nil && !errors.Is(derr, forge.ErrProvisionApprovalNotFound) && s.logger != nil {
-		s.logger.Warn("forge: provision approval %s executed but not deleted: %v", a.ID, derr)
+	if start.Version == 0 {
+		// In local mode there is no standing transaction to consume it.
+		if derr, answered := s.consumeProvisionApproval(w, r, start, public, a); answered {
+			return
+		} else if derr != nil && s.logger != nil {
+			s.logger.Warn("forge: provision approval %s executed but not deleted", a.ID)
+		}
 	}
 	s.auditOrg(r, orgID, "forge.provision.approved", "provision_approval", a.ID, map[string]any{
 		"repo": a.RepoFullName, "bots": res.BotIDs, "team_id": a.TenantID, "requested_by": a.RequestedBy,
+		"credential_choices": provisionCredentialChoices(a), "approved_with_session": true,
 	})
 	s.auditTenant(r, a.TenantID, "forge.integration.provisioned", "forge_integration", res.IntegrationID, map[string]any{
 		"repo": a.RepoFullName, "bots": res.BotIDs, "connection_id": a.ConnectionID, "approved_by": id.UserID,
@@ -459,16 +630,23 @@ func (s *Server) handleRejectProvision(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "org admin or owner required")
 		return
 	}
-	a, ok := s.approvalForOrg(w, r, orgID, r.PathValue("approval_id"))
-	if !ok {
-		return
-	}
 	var req struct {
 		Reason string `json:"reason,omitempty"`
 	}
 	// Body is optional on reject.
 	_ = decodeJSONOptional(r, &req)
-	if err := s.provisionApprovals.Delete(r.Context(), a.ID); err != nil {
+	public := []string{req.Reason}
+	a, ok := s.approvalForOrg(w, r, id, "forge-reject", public)
+	if !ok {
+		return
+	}
+	start, ok := s.prepareTeamDoor(w, r, a.TenantID, mfa.ManageOrg, "forge-reject", a.ID, public)
+	if !ok {
+		return
+	}
+	if err, answered := s.consumeProvisionApproval(w, r, start, public, a); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
@@ -477,4 +655,36 @@ func (s *Server) handleRejectProvision(w http.ResponseWriter, r *http.Request) {
 		"requested_by": a.RequestedBy, "reason": req.Reason,
 	})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) consumeProvisionApproval(w http.ResponseWriter, r *http.Request, start auth.Starter, public []string, a forge.ProvisionApproval) (error, bool) {
+	write := func(tx context.Context) error {
+		if start.Version != 0 {
+			if start.Action.Destination.OrgID != a.OrgID {
+				return errPlatformCAS
+			}
+			if err := s.requireApprovalSnapshot(tx, a); err != nil {
+				return err
+			}
+		}
+		return s.provisionApprovals.Delete(tx, a.ID)
+	}
+	if start.Version == 0 || start.Action.Operation != "forge-approval-refused" {
+		return s.commitDoor(w, r, start, public, write)
+	}
+	replay, err := s.authSvc.WriteStarter(r.Context(), start, public, func(tx auth.Write) error { return write(tx.Context()) })
+	if err == nil && replay {
+		approvalRefused(w)
+		return nil, true
+	}
+	if err == nil {
+		if _, err = s.authSvc.CheckStarter(r.Context(), start); err != nil {
+			s.authError(w, r, err)
+			return nil, true
+		}
+	}
+	if err != nil && s.provisionErrorAnswered(w, r, err) {
+		return nil, true
+	}
+	return err, false
 }

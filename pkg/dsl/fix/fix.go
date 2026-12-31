@@ -12,6 +12,12 @@
 // literal, and one edit at it remedies the diagnostic of every use. Quotes
 // that hold more than the reference (`'v={{vars.x}}'`) are not mechanical:
 // the diagnostic is left to the author, and said so.
+//
+// Toward a target (ToV8, `iterion fix --to v8`) the package rewrites
+// instead the DSL constructs a release removes, keyed on the removal
+// registry (pkg/removed): one Remedy per construct family, each plan proven
+// the same way before it is kept, the cases whose rewrite would not read
+// the same left to the author with the registry's remedy (v8.go).
 package fix
 
 import (
@@ -23,12 +29,12 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
-	"github.com/SocialGouv/iterion/pkg/dsl/internal/rewrite"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	"github.com/SocialGouv/iterion/pkg/dsl/unit"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/internal/rewrite"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit"
 )
 
 // Edit is the mechanical rewrite a diagnostic carries: the text of one

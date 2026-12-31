@@ -80,6 +80,14 @@ iterion remote forge connections webhook-base <conn-id> \
 iterion remote forge connections webhook-base <conn-id> --url ""   # clear
 ```
 
+Pinning a base takes a **live session** (the studio, or a CLI holding a
+session credential): the reconcile below re-registers every hook of the
+connection — its durable `iwh_` secret included, which a GitLab hook sends
+in clear to its URL — at the pinned base, so the pin asks what minting that
+secret asked, and a personal access token is refused (`403`). Clearing the
+pin hands the hooks back to the deployment's public URL and stays open to
+one.
+
 **From the studio**, the same pin lives on the connection card:
 **Integrations → Repositories** (`/integrations`) → the connection's
 **`Webhook delivery`** row, which says where this connection's hooks point:
@@ -109,9 +117,16 @@ the PATCH, on purpose: a wrong base does not fail when it is set — it fails
 as hooks that register successfully and never arrive.
 
 Re-provisioning a repo is the gesture that applies it, and it is a
-**reconcile** — and it mints nothing, so a stored personal access token may
-run it where the repo's first enable is refused
-([cloud-cli](cloud-cli.md#tenant-scope-teams--orgs)):
+**reconcile** — it mints nothing, so a stored personal access token may run
+it where the repo's first enable is refused
+([cloud-cli](cloud-cli.md#tenant-scope-teams--orgs)) — **as long as the hook
+stays on its origin**. A reconcile that moves an existing hook to another
+scheme or host (a base pinned on the connection, a deployment whose public
+URL changed, an integration with no recorded hook URL) re-issues the hook's
+durable `iwh_` secret at that origin, so it asks what minting the secret
+asked: it takes a live session, and a personal access token's reconcile is
+refused (`403`) with the hook left where it was. Run the move once from the
+studio; later reconciles keep the new origin and stay open to a token:
 `POST /api/teams/{id}/forge/repo-bots` with the repo's current
 `bot_ids` and nothing else (`launch_vars`, `overlap`,
 `auto_fix_on_gate_failure` and `hold_labels` all mean "leave the stored one
@@ -384,7 +399,7 @@ failures; [pkg/server/webhooks_github.go](../pkg/server/webhooks_github.go)):
   `bot_ids` during the window drops the parked launch (with a
   `filtered` delivery naming why), because the sweep re-enters none of
   the admission the inbound request passed; and a parked launch the
-  admission gate refuses (org concurrency, launch rate) or that fails
+  admission gate refuses (team concurrency, team launch rate) or that fails
   outright is **re-armed with backoff**, not dropped — the forge was
   answered `202 deferred` and will never redeliver, so the retry has to
   live here. That chain is bounded (8 attempts, ~45 min); past it, or
@@ -466,8 +481,9 @@ failures; [pkg/server/webhooks_github.go](../pkg/server/webhooks_github.go)):
   lane is NOT author-gated: applying the trigger label already requires
   triage+ rights on the forge — labeling IS the approval gesture.
 
-The label path (GitHub `issues` and GitLab `Issue Hook`) routes through
-the same dispatcher sink as the `/command` path, so when a tenant cloud
+The label path (GitHub `issues`, GitLab `Issue Hook`, Forgejo/Gitea through
+[the label memory](#label-memory)) routes through the same dispatcher sink
+as the `/command` path, so when a tenant cloud
 board is wired it also **materialises a one-way tracking card** for the
 issue — a read-only mirror linked back to the source issue via
 `source_issue_ref`. GitHub/GitLab stay the source of truth; iterion only
@@ -496,10 +512,28 @@ auto-trigger), so on Forgejo the draft→ready re-trigger is on-demand — a
 collaborator reopens the PR or uses the `/command` path. The no-draft and
 no-fork guarantees hold regardless.
 
+**The issue lane is GitHub's** (`handlePRForgeIssues`, one wire shape): a
+label added to an issue, or a zero-touch opening, launches the implementer
+bot with the same vars and under the same
+[trigger lane](#issue-trigger-lanes), keyed `fj|issue|`. The forges differ in
+how a delivery says which label it added, and here they differ for real:
+Forgejo and Gitea have no `labeled` action. A label change is one
+`label_updated` event carrying the issue's whole resulting label set, sent
+only to a hook that subscribes `issue_label` — so the added label is read
+against [the label memory](#label-memory), and a label change the memory
+cannot answer launches nothing, with the reason on its row. A label present
+when the issue opens is not a label gesture: without
+`auto_implement_on_open` it launches nothing, exactly as on GitHub.
+
+The issue lane of all three forges applies, at its entry, the rule the pull
+request and comment lanes apply: a webhook pinned to a forge
+(`forge_base_url`) refuses an issue that lives on another host — nothing is
+remembered, launched or metered, and the row names the pin.
+
 ### <a name="fork-review-lane"></a>The fork review lane — what ships today
 
 A fork pull request is still refused on every ordinary lane, unconditionally,
-and no setting lifts that. The lane [#874](https://github.com/SocialGouv/iterion/issues/874)
+and no setting lifts that. The lane [#874](https://github.com/iterion-cloud/iterion/issues/874)
 specifies has LANDED (ADR-162): the enforcement half — the controls that make
 serving a fork survivable — plus the **admission half**: a maintainer's
 `/command` gesture on the fork pull request opts one commit of one PUBLIC
@@ -540,7 +574,7 @@ Every row, what ships and what does not yet:
 | **Where it runs** — only through the publisher, on a pool whose sandbox resolves active (decision 10, Q3) | **the pool ships (U7 part 1); its sandbox waits on #2965** | the fork-lane config names its pool (`fork_lane_pool`, required at creation, immutable) and the publisher stamps it as the run's `RunnerPool` on every carrier — [the lane's pool](#fork-lane-pool). The chart's `runnerPools[].sandbox.enabled` is the flag that would sandbox that pool alone, but with the chart's defaults (`serviceAccount.create`) and under the prod values (`networkPolicy.enabled`) turning it on FAILS the render until #2965 renders the pool's ServiceAccount, Role and standing policy; until then the operator brings them by hand ([cloud-deployment.md](cloud-deployment.md#sovereign-runner-pools), at the cost it names), and a pool deployed without its sandbox refuses every fork run at the runner (`untrusted_without_sandbox`) |
 | **The pool's boundary** — its own ServiceAccount and Role, the pool label on its sandbox siblings, its standing NetworkPolicy (ADR-154 decisions 1–3) | **not yet: #2965** | until it lands the chart REFUSES a pool sandbox where the release does not provision one, under `serviceAccount.create` and under `networkPolicy.enabled` ([cloud-deployment.md](cloud-deployment.md#sovereign-runner-pools)) |
 | **The CNI enforces NetworkPolicy** on the cloud cluster (matryoshka) | **not yet: the operator's gesture** | verified before the pool is enabled; the sandbox start probe (U5) then witnesses it per run, and refuses a run on a CNI that applies the policy as a no-op |
-| **The live proof** — one `review-pr` run on a lab repository's fork pull request, through a real delivery, sandboxed under the prod values (`networkPolicy.enabled: true`) with the start probe passing | **not yet** | owes #2965 and the CNI gesture first, AND a fundable `review-pr`: every one of its routes reads an `${ITERION_VIBE_*}` dial, so its fork gesture is refused `fork_run_unfunded` whatever keys the team holds ([below](#fork-lane-funding)) until a run's settings arrive frozen at claim (ADR-132) or its dials give way to literal routes — its supervisors have no routing-override cell; its cost goes in its commit |
+| **The live proof** — one `review-pr` run on a lab repository's fork pull request, through a real delivery, sandboxed under the prod values (`networkPolicy.enabled: true`) with the start probe passing | **not yet** | owes #2965 and the CNI gesture first, and a team whose keys fund `review-pr`'s literal routes (ADR-169), or the cells over them ([below](#fork-lane-funding)); its cost goes in its commit |
 
 **Lane kinds are disjoint.** `webhooks.Config.ForkLane` makes a config a lane
 KIND, not a permission. The check sits at the launch tail
@@ -801,14 +835,15 @@ each named by the route sites in the refusal:
 | One that names no provider the server can read: a model with no `provider/` prefix, an `auto`, empty or unknown provider step, a sub-bot node (its child bot's routes are not read), a supervisor with no model | no verdict says the team's keys fund it — the runner resolves what it spends. The cost: a `claude_code` route on a bare model the team's Anthropic key would serve is refused too; pinning its provider (`provider: anthropic`, or a routing override) lifts it |
 | Judged per route: one that may spend the anthropic wire's default credential — a `claude_code` route that pins no anthropic-wire provider (`provider: openai` on `claude_code` included), a route whose backend no field names (the runner's default backend and credential detection pick it) | funded only when the team holds one of the wire slots it may read (the Anthropic, z.ai or Moonshot key, per the route) or an anthropic-wire provider it names: otherwise the runner's slot-order walk finds no sealed key and refuses the route ambient. A providers allowlist that admits none of the route's slots leaves it nothing it may spend, refused the same way |
 
-`review-pr` reads EVERY route through an `${ITERION_VIBE_*}` dial — its
-nodes, its supervisors, its rescue route — so a fork gesture of
-`review-pr` is refused `fork_run_unfunded` until a run's settings arrive
-frozen at claim ([ADR-132](adr/132-a-run-reads-no-environment.md)). A bot
-whose routes are literal, or whose nodes the integration's routing
-overrides pin (provider, model and backend — [ADR-129](adr/129-per-integration-typed-routing-overrides.md)),
-is judged on those literal routes; a supervisor or an authored rescue
-route has no override cell and reads the bot's own text.
+A bot that reads a route through an `${…}` dial is refused
+`fork_run_unfunded` on that route until a run's settings arrive frozen at
+claim ([ADR-132](adr/132-a-run-reads-no-environment.md)). A bot whose routes
+are literal — every route of `review-pr`, its nodes, its supervisors and its
+rescue route, since [ADR-169](adr/169-a-run-reads-no-environment-and-the-catalogue-names-roles-not-vendors.md)
+— or whose routes the integration's routing overrides pin (provider, model
+and backend — [ADR-129](adr/129-per-integration-typed-routing-overrides.md);
+a supervisor through `bot/supervisor:<name>`, an authored rescue route
+through `bot/<node>#<route>`), is judged on those routes.
 
 **Refused before anything is metered.** The launch gate asks a funding judge
 for every untrusted subject, after its own refusals and BEFORE its first
@@ -1168,6 +1203,11 @@ a delivery whose issue carries a hold label is filtered, not launched.
 
 ## <a name="connector-ingress"></a>A connector ingress: `POST /api/webhooks/c/{id}`
 
+A connector trigger is delivered through an ingress or read by a poller: a
+polled trigger (an RSS feed, a Jira JQL) needs no ingress and no webhook
+configuration — see [event sources](event-sources.md#running-pollers). This
+section is the delivered half.
+
 A webhook with `provider: connector` is a connector package's **ingress**
 ([ADR-168](adr/168-an-event-source-is-a-connector-package.md) §3, §6): the
 vendor is the bound connection's, and the package's `ingress:` block in
@@ -1273,7 +1313,8 @@ Every webhook carries four selection filters plus a bot-agnostic hold gate
   filtered delivery. It is the operator's escape hatch to pause
   automation on one PR/issue without disabling the webhook; a human can
   still trigger a bot manually via a `/command`. Applies to all four
-  auto-launch lanes (GitHub/Forgejo PR review + auto-heal, GitHub issue,
+  auto-launch lanes (GitHub/Forgejo PR review + auto-heal, GitHub and
+  Forgejo issue,
   GitLab MR review, GitLab issue). Case-insensitive; empty = off; a `*`
   entry holds everything. Fail-open: a minimal payload that doesn't carry
   the label set simply isn't suppressed. Unlike `label_allowlist` (which
@@ -1324,10 +1365,12 @@ hardcoded reviewer and the guard was lost entirely.
 
 A webhook that an auto-provisioned integration has migrated therefore
 carries a **per-bot routing table** (`BotRules`, one entry per
-co-enabled bot). An inbound delivery then **fans out to every bot whose
-own rule claims the event and admits the author** — each with its own
-author filter, label filter, and launch vars, its own idempotency key,
-and a FRESH vars map (so two bots never share one publish grant)
+co-enabled bot). An inbound pull-request delivery then **fans out to
+every bot whose own rule claims the event and admits the author** — each
+with its own author filter and launch vars, its own idempotency key, and
+a FRESH vars map (so two bots never share one publish grant). The table
+carries no label filter the issue lane reads: per-bot labels are the
+subscription routing below
 ([pkg/webhooks/types.go:BotRule](../pkg/webhooks/types.go),
 [pkg/server/webhooks_common.go:resolveForgeEventBots](../pkg/server/webhooks_common.go)).
 
@@ -1359,6 +1402,58 @@ the forge. One contract change follows from the fan-out: a delivery no
 enabled bot claims is now **filtered (200)** rather than 403 — a 4xx on
 a forge hook is what makes GitHub disable it.
 
+### Per-bot labels on the issue lane — routing by subscription (ADR-172)
+
+On the legacy issue lane a label starts ONE bot, elected per webhook
+(`default_bot_id`, else the implementer, else the reviewer): two label
+bots on one repository start neither. An integration can instead route
+its issue lane **by subscription**
+([ADR-172](adr/172-a-forge-delivery-is-routed-by-the-subscriptions-its-integration-projects.md)):
+every bot of the integration that claims `issue_labeled` gets one
+subscription row, projected from its manifest and the integration's
+per-bot `bot_triggers`, and a label starts **every bot whose row claims
+it**, each in its own invocation's mode and with its own `context_vars`.
+
+- **Declare the labels** in the bot's manifest, on its `kind: forge`
+  invocation: `forge: { event: issue_labeled, actions: [labeled], labels:
+  [securite] }` (`*`, a literal, or a leading-`*` suffix such as
+  `*-chaos`; no prefix wildcard). The key needs the iterion release that
+  ships it (`requires.iterion`). Without manifest labels, an operator sets
+  them per bot on the integration: `PATCH
+  /api/teams/{id}/forge/repo-bots/{integration_id}` with `{"bot_triggers":
+  {"nestor": {"labels": ["securite"]}}}`. The block answers `400` for a bot
+  the integration does not hold, a blank label, or a `launch_vars` key that
+  is the server's (`__iterion_*`, a minted publish var, `ITERION_*`); a
+  manifest var of that kind is dropped from the row and named in the sync
+  report. On an org that requires approval, a change that hands a label to
+  a bot that did not start on it — a residual pin dropped, a bot narrowed
+  beside the residual winner — parks like any widening.
+- **Project, then flip.** `POST …/repo-bots/{integration_id}/subscriptions/sync`
+  projects the rows and answers the report (enabled and disabled rows per
+  bot, their labels and reasons). `PUT …/repo-bots/{integration_id}/routing`
+  with `{"lane": "issues", "mode": "spine"}` flips the lane; it refuses
+  (409) a lane with no enabled row, a bot whose rows overlap, or
+  hand-pinned `launch_vars` on the webhook config (move them to the
+  integration's `launch_vars`). On an org that requires provisioning
+  approval, a flip to spine is an org admin's — unless the org scoped its
+  gate to `shared_credentials` and the team funds its own runs.
+  `{"lane": "issues", "mode": "legacy"}` rolls back, at any time, and
+  nobody's claims are lost either way. The server default
+  (`ITERION_FORGE_ROUTING_DEFAULT`) accepts `legacy` alone: spine is
+  reached through this flip, per integration.
+- **The answers.** A label no row claims answers `200 filtered`, naming
+  each bot and what it wanted; a bot out of scope or disabled is a
+  per-bot filtered row while the others launch — never a 4xx. Rows whose
+  manifests changed since the last projection answer `503
+  subscriptions_stale` until the sync runs again (on GitHub, redeliver
+  the event after it). A flipped integration with no row answers `503`
+  too: it is never routed legacy behind your back.
+- The repository's `label_allowlist` and `hold_labels` still gate first,
+  for every bot: a bot's labels narrow it, never widen past them.
+- Not flipped, an integration answers byte for byte as before. The
+  pull-request and comment lanes stay on the routing table above until
+  their own phases.
+
 ## Idempotency
 
 Iterion durably dedupes deliveries via a unique index on
@@ -1381,6 +1476,7 @@ across paths — most paths carry a literal prefix (`mr|`, `gh|`, `fj|`,
 | `fj\|` | `(tenant, webhook, project_path, pr_number, head_sha)` | a new push → fresh launch |
 | `generic\|` | `(tenant, webhook, request.idempotency_key OR sha256(body))` | any change in dedup token or body → fresh launch |
 | `gh\|issue\|` | `(tenant, webhook, project_path, issue_number, label OR "opened")` | the first claim of a [trigger lane](#issue-trigger-lanes) |
+| `fj\|issue\|` | `(tenant, webhook, project_path, issue_number, first admitted added label OR "opened")` | the first claim of a [trigger lane](#issue-trigger-lanes) |
 | `gl\|issue\|` | `(tenant, webhook, project_id, issue_iid, label)` | the first claim of a [trigger lane](#issue-trigger-lanes) |
 
 Rows recorded as terminal without ever being claimed — `invalid`, `filtered`,
@@ -1402,11 +1498,13 @@ shutdown behavior and terminal refusals.
 ### Issue trigger lanes
 
 An issue trigger — a label applied to an issue (GitHub `issues` `labeled`,
-GitLab `Issue Hook` label added) or GitHub's zero-touch `opened` — is a
-request a person can make again, so it is not claimed once for good like a
-comment. Each (repository, issue, trigger) is a **lane** whose claims form a
+GitLab `Issue Hook` label added, Forgejo/Gitea `label_updated`
+[read against the label memory](#label-memory)) or the zero-touch `opened` —
+is a request a person can make again, so it is not claimed once for good like
+a comment. Each (repository, issue, trigger) is a **lane** whose claims form a
 sequence, decided before anything is metered
-([pkg/server/webhooks_trigger_lane.go](../pkg/server/webhooks_trigger_lane.go)):
+([pkg/server/webhooks_trigger_lane.go](../pkg/server/webhooks_trigger_lane.go)),
+on every forge that carries the trigger:
 
 - **A redelivery is a duplicate.** An event is known by the forge's own
   delivery id, which its redeliveries carry again — GitHub's
@@ -1418,6 +1516,11 @@ sequence, decided before anything is metered
   never does (the issue's `updated_at` moves). A delivery row records the id
   as `forge_delivery_id`. A claim made for an event answers its redeliveries
   for as long as it exists, without touching the quota.
+  Forgejo and Gitea send an id — `X-Forgejo-Delivery`, `X-Gitea-Delivery` —
+  that names the wrong thing: the **delivery task**, not the event. A manual
+  replay copies the task under a new id with the same bytes, so read as an
+  event id a replay would be a fresh event. The lane reads none there and
+  knows their events by their bytes alone.
 - **A fresh trigger launches once the lane's latest claim has ended**: on the
   direct lane, its run is terminal (`finished`, `failed`,
   `failed_resumable`, `cancelled`) or gone, or its launch was exhausted; on
@@ -1470,6 +1573,212 @@ Comment commands are unchanged: a comment (`comment:<id>`, `note:<id>`) is
 its own unique subject, claimed once by its key and, on the board, by its
 `cmd:<subject>` card.
 
+### <a name="label-memory"></a>The label memory (Forgejo and Gitea)
+
+GitHub names the label an event added (`labeled`, one event per label) and
+GitLab sends the before/after pair (`changes.labels`). A Forgejo or Gitea
+hook sends neither. Its label change — `label_updated`, or `label_cleared`
+when the last label was removed at once — carries the issue's whole
+resulting label set. The labels such an event **added** are the difference
+between that set and the one the issue carried when the event's second
+started, which the server remembers
+([pkg/server/forge_issue_labels.go](../pkg/server/forge_issue_labels.go),
+[pkg/webhooks/issue_labels.go](../pkg/webhooks/issue_labels.go)):
+
+- **What is remembered.** Per issue under one webhook: the label set as the
+  forge showed it, the issue's `updated_at` at that event, what the last
+  event made the issue gain, the last label change judged — the labels it
+  added and the hash of its body — and the ledger of the issue's current
+  second (below). One document in `webhook_issue_labels`, keyed on tenant,
+  webhook, project and issue — a few hundred bytes for an issue with a
+  handful of labels. A key over 1024 bytes is not a path, and is not
+  remembered. Nor is a label set weighing over 4096 bytes as stored (its
+  names, and ten bytes per name), alone or with the labels the other events
+  of its second showed: that holds 68 names of the forge's maximum 50
+  characters in ASCII, or 25 in CJK. A label change says so
+  (`…labels are too long to be remembered…`); an instance whose issues carry
+  longer sets raises the bound with `ITERION_WEBHOOK_ISSUE_LABELS_MAX_BYTES`.
+  Every set a record keeps is drawn from one second's labels, so a record
+  weighs at most six times the bound, and its key. It never expires, and no
+  index serves it beyond `_id`.
+- **What feeds it.** Every `issues` delivery of the webhook that carries the
+  issue's label set and passes the event and project allowlists — the
+  opening, an edit, a close, and each label change. A delivery the webhook
+  does not answer for is not remembered. An issue opened after the hook was
+  installed is therefore known before its first label change.
+- **Order is the forge's.** A record is replaced only by an event whose
+  `updated_at` is not older than the one remembered, compared as instants (a
+  Forgejo instance stamps its own zone). A late delivery carries the issue as
+  it was: it moves nothing, and — though its difference against the
+  remembered set would name a trigger label — it launches nothing
+  (`label change older than an event already seen for this issue`). A stamp
+  further ahead of the server than an hour is not read as a time: taken for
+  the truth, a clock gone wrong or a forged delivery would make every later
+  change of the issue look older than one already seen. It orders against
+  nothing. An event that changes no label, delivered after a label change of
+  its own second, moves nothing either: it shows that second's earlier
+  state or a later one, and the change already said what the second added.
+- **A replay takes the lane.** A delivery whose bytes are those of the last
+  label change judged adds what that change added — less any of its labels a
+  later event showed gone from the issue, which its row names — and the lane
+  decides: the replay of a delivery that failed after the memory moved — a
+  draining replica, a lane that could not be read once, a launch that failed
+  — launches, and the replay of one that launched is its duplicate. Forgejo
+  and Gitea redeliver nothing by themselves (a task is marked delivered
+  before it is sent), so their manual replay is the retry the `503` asks for.
+- **A change is read against where its second started.** `updated_at` has
+  second precision, and several events can share one: an issue's creation
+  notifies its labels, its assignees and its milestone in one go, and an API
+  edit of an issue notifies its title, its assignees and its milestone in one
+  request. Their deliveries need not keep their order, so the event
+  remembered just before a change may be older than it. The memory keeps a
+  ledger of the issue's current second: the set it started from (the labels
+  the previous second ended on), the labels its changes were credited with,
+  and the labels of its start a change showed gone. A label change adds the
+  labels of its set the second did not start with, less those a change of
+  the same second was already credited with: in whatever order a second's
+  changes arrive, each label they applied is credited once, and none they did
+  not apply. Inside one second the memory keeps every label an event of it
+  showed; a label of the second's start that a change showed absent is not
+  on the issue as the next second starts, and applied again then, it
+  launches. It stays gone for the whole second: a change delivered after it
+  may be older and still show the label, and that change's row says so
+  (`…which came last is not told…`). A label that appeared in a second of
+  known start without a change of it being credited with it — a
+  re-application answered so, a change whose delivery came late or never —
+  is owed: the next second does not start with it, and the issue's next
+  label change that still shows it launches it, whatever event came in
+  between. An issue's opening is where its second starts — the issue had no
+  labels before it —; delivered after a label change of its own second, or
+  replayed inside it, it says where the second started and keeps what the
+  second's changes were credited with. A second that begins with a first
+  sight credits nothing until its opening comes.
+- **One delivery at a time per issue.** Two deliveries of one issue handled
+  at once — two replicas, two forge workers — are judged one after the
+  other: the record carries a revision, a write names the revision its
+  event was judged against, and a delivery whose record another one wrote
+  meanwhile reads it again and judges again. A record other deliveries keep
+  writing is read four times at most: a label change is then refused with
+  `503` (the forge's replay judges it again), and any other event is
+  skipped and logged. A record stamped before the issue's `created_at`
+  belongs to an earlier issue that bore the same number — a project
+  re-created on the path — and is read as no record.
+- **The label event of a creation is no gesture.** An issue created with the
+  trigger label receives the label change that creation notifies — showing
+  the set the opening showed, stamped in the opening's second or within five
+  seconds of the issue's `created_at` (a second's boundary may fall between
+  the two). Without `auto_implement_on_open` its row says the label was
+  already present at the opening and names the gesture (remove and
+  re-apply); with it the opening is the trigger, and the creation's label
+  event is ordinary traffic: its row says what it was, and nothing is
+  logged.
+- **Never blind.** A label change on an issue no earlier issues event was
+  remembered for cannot say which label it added. It launches nothing and
+  its row says why (`…previous labels are unknown… remove and re-apply the
+  label to trigger`). The event is still remembered, so that removal and
+  re-application are a known pair and launch. The same holds when the event
+  that showed the set first was itself a first sight
+  (`…an event of the same second showed first…`).
+- **Unreadable is retryable.** A memory that cannot be read or written
+  refuses the label change with `503` and a `launch_error` row, before
+  anything is metered — never a guess. Any other issues event — an opening,
+  an edit — is not refused for the memory: one it cannot feed is not
+  remembered, and the log says so.
+- **No trigger label.** A label change that adds no trigger label is answered
+  `200 filtered` (`label change added no trigger label`) — unless a lane
+  holds the claim made for these very bytes, the replay of a change that is
+  no longer the issue's last one: it then answers that lane's own duplicate
+  (on the direct lane) or carded answer (on the board lane). A change that
+  leaves the labels as the events seen here showed them, a trigger label
+  among them, says what to do (`…a label already present at the opening, a
+  removal that was never delivered, or one made in the very second the label
+  was applied…`). A change whose trigger label another change of its second
+  was already credited with says so, unlogged (`…launched there, once`). A
+  replay is judged as its first delivery was — the labels
+  it added still held, its lane's claim, and inside its second the same
+  reason — except that the replay of a change whose issue's labels were
+  unknown answers the first sight, whichever event of its second was seen
+  first, and that after an event of a later second the replay of a change
+  answered "which came last is not told" says the labels were left as seen:
+  its label is still owed, and the issue's next label change launches it.
+  The memory reads the primary whatever the deployment's read preference: a
+  record read behind it would be judged at a revision already gone.
+
+**Assumed limits.**
+
+- **The first sight of an existing issue.** The first label change iterion
+  ever sees for an issue that predates the hook launches nothing, even when
+  it applies the trigger label to a backlog issue: remove and re-apply the
+  label. One gesture, once per issue. A second that begins with a first
+  sight tracks no removal: a label it showed and removed may read as still
+  there when applied again in the next second — remove and re-apply it once
+  more.
+- **Inside one second, which change came last is not told.** A label
+  removed in the very second it was applied in is kept: applied again later,
+  it may read as still there — unless an event in between showed it gone —
+  and the row says to remove and re-apply. A label
+  the second started with, removed and applied again within that second, is
+  not launched by its re-application — its row says which came last is not
+  told, or, when the re-application is delivered before the removal, that
+  the labels were left as seen — but by the issue's next label change that
+  still shows it, even one that touches another label. A label applied, removed and applied again
+  within one second launches once.
+- **One change adding two trigger labels is one event.** The legacy lane
+  launches once, keyed on the first label the repository gate admits — as
+  one GitLab event adding two labels does, where GitHub sends one `labeled`
+  event per label. The other label's lane stays free for its next
+  application. Two changes of one second that apply one trigger each,
+  delivered in reverse, are credited to the later one, which shows both: it
+  launches once, and the earlier one's row says another change of its
+  second was credited with its label.
+- **A forged stamp within the hour.** A stamp less than an hour ahead of the
+  server is read as a time: a forged one makes the issue's real changes look
+  older than an event already seen for at most that hour.
+- **A payload that names no set** (`labels` absent) is not remembered.
+- **The memory assumes every delivery arrived.** A delivery iterion never
+  received — refused before the handler (a rate limit, a 5xx), or lost in
+  an outage; neither forge redelivers by itself — leaves the memory on an
+  older set. A removal lost that way makes the re-application read as no
+  change, and the row says to remove and re-apply; a lost opening makes the
+  first label change a first sight; a lost application whose label a later
+  event shows is launched by the issue's next label change that still shows
+  it. The forge's replay of a lost label
+  change launches what that change added when no later event of the issue was
+  remembered since; once one was, the replay is older than an event already
+  seen — and when a later event showed its label, the issue's next label
+  change that still shows it launches it.
+- **The creation's label change delivered before its opening.** The issue's
+  labels are then unknown, and the row says the first sight — under the
+  zero-touch lane too: nothing is guessed in either direction.
+- **Two deliveries of one issue handled at once** are judged one after the
+  other. When the older of two seconds is judged after the newer one is
+  remembered, it adds nothing and is answered as older: by then its label is
+  already gone.
+- **A set too long to be remembered is logged on each delivery** that shows
+  it, beside the row of a label change: one line per delivery, until
+  `ITERION_WEBHOOK_ISSUE_LABELS_MAX_BYTES` admits the set.
+- **A label renamed on the forge.** Renaming a label into a trigger label's
+  name makes the issue's next label change look like it added the trigger.
+  On GitHub a rename emits no issue event.
+- **A replay of a change that is no longer the issue's last one.** On an
+  integration whose issues lane routes by subscription, the claim sits under
+  a bot-scoped chain that replay's answer does not walk: it answers
+  `200 filtered`, and launches nothing all the same. The replay of the last
+  change takes the lane itself.
+- **A payload without `updated_at`.** Forgejo and Gitea always send it. A
+  payload without it is known by its bytes alone, so a label removed and
+  applied again is read as the first application's replay.
+- **Deployment.** A Forgejo or Gitea webhook created by hand or through the
+  API without an `event_allowlist` admits `issues`. Behind a hook that
+  already subscribes `issue_label` (or everything) it starts launching on
+  labels when this version is deployed — on any label while
+  `label_allowlist` is empty, as a zero-config GitHub webhook already does.
+  Narrow `label_allowlist`, or remove `issues` from `event_allowlist`,
+  first.
+- **A no-op re-provision moves no hook.** An integration provisioned before
+  the `issue_label` subscription keeps it off its hook until its next
+  provision that changes the bot set.
+
 ## The path a delivery takes
 
 The middleware authenticates and admits, the provider handler decides whether
@@ -1490,7 +1799,7 @@ flowchart TD
     EN -- "no" --> E410["410 webhook disabled"]
     EN -- "yes" --> RATE{"per-webhook token bucket, default rate 1.0 and burst 10"}
     RATE -- "empty" --> E429R["429 with Retry-After - NO delivery row, only the throttled metric"]
-    RATE -- "a token taken" --> QUO{"monthly call CAS in webhook_quotas - the org key, then a per-webhook key when capped"}
+    RATE -- "a token taken" --> QUO{"monthly call CAS in webhook_quotas - the team key, then a per-webhook key when capped"}
     QUO -- "cap breached" --> E429Q["429 monthly call quota exceeded - NO delivery row either"]
     QUO -- "the counter is unreadable" --> E500["500 quota check failed"]
     QUO -- "admitted" --> TEAM{"GetTeam on cfg.TenantID"}
@@ -1580,12 +1889,22 @@ middleware before the provider handler runs
 | Resolve `Config` by URL id | not found / provider mismatch | 401 `invalid webhook` |
 | Verify token (token-mode only) | bad token | 401 `invalid webhook token` |
 | Config not disabled | `enabled=false` | 410 `webhook disabled` |
+| Provisioning epoch live (a provisioned config) | the integration names another webhook, or is gone | 410 `webhook epoch retired or pending` |
+| The same epoch read | the integration store fails | 503 `webhook activation unavailable` |
 | Per-webhook token-bucket rate (default `rate=1.0, burst=10`) | bucket empty | 429 with `Retry-After` |
-| Per-org monthly call quota (default **10 000**; `monthly_call_limit` adds a per-webhook cap) | quota exhausted | 429 `monthly call quota exceeded` |
+| Per-team monthly call quota (**10 000**, a constant with no override, counted under the team's `org\|<team id>` key; `monthly_call_limit` adds a tighter per-webhook cap) | quota exhausted | 429 `monthly call quota exceeded` |
 | The same quota read | the counter is unreadable | 500 `quota check failed` |
 | Org status `active`, from one team lookup | suspended / read-only | 403 `org suspended` |
 | The same team lookup | the team no longer exists | 403 `tenant no longer exists` |
 | The same team lookup | the identity store fails — fail-closed | 503 `tenant lookup unavailable` |
+
+The liveness rows (disabled, epoch) are `webhookLiveness`, and every path
+that launches through the config after ingress asks it again at launch
+time: the debounce sweep of a parked synchronize, the delivery retry, the
+gate's auto-fix and relaunch, and the review launch
+([forge-review-launch.md](forge-review-launch.md)). A 410 ends the launch
+(the parked row is dropped, the retry is exhausted, the gate lanes launch
+nothing). A 503 is transient: the parked row and the retry stay due.
 
 Then the provider handler verifies the body (HMAC for github/forgejo,
 optional HMAC for generic), parses, applies the event/project/bot
@@ -1641,7 +1960,7 @@ team admin (`canManageTeam`) for mutations; team membership
 | `GET` | `/api/teams/{id}/webhooks` | team member | List webhooks for the team |
 | `POST` | `/api/teams/{id}/webhooks` | team admin | Create + mint token (returned once) |
 | `GET` | `/api/teams/{id}/webhooks/{webhook_id}` | team member | Read a single webhook |
-| `PATCH` | `/api/teams/{id}/webhooks/{webhook_id}` | team admin | Update name/enabled/scope/rate/quota/vars/key_overrides and the config keys below |
+| `PATCH` | `/api/teams/{id}/webhooks/{webhook_id}` | team admin, live session | Update name/enabled/scope/rate/quota/vars/key_overrides and the config keys below — refused to a personal access token (`403`), like the create and the rotate |
 | `DELETE` | `/api/teams/{id}/webhooks/{webhook_id}` | team admin | Remove (deliveries kept for audit) |
 | `POST` | `/api/teams/{id}/webhooks/{webhook_id}/rotate` | team admin | Rotate token + re-seal HMAC secret |
 | `GET` | `/api/teams/{id}/webhooks/{webhook_id}/deliveries` | team member | List recent deliveries (default 100) |
@@ -1718,7 +2037,7 @@ accepted with the key dropped, never refused
 | `operator_launch_vars` | — | Vars layered **over** the handler-derived base and a bot's own rule vars (precedence: base < bot rule vars < these). A carded run (board or ticket lane) reads both layers live at launch too — `launch_vars` under the card's `bot_args`, these over them, their names trusted for the routing gate — and a `bot_arg` carrying one of these names is ignored and signalled (#2665). Kept separate from `launch_vars` so co-enabling two bots that declare the same key does not make them share whichever value won. Written by the integration rather than this API: `launch_vars` on `POST /api/teams/{id}/forge/repo-bots` or `PATCH …/repo-bots/{integration_id}` lands here (the per-repo `gate_enabled` / `gate_context` pins, for example), and a re-provision carries it. |
 | `secret_overrides` | — | Pins a stored secret per workflow-secret name, so several webhooks for the same bot can post under different forge tokens / bot identities. The secret twin of `key_overrides`. |
 | `retry_usage_window`, `retry_max_attempts`, `retry_max_wait`, `retry_jitter` | *(bot manifest, then machine default)* | The launch-surface layer of the [retry policy](scheduling.md#retry--a-provider-quota-window-is-waited-out-not-re-attempted) for a run that dies on an exhausted provider usage window. A stored value overrides the layers below and survives a re-provision, but no webhook route sets one — the webhook request struct declares none of the four — so a webhook-launched run takes its bot manifest's policy and the machine default, clamped by the platform ceiling (`ITERION_CLOUD_RETRY_MAX_ATTEMPTS`, `ITERION_CLOUD_RETRY_MAX_WAIT`). |
-| `forge_base_url` | *(derived)* | Explicit forge base URL for a self-hosted instance. |
+| `forge_base_url` | *(derived)* | The forge base URL this webhook's deliveries address (https at write). A delivery resolves it only when its own payload host matches it, and launches only on a clone URL of its exact origin; it never widens which forge a credential may reach — a connection's managed secret reaches its connection's forge only, any other `forge_token` the provider's SaaS host or a host the operator lists for that provider in `ITERION_WEBHOOK_FORGE_HOSTS` (`<provider>:<host[:port]>`) ([security envelopes](forge-integrations.md#security-envelopes)). |
 
 `authorized_repliers` / `min_replier_role` gate who may talk back to a
 bot in a note thread — see

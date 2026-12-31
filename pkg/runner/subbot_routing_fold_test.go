@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -12,14 +13,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/store/storetest"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 // A cloud subbot child is a run of its own bot: the routing policy its root
@@ -98,6 +99,16 @@ func runSubbotFoldFixtureWithLaunchRows(t *testing.T, childDir, childBot string,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	if seedParent {
+		invocation, prepErr := store.PrepareRunInvocation(ctx, r.cfg.Store, store.ExistingRunInvocation{ID: msg.RunID})
+		if prepErr != nil {
+			t.Fatal(prepErr)
+		}
+		ctx = invocation.Context
+	} else {
+		// Model an already captured invocation whose parent document is now absent.
+		ctx = boundLegacySubbotFixture(t, ctx, msg.RunID)
+	}
 	_, err := r.subbotRunnerFor(msg, parentDir, dir, iterlog.Nop())(ctx, runtime.SubbotRequest{
 		Source: "../" + childDir + "/main.bot", ParentRunID: msg.RunID, NodeID: "run_ticket", ReattachKey: "run_ticket",
 	})
@@ -246,6 +257,14 @@ func TestSubbotChildFoldMeetsTheLaunchScreens(t *testing.T) {
 	if !strings.Contains(err.Error(), "the routing policy's override cell") || !strings.Contains(err.Error(), `"child"`) {
 		t.Fatalf("child error = %v, want the composed-pair refusal naming the policy cells and the child bot", err)
 	}
+	// The fold reads the root's frozen policy and launch rows, the child's
+	// program, the run's permission and, with none set at any level, the
+	// runner's ITERION_PERMISSION, so its refusal is the deterministic
+	// pre-birth death a redelivery to the same runner would meet again.
+	var rerr *runtime.RuntimeError
+	if !errors.As(err, &rerr) || rerr.Code != store.FailureIRUnloadable {
+		t.Fatalf("child error = %v, want it typed IR_UNLOADABLE: an untyped fold refusal is naked and redelivered until the run is DLQ_PARKED", err)
+	}
 }
 
 // The child's document stamps the rows its executor runs with, so the
@@ -267,6 +286,11 @@ func TestSubbotChildDocumentStampsItsFoldedRows(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	invocation, prepErr := store.PrepareRunInvocation(ctx, r.cfg.Store, store.ExistingRunInvocation{ID: msg.RunID})
+	if prepErr != nil {
+		t.Fatal(prepErr)
+	}
+	ctx = invocation.Context
 	if _, err := r.subbotRunnerFor(msg, parentDir, dir, iterlog.Nop())(ctx, runtime.SubbotRequest{
 		Source: "../child/main.bot", ParentRunID: msg.RunID, NodeID: "run_ticket", ReattachKey: "run_ticket",
 	}); err == nil {
@@ -336,6 +360,11 @@ func TestSubbotChildUnderATeamGatewayLaunchRowStaysOnTheGateway(t *testing.T) {
 		APIBaseURLs:    map[secrets.Provider]string{secrets.ProviderOpenAICompatible: gw.URL},
 		AmbientRefused: true,
 	})
+	invocation, prepErr := store.PrepareRunInvocation(ctx, r.cfg.Store, store.ExistingRunInvocation{ID: msg.RunID})
+	if prepErr != nil {
+		t.Fatal(prepErr)
+	}
+	ctx = invocation.Context
 	_, cerr := r.subbotRunnerFor(msg, parentDir, dir, iterlog.Nop())(ctx, runtime.SubbotRequest{
 		Source: "../child/main.bot", ParentRunID: msg.RunID, NodeID: "run_ticket", ReattachKey: "run_ticket",
 	})
@@ -362,6 +391,7 @@ func childLayouts() []childLayout {
 		{"nested workflow", "../lib/sub/x.bot", "lib", "libbot", map[string]string{"lib/manifest.yaml": "name: libbot\n", "lib/main.bot": "", "lib/sub/x.bot": ""}},
 		{"workflows export", "../kit/workflows/x.bot", "kit", "kitbot", map[string]string{"kit/manifest.yaml": "name: kitbot\n", "kit/main.bot": "", "kit/workflows/x.bot": ""}},
 		{"main.bot its manifest renames", "../cdir/main.bot", "cdir", "childbot", map[string]string{"cdir/manifest.yaml": "name: childbot\n", "cdir/main.bot": ""}},
+		{"nested main.bot", "../kit/sub/main.bot", "kit", "kitbot", map[string]string{"kit/manifest.yaml": "name: kitbot\n", "kit/main.bot": "", "kit/sub/main.bot": ""}},
 	}
 }
 
@@ -389,6 +419,11 @@ func runSubbotLayoutFixture(t *testing.T, lay childLayout, pol *store.RunLLMRout
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	invocation, prepErr := store.PrepareRunInvocation(ctx, r.cfg.Store, store.ExistingRunInvocation{ID: msg.RunID})
+	if prepErr != nil {
+		t.Fatal(prepErr)
+	}
+	ctx = invocation.Context
 	_, err := r.subbotRunnerFor(msg, parentDir, dir, logger)(ctx, runtime.SubbotRequest{
 		Source: lay.source, ParentRunID: msg.RunID, NodeID: "run_ticket", ReattachKey: "run_ticket",
 	})
@@ -462,6 +497,11 @@ func TestSubbotChildDocumentRecordsTheRootsRouting(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	invocation, prepErr := store.PrepareRunInvocation(ctx, r.cfg.Store, store.ExistingRunInvocation{ID: msg.RunID})
+	if prepErr != nil {
+		t.Fatal(prepErr)
+	}
+	ctx = invocation.Context
 	if _, err := r.subbotRunnerFor(msg, parentDir, dir, iterlog.Nop())(ctx, runtime.SubbotRequest{
 		Source: "../child/main.bot", ParentRunID: msg.RunID, NodeID: "run_ticket", ReattachKey: "run_ticket",
 	}); err == nil {
@@ -537,6 +577,11 @@ func TestSubbotChildGatewayPinWithoutASealedGatewayKeyIsWarned(t *testing.T) {
 				})
 			}
 			var buf bytes.Buffer
+			invocation, prepErr := store.PrepareRunInvocation(ctx, r.cfg.Store, store.ExistingRunInvocation{ID: msg.RunID})
+			if prepErr != nil {
+				t.Fatal(prepErr)
+			}
+			ctx = invocation.Context
 			_, _ = r.subbotRunnerFor(msg, parentDir, dir, iterlog.New(iterlog.LevelWarn, &buf))(ctx, runtime.SubbotRequest{
 				Source: "../child/main.bot", ParentRunID: msg.RunID, NodeID: "run_ticket", ReattachKey: "run_ticket",
 			})
@@ -601,6 +646,11 @@ func TestSubbotChildOfALegacyRootDocWithoutCellsStaysOnTheGateway(t *testing.T) 
 		APIBaseURLs:    map[secrets.Provider]string{secrets.ProviderOpenAICompatible: gw.URL},
 		AmbientRefused: true,
 	})
+	invocation, prepErr := store.PrepareRunInvocation(ctx, r.cfg.Store, store.ExistingRunInvocation{ID: msg.RunID})
+	if prepErr != nil {
+		t.Fatal(prepErr)
+	}
+	ctx = invocation.Context
 	_, cerr := r.subbotRunnerFor(msg, parentDir, dir, iterlog.Nop())(ctx, runtime.SubbotRequest{
 		Source: "../child/main.bot", ParentRunID: msg.RunID, NodeID: "run_ticket", ReattachKey: "run_ticket",
 	})
@@ -635,6 +685,11 @@ func runSubbotUnderARootDocWithoutLaunchRows(t *testing.T, pol *store.RunLLMRout
 	var buf bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	invocation, prepErr := store.PrepareRunInvocation(ctx, r.cfg.Store, store.ExistingRunInvocation{ID: msg.RunID})
+	if prepErr != nil {
+		t.Fatal(prepErr)
+	}
+	ctx = invocation.Context
 	_, err := r.subbotRunnerFor(msg, parentDir, dir, iterlog.New(iterlog.LevelWarn, &buf))(ctx, runtime.SubbotRequest{
 		Source: "../child/main.bot", ParentRunID: msg.RunID, NodeID: "run_ticket", ReattachKey: "run_ticket",
 	})

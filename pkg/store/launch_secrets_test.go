@@ -206,6 +206,23 @@ func TestRedactCheckpoint_MasksACopyAndKeepsTheResumeState(t *testing.T) {
 	}
 }
 
+func TestRedactRunForOutputKeepsApprovalAuthorityPrivate(t *testing.T) {
+	r := &Run{
+		ToolApprovalClaim: &ToolApprovalClaim{InteractionID: "approval-1", Token: "fixture-claim"},
+		Checkpoint: &Checkpoint{
+			InteractionID:          "approval-1",
+			BackendPermissionInput: json.RawMessage(`{"label":"cyan"}`),
+		},
+	}
+	out := RedactRunForOutput(r)
+	if out.ToolApprovalClaim != nil || len(out.Checkpoint.BackendPermissionInput) != 0 {
+		t.Fatal("public copy retained internal approval authority")
+	}
+	if out.Checkpoint.InteractionID != "approval-1" || r.ToolApprovalClaim == nil || len(r.Checkpoint.BackendPermissionInput) == 0 {
+		t.Fatal("redaction removed the public interaction ID or altered the persisted record")
+	}
+}
+
 // A whole-record dump masks both places the grant lives, whichever of the
 // two holds it, and leaves the record it was given intact.
 func TestRedactRunForOutput_MasksInputsAndCheckpointOnACopy(t *testing.T) {
@@ -345,8 +362,9 @@ func TestServerMintedSecretEnv_SkipsAWithdrawal(t *testing.T) {
 	}
 }
 
-// Every server-minted launch var is either the bearer (a secret var) or an
-// endpoint it is presented to (an endpoint var), and nothing else: the run's
+// Every server-minted launch var is either the bearer (a secret var), an
+// endpoint it is presented to (an endpoint var) or a fact about the grant (a
+// fact var, never a host the bearer goes to), and nothing else: the run's
 // secret guard scopes the bearer to the endpoint vars' hosts, so an endpoint
 // left off that list is one the egress gate refuses the grant toward — the
 // dispatch endpoint (#3130) is the latest to join.
@@ -354,6 +372,7 @@ func TestServerMintedLaunchVarsAreTheBearerAndItsEndpoints(t *testing.T) {
 	var union []string
 	union = append(union, ServerMintedSecretVars...)
 	union = append(union, ServerMintedEndpointVars[:]...)
+	union = append(union, ServerMintedFactVars[:]...)
 	sort.Strings(union)
 	want := append([]string(nil), ServerMintedLaunchVars[:]...)
 	sort.Strings(want)

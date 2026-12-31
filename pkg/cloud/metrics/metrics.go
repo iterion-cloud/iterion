@@ -19,7 +19,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // Registry is the shared metric registry. Tests reset it between
@@ -52,6 +52,12 @@ type Registry struct {
 	// delegate session open for the background work it launched.
 	DelegateBackgroundTotal *prometheus.CounterVec // backend, phase (waiting|settled|finalizing|abandoned)
 	RunnerHeartbeatErrors   prometheus.Counter
+	// Warm pauses (ADR-183): the runs this runner keeps warm at a human
+	// gate, how each hold ended (continued|expired|evicted|drained|
+	// superseded|cancelled|refused), and how long it lasted.
+	WarmHolds               prometheus.Gauge
+	WarmHoldOutcomesTotal   *prometheus.CounterVec
+	WarmHoldSeconds         prometheus.Histogram
 	RunnerAdmissionRejected *prometheus.CounterVec // reason (schema|future_epoch)
 	RolloutEpochRegression  *prometheus.CounterVec // component (server|runner)
 
@@ -59,11 +65,46 @@ type Registry struct {
 	// Deliberately NO tenant labels anywhere (cardinality discipline);
 	// per-org accounting lives in the Mongo orgusage counters.
 	WebhookDeliveriesTotal  *prometheus.CounterVec // provider, status
-	WebhookThrottledTotal   *prometheus.CounterVec // provider, reason (rate_limited|quota_exceeded)
+	WebhookThrottledTotal   *prometheus.CounterVec // provider, reason (rate_limited|quota_exceeded|backlog_full)
 	AuthLoginsTotal         *prometheus.CounterVec // result (success|invalid|locked|password_change_required|error)
 	AuthPasswordResetsTotal *prometheus.CounterVec // step (requested|confirmed)
-	LaunchDeniedTotal       *prometheus.CounterVec // reason (org_suspended|monthly_run_quota_exceeded|…)
-	RunsOrphanRecovered     prometheus.Counter
+	// PasswordHashUnsealedAfterArming counts the unsealed password hashes
+	// read once sealing is armed: hashes written unsealed between the
+	// password-hash-sealing migration and the arming of a pod, each sealed
+	// at its account's next sign-in.
+	PasswordHashUnsealedAfterArming prometheus.Counter
+	// AccessRemovalsNotDurableTotal has one fixed-cardinality label and
+	// never identifies the account or credential being retired.
+	AccessRemovalsNotDurableTotal *prometheus.CounterVec
+	// IdPTrustObservationFailuresTotal counts the provider trust fences and
+	// observations an OIDC connector could not complete, by step
+	// (fence|observe); the connector refetches at its next use.
+	IdPTrustObservationFailuresTotal  *prometheus.CounterVec
+	IdPEvidenceWatermarkFailuresTotal prometheus.Counter
+	// AuthTrustVoidWriteFailuresTotal counts the failed attempts of the
+	// boot's comparison of a deployment connector with its trust record, by
+	// outcome (ensure_off|fence|observe); each is retried.
+	AuthTrustVoidWriteFailuresTotal *prometheus.CounterVec
+	LaunchDeniedTotal               *prometheus.CounterVec // reason (org_suspended|monthly_run_quota_exceeded|…)
+	// LaunchGateFailOpenTotal counts the admission checks a launch passed
+	// because a store or the limiter errored (ADR-175 D5), by arm: one
+	// increment per check skipped, so a launch can count an arm more than
+	// once (the gate, then a webhook target's recheck) and may still be
+	// refused by a later check. Never a deliberate bypass. Flat at 0 is a
+	// gate that made every check it was asked to.
+	LaunchGateFailOpenTotal *prometheus.CounterVec // arm
+	// RateLimitFailOpenTotal counts the limiter tiers that admitted a
+	// request because the backend did not answer, by bucket (the limited
+	// route or surface): a route with an account tier asks twice per
+	// request, both under its bucket.
+	RateLimitFailOpenTotal *prometheus.CounterVec // bucket
+	// RateLimitDeniedTotal counts the requests a rate limiter refused, by
+	// bucket. A refused launch (orglaunch) and a refused webhook delivery
+	// (wh) are also in their own series (LaunchDeniedTotal,
+	// WebhookThrottledTotal); a refused connector ingress (wcip) is only
+	// here.
+	RateLimitDeniedTotal *prometheus.CounterVec // bucket
+	RunsOrphanRecovered  prometheus.Counter
 	// OrphanSweepErrors counts sweep-pass steps that could not do their
 	// job (scan failed, lease state unknown, CAS flip failed), by stage.
 	// Flat at 0 with RunsOrphanRecovered also flat is health; a growing
@@ -80,8 +121,16 @@ type Registry struct {
 	// parked run just sits there as failed_resumable.
 	RunsUsageWindowBlocked prometheus.Counter
 	RunsRetryScheduled     prometheus.Counter
-	RunsRetryResumed       *prometheus.CounterVec // result (enqueued|abandoned|failed|slot_wait|window_wait|release_deferred)
-	RunsRetryPending       prometheus.Gauge
+	// RunsRetryResumed counts the sweeper's passes on a due run by result
+	// (enqueued|abandoned|failed|slot_wait|window_wait|release_deferred), and
+	// the frozen-program annotations counted beside a pass's own result:
+	// frozen_readmitted (a park's frozen program republished — a capacity
+	// park's at once, a usage-window park's after its bot's current program
+	// was refused for a changed source), frozen_stale (a record that no
+	// longer binds its run, ignored), frozen_unavailable (a record whose
+	// envelope is gone or corrupt, ignored).
+	RunsRetryResumed *prometheus.CounterVec
+	RunsRetryPending prometheus.Gauge
 	// RunsRetrySweeps is what makes the three above readable. Every one of
 	// them sits at 0 on a healthy idle deployment — and also on a deployment
 	// where the sweeper never started, because a registered-but-never-Set
@@ -127,6 +176,192 @@ type Registry struct {
 	// choice, and paging on one iterion cannot even order would be a page
 	// nobody can clear.
 	BotOverrideUnorderableVersion *prometheus.GaugeVec // slug
+
+	// --- Shared gateway capacity (ADR-167 T2) ----------------------
+	// GatewayAliveRuns is, per gateway host, the alive subbot trees whose
+	// runs hold its capacity subject `gw:<host>` (a tree is one place,
+	// ADR-167 §5), all teams together — the reading an operator sizes the
+	// gateway's bound on. The label is the host, not a tenant: the gateways
+	// with alive runs are few, and a host with none has no series (a whole
+	// pass replaces the vector).
+	GatewayAliveRuns *GaugeSnapshot // host
+	// GatewayAliveRunsUnavailable keeps the gauge above readable: a host
+	// absent there reads "no alive run" both on a quiet gateway and on a
+	// replica whose read failed, so a failed or timed-out read raises this
+	// and HOLDS the per-host values. A SampledGauge: only the process that
+	// samples (the server) publishes it, so a runner pod sharing the
+	// registry never reports an availability nobody measured.
+	GatewayAliveRunsUnavailable *SampledGauge
+
+	// --- Capacity transit (ADR-167 T4a) -----------------------------
+	// CapacityReassertTotal counts the runner's re-assertions of the places
+	// a delivery's admission reserved, by stage (delivery: at pickup, under
+	// the run's lock; pre_engine: before the engine loads a delivery whose
+	// clone outlasted a quarter of the hold; claim: at the engine's claim),
+	// outcome (held, missing: the place is gone and the run parks, error:
+	// the ledger did not answer, expired: the hold lapsed before the claim,
+	// legacy: a message from a publisher older than the guard, resumed
+	// unguarded, unheld_out_of_transit: a delivery that proceeds for a run
+	// holding nothing — neither alive nor in its transit — while the run's
+	// stamp names a subject its message holds no place for and the ledger
+	// counts nobody on — counted per such subject; since ADR-167 T4b a run
+	// resumed in place while the ledger counts a holder on such a subject
+	// parks instead, counted missing)
+	// and kind (key|gateway). legacy must read 0 before the per-gateway bound
+	// moves to enforce.
+	CapacityReassertTotal *prometheus.CounterVec // stage, outcome, kind
+	// CapacityTransitEndTotal counts the transits a delivery ended itself
+	// because it resumed nothing (restored: the continuation put back;
+	// claimed_or_moved: the run had moved on and nothing was written).
+	CapacityTransitEndTotal *prometheus.CounterVec // outcome
+	// CapacityLaunchReassertTotal counts the launch's re-assertion of its
+	// admission right before publishing (held; reserved_again: the entry was
+	// gone and a new reservation took a place; parked: none was free;
+	// error: the ledger did not answer and the launch failed).
+	CapacityLaunchReassertTotal *prometheus.CounterVec // outcome
+	// CapacityFrozenProgramTotal counts what a runner's park did with the
+	// program of the delivery it parked, by source — capacity (a lost
+	// capacity place) or usage_window (a provider usage window) — and
+	// outcome: written (a started run, parked with its program frozen for
+	// the retry sweeper's re-admission), not_started (nothing ran, nothing
+	// frozen: the re-admission resumes the bot's current program),
+	// freeze_failed and hash_mismatch (a started run parked without its
+	// program — its re-admission resumes the current program, refused if it
+	// changed). written and not_started count a park once it lands; a failed
+	// freeze is counted when it fails, a park the store then refused
+	// included.
+	CapacityFrozenProgramTotal *prometheus.CounterVec // source, outcome
+	// IRCopyReapTotal counts what the IR copy reaper did with each copy it
+	// claimed (ADR-186): reaped (object deleted, record forgotten), refused
+	// (the record names a key that is not its copy's own object: left in
+	// place) or error (a claim, a delete or a forget failed: retried once
+	// the claim is stale).
+	IRCopyReapTotal *prometheus.CounterVec // outcome
+	// IRCopyReferenceTotal counts the re-references of an IR copy when a
+	// message that names it starts a new life (ADR-186), by site (park: a
+	// runner parks it on the DLQ; hold: a runner still holds its delivery;
+	// replay: an operator replays it) and
+	// outcome (referenced, adopted, claimed, unknown, error).
+	IRCopyReferenceTotal *prometheus.CounterVec // site, outcome
+}
+
+// Outcomes and stages of CapacityReassertTotal and its siblings.
+const (
+	CapacityStageDelivery  = "delivery"
+	CapacityStagePreEngine = "pre_engine"
+	CapacityStageClaim     = "claim"
+
+	CapacityHeld    = "held"
+	CapacityMissing = "missing"
+	CapacityError   = "error"
+	CapacityExpired = "expired"
+	CapacityLegacy  = "legacy"
+	// CapacityUnheldOutOfTransit is a delivery stage's count, per subject, of
+	// a resume of a run holding nothing on a subject its message does not
+	// hold (runner countUnheldOutOfTransit).
+	CapacityUnheldOutOfTransit = "unheld_out_of_transit"
+
+	CapacityKindKey     = "key"
+	CapacityKindGateway = "gateway"
+	// CapacityKindNone is the kind of a count that names no subject (legacy).
+	CapacityKindNone = "none"
+
+	CapacityTransitRestored       = "restored"
+	CapacityTransitClaimedOrMoved = "claimed_or_moved"
+
+	CapacityLaunchHeld          = "held"
+	CapacityLaunchReservedAgain = "reserved_again"
+	CapacityLaunchParked        = "parked"
+	CapacityLaunchError         = "error"
+
+	FrozenProgramWritten      = "written"
+	FrozenProgramNotStarted   = "not_started"
+	FrozenProgramFreezeFailed = "freeze_failed"
+	FrozenProgramHashMismatch = "hash_mismatch"
+
+	// The sources of CapacityFrozenProgramTotal: the values of
+	// store.FrozenProgramSourceCapacity and store.FrozenProgramSourceUsageWindow,
+	// restated so this package stays a leaf (a runner test pins them equal).
+	FrozenProgramSourceCapacity    = "capacity"
+	FrozenProgramSourceUsageWindow = "usage_window"
+)
+
+// The reasons of WebhookThrottledTotal.
+const (
+	WebhookThrottledRateLimited   = "rate_limited"
+	WebhookThrottledQuotaExceeded = "quota_exceeded"
+	WebhookThrottledBacklogFull   = "backlog_full"
+)
+
+// webhookProviders are the inbound webhook providers the server accepts
+// (pkg/server supportedProviders, which a server test pins equal): the
+// provider label of WebhookThrottledTotal.
+var webhookProviders = []string{"gitlab", "github", "forgejo", "generic", "connector"}
+
+// launchDeniedReasons are the admission gate's denial tokens (pkg/server's
+// deny* constants, which a server test pins equal): the reason label of
+// LaunchDeniedTotal.
+var launchDeniedReasons = []string{
+	"org_suspended",
+	"monthly_run_quota_exceeded",
+	"monthly_cost_cap_exceeded",
+	"team_monthly_run_quota_exceeded",
+	"team_monthly_cost_cap_exceeded",
+	"concurrency_cap_exceeded",
+	"launch_rate_limited",
+	"repo_quota_exceeded",
+	"no_workspace",
+	"member_role_required",
+	"fork_team_unreadable",
+	"fork_org_unreadable",
+	"fork_metering_unavailable",
+	"fork_metering_error",
+	"fork_author_run_quota_exceeded",
+	"fork_author_cost_cap_exceeded",
+	"resume_run_unreadable",
+	"fork_run_unfunded",
+	"fork_funding_unreadable",
+	"fork_funding_unjudgeable",
+	"fork_lane_pool_refused",
+	"maintenance_fence",
+}
+
+// launchGateFailOpenArms are the admission gate's fail-open arms (pkg/server's
+// gateFailOpen* constants, which a server test pins equal): the arm label of
+// LaunchGateFailOpenTotal.
+var launchGateFailOpenArms = []string{
+	"team_read",
+	"org_read",
+	"budget_floor_read",
+	"repo_usage",
+	"active_count",
+	"rate_limiter",
+	"allow_run",
+	"team_ceiling",
+}
+
+// rateLimitBuckets are the routes and surfaces the server's rate limiter is
+// asked about (the bucket argument of pkg/server's rateLimit and
+// limitRoute calls, which a server test pins equal): the bucket label of
+// RateLimitFailOpenTotal and RateLimitDeniedTotal.
+var rateLimitBuckets = []string{
+	"login",
+	"mfa",
+	"mfa-mail",
+	"agora",
+	"register",
+	"refresh",
+	"pwproof",
+	"legal",
+	"pushsub",
+	"pushtest",
+	"orglaunch",
+	"wh",
+	"wcip",
+	"csip",
+	"cs",
+	"agora-relay",
+	"agora-take",
 }
 
 // The dispositions of one pull-forward probe, each counted at the ONE site
@@ -212,6 +447,19 @@ func New() *Registry {
 		Name: "iterion_delegate_background_total",
 		Help: "Delegate sessions kept open for the background work they launched, by backend and lifecycle phase (waiting | settled | finalizing: iterion asked for the report before the work was done | abandoned: work that never reported back was lost with the session).",
 	}, []string{"backend", "phase"})
+	r.WarmHolds = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "iterion_warm_holds",
+		Help: "Runs this runner keeps warm at a human gate (ADR-183): their sandbox and slot stay up until an answer, the window's end or an eviction.",
+	})
+	r.WarmHoldOutcomesTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "iterion_warm_hold_outcomes_total",
+		Help: "Warm holds by how they ended: continued in place, expired, evicted by a waiting launch, drained, superseded, cancelled, refused.",
+	}, []string{"outcome"})
+	r.WarmHoldSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:    "iterion_warm_hold_seconds",
+		Help:    "How long a warm hold lasted, from the pause to its continuation or its park.",
+		Buckets: prometheus.ExponentialBuckets(1, 2, 13), // 1s … ~68min
+	})
 	r.RunnerHeartbeatErrors = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "iterion_runner_heartbeat_errors_total",
 		Help: "Number of NATS KV lease refresh failures encountered while a run was in flight.",
@@ -231,12 +479,31 @@ func New() *Registry {
 	}, []string{"provider", "status"})
 	r.WebhookThrottledTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "iterion_webhook_throttled_total",
-		Help: "Inbound webhook deliveries rejected before processing, by provider and reason (rate_limited|quota_exceeded).",
+		Help: "Inbound webhook deliveries rejected before processing, by provider and reason (rate_limited|quota_exceeded|backlog_full).",
 	}, []string{"provider", "reason"})
 	r.AuthLoginsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "iterion_auth_logins_total",
 		Help: "Password login attempts by result.",
 	}, []string{"result"})
+	r.AccessRemovalsNotDurableTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "iterion_access_removals_not_durable_total",
+		Help: "Access removals applied on the primary without majority acknowledgement, by kind.",
+	}, []string{"kind"})
+	r.PasswordHashUnsealedAfterArming = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "iterion_password_hash_unsealed_after_arming_total",
+		Help: "Unsealed password hashes read once password hash sealing is armed; each is sealed at its account's next sign-in.",
+	})
+	r.IdPEvidenceWatermarkFailuresTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "iterion_idp_evidence_watermark_failures_total", Help: "Link evidence watermark advances with an unknown write outcome.",
+	})
+	r.IdPTrustObservationFailuresTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "iterion_idp_trust_observation_failures_total",
+		Help: "Provider trust fences and observations an OIDC connector could not complete, by step (fence|observe).",
+	}, []string{"step"})
+	r.AuthTrustVoidWriteFailuresTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "iterion_auth_trust_void_write_failures_total",
+		Help: "Failed attempts of the boot's comparison of a deployment OIDC connector with its trust record, by outcome (ensure_off|fence|observe); each is retried.",
+	}, []string{"outcome"})
 	r.AuthPasswordResetsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "iterion_auth_password_resets_total",
 		Help: "Self-service password reset flow progression (requested|confirmed).",
@@ -245,6 +512,18 @@ func New() *Registry {
 		Name: "iterion_launch_denied_total",
 		Help: "Run launches denied by the admission gate, by stable reason token.",
 	}, []string{"reason"})
+	r.LaunchGateFailOpenTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "iterion_launch_gate_fail_open_total",
+		Help: "Admission checks a launch passed because a store or the rate limiter errored, by arm (one per check skipped; the launch may still be refused later).",
+	}, []string{"arm"})
+	r.RateLimitFailOpenTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "iterion_ratelimit_fail_open_total",
+		Help: "Rate-limiter tiers that admitted a request because the backend did not answer, by bucket.",
+	}, []string{"bucket"})
+	r.RateLimitDeniedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "iterion_ratelimit_denied_total",
+		Help: "Requests a rate limiter refused (429), by bucket.",
+	}, []string{"bucket"})
 	r.RunsOrphanRecovered = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "iterion_runs_orphan_recovered_total",
 		Help: "Stranded queued/running runs the sweeper flipped to failed_resumable.",
@@ -263,7 +542,7 @@ func New() *Registry {
 	})
 	r.RunsRetryResumed = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "iterion_runs_retry_resumed_total",
-		Help: "Outcomes of the retry sweeper acting on a due run, by result.",
+		Help: "Outcomes of the retry sweeper acting on a due run, by result. frozen_readmitted, frozen_stale and frozen_unavailable annotate a park's frozen program (a capacity park's, re-admitted at once; a usage-window park's, re-admitted when its bot's current program is refused for a changed source) and are counted beside the pass's own result (enqueued, failed...), never instead of it.",
 	}, []string{"result"})
 	r.RunsRetryPending = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "iterion_runs_retry_pending",
@@ -294,6 +573,38 @@ func New() *Registry {
 		Help: "1 when the platform override of this slug and the bundle below it cannot be ordered — a free-form or suffixed version, or a side that declares no version at all — so no staleness verdict is made either way. Informational: no alert rule reads this series.",
 	}, []string{"slug"})
 
+	r.GatewayAliveRuns = newGaugeSnapshot(prometheus.GaugeOpts{
+		Name: "iterion_gateway_alive_runs",
+		Help: "Alive subbot trees holding gw:<host> (ADR-167 §5: a tree is one place), all teams together. Every server replica samples the same listing: aggregate with max over the replicas whose iterion_gateway_alive_runs_unavailable is 0, never sum — a blind replica holds its last values. A host with none has no series.",
+	}, "host")
+	r.GatewayAliveRunsUnavailable = newSampledGauge(prometheus.GaugeOpts{
+		Name: "iterion_gateway_alive_runs_unavailable",
+		Help: "1 until a pass succeeds and after any failed or timed-out read; the per-host series of iterion_gateway_alive_runs then hold their last values. Published only by a process that samples them (the server).",
+	})
+	r.CapacityReassertTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "iterion_capacity_reassert_total",
+		Help: "Runner re-assertions of the capacity places a delivery's admission reserved (ADR-167 C2), by stage (delivery|pre_engine|claim), outcome (held|missing|error|expired|legacy|unheld_out_of_transit) and kind (key|gateway). legacy counts messages from a publisher older than the guard, resumed unguarded: it must read 0 before the per-gateway bound enforces. unheld_out_of_transit counts, per subject, a delivery that resumes a run holding nothing — neither alive nor in its transit: the hold lapsed or was never stamped, or an operator pause — while the run's stamp names a subject its message holds no place for: nothing re-asserts it, and the delivery proceeds.",
+	}, []string{"stage", "outcome", "kind"})
+	r.CapacityTransitEndTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "iterion_capacity_transit_end_total",
+		Help: "Capacity transits a delivery ended itself because it resumed nothing: restored (the continuation put back) or claimed_or_moved (the run had moved on).",
+	}, []string{"outcome"})
+	r.CapacityLaunchReassertTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "iterion_capacity_launch_reassert_total",
+		Help: "A launch's re-assertion of its capacity places right before it publishes (ADR-167 C3): held, reserved_again (the entry was gone, a new reservation took a place), parked (none was free) or error (the ledger did not answer, the launch failed).",
+	}, []string{"outcome"})
+	r.CapacityFrozenProgramTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "iterion_capacity_frozen_program_total",
+		Help: "What a runner's park did with the program of the delivery it parked (ADR-167 T4a), by source (capacity: a lost capacity place; usage_window: a provider usage window) and outcome: written (a started run's program frozen for its re-admission), not_started (nothing ran, the re-admission resumes the current bot), freeze_failed or hash_mismatch (a started run parked without its program — its re-admission resumes the current program, refused if it changed). written and not_started count a park once it lands; a failed freeze is counted when it fails, a park the store then refused included.",
+	}, []string{"source", "outcome"})
+	r.IRCopyReapTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "iterion_ir_copy_reap_total",
+		Help: "What the IR copy reaper did with each offloaded IR copy it claimed past its retention (ADR-186): reaped (object deleted, ledger record forgotten), refused (the record names a key that is not its copy's own object, left in place) or error (a claim, a delete or a forget failed; a later pass retries once the claim is stale). Only the replica holding the ir-copy-reaper lease counts.",
+	}, []string{"outcome"})
+	r.IRCopyReferenceTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "iterion_ir_copy_reference_total",
+		Help: "Re-references of an offloaded IR copy when a message that names it starts a new life (ADR-186), by site (park: a runner parks it on the DLQ; hold: a runner still holds its delivery; replay: an operator replays it) and outcome (referenced; adopted: a copy written before the ledger; claimed: the reaper took it, so a replay is refused; unknown: no record, the copy is gone; error: the ledger did not answer — a park proceeds, and its replay re-checks).",
+	}, []string{"site", "outcome"})
 	r.DLQDepthByPool = newGaugeSnapshot(prometheus.GaugeOpts{
 		Name: "iterion_dlq_depth_by_pool",
 		Help: "Messages parked on each registry-known, non-disabled runner pool DLQ.",
@@ -303,16 +614,63 @@ func New() *Registry {
 		r.RunsCreatedTotal, r.RunsActive, r.RunDurationSeconds,
 		r.WSConnections, r.MongoChangeStreamLagS,
 		r.NATSPendingMessages, r.NATSStalled, r.WorkspaceCloneDuration,
-		r.LLMTokensTotal, r.LLMCostUSDTotal, r.DelegateIdleDeadlockTotal, r.DelegateBackgroundTotal, r.RunnerHeartbeatErrors,
+		r.LLMTokensTotal, r.LLMCostUSDTotal, r.DelegateIdleDeadlockTotal, r.DelegateBackgroundTotal, r.RunnerHeartbeatErrors, r.WarmHolds, r.WarmHoldOutcomesTotal, r.WarmHoldSeconds,
 		r.RunnerAdmissionRejected, r.RolloutEpochRegression,
 		r.WebhookDeliveriesTotal, r.WebhookThrottledTotal,
-		r.AuthLoginsTotal, r.AuthPasswordResetsTotal,
-		r.LaunchDeniedTotal, r.RunsOrphanRecovered, r.OrphanSweepErrors, r.DLQDepth, r.DLQDepthByPool,
+		r.AuthLoginsTotal, r.AuthPasswordResetsTotal, r.PasswordHashUnsealedAfterArming, r.AccessRemovalsNotDurableTotal,
+		r.IdPTrustObservationFailuresTotal, r.AuthTrustVoidWriteFailuresTotal, r.IdPEvidenceWatermarkFailuresTotal,
+		r.LaunchDeniedTotal, r.LaunchGateFailOpenTotal, r.RateLimitFailOpenTotal, r.RateLimitDeniedTotal,
+		r.RunsOrphanRecovered, r.OrphanSweepErrors, r.DLQDepth, r.DLQDepthByPool,
 		r.BotOverrideShadowsNewer, r.BotShadowCheckUnavailable, r.BotOverrideUnorderableVersion,
+		r.GatewayAliveRuns, r.GatewayAliveRunsUnavailable,
 		r.RunsUsageWindowBlocked, r.RunsRetryScheduled,
 		r.RunsRetryResumed, r.RunsRetryPending, r.RunsRetrySweeps, r.RunsRetryProbes,
+		r.CapacityReassertTotal, r.CapacityTransitEndTotal, r.CapacityLaunchReassertTotal,
+		r.CapacityFrozenProgramTotal, r.IRCopyReapTotal, r.IRCopyReferenceTotal,
 	)
+	r.createRuleChildren()
 	return r
+}
+
+// createRuleChildren creates at 0 every child a chart rule reads through
+// increase() or rate() (charts/iterion/templates/prometheus-rule.yaml), on
+// every process at its boot. A child born by its first Inc is first scraped
+// at 1, and increase() never sees that event: a single freeze failure, a
+// single legacy resume per pod, would read 0. An event before a pod's first
+// scrape stays invisible all the same.
+func (r *Registry) createRuleChildren() {
+	for _, reason := range launchDeniedReasons {
+		r.LaunchDeniedTotal.WithLabelValues(reason)
+	}
+	for _, arm := range launchGateFailOpenArms {
+		r.LaunchGateFailOpenTotal.WithLabelValues(arm)
+	}
+	for _, bucket := range rateLimitBuckets {
+		r.RateLimitFailOpenTotal.WithLabelValues(bucket)
+	}
+	for _, provider := range webhookProviders {
+		for _, reason := range []string{WebhookThrottledRateLimited, WebhookThrottledQuotaExceeded, WebhookThrottledBacklogFull} {
+			r.WebhookThrottledTotal.WithLabelValues(provider, reason)
+		}
+	}
+	for _, stage := range []string{CapacityStageDelivery, CapacityStagePreEngine, CapacityStageClaim} {
+		for _, kind := range []string{CapacityKindKey, CapacityKindGateway} {
+			r.CapacityReassertTotal.WithLabelValues(stage, CapacityError, kind)
+		}
+	}
+	r.CapacityReassertTotal.WithLabelValues(CapacityStageDelivery, CapacityLegacy, CapacityKindNone)
+	r.CapacityLaunchReassertTotal.WithLabelValues(CapacityLaunchError)
+	for _, source := range []string{FrozenProgramSourceCapacity, FrozenProgramSourceUsageWindow} {
+		for _, outcome := range []string{FrozenProgramFreezeFailed, FrozenProgramHashMismatch} {
+			r.CapacityFrozenProgramTotal.WithLabelValues(source, outcome)
+		}
+	}
+	for _, outcome := range []string{"refused", "error"} {
+		r.IRCopyReapTotal.WithLabelValues(outcome)
+	}
+	for _, site := range []string{"park", "hold", "replay"} {
+		r.IRCopyReferenceTotal.WithLabelValues(site, "error")
+	}
 }
 
 // Handler returns an http.Handler suitable for mounting at /metrics.

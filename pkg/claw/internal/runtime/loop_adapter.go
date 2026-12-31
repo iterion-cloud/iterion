@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/plugins"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/plugins"
 )
 
 // LoopAdapter wraps a *ConversationLoop and implements the interface contracts

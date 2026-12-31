@@ -8,9 +8,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // W1/W2: restoring the nil-only token stamp preserves the forged zero or
@@ -49,9 +49,11 @@ func TestDelegateMetadataUsesOnlyHarnessCounters(t *testing.T) {
 func TestDelegateOutputExitsUseTheMetadataBoundary(t *testing.T) {
 	t.Parallel()
 	for file, names := range map[string][]string{
-		"executor_build_task.go": {"meteredFailureOutput", "executeBackend", "validateAndRetry", "extractStructuredViaClaw"},
-		"executor_router.go":     {"executeLLMRouterUnified"},
-		"claw_backend.go":        {"executeViaSandboxRunner"},
+		"executor_build_task.go":       {"meteredFailureOutput", "executeBackend"},
+		"output_correction_round.go":   {"setCandidate"},
+		"output_correction_extract.go": {"extractStructuredCorrection"},
+		"executor_router.go":           {"executeLLMRouterUnified"},
+		"claw_backend.go":              {"executeViaSandboxRunner"},
 	} {
 		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
 		if err != nil {

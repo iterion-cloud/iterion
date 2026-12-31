@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The container half of #2650 (#2874): registerSandboxLocalTools registers
@@ -87,6 +89,53 @@ func TestRegisterSandboxLocalTools_ScratchDirIsAReadRoot(t *testing.T) {
 	}
 	if _, err := readFile(t, bare, brief); err == nil || !strings.Contains(err.Error(), "outside workspace") {
 		t.Fatalf("without the scratch root, read_file(%q) = %v, want a refusal", brief, err)
+	}
+}
+
+// The scope is read off the task: the list a launcher pushes with its anchor, or
+// the one scratch directory of a launcher that predates the list.
+func TestSandboxScratchScopeOf(t *testing.T) {
+	for name, tc := range map[string]struct {
+		task delegate.IOTask
+		want sandboxScratchScope
+	}{
+		"pushed":     {delegate.IOTask{ScratchAnchor: "/s", ScratchReadRoots: []string{"/s/runs/1", "/s"}, ScratchDir: "/s", AutoMemoryDir: "/m"}, sandboxScratchScope{anchor: "/s", roots: []string{"/s/runs/1", "/s"}, memory: "/m"}},
+		"older":      {delegate.IOTask{ScratchDir: "/s"}, sandboxScratchScope{roots: []string{"/s"}}},
+		"no scratch": {delegate.IOTask{}, sandboxScratchScope{}},
+	} {
+		if got := sandboxScratchScopeOf(&tc.task); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %+v, want %+v", name, got, tc.want)
+		}
+	}
+}
+
+// A sandboxed node reads back its own MEMORY.md directory, which a shared state
+// mount puts outside the workspace, and no other node's.
+func TestRegisterSandboxLocalTools_ReadsTheNodesOwnMemory(t *testing.T) {
+	state := t.TempDir()
+	reg := tool.NewRegistry()
+	if err := registerSandboxLocalTools(reg, t.TempDir(), sandboxScratchScopeOf(&delegate.IOTask{AutoMemoryDir: filepath.Join(state, "node-1")}), nil, 0, nil, false, store.RunTrustDefault); err != nil {
+		t.Fatal(err)
+	}
+	read, err := reg.Resolve("read_file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for node, want := range map[string]bool{"node-1": true, "node-2": false} {
+		path := filepath.Join(state, node, "topics", "deploy.md")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("a note"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := read.Execute(t.Context(), raw); strings.Contains(out, "a note") != want {
+			t.Errorf("the notes of %s read: %q (%v), want them: %v", node, out, err, want)
+		}
 	}
 }
 

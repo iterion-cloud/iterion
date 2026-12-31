@@ -10,12 +10,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
-	"github.com/SocialGouv/iterion/pkg/dsl/readbudget"
-	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/readbudget"
+	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ---------------------------------------------------------------------------
@@ -773,7 +773,7 @@ func (c *compiler) compile() *Workflow {
 		interaction = &im
 	}
 
-	wfCodemode, wfCodemodeBounds := c.compileCodemode(wf.Codemode, "workflow", wf.Name)
+	wfCodemode, wfCodemodeDefer, wfCodemodeBounds, wfCodemodeSubagents := c.compileCodemode(wf.Codemode, "workflow", wf.Name)
 
 	w := &Workflow{
 		Name:                wf.Name,
@@ -790,6 +790,7 @@ func (c *compiler) compile() *Workflow {
 		Secrets:             secrets,
 		Presets:             presets,
 		Attachments:         attachments,
+		BusinessStores:      compileBusinessStores(wf.BusinessStores),
 		Loops:               loops,
 		Foreaches:           foreaches,
 		Budget:              budget,
@@ -804,11 +805,14 @@ func (c *compiler) compile() *Workflow {
 		Contracts:           contracts,
 		Contract:            contract,
 		Worktree:            c.worktreeMode(wf.Name, wf.Worktree),
+		WorktreeDeclared:    strings.TrimSpace(wf.Worktree) != "",
 		Compress:            wf.Compress,
 		AutoMemory:          wf.AutoMemory,
 		AmbientContext:      wf.AmbientContext,
 		Codemode:            wfCodemode,
+		CodemodeDefer:       wfCodemodeDefer,
 		CodemodeBounds:      wfCodemodeBounds,
+		CodemodeSubagents:   wfCodemodeSubagents,
 		LoopBudgetGuard:     wf.LoopBudgetGuard,
 		RepoDevbox:          wf.RepoDevbox,
 		WorkspaceCheckpoint: wf.WorkspaceCheckpoint,
@@ -991,6 +995,15 @@ func defaultWorktreeMode(raw string) string {
 		// what worktreeMode refused, never a silent default.
 		return v
 	}
+}
+
+// DeclaresWorktreeAuto reports whether the workflow itself declares
+// `worktree: auto`: it works in a per-run worktree whose commits the runner
+// banks to the run's branch on the forge (refs/heads/iterion/run-<id>). The
+// auto default an unset field resolves to does not count — a bot that banks
+// says so.
+func (w *Workflow) DeclaresWorktreeAuto() bool {
+	return w != nil && w.WorktreeDeclared && w.Worktree == "auto"
 }
 
 // worktreeMode canonicalises a workflow's `worktree:` and refuses a value
@@ -1178,7 +1191,7 @@ func (c *compiler) compileAgents() {
 		if !ok {
 			continue
 		}
-		agentCodemode, agentCodemodeBounds := c.compileCodemode(a.Codemode, "agent", a.Name)
+		agentCodemode, agentCodemodeDefer, agentCodemodeBounds, agentCodemodeSubagents := c.compileCodemode(a.Codemode, "agent", a.Name)
 		c.nodes[a.Name] = &AgentNode{
 			BaseNode:          BaseNode{ID: a.Name, Description: a.Description},
 			LLMFields:         llm,
@@ -1205,7 +1218,9 @@ func (c *compiler) compileAgents() {
 			AutoMemory:        a.AutoMemory,
 			AmbientContext:    a.AmbientContext,
 			Codemode:          agentCodemode,
+			CodemodeDefer:     agentCodemodeDefer,
 			CodemodeBounds:    agentCodemodeBounds,
+			CodemodeSubagents: agentCodemodeSubagents,
 			Permission:        a.Permission,
 			PermissionAllow:   a.Allow,
 			PermissionAsk:     a.Ask,
@@ -1225,7 +1240,7 @@ func (c *compiler) compileJudges() {
 		if !ok {
 			continue
 		}
-		judgeCodemode, judgeCodemodeBounds := c.compileCodemode(j.Codemode, "judge", j.Name)
+		judgeCodemode, judgeCodemodeDefer, judgeCodemodeBounds, judgeCodemodeSubagents := c.compileCodemode(j.Codemode, "judge", j.Name)
 		c.nodes[j.Name] = &JudgeNode{
 			BaseNode:          BaseNode{ID: j.Name, Description: j.Description},
 			LLMFields:         llm,
@@ -1251,7 +1266,9 @@ func (c *compiler) compileJudges() {
 			AutoMemory:        j.AutoMemory,
 			AmbientContext:    j.AmbientContext,
 			Codemode:          judgeCodemode,
+			CodemodeDefer:     judgeCodemodeDefer,
 			CodemodeBounds:    judgeCodemodeBounds,
+			CodemodeSubagents: judgeCodemodeSubagents,
 			Permission:        j.Permission,
 			PermissionAllow:   j.Allow,
 			PermissionAsk:     j.Ask,

@@ -1,57 +1,30 @@
 {
   "revi-converse": {
     "walk": {
-      "Providers": [
-        "anthropic",
-        "zai"
-      ],
-      "NarrowSafe": true,
-      "EnvDeferred": true,
+      "Providers": null,
+      "NarrowSafe": false,
+      "EnvDeferred": false,
       "Unknown": null,
       "EnvFunded": null,
-      "ForfaitFirst": [
-        "anthropic"
-      ],
-      "Pins": {
-        "anthropic": [
-          "converse_agent"
-        ],
-        "zai": [
-          "converse_agent#glm"
-        ]
-      },
-      "Sites": {
-        "converse_agent": [
-          "anthropic"
-        ],
-        "converse_agent#glm": [
-          "zai"
-        ]
-      },
+      "ForfaitFirst": null,
+      "Pins": null,
+      "Sites": null,
       "Forbidden": null,
       "ForbiddenPrimary": null,
       "DecidedPrimary": null,
       "Unreadable": null,
       "AnthropicWireDefaultReads": [
         "anthropic",
-        "moonshot",
         "zai"
       ],
       "GatewaySites": null,
-      "DeferredSites": [
-        "converse_agent",
-        "converse_agent#glm"
+      "DeferredSites": null,
+      "UnattributedSites": [
+        "converse_agent"
       ],
-      "UnattributedSites": null,
       "WireDefaultSites": {
         "converse_agent": [
           "anthropic",
-          "moonshot",
-          "zai"
-        ],
-        "converse_agent#glm": [
-          "anthropic",
-          "moonshot",
           "zai"
         ]
       }
@@ -61,134 +34,64 @@
       {
         "id": "converse_agent",
         "kind": "node",
-        "backend": "claude_code",
+        "backend": "claw",
         "legs": [
           {
-            "Provider": "anthropic",
+            "Provider": "",
             "Model": ""
           }
         ],
-        "model": "claude-opus-5-5",
+        "model": "",
         "role": "node",
         "host": false,
         "rescue": false
-      },
-      {
-        "id": "converse_agent#glm",
-        "kind": "fallback",
-        "backend": "claude_code",
-        "legs": [
-          {
-            "Provider": "zai",
-            "Model": ""
-          }
-        ],
-        "model": "${ITERION_VIBE_MODEL_CLAUDE_FALLBACK:-glm-5.3}",
-        "role": "node",
-        "host": false,
-        "rescue": true
       }
     ],
     "supervisors": null
   },
   "review-pr": {
     "walk": {
-      "Providers": [
-        "anthropic",
-        "openai",
-        "zai"
-      ],
+      "Providers": null,
       "NarrowSafe": false,
-      "EnvDeferred": true,
+      "EnvDeferred": false,
       "Unknown": null,
       "EnvFunded": null,
       "ForfaitFirst": null,
-      "Pins": {
-        "anthropic": [
-          "reviewer_alternate",
-          "supervisor:pacer"
-        ],
-        "openai": [
-          "converge",
-          "reviewer",
-          "reviewer_glance",
-          "supervisor:pacer_gpt"
-        ],
-        "zai": [
-          "reviewer_alternate#glm"
-        ]
-      },
-      "Sites": {
-        "converge": [
-          "openai"
-        ],
-        "reviewer": [
-          "openai"
-        ],
-        "reviewer_alternate": [
-          "anthropic"
-        ],
-        "reviewer_alternate#glm": [
-          "zai"
-        ],
-        "reviewer_glance": [
-          "openai"
-        ],
-        "supervisor:pacer": [
-          "anthropic"
-        ],
-        "supervisor:pacer_gpt": [
-          "openai"
-        ]
-      },
+      "Pins": null,
+      "Sites": null,
       "Forbidden": null,
       "ForbiddenPrimary": null,
       "DecidedPrimary": null,
       "Unreadable": null,
       "AnthropicWireDefaultReads": [
         "anthropic",
-        "moonshot",
         "zai"
       ],
       "GatewaySites": null,
-      "DeferredSites": [
+      "DeferredSites": null,
+      "UnattributedSites": [
         "converge",
         "reviewer",
         "reviewer_alternate",
-        "reviewer_alternate#glm",
         "reviewer_glance",
         "supervisor:pacer",
         "supervisor:pacer_gpt"
       ],
-      "UnattributedSites": [
-        "converge",
-        "reviewer",
-        "reviewer_glance"
-      ],
       "WireDefaultSites": {
         "converge": [
           "anthropic",
-          "moonshot",
           "zai"
         ],
         "reviewer": [
           "anthropic",
-          "moonshot",
           "zai"
         ],
         "reviewer_alternate": [
           "anthropic",
-          "moonshot",
-          "zai"
-        ],
-        "reviewer_alternate#glm": [
-          "anthropic",
-          "moonshot",
           "zai"
         ],
         "reviewer_glance": [
           "anthropic",
-          "moonshot",
           "zai"
         ]
       }
@@ -205,7 +108,7 @@
             "Model": ""
           }
         ],
-        "model": "openai/gpt-6-sol",
+        "model": "",
         "role": "node",
         "host": false,
         "rescue": false
@@ -220,7 +123,7 @@
             "Model": ""
           }
         ],
-        "model": "openai/gpt-6-astra",
+        "model": "",
         "role": "node",
         "host": false,
         "rescue": false
@@ -228,32 +131,17 @@
       {
         "id": "reviewer_alternate",
         "kind": "node",
-        "backend": "claude_code",
+        "backend": "claw",
         "legs": [
           {
-            "Provider": "anthropic",
+            "Provider": "",
             "Model": ""
           }
         ],
-        "model": "claude-opus-5-5",
+        "model": "",
         "role": "node",
         "host": false,
         "rescue": false
-      },
-      {
-        "id": "reviewer_alternate#glm",
-        "kind": "fallback",
-        "backend": "claude_code",
-        "legs": [
-          {
-            "Provider": "zai",
-            "Model": ""
-          }
-        ],
-        "model": "${ITERION_VIBE_MODEL_CLAUDE_FALLBACK:-glm-5.3}",
-        "role": "node",
-        "host": false,
-        "rescue": true
       },
       {
         "id": "reviewer_glance",
@@ -265,7 +153,7 @@
             "Model": ""
           }
         ],
-        "model": "openai/gpt-6-luna",
+        "model": "",
         "role": "node",
         "host": false,
         "rescue": false
@@ -280,7 +168,7 @@
             "Model": ""
           }
         ],
-        "model": "anthropic/claude-opus-5-5",
+        "model": "",
         "role": "supervisor",
         "host": true,
         "rescue": true
@@ -295,7 +183,7 @@
             "Model": ""
           }
         ],
-        "model": "openai/gpt-6-sol",
+        "model": "",
         "role": "supervisor",
         "host": true,
         "rescue": true
@@ -304,13 +192,13 @@
     "supervisors": [
       {
         "name": "pacer",
-        "model": "${ITERION_VIBE_MODEL_SUPERVISOR:-anthropic/claude-opus-5-5}",
+        "model": "",
         "provider_hint": "",
         "gateway_watched": false
       },
       {
         "name": "pacer_gpt",
-        "model": "${ITERION_VIBE_MODEL_SUPERVISOR_GPT:-openai/gpt-6-sol}",
+        "model": "",
         "provider_hint": "",
         "gateway_watched": false
       }

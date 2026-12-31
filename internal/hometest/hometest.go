@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 const (
@@ -33,14 +33,18 @@ const (
 // operator's real one, captured before any TestMain replaces the
 // environment. Empty when none resolves. Patchable in tests: the guard's
 // witnesses point it at a directory they own, never at the real one.
-var inheritedRealIterionHome = inheritedRealHome()
+var inheritedRealIterionHome = inheritedRealHome(store.HomeEnvName())
 
-func inheritedRealHome() string {
+// inheritedRealHome resolves the iterion home from the inherited environment
+// the way pkg/store does: ITERION_HOME, else .iterion under the user home
+// named by homeEnv — the variable os.UserHomeDir reads on this platform,
+// USERPROFILE on Windows, where HOME is normally unset.
+func inheritedRealHome(homeEnv string) string {
 	if v := strings.TrimSpace(envtrust.Inherited("ITERION_HOME")); v != "" {
 		return filepath.Clean(v)
 	}
-	if h := strings.TrimSpace(envtrust.Inherited("HOME")); h != "" {
-		return filepath.Join(filepath.Clean(h), ".iterion")
+	if h := strings.TrimSpace(envtrust.Inherited(homeEnv)); h != "" {
+		return filepath.Join(filepath.Clean(h), store.StoreDirName)
 	}
 	return ""
 }
@@ -122,6 +126,23 @@ func Isolate(run func() int) int {
 		code = failed(code)
 	}
 	return code
+}
+
+// ChildHomeEnv is the ITERION_HOME entry for a test binary that re-executes
+// itself: a fresh directory t owns. Append it after the inherited
+// environment — os/exec keeps the last value of a repeated key:
+//
+//	cmd.Env = append(os.Environ(), hometest.ChildHomeEnv(t), "MY_CHILD=1")
+//
+// The child's Isolate reads the ITERION_HOME it inherits as the operator's
+// real home and fails its run when a test-key store appears there. Inheriting
+// the parent's isolated home, the child would report the store a parallel
+// test of the parent creates in that home. The user home needs no entry: the
+// real-home scan reads it only when ITERION_HOME is empty, which this entry
+// never leaves, and the child's IsolateUserHome replaces HOME before any test.
+func ChildHomeEnv(t testing.TB) string {
+	t.Helper()
+	return "ITERION_HOME=" + t.TempDir()
 }
 
 // IsolateUserHome points HOME at an empty directory it creates for this test

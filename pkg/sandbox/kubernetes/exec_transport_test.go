@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/sandbox/execenv"
-	"github.com/SocialGouv/iterion/pkg/sandbox/execenv/protocol"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/execenv"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/execenv/protocol"
 )
 
 func transportRun(t *testing.T) *Run {

@@ -5,7 +5,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // TestTheLaunchResolvesOnlyValuelessSecretDeclarations holds the publisher's
@@ -28,7 +28,7 @@ func TestTheLaunchResolvesOnlyValuelessSecretDeclarations(t *testing.T) {
 		t.Errorf("the launch resolves %v from the store, bindings and overrides; want %v — a declaration with an inline value carries its own, and a valueless one is the only one an override can fill", resolved, want)
 	}
 
-	required := requiredSecretNamesForWorkflow(wf)
+	required := wf.RequiredSecretNames()
 	sort.Strings(required)
 	if want := []string{"api_key", "blank"}; !slices.Equal(required, want) {
 		t.Errorf("the required-secret gate waits on %v; want %v — an optional declaration and one with an inline value are never refused for an empty resolution", required, want)

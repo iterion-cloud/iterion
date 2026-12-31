@@ -2,13 +2,15 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // special_node.go centralises the executor-less node kinds — compute, subbot,
@@ -82,7 +84,10 @@ func (e *Engine) execSpecialNode(
 	if e.onNodeFinished != nil {
 		e.onNodeFinished(rs.ctx, rs.runID, nodeID, output)
 	}
-	if err := e.store.SaveCheckpoint(rs.ctx, rs.runID, buildCheckpoint(rs, nodeID)); err != nil {
+	if err := e.saveFinishedNode(rs, nodeID); err != nil {
+		if errors.Is(err, errCorrectionOwnershipLost) {
+			return "", err
+		}
 		e.logger.Error("failed to save checkpoint after %s %q: %v", kind, nodeID, err)
 	}
 
@@ -90,7 +95,7 @@ func (e *Engine) execSpecialNode(
 	if err != nil {
 		return "", err
 	}
-	delete(rs.nodeAttempts, nodeID)
+	rs.nodeRecovered(nodeID)
 	return nextNodeID, nil
 }
 
@@ -182,6 +187,11 @@ func (e *Engine) computeOutput(ctx context.Context, rs *runState, nodeID string,
 	exprCtx := e.exprContextScoped(rs, sc, nodeInput)
 	for _, ce := range cn.Exprs {
 		v, err := evalComputeExpr(ctx, ce.AST, exprCtx)
+		if stop := evaluationStop(ctx, err); stop != nil {
+			// No verdict on the expression, whatever it returned: the node is
+			// computed again by the resume.
+			return nil, fmt.Errorf("compute %q: field %q: %w", nodeID, ce.Key, stop)
+		}
 		if err != nil {
 			// A simulation may know the failure rests on a value it made
 			// up: the field takes the stand-in and the node goes on, so
@@ -229,6 +239,17 @@ func (e *Engine) computeOutput(ctx context.Context, rs *runState, nodeID string,
 	return output, nil
 }
 
+// SubbotSpendRefusedHint is both the parent's remedy and the advice a
+// reattached child's failure puts ahead of the child's own words. Custom
+// runners may return a refusal without ever identifying the child.
+func SubbotSpendRefusedHint(childID string) string {
+	child := "the subbot child"
+	if childID != "" {
+		child = "child run " + childID
+	}
+	return "resume " + child + " first, or rewind the parent onto its subbot node, or inside a fan-out onto its router, to release that child"
+}
+
 // runSubbotNode resolves a SubbotNode's `with:` mappings against the given
 // scope, acquires its `needs:` resource leases (surfacing the leased instance id
 // to the child as `_lease_<resource>`), invokes the host-supplied SubbotRunner,
@@ -270,8 +291,14 @@ func (e *Engine) runSubbotNode(ctx context.Context, rs *runState, nodeID string,
 	if err != nil {
 		return nil, err
 	}
+	// Keep the identity local to this invocation, including in a fan-out.
+	// A later store read could see a replacement binding or a stopped ctx.
+	var childID string
+	rs.beginNode()
 	output, err := e.subbotRunner(childCtx, SubbotRequest{
+		OnChildCreated: func(id string) { childID = id },
 		OnChildAttached: func(childRunID string) error {
+			childID = childRunID
 			return e.emitBranch(ctx, rs.runID, branchID, store.EventSubbotAttached, nodeID, map[string]any{"child_run_id": childRunID})
 		},
 		Source:      sn.Source,
@@ -294,6 +321,36 @@ func (e *Engine) runSubbotNode(ctx context.Context, rs *runState, nodeID string,
 		ParentSandbox: e.activeShare,
 	})
 	if err != nil {
+		// The parent's context has ended by the time the child's verdict is
+		// read: the node was stopped, as a trunk node is at the same
+		// boundary (engine_exec's post-execution ctx check), whatever the
+		// child's words — its engine's ErrRunCancelled / ErrRunInterrupted
+		// for an operator cancel or a drain, its own TIMEOUT RuntimeError
+		// for the parent's deadline, or a failure of its own that the
+		// cancel landed just after. The node reports the parent's context
+		// error (SubbotStoppedError), which the run-level handler settles
+		// as the parent's cancellation, interruption or timeout, keeping
+		// the child's words in the record. Two verdicts stay the node's: an
+		// undecided remote effect, and a failure no resume can change
+		// (retrypolicy.IsDeterministic), which the cancel must not turn
+		// into a resumable or operator-cancelled record.
+		if ctxErr := ctx.Err(); ctxErr != nil && !IsAmbiguousEffect(err) &&
+			(childStopped(err) || !retrypolicy.IsDeterministic(nodeFailureCode(err))) {
+			return nil, &SubbotStoppedError{NodeID: nodeID, Source: sn.Source, Cause: context.Cause(ctx), Child: err, ctxErr: ctxErr}
+		}
+		// A child that refused a spend ran on a figure no counter held, the
+		// parent's included: the refusal is latched on this run, as a node's
+		// own is, because the joins, the fan-out settles and the transition
+		// writers read the latch, not the code a child's error carries. The
+		// refusal is read by its sentinel, which errors.Is finds in every
+		// member of a join — a child engine's error puts its resource
+		// cleanup's failure ahead of its own end, so the first code the
+		// error carries can be the cleanup's — and by its code, the only
+		// mark a failure rebuilt from the child's record carries.
+		if errors.Is(err, errSpendRefused) || nodeFailureCode(err) == ErrCodeSpendRefused {
+			cause := fmt.Errorf("subbot %q (source %q): %w", nodeID, sn.Source, err)
+			return nil, rs.refuse(nodeID, fmt.Sprintf("node %q", nodeID), SubbotSpendRefusedHint(childID), cause)
+		}
 		hint := ""
 		if nodeFailureCode(err) == ErrCodeBudgetExceeded {
 			hint = fmt.Sprintf("increase the CHILD bot %q budget, then resume; raising the parent budget does not change the child cap", sn.Source)
@@ -303,13 +360,55 @@ func (e *Engine) runSubbotNode(ctx context.Context, rs *runState, nodeID string,
 			Code:    nodeFailureCode(err),
 			Message: fmt.Sprintf("subbot %q (source %q): %v", nodeID, sn.Source, err),
 			NodeID:  nodeID,
-			Cause:   err,
+			Cause:   &childEnd{err},
 		}
 	}
 	if output == nil {
 		output = map[string]any{}
 	}
 	return output, nil
+}
+
+// childEnd is the end of a subbot's child inside the error of its node: the
+// sentinels under it speak of the child, not of this run.
+type childEnd struct{ error }
+
+func (c *childEnd) Unwrap() error { return c.error }
+
+// ofThisRun reports whether err carries end, and not by a subbot's child: that
+// one speaks of the child's own end, and the branch that waited on it failed by
+// itself.
+func ofThisRun(err, end error) bool {
+	var child *childEnd
+	return errors.Is(err, end) && !errors.As(err, &child)
+}
+
+// spentBudget reports whether this run's budget ended a branch: no raise of this
+// run's cap answers a cap a child reached.
+func spentBudget(err error) bool { return ofThisRun(err, ErrBudgetExceeded) }
+
+// childReachedItsCap reports whether a subbot's child ended on its own budget.
+// The code says so where an end read from the child's record has no sentinel.
+func childReachedItsCap(err error) bool {
+	var child *childEnd
+	return errors.As(err, &child) && nodeFailureCode(child) == ErrCodeBudgetExceeded
+}
+
+// childStopped reports a child run's error that says the child was stopped
+// rather than failed: the child engine's cancellation or interruption
+// sentinel, a bare context error from a runner that never reached the
+// engine, or a parked child's end reconstructed from its record
+// (runview.subbotChildFailure), which carries the child's CANCELLED or
+// INTERRUPTED failure code and no sentinel. CANCELLED is deterministic to
+// retrypolicy — an operator's decision no resume revisits — so the code is
+// read here, not left to the deterministic test.
+func childStopped(err error) bool {
+	if errors.Is(err, ErrRunCancelled) || errors.Is(err, ErrRunInterrupted) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	code := nodeFailureCode(err)
+	return code == ErrCodeCancelled || code == store.FailureInterrupted
 }
 
 // subbotReattachKey builds the stable, unique key identifying one execution of
@@ -331,6 +430,14 @@ func (e *Engine) subbotReattachKey(nodeID string, loopCounters map[string]int, b
 		key += "#" + branchID
 	}
 	return subbotKeySanitizer.Replace(key)
+}
+
+// subbotKeyOwner returns the subbot node and the fan-out branch a re-attach key
+// names, both as the key spells them (subbotKeySanitizer).
+func subbotKeyOwner(key string) (nodeID, branchID string) {
+	nodeID, branchID, _ = strings.Cut(key, "#")
+	nodeID, _, _ = strings.Cut(nodeID, "@")
+	return nodeID, branchID
 }
 
 // subbotKeySanitizer strips the two characters Mongo forbids in a field name

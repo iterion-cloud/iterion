@@ -1,6 +1,19 @@
-import { Button, Card, FieldLabel, Input, Textarea } from "@/components/ui";
+import { Button, FieldLabel, Input, Textarea } from "@/components/ui";
 
-import type { EditableField } from "./fieldModel";
+import type { Draft, EditableField, FieldValue } from "./fieldModel";
+
+export function NativeShareFields({ fields, draft, disabled, onChange }: {
+  fields: EditableField[];
+  draft: Draft;
+  disabled: boolean;
+  onChange: (path: string, value: FieldValue) => void;
+}) {
+  return <>{fields.map(field => field.kind === "string" ? (
+    <StringField key={field.path} field={field} value={draft[field.path] as string} disabled={disabled} onChange={value => onChange(field.path, value)} />
+  ) : (
+    <ArrayField key={field.path} field={field} value={draft[field.path] as string[]} disabled={disabled} onChange={value => onChange(field.path, value)} />
+  ))}</>;
+}
 
 const httpUrlPattern = /^https?:\/\/\S+$/i;
 
@@ -21,16 +34,17 @@ export function StringField({
 }) {
   const multiline = value.includes("\n") || value.length > 80;
   return (
-    <Card>
+    <section className="min-w-0 space-y-3">
       <FieldLabel help={field.parentLabel || undefined}>{field.leaf}</FieldLabel>
       <Textarea
+        aria-label={`${field.parentLabel ? field.parentLabel + " › " : ""}${field.leaf}`}
         value={value}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
         rows={multiline ? 8 : 3}
         className="font-mono"
       />
-    </Card>
+    </section>
   );
 }
 
@@ -62,7 +76,7 @@ export function ArrayField({
   };
   const count = rows.filter((r) => r.trim().length > 0).length;
   return (
-    <Card>
+    <section className="min-w-0 space-y-3">
       <div className="mb-2 flex items-baseline justify-between">
         <FieldLabel help={field.parentLabel || undefined}>{field.leaf}</FieldLabel>
         <span className="text-caption text-fg-subtle">
@@ -90,7 +104,7 @@ export function ArrayField({
                 className="font-mono"
               />
               <Button
-                variant="ghost"
+                variant="secondary"
                 size="sm"
                 disabled={disabled}
                 onClick={() => removeAt(i)}
@@ -112,6 +126,6 @@ export function ArrayField({
           + Add
         </Button>
       </div>
-    </Card>
+    </section>
   );
 }

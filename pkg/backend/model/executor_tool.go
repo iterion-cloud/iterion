@@ -16,18 +16,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/backend/rewrite"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/backend/tool/privacy"
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/secretsink"
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/treenoise"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/rewrite"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool/privacy"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/secretsink"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/treenoise"
 )
 
 // ---------------------------------------------------------------------------
@@ -173,8 +175,8 @@ func (e *ClawExecutor) executeToolNodeRecipe(ctx context.Context, node *ir.ToolN
 		if placement, reason := tool.SandboxPlacementOf(resolved.QualifiedName); placement != tool.PlacementLauncher {
 			return nil, &toolNodeSetupError{fmt.Errorf(
 				"model: tool node %q: registry tool %q would execute on the host, outside the run's sandbox (placement %s: %s) — "+
-					"write it as a shell `command:`, which runs in the container, or run the workflow unsandboxed (`sandbox: none` / `--sandbox none`)",
-				node.ID, toolName, placement, reason)}
+					"write it as a shell `command:`, which runs in the container%s",
+				node.ID, toolName, placement, reason, tool.UnsandboxedRemedy(resolved.QualifiedName))}
 		}
 	}
 
@@ -232,8 +234,12 @@ func (e *ClawExecutor) executeToolNodeRecipe(ctx context.Context, node *ir.ToolN
 
 	// Try to parse tool output as JSON map, otherwise wrap as text.
 	// Registry-tool path preserves untrimmed stdout in the fallback;
-	// the shell/script paths trim (see parseToolNodeOutput).
-	return parseToolNodeOutput(outputStr, outputStr), nil
+	// the shell/script paths trim (see readToolNodeOutput).
+	output, _, err := readToolNodeOutput(ctx, outputStr, outputStr)
+	if err != nil {
+		return nil, fmt.Errorf("model: tool node %q: %w", node.ID, err)
+	}
+	return output, nil
 }
 
 // emitToolNodeStarted fires the OnToolStarted hook for shell/script tool
@@ -314,34 +320,39 @@ func (e *ClawExecutor) deliverToolNodeFiles(nodeID, output string) error {
 	return nil
 }
 
-// parseToolNodeOutput parses stdout as a JSON object; on failure wraps
-// `fallback` under the conventional `result` key. The two arguments
-// differ across call sites: the registry-tool path passes the raw
-// stdout for both (preserving any trailing newline in the fallback),
-// while shell/script paths pass `strings.TrimSpace(stdout)` as the
-// fallback so shell newlines don't leak into the structured wrapper.
-// The unmarshal target itself is whitespace-tolerant (Go's json package
-// skips leading/trailing whitespace), so the raw stdout is always
-// acceptable for the parse attempt.
-func parseToolNodeOutput(stdout, fallback string) map[string]any {
-	output, _ := parseToolNodeOutputWrapped(stdout, fallback)
-	return output
-}
-
-// parseToolNodeOutputWrapped is parseToolNodeOutput plus WHICH of the two
-// shapes came back: wrapped reports that stdout did not parse and the map is
-// the `result` text wrapper. A caller that knows the drain of this output was
-// cut short needs that answer, because the two shapes differ in what they can
-// hide — bytes that parsed carry no EVIDENCE of a cut, since a prefix of a
-// JSON object does not parse at all, while the wrapper may be a prefix of
-// anything. No evidence is not proof of whole: bytes cut where they happen
-// to parse are published unmarked, and [toolNodeDrainCutKey] names that
-// hole.
-func parseToolNodeOutputWrapped(stdout, fallback string) (output map[string]any, wrapped bool) {
-	if json.Unmarshal([]byte(stdout), &output) != nil {
-		return map[string]any{"result": fallback}, true
+// readToolNodeOutput parses stdout as a JSON object under the value contract
+// ctx carries (delegate.ValueContract.DecodeObject); stdout that is no JSON
+// object wraps `fallback` under the conventional `result` key. The two
+// arguments differ across call sites: the registry-tool path passes the raw
+// stdout for both (preserving any trailing newline in the fallback), while
+// shell/script paths pass `strings.TrimSpace(stdout)` as the fallback so
+// shell newlines don't leak into the structured wrapper. The decode is
+// whitespace-tolerant, so the raw stdout is always acceptable for the parse
+// attempt.
+//
+// Under the legacy contract it is the json.Unmarshal reading a tool node has
+// always had. Under the exact contract (an Exact run, ADR-181 P9b) a number
+// keeps its lexeme and its integer range, and a JSON object the exact
+// reading cannot hold (a repeated key, invalid Unicode) is refused
+// (delegate.ErrExactValueRefused) rather than wrapped as text.
+//
+// wrapped reports WHICH of the two shapes came back: stdout did not parse
+// and the map is the `result` text wrapper. A caller that knows the drain of
+// this output was cut short needs that answer, because the two shapes differ
+// in what they can hide — bytes that parsed carry no EVIDENCE of a cut,
+// since a prefix of a JSON object does not parse at all, while the wrapper
+// may be a prefix of anything. No evidence is not proof of whole: bytes cut
+// where they happen to parse are published unmarked, and
+// [toolNodeDrainCutKey] names that hole.
+func readToolNodeOutput(ctx context.Context, stdout, fallback string) (output map[string]any, wrapped bool, err error) {
+	object, ok, err := delegate.ValueContractFrom(ctx).DecodeObject(ctx, []byte(stdout))
+	if err != nil {
+		return nil, false, fmt.Errorf("stdout: %w", err)
 	}
-	return output, false
+	if !ok {
+		return map[string]any{"result": fallback}, true, nil
+	}
+	return object, false, nil
 }
 
 // executeToolNodeCommon is the shared execution skeleton for the two
@@ -375,14 +386,26 @@ func (e *ClawExecutor) executeToolNodeCommon(
 		return nil, setupErr
 	}
 	if res.runErr != nil {
-		return nil, fmt.Errorf("model: tool node %q: %s: %w\nstdout: %s\nstderr: %s", node.ID, failVerb, res.runErr, res.stdout, res.stderr)
+		// The streams travel apart (ToolCommandFailure): the failure's text
+		// quotes both as always, and a reader that must not take the
+		// command's stdout at face value reads Diagnostics() instead.
+		return nil, &ToolCommandFailure{NodeID: node.ID, Outcome: failVerb, Cause: res.runErr, Stdout: res.stdout, Stderr: res.stderr}
 	}
 	// The recipe succeeded and a file it declared `required=true` did not
 	// reach the run: the node did not do what it says it does.
 	if res.deliveryErr != nil {
 		return nil, res.deliveryErr
 	}
-	return res.output, nil
+	// The recipe succeeded and its stdout is not the JSON object its
+	// `output:` declares: publishing the text wrapper would hand every
+	// declared field to the next node as a hole. Only this path asks — a
+	// node with a `postcondition:` publishes a MERGE of its recipe's stdout
+	// and its postcondition's, and is judged by the latter (ADR-044).
+	output, err := declaredAnswer(ctx, node, res)
+	if err != nil {
+		return nil, fmt.Errorf("model: tool node %q: %w", node.ID, err)
+	}
+	return output, nil
 }
 
 // recipeResult is the full outcome of running a tool node's recipe (shell
@@ -409,6 +432,12 @@ type recipeResult struct {
 	// so it never feeds the self-repair rungs, which would re-run a
 	// command that did nothing wrong.
 	deliveryErr error
+	// notObject reports that stdout was not a JSON object — output is then
+	// the `result` text wrapper, or nil for a JSON `null` — and drainCut
+	// that the drain bound cut the copy of that stdout short. The two facts
+	// declaredAnswer judges a recipe's answer on.
+	notObject bool
+	drainCut  bool
 }
 
 // toolCommand is a tool node's command as runToolNodeCore runs it: the
@@ -481,6 +510,17 @@ func (e *ClawExecutor) runToolNodeCore(
 
 	e.emitToolNodeStarted(node.ID, toolName, len(resolved))
 
+	// A sandboxed command is unproven from its start until it is settled:
+	// its line read, or its session swept. A drain that ends the run in
+	// between reads it (UnprovenSandboxedCommands) and records an undecided
+	// effect, never an interruption a resume would re-execute.
+	settled := func() {}
+	if tc.completion != nil {
+		settled = beginUnprovenSandboxedCommand(ctx, node.ID)
+		// A closure: a command held past the node's return (below) leaves
+		// nothing for this call to release.
+		defer func() { settled() }()
+	}
 	start := time.Now()
 	// Separate stdout (for structured JSON parsing) from stderr (for
 	// diagnostic logging). Tools that emit a JSON result on stdout MUST be
@@ -533,11 +573,30 @@ func (e *ClawExecutor) runToolNodeCore(
 	if tc.completion != nil && tc.cmd.Process != nil {
 		stdoutBytes, runErr = e.settleSandboxedRun(ctx, node.ID, tc.completion, stdoutBytes, runErr)
 	}
+	if errtrack.IsAmbiguousEffect(runErr) {
+		// The sweep did not prove the command's end: the mark stays until
+		// the executor closes, past the engine's recording of the undecided
+		// effect, so a drain in between does not call the run interrupted.
+		e.heldUnproven.holdUntilClose(settled)
+		settled = func() {}
+	}
+	settled()
 	outputStr := string(stdoutBytes)
 
 	deliveryErr := e.emitToolNodeFinish(node.ID, toolName, resolved, outputStr, stderrStr, duration, runErr)
 
-	output, wrapped := parseToolNodeOutputWrapped(outputStr, strings.TrimSpace(outputStr))
+	output, wrapped, readErr := readToolNodeOutput(ctx, outputStr, strings.TrimSpace(outputStr))
+	if readErr != nil {
+		if runErr == nil {
+			// The recipe succeeded and its answer is a JSON object the run's
+			// exact contract cannot hold: refused, never read as its text.
+			return recipeResult{stdout: outputStr, stderr: stderrStr, resolved: resolved, repair: tc.repair, repairData: tc.repairData, deliveryErr: deliveryErr, drainCut: drainCut},
+				fmt.Errorf("model: tool node %q: %w", node.ID, readErr)
+		}
+		// A failed recipe's verdict is its failure: its stdout is carried as
+		// the text it printed, no number read from it.
+		output, wrapped = map[string]any{"result": strings.TrimSpace(outputStr)}, true
+	}
 	if drainCut && wrapped {
 		// The success and the bytes stand — the verdict is the exit status
 		// — but these bytes did not parse as the node's answer, and the
@@ -557,6 +616,8 @@ func (e *ClawExecutor) runToolNodeCore(
 		repairData:  tc.repairData,
 		runErr:      runErr,
 		deliveryErr: deliveryErr,
+		notObject:   wrapped || output == nil,
+		drainCut:    drainCut,
 	}, nil
 }
 
@@ -628,6 +689,12 @@ func (e *ClawExecutor) shellRecipe(ctx context.Context, node *ir.ToolNode, input
 			return resolved
 		},
 		func(resolved string) (toolCommand, func(), error) {
+			// Before anything runs: an output field its producer declared and
+			// did not supply is refused, not handed to `bash -c` as the
+			// reference's own text.
+			if err := e.owedOutputRefs(ctx, "command", node.CommandRefs); err != nil {
+				return toolCommand{}, nil, fmt.Errorf("model: tool node %q: %w", node.ID, err)
+			}
 			// Materialise the author's references into the command actually
 			// executed via env-var indirection, not by inlining the raw
 			// value into the command string: `resolved` (placeholder
@@ -775,7 +842,7 @@ func (e *ClawExecutor) toolNodePolicyIdentity(ctx context.Context, name string) 
 // and marks when the bytes in hand do not parse — about that client's
 // drain. One that does not leaves this site reading a nil error, with no
 // sentinel to report or to mark: measured with the docker CLI (29.9.2,
-// image ghcr.io/socialgouv/iterion-sandbox-slim:edge; a podman client's
+// image ghcr.io/iterion-cloud/iterion-sandbox-slim:edge; a podman client's
 // grace is its own), `docker exec` itself stops copying some 2 s after the
 // exec'd process exits and exits 0 — holders writing at 4 s and at 10 s
 // both leave the command's own bytes in hand after 2.05 s, and the same
@@ -981,6 +1048,11 @@ func (e *ClawExecutor) scriptRecipe(ctx context.Context, node *ir.ToolNode, inpu
 			if renderErr != nil {
 				return toolCommand{}, nil, fmt.Errorf("model: tool node %q: %w", node.ID, renderErr)
 			}
+			// Before any temp file exists: an output field its producer
+			// declared and did not supply is refused, not rendered as `null`.
+			if err := e.owedOutputRefs(ctx, "script", node.ScriptRefs); err != nil {
+				return toolCommand{}, nil, fmt.Errorf("model: tool node %q: %w", node.ID, err)
+			}
 			// Before any temp file exists: a {{vars.x}} naming a server-minted
 			// (env-only) credential is refused, not rendered — the value would
 			// sit in the script file in clear.
@@ -1033,7 +1105,7 @@ func (e *ClawExecutor) scriptRecipe(ctx context.Context, node *ir.ToolNode, inpu
 					return toolCommand{}, nil, fmt.Errorf("model: tool node %q: create script scratch dir: %w", node.ID, merr)
 				}
 			}
-			tmpFile, err := os.CreateTemp(scriptDir, ".iterion-script-*"+ext)
+			tmpFile, err := os.CreateTemp(scriptDir, toolScriptTempPrefix+"*"+ext)
 			if err != nil {
 				return toolCommand{}, nil, fmt.Errorf("model: tool node %q: create temp script: %w", node.ID, err)
 			}
@@ -1358,7 +1430,7 @@ func (e *ClawExecutor) sandboxToolCommand(ctx context.Context, argv []string, op
 //     running cannot outlive the node and keep writing to a workspace the next
 //     node works in, and the run fails with a sandbox.ExecStatusUnknownError —
 //     never as a success carrying a partial output. A sweep that could not
-//     prove the command stopped — it never ran to its end within its budget,
+//     prove the command stopped — it never ran to its end within its bounds,
 //     or something it signalled survived — makes it an ambiguous effect: no
 //     automatic retry starts a second copy beside a command that may still
 //     be running.
@@ -1404,6 +1476,9 @@ func (e *ClawExecutor) settleSandboxedRun(ctx context.Context, nodeID string, co
 // went unproven — about what recovery spends retrying a network outage
 // before it gives up: an exec path down that long leaves the command's state
 // to a human. A cancelled node's run is ending: its sweep is tried briefly.
+// Neither cuts a sweep whose program proved it runs in the container.
+// Completion.Sweep still applies the per-attempt timeout, which defaults
+// to sandbox.SweepAttemptBound.
 const (
 	toolSweepBudget         = 3 * time.Minute
 	toolSweepBudgetOnCancel = 10 * time.Second

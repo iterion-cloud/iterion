@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/dsl/unit"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/botregistry"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // maxPersistedWorkflowSource caps the .bot text stamped onto a run.
@@ -167,25 +167,36 @@ func (e *Engine) inferredBotOrigin() *store.BotOrigin {
 //
 // Two entry shapes are accepted:
 //
-//   - **Direct** (CLI / single-process): no doc exists yet, CreateRun
-//     inserts a fresh row.
+//   - **Direct** (single-process, under a context bound to no run): no
+//     doc exists yet, and the engine births it through its own launch
+//     preimage (directLaunch).
 //   - **Cloud pickup** (runner pool): the cloudpublisher already
 //     persisted the run with status=queued before publishing on
 //     JetStream. The runner calls Run with the same runID, expecting
 //     us to claim the existing row and transition it to running. A
-//     plain CreateRun would error with "already exists".
+//     second birth would error with "already exists".
 //
 // LoadRun + transition is attempted first; if no doc exists we fall
-// back to CreateRun. Any other status (running, finished, …) is a
+// back to the birth. Any other status (running, finished, …) is a
 // programming error — refuse to clobber state.
 func (e *Engine) Run(ctx context.Context, runID string, inputs map[string]any) (err error) {
-	if e.botOrigin == nil {
-		e.botOrigin = e.inferredBotOrigin()
+	return e.runPreparedEntry(ctx, runID, inputs, nil, PreparedStopOptions{})
+}
+func (e *Engine) runPreparedEntry(ctx context.Context, runID string, inputs map[string]any, prepared *store.PreparedRunInvocation, stopOptions PreparedStopOptions) (err error) {
+	// Mask inherited execution authority before any cancellable entry check:
+	// a child cancelled during preparation must retire its own birth, never
+	// interpret the parent's grant as a competing acquisition of that child.
+	ctx = e.beginCorrectionEntry(ctx, nil)
+	defer func() { e.handOverCheckpoint(ctx, err) }()
+	ctx = e.withPreparedQueuedStart(ctx, prepared)
+	if _, err := store.ValueFormatForWrite(ctx, runID); err != nil {
+		return e.stopPreparedEntry(ctx, runID, prepared, err, stopOptions)
 	}
-	run, err := e.runResolveDoc(ctx, runID, inputs)
+	bound, run, err := e.runResolveDoc(ctx, runID, inputs)
 	if err != nil {
-		return err
+		return e.stopPreparedEntry(ctx, runID, prepared, err, stopOptions)
 	}
+	ctx = bound
 	// The run's trust is settled here, once, before anything reads it: the
 	// document a pickup or a sub-bot child was built from may carry what no
 	// engine option said (adoptRunTrust).
@@ -202,10 +213,24 @@ func (e *Engine) Run(ctx context.Context, runID string, inputs map[string]any) (
 	// setup, sandbox startup and the first model call. A denied context is
 	// therefore a durable, actionable failure without external side effects.
 	if err := e.admitRun(ctx, runID, run); err != nil {
-		st, stCode := e.markFailedBestEffort(ctx, runID, "execution context admission", err)
+		if errors.Is(err, ErrAdmissionStopped) || errors.Is(err, ErrResumeSuperseded) || isRunValueFormatRefusal(err) {
+			return err
+		}
+		if prepared != nil && preparedCancellation(ctx, err) {
+			return e.stopPreparedEntry(ctx, runID, prepared, err, stopOptions)
+		}
+		st, stCode, err := e.markFailedBestEffort(ctx, runID, "execution context admission", err)
 		return setupErrFrom(st, stCode, err)
 	}
 
+	if err := e.prepareCorrectionAccounting(ctx, run); err != nil {
+		return e.recordSetupFailure(ctx, runID, "correction accounting", err)
+	}
+	if e.correctionProtocolCapable() {
+		if err := e.failSpentBudgetBeforeResume(ctx, run); err != nil {
+			return err
+		}
+	}
 	run, err = e.runPromoteAttachments(ctx, runID, run)
 	if err != nil {
 		return err
@@ -233,7 +258,7 @@ func (e *Engine) Run(ctx context.Context, runID string, inputs map[string]any) (
 	// already admitted at launch, and re-judging it would make a run
 	// unresumable because its declaration was tightened afterwards.
 	if err := e.validateVarConstraints(run.Inputs); err != nil {
-		st, stCode := e.markFailedBestEffort(ctx, runID, "var validation", err)
+		st, stCode, err := e.markFailedBestEffort(ctx, runID, "var validation", err)
 		return setupErrFrom(st, stCode, fmt.Errorf("runtime: var validation: %w", err))
 	}
 
@@ -243,7 +268,7 @@ func (e *Engine) Run(ctx context.Context, runID string, inputs map[string]any) (
 	// is spun up for it. The RuntimeError's code rides through
 	// setupFailureCode, so the run is terminal and typed.
 	if err := e.refuseBundleRequiringNewerEngine(); err != nil {
-		st, stCode := e.markFailedBestEffort(ctx, runID, "engine requirement", err)
+		st, stCode, err := e.markFailedBestEffort(ctx, runID, "engine requirement", err)
 		return setupErrFrom(st, stCode, err)
 	}
 
@@ -301,7 +326,7 @@ func (e *Engine) Run(ctx context.Context, runID string, inputs map[string]any) (
 
 			wtc, cleanup, wtErr := setupWorktree(e.store.Root(), runID, e.workDir, e.worktreeBaseCommit, e.logger)
 			if wtErr != nil {
-				st, stCode := e.markFailedBestEffort(ctx, runID, "worktree setup", wtErr)
+				st, stCode, wtErr := e.markFailedBestEffort(ctx, runID, "worktree setup", wtErr)
 				return setupErrFrom(st, stCode, fmt.Errorf("runtime: worktree setup: %w", wtErr))
 			}
 			e.workDir = wtc.wtPath
@@ -322,11 +347,11 @@ func (e *Engine) Run(ctx context.Context, runID string, inputs map[string]any) (
 
 	ctx, resourceCleanup, resourceErr := e.beginRunResources(ctx, runID, e.parentRunID != "" && !worktreeActive)
 	if resourceErr != nil {
-		st, stCode := e.markFailedBestEffort(ctx, runID, "child resources", resourceErr)
+		st, stCode, resourceErr := e.markFailedBestEffort(ctx, runID, "child resources", resourceErr)
 		return setupErrFrom(st, stCode, resourceErr)
 	}
 	defer func() {
-		if cleanupErr := resourceCleanup(); cleanupErr != nil {
+		if cleanupErr := resourceCleanup(err); cleanupErr != nil {
 			err = errors.Join(cleanupErr, err)
 		}
 	}()
@@ -350,7 +375,7 @@ func (e *Engine) Run(ctx context.Context, runID string, inputs map[string]any) (
 	e.repoRoot = repoRoot
 	sandboxCleanup, sbErr := e.startSandbox(ctx, runID, repoRoot, wtCtx.gitDir, inputs)
 	if sbErr != nil {
-		st, stCode := e.markFailedBestEffort(ctx, runID, "sandbox start", sbErr)
+		st, stCode, sbErr := e.markFailedBestEffort(ctx, runID, "sandbox start", sbErr)
 		return setupErrFrom(st, stCode, fmt.Errorf("runtime: sandbox: %w", sbErr))
 	}
 	defer sandboxCleanup()
@@ -362,13 +387,25 @@ func (e *Engine) Run(ctx context.Context, runID string, inputs map[string]any) (
 	// node_started's iteration_path, the bound (max) from here. Literal
 	// caps only; expression / unbounded caps emit 0 (max unknown).
 	if err := e.emit(ctx, runID, store.EventRunStarted, "", runStartedPayload(e.workflow, run)); err != nil {
-		st, stCode := e.markFailedBestEffort(ctx, runID, "emit run_started", err)
+		st, stCode, err := e.markFailedBestEffort(ctx, runID, "emit run_started", err)
 		return setupErrFrom(st, stCode, fmt.Errorf("runtime: emit run_started: %w", err))
 	}
 
-	rs := e.runInitState(ctx, runID, inputs)
+	if err := e.prepareCorrectionAccounting(ctx, run); err != nil {
+		return e.recordSetupFailure(ctx, runID, "correction accounting", err)
+	}
+	rs, initErr := e.runInitState(ctx, run, inputs)
+	if initErr != nil {
+		return initErr
+	}
+	if e.correctionProtocolCapable() {
+		if err := e.restoreCheckpointBudget(rs, run.Checkpoint); err != nil {
+			return err
+		}
+	}
 
 	loopErr := e.execLoop(ctx, rs, e.workflow.Entry)
+	rs.keepStop(e.workflow.Entry)
 	e.evictRunSessions(runID, loopErr)
 
 	return loopErr
@@ -378,10 +415,50 @@ func (e *Engine) Run(ctx context.Context, runID string, inputs map[string]any) (
 // row to running for cloud-pickup or rejecting an already-terminal
 // run, then stamps any engine-level metadata (workflow hash, file
 // path, parent run, run name, merge strategy, auto-merge, preset, bundle hash)
-// onto the persisted record.
-func (e *Engine) runResolveDoc(ctx context.Context, runID string, inputs map[string]any) (*store.Run, error) {
+// onto the persisted record. A run born Exact is compared with that stamp
+// instead, before any write, and saved never (compareBornExact).
+func (e *Engine) runResolveDoc(ctx context.Context, runID string, inputs map[string]any) (context.Context, *store.Run, error) {
 	var run *store.Run
-	if existing, loadErr := e.store.LoadRun(ctx, runID); loadErr == nil {
+	// exact marks a run born Exact × Incarnation from a launch preimage
+	// (startsExact): its stamp compares, never saves (compareBornExact,
+	// stampBornExact). Every other run keeps the stamp and its save.
+	exact := false
+	var exactStart bornExactStart
+	bound, existing, loadErr := store.LoadRunWithValueFormat(ctx, e.store, runID)
+	if loadErr == nil {
+		ctx = bound
+		if err := CheckModelEffectReplay(existing); err != nil {
+			return nil, nil, err
+		}
+		// Run starts at the entry. A lost checkpoint reply can leave an
+		// apparently running row with a committed successor and no pending
+		// effect. Only Resume after reconciliation may consume that cursor.
+		if existing.Status.CanStartExecution() && existing.Checkpoint != nil && existing.Checkpoint.NodeID != "" {
+			return nil, nil, fmt.Errorf("%w, use resume for %q", ErrStartHasCheckpoint, runID)
+		}
+		// A prepared queued birth must still enter through its own acquisition.
+		// A peer already running must not select the historical running path.
+		if start, _ := ctx.Value(preparedQueuedStartKey{}).(*preparedQueuedStart); start != nil && existing.Status != start.original.Status {
+			return nil, nil, ErrAdmissionStopped
+		}
+		// An Exact run is compared before the pickup transition and the
+		// execution acquisition: a start its birth refuses writes nothing,
+		// and a queued run stays queued. The compared fields are the launch
+		// projection and the stamp's facts, which neither write touches.
+		// Only a status the pickup starts (CanStartExecution) is read and
+		// compared: any other is refused on its status below, the cause the
+		// caller is given.
+		if existing.Status.CanStartExecution() {
+			var startErr error
+			if exact, startErr = e.startsExact(ctx, existing); startErr != nil {
+				return nil, nil, startErr
+			}
+			if exact {
+				if exactStart, startErr = e.compareBornExact(ctx, existing, inputs); startErr != nil {
+					return nil, nil, startErr
+				}
+			}
+		}
 		// Pickup path: the doc already exists.
 		//   - queued: cloudpublisher pre-created the row before
 		//     publishing on JetStream; transition to running here.
@@ -395,42 +472,76 @@ func (e *Engine) runResolveDoc(ctx context.Context, runID string, inputs map[str
 		switch existing.Status {
 		case store.RunStatusQueued:
 			var err error
-			existing, err = e.runStartQueued(ctx, runID)
+			if e.correctionProtocolCapable() {
+				existing, err = e.acquireEntryExecution(ctx, existing, store.ExecutionStart)
+			} else if start, _ := ctx.Value(preparedQueuedStartKey{}).(*preparedQueuedStart); start != nil {
+				existing, err = e.acquirePreparedQueuedStart(ctx, existing, start)
+			} else {
+				existing, err = e.runStartQueued(ctx, runID)
+			}
 			if err != nil {
-				return nil, fmt.Errorf("runtime: pickup transition: %w", err)
+				return nil, nil, fmt.Errorf("runtime: pickup transition: %w", err)
 			}
 		case store.RunStatusRunning:
-			// Already running — assume legitimate claim.
+			if e.correctionProtocolCapable() {
+				var err error
+				existing, err = e.acquireEntryExecution(ctx, existing, store.ExecutionStart)
+				if err != nil {
+					return nil, nil, err
+				}
+			}
 		default:
-			return nil, fmt.Errorf("runtime: run %s already in status %s, refusing to restart", runID, existing.Status)
-		}
-		if len(inputs) > 0 {
-			existing.Inputs = inputs
+			return nil, nil, fmt.Errorf("runtime: run %s already in status %s, refusing to restart", runID, existing.Status)
 		}
 		run = existing
+	} else if !errors.Is(loadErr, store.ErrRunNotFound) {
+		return nil, nil, fmt.Errorf("runtime: load run: %w", loadErr)
 	} else {
-		// Direct path: no doc yet, create one. CreateRun is strict
-		// (InsertOne) so a parallel pickup would lose this race —
-		// acceptable: the only callers here are the CLI and tests, both
-		// single-writer.
-		//
-		// A CHILD is created with its parent link in the SAME write. The
-		// stamping SaveRun further down would otherwise leave a window in
-		// which the row exists, is `running`, and has no ParentRunID — and a
-		// row with no parent is indistinguishable from a top-level run, which
-		// is exactly what the orphan reconciler judges. Subbot children go
-		// through here (the runtime spawns them; only Service.Launch
-		// pre-creates its own rows), so the window was reachable on every
-		// `subbot` node. Service.Launch already closed it the same way.
-		var created *store.Run
-		var err error
-		if pc := store.AsParentedRunCreator(e.store); pc != nil && e.parentRunID != "" {
-			created, err = pc.CreateChildRun(ctx, runID, e.workflow.Name, e.parentRunID, inputs)
-		} else {
-			created, err = e.store.CreateRun(ctx, runID, e.workflow.Name, inputs)
+		// A prepared existing invocation must not resurrect a row that
+		// disappeared after its first read. Only the unbound historical
+		// Engine.Run API births its run itself.
+		if store.RequireRunValueFormat(ctx, runID) == nil {
+			return nil, nil, loadErr
 		}
+		// Direct path: no doc yet, this engine is the launcher and births
+		// its run through its own launch preimage (directLaunch). The insert
+		// is exclusive, so a parallel pickup would lose this race —
+		// acceptable: the only callers here are single-writer launchers
+		// (the benchmark runner) and tests.
+		//
+		// A CHILD is born with its parent link in the SAME write. A later
+		// write would otherwise leave a window in which the row exists, is
+		// `running`, and has no ParentRunID — and a row with no parent is
+		// indistinguishable from a top-level run, which is exactly what the
+		// orphan reconciler judges. A context bound to another run is
+		// refused: an explicit exact intent never degrades to a birth.
+		format, formatErr := store.ValueFormatForWrite(ctx, runID)
+		if formatErr != nil {
+			return nil, nil, formatErr
+		}
+		if format != store.LegacyValueFormat {
+			return nil, nil, store.ErrValueFormatCapability
+		}
+		launchCtx, preimage, err := e.directLaunch(ctx, runID, inputs)
 		if err != nil {
-			return nil, fmt.Errorf("runtime: create run: %w", err)
+			return nil, nil, fmt.Errorf("runtime: create run: %w", err)
+		}
+		invocation, err := store.PrepareRunInvocation(launchCtx, e.store, store.LaunchBirthInvocation{Preimage: preimage})
+		if err != nil {
+			return nil, nil, fmt.Errorf("runtime: create run: %w", err)
+		}
+		ctx = invocation.Context
+		created := invocation.Run
+		// The birth is compared before the transition, as a pickup's is: a
+		// run born Exact from this engine's own preimage is found equal,
+		// and its start saves nothing (compareBornExact).
+		if exact, err = e.startsExact(ctx, created); err != nil {
+			return nil, nil, err
+		}
+		if exact {
+			if exactStart, err = e.compareBornExact(ctx, created, inputs); err != nil {
+				return nil, nil, err
+			}
 		}
 		// A store may insert a fresh row as `queued` (the cloud store does —
 		// CreateChildRun mirrors the publisher's shape). This engine is about
@@ -439,15 +550,41 @@ func (e *Engine) runResolveDoc(ctx context.Context, runID string, inputs map[str
 		// `queued` for its whole life — judged by the queued-row cutoff,
 		// shown queued in the studio, never given a started_at — and ends
 		// `finished` without ever having been running.
-		if created.Status == store.RunStatusQueued {
+		if e.correctionProtocolCapable() {
+			created, err = e.acquireEntryExecution(ctx, created, store.ExecutionStart)
+			if err != nil {
+				return nil, nil, err
+			}
+		} else if created.Status == store.RunStatusQueued {
 			created, err = e.runStartQueued(ctx, runID)
 			if err != nil {
-				return nil, fmt.Errorf("runtime: created-run transition: %w", err)
+				return nil, nil, fmt.Errorf("runtime: created-run transition: %w", err)
 			}
 		}
 		run = created
 	}
-	if e.workflowHash != "" || e.workflowSource != "" || e.filePath != "" || e.trust != "" || e.repoSHAExpected != "" || e.botSourceTier != "" || e.runnerPool != "" || e.contentBoundary != nil || e.parentRunID != "" || e.parentNodeID != "" || e.runName != "" || e.mergeStrategy != "" || e.autoMerge || e.preset != "" || len(e.extraSkills) > 0 || e.bundle != nil || e.source != nil || e.callbackURL != "" || len(e.modelOverrides) > 0 || len(e.launchModelOverrides) > 0 || e.llmRoutePolicy != nil || e.workflow.Budget != nil || e.executionContext != nil ||
+	// A legacy start judges and saves the launcher's own inputs, the ones its
+	// run state executes (runInitState), never the record's reading of them:
+	// a launch birth records the inputs the exact codec refuses as a legacy
+	// record reads them back (store.FreezeRunLaunch), and the var gate and
+	// the stamp's save below read run.Inputs. An Exact start's run holds
+	// them through stampBornExact, once compareBornExact has compared them
+	// with its born inputs.
+	if len(inputs) > 0 && !exact {
+		run.Inputs = inputs
+	}
+	// A legacy start infers the bot origin no option stated (settleBotOrigin)
+	// for its stamp. An Exact start does not: compareBornExact has compared
+	// its born origin with a stated one only, and an origin observed from
+	// this engine's checkout is no launch fact.
+	if !exact {
+		e.settleBotOrigin()
+	}
+	if exact {
+		if err := e.stampBornExact(ctx, run, inputs, exactStart); err != nil {
+			return nil, nil, err
+		}
+	} else if e.workflowHash != "" || e.workflowSource != "" || e.filePath != "" || e.trust != "" || e.repoSHAExpected != "" || e.botSourceTier != "" || e.runnerPool != "" || e.contentBoundary != nil || e.parentRunID != "" || e.parentNodeID != "" || e.runName != "" || e.mergeStrategy != "" || e.autoMerge || e.preset != "" || len(e.extraSkills) > 0 || e.bundle != nil || e.source != nil || e.callbackURL != "" || len(e.modelOverrides) > 0 || len(e.launchModelOverrides) > 0 || e.llmRoutePolicy != nil || e.workflow.Budget != nil || e.executionContext != nil ||
 		e.routingPolicy != nil || e.budgetAsk != nil || e.budgetOverrides != nil || e.botOrigin != nil || e.delegation != nil ||
 		e.sandboxOverride != "" || e.sandboxDefaultImage != "" || e.sandboxHostStateOverride != "" || e.mergeInto != "" || e.branchName != "" || e.workflow.Contract != nil || len(run.PublicContract) > 0 ||
 		// The launch-time override choices are durable run intent on their
@@ -456,208 +593,229 @@ func (e *Engine) runResolveDoc(ctx context.Context, runID string, inputs map[str
 		// re-state lived for one attempt and the next silent resume
 		// replayed the previous decision (found by tour 2, executed).
 		e.permissionOverride != "" || e.codemodeOverride != "" || e.codemodeBoundsOverride != nil {
-		if e.workflowHash != "" {
-			run.WorkflowHash = e.workflowHash
+		if err := e.stampRunMetadata(run); err != nil {
+			return nil, nil, err
 		}
-		if e.filePath != "" {
-			run.FilePath = e.filePath
+		// The stamp is re-applied, never the stale copy re-saved: a concurrent
+		// writer of other fields keeps its write (saveRunOwned).
+		if err := e.saveRunOwned(ctx, run, func(r *store.Run) error {
+			if len(inputs) > 0 {
+				r.Inputs = inputs
+			}
+			return e.stampRunMetadata(r)
+		}); err != nil {
+			return nil, nil, fmt.Errorf("runtime: save run metadata: %w", err)
 		}
-		if src, files := e.recordedSources(); src != "" {
-			run.WorkflowSource = src
-			run.WorkflowSources = files
-		}
-		if e.parentRunID != "" {
-			run.ParentRunID = e.parentRunID
-		}
-		// Never CLEARED here: the stores hold the marker write-once, and an
-		// engine that says nothing must not be read as saying "trusted".
-		if e.trust != "" {
-			run.Trust = e.trust
-		}
-		if e.repoSHAExpected != "" {
-			run.RepoSHAExpected = e.repoSHAExpected
-		}
-		// Same write-once doctrine as Trust: a launch fact the floor (#1959)
-		// and the studio read off the document; an engine that says nothing
-		// must not clear what the publisher stamped.
-		if e.botSourceTier != "" {
-			run.BotSourceTier = e.botSourceTier
-		}
-		if e.runnerPool != "" {
-			run.RunnerPool = e.runnerPool
-		}
-		if e.contentBoundary != nil {
-			run.ContentBoundary = e.contentBoundary
-		}
-		if e.parentNodeID != "" {
-			run.ParentNodeID = e.parentNodeID
-		}
-		if e.runName != "" {
-			run.Name = e.runName
-		}
-		if e.mergeStrategy != "" {
-			run.MergeStrategy = store.MergeStrategy(e.mergeStrategy)
-		}
-		run.AutoMerge = e.autoMerge
-		// Launch-time overrides the resume path replays. Empty inputs
-		// preserve any prior value (a pickup path where the engine option
-		// was not re-supplied), same guard as ModelOverrides.
-		if e.sandboxOverride != "" {
-			run.SandboxOverride = e.sandboxOverride
-		}
-		if e.sandboxDefaultImage != "" {
-			run.SandboxDefaultImage = e.sandboxDefaultImage
-		}
-		if e.sandboxHostStateOverride != "" {
-			run.SandboxHostState = e.sandboxHostStateOverride
-		}
-		if e.mergeInto != "" {
-			run.MergeInto = e.mergeInto
-		}
-		if e.branchName != "" {
-			run.BranchName = e.branchName
-		}
-		if e.preset != "" {
-			run.Preset = e.preset
-		}
-		// Persisted so every resume re-applies it. This matters more than
-		// Preset does: a conversational bot resumes on EVERY turn, so a
-		// launch-only list would quietly disappear after the first reply.
-		if len(e.extraSkills) > 0 {
-			run.ExtraSkills = e.extraSkills
-		}
-		// Keep the operator's strongest-precedence gate choice durable. On a
-		// cloud attempt the publisher has already stamped it; on a local launch
-		// the engine option does. A resume with no new option must preserve it.
-		if e.permissionOverride != "" {
-			run.PermissionOverride = e.permissionOverride
-		}
-		// Same doctrine for the codemode launch choice (ADR-165): durable on
-		// the doc, replayed by every resume that does not re-state it. The
-		// guard mirrors the one above — a resume never re-supplies the
-		// override, and must not clobber the launch's persisted value. The
-		// bounds ride beside the mode: a non-nil pointer stamps, an absent
-		// one preserves whatever a previous attempt stamped.
-		if e.codemodeOverride != "" {
-			run.CodemodeOverride = e.codemodeOverride
-		}
-		if e.codemodeBoundsOverride != nil {
-			run.CodemodeBoundsOverride = e.codemodeBoundsOverride
-		}
-		if run.PermissionOverride != "" {
-			run.PermissionMode = run.PermissionOverride
-		} else {
-			run.PermissionMode = e.workflow.Permission
-		}
-		// Guard on len>0 so a resume (which never re-supplies overrides)
-		// preserves the value persisted at the original launch instead of
-		// clobbering it with nil.
-		if len(e.modelOverrides) > 0 {
-			run.ModelOverrides = e.modelOverrides
-		}
-		// Same resume-preserving guard: the launch's raw rows are stamped
-		// once and never re-derived.
-		if len(e.launchModelOverrides) > 0 {
-			run.LaunchModelOverrides = e.launchModelOverrides
-		}
-		if e.llmRoutePolicy != nil {
-			lp := *e.llmRoutePolicy // copy: never share the caller's pointer
-			run.LLMRoutePolicy = &lp
-		}
-		// Same resume-preserving guard: the contract is immutable after
-		// launch, a resume never re-supplies it.
-		if e.routingPolicy != nil {
-			run.RoutingPolicy = e.routingPolicy
-		}
-		if e.budgetOverrides != nil {
-			copy := *e.budgetOverrides
-			run.BudgetOverrides = &copy
-		}
-		// Persist the EFFECTIVE budget caps (after CLI/recipe overrides and,
-		// in cloud, the platform ceiling clamp — both mutate wf.Budget
-		// before the engine runs) so the studio Overview draws budget meters
-		// with a denominator. A resume re-stamps the same value through
-		// stampEffectiveBudget, including an uncapped attempt.
-		run.Budget = e.effectiveBudgetSnapshot()
-		// The raw ask next to the effective caps: what a resume replays
-		// (Run.Budget is what it displays). Only ever set here, at launch;
-		// a raise on resume is persisted by the resume surface itself.
-		if e.budgetAsk != nil {
-			run.BudgetOverrides = RunBudgetOverridesOf(e.budgetAsk)
-		}
-		if e.bundle != nil {
-			run.BundleHash = e.bundle.Hash
-			run.BundlePath = e.bundle.SourcePath
-			if e.bundle.Manifest != nil {
-				run.BundleName = e.bundle.Manifest.Name
-				run.BundleVersion = e.bundle.Manifest.Version
-				run.BundleDisplayName = e.bundle.Manifest.DisplayName
-				if rel, relErr := filepath.Rel(e.bundle.Dir, e.filePath); relErr == nil {
-					rel = filepath.ToSlash(rel)
-					for _, exp := range e.bundle.Manifest.Exports.Workflows {
-						if exp.Path == rel {
-							run.BundleWorkflow = exp.ID
-							break
-						}
+	}
+	if err := e.seedSubbotCorrections(ctx, run); err != nil {
+		return nil, nil, fmt.Errorf("seed child correction ledger: %w", err)
+	}
+	return ctx, run, nil
+}
+
+// stampRunMetadata writes the engine-level metadata this execution owns
+// (workflow hash and source, file path, parent run, run name, merge
+// strategy, overrides, budget, bundle, contract, …) onto run. It depends on
+// engine state and on the document it is applied to, nothing else, so
+// saveRunOwned re-applies it to a fresh copy after a lost CAS. It is also
+// the list of facts a launch preimage carries (LaunchPreimage), and the
+// stamp an Exact run is compared with (compareBornExact).
+func (e *Engine) stampRunMetadata(run *store.Run) error {
+	if e.workflowHash != "" {
+		run.WorkflowHash = e.workflowHash
+	}
+	if e.filePath != "" {
+		run.FilePath = e.filePath
+	}
+	if src, files := e.recordedSources(); src != "" {
+		run.WorkflowSource = src
+		run.WorkflowSources = files
+	}
+	if e.parentRunID != "" {
+		run.ParentRunID = e.parentRunID
+	}
+	// Never CLEARED here: the stores hold the marker write-once, and an
+	// engine that says nothing must not be read as saying "trusted".
+	if e.trust != "" {
+		run.Trust = e.trust
+	}
+	if e.repoSHAExpected != "" {
+		run.RepoSHAExpected = e.repoSHAExpected
+	}
+	// Same write-once doctrine as Trust: a launch fact the floor (#1959)
+	// and the studio read off the document; an engine that says nothing
+	// must not clear what the publisher stamped.
+	if e.botSourceTier != "" {
+		run.BotSourceTier = e.botSourceTier
+	}
+	if e.runnerPool != "" {
+		run.RunnerPool = e.runnerPool
+	}
+	if e.contentBoundary != nil {
+		run.ContentBoundary = e.contentBoundary
+	}
+	if e.parentNodeID != "" {
+		run.ParentNodeID = e.parentNodeID
+	}
+	if e.runName != "" {
+		run.Name = e.runName
+	}
+	if e.mergeStrategy != "" {
+		run.MergeStrategy = store.MergeStrategy(e.mergeStrategy)
+	}
+	run.AutoMerge = e.autoMerge
+	// Launch-time overrides the resume path replays. Empty inputs
+	// preserve any prior value (a pickup path where the engine option
+	// was not re-supplied), same guard as ModelOverrides.
+	if e.sandboxOverride != "" {
+		run.SandboxOverride = e.sandboxOverride
+	}
+	if e.sandboxDefaultImage != "" {
+		run.SandboxDefaultImage = e.sandboxDefaultImage
+	}
+	if e.sandboxHostStateOverride != "" {
+		run.SandboxHostState = e.sandboxHostStateOverride
+	}
+	if e.mergeInto != "" {
+		run.MergeInto = e.mergeInto
+	}
+	if e.branchName != "" {
+		run.BranchName = e.branchName
+	}
+	if e.preset != "" {
+		run.Preset = e.preset
+	}
+	// Persisted so every resume re-applies it. This matters more than
+	// Preset does: a conversational bot resumes on EVERY turn, so a
+	// launch-only list would quietly disappear after the first reply.
+	if len(e.extraSkills) > 0 {
+		run.ExtraSkills = e.extraSkills
+	}
+	// Keep the operator's strongest-precedence gate choice durable. On a
+	// cloud attempt the publisher has already stamped it; on a local launch
+	// the engine option does. A resume with no new option must preserve it.
+	if e.permissionOverride != "" {
+		run.PermissionOverride = e.permissionOverride
+	}
+	// Same doctrine for the codemode launch choice (ADR-165): durable on
+	// the doc, replayed by every resume that does not re-state it. The
+	// guard mirrors the one above — a resume never re-supplies the
+	// override, and must not clobber the launch's persisted value. The
+	// bounds ride beside the mode: a non-nil pointer stamps, an absent
+	// one preserves whatever a previous attempt stamped.
+	if e.codemodeOverride != "" {
+		run.CodemodeOverride = e.codemodeOverride
+	}
+	if e.codemodeBoundsOverride != nil {
+		run.CodemodeBoundsOverride = e.codemodeBoundsOverride
+	}
+	if run.PermissionOverride != "" {
+		run.PermissionMode = run.PermissionOverride
+	} else {
+		run.PermissionMode = e.workflow.Permission
+	}
+	// Guard on len>0 so a resume (which never re-supplies overrides)
+	// preserves the value persisted at the original launch instead of
+	// clobbering it with nil.
+	if len(e.modelOverrides) > 0 {
+		run.ModelOverrides = e.modelOverrides
+	}
+	// Same resume-preserving guard: the launch's raw rows are stamped
+	// once and never re-derived.
+	if len(e.launchModelOverrides) > 0 {
+		run.LaunchModelOverrides = e.launchModelOverrides
+	}
+	if e.llmRoutePolicy != nil {
+		lp := *e.llmRoutePolicy // copy: never share the caller's pointer
+		run.LLMRoutePolicy = &lp
+	}
+	// Same resume-preserving guard: the contract is immutable after
+	// launch, a resume never re-supplies it.
+	if e.routingPolicy != nil {
+		run.RoutingPolicy = e.routingPolicy
+	}
+	if e.budgetOverrides != nil {
+		copy := *e.budgetOverrides
+		run.BudgetOverrides = &copy
+	}
+	// Persist the EFFECTIVE budget caps (after CLI/recipe overrides and,
+	// in cloud, the platform ceiling clamp — both mutate wf.Budget
+	// before the engine runs) so the studio Overview draws budget meters
+	// with a denominator. A resume re-stamps the same value through
+	// stampEffectiveBudget, including an uncapped attempt.
+	run.Budget = e.effectiveBudgetSnapshot()
+	// The raw ask next to the effective caps: what a resume replays
+	// (Run.Budget is what it displays). Only ever set here, at launch;
+	// a raise on resume is persisted by the resume surface itself.
+	if e.budgetAsk != nil {
+		run.BudgetOverrides = RunBudgetOverridesOf(e.budgetAsk)
+	}
+	if e.bundle != nil {
+		run.BundleHash = e.bundle.Hash
+		run.BundlePath = e.bundle.SourcePath
+		if e.bundle.Manifest != nil {
+			run.BundleName = e.bundle.Manifest.Name
+			run.BundleVersion = e.bundle.Manifest.Version
+			run.BundleDisplayName = e.bundle.Manifest.DisplayName
+			if rel, relErr := filepath.Rel(e.bundle.Dir, e.filePath); relErr == nil {
+				rel = filepath.ToSlash(rel)
+				for _, exp := range e.bundle.Manifest.Exports.Workflows {
+					if exp.Path == rel {
+						run.BundleWorkflow = exp.ID
+						break
 					}
 				}
 			}
 		}
-		if e.source != nil {
-			// Copy so the engine's option pointer can't later be mutated
-			// through the run record.
-			src := *e.source
-			run.Source = &src
+	}
+	if e.source != nil {
+		// Copy so the engine's option pointer can't later be mutated
+		// through the run record.
+		src := *e.source
+		run.Source = &src
+	}
+	if e.botOrigin != nil {
+		origin := *e.botOrigin
+		run.BotOrigin = &origin
+	}
+	if e.delegation != nil {
+		delegation := *e.delegation
+		run.Delegation = &delegation
+	}
+	if e.callbackURL != "" {
+		run.CallbackURL = e.callbackURL
+		run.CallbackToken = e.callbackToken
+		run.CallbackAnswerNode = e.callbackAnswerNode
+	}
+	if e.executionContext != nil {
+		ctxContract := e.executionContext.Clone()
+		if err := ctxContract.Normalize(); err != nil {
+			return fmt.Errorf("runtime: invalid execution context: %w", err)
 		}
-		if e.botOrigin != nil {
-			origin := *e.botOrigin
-			run.BotOrigin = &origin
-		}
-		if e.delegation != nil {
-			delegation := *e.delegation
-			run.Delegation = &delegation
-		}
-		if e.callbackURL != "" {
-			run.CallbackURL = e.callbackURL
-			run.CallbackToken = e.callbackToken
-			run.CallbackAnswerNode = e.callbackAnswerNode
-		}
-		if e.executionContext != nil {
-			ctxContract := e.executionContext.Clone()
-			if err := ctxContract.Normalize(); err != nil {
-				return nil, fmt.Errorf("runtime: invalid execution context: %w", err)
-			}
-			// A queued/resumed run already has an authority-owned context
-			// stamped by its launcher. Preserve it; the admission gate compares
-			// the runner's wire declaration against that persisted value instead
-			// of allowing a stale message to overwrite the contract.
-			if run.ExecutionContext == nil {
-				run.ExecutionContext = ctxContract
-			}
-		}
-		// The public contract the program EXECUTES rides the run doc, in its
-		// wire form, and mirrors it on every pass: stamped at launch, and a
-		// resume whose program dropped the contract clears it — a parent that
-		// re-attaches to this run as a finished `subbot` child projects the
-		// output from the contract of the pass that actually ran, never from
-		// a source recompiled after the fact (#1280, ADR-099).
-		if e.workflow.Contract != nil {
-			raw, err := json.Marshal(e.workflow.Contract)
-			if err != nil {
-				return nil, fmt.Errorf("runtime: encode run public contract: %w", err)
-			}
-			run.PublicContract = raw
-		} else {
-			run.PublicContract = nil
-		}
-		if err := e.store.SaveRun(ctx, run); err != nil {
-			return nil, fmt.Errorf("runtime: save run metadata: %w", err)
+		// A queued/resumed run already has an authority-owned context
+		// stamped by its launcher. Preserve it; the admission gate compares
+		// the runner's wire declaration against that persisted value instead
+		// of allowing a stale message to overwrite the contract.
+		if run.ExecutionContext == nil {
+			run.ExecutionContext = ctxContract
 		}
 	}
-	if err := e.seedSubbotCorrections(ctx, run); err != nil {
-		return nil, fmt.Errorf("seed child correction ledger: %w", err)
+	// The public contract the program EXECUTES rides the run doc, in its
+	// wire form, and mirrors it on every pass: stamped at launch, and a
+	// resume whose program dropped the contract clears it — a parent that
+	// re-attaches to this run as a finished `subbot` child projects the
+	// output from the contract of the pass that actually ran, never from
+	// a source recompiled after the fact (#1280, ADR-099).
+	if e.workflow.Contract != nil {
+		raw, err := json.Marshal(e.workflow.Contract)
+		if err != nil {
+			return fmt.Errorf("runtime: encode run public contract: %w", err)
+		}
+		run.PublicContract = raw
+	} else {
+		run.PublicContract = nil
 	}
-	return run, nil
+	return nil
 }
 
 // effectiveBudgetSnapshot projects the caps THIS engine enforces onto the
@@ -707,7 +865,7 @@ func (e *Engine) runStartQueued(ctx context.Context, runID string) (*store.Run, 
 	if !changed {
 		return nil, store.ErrRunConflict
 	}
-	run, err := e.store.LoadRun(ctx, runID)
+	_, run, err := store.LoadRunWithValueFormat(ctx, e.store, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -724,19 +882,123 @@ func (e *Engine) runStartQueued(ctx context.Context, runID string) (*store.Run, 
 // stale). On error, marks the run failed best-effort before returning.
 func (e *Engine) runPromoteAttachments(ctx context.Context, runID string, run *store.Run) (*store.Run, error) {
 	if err := promoteBundleAttachmentDefaults(ctx, e.store, runID, e.workflow, e.bundle, e.logger); err != nil {
-		st, stCode := e.markFailedBestEffort(ctx, runID, "bundle attachment defaults", err)
+		if isRunValueFormatRefusal(err) {
+			return nil, err
+		}
+		st, stCode, err := e.markFailedBestEffort(ctx, runID, "bundle attachment defaults", err)
 		return nil, setupErrFrom(st, stCode, fmt.Errorf("runtime: bundle attachment defaults: %w", err))
 	}
 	if e.attachmentPromote != nil {
 		if err := e.attachmentPromote(ctx, runID); err != nil {
-			st, stCode := e.markFailedBestEffort(ctx, runID, "attachment promote", err)
+			if isRunValueFormatRefusal(err) {
+				return nil, err
+			}
+			st, stCode, err := e.markFailedBestEffort(ctx, runID, "attachment promote", err)
 			return nil, setupErrFrom(st, stCode, fmt.Errorf("runtime: promote attachments: %w", err))
 		}
 	}
-	if reloaded, err := e.store.LoadRun(ctx, runID); err == nil {
+	if err := admitAttachmentTypes(ctx, e.store, runID, e.workflow); err != nil {
+		if isRunValueFormatRefusal(err) {
+			return nil, err
+		}
+		st, stCode, err := e.markFailedBestEffort(ctx, runID, "attachment types", err)
+		return nil, setupErrFrom(st, stCode, fmt.Errorf("runtime: %w", err))
+	}
+	if _, reloaded, err := store.LoadRunWithValueFormat(ctx, e.store, runID); err == nil {
 		return reloaded, nil
+	} else if isRunValueFormatRefusal(err) {
+		return nil, err
 	}
 	return run, nil
+}
+
+// ownedSaveAttempts bounds saveRunOwned's reload-and-reapply loop.
+const ownedSaveAttempts = 5
+
+// saveRunOwned saves run once the caller has applied the fields it owns.
+// Other writers update the same document while the engine works on it — on
+// the Mongo store every run-log flush (runner/runlog_writer.go, each
+// runLogFlushInterval) fences the parent run with a version bump — so a
+// full-document save can lose its CAS without contradicting anything the
+// caller wrote. On store.ErrRunConflict the document is reloaded, reapply
+// writes the caller's fields onto the fresh copy and the save is retried, at
+// most ownedSaveAttempts saves in all. reapply touches the caller's fields
+// only: everything else comes from the fresh document, so the concurrent
+// write survives.
+//
+// A fresh document that is no longer this execution's (status, execution
+// epoch, birth or queue attempt moved) is never written over: the save stops
+// on ErrAdmissionStopped joined with the conflict. On success *run is the
+// saved document, with its new CAS version.
+func (e *Engine) saveRunOwned(ctx context.Context, run *store.Run, reapply func(*store.Run) error) error {
+	current := run
+	for attempt := 1; ; attempt++ {
+		saveErr := e.store.SaveRun(ctx, current)
+		if saveErr == nil {
+			if current != run {
+				*run = *current
+			}
+			return nil
+		}
+		if !errors.Is(saveErr, store.ErrRunConflict) {
+			return saveErr
+		}
+		if attempt == ownedSaveAttempts {
+			return fmt.Errorf("run %s: %d saves in a row lost the CAS to concurrent writes: %w", run.ID, attempt, saveErr)
+		}
+		_, fresh, err := store.LoadRunWithValueFormat(ctx, e.store, run.ID)
+		if err != nil {
+			return errors.Join(saveErr, fmt.Errorf("reload run %s after the lost CAS: %w", run.ID, err))
+		}
+		if moved := executionMoved(run, fresh); moved != "" {
+			return fmt.Errorf("%w: run %s %s: %w", ErrAdmissionStopped, run.ID, moved, saveErr)
+		}
+		if err := reapply(fresh); err != nil {
+			return fmt.Errorf("re-apply the owned fields of run %s: %w", run.ID, err)
+		}
+		current = fresh
+	}
+}
+
+// executionMoved names how fresh is no longer the execution that was
+// describes, or "" when only fields outside the execution identity changed.
+// An identity field unknown on either side (a copy built before the store
+// stamped it) is not compared.
+func executionMoved(was, fresh *store.Run) string {
+	switch {
+	case fresh.Status != was.Status:
+		return fmt.Sprintf("status %s became %s", was.Status, fresh.Status)
+	case was.ExecutionEpoch != "" && fresh.ExecutionEpoch != "" && fresh.ExecutionEpoch != was.ExecutionEpoch:
+		return "execution epoch changed"
+	case was.BirthID != "" && fresh.BirthID != "" && fresh.BirthID != was.BirthID:
+		return "birth identity changed"
+	case (was.QueuedAt == nil) != (fresh.QueuedAt == nil) || (was.QueuedAt != nil && !was.QueuedAt.Equal(*fresh.QueuedAt)):
+		return "queue attempt changed"
+	}
+	return ""
+}
+
+// workspaceStamp holds the workspace fields runPersistWorkspace owns.
+type workspaceStamp struct {
+	// workDir is empty for a throw-away work dir: the document keeps its own.
+	workDir  string
+	worktree bool
+	// baseline marks repoRoot/baseCommit as this run's: a workspace the
+	// runtime does not manage leaves the document's values alone.
+	baseline   bool
+	repoRoot   string
+	baseCommit string
+}
+
+func (ws workspaceStamp) apply(r *store.Run) {
+	if ws.workDir != "" {
+		r.WorkDir = ws.workDir
+	}
+	r.Worktree = ws.worktree
+	if ws.baseline {
+		r.RepoRoot = ws.repoRoot
+		r.BaseCommit = ws.baseCommit
+	}
 }
 
 // runPersistWorkspace persists the resolved workDir + worktree baseline
@@ -745,11 +1007,15 @@ func (e *Engine) runPromoteAttachments(ctx context.Context, runID string, run *s
 // skills into the workspace's .claude/skills/ directory.
 func (e *Engine) runPersistWorkspace(ctx context.Context, runID string, run *store.Run, worktreeActive bool, wtCtx worktreeContext) error {
 	if e.workDir != "" {
+		// The fields this step owns are resolved once, then applied by
+		// applyWorkspace: saveRunOwned re-applies them to a fresh copy when a
+		// concurrent writer of other fields wins the CAS first.
+		var ws workspaceStamp
 		// A throw-away test workdir — this engine's, or a parent's handed down
 		// through WithWorkDir — is removed when its owner returns: recorded on
 		// the run, a later resume would adopt the removed path.
 		if !isThrowAwayWorkDir(e.workDir) {
-			run.WorkDir = e.workDir
+			ws.workDir = e.workDir
 		}
 		// run.Worktree reflects whether the runtime actually set up an
 		// isolated git worktree for this run — not just whether the
@@ -757,10 +1023,11 @@ func (e *Engine) runPersistWorkspace(ctx context.Context, runID string, run *sto
 		// default, a non-git workspace degrades to in-place and must
 		// honestly report Worktree=false so downstream consumers
 		// (resume, finalize, FilesPanel) don't chase a phantom path.
-		run.Worktree = worktreeActive
+		ws.worktree = worktreeActive
 		if worktreeActive {
-			run.RepoRoot = wtCtx.repoRoot
-			run.BaseCommit = wtCtx.originalTip
+			ws.baseline = true
+			ws.repoRoot = wtCtx.repoRoot
+			ws.baseCommit = wtCtx.originalTip
 		} else if worktreeRoot := gitlib.FindRepoRoot(e.workDir); worktreeRoot != "" && e.workDirDelegated && e.parentRunID == "" {
 			// workDir is a git working tree that the runtime didn't set
 			// up itself. Only promote this to a managed-worktree baseline
@@ -793,18 +1060,26 @@ func (e *Engine) runPersistWorkspace(ctx context.Context, runID string, run *sto
 			mainRepoRoot := gitlib.FindMainRepoRoot(e.workDir)
 			if mainRepoRoot != "" && mainRepoRoot != worktreeRoot {
 				if head, herr := gitlib.RevParseHead(e.workDir); herr == nil && head != "" {
-					run.RepoRoot = mainRepoRoot
-					run.BaseCommit = head
-					run.Worktree = true
+					ws.baseline = true
+					ws.repoRoot = mainRepoRoot
+					ws.baseCommit = head
+					ws.worktree = true
 				}
 			}
 		}
-		if err := e.reconcileExecutionWorkspace(runID, run); err != nil {
-			st, stCode := e.markFailedBestEffort(ctx, runID, "execution context workspace", err)
+		applyWorkspace := func(r *store.Run) error {
+			ws.apply(r)
+			return e.reconcileExecutionWorkspace(runID, r)
+		}
+		if err := applyWorkspace(run); err != nil {
+			st, stCode, err := e.markFailedBestEffort(ctx, runID, "execution context workspace", err)
 			return setupErrFrom(st, stCode, fmt.Errorf("runtime: reconcile execution context workspace: %w", err))
 		}
-		if err := e.store.SaveRun(ctx, run); err != nil {
-			st, stCode := e.markFailedBestEffort(ctx, runID, "save work dir", err)
+		if err := e.saveRunOwned(ctx, run, applyWorkspace); err != nil {
+			if errors.Is(err, ErrAdmissionStopped) {
+				return fmt.Errorf("runtime: save work dir: %w", err)
+			}
+			st, stCode, err := e.markFailedBestEffort(ctx, runID, "save work dir", err)
 			return setupErrFrom(st, stCode, fmt.Errorf("runtime: save work dir: %w", err))
 		}
 	}
@@ -849,7 +1124,7 @@ func (e *Engine) runPersistWorkspace(ctx context.Context, runID string, run *sto
 	// must answer the refusal instead.
 	pass, perr := newMirrorPass(e.workDir, e.trust)
 	if perr != nil {
-		st, stCode := e.markFailedBestEffort(ctx, runID, "open workspace handle", perr)
+		st, stCode, perr := e.markFailedBestEffort(ctx, runID, "open workspace handle", perr)
 		return setupErrFrom(st, stCode, fmt.Errorf("runtime: open workspace handle: %w", perr))
 	}
 	defer pass.Close()
@@ -860,10 +1135,13 @@ func (e *Engine) runPersistWorkspace(ctx context.Context, runID string, run *sto
 	// collision (see runtime/bundle.go for the rule). Tier sidecars from a
 	// PREVIOUS run are wiped first: precedence arbitrates within this
 	// pass, never across runs.
-	ClearMirroredTierMarkers(e.workDir, pass, e.logger)
+	if err := ClearMirroredTierMarkers(e.workDir, pass, e.logger); err != nil {
+		st, stCode, err := e.markFailedBestEffort(ctx, runID, "workspace mirror layout", err)
+		return setupErrFrom(st, stCode, fmt.Errorf("runtime: workspace mirror layout: %w", err))
+	}
 	ownedSkills, err := mirrorBundleSkills(e.workDir, e.bundle, pass, e.logger)
 	if err != nil {
-		st, stCode := e.markFailedBestEffort(ctx, runID, "bundle skills", err)
+		st, stCode, err := e.markFailedBestEffort(ctx, runID, "bundle skills", err)
 		return setupErrFrom(st, stCode, fmt.Errorf("runtime: bundle skills: %w", err))
 	}
 	// Mirror markdown contributions (skills / commands / agents) from enabled
@@ -884,7 +1162,7 @@ func (e *Engine) runPersistWorkspace(ctx context.Context, runID string, run *sto
 		if e.logger != nil {
 			e.logger.Warn("runtime: plugin contributions: %v", err)
 		}
-		st, stCode := e.markFailedBestEffort(ctx, runID, "plugin contributions", err)
+		st, stCode, err := e.markFailedBestEffort(ctx, runID, "plugin contributions", err)
 		return setupErrFrom(st, stCode, fmt.Errorf("runtime: plugin contributions: %w", err))
 	}
 	ownedSkills = append(ownedSkills, ownedPluginSkills...)
@@ -903,7 +1181,7 @@ func (e *Engine) runPersistWorkspace(ctx context.Context, runID string, run *sto
 	// "declared and load-bearing".
 	ownedLibrarySkills, libraryComplete, libraryErr := e.applyLibrarySkills(pass)
 	if libraryErr != nil {
-		st, stCode := e.markFailedBestEffort(ctx, runID, "library skills", libraryErr)
+		st, stCode, libraryErr := e.markFailedBestEffort(ctx, runID, "library skills", libraryErr)
 		return setupErrFrom(st, stCode, fmt.Errorf("runtime: library skills: %w", libraryErr))
 	}
 	e.applyMirroredSkills(append(ownedSkills, ownedLibrarySkills...), pass)
@@ -1188,20 +1466,23 @@ func (e *Engine) applyPresetFocus() {
 // `e.repoRoot = repoRoot` and startSandbox, which is what lets
 // pushExecutorVars resolve the scratch read root the way the nodes
 // about to execute will resolve ${PROJECT_SCRATCH_DIR}.
-func (e *Engine) runInitState(ctx context.Context, runID string, inputs map[string]any) *runState {
-	// Settle the run-family root before any var expansion: ${RUN_SCRATCH_DIR}
-	// keys on it (#2869), and a sub-bot child's fan-in subtree is its
-	// family's, not its own.
+func (e *Engine) runInitState(ctx context.Context, run *store.Run, inputs map[string]any) (*runState, error) {
+	runID := run.ID
+	// Resolve the family root before expanding its scratch variables.
 	e.runScratchOwner = e.resolveRunScratchOwner(ctx, runID, e.parentRunID)
-	rs := e.newRunState(runID, inputs)
-	rs.ctx = ctx
-	rs.vars = e.resolveVars(inputs)
+	rs, err := e.startRunState(ctx, run, inputs)
+	if err != nil {
+		return nil, e.recordSetupFailure(ctx, runID, "read the run's vars", err)
+	}
+	rs.codemodeState = e.bindCodemodeState(ctx, run)
 	rs.attachments = e.loadAttachmentInfos(ctx, runID)
-	if r, err := e.store.LoadRun(ctx, runID); err == nil && r != nil {
+	if _, r, err := store.LoadRunWithValueFormat(ctx, e.store, runID); err == nil && r != nil {
 		rs.isWorktree = r.Worktree
+	} else if isRunValueFormatRefusal(err) {
+		return nil, err
 	}
 	e.pushExecutorVars(ctx, runID, rs.vars)
-	return rs
+	return rs, nil
 }
 
 // finalizeOnExit applies the worktree-finalization step at the end of a
@@ -1216,6 +1497,9 @@ func (e *Engine) runInitState(ctx context.Context, runID string, inputs map[stri
 // reachable only via reflog (eligible for `git gc` after ~30 days) —
 // see F-RT-1 in docs/reviews/codebase-2026-05-17.md.
 func (e *Engine) finalizeOnExit(ctx context.Context, runID string, wtCtx *worktreeContext, cleanup func(), loopErr error) {
+	if isRunValueFormatRefusal(loopErr) {
+		return
+	}
 	if wtCtx == nil {
 		return
 	}
@@ -1236,7 +1520,11 @@ func (e *Engine) finalizeOnExit(ctx context.Context, runID string, wtCtx *worktr
 	// ever sets it from empty), so its presence here means the gate already
 	// owns this run's finalize. Re-running finalizeWorktree would create a
 	// duplicate storage branch and possibly re-merge — skip it, just clean up.
-	if r, err := e.store.LoadRun(ctx, runID); err == nil && r.MergeStatus != "" {
+	_, finalizedRun, loadErr := store.LoadRunWithValueFormat(ctx, e.store, runID)
+	if isRunValueFormatRefusal(loadErr) {
+		return
+	}
+	if r := finalizedRun; loadErr == nil && r.MergeStatus != "" {
 		// Staleness check: the recorded finalize (review gate, or an
 		// orphan-recovery pass) captured FinalCommit at ITS moment. If the
 		// worktree HEAD has since moved, later committed work exists that the
@@ -1285,20 +1573,31 @@ func (e *Engine) finalizeOnExit(ctx context.Context, runID string, wtCtx *worktr
 		autoMerge:     e.autoMerge,
 	}, e.logger)
 	if finRes.FinalCommit != "" || finRes.FinalBranch != "" || finRes.MergedInto != "" || finRes.MergeStatus != "" || finRes.FinalBranchError != "" {
-		if r2, err := e.store.LoadRun(ctx, runID); err == nil {
-			r2.FinalCommit = finRes.FinalCommit
-			r2.FinalBranch = finRes.FinalBranch
-			r2.FinalBranchError = finRes.FinalBranchError
-			r2.MergedInto = finRes.MergedInto
-			r2.MergeStatus = store.MergeStatus(finRes.MergeStatus)
-			r2.MergedCommit = finRes.MergedCommit
-			if e.mergeStrategy != "" {
-				r2.MergeStrategy = store.MergeStrategy(e.mergeStrategy)
+		if _, r2, err := store.LoadRunWithValueFormat(ctx, e.store, runID); err == nil {
+			applyFinalize := func(r *store.Run) error {
+				r.FinalCommit = finRes.FinalCommit
+				r.FinalBranch = finRes.FinalBranch
+				r.FinalBranchError = finRes.FinalBranchError
+				r.MergedInto = finRes.MergedInto
+				r.MergeStatus = store.MergeStatus(finRes.MergeStatus)
+				r.MergedCommit = finRes.MergedCommit
+				if e.mergeStrategy != "" {
+					r.MergeStrategy = store.MergeStrategy(e.mergeStrategy)
+				}
+				r.AutoMerge = e.autoMerge
+				return nil
 			}
-			r2.AutoMerge = e.autoMerge
-			if saveErr := e.store.SaveRun(ctx, r2); saveErr != nil && e.logger != nil {
-				e.logger.Warn("runtime: persist finalization metadata: %v", saveErr)
+			_ = applyFinalize(r2) // cannot fail: the error is saveRunOwned's signature
+			if saveErr := e.saveRunOwned(ctx, r2, applyFinalize); saveErr != nil {
+				if isRunValueFormatRefusal(saveErr) {
+					return
+				}
+				if e.logger != nil {
+					e.logger.Warn("runtime: persist finalization metadata: %v", saveErr)
+				}
 			}
+		} else if isRunValueFormatRefusal(err) {
+			return
 		}
 	}
 	if finRes.FinalBranchError != "" {

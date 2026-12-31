@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useLocation, useSearch } from "wouter";
 
 import { errorMessage } from "@/lib/errorHints";
 import { formatDateTime } from "@/lib/format";
@@ -10,17 +11,22 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { FieldLabel } from "@/components/ui/FieldLabel";
 import { InlineBanner } from "@/components/ui/InlineBanner";
 import { Input } from "@/components/ui/Input";
+import { Select } from "@/components/ui/Select";
 import { TBody, THead, Table, Td, Th, Tr } from "@/components/ui/Table";
 import PanelLoading from "@/components/shared/PanelLoading";
 import { useUIStore } from "@/store/ui";
 import { useConfirm } from "@/hooks/useConfirm";
 import {
   createConnection,
+  credentialFields,
+  credentialShapeOf,
   deleteConnection,
   listConnections,
   revokeConnection,
   type ConnectorConnection,
 } from "@/api/connections";
+import { listTeamSources } from "@/api/sources";
+import { sanitizeReturnTo } from "@/views/addToRepo/model";
 
 const STATUS_VARIANT: Record<string, "success" | "warning" | "neutral" | "danger"> = {
   active: "success",
@@ -28,15 +34,33 @@ const STATUS_VARIANT: Record<string, "success" | "warning" | "neutral" | "danger
   revoked: "danger",
 };
 
+// The status a connection is in, as the operator reads it; a status this map
+// does not know is shown as the server names it.
+const STATUS_LABEL: Record<string, string> = {
+  active: "active",
+  degraded: "degraded",
+  revoked: "revoked",
+};
+
+// The select's "another connector" choice. A connector id never starts with a
+// space (the server trims it), so no catalogue entry can take this value.
+const OTHER_CONNECTOR = " other";
+
 // The capability set the server admits (pkg/connection.CapabilityNames). `action`
 // is the default server-side; `agent` lets a model choose calls through the MCP
-// facade; `trigger` is stored but inert until the webhook ingress lands — the
-// server's `warnings` say so on every row that grants it.
+// facade; `trigger` lets the connection feed a source — a connector ingress
+// believes a delivery on it, and a subscription to its package's triggers
+// (pushed or polled) requires it.
 const CAPABILITIES = ["action", "agent", "trigger"] as const;
 
 // ConnectionsTab is the tenant's connector connections (ADR-098, #2759): the
 // records a `.bot`'s `connection: <alias>` and the agent facade resolve. The
 // credential is write-only — the form sends it, nothing ever reads it back.
+//
+// A surface that needs a connection deep-links here (connectorsTabPath):
+// `connector` opens the add form on that connector, and `returnTo` — an in-app
+// path, admitted only through sanitizeReturnTo — is where the operator goes
+// back to, offered at once and taken as soon as the connection exists.
 export default function ConnectionsTab({
   teamID,
   canManage,
@@ -45,13 +69,17 @@ export default function ConnectionsTab({
   canManage: boolean;
 }) {
   const queryClient = useQueryClient();
+  const params = new URLSearchParams(useSearch());
+  const requestedConnector = (params.get("connector") ?? "").trim();
+  const returnTo = sanitizeReturnTo(params.get("returnTo"));
+  const [, navigate] = useLocation();
   const query = useQuery<ConnectorConnection[]>({
     queryKey: ["team-connections", teamID],
     queryFn: () => listConnections(teamID),
   });
   const addToast = useUIStore((s) => s.addToast);
   const { confirm, dialog } = useConfirm();
-  const [showForm, setShowForm] = useState(false);
+  const [showForm, setShowForm] = useState(requestedConnector !== "");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -74,8 +102,8 @@ export default function ConnectionsTab({
   const remove = async (c: ConnectorConnection) => {
     if (
       !(await confirm({
-        title: `Delete "${c.alias}"`,
-        message: `Delete the ${c.connector} connection "${c.alias}"? Workflows naming it will fail to resolve it. This cannot be undone.`,
+        title: `Delete “${c.alias}”`,
+        message: `Delete the ${c.connector} connection “${c.alias}”? Workflows using this alias will no longer resolve it. This action is permanent.`,
         confirmLabel: "Delete",
         confirmVariant: "danger",
       }))
@@ -97,15 +125,21 @@ export default function ConnectionsTab({
 
   return (
     <section className="grid gap-4">
-      <div className="flex items-center justify-between">
+      {returnTo && (
+        <div>
+          <Link href={returnTo} className="text-sm text-accent-text underline underline-offset-2">
+            ← {returnTo.startsWith("/sources/plug") ? "Back to source setup" : "Back"}
+          </Link>
+        </div>
+      )}
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <p className="text-sm text-fg-muted">
-          Connector connections bind a credential to a connector package — what a workflow's{" "}
-          <code>connection:</code> alias and the agent facade (<code>capabilities: [connectors]</code>)
-          resolve. The credential is sealed at the server and never returned.
+          Connect the services used by this team’s bots.
+          Credentials remain protected and are never displayed.
         </p>
         {canManage && (
-          <Button variant="primary" onClick={() => setShowForm((v) => !v)}>
-            {showForm ? "Close" : "Add a connection"}
+          <Button variant="primary" className="shrink-0 min-h-11" onClick={() => setShowForm((v) => !v)}>
+            {showForm ? "Close" : "Add connection"}
           </Button>
         )}
       </div>
@@ -119,9 +153,14 @@ export default function ConnectionsTab({
       {showForm && canManage && (
         <AddConnectionForm
           teamID={teamID}
+          initialConnector={requestedConnector}
           onDone={() => {
             setShowForm(false);
             refresh();
+            // The surface that sent the operator here lists connections under
+            // its own key: it reads the new one on the way back.
+            void queryClient.invalidateQueries({ queryKey: ["connections", teamID] });
+            if (returnTo) navigate(returnTo);
           }}
         />
       )}
@@ -131,47 +170,51 @@ export default function ConnectionsTab({
       ) : (query.data ?? []).length === 0 ? (
         <EmptyState
           title="No connections yet"
-          message="A connection authenticates one instance of one connector for this team — e.g. your Forgejo. Add one to let workflows and agents call it."
+          message="A connection authenticates a connector instance for this team, such as your Forgejo server. Add one so workflows and agents can use it."
         />
       ) : (
-        <Table caption="Connector connections">
-          <THead>
-            <Tr>
+        <Table caption="Connector connections" className="block [&_tbody]:block sm:table sm:[&_tbody]:table-row-group">
+          <THead className="sr-only sm:not-sr-only">
               <Th>Alias</Th>
-              <Th>Connector</Th>
-              <Th>Instance</Th>
-              <Th>Capabilities</Th>
+              <Th>Connection</Th>
               <Th>Status</Th>
-              <Th>Created</Th>
               {canManage && <Th aria-label="Actions" />}
-            </Tr>
           </THead>
           <TBody>
             {(query.data ?? []).map((c) => (
-              <Tr key={c.id}>
-                <Td>
+              <Tr key={c.id} className="block py-3 sm:table-row sm:py-0">
+                <Td className="block sm:table-cell">
                   <span className="font-medium">{c.alias}</span>
                   {c.display_name && <span className="text-fg-muted"> — {c.display_name}</span>}
+                  <div className="mt-1 text-xs text-fg-muted">{c.connector}</div>
                   {(c.warnings ?? []).map((w) => (
                     <div key={w} className="text-xs text-warning-fg">
                       {w}
                     </div>
                   ))}
                 </Td>
-                <Td>{c.connector}</Td>
-                <Td className="text-fg-muted">{c.base_url}</Td>
-                <Td>{(c.capabilities ?? []).join(" + ")}</Td>
-                <Td>
-                  <Badge variant={STATUS_VARIANT[c.status] ?? "neutral"}>{c.status}</Badge>
+                <Td className="block sm:table-cell">
+                  <div className="break-all text-fg-muted">{c.base_url}</div>
+                  <details className="mt-2">
+                    <summary className="cursor-pointer py-1 text-sm text-accent-text">Connection details</summary>
+                    <dl className="mt-2 space-y-2 text-xs text-fg-muted">
+                      <div><dt className="font-medium">Allowed uses</dt><dd>{(c.capabilities ?? []).join(" + ") || "None"}</dd></div>
+                      <div><dt className="font-medium">Created</dt><dd>{formatDateTime(c.created_at)}</dd></div>
+                    </dl>
+                  </details>
+                </Td>
+                <Td className="block sm:table-cell">
+                  <Badge variant={STATUS_VARIANT[c.status] ?? "neutral"}>
+                    {STATUS_LABEL[c.status] ?? c.status}
+                  </Badge>
                   {c.status_reason && <div className="text-xs text-fg-muted">{c.status_reason}</div>}
                 </Td>
-                <Td className="text-fg-muted">{formatDateTime(c.created_at)}</Td>
                 {canManage && (
-                  <Td>
-                    <div className="flex gap-2 justify-end">
+                  <Td className="block sm:table-cell">
+                    <div className="flex flex-wrap gap-2 justify-end">
                       {c.status !== "revoked" && (
                         <Button
-                          variant="ghost"
+                          variant="secondary"
                           disabled={busy === c.id}
                           onClick={() => void revoke(c)}
                         >
@@ -179,7 +222,7 @@ export default function ConnectionsTab({
                         </Button>
                       )}
                       <Button
-                        variant="ghost"
+                        variant="secondary"
                         disabled={busy === c.id}
                         onClick={() => void remove(c)}
                       >
@@ -198,17 +241,62 @@ export default function ConnectionsTab({
   );
 }
 
-function AddConnectionForm({ teamID, onDone }: { teamID: string; onDone: () => void }) {
+function AddConnectionForm({
+  teamID,
+  initialConnector,
+  onDone,
+}: {
+  teamID: string;
+  initialConnector: string;
+  onDone: () => void;
+}) {
   const addToast = useUIStore((s) => s.addToast);
-  const [connector, setConnector] = useState("forgejo");
+  const [connector, setConnector] = useState(initialConnector);
+  const [otherConnector, setOtherConnector] = useState(false);
   const [alias, setAlias] = useState("main");
   const [baseURL, setBaseURL] = useState("");
   const [schemeID, setSchemeID] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [token, setToken] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
   const [caps, setCaps] = useState<string[]>(["action"]);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // The source catalog names a package's auth schemes and their kinds, so
+  // the credential fields follow the scheme: none for a public resource,
+  // username + password for HTTP basic, a token otherwise. It lists the
+  // packages that declare triggers; another connector keeps the free scheme
+  // input and the token field, and the server judges the shape at the paste.
+  const sources = useQuery({
+    queryKey: ["team-sources", teamID],
+    queryFn: () => listTeamSources(teamID),
+  });
+  const catalogue = (sources.data ?? []).filter((s) => s.kind === "connector");
+  const card = catalogue.find((s) => s.id === connector.trim());
+  // The connector is picked from the catalogue. One it does not list — it
+  // lists the packages that declare triggers, and an outbound-only package is
+  // connected all the same — is typed by id, as every connector is while the
+  // catalogue cannot load.
+  const typedConnector =
+    !sources.isError && (otherConnector || (sources.isSuccess && connector.trim() !== "" && !card));
+  const pickConnector = (id: string) => {
+    // A scheme belongs to its package: another connector starts from its own.
+    setConnector(id);
+    setSchemeID("");
+  };
+  const schemes = card?.auth ?? [];
+  const effectiveScheme = schemeID || (schemes.length === 1 ? (schemes[0]?.id ?? "") : "");
+  const scheme = schemes.find((a) => a.id === effectiveScheme);
+  // A package declaring several schemes asks for no credential before one
+  // is chosen: the fields depend on it.
+  const shape = schemes.length > 0 && !scheme ? null : credentialShapeOf(scheme?.kind);
+  // A polled trigger reads through the connection (action) and delivers what
+  // it reads (trigger): the package that declares one needs both granted.
+  const polled = (card?.triggers ?? []).filter((t) => t.delivery === "poll");
+  const pollGrantsMissing =
+    polled.length > 0 && !(caps.includes("action") && caps.includes("trigger"));
 
   const submit = async () => {
     setBusy(true);
@@ -221,9 +309,9 @@ function AddConnectionForm({ teamID, onDone }: { teamID: string; onDone: () => v
         scheme_id: schemeID.trim() || undefined,
         display_name: displayName.trim() || undefined,
         capabilities: caps,
-        token,
+        ...(shape ? credentialFields(shape, { token, username, password }) : {}),
       });
-      addToast(`Connected ${created.connector} as "${created.alias}".`, "success");
+      addToast(`${created.connector} connected as “${created.alias}”.`, "success");
       (created.warnings ?? []).forEach((w) => addToast(w, "warning"));
       onDone();
     } catch (e) {
@@ -244,13 +332,66 @@ function AddConnectionForm({ teamID, onDone }: { teamID: string; onDone: () => v
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>
           <FieldLabel htmlFor="conn-connector">Connector</FieldLabel>
-          <Input
-            id="conn-connector"
-            value={connector}
-            onChange={(e) => setConnector(e.target.value)}
-            placeholder="forgejo"
-            required
-          />
+          {sources.isError ? (
+            <Input
+              id="conn-connector"
+              value={connector}
+              onChange={(e) => pickConnector(e.target.value)}
+              placeholder="package ID, e.g. jira"
+              required
+            />
+          ) : (
+            <Select
+              id="conn-connector"
+              value={typedConnector ? OTHER_CONNECTOR : connector.trim()}
+              disabled={sources.isPending}
+              onChange={(e) => {
+                const other = e.target.value === OTHER_CONNECTOR;
+                setOtherConnector(other);
+                pickConnector(other ? "" : e.target.value);
+              }}
+              required
+            >
+              {sources.isPending ? (
+                <option value={connector.trim()}>Loading catalog…</option>
+              ) : (
+                <>
+                  {!typedConnector && connector.trim() === "" && (
+                    <option value="">— choose a connector —</option>
+                  )}
+                  {catalogue.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.display_name} ({s.id})
+                    </option>
+                  ))}
+                  <option value={OTHER_CONNECTOR}>Other connector, by ID…</option>
+                </>
+              )}
+            </Select>
+          )}
+          {typedConnector && (
+            <Input
+              className="mt-1"
+              aria-label="Connector ID"
+              value={connector}
+              // Typing commits to « Autre connecteur »: a field shown because
+              // the requested connector is not in the catalogue would otherwise
+              // vanish once the value is cleared or matches a catalogue id.
+              onChange={(e) => {
+                setOtherConnector(true);
+                pickConnector(e.target.value);
+              }}
+              placeholder="package ID"
+              required
+            />
+          )}
+          {sources.isError && (
+            <p className="mt-1 text-xs text-warning-fg">
+              The connector catalog could not be loaded ({errorMessage(sources.error)}).
+              Enter the connector ID. Without the catalog, the credential field cannot
+              follow the authentication method and asks for a token.
+            </p>
+          )}
         </div>
         <div>
           <FieldLabel htmlFor="conn-alias">Alias</FieldLabel>
@@ -258,7 +399,7 @@ function AddConnectionForm({ teamID, onDone }: { teamID: string; onDone: () => v
             id="conn-alias"
             value={alias}
             onChange={(e) => setAlias(e.target.value)}
-            placeholder="main"
+            placeholder="main (default)"
           />
         </div>
         <div>
@@ -271,13 +412,31 @@ function AddConnectionForm({ teamID, onDone }: { teamID: string; onDone: () => v
           />
         </div>
         <div>
-          <FieldLabel htmlFor="conn-scheme">Auth scheme (when the package declares several)</FieldLabel>
-          <Input
-            id="conn-scheme"
-            value={schemeID}
-            onChange={(e) => setSchemeID(e.target.value)}
-            placeholder="token"
-          />
+          <FieldLabel htmlFor="conn-scheme">
+            Authentication method (if the package declares several)
+          </FieldLabel>
+          {schemes.length > 0 ? (
+            <Select
+              id="conn-scheme"
+              value={effectiveScheme}
+              onChange={(e) => setSchemeID(e.target.value)}
+              required
+            >
+              {schemes.length > 1 && <option value="">— choose a method —</option>}
+              {schemes.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.display_name ? `${a.display_name} (${a.kind})` : `${a.id} (${a.kind})`}
+                </option>
+              ))}
+            </Select>
+          ) : (
+            <Input
+              id="conn-scheme"
+              value={schemeID}
+              onChange={(e) => setSchemeID(e.target.value)}
+              placeholder="method ID, e.g. token"
+            />
+          )}
         </div>
         <div>
           <FieldLabel htmlFor="conn-name">Display name</FieldLabel>
@@ -288,20 +447,53 @@ function AddConnectionForm({ teamID, onDone }: { teamID: string; onDone: () => v
             placeholder="Production Forgejo"
           />
         </div>
-        <div>
-          <FieldLabel htmlFor="conn-token">Credential</FieldLabel>
-          <Input
-            id="conn-token"
-            type="password"
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            autoComplete="new-password"
-            required
-          />
-        </div>
+        {shape === "none" && (
+          <p className="text-xs text-fg-muted self-end">
+            This method requires no credentials for a public resource. The connection still
+            defines the instance URL and its allowed uses.
+          </p>
+        )}
+        {shape === "basic" && (
+          <>
+            <div>
+              <FieldLabel htmlFor="conn-username">Username</FieldLabel>
+              <Input
+                id="conn-username"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                autoComplete="off"
+                required
+              />
+            </div>
+            <div>
+              <FieldLabel htmlFor="conn-password">Password</FieldLabel>
+              <Input
+                id="conn-password"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="new-password"
+                required
+              />
+            </div>
+          </>
+        )}
+        {shape === "token" && (
+          <div>
+            <FieldLabel htmlFor="conn-token">Access token</FieldLabel>
+            <Input
+              id="conn-token"
+              type="password"
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              autoComplete="new-password"
+              required
+            />
+          </div>
+        )}
       </div>
       <fieldset>
-        <legend className="text-sm text-fg-muted">May be used for</legend>
+        <legend className="text-sm text-fg-muted">Allowed uses</legend>
         <div className="flex gap-4">
           {CAPABILITIES.map((cap) => (
             <Checkbox
@@ -316,6 +508,13 @@ function AddConnectionForm({ teamID, onDone }: { teamID: string; onDone: () => v
             />
           ))}
         </div>
+        {pollGrantsMissing && (
+          <p className="mt-1 text-xs text-warning-fg">
+            {card?.display_name ?? connector} declares polled triggers (
+            {polled.map((t) => t.display_name || t.id).join(", ")}). Polling reads through the
+            connection and delivers events: grant both action and trigger.
+          </p>
+        )}
       </fieldset>
       {err && (
         <InlineBanner tone="danger" layout="inline">
@@ -323,7 +522,11 @@ function AddConnectionForm({ teamID, onDone }: { teamID: string; onDone: () => v
         </InlineBanner>
       )}
       <div>
-        <Button variant="primary" type="submit" disabled={busy || caps.length === 0}>
+        <Button
+          variant="primary"
+          type="submit"
+          disabled={busy || caps.length === 0 || connector.trim() === ""}
+        >
           {busy ? "Connecting…" : "Connect"}
         </Button>
       </div>

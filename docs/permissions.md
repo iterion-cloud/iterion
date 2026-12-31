@@ -89,6 +89,8 @@ scoped `Tool(pattern)` matches an argument:
 Rule lists use iterion's inline-array syntax (like `capabilities:`):
 
 ```iter fragment
+dsl: 2
+
 workflow main:
   permission: ask
   allow: ["Read(**)", "Edit(pkg/**)", "Bash(go test:*)", "Grep", "mcp__github__get_*"]
@@ -100,7 +102,8 @@ Where:
 
 - `Read(**)` — read anything; `Edit(pkg/**)` — edit only under `pkg/`.
 - `Bash(go test:*)` — any `go test …` command (`:*` = prefix match).
-- `Grep` (bare) — any grep; `mcp__github__get_*` — any github MCP `get_` tool.
+- `Grep` (bare) — any grep; `mcp__github__get_*` — any github MCP `get_`
+  tool, whichever separator spelling the call arrives under.
 - `Bash(rm -rf:*)` in `deny:` — never `rm -rf`, even in `ask` mode.
 
 `agent` and `judge` nodes take the same three lists, and the mode
@@ -118,6 +121,8 @@ expressing is a *narrowing* — a converge node that must not hold the shell
 its reviewers cannot work without.
 
 ```iter fragment
+dsl: 2
+
 agent reviewer:
   model: "anthropic/claude-opus-5"
   system: reviewer_system
@@ -177,6 +182,22 @@ shares with the resolver through one predicate rather than by re-deriving it.
 were the other is the mistake this section exists to prevent. `tools:`
 bounds what *exists*; the policy bounds what may *run*; nothing joins them
 at run time.
+
+**On claw the list is the whole surface, and a rule is not a grant.** A claw
+node holds the tools its `tools:` list names — plus `ask_user` under
+`interaction:`, codemode's tool, and the store tools of a `memory:` block
+where the node declares no `output:` schema (a node that declares one, with
+none of the others, answers through the structured path, whose request sends
+none of them) — and nothing behind them: no `tools:` line there is *no tool at
+all*, the opposite of what it means on claude_code. So `allow: ["Read(**)"]` on a claw node that
+declares no `tools:` approves calls to a tool the node does not hold: the
+model is served nothing to call and the rules bound nothing. **C351** says so
+at compile time, on a route the source sends to claw (a `fallbacks:` route
+included); it stays silent on a node that only inherits the workflow's lists,
+and on a route the source does not decide. A tool node's rung-4 recovery
+agent is the same surface under another name: its `recovery.agent_tools:` list
+is its whole tool list, and **C352** names the agent that declares none on a
+workflow whose `default_backend:` is claw — with or without a gate.
 
 On `claude_code` a `tools:` list is **not** inert. The hard-restrict flag
 `--tools` is deliberately unused (see `pkg/backend/toolcatalog`), but iterion
@@ -378,7 +399,8 @@ Matching semantics (`pkg/backend/permission`):
   `deny:` naming a tree binds an MCP search or listing rooted inside or
   above it, and the verbs that carry no `path` —
   `deny: ["mcp__fs__*(/run/iterion/secrets/**)"]`
-  bounds a filesystem server whole — while the opening side keeps the k=v
+  bounds a filesystem server whole, under either spelling of its tools —
+  while the opening side keeps the k=v
   reading below, the gate knowing no MCP tool's argument semantics well
   enough to open by path.
 - **WebFetch** patterns match `domain:<host>`, `<host>`, or the full URL,
@@ -402,7 +424,18 @@ Matching semantics (`pkg/backend/permission`):
   pattern but an unbounded one, the gate not knowing which value is a path.
   An MCP tool's `path` value is the one exception, read as a search root by
   the closing verdicts alone (see **Glob / Grep** above).
-- **Tool-name globs**: `*` (any tool) and `mcp__<server>__*`.
+- **Tool-name globs**: `*` (any tool) and `mcp__<server>__*`. An MCP rule —
+  glob or exact name — binds BOTH separator spellings on every backend: rule
+  and call meet on one collapsed key (`mcp_<server>_<tool>`), the same
+  collapse dispatch applies when it resolves a call, so the spelling the
+  model emits picks no verdict and no spelling is imposed on the author. The
+  key carries no server/tool boundary: `mcp__fs__*` also bounds a server
+  named `fs_more`, and the collapse reaches exact names and operator
+  approvals too — a grant on `mcp__a__b_c` also covers `mcp__a_b__c`. When
+  both servers are attached, name the longer server's rule explicitly (deny
+  wins); a deny on `mcp__fs_more__*` also refuses `fs`'s own tools whose
+  names start with `more_`. The `mcp_` prefix is the whole MCP recognition,
+  so `mcp__*` also binds claw's status-only built-in `mcp_auth`.
 - **Tool classes**: `class:shell` matches by the registry's capability
   metadata — the member set, not a spelling ([tool classes](#tool-classes)).
 - A rule matches if it matches ANY candidate, and a **deny** is matched
@@ -440,7 +473,81 @@ certain is the `deny:` side, which wins in every mode.
 **Behaviour break (#2918).** An `allow:` pattern written against a relative
 climb — `Read(../shared/**)` — opens nothing any more: a relative spelling
 that climbs above the agent's directory is read by no pattern. Write the
-tree absolute; the absolute form of the call still meets it.
+tree absolute; the absolute form of the call still meets it. A pattern is
+never rewritten either, so a `..` segment in the RULE's own text is never
+read as a path, whatever root it is spelled under
+(`Read(/srv/docs/../shared/**)` as well, and a search's root:
+`Grep(path:../shared/**)` opens no search under that tree): the compiler
+names such an allow row as C362.
+
+**A scope the gate never offers a candidate of (#4660).** The gate matches a
+rule's text as written and rewrites none of it, so more spellings read as a
+grant and open nothing a call an author writes would make, with or without a
+climb: a quoted scope (`Read("shared/**")` — a quote at either end of it; one
+inside is a name's character, and `Read(say'hi.md)` opens the file so named),
+`path:` on a tool that is no search (`Read(path:shared/**)`), `domain:` off
+WebFetch on a tool whose call is read as a path or as `k=v` arguments
+(`Read(domain:example.com/**)`), or naming no host on it
+(`WebFetch(domain:)`), a WebFetch host spelled with a path
+(`WebFetch(domain:example.com/**)`), spelled otherwise than the fetcher reads
+it (`WebFetch(domain:Example.com)`, `WebFetch(domain:É.com)`, one carrying a
+userinfo (`WebFetch(domain:user@example.com)`) — the gate offers a host as the
+fetcher reads it) or refused by it
+(`WebFetch(domain:example.com:port)`), a scope naming no `name=value` on an
+MCP tool (`mcp__fs__read(shared/**)`). C362 names the climb; the compiler
+names these as C363, each with the hint that spells its dimension — and a row
+carrying both defects, behind a `path:` or inside a quote, gets the climb said
+beside it, C363's hint handing back no path. Nor does the hint hand back a
+spelling for a quoted WebFetch host spelled in part
+(`WebFetch("domain:example.com:port*")`): a host with a wildcard in it is read
+on its case alone, honoured or dead, so the hint names the whole forms — a
+host (`domain:example.com`), a URL (`https://example.com/**`) — and never the
+scope without its quotes. A scope the gate reads as text is never named — a
+shell command, a search's whole scope, pattern and `domain:` alike — nor one
+it meets as sent: a URL, whatever its case; nor the prefix idiom
+(`Read(src:*)` opens every path under a directory spelled so, and
+`WebFetch(path:*)` every host whose name begins with `path`). The limits,
+stated: a row is named although a call that repeats its own misspelling would
+meet it — a file whose path opens and closes on a quote, one whose path begins
+as the scope does (`path:`, `domain:`), a value carrying its own quotes, an
+argument named `git push`, a bare prefix idiom on WebFetch that is a readable
+scheme's in another case (`WebFetch(H:*)`, met by a URL sent as `HTTP://…`) —
+and none a call an author writes makes. Only `allow:` rows are read: a deny or
+an ask meets more candidates than an allow, and one of these spellings can
+still bite there — the closing kinds are the next paragraph's.
+
+**A scope the gate offers no candidate of on the closing side (#4687).** The
+same misspellings read as a bound on a `deny:` or an `ask:` row and bite
+nothing an author means to refuse or to pause: the author believes a read, a
+fetch or a call is refused, and nothing refuses it. The compiler names them
+as C364, a code of its own, for the closing side is not the opening one read
+twice — it reads more (every path of the call, folded spellings, the tree a
+listing walks, the URL as sent, every unread URL), and a scope that opens
+nothing as an allow often bites as a deny. None of these is named: a bare
+scope on an MCP tool that spells a path (`mcp__fs__read(sub/shared/**)`,
+`mcp__fs__read(notes.md)`, a climb bare), `path:` naming a tree on the
+listing tool or on a search (`LS(path:sub/shared/**)`), a climb
+(`Read(../shared/**)`, read as sent), a WebFetch host spelled otherwise than
+the fetcher reads it (`WebFetch(domain:Example.com)`: the URL as sent offers
+the host so spelled) or refused by it (`WebFetch(domain:example.com:port)`:
+every unread URL is met by every scoped rule). A host the URL as sent never
+offers is named, as on the opening side: net/url moves a userinfo out of the
+host and decodes or refuses a percent-encoding in it, so
+`WebFetch(domain:user@example.com)` bites no readable call. Two readings differ
+from the opening side's, and the warning says so: a climb behind a
+misspelling is the fix here, not a second defect — the hint hands back the
+scope `../shared/**` for `Read(path:../shared/**)` —, and `path:` naming a
+tree on an MCP tool (`mcp__fs__read(path:sub/shared/**)`) is named with what
+it still bites said:
+a call rooted at or above the tree, never a path under it. On an MCP tool a bare
+scope is named only when its literal holds whitespace — a command's text
+(`mcp__shell__exec(git push:*)`) — for any text can be a path, and the
+closing side reads a path's spellings plainly. Never total on WebFetch: a
+named row's claim is that it bites no readable URL, and the warning says
+that one the gate cannot read is refused (asked about) all the same. The
+verdict is the gate's own (`permission.RuleScopeBitesNothing`, held to the
+real gate by `TestRuleScopeBitesNothingAgreesWithTheGate`, on the deny
+verdict and on the ask verdict, which agree on every row).
 
 **Behaviour break (#3086).** A search or listing rooted at the PARENT (or
 any ancestor) of a denied tree is now refused, where it used to walk the
@@ -479,7 +586,8 @@ replacing the credential a seeded CLI spends. The armed families are the
 NATIVE ones (Read/Write/Edit/NotebookEdit, LS, Grep, Glob,
 `workspace_grep`); an MCP server the run attaches is the author's to bound —
 `deny: ["mcp__fs__*(/run/iterion/secrets/**)"]` covers a filesystem server
-whole, the closing side reading the filesystem-shaped keys (`path`, a move's
+whole (under either spelling of its tools), the closing side reading the
+filesystem-shaped keys (`path`, a move's
 `source`/`destination`, a multi-read's `paths` list) and not the singular
 `path` alone — because a non-filesystem server's `path` is no host path (a repo-virtual
 one would trip the containment on every call), so the engine arms no MCP
@@ -536,11 +644,14 @@ case, a space after the colon) all name the same class.
   `bash`), and claw's `repl` is a SECOND shell no spelling bounds.
 - `ask: ["class:shell"]` gates the class the same way: every member call
   pauses for a human, in every mode (an explicit ask precedes the mode
-  default), future members included. The pause is the unsandboxed mechanism:
-  on a sandboxed claw node a policy that can produce an ask refuses the NODE
-  at dispatch (a sandbox has no seam to pause the run for a human), and an
-  unsandboxed headless run stalls at the call until a human answers the
-  approval — an asked tool executes nothing unattended in either shape.
+  default), future members included. The pause is the unsandboxed mechanism;
+  on a sandboxed claw node the approval channel serves it for launcher-placed
+  tools (MCP, in-memory registries) — the launcher consumes the one-time
+  approval and executes the call itself — while an ask that can reach a
+  container-executed tool refuses the NODE at dispatch (a sandbox container
+  cannot be certified host-side), and an unsandboxed headless run stalls at
+  the call until a human answers the approval — an asked tool executes
+  nothing unattended in any of the three shapes.
 - `allow: ["class:shell"]` grants the class including future members —
   `allow:` widens. Accepted, not refused: the row is the author's explicit
   choice, and a refusal would replace it (**C167** warns instead, and
@@ -780,17 +891,35 @@ decode the native event and spell the native verdict.
   off-policy call to the operator, so nothing off-policy ever executes
   silently. To resolve the pause, the operator just **answers the
   approval question** with `allow`, `allow always`, or `deny` — on any of the
-  three gated backends. The pause carries a structured marker (tool + input
-  + rule); the runtime maps the answer to a grant rule
-  (`allow` = argument-scoped, `allow always` = whole-tool) and feeds it
-  back into the resolved policy, so the agent's re-issued call passes the
-  gate and executes after the generic `[PERMISSION GRANTED]` resume reminder.
-  For a search tool the argument scope is the **directory**
-  (`Grep(path:/work/pkg)`), not the pattern the model chose: an approved
-  search cannot be replayed against another directory, and inside the
-  approved one the pattern may vary.
-  `deny` refuses the call and the agent adapts. The `--permission-allow`
-  flags on `resume` remain available for scripted/headless approval.
+  three gated backends. The pause carries a structured marker (tool, input,
+  and rule).
+  - **Claw outside a sandbox:** `allow` authorizes the exact pending call.
+    The engine records consumption before dispatch and returns the actual
+    tool result to the model. A failure after dispatch can leave the outcome
+    unknown; a single-use authorization is not a guarantee of exactly-once
+    external effects. Approval answers to a new claw pause include
+    `_approval_interaction_id` from the question alongside the decision;
+    Studio sends it automatically. For headless resume, pass `--answers-file`
+    with `{"ask_user_response":"allow","_approval_interaction_id":"<id from the pending question>"}`.
+    Sandboxed claw serves the same exact approval through the launcher's
+    approval channel for launcher-placed tools (MCP, in-memory registries):
+    the pause crosses the sandbox IPC, the launcher consumes the claim and
+    executes the call itself, and a crossing that fails after a consumption
+    is typed ambiguous like the in-process path. A sandboxed claw node whose
+    ask-capable policy can also reach a container-executed tool (bash, the
+    file tools) still refuses at dispatch — the launcher cannot certify an
+    execution inside the container. When an
+    approved dispatch's outcome is unknown (a failure after the call ran),
+    every resume is refused until `resume --force` acknowledges it: the node
+    re-runs from its checkpoint, claw asks the permission again under a fresh
+    interaction ID, and answering it dispatches the call once more — the
+    double effect is the operator's explicit decision.
+  - **CLI permission adapters:** `allow` supplies an argument-scoped rule
+    for the resumed invocation, and the model reissues the call. For a
+    search tool the argument scope is the **directory** (for example,
+    `Grep(path:/work/pkg)`), not the pattern.
+  - `allow always` remains a whole-tool grant for the rest of the run.
+    `deny` refuses the pending call and lets the agent adapt.
 - The marker also lets a `permission: ask` node pause **without** needing
   `interaction:` set — the gate is its own reason to pause.
 - **Backend scope:** `claw`, `claude_code`, and pi RPC support `ask` and
@@ -831,7 +960,8 @@ decode the native event and spell the native verdict.
 - Diagnostics: **C110** (invalid permission mode), **C111** (a rule list
   that reaches no gated reader — including a workflow list every gated
   reader replaces), **C112** (tool-node `permission:` — parsed but not
-  enforced), **C154** (an entry the gate's parser cannot read, refused at
+  enforced), **C351** (a node's own rule lists on a claw route that serves
+  it no tool), **C352** (a recovery agent served no tool on claw), **C154** (an entry the gate's parser cannot read, refused at
   compile time instead of at dispatch), **C136** / **C176** (a route that
   cannot serve the gate in force for the node, node-declared `ask:` rules
   included).

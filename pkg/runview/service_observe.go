@@ -5,14 +5,14 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/sessionboard"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/supervise"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/sessionboard"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/supervise"
 )
 
 // ObserveRun streams a run's events for an external observer (the
@@ -42,7 +42,13 @@ func (s *Service) ObserveRun(ctx context.Context, runID string) (<-chan *store.E
 	var releaseSrc func()
 	if !s.Active(runID) {
 		// Bridge events.jsonl -> broker for runs not produced in-process.
-		releaseSrc = s.ensureEventSource(runID)
+		// A capture failure of the alert registration fails the observe
+		// (typed): alerts disabled honestly, never a legacy degradation.
+		rel, err := s.ensureEventSource(ctx, runID)
+		if err != nil {
+			return nil, nil, err
+		}
+		releaseSrc = rel
 	}
 	sub := s.broker.Subscribe(runID)
 

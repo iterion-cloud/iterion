@@ -19,7 +19,7 @@ import (
 // pkg/claw/… only, as claw's internal/ was from claw).
 const (
 	SourceModule = "github.com/SocialGouv/claw-code-go"
-	DestModule   = "github.com/SocialGouv/iterion/pkg/claw"
+	DestModule   = "github.com/iterion-cloud/iterion/pkg/claw"
 	DestDir      = "pkg/claw"
 	VendorDir    = "vendor/github.com/SocialGouv/claw-code-go"
 )

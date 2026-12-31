@@ -5,7 +5,7 @@
 - **Deciders**: jo (architecture, the four arbitrations), Claude (three designs, two judges, the implementation)
 - **Extends**: [ADR-163](163-the-gateway-price-feed-syncs-into-the-database-and-rides-the-ipc.md) — the feed, its fold and its channel are the seat this record reuses; nothing of ADR-163 is reversed.
 - **Relates to**: [ADR-122](122-gateway-models-resolved-exactly.md) (the gateway catalog, whole-entry precedence, exact ids) · [ADR-121](121-adaptive-routing-policy.md) (the routing cells, where the requested effort lives) · [ADR-131](131-tenant-gateway-credential.md) (the team's gateway key, which seals the bundle the feed rides) · [ADR-164](164-configurable-key-pools-attach-per-scope-with-a-fallback-strategy.md) (a `platform` document beside the tenants' in one collection)
-- **Serves**: [#2906](https://github.com/SocialGouv/iterion/issues/2906) (provider/model configuration lives in the database); the retirement of the dedicated runner pools (honorabilite, egapro, vao)
+- **Serves**: [#2906](https://github.com/iterion-cloud/iterion/issues/2906) (provider/model configuration lives in the database); the retirement of the dedicated runner pools (honorabilite, egapro, vao)
 
 ## Context
 
@@ -69,6 +69,8 @@ ADR-163 already built most of that seat. Its price feed stores org and team feed
 
 ## Consequences
 
+> **Rollout update (#3228).** The compatibility rule below for records without a type stamp applied to the original rollout. Current servers require a matching source identity before reusing a fetched answer. See [the price feed upgrade instructions](../backends.md#the-gateway-price-feed-auto-synced-operator-pricing-adr-163).
+
 - **Nothing new to operate.** There is no new collection, no new channel and no new env name. The cloud twin is ADR-163's: the `price_feeds` and `price_feed_state` Mongo stores and their memory twins. A declaration lives in its config's params. A fetched feed's state entries gain `reasoningefforts`, the driver's default key, which an older binary skips on decode — and writes back without them when its refresh of an `exec` feed fails (mixed versions, below). A state gains `type`, the source type it was written for: a feed retyped under its name reads its predecessor's state as no state, and a record with no stamp, written by an older binary, counts as the feed's own.
 - **Mixed versions during a rollout.**
   - An older server replica refuses a `declared` feed on write and folds no platform document and no declaration. The operator writes nothing until every replica runs the release.
@@ -76,6 +78,7 @@ ADR-163 already built most of that seat. Its price feed stores org and team feed
   - An older runner decodes the new table. Its priced entries answer, because the runner never judges freshness and the presence of an entry is the verdict; its efforts map is ignored and the runner's env table answers (`TestOldRunnerReadsTheNewTable`).
   - An older replica holding the reconciler's lease cannot parse an `exec` feed that prints `reasoning_efforts`: its refresh fails and writes the entries back as it decoded them, the prices fresh and the efforts gone, so runs seal none of that feed's efforts until a replica of this release refreshes it (`TestAnOlderReplicasFailingRefreshDropsAnExecFeedsEfforts`). An `exec` feed prints efforts only once no older replica can hold the lease.
   - An older sandbox image applies the database's list through the crossed name (`TestCrossingReasoningEffortsServesAnOlderSandbox`).
+  - The `image_input` flag (#3707) follows `reasoning_efforts` on the parsers only: `OPENAI_COMPATIBLE_MODELS` refuses it (`TestTheOperatorTableRefusesImageInput`), and feed entries carry it, which a server older than it parses strictly. It does not fold like efforts: efforts fold per field, while `image_input` is a field of the price entry and answers with it whole — an unpriced declaration stating it steps aside for a priced entry, and only the entry that answers the id carries its flag to the run (`TestFoldImageInputAnswersFromTheAnsweringEntryOnly`). It is written into a declared or `exec` feed only once no older server replica can fold or refresh it (`TestAnOlderServerRefusesFeedEntriesStatingImageInput`, `TestAnOlderReplicasFailingRefreshDropsAnExecFeedsImageInput`; the limits are in `docs/agents/backends/image-acceptance.md`).
 - **A tenant feed sets what its own runs are metered at.** A team or org admin's declared price is the price its runs are metered at, so a near-zero declared price under-meters them, as a tenant `litellm` or `modelsdev` feed pointed at a URL it serves could since ADR-163; accepted. A declared row without the price pair cannot unprice an id (§2).
 - **The usage-progress sample prices through the run's context**, as the dispatch and the meter do. On a default runner with no env tables, a gateway node priced by the feed would otherwise sample at zero dollars, and a supervisor's `cost_gt` monitor would go blind once the pools retire.
 - **Keyed by wire id.** A team that serves an id from a gateway other than the platform's inherits the platform's list for that id until it declares its own.

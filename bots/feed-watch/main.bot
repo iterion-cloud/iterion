@@ -29,9 +29,10 @@
 ##     verify_message (tool) deterministic link firewall: reject the
 ##                          digest if any hyperlink is not an item's url
 ##                          (blocks injected phishing/exfiltration links)
-##     notify       (tool)  POST the digest to the configured webhook
-##                          sinks (Mattermost/Slack incoming-webhook
-##                          compatible) — deterministic, never an LLM
+##     notify       (tool)  post the digest to the configured sinks
+##                          (Mattermost/Slack incoming webhooks, Matrix
+##                          rooms such as Tchap) — deterministic, never
+##                          an LLM
 ##     commit_state (tool)  clear exactly the digested items from the
 ##                          queue (items collected mid-digest survive),
 ##                          archive the digest for future semantic dedup
@@ -43,15 +44,19 @@
 ##   digests/*.md   sent digests, human-readable (last 12 kept)
 ## Collect and digest may fire concurrently from cron: every
 ## read-modify-write of the state takes an exclusive flock on
-## <state_dir>/.lock. `state_commit=true` commits+pushes the state dir
-## after each mutation (git as the state store — required when runs
-## execute on ephemeral runners, e.g. cloud).
+## <state_dir>/.lock. `state_commit=true` keeps the state dir on the
+## branch iterion/state/feed-watch: loaded before the first read, then
+## committed on top of what was loaded and pushed after each mutation (git
+## as the state store — required when runs execute on ephemeral runners,
+## e.g. cloud). The workspace's own branch, index and HEAD are never
+## touched; a cloud run's push goes through its git gateway, which allows
+## that one ref (manifest forge.push: state_ref).
 ##
 ## Universal by design: no feed URL, webhook, prompt language or
 ## schedule is baked in — everything comes from a config file in the
 ## TARGET workspace (default `feed-watch.json`, see
 ## skills/feed-config.md) plus the `webhooks` secret (JSON map
-## name → incoming-webhook URL). Requires python3 on the execution
+## name → incoming-webhook URL or Matrix entry). Requires python3 on the execution
 ## host (stdlib only — urllib + xml.etree; no pip installs).
 ## ─────────────────────────────────────────────────────────────────
 
@@ -69,7 +74,8 @@ vars:
   ## is installed). See skills/feed-config.md for the format.
   config_path: string = "feed-watch.json"
   ## Workspace-relative state root (gitignore it, or set
-  ## state_commit=true to version it — required on ephemeral runners).
+  ## state_commit=true to keep it on the branch iterion/state/feed-watch —
+  ## required on ephemeral runners).
   state_dir: string = ".feed-watch"
   ## digest: prepare the message + print the would-be webhook payloads,
   ## deliver nothing. The message stays in the run artifacts.
@@ -80,8 +86,9 @@ vars:
   ## 2026-08-13 → 18). After this many days without a DELIVERED digest, the
   ## bot says so on the same sinks, at most once per window. 0 disables.
   silence_alert_days: int = 3
-  ## Commit (and push) the state dir after each mutation. Needs the
-  ## state_dir NOT gitignored and push credentials on the workspace.
+  ## Load the state dir from the branch iterion/state/feed-watch, and
+  ## commit + push it there after each mutation. The workspace's own
+  ## branch is never written.
   state_commit: bool = false
   ## The synthesis model rides FEED_WATCH_MODEL (empty = the resolved
   ## backend's own default): the env form reads the operator's environment
@@ -122,22 +129,15 @@ vars:
   scratch_dir: string = "${PROJECT_SCRATCH_DIR}/feed-watch"
 
 secrets:
-  ## JSON map of webhook name → incoming-webhook URL, e.g.
-  ##   {"mattermost_dev": "https://mm.example.com/hooks/abc..."}
+  ## JSON map of webhook name → incoming-webhook URL, or → a Matrix
+  ## (Tchap) bot account's entry, e.g.
+  ##   {"mattermost_dev": "https://mm.example.com/hooks/abc...",
+  ##    "tchap": {"type": "matrix", "homeserver": "https://matrix.example.org",
+  ##              "access_token": "..."} }
   ## Config sinks reference entries by NAME so URLs never appear in the
   ## repo. Mounted as a read-only file; optional so collect mode and
   ## dry-run digests run with no secret bound.
   webhooks:
-    as: file
-    optional: true
-  ## Forge API token, mounted read-only as a FILE (path/env only, never
-  ## read into a prompt). Used by state_commit=true runs so the cloud
-  ## runner injects it into the clone URL and the bot's `git push` of
-  ## the state dir authenticates. optional: true so a local/host run —
-  ## which authenticates git via the user's host credentials — still
-  ## works with no binding. An org binds its forge credential to this
-  ## name via a bot-secret binding, mirroring dep-update-guard.
-  forge_token:
     as: file
     optional: true
 
@@ -318,6 +318,8 @@ schema pending_input:
   workspace: string
   state_dir: string
   max_items: int
+  ## Load the state dir from the branch iterion/state/feed-watch first.
+  state_commit: bool
   silence_alert_days: int
 
 schema pending_output:
@@ -395,10 +397,16 @@ schema verify_output:
   ## any off-list link, so a value here proves every link is item-derived.
   message_markdown: string
   url_count: int
+  ## The registrable hosts a link may point at (item hosts + the static
+  ## references) — what a link-building renderer checks against.
+  allowed_hosts: string[]
   summary: string
 
 schema notify_input:
   message_markdown: string
+  ## verify_message's allowed registrable hosts: a Matrix sink links only
+  ## these, and refuses a digest carrying any other link.
+  allowed_hosts: json
   sinks: json
   dry_run: bool
   category: string
@@ -482,16 +490,12 @@ schema commit_output:
 ## a board.* grant would buy a card nobody reads. The grant alone opens
 ## them — iterion's own MCP servers sit outside a node's `mcp:` scope.
 ##
-## The gpt_forfait fallback keeps the digest deliverable when the
-## Anthropic subscription window (or iterion's own usage cap on it) is
-## exhausted: usage_window routes the SAME prompt to the OpenAI family
-## through claw, billed on the codex OAuth forfait when no metered key
-## is present. The deny gate survives the route — a sandboxed claw run
-## receives the policy over the IPC and enforces it in-container. The
-## crossing is loud (`model_fallback` event, `_fallback_used` /
-## `_served_by: gpt_forfait` on the output), and the deterministic
-## verify_message firewall downstream judges the digest the same way
-## whoever served it.
+## No model fallback: the route the launch resolves (the node defaults, or
+## a schedule's routing pin onto a team gateway key) is the only one the
+## digest spends. A digest that route cannot serve fails loudly, and
+## nothing is lost — the queue is cleared only after publication
+## (commit_state), so the next digest of the category picks up every
+## unsent item and its window note says how far back it reaches.
 agent synthesize:
   model: "${FEED_WATCH_MODEL:-}"
   backend: "${FEED_WATCH_BACKEND:-claude_code}"
@@ -502,11 +506,6 @@ agent synthesize:
   tools: [web_fetch, todo_write]
   tool_max_steps: 30
   reasoning_effort: "${FEED_WATCH_EFFORT:-medium}"
-  fallbacks:
-    gpt_forfait:
-      backend: "claw"
-      model: "${FEED_WATCH_FALLBACK_MODEL:-openai/gpt-6-sol}"
-      on: [usage_window]
 
 ## ─── Nodes ──────────────────────────────────────────────────────
 
@@ -551,6 +550,18 @@ else:
     title = c.get('digest_title') or category
     sinks = c.get('sinks') or []
     silence_message = c.get('silence_message') or ''
+    if not isinstance(sinks, list):
+        raise SystemExit('feed-watch: category ' + repr(category) + ' sinks must be a list of sink objects (see the feed-config skill)')
+    for n, s in enumerate(sinks, 1):
+        if not isinstance(s, dict):
+            raise SystemExit('feed-watch: category ' + repr(category) + ' sink ' + str(n) + ' is not an object (see the feed-config skill)')
+        room = s.get('room')
+        if room is None:
+            continue
+        if not isinstance(room, str) or not room.startswith('!') or len(room) < 2 or room[1] == ':' or any(ch.isspace() for ch in room):
+            raise SystemExit('feed-watch: category ' + repr(category) + ' sink ' + str(n) + ': room ' + repr(room) + ' is not a Matrix room id (!opaque:server, or !opaque since room version 12) -- a #alias is not accepted; the id is in the room settings, Advanced tab')
+        if s.get('channel'):
+            raise SystemExit('feed-watch: category ' + repr(category) + ' sink ' + str(n) + ' names both a Matrix room and a channel -- a sink delivers to one of them')
 print(json.dumps({'collect': collect, 'digest': not collect, 'category': category, 'targets': targets, 'editorial': editorial, 'digest_title': title, 'sinks': sinks, 'silence_message': silence_message}, ensure_ascii=False))
 "`
   output: plan_output
@@ -698,7 +709,7 @@ tool fetch_feeds:
                 raise ValueError('URL has no host')
             _validate_host(parts.hostname)
         req = urllib.request.Request(url, headers={
-            'User-Agent': 'feed-watch/1.0 (iterion; +https://github.com/SocialGouv/iterion)',
+            'User-Agent': 'feed-watch/1.0 (iterion; +https://github.com/iterion-cloud/iterion)',
             'Accept': 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*',
             'Accept-Encoding': 'gzip, identity'})
         # One retry on a TRANSIENT server-side failure. Aggregators are
@@ -807,7 +818,7 @@ tool fetch_feeds:
 ## digest can fire concurrently from cron.
 tool dedup_queue:
   script: |
-    import json, os, fcntl, subprocess
+    import json, os, fcntl, shutil, subprocess, sys, tempfile
     null = None; true = True; false = False  # JSON-literal shim for missing refs
     entries_file = {{input.entries_file}}
     fetch_errors = {{input.errors}}
@@ -817,65 +828,223 @@ tool dedup_queue:
     IDS_CAP, URLS_CAP = 5000, 2000
     os.chdir(ws)
 
-    def _commit_push_state(sdir, msg):
-        # Persist the state dir to git. On ephemeral cloud runners, concurrent
-        # feed-watch runs push to the same branch; each mutates a DISJOINT
-        # per-category subdir, so rebasing onto the remote head auto-merges. A
-        # losing push (non-fast-forward) left unhandled would drop this run's
-        # state — and for a digest, an uncleared queue re-posts next run. So
-        # push, and on rejection rebase + retry.
-        # DELIVERY_OWNED_PATHS — the whole pathspec this bot's push may carry,
-        # and the reason it owes no delivery-permission preflight: a
-        # .github/workflows/** path cannot be inside the state dir, so the
-        # App-token restriction that refuses such a push is never reached.
-        # The staging and the refusal below read this tuple and nothing else,
-        # so narrowing it narrows the delivery, and dropping it breaks the
-        # push rather than the prose (bots/forge_delivery_class_test.go).
-        DELIVERY_OWNED_PATHS = (sdir,)
-        subprocess.run(['git', 'add'] + list(DELIVERY_OWNED_PATHS), check=True)
-        # `git add` stages just those subtrees, but verify the index — a
-        # staged path outside them (feed-watch.json, .github/**, a .bot) would
-        # be a bug or an injection, and this hard-fails before the push rather
-        # than persisting it under the bot's identity.
-        staged = subprocess.run(['git', 'diff', '--cached', '--name-only'],
-                                capture_output=True, text=True).stdout.split(chr(10))
-        owned = [q.rstrip('/') for q in DELIVERY_OWNED_PATHS]
-        outside = [p for p in staged if p.strip()
-                   and not any(p == o or p.startswith(o + '/') for o in owned)]
-        if outside:
-            raise SystemExit('feed-watch: refusing to commit path(s) outside the paths it owns ' +
-                             repr(owned) + ': ' + ', '.join(outside[:10]))
-        if subprocess.run(['git', 'diff', '--cached', '--quiet']).returncode == 0:
-            return False
-        subprocess.run(['git', 'commit', '-m', msg], check=True)
-        br = subprocess.run(['git', 'rev-parse', '--abbrev-ref', 'HEAD'],
-                            capture_output=True, text=True).stdout.strip() or 'HEAD'
-        for _ in range(5):
-            pushed = subprocess.run(['git', 'push', 'origin', 'HEAD'],
-                                    capture_output=True, text=True)
-            if pushed.returncode == 0:
-                return True
-            # Name the cause, don't guess it. A push that fails for want of
-            # credentials is not a rebase conflict, and reporting it as one
-            # sends the reader looking for a merge problem that does not
-            # exist — measured on the 2026-08-19 ux-metier digest, which
-            # died on "git rebase failed (conflict)" while the real message
-            # underneath was "could not read Username for github.com".
-            err = (pushed.stderr or '')[-400:]
-            if 'could not read Username' in err or 'Authentication failed' in err \
-                    or 'terminal prompts disabled' in err or 'Permission denied' in err:
-                raise SystemExit('feed-watch: git push was refused for lack of credentials -- '
-                                 'the state was committed locally and is NOT pushed, so this '
-                                 "category's queue will replay next run. Bind the forge_token "
-                                 'secret (or run with state_commit=false). git said: ' + err.strip())
-            rebased = subprocess.run(['git', 'pull', '--rebase', '--autostash', 'origin', br],
-                                     capture_output=True, text=True)
-            if rebased.returncode != 0:
-                subprocess.run(['git', 'rebase', '--abort'])
-                raise SystemExit('feed-watch: could not rebase onto origin/' + br +
-                                 ' to retry the push -- aborting. git said: ' +
-                                 (rebased.stderr or '')[-400:].strip())
-        raise SystemExit('feed-watch: git push failed after 5 retries (non-fast-forward or network)')
+    ## ── The state branch ──────────────────────────────────────────
+    ## The state lives on the bot's own branch, STATE_REF, never on the
+    ## branch the run checked out: the run's git gateway lets this bot push
+    ## that one ref and nothing else (manifest `forge.push: state_ref`). A
+    ## private repository in a temporary directory holds the branch, so the
+    ## workspace's index, HEAD and branches are never touched (the operator's
+    ## own checkout under `worktree: none`); the state sits on the branch at
+    ## the state dir's own repository path.
+    STATE_REF = 'refs/heads/iterion/state/feed-watch'
+
+    def _sgit(repo, *args):
+        return subprocess.run(['git', '-C', repo] + list(args), capture_output=True, text=True)
+
+    def _said(p):
+        return ((p.stderr or p.stdout or '')[-400:]).strip()
+
+    def _state_rel(sdir):
+        ## The state dir in the repository's frame, the way git spells it.
+        top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
+        if top.returncode != 0:
+            raise SystemExit('feed-watch: state_commit=true keeps the state on ' + STATE_REF +
+                             ' -- the workspace is not a git checkout. git said: ' + _said(top))
+        rel = os.path.relpath(os.path.realpath(sdir), os.path.realpath(top.stdout.strip()))
+        parts = rel.split(os.sep)
+        if rel == '.' or parts[0] in ('..', '.git'):
+            raise SystemExit('feed-watch: the state dir ' + repr(sdir) + ' must sit strictly inside the repository '
+                             'and outside .git to be kept on ' + STATE_REF + ' (it resolves to ' + repr(rel) + ')')
+        return '/'.join(parts)
+
+    def _state_open(base=None):
+        ## A fresh repository holding the state branch as origin has it,
+        ## checked out at `base`: None is the branch's tip, '' an empty
+        ## history (the branch did not exist when the state was loaded), a
+        ## sha the commit the workspace's state dir was loaded from. An absent
+        ## branch is the empty state of a first run (the workspace's own copy,
+        ## if any, seeds it); a remote git cannot read is refused, never taken
+        ## for an absent branch.
+        url = subprocess.run(['git', 'config', '--get', 'remote.origin.url'], capture_output=True, text=True).stdout.strip()
+        if not url:
+            raise SystemExit('feed-watch: state_commit=true keeps the state on origin ' + STATE_REF +
+                             ', and the workspace has no origin remote')
+        ident = [(k, subprocess.run(['git', 'config', '--get', k], capture_output=True, text=True).stdout.strip())
+                 for k in ('user.name', 'user.email')]
+        repo = tempfile.mkdtemp(prefix='feed-watch-state-')
+        for args in [('init', '-q'), ('remote', 'add', 'origin', url)] + [('config', k, v) for k, v in ident if v]:
+            p = _sgit(repo, *args)
+            if p.returncode != 0:
+                raise SystemExit('feed-watch: preparing the state repository failed (git ' + args[0] + '): ' + _said(p))
+        ls = _sgit(repo, 'ls-remote', 'origin', STATE_REF)
+        if ls.returncode != 0:
+            raise SystemExit('feed-watch: could not tell whether ' + STATE_REF + ' exists on origin -- an unreadable '
+                             'remote is never read as an empty state. git said: ' + _said(ls))
+        tip = ls.stdout.strip()
+        if tip:
+            p = _sgit(repo, 'fetch', '-q', 'origin', '+' + STATE_REF + ':refs/remotes/origin/state')
+            if p.returncode != 0:
+                raise SystemExit('feed-watch: reading ' + STATE_REF + ' failed (git fetch): ' + _said(p))
+        start = 'refs/remotes/origin/state' if base is None and tip else base
+        if not start:
+            p = _sgit(repo, 'symbolic-ref', 'HEAD', 'refs/heads/state')
+            if p.returncode != 0:
+                raise SystemExit('feed-watch: preparing the first state commit failed: ' + _said(p))
+            return repo
+        if base and _sgit(repo, 'merge-base', '--is-ancestor', base, 'refs/remotes/origin/state').returncode != 0:
+            raise SystemExit('feed-watch: the state dir was loaded from ' + base[:12] + ', which ' + STATE_REF +
+                             ' no longer holds (rewritten or deleted) -- refusing to push over it; the next run reloads')
+        p = _sgit(repo, 'checkout', '-q', '-B', 'state', start)
+        if p.returncode != 0:
+            raise SystemExit('feed-watch: checking out ' + STATE_REF + ' failed: ' + _said(p))
+        return repo
+
+    def _state_base(sdir, sha=None):
+        ## The commit of STATE_REF the workspace's state dir holds: written by
+        ## the load and by every push, read by the next push, which commits on
+        ## top of it so that a concurrent writer's change is rebased in rather
+        ## than reverted. None (no load yet) reads as an empty history.
+        path = os.path.join(sdir, '.state-base')
+        if sha is None:
+            return open(path, encoding='utf-8').read().strip() if os.path.exists(path) else ''
+        os.makedirs(sdir, exist_ok=True)
+        with open(path + '.tmp', 'w', encoding='utf-8') as fh:
+            fh.write(sha + chr(10))
+        os.replace(path + '.tmp', path)
+
+    def _state_close(repo):
+        try:
+            shutil.rmtree(repo)
+        except OSError as e:
+            print('feed-watch: could not remove the state repository ' + repo + ': ' + str(e), file=sys.stderr)
+
+    def _state_tracked(repo, rel):
+        ## The state dir's files on the branch, relative to it. A symlink or
+        ## a submodule there is refused: copied out, it would carry whatever
+        ## it points at into the workspace, and from there onto the branch.
+        p = _sgit(repo, 'ls-files', '-s', '-z', '--', ':(literal)' + rel)
+        if p.returncode != 0:
+            raise SystemExit('feed-watch: listing the state on ' + STATE_REF + ' failed: ' + _said(p))
+        out = []
+        for entry in p.stdout.split(chr(0)):
+            if not entry:
+                continue
+            meta, path = entry.split(chr(9), 1)
+            if meta.split()[0] not in ('100644', '100755'):
+                raise SystemExit('feed-watch: ' + STATE_REF + ' holds ' + repr(path) + ', which is not a regular file -- refusing to read it')
+            out.append(path[len(rel) + 1:])
+        return out
+
+    def _state_copy(src, dst):
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        tmp = dst + '.state-copy'
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dst)
+
+    def _state_files(sdir):
+        ## Every file of the state dir, relative to it, but the lock and the
+        ## base record: they belong to this workspace and are never state.
+        out = []
+        for d, dirs, files in os.walk(sdir):
+            for fn in files:
+                sub = os.path.relpath(os.path.join(d, fn), sdir)
+                if sub not in ('.lock', '.state-base', '.state-base.tmp'):
+                    out.append(sub)
+        return out
+
+    def _state_pull(repo, rel, sdir):
+        ## The branch's files over the workspace's: the branch is the state.
+        subs = _state_tracked(repo, rel)
+        for sub in subs:
+            _state_copy(os.path.join(repo, rel, sub), os.path.join(sdir, sub))
+        return len(subs)
+
+    def _state_load(sdir):
+        ## Brings the workspace's state dir to what STATE_REF holds, before
+        ## any node reads it. Returns how many files the branch held.
+        rel = _state_rel(sdir)
+        repo = _state_open()
+        try:
+            head = _sgit(repo, 'rev-parse', '-q', '--verify', 'HEAD').stdout.strip()
+            n = _state_pull(repo, rel, os.path.abspath(sdir)) if head else 0
+            _state_base(sdir, head)
+            return n
+        finally:
+            _state_close(repo)
+
+    def _state_outside(rel):
+        ## DELIVERY_OWNED_PATHS — the whole pathspec this bot's push may
+        ## carry, and the reason it owes no delivery-permission preflight: a
+        ## .github/workflows/** path cannot be inside the state dir, so the
+        ## App-token restriction that refuses such a push is never reached.
+        ## Run inside the state repository, this reads the commit about to be
+        ## pushed and returns every staged path outside the tuple, so
+        ## narrowing it narrows the delivery (bots/forge_delivery_class_test.go).
+        DELIVERY_OWNED_PATHS = (rel,)
+        staged = subprocess.run(['git', 'diff', '--cached', '--name-only', '--no-relative', '-z'],
+                                capture_output=True, text=True).stdout.split(chr(0))
+        return [q for q in staged if q.strip()
+                and not any(q == o or q.startswith(o + '/') for o in DELIVERY_OWNED_PATHS)]
+
+    def _state_push(sdir, subs, msg):
+        ## Commits `subs` (paths relative to the state dir; None = the whole
+        ## dir, as the workspace now holds it) onto STATE_REF and pushes it:
+        ## one present in the workspace is taken as it is there, one absent
+        ## is dropped from the branch. A push the remote refuses
+        ## as behind is rebased onto the branch and retried; any other refusal
+        ## (the gateway's allowance, the forge) ends the node with git's words.
+        rel = _state_rel(sdir)
+        sdir = os.path.abspath(sdir)
+        here = os.getcwd()
+        repo = _state_open(_state_base(sdir))
+        try:
+            os.chdir(repo)
+            if subs is None:
+                subs = _state_files(sdir) + _state_tracked(repo, rel)
+            for sub in sorted(set(subs)):
+                src, path = os.path.join(sdir, sub), rel + '/' + sub
+                if os.path.lexists(src):
+                    if os.path.islink(src) or not os.path.isfile(src):
+                        raise SystemExit('feed-watch: refusing to carry ' + repr(src) + ' onto ' + STATE_REF + ': not a regular file')
+                    _state_copy(src, os.path.join(repo, path))
+                    p = _sgit(repo, 'add', '-f', '--', ':(literal)' + path)
+                else:
+                    p = _sgit(repo, 'rm', '-q', '-f', '--ignore-unmatch', '--', ':(literal)' + path)
+                if p.returncode != 0:
+                    raise SystemExit('feed-watch: staging ' + path + ' for ' + STATE_REF + ' failed: ' + _said(p))
+            outside = _state_outside(rel)
+            if outside:
+                raise SystemExit('feed-watch: refusing to commit path(s) outside the state dir ' + repr(rel) + ': ' + ', '.join(outside[:10]))
+            if _sgit(repo, 'diff', '--cached', '--quiet').returncode == 0:
+                return False
+            c = _sgit(repo, 'commit', '-q', '-m', msg)
+            if c.returncode != 0:
+                raise SystemExit('feed-watch: git commit of the state failed -- if git reports an unknown identity, set '
+                                 'user.email/user.name on the workspace clone (or in the runner image). git said: ' + _said(c))
+            rebased = False
+            for _ in range(5):
+                pushed = subprocess.run(['git', 'push', '-q', 'origin', 'HEAD:' + STATE_REF], capture_output=True, text=True)
+                if pushed.returncode == 0:
+                    if rebased:
+                        _state_pull(repo, rel, sdir)
+                    _state_base(sdir, _sgit(repo, 'rev-parse', 'HEAD').stdout.strip())
+                    return True
+                ## The whole of git's answer: its hints push the `[rejected]`
+                ## line out of the quoted tail.
+                err = _said(pushed)
+                if not any(s in (pushed.stderr or '') for s in ('non-fast-forward', 'fetch first', 'stale info', 'is not an ancestor')):
+                    raise SystemExit('feed-watch: the push of the state to ' + STATE_REF + ' was refused -- the state is NOT '
+                                     'pushed, so this tick may replay next run. git said: ' + err)
+                r = _sgit(repo, 'pull', '-q', '--rebase', 'origin', STATE_REF)
+                if r.returncode != 0:
+                    _sgit(repo, 'rebase', '--abort')
+                    raise SystemExit('feed-watch: could not rebase onto ' + STATE_REF + ' to retry the push -- aborting; '
+                                     'this tick replays. git said: ' + _said(r))
+                rebased = True
+            raise SystemExit('feed-watch: the push to ' + STATE_REF + ' failed after 5 retries (non-fast-forward)')
+        finally:
+            os.chdir(here)
+            _state_close(repo)
 
     entries = []
     if entries_file and os.path.exists(entries_file):
@@ -884,6 +1053,10 @@ tool dedup_queue:
     os.makedirs(state_dir, exist_ok=True)
     lock = open(os.path.join(state_dir, '.lock'), 'w')
     fcntl.flock(lock, fcntl.LOCK_EX)
+    ## The queue this collect appends to is the branch's: loaded under the
+    ## lock, before seen.json is read.
+    if state_commit:
+        _state_load(state_dir)
     new_total, dup_total, totals = 0, 0, {}
     bycat = {}
     for e in entries:
@@ -923,7 +1096,7 @@ tool dedup_queue:
         totals[cat] = sum(1 for ln in open(ppath, encoding='utf-8') if ln.strip()) if os.path.exists(ppath) else 0
     committed = False
     if state_commit:
-        committed = _commit_push_state(state_dir, 'chore(feed-watch): collect +' + str(new_total) + ' item(s)')
+        committed = _state_push(state_dir, None, 'chore(feed-watch): collect +' + str(new_total) + ' item(s)')
     summary = 'collected ' + str(new_total) + ' new / ' + str(dup_total) + ' duplicate(s); pending: ' + json.dumps(totals)
     if fetch_errors:
         summary += ' -- ' + str(len(fetch_errors)) + ' feed(s) FAILED: ' + '; '.join((x.get('feed') or '?') for x in fetch_errors)[:600]
@@ -942,7 +1115,7 @@ tool dedup_queue:
 ## tracking hosts.
 tool load_pending:
   script: |
-    import json, os, fcntl, email.utils, datetime, sys
+    import json, os, fcntl, email.utils, datetime, shutil, subprocess, sys, tempfile
     null = None; true = True; false = False  # JSON-literal shim for missing refs
     category = {{input.category}}
     editorial = {{input.editorial}}
@@ -951,12 +1124,151 @@ tool load_pending:
     ws = {{input.workspace}}
     state_dir = {{input.state_dir}}
     max_items = {{input.max_items}}
+    state_commit = {{input.state_commit}}
     os.chdir(ws)
+
+    ## ── The state branch ──────────────────────────────────────────
+    ## The state lives on the bot's own branch, STATE_REF, never on the
+    ## branch the run checked out: the run's git gateway lets this bot push
+    ## that one ref and nothing else (manifest `forge.push: state_ref`). A
+    ## private repository in a temporary directory holds the branch, so the
+    ## workspace's index, HEAD and branches are never touched (the operator's
+    ## own checkout under `worktree: none`); the state sits on the branch at
+    ## the state dir's own repository path.
+    STATE_REF = 'refs/heads/iterion/state/feed-watch'
+
+    def _sgit(repo, *args):
+        return subprocess.run(['git', '-C', repo] + list(args), capture_output=True, text=True)
+
+    def _said(p):
+        return ((p.stderr or p.stdout or '')[-400:]).strip()
+
+    def _state_rel(sdir):
+        ## The state dir in the repository's frame, the way git spells it.
+        top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
+        if top.returncode != 0:
+            raise SystemExit('feed-watch: state_commit=true keeps the state on ' + STATE_REF +
+                             ' -- the workspace is not a git checkout. git said: ' + _said(top))
+        rel = os.path.relpath(os.path.realpath(sdir), os.path.realpath(top.stdout.strip()))
+        parts = rel.split(os.sep)
+        if rel == '.' or parts[0] in ('..', '.git'):
+            raise SystemExit('feed-watch: the state dir ' + repr(sdir) + ' must sit strictly inside the repository '
+                             'and outside .git to be kept on ' + STATE_REF + ' (it resolves to ' + repr(rel) + ')')
+        return '/'.join(parts)
+
+    def _state_open(base=None):
+        ## A fresh repository holding the state branch as origin has it,
+        ## checked out at `base`: None is the branch's tip, '' an empty
+        ## history (the branch did not exist when the state was loaded), a
+        ## sha the commit the workspace's state dir was loaded from. An absent
+        ## branch is the empty state of a first run (the workspace's own copy,
+        ## if any, seeds it); a remote git cannot read is refused, never taken
+        ## for an absent branch.
+        url = subprocess.run(['git', 'config', '--get', 'remote.origin.url'], capture_output=True, text=True).stdout.strip()
+        if not url:
+            raise SystemExit('feed-watch: state_commit=true keeps the state on origin ' + STATE_REF +
+                             ', and the workspace has no origin remote')
+        ident = [(k, subprocess.run(['git', 'config', '--get', k], capture_output=True, text=True).stdout.strip())
+                 for k in ('user.name', 'user.email')]
+        repo = tempfile.mkdtemp(prefix='feed-watch-state-')
+        for args in [('init', '-q'), ('remote', 'add', 'origin', url)] + [('config', k, v) for k, v in ident if v]:
+            p = _sgit(repo, *args)
+            if p.returncode != 0:
+                raise SystemExit('feed-watch: preparing the state repository failed (git ' + args[0] + '): ' + _said(p))
+        ls = _sgit(repo, 'ls-remote', 'origin', STATE_REF)
+        if ls.returncode != 0:
+            raise SystemExit('feed-watch: could not tell whether ' + STATE_REF + ' exists on origin -- an unreadable '
+                             'remote is never read as an empty state. git said: ' + _said(ls))
+        tip = ls.stdout.strip()
+        if tip:
+            p = _sgit(repo, 'fetch', '-q', 'origin', '+' + STATE_REF + ':refs/remotes/origin/state')
+            if p.returncode != 0:
+                raise SystemExit('feed-watch: reading ' + STATE_REF + ' failed (git fetch): ' + _said(p))
+        start = 'refs/remotes/origin/state' if base is None and tip else base
+        if not start:
+            p = _sgit(repo, 'symbolic-ref', 'HEAD', 'refs/heads/state')
+            if p.returncode != 0:
+                raise SystemExit('feed-watch: preparing the first state commit failed: ' + _said(p))
+            return repo
+        if base and _sgit(repo, 'merge-base', '--is-ancestor', base, 'refs/remotes/origin/state').returncode != 0:
+            raise SystemExit('feed-watch: the state dir was loaded from ' + base[:12] + ', which ' + STATE_REF +
+                             ' no longer holds (rewritten or deleted) -- refusing to push over it; the next run reloads')
+        p = _sgit(repo, 'checkout', '-q', '-B', 'state', start)
+        if p.returncode != 0:
+            raise SystemExit('feed-watch: checking out ' + STATE_REF + ' failed: ' + _said(p))
+        return repo
+
+    def _state_base(sdir, sha=None):
+        ## The commit of STATE_REF the workspace's state dir holds: written by
+        ## the load and by every push, read by the next push, which commits on
+        ## top of it so that a concurrent writer's change is rebased in rather
+        ## than reverted. None (no load yet) reads as an empty history.
+        path = os.path.join(sdir, '.state-base')
+        if sha is None:
+            return open(path, encoding='utf-8').read().strip() if os.path.exists(path) else ''
+        os.makedirs(sdir, exist_ok=True)
+        with open(path + '.tmp', 'w', encoding='utf-8') as fh:
+            fh.write(sha + chr(10))
+        os.replace(path + '.tmp', path)
+
+    def _state_close(repo):
+        try:
+            shutil.rmtree(repo)
+        except OSError as e:
+            print('feed-watch: could not remove the state repository ' + repo + ': ' + str(e), file=sys.stderr)
+
+    def _state_tracked(repo, rel):
+        ## The state dir's files on the branch, relative to it. A symlink or
+        ## a submodule there is refused: copied out, it would carry whatever
+        ## it points at into the workspace, and from there onto the branch.
+        p = _sgit(repo, 'ls-files', '-s', '-z', '--', ':(literal)' + rel)
+        if p.returncode != 0:
+            raise SystemExit('feed-watch: listing the state on ' + STATE_REF + ' failed: ' + _said(p))
+        out = []
+        for entry in p.stdout.split(chr(0)):
+            if not entry:
+                continue
+            meta, path = entry.split(chr(9), 1)
+            if meta.split()[0] not in ('100644', '100755'):
+                raise SystemExit('feed-watch: ' + STATE_REF + ' holds ' + repr(path) + ', which is not a regular file -- refusing to read it')
+            out.append(path[len(rel) + 1:])
+        return out
+
+    def _state_copy(src, dst):
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        tmp = dst + '.state-copy'
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dst)
+
+    def _state_pull(repo, rel, sdir):
+        ## The branch's files over the workspace's: the branch is the state.
+        subs = _state_tracked(repo, rel)
+        for sub in subs:
+            _state_copy(os.path.join(repo, rel, sub), os.path.join(sdir, sub))
+        return len(subs)
+
+    def _state_load(sdir):
+        ## Brings the workspace's state dir to what STATE_REF holds, before
+        ## any node reads it. Returns how many files the branch held.
+        rel = _state_rel(sdir)
+        repo = _state_open()
+        try:
+            head = _sgit(repo, 'rev-parse', '-q', '--verify', 'HEAD').stdout.strip()
+            n = _state_pull(repo, rel, os.path.abspath(sdir)) if head else 0
+            _state_base(sdir, head)
+            return n
+        finally:
+            _state_close(repo)
+
     cdir = os.path.join(state_dir, category)
     os.makedirs(cdir, exist_ok=True)
     now_utc = datetime.datetime.now(datetime.timezone.utc)
     lock = open(os.path.join(state_dir, '.lock'), 'w')
     fcntl.flock(lock, fcntl.LOCK_EX)
+    ## The queue, the digest archive and the silence stamp this digest
+    ## reads are the branch's: loaded under the lock, before any is read.
+    if state_commit:
+        _state_load(state_dir)
     items = []
     ppath = os.path.join(cdir, 'pending.jsonl')
     if os.path.exists(ppath):
@@ -1040,7 +1352,7 @@ tool load_pending:
         if (parts.scheme not in ('http', 'https') or parts.username or
                 parts.password or not _host_ok(parts.hostname or '')):
             return url
-        headers = {'User-Agent': 'feed-watch/1.0 (iterion; +https://github.com/SocialGouv/iterion)'}
+        headers = {'User-Agent': 'feed-watch/1.0 (iterion; +https://github.com/iterion-cloud/iterion)'}
         # HEAD first; some servers 405 it, so fall back to a GET whose
         # body is never read (closed right after the final URL is known).
         for method in ('HEAD', 'GET'):
@@ -1228,6 +1540,20 @@ tool verify_message:
             r = reg(urlsplit(it.get(key) or '').hostname or '')
             if r:
                 allowed.add(r)
+            # A URL nested in the item's own (an archive link) is the
+            # item's too: a renderer may link from either scheme.
+            for nested in re.findall(r'https?://[^\s/?#]+', (it.get(key) or '')[1:]):
+                r = reg(urlsplit(nested).hostname or '')
+                if r:
+                    allowed.add(r)
+
+    # A control character can hide a URL from this scan and be dropped or
+    # mapped away by a renderer downstream (a NUL inside `https`); a digest
+    # never needs one.
+    ctrl = re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]', message)
+    if ctrl:
+        raise SystemExit('feed-watch: digest REJECTED -- it carries the control character ' +
+                         repr(ctrl.group(0)) + ' at offset ' + str(ctrl.start()))
 
     seen, bad = set(), []
     for u in re.findall(r'https?://[^\s)\]<>]+', message):
@@ -1241,7 +1567,11 @@ tool verify_message:
         raise SystemExit('feed-watch: digest REJECTED -- ' + str(len(bad)) +
                          ' link(s) to host(s) not among the collected items: ' +
                          '; '.join(bad[:10]))
+    # The allowed set travels with the verdict: a renderer that builds its
+    # own links (the Matrix sink) checks each one against THIS set instead
+    # of trusting that this scan read the URL the way it will.
     print(json.dumps({'message_markdown': message, 'url_count': len(seen),
+                      'allowed_hosts': sorted(allowed),
                       'summary': 'verified ' + str(len(seen)) + ' link(s), all item-derived'},
                      ensure_ascii=False))
 
@@ -1274,12 +1604,450 @@ tool notify:
     import json, os, re, sys, time, urllib.request
     null = None; true = True; false = False  # JSON-literal shim for missing refs
     message = {{input.message_markdown}}
+    allowed_hosts = {{input.allowed_hosts}} or []
     sinks = {{input.sinks}} or []
     dry_run = {{input.dry_run}}
     category = {{input.category}}
     default_chars = int({{input.max_message_chars}} or 0) or 14000
     max_messages = int({{input.max_messages}} or 0)
     webhooks_file = {{secrets.webhooks.path}}
+
+    ## >>> matrix transport ─────────────────────────────────────────
+    ## Delivery to a Matrix room (Tchap). This block is byte-identical in
+    ## notify and notify_silence (TestFeedWatch_MatrixTransportParity).
+    ## A `webhooks` entry is a URL (Mattermost/Slack incoming webhook) or
+    ## {"type": "matrix", "homeserver": URL, "access_token": TOKEN}, and the
+    ## sink names its room by id ("room": "!opaque:server"). Tchap has no
+    ## incoming webhook and no service account: the token is an ordinary bot
+    ## account's session, reused for every call, sent only in the
+    ## Authorization header and never printed. Calls are paced (Tchap asks
+    ## for about one per second), and each event carries a transaction id
+    ## derived from the run, so a retried PUT — or a resumed run replaying a
+    ## part — is deduplicated by the homeserver instead of posted twice.
+    import hashlib, html, html.parser, time, urllib.error, urllib.parse, uuid
+    ## Matrix caps an event at 64 KiB; the content keeps room for the
+    ## envelope the homeserver adds.
+    MX_MAX_BYTES = 60000
+    MX_HINTS = {
+        'M_UNKNOWN_TOKEN': 'the bot access token was refused -- log the bot account in again and replace access_token in the webhooks entry',
+        'M_MISSING_TOKEN': 'no access token reached the homeserver -- check access_token in the webhooks entry',
+        'M_FORBIDDEN': 'the bot may not post in this room -- invite the bot account and have it join, or grant it the right to send messages',
+        'M_NOT_FOUND': 'no such room on this homeserver -- check the sink room id',
+        'M_LIMIT_EXCEEDED': 'still rate-limited by the homeserver after the retries',
+        'M_TOO_LARGE': 'the event is over the homeserver size limit -- lower the sink max_chars',
+        'ORG_MATRIX_EXPIRED_ACCOUNT': 'the bot account expired -- renew it from the renewal email sent to its address',
+    }
+    _mx_last = [0.0]
+
+    class MxError(Exception):
+        pass
+
+    def mx_pace():
+        """Seconds between two Matrix calls; FEED_WATCH_MATRIX_PACE_SECS is
+        the escape hatch for a homeserver with other limits (and for the
+        tests). Read at the first Matrix call only, so a bad value cannot
+        reach a category that posts to webhooks alone."""
+        raw = os.environ.get('FEED_WATCH_MATRIX_PACE_SECS', '1').strip() or '1'
+        try:
+            pace = float(raw)
+        except ValueError:
+            pace = float('nan')
+        if not 0 <= pace < 3600:
+            raise MxError('FEED_WATCH_MATRIX_PACE_SECS=' + repr(raw) + ' is not a number of seconds in [0, 3600)')
+        return pace
+
+    def mx_target(name, entry, room):
+        """The Matrix destination of a sink, or None for a webhook-URL entry.
+        A secret entry and a sink that disagree fail loudly, naming the sink."""
+        if isinstance(entry, dict):
+            if entry.get('type') != 'matrix':
+                raise SystemExit('feed-watch: webhooks entry ' + repr(name) + ' has type ' + repr(entry.get('type')) +
+                                 ' -- an entry is a URL or an object with "type": "matrix", "homeserver" and "access_token"')
+            hs = str(entry.get('homeserver') or '').strip().rstrip('/')
+            token = entry.get('access_token')
+            token = token.strip() if isinstance(token, str) else ''
+            if not re.match(r'https?://[^/\s]+', hs) or not token:
+                raise SystemExit('feed-watch: webhooks entry ' + repr(name) +
+                                 ' needs a homeserver URL (https://...) and a non-empty access_token')
+            if not re.fullmatch(r'[A-Za-z0-9._~+/=-]+', token):
+                # The token itself is never echoed, malformed or not.
+                raise SystemExit('feed-watch: webhooks entry ' + repr(name) + ' has an access_token outside the '
+                                 'bearer-token alphabet (a line break or a space?) -- copy it again')
+            if not (hs.startswith('https://') or re.fullmatch(r'http://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?', hs)
+                    or os.environ.get('FEED_WATCH_MATRIX_ALLOW_HTTP', '') == '1'):
+                raise SystemExit('feed-watch: webhooks entry ' + repr(name) + ' would send its token over plain http '
+                                 '-- use https://, or set FEED_WATCH_MATRIX_ALLOW_HTTP=1 on a trusted network')
+            if not room:
+                raise SystemExit('feed-watch: sink ' + repr(name) + ' uses a Matrix entry but names no room -- add "room": "!id:server" to the sink')
+            return {'hs': hs, 'token': token, 'room': room}
+        if room:
+            raise SystemExit('feed-watch: sink ' + repr(name) + ' names a Matrix room but its webhooks entry is a URL -- '
+                             'make the entry a Matrix object or drop "room" from the sink')
+        return None
+
+    def mx_text(s):
+        return html.escape(s, quote=False)
+
+    def mx_reg(host):
+        """verify_message's registrable form of a host (lowercase, no
+        leading www., last two labels): the allowed set is written in it."""
+        h = (host or '').lower().strip().strip('.')
+        if h.startswith('www.'):
+            h = h[4:]
+        parts = h.split('.')
+        return '.'.join(parts[-2:]) if len(parts) >= 2 else h
+
+    ## A link the converter emits: an http(s) scheme, a plain ASCII host
+    ## (so the browser reads exactly these bytes as the host — no
+    ## userinfo, no backslash, no percent-encoding, no IDNA mapping), an
+    ## optional port, then a path without the characters that end a URL
+    ## for one parser and not for another.
+    MX_CHAR = r'[^\s()<>\[\]\\"' + chr(0) + r']'
+    MX_HOST = r'([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)'
+    MX_URL = r'(?i:https?)://' + MX_HOST + r'(?::\d{1,5})?(?:[/?#](?:' + MX_CHAR + r'|\(' + MX_CHAR + r'*\))*)?'
+    ## Bare URLs follow the same grammar, balanced parentheses included.
+    MX_BARE = MX_URL
+    ## The only href this node lets through to a room: http(s), a plain
+    ## ASCII host (the browser reads exactly these bytes as the host), an
+    ## optional port, then printable ASCII — mx_ascii percent-encodes the
+    ## rest, so no client can split an href on a character it reads as a
+    ## blank (U+FEFF) or fold it into something else.
+    ## (No global (?i) here: under IGNORECASE a class that excludes every
+    ## non-ASCII character also excludes k, s and i, whose case variants
+    ## U+212A, U+017F and U+0130/U+0131 are non-ASCII.)
+    MX_HREF = (r'(?i:https?)://([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::\d{1,5})?'
+               r'(?:[/?#][\x21\x23-\x3b\x3d\x3f-\x5b\x5d-\x7e]*)?')
+    ## A link start a client could act on, left in TEXT the node emits
+    ## (outside its own links, code included): any scheme with ://, the
+    ## schemes a Matrix client links without slashes, and a slashless
+    ## http(s) followed by an address (a browser reads https:x as https://x).
+    ## (The word-boundary lookbehinds are ASCII and case-sensitive: under the
+    ## global (?i), [a-z] would also match U+0130, U+0131, U+017F, U+212A,
+    ## and a letter glued before `mailto:` would hide it.)
+    ## (Only a blank, `)` or `]` after :// leaves a scheme word in prose: a
+    ## backtick, quote or `>` there can open a userinfo, and the host
+    ## follows. The digit exemption is http(s)'s alone — `http:80` is a port
+    ## in prose — while `mailto:0day@…` is a link.)
+    ## (A `)` or `]` after :// is prose only when no @ follows before a
+    ## blank: Android's linkifier takes parentheses into a userinfo. The
+    ## slashless http(s) exemption is an ASCII number of 1-5 digits ended
+    ## by a blank or punctuation — a port in prose, 0.0.0.0/8 to a browser —
+    ## never Unicode digits, never digits running into an address.)
+    MX_LINKSTART = (r'(?i)[a-z][a-z0-9+.-]*://(?=[^\s)\]]|[)\]]\S*@)'
+                    r'|(?-i:(?<![A-Za-z0-9]))(?:mailto|xmpp|tel|sms|smsto|magnet|matrix|im|sips?|geo|callto|skype'
+                    r'|facetime|bitcoin):(?=[^\s:])'
+                    r'|(?-i:(?<![A-Za-z0-9]))https?:(?=[^\s:])(?![0-9]{1,5}(?:[\s)\],;!?]|\.(?!\S)|$))')
+
+    def mx_ascii(url):
+        """The href for a URL: everything outside printable ASCII (and the
+        characters an href may not hold) percent-encoded, % kept."""
+        return urllib.parse.quote(url, safe="!#$%&'()*+,-./:;=?@[]_~")
+
+    def mx_refuse(frag, why):
+        raise SystemExit('feed-watch: Matrix rendering REFUSED -- ' + repr(frag[:120].split(chr(10))[0]) + ' ' + why)
+
+    class MxRead(html.parser.HTMLParser):
+        """Reads back the HTML mx_html emitted (a grammar this node owns):
+        its links, its text nodes, and the plain body written from them."""
+        BLOCK = ('p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'blockquote', 'pre', 'details', 'table', 'tr')
+
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.links, self.texts, self.body, self.href, self.label = [], [], [], None, []
+            # The body with each vetted address blanked out: what is left is
+            # the text a linkifier reads ACROSS nodes, checked as a whole.
+            self.masked = []
+
+        def emit(self, text):
+            self.body.append(text)
+            self.masked.append(text)
+
+        def handle_starttag(self, tag, attrs):
+            if tag == 'a':
+                self.href, self.label = dict(attrs).get('href') or '', []
+            elif tag in self.BLOCK or tag == 'hr':
+                self.emit(chr(10))
+            elif tag == 'li':
+                self.emit(chr(10) + '- ')
+            elif tag == 'br':
+                self.emit(chr(10))
+
+        def handle_endtag(self, tag):
+            if tag == 'a' and self.href is not None:
+                label = ''.join(self.label)
+                self.links.append((self.href, label))
+                if label != self.href:
+                    self.texts.append(label)
+                    self.emit(label)
+                # The address stands between blanks in the body: a client
+                # linkifying it sees this href and nothing glued to it.
+                self.body.append(' ' + self.href + ' ')
+                self.masked.append(' ' * (len(self.href) + 2))
+                self.href = None
+            elif tag in self.BLOCK:
+                self.emit(chr(10))
+
+        def handle_data(self, data):
+            if self.href is not None:
+                self.label.append(data)
+            else:
+                self.texts.append(data)
+                self.emit(data)
+
+    def mx_render(md, allowed):
+        """(formatted_body, body) for UNTRUSTED markdown. ONE rendering
+        produces both, and the guarantee is checked on what is emitted —
+        not on a second reading of the input that could disagree with the
+        renderer: every link is a plain ASCII URL to an allowed host, no
+        text the room shows holds a link start a client could act on, and
+        the body is that same text with each link's address written out
+        between blanks. Anything else refuses the digest."""
+        ctrl = re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]', md or '')
+        if ctrl:
+            mx_refuse((md or '')[max(ctrl.start() - 40, 0):], 'carries a control character')
+        out = mx_html(md)
+        reader = MxRead()
+        reader.feed(out)
+        reader.close()
+        for href, label in reader.links:
+            if not re.fullmatch(MX_HREF, href):
+                mx_refuse(href, 'is not a plain ASCII http(s) link')
+            # Another link start inside the address (`…x';mailto:a@…`): a
+            # linkifier may end the URL before it and link it on its own.
+            for lm in re.finditer(MX_LINKSTART, href):
+                if lm.start() and not re.search(r'(?i)https?://$', lm.group(0)):
+                    mx_refuse(href[lm.start():], 'nests a link start a linkifier could split off')
+            # Every scheme in the href, nested ones included (an archive
+            # URL): a linkifier that splits the address there must still
+            # land on an allowed host.
+            for sm in re.finditer(r'(?i)https?://', href):
+                # The WHOLE authority, up to / ? #, must be a plain host (and
+                # port): an @ after the host makes it userinfo, and the real
+                # host follows.
+                auth = re.match(r'[^/?#]*', href[sm.end():]).group(0)
+                am = re.fullmatch(r'([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::\d{1,5})?', auth)
+                if not am or mx_reg(am.group(1)) not in allowed:
+                    mx_refuse(href[sm.start():], 'links ' + repr(am.group(1) if am else auth) +
+                              ', not one of the ' + str(len(allowed)) + ' allowed hosts')
+        for text in reader.texts + [''.join(reader.masked)]:
+            lm = re.search(MX_LINKSTART, text)
+            if lm:
+                mx_refuse(text[lm.start():], 'is a link start left in the text, outside a vetted link')
+        body = re.sub(r'[ \t]+' + chr(10), chr(10), ''.join(reader.body))
+        return out, re.sub(chr(10) + '{3,}', chr(10) + chr(10), body).strip()
+
+    def mx_emph(s):
+        """Bold and italic over text that is already escaped."""
+        s = re.sub(r'\*\*(?=\S)(.+?)(?<=\S)\*\*', r'<strong>\1</strong>', s)
+        s = re.sub(r'(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])', r'<em>\1</em>', s)
+        return re.sub(r'(?<!\w)_(?=\S)(.+?)(?<=\S)_(?!\w)', r'<em>\1</em>', s)
+
+    def mx_inline(s):
+        """Inline markdown to HTML: code spans, links, bare URLs, bold,
+        italic. Everything else is text, escaped: no raw HTML passes."""
+        # NUL is the placeholder delimiter below. It is REPLACED, never
+        # dropped: dropping it would splice what surrounds it (h<NUL>ttps).
+        s = s.replace(chr(0), '\ufffd')
+        keep = []
+        def stash(frag):
+            keep.append(frag)
+            return chr(0) + str(len(keep) - 1) + chr(0)
+        def restore(t):
+            return re.sub(chr(0) + r'(\d+)' + chr(0), lambda m: keep[int(m.group(1))], t)
+        def link(m):
+            if m.group(1).strip().rstrip('/').lower() == m.group(2).rstrip('/').lower():
+                # A link labelled with its own address is a bare link: it
+                # shows the (ASCII) address it goes to.
+                href = mx_ascii(m.group(2))
+                return stash('<a href="' + html.escape(href, quote=True) + '">' + mx_text(href) + '</a>')
+            label = restore(mx_emph(mx_text(m.group(1))))
+            # Group 2 is the whole destination (MX_URL's host is group 3).
+            return stash('<a href="' + html.escape(mx_ascii(m.group(2)), quote=True) + '">' + label + '</a>')
+        def bare(m):
+            url, trail = m.group(0), ''
+            while url and url[-1] in '.,;:!?':
+                url, trail = url[:-1], url[-1] + trail
+            # A bare link shows its own (ASCII) address: label == href.
+            href = mx_ascii(url)
+            return stash('<a href="' + html.escape(href, quote=True) + '">' + mx_text(href) + '</a>') + trail
+        s = re.sub(r'`([^`]+)`', lambda m: stash('<code>' + mx_text(m.group(1)) + '</code>'), s)
+        # Only an MX_URL becomes a link; anything else stays text (where
+        # mx_render refuses a link start left behind).
+        s = re.sub(r'\[([^\]]+)\]\((' + MX_URL + r')\)', link, s)
+        s = re.sub(MX_BARE, bare, s)
+        return restore(mx_emph(mx_text(s)))
+
+    def mx_html(md):
+        """Block markdown to org.matrix.custom.html: headings, paragraphs
+        (single newlines as <br>), bullet and numbered lists, quotes, rules
+        and fenced code — the subset a digest is written in."""
+        out, para, items, quote = [], [], [], []
+        kind, start = [''], ['']
+        def flush():
+            if para:
+                out.append('<p>' + '<br>'.join(mx_inline(x) for x in para) + '</p>')
+            if items:
+                out.append('<' + kind[0] + start[0] + '>' + ''.join('<li>' + mx_inline(x) + '</li>' for x in items) +
+                           '</' + kind[0] + '>')
+            if quote:
+                out.append('<blockquote>' + mx_html(chr(10).join(quote)) + '</blockquote>')
+            del para[:], items[:], quote[:]
+            kind[0], start[0] = '', ''
+        # Replaced once here so a fenced block carries none either (see
+        # mx_inline for why never dropped).
+        lines = (md or '').replace(chr(0), '\ufffd').split(chr(10))
+        i = 0
+        while i < len(lines):
+            line = lines[i].rstrip()
+            i += 1
+            if line.lstrip().startswith('```'):
+                flush()
+                code = []
+                while i < len(lines) and not lines[i].lstrip().startswith('```'):
+                    code.append(lines[i])
+                    i += 1
+                i += 1
+                out.append('<pre><code>' + mx_text(chr(10).join(code)) + '</code></pre>')
+                continue
+            if not line.strip():
+                flush()
+                continue
+            m = re.match(r'(#{1,6})\s+(.*)', line)
+            if m:
+                flush()
+                n = str(len(m.group(1)))
+                out.append('<h' + n + '>' + mx_inline(m.group(2).strip()) + '</h' + n + '>')
+                continue
+            if re.fullmatch(r'\s*([-*_])(\s*\1){2,}\s*', line):
+                flush()
+                out.append('<hr>')
+                continue
+            # Nested quotes fold into one level: chat renders them flat, and
+            # one recursion per level would let a deep digest crash here.
+            m = re.match(r'(?:>\s?)+(.*)', line)
+            if m:
+                if para or items:
+                    flush()
+                quote.append(m.group(1))
+                continue
+            mb = re.match(r'\s*[-*+]\s+(.*)', line)
+            mo = None if mb else re.match(r'\s*(\d{1,9})[.)]\s+(.*)', line)
+            if mb or mo:
+                k = 'ul' if mb else 'ol'
+                if para or quote or (items and kind[0] != k):
+                    flush()
+                if not items and mo and int(mo.group(1)) != 1:
+                    # A list continued from an earlier part keeps its numbers.
+                    start[0] = ' start="' + str(int(mo.group(1))) + '"'
+                kind[0] = k
+                items.append(mb.group(1) if mb else mo.group(2))
+                continue
+            if items and line[:1] in (' ', chr(9)):
+                items[-1] = items[-1] + ' ' + line.strip()
+                continue
+            if items or quote:
+                flush()
+            para.append(line)
+        flush()
+        return chr(10).join(out)
+
+    def mx_event(md, tail_html, what, allowed=None):
+        """The m.room.message for one message, as the bytes to PUT. Over the
+        event budget — or, with an allowed set (untrusted text), anything
+        mx_render refuses — fails loudly BEFORE anything is sent: nothing
+        is cut. Trusted text (allowed=None) keeps its markdown as body."""
+        if allowed is None:
+            formatted, body = mx_html(md), md
+        else:
+            formatted, body = mx_render(md, allowed)
+        # An empty m.mentions: text in a digest (a member's display name,
+        # @room) never pings anyone (Matrix intentional mentions).
+        content = {'msgtype': 'm.text', 'body': body, 'format': 'org.matrix.custom.html',
+                   'formatted_body': formatted + tail_html, 'm.mentions': dict()}
+        data = json.dumps(content, ensure_ascii=False).encode('utf-8')
+        if len(data) > MX_MAX_BYTES:
+            raise SystemExit('feed-watch: ' + what + ' is ' + str(len(data)) + ' bytes as a Matrix event, over the ' +
+                             str(MX_MAX_BYTES) + '-byte budget -- lower the sink max_chars')
+        return data
+
+    def mx_txn(run_ref, *parts):
+        """Transaction id: derived from the run and the message, so a retry
+        or a resumed run replays the same id; random without a run id."""
+        if not run_ref:
+            return 'feed-watch-' + uuid.uuid4().hex
+        seed = chr(31).join((run_ref,) + parts)
+        return 'feed-watch-' + hashlib.sha256(seed.encode('utf-8')).hexdigest()[:40]
+
+    def mx_put(target, txn, data):
+        """PUT one event; returns its event_id. A 429 waits the advertised
+        delay (at most 3 times), a 5xx or a network error is retried once,
+        always under the same transaction id; anything else raises MxError
+        with the homeserver's errcode and what to do about it."""
+        url = (target['hs'] + '/_matrix/client/v3/rooms/' + urllib.parse.quote(target['room'], safe='') +
+               '/send/m.room.message/' + urllib.parse.quote(txn, safe=''))
+        limited, transient = 0, 0
+        pace = mx_pace()
+        while True:
+            # The pace runs from the END of the previous call, so the
+            # homeserver never sees two calls closer than it.
+            wait = _mx_last[0] + pace - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            req = urllib.request.Request(url, data=data, method='PUT', headers={
+                'Authorization': 'Bearer ' + target['token'],
+                'Content-Type': 'application/json',
+                'User-Agent': 'feed-watch (iterion)'})
+            try:
+                try:
+                    with urllib.request.urlopen(req, timeout=20) as resp:
+                        # Past the status line the homeserver has accepted the
+                        # event: a body cut short or unreadable only costs its
+                        # id, never the delivery.
+                        try:
+                            raw = resp.read()
+                        except Exception:
+                            raw = b''
+                finally:
+                    _mx_last[0] = time.monotonic()
+                try:
+                    answer = json.loads(raw or b'null')
+                except ValueError:
+                    answer = None
+                return str(answer.get('event_id') or '') if isinstance(answer, dict) else ''
+            except urllib.error.HTTPError as e:
+                try:
+                    err = json.loads(e.read() or b'null')
+                except Exception:
+                    err = None
+                err = err if isinstance(err, dict) else dict()
+                code = str(err.get('errcode') or '')
+                if e.code == 429 and limited < 3:
+                    limited += 1
+                    # retry_after_ms first, then the Retry-After header that
+                    # newer homeservers send instead (seconds; an HTTP date
+                    # falls back to one second).
+                    try:
+                        if err.get('retry_after_ms') is not None:
+                            delay = float(err.get('retry_after_ms')) / 1000.0
+                        else:
+                            delay = float(e.headers.get('Retry-After') or 1)
+                    except (TypeError, ValueError, OverflowError):
+                        delay = 1.0
+                    if not 0 <= delay < float('inf'):
+                        delay = 1.0
+                    time.sleep(min(delay, 30.0))
+                    continue
+                if e.code >= 500 and transient < 1:
+                    transient += 1
+                    continue
+                raise MxError('HTTP ' + str(e.code) + ((' ' + code) if code else '') + ': ' +
+                              (MX_HINTS.get(code) or str(err.get('error') or e.reason)[:200]))
+            except (urllib.error.URLError, OSError) as e:
+                if transient < 1:
+                    transient += 1
+                    continue
+                raise MxError(type(e).__name__ + ': ' + str(e)[:200])
+    ## <<< matrix transport ─────────────────────────────────────────
 
     # The notice the LAST part carries when max_messages cut the tail off.
     TRUNC_NOTE = ' -- digest truncated, full version in the run artifacts'
@@ -1375,12 +2143,30 @@ tool notify:
                 'Tokens du run au moment de publier : **' + fmt_tokens(run_tokens) + '**.',
             ])}],
         }]
+    # A Matrix room gets the same provenance as a native <details> fold in
+    # the HTML of the last message (Matrix has no Blocks); same values,
+    # escaped rather than table-quoted.
+    provenance_html = ''
+    if provenance_blocks:
+        mx_step = 'Synthèse' + ((' (repli : ' + ai_served_by + ')') if ai_fallback and ai_served_by else '')
+        provenance_html = (
+            '<details><summary>Détails du run IA · Iterion</summary><table><thead><tr>' +
+            ''.join('<th>' + h + '</th>' for h in ('Étape', 'Modèle', 'Harness', 'Effort demandé', 'Tokens')) +
+            '</tr></thead><tbody><tr>' +
+            ''.join('<td>' + mx_text(str(v)) + '</td>' for v in (mx_step, ai_model, ai_backend, effort, fmt_tokens(ai_tokens))) +
+            '</tr></tbody></table><p>Tokens du run au moment de publier : <strong>' + fmt_tokens(run_tokens) +
+            '</strong>.</p></details>')
     # The sig alone stays in the message text: the run link is load-bearing
     # and must be readable without expanding anything. No provenance
     # reached the node, there is no block either — no empty table that
     # claims a step nobody served.
     footer = sig
     FOOTER_RESERVE = len(nl2 + footer)
+    # The hosts a Matrix sink may link: verify_message's set, plus the
+    # footer's own (iterion and the run link), which this node writes.
+    mx_allowed = set(h for h in allowed_hosts if isinstance(h, str)) | {mx_reg('iterion.cloud')}
+    if run_url:
+        mx_allowed.add(mx_reg(urllib.parse.urlsplit(run_url).hostname or ''))
 
     def out(o):
         print(json.dumps(o, ensure_ascii=False))
@@ -1479,6 +2265,9 @@ tool notify:
              'summary': 'no sinks configured for ' + category + ' -- digest kept in the run artifacts only'})
 
     # One split per distinct budget: sinks sharing a budget share the work.
+    # Each plan is (webhook name, messages, webhook payload fields, room):
+    # `room` set means a Matrix sink, whose identity is the bot account's,
+    # so username/icon_emoji only ever reach a webhook.
     plans, by_limit = [], {}
     for s in sinks:
         limit = int(s.get('max_chars') or 0) or default_chars
@@ -1487,23 +2276,35 @@ tool notify:
         plans.append(((s.get('webhook') or ''), by_limit[limit],
                       {'channel': s.get('channel') or '',
                        'username': s.get('username') or 'Vigie',
-                       'icon_emoji': s.get('icon_emoji') or ':telescope:'}))
-    parts_max = max(len(m) for _, m, _ in plans)
+                       'icon_emoji': s.get('icon_emoji') or ':telescope:'},
+                      str(s.get('room') or '')))
+    parts_max = max(len(m) for _, m, _, _ in plans)
+
+    def label_of(name, p, room):
+        return name + '->' + (room or p['channel'] or 'default')
 
     if dry_run:
         ## stderr only: the engine parses this node's WHOLE stdout as one
         ## JSON object — an extra stdout line breaks the output and the
         ## `when posted` edges dead-end the run (NO_OUTGOING_EDGE).
-        for name, msgs, p in plans:
+        for name, msgs, p, room in plans:
             for i, text in enumerate(msgs, 1):
-                print('DRY-RUN -> webhook=' + name + ' channel=' + p['channel'] +
-                      ' part=' + str(i) + '/' + str(len(msgs)) + ' chars=' + str(len(text)), file=sys.stderr)
+                where = (' room=' + room) if room else (' channel=' + p['channel'])
+                size = ''
+                if room:
+                    # The event a Matrix sink would get, measured (and its
+                    # budget enforced) without any secret bound.
+                    tail_html = provenance_html if i == len(msgs) else ''
+                    size = ' event_bytes=' + str(len(mx_event(text, tail_html, name + ' part ' + str(i), mx_allowed)))
+                print('DRY-RUN -> webhook=' + name + where +
+                      ' part=' + str(i) + '/' + str(len(msgs)) + ' chars=' + str(len(text)) + size, file=sys.stderr)
         if provenance_blocks:
-            print('DRY-RUN provenance: the last part of every sink carries a props.mm_blocks collapsible ('
-                  + str(len(json.dumps(provenance_blocks))) + ' bytes of blocks)', file=sys.stderr)
+            print('DRY-RUN provenance: the last part of every sink carries it -- a props.mm_blocks collapsible ('
+                  + str(len(json.dumps(provenance_blocks))) + ' bytes of blocks) on a webhook, a <details> fold on a Matrix room',
+                  file=sys.stderr)
         else:
             print('DRY-RUN provenance: none reached this run — no blocks attached', file=sys.stderr)
-        out({'posted': False, 'dry_run': True, 'delivered': 0, 'targets': [n for n, _, _ in plans],
+        out({'posted': False, 'dry_run': True, 'delivered': 0, 'targets': [n for n, _, _, _ in plans],
              'parts': parts_max, 'posts': 0,
              'summary': 'dry-run: ' + str(len(plans)) + ' sink(s) x up to ' + str(parts_max) +
                         ' message(s) prepared, nothing posted'})
@@ -1511,36 +2312,58 @@ tool notify:
     if webhooks_file and os.path.exists(webhooks_file):
         with open(webhooks_file, encoding='utf-8') as fh:
             whmap = json.load(fh)
-    missing = sorted({n for n, _, _ in plans if not whmap.get(n)})
+    missing = sorted({n for n, _, _, _ in plans if not whmap.get(n)})
     if missing:
-        raise SystemExit('feed-watch: webhook name(s) [' + ', '.join(missing) + '] not found in the bound `webhooks` secret (JSON map name -> url). Bind it (iterion secret set webhooks ...) or run with --var dry_run=true.')
+        raise SystemExit('feed-watch: webhook name(s) [' + ', '.join(missing) + '] not found in the bound `webhooks` secret (JSON map name -> url or Matrix entry). Bind it (iterion secret set webhooks ...) or run with --var dry_run=true.')
+    # Every sink's transport is resolved, and every Matrix event rendered,
+    # BEFORE the first post: a sink that contradicts its secret entry, or a
+    # message over the event budget, fails the run with nothing sent rather
+    # than after a partial delivery.
+    routes = []
+    for name, msgs, p, room in plans:
+        target = mx_target(name, whmap[name], room)
+        events = None
+        if target:
+            try:
+                mx_pace()
+            except MxError as e:
+                raise SystemExit('feed-watch: ' + str(e))
+            events = [mx_event(text, provenance_html if i == len(msgs) else '',
+                               name + ' part ' + str(i) + '/' + str(len(msgs)), mx_allowed)
+                      for i, text in enumerate(msgs, 1)]
+        routes.append((target, events))
     delivered, posts_ok, failures, targets = 0, 0, [], []
-    for name, msgs, p in plans:
+    for n, ((name, msgs, p, room), (target, events)) in enumerate(zip(plans, routes)):
         sent = 0
         for i, text in enumerate(msgs, 1):
-            body = dict(p)
-            body['text'] = text
-            if provenance_blocks and i == len(msgs):
-                body['props'] = {'mm_blocks': provenance_blocks}
-            req = urllib.request.Request(whmap[name], data=json.dumps(body).encode('utf-8'),
-                                         headers={'Content-Type': 'application/json',
-                                                  'User-Agent': 'feed-watch (iterion)'}, method='POST')
             try:
-                with urllib.request.urlopen(req, timeout=20):
-                    sent += 1
-                    posts_ok += 1
+                if target:
+                    mx_put(target, mx_txn(raw_id, 'digest', category, str(n), room, str(i), text), events[i - 1])
+                else:
+                    body = dict(p)
+                    body['text'] = text
+                    if provenance_blocks and i == len(msgs):
+                        body['props'] = {'mm_blocks': provenance_blocks}
+                    req = urllib.request.Request(whmap[name], data=json.dumps(body).encode('utf-8'),
+                                                 headers={'Content-Type': 'application/json',
+                                                          'User-Agent': 'feed-watch (iterion)'}, method='POST')
+                    with urllib.request.urlopen(req, timeout=20):
+                        pass
+                sent += 1
+                posts_ok += 1
             except Exception as e:
                 failures.append(name + ' part ' + str(i) + '/' + str(len(msgs)) + ': ' +
                                 type(e).__name__ + ': ' + str(e)[:200])
                 # Stop this sink: posting part 3 over a missing part 2
                 # leaves a hole no reader can detect.
                 break
-            if i < len(msgs):
+            if i < len(msgs) and not target:
                 # Two posts created in the same millisecond can render in
                 # arbitrary order on Mattermost; the parts are numbered but
-                # cheap insurance beats a shuffled digest.
+                # cheap insurance beats a shuffled digest. A Matrix room is
+                # ordered by the homeserver, and mx_put paces its own calls.
                 time.sleep(0.3)
-        label = name + '->' + (p['channel'] or 'default')
+        label = label_of(name, p, room)
         if sent == len(msgs):
             delivered += 1
             targets.append(label + ('' if len(msgs) == 1 else ' (' + str(len(msgs)) + ' msgs)'))
@@ -1604,7 +2427,7 @@ tool notify:
 ## nobody. `finished` is not `delivered`.
 tool notify_silence:
   script: |
-    import json, os, re, sys, datetime, subprocess, urllib.request
+    import json, os, re, shutil, sys, datetime, subprocess, tempfile, urllib.request
     null = None; true = True; false = False  # JSON-literal shim for missing refs
     category = {{input.category}}
     digest_title = {{input.digest_title}}
@@ -1617,6 +2440,661 @@ tool notify_silence:
     state_dir = {{input.state_dir}}
     state_commit = {{input.state_commit}}
     webhooks_file = {{secrets.webhooks.path}}
+
+    ## >>> matrix transport ─────────────────────────────────────────
+    ## Delivery to a Matrix room (Tchap). This block is byte-identical in
+    ## notify and notify_silence (TestFeedWatch_MatrixTransportParity).
+    ## A `webhooks` entry is a URL (Mattermost/Slack incoming webhook) or
+    ## {"type": "matrix", "homeserver": URL, "access_token": TOKEN}, and the
+    ## sink names its room by id ("room": "!opaque:server"). Tchap has no
+    ## incoming webhook and no service account: the token is an ordinary bot
+    ## account's session, reused for every call, sent only in the
+    ## Authorization header and never printed. Calls are paced (Tchap asks
+    ## for about one per second), and each event carries a transaction id
+    ## derived from the run, so a retried PUT — or a resumed run replaying a
+    ## part — is deduplicated by the homeserver instead of posted twice.
+    import hashlib, html, html.parser, time, urllib.error, urllib.parse, uuid
+    ## Matrix caps an event at 64 KiB; the content keeps room for the
+    ## envelope the homeserver adds.
+    MX_MAX_BYTES = 60000
+    MX_HINTS = {
+        'M_UNKNOWN_TOKEN': 'the bot access token was refused -- log the bot account in again and replace access_token in the webhooks entry',
+        'M_MISSING_TOKEN': 'no access token reached the homeserver -- check access_token in the webhooks entry',
+        'M_FORBIDDEN': 'the bot may not post in this room -- invite the bot account and have it join, or grant it the right to send messages',
+        'M_NOT_FOUND': 'no such room on this homeserver -- check the sink room id',
+        'M_LIMIT_EXCEEDED': 'still rate-limited by the homeserver after the retries',
+        'M_TOO_LARGE': 'the event is over the homeserver size limit -- lower the sink max_chars',
+        'ORG_MATRIX_EXPIRED_ACCOUNT': 'the bot account expired -- renew it from the renewal email sent to its address',
+    }
+    _mx_last = [0.0]
+
+    class MxError(Exception):
+        pass
+
+    def mx_pace():
+        """Seconds between two Matrix calls; FEED_WATCH_MATRIX_PACE_SECS is
+        the escape hatch for a homeserver with other limits (and for the
+        tests). Read at the first Matrix call only, so a bad value cannot
+        reach a category that posts to webhooks alone."""
+        raw = os.environ.get('FEED_WATCH_MATRIX_PACE_SECS', '1').strip() or '1'
+        try:
+            pace = float(raw)
+        except ValueError:
+            pace = float('nan')
+        if not 0 <= pace < 3600:
+            raise MxError('FEED_WATCH_MATRIX_PACE_SECS=' + repr(raw) + ' is not a number of seconds in [0, 3600)')
+        return pace
+
+    def mx_target(name, entry, room):
+        """The Matrix destination of a sink, or None for a webhook-URL entry.
+        A secret entry and a sink that disagree fail loudly, naming the sink."""
+        if isinstance(entry, dict):
+            if entry.get('type') != 'matrix':
+                raise SystemExit('feed-watch: webhooks entry ' + repr(name) + ' has type ' + repr(entry.get('type')) +
+                                 ' -- an entry is a URL or an object with "type": "matrix", "homeserver" and "access_token"')
+            hs = str(entry.get('homeserver') or '').strip().rstrip('/')
+            token = entry.get('access_token')
+            token = token.strip() if isinstance(token, str) else ''
+            if not re.match(r'https?://[^/\s]+', hs) or not token:
+                raise SystemExit('feed-watch: webhooks entry ' + repr(name) +
+                                 ' needs a homeserver URL (https://...) and a non-empty access_token')
+            if not re.fullmatch(r'[A-Za-z0-9._~+/=-]+', token):
+                # The token itself is never echoed, malformed or not.
+                raise SystemExit('feed-watch: webhooks entry ' + repr(name) + ' has an access_token outside the '
+                                 'bearer-token alphabet (a line break or a space?) -- copy it again')
+            if not (hs.startswith('https://') or re.fullmatch(r'http://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?', hs)
+                    or os.environ.get('FEED_WATCH_MATRIX_ALLOW_HTTP', '') == '1'):
+                raise SystemExit('feed-watch: webhooks entry ' + repr(name) + ' would send its token over plain http '
+                                 '-- use https://, or set FEED_WATCH_MATRIX_ALLOW_HTTP=1 on a trusted network')
+            if not room:
+                raise SystemExit('feed-watch: sink ' + repr(name) + ' uses a Matrix entry but names no room -- add "room": "!id:server" to the sink')
+            return {'hs': hs, 'token': token, 'room': room}
+        if room:
+            raise SystemExit('feed-watch: sink ' + repr(name) + ' names a Matrix room but its webhooks entry is a URL -- '
+                             'make the entry a Matrix object or drop "room" from the sink')
+        return None
+
+    def mx_text(s):
+        return html.escape(s, quote=False)
+
+    def mx_reg(host):
+        """verify_message's registrable form of a host (lowercase, no
+        leading www., last two labels): the allowed set is written in it."""
+        h = (host or '').lower().strip().strip('.')
+        if h.startswith('www.'):
+            h = h[4:]
+        parts = h.split('.')
+        return '.'.join(parts[-2:]) if len(parts) >= 2 else h
+
+    ## A link the converter emits: an http(s) scheme, a plain ASCII host
+    ## (so the browser reads exactly these bytes as the host — no
+    ## userinfo, no backslash, no percent-encoding, no IDNA mapping), an
+    ## optional port, then a path without the characters that end a URL
+    ## for one parser and not for another.
+    MX_CHAR = r'[^\s()<>\[\]\\"' + chr(0) + r']'
+    MX_HOST = r'([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)'
+    MX_URL = r'(?i:https?)://' + MX_HOST + r'(?::\d{1,5})?(?:[/?#](?:' + MX_CHAR + r'|\(' + MX_CHAR + r'*\))*)?'
+    ## Bare URLs follow the same grammar, balanced parentheses included.
+    MX_BARE = MX_URL
+    ## The only href this node lets through to a room: http(s), a plain
+    ## ASCII host (the browser reads exactly these bytes as the host), an
+    ## optional port, then printable ASCII — mx_ascii percent-encodes the
+    ## rest, so no client can split an href on a character it reads as a
+    ## blank (U+FEFF) or fold it into something else.
+    ## (No global (?i) here: under IGNORECASE a class that excludes every
+    ## non-ASCII character also excludes k, s and i, whose case variants
+    ## U+212A, U+017F and U+0130/U+0131 are non-ASCII.)
+    MX_HREF = (r'(?i:https?)://([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::\d{1,5})?'
+               r'(?:[/?#][\x21\x23-\x3b\x3d\x3f-\x5b\x5d-\x7e]*)?')
+    ## A link start a client could act on, left in TEXT the node emits
+    ## (outside its own links, code included): any scheme with ://, the
+    ## schemes a Matrix client links without slashes, and a slashless
+    ## http(s) followed by an address (a browser reads https:x as https://x).
+    ## (The word-boundary lookbehinds are ASCII and case-sensitive: under the
+    ## global (?i), [a-z] would also match U+0130, U+0131, U+017F, U+212A,
+    ## and a letter glued before `mailto:` would hide it.)
+    ## (Only a blank, `)` or `]` after :// leaves a scheme word in prose: a
+    ## backtick, quote or `>` there can open a userinfo, and the host
+    ## follows. The digit exemption is http(s)'s alone — `http:80` is a port
+    ## in prose — while `mailto:0day@…` is a link.)
+    ## (A `)` or `]` after :// is prose only when no @ follows before a
+    ## blank: Android's linkifier takes parentheses into a userinfo. The
+    ## slashless http(s) exemption is an ASCII number of 1-5 digits ended
+    ## by a blank or punctuation — a port in prose, 0.0.0.0/8 to a browser —
+    ## never Unicode digits, never digits running into an address.)
+    MX_LINKSTART = (r'(?i)[a-z][a-z0-9+.-]*://(?=[^\s)\]]|[)\]]\S*@)'
+                    r'|(?-i:(?<![A-Za-z0-9]))(?:mailto|xmpp|tel|sms|smsto|magnet|matrix|im|sips?|geo|callto|skype'
+                    r'|facetime|bitcoin):(?=[^\s:])'
+                    r'|(?-i:(?<![A-Za-z0-9]))https?:(?=[^\s:])(?![0-9]{1,5}(?:[\s)\],;!?]|\.(?!\S)|$))')
+
+    def mx_ascii(url):
+        """The href for a URL: everything outside printable ASCII (and the
+        characters an href may not hold) percent-encoded, % kept."""
+        return urllib.parse.quote(url, safe="!#$%&'()*+,-./:;=?@[]_~")
+
+    def mx_refuse(frag, why):
+        raise SystemExit('feed-watch: Matrix rendering REFUSED -- ' + repr(frag[:120].split(chr(10))[0]) + ' ' + why)
+
+    class MxRead(html.parser.HTMLParser):
+        """Reads back the HTML mx_html emitted (a grammar this node owns):
+        its links, its text nodes, and the plain body written from them."""
+        BLOCK = ('p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'blockquote', 'pre', 'details', 'table', 'tr')
+
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.links, self.texts, self.body, self.href, self.label = [], [], [], None, []
+            # The body with each vetted address blanked out: what is left is
+            # the text a linkifier reads ACROSS nodes, checked as a whole.
+            self.masked = []
+
+        def emit(self, text):
+            self.body.append(text)
+            self.masked.append(text)
+
+        def handle_starttag(self, tag, attrs):
+            if tag == 'a':
+                self.href, self.label = dict(attrs).get('href') or '', []
+            elif tag in self.BLOCK or tag == 'hr':
+                self.emit(chr(10))
+            elif tag == 'li':
+                self.emit(chr(10) + '- ')
+            elif tag == 'br':
+                self.emit(chr(10))
+
+        def handle_endtag(self, tag):
+            if tag == 'a' and self.href is not None:
+                label = ''.join(self.label)
+                self.links.append((self.href, label))
+                if label != self.href:
+                    self.texts.append(label)
+                    self.emit(label)
+                # The address stands between blanks in the body: a client
+                # linkifying it sees this href and nothing glued to it.
+                self.body.append(' ' + self.href + ' ')
+                self.masked.append(' ' * (len(self.href) + 2))
+                self.href = None
+            elif tag in self.BLOCK:
+                self.emit(chr(10))
+
+        def handle_data(self, data):
+            if self.href is not None:
+                self.label.append(data)
+            else:
+                self.texts.append(data)
+                self.emit(data)
+
+    def mx_render(md, allowed):
+        """(formatted_body, body) for UNTRUSTED markdown. ONE rendering
+        produces both, and the guarantee is checked on what is emitted —
+        not on a second reading of the input that could disagree with the
+        renderer: every link is a plain ASCII URL to an allowed host, no
+        text the room shows holds a link start a client could act on, and
+        the body is that same text with each link's address written out
+        between blanks. Anything else refuses the digest."""
+        ctrl = re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]', md or '')
+        if ctrl:
+            mx_refuse((md or '')[max(ctrl.start() - 40, 0):], 'carries a control character')
+        out = mx_html(md)
+        reader = MxRead()
+        reader.feed(out)
+        reader.close()
+        for href, label in reader.links:
+            if not re.fullmatch(MX_HREF, href):
+                mx_refuse(href, 'is not a plain ASCII http(s) link')
+            # Another link start inside the address (`…x';mailto:a@…`): a
+            # linkifier may end the URL before it and link it on its own.
+            for lm in re.finditer(MX_LINKSTART, href):
+                if lm.start() and not re.search(r'(?i)https?://$', lm.group(0)):
+                    mx_refuse(href[lm.start():], 'nests a link start a linkifier could split off')
+            # Every scheme in the href, nested ones included (an archive
+            # URL): a linkifier that splits the address there must still
+            # land on an allowed host.
+            for sm in re.finditer(r'(?i)https?://', href):
+                # The WHOLE authority, up to / ? #, must be a plain host (and
+                # port): an @ after the host makes it userinfo, and the real
+                # host follows.
+                auth = re.match(r'[^/?#]*', href[sm.end():]).group(0)
+                am = re.fullmatch(r'([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::\d{1,5})?', auth)
+                if not am or mx_reg(am.group(1)) not in allowed:
+                    mx_refuse(href[sm.start():], 'links ' + repr(am.group(1) if am else auth) +
+                              ', not one of the ' + str(len(allowed)) + ' allowed hosts')
+        for text in reader.texts + [''.join(reader.masked)]:
+            lm = re.search(MX_LINKSTART, text)
+            if lm:
+                mx_refuse(text[lm.start():], 'is a link start left in the text, outside a vetted link')
+        body = re.sub(r'[ \t]+' + chr(10), chr(10), ''.join(reader.body))
+        return out, re.sub(chr(10) + '{3,}', chr(10) + chr(10), body).strip()
+
+    def mx_emph(s):
+        """Bold and italic over text that is already escaped."""
+        s = re.sub(r'\*\*(?=\S)(.+?)(?<=\S)\*\*', r'<strong>\1</strong>', s)
+        s = re.sub(r'(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])', r'<em>\1</em>', s)
+        return re.sub(r'(?<!\w)_(?=\S)(.+?)(?<=\S)_(?!\w)', r'<em>\1</em>', s)
+
+    def mx_inline(s):
+        """Inline markdown to HTML: code spans, links, bare URLs, bold,
+        italic. Everything else is text, escaped: no raw HTML passes."""
+        # NUL is the placeholder delimiter below. It is REPLACED, never
+        # dropped: dropping it would splice what surrounds it (h<NUL>ttps).
+        s = s.replace(chr(0), '\ufffd')
+        keep = []
+        def stash(frag):
+            keep.append(frag)
+            return chr(0) + str(len(keep) - 1) + chr(0)
+        def restore(t):
+            return re.sub(chr(0) + r'(\d+)' + chr(0), lambda m: keep[int(m.group(1))], t)
+        def link(m):
+            if m.group(1).strip().rstrip('/').lower() == m.group(2).rstrip('/').lower():
+                # A link labelled with its own address is a bare link: it
+                # shows the (ASCII) address it goes to.
+                href = mx_ascii(m.group(2))
+                return stash('<a href="' + html.escape(href, quote=True) + '">' + mx_text(href) + '</a>')
+            label = restore(mx_emph(mx_text(m.group(1))))
+            # Group 2 is the whole destination (MX_URL's host is group 3).
+            return stash('<a href="' + html.escape(mx_ascii(m.group(2)), quote=True) + '">' + label + '</a>')
+        def bare(m):
+            url, trail = m.group(0), ''
+            while url and url[-1] in '.,;:!?':
+                url, trail = url[:-1], url[-1] + trail
+            # A bare link shows its own (ASCII) address: label == href.
+            href = mx_ascii(url)
+            return stash('<a href="' + html.escape(href, quote=True) + '">' + mx_text(href) + '</a>') + trail
+        s = re.sub(r'`([^`]+)`', lambda m: stash('<code>' + mx_text(m.group(1)) + '</code>'), s)
+        # Only an MX_URL becomes a link; anything else stays text (where
+        # mx_render refuses a link start left behind).
+        s = re.sub(r'\[([^\]]+)\]\((' + MX_URL + r')\)', link, s)
+        s = re.sub(MX_BARE, bare, s)
+        return restore(mx_emph(mx_text(s)))
+
+    def mx_html(md):
+        """Block markdown to org.matrix.custom.html: headings, paragraphs
+        (single newlines as <br>), bullet and numbered lists, quotes, rules
+        and fenced code — the subset a digest is written in."""
+        out, para, items, quote = [], [], [], []
+        kind, start = [''], ['']
+        def flush():
+            if para:
+                out.append('<p>' + '<br>'.join(mx_inline(x) for x in para) + '</p>')
+            if items:
+                out.append('<' + kind[0] + start[0] + '>' + ''.join('<li>' + mx_inline(x) + '</li>' for x in items) +
+                           '</' + kind[0] + '>')
+            if quote:
+                out.append('<blockquote>' + mx_html(chr(10).join(quote)) + '</blockquote>')
+            del para[:], items[:], quote[:]
+            kind[0], start[0] = '', ''
+        # Replaced once here so a fenced block carries none either (see
+        # mx_inline for why never dropped).
+        lines = (md or '').replace(chr(0), '\ufffd').split(chr(10))
+        i = 0
+        while i < len(lines):
+            line = lines[i].rstrip()
+            i += 1
+            if line.lstrip().startswith('```'):
+                flush()
+                code = []
+                while i < len(lines) and not lines[i].lstrip().startswith('```'):
+                    code.append(lines[i])
+                    i += 1
+                i += 1
+                out.append('<pre><code>' + mx_text(chr(10).join(code)) + '</code></pre>')
+                continue
+            if not line.strip():
+                flush()
+                continue
+            m = re.match(r'(#{1,6})\s+(.*)', line)
+            if m:
+                flush()
+                n = str(len(m.group(1)))
+                out.append('<h' + n + '>' + mx_inline(m.group(2).strip()) + '</h' + n + '>')
+                continue
+            if re.fullmatch(r'\s*([-*_])(\s*\1){2,}\s*', line):
+                flush()
+                out.append('<hr>')
+                continue
+            # Nested quotes fold into one level: chat renders them flat, and
+            # one recursion per level would let a deep digest crash here.
+            m = re.match(r'(?:>\s?)+(.*)', line)
+            if m:
+                if para or items:
+                    flush()
+                quote.append(m.group(1))
+                continue
+            mb = re.match(r'\s*[-*+]\s+(.*)', line)
+            mo = None if mb else re.match(r'\s*(\d{1,9})[.)]\s+(.*)', line)
+            if mb or mo:
+                k = 'ul' if mb else 'ol'
+                if para or quote or (items and kind[0] != k):
+                    flush()
+                if not items and mo and int(mo.group(1)) != 1:
+                    # A list continued from an earlier part keeps its numbers.
+                    start[0] = ' start="' + str(int(mo.group(1))) + '"'
+                kind[0] = k
+                items.append(mb.group(1) if mb else mo.group(2))
+                continue
+            if items and line[:1] in (' ', chr(9)):
+                items[-1] = items[-1] + ' ' + line.strip()
+                continue
+            if items or quote:
+                flush()
+            para.append(line)
+        flush()
+        return chr(10).join(out)
+
+    def mx_event(md, tail_html, what, allowed=None):
+        """The m.room.message for one message, as the bytes to PUT. Over the
+        event budget — or, with an allowed set (untrusted text), anything
+        mx_render refuses — fails loudly BEFORE anything is sent: nothing
+        is cut. Trusted text (allowed=None) keeps its markdown as body."""
+        if allowed is None:
+            formatted, body = mx_html(md), md
+        else:
+            formatted, body = mx_render(md, allowed)
+        # An empty m.mentions: text in a digest (a member's display name,
+        # @room) never pings anyone (Matrix intentional mentions).
+        content = {'msgtype': 'm.text', 'body': body, 'format': 'org.matrix.custom.html',
+                   'formatted_body': formatted + tail_html, 'm.mentions': dict()}
+        data = json.dumps(content, ensure_ascii=False).encode('utf-8')
+        if len(data) > MX_MAX_BYTES:
+            raise SystemExit('feed-watch: ' + what + ' is ' + str(len(data)) + ' bytes as a Matrix event, over the ' +
+                             str(MX_MAX_BYTES) + '-byte budget -- lower the sink max_chars')
+        return data
+
+    def mx_txn(run_ref, *parts):
+        """Transaction id: derived from the run and the message, so a retry
+        or a resumed run replays the same id; random without a run id."""
+        if not run_ref:
+            return 'feed-watch-' + uuid.uuid4().hex
+        seed = chr(31).join((run_ref,) + parts)
+        return 'feed-watch-' + hashlib.sha256(seed.encode('utf-8')).hexdigest()[:40]
+
+    def mx_put(target, txn, data):
+        """PUT one event; returns its event_id. A 429 waits the advertised
+        delay (at most 3 times), a 5xx or a network error is retried once,
+        always under the same transaction id; anything else raises MxError
+        with the homeserver's errcode and what to do about it."""
+        url = (target['hs'] + '/_matrix/client/v3/rooms/' + urllib.parse.quote(target['room'], safe='') +
+               '/send/m.room.message/' + urllib.parse.quote(txn, safe=''))
+        limited, transient = 0, 0
+        pace = mx_pace()
+        while True:
+            # The pace runs from the END of the previous call, so the
+            # homeserver never sees two calls closer than it.
+            wait = _mx_last[0] + pace - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            req = urllib.request.Request(url, data=data, method='PUT', headers={
+                'Authorization': 'Bearer ' + target['token'],
+                'Content-Type': 'application/json',
+                'User-Agent': 'feed-watch (iterion)'})
+            try:
+                try:
+                    with urllib.request.urlopen(req, timeout=20) as resp:
+                        # Past the status line the homeserver has accepted the
+                        # event: a body cut short or unreadable only costs its
+                        # id, never the delivery.
+                        try:
+                            raw = resp.read()
+                        except Exception:
+                            raw = b''
+                finally:
+                    _mx_last[0] = time.monotonic()
+                try:
+                    answer = json.loads(raw or b'null')
+                except ValueError:
+                    answer = None
+                return str(answer.get('event_id') or '') if isinstance(answer, dict) else ''
+            except urllib.error.HTTPError as e:
+                try:
+                    err = json.loads(e.read() or b'null')
+                except Exception:
+                    err = None
+                err = err if isinstance(err, dict) else dict()
+                code = str(err.get('errcode') or '')
+                if e.code == 429 and limited < 3:
+                    limited += 1
+                    # retry_after_ms first, then the Retry-After header that
+                    # newer homeservers send instead (seconds; an HTTP date
+                    # falls back to one second).
+                    try:
+                        if err.get('retry_after_ms') is not None:
+                            delay = float(err.get('retry_after_ms')) / 1000.0
+                        else:
+                            delay = float(e.headers.get('Retry-After') or 1)
+                    except (TypeError, ValueError, OverflowError):
+                        delay = 1.0
+                    if not 0 <= delay < float('inf'):
+                        delay = 1.0
+                    time.sleep(min(delay, 30.0))
+                    continue
+                if e.code >= 500 and transient < 1:
+                    transient += 1
+                    continue
+                raise MxError('HTTP ' + str(e.code) + ((' ' + code) if code else '') + ': ' +
+                              (MX_HINTS.get(code) or str(err.get('error') or e.reason)[:200]))
+            except (urllib.error.URLError, OSError) as e:
+                if transient < 1:
+                    transient += 1
+                    continue
+                raise MxError(type(e).__name__ + ': ' + str(e)[:200])
+    ## <<< matrix transport ─────────────────────────────────────────
+
+    ## ── The state branch ──────────────────────────────────────────
+    ## The state lives on the bot's own branch, STATE_REF, never on the
+    ## branch the run checked out: the run's git gateway lets this bot push
+    ## that one ref and nothing else (manifest `forge.push: state_ref`). A
+    ## private repository in a temporary directory holds the branch, so the
+    ## workspace's index, HEAD and branches are never touched (the operator's
+    ## own checkout under `worktree: none`); the state sits on the branch at
+    ## the state dir's own repository path.
+    STATE_REF = 'refs/heads/iterion/state/feed-watch'
+
+    def _sgit(repo, *args):
+        return subprocess.run(['git', '-C', repo] + list(args), capture_output=True, text=True)
+
+    def _said(p):
+        return ((p.stderr or p.stdout or '')[-400:]).strip()
+
+    def _state_rel(sdir):
+        ## The state dir in the repository's frame, the way git spells it.
+        top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
+        if top.returncode != 0:
+            raise SystemExit('feed-watch: state_commit=true keeps the state on ' + STATE_REF +
+                             ' -- the workspace is not a git checkout. git said: ' + _said(top))
+        rel = os.path.relpath(os.path.realpath(sdir), os.path.realpath(top.stdout.strip()))
+        parts = rel.split(os.sep)
+        if rel == '.' or parts[0] in ('..', '.git'):
+            raise SystemExit('feed-watch: the state dir ' + repr(sdir) + ' must sit strictly inside the repository '
+                             'and outside .git to be kept on ' + STATE_REF + ' (it resolves to ' + repr(rel) + ')')
+        return '/'.join(parts)
+
+    def _state_open(base=None):
+        ## A fresh repository holding the state branch as origin has it,
+        ## checked out at `base`: None is the branch's tip, '' an empty
+        ## history (the branch did not exist when the state was loaded), a
+        ## sha the commit the workspace's state dir was loaded from. An absent
+        ## branch is the empty state of a first run (the workspace's own copy,
+        ## if any, seeds it); a remote git cannot read is refused, never taken
+        ## for an absent branch.
+        url = subprocess.run(['git', 'config', '--get', 'remote.origin.url'], capture_output=True, text=True).stdout.strip()
+        if not url:
+            raise SystemExit('feed-watch: state_commit=true keeps the state on origin ' + STATE_REF +
+                             ', and the workspace has no origin remote')
+        ident = [(k, subprocess.run(['git', 'config', '--get', k], capture_output=True, text=True).stdout.strip())
+                 for k in ('user.name', 'user.email')]
+        repo = tempfile.mkdtemp(prefix='feed-watch-state-')
+        for args in [('init', '-q'), ('remote', 'add', 'origin', url)] + [('config', k, v) for k, v in ident if v]:
+            p = _sgit(repo, *args)
+            if p.returncode != 0:
+                raise SystemExit('feed-watch: preparing the state repository failed (git ' + args[0] + '): ' + _said(p))
+        ls = _sgit(repo, 'ls-remote', 'origin', STATE_REF)
+        if ls.returncode != 0:
+            raise SystemExit('feed-watch: could not tell whether ' + STATE_REF + ' exists on origin -- an unreadable '
+                             'remote is never read as an empty state. git said: ' + _said(ls))
+        tip = ls.stdout.strip()
+        if tip:
+            p = _sgit(repo, 'fetch', '-q', 'origin', '+' + STATE_REF + ':refs/remotes/origin/state')
+            if p.returncode != 0:
+                raise SystemExit('feed-watch: reading ' + STATE_REF + ' failed (git fetch): ' + _said(p))
+        start = 'refs/remotes/origin/state' if base is None and tip else base
+        if not start:
+            p = _sgit(repo, 'symbolic-ref', 'HEAD', 'refs/heads/state')
+            if p.returncode != 0:
+                raise SystemExit('feed-watch: preparing the first state commit failed: ' + _said(p))
+            return repo
+        if base and _sgit(repo, 'merge-base', '--is-ancestor', base, 'refs/remotes/origin/state').returncode != 0:
+            raise SystemExit('feed-watch: the state dir was loaded from ' + base[:12] + ', which ' + STATE_REF +
+                             ' no longer holds (rewritten or deleted) -- refusing to push over it; the next run reloads')
+        p = _sgit(repo, 'checkout', '-q', '-B', 'state', start)
+        if p.returncode != 0:
+            raise SystemExit('feed-watch: checking out ' + STATE_REF + ' failed: ' + _said(p))
+        return repo
+
+    def _state_base(sdir, sha=None):
+        ## The commit of STATE_REF the workspace's state dir holds: written by
+        ## the load and by every push, read by the next push, which commits on
+        ## top of it so that a concurrent writer's change is rebased in rather
+        ## than reverted. None (no load yet) reads as an empty history.
+        path = os.path.join(sdir, '.state-base')
+        if sha is None:
+            return open(path, encoding='utf-8').read().strip() if os.path.exists(path) else ''
+        os.makedirs(sdir, exist_ok=True)
+        with open(path + '.tmp', 'w', encoding='utf-8') as fh:
+            fh.write(sha + chr(10))
+        os.replace(path + '.tmp', path)
+
+    def _state_close(repo):
+        try:
+            shutil.rmtree(repo)
+        except OSError as e:
+            print('feed-watch: could not remove the state repository ' + repo + ': ' + str(e), file=sys.stderr)
+
+    def _state_tracked(repo, rel):
+        ## The state dir's files on the branch, relative to it. A symlink or
+        ## a submodule there is refused: copied out, it would carry whatever
+        ## it points at into the workspace, and from there onto the branch.
+        p = _sgit(repo, 'ls-files', '-s', '-z', '--', ':(literal)' + rel)
+        if p.returncode != 0:
+            raise SystemExit('feed-watch: listing the state on ' + STATE_REF + ' failed: ' + _said(p))
+        out = []
+        for entry in p.stdout.split(chr(0)):
+            if not entry:
+                continue
+            meta, path = entry.split(chr(9), 1)
+            if meta.split()[0] not in ('100644', '100755'):
+                raise SystemExit('feed-watch: ' + STATE_REF + ' holds ' + repr(path) + ', which is not a regular file -- refusing to read it')
+            out.append(path[len(rel) + 1:])
+        return out
+
+    def _state_copy(src, dst):
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        tmp = dst + '.state-copy'
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dst)
+
+    def _state_files(sdir):
+        ## Every file of the state dir, relative to it, but the lock and the
+        ## base record: they belong to this workspace and are never state.
+        out = []
+        for d, dirs, files in os.walk(sdir):
+            for fn in files:
+                sub = os.path.relpath(os.path.join(d, fn), sdir)
+                if sub not in ('.lock', '.state-base', '.state-base.tmp'):
+                    out.append(sub)
+        return out
+
+    def _state_pull(repo, rel, sdir):
+        ## The branch's files over the workspace's: the branch is the state.
+        subs = _state_tracked(repo, rel)
+        for sub in subs:
+            _state_copy(os.path.join(repo, rel, sub), os.path.join(sdir, sub))
+        return len(subs)
+
+    def _state_load(sdir):
+        ## Brings the workspace's state dir to what STATE_REF holds, before
+        ## any node reads it. Returns how many files the branch held.
+        rel = _state_rel(sdir)
+        repo = _state_open()
+        try:
+            head = _sgit(repo, 'rev-parse', '-q', '--verify', 'HEAD').stdout.strip()
+            n = _state_pull(repo, rel, os.path.abspath(sdir)) if head else 0
+            _state_base(sdir, head)
+            return n
+        finally:
+            _state_close(repo)
+
+    def _state_outside(rel):
+        ## DELIVERY_OWNED_PATHS — the whole pathspec this bot's push may
+        ## carry, and the reason it owes no delivery-permission preflight: a
+        ## .github/workflows/** path cannot be inside the state dir, so the
+        ## App-token restriction that refuses such a push is never reached.
+        ## Run inside the state repository, this reads the commit about to be
+        ## pushed and returns every staged path outside the tuple, so
+        ## narrowing it narrows the delivery (bots/forge_delivery_class_test.go).
+        DELIVERY_OWNED_PATHS = (rel,)
+        staged = subprocess.run(['git', 'diff', '--cached', '--name-only', '--no-relative', '-z'],
+                                capture_output=True, text=True).stdout.split(chr(0))
+        return [q for q in staged if q.strip()
+                and not any(q == o or q.startswith(o + '/') for o in DELIVERY_OWNED_PATHS)]
+
+    def _state_push(sdir, subs, msg):
+        ## Commits `subs` (paths relative to the state dir; None = the whole
+        ## dir, as the workspace now holds it) onto STATE_REF and pushes it:
+        ## one present in the workspace is taken as it is there, one absent
+        ## is dropped from the branch. A push the remote refuses
+        ## as behind is rebased onto the branch and retried; any other refusal
+        ## (the gateway's allowance, the forge) ends the node with git's words.
+        rel = _state_rel(sdir)
+        sdir = os.path.abspath(sdir)
+        here = os.getcwd()
+        repo = _state_open(_state_base(sdir))
+        try:
+            os.chdir(repo)
+            if subs is None:
+                subs = _state_files(sdir) + _state_tracked(repo, rel)
+            for sub in sorted(set(subs)):
+                src, path = os.path.join(sdir, sub), rel + '/' + sub
+                if os.path.lexists(src):
+                    if os.path.islink(src) or not os.path.isfile(src):
+                        raise SystemExit('feed-watch: refusing to carry ' + repr(src) + ' onto ' + STATE_REF + ': not a regular file')
+                    _state_copy(src, os.path.join(repo, path))
+                    p = _sgit(repo, 'add', '-f', '--', ':(literal)' + path)
+                else:
+                    p = _sgit(repo, 'rm', '-q', '-f', '--ignore-unmatch', '--', ':(literal)' + path)
+                if p.returncode != 0:
+                    raise SystemExit('feed-watch: staging ' + path + ' for ' + STATE_REF + ' failed: ' + _said(p))
+            outside = _state_outside(rel)
+            if outside:
+                raise SystemExit('feed-watch: refusing to commit path(s) outside the state dir ' + repr(rel) + ': ' + ', '.join(outside[:10]))
+            if _sgit(repo, 'diff', '--cached', '--quiet').returncode == 0:
+                return False
+            c = _sgit(repo, 'commit', '-q', '-m', msg)
+            if c.returncode != 0:
+                raise SystemExit('feed-watch: git commit of the state failed -- if git reports an unknown identity, set '
+                                 'user.email/user.name on the workspace clone (or in the runner image). git said: ' + _said(c))
+            rebased = False
+            for _ in range(5):
+                pushed = subprocess.run(['git', 'push', '-q', 'origin', 'HEAD:' + STATE_REF], capture_output=True, text=True)
+                if pushed.returncode == 0:
+                    if rebased:
+                        _state_pull(repo, rel, sdir)
+                    _state_base(sdir, _sgit(repo, 'rev-parse', 'HEAD').stdout.strip())
+                    return True
+                ## The whole of git's answer: its hints push the `[rejected]`
+                ## line out of the quoted tail.
+                err = _said(pushed)
+                if not any(s in (pushed.stderr or '') for s in ('non-fast-forward', 'fetch first', 'stale info', 'is not an ancestor')):
+                    raise SystemExit('feed-watch: the push of the state to ' + STATE_REF + ' was refused -- the state is NOT '
+                                     'pushed, so this tick may replay next run. git said: ' + err)
+                r = _sgit(repo, 'pull', '-q', '--rebase', 'origin', STATE_REF)
+                if r.returncode != 0:
+                    _sgit(repo, 'rebase', '--abort')
+                    raise SystemExit('feed-watch: could not rebase onto ' + STATE_REF + ' to retry the push -- aborting; '
+                                     'this tick replays. git said: ' + _said(r))
+                rebased = True
+            raise SystemExit('feed-watch: the push to ' + STATE_REF + ' failed after 5 retries (non-fast-forward)')
+        finally:
+            os.chdir(here)
+            _state_close(repo)
 
     def out(o):
         print(json.dumps(o, ensure_ascii=False))
@@ -1665,31 +3143,50 @@ tool notify_silence:
     payloads = [((s.get('webhook') or ''),
                  {'text': text, 'channel': s.get('channel') or '',
                   'username': s.get('username') or 'Vigie',
-                  'icon_emoji': ':warning:'}) for s in sinks]
+                  'icon_emoji': ':warning:'},
+                 str(s.get('room') or '')) for s in sinks]
     if dry_run:
-        for name, p in payloads:
-            print('DRY-RUN silence -> webhook=' + name + ' channel=' + p['channel'], file=sys.stderr)
+        for name, p, room in payloads:
+            where = (' room=' + room) if room else (' channel=' + p['channel'])
+            print('DRY-RUN silence -> webhook=' + name + where, file=sys.stderr)
         out({'posted': False, 'dry_run': True, 'delivered': 0,
-             'targets': [n for n, _ in payloads], 'parts': 1, 'posts': 0,
+             'targets': [n for n, _, _ in payloads], 'parts': 1, 'posts': 0,
              'summary': 'dry-run: silence alert prepared for ' + category +
                         ' (' + str(silence_days) + 'd), nothing posted'})
     whmap = {}
     if webhooks_file and os.path.exists(webhooks_file):
         with open(webhooks_file, encoding='utf-8') as fh:
             whmap = json.load(fh)
+    # A sink that contradicts its secret entry fails the node before any
+    # post, as in notify: it is a configuration error, not a delivery one.
+    routes = []
+    for name, p, room in payloads:
+        entry = whmap.get(name)
+        target = mx_target(name, entry, room) if entry else None
+        if target:
+            try:
+                mx_pace()
+            except MxError as e:
+                raise SystemExit('feed-watch: ' + str(e))
+        # The alert is this node's own text plus the operator's template:
+        # nothing untrusted, so no allowed-host check.
+        routes.append((entry, target, mx_event(text, '', name + ' silence alert') if target else None))
     delivered, failures, targets = 0, [], []
-    for name, p in payloads:
-        url = whmap.get(name)
-        if not url:
+    for n, ((name, p, room), (entry, target, event)) in enumerate(zip(payloads, routes)):
+        if not entry:
             failures.append(name + ': not in the bound webhooks secret')
             continue
-        req = urllib.request.Request(url, data=json.dumps(p).encode('utf-8'),
-                                     headers={'Content-Type': 'application/json',
-                                              'User-Agent': 'feed-watch (iterion)'}, method='POST')
         try:
-            with urllib.request.urlopen(req, timeout=20):
-                delivered += 1
-                targets.append(name + '->' + (p['channel'] or 'default'))
+            if target:
+                mx_put(target, mx_txn(raw_id, 'silence', category, str(n), room, text), event)
+            else:
+                req = urllib.request.Request(entry, data=json.dumps(p).encode('utf-8'),
+                                             headers={'Content-Type': 'application/json',
+                                                      'User-Agent': 'feed-watch (iterion)'}, method='POST')
+                with urllib.request.urlopen(req, timeout=20):
+                    pass
+            delivered += 1
+            targets.append(name + '->' + (room or p['channel'] or 'default'))
         except Exception as e:
             failures.append(name + ': ' + type(e).__name__ + ': ' + str(e)[:200])
     # Stamp the window even when every post failed: retrying the same
@@ -1703,44 +3200,21 @@ tool notify_silence:
                    'silence_days': silence_days,
                    'delivered': delivered}, fh, ensure_ascii=False)
     if state_commit:
-        # Same contract as commit_state's _commit_push_state, not a weaker
-        # copy of it: refuse to commit anything outside the state dir, and
-        # rebase-retry the push, because concurrent category runs share this
-        # branch. A single fire-and-forget push loses the stamp on exactly
-        # the deployment (ephemeral clones) where losing it means alerting
-        # every morning — the fatigue silence.json exists to prevent.
+        # The same push as commit_state's, onto the same branch: concurrent
+        # category runs share it, so a push that is behind is rebased and
+        # retried. Best effort: the alert is already posted, and an
+        # unstamped window costs one duplicate warning, never the alert —
+        # so a failure is said on stderr and the node goes on.
         try:
-            subprocess.run(['git', '-C', ws, 'add', state_dir], check=True)
-            staged = subprocess.run(['git', '-C', ws, 'diff', '--cached', '--name-only'],
-                                    capture_output=True, text=True).stdout.split(chr(10))
-            pfx = state_dir.rstrip('/') + '/'
-            outside = [x for x in staged if x.strip() and x != state_dir and not x.startswith(pfx)]
-            if outside:
-                # Log and skip rather than hard-fail: the alert is already
-                # posted, and refusing to stamp costs one duplicate warning
-                # where committing someone else's staged work costs trust.
-                print('feed-watch: not stamping silence.json -- staged path(s) outside ' +
-                      repr(state_dir) + ': ' + ', '.join(outside[:5]), file=sys.stderr)
-            elif subprocess.run(['git', '-C', ws, 'diff', '--cached', '--quiet']).returncode != 0:
-                subprocess.run(['git', '-C', ws, 'commit', '-m',
-                                'chore(feed-watch): silence alert ' + category +
-                                ' (' + str(silence_days) + 'd)'], check=True)
-                br = subprocess.run(['git', '-C', ws, 'rev-parse', '--abbrev-ref', 'HEAD'],
-                                    capture_output=True, text=True).stdout.strip() or 'HEAD'
-                for _ in range(5):
-                    if subprocess.run(['git', '-C', ws, 'push', 'origin', 'HEAD']).returncode == 0:
-                        break
-                    if subprocess.run(['git', '-C', ws, 'pull', '--rebase', '--autostash',
-                                       'origin', br]).returncode != 0:
-                        subprocess.run(['git', '-C', ws, 'rebase', '--abort'])
-                        print('feed-watch: could not push silence.json (rebase conflict)', file=sys.stderr)
-                        break
-                else:
-                    print('feed-watch: could not push silence.json after 5 attempts', file=sys.stderr)
-        except Exception as e:
-            # Best effort: an unstamped window costs one duplicate alert,
-            # never the alert itself.
-            print('feed-watch: could not persist silence.json: ' + str(e)[:200], file=sys.stderr)
+            here = os.getcwd()
+            os.chdir(ws)
+            try:
+                _state_push(state_dir, None, 'chore(feed-watch): silence alert ' + category +
+                            ' (' + str(silence_days) + 'd)')
+            finally:
+                os.chdir(here)
+        except (SystemExit, Exception) as e:
+            print('feed-watch: could not persist silence.json on ' + STATE_REF + ': ' + str(e)[:400], file=sys.stderr)
     # A warning that reached NOBODY is the very silent-green outcome this
     # node exists to end: the operator would see one more finished run and
     # learn nothing, for another window. Stamp first (retrying an
@@ -1768,7 +3242,7 @@ tool notify_silence:
 ## dedup, and optionally commit+push the state.
 tool commit_state:
   script: |
-    import json, os, fcntl, subprocess, datetime
+    import json, os, fcntl, shutil, subprocess, datetime, sys, tempfile
     null = None; true = True; false = False  # JSON-literal shim for missing refs
     category = {{input.category}}
     snapshot_ids = set({{input.snapshot_ids}} or [])
@@ -1779,62 +3253,223 @@ tool commit_state:
     state_dir = {{input.state_dir}}
     os.chdir(ws)
 
-    def _commit_push_state(sdir, msg):
-        # See dedup_queue for the rationale: concurrent cloud runs push to the
-        # same branch touching disjoint per-category subdirs; rebase + retry so
-        # a non-fast-forward push never drops this digest's cleared queue.
-        # DELIVERY_OWNED_PATHS — the whole pathspec this bot's push may carry,
-        # and the reason it owes no delivery-permission preflight: a
-        # .github/workflows/** path cannot be inside the state dir, so the
-        # App-token restriction that refuses such a push is never reached.
-        # The staging and the refusal below read this tuple and nothing else,
-        # so narrowing it narrows the delivery, and dropping it breaks the
-        # push rather than the prose (bots/forge_delivery_class_test.go).
-        DELIVERY_OWNED_PATHS = (sdir,)
-        subprocess.run(['git', 'add'] + list(DELIVERY_OWNED_PATHS), check=True)
-        # `git add` stages just those subtrees, but verify the index — a
-        # staged path outside them (feed-watch.json, .github/**, a .bot) would
-        # be a bug or an injection, and this hard-fails before the push rather
-        # than persisting it under the bot's identity.
-        staged = subprocess.run(['git', 'diff', '--cached', '--name-only'],
-                                capture_output=True, text=True).stdout.split(chr(10))
-        owned = [q.rstrip('/') for q in DELIVERY_OWNED_PATHS]
-        outside = [p for p in staged if p.strip()
-                   and not any(p == o or p.startswith(o + '/') for o in owned)]
-        if outside:
-            raise SystemExit('feed-watch: refusing to commit path(s) outside the paths it owns ' +
-                             repr(owned) + ': ' + ', '.join(outside[:10]))
-        if subprocess.run(['git', 'diff', '--cached', '--quiet']).returncode == 0:
-            return False
-        subprocess.run(['git', 'commit', '-m', msg], check=True)
-        br = subprocess.run(['git', 'rev-parse', '--abbrev-ref', 'HEAD'],
-                            capture_output=True, text=True).stdout.strip() or 'HEAD'
-        for _ in range(5):
-            pushed = subprocess.run(['git', 'push', 'origin', 'HEAD'],
-                                    capture_output=True, text=True)
-            if pushed.returncode == 0:
-                return True
-            # Name the cause, don't guess it. A push that fails for want of
-            # credentials is not a rebase conflict, and reporting it as one
-            # sends the reader looking for a merge problem that does not
-            # exist — measured on the 2026-08-19 ux-metier digest, which
-            # died on "git rebase failed (conflict)" while the real message
-            # underneath was "could not read Username for github.com".
-            err = (pushed.stderr or '')[-400:]
-            if 'could not read Username' in err or 'Authentication failed' in err \
-                    or 'terminal prompts disabled' in err or 'Permission denied' in err:
-                raise SystemExit('feed-watch: git push was refused for lack of credentials -- '
-                                 'the state was committed locally and is NOT pushed, so this '
-                                 "category's queue will replay next run. Bind the forge_token "
-                                 'secret (or run with state_commit=false). git said: ' + err.strip())
-            rebased = subprocess.run(['git', 'pull', '--rebase', '--autostash', 'origin', br],
-                                     capture_output=True, text=True)
-            if rebased.returncode != 0:
-                subprocess.run(['git', 'rebase', '--abort'])
-                raise SystemExit('feed-watch: could not rebase onto origin/' + br +
-                                 ' to retry the push -- aborting. git said: ' +
-                                 (rebased.stderr or '')[-400:].strip())
-        raise SystemExit('feed-watch: git push failed after 5 retries (non-fast-forward or network)')
+    ## ── The state branch ──────────────────────────────────────────
+    ## The state lives on the bot's own branch, STATE_REF, never on the
+    ## branch the run checked out: the run's git gateway lets this bot push
+    ## that one ref and nothing else (manifest `forge.push: state_ref`). A
+    ## private repository in a temporary directory holds the branch, so the
+    ## workspace's index, HEAD and branches are never touched (the operator's
+    ## own checkout under `worktree: none`); the state sits on the branch at
+    ## the state dir's own repository path.
+    STATE_REF = 'refs/heads/iterion/state/feed-watch'
+
+    def _sgit(repo, *args):
+        return subprocess.run(['git', '-C', repo] + list(args), capture_output=True, text=True)
+
+    def _said(p):
+        return ((p.stderr or p.stdout or '')[-400:]).strip()
+
+    def _state_rel(sdir):
+        ## The state dir in the repository's frame, the way git spells it.
+        top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
+        if top.returncode != 0:
+            raise SystemExit('feed-watch: state_commit=true keeps the state on ' + STATE_REF +
+                             ' -- the workspace is not a git checkout. git said: ' + _said(top))
+        rel = os.path.relpath(os.path.realpath(sdir), os.path.realpath(top.stdout.strip()))
+        parts = rel.split(os.sep)
+        if rel == '.' or parts[0] in ('..', '.git'):
+            raise SystemExit('feed-watch: the state dir ' + repr(sdir) + ' must sit strictly inside the repository '
+                             'and outside .git to be kept on ' + STATE_REF + ' (it resolves to ' + repr(rel) + ')')
+        return '/'.join(parts)
+
+    def _state_open(base=None):
+        ## A fresh repository holding the state branch as origin has it,
+        ## checked out at `base`: None is the branch's tip, '' an empty
+        ## history (the branch did not exist when the state was loaded), a
+        ## sha the commit the workspace's state dir was loaded from. An absent
+        ## branch is the empty state of a first run (the workspace's own copy,
+        ## if any, seeds it); a remote git cannot read is refused, never taken
+        ## for an absent branch.
+        url = subprocess.run(['git', 'config', '--get', 'remote.origin.url'], capture_output=True, text=True).stdout.strip()
+        if not url:
+            raise SystemExit('feed-watch: state_commit=true keeps the state on origin ' + STATE_REF +
+                             ', and the workspace has no origin remote')
+        ident = [(k, subprocess.run(['git', 'config', '--get', k], capture_output=True, text=True).stdout.strip())
+                 for k in ('user.name', 'user.email')]
+        repo = tempfile.mkdtemp(prefix='feed-watch-state-')
+        for args in [('init', '-q'), ('remote', 'add', 'origin', url)] + [('config', k, v) for k, v in ident if v]:
+            p = _sgit(repo, *args)
+            if p.returncode != 0:
+                raise SystemExit('feed-watch: preparing the state repository failed (git ' + args[0] + '): ' + _said(p))
+        ls = _sgit(repo, 'ls-remote', 'origin', STATE_REF)
+        if ls.returncode != 0:
+            raise SystemExit('feed-watch: could not tell whether ' + STATE_REF + ' exists on origin -- an unreadable '
+                             'remote is never read as an empty state. git said: ' + _said(ls))
+        tip = ls.stdout.strip()
+        if tip:
+            p = _sgit(repo, 'fetch', '-q', 'origin', '+' + STATE_REF + ':refs/remotes/origin/state')
+            if p.returncode != 0:
+                raise SystemExit('feed-watch: reading ' + STATE_REF + ' failed (git fetch): ' + _said(p))
+        start = 'refs/remotes/origin/state' if base is None and tip else base
+        if not start:
+            p = _sgit(repo, 'symbolic-ref', 'HEAD', 'refs/heads/state')
+            if p.returncode != 0:
+                raise SystemExit('feed-watch: preparing the first state commit failed: ' + _said(p))
+            return repo
+        if base and _sgit(repo, 'merge-base', '--is-ancestor', base, 'refs/remotes/origin/state').returncode != 0:
+            raise SystemExit('feed-watch: the state dir was loaded from ' + base[:12] + ', which ' + STATE_REF +
+                             ' no longer holds (rewritten or deleted) -- refusing to push over it; the next run reloads')
+        p = _sgit(repo, 'checkout', '-q', '-B', 'state', start)
+        if p.returncode != 0:
+            raise SystemExit('feed-watch: checking out ' + STATE_REF + ' failed: ' + _said(p))
+        return repo
+
+    def _state_base(sdir, sha=None):
+        ## The commit of STATE_REF the workspace's state dir holds: written by
+        ## the load and by every push, read by the next push, which commits on
+        ## top of it so that a concurrent writer's change is rebased in rather
+        ## than reverted. None (no load yet) reads as an empty history.
+        path = os.path.join(sdir, '.state-base')
+        if sha is None:
+            return open(path, encoding='utf-8').read().strip() if os.path.exists(path) else ''
+        os.makedirs(sdir, exist_ok=True)
+        with open(path + '.tmp', 'w', encoding='utf-8') as fh:
+            fh.write(sha + chr(10))
+        os.replace(path + '.tmp', path)
+
+    def _state_close(repo):
+        try:
+            shutil.rmtree(repo)
+        except OSError as e:
+            print('feed-watch: could not remove the state repository ' + repo + ': ' + str(e), file=sys.stderr)
+
+    def _state_tracked(repo, rel):
+        ## The state dir's files on the branch, relative to it. A symlink or
+        ## a submodule there is refused: copied out, it would carry whatever
+        ## it points at into the workspace, and from there onto the branch.
+        p = _sgit(repo, 'ls-files', '-s', '-z', '--', ':(literal)' + rel)
+        if p.returncode != 0:
+            raise SystemExit('feed-watch: listing the state on ' + STATE_REF + ' failed: ' + _said(p))
+        out = []
+        for entry in p.stdout.split(chr(0)):
+            if not entry:
+                continue
+            meta, path = entry.split(chr(9), 1)
+            if meta.split()[0] not in ('100644', '100755'):
+                raise SystemExit('feed-watch: ' + STATE_REF + ' holds ' + repr(path) + ', which is not a regular file -- refusing to read it')
+            out.append(path[len(rel) + 1:])
+        return out
+
+    def _state_copy(src, dst):
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        tmp = dst + '.state-copy'
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dst)
+
+    def _state_files(sdir):
+        ## Every file of the state dir, relative to it, but the lock and the
+        ## base record: they belong to this workspace and are never state.
+        out = []
+        for d, dirs, files in os.walk(sdir):
+            for fn in files:
+                sub = os.path.relpath(os.path.join(d, fn), sdir)
+                if sub not in ('.lock', '.state-base', '.state-base.tmp'):
+                    out.append(sub)
+        return out
+
+    def _state_pull(repo, rel, sdir):
+        ## The branch's files over the workspace's: the branch is the state.
+        subs = _state_tracked(repo, rel)
+        for sub in subs:
+            _state_copy(os.path.join(repo, rel, sub), os.path.join(sdir, sub))
+        return len(subs)
+
+    def _state_load(sdir):
+        ## Brings the workspace's state dir to what STATE_REF holds, before
+        ## any node reads it. Returns how many files the branch held.
+        rel = _state_rel(sdir)
+        repo = _state_open()
+        try:
+            head = _sgit(repo, 'rev-parse', '-q', '--verify', 'HEAD').stdout.strip()
+            n = _state_pull(repo, rel, os.path.abspath(sdir)) if head else 0
+            _state_base(sdir, head)
+            return n
+        finally:
+            _state_close(repo)
+
+    def _state_outside(rel):
+        ## DELIVERY_OWNED_PATHS — the whole pathspec this bot's push may
+        ## carry, and the reason it owes no delivery-permission preflight: a
+        ## .github/workflows/** path cannot be inside the state dir, so the
+        ## App-token restriction that refuses such a push is never reached.
+        ## Run inside the state repository, this reads the commit about to be
+        ## pushed and returns every staged path outside the tuple, so
+        ## narrowing it narrows the delivery (bots/forge_delivery_class_test.go).
+        DELIVERY_OWNED_PATHS = (rel,)
+        staged = subprocess.run(['git', 'diff', '--cached', '--name-only', '--no-relative', '-z'],
+                                capture_output=True, text=True).stdout.split(chr(0))
+        return [q for q in staged if q.strip()
+                and not any(q == o or q.startswith(o + '/') for o in DELIVERY_OWNED_PATHS)]
+
+    def _state_push(sdir, subs, msg):
+        ## Commits `subs` (paths relative to the state dir; None = the whole
+        ## dir, as the workspace now holds it) onto STATE_REF and pushes it:
+        ## one present in the workspace is taken as it is there, one absent
+        ## is dropped from the branch. A push the remote refuses
+        ## as behind is rebased onto the branch and retried; any other refusal
+        ## (the gateway's allowance, the forge) ends the node with git's words.
+        rel = _state_rel(sdir)
+        sdir = os.path.abspath(sdir)
+        here = os.getcwd()
+        repo = _state_open(_state_base(sdir))
+        try:
+            os.chdir(repo)
+            if subs is None:
+                subs = _state_files(sdir) + _state_tracked(repo, rel)
+            for sub in sorted(set(subs)):
+                src, path = os.path.join(sdir, sub), rel + '/' + sub
+                if os.path.lexists(src):
+                    if os.path.islink(src) or not os.path.isfile(src):
+                        raise SystemExit('feed-watch: refusing to carry ' + repr(src) + ' onto ' + STATE_REF + ': not a regular file')
+                    _state_copy(src, os.path.join(repo, path))
+                    p = _sgit(repo, 'add', '-f', '--', ':(literal)' + path)
+                else:
+                    p = _sgit(repo, 'rm', '-q', '-f', '--ignore-unmatch', '--', ':(literal)' + path)
+                if p.returncode != 0:
+                    raise SystemExit('feed-watch: staging ' + path + ' for ' + STATE_REF + ' failed: ' + _said(p))
+            outside = _state_outside(rel)
+            if outside:
+                raise SystemExit('feed-watch: refusing to commit path(s) outside the state dir ' + repr(rel) + ': ' + ', '.join(outside[:10]))
+            if _sgit(repo, 'diff', '--cached', '--quiet').returncode == 0:
+                return False
+            c = _sgit(repo, 'commit', '-q', '-m', msg)
+            if c.returncode != 0:
+                raise SystemExit('feed-watch: git commit of the state failed -- if git reports an unknown identity, set '
+                                 'user.email/user.name on the workspace clone (or in the runner image). git said: ' + _said(c))
+            rebased = False
+            for _ in range(5):
+                pushed = subprocess.run(['git', 'push', '-q', 'origin', 'HEAD:' + STATE_REF], capture_output=True, text=True)
+                if pushed.returncode == 0:
+                    if rebased:
+                        _state_pull(repo, rel, sdir)
+                    _state_base(sdir, _sgit(repo, 'rev-parse', 'HEAD').stdout.strip())
+                    return True
+                ## The whole of git's answer: its hints push the `[rejected]`
+                ## line out of the quoted tail.
+                err = _said(pushed)
+                if not any(s in (pushed.stderr or '') for s in ('non-fast-forward', 'fetch first', 'stale info', 'is not an ancestor')):
+                    raise SystemExit('feed-watch: the push of the state to ' + STATE_REF + ' was refused -- the state is NOT '
+                                     'pushed, so this tick may replay next run. git said: ' + err)
+                r = _sgit(repo, 'pull', '-q', '--rebase', 'origin', STATE_REF)
+                if r.returncode != 0:
+                    _sgit(repo, 'rebase', '--abort')
+                    raise SystemExit('feed-watch: could not rebase onto ' + STATE_REF + ' to retry the push -- aborting; '
+                                     'this tick replays. git said: ' + _said(r))
+                rebased = True
+            raise SystemExit('feed-watch: the push to ' + STATE_REF + ' failed after 5 retries (non-fast-forward)')
+        finally:
+            os.chdir(here)
+            _state_close(repo)
 
     cdir = os.path.join(state_dir, category)
     lock = open(os.path.join(state_dir, '.lock'), 'w')
@@ -1874,7 +3509,7 @@ tool commit_state:
         os.remove(os.path.join(ddir, f))
     committed = False
     if state_commit:
-        committed = _commit_push_state(state_dir, 'chore(feed-watch): digest ' + category + ' (' + str(cleared) + ' item(s))')
+        committed = _state_push(state_dir, None, 'chore(feed-watch): digest ' + category + ' (' + str(cleared) + ' item(s))')
     print(json.dumps({'cleared': cleared, 'archived': True, 'committed': committed,
                       'summary': 'cleared ' + str(cleared) + ' digested item(s); ' + str(len(kept)) + ' left in queue; digest archived as ' + fname},
                      ensure_ascii=False))
@@ -1895,8 +3530,8 @@ workflow feed_watch:
   ## supplied) verbatim into its system prompt. Under claude_code's
   ## always-on bypassPermissions a node's `tools:` list is a no-op — the
   ## agent otherwise has full native Bash/Read/Write — so an injected
-  ## editorial could `cat` the mounted `webhooks`/`forge_token` secrets and
-  ## exfiltrate them via the digest. `permission: deny` + a WebFetch-only
+  ## editorial could `cat` the mounted `webhooks` secret (or any other
+  ## mounted file) and exfiltrate it via the digest. `permission: deny` + a WebFetch-only
   ## allow-list rides the PreToolUse hook (which runs even under bypass) and
   ## hard-blocks every non-fetch tool for the ONE LLM node. Tool nodes are
   ## inert under the gate (they are the action, not an LLM tool call), so
@@ -1931,6 +3566,7 @@ workflow feed_watch:
     state_dir: "{{vars.state_dir}}",
     max_items: "{{vars.max_digest_items}}",
     silence_alert_days: "{{vars.silence_alert_days}}",
+    state_commit: "{{vars.state_commit}}",
   }
 
   ## Unreachable (plan hard-fails on an invalid mode) — the compiler
@@ -1989,6 +3625,7 @@ workflow feed_watch:
 
   verify_message -> notify with {
     message_markdown: "{{outputs.verify_message.message_markdown}}",
+    allowed_hosts: "{{outputs.verify_message.allowed_hosts}}",
     sinks: "{{outputs.load_pending.sinks}}",
     dry_run: "{{vars.dry_run}}",
     category: "{{outputs.load_pending.category}}",

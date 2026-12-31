@@ -3,7 +3,7 @@ package model
 import (
 	"encoding/json"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 )
 
 // FinishReason indicates why generation stopped.
@@ -33,6 +33,10 @@ type Usage struct {
 	// final account. The counters above are then at most a lower bound for
 	// them, never a measured zero.
 	UnreportedCalls int
+}
+
+func (u Usage) hasCharge() bool {
+	return u.InputTokens != 0 || u.OutputTokens != 0 || u.CacheReadTokens != 0 || u.CacheWriteTokens != 0 || u.UnreportedCalls != 0
 }
 
 // ToolCall represents the model's request to invoke a tool.
@@ -71,6 +75,9 @@ type TextResult struct {
 	// retries — capture this slice and feed it back as opts.Messages
 	// on the next attempt.
 	Messages []api.Message
+
+	// operator says which recorded operator turns Messages holds.
+	operator heldOperatorTurns
 }
 
 // ObjectResult is a typed wrapper around a text generation result that includes

@@ -5,7 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // Vetty's CVE audit policy is prose a model grades by, so no test can prove the
@@ -51,7 +52,7 @@ var depUpdateGuardAuditPolicyHeader = []string{
 // of the freeze in silence.
 func depUpdateGuardAuditPolicy(t *testing.T) string {
 	t.Helper()
-	cr := ir.Compile(parseBotUnit("dep-update-guard/main.bot").File)
+	cr := ir.Compile(catalogtest.ParseBotUnit("dep-update-guard/main.bot").File)
 	prompt := func(name string) string {
 		p, ok := cr.Workflow.Prompts[name]
 		if !ok || p == nil {
@@ -159,7 +160,7 @@ func TestDepUpdateGuardAuditPolicyIsTheFrozenOne(t *testing.T) {
 // frozen passages too: the old hold put back in another paragraph is the
 // same coin flip between two rules.
 func TestDepUpdateGuardAuditTextsDropTheOldHold(t *testing.T) {
-	cr := ir.Compile(parseBotUnit("dep-update-guard/main.bot").File)
+	cr := ir.Compile(catalogtest.ParseBotUnit("dep-update-guard/main.bot").File)
 	fold := func(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
 	read := func(path string) string {
 		b, err := os.ReadFile(path)

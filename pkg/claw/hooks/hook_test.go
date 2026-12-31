@@ -3,7 +3,7 @@ package hooks
 import (
 	"context"
 	"encoding/json"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/testutil"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/testutil"
 	"reflect"
 	"testing"
 )

@@ -83,6 +83,7 @@ erDiagram
 ```
 
 - `api_keys`, `generic_secrets` and `bot_secret_bindings` are scoped by the **team** and fail **closed**. Two `api_keys` reads and writes are the stated exceptions: `GetOwned` carries no tenant term at all and is bounded by `scope_user` instead — only a key's own owner is served that way — and `MarkFingerprintUsed` fails open on a tenant-less context. Every `api_keys` write is a `$set` of the fields it names (`Patch`); the store has no whole-document writer, so a row keeps the columns a newer server build wrote on it and a stale read never carries back an `is_default` or a `last_used_at` another writer just moved.
+- **`last_used_at`** is written on every stored credential whose plaintext is handed out: `generic_secrets`, `api_keys`, `oauth_credentials`, `forge_connections`, `connections`, `forge_oauth_apps` (client secret and App key), `webhook_configs` and `org_sso_providers`. One process-wide ledger (`secrets.UseLedger`, built by `server.NewCredentialUseLedger` and by the runner) writes it, at most once per credential per `secrets.CredentialUseThrottle` (one minute) per replica, under the record's own tenant; a failed write is logged and never refuses the reader. The openers that hand a plaintext out (`secrets.UseGenericSecret`, `UseApiKey`, `UseOAuthPayload`, `connection.ForgeAdminToken`, `UseForgeCredential`, the connector resolver, `forge.UseOAuthAppSecret`, `UseForgeAppPrivateKey`, `webhooks.UseHMACSecret` (committed when the connector ingress accepts the delivery), `orgsso.UseClientSecret`) refuse to run without a recorder, record only once their own refusals passed, and `internal/sweep/forgeegress` refuses a production opening that bypasses them. A refused token, or a delivery refused after its secret was read, records nothing (`secrets.PendingUses`); an HMAC verification hands nothing out, and the webhook lane that accepts the delivery records the use. Not covered: the per-run sealed bundle (its credentials were recorded where the publisher resolved them), a pending OAuth verifier, and the in-place maintenance and comparison openings the sweep inventories with why.
 - `oauth_credentials` has **no `tenant_id` field and no tenant filter at all**. Its whole tenancy model lives in the `user_id` owner namespace, and the spellings do not mean what they look like: `org:` carries a **TEAM** id, while the genuinely org-level one is `orgtier:`.
 - A **bot id is a slug, never a key**: `bot_secret_bindings.bot_id`, `api_keys.bots` and `cred_pledges.bots` are compared by exact string equality — only `api_keys.bots` is canonicalised; bindings and pledges keep the raw spelling — and the launch resolves a slug through team `bot_sources`, then platform `bot_sources`, then the baked catalog on the server's own filesystem. An FK to `bot_sources._id` (a UUID) would be wrong.
 - `(scope_team, name)` on `generic_secrets` is held by NOTHING: two team-wide secrets may share a name.
@@ -118,7 +119,8 @@ erDiagram
     string tenant_id FK "teams._id"
     string project_path "the forge slug"
     string[] cred_fingerprints "API-key AND OAuth fingerprints"
-    string[] capacity_subjects "shared capacities the sealed keys draw on - gw:host (ADR-167)"
+    string[] capacity_subjects "gw:host of every sealed gateway key, both channels - stamped at launch and every resume, observed only (ADR-167 T2)"
+    string capacity_stamped_for "digest of the cred_fingerprints and capacity_subjects a stamp that read its subjects wrote - while it matches, an empty list means no gateway key"
     string[] credential_tiers "byok|oauth-forfait|org|pool|platform - NOT credusage's four"
     object llm_route_policy
     object content_boundary "kind team_gateway|own_keys, key_id, gateway_host - frozen at launch"
@@ -219,7 +221,7 @@ erDiagram
   }
   cred_slots {
     string _id PK "credential fingerprint or capacity subject gw:host - one row per capped key or shared gateway"
-    object holders "{run_id, at}[] - the runs admitted under the key's or gateway's hard cap"
+    object holders "{run_id, at, admitted_at}[] - the runs admitted under the key's or gateway's hard cap; at moves on every admission and re-assertion, admitted_at is the admitting write's identity (absent on an adopted entry)"
   }
   usage_windows {
     string _id PK "'<key>#<window>'"

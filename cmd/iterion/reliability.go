@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/SocialGouv/iterion/pkg/cli"
-	iterconfig "github.com/SocialGouv/iterion/pkg/config"
+	"github.com/iterion-cloud/iterion/pkg/cli"
+	iterconfig "github.com/iterion-cloud/iterion/pkg/config"
 	"github.com/spf13/cobra"
 )
 

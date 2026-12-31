@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The guarantee of the credential window (#3127, #3032), as the bko shape at a
@@ -697,7 +697,7 @@ func newParkedGate(t *testing.T, f *credFleet, runs []string) (*Server, *parkedG
 	s.forgeGateClientFor = func(context.Context, forge.Connection) (forgeGateClient, error) { return fg, nil }
 	for i, id := range runs {
 		n, tok := 100+i, "tok-"+id
-		registerPublishToken(t, s, tok, ForgePublishGrant{TeamID: "team-1", ConnectionID: "conn-team-1", Repo: "o/r", Bot: "review-pr"})
+		registerPublishToken(t, s, tok, ForgePublishGrant{TeamID: "team-1", ConnectionID: "conn-team-1", Repo: "o/r", Bot: "review-pr", RunIDs: []string{id}, PullNumber: n})
 		head := fmt.Sprintf("%040x", n)
 		fg.heads[n] = head
 		f.twin(id).Mutate(func(run *store.Run) {

@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api/commands"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api/commands"
 )
 
 // The public surface is the whole point of the package: an embedder reaches

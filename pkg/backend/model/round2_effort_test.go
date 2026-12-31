@@ -3,9 +3,9 @@ package model
 import (
 	"bytes"
 	"context"
-	"github.com/SocialGouv/iterion/pkg/backend/compatgw"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/backend/compatgw"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"strings"
 	"testing"
 )

@@ -27,7 +27,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/backendcaps"
+	"github.com/iterion-cloud/iterion/pkg/backend/backendcaps"
 )
 
 // RefusedPinnedKey policy values. A shared-tier key refused or capped at

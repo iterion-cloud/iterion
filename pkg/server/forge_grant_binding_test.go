@@ -17,9 +17,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/cloudsched"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/cloudsched"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The pull-request binding of a publish grant (#3130). A repo-bound schedule's
@@ -29,7 +29,7 @@ import (
 // refuses it typed, before any forge call, while the dispatch it was minted
 // for still goes through and a pull-request launch's grant keeps every power
 // it had. Each witness mints its grant through the production mint
-// (scheduledDispatchGrant, injectForgePublishVars) from the shipped bots'
+// (scheduledRunGrant, injectForgePublishVars) from the shipped bots'
 // manifests, and drives the production handler through the full mux.
 
 // recordingPublishForge stands behind the publish surface's two forge seams —
@@ -142,7 +142,7 @@ func assertBindingRefusal(t *testing.T, what string, code int, out map[string]an
 // Mutations witnessed: the pullRequestGrant call in handleForgePublishReview
 // replaced by the raw lookup → the review reaches the recording forge → red
 // (and the source scan below reddens); NoPullRequest dropped from
-// scheduledDispatchGrant's grant → red. The valkey arm's binding rides the
+// scheduledRunGrant's grant → red. The valkey arm's binding rides the
 // key namespace, not the JSON body (a json:"-" tag on NoPullRequest leaves
 // both arms green): TestValkeyGrantStore_AnUnboundGrantIsInvisibleToAnOlderBuild
 // and TestValkeyGrantStore_TheUnboundNamespaceBindsWhateverTheBodySays witness it.
@@ -222,13 +222,13 @@ func TestScheduleGrant_ADeliveryPreflightIsRefused(t *testing.T) {
 // posts its synthetic failure → red.
 func TestScheduleGrant_TheGateRepairPostsNothingWithIt(t *testing.T) {
 	w, rec := bindingWorld(t, "memory")
-	vars, minted, err := w.s.scheduledDispatchGrant(context.Background(), cloudsched.ScheduledBot{
+	vars, minted, err := w.s.scheduledRunGrant(context.Background(), cloudsched.ScheduledBot{
 		ID: "sch-gate-repair", TenantID: "team1", BotID: "workflow-kick", RepoIntegrationID: "integ1",
 	}, w.manifestOf(t, "workflow-kick"), map[string]string{
 		"workflow": "renovate.yml", "pr_url": w.prURL(), "gate_context": "revi/review", "head_sha": bindingHeadSHA,
 	})
 	if err != nil || minted == "" {
-		t.Fatalf("scheduledDispatchGrant = (%q, %v), want a grant — the fixture must hold one to be refused", minted, err)
+		t.Fatalf("scheduledRunGrant = (%q, %v), want a grant — the fixture must hold one to be refused", minted, err)
 	}
 	w.holdRun(t, "run-kick-dead", vars, store.RunTrustDefault)
 	if err := w.s.reconcileGateForRun(context.Background(), terminalEvent("run-kick-dead")); err != nil {
@@ -296,6 +296,8 @@ func TestPullRequestGrant_KeepsItsReviewStatusAndRead(t *testing.T) {
 	if g, _ := w.s.forgePublishTokens.lookup(string(minted)); g.NoPullRequest {
 		t.Fatalf("a pull-request launch's grant is bound to no pull request: %+v", g)
 	}
+	// The run the launch creates, bound to its grant.
+	w.holdRun(t, "run-review", vars, store.RunTrustDefault)
 	body, _ := json.Marshal(map[string]any{
 		"pr_url":  w.prURL(),
 		"summary": "review",
@@ -361,15 +363,20 @@ func TestScheduleGrant_ThePullRequestNoticesSayNothingWithIt(t *testing.T) {
 func TestEveryPullRequestSurfaceResolvesItsGrantThroughTheBinding(t *testing.T) {
 	rawLookupAllowed := map[string]string{
 		"pullRequestGrant":            "the binding itself",
-		"handleForgeDispatchWorkflow": "the one surface a grant bound to no pull request serves — gated on its dispatch capability",
+		"handleForgeDispatchWorkflow": "a surface a grant bound to no pull request serves — gated on its dispatch capability",
+		"authorizeScheduleGrantCall":  "the schedule-grant surfaces (alert read and dismissal, review launch) a grant bound to no pull request serves — gated on the capabilities a schedule's grant alone carries",
 		"injectForgePublishVars":      "the tenant door of a pinned token; the binding is asked of pullRequestGrant right after it",
+		"injectRepoGrant":             "the tenant door of a pinned token on a launch naming no pull request — it acts on no pull request",
 		"withoutCardGrant":            "the tenant door of a board card's token, which is dropped whatever its binding",
 		"relaunchStillRunning":        "reads Deferred, which only a pull-request surface writes",
+		"bindLaunchGrant":             "binds a launch's token to the run it creates, whatever the grant's pull-request binding — it acts on no pull request",
+		"retireRunWrites":             "strips the run writes once the grant's runs are over — it acts on no pull request",
 	}
 	// The binding is DECIDED in pullRequestGrant alone; the Valkey store
 	// keeps it in the key namespace, which is storage, not a decision.
 	fieldReadAllowed := map[string]string{
 		"pullRequestGrant":        "the binding itself",
+		"pullRequestBinding":      "the binding itself, on a grant already read (pullRequestGrant and the issue comment decide through it)",
 		"forgePublishRegisterKey": "the Valkey key namespace an unbound grant is written under, which older builds do not read",
 		"bindStoredGrant":         "a record read from that namespace is unbound whatever its body says",
 	}

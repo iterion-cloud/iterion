@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // A re-executing repo-targeted run used to start on a bare clone of the
@@ -149,7 +149,10 @@ func TestRestoreBankedChainOnMovedBase(t *testing.T) {
 		t.Fatalf("fixture: the fresh clone must sit on the moved main (%s), got %s", moved, got)
 	}
 
-	base := f.r.restoreBankedChain(f.ctx, f.msg, dir, "", nil)
+	base, err := f.r.restoreBankedChain(f.ctx, f.msg, dir, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if base != f.base0 {
 		t.Errorf("restore must report the chain's own base %s as the baseline, got %q", f.base0, base)
@@ -199,7 +202,10 @@ func TestRestoreBankedChainRefusesMovedRef(t *testing.T) {
 	run := f.runnerClone(t)
 	before := gitOut(t, run, "rev-parse", "HEAD")
 
-	base := f.r.restoreBankedChain(f.ctx, f.msg, run, "", nil)
+	base, err := f.r.restoreBankedChain(f.ctx, f.msg, run, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if base != "" {
 		t.Errorf("a moved ref must not be restored, got baseline %q", base)
@@ -232,7 +238,10 @@ func TestRestoreBankedChainFromParkedRef(t *testing.T) {
 	}
 	dir := f.runnerClone(t)
 
-	base := f.r.restoreBankedChain(f.ctx, f.msg, dir, "", nil)
+	base, err := f.r.restoreBankedChain(f.ctx, f.msg, dir, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if base != f.base0 {
 		t.Errorf("baseline: want %s, got %q", f.base0, base)
@@ -253,8 +262,8 @@ func TestRestoreBankedChainNothingToRestore(t *testing.T) {
 	dir := f.runnerClone(t)
 	before := gitOut(t, dir, "rev-parse", "HEAD")
 
-	if base := f.r.restoreBankedChain(f.ctx, f.msg, dir, "", nil); base != "" {
-		t.Errorf("nothing banked must yield no baseline, got %q", base)
+	if base, err := f.r.restoreBankedChain(f.ctx, f.msg, dir, "", nil); err != nil || base != "" {
+		t.Errorf("nothing banked must yield no baseline, got (%q, %v)", base, err)
 	}
 	if got := gitOut(t, dir, "rev-parse", "HEAD"); got != before {
 		t.Errorf("HEAD moved from %s to %s with nothing to restore", before, got)

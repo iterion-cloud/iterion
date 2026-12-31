@@ -64,7 +64,7 @@ func TestEveryGitCallerSanitizesEnv(t *testing.T) {
 			offenders = append(offenders, siteLabel(filepath.ToSlash(path), f.body, site))
 		}
 	}
-	requireResolvedSites(t, resolved, "pkg/claw's runGit and /diff and internal/clawfold")
+	requireResolvedSites(t, resolved, "internal/clawfold's git.output")
 	if len(offenders) > 0 {
 		t.Errorf("git subprocess(es) built with the caller's environment inherited whole — GIT_DIR, GIT_COMMON_DIR, GIT_INDEX_FILE and friends override the repository each of these names for itself.\nSet cmd.Env = git.SanitizeEnv(os.Environ()) (plus whatever else the call needs):\n  %s",
 			strings.Join(offenders, "\n  "))
@@ -154,7 +154,7 @@ func TestEveryGitCallerRunsNoRepositoryHook(t *testing.T) {
 	if sites == 0 {
 		t.Fatal("the sweep found no git subprocess at all: it is looking in the wrong place")
 	}
-	requireResolvedSites(t, resolved, "pkg/claw's runGit and /diff and internal/clawfold")
+	requireResolvedSites(t, resolved, "internal/clawfold's git.output")
 	if len(offenders) > 0 {
 		t.Errorf("git subprocess(es) that run the repository's hooks — a run writes its repository's hooks directory and config, so each of these executes the run's code inside an iterion gesture.\nBuild the argv with git.NoRunHooks(...), or name the file in runHooksExempt with the reason its hooks are the user's:\n  %s",
 			strings.Join(offenders, "\n  "))

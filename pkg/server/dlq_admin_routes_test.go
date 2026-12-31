@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -15,12 +16,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/audit"
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	natsq "github.com/SocialGouv/iterion/pkg/queue/nats"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/audit"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	natsq "github.com/iterion-cloud/iterion/pkg/queue/nats"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 // The DLQ admin surface (`iterion remote admin dlq show|replay|delete`
@@ -175,6 +177,7 @@ type dlqWorld struct {
 	hs    *httptest.Server
 	admin string
 	user  string
+	s     *Server
 }
 
 // seedRun writes the run doc a parked message points at, in the status
@@ -251,17 +254,17 @@ func newDLQAdminServerWith(t *testing.T, wrap func(store.RunStore) store.RunStor
 	}, iterlog.New(iterlog.LevelError, logs))
 
 	seedPlatformAdmin(t, s.authStore(), "root")
-	adminTok, _, err := signer.IssueAccess(auth.Identity{UserID: "root", IsSuperAdmin: true})
+	adminTok, _, err := issueLive(t, s, auth.Identity{UserID: "root", IsSuperAdmin: true})
 	if err != nil {
 		t.Fatalf("issue admin token: %v", err)
 	}
-	userTok, _, err := signer.IssueAccess(auth.Identity{UserID: "u1", TeamID: "team-1", Role: identity.RoleAdmin})
+	userTok, _, err := issueLive(t, s, auth.Identity{UserID: "u1", TeamID: "team-1", Role: identity.RoleAdmin})
 	if err != nil {
 		t.Fatalf("issue user token: %v", err)
 	}
 	hs := httptest.NewServer(s.handler)
 	t.Cleanup(hs.Close)
-	return &dlqWorld{logs: logs, q: q, audit: auditStore, runs: fs, hs: hs, admin: adminTok, user: userTok}
+	return &dlqWorld{logs: logs, q: q, audit: auditStore, runs: fs, hs: hs, admin: adminTok, user: userTok, s: s}
 }
 
 func dlqDo(t *testing.T, hs *httptest.Server, method, path, token string) (int, []byte) {
@@ -574,6 +577,10 @@ func (unreadableRunStore) LoadRun(context.Context, string) (*store.Run, error) {
 	return nil, fmt.Errorf("mongo: connection reset")
 }
 
+func (unreadableRunStore) ObserveRunDataHeader(context.Context, string) (store.RunDataHeader, error) {
+	return store.RunDataHeader{}, fmt.Errorf("mongo: connection reset")
+}
+
 // When the status cannot be read the replay fails CLOSED: a side-effectful
 // act is not performed on an unverifiable premise, and the operator gets a
 // 502 to retry once the store answers — never a "replayed" that may be a
@@ -827,5 +834,187 @@ func TestDLQAdmin_ThePoolReachesTheBackend(t *testing.T) {
 		if !found {
 			t.Fatalf("the %s call never reached the backend with the pool: %v", want, w.q.poolCalls)
 		}
+	}
+}
+
+// TestDLQAdmin_ReplayOfAGuardedMessageIsRefusedLikeItsDelivery: a parked
+// message that carries its admission's capacity holds is replayed only where
+// a runner would execute it (queue.Admit). On an operator-paused run, whose
+// pause released those holds, and on a run whose retry is armed, the replay is
+// refused with the way out and the copy is kept; the same states with a
+// message older than the field are replayed, as a runner resumes them.
+func TestDLQAdmin_ReplayOfAGuardedMessageIsRefusedLikeItsDelivery(t *testing.T) {
+	ctx := context.Background()
+	for i, tc := range []struct {
+		name    string
+		status  store.RunStatus
+		meta    store.RunOutcomeMeta
+		guarded bool
+		want    int
+		remedy  string
+	}{
+		{name: "operator pause, guarded", status: store.RunStatusPausedOperator, guarded: true, want: http.StatusConflict, remedy: "paused by an operator"},
+		{name: "retry armed, guarded", status: store.RunStatusFailedResumable,
+			meta: store.RunOutcomeMeta{Code: store.FailureCredSlotWait, Continuation: store.ContinuationRetryArmed}, guarded: true, want: http.StatusConflict, remedy: "retry armed"},
+		{name: "operator pause, legacy", status: store.RunStatusPausedOperator, want: http.StatusOK},
+		{name: "retry armed, legacy", status: store.RunStatusFailedResumable,
+			meta: store.RunOutcomeMeta{Code: store.FailureCredSlotWait, Continuation: store.ContinuationRetryArmed}, want: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newDLQAdminServer(t)
+			runID := fmt.Sprintf("run-guarded-%d", i)
+			w.seedRun(t, runID, store.RunStatusRunning)
+			if ok, err := w.runs.UpdateRunStatusIf(ctx, runID, store.RunStatusQueued, "", []store.RunStatus{store.RunStatusRunning}); err != nil || !ok {
+				t.Fatalf("the attempt's flip: %v %v", ok, err)
+			}
+			queued, err := w.runs.LoadRun(ctx, runID)
+			if err != nil || queued.QueuedAt == nil {
+				t.Fatalf("load: %v %v", queued, err)
+			}
+			seq := uint64(400 + i)
+			w.q.parkPublished(seq, runID, "max deliver exhausted", queued.QueuedAt.Add(3*time.Millisecond))
+			if tc.guarded {
+				w.q.mu.Lock()
+				m := w.q.parked[seq]
+				m.payload = json.RawMessage(fmt.Sprintf(`{"run_id":%q,"schema_version":6,"published_at":%q,"capacity":{"holds":[{"subject":"fp-capped","token":"2026-11-26T12:00:00Z"}]}}`,
+					runID, queued.QueuedAt.Add(3*time.Millisecond).UTC().Format(time.RFC3339Nano)))
+				w.q.parked[seq] = m
+				w.q.mu.Unlock()
+			}
+			if ok, err := w.runs.UpdateRunOutcome(ctx, runID, tc.status, "boom", tc.meta, []store.RunStatus{store.RunStatusQueued}); err != nil || !ok {
+				t.Fatalf("state: %v %v", ok, err)
+			}
+			code, body := dlqDo(t, w.hs, "POST", fmt.Sprintf("/api/admin/dlq/%d/replay", seq), w.admin)
+			republished, _, remaining := w.q.snapshot()
+			if code != tc.want {
+				t.Fatalf("replay answered %d %s, want %d", code, body, tc.want)
+			}
+			if tc.want == http.StatusOK {
+				if len(republished) != 1 || remaining != 0 {
+					t.Fatalf("a replay a runner admits: republished=%v remaining=%d", republished, remaining)
+				}
+				return
+			}
+			if !strings.Contains(string(body), tc.remedy) {
+				t.Fatalf("the refusal does not name its cause (%q): %s", tc.remedy, body)
+			}
+			if len(republished) != 0 || remaining != 1 {
+				t.Fatalf("a refused replay must keep the message parked: republished=%v remaining=%d", republished, remaining)
+			}
+		})
+	}
+}
+
+func (q *fakeDLQQueue) DiscardParked(ctx context.Context, pool string, want natsq.DLQMessage) error {
+	view, _, err := q.PeekPoolDLQ(ctx, pool, want.Seq)
+	if err != nil || view != want {
+		return natsq.ErrParkedChanged
+	}
+	return q.DiscardPoolDLQ(ctx, pool, want.Seq)
+}
+func (q *fakeDLQQueue) RepublishParked(ctx context.Context, pool string, want natsq.DLQMessage) (string, error) {
+	view, _, err := q.PeekPoolDLQ(ctx, pool, want.Seq)
+	if err != nil || view != want {
+		return "", natsq.ErrParkedChanged
+	}
+	return q.RepublishPoolDLQ(ctx, pool, want.Seq)
+}
+
+// tenantScopedStore scopes a run's load and its IR copy's read as the Mongo
+// store does (pkg/store/mongo withTenantFilter, GetIRBlob): a stamped team
+// reads its own runs alone, another team's is not found, and a read that names
+// neither a team nor the bypass is refused.
+type tenantScopedStore struct{ *store.FilesystemRunStore }
+
+func (s tenantScopedStore) LoadRun(ctx context.Context, id string) (*store.Run, error) {
+	r, err := s.FilesystemRunStore.LoadRun(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	team, stamped := store.TenantFromContext(ctx)
+	switch {
+	case !stamped && !store.IsWithoutTenantFilter(ctx):
+		return nil, fmt.Errorf("run %s read without a tenant in ctx", id)
+	case stamped && r.TenantID != team:
+		return nil, fmt.Errorf("run %s: %w", id, store.ErrRunNotFound)
+	}
+	return r, nil
+}
+
+// tenantScopedIRStore is irCopyStore over a tenantScopedStore: a copy's object
+// is read through the load of the run it belongs to.
+type tenantScopedIRStore struct{ *irCopyStore }
+
+func (s tenantScopedIRStore) GetIRBlob(ctx context.Context, key string) ([]byte, error) {
+	id, ok := store.IRCopyIDOfKey(key)
+	if !ok {
+		return nil, fmt.Errorf("IR blob %s: not an IR copy", key)
+	}
+	runID, _ := store.IRContentRunID(id)
+	if _, err := s.LoadRun(ctx, runID); err != nil {
+		return nil, fmt.Errorf("IR blob %s: %w", key, os.ErrNotExist)
+	}
+	return s.irCopyStore.GetIRBlob(ctx, key)
+}
+
+// parkForTeam parks seq for a queued run of team whose message names IR copy c.
+func (w *dlqWorld) parkForTeam(t *testing.T, seq uint64, runID, team string, c store.IRCopy) {
+	t.Helper()
+	w.park(t, seq, runID, "max deliver exhausted")
+	r, err := w.runs.LoadRun(context.Background(), runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.TenantID = team
+	if err := w.runs.SaveRun(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	w.q.parkPayload(seq, runID, json.RawMessage(fmt.Sprintf(
+		`{"run_id":%q,"schema_version":6,"ir_ref":{"storage_key":%q,"backend":"s3","digest":%q}}`, runID, c.StorageKey, strings.Repeat("1", 64))))
+}
+
+// TestDLQAdmin_ReplaysAnotherTeamsRunWhateverTheAdminsTeam: a super-admin whose
+// session has an active team replays another team's queued run: neither its
+// document nor the program its message names reads as missing, which would
+// advise discarding the message of a live run.
+func TestDLQAdmin_ReplaysAnotherTeamsRunWhateverTheAdminsTeam(t *testing.T) {
+	var ir *irCopyStore
+	w := newDLQAdminServerWith(t, func(inner store.RunStore) store.RunStore {
+		ir = newIRCopyStore(tenantScopedStore{inner.(*store.FilesystemRunStore)})
+		return tenantScopedIRStore{ir}
+	})
+	c := storetest.IRCopyFixture("run-parked", 1, time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond))
+	ir.seed(t, c)
+	w.parkForTeam(t, 7, "run-parked", "team-1", c)
+	admin, _, err := issueLive(t, w.s, auth.Identity{UserID: "root", IsSuperAdmin: true, TeamID: "team-root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := dlqDo(t, w.hs, http.MethodPost, "/api/admin/dlq/7/replay", admin)
+	if republished, _, _ := w.q.snapshot(); code != http.StatusOK || len(republished) != 1 {
+		t.Fatalf("the replay of another team's queued run = %d %s, republished %v; want 200, republished once", code, body, republished)
+	}
+}
+
+// TestDLQDispatchReplaysAnotherTeamsRunWhateverTheAdminsTeam: the recorded
+// dispatch of the same replay, whose recheck runs under the credential
+// transaction of a request stamped with the admin's team.
+func TestDLQDispatchReplaysAnotherTeamsRunWhateverTheAdminsTeam(t *testing.T) {
+	a, _, id, _ := platformReplicas(t)
+	fs := newLegacyFSStore(t)
+	ir := newIRCopyStore(tenantScopedStore{fs})
+	q := &parkedQueue{fakeDLQQueue: newFakeDLQQueue()}
+	a.cfg.Store, a.queue = tenantScopedIRStore{ir}, q
+	c := storetest.IRCopyFixture("run-parked", 1, time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond))
+	ir.seed(t, c)
+	(&dlqWorld{q: q.fakeDLQQueue, runs: fs}).parkForTeam(t, 7, "run-parked", "team-1", c)
+
+	r := httptest.NewRequestWithContext(store.WithIdentity(dispatchContext(t, id), "team-root", id.UserID), http.MethodPost, "/api/admin/dlq/7", nil)
+	r.SetPathValue("seq", "7")
+	rec := httptest.NewRecorder()
+	a.handleDLQReplay(rec, r)
+	if rec.Code != http.StatusOK || len(q.republished) != 1 {
+		t.Fatalf("the recorded replay of another team's queued run = %d %s, republished %v; want 200, republished once", rec.Code, rec.Body, q.republished)
 	}
 }

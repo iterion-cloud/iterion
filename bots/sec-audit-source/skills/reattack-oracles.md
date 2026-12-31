@@ -79,7 +79,7 @@ that are absent from the image (each ends in `|| true`). The
 Scanner availability inside the sec image is verifiable by:
 
 ```
-docker run --rm --entrypoint sh ghcr.io/socialgouv/iterion-sandbox-sec:edge -c '<tool> --help'
+docker run --rm --entrypoint sh ghcr.io/iterion-cloud/iterion-sandbox-sec:edge -c '<tool> --help'
 ```
 
 Drift detection: when `count_regex` is non-empty but matches zero

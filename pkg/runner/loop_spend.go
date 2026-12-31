@@ -2,28 +2,28 @@ package runner
 
 import (
 	"context"
-	"errors"
 	"sort"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	"github.com/SocialGouv/iterion/pkg/orgusage"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runtime/recovery"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/orgusage"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runtime/recovery"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // spendWriteTimeout bounds each accounting write the runner makes for an
 // attempt, detached from the run ctx.
 const spendWriteTimeout = 5 * time.Second
 
-// orgSpendBudget bounds recordOrgSpend: its three writes — the keys'
-// last use, the per-credential ledger, the org's bucket — one after the
-// other, each on its own bound.
-const orgSpendBudget = 3 * spendWriteTimeout
+// orgSpendBudget bounds recordOrgSpend: its five writes — the keys' last
+// use, the per-credential ledger, the org's bucket, the fork author's and
+// the team's ceiling counter — one after the other, each on its own bound.
+// A test counts them in the source.
+const orgSpendBudget = 5 * spendWriteTimeout
 
 // recordOrgSpend charges the run's accumulated LLM consumption to the
 // org's monthly usage bucket AND bumps `last_used_at` on every API key
@@ -77,7 +77,7 @@ func (r *Runner) recordOrgSpend(ctx context.Context, msg *queue.RunMessage, usag
 			r.cfg.Logger.Warn("runner: org spend record for %s (run %s): %v", key, msg.RunID, err)
 		}
 		cancel()
-		// The fork review lane's SECOND charge (ADR-162 decision 5): the
+		// The fork review lane's charge (ADR-162 decision 5): the
 		// same spend on the pull request author's own subject, beside the
 		// org's — the dollars are charged where spend is measured, so the
 		// per-contributor bound's ceiling reads what the run actually
@@ -88,6 +88,20 @@ func (r *Runner) recordOrgSpend(ctx context.Context, msg *queue.RunMessage, usag
 			bg, cancel := context.WithTimeout(context.Background(), spendWriteTimeout)
 			if err := r.cfg.OrgUsage.AddSpend(bg, orgusage.Subject(msg.ForkAuthorSubject), now, costUSD, in, out, aggregate); err != nil {
 				r.cfg.Logger.Warn("runner: fork-author spend record for %s (run %s): %v", msg.ForkAuthorSubject, msg.RunID, err)
+			}
+			cancel()
+		}
+		// The team's share of the org's month (ADR-175 D2): the same spend
+		// on the team's ceiling counter, so a team ceiling reads what the
+		// team's runs actually spent. Derived here from the two ids the org
+		// charge already reads — the team's own org link and the team —
+		// through the helper the gate charges runs with, so both name one
+		// document. A message with no org id is an org-less team's, which
+		// has no ceiling.
+		if team, ok := orgusage.TeamSubject(msg.OrgID, msg.TenantID); ok {
+			bg, cancel := context.WithTimeout(context.Background(), spendWriteTimeout)
+			if err := r.cfg.OrgUsage.AddSpend(bg, team, now, costUSD, in, out, aggregate); err != nil {
+				r.cfg.Logger.Warn("runner: team spend record for %s (run %s): %v", team, msg.RunID, err)
 			}
 			cancel()
 		}
@@ -151,14 +165,34 @@ func (r *Runner) markCredFingerprintsUsed(ctx context.Context, msg *queue.RunMes
 	bg, cancel := context.WithTimeout(context.Background(), spendWriteTimeout)
 	defer cancel()
 	for _, fp := range fps {
+		// Tenant-scoped writes reach independent rows, even when two
+		// customers have the same provider key. A cross-tenant stamp
+		// has its own identity and still reaches a lending tenant.
+		use := secrets.CredentialUse{Kind: secrets.CredentialAPIKey, ID: fp}
 		bctx := bg
 		if !crossTenant[fp] && msg.TenantID != "" {
+			use.TenantID = msg.TenantID
 			bctx = store.WithTenant(bg, msg.TenantID)
 		}
-		if err := r.cfg.ApiKeys.MarkFingerprintUsed(bctx, fp, at); err != nil {
-			r.cfg.Logger.Warn("runner: mark api-key fingerprint used (run %s fp=%s): %v", msg.RunID, fp, err)
+		if err := r.fingerprintUses.Record(use, at, func() error {
+			return r.cfg.ApiKeys.MarkFingerprintUsed(bctx, fp, at)
+		}); err != nil {
+			r.cfg.Logger.Warn("runner: could not mark API key used (run %s)", msg.RunID)
 		}
 	}
+}
+
+// reportDeliveryPoolSpend reports the delivery's credential-pool lease from
+// an exit past its engine: through the capacity guard ctx carries
+// (capacityGuard.reportPoolSpend), which closes the lease of an attempt that
+// executed nothing (usage nil, a pre-flight refusal) with a zero outcome
+// unless interim; through recordPoolSpend otherwise.
+func (r *Runner) reportDeliveryPoolSpend(ctx context.Context, msg *queue.RunMessage, usage *metricsEmitter, execErr error, interim bool) {
+	if g := capacityGuardFrom(ctx); g != nil {
+		g.reportPoolSpend(usage, execErr, interim)
+		return
+	}
+	r.recordPoolSpend(msg, usage, execErr, interim)
 }
 
 // recordPoolSpend closes the run's credential-pool lease: it charges the
@@ -179,9 +213,9 @@ func (r *Runner) recordPoolSpend(msg *queue.RunMessage, usage *metricsEmitter, e
 	if r.cfg.CredPool == nil || usage == nil {
 		return
 	}
-	if errors.Is(execErr, runtime.ErrResumeSuperseded) {
-		// The run's open lease is the newer attempt's: this delivery ran
-		// nothing, and its report would close that lease under it.
+	if stoppedAttempt(execErr) {
+		// This delivery executed nothing. Its report must not close the lease
+		// belonging to the execution state that replaced its snapshot.
 		return
 	}
 	if msg.PoolGrantless {

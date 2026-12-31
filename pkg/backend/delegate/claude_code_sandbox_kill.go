@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
-	"github.com/SocialGouv/iterion/pkg/internal/shellquote"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/internal/shellquote"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
 // Sandboxed claude_code subprocess lifecycle (native:221edac8).

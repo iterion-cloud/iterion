@@ -3,7 +3,7 @@
 The sandbox is the boundary that makes autonomous agents safe to run: every
 coding agent and shell tool node executes inside a throwaway per-run Docker (or
 Podman) container instead of against your host credentials and filesystem. It is
-**on by default**: at product entry points (`iterion run`, `resume`,
+**on by default** on a local host (in cloud the chart decides, see below): at product entry points (`iterion run`, `resume`,
 the studio, the dispatcher) a workflow that declares no `sandbox:`
 block runs as `sandbox: auto` (devcontainer-aware, falling back to the
 published default image). Opting out is explicit and discouraged —
@@ -45,12 +45,13 @@ Either verdict is readable where an operator looks: the event in
 `iterion report` — "Sandbox skipped — the run is NOT isolated: …", or
 "Sandbox refused [SANDBOX_DRIVER_UNAVAILABLE]: …".
 
-(The cloud runner was long assumed to pin `ITERION_SANDBOX_OVERRIDE=none`
-— the runner pod as the isolation boundary — but the production
-deployment measured on 2026-08-05 does NOT: it carries
-`ITERION_SANDBOX_DEFAULT=auto` with an EMPTY override, so cloud runs do
-get the k8s sandbox. Anything needing a bind-mounted workspace there
-must declare `sandbox: none`.)
+(In cloud neither verdict executes on the host: see the next paragraph
+but one. Under `runner.sandbox.enabled: true`, or a `runnerPools[]` entry's
+own `sandbox.enabled`, the runner resolves `auto` by default and every run
+gets a sibling pod ([Cloud](#cloud-iterion_modecloud)). Under
+`runner.sandbox.enabled: false` — the default in
+`charts/iterion/values.yaml` — the runner ConfigMap renders
+`ITERION_SANDBOX_OVERRIDE=none`, and the runner refuses to start.)
 
 **The override does not qualify a deployment to run untrusted
 workspaces.** A run whose `trust` is not the trusted default — today the
@@ -66,6 +67,35 @@ it means for trusted runs; a deployment that wants to run the fork lane
 serves it from a runner class whose sandbox resolves active. The durable
 refusal rides the run's `admission` record with code
 `untrusted_without_sandbox`.
+
+**In cloud, every run executes in a container sandbox — or is refused.**
+A cloud run without a sandbox would execute inside the runner pod: its
+agent's bash tool, its tool nodes' `command:` and `script:` recipes, its
+`claude_code` subprocess and its claw loop would share the pod's trust
+domain — the platform's secrets, its service account, every other run's
+workspace on that pod. So in cloud mode (`iterion runner`, and any engine
+the cloud server builds) the engine refuses, typed, any run whose sandbox
+does not resolve to a real container — whatever its trust (the trusted
+default included), whatever its node kinds, and whatever left it without
+one: `ITERION_SANDBOX_OVERRIDE=none`, `ITERION_SANDBOX_DEFAULT=none` with
+no workflow block, a bot's own `sandbox: none`, or a `sandbox: auto` that
+no driver on the runner serves (the noop driver counts as none). The
+refusal is decided at admission, before attachments, workspace setup,
+sandbox start or the first model call, and rides the run's `admission`
+record with code `cloud_without_sandbox`
+(`runtime.ErrCloudRunWithoutSandbox` in the error chain); a resume is
+judged the same way and keeps its resumable status. The sandbox start
+checks again what actually started, so a prediction that disagreed with
+the start still executes nothing on the pod. The runner itself refuses to
+start when its configuration would refuse every run —
+`ITERION_SANDBOX_OVERRIDE=none`, or no container driver usable from the
+pod — and warns under `ITERION_SANDBOX_DEFAULT=none`. The remedy is the
+deployment's: `runner.sandbox.enabled: true` (or the pool's own
+`sandbox.enabled`). The escape hatch, for a development stack with no
+sandbox driver (`docker-compose.cloud.yml`, the chart's
+`values-dev.yaml`), is `ITERION_SANDBOX_CLOUD_REQUIRED=off` on the runner,
+read like every isolation variable from the inherited environment only: a
+project `.env` cannot set it. Local runs are unchanged.
 
 **A fork run whose sandboxed nodes get no credential is refused before the
 container starts.** The sandbox alone is not enough: an operator
@@ -109,11 +139,11 @@ is an `llm_or_human` node's LLM half, which falls back to the human pause.
 The stamp binds every backend (ADR-161 decision 5). `kimi`, `grok` and
 `opencode` read their own configuration, never a run credential: a stamped
 node made of them refuses with `CREDENTIAL_AMBIENT_REFUSED` (route it to
-`claw` or `claude_code`), a `fallbacks:` rung on one is warned and never
+`claw`), a `fallbacks:` rung on one is warned and never
 serves, and an unstamped one is admitted with the
 `sandbox_no_credential_warning`. Until their credential arms land, a
 stamped `pi` or `codex` leg is refused too — same code, its own remedy
-(route the node to `claw` or `claude_code` on the run's own credentials):
+(route the node to `claw` on the run's own credentials):
 their dispatch reads the pod's stores and keys past the run's seal. Each
 of these refusals also stands at the dispatch, before the CLI starts.
 
@@ -153,6 +183,8 @@ The shortest path to a sandboxed run:
 2. Set `sandbox: auto` on your workflow:
 
    ```iter fragment
+   dsl: 2
+
    workflow review:
      worktree: auto
      sandbox: auto
@@ -733,10 +765,14 @@ is the single reader of every environment variable whose value could make the
 operator's run LESS isolated than it would be unset: the two sandbox-mode
 tiers `ITERION_SANDBOX_DEFAULT` and `ITERION_SANDBOX_OVERRIDE`, the image
 `sandbox: auto` starts (`ITERION_SANDBOX_DEFAULT_IMAGE` — the image is the
-code that runs with the host state mounted), the proxy's model-host list
+code that runs with the host state mounted), the image allow-list
+(`ITERION_SANDBOX_IMAGE_ALLOW` — `*` would admit any repository), the proxy's model-host list
 (`ITERION_SANDBOX_MODEL_HOSTS`, which decides whose request bodies keep their
-placeholders instead of the run's real secrets), and the two hatches
-`ITERION_SANDBOX_HOST_STATE_GUARD` and `ITERION_SANDBOX_FLOOR`. All are read
+placeholders instead of the run's real secrets), the cloud mount
+allowlist (`ITERION_SANDBOX_CLOUD_MOUNT_SOURCES` — an entry admits a
+namespace Secret, PVC or ConfigMap into the pods that ask for it), and the
+three hatches `ITERION_SANDBOX_HOST_STATE_GUARD`, `ITERION_SANDBOX_FLOOR` and
+`ITERION_SANDBOX_CLOUD_REQUIRED`. All are read
 from the environment iterion INHERITED, never from a project `.env`: the
 nearest `.env` walking up from the working directory is a file in the
 repository under review, which a sandboxed agent of a previous run had as its
@@ -799,7 +835,7 @@ in by declaring an explicit `network:` block:
 
 ```iter fragment:workflow
 sandbox:
-  image: "ghcr.io/socialgouv/iterion-sandbox-full:edge"
+  image: "ghcr.io/iterion-cloud/iterion-sandbox-full:edge"
   network:
     mode: allowlist
     preset: "iterion-default"        # quoted: the lexer reads a bare kebab-case name as two words
@@ -958,6 +994,8 @@ Blocked requests surface to the run as a `network_blocked` event in
 The DSL accepts both short-form modes and block-form inline specs:
 
 ```iter fragment
+dsl: 2
+
 workflow x:
   # Short form: read .devcontainer/devcontainer.json, or fall back to
   # the default image when no devcontainer is present.
@@ -1493,7 +1531,8 @@ guard, none of them on a route or on a credential:
 
 - the **isolation** tier (`ITERION_SANDBOX_DEFAULT`,
   `ITERION_SANDBOX_OVERRIDE`, `ITERION_SANDBOX_FLOOR`,
-  `ITERION_SANDBOX_HOST_STATE_GUARD`, `ITERION_SANDBOX_DEFAULT_IMAGE` —
+  `ITERION_SANDBOX_HOST_STATE_GUARD`, `ITERION_SANDBOX_DEFAULT_IMAGE`,
+  `ITERION_SANDBOX_CLOUD_REQUIRED` —
   `internal/isolationenv`), which decides where the repository's code
   runs and what is mounted under it, which is ARB-121's own subject.
   `ITERION_SANDBOX_MODEL_HOSTS` is the one member of that inventory this
@@ -1510,7 +1549,8 @@ guard, none of them on a route or on a credential:
 - the **browser-facing** guards of the server's own pages
   (`ITERION_SECURITY_HEADERS`, `ITERION_ALLOWED_ORIGINS`,
   `ITERION_REQUIRE_ORIGIN`, `ITERION_REQUIRE_WS_ORIGIN`,
-  `ITERION_CANONICAL_REDIRECT`, `ITERION_STUDIO_INSECURE_NONLOOPBACK`).
+  `ITERION_CANONICAL_REDIRECT`, `ITERION_STUDIO_INSECURE_NONLOOPBACK`,
+  `ITERION_RUN_BIRTH_CHECK`).
   The cookie's own transport (`ITERION_COOKIE_SECURE`,
   `ITERION_COOKIE_DOMAIN`) and the auth requirement
   (`ITERION_DISABLE_AUTH`) are neutralised, which is the part of that
@@ -1571,7 +1611,7 @@ iterion run foo.bot --sandbox=auto    # one-shot override
 iterion run foo.bot --sandbox=none    # force off
 iterion run foo.bot                   # use workflow + global default
 iterion run foo.bot \
-    --sandbox-default-image ghcr.io/socialgouv/iterion-sandbox-full:edge
+    --sandbox-default-image ghcr.io/iterion-cloud/iterion-sandbox-full:edge
                                        # override the auto-mode fallback image
 iterion run foo.bot --sandbox-host-state=none
                                        # disable ~/.iterion + ~/.claude auto-mount
@@ -1587,7 +1627,7 @@ iterion sandbox doctor                 # report driver + capabilities
   historical opt-in behaviour machine-wide.
 - `ITERION_SANDBOX_DEFAULT_IMAGE` — image ref used by `sandbox: auto`
   when no `.devcontainer/devcontainer.json` is found. Falls back to
-  `ghcr.io/socialgouv/iterion-sandbox-slim:<iterion-version>` when
+  `ghcr.io/iterion-cloud/iterion-sandbox-slim:<iterion-version>` when
   unset. Overridden per-run by `--sandbox-default-image`.
 - `ITERION_SANDBOX_HOST_STATE` — global default for the
   `~/.iterion` + `~/.claude` auto-mount (`""`, `auto`, or `none`).
@@ -1606,24 +1646,45 @@ iterion sandbox doctor                 # report driver + capabilities
 - `ITERION_SANDBOX_POST_CREATE_TIMEOUT` — budget of the `post_create`
   snippet on BOTH drivers. Unset → 30 min. Raise it for a devcontainer
   that installs a large toolchain.
+- `ITERION_SANDBOX_SWEEP_ATTEMPT_TIMEOUT` — time allowed for each attempt
+  to stop a sandboxed tool command's remaining processes. Set a positive
+  Go duration such as `90s` in the runner or CLI environment. Each sweep
+  reads it once, ignoring a project `.env`. An empty value selects `60s`.
+  Invalid or non-positive values use the same default and warn once per
+  process. This leaves the retry budget and claw's session sweep unchanged.
 - `ITERION_SANDBOX_K8S_APPLY_TIMEOUT` — budget of one `kubectl` control
   call on the kubernetes driver (every `apply`, every `delete`), enforced
   by killing the process; never passed as kubectl's `--request-timeout`,
   which breaks its in-cluster configuration. Unset → 2 min.
 - `ITERION_SANDBOX_OVERRIDE` — CLI-strength mode override (`""`,
   `none`, or `auto`), same precedence tier as `iterion run --sandbox`:
-  `none` beats even a workflow's inline `sandbox:` block. Honoured by
-  the cloud runner (`iterion runner`): set `none` on a runner that is
-  itself the isolation boundary and ships the toolchain (e.g. the
-  `iterion-runner-devbox` image), so a bot's sandbox block — written
-  for local runs — executes directly in the runner pod instead of
-  spawning a sibling sandbox pod. The Helm chart sets this
+  `none` beats even a workflow's inline `sandbox:` block. On a cloud
+  runner (`iterion runner`) `none` would execute every run in the runner
+  pod, so the runner refuses to start under it unless
+  `ITERION_SANDBOX_CLOUD_REQUIRED=off` (below). The Helm chart sets this
   automatically whenever `runner.sandbox.enabled` is false; a
   `runnerPools[]` entry's own `sandbox.enabled` decides it for that
   pool alone (an empty literal lifts it — with `ITERION_SANDBOX_DEFAULT`
   pinned to `auto` there, so a bot declaring no `sandbox:` block is
   sandboxed too — and `none` sets it — see
   [cloud-deployment.md](cloud-deployment.md#sovereign-runner-pools)).
+- `ITERION_SANDBOX_CLOUD_REQUIRED` — `off` (also `none`, `0`, `false`)
+  lifts the cloud sandbox requirement on a runner: a cloud run that
+  resolves no container executes inside the runner pod, with the
+  platform's secrets in reach, and the runner starts under
+  `ITERION_SANDBOX_OVERRIDE=none` or without a usable driver (each start
+  and each such run say so at WARN). A development setting for stacks
+  with no sandbox driver; unset, or any other value, keeps the
+  requirement. Read from the inherited environment only. See the
+  paragraph "In cloud, every run executes in a container sandbox" at the
+  top of this page.
+- `ITERION_SANDBOX_CLOUD_MOUNT_SOURCES` — the `secret`, `pvc` and
+  `configmap` objects a cloud sandbox pod may mount, as `type:source`
+  pairs separated by commas, spaces, tabs or newlines, matched exactly
+  (`pvc:cargo-cache,secret:db-creds`).
+  Unset, every such mount is refused in cloud mode; a malformed entry stops
+  the runner at boot. Read from the inherited environment only. See the
+  `sandbox.mounts` entry of the cloud section below.
 
 ### Precedence (highest → lowest)
 
@@ -1696,17 +1757,74 @@ pinned to the running iterion version:
 
 | Variant | Image                                                       | Contents                                                                                            |
 | ------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| **slim** (default) | `ghcr.io/socialgouv/iterion-sandbox-slim:<version>` | git, curl, jq, Node 24, devbox + Nix                                                                |
-| **full** (opt-in)  | `ghcr.io/socialgouv/iterion-sandbox-full:<version>` | slim + Go (+ `g`), Python 3, pnpm, fnm, direnv, gh, yq (mikefarah), kubectl, helm, k9s              |
-| **sec** (opt-in)   | `ghcr.io/socialgouv/iterion-sandbox-sec:<version>`   | full + the security-audit toolchain (the sec-audit bots' floor)                                     |
-| **browser** (opt-in) | `ghcr.io/socialgouv/iterion-sandbox-browser:<version>` | slim + Chromium + Playwright MCP (`ULTRA11Y_BROWSER_PATH` names `/usr/bin/chromium`)             |
-| **rgaa** (opt-in)  | `ghcr.io/socialgouv/iterion-sandbox-rgaa:<version>`  | browser + the pinned ultra11y engine, installed globally — the rgaa-audit bot's class               |
+| **slim** (default) | `ghcr.io/iterion-cloud/iterion-sandbox-slim:<version>` | git, curl, jq, Node 24, devbox + Nix                                                                |
+| **full** (opt-in)  | `ghcr.io/iterion-cloud/iterion-sandbox-full:<version>` | slim + Go (+ `g`), Python 3, pnpm, fnm, direnv, gh, yq (mikefarah), kubectl, helm              |
+| **sec** (opt-in)   | `ghcr.io/iterion-cloud/iterion-sandbox-sec:<version>`   | full + the security-audit toolchain (the sec-audit bots' floor)                                     |
+| **browser** (opt-in) | `ghcr.io/iterion-cloud/iterion-sandbox-browser:<version>` | slim + Chromium + Playwright MCP (`ULTRA11Y_BROWSER_PATH` names `/usr/bin/chromium`)             |
+| **rgaa** (opt-in)  | `ghcr.io/iterion-cloud/iterion-sandbox-rgaa:<version>`  | browser + the pinned ultra11y engine, installed globally — the rgaa-audit bot's class               |
 
 Tags track iterion releases (`v1.2.3`) plus a rolling `edge` for main.
 Snapshot/dev binaries pull the `:edge` tag. The published images can also
 ship a **static** `iterion` on their own PATH, which sidesteps the
 host-binary bind-mount entirely (`CGO_ENABLED=0`; a nix-dynamic build dies
 in-container — see [the dogfood note](agents/workflow/dogfood.md)).
+
+**Binaries released up to v7.55.0.** They build their `sandbox: auto`
+default and their class images (`image: sec`) under
+`ghcr.io/socialgouv/iterion-sandbox-<class>`, a namespace that belongs to <!-- repoint-ghcr:keep -->
+another organisation, and they ship no image policy: nothing refuses a
+reference for naming that namespace, whatever its source. No code changes
+what a released binary names. The `ghcr.io/iterion-cloud` images exist from
+the first release published under `iterion-cloud`, and upgrading to that
+release is the way out. Until then, the operator of such a binary replaces
+every source below that names the former namespace by a digest reference
+(`<repo>@sha256:…`) of the image it already runs — the digest its hosts
+already pulled, or its manifests and run records hold — and never by a tag
+in the former namespace, which names whatever that namespace serves. A
+digest pin still carries the former repository's name: content addressing
+stops a substitution, but a host without the image cached pulls it from
+that name, where the packages no longer live (they moved to
+`ghcr.io/socialgouv-historique`), so a run rescheduled there fails closed. <!-- repoint-ghcr:keep -->
+The operator either copies the digest it runs into a registry it controls
+and pins that copy, or accepts that only the hosts holding the image start
+it. On upgrade, those pinned sources are repointed too: the image policy of
+later releases refuses a repository outside its allow-list:
+
+- the deployment's default, `ITERION_SANDBOX_DEFAULT_IMAGE` (in a chart,
+  `config.extraEnv` or a pool's `env`);
+- `--sandbox-default-image`, on `iterion run` and on `iterion resume`: a
+  resume replays the image its launch recorded unless the flag names
+  another;
+- the platform setting `sandbox.default_image`: `iterion remote admin
+  sandbox` prints the stored value (`stored`, and `effective_default_image`,
+  which is that same stored value — empty when nothing is stored, never the
+  env or built-in default); `iterion remote admin sandbox set --default-image
+  <repo>@sha256:…` replaces it, `--clear-default-image` drops it. A queued
+  run keeps the image pinned when it was published, redelivery included, so
+  the change reaches the runs published after it;
+- a workflow's `sandbox.image`: a full reference in the former namespace,
+  and a class name, which such a binary resolves to the former namespace.
+  Six bots of the catalog baked into such a binary's image
+  (`ITERION_BOTS_PATH=/opt/iterion/bots`) name a former-namespace `:edge`
+  tag as a full reference, which beats every default: dep-update-guard,
+  sec-audit-deps, sec-audit-source, supply-shield and supply-shield-cve
+  (`ghcr.io/socialgouv/iterion-sandbox-sec:edge`) and secured-renovacy <!-- repoint-ghcr:keep -->
+  (`iterion-sandbox-full:edge`). Either a platform override replaces each
+  of them — `iterion remote admin bots fork <slug>` (`POST
+  /api/admin/bots/{slug}/fork`), `pull`, set `sandbox.image` to
+  `<repo>@sha256:…` in its `main.bot`, `push` —, which the runner rebuilds
+  from the database instead of the baked bundle and whose `sandbox.image`
+  nothing in such a binary judges; or the operator does not run them until
+  the upgrade;
+- a `FROM` in a workflow's `sandbox.build` Dockerfile or in a devcontainer's
+  `build.dockerfile`;
+- the `image` of a target repository's `.devcontainer/devcontainer.json`.
+
+Later releases name `ghcr.io/iterion-cloud` and ship the
+[image policy](#image-policy-iterion_sandbox_image_allow): where it is armed
+(always in cloud), an image a writable source names is a digest reference
+from a repository `ITERION_SANDBOX_IMAGE_ALLOW` lists, so that list names
+`ghcr.io/iterion-cloud`.
 
 **Declaring a variant from the bot (`sandbox.image` classes, #2632):** the
 block form's `image:` takes a bare class name — `slim`, `full`, `sec`,
@@ -1716,7 +1834,7 @@ registry fallback the default carries:
 
 ```iter fragment:workflow
 sandbox:
-  image: rgaa        # ghcr.io/socialgouv/iterion-sandbox-rgaa:<version>
+  image: rgaa        # ghcr.io/iterion-cloud/iterion-sandbox-rgaa:<version>
 ```
 
 The vocabulary is the closed, operator-controlled list in
@@ -1733,20 +1851,55 @@ not a degradable `auto`).
 
 ```bash
 iterion run foo.bot \
-  --sandbox-default-image ghcr.io/socialgouv/iterion-sandbox-full:edge
+  --sandbox-default-image ghcr.io/iterion-cloud/iterion-sandbox-full:edge
 ```
 
 **Or globally:**
 
 ```bash
-export ITERION_SANDBOX_DEFAULT_IMAGE=ghcr.io/socialgouv/iterion-sandbox-full:edge
+export ITERION_SANDBOX_DEFAULT_IMAGE=ghcr.io/iterion-cloud/iterion-sandbox-full:edge
 ```
 
 **Bringing your own:** if no variant fits, point the override at
 your own image (must support `sleep infinity` as PID 1 — i.e. provide
 `/bin/sh` and `sleep`). Or commit a `.devcontainer/devcontainer.json`
 to the repo to disable the fallback for that workspace; iterion will
-read the devcontainer instead.
+read the devcontainer instead. Where the image policy below is armed (every
+cloud deployment), your own image is a digest reference from an allowed
+repository.
+
+### Image policy (`ITERION_SANDBOX_IMAGE_ALLOW`)
+
+The image is the code a run's isolation boundary is built from, so a source
+that can name it chooses the agent. The image policy
+(`pkg/sandbox/imagepolicy`) judges every image a **writable source** names:
+
+| Source | Who writes it | Judged at the write | Judged at the start |
+| ------ | ------------- | ------------------- | ------------------- |
+| Platform setting `sandbox.default_image` (`iterion remote admin sandbox set`) | super-admin | `PUT /api/admin/settings/sandbox` → 400 `sandbox_image_refused` | yes (the runner receives it pinned on the run message) |
+| A workflow's `sandbox: { image: … }` / `build:` | bot editors (bot-source writes, forks, the assistant) | bot-source write and fork → 400 `sandbox_image_refused` | yes |
+| The target repository's `.devcontainer/devcontainer.json` image / build | anyone who pushes to the repository | — (not written through iterion) | yes |
+| `--sandbox-default-image`, and the run record a resume replays | the launcher | — | yes |
+| `ITERION_SANDBOX_DEFAULT_IMAGE`, the built-in default, a stock class (`image: sec`) | the deployment (chart, binary) | not judged — the chart's `image.requireDigest` guards the env value | not judged |
+
+A judged image must be **pinned by digest** (`repo@sha256:<64 lowercase hex>`)
+**and** its repository must match an entry of `ITERION_SANDBOX_IMAGE_ALLOW`
+on a path boundary. A `build:` is refused whenever the policy is armed: an
+image built at run start has no digest anyone reviewed, and its `FROM` lines
+escape the list — build it in CI and reference it by digest. A refused start
+fails the run with `SANDBOX_IMAGE_REFUSED` before anything is pulled; the
+message names the source, the image, the rule it broke and the remedy.
+
+When the policy is armed: always in cloud mode (`ITERION_MODE=cloud`, or a
+pod the sandbox factory reads as cloud), and in local mode as soon as the
+allow-list is set. **In cloud mode an unset allow-list refuses every judged
+image** — an unset list never means "anything". The deployment keeps
+starting its runs from its own default image, so the boot does not stop on
+it; the server and the runner log a warning instead. The escape hatch is
+`ITERION_SANDBOX_IMAGE_ALLOW=*`, typed on purpose: every repository, still
+by digest. Local mode with no list stays unchecked. The admin read of the
+platform setting (`iterion remote admin sandbox`) names a stored value the
+policy refuses, since every run it reaches is refused at start.
 
 ## Devbox tools (`devbox.json`)
 
@@ -1769,13 +1922,13 @@ The repo's installs in place so relative package references
 `.devbox/.gitignore`, so the generated profile never rides a `git add
 -A` onto a branch.
 
-### Runs without a sandbox (cloud runner pods, plain host runs)
+### Runs without a sandbox (plain host runs, hatched cloud runners)
 
 Provisioning is **not** tied to a sandbox container. When no sandbox is
-active — which is **every cloud run** (the chart pins
-`ITERION_SANDBOX_OVERRIDE=none`: the runner pod is the isolation
-boundary, so a bot's inline `sandbox:` block never starts a container)
-and every local `iterion run` without a sandbox declaration — the same
+active — every local `iterion run` without a sandbox declaration, and a
+cloud run only on a development stack that lifted the cloud sandbox
+requirement (`ITERION_SANDBOX_CLOUD_REQUIRED=off`; otherwise a cloud run
+without a sandbox is refused before this point) — the same
 two sources are provisioned **on the executing host**: `devbox install`
 runs at run start (the bot's config staged into a per-run temp dir,
 since a runner image's `/opt/iterion/bots` is read-only for the pod
@@ -2326,7 +2479,8 @@ carries). The crossing's words stay as the detail of the error.
 >   tool, `list_mcp_resources`, `read_mcp_resource`, `mcp_auth`, the
 >   `task_*` / `team_*` / `cron_*` registries and `run_task_packet`
 >   (which is one of them despite the name), `todo_write`, `config`,
->   `tool_search`, the plan-mode pair, the privacy pair, `web_search`.
+>   `tool_search`, the plan-mode pair, the privacy pair, `web_search`,
+>   and the `memory_*` tools a `memory:` block adds.
 >   Three caveats: the MCP tools and the resource pair reach servers
 >   through the launcher's MCP manager, which connects a server where it
 >   runs — for a stdio server, it starts the process on the launcher; the
@@ -2342,13 +2496,15 @@ carries). The crossing's words stay as the detail of the error.
 >   declares one is refused when it executes, with the remedy in the
 >   message (its `fallbacks:` still get their turn — like the Ask refusal
 >   it is an unclassified failure, which every non-`skip` route accepts
->   whatever its `on:` filter): `lsp` (the language
->   servers are the launcher's children), `screenshot` / `computer_use`
+>   whatever its `on:` filter): `lsp` (iterion registers no language
+>   server for it on any host, so an unsandboxed node is refused every
+>   call to it too), `screenshot` / `computer_use`
 >   (the launcher host's display), and the nine `worker_*` tools (a worker
 >   is keyed on a model-supplied working directory the launcher reads and
 >   writes). Drop the tool, or run the workflow unsandboxed
 >   (`sandbox: none` / `--sandbox none`) — a node-level `sandbox:` is not
->   honoured at run time.
+>   honoured at run time; for `lsp`, dropping it is the only remedy, and
+>   the message says so.
 >
 > A name nothing classifies — a new claw tool — is refused, not
 > proxied: the default direction is the safe one. A name that merely
@@ -2717,7 +2873,9 @@ Running claw's own MCP servers inside the container — parity with
 | `noop`       | always constructible, isolates nothing. Never selected FOR an active mode — `DriverForSpec` refuses instead, and the runtime then degrades `auto` / parks `inline`. Its role is to be the always-available last entry of the preference walk, which is how "this host cannot isolate" is detected; a run reaches it only from a caller that pins it (`FactoryOptions.PreferredDriver`). The spec's seeded env (`ITERION_TREE_NOISE` pathspecs, the default locale) is folded into its commands like a real driver's, so an engine-compiled script pinned to `noop` still reads what the compiler seeded — key by key, the host passthrough keeps a non-empty value the operator's own environment already carries (an empty ambient export is not a claim — the seed fills the gaps) | ✅ |
 
 `iterion sandbox doctor` reports which driver is selected on the
-current host and what capabilities it advertises.
+current host and what capabilities it advertises, and the host
+`iterion` binary a claw run would bind-mount — with a `not mounted`
+line when that file is not an ELF executable the container can exec.
 
 ### Strict pre-flight (`--strict`)
 
@@ -2792,7 +2950,12 @@ Architecture:
   on `HostCloud` is `kubernetes → noop`.
 - For each iterion run, the driver renders a Pod manifest from
   the resolved `sandbox.Spec` (image, env, user, workspaceFolder,
-  postCreate) and applies it via `kubectl apply -f -`.
+  postCreate) and applies it via `kubectl apply -f -`. The per-run
+  Secrets (the `as: file` secrets and the egress CA) are written right
+  after, by server-side apply (`kubectl apply --server-side
+  --field-manager=iterion-sandbox-<pod UID>`, one field manager per
+  attempt), owned by that pod: the kubelet holds the pod's start until
+  their mount resolves, and deleting the pod deletes them.
 - The pod's PID 1 is `sleep infinity`; subsequent `claw`, `claude_code`, pi,
   Kimi, Grok, and direct tool-node commands reach in via `kubectl exec`.
   Codex is the exception: its pinned SDK cannot use Iterion's outer
@@ -2804,11 +2967,34 @@ Architecture:
   Every command the sandbox runs for a tool node therefore leads its own
   session and prints a completion line on stdout after its own output: a
   random nonce and its exit status. The engine strips the line and judges by
-  it. A missing line sweeps the command's node session in the pod — tried
-  again, within three minutes, while its exec cannot reach the pod — and
-  fails the node with `ExecStatusUnknownError`; when no sweep settles it, the
+  it. A missing line triggers a sweep of the command's node session in the
+  pod. While the exec cannot reach the pod, the engine retries for up to
+  three minutes (ten seconds if the node was already cancelled). Each
+  attempt gets its own timeout from its start, one minute by default
+  (`ITERION_SANDBOX_SWEEP_ATTEMPT_TIMEOUT`). If the sweep's running line
+  has not reached the engine two seconds past the retry budget, the engine
+  cuts the attempt even if its own timeout is longer. Once the line arrives
+  in time, only the attempt timeout applies. The sweep can then account for
+  processes it has already signalled.
+  The node fails with `ExecStatusUnknownError`. When no sweep settles it, the
   failure is recorded as `AMBIGUOUS_EFFECT`, which recovery never retries and
-  the runner never redelivers. The classification survives parent and branch
+  the runner never redelivers. At the defaults, a sweep that starts on a
+  cancelled node can take 72 s (ten seconds, one minute, two for its client)
+  after its command's client has gone, 74 s after the cancel. One started on a
+  live node keeps its three-minute budget past a later cancel. Either is
+  longer than the server's run drain, two thirds of
+  `ITERION_SHUTDOWN_TEARDOWN` (20 s at cloud's 30 s default). A run whose
+  sandboxed command — a tool node's, or a claw agent node's runner — is
+  still unproven when the drain runs out, or whose sweep ended without the
+  proof before the engine recorded its verdict, is recorded
+  `AMBIGUOUS_EFFECT` by the drain, never `INTERRUPTED`. An
+  `ITERION_SHUTDOWN_TEARDOWN` of `2m` lets a sweep that starts after the
+  cancel settle and record its own verdict at the default attempt timeout
+  and `ITERION_PROC_WAIT_DELAY`. If you raise either, allow more time in
+  the run drain and the pod's termination grace period. In all cases,
+  `server.terminationGracePeriodSeconds` must cover the preStop delay,
+  `ITERION_SHUTDOWN_DELAY` and that teardown: 125 s with the chart's
+  defaults. The classification survives parent and branch
   cancellation in every fan-out form, a child read from its run document, and
   an operator cancel racing the cloud failure write. A branch abandoned after
   cancellation grace is also undecided. Other engine execs remain inventoried
@@ -2821,25 +3007,48 @@ Architecture:
   has no host filesystem to bind-mount, so it copies. A git worktree's
   `.git` is a pointer file, so the *clone root* is copied (real `.git` +
   `origin`) so the sandboxed bot can commit and push.
-- **In-pod git auth (ADR-082 Phase 3 blocker 1).** After the copy, the
-  driver re-anchors the clone's git plumbing on the pod path: the
-  `credential.helper store --file=…` entry (recorded with the runner's
-  HOST absolute path) is re-pointed at the pod-local
-  `.git/iterion-credentials`, and stale `.git/worktrees/` registrations
-  are removed. Because the workspace is a COPY, the runner's mid-run
-  git-credential refresher also *writes through*: on each rotation of the
-  forge token it rewrites the pod's credential store via the driver's
-  `RefreshWorkspaceFile` seam (value streamed over stdin, never argv) —
-  so a `git push` hours into the run still authenticates.
+- **In-pod git auth (ADR-082 Phase 3 blocker 1).** The copied clone
+  carries no credential: the runner keeps none in it, and the pod's git
+  reaches the repository through the run's git gateway (per-run bearer,
+  `GIT_CONFIG_*` in the container env), never with the forge token. After
+  the copy the driver removes stale `.git/worktrees/` registrations; its
+  `credential.helper` re-point fires only for a clone that brings a
+  `.git/iterion-credentials` along, which the runner's never does. The
+  mid-run workspace checkpoint is built in the pod but pushed from the
+  host clone: the pod streams the checkpoint's objects out over the exec
+  seam and the runner pushes them with the run's clone credential.
 - **Workspace write-back.** Because the workspace is a COPY, the driver
   exports it back at sandbox teardown (reverse tar stream,
   `ExportWorkspace`) onto the host clone — before the pod is destroyed
   and before worktree finalization / the runner's git-metadata capture
   read the host workspace — so in-pod commits survive the pod and feed
-  the Commits/Files panels. The host's `.git/config` and
-  `.git/iterion-credentials` are excluded (host-authoritative). An
-  export failure is loud: warn log + a
-  `sandbox_workspace_export_failed` run event.
+  the Commits/Files panels. Under `.git` the export takes back the
+  repository data only, as plain files and directories: `HEAD`, the index
+  (with its shared part when the run split it), refs, packed refs,
+  reflogs, the shallow list of a fetch with a depth, objects (without
+  `objects/info/alternates` or a commit graph) and the LFS object store.
+  The host's `.git/config`, its hooks, `.git/commondir`, `info/`,
+  `worktrees/`, `modules/`, what the run left of an operation in progress (`MERGE_HEAD`,
+  `ORIG_HEAD` and the like) and any pod-side `.git/iterion-credentials`
+  stay the host clone's own (host-authoritative); one warning per export
+  names the `.git` members left in the pod. A member whose type clashes
+  with what the host clone holds under `.git` is skipped with a warning.
+  The runner's git commands on the clone read the clone's own `.git`
+  (`GIT_COMMON_DIR`), reach only the transport of the run's validated
+  remote and of an operator's env-carried rewrite of it
+  (`GIT_ALLOW_PROTOCOL`), run no credential helper and apply no replace
+  ref (`GIT_NO_REPLACE_OBJECTS`). They also run no askpass, ssh command,
+  transfer agent, alternate-refs command or signing program the clone's
+  configuration names (an empty `GIT_ASKPASS` unless the runner's
+  environment sets one, a `GIT_SSH_COMMAND` unless it sets
+  `GIT_SSH_COMMAND` or `GIT_SSH`; `--upload-pack` / `--receive-pack`;
+  `lfs.standalonetransferagent`, `core.alternateRefsCommand`,
+  `push.gpgSign`), and the bank uploads LFS objects only through an
+  installed git-lfs; the git commands iterion runs under
+  `gitlib.NoRunHooks` read an object id as that object
+  (`core.useReplaceRefs=false`). An export
+  failure is loud: warn log + a `sandbox_workspace_export_failed` run
+  event.
 - **In-pod Claude forfait (blocker 3).** A run whose sealed bundle
   carries a materialised Claude Code OAuth `.credentials.json` ships it
   into the pod on the ADR-070 file-secret channel
@@ -2864,16 +3073,17 @@ Architecture:
 SIGKILLed / OOM-killed / node-evicted mid-run never runs it, so its
 sandbox pod, both Secrets — including the one holding **plaintext BYOK/
 forge credentials** — and the NetworkPolicy would otherwise leak with no
-TTL. Three cooperating mechanisms GC them without relying on `Cleanup`:
+TTL. Four cooperating mechanisms GC them without relying on `Cleanup`:
 
 - **`spec.activeDeadlineSeconds`** on the sandbox pod, derived from the
   run's `max_duration` + a 30-minute margin. A leaked pod self-fails once
   it passes the deadline instead of idling on `sleep infinity` forever.
   Runs with no `max_duration` budget get no deadline (the reaper is the
   backstop there).
-- **`ownerReference` → the runner pod** on every per-run resource (pod,
-  both Secrets, NetworkPolicy), read best-effort from the downward-API env
-  vars `ITERION_RUNNER_POD_NAME` / `ITERION_RUNNER_POD_UID`. When a runner
+- **`ownerReference` → the runner pod** on the sandbox pod and its
+  NetworkPolicy (the Secrets follow the sandbox pod), read best-effort
+  from the downward-API env vars `ITERION_RUNNER_POD_NAME` /
+  `ITERION_RUNNER_POD_UID`. When a runner
   pod is removed (rollout, drain, scale-down) the cluster cascade-GCs its
   whole sandbox footprint — closing the plaintext-credential-at-rest
   window — with no reaper round-trip. Wire them in the Helm chart via:
@@ -2887,12 +3097,28 @@ TTL. Three cooperating mechanisms GC them without relying on `Cleanup`:
   ```
 
   When unset, the pod keeps `activeDeadlineSeconds` + the reaper only.
+- **`ownerReference` → the sandbox pod** on both per-run Secrets: the
+  driver applies the pod first, reads back its UID, then writes the
+  Secrets owned by it. Whatever deletes the pod — `Cleanup`, the reaper,
+  the runner-pod cascade — deletes its Secrets through the garbage
+  collector, so a Secret the driver writes does not outlive its pod. A
+  mid-run refresh re-owns the Secret to its run's pod, so it is refused
+  once that pod is gone or replaced (a resume) and after `Cleanup`. That
+  check is early, not the guarantee: a resume can replace the pod between
+  the check and the write. Each attempt writes under its own field manager
+  (`iterion-sandbox-<pod UID>`), and server-side apply removes only the
+  `ownerReferences` entries the writing manager owns, so a stale write adds
+  its dead owner beside the live one; the garbage collector keeps an
+  object while any owner exists and strips the dangling reference. The
+  stale write can still overwrite the data keys it sets.
 - **A labelled-resource reaper** (`ReapOrphanResources`, the kubernetes
-  peer of the docker `ReapOrphanContainers`) sweeps managed pods, Secrets
-  and NetworkPolicies whose owning run is terminal/absent, at boot and on
-  a periodic tick. It targets all three kinds explicitly because they are
-  owned by the runner pod, not the sandbox pod (so deleting the pod does
-  not cascade the Secrets/NetworkPolicy). It is liveness-first, so it never
+  peer of the docker `ReapOrphanContainers`) sweeps managed pods and
+  NetworkPolicies whose owning run is terminal/absent, at boot and on a
+  periodic tick, and deletes each reaped pod's Secrets by the names it
+  derives from the pod (`<pod>-secret-files`, `<pod>-ca`). It lists no
+  Secret: the runner's Role holds no `get`, `list` or `watch` on secrets
+  (see RBAC below), and the Secrets follow their pod anyway. The NetworkPolicy is owned by
+  the runner pod, so the sweep lists it. It is liveness-first, so it never
   reaps a live run's sandbox, and runs in **two homes**:
   - **Self-hosted (filesystem store in k8s)** — in the `runview.Service`
     at boot + reconcile tick, gated on cross-process-lock authority (the
@@ -2946,7 +3172,12 @@ guarantee that no container was created: unscheduled (`Unschedulable`,
 everything else. A placement failure carries `sandbox.ErrCapacity`, so the run parks
 `failed_resumable` + `SANDBOX_CAPACITY` and the cloud runner re-offers
 the delivery after a delay long enough for an autoscaler cycle, instead
-of dying terminal and silently losing an hourly sentinel's tick. A broken
+of dying terminal and silently losing an hourly sentinel's tick. The same
+classification covers an admission refusal: a per-run resource the
+namespace `ResourceQuota` refuses because it had no room (`exceeded
+quota: …`) parks the same way, kubectl's message (quota name, requested,
+used, limited) kept intact — any other Forbidden (RBAC, `failed quota: …
+must specify`) stays terminal. A broken
 image reference, an invalid spec, a crash-looping container or a pod the
 driver could not read stay terminal `failed`: a redelivery re-hits them
 identically and spends a pod for it. The full table is in
@@ -3000,22 +3231,101 @@ Security defaults applied to every sibling pod:
 | container `capabilities.drop`    | `[ALL]`                            |
 | `runAsUser` / `runAsGroup`       | from `sandbox.user` (numeric form) |
 
-RBAC: the chart provisions a `Role` (namespace-scoped, NOT
+#### Kubernetes RBAC
+
+The chart provisions a `Role` (namespace-scoped, NOT
 ClusterRole) granting the runner `pods:get/list/watch/create/delete`,
-`pods/exec:create/get`, `pods/log:get/list`, `pods/status:get`, plus
-`secrets` and `networkpolicies` (`networking.k8s.io`)
-`get/list/create/delete` (create/delete for the per-run CA + file-secrets
-Secrets and NetworkPolicy; **`list` is required by the orphan reaper** —
-see "Orphan garbage collection" above). Enable via:
+`pods/exec:create/get`, `pods/status:get`,
+`networkpolicies` (`networking.k8s.io`) `get/list/create/delete`, and
+`secrets:create/patch/delete` — **no `get`, `list`, `watch` or `update` on
+secrets, and no `pods/log`** (a log read is a GET no admission policy sees:
+granted, it would read the logs of every pod of the namespace). A Role cannot scope a verb by label or name, so a read verb on
+secrets would read every Secret of the namespace (the auth ring, the
+platform's LLM keys). The driver needs none: it writes the per-run Secrets by
+server-side apply (one PATCH: create + patch), they are owned by their
+sandbox pod, and the orphan reaper deletes them by name (see "Orphan garbage
+collection" above). The server pod shares the ServiceAccount and mounts no
+token (`automountServiceAccountToken: false`): it never calls the Kubernetes
+API.
+
+The missing read verbs do not make the account blind. A write or a delete
+answers with the object it touched — a PATCH (a server-side apply,
+`--dry-run=server` included) and a DELETE (a dry-run one with
+`propagationPolicy: Foreground` included) return the whole Secret, data and
+all — so `patch` and `delete` reach any Secret whose name is known (names
+show in pod specs); `create` admits a `kubernetes.io/service-account-token`
+Secret the token controller fills with a non-expiring token; `pods: create`
+mounts any Secret into a pod the account then execs into; and `pods/exec`
+reaches every pod of the namespace, the server's environment included. The
+chart therefore renders, with the Role, a **ValidatingAdmissionPolicy**
+(`templates/runner-admission-policy.yaml`: one policy for secrets, one for
+pods and their CONNECT subresources, each bound with `validationActions:
+[Deny]` to the release namespace and matched on the sandbox ServiceAccount's
+username, so no other identity is evaluated). Each validation closes one
+reach and names it in its refusal:
+
+| Request by the sandbox ServiceAccount | Admitted only when |
+| --- | --- |
+| any Secret request | it is not a dry-run (the driver sends none; a dry-run echoes the object and leaves nothing behind) |
+| Secret create, update, delete | the name is `iterion-run-<id>-secret-files` or `iterion-run-<id>-ca` |
+| Secret create, update | type `Opaque`; `ownerReferences` names the v1 Pod the Secret is named after; label `iterion.io/managed=true` |
+| Secret update, delete | the existing Secret already carries `iterion.io/managed=true` |
+| pod create, delete | the pod is named `iterion-run-*` |
+| pod delete | the pod carries `iterion.io/component=sandbox-run` |
+| pod create | no host namespace (`hostPID`, `hostIPC`, `hostNetwork`); every container and init container runs non-root (`runAsNonRoot`), unprivileged, with `allowPrivilegeEscalation: false`, capabilities `drop: [ALL]` and none added — the shape the driver renders; a pod sharing the node's PID namespace, or privileged, would read every process's environment and mounted Secrets on its node through `/proc` |
+| pod create | every volume is an emptyDir, the pod's own `<pod>-secret-files` / `<pod>-ca`, or a source listed in `runner.sandbox.admissionPolicy.listedVolumeSources`; no container or init container takes env from a Secret or ConfigMap (`valueFrom.secretKeyRef`, `valueFrom.configMapKeyRef`, `envFrom`); `automountServiceAccountToken: false` |
+| exec, attach, port-forward, proxy | into an `iterion-run-*` pod |
+
+The pods a run may mount beyond its own Secrets are the operator's list:
+`runner.sandbox.admissionPolicy.listedVolumeSources` takes `type:name` pairs
+(`pvc`, `configmap`, `secret`), the same pairs the runner's
+`ITERION_SANDBOX_CLOUD_MOUNT_SOURCES` lists for `sandbox.mounts`; a malformed
+pair fails the render. `imagePullSecrets` stay open: they belong on the
+namespace's ServiceAccount, whose admission plugin injects them.
+
+What the policy leaves is the runs' own material: every runner of a release
+shares the one account, so the account still writes to (and reads back, by a
+non-dry-run write the Secret's managed fields record) any run's per-run
+Secret, as it still execs into any sandbox pod. No platform Secret is
+reachable.
+
+The policy needs `admissionregistration.k8s.io/v1`, served from Kubernetes
+1.30. On an older cluster set `runner.sandbox.admissionPolicy.enabled: false`
+— the chart detects nothing, so the render stays the same offline — and the
+account keeps the reach above over **every Secret of the namespace**, read
+by name. Enable via:
 
 ```yaml
 # values-prod.yaml
 runner:
   sandbox:
     enabled: true
+    admissionPolicy:
+      enabled: true          # default; false only on Kubernetes < 1.30
+      listedVolumeSources: [] # e.g. ["pvc:shared-cache", "configmap:tool-config"]
 ```
 
-V1 limitations (deferred to V2):
+#### Upgrading a sandbox Role
+
+- **A Role bound by hand** (`serviceAccount.create: false`, the account named
+  in `serviceAccount.name`) needs `patch` on `secrets` beside `create` and
+  `delete`: the driver writes its per-run Secrets by server-side apply.
+  Without it every Start that mounts file secrets or the egress CA fails
+  `Forbidden`. `get`, `list`, `watch` and `update` on secrets can go. The
+  chart renders its admission policy only with its own ServiceAccount: an
+  operator binding the Role by hand brings the policy too (render
+  `templates/runner-admission-policy.yaml` with `serviceAccount.create=true`
+  and the account's name, or write the equivalent), or keeps the reach the
+  RBAC section above describes.
+- **Per-run Secrets an older runner wrote** carry no owner, and the reaper
+  lists no Secret any more, so nothing sweeps them. Delete them as a cluster
+  admin once, while no run is active (every per-run Secret is then stale):
+
+  ```sh
+  kubectl -n <namespace> delete secret -l iterion.io/managed=true,iterion.io/component=sandbox-run
+  ```
+
+#### V1 limitations (deferred to V2)
 
 - **Per-run NetworkPolicy** is synthesised (V2-5) **when the run's
   proxy runs** — a non-open `network:` policy, a Layer 2 rewriter
@@ -3059,7 +3369,38 @@ V1 limitations (deferred to V2):
   Bind mounts are explicitly rejected — pods have no host
   filesystem; the error message points authors at the PVC
   alternative. PVCs must exist in the namespace before the run pod
-  is admitted; iterion does not provision them. Secrets always
+  is admitted; iterion does not provision them.
+  **In cloud mode a `secret`, `pvc` or `configmap` mount is refused
+  unless the operator lists it.** Such a mount names an object of the
+  runner's own namespace — where the platform's Secrets (database
+  credentials, the secrets-encryption key, auth secrets) and data
+  volumes live — and the kubelet mounts it for the pod whatever the
+  mount's author may read. The operator admits objects one by one in
+  `ITERION_SANDBOX_CLOUD_MOUNT_SOURCES` on the runner: `type:source`
+  pairs separated by commas, spaces, tabs or newlines
+  (`pvc:cargo-cache,secret:db-creds,configmap:app-cfg`), matched exactly
+  on type and name, no globs. A listed pair is open to every workflow
+  that runner serves: a listed `pvc` is writable by all of them unless
+  the mount line says `readonly`, a listed `secret` or `configmap` is
+  readable by all of them (the kubelet mounts those read-only). List only
+  what all its tenants may use that way. Unset, every such
+  mount is refused. The refusal is typed: the cloud admission refuses the run
+  before its sandbox starts (`cloud_mount_refused`), and the kubernetes
+  driver refuses to build the pod — every path to a sandbox pod (the
+  workflow's `sandbox: mounts:`, a repository devcontainer's `mounts`,
+  sub-bot children, resumes, every runner pool) goes through that one
+  translation. The message names the mount line and, when the source is a
+  valid object name, the pair to list.
+  A malformed entry stops the runner at boot (and refuses every pod it
+  would build); the variable is read from the inherited environment
+  only, so a project `.env` that plants it is ignored, and the refusal
+  says so. `type=emptydir` and the driver's own per-run Secrets (the
+  egress CA, the secret files) are not judged. The check is armed
+  wherever the kubernetes driver runs, and that driver is selected on a
+  cloud host only — `ITERION_MODE=cloud`, or inside a pod
+  (`KUBERNETES_SERVICE_HOST` set) unless `ITERION_MODE=local` — so an
+  `iterion run` inside a pod judges these mounts too; a run that selects
+  another driver renders every mount as declared. Secrets always
   mount with `defaultMode=0400`. `type=emptydir` names no source —
   its storage is driver-owned; without a `size=` the emptyDir is
   bounded only by the kubelet's ephemeral-storage limits. A `size=`
@@ -3189,15 +3530,35 @@ Sandboxed `claw` calls are executed by running the hidden
 `iterion __claw-runner` command inside the container. The runtime emits
 `sandbox_claw_routed_via_runner` when this path is used and, on local
 hosts, tries to bind-mount a discovered host `iterion` binary at
-`/usr/local/bin/iterion`. If the container still cannot find `iterion`,
+`/usr/local/bin/iterion`. Only an ELF file is mounted: a host binary the
+Linux container cannot exec (a Windows `iterion.exe`, a macOS Mach-O) or
+cannot read is skipped with a warning naming its path, and the image's
+own `iterion` runs — `iterion sandbox doctor` prints the same reason on
+its `not mounted` line. If the container still cannot find `iterion`,
 use an iterion sandbox image that includes the binary, add it to your
-custom image, set `ITERION_BIN` so the host can mount it, or add an
-explicit read-only mount that places a compatible `iterion` binary on
-the container PATH.
+custom image, set `ITERION_BIN` to a Linux build so the host can mount
+it, or add an explicit read-only mount that places a compatible
+`iterion` binary on the container PATH.
 
 The bind and the `sandbox_claw_routed_via_runner` event are decided on
 the backend DISPATCH resolves, launch overrides included — so a workflow
 of `claude_code` nodes run with `--backend '*=claw'` gets both.
+
+### `inbox_unbound` on a sandboxed `claw` node
+
+The node ran without the operator inbox: messages queued for it stay
+`queued`. The launcher relays the inbox to a runner that announces it can
+read one, and the event's `reason` says why it did not:
+
+- the runner did not announce the relay in time — the container was slow to
+  start (raise `ITERION_INBOX_STARTUP_WINDOW`), or its `iterion` predates the
+  relay (update the image, or let the host binary be mounted as above), or
+  the window is `0`;
+- the launcher found no execution owner for the run, or run and node
+  identities that disagree: nothing in the sandbox settings changes that.
+
+The run store itself never needs to be reachable from the container
+([ADR-195](adr/195-the-launcher-relays-the-operator-inbox-to-sandboxed-claw.md)).
 
 ### `network_blocked` events you don't expect
 

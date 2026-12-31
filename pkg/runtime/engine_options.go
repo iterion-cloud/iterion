@@ -7,14 +7,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/scripthost"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/workspacetrack"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/workspacetrack"
 )
 
 // WithSubbotRunner wires the closure invoked by `subbot` nodes.
@@ -61,6 +63,10 @@ type SharedSandbox struct {
 	// the parent's credential admission read it: an adopted child's own
 	// admission judges its nodes on the same mount (ADR-161 decision 4).
 	CredentialHome credroute.SandboxHomeState
+	// GitPush is the push allowance of the run that owns the sandbox: its
+	// git gateway enforces it for every git command in the container, so a
+	// child whose own allowance is not within it is refused adoption.
+	GitPush secrets.GitPushAllowance
 }
 
 // WithSharedSandbox makes the engine execute every node in the given
@@ -149,7 +155,7 @@ func WithRepoDevbox(mode string) EngineOption {
 // WithSandboxDefaultImage sets the image ref used as fallback when
 // `sandbox: auto` is active but no .devcontainer/devcontainer.json is
 // found. Empty string lets the runtime pick the built-in default
-// (`ghcr.io/socialgouv/iterion-sandbox-slim:<iterion-version>`).
+// (`ghcr.io/iterion-cloud/iterion-sandbox-slim:<iterion-version>`).
 func WithSandboxDefaultImage(ref string) EngineOption {
 	return func(e *Engine) { e.sandboxDefaultImage = ref }
 }
@@ -642,6 +648,16 @@ func WithCodemodeOverride(mode string, bounds *scripthost.Limits) EngineOption {
 	return func(e *Engine) { e.codemodeOverride, e.codemodeBoundsOverride = mode, bounds }
 }
 
+// WithResumeCodemodeQuota supplies only the quota dimensions explicitly restated at resume.
+func WithResumeCodemodeQuota(quota store.CodemodeScratchLimits) EngineOption {
+	return func(e *Engine) { e.resumeCodemodeQuota = quota }
+}
+
+// WithResumeCodemodeQueuedAt pins a published quota restatement to its exact queued marker.
+func WithResumeCodemodeQueuedAt(at time.Time) EngineOption {
+	return func(e *Engine) { e.resumeCodemodeQueuedAt = at }
+}
+
 // WithRoutingPolicy pins the launch-frozen outcome contract on the
 // engine; it is persisted on the run doc at start (same
 // replay-from-the-doc doctrine as the model pins).
@@ -652,10 +668,20 @@ func WithRoutingPolicy(p *store.RoutingPolicy) EngineOption {
 // WithForceResume allows resuming a run even when the workflow source has
 // changed since the run was started. The hash mismatch is logged as a warning
 // instead of causing an error. It accepts a changed source (and a changed
-// artifact contract), never the loss of the run's scratch:
-// WithAcceptScratchLoss is that consent.
+// artifact contract) and acknowledges possible replay after cancellation
+// or an unresolved approved dispatch, never the loss of the run's scratch:
+// WithAcceptScratchLoss is that consent. The replay is accepted for this resume
+// alone (WithReplayConsentSpent), the source for as long as the engine lives.
 func WithForceResume(force bool) EngineOption {
 	return func(e *Engine) { e.forceResume = force }
+}
+
+// WithReplayConsentSpent says that the resume WithForceResume came with claimed
+// the run once already: the operator was shown what could run again then, not
+// what that execution left undecided since, so the resume refuses the replay
+// (AMBIGUOUS_EFFECT) as one without the flag does.
+func WithReplayConsentSpent(spent bool) EngineOption {
+	return func(e *Engine) { e.replayConsentSpent = spent }
 }
 
 // WithAcceptScratchLoss lets a resume go on although its scratch does not
@@ -669,6 +695,17 @@ func WithForceResume(force bool) EngineOption {
 // a loss that execution met.
 func WithAcceptScratchLoss(accept bool) EngineOption {
 	return func(e *Engine) { e.acceptScratchLoss = accept }
+}
+
+// WithResumeRunCheck hands Resume the check the run it loads by ID must pass
+// before any step of the resume acts on it. A surface that admitted the
+// resume on the run's birth passes its comparison (runview.ActionOrigin's
+// Verify): the run lock is a file of the admitted run's directory, so a
+// successor recreated under the ID after that surface's last check would
+// otherwise be the run this engine claims and executes. Nil, the default,
+// checks nothing: the CLI, a detached `iterion resume`, the cloud runner.
+func WithResumeRunCheck(check func(*store.Run) error) EngineOption {
+	return func(e *Engine) { e.resumeRunCheck = check }
 }
 
 // WithOnResumeClaimed calls fn once, the moment a resume claims the run:
@@ -687,6 +724,37 @@ func WithOnResumeClaimed(fn func()) EngineOption {
 // not wait on another run, reads this rather than the claim.
 func WithOnResumeAdmitted(fn func()) EngineOption {
 	return func(e *Engine) { e.onResumeAdmitted = fn }
+}
+
+// WithResumeClaimGuard hands every resume claim a check of the run document
+// it is about to claim from, called once per claim attempt before any write
+// of the claim — after the supersession check, on every claim road (a quota
+// or handoff restatement, a correction entry, a plain or queued-attempt
+// claim). An error refuses the claim with nothing written: the engine returns
+// it wrapped, and records no status for it. A guard also makes the pause path
+// claim first (claimsFirst), so no write of that path moves the run to a
+// status the guard did not see. Not propagated to a subbot child's engine.
+// The cloud runner passes its capacity guard (store.ErrCapacityPlaceLost,
+// store.ErrCapacityLedgerUnavailable).
+func WithResumeClaimGuard(guard func(ctx context.Context, run *store.Run) error) EngineOption {
+	return func(e *Engine) { e.resumeClaimGuard = guard }
+}
+
+// WithOnResumablePark calls fn after EACH write of failed_resumable the
+// engine makes on its own run — a node's failure, a resumable `fail` node,
+// an interruption, a timeout, the setup phase, a sandbox start, the budget
+// preflight, a resume whose pause handoff did not complete, a failed
+// restoration of child resources, the failed re-invocation of a denied tool
+// approval, the stop of a prepared run — with the code it wrote and the
+// error it returns for that park:
+// the error its caller will read, sentinels included (a deliberate failure, a
+// trust refusal), or nil where that error carries nothing beyond the code. A
+// caller that holds places for the run past the engine's return reads them to
+// start that hold at the park itself, not after its own post-engine steps.
+// TestEveryEngineParkFiresTheHook inventories the park's writers from the
+// store's source and keeps a new one from skipping the hook.
+func WithOnResumablePark(fn func(ctx context.Context, code store.FailureCode, returned error)) EngineOption {
+	return func(e *Engine) { e.onResumablePark = fn }
 }
 
 // WithQueuedAttempt makes the resume claim of a queued run the claim of one
@@ -710,14 +778,12 @@ func WithResumeReceiptID(id string) EngineOption {
 	return func(e *Engine) { e.resumeReceiptID = id }
 }
 
-// WithArtifactContractsPrevalidated avoids re-running the contract-only gate
-// when an in-process launch authority has just validated the same immutable
-// artifact set synchronously. Under enforce, exact checkpoint bodies are still
-// loaded and identity-checked by Resume because they are required to rebuild
-// execution state; legacy/report retain their compatibility behavior. Do not
-// carry this option across a process or queue boundary.
-func WithArtifactContractsPrevalidated(prevalidated bool) EngineOption {
-	return func(e *Engine) { e.artifactContractsChecked = prevalidated }
+// WithResumeCause names why the trigger resumes the run (ADR-184): a
+// capacity retry, a recovery after a lost runner, an operator resume of a
+// run the claim finds queued. It wins over the cause the claim path knows
+// (an answer, a failure), keeping that path's gate; "" leaves the path's own.
+func WithResumeCause(kind store.AttemptCauseKind) EngineOption {
+	return func(e *Engine) { e.resumeCause = kind }
 }
 
 // WithArtifactResumePreflight reuses the immutable artifact bodies loaded by
@@ -747,6 +813,14 @@ func WithWorkDir(dir string) EngineOption {
 		e.workDir = dir
 		e.workDirDelegated = dir != ""
 	}
+}
+
+// WithAttemptWorkspace says that the directory WithWorkDir names was made for
+// this attempt of the run. A resume then works there, not in the directory the
+// run's document names: that one belonged to an earlier attempt, or to the
+// parent of a fork. A managed worktree keeps the document's.
+func WithAttemptWorkspace() EngineOption {
+	return func(e *Engine) { e.attemptWorkspace = true }
 }
 
 // WithRunEnv supplies the immutable project environment snapshot used by host
@@ -810,23 +884,84 @@ func WithContributionsUnresolved() EngineOption {
 	return func(e *Engine) { e.contributionsUnresolved = true }
 }
 
-// EnvOutputValidation selects strict runtime output validation on every surface.
-// The default warns and preserves outputs from nodes not validated by their executor.
-const EnvOutputValidation = "ITERION_STRICT_OUTPUT_VALIDATION"
+// EnvOutputValidation is the output-validation dial, read once per engine on
+// every surface (run, resume, subbot, studio, runner, dispatcher). It has
+// three positions:
+//
+//   - unset or empty — the default: an output that misses its declared
+//     schema is reported (node_output_schema_mismatch) and kept, and a tool
+//     recipe that declares `output:` and prints something else than a JSON
+//     object fails its node (model.ToolStdoutNotJSONError);
+//   - on (1, true, yes, y, on, enabled) — strict: every mismatch fails the
+//     node as well;
+//   - off, written out (0, false, no, n, off, disabled) — every mismatch is
+//     reported and kept, and a tool recipe's non-JSON stdout is wrapped as
+//     `{"result": "<text>"}` again.
+//
+// An unknown value warns and reads as unset.
+const EnvOutputValidation = model.EnvStrictOutputValidation
 
-func defaultOutputValidation() bool {
+// outputValidationDial is one position of EnvOutputValidation.
+type outputValidationDial uint8
+
+const (
+	outputValidationDefault outputValidationDial = iota
+	outputValidationStrict
+	outputValidationOff
+)
+
+func outputValidationFromEnv() outputValidationDial {
 	raw := os.Getenv(EnvOutputValidation)
-	enabled, known := parseEnvBool(raw)
-	if !known {
-		iterlog.New(iterlog.LevelWarn, os.Stderr).Warn("OUTPUT_VALIDATION_INVALID: %s=%q is not a boolean; using advisory validation", EnvOutputValidation, raw)
+	if strings.TrimSpace(raw) == "" {
+		return outputValidationDefault
 	}
-	return enabled
+	enabled, known := parseEnvBool(raw)
+	switch {
+	case !known:
+		iterlog.New(iterlog.LevelWarn, os.Stderr).Warn("OUTPUT_VALIDATION_INVALID: %s=%q is not a boolean; using the default (advisory validation, a tool node's non-JSON stdout under `output:` refused)", EnvOutputValidation, raw)
+		return outputValidationDefault
+	case enabled:
+		return outputValidationStrict
+	}
+	return outputValidationOff
 }
 
-// WithOutputValidation selects strict rejection instead of advisory warnings.
+func defaultOutputValidation() bool {
+	return outputValidationFromEnv() == outputValidationStrict
+}
+
+// WithOutputValidation sets the output-validation dial by hand, over the
+// environment: true is its strict position, false its explicit off — advisory
+// warnings, and a tool recipe's non-JSON stdout wrapped (EnvOutputValidation).
 // Executor-validated LLM outputs retain their validation and correction loop.
 func WithOutputValidation(enabled bool) EngineOption {
-	return func(e *Engine) { e.validateOutputs = enabled }
+	return func(e *Engine) {
+		e.validateOutputs = enabled
+		e.toolStdoutWrapped = !enabled
+	}
+}
+
+// EnvOutputRefs is the dial on what a tool body's unresolved
+// `{{outputs.<node>.<field>}}` does when the producer ran and its own
+// `output:` schema declares the field. On by default: the node fails before
+// its body runs (model.UnresolvedOutputRefError). Off, written out (0, false,
+// no, n, off, disabled), restores the rendering of the hole — the reference's
+// own text in a `command:` / `postcondition:`, `null` in a `script:` or an
+// action parameter. Every other hole renders that way on both positions. An
+// unknown value warns and keeps the default.
+const EnvOutputRefs = model.EnvStrictOutputRefs
+
+func defaultOutputRefsOwed() bool {
+	raw := os.Getenv(EnvOutputRefs)
+	if strings.TrimSpace(raw) == "" {
+		return true
+	}
+	enabled, known := parseEnvBool(raw)
+	if !known {
+		iterlog.New(iterlog.LevelWarn, os.Stderr).Warn("OUTPUT_REFS_INVALID: %s=%q is not a boolean; keeping the default (an owed output reference fails its tool node)", EnvOutputRefs, raw)
+		return true
+	}
+	return enabled
 }
 
 // WithOutputCorrectionBudget bounds the number of optional correction calls

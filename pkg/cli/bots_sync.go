@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/botdeps"
+	"github.com/iterion-cloud/iterion/pkg/botdeps"
 )
 
 // BotSyncResult describes one materialized lockfile dependency.

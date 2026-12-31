@@ -1,8 +1,9 @@
 package model
 
 import (
-	"github.com/SocialGouv/iterion/pkg/backend/effortlevel"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/apikit"
+	"github.com/iterion-cloud/iterion/pkg/backend/effortlevel"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/apikit"
 )
 
 // effortRank returns a comparable ordinal for reasoning_effort levels
@@ -23,6 +24,15 @@ func wireEffort(effort string) string {
 // coerceEffort maps effort onto supported (effortlevel.Coerce).
 func coerceEffort(effort string, supported []string, def string) string {
 	return effortlevel.Coerce(effort, supported, def)
+}
+
+// coerceEffortForRoute keeps the ACP Responses and Messages matrices
+// independent of the default claw clients, including the sandbox relay.
+func coerceEffortForRoute(effort string, route modelroute.Route) string {
+	if supported := route.ACPEfforts(); len(supported) != 0 {
+		return coerceEffort(wireEffort(effort), supported, "")
+	}
+	return coerceEffortForModel(effort, route.CapabilityID())
 }
 
 // coerceEffortForModel resolves the model's effort matrix via

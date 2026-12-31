@@ -1,7 +1,7 @@
 package boardmongo_test
 
 import (
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
 	"sync"
 	"testing"
 )

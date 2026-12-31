@@ -4,10 +4,17 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -56,6 +63,7 @@ type activeConn struct {
 	serverURL string // trailing-slash base: http://127.0.0.1:<port>/ or https://<cloud>/
 	jar       *cloudTokenJar
 	cancel    context.CancelFunc // cloud refresh loop; nil for local
+	opens     uint64             // reopens of this cloud entry, guarded by App.mu
 }
 
 // lookupConn returns the open connection with the given id, or nil.
@@ -78,6 +86,23 @@ func (a *App) registerConnLocked(c *activeConn) {
 		prev.cancel()
 	}
 	a.conns[c.id] = c
+}
+
+// dropConnsOnServerLocked removes every connection registered on serverURL
+// (a server that stopped), stopping its refresh loop. Caller holds a.mu.
+func (a *App) dropConnsOnServerLocked(serverURL string) {
+	if serverURL == "" {
+		return
+	}
+	for id, c := range a.conns {
+		if c.serverURL != serverURL {
+			continue
+		}
+		if c.cancel != nil {
+			c.cancel()
+		}
+		delete(a.conns, id)
+	}
 }
 
 // OpenConnection activates the connection with the given id (a local project
@@ -111,6 +136,11 @@ func (a *App) OpenConnection(id string) (*Project, error) {
 // project and registers it. Reuses the existing daemon lifecycle so a project
 // already open in another pane shares the one daemon.
 func (a *App) openLocalConn(p *Project) error {
+	// Daemons opted out (ITERION_DESKTOP_ATTACH_DAEMON=0): the one embedded
+	// server is the only local backend, so no path here starts a daemon.
+	if !attachDaemonEnabled() {
+		return a.openOnEmbeddedServer(p)
+	}
 	// Already open — reuse the live entry (e.g. the startup-registered current
 	// connection, which may point at the in-process embedded server rather than
 	// a daemon). Re-deriving here would spawn a redundant daemon and shadow it.
@@ -135,6 +165,88 @@ func (a *App) openLocalConn(p *Project) error {
 	return nil
 }
 
+// openOnEmbeddedServer opens a local project with daemons off: the project
+// the embedded server serves now opens on it, registered afresh on the
+// server's current URL; any other project would need a daemon of its own and
+// is refused with the ways out. What the server serves is read from it, not
+// remembered: a pane's project switcher (POST /api/projects/switch) swaps its
+// work dir in place, on the same URL, without the App hearing of it.
+func (a *App) openOnEmbeddedServer(p *Project) error {
+	a.mu.RLock()
+	serverURL := a.embeddedURL
+	a.mu.RUnlock()
+	if serverURL == "" {
+		return fmt.Errorf("ITERION_DESKTOP_ATTACH_DAEMON is off and the embedded server is not running, so %q cannot open: restart Studio", p.Name)
+	}
+	served, err := embeddedServedDir(serverURL)
+	if err != nil {
+		return fmt.Errorf("open %q on the embedded server: %w", p.Name, err)
+	}
+	dir := p.Dir
+	if dir == "" {
+		dir = defaultFallbackProjectDir()
+	}
+	if !sameDir(served, dir) {
+		return fmt.Errorf("ITERION_DESKTOP_ATTACH_DAEMON is off, so one embedded server serves one project at a time, and it serves %s, not %q: switch it to %q with the project switcher (Ctrl+P) of the pane it serves, or unset ITERION_DESKTOP_ATTACH_DAEMON and restart Studio to give each project its own daemon", served, p.Name, p.Name)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.embeddedURL != serverURL {
+		return fmt.Errorf("the embedded server restarted while %q was opening: open it again", p.Name)
+	}
+	a.registerConnLocked(&activeConn{id: p.ID, kind: ProjectKindLocal, serverURL: serverURL})
+	return nil
+}
+
+// embeddedInfoTimeout bounds the read of what the in-process server serves,
+// so a wedged server fails the open instead of hanging it.
+const embeddedInfoTimeout = 5 * time.Second
+
+// embeddedServedDir returns the work dir the studio server at serverURL
+// serves now, from its GET /api/server/info (the work_dir field a local
+// server always reports).
+func embeddedServedDir(serverURL string) (string, error) {
+	client := &http.Client{Timeout: embeddedInfoTimeout}
+	endpoint := strings.TrimRight(serverURL, "/") + "/api/server/info"
+	resp, err := client.Get(endpoint)
+	if err != nil {
+		return "", fmt.Errorf("read what it serves: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("read what it serves: GET %s returned %s", endpoint, resp.Status)
+	}
+	var info struct {
+		WorkDir string `json:"work_dir"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&info); err != nil {
+		return "", fmt.Errorf("read what it serves: decode GET %s: %w", endpoint, err)
+	}
+	if info.WorkDir == "" {
+		return "", fmt.Errorf("read what it serves: GET %s reports no work_dir", endpoint)
+	}
+	return info.WorkDir, nil
+}
+
+// sameDir reports whether two paths name the same directory: equal once
+// cleaned, or the same file on disk (a symlink, or a case-insensitive
+// filesystem spelling it differently). A path that cannot be stat'ed is
+// not the same as another.
+func sameDir(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	ai, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bi, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(ai, bi)
+}
+
 // openCloudConn opens a cloud connection into the workspace registry: it
 // resolves the connection's ONE jar (the current connection's active jar
 // when that is this connection — a pane reuses it instead of building a
@@ -146,16 +258,21 @@ func (a *App) openLocalConn(p *Project) error {
 func (a *App) openCloudConn(ctx context.Context, p *Project) error {
 	// Reuse an already-open jar so re-opening doesn't spawn a second refresh
 	// loop or drop a live token.
-	if existing := a.lookupConn(p.ID); existing != nil && existing.jar != nil {
+	a.mu.Lock()
+	if existing := a.conns[p.ID]; existing != nil && existing.jar != nil {
+		// Closing the previous pane may still be waiting for a renewal.
+		// Reuse the same jar and loop, but supersede that close.
+		existing.opens++
+		a.mu.Unlock()
 		return nil
 	}
-	// ONE jar per connection: resolveConnectionJar hands back the live jar
-	// when the connection has one (a cloud connection already current —
-	// activated at startup or by a switch — holds its jar outside this
-	// registry), so opening its pane neither builds a second jar over the
-	// entry nor spawns a second presenter over the session.
-	prev := a.cloudJarFor(p.ID)
-	jar := resolveConnectionJar(prev, p.ID, p.CloudURL, a.keychain)
+	// A concurrent logout must take its hold on this jar before a late
+	// renewal can install a response or change the store.
+	prev := a.cloudJarForLocked(p.ID)
+	op := a.beginCloudOperationLocked(p.ID, p.CloudURL)
+	a.mu.Unlock()
+	defer a.endCloudOperation(op)
+	jar := op.jar
 	if prev == nil {
 		hydrated, err := jar.hydrate()
 		if err != nil {
@@ -166,6 +283,15 @@ func (a *App) openCloudConn(ctx context.Context, p *Project) error {
 		}
 	}
 	a.mu.Lock()
+	if jar.isRetired() {
+		a.mu.Unlock()
+		return errCloudConnectionClosed
+	}
+	if existing := a.conns[p.ID]; existing != nil && existing.jar != nil {
+		existing.opens++
+		a.mu.Unlock()
+		return nil
+	}
 	c := &activeConn{id: p.ID, kind: ProjectKindCloud, serverURL: cloudServerURL(p.CloudURL), jar: jar}
 	if a.ctx != nil && jar != a.cloudJar {
 		// A jar of its own gets a loop of its own; the active jar is renewed
@@ -194,38 +320,64 @@ func (a *App) openCloudConn(ctx context.Context, p *Project) error {
 func (a *App) CloseConnection(id string) error {
 	a.mu.RLock()
 	c := a.conns[id]
-	a.mu.RUnlock()
 	if c == nil {
+		a.mu.RUnlock()
 		return nil
 	}
-	if c.jar != nil {
-		// The presentation is a network call: it must not hold the app lock,
-		// and a close it refuses leaves the entry — jar and loop — in place.
-		if err := c.jar.closeForPane(a.ctx); err != nil {
-			return err
+	jar, opens := c.jar, c.opens
+	a.mu.RUnlock()
+	for {
+		if jar != nil {
+			// Presentation may use the network. A refusal keeps both
+			// the registry entry and its renewal loop alive.
+			if err := jar.closeForPane(a.ctx); err != nil {
+				return err
+			}
 		}
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	// The entry the close was decided for is the entry that goes: a sign-in
-	// that replaced it while the presentation ran keeps its own close.
-	if cur, ok := a.conns[id]; ok && cur == c {
+		a.mu.Lock()
+		cur := a.conns[id]
+		if cur != c || cur.jar != jar || cur.opens != opens {
+			// A replacement or reopen may reuse the same registry entry.
+			a.mu.Unlock()
+			return nil
+		}
+		if jar != nil && jar != a.cloudJar {
+			// The current jar still serves the shell. A secondary jar
+			// loses the right to write before another pane can open it.
+			if done := jar.retirePane(); done != nil {
+				a.mu.Unlock()
+				<-done
+				continue
+			}
+		}
 		if cur.cancel != nil {
 			cur.cancel()
 		}
 		delete(a.conns, id)
+		a.mu.Unlock()
+		return nil
 	}
-	return nil
 }
 
 // GetOpenConnections returns the ids of the connections currently open in the
-// workspace, so the shell can restore its panes after a reload.
+// workspace, so the shell can restore its panes after a reload. The order is
+// stable: the current connection first when it is open (the shell activates
+// the first id, so a reload after a switch shows the switched-to pane), then
+// the others by id.
 func (a *App) GetOpenConnections() []string {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	out := make([]string, 0, len(a.conns))
 	for id := range a.conns {
 		out = append(out, id)
+	}
+	slices.Sort(out)
+	if a.config != nil {
+		if cur := a.config.CurrentProject(); cur != nil {
+			if i := slices.Index(out, cur.ID); i > 0 {
+				out = slices.Insert(slices.Delete(out, i, i+1), 0, cur.ID)
+			}
+		}
 	}
 	return out
 }

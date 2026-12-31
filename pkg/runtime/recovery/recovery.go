@@ -16,7 +16,7 @@ import (
 	"math/rand/v2"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
 )
 
 // ActionKind is an alias for the engine-facing decision kind so existing
@@ -68,10 +68,10 @@ const DefaultMaxRetries = 3
 // lands failed_resumable; the run-level auto-resume loop owns the
 // reset-aware wait (pkg/cli/auto_resume.go).
 func UsageLimitRecipe() Recipe {
-	return RecipeFunc(func(_ context.Context, _ *runtime.RuntimeError, _ int) Action {
+	return RecipeFunc(func(_ context.Context, err *runtime.RuntimeError, _ int) Action {
 		return Action{
 			Kind:   ActionFailTerminal,
-			Reason: "provider usage window exhausted; resume after the quota resets (auto-resume waits for it)",
+			Reason: refusalReason(err, runtime.ErrCodeUsageLimitBlocked, "provider usage window exhausted; resume after the quota resets (auto-resume waits for it)"),
 		}
 	})
 }
@@ -162,18 +162,29 @@ func AuthFailedRecipe() Recipe {
 // second attempt builds the same request from the same schema and is
 // refused by the same parser.
 func SchemaUnusableRecipe() Recipe {
-	return RecipeFunc(func(_ context.Context, _ *runtime.RuntimeError, _ int) Action {
+	return RecipeFunc(func(_ context.Context, err *runtime.RuntimeError, _ int) Action {
 		return Action{
 			Kind:   ActionFailTerminal,
-			Reason: "the node's declared output schema is unusable by the serving backend — fix the schema (or the backend that cannot read it), then resume",
+			Reason: refusalReason(err, runtime.ErrCodeSchemaUnusable, "the node's declared output schema is unusable by the serving backend — fix the schema (or the backend that cannot read it), then resume"),
 		}
 	})
 }
 
 func CapabilityUnsupportedRecipe() Recipe {
-	return RecipeFunc(func(_ context.Context, _ *runtime.RuntimeError, _ int) Action {
-		return Action{Kind: ActionFailTerminal, Reason: "the selected backend cannot serve a declared capability — change the backend or its transport, then resume"}
+	return RecipeFunc(func(_ context.Context, err *runtime.RuntimeError, _ int) Action {
+		return Action{Kind: ActionFailTerminal, Reason: refusalReason(err, runtime.ErrCodeCapabilityUnsupported, "the selected backend cannot serve a declared capability — change the backend or its transport, then resume")}
 	})
+}
+
+// refusalReason is the remedy the provider refusal in err names when that
+// refusal is what classified it as code (runtime.ProviderRefusalRemedy), else
+// fallback: a code a refusal and another cause share says which of the two
+// the operator faces.
+func refusalReason(err *runtime.RuntimeError, code runtime.ErrorCode, fallback string) string {
+	if remedy := runtime.ProviderRefusalRemedy(err, code); remedy != "" {
+		return remedy
+	}
+	return fallback
 }
 
 // CapabilityDeniedRecipe: no retry at all. The node's declared grant was
@@ -361,6 +372,27 @@ func AmbiguousEffectRecipe() Recipe {
 	})
 }
 
+// ResumeInvalidRecipe: never retries. The resume spec itself is the problem
+// — at a node, a run fork's pinned conversation the backend refused to
+// replay (model.ForkReplayRefusal) — and the first execution consumed the
+// pinned state: an in-run retry would run the node from its prompt and redo
+// the work the resume exists to skip. Its reason is the refusal's remedy,
+// which depends on what was refused (runtime.ForkReplayRemedy). Registered
+// rather than left to Dispatch's unregistered-code fall-through, for
+// AmbiguousEffectRecipe's reason.
+func ResumeInvalidRecipe() Recipe {
+	return RecipeFunc(func(_ context.Context, rerr *runtime.RuntimeError, _ int) Action {
+		reason := ""
+		if rerr != nil {
+			reason = runtime.ForkReplayRemedy(rerr)
+		}
+		if reason == "" {
+			reason = "the resume spec cannot be served; fix it, then resume by hand — iterion will not retry this by itself"
+		}
+		return Action{Kind: ActionFailTerminal, Reason: reason}
+	})
+}
+
 // DefaultRecipes maps each well-known error code to its default
 // recipe. Hosts can override individual entries before installing.
 func DefaultRecipes() map[runtime.ErrorCode]Recipe {
@@ -378,11 +410,12 @@ func DefaultRecipes() map[runtime.ErrorCode]Recipe {
 		runtime.ErrCodeModelUnavailable:      ModelUnavailableRecipe(),
 		runtime.ErrCodeSchemaUnusable:        SchemaUnusableRecipe(),
 		runtime.ErrCodeProviderRequestInvalid: RecipeFunc(func(_ context.Context, err *runtime.RuntimeError, _ int) Action {
-			return Action{Kind: ActionFailTerminal, Reason: runtime.ProviderRequestRemedy(err)}
+			return Action{Kind: ActionFailTerminal, Reason: refusalReason(err, runtime.ErrCodeProviderRequestInvalid, runtime.ProviderRequestRemedy(err))}
 		}),
 		runtime.ErrCodeCapabilityUnsupported: CapabilityUnsupportedRecipe(),
 		runtime.ErrCodeCapabilityDenied:      CapabilityDeniedRecipe(),
 		runtime.ErrCodeAmbiguousEffect:       AmbiguousEffectRecipe(),
+		runtime.ErrCodeResumeInvalid:         ResumeInvalidRecipe(),
 	}
 }
 

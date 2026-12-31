@@ -2,6 +2,7 @@
 // /api/admin/users handlers.
 
 import { FeatureUnavailableError, guard404, request } from "./client";
+import type { components } from "./schema";
 import type { OrgRole, Role, UserStatus, UserView } from "./auth";
 
 export { FeatureUnavailableError };
@@ -34,6 +35,8 @@ export interface AdminUserOrgView {
   status?: string;
   purge_after?: string;
   role: OrgRole;
+  // Administers the LLM gateway over this organization.
+  gateway_admin?: boolean;
   personal?: boolean;
   joined_at?: string;
 }
@@ -93,6 +96,9 @@ export interface AdminUpdateUserInput {
   status?: UserStatus;
   is_super_admin?: boolean;
   name?: string;
+  // email moves the account's address at once (no confirmation link); the
+  // server notifies both the old and the new address.
+  email?: string;
 }
 
 export function listAdminUsers(q: AdminListUsersQuery = {}): Promise<AdminUsersResponse> {
@@ -121,11 +127,15 @@ export function updateAdminUser(
 // Mints a one-shot temporary password for a locked-out account (shown
 // once); the user's next sign-in goes through the forced-rotation flow
 // with it. Super-admin only.
+type AdminResetResult =
+  | components["schemas"]["adminResetPasswordResponse"]
+  | components["schemas"]["ActReceipt"];
+
 export function resetAdminUserPassword(
   userID: string,
-): Promise<{ temp_password: string }> {
+): Promise<AdminResetResult> {
   return guard404("admin-users", () =>
-    request<{ temp_password: string }>(
+    request<AdminResetResult>(
       `/admin/users/${encodeURIComponent(userID)}/reset-password`,
       { method: "POST" },
     ),
@@ -141,6 +151,7 @@ export interface AdminEraseUserResponse {
   already_erased: boolean;
   sessions_deleted: number;
   personal_access_tokens_revoked: number;
+  agora_devices_removed: number;
   sso_links_removed: number;
   memberships_removed: number;
   org_memberships_removed: number;

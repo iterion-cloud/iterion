@@ -11,14 +11,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate/piext"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate/pisdk"
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate/piext"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate/pisdk"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
 )
 
 // PiRPCBackend drives `pi --mode rpc` — a long-lived process iterion talks to
@@ -625,9 +625,10 @@ func piMCPServers(task Task, logger *iterlog.Logger) []piMCPServerSpec {
 	// Board transport, mirroring claude_code's wireBoardMCP: the runtime only
 	// populates BoardHTTPEndpoint/BoardRunToken for SANDBOXED runs, so keying
 	// the board solely on those left every non-sandboxed pi node (plain
-	// `sandbox: none`, ITERION_SANDBOX_DEFAULT=none, cloud runner pods, any
-	// host without a container runtime) with no board server at all — the bot
-	// looked healthy and simply never wrote. stdio is that case's transport.
+	// `sandbox: none`, ITERION_SANDBOX_DEFAULT=none, any host without a
+	// container runtime) with no board server at all — the bot looked healthy
+	// and simply never wrote. stdio is that case's transport, except where the
+	// board is the host's (Task.HostBoard), a cloud runner.
 	if HasBoardCapability(task.Capabilities) {
 		switch {
 		case task.BoardHTTPEndpoint != "" && task.BoardRunToken != "":
@@ -637,6 +638,9 @@ func piMCPServers(task Task, logger *iterlog.Logger) []piMCPServerSpec {
 				URL:       task.BoardHTTPEndpoint,
 				Headers:   map[string]string{"X-Iterion-Run": task.BoardRunToken},
 			})
+		case task.HostBoard:
+			warn("[%s#%d/%s] board capabilities granted, but the run's board is the host's and BoardHTTPEndpoint/BoardRunToken are not configured; board disabled for this node",
+				task.NodeID, task.Iteration, BackendPi)
 		case task.Hostless():
 			if selfPath := proc.LocateIterionBinary(); selfPath == "" {
 				warn("[%s#%d/%s] board capabilities granted but the iterion CLI binary could not be resolved; board disabled for this node",

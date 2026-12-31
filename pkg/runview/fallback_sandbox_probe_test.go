@@ -12,12 +12,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/sandbox/noop"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/noop"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // stubSandboxDriver is a constructible sandbox.Driver for the registry
@@ -84,7 +84,7 @@ func buildWithCodexFallback(t *testing.T, drivers map[string]sandbox.DriverConst
 		RunFallback:    []ir.Fallback{{Backend: "codex", Model: "gpt-5.4"}},
 		SandboxDrivers: drivers,
 	}
-	if _, err := BuildExecutor(spec); err != nil {
+	if _, err := BuildExecutor(preparedExecutorFixture(t, spec)); err != nil {
 		t.Fatalf("BuildExecutor: %v", err)
 	}
 	evts, err := st.LoadEvents(context.Background(), spec.RunID)

@@ -28,7 +28,7 @@ stateDiagram-v2
     pending --> pending: superseded - a strictly newer decision owns the check, nothing is written
     success: success - no blocking findings above the threshold, N total
     failure_verdict: failure - N blocking findings above the threshold, address them or a maintainer overrides
-    failure_synthetic: failure - review died, parked on the DLQ, declined, or refused to certify
+    failure_synthetic: failure - review died, parked on the DLQ, declined, refused to certify, or verdict on the PR with its status not posted
     failure_verdict --> success: a push re-reviews under review_on_sync, or a maintainer runs /revi approve
     failure_verdict --> failure_verdict: the auto-fix lane reads this red once per head - its push is a new revision, never a rewrite here
     failure_synthetic --> success: the relaunched run posts its real verdict, or a maintainer approves
@@ -42,7 +42,8 @@ Reading notes:
 
 - **One head, one diagram.** A push is a *new* revision with its own `absent` start state, and the gate refuses to retarget a verdict whose `audited_sha` no longer matches the head. One exception: a **recorded refusal** answers the head the pull request is at *now*. The repair reads and writes that head, and posts a `failure` naming the refusal on a revision this run never reviewed — because the premise behind standing down, "the newer head has its own review", is exactly what a refused pin leaves unproven when `review_on_sync` is off.
 - **A claim is not an answer.** `isGateInFlight` keeps the two apart: a guard reading "this head has a status, so someone answered" would silence the repair, and a guard reading every claim as unanswered would paint `review died` over a live review.
-- **`failure` is two states, not one.** `isSyntheticGateInterruption` matches the reconciler's own descriptions; the auto-fix lane refuses to run on one, because there are no findings behind it.
+- **`failure` is two states, not one.** `isSyntheticGateInterruption` matches the reconciler's own descriptions; the auto-fix lane refuses to run on one, because it is not a verdict — even when the bot's verdict sits on the pull request beside it.
+- **A run that held the claim and did not answer it does not end `finished`.** The publish endpoint returns `gate_disposition` (`posted`, `deferred`, `superseded`, `refused`, `failed`), and each gating bot types its own end from it: `GATE_STATUS_NOT_POSTED` when its verdict landed and the status did not, `VERDICT_NOT_PUBLISHED` when neither did. A gate the server holds or answers is not the run's to type, nor is a run with no publish grant (a local run holds no claim). The reconciler answers `GATE_STATUS_NOT_POSTED` with "verdict on the PR, status not posted (…)", never with "review died".
 - **Four of the six writers claim.** The publish endpoint, a deferred replay, `/revi approve` and the synthetic failure all take `claimGateDecision` on the forge, repo, head and check before writing; `reassertNewerVerdict` writes under the claim it already holds, and the launch's claim is a deliberately unguarded read-then-write — self-healing, because the verdict that follows it always claims the authority and lands on top.
 - `forge.CommitStateError` is reserved: no writer here constructs one. It exists on the read side — `commitStateFromGitLab` maps a canceled or skipped job to it, and a non-empty state that is neither the claim nor a synthetic marker is read as a real verdict, so the repair stands down on it.
 
@@ -97,7 +98,7 @@ sequenceDiagram
 | server | Replays a deferred verdict once its wait is over, at most twelve posts for one verdict | `replayGateDeferral`, `retireDeferredGrant` |
 | server | Opt-in zero-touch lane: launches the fixer on a red non-synthetic status on the reviewed head, once per head and at most five times per PR | `autofixForRunID`, `maxAutofixAttemptsPerPR` |
 | user | Comments `/revi approve` with a reason: force-greens the repo's pinned context through the same claim, decided at click time, launching no run | `handlePRForgeReviewApprove`, `postApproveGateStatus` |
-| CI | A `merge_group` branch is not a pull request, so no review runs on it: a repo-owned job mirrors the PR head's verdict onto the queue SHA | `.github/workflows/merge-queue-gate.yml` |
+| CI | A `merge_group` branch is not a pull request, so no review runs on it: a repository with a queue mirrors the PR head's verdict onto the queue SHA with a workflow of its own (this repository has no queue) | [merge-gate.md](../merge-gate.md#github-merge-queues) |
 
 ## States
 
@@ -119,7 +120,7 @@ Run-side marks are a **different** vocabulary: `settleGateRun` writes one `gateS
 - **Publish** — missing header: `401`; unknown or expired token: `401`; a `pr_url` outside the grant's repo: `403`; a malformed verdict block, an empty review, a `pr_url` off the connection's host: `400`; a provider with no review client: `501`; a failed review still posts the gate, then answers `502`.
 - **Gate status** — a PR that is not open: no status on a head that left the merge decision; an `audited_sha` that is not 7-40 hex, or that no longer equals the head: refused and recorded as a `gateRefusal` on the grant; an absent pin still posts and reports `gate_sha_unpinned`; a lost `claimGateDecision`: `superseded`, nothing written; `SetCommitStatus` refused for insufficient scope: `gate_error`, the review stands as advice.
 - **Verdict verbs** — no enabled gate, a gate that did not post, a PR no longer open, a head that moved, `mode: dry_run`, a capability the grant was not minted with: each an in-band `Refused`. On a **red** check, approve and arming are skipped and only the reviewer escalation runs; an approval that was requested and failed skips the arming.
-- **Repair** — a paused run or one awaiting an armed retry: no synthetic failure; a grant that is not the run's own: a loud tenant refusal; no `gate_context` pinned, or `gate_enabled` pinned off: the run owes nothing; a run naming no reviewed revision: settled `unpinned`; statuses this provider cannot list: abstain, because a writer that cannot read must not write.
+- **Repair** — a run awaiting an armed retry, a run paused for a human for less than `ITERION_GATE_PAUSE_ANSWER_AFTER` (default `1h`), or an operator's pause: no synthetic failure; a run paused for a human past that bound: a synthetic failure naming the pause and its cure plus one notice, settled `paused`, never relaunched; a grant that is not the run's own: a loud tenant refusal; no `gate_context` pinned, or `gate_enabled` pinned off: the run owes nothing; a run naming no reviewed revision: settled `unpinned`; statuses this provider cannot list: abstain, because a writer that cannot read must not write.
 - **Auto-fix** — the integration flag off, the context not pinned or not the run's, a moved head, a closed PR, a fork, a synthetic failure, the fixer being the run's own bot, a hold label that cannot be ruled out, five attempts spent: no launch.
 - **Approve** — below the maintainer floor (a webhook's `MinReplierRole` may only raise it, and the replier allowlist is deliberately nulled here), the bot's own comment, the PR's own author, a review bot not enabled on the webhook, a `gate_context` that resolves nowhere (the repo's pin, then the webhook's manifest union, then the gating bot's declared default — `revi/review` for Revi, so an unpinned repo still force-greens the check Revi itself posts under): refused; no connection and no `forge_token` binding, or an installation withholding `statuses:write`: refused with the grant to approve named.
 
@@ -130,7 +131,7 @@ Run-side marks are a **different** vocabulary: `settleGateRun` writes one `gateS
 | `webhook_configs` | the tenant selector and the policy: token hash, `Enabled`, rate limit, bot rules, author and project allowlists, hold labels, `ReviewOnSync` and its operator pin |
 | `webhook_deliveries` | the idempotency and retry ledger of every lane — launch, deferred launch, relaunch, auto-fix, approve — with the terminal status it ended on |
 | `webhook_deferred_launches` | a synchronize launch parked for the debounce window |
-| `webhook_quotas` | the per-org monthly and per-webhook call counters |
+| `webhook_quotas` | the per-team monthly and per-webhook call counters |
 | `repo_integrations` | the repo's pinned launch vars (`gate_context`, `gate_enabled`, review tier) and `AutoFixOnGateFailure` |
 | `forge_connections` | the team connection the status and the review are written through, re-checked for tenant and host at every writer |
 | `runs` | the run inputs the repair reads back — `pr_url`, `head_sha`, `gate_context`, the grant token — and `FailureCode` / `FinishedAt` |

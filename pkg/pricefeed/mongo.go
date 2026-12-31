@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -13,8 +14,8 @@ import (
 
 // The Mongo twins of the feed's durable state. The config store mirrors
 // platformcfg's scoped-store semantics (ReplaceOne upsert so a cleared
-// feed really disappears, CAS on updated_at); the state store is the
-// reconciler's single-writer surface.
+// feed really disappears, CAS on updated_at). State writers also compare
+// an opaque revision to cover multiple writes in the same millisecond.
 
 // MongoConfigStore is the cloud ConfigStore.
 type MongoConfigStore struct{ col *mongo.Collection }
@@ -57,34 +58,52 @@ func (s *MongoConfigStore) Get(ctx context.Context, docID string) (*ConfigRecord
 	return &rec, nil
 }
 
-// Put writes one config document, stamping UpdatedAt.
+// Put writes one config document unconditionally. It still goes through
+// the CAS so the stored token advances past whatever it replaces.
 func (s *MongoConfigStore) Put(ctx context.Context, docID string, rec *ConfigRecord) error {
-	rec.UpdatedAt = time.Now().UTC()
-	doc, err := configToDoc(docID, *rec)
-	if err != nil {
-		return err
+	// An unconditional replacement still needs a new token. Retry the CAS
+	// if another writer advanced it after our read; an unguarded ReplaceOne
+	// would let two Put callers publish the same successor stamp.
+	for {
+		previous, err := s.Get(ctx, docID)
+		if err != nil {
+			return err
+		}
+		var stamp time.Time
+		if previous != nil {
+			stamp = previous.UpdatedAt
+		}
+		ok, err := s.PutIfUnchanged(ctx, docID, rec, stamp)
+		if err != nil || ok {
+			return err
+		}
 	}
-	if _, err := s.col.ReplaceOne(ctx, bson.M{"_id": docID}, doc, options.Replace().SetUpsert(true)); err != nil {
-		return fmt.Errorf("pricefeed: put %s: %w", docID, err)
+}
+
+// updatedAtFilter matches the historical shapes both stores decode as
+// time.Time{}: missing field, null or zero DateTime.
+func updatedAtFilter(docID string, stamp time.Time) bson.M {
+	if stamp.IsZero() {
+		return bson.M{"_id": docID, "$or": bson.A{
+			bson.M{"updated_at": nil}, // null also matches an absent field
+			bson.M{"updated_at": stamp},
+		}}
 	}
-	return nil
+	return bson.M{"_id": docID, "updated_at": stamp}
 }
 
 // PutIfUnchanged writes rec only when the stored updated_at still equals
-// prevUpdatedAt (zero = no document existed).
+// prevUpdatedAt (zero = no document, or one whose updated_at is missing,
+// null or the zero date). The stamp lands on a copy: the caller's record
+// stays unwritten, the way the memory twin keeps it.
 func (s *MongoConfigStore) PutIfUnchanged(ctx context.Context, docID string, rec *ConfigRecord, prevUpdatedAt time.Time) (bool, error) {
-	rec.UpdatedAt = time.Now().UTC()
-	doc, err := configToDoc(docID, *rec)
+	stamped := *rec
+	stamped.UpdatedAt = nextConfigStamp(prevUpdatedAt, time.Now(), time.Millisecond)
+	doc, err := configToDoc(docID, stamped)
 	if err != nil {
 		return false, err
 	}
-	filter := bson.M{"_id": docID, "updated_at": prevUpdatedAt}
-	upsert := false
-	if prevUpdatedAt.IsZero() {
-		filter = bson.M{"_id": docID, "updated_at": bson.M{"$exists": false}}
-		upsert = true
-	}
-	res, err := s.col.ReplaceOne(ctx, filter, doc, options.Replace().SetUpsert(upsert))
+	res, err := s.col.ReplaceOne(ctx, updatedAtFilter(docID, prevUpdatedAt), doc, options.Replace().SetUpsert(prevUpdatedAt.IsZero()))
 	if err != nil {
 		if mongo.IsDuplicateKeyError(err) {
 			return false, nil
@@ -96,11 +115,7 @@ func (s *MongoConfigStore) PutIfUnchanged(ctx context.Context, docID string, rec
 
 // DeleteIfUnchanged removes the document when the stamp still matches.
 func (s *MongoConfigStore) DeleteIfUnchanged(ctx context.Context, docID string, prevUpdatedAt time.Time) (bool, error) {
-	filter := bson.M{"_id": docID, "updated_at": prevUpdatedAt}
-	if prevUpdatedAt.IsZero() {
-		filter = bson.M{"_id": docID, "updated_at": bson.M{"$exists": false}}
-	}
-	res, err := s.col.DeleteOne(ctx, filter)
+	res, err := s.col.DeleteOne(ctx, updatedAtFilter(docID, prevUpdatedAt))
 	if err != nil {
 		return false, fmt.Errorf("pricefeed: delete %s: %w", docID, err)
 	}
@@ -171,10 +186,9 @@ func stateToDoc(docID string, rec StateRecord) (bson.M, error) {
 	return doc, nil
 }
 
-// Put writes one state document, stamping UpdatedAt.
+// Put replaces one state document unconditionally.
 func (s *MongoStateStore) Put(ctx context.Context, docID string, rec *StateRecord) error {
-	rec.UpdatedAt = time.Now().UTC()
-	doc, err := stateToDoc(docID, *rec)
+	doc, err := stateToDoc(docID, stampedState(*rec))
 	if err != nil {
 		return err
 	}
@@ -182,6 +196,74 @@ func (s *MongoStateStore) Put(ctx context.Context, docID string, rec *StateRecor
 		return fmt.Errorf("pricefeed: put state %s: %w", docID, err)
 	}
 	return nil
+}
+
+// An empty revision matches only a legacy row. Reject a timestamp that
+// could not have been read from BSON before the codec truncates it.
+func stateCASFilter(docID string, prev *StateRecord) (bson.M, bool) {
+	if prev == nil || prev.UpdatedAt.Nanosecond()%int(time.Millisecond) != 0 {
+		return nil, false
+	}
+	filter := updatedAtFilter(docID, prev.UpdatedAt)
+	filter["revision"] = prev.Revision
+	if prev.Revision == "" {
+		filter["revision"] = bson.M{"$in": bson.A{nil, ""}}
+	}
+	return filter, true
+}
+
+// PutIfUnchanged inserts an absent state or replaces the observed version.
+func (s *MongoStateStore) PutIfUnchanged(ctx context.Context, docID string, rec, prev *StateRecord) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	doc, err := stateToDoc(docID, stampedState(*rec))
+	if err != nil {
+		return false, err
+	}
+	if prev == nil {
+		// A present row is an ordinary miss. InsertOne would abort the
+		// manual sync's transaction on that miss. The filter supplies _id.
+		delete(doc, "_id")
+		res, err := s.col.UpdateOne(ctx, bson.M{"_id": docID}, bson.M{"$setOnInsert": doc}, options.UpdateOne().SetUpsert(true))
+		if mongo.IsDuplicateKeyError(err) {
+			// A racing insert can still abort a transaction. The caller
+			// must retry the whole transaction in that case.
+			if credentialtx.InTransaction(ctx) {
+				return false, credentialtx.ErrConflict
+			}
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("pricefeed: insert state %s: %w", docID, err)
+		}
+		return res.UpsertedCount > 0, nil
+	}
+	filter, ok := stateCASFilter(docID, prev)
+	if !ok {
+		return false, nil
+	}
+	res, err := s.col.ReplaceOne(ctx, filter, doc)
+	if err != nil {
+		return false, fmt.Errorf("pricefeed: replace state %s: %w", docID, err)
+	}
+	return res.MatchedCount > 0, nil
+}
+
+// DeleteIfUnchanged removes only the observed version.
+func (s *MongoStateStore) DeleteIfUnchanged(ctx context.Context, docID string, prev *StateRecord) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	filter, ok := stateCASFilter(docID, prev)
+	if !ok {
+		return false, nil
+	}
+	res, err := s.col.DeleteOne(ctx, filter)
+	if err != nil {
+		return false, fmt.Errorf("pricefeed: delete state %s: %w", docID, err)
+	}
+	return res.DeletedCount > 0, nil
 }
 
 // List answers every state document by id.

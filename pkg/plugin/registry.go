@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -11,11 +12,11 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/internal/yamlx"
+	"github.com/iterion-cloud/iterion/internal/yamlx"
 	yaml "gopkg.in/yaml.v3"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 //go:embed all:builtin
@@ -183,7 +184,7 @@ func (r *Registry) LoadSkips() []string {
 // (LoadSkips); a malformed builtin is a programming error and fails the load.
 func Load() (*Registry, error) {
 	home := store.GlobalIterionDataDir()
-	return loadFrom(home, store.InheritedIterionDataDir())
+	return readRegistry(home, store.InheritedIterionDataDir())
 }
 
 // LoadFromForTest builds a registry over an explicit home and an explicit
@@ -288,7 +289,8 @@ func (r *Registry) loadInstalled() {
 			continue
 		}
 		dir := filepath.Join(base, e.Name())
-		data, err := os.ReadFile(filepath.Join(dir, ManifestFile))
+		fsys := dirFS(dir)
+		data, err := fs.ReadFile(fsys, ManifestFile)
 		if err != nil {
 			r.loadSkips = append(r.loadSkips, fmt.Sprintf("%s: read %s: %v", e.Name(), ManifestFile, err))
 			continue
@@ -304,7 +306,7 @@ func (r *Registry) loadInstalled() {
 			continue
 		}
 		have[m.Name] = true
-		r.plugins = append(r.plugins, &Plugin{Manifest: *m, Dir: dir, fsys: os.DirFS(dir)})
+		r.plugins = append(r.plugins, &Plugin{Manifest: *m, Dir: dir, fsys: fsys})
 	}
 }
 
@@ -465,6 +467,17 @@ func (r *Registry) SetEnabled(name string, enabled bool) error {
 }
 
 func (r *Registry) saveState() error {
+	unlock, err := lockHome(context.Background(), r.home)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if !absent(filepath.Join(r.home, pendingDir)) {
+		return ErrPending
+	}
+	return r.writeState()
+}
+func (r *Registry) writeState() error {
 	if err := os.MkdirAll(r.home, 0o700); err != nil {
 		return err
 	}
@@ -496,6 +509,14 @@ func (r *Registry) Remove(name string) error {
 	if p.Builtin {
 		return fmt.Errorf("plugin %q is builtin and cannot be uninstalled (disable it instead)", name)
 	}
+	unlock, err := lockHome(context.Background(), r.home)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if !absent(filepath.Join(r.home, pendingDir)) {
+		return ErrPending
+	}
 	if err := os.RemoveAll(p.Dir); err != nil {
 		return fmt.Errorf("plugin: remove %q: %w", name, err)
 	}
@@ -508,7 +529,7 @@ func (r *Registry) Remove(name string) error {
 		}
 	}
 	r.plugins = out
-	return r.saveState()
+	return r.writeState()
 }
 
 // InstallDir returns the directory an installed plugin lives in (or would).
@@ -527,7 +548,7 @@ func (r *Registry) InstallDir(name string) string {
 // before wiring one, resolve these from store.InheritedIterionDataDir or add
 // the path as a fourth leg of the trust check.
 func (r *Registry) CacheDir(name string) string {
-	return filepath.Join(r.home, pluginsSubdir, name, "cache")
+	return filepath.Join(r.InstallDir(name), "cache")
 }
 
 // View is the listing-facing projection of a plugin (name, enable state, and

@@ -1,12 +1,13 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The ORG credential tier's control surface: an org's own provider keys and
@@ -35,7 +36,7 @@ func (s *Server) registerOrgCredentialRoutes() {
 	s.mux.Handle("DELETE /api/orgs/{id}/oauth/{kind}", s.requireAuth(http.HandlerFunc(s.handleOrgDeleteOAuth)))
 
 	s.mux.Handle("GET /api/orgs/{id}/credential-audience", s.requireAuth(http.HandlerFunc(s.handleGetOrgCredentialAudience)))
-	s.mux.Handle("PATCH /api/orgs/{id}/credential-audience", s.requireAuth(http.HandlerFunc(s.handleUpdateOrgCredentialAudience)))
+	s.mux.Handle("PATCH /api/orgs/{id}/credential-audience", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleUpdateOrgCredentialAudience))))
 }
 
 // orgCredentialScope validates the caller may administer the org's shared
@@ -70,7 +71,7 @@ func (s *Server) handleListOrgApiKeys(w http.ResponseWriter, r *http.Request) {
 	// personal key hidden inside the org tier would be spendable by teams
 	// whose members cannot see it.
 	keys, err := s.apiKeys.ListByTeam(store.WithTenant(r.Context(), scope), scope, "")
-	s.writeApiKeyList(w, r, keys, err)
+	s.writeApiKeyList(w, r, scope, keys, err)
 }
 
 func (s *Server) handleCreateOrgApiKey(w http.ResponseWriter, r *http.Request) {
@@ -191,50 +192,45 @@ func (s *Server) handleUpdateOrgCredentialAudience(w http.ResponseWriter, r *htt
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	o, err := s.authStore().GetOrg(r.Context(), orgID)
-	if err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
-		return
-	}
-	// The read above is only to MERGE onto the current audience (a request
-	// that names teams but not all_teams keeps the stored flag); the write
-	// below patches the audience field alone, so a concurrent settings or
-	// plan edit is not reverted by it.
-	if req.Teams != nil {
-		// Every named team must belong to THIS org. Without the check an
-		// admin could lend their org's subscription to a team of another
-		// org by pasting its id — the audience is an authorization list,
-		// so an unvalidated entry is a cross-tenant grant.
-		teams, err := s.authStore().ListTeamsByOrg(r.Context(), orgID)
+	var o identity.Org
+	dst := storedTarget{secrets.OrgTierTenantID(orgID), "", orgID}
+	if !s.writeStored(w, r, dst, "org-credential-audience", req, func(tx secrets.StoredWrite) error {
+		// Re-merge on each retry and validate every team in the same
+		// snapshot in which the audience is replaced.
+		ctx := tx.Context()
+		var err error
+		o, err = s.authStore().GetOrg(ctx, orgID)
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, "list org teams: %v", err)
-			return
+			return err
 		}
-		inOrg := make(map[string]bool, len(teams))
-		for _, t := range teams {
-			inOrg[t.ID] = true
-		}
-		clean := make([]string, 0, len(*req.Teams))
-		seen := map[string]bool{}
-		for _, id := range *req.Teams {
-			if !inOrg[id] {
-				httpError(w, http.StatusUnprocessableEntity,
-					"team %s is not in this org — an org lends its credentials only to its own teams", id)
-				return
+		if req.Teams != nil {
+			teams, err := s.authStore().ListTeamsByOrg(ctx, orgID)
+			if err != nil {
+				return err
 			}
-			if seen[id] {
-				continue
+			inOrg := make(map[string]bool, len(teams))
+			for _, team := range teams {
+				inOrg[team.ID] = true
 			}
-			seen[id] = true
-			clean = append(clean, id)
+			clean := make([]string, 0, len(*req.Teams))
+			seen := map[string]bool{}
+			for _, id := range *req.Teams {
+				if !inOrg[id] {
+					return fmt.Errorf("team %s: %w — an org lends its credentials only to its own teams", id, errAudienceOutsideOrg)
+				}
+				if !seen[id] {
+					clean = append(clean, id)
+					seen[id] = true
+				}
+			}
+			o.CredentialAudience.Teams = clean
 		}
-		o.CredentialAudience.Teams = clean
-	}
-	if req.AllTeams != nil {
-		o.CredentialAudience.AllTeams = *req.AllTeams
-	}
-	if _, err := s.authStore().PatchOrg(r.Context(), orgID, identity.OrgPatch{CredentialAudience: &o.CredentialAudience}); err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+		if req.AllTeams != nil {
+			o.CredentialAudience.AllTeams = *req.AllTeams
+		}
+		_, err = s.authStore().PatchOrg(ctx, orgID, identity.OrgPatch{CredentialAudience: &o.CredentialAudience})
+		return err
+	}) {
 		return
 	}
 	s.auditOrg(r, orgID, "org.credential_audience.updated", "org", orgID, map[string]any{

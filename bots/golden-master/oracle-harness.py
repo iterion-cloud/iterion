@@ -4810,6 +4810,17 @@ def _argv_refuses_auto_maintenance(argv):
     return all("%s=%s" % (key, value) in flags for key, value in _GIT_MAINTENANCE_OFF)
 
 
+def bench_crash_record(out, exc):
+    """What the selftest's benches write when main() raises: the crash in
+    `log_tail`, into the bench's own buffer, one line — the bench reads the
+    last line of it that opens a brace. Never the node's stdout: each bench
+    calls main() under a redirected stdout. And no report on purpose — a crash
+    record carrying the report's default values would satisfy a check written
+    on them (#4658): a crash must fail a check by what it lacks.
+    """
+    out.write(json.dumps({"log_tail": "CRASH %s: %s" % (type(exc).__name__, exc)}) + "\n")
+
+
 def _selftest():
     """GM_MODE=selftest — teste la moitie qui DECIDE, pas celle qui compare.
 
@@ -5713,8 +5724,7 @@ def _selftest():
                         except SystemExit:
                             pass
                         except Exception as e_:         # noqa: BLE001 - the bench names it
-                            print(json.dumps({"log_tail": "CRASH %s: %s"
-                                              % (type(e_).__name__, e_)}))
+                            bench_crash_record(out_, e_)
                 finally:
                     for k, v in keep.items():
                         if v is None:
@@ -5889,8 +5899,7 @@ def _selftest():
                         except SystemExit:
                             pass
                         except Exception as e_:         # noqa: BLE001 - the bench names it
-                            print(json.dumps({"log_tail": "CRASH %s: %s"
-                                              % (type(e_).__name__, e_)}))
+                            bench_crash_record(out_q, e_)
                     lines_q = [l for l in out_q.getvalue().splitlines() if l.startswith("{")]
                     reports[q_mode] = json.loads(lines_q[-1]) if lines_q else {}
             finally:
@@ -5943,8 +5952,7 @@ def _selftest():
                         except SystemExit:
                             pass
                         except Exception as e_:         # noqa: BLE001 - the bench names it
-                            print(json.dumps({"log_tail": "CRASH %s: %s"
-                                              % (type(e_).__name__, e_)}))
+                            bench_crash_record(out_a, e_)
                     lines_a = [l for l in out_a.getvalue().splitlines() if l.startswith("{")]
                     reports_a[a_mode] = json.loads(lines_a[-1]) if lines_a else {}
             finally:
@@ -8408,6 +8416,63 @@ def _selftest():
 
 # ─── Entry point ────────────────────────────────────────────────────────────
 
+def empty_report(mode):
+    """The report before anything was measured: every field the gate, the
+    record and the oracle node's schema read, at its value for "not measured".
+
+    The ONE seed. Nothing else the program hands to its stdout is an object
+    literal: a refusal taken before the gate runs, the extension ledger's
+    listing and its verdict are this report with what they have to say laid
+    on it. The node's stdout owes the schema it declares on
+    every line it prints (#4658), and a seed copied is a seed that drifts the
+    day the schema grows a field.
+    """
+    return {"mode": mode, "config": "",
+              "total": 0, "valid": 0, "detected": 0, "score_pct": 0,
+              "noop_silent": False, "revert_clean": True, "collateral": 0,
+              "unstable_controls": [],
+              "notice": "", "uncontrolled": [], "blind_lanes": [], "missing_archetypes": [],
+              "missing_corpus_probes": [], "uncovered_routes": [],
+              "routes_total": 0, "routes_excluded": 0,
+              "standard": 2, "unmapped_features": [], "stale_features": [],
+              "features_total": 0, "features_excluded": 0,
+              "holdout_awaiting_gate": False,
+              "holdout_spent_unreplaced": False, "holdout_spent_cycles": 0,
+              "holdout_sealed_uncommitted": False,
+              # Les chemins non commites au moment ou le verdict se prend. Un
+              # CHAMP, pas une notice : la notice existait deja et disait tout
+              # -- « the verdict below describes a tree that never existed » --
+              # sans qu'aucune conjonction ne la lise, et un rite a convergé
+              # sur exactement cet etat. Le harnais condamne ce motif ailleurs
+              # dans ce meme fichier : « a notice string is where debts go to
+              # hide ».
+              "workspace_dirty": [],
+              "pending_rebaselines": [],
+              "pending_extensions": [],
+              "holdout_detected": 0, "holdout_total": 0, "stable": False,
+              "holdout_detected_on_surface": 0, "score_on_surface_pct": 0,
+              "corpus_total": 0, "corpus_distinct": 0, "duplicate_refs": [],
+              "duplicate_groups_unproven": [],
+              # Rapporte, jamais gate : un report est l'absence d'un verdict,
+              # pas un verdict. Il existe pour qu'un selfcheck ne lise pas
+              # PROUVE ce qu'il n'a fait que ne pas pouvoir mesurer.
+              "duplicate_groups_deferred": [],
+              # Les renonciations de lane, CONSUMEES : les observations que
+              # `lane_exclusions` retire du verdict de CETTE lane (l'entree y
+              # reste capturee et sa reference du temoin reste enforcee
+              # ailleurs), et les mutants differes faute de cible restante.
+              "lane_exclusions_applied": [],
+              "lane_exclusions_deferred": [],
+              "runner_replayable": False,
+              "holdout_reused": [],
+              # The declared tokens the captures did not find: the request
+              # went without — tolerated, a baseline may predate the
+              # protection its target adds — and said, because a wrong token
+              # page looks exactly the same. Visibility, not a refusal.
+              "token_not_found": [],
+              "log_tail": ""}
+
+
 def main():
     ws = os.environ.get("GM_WORKSPACE", ".")
     gm_dir = os.path.join(ws, os.environ.get("GM_DIR", ".golden-master"))
@@ -8459,15 +8524,34 @@ def main():
     # either — and BY the party whose own work they judge, because the code
     # deciding is this file's, not theirs.
     if mode == "extensions":
-        print(json.dumps({"pending": pending_extensions(gm_dir)}))
+        listing = empty_report(mode)
+        listing["pending_extensions"] = pending_extensions(gm_dir)
+        # `pending` is the key the listing's readers hold — extend.bot,
+        # modernize — beside the report's own field, under its own name.
+        listing["pending"] = listing["pending_extensions"]
+        listing["log_tail"] = ("MODE=extensions — %d pending extension request(s) listed. "
+                               "No gate was run." % len(listing["pending_extensions"]))
+        print(json.dumps(listing))
         raise SystemExit(0)
     if mode == "extend-verify":
+        # The ledger's answer rides on the report like every other answer
+        # (#4658): the report's fields, then what the ledger judged — a refusal
+        # as the `error` its readers hold, the verdict under its own keys.
+        def ledger_answer(ledger, code):
+            answer = empty_report(mode)
+            answer.update(ledger)
+            answer["log_tail"] = (
+                str(ledger["error"]) if ledger.get("error") else
+                "MODE=extend-verify — the extension ledger judged against %s: "
+                "%d act(s), %d problem(s). No gate was run."
+                % (base, len(ledger.get("acted") or []), len(ledger.get("problems") or [])))
+            print(json.dumps(answer))
+            raise SystemExit(code)
+
         base = os.environ.get("GM_BASE", "")
         if not base:
-            print(json.dumps({"error": "GM_BASE is required — judging "
-                              "additions against nothing would pass by "
-                              "construction"}))
-            raise SystemExit(1)
+            ledger_answer({"error": "GM_BASE is required — judging "
+                           "additions against nothing would pass by construction"}, 1)
         # Provenance from the PARENT: present (even empty) means strict —
         # the parent bot always defines it, because the only pass that
         # judges a self-act is the one where no subbot ran at all. Absent
@@ -8496,12 +8580,11 @@ def main():
                     continue
                 path, sep, sha = line.rpartition("=")
                 if not (sep and path and sha):
-                    print(json.dumps({"error":
-                                      "GM_ACTED_BLOBS carries an entry that is "
-                                      "not `path=blob`: %r — a certificate the "
-                                      "judge cannot read is refused, not dropped"
-                                      % line}))
-                    raise SystemExit(1)
+                    ledger_answer({"error":
+                                   "GM_ACTED_BLOBS carries an entry that is "
+                                   "not `path=blob`: %r — a certificate the "
+                                   "judge cannot read is refused, not dropped"
+                                   % line}, 1)
                 acted_blobs[path] = sha
         # The ids the subbot reports having acted. Absent = no act is
         # covered by the content rule, which is the safe direction: the
@@ -8518,11 +8601,10 @@ def main():
             acted_ids = {l for l in
                          os.environ.get("GM_ACTED_IDS", "").splitlines()
                          if l.strip()}
-        print(json.dumps(extension_verdict(
+        ledger_answer(extension_verdict(
             ws, os.environ.get("GM_DIR", ".golden-master"), base,
             acted_commits=acted_commits, acted_blobs=acted_blobs,
-            acted_ids=acted_ids)))
-        raise SystemExit(0)
+            acted_ids=acted_ids), 0)
 
     # The verdict CARRIES the declaration it judged. Without it, a green from
     # the second environment and a green from the first are the same line, and
@@ -8530,52 +8612,14 @@ def main():
     try:
         cfg_name = config_name()
     except SystemExit as e:
-        print(json.dumps({"mode": mode, "log_tail": str(e)}))
+        # A refusal taken before the gate runs is a report too: the node's
+        # stdout is judged against its schema on this line as on the verdict.
+        refused = empty_report(mode)
+        refused["log_tail"] = str(e)
+        print(json.dumps(refused))
         raise SystemExit(1)
-    report = {"mode": mode, "config": cfg_name,
-              "total": 0, "valid": 0, "detected": 0, "score_pct": 0,
-              "noop_silent": False, "revert_clean": True, "collateral": 0,
-              "unstable_controls": [],
-              "notice": "", "uncontrolled": [], "blind_lanes": [], "missing_archetypes": [],
-              "missing_corpus_probes": [], "uncovered_routes": [],
-              "routes_total": 0, "routes_excluded": 0,
-              "standard": 2, "unmapped_features": [], "stale_features": [],
-              "features_total": 0, "features_excluded": 0,
-              "holdout_awaiting_gate": False,
-              "holdout_spent_unreplaced": False, "holdout_spent_cycles": 0,
-              "holdout_sealed_uncommitted": False,
-              # Les chemins non commites au moment ou le verdict se prend. Un
-              # CHAMP, pas une notice : la notice existait deja et disait tout
-              # -- « the verdict below describes a tree that never existed » --
-              # sans qu'aucune conjonction ne la lise, et un rite a convergé
-              # sur exactement cet etat. Le harnais condamne ce motif ailleurs
-              # dans ce meme fichier : « a notice string is where debts go to
-              # hide ».
-              "workspace_dirty": [],
-              "pending_rebaselines": [],
-              "pending_extensions": [],
-              "holdout_detected": 0, "holdout_total": 0, "stable": False,
-              "holdout_detected_on_surface": 0, "score_on_surface_pct": 0,
-              "corpus_total": 0, "corpus_distinct": 0, "duplicate_refs": [],
-              "duplicate_groups_unproven": [],
-              # Rapporte, jamais gate : un report est l'absence d'un verdict,
-              # pas un verdict. Il existe pour qu'un selfcheck ne lise pas
-              # PROUVE ce qu'il n'a fait que ne pas pouvoir mesurer.
-              "duplicate_groups_deferred": [],
-              # Les renonciations de lane, CONSUMEES : les observations que
-              # `lane_exclusions` retire du verdict de CETTE lane (l'entree y
-              # reste capturee et sa reference du temoin reste enforcee
-              # ailleurs), et les mutants differes faute de cible restante.
-              "lane_exclusions_applied": [],
-              "lane_exclusions_deferred": [],
-              "runner_replayable": False,
-              "holdout_reused": [],
-              # The declared tokens the captures did not find: the request
-              # went without — tolerated, a baseline may predate the
-              # protection its target adds — and said, because a wrong token
-              # page looks exactly the same. Visibility, not a refusal.
-              "token_not_found": [],
-              "log_tail": ""}
+    report = empty_report(mode)
+    report["config"] = cfg_name
 
     def bail(msg):
         report["log_tail"] = msg

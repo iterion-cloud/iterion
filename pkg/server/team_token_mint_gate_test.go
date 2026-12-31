@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/configshare"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/configshare"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // #2687: the webhook, share-link and invitation token mints are team state
@@ -157,8 +157,10 @@ func TestTeamTokenMints_ARevokedSessionsAccessTokenMintsNone(t *testing.T) {
 
 // TestTeamTokenMints_APersonalAccessTokenMintsNone: a personal access token
 // is pinned to its team and its own expiry, so it mints no team token that
-// would outlive it — each of the six answers 403 with the chokepoint's own
-// wording before its handler runs.
+// would outlive it — each webhook and share-link mint answers 403 with the
+// chokepoint's own wording before its handler runs. The invitations are the
+// one exception, minted for delivery by email only
+// (TestInvitations_APersonalAccessTokenInvitesByEmailOnly).
 func TestTeamTokenMints_APersonalAccessTokenMintsNone(t *testing.T) {
 	f := teamTokenMintFixture(t)
 	code, patToken := f.mintPAT(t, f.user.AccessToken, "ci")
@@ -167,6 +169,9 @@ func TestTeamTokenMints_APersonalAccessTokenMintsNone(t *testing.T) {
 	}
 	hooks, shares, invitations := mintedCounts(t, f)
 	for _, c := range teamTokenMints("no-such-webhook", "no-such-share") {
+		if strings.HasSuffix(c.path, "/invitations") {
+			continue
+		}
 		code, _, body := f.call(t, c.method, c.path, patToken, c.body)
 		if code != http.StatusForbidden {
 			t.Fatalf("%s %s with a personal access token: %d %s, want 403", c.method, c.path, code, body)
@@ -311,10 +316,13 @@ func parkApproval(t *testing.T, f *derivationFixture, id, connID, repo, integrat
 // team-token mint owes (401 for a revoked session's access token, 403 for a
 // personal access token), while the gestures that reuse the integration's
 // sealed secret — the reconcile docs/webhooks.md prescribes, a settings-only
-// PATCH, the approval of an UPDATE record — mint nothing and stay open to a
-// stored token. Each of those is checked on the token HASH, which a mint
-// would change.
+// PATCH — mint nothing and stay open to a stored token. Each of those is
+// checked on the token HASH, which a mint would change. The approval of an
+// UPDATE record mints nothing either, but it replays the parked request's
+// credential choices and asks the approver's session for them
+// (TestProvisionApprove_APersonalAccessTokenApprovesNoParkedCredentialChoice).
 func TestTeamTokenMints_TheRepoBotProvisioningIsGatedWhereItMints(t *testing.T) {
+	t.Parallel()
 	t.Run("the first enable of a repo: a revoked session's access token mints none", func(t *testing.T) {
 		f, gl, glURL := forgeMintFixture(t)
 		connID := connectForge(t, f, f.user.AccessToken, glURL)
@@ -396,7 +404,6 @@ func TestTeamTokenMints_TheRepoBotProvisioningIsGatedWhereItMints(t *testing.T) 
 		}
 		minted := onlyHook(t, f)
 		patToken := patPinnedToTeamTA(t, f)
-		parkApproval(t, f, "00000000-0000-4000-8000-0000000000bb", connID, "group/api", enabled.IntegrationID, []string{"review-pr"})
 
 		for _, c := range []teamTokenMint{
 			// The reconcile docs/webhooks.md prescribes: the same POST,
@@ -404,8 +411,6 @@ func TestTeamTokenMints_TheRepoBotProvisioningIsGatedWhereItMints(t *testing.T) 
 			{http.MethodPost, "/api/teams/ta/forge/repo-bots", repoBotsEnableBody(connID, "group/api")},
 			// A settings-only patch: the gate switch of docs/merge-gate.md.
 			{http.MethodPatch, "/api/teams/ta/forge/repo-bots/" + enabled.IntegrationID, `{"launch_vars":{"gate_context":"iterion/revi"}}`},
-			// An org approval standing for an UPDATE of that integration.
-			{http.MethodPost, "/api/orgs/o1/provision-approvals/00000000-0000-4000-8000-0000000000bb/approve", ""},
 		} {
 			code, _, body := f.call(t, c.method, c.path, patToken, c.body)
 			if code != http.StatusOK {

@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate/pisdk"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
 	codexsdk "github.com/ethpandaops/codex-agent-sdk-go"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate/pisdk"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // The delegate backends quote third-party and model text into the run's log

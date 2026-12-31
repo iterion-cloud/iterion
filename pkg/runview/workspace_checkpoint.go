@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/internal/shellquote"
-	"github.com/SocialGouv/iterion/pkg/store"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/internal/shellquote"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // WorkspaceCheckpoint is a recovery hint from a successful persisted push

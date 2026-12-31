@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/cloudsched"
+	"github.com/iterion-cloud/iterion/pkg/cloudsched"
 )
 
 type heldProvisionProjection struct {

@@ -25,7 +25,14 @@ func TestIsPublicUnicast(t *testing.T) {
 		{"169.254.1.2", false},     // link-local
 		{"100.100.100.200", false}, // Alibaba metadata
 		{"0.0.0.0", false},         // unspecified
-		{"224.0.0.1", false},       // multicast
+		// "This network" 0.0.0.0/8 (RFC 6890 §2.2.2) holds no Internet
+		// host. Both edges refused, the public neighbour not.
+		{"0.0.0.1", false},
+		{"0.1.2.3", false},
+		{"0.255.255.255", false},
+		{"::ffff:0.0.0.1", false},
+		{"1.0.0.0", true},
+		{"224.0.0.1", false}, // multicast
 		{"::1", false},
 		{"fe80::1", false},
 		{"fd00::1", false}, // ULA
@@ -280,6 +287,25 @@ func TestResolvePublicHostWith_StrictRefusesReservedNames(t *testing.T) {
 		if _, err := ResolvePublicHostWith(ctx, answering("34.118.224.1"), host, false); err != nil {
 			t.Errorf("non-strict %q = %v; want it resolved", host, err)
 		}
+	}
+}
+
+// The guard hands a dialer every address it judged, in the answer's order,
+// once all of them pass; one refused address refuses the host, whichever
+// position it holds.
+func TestResolvePublicHostsWith_EveryJudgedAddressInOrder(t *testing.T) {
+	ctx := context.Background()
+	ips, err := ResolvePublicHostsWith(ctx, answering("2606:4700::1111", "140.82.112.3"), "forge.example.test", true)
+	if err != nil || len(ips) != 2 || !ips[0].Equal(net.ParseIP("2606:4700::1111")) || !ips[1].Equal(net.ParseIP("140.82.112.3")) {
+		t.Errorf("strict dual-stack answer = %v, %v; want both addresses in the answer's order", ips, err)
+	}
+	for _, answer := range [][]string{{"140.82.112.3", "10.0.0.7"}, {"10.0.0.7", "140.82.112.3"}} {
+		if ips, err := ResolvePublicHostsWith(ctx, answering(answer...), "forge.example.test", true); !errors.Is(err, ErrNotPublic) {
+			t.Errorf("strict %v = %v, %v; want the host refused, wrapping ErrNotPublic", answer, ips, err)
+		}
+	}
+	if ip, err := ResolvePublicHostWith(ctx, answering("2606:4700::1111", "140.82.112.3"), "forge.example.test", true); err != nil || !ip.Equal(net.ParseIP("2606:4700::1111")) {
+		t.Errorf("ResolvePublicHostWith = %v, %v; want the first judged address", ip, err)
 	}
 }
 
@@ -563,6 +589,17 @@ func TestReservedBlocks_RefusedLiteralAdmittedAsAnAnswer(t *testing.T) {
 		"255.255.255.255", "64:ff9b::f0f0:5", "2002:c612:5::", "::ffff:0:f0f0:5", "100.64.0.1", "10.0.0.1"} {
 		if _, err := ResolvePublicHostWith(ctx, answering(addr), "api.openai.com", true); !errors.Is(err, ErrNotPublic) {
 			t.Errorf("strict: api.openai.com answered %s = %v, want refused as not public", addr, err)
+		}
+	}
+}
+
+// A name answering inside 0.0.0.0/8 is refused under strict like the
+// literal: the answer is judged as the address a dial would reach.
+func TestResolvePublicHostWith_ThisNetworkAnswerRefused(t *testing.T) {
+	for _, addr := range []string{"0.0.0.1", "0.10.0.1"} {
+		_, err := ResolvePublicHostWith(context.Background(), answering(addr), "gw.example.test", true)
+		if !errors.Is(err, ErrNotPublic) {
+			t.Errorf("answer %s: err = %v, want a refusal wrapping ErrNotPublic", addr, err)
 		}
 	}
 }

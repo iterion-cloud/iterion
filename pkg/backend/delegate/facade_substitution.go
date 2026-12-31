@@ -3,7 +3,7 @@ package delegate
 import (
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // ---------------------------------------------------------------------------

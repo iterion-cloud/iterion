@@ -4,8 +4,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dispatcher/tracker"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // newMinimalDispatcher returns a barely-initialised Dispatcher suitable

@@ -21,7 +21,9 @@ export type BannerStatus = "running" | "done" | "failed";
 // agent step doesn't look frozen during the 30–60s the agent actually
 // needs.
 export interface BannerProgress {
-  // Number of `tool_started` events seen on this node's active iter.
+  // Number of `tool_started` events seen on this node's active iter for
+  // calls the model made: a codemode program's nested calls (they carry
+  // `parent_tool_use_id`) run within the program, already counted.
   toolCount: number;
   // Name of the most recent tool the node invoked (e.g. "bash",
   // "read_file"). Used as a "doing X" hint.
@@ -134,6 +136,16 @@ export interface NodeOutputMessage {
   output: Record<string, unknown>;
 }
 
+// A pause or a resume, drawn where it happened (ADR-184): what the run waits
+// for and what kept its sandbox; how it came back — in place, or in a new
+// sandbox after a measured restart.
+export interface RunGapMessage {
+  kind: "run-gap";
+  id: string;
+  phase: "paused" | "resumed";
+  text: string;
+}
+
 export interface SessionClosedMessage {
   kind: "session-closed";
   id: string;
@@ -212,6 +224,7 @@ export type RunChatMessage =
   | HumanQuestionMessage
   | NodeOutputMessage
   | SessionClosedMessage
+  | RunGapMessage
   | ExtensionMessage
   | UserMessage
   | AssistantTextMessage

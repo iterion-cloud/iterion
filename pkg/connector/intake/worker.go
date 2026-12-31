@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/schedgate"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
 )
 
 // Verdict is one candidate subscription's answer to an intake.
@@ -222,25 +222,7 @@ func (w *Worker) matchOne(ctx context.Context, in Intake) {
 	// Each pair is keyed by (intake, subscription) and written once, so the
 	// record never depends on the order the matcher answered in.
 	now := w.now()
-	pairs := make([]Pair, 0, len(verdicts))
-	for _, v := range verdicts {
-		p := Pair{
-			TenantID: in.TenantID, IntakeID: in.ID, SubscriptionID: v.SubscriptionID,
-			ReceivedAt: in.ReceivedAt, ExpiresAt: in.ExpiresAt, CreatedAt: now,
-		}
-		switch {
-		case v.Refusal != "":
-			p.State, p.Reason = PairRefused, v.Refusal
-		case v.Matched:
-			p.State = PairPending
-		default:
-			p.State, p.Reason = PairNotMatched, v.Reason
-			if p.Reason == "" {
-				p.Reason = "the subscription's filters did not match"
-			}
-		}
-		pairs = append(pairs, p)
-	}
+	pairs := PairsOf(in, verdicts, now)
 	if err := w.Store.WritePairs(ctx, pairs); err != nil {
 		w.failIntake(ctx, in, fmt.Errorf("write pairs: %w", err))
 		return
@@ -250,6 +232,31 @@ func (w *Worker) matchOne(ctx context.Context, in Intake) {
 		// intake again writes nothing they do not already say.
 		w.warn("intake: intake %s matched, but the mark did not land: %v", in.ID, err)
 	}
+}
+
+// PairsOf is what an intake owes the candidates that judged it: a pending
+// pair where a subscription matched, a refused one where its verdict could
+// not be reached, a not_matched one otherwise. The matching worker writes
+// them, and so does a poller's backfill, which judges primed and earlier
+// intakes for one subscription.
+func PairsOf(in Intake, verdicts []Verdict, now time.Time) []Pair {
+	pairs := make([]Pair, 0, len(verdicts))
+	for _, v := range verdicts {
+		p := PairFor(in, v.SubscriptionID, now)
+		switch {
+		case v.Refusal != "":
+			p.State, p.Reason = PairRefused, v.Refusal
+		case v.Matched:
+			// PairFor's pending is the matched verdict.
+		default:
+			p.State, p.Reason = PairNotMatched, v.Reason
+			if p.Reason == "" {
+				p.Reason = "the subscription's filters did not match"
+			}
+		}
+		pairs = append(pairs, p)
+	}
+	return pairs
 }
 
 // checkVerdicts refuses an answer no pair set can record.
@@ -326,17 +333,30 @@ func (w *Worker) launchOne(ctx context.Context, p Pair) {
 	// window is judged again before the launch, never handed a spent one.
 	rctx, rcancel := context.WithTimeout(ctx, deadline.Sub(w.now()))
 	in, err := w.Store.GetIntake(rctx, p.TenantID, p.IntakeID)
-	rcancel()
 	if errors.Is(err, ErrNotFound) {
+		rcancel()
 		w.refusePair(ctx, p, "its intake is gone (expired or removed)")
 		return
 	}
+	if err != nil {
+		err = fmt.Errorf("read intake %s: %w", p.IntakeID, err)
+	}
+	var delivered Pair
+	var already bool
+	if err == nil {
+		delivered, already, err = w.delivered(rctx, p)
+	}
+	rcancel()
 	if !w.now().Before(deadline) {
 		release()
 		return
 	}
 	if err != nil {
-		w.failPair(ctx, p, fmt.Errorf("read intake %s: %w", p.IntakeID, err))
+		w.failPair(ctx, p, err)
+		return
+	}
+	if already {
+		w.refusePair(ctx, p, fmt.Sprintf("already delivered to this subscription: pair %s launched run %s for the same item revision", delivered.ID, delivered.RunID))
 		return
 	}
 	// The remaining share of the window, as a duration: the worker's clock
@@ -373,6 +393,23 @@ func (w *Worker) launchOne(ctx context.Context, p Pair) {
 	default:
 		w.failPair(ctx, p, err)
 	}
+}
+
+// delivered finds the launched pair that already delivered a polled pair's
+// item revision to its subscription, through this pair's poller or another
+// one of the connection (Store.LaunchedPair). It is read under the claim,
+// just before the submission: a pair the launch path refused, or one still
+// owed, delivered nothing, and this one launches. A webhook pair names no
+// item and is never judged so.
+func (w *Worker) delivered(ctx context.Context, p Pair) (Pair, bool, error) {
+	if p.ItemKey == "" {
+		return Pair{}, false, nil
+	}
+	prior, found, err := w.Store.LaunchedPair(ctx, p.TenantID, p.SubscriptionID, p.ItemKey)
+	if err != nil {
+		return Pair{}, false, fmt.Errorf("read the pair that may have delivered item %s to subscription %s: %w", p.ItemKey, p.SubscriptionID, err)
+	}
+	return prior, found, nil
 }
 
 func (w *Worker) failPair(ctx context.Context, p Pair, cause error) {

@@ -22,7 +22,7 @@ This keeps one middleware path for config lookup, rate/quota/suspend checks, and
 ## Trade-offs
 
 | Dimension | Dual `SignatureMode` | HMAC-only | Separate endpoints per auth scheme |
-|---|---|---|
+|---|---|---|---|
 | Provider fit | Matches GitLab token headers and GitHub/Forgejo body signatures. | Forces token-header providers into an unnatural scheme. | Matches providers but duplicates routing/middleware. |
 | Raw-body safety | Middleware skips body reads for HMAC mode. | Body handling can be centralised. | Each endpoint must preserve raw-body rules. |
 | API shape | One enum and one config model. | Simpler enum-free model. | More endpoint/config surface. |

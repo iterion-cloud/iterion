@@ -175,6 +175,8 @@ function announcedReason(control: Element): string {
 }
 
 beforeEach(() => {
+  identity.activeRole = "";
+  identity.activeTeamID = "";
   identity.orgs = [];
   identity.user = {
     id: "me",
@@ -188,6 +190,36 @@ beforeEach(() => {
   getTeam.mockReset();
 });
 afterEach(cleanup);
+
+describe("TeamPage · MFA policy outside the org tree", () => {
+  it.each(["admin", "owner"])("offers policy to the active standalone team's %s", async (role) => {
+    identity.activeTeamID = TEAM_ID;
+    identity.activeRole = role;
+    getTeam.mockResolvedValue({ id: TEAM_ID, name: "Team", slug: "team", org_id: "" });
+    mount();
+    await screen.findByRole("tab", { name: "MFA policy" });
+  });
+
+  it("uses the named standalone team's own roster off the active team", async () => {
+    identity.activeTeamID = "another";
+    identity.activeRole = "viewer";
+    getTeam.mockResolvedValue({ id: TEAM_ID, name: "Team", slug: "team" });
+    listTeamMembers.mockResolvedValue([teamMember("me", "admin")]);
+    mount();
+    await screen.findByRole("tab", { name: "MFA policy" });
+    expect(listTeamMembers).toHaveBeenCalledWith(TEAM_ID);
+  });
+
+  it.each(["", "unlisted-org"])("never imports an unrelated active grant for parent %s", async (org_id) => {
+    identity.activeTeamID = "another";
+    identity.activeRole = "owner";
+    getTeam.mockResolvedValue({ id: TEAM_ID, name: "Team", slug: "team", org_id });
+    listTeamMembers.mockResolvedValue([teamMember("me", "viewer"), teamMember("admin", "owner")]);
+    mount();
+    await screen.findByText("me@example.org");
+    expect(screen.queryByRole("tab", { name: "MFA policy" })).toBeNull();
+  });
+});
 
 describe("TeamPage · the roster's rank gate", () => {
   it("leaves the whole team roster to an admin of the parent org", async () => {
@@ -210,6 +242,7 @@ describe("TeamPage · the roster's rank gate", () => {
     expect(removeButton("boss").disabled).toBe(false);
     // And no cap on what they write there.
     expect(Array.from(select.options).map((o) => o.value)).toEqual([
+      "config_curator",
       "config_editor",
       "viewer",
       "member",
@@ -289,12 +322,14 @@ describe("TeamPage · the roster's rank gate", () => {
     // `owner` is the write the team cap refuses a team admin — on any row,
     // their own included. config_editor is off the ladder and never capped.
     expect(Array.from(roleSelect("peer").options).map((o) => o.value)).toEqual([
+      "config_curator",
       "config_editor",
       "viewer",
       "member",
       "admin",
     ]);
     expect(Array.from(roleSelect("me").options).map((o) => o.value)).toEqual([
+      "config_curator",
       "config_editor",
       "viewer",
       "member",
@@ -600,6 +635,7 @@ describe("TeamPage · the gate the roster decides", () => {
     );
     // And the cap on what they could write anywhere is the team grant alone.
     expect(Array.from(roleSelect("me").options).map((o) => o.value)).toEqual([
+      "config_curator",
       "config_editor",
       "viewer",
       "member",
@@ -627,11 +663,11 @@ describe("TeamPage · the gate the roster decides", () => {
 // `org_id`, which the non-member path of the subject hook carries.
 describe("TeamPage · what the invitation form announces", () => {
   it("announces why its ladder is short, with ids that belong to the form", async () => {
-    // A team admin who is a plain org member: the picker is narrowed (the org
-    // mirror of admin and owner is org admin, which they do not hold). The
-    // note that says so is the explanation a reader focused on the select
-    // needs, so the select points at it — a <p> nothing references is text
-    // for a mouse.
+    // A team admin who is a plain org member: the picker is narrowed at their
+    // own grant (owner is above it), and admin — which writes only an org
+    // member — stays on offer. The note that says so is the explanation a
+    // reader focused on the select needs, so the select points at it — a <p>
+    // nothing references is text for a mouse.
     identity.orgs = tree("member", "admin");
     listTeamMembers.mockResolvedValue([teamMember("me", "admin")]);
     listOrgMembers.mockResolvedValue([orgMember("me", "member")]);
@@ -641,13 +677,17 @@ describe("TeamPage · what the invitation form announces", () => {
     const select = inviteRoleSelect();
     await waitFor(() => expect(select.disabled).toBe(false));
     expect(Array.from(select.options).map((o) => o.value)).toEqual([
+      "config_curator",
       "config_editor",
       "viewer",
       "member",
+      "admin",
     ]);
     expect(announcedReason(select)).toContain(
       "Roles an invitation of yours cannot carry are not offered",
     );
+    // The team has a parent org: the form says what accepting writes there.
+    expect(screen.getAllByText(/member of the organization/).length).toBeGreaterThan(0);
 
     // A second instance of the same form names its OWN reasons: the ids come
     // from the instance, so two Members sections on one page do not describe
@@ -671,6 +711,13 @@ describe("TeamPage · a team with no parent org", () => {
     // memberships — never carries it: the page resolves it through getTeam.
     identity.orgs = [];
     getTeam.mockResolvedValue({ id: TEAM_ID, name: "PIC", slug: "pic", personal: false });
+  });
+
+  it("says nothing of an org membership the invitation cannot write", async () => {
+    listTeamMembers.mockResolvedValue([teamMember("me", "owner")]);
+    mount();
+    await screen.findByRole("button", { name: "Send invite" });
+    expect(screen.queryByText(/member of the organization/)).toBeNull();
   });
 
   it("decides on the grant alone, and offers no org remedy", async () => {
@@ -761,6 +808,7 @@ describe("TeamPage · a team with no parent org", () => {
     const select = inviteRoleSelect();
     await waitFor(() => expect(select.disabled).toBe(false));
     expect(Array.from(select.options).map((o) => o.value)).toEqual([
+      "config_curator",
       "config_editor",
       "viewer",
       "member",
@@ -792,9 +840,9 @@ describe("TeamPage · the surfaces that place and invite", () => {
   });
 
   it("offers only the roles an invitation of this minter may carry", async () => {
-    // A team admin who is a plain org member: the org MIRROR of admin and
-    // owner is org admin, which they do not hold, so
-    // requireOrgStandingToInvite refuses both.
+    // A team admin who is a plain org member: every team invitation writes
+    // an org member, which they hold, so the grant cap is what bounds them —
+    // they invite a fellow admin, never an owner.
     identity.orgs = tree("member", "admin");
     listTeamMembers.mockResolvedValue([teamMember("me", "admin")]);
     listOrgMembers.mockResolvedValue([orgMember("me", "member")]);
@@ -804,9 +852,11 @@ describe("TeamPage · the surfaces that place and invite", () => {
     const select = inviteRoleSelect();
     await waitFor(() => expect(select.disabled).toBe(false));
     expect(Array.from(select.options).map((o) => o.value)).toEqual([
+      "config_curator",
       "config_editor",
       "viewer",
       "member",
+      "admin",
     ]);
     expect(
       screen.getByText(/Roles an invitation of yours cannot carry are not offered/),

@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // A tool payload too large to ride inline goes to a sidecar blob whose
@@ -45,7 +45,7 @@ func TestClawRelay_ARelayedToolBlobIsKeyedByWhatTheEventPointsAt(t *testing.T) {
 			logger := iterlog.Nop()
 			hooks := NewStoreEventHooks(context.Background(), st, runID, logger, g, nil)
 			b := NewClawBackend(NewRegistry(), hooks, RetryPolicy{}, WithClawLogger(logger))
-			handler, _ := b.multiplexerHandler(context.Background(), delegate.Task{NodeID: "campaign", Iteration: 1}, sessionSeed{})
+			handler, _ := b.multiplexerHandler(context.Background(), delegate.Task{NodeID: "campaign", Iteration: 1}, sessionSeed{}, newCrossingApprovalState())
 
 			// Past toolInlineThreshold, so the payload takes the sidecar.
 			bulk := strings.Repeat("w", toolInlineThreshold+1)
@@ -142,7 +142,7 @@ func TestClawRelay_ARealToolUseIDIsTheBlobKey(t *testing.T) {
 	logger := iterlog.Nop()
 	hooks := NewStoreEventHooks(context.Background(), st, runID, logger, g, nil)
 	b := NewClawBackend(NewRegistry(), hooks, RetryPolicy{}, WithClawLogger(logger))
-	handler, _ := b.multiplexerHandler(context.Background(), delegate.Task{NodeID: "campaign", Iteration: 1}, sessionSeed{})
+	handler, _ := b.multiplexerHandler(context.Background(), delegate.Task{NodeID: "campaign", Iteration: 1}, sessionSeed{}, newCrossingApprovalState())
 
 	for _, id := range ids {
 		handler.OnEvent(string(store.EventToolCalled), map[string]any{

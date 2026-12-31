@@ -9,11 +9,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongoutil"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
 )
 
 // Collection names. Pinned constants so monitoring + migration
@@ -30,6 +32,7 @@ const (
 
 // MongoStore implements Store on top of MongoDB.
 type MongoStore struct {
+	*grantTransitions
 	db             *mongo.Database
 	users          *mongo.Collection
 	orgs           *mongo.Collection
@@ -43,15 +46,15 @@ type MongoStore struct {
 // NewMongoStore returns a MongoStore wired to the given database.
 // EnsureSchema must be called once before serving traffic.
 func NewMongoStore(db *mongo.Database) *MongoStore {
-	return &MongoStore{
+	return &MongoStore{grantTransitions: &grantTransitions{},
 		db:             db,
-		users:          db.Collection(colUsers),
-		orgs:           db.Collection(colOrgs),
-		orgMemberships: db.Collection(colOrgMemberships),
-		teams:          db.Collection(colTeams),
-		memberships:    db.Collection(colMemberships),
-		invitations:    db.Collection(colInvitations),
-		oidcLinks:      db.Collection(colOIDCLinks),
+		users:          db.Collection(colUsers, options.Collection().SetReadPreference(readpref.Primary())),
+		orgs:           db.Collection(colOrgs, options.Collection().SetReadPreference(readpref.Primary())),
+		orgMemberships: db.Collection(colOrgMemberships, options.Collection().SetReadPreference(readpref.Primary())),
+		teams:          db.Collection(colTeams, options.Collection().SetReadPreference(readpref.Primary())),
+		memberships:    db.Collection(colMemberships, options.Collection().SetReadPreference(readpref.Primary())),
+		invitations:    db.Collection(colInvitations, options.Collection().SetReadPreference(readpref.Primary())),
+		oidcLinks:      db.Collection(colOIDCLinks, options.Collection().SetReadPreference(readpref.Primary())),
 	}
 }
 
@@ -61,6 +64,12 @@ func (s *MongoStore) EnsureSchema(ctx context.Context) error {
 	if _, err := s.users.Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{Keys: bson.D{{Key: "email", Value: 1}}, Options: options.Index().SetUnique(true).SetName("email_unique")},
 		{Keys: bson.D{{Key: "status", Value: 1}}, Options: options.Index().SetName("status")},
+		// Every address an account has held belongs to it until its erasure
+		// (User.EmailHistory). Partial on string elements: a row written
+		// before the field existed carries none (its current address is held
+		// by email_unique), and an empty or null value is no address — under
+		// `$exists` two of them would collide.
+		{Keys: bson.D{{Key: "email_history", Value: 1}}, Options: options.Index().SetUnique(true).SetName("email_history_unique").SetPartialFilterExpression(bson.M{"email_history": bson.M{"$type": "string"}})},
 	}); err != nil && !mongoutil.IsIndexConflict(err) {
 		return fmt.Errorf("identity: ensure users indexes: %w", err)
 	}
@@ -116,6 +125,7 @@ func (s *MongoStore) EnsureSchema(ctx context.Context) error {
 		{Keys: bson.D{{Key: "token_hash", Value: 1}}, Options: options.Index().SetUnique(true).SetName("token_hash_unique").SetPartialFilterExpression(bson.M{"token_hash": bson.M{"$exists": true}})},
 		{Keys: bson.D{{Key: "team_id", Value: 1}, {Key: "email", Value: 1}}, Options: options.Index().SetName("team_email")},
 		{Keys: bson.D{{Key: "expires_at", Value: 1}}, Options: options.Index().SetName("invitations_ttl").SetExpireAfterSeconds(0)},
+		{Keys: bson.D{{Key: "minted_with", Value: 1}}, Options: options.Index().SetName("minted_with").SetPartialFilterExpression(bson.M{"minted_with": bson.M{"$exists": true}})},
 	}); err != nil && !mongoutil.IsIndexConflict(err) {
 		return fmt.Errorf("identity: ensure invitations indexes: %w", err)
 	}
@@ -177,6 +187,7 @@ func (s *MongoStore) CreateUser(ctx context.Context, u User) (User, error) {
 		return User{}, ErrReservedEmail
 	}
 	u.Email = NormalizeEmail(u.Email)
+	u.EmailHistory = createdEmailHistory(u)
 	if _, err := s.users.InsertOne(ctx, u); err != nil {
 		if mongoutil.IsDuplicateKey(err) {
 			return User{}, ErrEmailAlreadyTaken
@@ -195,6 +206,13 @@ func (s *MongoStore) GetUserByEmail(ctx context.Context, email string) (User, er
 	return mongoutil.FindOne[User](ctx, s.users, bson.M{"email": email}, ErrNotFound, "identity: get user by email")
 }
 
+func (s *MongoStore) GetUserHoldingEmail(ctx context.Context, email string) (User, error) {
+	email = NormalizeEmail(email)
+	return mongoutil.FindOne[User](ctx, s.users,
+		bson.M{"$or": bson.A{bson.M{"email": email}, bson.M{"email_history": email}}},
+		ErrNotFound, "identity: get user holding email")
+}
+
 func (s *MongoStore) GetUsersByIDs(ctx context.Context, ids []string) (map[string]User, error) {
 	return findByIDs(ctx, s.users, ids, func(u User) string { return u.ID },
 		"identity: get users by ids", "identity: decode users by ids")
@@ -202,7 +220,19 @@ func (s *MongoStore) GetUsersByIDs(ctx context.Context, ids []string) (map[strin
 
 func (s *MongoStore) UpdateUser(ctx context.Context, u User) error {
 	u.Email = NormalizeEmail(u.Email)
-	return mongoutil.ReplaceOneChecked(ctx, s.users, bson.M{"_id": u.ID}, u, ErrEmailAlreadyTaken, ErrNotFound, "identity: update user")
+	cur, err := s.GetUser(ctx, u.ID)
+	if err != nil {
+		return err
+	}
+	u.preserveAuthority(cur)
+	filter := bson.M{"_id": u.ID}
+	for key, value := range map[string]int64{"authority_version": cur.AuthorityVersion, "standing_stamp": cur.StandingStamp, "touch": cur.Touch} {
+		filter[key] = value
+		if value == 0 {
+			filter[key] = bson.M{"$in": bson.A{nil, int64(0)}}
+		}
+	}
+	return mongoutil.ReplaceOneChecked(ctx, s.users, filter, u, ErrEmailAlreadyTaken, ErrNotFound, "identity: update user")
 }
 
 // PatchUser $sets only the named fields, under the patch's precondition as a
@@ -224,15 +254,35 @@ func (s *MongoStore) PatchUser(ctx context.Context, id string, p UserPatch) (Use
 		return out, err
 	}
 	var out User
-	err := s.users.FindOneAndUpdate(ctx, filter, bson.M{"$set": userPatchSet(p, time.Now().UTC())},
+	err := s.users.FindOneAndUpdate(ctx, filter, userPatchUpdate(p, time.Now().UTC()),
 		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&out)
 	if err != nil {
 		if errors.Is(err, mongo.ErrNoDocuments) {
 			return User{}, s.userPatchMiss(ctx, id, p)
 		}
+		if mongoutil.IsDuplicateKey(err) {
+			// The one unique keys a patch can collide on are the address
+			// ones (email_unique, email_history_unique): another account
+			// holds the address, now or in its history.
+			return User{}, ErrEmailAlreadyTaken
+		}
 		return User{}, fmt.Errorf("identity: patch user: %w", err)
 	}
 	return out, nil
+}
+
+// userPatchUpdate is PatchUser's update document: the `$set` of
+// userPatchSet and, for an address change, the `$addToSet` that records the
+// address replaced and the new one in email_history.
+func userPatchUpdate(p UserPatch, at time.Time) bson.M {
+	update := bson.M{"$set": userPatchSet(p, at)}
+	if p.Status != nil || p.authority() {
+		update["$inc"] = bson.M{"standing_stamp": int64(1), "authority_version": int64(1)}
+	}
+	if to, from, ok := p.newEmail(); ok {
+		update["$addToSet"] = bson.M{"email_history": bson.M{"$each": []string{from, to}}}
+	}
+	return update
 }
 
 // MarkUserErased sets the erased status in one update filtered on the
@@ -242,7 +292,7 @@ func (s *MongoStore) MarkUserErased(ctx context.Context, id string) (User, error
 	var out User
 	err := s.users.FindOneAndUpdate(ctx,
 		bson.M{"_id": id, "status": bson.M{"$ne": string(UserStatusErased)}},
-		bson.M{"$set": bson.M{"status": string(UserStatusErased), "updated_at": time.Now().UTC()}},
+		bson.M{"$inc": bson.M{"standing_stamp": int64(1), "authority_version": int64(1)}, "$set": bson.M{"status": string(UserStatusErased), "updated_at": time.Now().UTC()}},
 		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&out)
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		// Gone, or erased already: the row by _id alone tells the two apart.
@@ -288,15 +338,28 @@ func eraseUserUpdate(id string, at time.Time) bson.M {
 			"updated_at": at,
 		},
 		"$unset": bson.M{
-			"name":            "",
-			"password_hash":   "",
-			"is_super_admin":  "",
-			"last_login_at":   "",
-			"failed_logins":   "",
-			"locked_until":    "",
+			"name":                     "",
+			"password_hash":            "",
+			"is_super_admin":           "",
+			"gateway_admin":            "",
+			"last_login_at":            "",
+			"failed_logins":            "",
+			"locked_until":             "",
+			"grant_revocation_pending": "",
+			"provenance":               "",
+			"grant_versions":           "",
+			"credential_version":       "",
+			"standing_stamp":           "",
+			"authority_version":        "",
+			"protection_version":       "",
+			"token_floor":              "",
+			"token_revocation_floor":   "",
+			"touch":                    "",
+
 			"default_team_id": "",
 			"default_org_id":  "",
 			"github_orgs":     "",
+			"email_history":   "",
 		},
 	}
 }
@@ -316,8 +379,34 @@ func userPatchFilter(id string, p UserPatch) bson.M {
 		blocked = append(blocked, string(st))
 	}
 	filter := bson.M{"_id": id, "status": bson.M{"$nin": blocked}}
+	if p.IfProvenance != nil {
+		filter["provenance"] = *p.IfProvenance
+	}
 	if p.IfPasswordHash != nil {
+		// No password is stored as an absent field (omitempty): the empty
+		// precondition matches it, as the memory twin's "" does.
 		filter["password_hash"] = *p.IfPasswordHash
+		if *p.IfPasswordHash == "" {
+			filter["password_hash"] = bson.M{"$in": bson.A{nil, ""}}
+		}
+	}
+	if p.IfEmail != nil {
+		filter["email"] = NormalizeEmail(*p.IfEmail)
+	}
+	if p.IfGrantRevocationPending != nil {
+		// No mark is an absent field (omitempty): the empty precondition
+		// matches it.
+		filter["grant_revocation_pending"] = *p.IfGrantRevocationPending
+		if *p.IfGrantRevocationPending == "" {
+			filter["grant_revocation_pending"] = bson.M{"$in": bson.A{nil, ""}}
+		}
+	}
+	if p.IfNotLockedAt != nil {
+		// locked_until null matches the field absent too.
+		filter["$or"] = bson.A{
+			bson.M{"locked_until": nil},
+			bson.M{"locked_until": bson.M{"$lte": p.IfNotLockedAt.UTC()}},
+		}
 	}
 	return filter
 }
@@ -332,8 +421,14 @@ func userPatchFilter(id string, p UserPatch) bson.M {
 // runPatchSuite's docstring names.
 func userPatchSet(p UserPatch, at time.Time) bson.M {
 	set := bson.M{"updated_at": at}
+	if p.Provenance != nil {
+		set["provenance"] = p.Provenance
+	}
 	if p.Name != nil {
 		set["name"] = *p.Name
+	}
+	if to, _, ok := p.newEmail(); ok {
+		set["email"] = to
 	}
 	if p.PasswordHash != nil {
 		set["password_hash"] = *p.PasswordHash
@@ -343,6 +438,9 @@ func userPatchSet(p UserPatch, at time.Time) bson.M {
 	}
 	if p.IsSuperAdmin != nil {
 		set["is_super_admin"] = *p.IsSuperAdmin
+	}
+	if p.GatewayAdmin != nil {
+		set["gateway_admin"] = *p.GatewayAdmin
 	}
 	if p.DefaultTeamID != nil {
 		set["default_team_id"] = *p.DefaultTeamID
@@ -358,6 +456,9 @@ func userPatchSet(p UserPatch, at time.Time) bson.M {
 	}
 	if p.LastLoginAt != nil {
 		set["last_login_at"] = *p.LastLoginAt
+	}
+	if p.GrantRevocationPending != nil {
+		set["grant_revocation_pending"] = *p.GrantRevocationPending
 	}
 	if p.Lockout != nil {
 		set["failed_logins"] = p.Lockout.FailedLogins
@@ -514,6 +615,18 @@ func (s *MongoStore) PatchTeam(ctx context.Context, id string, p TeamPatch) (Tea
 	if p.LaunchRatePerMin != nil {
 		set["launch_rate_per_min"] = *p.LaunchRatePerMin
 	}
+	if p.MonthlyRunQuota != nil {
+		set["ceiling_monthly_run_quota"] = *p.MonthlyRunQuota
+	}
+	if p.MonthlyCostCapUSD != nil {
+		set["ceiling_monthly_cost_cap_usd"] = *p.MonthlyCostCapUSD
+	}
+	if p.MaxConcurrentRunsOverride != nil {
+		set["max_concurrent_runs_override"] = *p.MaxConcurrentRunsOverride
+	}
+	if p.LaunchRatePerMinOverride != nil {
+		set["launch_rate_per_min_override"] = *p.LaunchRatePerMinOverride
+	}
 	var out Team
 	err := s.teams.FindOneAndUpdate(ctx, bson.M{"_id": id}, bson.M{"$set": set},
 		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&out)
@@ -603,6 +716,9 @@ func (s *MongoStore) PatchOrg(ctx context.Context, id string, p OrgPatch) (Org, 
 	if p.CredentialAudience != nil {
 		set["credential_audience"] = *p.CredentialAudience
 	}
+	if p.AgoraEnabled != nil {
+		set["agora_enabled"] = *p.AgoraEnabled
+	}
 	var out Org
 	err := s.orgs.FindOneAndUpdate(ctx, bson.M{"_id": id}, bson.M{"$set": set},
 		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&out)
@@ -647,28 +763,74 @@ func (s *MongoStore) ListOrgs(ctx context.Context, page Page) ([]Org, error) {
 // ----- Org memberships -----
 
 func (s *MongoStore) UpsertOrgMembership(ctx context.Context, m OrgMembership) error {
+	return s.around(ctx, s.grantTransaction, m.UserID, m.OrgID, "", func(tx context.Context) error { return s.upsertOrgMembershipRow(tx, m) })
+}
+func (s *MongoStore) upsertOrgMembershipRow(ctx context.Context, m OrgMembership) error {
 	if !m.Role.Valid() {
 		return ErrInvalidRole
 	}
 	filter := bson.M{"user_id": m.UserID, "org_id": m.OrgID}
-	update := bson.M{"$set": m}
+	m.ID, m.GatewayAdmin = "", false // left out of the update, so the row keeps its own
+	update := bson.M{"$set": m, "$setOnInsert": bson.M{"membership_id": uuid.NewString()}}
 	_, err := s.orgMemberships.UpdateOne(ctx, filter, update, options.UpdateOne().SetUpsert(true))
 	if err != nil {
 		return fmt.Errorf("identity: upsert org membership: %w", err)
 	}
-	return nil
+	return s.bumpGrant(ctx, m.UserID, true, m.OrgID)
 }
 
 func (s *MongoStore) GetOrgMembership(ctx context.Context, userID, orgID string) (OrgMembership, error) {
 	return mongoutil.FindOne[OrgMembership](ctx, s.orgMemberships, bson.M{"user_id": userID, "org_id": orgID}, ErrNotFound, "identity: get org membership")
 }
 
+// IdentifyOrgMembership implements Store.
+func (s *MongoStore) IdentifyOrgMembership(ctx context.Context, userID, orgID string) (OrgMembership, error) {
+	m, err := s.GetOrgMembership(ctx, userID, orgID)
+	if err != nil || m.ID != "" {
+		return m, err
+	}
+	// Of two replicas that draw one at the same moment, the first gives it,
+	// and both read what it gave.
+	_, err = s.orgMemberships.UpdateOne(ctx,
+		bson.M{"user_id": userID, "org_id": orgID, "membership_id": bson.M{"$exists": false}},
+		bson.M{"$set": bson.M{"membership_id": uuid.NewString()}},
+		options.UpdateOne())
+	if err != nil {
+		return OrgMembership{}, fmt.Errorf("identity: identify org membership: %w", err)
+	}
+	return s.GetOrgMembership(ctx, userID, orgID)
+}
+
+// SetOrgGatewayAdmin implements Store.
+func (s *MongoStore) SetOrgGatewayAdmin(ctx context.Context, userID, orgID string, on bool) error {
+	return s.around(ctx, s.grantTransaction, userID, orgID, "", func(tx context.Context) error {
+		update := bson.M{"$set": bson.M{"gateway_admin": true}}
+		if !on {
+			update = bson.M{"$unset": bson.M{"gateway_admin": ""}}
+		}
+		res, err := s.orgMemberships.UpdateOne(tx, bson.M{"user_id": userID, "org_id": orgID}, update)
+		if err != nil {
+			return fmt.Errorf("identity: set the gateway administrator of an org: %w", err)
+		}
+		if res.MatchedCount == 0 {
+			return ErrNotFound
+		}
+		return s.bumpGrant(tx, userID, true, orgID)
+	})
+}
+
 func (s *MongoStore) DeleteOrgMembership(ctx context.Context, userID, orgID string) error {
-	_, err := s.orgMemberships.DeleteOne(ctx, bson.M{"user_id": userID, "org_id": orgID})
+	return s.around(ctx, s.grantTransaction, userID, orgID, "", func(tx context.Context) error { return s.deleteOrgMembershipRow(tx, userID, orgID) })
+}
+func (s *MongoStore) deleteOrgMembershipRow(ctx context.Context, userID, orgID string) error {
+	res, err := s.orgMemberships.DeleteOne(ctx, bson.M{"user_id": userID, "org_id": orgID})
 	if err != nil {
 		return fmt.Errorf("identity: delete org membership: %w", err)
 	}
-	return nil
+	if res.DeletedCount == 0 {
+		return nil
+	}
+	return s.bumpGrant(ctx, userID, true, orgID)
 }
 
 func (s *MongoStore) ListOrgMembershipsByUser(ctx context.Context, userID string) ([]OrgMembership, error) {
@@ -684,6 +846,9 @@ func (s *MongoStore) ListOrgMembershipsByOrg(ctx context.Context, orgID string) 
 // ----- Memberships -----
 
 func (s *MongoStore) UpsertMembership(ctx context.Context, m Membership) error {
+	return s.around(ctx, s.grantTransaction, m.UserID, "", m.TeamID, func(tx context.Context) error { return s.upsertMembershipRow(tx, m) })
+}
+func (s *MongoStore) upsertMembershipRow(ctx context.Context, m Membership) error {
 	if !m.Role.Valid() {
 		return ErrInvalidRole
 	}
@@ -693,7 +858,7 @@ func (s *MongoStore) UpsertMembership(ctx context.Context, m Membership) error {
 	if err != nil {
 		return fmt.Errorf("identity: upsert membership: %w", err)
 	}
-	return nil
+	return s.bumpGrant(ctx, m.UserID, false, m.TeamID)
 }
 
 func (s *MongoStore) GetMembership(ctx context.Context, userID, teamID string) (Membership, error) {
@@ -701,11 +866,17 @@ func (s *MongoStore) GetMembership(ctx context.Context, userID, teamID string) (
 }
 
 func (s *MongoStore) DeleteMembership(ctx context.Context, userID, teamID string) error {
-	_, err := s.memberships.DeleteOne(ctx, bson.M{"user_id": userID, "team_id": teamID})
+	return s.around(ctx, s.grantTransaction, userID, "", teamID, func(tx context.Context) error { return s.deleteMembershipRow(tx, userID, teamID) })
+}
+func (s *MongoStore) deleteMembershipRow(ctx context.Context, userID, teamID string) error {
+	res, err := s.memberships.DeleteOne(ctx, bson.M{"user_id": userID, "team_id": teamID})
 	if err != nil {
 		return fmt.Errorf("identity: delete membership: %w", err)
 	}
-	return nil
+	if res.DeletedCount == 0 {
+		return nil
+	}
+	return s.bumpGrant(ctx, userID, false, teamID)
 }
 
 func (s *MongoStore) ListMembershipsByUser(ctx context.Context, userID string) ([]Membership, error) {
@@ -773,6 +944,29 @@ func (s *MongoStore) DeleteInvitationsByInviter(ctx context.Context, userID stri
 	return res.DeletedCount, nil
 }
 
+func (s *MongoStore) DeletePendingSessionInvitations(ctx context.Context, userID string) (int64, error) {
+	if userID == "" {
+		return 0, errors.New("identity: delete pending session invitations: no user id")
+	}
+	// minted_with and accepted_at are omitempty: a session-minted pending
+	// row carries neither, which a null match selects.
+	res, err := s.invitations.DeleteMany(ctx, bson.M{"invited_by": userID, "minted_with": nil, "accepted_at": nil})
+	if err != nil {
+		return 0, fmt.Errorf("identity: delete the pending invitations user %s's sessions created: %w", userID, err)
+	}
+	return res.DeletedCount, nil
+}
+
+func (s *MongoStore) ListPendingInvitationsMintedWith(ctx context.Context, credentialID string) ([]Invitation, error) {
+	if credentialID == "" {
+		return nil, errors.New("identity: list invitations by minting credential: no credential id")
+	}
+	// accepted_at is omitempty: a pending row carries none, which a null
+	// match selects.
+	return mongoutil.FindAllSorted[Invitation](ctx, s.invitations, bson.M{"minted_with": credentialID, "accepted_at": nil}, "created_at",
+		"identity: list invitations by minting credential", "identity: decode invitations")
+}
+
 func (s *MongoStore) ListInvitationsByTeam(ctx context.Context, teamID string) ([]Invitation, error) {
 	return mongoutil.FindAllSorted[Invitation](ctx, s.invitations, bson.M{"team_id": teamID}, "created_at",
 		"identity: list invitations", "identity: decode invitations")
@@ -791,6 +985,20 @@ func (s *MongoStore) UpsertOIDCLink(ctx context.Context, link OIDCLink) error {
 		return fmt.Errorf("identity: upsert oidc link: %w", err)
 	}
 	return nil
+}
+
+// RestoreOIDCLink implements Store: one ReplaceOne filtered on the account
+// and the lineage the flow wrote.
+func (s *MongoStore) RestoreOIDCLink(ctx context.Context, prior OIDCLink, ifLineage string) (bool, error) {
+	filter := bson.M{"provider": prior.Provider, "provider_user_id": prior.ProviderUserID, "user_id": prior.UserID, "session_lineage": ifLineage}
+	if ifLineage == "" {
+		filter["session_lineage"] = bson.M{"$in": bson.A{nil, ""}}
+	}
+	res, err := s.oidcLinks.ReplaceOne(ctx, filter, prior)
+	if err != nil {
+		return false, fmt.Errorf("identity: restore oidc link: %w", err)
+	}
+	return res.MatchedCount == 1, nil
 }
 
 func (s *MongoStore) GetOIDCLink(ctx context.Context, provider, providerUserID string) (OIDCLink, error) {
@@ -900,4 +1108,37 @@ func duplicatePoolHolders(mapped []Team) error {
 		return fmt.Errorf("identity: the one-team-per-pool invariant is violated — unmap all but one team per pool before upgrading: %s", strings.Join(pools, "; "))
 	}
 	return nil
+}
+
+// RecordFailedLogin implements Store.RecordFailedLogin as one pipeline
+// update: failed_logins is incremented server-side ($add, never a value
+// read before), and locked_until is set from the new count in the same
+// write, so concurrent failures all count and the lock is never a count
+// behind.
+func (s *MongoStore) RecordFailedLogin(ctx context.Context, id string, threshold int, lockUntil time.Time) (User, error) {
+	update := mongo.Pipeline{
+		{{Key: "$set", Value: bson.D{
+			{Key: "failed_logins", Value: bson.D{{Key: "$add", Value: bson.A{bson.D{{Key: "$ifNull", Value: bson.A{"$failed_logins", 0}}}, 1}}}},
+			{Key: "updated_at", Value: time.Now().UTC()},
+		}}},
+		{{Key: "$set", Value: bson.D{
+			{Key: "locked_until", Value: bson.D{{Key: "$cond", Value: bson.A{
+				bson.D{{Key: "$gte", Value: bson.A{"$failed_logins", threshold}}},
+				lockUntil.UTC(),
+				"$locked_until",
+			}}}},
+		}}},
+	}
+	var out User
+	err := s.users.FindOneAndUpdate(ctx,
+		bson.M{"_id": id, "status": bson.M{"$ne": string(UserStatusErased)}},
+		update,
+		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&out)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, fmt.Errorf("identity: record a failed login of user %s: %w", id, err)
+	}
+	return out, nil
 }

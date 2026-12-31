@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // TokenRefresher renews one connection's admin credential. Per-provider
@@ -46,6 +46,11 @@ type RefreshWorker struct {
 	Connections connection.ForgeStore
 	Secrets     secrets.GenericSecretStore
 	Sealer      secrets.Sealer
+	// Uses records each connection whose credential a refresh opens (its
+	// refresh token is spent at the forge). nil records through one ledger
+	// over Connections and Secrets.
+	Uses        secrets.UseRecorder
+	usesDefault secrets.UseRecorder // built by credentialUses under defaultUsesMu
 	// Refresher resolves a per-provider/kind refresher for a connection.
 	// Returns (nil, nil) when the connection kind cannot/should-not refresh
 	// (e.g. PAT) — the worker skips it.
@@ -164,7 +169,7 @@ func (w *RefreshWorker) refreshOne(ctx context.Context, conn Connection) error {
 	// 401). Scope the ctx to THIS connection's tenant for all its store
 	// writes.
 	ctx = store.WithTenant(ctx, conn.TenantID)
-	cur, err := connection.OpenForgeCredential(w.Sealer, conn.ID, conn.SealedPayload)
+	cur, err := connection.UseForgeCredential(ctx, w.credentialUses(), w.Sealer, conn)
 	if err != nil {
 		return err
 	}
@@ -243,7 +248,7 @@ func (w *RefreshWorker) refreshOne(ctx context.Context, conn Connection) error {
 	// fresh token. A failure here leaves the secret stale-but-valid until
 	// the next tick — acceptable (the connection is already updated).
 	if conn.ManagedSecretID != "" {
-		if err := w.rewriteManagedSecret(ctx, conn.ManagedSecretID, out); err != nil {
+		if err := w.rewriteManagedSecret(ctx, conn.ManagedSecretID, out, ForgeTokenEgressHosts(&conn)); err != nil {
 			return err
 		}
 	}
@@ -381,10 +386,10 @@ func (w *RefreshWorker) refreshSecurityOnly(ctx context.Context, conn Connection
 }
 
 // isPermanentSecurityReadErr classifies an upsert failure that no retry can
-// fix: the map an operator hand-wrote is not a map, or the connection has no
-// org name to file its token under.
+// fix: the map is not a map, the team's dependabot_tokens secret is not
+// iterion's own, or the connection has no org name to file its token under.
 func isPermanentSecurityReadErr(err error) bool {
-	return errors.Is(err, ErrSecurityReadMalformed) || errors.Is(err, ErrSecurityReadNoOrgKey)
+	return errors.Is(err, ErrSecurityReadMalformed) || errors.Is(err, ErrSecurityReadNoOrgKey) || errors.Is(err, ErrSecurityReadForeign)
 }
 
 // parkSecurityOnly takes an idle watch-only connection out of the refresh
@@ -449,8 +454,8 @@ func (w *RefreshWorker) withdrawSecurityReadEntry(ctx context.Context, conn Conn
 	return nil
 }
 
-func (w *RefreshWorker) rewriteManagedSecret(ctx context.Context, secretID string, out RefreshedToken) error {
-	return RewriteManagedSecret(ctx, w.Secrets, w.Sealer, secretID, out.AccessToken, out.TokenProof)
+func (w *RefreshWorker) rewriteManagedSecret(ctx context.Context, secretID string, out RefreshedToken, hosts []string) error {
+	return RewriteManagedSecret(ctx, w.Secrets, w.Sealer, secretID, out.AccessToken, out.TokenProof, hosts)
 }
 
 // RewriteManagedSecret is the second of the two writes a credential
@@ -459,7 +464,11 @@ func (w *RefreshWorker) rewriteManagedSecret(ctx context.Context, secretID strin
 // the fresh token. The refresh worker, the OAuth re-authorise callback and
 // the PAT replacement all make the same pair; a crash between them leaves a
 // stale-but-valid secret rather than a zero value.
-func RewriteManagedSecret(ctx context.Context, store secrets.GenericSecretStore, sealer secrets.Sealer, secretID, token string, proof *secrets.TokenPermissionProof) error {
+//
+// hosts is the connection's ForgeTokenEgressHosts: every rewrite re-pins the
+// egress lock, so a secret pinned before the forge's API host was listed
+// gains it on its next token write. Union — an operator's own pins are kept.
+func RewriteManagedSecret(ctx context.Context, store secrets.GenericSecretStore, sealer secrets.Sealer, secretID, token string, proof *secrets.TokenPermissionProof, hosts []string) error {
 	gs, err := store.Get(ctx, secretID)
 	if err != nil {
 		return fmt.Errorf("forge: load managed secret for rewrite: %w", err)
@@ -472,6 +481,7 @@ func RewriteManagedSecret(ctx context.Context, store secrets.GenericSecretStore,
 	gs.Last4 = secrets.Last4(token)
 	gs.Fingerprint = secrets.FingerprintSHA256(token)
 	gs.ForgeTokenProof = proof
+	gs.AllowedHosts = unionHosts(gs.AllowedHosts, hosts)
 	return store.Update(ctx, gs)
 }
 
@@ -519,4 +529,18 @@ func (w *RefreshWorker) markDegraded(ctx context.Context, conn Connection, cause
 		cause)
 	conn.UpdatedAt = now
 	return w.Connections.Update(ctx, conn)
+}
+
+// credentialUses is Uses when wired, otherwise one ledger over the worker's
+// own stores, built once.
+func (w *RefreshWorker) credentialUses() secrets.UseRecorder {
+	if w.Uses != nil {
+		return w.Uses
+	}
+	defaultUsesMu.Lock()
+	defer defaultUsesMu.Unlock()
+	if w.usesDefault == nil {
+		w.usesDefault = forgeStoresUseLedger(w.Connections, w.Secrets)
+	}
+	return w.usesDefault
 }

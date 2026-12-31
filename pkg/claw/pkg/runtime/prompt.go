@@ -1,8 +1,8 @@
 package runtime
 
 import (
-	clawctx "github.com/SocialGouv/iterion/pkg/claw/internal/context"
-	internalrt "github.com/SocialGouv/iterion/pkg/claw/internal/runtime"
+	clawctx "github.com/iterion-cloud/iterion/pkg/claw/internal/context"
+	internalrt "github.com/iterion-cloud/iterion/pkg/claw/internal/runtime"
 )
 
 // PromptConfig is re-exported from internal/runtime so external hosts

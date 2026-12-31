@@ -7,23 +7,27 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/botregistry"
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 // PreviewCredentials interprets the live tier plan against metadata. It never
 // calls Resolve, Acquire, a sealer, a provider probe, or a persistence method.
 // The selected slots assume materialization succeeds; unknowns stay explicit.
 func (p *Publisher) PreviewCredentials(ctx context.Context, spec runview.CredentialPreviewSpec, wf *ir.Workflow) (runview.CredentialPreview, error) {
-	out, _, err := p.previewCredentials(ctx, spec, wf, launchPreviewProgram(spec, wf))
+	prog, err := p.launchPreviewProgram(ctx, spec, wf)
+	if err != nil {
+		return runview.CredentialPreview{}, err
+	}
+	out, _, err := p.previewCredentials(ctx, spec, wf, prog)
 	return out, err
 }
 
@@ -56,10 +60,14 @@ type previewProgram struct {
 // run document, derived fresh: a preview describes a launch that has not
 // happened, so there is no frozen set to replay — it answers for the
 // program as it reads NOW.
-func launchPreviewProgram(spec runview.CredentialPreviewSpec, wf *ir.Workflow) previewProgram {
-	view := model.RouteViewForLaunch(wf, buildModelOverrides(spec.Launch.ModelOverrides), runFallbackEntries(spec.Launch.Fallback), spec.Launch.Vars, spec.Launch.TrustedVarNames)
+func (p *Publisher) launchPreviewProgram(ctx context.Context, spec runview.CredentialPreviewSpec, wf *ir.Workflow) (previewProgram, error) {
+	exact, err := p.launchBirthsExact(ctx)
+	if err != nil {
+		return previewProgram{}, err
+	}
+	view := launchRouteView(ctx, exact, wf, spec.Launch)
 	view.AllowedProviders = policyProviders(spec.LLMRoutePolicy)
-	return previewProgram{view: view, pinned: derivePinnedProviders(view)}
+	return previewProgram{view: view, pinned: derivePinnedProviders(view)}, nil
 }
 
 // previewVerdict is the live launch's unfunded refusal as the preview reads
@@ -96,7 +104,16 @@ func (p *Publisher) previewCredentials(ctx context.Context, spec runview.Credent
 			Warnings: []string{"Observation only: no secret was opened, no provider was probed, and no capacity was reserved. Selected slots assume successful materialization and admission; model routing decides which slot is spent. Alternatives show current metadata, not a guaranteed future grant.", "Runner environment credentials and required workflow secrets are outside this preview."}},
 		api: map[secrets.Provider]int{}, pinnedAPI: map[secrets.Provider]int{}, oauth: map[string]int{}, skippedAPI: map[secrets.Provider][]int{}, skippedOAuth: map[string][]int{}, accountGroups: map[string]string{}, floorHeld: map[int]bool{}, busy: busyProviders{},
 	}
-	x.orgID = p.orgIDForTeam(ctx, spec.Context.TeamID)
+	// The team's org, through the launch's own fresh reader: the org tier,
+	// the org-scoped pools and the platform audience are judged on the org
+	// the launch stamps, never on a cached answer that names the org the
+	// team left. A failed read refuses the live launch; here the org-scoped
+	// fills are skipped, so the verdict is conditional.
+	orgID, oerr := p.spendOrgIDForTeam(ctx, spec.Context.TeamID)
+	if oerr != nil {
+		x.conditional("The team's org could not be read; the live launch refuses on this error, and the org tier and org-scoped pools are not consulted here: selection is conditional.")
+	}
+	x.orgID = orgID
 	// The same canonicalisation the live walk applies, or the preview would
 	// answer for a spelling the launch never uses.
 	previewBotID := botregistry.NormalizeName(spec.Context.BotID)
@@ -173,14 +190,15 @@ func (p *Publisher) previewCredentials(ctx context.Context, spec runview.Credent
 		gatewayProbe{lists: x.policy, allowed: x.allowed, repoUnknown: secrets.LaunchRepoFromContext(x.ctx) == "", attachment: spec.PoolAttachment, botID: spec.Context.BotID, boundary: prog.boundary})
 	previewView, envFunded := gateway.view, gateway.envFunded
 	x.policy = x.policy.withGatewaySlot(gateway.sealable)
+	x.policy.acpKeyNeeded = attributedRoutes(previewView).requiredACPKeys()
 	if sovereignPreview && !envFunded {
 		x.warn("The team runs with llm_fallback=none: the shared tiers (org, pool, platform) are not consulted, and a route nothing of the team's own funds refuses the launch.")
 	}
-	// The launch's own `runnerPool != "" || sovereign`: ONE expression for the
-	// two postures that block the shared tiers, read by every site below that
+	// The launch's own blocksSharedTiers: ONE expression for the two
+	// postures that block the shared tiers, read by every site below that
 	// mirrors one — the tier walk, the fallback door, and therefore the
 	// unfunded verdict those fills feed.
-	sharedTiersBlocked := sovereignPreview || pooledPreview
+	sharedTiersBlocked := blocksSharedTiers(pooledPreview, sovereignPreview)
 	blocked := blockedPosture(sovereignPreview, runnerPool, untrustedPreview)
 	if untrustedPreview {
 		x.warn("The run is untrusted (fork lane) and executes on its lane's runner pool: the shared tiers (org, pool, platform) are not consulted, the runner's environment is refused and a forfait cannot cross its sandbox — only the team's own API keys fund it (its vendor keys, and its openai_compatible gateway key on the literal gateway routes it serves), on routes decided before the run (no route riding the runner's gateway, no ${…} dial or late var the pool's runner resolves itself), and any other route refuses the launch before it is metered.")
@@ -222,9 +240,13 @@ func (p *Publisher) previewCredentials(ctx context.Context, spec runview.Credent
 		x.policy.runNative = orNative(orNative(x.natives["tenant"], x.natives["org"]), x.natives["platform"])
 	}
 	wants, routes := wantsFor(previewView)
-	for _, w := range wants {
-		x.out.Pool.Wants = append(x.out.Pool.Wants, string(w.Source)+":"+w.Ref)
+	setPoolWants := func(wants []credpool.Credential) {
+		x.out.Pool.Wants = nil
+		for _, w := range wants {
+			x.out.Pool.Wants = append(x.out.Pool.Wants, string(w.Source)+":"+w.Ref)
+		}
 	}
+	setPoolWants(wants)
 	if !routes.NarrowSafe {
 		x.out.Warnings = append(x.out.Warnings, "Some model routes are unresolved; the live resolver uses the full pool preference order.")
 	}
@@ -301,29 +323,25 @@ func (p *Publisher) previewCredentials(ctx context.Context, spec runview.Credent
 				// read as one it might.
 				asked := make([]credpool.Credential, 0, len(attachedWants))
 				for _, w := range attachedWants {
-					_, filled := false, false
+					var filled bool
 					switch w.Source {
 					case credpool.SourceOAuth:
 						_, filled = x.oauth[w.Ref]
 					case credpool.SourceAPIKey:
 						_, filled = x.api[secrets.Provider(w.Ref)]
+						if !filled {
+							_, filled = x.pinnedAPI[secrets.Provider(w.Ref)]
+						}
 					}
 					if filled {
 						continue
 					}
-					slot := ""
-					switch w.Source {
-					case credpool.SourceOAuth:
-						slot = slotOfKind(w.Ref)
-					case credpool.SourceAPIKey:
-						slot = slotOfProvider(secrets.Provider(w.Ref))
-					}
-					if x.policy.sealableSlot(slot) {
+					if x.policy.sealableSlot(slotOfWant(w)) {
 						asked = append(asked, w)
 					}
 				}
 				x.out.Pool.Considered = active
-				pool, served, err := p.previewLent(ctx, p.attachedPoolRequest(ctx, x.orgID, spec.Context.TeamID, spec.OwnerID, spec.Context.BotID, spec.PoolAttachment, asked))
+				pool, served, err := p.previewAttached(ctx, p.attachedPoolRequest(ctx, x.orgID, spec.Context.TeamID, spec.OwnerID, spec.Context.BotID, spec.PoolAttachment, asked))
 				if err != nil {
 					x.out.Pool.Reason = "unknown"
 					x.conditional("Attached pool metadata unavailable; selection is conditional.")
@@ -359,10 +377,16 @@ func (p *Publisher) previewCredentials(ctx context.Context, spec runview.Credent
 			}
 			// The live walk's own filter: a provider a key sealed for its
 			// routes already funds is not asked of the pool.
-			poolWants := withoutFundedProviders(wants, func(prov string) bool {
-				_, funded := x.pinnedAPI[secrets.Provider(prov)]
-				return funded
-			})
+			_, held := x.api[secrets.ProviderOpenAICompatible]
+			_, pinned := x.pinnedAPI[secrets.ProviderOpenAICompatible]
+			funded := func(prov string) bool { _, ok := x.pinnedAPI[secrets.Provider(prov)]; return ok }
+			wants = legacyPoolWants(wants, routes, prog.boundary.poolTeamGateway(previewView, held || pinned), funded, x.policy)
+			setPoolWants(wants)
+			if len(wants) == 0 && len(routes.ACPSites) > 0 {
+				x.out.Pool.Reason = "no_matching_credential"
+				break
+			}
+			poolWants := withoutFundedProviders(wants, funded)
 			if active && len(wants) > 0 && len(poolWants) == 0 {
 				x.out.Pool.Reason = "routes_funded"
 				break
@@ -441,7 +465,12 @@ func (p *Publisher) previewCredentials(ctx context.Context, spec runview.Credent
 						outcome := sealDefault
 						if tier == restoreTierTenant {
 							if x.taken(string(provider)) {
-								break
+								_, defaultHeld := x.api[provider]
+								_, pinnedHeld := x.pinnedAPI[provider]
+								if !x.policy.acpKeyNeeded[string(provider)] || defaultHeld || pinnedHeld {
+									break
+								}
+								outcome = sealPinnedOnly
 							}
 							if _, held := x.pinnedAPI[provider]; held {
 								deferredTenantKeys = append(deferredTenantKeys, deferredPreviewKey{prov: provider, i: i})
@@ -562,25 +591,44 @@ func (p *Publisher) previewCredentials(ctx context.Context, spec runview.Credent
 		previewRoutes = previewRoutes.gatewayToEnvironment()
 	}
 	posture := p.unfundedPostureFor(wf, sovereignPreview, previewTeamGateway, envFunded, spec.Launch.Trust, runnerPool)
-	refusal := unfundedRefusalFor(spec.Context.TeamID, previewRoutes, metadataFunding(x, posture), !metadataHoldsDefault(x), posture, gateway, x.busy)
+	funding := metadataFunding(x, posture)
+	refusal := unfundedRefusalFor(spec.Context.TeamID, previewRoutes, funding, !metadataHoldsDefault(x), posture, gateway, x.busy)
+	for _, prov := range previewRoutes.providers {
+		x.out.Providers = append(x.out.Providers, strings.ToLower(prov))
+	}
+	sort.Strings(x.out.Providers)
+	if !envFunded {
+		// The set the unfunded decision judges, on the same attribution and
+		// the same funding reading (unfundedRefusalArm): whether or not an
+		// armed posture refuses for it.
+		_, eligible, _ := previewRoutes.applyFunding(funding, posture)
+		x.out.Unfunded = unfundedAmong(previewRoutes.providers, eligible)
+	}
 	if refusal == nil && posture.TeamGateway {
-		if tolerated, why := teamGatewayTolerated(previewRoutes.providers, previewRoutes.pins, previewRoutes.primary, metadataFunding(x, posture)); tolerated != "" {
+		if tolerated, why := previewRoutes.tolerated(funding, posture); tolerated != "" {
 			x.warn("The run is held to its team's gateway (team_gateway) and no credential it carries funds " + tolerated + " — " + why + ".")
 		}
 	}
 	wires := map[string][]string{}
-	selectSlot := func(i int) {
+	// selectSlot marks the candidate filling a slot of metadataFunding's
+	// maps, stamped with the provider it funds in that same reading
+	// (fundsProvider over its slot key and channel).
+	selectSlot := func(i int, oauth bool, ref string) {
 		c := &x.out.Candidates[i]
 		c.Selected = true
 		c.Selection = "selected"
+		c.FundsProvider = fundsProvider(oauth, ref, posture)
+		if (oauth || posture.Untrusted) && previewRoutes.acpOnly[c.FundsProvider] {
+			c.FundsProvider = ""
+		}
 		wires[c.Wire] = append(wires[c.Wire], c.ID)
 	}
 	for _, provider := range allKnownProviders {
 		if i, ok := x.api[provider]; ok {
-			selectSlot(i)
+			selectSlot(i, false, string(provider))
 		}
 		if i, ok := x.pinnedAPI[provider]; ok {
-			selectSlot(i)
+			selectSlot(i, false, string(provider))
 			x.out.Candidates[i].RouteOnly = true
 		}
 	}
@@ -590,7 +638,7 @@ func (p *Publisher) previewCredentials(ctx context.Context, spec runview.Credent
 	}
 	sort.Strings(kinds)
 	for _, kind := range kinds {
-		selectSlot(x.oauth[kind])
+		selectSlot(x.oauth[kind], true, kind)
 	}
 	names := make([]string, 0, len(wires))
 	for wire := range wires {
@@ -602,6 +650,7 @@ func (p *Publisher) previewCredentials(ctx context.Context, spec runview.Credent
 	}
 	switch {
 	case refusal != nil:
+		x.out.Refusal = &runview.CredentialPreviewRefusal{Reason: refusal.Error(), Conditional: x.fillsConditional}
 		// A refused launch publishes nothing, so whether the runner's
 		// environment could have funded it is a question the launch never
 		// asks: the verdict replaces the "unknown" line, it does not sit
@@ -732,7 +781,7 @@ func metadataHoldsDefault(x *credentialPreview) bool {
 // separates the two surfaces is the funding they can SEE (a sealed bundle
 // against predicted candidates, the doorServes / doorServesMetadata motif),
 // never a second reading of what funded means.
-func metadataFunding(x *credentialPreview, posture unfundedPosture) map[string]bool {
+func metadataFunding(x *credentialPreview, posture unfundedPosture) providerFunding {
 	slots := make([]secrets.Provider, 0, len(x.api)+len(x.pinnedAPI))
 	for prov := range x.api {
 		slots = append(slots, prov)
@@ -1133,7 +1182,7 @@ func (x *credentialPreview) windows(ctx context.Context, c *runview.CredentialPr
 	}
 	// refusedUntil's order: the credential's own evidence first, then the
 	// reservation that holds the whole window back from this bot.
-	until, why, held := x.p.evaluateCredentialWindows(ctx, readings, x.out.ObservedAt, botID)
+	until, why, held, _ := x.p.evaluateCredentialWindows(ctx, readings, x.out.ObservedAt, botID)
 	if until.IsZero() {
 		until, why = x.p.heldOutUntil(ctx, botID, x.out.ObservedAt)
 		held = !until.IsZero()

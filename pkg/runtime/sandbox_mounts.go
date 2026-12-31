@@ -3,8 +3,10 @@
 package runtime
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -14,15 +16,15 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/internal/safepath"
-	"github.com/SocialGouv/iterion/pkg/backend/rewrite"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/memory"
-	"github.com/SocialGouv/iterion/pkg/plugin"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/treenoise"
+	"github.com/iterion-cloud/iterion/internal/safepath"
+	"github.com/iterion-cloud/iterion/pkg/backend/rewrite"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/memory"
+	"github.com/iterion-cloud/iterion/pkg/plugin"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/treenoise"
 )
 
 // sandboxScratchContainerPath is where ${PROJECT_SCRATCH_DIR} resolves
@@ -922,18 +924,57 @@ func applyHostUIDRemap(
 // the container PATH. Production sandbox images bake iterion in, so
 // the silent skip when no host binary can be located is intentional;
 // the absence will then surface as a clear "exec: iterion: not found"
-// at runner invocation time.
-func addClawBinaryMount(spec *sandbox.Spec, wf *ir.Workflow, resolver effectiveBackendResolver) {
-	if wf == nil || !containsClawNode(wf, resolver) {
+// at runner invocation time. A host binary the Linux container cannot
+// exec (CheckEngineBinaryMountable: a Windows .exe, a macOS Mach-O) is
+// not mounted over the image's own iterion; logger says so.
+func addClawBinaryMount(spec *sandbox.Spec, needsClaw bool, logger *iterlog.Logger) {
+	if !needsClaw {
 		return
 	}
 	hostBin := locateHostIterionBinary()
 	if hostBin == "" {
 		return
 	}
+	if err := CheckEngineBinaryMountable(hostBin); err != nil {
+		if logger != nil {
+			logger.Warn("runtime: sandbox does not mount the host iterion binary at %s: %v — the image's own iterion runs the claw runner; set ITERION_BIN to a Linux build to mount one", sandbox.EngineBinaryContainerPath, err)
+		}
+		return
+	}
 	spec.Mounts = append(spec.Mounts,
 		fmt.Sprintf("source=%s,target=%s,type=bind,readonly", hostBin, sandbox.EngineBinaryContainerPath),
 	)
+}
+
+// elfMagic is the 4-byte header every ELF object opens with, the format the
+// Linux kernel of a sandbox container execs.
+var elfMagic = []byte{0x7f, 'E', 'L', 'F'}
+
+// CheckEngineBinaryMountable reports why the host iterion binary at path
+// cannot run inside a Linux sandbox container, or nil when it is an ELF file
+// the container can exec. The host OS does not decide: a darwin or Windows
+// operator may point ITERION_BIN at a Linux build precisely so the host mounts
+// it, and a Linux host may resolve a non-ELF file. Linkage and architecture are
+// not checked here (see `iterion sandbox doctor`).
+func CheckEngineBinaryMountable(path string) error {
+	// #nosec G304 — path is the engine's own located binary
+	// (proc.LocateIterionBinary: sibling, operator ITERION_BIN, install paths).
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	defer f.Close()
+	head := make([]byte, len(elfMagic))
+	if _, err := io.ReadFull(f, head); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return fmt.Errorf("%s is not an ELF executable: shorter than the 4-byte ELF header", path)
+		}
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	if !bytes.Equal(head, elfMagic) {
+		return fmt.Errorf("%s is not an ELF executable (header %q): a Linux container cannot exec it", path, head)
+	}
+	return nil
 }
 
 // addRewriterMounts bind-mounts each enabled rewriter plugin's host binary (the
@@ -977,7 +1018,9 @@ func specsOf(contribs []plugin.RewriterContribution) []plugin.RewriterSpec {
 // OAuth mount in its sandbox block) is meaningless there and would otherwise
 // hard-fail manifest building (the kubernetes driver rejects type=bind), so we
 // warn and drop it; the sandboxed agent gets its creds/config from env instead.
-// Non-bind mounts (pvc/configmap/secret/emptydir) pass through untouched.
+// Non-bind mounts (pvc/configmap/secret/emptydir) pass through untouched; in
+// cloud mode the kubernetes driver admits a pvc, configmap or secret only
+// when the operator lists it (pkg/sandbox/kubernetes/mounts_policy.go).
 func dropHostBindMounts(mounts []string, logger *iterlog.Logger) []string {
 	if len(mounts) == 0 {
 		return mounts
@@ -1268,7 +1311,7 @@ func addWorktreeGitMount(spec *sandbox.Spec, gitDir string, logger *iterlog.Logg
 		return
 	}
 	// ADR-162 U5: an untrusted run binds no .git. The git-private tree is
-	// where the rotated credential store, the repo's config and every
+	// where the repo's config, its hooks and every
 	// sibling worktree's state live — and the kubernetes copy floors the
 	// same tree out (populateWorkspace skips `.git`, fixupWorkspaceGit is
 	// skipped whole): one answer on both drivers, so in-sandbox git fails

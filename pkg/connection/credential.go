@@ -1,12 +1,13 @@
 package connection
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // The credential half of a connection: sealed at rest, opened on ONE path.
@@ -72,6 +73,13 @@ func SealBasic(sealer secrets.Sealer, connID, username, password string) ([]byte
 	return sealCredential(sealer, connID, credentialBlob{Username: username, Password: password})
 }
 
+// SealNone seals the empty credential of a connection whose scheme presents
+// nothing (spec.AuthNone): the record still holds a sealed blob bound to its
+// id, so the one path that opens a credential needs no exception for it.
+func SealNone(sealer secrets.Sealer, connID string) ([]byte, error) {
+	return sealCredential(sealer, connID, credentialBlob{})
+}
+
 func sealCredential(sealer secrets.Sealer, connID string, blob credentialBlob) ([]byte, error) {
 	if sealer == nil {
 		return nil, errNilSealer
@@ -87,8 +95,23 @@ func sealCredential(sealer secrets.Sealer, connID string, blob credentialBlob) (
 	return sealed, nil
 }
 
+// ConnectionUseMarker writes a connection's last_used_at through st, under
+// the connection's own tenant. A connection deleted since it was read is not
+// an error.
+func ConnectionUseMarker(st Store) secrets.UseMarker {
+	return func(ctx context.Context, use secrets.CredentialUse, at time.Time) error {
+		err := st.MarkUsed(ctx, use.TenantID, use.ID, at)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+}
+
 // openCredential is the ONE path from a stored connection to a usable secret.
-// Unexported on purpose — see the file comment.
+// Unexported on purpose — see the file comment. It records nothing itself:
+// its one caller, Resolver.resolve, records the use once the credential
+// passes its expiry check (internal/sweep/forgeegress).
 func openCredential(sealer secrets.Sealer, c Connection) (credentialBlob, error) {
 	if sealer == nil {
 		return credentialBlob{}, errNilSealer

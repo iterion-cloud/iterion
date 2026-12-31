@@ -28,13 +28,15 @@ import { InlineBanner } from "@/components/ui/InlineBanner";
 import { Input } from "@/components/ui/Input";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
 import { formatDate } from "@/lib/format";
-import { bindBotPath } from "@/views/integrations/wizard/bindModel";
+import { filtersIssueLabels, formatLabelFilter, storedLabelFilter } from "@/lib/labelFilter";
+import { addToRepoHref } from "@/views/addToRepo/model";
+import { RepoBotsSettings } from "@/views/addToRepo/RepoBotsSettings";
 import { repoDetailPath } from "@/views/RepoDetail/repoKey";
 
 import { connectionKindLabel, connectionStatusLabel } from "./connectionLabels";
 import { BRAND_LOGO_URL, type ConfirmFn, statusTone } from "./forgeShared";
-import { EnableRepoPanel } from "./EnableRepoPanel";
 import { WebhookBaseRow } from "./WebhookBaseRow";
+import { SettingsDetails } from "@/components/shared/SettingsDetails";
 
 export function ConnectionCard({
   teamID,
@@ -45,10 +47,10 @@ export function ConnectionCard({
   onChanged,
   onError,
   confirm,
-  preselectBot,
-  autoOpenEnable,
   logoUploadURL,
+  compact = false,
 }: {
+  compact?: boolean;
   teamID: string;
   conn: ForgeConnection;
   /** The connection's integrations, or undefined when the team's list is
@@ -62,13 +64,11 @@ export function ConnectionCard({
   onChanged: () => void;
   onError: (m: string) => void;
   confirm: ConfirmFn;
-  preselectBot?: string;
-  autoOpenEnable?: boolean;
   /** github_app only: the App's settings page where its logo is uploaded
    *  by hand (GitHub has no API for it). */
   logoUploadURL?: string;
 }) {
-  const [enabling, setEnabling] = useState(!!autoOpenEnable);
+  const [enabling, setEnabling] = useState(false);
   // What this card can list. The count it states, and the repos it offers to
   // disable, are what it was handed; an unknown list states neither.
   const enabledRepos = integrations ?? [];
@@ -108,10 +108,31 @@ export function ConnectionCard({
     }
   };
 
+  const repoList = <div>
+        {!compact && <div className="text-sm font-medium text-fg-muted mb-3">Enabled repos</div>}
+        {!integrations ? <p className="text-sm text-fg-muted">Repositories not checked.</p> : enabledRepos.length === 0 ? (
+          <div className="text-fg-muted text-sm">None yet.</div>
+        ) : (
+          <ul className="space-y-4">
+            {enabledRepos.map((i) => (
+              <RepoRow
+                key={i.id}
+                teamID={teamID}
+                integration={i}
+                canManage={canManage}
+                onChanged={onChanged}
+                onDisable={() => disable(i)}
+                onError={onError}
+              />
+            ))}
+          </ul>
+        )}
+  </div>;
+
   return (
-    <section className="bg-surface-1 border border-border-subtle rounded p-4 space-y-3">
-      <div className="flex items-start justify-between gap-2">
-        <div>
+    <section className="border-t border-border-subtle py-5 space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 break-words">
           <div className="font-medium">
             {conn.provider} · @{conn.account_login ?? "—"}
             <InlineBanner tone={statusTone(conn.status)} layout="inline" className="ml-2 inline-flex">
@@ -147,6 +168,9 @@ export function ConnectionCard({
         )}
       </div>
 
+      {conn.avatar_error && <InlineBanner tone="warning" layout="inline">Account appearance needs attention: {conn.avatar_error}</InlineBanner>}
+      <SettingsDetails title="Connection settings" description="Account appearance and webhook address">
+      <p className="text-xs text-fg-muted break-all">Connection ID: {conn.id}</p>
       <AvatarRow
         teamID={teamID}
         conn={conn}
@@ -164,6 +188,7 @@ export function ConnectionCard({
         onChanged={onChanged}
         onError={onError}
       />
+      </SettingsDetails>
 
       <ReplaceTokenRow
         teamID={teamID}
@@ -173,34 +198,14 @@ export function ConnectionCard({
         onError={onError}
       />
 
-      <div>
-        <div className="text-xs uppercase tracking-wider text-fg-muted mb-1">Enabled repos</div>
-        {enabledRepos.length === 0 ? (
-          <div className="text-fg-muted text-sm">None yet.</div>
-        ) : (
-          <ul className="space-y-1">
-            {enabledRepos.map((i) => (
-              <RepoRow
-                key={i.id}
-                teamID={teamID}
-                integration={i}
-                canManage={canManage}
-                onChanged={onChanged}
-                onDisable={() => disable(i)}
-                onError={onError}
-              />
-            ))}
-          </ul>
-        )}
-      </div>
+      {compact ? <SettingsDetails title="Repositories on this connection" description={integrations ? `${enabledRepos.length} enabled` : "Not checked"}>{repoList}</SettingsDetails> : repoList}
 
       {canManage &&
         (enabling ? (
-          <EnableRepoPanel
+          <RepoBotsSettings
             teamID={teamID}
             conn={conn}
             repoBots={repoBots}
-            preselectBot={preselectBot}
             onDone={() => {
               setEnabling(false);
               onChanged();
@@ -210,7 +215,7 @@ export function ConnectionCard({
           />
         ) : (
           <Button
-            variant="ghost"
+            variant="secondary"
             size="sm"
             onClick={() => setEnabling(true)}
           >
@@ -359,7 +364,7 @@ function AvatarRow({
         )}
         {canManage && (
           <Button
-            variant="ghost"
+            variant="secondary"
             size="sm"
             onClick={() => void apply()}
             loading={busy}
@@ -461,7 +466,7 @@ function ReplaceTokenRow({
       {!editing && canManage && (
         <div className="flex flex-wrap items-center gap-2 text-caption text-fg-muted">
           <Button
-            variant="ghost"
+            variant="secondary"
             size="sm"
             onClick={() => setEditing(true)}
             disabled={busy}
@@ -482,7 +487,9 @@ function ReplaceTokenRow({
               type="password"
               value={draft}
               placeholder="glpat-…"
-              autoComplete="off"
+              // "new-password", not "off": a browser ignores "off" on a
+              // password input and fills the saved login's password into it.
+              autoComplete="new-password"
               onChange={(e) => setDraft(e.target.value)}
               disabled={busy}
             />
@@ -496,7 +503,7 @@ function ReplaceTokenRow({
           >
             Replace
           </Button>
-          <Button variant="ghost" size="sm" onClick={() => setEditing(false)} disabled={busy}>
+          <Button variant="secondary" size="sm" onClick={() => setEditing(false)} disabled={busy}>
             Cancel
           </Button>
         </div>
@@ -510,7 +517,7 @@ function ReplaceTokenRow({
 }
 
 // RepoRow renders one enabled repo with its issue-sync toggle ("Sync issues
-// to board", forge→board mirroring) and a "Sync now" ghost button that fires
+// to board", forge→board mirroring) and a "Sync now" button that fires
 // a one-shot sync and surfaces the returned counts inline. Local optimistic
 // state on the toggle keeps the checkbox responsive across the PATCH.
 function RepoRow({
@@ -532,6 +539,7 @@ function RepoRow({
   const [lastSync, setLastSync] = useState<ForgeSyncResult | null>(null);
   const toggleAction = useAsyncAction();
   const syncAction = useAsyncAction();
+  const labelFilter = storedLabelFilter(integration);
 
   const onToggle = async (next: boolean) => {
     // Optimistic: flip immediately, revert on error so the checkbox never
@@ -556,7 +564,7 @@ function RepoRow({
   //
   // A sync changes no integration row, so this handler feeds the tab's banner
   // and never reaches onChanged — the only thing that clears it. So do
-  // EnableRepoPanel.loadRepos and OAuthAppsSection.install: clearing the
+  // RepoBotsSettings.loadRepos and OAuthAppsSection.install: clearing the
   // channel where the attempt STARTS is what keeps the banner about the
   // current state, at all three sites. Without it the refusal of a pass a
   // later one replaced stays on screen, over that pass's green counts.
@@ -574,16 +582,34 @@ function RepoRow({
 
   return (
     <li className="border-t border-border-subtle pt-1 space-y-1">
-      <div className="flex items-center justify-between gap-2 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
         <span>
           <Link
             href={repoDetailPath(integration)}
-            className="font-mono hover:underline"
+            className="break-all font-mono underline underline-offset-2"
             title={`Repository details — ${integration.repo_full_name}`}
           >
             {integration.repo_full_name}
           </Link>{" "}
           <span className="text-fg-muted">· {integration.bot_ids.join(", ")}</span>
+          {filtersIssueLabels(labelFilter) && (
+            // The filter narrows which issue label starts the bots named just
+            // before it: a repo whose bots stay silent on a label is read
+            // here, without opening the Enable panel.
+            <span
+              className="text-fg-muted"
+              title="This filter applies to newly added issue labels. It does not filter pull requests, commands or issue openings."
+            >
+              {" "}
+              · issue label filter:{" "}
+              <span className="font-mono [overflow-wrap:anywhere]">{formatLabelFilter(labelFilter)}</span>
+            </span>
+          )}
+          {integration.provider !== "gitlab" && integration.auto_implement_on_open && (
+            <span className="text-fg-muted">
+              {" "}· implementer can start on issue open without a matching label
+            </span>
+          )}
           {integration.project_bot?.login && (
             <span
               className="text-fg-muted"
@@ -606,13 +632,10 @@ function RepoRow({
         {canManage && (
           <span className="flex shrink-0 items-center gap-1.5">
             <Link
-              href={bindBotPath({
-                repoKey: forgeTeamRepoKey(integration),
-                returnTo: "/integrations",
-              })}
+              href={addToRepoHref({ repoKey: forgeTeamRepoKey(integration) })}
             >
-              <Button variant="ghost" size="sm" title="Bind another bot to this repo">
-                Bind bot…
+              <Button variant="secondary" size="sm" title="Add more bots to this repo">
+                Add bots…
               </Button>
             </Link>
             <Button variant="danger" size="sm" onClick={onDisable}>
@@ -630,7 +653,7 @@ function RepoRow({
             onChange={(e) => void onToggle(e.target.checked)}
           />
           <Button
-            variant="ghost"
+            variant="secondary"
             size="sm"
             onClick={() => void onSyncNow()}
             loading={syncAction.busy}

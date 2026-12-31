@@ -4,17 +4,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 // A run whose every LLM route pins a provider the deployment knows, and for
@@ -83,7 +83,7 @@ func TestResolve_RequireLLMCredentialRefusesOnlyARunThatCannotStart(t *testing.T
 				logger: iterlog.New(iterlog.LevelInfo, &buf), requireLLMCredential: tc.require}
 			wf := compileTestSource(t, tc.bot)
 			ctx := store.WithTenant(context.Background(), "team1")
-			_, err = p.resolveAndSealCredentials(ctx, "run-req", "", "team1", "owner1", "", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+			_, err = p.resolveAndSealCredentials(ctx, "run-req", "", "team1", "owner1", "", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 			if tc.refused {
 				if !errors.Is(err, runview.ErrNoLLMCredential) {
 					t.Fatalf("resolveAndSealCredentials = %v, want runview.ErrNoLLMCredential", err)
@@ -112,7 +112,7 @@ func TestResolve_RequireLLMCredentialNamesTheUnfundedProviders(t *testing.T) {
 		runSecrets: secrets.NewMemoryRunSecretsStore(), sealer: sealer,
 		logger: iterlog.Nop(), requireLLMCredential: true}
 	ctx := store.WithTenant(context.Background(), "team1")
-	_, err = p.resolveAndSealCredentials(ctx, "run-req", "", "team1", "owner1", "", "", compileTestSource(t, twoRoutesBot), nil, nil, model.RouteView{Workflow: compileTestSource(t, twoRoutesBot)}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+	_, err = p.resolveAndSealCredentials(ctx, "run-req", "", "team1", "owner1", "", "", compileTestSource(t, twoRoutesBot), nil, nil, model.RouteView{Workflow: compileTestSource(t, twoRoutesBot)}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	if err == nil || !strings.Contains(err.Error(), "anthropic") || !strings.Contains(err.Error(), "openai") {
 		t.Fatalf("refusal = %v, want it to name both pinned providers", err)
 	}

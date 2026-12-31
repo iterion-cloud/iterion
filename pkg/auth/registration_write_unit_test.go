@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // Two properties of the writes a registration runs AFTER its account exists
@@ -135,7 +135,7 @@ func TestRegisterWithInvitation_aFailedLandingStampStillAnswersTheLogin(t *testi
 	if _, err := seed.CreateTeam(ctx, identity.Team{ID: "tb", OrgID: "o1", Name: "Team B", Slug: "team-b"}); err != nil {
 		t.Fatal(err)
 	}
-	token, inv, err := svc.CreateInvitation(mintVerdictCtx(ctx), "tb", "invitee@example.org", identity.RoleMember, "inviter")
+	token, inv, err := svc.CreateInvitation(mintVerdictCtx(ctx), InvitationRequest{TeamID: "tb", Email: "invitee@example.org", Role: identity.RoleMember, InvitedBy: "inviter"})
 	if err != nil {
 		t.Fatalf("CreateInvitation: %v", err)
 	}
@@ -226,8 +226,12 @@ func TestCreateUserAndPersonalTeam_aFailedReadNeverAnswersAFact(t *testing.T) {
 		// The damage the fall-through did: a second provisioning over the
 		// account the read could not see.
 		gate.disarm()
-		if _, gerr := gate.raw().GetOrgBySlug(ctx, identity.SlugifyTeamName("ops@example.com")+"-2"); !errors.Is(gerr, identity.ErrNotFound) {
-			t.Fatalf("a failed email read provisioned a second personal space")
+		orgs, lerr := gate.raw().ListOrgs(ctx, identity.Page{Limit: 500})
+		if lerr != nil {
+			t.Fatalf("list the orgs: %v", lerr)
+		}
+		if len(orgs) != 1 {
+			t.Fatalf("a failed email read left %d organizations, want the one personal space: %+v", len(orgs), orgs)
 		}
 	})
 

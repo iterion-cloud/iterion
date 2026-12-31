@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/retryprobetest"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/retryprobetest"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The wall a row carries is its wait's dedup identity, and a paid park that
@@ -73,10 +73,10 @@ func TestUsageWindow_AWallKeptFromAnotherCredentialDoesNotHoldTheRun(t *testing.
 	run := keptWallRun("run-forfait")
 	run.SkippedCredReopensAt = &teamKey
 	st := retryprobetest.New(run)
-	r := &Runner{cfg: Config{Store: st}}
+	r := &Runner{cfg: Config{Store: probeDocStore{st}}}
 	quiet := iterlog.New(iterlog.LevelError, io.Discard)
 
-	if got := r.armUsageWindowRetry(context.Background(), weeklyWallAt(weekly), run.ID, spentNothing, quiet); got != usageRetryArmed {
+	if got := r.armUsageWindowRetry(context.Background(), weeklyWallAt(weekly), usageMsg(run.ID), spentNothing, quiet); got != usageRetryArmed {
 		t.Fatalf("park 1 outcome = %v, want armed", got)
 	}
 	if row := st.Row(); !row.RetryAfter.Equal(teamKey.Add(time.Minute)) || !row.Wall.Equal(weekly) {
@@ -89,7 +89,7 @@ func TestUsageWindow_AWallKeptFromAnotherCredentialDoesNotHoldTheRun(t *testing.
 		t.Fatal(err)
 	}
 	st.Mutate(func(doc *store.Run) { doc.SkippedCredReopensAt = &weekly })
-	if got := r.armUsageWindowRetry(context.Background(), facadeWindowErr(now), run.ID, spentTokens, quiet); got != usageRetryArmed {
+	if got := r.armUsageWindowRetry(context.Background(), facadeWindowErr(now), usageMsg(run.ID), spentTokens, quiet); got != usageRetryArmed {
 		t.Fatalf("park 2 outcome = %v, want armed", got)
 	}
 	doc := st.Doc()
@@ -112,9 +112,9 @@ func TestUsageWindow_AWallTheRunGotPastDoesNotHoldItsNextPark(t *testing.T) {
 		Reason: store.RetryReasonUsageWindow, Code: string(runtime.ErrCodeUsageLimitBlocked),
 	}
 	st := retryprobetest.New(run)
-	r := &Runner{cfg: Config{Store: st}}
+	r := &Runner{cfg: Config{Store: probeDocStore{st}}}
 
-	if got := r.armUsageWindowRetry(context.Background(), blindUsageWindowErr(), run.ID, spentTokens, iterlog.New(iterlog.LevelError, io.Discard)); got != usageRetryArmed {
+	if got := r.armUsageWindowRetry(context.Background(), blindUsageWindowErr(), usageMsg(run.ID), spentTokens, iterlog.New(iterlog.LevelError, io.Discard)); got != usageRetryArmed {
 		t.Fatalf("outcome = %v, want armed", got)
 	}
 	doc := st.Doc()

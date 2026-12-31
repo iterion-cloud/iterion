@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/connectors"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/connectors"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The durable connector tiers on the server side (#2757): every site that
@@ -180,6 +180,7 @@ func TestConnectionCreate_ResolvesTheTeamsOwnConnector(t *testing.T) {
 // deliveries launch, where the baked package (which declares only
 // issue_comment) filters them.
 func TestConnectorWebhook_TheTeamsOverrideDeclaresTheEvent(t *testing.T) {
+	t.Parallel()
 	s, cfg, pt := connectorBoundServer(t, []connection.Capability{connection.CapTrigger})
 	got := connectorLaunches(s)
 

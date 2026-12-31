@@ -3,8 +3,8 @@ package kubernetes
 import (
 	"context"
 	"errors"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate/claudesdk"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate/pisdk"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate/claudesdk"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate/pisdk"
 	"os/exec"
 	"strings"
 	"testing"

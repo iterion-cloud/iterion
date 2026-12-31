@@ -14,8 +14,8 @@ import (
 
 	codexsdk "github.com/ethpandaops/codex-agent-sdk-go"
 
-	"github.com/SocialGouv/iterion/pkg/backend/ambient"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/backend/ambient"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // codexStandInCLI answers the version probe and `mcp list --json` with the

@@ -16,7 +16,10 @@ touch names:
 | [input-drop-traps.md](input-drop-traps.md) | A dead input field was dropped; two shapes of text still name it. |
 | [universality.md](universality.md) | The repo- and stack-agnostic universality rules (vars, prompts, scanners). |
 | [taxonomy.md](taxonomy.md) | The six-verb navigation spine: `category:` and `tags:`. |
+| [naming.md](naming.md) | Naming a catalog bot and refreshing command routes after a rename. |
 | [engine-bot-agnostic.md](engine-bot-agnostic.md) | Engine code about to name a bot. |
 | [toolchain-devbox.md](toolchain-devbox.md) | A bot needs a binary the sandbox lacks. |
 
 Vetty commit evidence and revision-owned auto-merge: [dep-update-guard](../../../bots/dep-update-guard/README.md).
+
+Extending Argus (`prod-watch`) or challenging its usefulness: read [the landscape study](../../references/prod-watch-landscape.md) first.

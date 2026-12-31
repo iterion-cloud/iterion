@@ -137,7 +137,7 @@ func TestRefreshRecord_CodexDerivesItsClientIDWhenUnconfigured(t *testing.T) {
 	rec := OAuthRecord{UserID: "alice", Kind: OAuthKindCodex, SealedPayload: sealed}
 
 	// No configured id anywhere: only the credential can supply one.
-	if err := RefreshRecord(context.Background(), sealer, pinnedClient(t, srv.URL), "", "", &rec); err != nil {
+	if err := RefreshRecord(context.Background(), sealer, &recordingUses{}, pinnedClient(t, srv.URL), "", "", &rec); err != nil {
 		t.Fatalf("RefreshRecord with a derivable client id: %v", err)
 	}
 	if gotClientID != "app_derived" {
@@ -177,7 +177,7 @@ func TestRefreshRecord_CodexPrefersTheConfiguredClientID(t *testing.T) {
 	}
 	rec := OAuthRecord{UserID: "alice", Kind: OAuthKindCodex, SealedPayload: sealed}
 
-	if err := RefreshRecord(context.Background(), sealer, pinnedClient(t, srv.URL), "", "app_configured", &rec); err != nil {
+	if err := RefreshRecord(context.Background(), sealer, &recordingUses{}, pinnedClient(t, srv.URL), "", "app_configured", &rec); err != nil {
 		t.Fatalf("RefreshRecord: %v", err)
 	}
 	if gotClientID != "app_configured" {

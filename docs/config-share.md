@@ -84,7 +84,12 @@ untrusted party, so isolation is enforced at every layer:
   silent overwrite.
 - **Mint guards.** `config_path` is rejected if it traverses (`..`) or targets a
   protected area (`.git/**`, `.github/**`, `.gitlab-ci*`, `Dockerfile`, `.env*`);
-  `repo_ref` must be explicit; `repo_url` must be a clean `owner/name`. Minting a
+  `repo_ref` must be explicit; `repo_url` must be an `https://` URL ending in a
+  clean `owner/name`, with no userinfo, query or fragment (plain `http://` is
+  accepted only on a loopback-bound, non-cloud server), and its origin must be
+  one the bot's `forge_token` is bound to (see [Forge write path](#forge-write-path)).
+  These checks run before anything is sent to the forge; a refusal is a `400`
+  that names the host, never the URL's credential. Minting a
   category share whose category is **absent from the config file** (a common
   typo — `design` vs the real `design-systems`) is rejected with a clear error
   rather than producing an editor with no fields — a best-effort projected read
@@ -162,7 +167,19 @@ config-editor shell, whose heading uses the bot's `editor_title`.
 
 The write resolves the team's `forge_token` generic secret — the **same PAT the
 bot pushes state with** — and drives the GitHub contents API through
-`forge.FileClient`. Local/desktop uses an in-memory share store; cloud wires a
+`forge.FileClient`.
+
+The token only goes to an origin it is bound to (the forge credential egress
+rule of [forge-integrations](forge-integrations.md)): a secret a connection
+manages reaches that connection's forge, and a hand-entered secret reaches
+`github.com` (and `api.github.com`) or a host the operator lists for GitHub in
+`ITERION_WEBHOOK_FORGE_HOSTS` (`github:<host[:port]>`). The mint refuses a `repo_url` outside that set,
+and since a share's `repo_url` never changes after the mint, the same rule is
+enforced again on every read and write — scheme, host and port of each request,
+redirects included — so a share stored before the mint checked its origin
+reads nothing and sends the token nowhere. To share a repository on a
+self-hosted forge, connect that forge as a team integration or have the
+operator list its host for GitHub. Local/desktop uses an in-memory share store; cloud wires a
 Mongo store (`configshare.NewMongoStore`, TTL'd audit).
 
 ## MVP scope + follow-ups

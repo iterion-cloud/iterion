@@ -8,7 +8,7 @@ operational impact is documented and reproducible.
 
 | Version | Supported          |
 | ------- | ------------------ |
-| Latest minor (see [releases](https://github.com/SocialGouv/iterion/releases)) | Yes |
+| Latest minor (see [releases](https://github.com/iterion-cloud/iterion/releases)) | Yes |
 | Previous minor | Critical fixes only, best-effort |
 | Older         | No |
 

@@ -1,0 +1,131 @@
+# main-watch (#3692) keeps main from staying red while a pull request gates
+# on the light layer only: it judges every run of 🧪 Tests on main — each push
+# and the nightly — and acts, deterministically, with no agent:
+#
+#   red on attempt 1      rerun the failed jobs, once
+#   green on the rerun    a FLAKE, when every job that failed on attempt 1
+#                         passed on it: a `flaky:` ticket per failing test under
+#                         epic #1410 (or a comment on the open one) and a pull
+#                         request adding its row to scripts/ci/test-quarantine.tsv,
+#                         auto-merge armed (squash)
+#   red on the rerun      a REGRESSION (and so is a green rerun that did not
+#                         pass a job attempt 1 failed, never reverted): one
+#                         "main red" ticket naming the failing tests and the
+#                         pull requests merged since the last green run (the
+#                         last heavy green run for a heavy red)
+#   red for 4 h           when that range is one commit, one pull request's
+#                         merge: a revert PROPOSAL, never armed, which a person
+#                         merges or closes, and a comment on the original;
+#                         several suspects go to a person
+#   green                 the episode's open revert proposal closes, then
+#                         the main-red ticket (a heavy episode: a heavy green)
+#
+# The decisions live in scripts/ci/mainwatch (tested offline on recorded runs);
+# this file only wires them. Every judgement ticks the revert clock, so each
+# push or schedule run of 🧪 Tests completing on main moves it (the job's `if:`
+# admits no other workflow_run); the schedule is a backstop that also judges
+# main's newest run, so an event this workflow missed is caught within 30
+# minutes; every decision is idempotent, so judging a run twice changes
+# nothing.
+#
+# Trust boundary (internal/ciguard's main_watch_test.go pins each line): a
+# workflow_run job runs with this repository's secrets whatever triggered the
+# watched run, and `branches: [main]` also matches a fork's pull request from
+# a branch called main. So the job runs only for a push or schedule run from
+# THIS repository; it checks out main, never the watched run's head; no
+# expression is interpolated into a shell; and scripts/ci/mainwatch refuses
+# the same runs again, which also covers a dispatched run id.
+#
+# A dry run on read scopes, every time (ADR-187, decision 1): no workflow
+# holds an App token while the repository is private, and main-watch's
+# branches and pull requests need one, since a pull request opened with the
+# job's GITHUB_TOKEN starts no workflow and could never get the checks its
+# merge needs, and the setting that would let Actions open pull requests stays
+# off. So every trigger passes -dry-run: everything is read, every write is
+# printed instead of made, and the job's GITHUB_TOKEN holds read scopes only.
+# The writes (reruns, tickets, comments, quarantine and revert pull requests)
+# come back with decision 2's App, which brings back their write scopes.
+#
+# A dispatch judges its `run_id`, or sweeps when it has none.
+name: main-watch
+
+on:
+  workflow_run:
+    workflows: ["🧪 Tests"]
+    types: [completed]
+    branches: [main]
+  schedule:
+    # :11 and :41 — off the :00/:30 marks where every scheduled workflow lands.
+    - cron: "11,41 * * * *"
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "A 🧪 Tests run id on main to judge; empty sweeps main's newest run and the revert clock"
+        required: false
+        default: ""
+
+permissions: {}
+
+# One judge at a time, none dropped: the decisions read then write, and a
+# pending workflow_run event replaced by a newer one would be a run nobody
+# judges until the next sweep.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  watch:
+    if: >-
+      github.repository == 'iterion-cloud/iterion' && (
+      github.event_name != 'workflow_run' || (
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Read scopes only: the dry run reads runs, jobs, tickets and pull
+    # requests, and prints its writes.
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Judge
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          WATCHED_RUN_ID: ${{ github.event.workflow_run.id }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          args=()
+          case "$EVENT" in
+            workflow_run) args=(-run-id "$WATCHED_RUN_ID") ;;
+            schedule) args=(-sweep) ;;
+            workflow_dispatch)
+              if [ -n "$INPUT_RUN_ID" ]; then args=(-run-id "$INPUT_RUN_ID"); else args=(-sweep); fi
+              ;;
+            *) echo "::error::main-watch does not handle the $EVENT event"; exit 1 ;;
+          esac
+          # Every trigger, until decision 2's App exists (see the header).
+          args+=(-dry-run)
+          go run -mod=vendor ./scripts/ci/mainwatch "${args[@]}"

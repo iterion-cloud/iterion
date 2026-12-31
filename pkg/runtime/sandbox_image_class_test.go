@@ -4,10 +4,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/internal/appinfo"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // TestAClassNamedSandboxImageResolvesToTheStockVariant is decision (a) of
@@ -17,7 +17,7 @@ import (
 // the running iterion exactly like the default slim image, with the same
 // `:latest` fallback a between-releases binary needs.
 func TestAClassNamedSandboxImageResolvesToTheStockVariant(t *testing.T) {
-	const namespace = "ghcr.io/socialgouv/iterion-sandbox-"
+	const namespace = "ghcr.io/iterion-cloud/iterion-sandbox-"
 	for _, class := range []string{"slim", "full", "sec", "browser", "rgaa"} {
 		wf := &ir.Workflow{
 			Name:    "wf",
@@ -51,7 +51,7 @@ func TestAFreeFormSandboxImageIsNeverReadAsAClass(t *testing.T) {
 		"alpine:3.20",      // a tagged bare name is a docker.io reference
 		"my-local-image",   // unknown class: a local image, verbatim
 		"${SANDBOX_IMAGE}", // an indirection the launcher resolves, not a class
-		"ghcr.io/socialgouv/iterion-sandbox-browser@sha256:" + strings.Repeat("ab", 32),
+		"ghcr.io/iterion-cloud/iterion-sandbox-browser@sha256:" + strings.Repeat("ab", 32),
 	} {
 		wf := &ir.Workflow{
 			Name:    "wf",

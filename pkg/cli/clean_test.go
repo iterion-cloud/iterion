@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/worktreepool"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/worktreepool"
 )
 
 // sameRealPath and looksLikeBareRepo let a test assert its own fixture is
@@ -101,14 +101,13 @@ func (f *cleanFixture) gitErr(dir string, args ...string) (string, error) {
 	return gittest.Try(dir, args...)
 }
 
-// addWorktree creates <store>/worktrees/<runID> the way iterion does:
-// `git worktree add <path> <sha>` with no -b, so HEAD is DETACHED
-// (pkg/runtime/worktree.go). One commit is made on top. With no ref
-// pointing at it, that commit is `unlanded`.
+// addWorktree creates <store>/worktrees/<runID> with HEAD detached at
+// the current tip of main. The new commit has no branch pointing at it,
+// so clean classifies it as unlanded.
 func (f *cleanFixture) addWorktree(runID string) string {
 	f.t.Helper()
 	path := filepath.Join(f.store, "worktrees", runID)
-	base := f.git(f.repo, "rev-parse", "main")
+	const base = "refs/heads/main"
 	mustMkdir(f.t, filepath.Join(f.repo, ".git", "worktrees"))
 	var out string
 	var err error
@@ -131,13 +130,12 @@ func (f *cleanFixture) addWorktree(runID string) string {
 	return path
 }
 
-// promote mirrors finalizeWorktree: a branch is created in the REPO at
-// the worktree's HEAD; the worktree itself stays detached. The commits
-// are now held by a ref, but nothing was built on top of them.
+// promote creates a shared branch at the worktree's HEAD. Running git
+// branch there lets Git resolve HEAD while leaving the worktree detached.
 func (f *cleanFixture) promote(runID string) {
 	f.t.Helper()
-	head := f.git(filepath.Join(f.store, "worktrees", runID), "rev-parse", "HEAD")
-	f.git(f.repo, "branch", "--", "iterion/run/"+runID, head)
+	path := filepath.Join(f.store, "worktrees", runID)
+	f.git(path, "branch", "--", "iterion/run/"+runID, "HEAD")
 }
 
 // mergeIntoMain builds main on top of the run's commits, so a ref whose

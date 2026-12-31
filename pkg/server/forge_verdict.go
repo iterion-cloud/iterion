@@ -14,8 +14,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/forge"
 )
 
 // forgeMergeOps bundles the three merge-gate gesture capabilities one
@@ -63,10 +63,8 @@ func validatePublishVerdict(v *publishReviewVerdict) error {
 	if !verdictHasVerbs(v) {
 		return nil // mode echo only, nothing to validate
 	}
-	switch v.MergeMethod {
-	case "", "merge", "squash":
-	default:
-		return fmt.Errorf("verdict.merge_method must be \"merge\" or \"squash\" (got %q)", v.MergeMethod)
+	if _, err := verdictMergeMethod(v.MergeMethod); err != nil {
+		return err
 	}
 	audited := strings.TrimSpace(v.AuditedSHA)
 	if audited == "" {
@@ -84,6 +82,24 @@ func validatePublishVerdict(v *publishReviewVerdict) error {
 		}
 	}
 	return nil
+}
+
+// verdictMergeMethod maps the verdict's merge_method onto the forge method
+// the arming names. Absent is the verdict contract's declared default,
+// merge; merge, squash and rebase map to themselves; anything else is an
+// error, never another method. Whether the provider can honour the method
+// is the AutoMergeArmer's to answer (GitLab refuses rebase, typed).
+func verdictMergeMethod(m string) (forge.MergeMethod, error) {
+	switch m {
+	case "", string(forge.MergeMerge):
+		return forge.MergeMerge, nil
+	case string(forge.MergeSquash):
+		return forge.MergeSquash, nil
+	case string(forge.MergeRebase):
+		return forge.MergeRebase, nil
+	default:
+		return "", fmt.Errorf("verdict.merge_method must be \"merge\", \"squash\" or \"rebase\" (got %q)", m)
+	}
 }
 
 // maxVerdictReviewers bounds one verdict's reviewer list: each login costs a
@@ -270,9 +286,10 @@ func (s *Server) applyPublishVerdict(ctx context.Context, conn forge.Connection,
 		case ops.Armer == nil:
 			out.MergeError = "provider " + string(conn.Provider) + " implements no auto-merge capability"
 		default:
-			method := forge.MergeMethod(v.MergeMethod)
-			if strings.TrimSpace(v.MergeMethod) == "" {
-				method = forge.MergeMerge
+			method, merr := verdictMergeMethod(v.MergeMethod)
+			if merr != nil {
+				out.MergeError = merr.Error()
+				break
 			}
 			r, aerr := ops.Armer.ArmAutoMerge(ctx, grant.Repo, number, forge.AutoMergeOptions{
 				Method:       method,
@@ -327,8 +344,12 @@ func verdictMissingCaps(caps []string, v *publishReviewVerdict) []string {
 // gesture records, with the mode that claimed to drive it.
 const auditActionVerdictGesture = "forge.verdict.gesture"
 
-// pullRequestGrantCapabilitiesFor resolves the merge-gate gestures a
-// pull-request launch's grant carries: the ones declared by the manifest of
+// pullRequestGrantCapabilitiesFor resolves the merge-gate gestures, the gate
+// status (publishCapGateStatus, from the statuses scope at write), the run
+// reads (readCapabilitiesOf), the run writes (writeCapabilitiesOf) and the
+// merge gestures (mergeGestureCapabilitiesOf) a pull-request launch's grant
+// carries: the
+// ones declared by the manifest of
 // the bundle teamID's launch of botID runs (servingBotManifest — a team row
 // without a manifest declares nothing, it never inherits a same-slug
 // catalogue manifest), as grant capability names. A manifest that cannot be
@@ -337,19 +358,30 @@ const auditActionVerdictGesture = "forge.verdict.gesture"
 // expected gestures learns it from the verdict_result refusal instead of a
 // launch failure.
 //
-// The workflow dispatch is never one of them, whatever the manifest
-// declares: it is minted at a repo-bound schedule's tick alone
-// (scheduledDispatchGrant), bound to the workflow the schedule row names. A
-// pull-request launch's vars are written by whoever launches it — a board
-// card, an API launch — so a dispatch capability there would let them name
-// any workflow of the repository.
+// The workflow dispatch and the security-alert capabilities are never among
+// them, whatever the manifest declares: they are minted at a repo-bound
+// schedule's tick alone (scheduledRunGrant), bound to the schedule row. A
+// pull-request launch's vars are written by whoever launches it (a board
+// card, an API launch), so a dispatch capability there would let them name
+// any workflow of the repository, and a dismissal capability would escape
+// the row's mode pin.
 func (s *Server) pullRequestGrantCapabilitiesFor(ctx context.Context, teamID, botID string) []string {
 	m, err := s.servingBotManifest(ctx, teamID, strings.TrimSpace(botID))
 	if err != nil {
 		s.logWarn("forge publish: the manifest of bot %q for team %s could not be resolved — the grant carries no merge-gate gesture: %v", botID, teamID, err)
 		return nil
 	}
-	return mergeGateCapabilitiesOf(m)
+	caps := append(mergeGateCapabilitiesOf(m), readCapabilitiesOf(m, true)...)
+	if manifestScopeAtWrite(m, bundle.ForgeScopeStatuses) {
+		caps = append(caps, publishCapGateStatus)
+	}
+	caps = append(caps, writeCapabilitiesOf(m, true)...)
+	caps = append(caps, mergeGestureCapabilitiesOf(m, true)...)
+	sort.Strings(caps)
+	if len(caps) == 0 {
+		return nil
+	}
+	return caps
 }
 
 // manifestScopeAtWrite reports whether a manifest declares the forge scope

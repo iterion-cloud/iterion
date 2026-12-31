@@ -18,6 +18,8 @@
 // presentation answered that the named lineage is not what this browser
 // presents — it only warns), UNKNOWN (no identity read has named this
 // browser's lineage yet).
+import { ACT_HEADER, asActID, inspectSessionResult, newActID } from "./actID";
+import { leaveActContext, showNotice } from "./actNotices";
 import { apiBase, isScopedPane } from "@/lib/scope";
 
 const BASE_URL = apiBase();
@@ -47,6 +49,7 @@ export const LOGOUT_TIMEOUT_MS = 5000;
 // The one record (design §II). lineage "" names no session (UNNAMED): that
 // sign-out can only be presented with the credential it was asked from.
 export interface SignOutRecord {
+  act_id?: string;
   state: "owed" | "abandoned";
   lineage: string;
   account: string;
@@ -132,6 +135,7 @@ function parseRecord(raw: string): SignOutRecord {
       if (mark.state === "owed" || mark.state === "abandoned") {
         return {
           state: mark.state,
+          act_id: asActID(mark.act_id),
           lineage: typeof mark.lineage === "string" ? mark.lineage : "",
           account: typeof mark.account === "string" ? mark.account : "",
           expires_at: typeof mark.expires_at === "string" ? mark.expires_at : null,
@@ -222,6 +226,8 @@ export function recordSessionIdentity(identity: { lineage?: string | null; accou
   // lineage null means the read named NO session (a personal access token, an
   // access token minted before sessions carried a lineage): the browser's
   // lineage is unknown again — not "unchanged".
+  if (identity.account !== undefined && heldAccount && identity.account !== heldAccount) leaveActContext();
+  else if (identity.lineage !== undefined && heldLineage && identity.lineage !== heldLineage) leaveActContext(true);
   if (identity.lineage !== undefined) heldLineage = identity.lineage ?? undefined;
   if (identity.account !== undefined) heldAccount = identity.account ?? undefined;
   if (identity.expiresAt !== undefined) heldExpiresAt = identity.expiresAt ?? null;
@@ -299,7 +305,17 @@ export function externalChange(): void {
 // the credential answers gave. A record already standing is superseded: the
 // last ask wins (there is one record, and it is this user's latest).
 export function signOutRequested(): void {
+  let id: string | undefined;
+  try {
+    id = newActID();
+  } catch {
+    // Preserve the obligation exactly like a pre-ID record. Presentation
+    // must obtain a secure ID before sending anything.
+    showNotice({ kind: "warning", title: "Sign-out pending",
+      detail: "Secure randomness is unavailable. Sign-out will be retried when it is available." });
+  }
   writeRecord({
+    act_id: id,
     state: "owed",
     lineage: heldLineage ?? "",
     account: heldAccount ?? "",
@@ -415,7 +431,15 @@ async function doPresent(): Promise<PresentOutcome> {
     : `${BASE_URL}/auth/logout`;
   let res: Response;
   try {
-    res = await fetchWithin(url, { method: "POST", credentials: "include" }, LOGOUT_TIMEOUT_MS);
+    // Migrate old timestamp/lineage records before the first presentation.
+    const id = record.act_id ?? newActID();
+    if (!record.act_id) writeRecord({ ...record, act_id: id });
+    res = await fetchWithin(url, {
+      method: "POST", credentials: "include", headers: { [ACT_HEADER]: id },
+    }, LOGOUT_TIMEOUT_MS, (answer) => inspectSessionResult(id, answer, "logout"));
+    // Another tab can start a new sign-out even while the response
+    // body is arriving. The old answer cannot settle that obligation.
+    if (readRecord()?.act_id !== id) return "unconfirmed";
   } catch (err) {
     console.warn(`auth: the logout got no answer (${String(err)}); the sign-out stays pending`);
     return "unconfirmed";
@@ -513,7 +537,9 @@ export class SignOutHeldError extends Error {
 // fetchWithin is fetch bounded by ms. The signal cancels the request — the
 // browser then drops its answer, Set-Cookie included — and the race settles
 // the caller at the bound whatever the fetch does with the signal.
-export async function fetchWithin(url: string, init: RequestInit, ms: number): Promise<Response> {
+export async function fetchWithin(
+  url: string, init: RequestInit, ms: number, inspect?: (response: Response) => Promise<unknown>,
+): Promise<Response> {
   const abort = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_resolve, reject) => {
@@ -523,7 +549,9 @@ export async function fetchWithin(url: string, init: RequestInit, ms: number): P
     }, ms);
   });
   try {
-    return await Promise.race([fetch(url, { ...init, signal: abort.signal }), expired]);
+    const response = fetch(url, { ...init, signal: abort.signal });
+    // Inspect the logout body under the same deadline as its headers.
+    return await Promise.race([inspect ? response.then(async (r) => { await inspect(r); return r; }) : response, expired]);
   } finally {
     clearTimeout(timer);
   }

@@ -6,13 +6,50 @@ import (
 )
 
 // The launch vars a server mints for one run's forge publish grant: its bearer
-// and the four endpoints the bearer is presented to.
+// and the endpoints the bearer is presented to.
 const (
 	ForgePublishURLVar           = "forge_publish_url"
 	ForgePublishTokenVar         = "forge_publish_token"
 	ForgePRStateURLVar           = "forge_pr_state_url"
 	ForgeDeliveryPreflightURLVar = "forge_delivery_preflight_url"
 	ForgeDispatchURLVar          = "forge_dispatch_url"
+	// ForgeSecurityAlertsURLVar / ForgeDismissAlertsURLVar are the
+	// security-alert read and dismiss endpoints, minted only for a grant
+	// carrying the matching capability (the security_alerts scope; the read
+	// endpoint also for the security_alerts_org scope).
+	ForgeSecurityAlertsURLVar = "forge_security_alerts_url"
+	ForgeDismissAlertsURLVar  = "forge_dismiss_alerts_url"
+	// ForgeReviewLaunchURLVar is the review-launch endpoint, minted only for
+	// a grant carrying the review_launch capability (forge.review_bots).
+	ForgeReviewLaunchURLVar = "forge_review_launch_url"
+	// ForgeReadIssuesURLVar, ForgePRThreadURLVar and ForgeGateHistoryURLVar
+	// are the run-read endpoints, minted only for a grant carrying the
+	// matching read capability (issues_read, pr_thread_read,
+	// gate_history_read).
+	ForgeReadIssuesURLVar  = "forge_read_issues_url"
+	ForgePRThreadURLVar    = "forge_pr_thread_url"
+	ForgeGateHistoryURLVar = "forge_gate_history_url"
+	// ForgeIssueCommentURLVar, ForgePRThreadReplyURLVar,
+	// ForgeIssueUpsertURLVar and ForgePullOpenURLVar are the run-write
+	// endpoints, minted only for a grant carrying the matching write
+	// capability (issue_comment, pr_thread_reply, issue_upsert, pull_open).
+	ForgeIssueCommentURLVar  = "forge_issue_comment_url"
+	ForgePRThreadReplyURLVar = "forge_pr_thread_reply_url"
+	ForgeIssueUpsertURLVar   = "forge_issue_upsert_url"
+	ForgePullOpenURLVar      = "forge_pull_open_url"
+	// ForgeMergeNowURLVar, ForgeMergeEnqueueURLVar, ForgeMergeDequeueURLVar
+	// and ForgeMergeDisarmURLVar are the merge-gesture endpoints, minted only
+	// for a grant carrying the matching gesture capability (merge_now,
+	// merge_enqueue, merge_dequeue, merge_disarm).
+	ForgeMergeNowURLVar     = "forge_merge_now_url"
+	ForgeMergeEnqueueURLVar = "forge_merge_enqueue_url"
+	ForgeMergeDequeueURLVar = "forge_merge_dequeue_url"
+	ForgeMergeDisarmURLVar  = "forge_merge_disarm_url"
+	// ForgeProviderVar names the provider of the grant's connection
+	// ("github", "gitlab", "forgejo"): the shape a bot reading through the
+	// run-read endpoints expects. A fact the server mints with the grant,
+	// never a client's to set.
+	ForgeProviderVar = "forge_provider"
 )
 
 // ServerMintedLaunchVars are the launch vars a server mints for one run: the
@@ -22,13 +59,30 @@ const (
 // (DropServerMintedVars): the server binds the bearer to its endpoints, and a
 // client able to set an endpoint while the run keeps its bearer would point a
 // live grant at a host of its choosing.
-var ServerMintedLaunchVars = [...]string{ForgePublishURLVar, ForgePublishTokenVar, ForgePRStateURLVar, ForgeDeliveryPreflightURLVar, ForgeDispatchURLVar}
+var ServerMintedLaunchVars = [...]string{ForgePublishURLVar, ForgePublishTokenVar, ForgePRStateURLVar, ForgeDeliveryPreflightURLVar, ForgeDispatchURLVar, ForgeSecurityAlertsURLVar, ForgeDismissAlertsURLVar, ForgeReviewLaunchURLVar, ForgeReadIssuesURLVar, ForgePRThreadURLVar, ForgeGateHistoryURLVar, ForgeIssueCommentURLVar, ForgePRThreadReplyURLVar, ForgeIssueUpsertURLVar, ForgePullOpenURLVar, ForgeMergeNowURLVar, ForgeMergeEnqueueURLVar, ForgeMergeDequeueURLVar, ForgeMergeDisarmURLVar, ForgeProviderVar}
+
+// GateAdvisoryBotVar is the launch var the server stamps "true" on a
+// PR-targeted launch of a bot that declares no `statuses` token scope: the
+// merge-gate claim and repair machinery reads it to leave such a run out of
+// the repo's gate.
+const GateAdvisoryBotVar = "gate_advisory_bot"
+
+// ServerStampedLaunchVars are launch vars the server writes at launch that no
+// workflow declares. They are facts about the launch for the server's own
+// readers, never secrets: no read surface masks them and no egress guard
+// scopes them. A strict launch check classifies them as injected rather than
+// refusing them as inputs naming no var of the workflow.
+var ServerStampedLaunchVars = [...]string{GateAdvisoryBotVar}
 
 // ServerMintedEndpointVars are the ServerMintedLaunchVars that name an
 // endpoint the bearer is presented to — every one but the bearer itself. The
 // run's secret guard scopes the bearer to their hosts, so an endpoint missing
 // here would be one the egress gate refuses the grant toward.
-var ServerMintedEndpointVars = [...]string{ForgePublishURLVar, ForgePRStateURLVar, ForgeDeliveryPreflightURLVar, ForgeDispatchURLVar}
+var ServerMintedEndpointVars = [...]string{ForgePublishURLVar, ForgePRStateURLVar, ForgeDeliveryPreflightURLVar, ForgeDispatchURLVar, ForgeSecurityAlertsURLVar, ForgeDismissAlertsURLVar, ForgeReviewLaunchURLVar, ForgeReadIssuesURLVar, ForgePRThreadURLVar, ForgeGateHistoryURLVar, ForgeIssueCommentURLVar, ForgePRThreadReplyURLVar, ForgeIssueUpsertURLVar, ForgePullOpenURLVar, ForgeMergeNowURLVar, ForgeMergeEnqueueURLVar, ForgeMergeDequeueURLVar, ForgeMergeDisarmURLVar}
+
+// ServerMintedFactVars are the ServerMintedLaunchVars that state a fact about
+// the grant — neither the bearer nor an endpoint it is presented to.
+var ServerMintedFactVars = [...]string{ForgeProviderVar}
 
 // ServerMintedSecretVars are the ServerMintedLaunchVars that are credentials.
 // Every read surface that hands a run's inputs out masks them
@@ -106,6 +160,78 @@ func TakeServerMintedSecretVarsFromEnv() map[string]string {
 			out = make(map[string]string, len(ServerMintedSecretVars))
 		}
 		out[name] = v
+	}
+	return out
+}
+
+// recordedMintedLaunchVar is the value a run's record holds under a
+// server-minted launch var name, and whether it is one to replay: a blank (a
+// withdrawn grant, or a value that is no string, which reads as one here) and
+// the read surfaces' mask are not.
+func recordedMintedLaunchVar(r *Run, name string) (string, bool) {
+	v, _ := r.Inputs[name].(string)
+	if strings.TrimSpace(v) == "" || v == RedactedLaunchVar {
+		return "", false
+	}
+	return v, true
+}
+
+// MintedLaunchVarsOfRun returns the server-minted launch vars a run's record
+// holds, as the strings an executor's launch vars take: the bearer and the
+// endpoints it is presented to.
+//
+// A resume hands its executor no launch vars: the runner builds them from a
+// message that carries none, and the CLI and the run service pass none. The
+// engine re-resolves the run's other inputs from the record, but a minted one
+// reaches a tool process only through the executor's own vars — the guard
+// serves the bearer to an authored command from there, and scopes it to the
+// endpoints named beside it. A resumed run that reads them nowhere else
+// cannot post its gate status: built with no launch var, the executor's guard
+// holds no bearer to serve, and a seeded one it inlines on a tool process's
+// command line.
+//
+// Only the record handed in is read. A caller that already holds launch vars
+// replays them through ReplayMintedLaunchVars, which keeps its own.
+func MintedLaunchVarsOfRun(r *Run) map[string]string {
+	if r == nil {
+		return nil
+	}
+	var out map[string]string
+	for _, name := range ServerMintedLaunchVars {
+		v, ok := recordedMintedLaunchVar(r, name)
+		if !ok {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]string, len(ServerMintedLaunchVars))
+		}
+		out[name] = v
+	}
+	return out
+}
+
+// ReplayMintedLaunchVars returns the executor's launch vars holding every
+// server-minted launch var of the run's record. One the vars already carry
+// stays as it is: a launch message is the authority over its own vars, and the
+// resume of a launch delivery keeps what that delivery says. vars is never
+// mutated — the result is a new map when anything is added, vars itself
+// otherwise.
+func ReplayMintedLaunchVars(vars map[string]string, r *Run) map[string]string {
+	var out map[string]string
+	for name, v := range MintedLaunchVarsOfRun(r) {
+		if _, carries := vars[name]; carries {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]string, len(vars)+len(ServerMintedLaunchVars))
+			for k, existing := range vars {
+				out[k] = existing
+			}
+		}
+		out[name] = v
+	}
+	if out == nil {
+		return vars
 	}
 	return out
 }
@@ -225,15 +351,15 @@ func DropServerMintedVars[V any](vars map[string]V) map[string]V {
 	return out
 }
 
-// RedactCheckpoint is cp for a read surface: a shallow copy whose vars mask
-// the server-minted secret vars, or cp itself when it holds none. cp is never
-// mutated — the engine resumes from it.
+// RedactCheckpoint masks server-minted vars and removes approval authority
+// from read surfaces without mutating the engine's resume state.
 func RedactCheckpoint(cp *Checkpoint) *Checkpoint {
-	if cp == nil || !HasServerMintedSecret(cp.Vars) {
+	if cp == nil || (len(cp.BackendPermissionInput) == 0 && !HasServerMintedSecret(cp.Vars)) {
 		return cp
 	}
 	out := *cp
 	out.Vars = RedactLaunchVars(cp.Vars)
+	out.BackendPermissionInput = nil
 	return &out
 }
 
@@ -241,11 +367,17 @@ func RedactCheckpoint(cp *Checkpoint) *Checkpoint {
 // dump): a shallow copy with its inputs and checkpoint vars masked, or r
 // itself when neither holds a server-minted secret var. r is never mutated.
 func RedactRunForOutput(r *Run) *Run {
-	if r == nil || !HasServerMintedSecret(r.Inputs) && (r.Checkpoint == nil || !HasServerMintedSecret(r.Checkpoint.Vars)) {
+	if r == nil {
+		return nil
+	}
+	checkpoint := RedactCheckpoint(r.Checkpoint)
+	if r.ToolApprovalClaim == nil && len(r.PendingModelEffects) == 0 && checkpoint == r.Checkpoint && !HasServerMintedSecret(r.Inputs) {
 		return r
 	}
 	out := *r
 	out.Inputs = RedactLaunchVars(r.Inputs)
-	out.Checkpoint = RedactCheckpoint(r.Checkpoint)
+	out.Checkpoint = checkpoint
+	out.ToolApprovalClaim = nil
+	out.PendingModelEffects = nil
 	return &out
 }

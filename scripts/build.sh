@@ -3,7 +3,7 @@ set -euo pipefail
 
 VERSION="${npm_package_version:-dev}"
 COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo '')"
-LDFLAGS="-X github.com/SocialGouv/iterion/pkg/internal/appinfo.Version=v${VERSION} -X github.com/SocialGouv/iterion/pkg/internal/appinfo.Commit=${COMMIT}"
+LDFLAGS="-X github.com/iterion-cloud/iterion/pkg/internal/appinfo.Version=v${VERSION} -X github.com/iterion-cloud/iterion/pkg/internal/appinfo.Commit=${COMMIT}"
 
 # Build studio frontend (embedded static files)
 cd studio

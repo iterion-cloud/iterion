@@ -243,17 +243,27 @@ client, and nothing in the pod.
      client and the line both say 0. A proven end sweeps nothing.
    - **The line missing:** the end is unknown. The command's session is swept
      in the container (decision 2's sweep). A sweep whose exec never reached
-     the container — its client could not connect or open the stream — is
+     the container — its client could not connect or open the stream, or the
+     container runtime refused the exec before its process started (containerd's
+     `failed to exec in container: failed to load task`, `… failed to create
+     exec`, and the other steps before its start) — is
      tried again, backing off: the exec path a stream was lost on is often
      down a little longer than the stream. Any other unfinished attempt is
-     final: it may have signalled processes no later scan can find again. The
-     whole sweep ends within three minutes — ten seconds on a cancel — and
-     two seconds past that at most, for a killed client something still holds
-     the output of. The node fails with a `sandbox.ExecStatusUnknownError`
-     saying what the sweep stopped and what it could not do; never a success
-     carrying a partial output.
+     final: it may have signalled processes no later scan can find again.
+     The sweep's budget — three minutes, ten seconds on a cancel — bounds its
+     retries: no attempt starts past it, and an attempt whose program has not
+     proven it runs (its running line has not reached the engine two seconds
+     past the budget) is cut then. A program that proved it runs is never cut
+     by the budget, since cutting it may leave what it already signalled
+     unaccounted for. Each attempt has its own timeout from its start,
+     one minute by default (`sandbox.SweepAttemptBound`). A runner or CLI
+     can set `ITERION_SANDBOX_SWEEP_ATTEMPT_TIMEOUT` for tool sweeps.
+     Draining a killed client's output adds up to two seconds by default.
+     The node fails with a
+     `sandbox.ExecStatusUnknownError` saying what the sweep stopped and what
+     it could not do; never a success carrying a partial output.
    - **An end the sweep could not settle** — its program never ran to its end
-     within its budget, or something it signalled survived its KILL — leaves
+     within its bounds, or something it signalled survived its KILL — leaves
      the command possibly running: the error is an ambiguous effect
      (`runtime.AmbiguousEffect`). A process of the uid no one can read is named
      and settles nothing either way. An ambiguous effect is recorded as
@@ -297,10 +307,35 @@ The existing `AMBIGUOUS_EFFECT` classification reaches these boundaries too:
   join, even under `best_effort` or beside a human pause. This includes every
   branch cancellation: parent stop, sibling failure, budget refusal and pause.
   The grace remains five seconds (`ITERION_BRANCH_CANCEL_GRACE` overrides it);
-  a cancelled sandbox sweep can take ten seconds plus two for its client.
+  at the defaults a cancelled tool sweep can take ten seconds, plus one
+  minute for an attempt whose program proved it runs, plus two for its client.
   Increasing the grace can let the sweep settle; expiry never proves it did.
   The service's drain also preserves the engine's recorded failure rather
-  than replacing its code with `INTERRUPTED`.
+  than replacing its code with `INTERRUPTED`, and records none itself while
+  the end of a run's sandboxed node command — a tool node's command, a claw
+  agent node's runner — is unproven: its client still runs, its sweep is
+  still proving what the command left, or the sweep ended without that
+  proof and the run's executor has not closed yet, the engine's own verdict
+  still to come (a fan-out waits for its siblings or their grace). That run
+  ends `AMBIGUOUS_EFFECT` (`model.UnprovenSandboxedCommands`, read by
+  runview's `markDrained`), so no resume runs the command a second time
+  beside it. At the defaults a tool sweep started on a cancelled node takes
+  up to those 72 seconds after its command's client has gone, itself bounded by two
+  seconds: 74 seconds after the cancel. A claw agent node's session sweep
+  takes up to one minute plus two seconds after its runner's client, itself
+  bounded by two seconds, has gone. Its timeout is independent of the tool
+  sweep setting. `ITERION_PROC_WAIT_DELAY` controls the client drain bounds.
+  A tool sweep that started on a live node, before the cancel,
+  keeps its three-minute retry budget plus its final attempt. No
+  default teardown outlasts it, and the drain records its run
+  `AMBIGUOUS_EFFECT`. The drain's window after the cancel is two thirds of
+  `ITERION_SHUTDOWN_TEARDOWN`, after `ITERION_SHUTDOWN_DELAY`: 20 seconds at
+  cloud's default of 30, 40 at the studio's 60. A teardown of two minutes (an
+  80-second window) lets a sweep that starts after the cancel settle, at the
+  default attempt timeout and wait delay, and the engine record its own
+  verdict. The pod's `terminationGracePeriodSeconds` must then cover the preStop delay, the
+  shutdown delay and that teardown — 125 seconds with the chart's defaults,
+  against its 60.
 - **A subbot read from its run document** keeps its `FailureCode` in a
   `RuntimeError`. `IsAmbiguousEffect` reads the persisted code as well as
   the original cause, including ordinary wrappers, joined errors and the

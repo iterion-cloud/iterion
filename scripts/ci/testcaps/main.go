@@ -14,7 +14,7 @@ import (
 	"sort"
 	"strings"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 type site struct {

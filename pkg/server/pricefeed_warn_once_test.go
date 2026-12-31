@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
-	"github.com/SocialGouv/iterion/pkg/pricefeed"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 )
 
 // The layout ADR-166 §9 recommends — a declaration listed before the
@@ -31,7 +31,7 @@ func TestPublisherPriceFeedEffectiveSaysEachFoldWarningOncePerInput(t *testing.T
 	write()
 	yes := true
 	if err := states.Put(context.Background(), pricefeed.StateDocID(pricefeed.PlatformConfigDocID, "scaleway"), &pricefeed.StateRecord{
-		Feed: "scaleway", Type: pricefeed.TypeScaleway, Status: pricefeed.StateOK, RefreshedAt: time.Now(), FreshFor: pricefeed.D(48 * time.Hour),
+		Feed: preset.Name, Type: preset.Type, SourceID: preset.SourceID(), Status: pricefeed.StateOK, RefreshedAt: time.Now(), FreshFor: pricefeed.D(48 * time.Hour),
 		Entries: map[string]modelspecs.Spec{id: {ContextWindow: 128000, InputCostPerM: 0.5, OutputCostPerM: 2, Reasoning: &yes, ToolCall: &yes}},
 	}); err != nil {
 		t.Fatal(err)

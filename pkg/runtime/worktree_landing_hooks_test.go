@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/gittest"
 )
 
 // The engine lands a run's output on the operator's branch — a squash commit
@@ -198,7 +198,7 @@ func TestFinalizeConflictMerge_RunsNoRepositoryHook(t *testing.T) {
 			writeFile(t, filepath.Join(dir, "file.txt"), "alpha\nthe operator's bravo\ncharlie\n")
 			gittest.Run(t, dir, "commit", "-qam", "the operator")
 			_, _ = gittest.Try(dir, "merge", "--squash", "run")
-			if files, err := unmergedPaths(dir); err != nil || len(files) != 1 {
+			if files, err := UnmergedPaths(dir); err != nil || len(files) != 1 {
 				t.Fatalf("the fixture must leave one conflicted file: %v %v", files, err)
 			}
 

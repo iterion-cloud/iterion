@@ -1,14 +1,52 @@
 package cloudpublisher
 
 import (
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"context"
+
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
+
+// launchRouteView is shared by the live launch and both funding previews.
+// Keep the birth's numeric contract and the launch's provenance together.
+func launchRouteView(ctx context.Context, exact bool, wf *ir.Workflow, spec runview.LaunchSpec) model.RouteView {
+	var values ir.ValueContract
+	if exact {
+		values = ir.ExactValueContract()
+	}
+	return model.RouteViewForLaunchUnder(ctx, values, wf, buildModelOverrides(spec.ModelOverrides), runFallbackEntries(spec.Fallback), spec.Vars, spec.TrustedVarNames)
+}
+
+// resumeRouteView supplies both the funding check and the publisher with
+// the stored inputs under the run's original numeric contract.
+func resumeRouteView(ctx context.Context, prior *store.Run, wf *ir.Workflow) (model.RouteView, error) {
+	format, err := store.NormalizeValueFormat(prior.FormatVersion)
+	if err != nil {
+		return model.RouteView{}, err
+	}
+	var values ir.ValueContract
+	if format == store.ExactValueFormat {
+		values = ir.ExactValueContract()
+	}
+	return model.RouteViewForDispatchUnder(ctx, values, wf, buildModelOverridesFromRun(prior.ModelOverrides), runFallbackEntriesFromRun(prior.Fallback), prior.Inputs), nil
+}
+
+// publisherLadderReading uses the publisher's full route view, including
+// native inputs from a resumed child. Its text projection alone would put
+// defaults back under a structured input. A caller without a route view
+// can still supply the original launch text.
+func publisherLadderReading(wf *ir.Workflow, view model.RouteView, launchVars map[string]string) ir.PolicyLadderReading {
+	if view.Workflow != nil {
+		return ir.PolicyLadderFromView(view.Vars)
+	}
+	return ir.NewPolicyLadderReading(wf, launchVars)
+}
 
 // composePolicyLadder is the adaptive-routing ladder's materialization
 // (ADR-121 §1, slice 3): the HELD pairs in policy order, landed on the
@@ -90,11 +128,12 @@ func composePolicyLadder(wf *ir.Workflow, view model.RouteView, routePolicy *sto
 	// view: one reading of the run, all of it — the publisher disagreeing
 	// with itself over a templated program is the parity the ADR-129 §4 twin
 	// owes (ADR-129 §7).
-	report(ir.ApplyRunFallback(wf, operatorIR, sandboxed, launchVars, func(n ir.LLMNode) string {
+	reading := publisherLadderReading(wf, view, launchVars)
+	report(reading.ApplyRunFallback(wf, operatorIR, sandboxed, func(n ir.LLMNode) string {
 		ov := view.Overrides.ForNode(n.NodeID(), n.NodeKind())
 		return ov.Backend
 	}))
-	report(ir.ApplyPolicyLadder(wf, stages, sandboxed, launchVars, view.Overrides.LadderRoute, func(n ir.LLMNode) string {
+	report(reading.ApplyPolicyLadder(wf, stages, sandboxed, view.Overrides.LadderRoute, func(n ir.LLMNode) string {
 		ov := view.Overrides.ForNode(n.NodeID(), n.NodeKind())
 		return ov.Backend
 	}, llmroute.ResolveClasses(routePolicy.ModelClasses), teamGateway))
@@ -180,7 +219,8 @@ func composeEntryRungs(wf *ir.Workflow, view model.RouteView, grants []*credpool
 			refused(r)
 		}
 	}
-	report(ir.ApplyRunFallback(wf, entryIR, sandboxed, launchVars, func(n ir.LLMNode) string {
+	reading := publisherLadderReading(wf, view, launchVars)
+	report(reading.ApplyRunFallback(wf, entryIR, sandboxed, func(n ir.LLMNode) string {
 		ov := view.Overrides.ForNode(n.NodeID(), n.NodeKind())
 		return ov.Backend
 	}))

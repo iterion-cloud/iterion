@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/stdiotest"
+	"github.com/iterion-cloud/iterion/internal/stdiotest"
 )
 
 // captureStderr redirects os.Stderr to a pipe for the caller's scope,

@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
 )
 
 // Credential-pool CLI: lending an LLM subscription to the shared pool and

@@ -8,10 +8,10 @@ import (
 	"os"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	openaiprovider "github.com/SocialGouv/iterion/pkg/claw/pkg/api/providers/openai"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	openaiprovider "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/providers/openai"
 
-	"github.com/SocialGouv/iterion/pkg/secure/httpdial"
+	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 )
 
 // UserAgent is the identity the gateway client presents. claw's own honest

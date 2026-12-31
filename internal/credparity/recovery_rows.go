@@ -1,7 +1,7 @@
 package credparity
 
 import (
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // RecoveryRows is the parity table of the call no site names

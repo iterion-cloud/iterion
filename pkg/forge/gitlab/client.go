@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/forge"
 )
 
 // AdminClient talks to one GitLab instance as one connection. BaseURL is
@@ -25,6 +25,12 @@ type AdminClient struct {
 	HTTP    *http.Client
 	BaseURL string
 	Token   string
+	// PublicHTTP sends the client's credential-less requests to public
+	// hosts other than the forge (the Gravatar probe of CurrentAvatar). It
+	// never carries Token: a caller whose HTTP only reaches the forge's own
+	// origin (a credential-bound egress client) sets it, through
+	// WithPublicHTTP. Nil = HTTP.
+	PublicHTTP *http.Client
 }
 
 // New builds an AdminClient. A nil httpClient falls back to
@@ -34,6 +40,13 @@ func New(httpClient *http.Client, baseURL, token string) *AdminClient {
 		httpClient = http.DefaultClient
 	}
 	return &AdminClient{HTTP: httpClient, BaseURL: strings.TrimRight(baseURL, "/"), Token: token}
+}
+
+// WithPublicHTTP sets the client of c's credential-less public requests
+// and returns c.
+func (c *AdminClient) WithPublicHTTP(public *http.Client) *AdminClient {
+	c.PublicHTTP = public
+	return c
 }
 
 func (c *AdminClient) Provider() forge.Provider { return forge.ProviderGitLab }
@@ -303,6 +316,13 @@ func (c *AdminClient) CreateOAuthApp(ctx context.Context, spec forge.OAuthAppSpe
 		ClientSecret:  out.Secret,
 		ProviderAppID: strconv.FormatInt(out.ID, 10),
 	}, nil
+}
+
+func (c *AdminClient) DeleteOAuthApp(ctx context.Context, providerAppID int64) error {
+	if providerAppID <= 0 {
+		return fmt.Errorf("invalid OAuth application id")
+	}
+	return c.http().DoTyped(ctx, http.MethodDelete, "/applications/"+strconv.FormatInt(providerAppID, 10), "delete oauth app", nil, nil)
 }
 
 var _ forge.OAuthAppProvisioner = (*AdminClient)(nil)

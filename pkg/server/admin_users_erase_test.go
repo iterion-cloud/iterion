@@ -9,14 +9,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/audit"
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/configshare"
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/usernotify/webpush"
+	"github.com/iterion-cloud/iterion/pkg/audit"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/configshare"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/usernotify/webpush"
 )
 
 // eraseFixture is the derivation fixture with every store the erasure
@@ -68,6 +68,7 @@ func newEraseFixtureWithConfig(t *testing.T, shares configshare.Store, extra fun
 		c.Audit = f.audit
 		c.PushSubscriptions = f.push
 		c.OAuthForfait = f.oauth
+		c.OAuthPending = secrets.NewMemoryOAuthPendingStore()
 		c.CredPoolPledges = f.pledges
 		c.ApiKeys = f.keys
 		c.GenericSecrets = f.gens
@@ -151,7 +152,7 @@ func TestAdminEraseUser(t *testing.T) {
 	if lines := f.tenantEvents(t, f.user.ActiveTeamID, "pat.created", 1); len(lines) != 1 {
 		t.Fatalf("the mint wrote %d audit line(s), want 1", len(lines))
 	}
-	if err := f.push.Upsert(ctx, &webpush.Subscription{TenantID: "ta", UserID: userID, Endpoint: "https://push.example/one", P256dh: "k", Auth: "a"}); err != nil {
+	if _, err := f.push.Upsert(ctx, &webpush.Subscription{TenantID: "ta", UserID: userID, Endpoint: "https://push.example/one", P256dh: "k", Auth: "a"}); err != nil {
 		t.Fatal(err)
 	}
 	digest, ok := f.svc.SubjectDigest(fixtureEmail)
@@ -177,6 +178,9 @@ func TestAdminEraseUser(t *testing.T) {
 	// credential and a pool pledge of it, a personal API key and secret, a
 	// config-editor edit, a run note it wrote — and, beside them, what is
 	// not the person's and stays: an org's credential, a team-wide key.
+	if err := f.s.oauthPending.Put(ctx, secrets.OAuthPending{StarterID: userID, OwnerKey: secrets.OrgOwnerKey("o1"), Kind: secrets.OAuthKindClaudeCode, State: "fixture", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
 	teamCtx := store.WithTenant(ctx, "ta")
 	for _, rec := range []secrets.OAuthRecord{
 		{UserID: userID, Kind: secrets.OAuthKindClaudeCode, AccountEmail: fixtureEmail, AccountLabel: fixtureEmail},
@@ -300,6 +304,9 @@ func TestAdminEraseUser(t *testing.T) {
 		if out.OAuthCredentialsRemoved != 1 || out.PoolPledgesRemoved != 1 || out.APIKeysRemoved != 1 || out.SecretsRemoved != 1 {
 			t.Fatalf("credentials removed: oauth %d, pledges %d, api keys %d, secrets %d — want 1 each", out.OAuthCredentialsRemoved, out.PoolPledgesRemoved, out.APIKeysRemoved, out.SecretsRemoved)
 		}
+		if _, err := f.s.oauthPending.Inspect(ctx, secrets.OrgOwnerKey("o1"), secrets.OAuthKindClaudeCode); !errors.Is(err, secrets.ErrOAuthPendingNotFound) {
+			t.Fatal("subscription authorization of erased actor survived")
+		}
 		if recs, err := f.oauth.ListByUser(ctx, userID); err != nil || len(recs) != 0 {
 			t.Fatalf("subscription credentials of the erased account left: %+v (%v)", recs, err)
 		}
@@ -390,9 +397,9 @@ func TestAdminEraseUser(t *testing.T) {
 	})
 
 	t.Run("nothing of the account signs in or mints again", func(t *testing.T) {
-		// An access token is stateless until its own expiry, as after a
-		// disable; what reads the account refuses it — a mint, a switch,
-		// a refresh — and nothing signs the account in again.
+		// An access token stands only while its account does: the identity
+		// middleware refuses it on every request, a refresh token refreshes
+		// nothing, and nothing signs the account in again.
 		if code, _, body := f.call(t, http.MethodPost, "/api/me/tokens", f.user.AccessToken, `{"name":"after"}`); code != http.StatusUnauthorized {
 			t.Fatalf("a mint with an access token of the erased account: %d %s, want 401", code, body)
 		}

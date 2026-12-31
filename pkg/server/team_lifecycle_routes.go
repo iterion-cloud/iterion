@@ -7,10 +7,13 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/orgusage"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // Team lifecycle: rename, suspend, delete, and place an existing member.
@@ -99,6 +102,10 @@ func (s *Server) handlePutOrgMember(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusUnprocessableEntity, "%s", refusal)
 		return
 	}
+	if s.authSvc.RecordsEnabled() {
+		s.writeMembership(w, r, orgID, "", memberID, string(role), true)
+		return
+	}
 	if err := s.authStore().UpsertOrgMembership(r.Context(), identity.OrgMembership{
 		UserID: memberID, OrgID: orgID, Role: role, JoinedAt: time.Now().UTC(),
 	}); err != nil {
@@ -157,9 +164,8 @@ func (s *Server) handleUpdateTeam(w http.ResponseWriter, r *http.Request) {
 	// so a rename would carry back the Status it read and silently RESUME a
 	// team another admin suspended in between — a governance action undone
 	// by an unrelated edit.
-	t, err := s.authStore().PatchTeam(r.Context(), teamID, identity.TeamPatch{Name: req.Name, Slug: req.Slug})
-	if err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	t, applied := s.patchTeam(w, r, teamID, identity.TeamPatch{Name: req.Name, Slug: req.Slug}, false, false)
+	if !applied {
 		return
 	}
 	s.auditTenant(r, teamID, "team.updated", "team", teamID, map[string]any{"name": t.Name, "slug": t.Slug})
@@ -175,7 +181,7 @@ func (s *Server) handleSetTeamStatus(w http.ResponseWriter, r *http.Request) {
 	// Suspension is an ORG-level decision: a team admin suspending their own
 	// team is harmless, but a team admin RESUMING one their org suspended
 	// would undo a governance action from inside the thing being governed.
-	if !s.orgAdminOfTeam(r.Context(), id, teamID) && !id.IsSuperAdmin {
+	if !s.orgAdminOfTeam(r.Context(), id, teamID) && !s.mayExercisePlatform(r.Context(), id) {
 		httpError(w, http.StatusForbidden, "org admin or owner required")
 		return
 	}
@@ -197,11 +203,10 @@ func (s *Server) handleSetTeamStatus(w http.ResponseWriter, r *http.Request) {
 	// The patch carries the suspension trio with the status — one fact, one
 	// write — so a concurrent rename cannot revert it, and a resumed team
 	// cannot keep a SuspendedAt.
-	t, err := s.authStore().PatchTeam(r.Context(), teamID, identity.TeamPatch{
+	t, applied := s.patchTeam(w, r, teamID, identity.TeamPatch{
 		Status: &st, SuspendedBy: id.UserID, SuspendReason: req.Reason,
-	})
-	if err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	}, true, false)
+	if !applied {
 		return
 	}
 	s.auditTenant(r, teamID, "team.status_changed", "team", teamID, map[string]any{"status": string(st), "reason": req.Reason})
@@ -222,7 +227,7 @@ func (s *Server) handleSetTeamStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSetTeamRunVisibility(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	teamID := r.PathValue("id")
-	if !s.orgAdminOfTeam(r.Context(), id, teamID) && !id.IsSuperAdmin {
+	if !s.orgAdminOfTeam(r.Context(), id, teamID) && !s.mayExercisePlatform(r.Context(), id) {
 		httpError(w, http.StatusForbidden, "org admin or owner required")
 		return
 	}
@@ -242,9 +247,8 @@ func (s *Server) handleSetTeamRunVisibility(w http.ResponseWriter, r *http.Reque
 		httpError(w, http.StatusBadRequest, `invalid run_visibility (use "" or "org")`)
 		return
 	}
-	t, err := s.authStore().PatchTeam(r.Context(), teamID, identity.TeamPatch{RunVisibility: req.RunVisibility})
-	if err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	t, applied := s.patchTeam(w, r, teamID, identity.TeamPatch{RunVisibility: req.RunVisibility}, true, false)
+	if !applied {
 		return
 	}
 	meta := map[string]any{"run_visibility": *req.RunVisibility}
@@ -272,9 +276,17 @@ func (s *Server) handleSetTeamRunVisibility(w http.ResponseWriter, r *http.Reque
 // store exposes an ACTIVE-run count and no total, so blocking on history
 // would mean inventing a seam for a case the org purge already serves —
 // delete the org, not the team, when a team has a past worth removing.
-func (s *Server) teamResidue(ctx context.Context, teamID string) []string {
+//
+// One exception to the refusal list, returned apart as tombstones: the
+// webhook config a forge Deprovision keeps as its admission fence (disabled,
+// or frozen by a legacy-hook migration), once its integration is retired and cleaned up (retiredHookTombstone). It
+// can never fire again, yet no route removes it, so counting it would make
+// every team that ever had a forge integration undeletable. It still holds
+// its hook credential (a token hash, or a sealed HMAC secret), as its retired
+// integration row holds a sealed secret, so the caller deletes both with the
+// team (purgeRetiredHookTombstones) instead of leaving them behind.
+func (s *Server) teamResidue(ctx context.Context, teamID string) (out []string, tombstones []webhooks.Config) {
 	tctx := store.WithTenant(ctx, teamID)
-	var out []string
 	if s.forgeIntegrations != nil {
 		if items, err := s.forgeIntegrations.ListByTenant(tctx, teamID); err != nil {
 			out = append(out, fmt.Sprintf("repo integrations (unreadable: %v)", err))
@@ -316,8 +328,22 @@ func (s *Server) teamResidue(ctx context.Context, teamID string) []string {
 	if s.webhookConfigs != nil {
 		if hooks, err := s.webhookConfigs.ListByTenant(tctx, teamID); err != nil {
 			out = append(out, fmt.Sprintf("webhooks (unreadable: %v)", err))
-		} else if len(hooks) > 0 {
-			out = append(out, fmt.Sprintf("%d inbound webhook(s)", len(hooks)))
+		} else {
+			live := 0
+			for _, cfg := range hooks {
+				dead, err := s.retiredHookTombstone(tctx, teamID, cfg)
+				switch {
+				case err != nil:
+					out = append(out, fmt.Sprintf("webhooks (unreadable: integration of webhook %s: %v)", cfg.ID, err))
+				case dead:
+					tombstones = append(tombstones, cfg)
+				default:
+					live++
+				}
+			}
+			if live > 0 {
+				out = append(out, fmt.Sprintf("%d inbound webhook(s)", live))
+			}
 		}
 	}
 	// Anything that still holds a CREDENTIAL. Left behind, these are sealed
@@ -357,7 +383,66 @@ func (s *Server) teamResidue(ctx context.Context, teamID string) []string {
 			out = append(out, fmt.Sprintf("%d team-authored bot(s)", len(bots)))
 		}
 	}
-	return out
+	return out, tombstones
+}
+
+// retiredHookTombstone reports whether cfg is the fence a forge
+// Deprovision leaves behind, dead for good, rather than a hook that may
+// still fire or be brought back:
+//
+//   - an enabled config is live, except one frozen by a legacy-hook
+//     migration (ProvisionFrozen): that one is a superseded epoch, which
+//     webhookLive already refuses with 410, and Deprovision leaves it
+//     enabled, so it is judged by its row like a disabled one;
+//   - a disabled config with no ProvisionIntegrationID is a standalone hook
+//     an operator re-enables at will;
+//   - without the integration store the binding cannot be judged, so the
+//     config counts;
+//   - a bound config whose integration row is missing is dead: the intake
+//     answers 410 for it (webhookLive), and no path creates a row under an
+//     id already handed out;
+//   - otherwise the row must belong to the team, be retired AND have
+//     finished its retirement cleanup. A retired row whose cleanup has not
+//     completed still owns a forge hook or a project bot to revoke, and a
+//     row that is not retired is live and reuses its id on the next enable.
+//     RetireCleanupComplete does not guarantee the forge-side hook is gone:
+//     Deprovision skips that deletion when the connection or its admin
+//     client is unavailable. Once the tombstone is deleted, such a hook's
+//     deliveries get 401 instead of 410, and still launch nothing.
+//
+// Any other read error is returned: the caller fails closed on it.
+func (s *Server) retiredHookTombstone(ctx context.Context, teamID string, cfg webhooks.Config) (bool, error) {
+	if cfg.Enabled && !cfg.ProvisionFrozen || cfg.ProvisionIntegrationID == "" || s.forgeIntegrations == nil {
+		return false, nil
+	}
+	ri, err := s.forgeIntegrations.GetProvision(ctx, cfg.ProvisionIntegrationID)
+	if errors.Is(err, forge.ErrIntegrationNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return ri.TenantID == teamID && ri.Retired && ri.RetireCleanupComplete, nil
+}
+
+// purgeRetiredHookTombstones deletes each tombstone teamResidue set apart,
+// with the retired integration row it is bound to. The row goes FIRST: an
+// interrupted purge then leaves a disabled config bound to a missing row,
+// which retiredHookTombstone still classifies as a tombstone, so the retried
+// delete converges and never strands a retired row with its sealed secret.
+// Not-found is success on both deletes: two configs of successive epochs
+// share one row, and a retry finds what the failed attempt already removed.
+func (s *Server) purgeRetiredHookTombstones(ctx context.Context, teamID string, tombstones []webhooks.Config) error {
+	tctx := store.WithTenant(ctx, teamID)
+	for _, cfg := range tombstones {
+		if err := s.forgeIntegrations.Delete(tctx, cfg.ProvisionIntegrationID); err != nil && !errors.Is(err, forge.ErrIntegrationNotFound) {
+			return fmt.Errorf("delete retired integration %s of webhook %s: %w", cfg.ProvisionIntegrationID, cfg.ID, err)
+		}
+		if err := s.webhookConfigs.Delete(tctx, cfg.ID); err != nil && !errors.Is(err, webhooks.ErrNotFound) {
+			return fmt.Errorf("delete disabled webhook %s: %w", cfg.ID, err)
+		}
+	}
+	return nil
 }
 
 // handleDeleteTeam removes an EMPTY team. The reorg case it exists for is a
@@ -372,16 +457,25 @@ func (s *Server) teamResidue(ctx context.Context, teamID string) []string {
 // (personal team), 409 (the author's active team, the residue), the 500 of
 // the members read the rule itself reuses — and the rank rule answers before
 // the first revoke, so a refused deletion leaves the team and its grants
-// untouched.
+// untouched. Past every refusal, the retired forge tombstones teamResidue
+// set apart are deleted, still before the first revoke.
 func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	teamID := r.PathValue("id")
+	// The rank below is read on the ORG (canManageOrg), which answers the org
+	// pin only: a credential pinned to one team would pass it for every
+	// sibling team of that org. Refused before the lookup, so the answer is
+	// the same whether the sibling exists or not.
+	if id.PinRefusesTeam(teamID) {
+		httpError(w, http.StatusForbidden, "this credential is pinned to team %s, so it deletes no other team", id.TeamPin)
+		return
+	}
 	t, err := s.authStore().GetTeam(r.Context(), teamID)
 	if err != nil {
 		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
 		return
 	}
-	if t.OrgID == "" || (!s.canManageOrg(r.Context(), id, t.OrgID) && !id.IsSuperAdmin) {
+	if t.OrgID == "" || !s.canManageOrg(r.Context(), id, t.OrgID) {
 		httpError(w, http.StatusForbidden, "org admin or owner required")
 		return
 	}
@@ -394,7 +488,8 @@ func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusConflict, "cannot delete your active team — switch to another team first")
 		return
 	}
-	if residue := s.teamResidue(r.Context(), teamID); len(residue) > 0 {
+	residue, tombstones := s.teamResidue(r.Context(), teamID)
+	if len(residue) > 0 {
 		httpError(w, http.StatusConflict,
 			"team is not empty: %v — deleting it would strand this data under a tenant nothing can reach", residue)
 		return
@@ -412,17 +507,68 @@ func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
 	if !s.requireRankOverTeamMembers(w, r, id, t.OrgID, members) {
 		return
 	}
-	for _, m := range members {
-		if err := s.authStore().DeleteMembership(r.Context(), m.UserID, teamID); err != nil {
-			httpError(w, http.StatusInternalServerError, "revoke membership %s: %v", m.UserID, err)
-			return
-		}
-	}
-	if err := s.authStore().DeleteTeam(r.Context(), teamID); err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	// The retired forge tombstones go before the first revoke: a failed
+	// purge answers with the team and its grants untouched, and the retry
+	// finds what is left.
+	if !s.memberWrite(w, r, auth.GrantChange{Kind: "delete_team", OrgID: t.OrgID, TeamID: teamID, OrgOnly: true}, func(tx context.Context) error {
+		return s.authSvc.EndTeam(tx, teamID, func(tx context.Context) error {
+			if err := s.purgeRetiredHookTombstones(tx, teamID, tombstones); err != nil {
+				return fmt.Errorf("purge retired integration tombstones: %w", err)
+			}
+			if s.authSvc.RecordsEnabled() {
+				current, err := s.authStore().ListMembershipsByTeam(tx, teamID)
+				if err != nil {
+					return err
+				}
+				if len(current) != len(members) {
+					return auth.ErrCredentialConflict
+				}
+				roles := make(map[string]identity.Role, len(members))
+				for _, m := range members {
+					roles[m.UserID] = m.Role
+				}
+				for _, m := range current {
+					if roles[m.UserID] != m.Role {
+						return auth.ErrCredentialConflict
+					}
+				}
+			}
+			for _, m := range members {
+				if err := s.authStore().DeleteMembership(tx, m.UserID, teamID); err != nil {
+					return fmt.Errorf("revoke membership %s: %w", m.UserID, err)
+				}
+			}
+			if err := s.authStore().DeleteTeam(tx, teamID); err != nil {
+				return err
+			}
+			if s.authSvc.RecordsEnabled() && !s.cfg.DisableAuth {
+				return s.authSvc.PurgeTeamPolicy(tx, teamID)
+			}
+			return nil
+		})
+	}) {
 		return
 	}
-	s.auditOrg(r, t.OrgID, "team.deleted", "team", teamID, map[string]any{"name": t.Name, "slug": t.Slug})
+	meta := map[string]any{"name": t.Name, "slug": t.Slug}
+	if len(tombstones) > 0 {
+		meta["purged_webhook_tombstones"] = len(tombstones)
+	}
+	// The team's ceiling counter (ADR-175 D2) goes once the team is gone,
+	// never before: a deletion that fails half-way must not reset a live
+	// team's month. A purge that fails here leaves an inert document — team
+	// ids are never reused, and the counter's TTL and the org's purge both
+	// reach it — so it is logged and audited, not answered as a failure of
+	// a deletion that happened. The runs and dollars it counted stay on the
+	// org's budget, which is the one that bills.
+	if team, ok := orgusage.TeamSubject(t.OrgID, teamID); ok && s.orgUsage != nil {
+		if err := s.orgUsage.PurgeSubject(r.Context(), team); err != nil {
+			if s.logger != nil {
+				s.logger.Warn("team delete: the deleted team %s's usage counter %s was not purged: %v (inert; the TTL or the org purge removes it)", teamID, team, err)
+			}
+			meta["usage_counter_purge_error"] = err.Error()
+		}
+	}
+	s.auditOrg(r, t.OrgID, "team.deleted", "team", teamID, meta)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -483,6 +629,10 @@ func (s *Server) handlePutTeamMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.requireRankOverMember(w, r, id, "", teamID, memberID, role, false) {
+		return
+	}
+	if s.authSvc.RecordsEnabled() {
+		s.writeMembership(w, r, t.OrgID, teamID, memberID, string(role), true)
 		return
 	}
 	now := time.Now().UTC()
@@ -679,7 +829,7 @@ func (s *Server) confirmOrgMembershipForGrant(w http.ResponseWriter, r *http.Req
 		reasonCode = "grant_unwound_org_member_removed"
 		next = "add them to the organization again before placing them in the team"
 	}
-	rctx, rcancel := context.WithTimeout(context.WithoutCancel(r.Context()), grantCompensationTimeout)
+	rctx, rcancel := context.WithTimeout(auth.WithoutGateway(context.WithoutCancel(r.Context())), grantCompensationTimeout)
 	defer rcancel()
 	derr := s.authStore().DeleteMembership(rctx, memberID, teamID)
 	// The subject is resolved AFTER the repair, on a budget of its own: the

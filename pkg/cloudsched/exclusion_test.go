@@ -8,11 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongotest"
-	"github.com/SocialGouv/iterion/pkg/lease"
-	"github.com/SocialGouv/iterion/pkg/schedgate"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
+	"github.com/iterion-cloud/iterion/pkg/lease"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
+	"github.com/iterion-cloud/iterion/pkg/store"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/event"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
@@ -35,8 +36,8 @@ func assertScheduleExclusion(t *testing.T, st Store) {
 	}
 	wrote := false
 	err = store.PersistLaunch(old, func(context.Context) error { wrote = true; return nil })
-	if !errors.Is(err, schedgate.ErrMaintenanceHold) || wrote {
-		t.Fatalf("released owner persisted: err=%v wrote=%v", err, wrote)
+	if !errors.Is(err, schedgate.ErrScheduleLeaseLost) || wrote {
+		t.Fatalf("released owner persisted: err=%v wrote=%v, want ErrScheduleLeaseLost and no write", err, wrote)
 	}
 }
 
@@ -44,27 +45,42 @@ func TestScheduleExclusionMemory(t *testing.T) { assertScheduleExclusion(t, NewM
 
 func scheduleMongo(t *testing.T) *mongo.Database {
 	t.Helper()
-	uri := os.Getenv("ITERION_TEST_MONGO_URI")
-	if uri == "" {
-		t.Skip("ITERION_TEST_MONGO_URI not set; requires replica set")
-	}
+	return scheduleMongoWithMonitor(t, nil)
+}
+
+func scheduleMongoWithMonitor(t *testing.T, monitor *event.CommandMonitor) *mongo.Database {
+	t.Helper()
 	ctx, cancel := mongotest.Ctx(t)
 	defer cancel()
-	client, err := mongo.Connect(options.Client().ApplyURI(uri))
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := scheduleMongoClient(t, monitor)
 	db := client.Database(fmt.Sprintf("iterion_schedule_fence_%d", time.Now().UnixNano()))
 	t.Cleanup(func() {
 		ctx, cancel := mongotest.TeardownCtx()
 		defer cancel()
 		_ = db.Drop(ctx)
-		_ = client.Disconnect(ctx)
 	})
 	if err := EnsureSchema(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 	return db
+}
+
+func scheduleMongoClient(t *testing.T, monitor *event.CommandMonitor) *mongo.Client {
+	t.Helper()
+	uri := os.Getenv("ITERION_TEST_MONGO_URI")
+	if uri == "" {
+		t.Skip("ITERION_TEST_MONGO_URI not set; requires replica set")
+	}
+	client, err := mongo.Connect(options.Client().ApplyURI(uri).SetMonitor(monitor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := mongotest.TeardownCtx()
+		defer cancel()
+		_ = client.Disconnect(ctx)
+	})
+	return client
 }
 
 func TestScheduleExclusionMongo(t *testing.T) {
@@ -87,8 +103,8 @@ func TestScheduleMongoExpiredOwnerCannotPersist(t *testing.T) {
 			_, err := db.Collection("runs").InsertOne(tx, bson.M{"_id": "stale"})
 			return err
 		})
-		if !errors.Is(err, schedgate.ErrMaintenanceHold) {
-			t.Fatalf("stale owner: %v", err)
+		if !errors.Is(err, schedgate.ErrScheduleLeaseLost) {
+			t.Fatalf("stale owner: %v, want ErrScheduleLeaseLost", err)
 		}
 	})
 	if err != nil {
@@ -115,8 +131,8 @@ func TestScheduleMongoReceiptAndRunCommitTogether(t *testing.T) {
 			}
 			return failure
 		})
-		if !errors.Is(err, schedgate.ErrMaintenanceHold) {
-			t.Fatalf("failed transaction: %v", err)
+		if !errors.Is(err, schedgate.ErrLaunchNotPersisted) || errors.Is(err, schedgate.ErrScheduleLeaseLost) || !errors.Is(err, failure) {
+			t.Fatalf("failed transaction: %v, want ErrLaunchNotPersisted carrying the write's error, not a lost lease", err)
 		}
 		var row bson.M
 		if err := db.Collection(lease.Collection).FindOne(ctx, bson.M{"_id": "schedule-launch:atomic"}).Decode(&row); err != nil {

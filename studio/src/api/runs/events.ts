@@ -75,14 +75,73 @@ export interface NodeFinishedEvent extends RunEventBase {
   };
 }
 
+// A codemode program's nested call's place in a `call.parallel` batch
+// (pkg/scripthost BatchSlot): `first` is the frame id of the batch's first
+// entry, shared by the whole batch; `size` the entries the program
+// submitted, budget-refused ones included; `index` this entry's position.
+export interface ToolBatchSlot {
+  first: number;
+  size: number;
+  index: number;
+}
+
+// One bound the clamp moved away from what the author declared, keyed by
+// the bound's wire name (`tool_calls`, `memory_bytes`, `wall_ns`, …).
+export interface CodemodeLimitAdjustment {
+  field: string;
+  requested: number;
+  applied: number;
+}
+
+// A codemode program's report, carried on its call's completion event
+// (pkg/backend/model CodemodeReport). Optional keys are omitted when zero
+// or empty.
+export interface CodemodeReport {
+  // The bounds the host asked the child to hold, after the clamp, by wire
+  // name.
+  limits: Record<string, number>;
+  // What the child's kernel enforced (pkg/scripthost Applied): cpu_seconds,
+  // memory_bytes, memory_base_bytes, landlock_abi, sockets_denied,
+  // all_threads. A deployment's stricter rlimit wins, CPU rounds up to a
+  // whole second. Absent when no child reported it.
+  confinement?: Record<string, number | boolean>;
+  // The wall time the program actually had when the node's deadline left
+  // less than `limits.wall_ns`.
+  effective_wall_ns?: number;
+  adjusted?: CodemodeLimitAdjustment[];
+  // The scripthost refusal code; absent on success and on a host error,
+  // which the event's `error` names.
+  refusal?: string;
+  // Requests the parent served against the call budget, run-state ones
+  // included.
+  calls: number;
+  budget_refused?: number;
+  state_calls?: number;
+  source_bytes: number;
+}
+
 // Shared payload for the tool lifecycle trio — emitted by the
 // claude_code PreToolUse/PostToolUse hooks and the claw tool loop
 // (pkg/backend/model/hooks.go).
 export interface ToolEventData {
   tool?: string;
-  // Correlates start↔completion on backends that surface one
-  // (claude_code); absent on the claw single-tool loop.
+  // Correlates start↔completion. The claude_code hooks and the claw tool
+  // loop stamp it on every tool event, refusals included; it is absent on
+  // a DSL tool node's events and on events older than the field.
   tool_use_id?: string;
+  // The tool_use id of the call that made this one: a codemode program's
+  // nested call names its program's call. Absent on a call the model made
+  // itself and on every event older than the field — such events stay
+  // top-level, never regrouped by id shape or by order.
+  parent_tool_use_id?: string;
+  batch?: ToolBatchSlot;
+  // On a codemode call's completion only.
+  codemode?: CodemodeReport;
+  // "launcher" on the sandbox launcher's own refusal of a forwarded call:
+  // its tool_use_id and parent_tool_use_id are what the runner claimed, so
+  // a reader keeps it apart from the runner's own events. Only the launcher
+  // sets it; a relayed event cannot carry it.
+  emitted_by?: "launcher";
   // Tool input — object for structured tools, JSON string on some
   // paths; shape is tool-specific.
   input?: unknown;
@@ -213,11 +272,35 @@ export interface RunPausedEvent extends RunEventBase {
 
 export interface RunResumedEvent extends RunEventBase {
   type: "run_resumed";
-  // A plain human-pause resume carries no data. The failure path stamps
-  // {resumed_from: "failed", restart_node, from_entry?}; a recovery-pause
-  // resume (a FAILED node acknowledged by the operator, re-executed) stamps
-  // {resumed_from: "recovery_pause", restart_node, recovery_code}.
-  data?: Record<string, unknown>;
+  // Every resume carries its cause (ADR-184), written by the producer. The
+  // failure path also stamps {resumed_from: "failed", restart_node,
+  // from_entry?}; a recovery-pause resume {resumed_from: "recovery_pause",
+  // restart_node, recovery_code}. A warm continuation (ADR-183) carries
+  // in_place, paused_at and waited_ms, and opens no attempt; any other
+  // resume carries the attempt it opened.
+  data?: {
+    cause?: import("./types").AttemptCause;
+    in_place?: boolean;
+    paused_at?: string;
+    waited_ms?: number;
+    attempt?: import("./types").RunAttempt;
+    receipt_id?: string;
+    [key: string]: unknown;
+  };
+}
+
+// A run held warm at a human gate (ADR-183): its runner keeps its sandbox
+// until `until`.
+export interface RunWarmHeldEvent extends RunEventBase {
+  type: "run_warm_held";
+  data?: { until?: string; node_id?: string; interaction_id?: string; pool?: string; [key: string]: unknown };
+}
+
+// The end of a warm hold: continued (in place), expired, evicted, drained,
+// superseded, cancelled or refused; held_ms is the wait alone.
+export interface RunWarmReleasedEvent extends RunEventBase {
+  type: "run_warm_released";
+  data?: { outcome?: string; held_ms?: number; [key: string]: unknown };
 }
 
 export interface RunFinishedEvent extends RunEventBase {
@@ -232,6 +315,9 @@ export interface RunFailedEvent extends RunEventBase {
     // RuntimeError code (EXECUTION_FAILED, BUDGET_EXCEEDED, …).
     code?: string;
     resumable?: boolean;
+    // The run stopped while node_id's edges were being chosen: that node
+    // finished, it did not fail.
+    edges_pending?: boolean;
     [key: string]: unknown;
   };
 }
@@ -440,6 +526,7 @@ export type PassthroughEventType =
   | "model_fallback"
   | "model_drift"
   | "model_served_via_facade"
+  | "inbox_unbound"
   | "session_degraded"
   | "workspace_trust_withdrawal"
   | "sandbox_skipped"
@@ -461,6 +548,12 @@ export type PassthroughEventType =
   | "sandbox_build_finished"
   | "sandbox_build_failed"
   | "worktree_branch_failed"
+  // The run's git gateway (pkg/gitgateway): a push it refused before the
+  // forge saw it, a ref the forge confirmed, a forwarded ref the forge did
+  // not confirm. data: {ref, old, new, reason?, status?}.
+  | "git_gateway_refused"
+  | "git_gateway_pushed"
+  | "git_gateway_not_pushed"
   // Observational: the assistant started or stopped standing by on a board
   // card or on another run's outcome. The dock uses them as a doorbell to
   // re-read the authoritative state (see useRunVeille).
@@ -490,6 +583,8 @@ export type RunEvent =
   | InteractionAnsweredEvent
   | RunPausedEvent
   | RunResumedEvent
+  | RunWarmHeldEvent
+  | RunWarmReleasedEvent
   | RunFinishedEvent
   | RunFailedEvent
   | RunCancelledEvent

@@ -3,8 +3,8 @@ package tools
 import (
 	"context"
 
-	intl "github.com/SocialGouv/iterion/pkg/claw/internal/tools"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	intl "github.com/iterion-cloud/iterion/pkg/claw/internal/tools"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 )
 
 // SkillFrontmatter mirrors the YAML header used by Claude Code skills.

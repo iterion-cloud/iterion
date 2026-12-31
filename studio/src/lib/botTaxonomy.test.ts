@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   BOT_CATEGORIES,
+  BOT_TIERS,
   groupBotsByCategory,
   presetDisplayName,
+  tierBadge,
 } from "@/lib/botTaxonomy";
 
 describe("groupBotsByCategory", () => {
@@ -86,5 +88,26 @@ describe("the vocabulary contract", () => {
     expect(presetDisplayName({ display_name: "  Strict  ", name: "strict" })).toBe("Strict");
     expect(presetDisplayName({ display_name: "   ", name: "strict" })).toBe("strict");
     expect(presetDisplayName({ name: "strict" })).toBe("strict");
+  });
+});
+
+describe("the tier set", () => {
+  it("declares exactly the four tiers, most mature first", () => {
+    expect([...BOT_TIERS]).toEqual(["stable", "beta", "alpha", "internal"]);
+  });
+
+  it("badges every tier of the set with its own label", () => {
+    const labels = BOT_TIERS.map((t) => tierBadge(t)?.label);
+    expect(labels).toEqual(["Stable", "Beta", "Alpha", "Internal"]);
+    expect(tierBadge("  Beta ")?.label).toBe("Beta");
+  });
+
+  it("shows no badge for a bot that declares no tier", () => {
+    expect(tierBadge(undefined)).toBeNull();
+    expect(tierBadge("  ")).toBeNull();
+  });
+
+  it("shows a tier outside the set as declared, never hidden", () => {
+    expect(tierBadge("gold")).toEqual({ label: "gold", variant: "neutral", title: "Tier: gold" });
   });
 });

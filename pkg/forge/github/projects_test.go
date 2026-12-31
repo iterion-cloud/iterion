@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/forge"
 )
 
 // The fixtures below are RECORDED shapes: they were captured from the real
@@ -59,7 +59,7 @@ const fixtureItemsPage1 = `{
               "updatedAt": "2026-09-04T06:54:54Z",
               "isArchived": false,
               "type": "ISSUE",
-              "content": {"__typename":"Issue","number":573,"title":"the override lane is dead","url":"https://github.com/SocialGouv/iterion/issues/573","state":"CLOSED","repository":{"nameWithOwner":"SocialGouv/iterion"}},
+              "content": {"__typename":"Issue","number":573,"title":"the override lane is dead","url":"https://github.com/iterion-cloud/iterion/issues/573","state":"CLOSED","repository":{"nameWithOwner":"SocialGouv/iterion"}},
               "fieldValues": {"nodes": [
                 {"__typename":"ProjectV2ItemFieldRepositoryValue"},
                 {"__typename":"ProjectV2ItemFieldTextValue","text":"the override lane is dead","field":{"id":"PVTF_title","name":"Title"}},
@@ -86,7 +86,7 @@ const fixtureItemsPage2 = `{
               "updatedAt": "2026-09-02T12:35:09Z",
               "isArchived": true,
               "type": "ISSUE",
-              "content": {"__typename":"Issue","number":562,"title":"Diagnostic for duplicate fan-out edges","url":"https://github.com/SocialGouv/iterion/issues/562","state":"OPEN","repository":{"nameWithOwner":"SocialGouv/iterion"}},
+              "content": {"__typename":"Issue","number":562,"title":"Diagnostic for duplicate fan-out edges","url":"https://github.com/iterion-cloud/iterion/issues/562","state":"OPEN","repository":{"nameWithOwner":"SocialGouv/iterion"}},
               "fieldValues": {"nodes": [
                 {"__typename":"ProjectV2ItemFieldSingleSelectValue","name":"Planned","optionId":"6b7641c9","updatedAt":"2026-09-02T12:17:44Z","field":{"id":"PVTSSF_status","name":"Status"}},
                 {"__typename":"ProjectV2ItemFieldSingleSelectValue","name":"cloud/ops","optionId":"568d6b97","updatedAt":"2026-09-02T12:17:44Z","field":{"id":"PVTSSF_area","name":"Area"}}
@@ -119,7 +119,7 @@ const fixtureIssueProjectItems = `{
       "issue": {
         "number": 613,
         "title": "epic: plug the prod cloud instance and a team onto the GitHub project board",
-        "url": "https://github.com/SocialGouv/iterion/issues/613",
+        "url": "https://github.com/iterion-cloud/iterion/issues/613",
         "state": "OPEN",
         "projectItems": {
           "nodes": [
@@ -209,7 +209,7 @@ func (f *gqlFake) route(q string, vars map[string]any) (int, string) {
 	case strings.Contains(q, "projectItems("):
 		return 200, fixtureIssueProjectItems
 	case strings.Contains(q, "addProjectV2ItemById"):
-		return 200, `{"data":{"addProjectV2ItemById":{"item":{"id":"PVTI_added","updatedAt":"2026-09-05T10:00:00Z","isArchived":false,"type":"ISSUE","content":{"__typename":"Issue","number":613,"title":"epic","url":"https://github.com/SocialGouv/iterion/issues/613","state":"OPEN","repository":{"nameWithOwner":"SocialGouv/iterion"}},"fieldValues":{"nodes":[]}}}}}`
+		return 200, `{"data":{"addProjectV2ItemById":{"item":{"id":"PVTI_added","updatedAt":"2026-09-05T10:00:00Z","isArchived":false,"type":"ISSUE","content":{"__typename":"Issue","number":613,"title":"epic","url":"https://github.com/iterion-cloud/iterion/issues/613","state":"OPEN","repository":{"nameWithOwner":"SocialGouv/iterion"}},"fieldValues":{"nodes":[]}}}}}`
 	case strings.Contains(q, "updateProjectV2ItemFieldValue"):
 		return 200, `{"data":{"updateProjectV2ItemFieldValue":{"projectV2Item":{"id":"PVTI_one"}}}}`
 	case strings.Contains(q, "issue(number:"):

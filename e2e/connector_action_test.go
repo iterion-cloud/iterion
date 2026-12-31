@@ -13,18 +13,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connection"
 	// Aliased: this file names a local `exec` for the built executor, and the
 	// two reading alike at four lines' distance is how a reader loses track of
 	// which one a call means.
-	connectorexec "github.com/SocialGouv/iterion/pkg/connector/exec"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runtime/recovery"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	connectorexec "github.com/iterion-cloud/iterion/pkg/connector/exec"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runtime/recovery"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The connector action, end to end: a `.bot` compiled from source, executed by
@@ -201,9 +201,15 @@ func seedProbeConnection(t *testing.T, dir, baseURL string) *connection.Resolver
 		t.Fatalf("create connection: %v", err)
 	}
 	return &connection.Resolver{
-		Catalog:  connection.NewFSCatalog(catalogRoot),
-		Store:    st,
-		Sealer:   sealer,
+		Catalog: connection.NewFSCatalog(catalogRoot),
+		Store:   st,
+		Sealer:  sealer,
+		// The recorder a local launch's resolver carries
+		// (connection.LocalResolver): the use is recorded on the store the
+		// connection was read from.
+		Uses: secrets.NewUseLedger(nil, map[secrets.CredentialKind]secrets.UseMarker{
+			secrets.CredentialConnection: connection.ConnectionUseMarker(st),
+		}),
 		TenantID: connection.LocalTenant,
 		// The harness stands in for a LAUNCH SURFACE, so it bears the term
 		// every real one bears: whose code the run holds. A resolver that
@@ -374,7 +380,12 @@ func runConnectorBot(t *testing.T, src string, resolver *connection.Resolver, cl
 		t.Fatalf("CreateRun: %v", err)
 	}
 
+	prepared, err := store.PrepareRunInvocation(t.Context(), s, store.ExistingRunInvocation{ID: runID})
+	if err != nil {
+		t.Fatalf("prepare run: %v", err)
+	}
 	espec := runview.ExecutorSpec{
+		Ctx:      prepared.Context,
 		Workflow: wf,
 		Store:    s,
 		RunID:    runID,
@@ -408,7 +419,7 @@ func runConnectorBot(t *testing.T, src string, resolver *connection.Resolver, cl
 	}
 
 	eng := newEngine(t, wf, s, exec, opts...)
-	runErr := eng.Run(context.Background(), runID, nil)
+	runErr := eng.RunPrepared(prepared.Context, runID, nil, prepared)
 	// The PERSISTED run travels back on BOTH paths. What a failure leaves on
 	// the record — its status and its classification — is the thing a caller
 	// may be here to assert, and returning only the error would hide it.

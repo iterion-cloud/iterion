@@ -47,7 +47,7 @@ func TestRefreshRecord_CodexStampsExpiryFromTheNewTokenWhenTheResponseStatesNone
 	}
 	rec := OAuthRecord{UserID: "alice", Kind: OAuthKindCodex, SealedPayload: sealed}
 
-	if err := RefreshRecord(context.Background(), sealer, pinnedClient(t, srv.URL), "", "", &rec); err != nil {
+	if err := RefreshRecord(context.Background(), sealer, &recordingUses{}, pinnedClient(t, srv.URL), "", "", &rec); err != nil {
 		t.Fatalf("RefreshRecord: %v", err)
 	}
 	if rec.AccessTokenExpiresAt == nil {
@@ -87,7 +87,7 @@ func TestRefreshRecord_CodexPrefersTheProvidersExpiresIn(t *testing.T) {
 	}
 	rec := OAuthRecord{UserID: "alice", Kind: OAuthKindCodex, SealedPayload: sealed}
 
-	if err := RefreshRecord(context.Background(), sealer, pinnedClient(t, srv.URL), "", "", &rec); err != nil {
+	if err := RefreshRecord(context.Background(), sealer, &recordingUses{}, pinnedClient(t, srv.URL), "", "", &rec); err != nil {
 		t.Fatalf("RefreshRecord: %v", err)
 	}
 	if rec.AccessTokenExpiresAt == nil {

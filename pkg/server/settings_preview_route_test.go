@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/ambient"
+	"github.com/iterion-cloud/iterion/pkg/backend/ambient"
 )
 
 // The ROUTE screen (#3259): the launch picker must screen the backend the

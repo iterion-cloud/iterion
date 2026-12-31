@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/pkg/treenoise"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/pkg/treenoise"
 )
 
 // TestDepUpdateGuardVerifyBaseline drives Vetty's verify_run against a real
@@ -53,6 +53,9 @@ func TestDepUpdateGuardVerifyBaseline(t *testing.T) {
 		cmd := strings.ReplaceAll(command, "{{vars.workspace_dir}}", ws)
 		cmd = strings.ReplaceAll(cmd, "{{vars.scratch_dir}}", scratch)
 		cmd = strings.ReplaceAll(cmd, "{{vars.verify_timeout_s}}", "120")
+		cmd = strings.ReplaceAll(cmd, "{{vars.verify_cpus}}", "0")
+		cmd = strings.ReplaceAll(cmd, "{{vars.verify_cgroup_root}}", t.TempDir())
+		cmd = strings.ReplaceAll(cmd, "{{vars.verify_mem_per_job_mib}}", "2048")
 		if strings.Contains(cmd, "{{") {
 			t.Fatalf("an unsubstituted reference is left in the command")
 		}

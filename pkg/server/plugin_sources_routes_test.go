@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/pluginsource"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/pluginsource"
 )
 
 // The 2026-08-26 incident: a team registered a plugin source whose plugin.yaml
@@ -95,13 +95,15 @@ func serveGitOverHTTP(t *testing.T, root string) *httptest.Server {
 }
 
 func TestPluginSource_RegistrationVerifiesTheManifest(t *testing.T) {
+	// The git server is on loopback: the operator's hatch admits it.
+	t.Setenv(pluginsource.AllowPrivateHostsEnv, "1")
 	root := t.TempDir()
 	git := serveGitOverHTTP(t, root)
 	bareOriginWithManifest(t, root, "deploy.git")
 
 	s := newOrgTestServer(t)
 	s.pluginSources = pluginsource.NewMemoryStore()
-	s.pluginSourceFetcher = &pluginsource.Fetcher{CacheDir: t.TempDir()}
+	s.pluginSourceFetcher = &pluginsource.Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}
 	seedTeam(t, s, "t1", "acme")
 	admin := seedTeamMember(t, s, context.Background(), "ad", identity.RoleAdmin)
 	ctx := auth.WithIdentity(context.Background(), admin)

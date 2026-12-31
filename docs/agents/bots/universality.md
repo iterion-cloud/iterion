@@ -42,7 +42,7 @@ capability tools, "iterion's expr / template substitution", `iterion
 report` for surfacing output, `.bot` DSL syntax. The bot is
 *written for* iterion; it must not be *scoped to* iterion.
 
-**Enforcement:** `bots/catalog_universality_test.go` greps every
+**Enforcement:** `internal/sweep/catalogcorpus/catalog_universality_test.go` greps every
 catalog bot's var-default block for the violation patterns above and
 fails CI on a regression. When a default legitimately needs an
 iterion path (rare), add it to the test's allowlist with a comment
@@ -80,7 +80,7 @@ Violations:
 1. A `skills/<topic>.md` (or `skills/lang-<id>.md`) holds the
    stack-specific knowledge — how to detect the stack, which
    scanners/commands to run, how to read the results.
-2. An adaptive agent node (claude_code or claw, agentic base restored —
+2. An adaptive agent node (claw, agentic base restored —
    see "System-prompt composition" in
    [fallbacks-and-parity.md](../backends/fallbacks-and-parity.md)) reads the matching skill and
    runs the right commands for the repo in front of it.
@@ -102,14 +102,14 @@ security bot = drop `skills/lang-rust.md`; no `main.bot` or schema edit.
   (`p/default` is Semgrep's universal cross-language pack — the metrics-off
   floor, since `--config=auto --metrics=off` is rejected by semgrep; only
   per-**language** packs like `p/golang` / `p/python` are violations, which
-  is exactly what `catalog_universality_test.go` matches).
+  is exactly what `internal/sweep/catalogcorpus/catalog_universality_test.go` matches).
 - `npm install -g @anthropic-ai/claude-code` in a sandbox `post_create`
   (bootstrapping the runtime, not the target's stack).
 - Prose in a `prompt:` block that *mentions* `go test` / `npm install` as
   an illustrative example — the agent picks its commands from the repo +
   skill; the example is just guidance.
 
-**Enforcement:** `bots/catalog_universality_test.go` greps every catalog
+**Enforcement:** `internal/sweep/catalogcorpus/catalog_universality_test.go` greps every catalog
 bot's `command:` bodies and `schema:` blocks (not only `vars:` defaults)
 for the stack-specific patterns above. When you touch a catalog bot,
 re-read this section and "Catalog bots are repo-agnostic" — iterion (Go)

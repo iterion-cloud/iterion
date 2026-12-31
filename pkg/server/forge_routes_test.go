@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/cloudsched"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/cloudsched"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // mockGitLab is a minimal GitLab API the real forge/gitlab client runs
@@ -41,6 +41,7 @@ func newMockGitLab() *mockGitLab { return &mockGitLab{hooks: map[int]map[string]
 
 func (m *mockGitLab) server() *httptest.Server {
 	mux := http.NewServeMux()
+	serveGitLabTokenSelf(mux)
 	mux.HandleFunc("/api/v4/user", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": 7, "username": "botuser"})
 	})
@@ -115,6 +116,15 @@ func (m *mockGitLab) server() *httptest.Server {
 func newForgeTestServer(t *testing.T) *Server {
 	t.Helper()
 	s := newOrgTestServer(t)
+	wireForgeTestStores(t, s)
+	return s
+}
+
+// wireForgeTestStores gives s the forge layer newForgeTestServer carries —
+// webhook configs, generic secrets, a sealer, connections, integrations and
+// an orchestrator over them — on a server the caller built.
+func wireForgeTestStores(t *testing.T, s *Server) {
+	t.Helper()
 	s.webhookConfigs = webhooks.NewMemoryConfigStore()
 	s.genericSecrets = secrets.NewMemoryGenericSecretStore()
 	key := make([]byte, 32)
@@ -144,7 +154,6 @@ func newForgeTestServer(t *testing.T) *Server {
 		},
 		PublicURL: "https://iterion.example.com",
 	}
-	return s
 }
 
 func testForgeBotLookup(_ context.Context, _, botID string) (*bundle.ForgeRequirements, error) {
@@ -152,6 +161,15 @@ func testForgeBotLookup(_ context.Context, _, botID string) (*bundle.ForgeRequir
 		return &bundle.ForgeRequirements{
 			Events:      []string{bundle.ForgeEventPullRequest, bundle.ForgeEventPullRequestComment},
 			TokenScopes: map[string]string{"pull_requests": "write"},
+			Secret:      "forge_token",
+		}, nil
+	}
+	// #3532's label-bot fixture (forge_provisioning_routes_test.go): a bot
+	// that reacts to issue labels, what the catalog would answer for it.
+	if botID == "label-bot" {
+		return &bundle.ForgeRequirements{
+			Events:      []string{bundle.ForgeEventIssueLabeled},
+			TokenScopes: map[string]string{"issues": "write"},
 			Secret:      "forge_token",
 		}, nil
 	}
@@ -363,7 +381,7 @@ func TestListTeamForgeRepos_Aggregator(t *testing.T) {
 		t.Helper()
 		if err := s.forgeConnections.Create(bg, forge.Connection{
 			ID: id, TenantID: tenant, Provider: forge.ProviderGitHub,
-			Kind: forge.KindPAT, Status: forge.StatusActive,
+			Kind: forge.KindGitHubApp, Status: forge.StatusActive,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -497,7 +515,7 @@ func TestScheduleRepoCandidates(t *testing.T) {
 	sched := []cloudsched.ScheduledBot{
 		{RepoURL: "https://github.com/SocialGouv/iterion-veille"}, // on host, new → candidate
 		{RepoURL: "https://github.com/SocialGouv/iterion-veille"}, // dup → collapsed
-		{RepoURL: "https://github.com/SocialGouv/iterion.git"},    // on host but in base → skip
+		{RepoURL: "https://github.com/iterion-cloud/iterion.git"}, // on host but in base → skip
 		{RepoURL: "https://gitlab.com/acme/other"},                // different host → skip
 		{RepoURL: ""}, // empty → skip
 	}
@@ -515,7 +533,7 @@ func TestShortRepoName(t *testing.T) {
 	cases := map[string]string{
 		"SocialGouv/iterion-veille":                    "iterion-veille",
 		"https://github.com/SocialGouv/iterion-veille": "iterion-veille",
-		"https://github.com/SocialGouv/iterion.git":    "iterion",
+		"https://github.com/iterion-cloud/iterion.git": "iterion",
 		"iterion": "iterion",
 		"":        "",
 	}

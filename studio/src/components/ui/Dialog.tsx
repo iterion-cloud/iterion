@@ -19,6 +19,7 @@ export interface DialogProps {
   /** Radix open-autofocus hook — call event.preventDefault() and focus a
    *  specific element to override the default focus-first-tabbable. */
   onOpenAutoFocus?: (event: Event) => void;
+  onCloseAutoFocus?: (event: Event) => void;
 }
 
 export function Dialog({
@@ -32,6 +33,7 @@ export function Dialog({
   hideClose = false,
   stack = "modal",
   onOpenAutoFocus,
+  onCloseAutoFocus,
 }: DialogProps) {
   const hidden = useHiddenSubtree();
   // "confirm" puts overlay AND content at --z-confirm; the content paints
@@ -45,6 +47,7 @@ export function Dialog({
         <RD.Content
           className={`fixed left-1/2 top-1/2 ${contentZ} flex max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] ${widthClass} -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-border-default bg-surface-1 text-fg-default shadow-[var(--shadow-lg)] animate-fade-in`}
           onOpenAutoFocus={onOpenAutoFocus}
+          onCloseAutoFocus={onCloseAutoFocus}
           // Radix warns unless every Content has a Description or an
           // explicit aria-describedby={undefined}. Dialogs without a
           // description opt out rather than duplicating the title in a

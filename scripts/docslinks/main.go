@@ -21,8 +21,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/internal/docsguard"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/internal/docsguard"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 func main() {

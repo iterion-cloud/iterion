@@ -4,7 +4,7 @@ The script host runs model-authored JavaScript in a child process that holds no
 credential ([the leaf](codemode.md),
 [ADR-165](../../adr/165-codemode-runs-the-models-code-in-a-child-process-behind-the-tool-door.md)).
 Nothing of a node reaches it yet, on purpose: the whole content of its first
-slice ([#3175](https://github.com/SocialGouv/iterion/issues/3175)) is the
+slice ([#3175](https://github.com/iterion-cloud/iterion/issues/3175)) is the
 confinement, so it can be reviewed as confinement.
 
 Code: [pkg/scripthost](../../../pkg/scripthost). Every bound carries an
@@ -16,13 +16,13 @@ at the end.
 
 | bound | mechanism | what the witness shows |
 |---|---|---|
-| memory | `RLIMIT_DATA` | a 400 MiB allocation dies under a 128 MiB bound |
+| memory | `RLIMIT_DATA`, room above the child's own segment | 10 000 pushes finish at the 64 MiB floor; a 400 MiB allocation dies |
 | CPU | `RLIMIT_CPU` | a native regex bomb is killed; nothing else kills it |
 | wall clock | the parent's deadline | a regex bomb the interpreter cannot interrupt is still stopped |
 | wall clock (soft) | `vm.Interrupt` | a preemptible loop yields a typed refusal from the child |
 | recursion | `SetMaxCallStackSize` | a self-calling function is refused with a cause |
 | filesystem | Landlock, deny-all | a file readable a moment earlier is refused |
-| network | Landlock ABI 4 | a TCP connect to a live listener is refused |
+| network | seccomp: no socket created or borrowed | TCP, UDP, `io_uring`, `pidfd_getfd`/`ptrace`/`process_vm_*` at the parent; any ABI, every thread |
 | exec | Landlock `FS_EXECUTE` | `execve` of an existing binary is refused at `fork/exec` |
 | **every thread** | `AllThreadsSyscall` | a sibling OS thread is refused too |
 | credentials | empty `cmd.Env` + `PR_SET_DUMPABLE` | a same-uid sibling cannot read the child's `/proc` |
@@ -48,8 +48,9 @@ per-thread bound as a per-process one.
 **`RLIMIT_AS` is not a memory bound for a Go child.** It counts reserved
 address space, and the runtime dies at startup ("runtime: out of memory")
 anywhere below about 2 GiB — far above any heap budget worth setting.
-`RLIMIT_DATA` starts a child at 64 MiB and still kills the bomb. The two are
-not interchangeable, and only one can express what codemode needs.
+`RLIMIT_DATA` does, set as **room** above the segment the child already holds
+(~86 MiB for the shipped binary, #3383): as a total, the 64 MiB floor was spent
+before the script ran. Only one can express what codemode needs.
 
 **The interpreter cannot bound itself.** A backreference regex ran **past 60 s**
 of wall clock with `vm.Interrupt` posted at 1 s; `RLIMIT_CPU=2s` killed the same
@@ -85,11 +86,10 @@ request because the child's environment is empty by design.
   anonymous mapping and a memfd are not charged to it: 8× the bound, resident,
   no fork needed. The goja-heap claim holds; "the child is bounded at N bytes of
   memory" does not.
-- **The network bound is TCP.** UDP, AF_UNIX (pathname and abstract) and netlink
-  all cross a deny-all ruleset on ABI 4, verified by what arrived at a listener
-  outside the confinement. ABI 6's two scopes close the abstract socket and
-  signals, and are declared where the kernel offers them. Closing the rest needs
-  a netns or seccomp, which is not this slice.
+- **Landlock's network bound is TCP, from ABI 4.** UDP, AF_UNIX and netlink
+  crossed a deny-all ruleset on ABI 4, and TCP did too on the production kernel
+  (ABI 2). The child now denies itself socket creation (seccomp, TSYNC); a
+  netns per child is refused under `RuntimeDefault` (`EPERM`).
 - **A path-existence oracle survives.** `connect(AF_UNIX, path)` returns
   distinguishable errnos, so a confined child can tell a file from a missing
   path it can never open.
@@ -103,6 +103,14 @@ request because the child's environment is empty by design.
   `burned >= bound` therefore flipped at random between `cpu_time_exceeded` and
   "nothing names a bound". A verdict that flips at random is worse than one that
   costs a second.
+
+## An inherited socket is the caller's
+
+The host refuses to run beside a socket it did not create: a walk around the
+bound above. A shell that leaks a descriptor (an agent wrapper can) fails the
+codemode tests whole, a pristine checkout too: `codemode_unavailable …
+inherited a socket on descriptor N`. Close what it leaked:
+`for fd in $(ls /proc/self/fd); do [ "$fd" -gt 2 ] && eval "exec ${fd}>&-"; done`.
 
 ## Naming a bound, or saying you cannot
 
@@ -146,26 +154,20 @@ fails loudly unless the lane is on record, and the record is an environment
 variable set in the workflow beside a comment saying what that lane does not
 test.
 
-- **No Landlock at all** — the filesystem and network arms cannot run.
+- **No Landlock at all** — the filesystem arms cannot run.
   `ITERION_CODEMODE_ALLOW_NO_LANDLOCK=1`.
-- **Landlock below ABI 4** — the network rights arrive there, so a confined
-  child can open a TCP connection and the arm cannot conclude.
-  `ITERION_CODEMODE_ALLOW_NO_LANDLOCK_NET=1`. **This repo's ARC runners answer
-  ABI 1** (measured 2026-11-11), so the record is set at `tests.yml`'s workflow
-  level — four jobs run the Go suite there and a record on one of them is a
-  record on none. Both variables are consulted only BELOW the ABI an arm needs,
-  so a runner that offers the right proves it and ignores them.
+- The network arms need no Landlock right and run on every lane, the ARC
+  runners' ABI 1 included; their old record variable is gone.
 
-So on CI the memory, CPU, wall-clock, recursion, filesystem, exec, credential
-and every-thread bounds are proven, and the TCP one is not.
+So on CI every bound in the table above is proven.
 
 Two things the record used to get wrong about its own legs, both measured:
 
 - The memory arm does **not** skip under `-race`. Its child is the shipping
   `CGO_ENABLED=0` binary that `TestMain` builds, which ThreadSanitizer never
-  reaches, so it is proven on every leg. The race floor
-  (`ITERION_SCRIPTHOST_RACE_FLOOR_MIB`) applies to the arms whose child IS the
-  instrumented test binary — the escape helper and the hand-built requests.
+  reaches, so it is proven on every leg. The arms whose child IS the
+  instrumented test binary need no floor of their own: ThreadSanitizer's
+  startup lands in the base, not in the room.
 - Whether the test binary is cgo-linked is a property of the LEG, not a fact:
   `CGO_ENABLED=0` on CI's unit leg, 1 on its race shards. So the process-wide
   guarantee is asserted against the shipping artefact, and its REFUSAL against
@@ -183,7 +185,7 @@ survivors by design.
 
 ## The author's surface
 
-Seven bounds are declared in the `.bot`, as the `codemode:` block; the names,
+Ten bounds are declared in the `.bot`, as the `codemode:` block; the names,
 defaults and ceilings are in [dsl.md](../../dsl.md).
 
 **The conventions are borrowed, not invented.** A duration is a quoted string,

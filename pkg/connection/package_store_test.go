@@ -13,9 +13,9 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
-	"github.com/SocialGouv/iterion/pkg/internal/mongotest"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
 )
 
 // newTestMongoPackageStore builds the Mongo twin over a fresh database, gated
@@ -430,7 +430,7 @@ func TestCloudTiers_AListingFailureIsTheListingsError(t *testing.T) {
 	}
 	// The healthy store lists through the same composition.
 	ids, err = connection.NewLayeredCatalog(connection.CloudCatalogs(store, "team-a")...).Connectors()
-	if err != nil || strings.Join(ids, ",") != "alertmanager,forgejo,jira,linear,mattermost,probe,sentry,slack" {
+	if err != nil || strings.Join(ids, ",") != "alertmanager,forgejo,jira,linear,mattermost,probe,rss,sentry,slack" {
 		t.Fatalf("healthy listing = %v, %v", ids, err)
 	}
 }

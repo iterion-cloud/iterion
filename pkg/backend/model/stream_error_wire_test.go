@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	anthropicprovider "github.com/SocialGouv/iterion/pkg/claw/pkg/api/providers/anthropic"
-	openaiprovider "github.com/SocialGouv/iterion/pkg/claw/pkg/api/providers/openai"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	anthropicprovider "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/providers/anthropic"
+	openaiprovider "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/providers/openai"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // serveRawSSE starts a raw HTTP/1.1 listener: after reading a request, write

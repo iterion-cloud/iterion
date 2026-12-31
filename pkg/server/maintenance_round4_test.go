@@ -7,14 +7,19 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/schedgate"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/webhooks/prforge"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/webhooks/prforge"
 )
 
 // Count the persisted runs actually created by the launch seam, including
-// queued runs, using the same predicate as the cloud counter.
+// queued runs, using the same predicate as the cloud counter. The read door's
+// header observation passes through to the store it wraps.
 type round4CountingStore struct{ store.RunStore }
+
+func (s round4CountingStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
+}
 
 func (s round4CountingStore) CountActiveRunsByTenant(ctx context.Context, tenant string) (int, error) {
 	ids, err := s.ListRuns(ctx)

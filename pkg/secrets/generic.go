@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,9 +14,11 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongoutil"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/secrethost"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 type GenericSecret struct {
@@ -32,9 +34,10 @@ type GenericSecret struct {
 	LastUsedAt   *time.Time `bson:"last_used_at,omitempty" json:"last_used_at,omitempty"`
 	Fingerprint  string     `bson:"fingerprint,omitempty" json:"fingerprint,omitempty"`
 	// AllowedHosts, when non-empty, pins the egress host allowlist this
-	// secret may ever be materialised toward (parent-domain match, e.g.
-	// "github.com" also permits "api.github.com"). A managed forge token is
-	// created with its forge host here so a prompt-injected bot cannot
+	// secret may ever be materialised toward. Entries match exactly
+	// (pkg/dsl/secrethost): "github.com" does not permit "api.github.com";
+	// "*.example.org" is the explicit opt-in for one subdomain label. A
+	// managed forge token is created with its forge hosts here so a prompt-injected bot cannot
 	// exfiltrate it off-forge. It is the secret's OWN egress lock: it travels
 	// through every resolution tier (buildGenericResolution) and is
 	// intersected — never broadened — with any binding/workflow host policy
@@ -43,11 +46,15 @@ type GenericSecret struct {
 	// Written with the sealed token by the forge minter/refresh worker.
 	// A changed plaintext invalidates it even if a writer retains the field.
 	ForgeTokenProof *TokenPermissionProof `bson:"forge_token_proof,omitempty" json:"forge_token_proof,omitempty"`
+	// RunClone marks a per-run forge token record (RunCloneScopeTeam): the
+	// token one run clones and pushes with, minted for that run alone.
+	RunClone *RunCloneToken `bson:"run_clone,omitempty" json:"-"`
 }
 
 type GenericSecretStore interface {
 	Create(ctx context.Context, s GenericSecret) error
 	Get(ctx context.Context, id string) (GenericSecret, error)
+	// Update replaces the record except for LastUsedAt, owned by MarkUsed.
 	Update(ctx context.Context, s GenericSecret) error
 	Delete(ctx context.Context, id string) error
 	ListByTeam(ctx context.Context, teamID, requestingUserID string) ([]GenericSecret, error)
@@ -70,19 +77,33 @@ var (
 	ErrGenericSecretConflict = errors.New("secrets: generic secret was modified concurrently")
 )
 
+// ForgeTokenSecretNames are the workflow secret names a run reads its forge
+// token by, highest precedence first: the token its clone, its host-side
+// pushes and its mid-run rotation authenticate with (pkg/runner). A stored
+// secret answering one of them is presented to a forge, so the server judges
+// a team secret's name against this list (with every forge.secret a bot of
+// the team declares) before it lets a write make a lane present it.
+var ForgeTokenSecretNames = []string{"forge_token", "gitlab_token", "github_token"}
+
 type GenericResolution struct {
 	Name        string
 	SecretID    string
 	Plaintext   []byte
 	SealedBlob  []byte
 	SourceScope string // "user" | "binding" | "team"
-	// AllowedHosts is the egress host allowlist a bot-secret binding
-	// imposes on this secret (empty = no extra restriction). The publisher
-	// threads it onto RunBundle.GenericSecretHosts; the runner's secret
-	// guard intersects it with the workflow's declared hosts
-	// (model.effectiveSecretHosts) so a binding can only narrow, never
-	// broaden, the policy.
+	// AllowedHosts is the egress host allowlist of this resolution: the
+	// secret's own lock, narrowed by a bot-secret binding's allowed hosts
+	// (IntersectHosts; secrethost.DenyAll when they share no host). Empty =
+	// no restriction. The publisher threads it onto
+	// RunBundle.GenericSecretHosts; the runner's secret guard intersects it
+	// with the workflow's declared hosts (model.effectiveSecretHosts) so no
+	// layer can broaden another.
 	AllowedHosts []string
+	// BindingHosts is the bot binding's OWN allowed_hosts, set only on a
+	// binding-tier resolution: the admin-set narrowing alone, without the
+	// secret's own lock AllowedHosts folds in. A caller that binds the
+	// credential from its provenance narrows by it, never widens.
+	BindingHosts []string
 }
 
 func ResolveGeneric(
@@ -91,6 +112,7 @@ func ResolveGeneric(
 	teamID, userID string,
 	names []string,
 	sealer Sealer,
+	uses UseRecorder,
 	logger *iterlog.Logger,
 ) (map[string]GenericResolution, error) {
 	if secretStore == nil {
@@ -130,7 +152,7 @@ func ResolveGeneric(
 		if _, exists := out[s.Name]; exists {
 			continue
 		}
-		r, ok := buildGenericResolution(s, sealer, userID, logger)
+		r, ok := buildGenericResolution(ctx, s, sealer, uses, userID, logger)
 		if ok {
 			out[s.Name] = r
 		}
@@ -158,7 +180,8 @@ func genericSecretRank(s GenericSecret, currentUserID string) int {
 	return 99
 }
 
-func buildGenericResolution(s GenericSecret, sealer Sealer, currentUserID string, logger *iterlog.Logger) (GenericResolution, bool) {
+func buildGenericResolution(ctx context.Context, s GenericSecret, sealer Sealer, uses UseRecorder, currentUserID string, logger *iterlog.Logger) (GenericResolution, bool) {
+	warnEgressLockServesNothing(s, logger)
 	scope := "team"
 	if currentUserID != "" && s.ScopeUserID == currentUserID {
 		scope = "user"
@@ -175,7 +198,7 @@ func buildGenericResolution(s GenericSecret, sealer Sealer, currentUserID string
 	if sealer == nil {
 		return r, true
 	}
-	pt, err := OpenGenericSecret(sealer, s.ID, s.SealedSecret)
+	pt, err := UseGenericSecret(ctx, uses, sealer, s)
 	if err != nil {
 		// Erreurs-explicites: a sealed blob that EXISTS but won't open is an
 		// unexpected failure (corrupt store, wrong/rotated master key). Warn —
@@ -187,6 +210,28 @@ func buildGenericResolution(s GenericSecret, sealer Sealer, currentUserID string
 	r.Plaintext = pt
 	return r, true
 }
+
+// warnEgressLockServesNothing names, at every resolution of a stored secret,
+// an egress lock that no longer serves what it was written for: an entry the
+// host rule refuses matches no host, and a lock of github.com alone does not
+// reach api.github.com — hosts match exactly (pkg/dsl/secrethost). The value
+// still resolves under that lock; the warning makes the narrowing visible.
+// A forge connection's managed token regains its hosts on its next token
+// write (forge.RewriteManagedSecret).
+func warnEgressLockServesNothing(s GenericSecret, logger *iterlog.Logger) {
+	for _, h := range s.AllowedHosts {
+		if err := secrethost.Validate(secrethost.Canonical(h)); err != nil {
+			logger.Warn("secrets: generic secret %q (id=%s) carries the egress host entry %q, which matches no host: %v — rewrite its allowed_hosts", s.Name, s.ID, h, err)
+		}
+	}
+	if len(s.AllowedHosts) == 1 && secrethost.Canonical(s.AllowedHosts[0]) == githubDotCom {
+		logger.Warn("secrets: generic secret %q (id=%s) is egress-locked to %q alone: hosts match exactly, so the value does not reach api.github.com — a forge-managed token regains the API hosts on its next token write; add them to any other secret used against the GitHub API", s.Name, s.ID, s.AllowedHosts[0])
+	}
+}
+
+// githubDotCom is github.com's apex: a lock naming it alone serves git over
+// HTTPS, not the API.
+const githubDotCom = "github.com"
 
 // SealInto seals value for rec.ID and stamps the three derived fields
 // (SealedSecret + Last4 + Fingerprint) onto rec. rec.ID must already be set
@@ -214,6 +259,36 @@ func SealGenericSecret(sealer Sealer, secretID string, plaintext []byte) ([]byte
 	return sealer.Seal(plaintext, genericSecretAAD(secretID))
 }
 
+// UseGenericSecret opens a stored generic secret for use and records the
+// use on the record (last_used_at, through uses). It is the opener every
+// production reader goes through; OpenGenericSecret is its raw primitive.
+func UseGenericSecret(ctx context.Context, uses UseRecorder, sealer Sealer, gs GenericSecret) ([]byte, error) {
+	if err := CheckUseRecorder(uses, CredentialGenericSecret, gs.ID); err != nil {
+		return nil, err
+	}
+	pt, err := OpenGenericSecret(sealer, gs.ID, gs.SealedSecret)
+	if err != nil {
+		return nil, err
+	}
+	uses.RecordUse(ctx, CredentialUse{Kind: CredentialGenericSecret, ID: gs.ID, TenantID: gs.TenantID})
+	return pt, nil
+}
+
+// GenericSecretUseMarker writes a generic secret's last_used_at through st,
+// under the record's own tenant. A record deleted since it was read is not an
+// error.
+func GenericSecretUseMarker(st GenericSecretStore) UseMarker {
+	return func(ctx context.Context, use CredentialUse, at time.Time) error {
+		err := st.MarkUsed(store.WithTenant(ctx, use.TenantID), use.ID, at)
+		if errors.Is(err, ErrGenericSecretNotFound) {
+			return nil
+		}
+		return err
+	}
+}
+
+// OpenGenericSecret is the raw opener: it records nothing. Production code
+// opens through UseGenericSecret (internal/sweep/forgeegress).
 func OpenGenericSecret(sealer Sealer, secretID string, sealed []byte) ([]byte, error) {
 	if sealer == nil {
 		return nil, errors.New("secrets: nil sealer")
@@ -230,12 +305,19 @@ func NewGenericSecretID() string {
 }
 
 type MemoryGenericSecretStore struct {
-	mu      sync.Mutex
 	secrets map[string]GenericSecret
 }
 
 func NewMemoryGenericSecretStore() *MemoryGenericSecretStore {
 	return &MemoryGenericSecretStore{secrets: make(map[string]GenericSecret)}
+}
+
+// View publishes writes only after the account transaction succeeds.
+// Values are replaced as a whole. No method edits a slice in place.
+func (m *MemoryGenericSecretStore) view(ctx context.Context) (*MemoryGenericSecretStore, func()) {
+	return credentialtx.View(ctx, credentialtx.SharedMemory(), m, func() *MemoryGenericSecretStore {
+		return &MemoryGenericSecretStore{secrets: maps.Clone(m.secrets)}
+	}, func(v *MemoryGenericSecretStore) { m.secrets = v.secrets })
 }
 
 // stampTenant mirrors the Mongo store's write behaviour: the row's
@@ -265,16 +347,16 @@ func visibleToTenant(ctx context.Context, rowTenant string) bool {
 }
 
 func (m *MemoryGenericSecretStore) Create(ctx context.Context, s GenericSecret) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	s.TenantID = stampTenant(ctx, s.TenantID)
 	m.secrets[s.ID] = s
 	return nil
 }
 
 func (m *MemoryGenericSecretStore) Get(ctx context.Context, id string) (GenericSecret, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	s, ok := m.secrets[id]
 	if !ok || !visibleToTenant(ctx, s.TenantID) {
 		return GenericSecret{}, ErrGenericSecretNotFound
@@ -283,13 +365,14 @@ func (m *MemoryGenericSecretStore) Get(ctx context.Context, id string) (GenericS
 }
 
 func (m *MemoryGenericSecretStore) Update(ctx context.Context, s GenericSecret) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	cur, ok := m.secrets[s.ID]
 	if !ok || !visibleToTenant(ctx, cur.TenantID) {
 		return ErrGenericSecretNotFound
 	}
 	s.TenantID = stampTenant(ctx, cur.TenantID)
+	s.LastUsedAt = cur.LastUsedAt
 	m.secrets[s.ID] = s
 	return nil
 }
@@ -298,9 +381,9 @@ func (m *MemoryGenericSecretStore) Update(ctx context.Context, s GenericSecret) 
 // unlike ListByTeam, which is the resolution view of one user. Callers that
 // must reason about NAME COLLISIONS across scopes (a personal secret
 // outranks the team one at resolution) need this whole-team view.
-func (m *MemoryGenericSecretStore) ListAllInTeam(_ context.Context, teamID string) ([]GenericSecret, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryGenericSecretStore) ListAllInTeam(ctx context.Context, teamID string) ([]GenericSecret, error) {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	var out []GenericSecret
 	for _, s := range m.secrets {
 		if s.ScopeTeamID == teamID {
@@ -314,23 +397,25 @@ func (m *MemoryGenericSecretStore) ListAllInTeam(_ context.Context, teamID strin
 // (the forge security-read map is rewritten by every replica's refresh
 // worker): the replace only lands when the stored fingerprint still matches
 // what the caller read, else ErrGenericSecretConflict.
-func (m *MemoryGenericSecretStore) UpdateIfFingerprint(_ context.Context, s GenericSecret, expected string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryGenericSecretStore) UpdateIfFingerprint(ctx context.Context, s GenericSecret, expected string) error {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	cur, ok := m.secrets[s.ID]
-	if !ok {
+	if !ok || !visibleToTenant(ctx, cur.TenantID) {
 		return ErrGenericSecretNotFound
 	}
 	if cur.Fingerprint != expected {
 		return ErrGenericSecretConflict
 	}
+	s.TenantID = stampTenant(ctx, cur.TenantID)
+	s.LastUsedAt = cur.LastUsedAt
 	m.secrets[s.ID] = s
 	return nil
 }
 
 func (m *MemoryGenericSecretStore) Delete(ctx context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	s, ok := m.secrets[id]
 	if !ok || !visibleToTenant(ctx, s.TenantID) {
 		return ErrGenericSecretNotFound
@@ -339,12 +424,12 @@ func (m *MemoryGenericSecretStore) Delete(ctx context.Context, id string) error 
 	return nil
 }
 
-func (m *MemoryGenericSecretStore) DeleteByScopeUser(_ context.Context, userID string) (int64, error) {
+func (m *MemoryGenericSecretStore) DeleteByScopeUser(ctx context.Context, userID string) (int64, error) {
 	if userID == "" {
 		return 0, errScopeUserRequired
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	var n int64
 	for id, sec := range m.secrets {
 		if sec.ScopeUserID == userID {
@@ -355,9 +440,9 @@ func (m *MemoryGenericSecretStore) DeleteByScopeUser(_ context.Context, userID s
 	return n, nil
 }
 
-func (m *MemoryGenericSecretStore) ListByTeam(_ context.Context, teamID, userID string) ([]GenericSecret, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryGenericSecretStore) ListByTeam(ctx context.Context, teamID, userID string) ([]GenericSecret, error) {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	var out []GenericSecret
 	for _, s := range m.secrets {
 		if s.ScopeTeamID != teamID {
@@ -371,9 +456,9 @@ func (m *MemoryGenericSecretStore) ListByTeam(_ context.Context, teamID, userID 
 	return out, nil
 }
 
-func (m *MemoryGenericSecretStore) ListByUser(_ context.Context, teamID, userID string) ([]GenericSecret, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryGenericSecretStore) ListByUser(ctx context.Context, teamID, userID string) ([]GenericSecret, error) {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	var out []GenericSecret
 	for _, s := range m.secrets {
 		if s.ScopeTeamID == teamID && s.ScopeUserID == userID {
@@ -383,11 +468,11 @@ func (m *MemoryGenericSecretStore) ListByUser(_ context.Context, teamID, userID 
 	return out, nil
 }
 
-func (m *MemoryGenericSecretStore) MarkUsed(_ context.Context, id string, at time.Time) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryGenericSecretStore) MarkUsed(ctx context.Context, id string, at time.Time) error {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	s, ok := m.secrets[id]
-	if !ok {
+	if !ok || !visibleToTenant(ctx, s.TenantID) {
 		return ErrGenericSecretNotFound
 	}
 	t := at
@@ -451,14 +536,9 @@ func (s *MongoGenericSecretStore) Update(ctx context.Context, rec GenericSecret)
 		return ErrGenericSecretTenantMissing
 	}
 	rec.TenantID = tenantID
-	res, err := s.coll.ReplaceOne(ctx, bson.M{"_id": rec.ID, "tenant_id": tenantID}, rec)
-	if err != nil {
-		return fmt.Errorf("secrets: update generic secret: %w", err)
-	}
-	if res.MatchedCount == 0 {
-		return ErrGenericSecretNotFound
-	}
-	return nil
+	return mongoutil.ReplaceKeepingLastUsed(ctx, s.coll,
+		bson.M{"_id": rec.ID, "tenant_id": tenantID}, rec,
+		nil, ErrGenericSecretNotFound, "secrets: update generic secret")
 }
 
 // ListAllInTeam returns every secret of a team, personal scopes included
@@ -490,18 +570,15 @@ func (s *MongoGenericSecretStore) UpdateIfFingerprint(ctx context.Context, rec G
 		return ErrGenericSecretTenantMissing
 	}
 	rec.TenantID = tenantID
-	res, err := s.coll.ReplaceOne(ctx,
-		bson.M{"_id": rec.ID, "tenant_id": tenantID, "fingerprint": expected}, rec)
-	if err != nil {
-		return fmt.Errorf("secrets: guarded update generic secret: %w", err)
-	}
-	if res.MatchedCount == 0 {
+	err := mongoutil.ReplaceKeepingLastUsed(ctx, s.coll,
+		bson.M{"_id": rec.ID, "tenant_id": tenantID, "fingerprint": expected}, rec,
+		nil, ErrGenericSecretConflict, "secrets: guarded update generic secret")
+	if errors.Is(err, ErrGenericSecretConflict) {
 		if _, gerr := s.Get(ctx, rec.ID); errors.Is(gerr, ErrGenericSecretNotFound) {
 			return ErrGenericSecretNotFound
 		}
-		return ErrGenericSecretConflict
 	}
-	return nil
+	return err
 }
 
 func (s *MongoGenericSecretStore) Delete(ctx context.Context, id string) error {

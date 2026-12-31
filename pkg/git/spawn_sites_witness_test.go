@@ -19,7 +19,7 @@ import (
 	"context"
 	"os/exec"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
 )
 
 type runner struct{ bin string }

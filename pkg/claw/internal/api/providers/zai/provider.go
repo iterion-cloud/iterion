@@ -12,7 +12,7 @@
 package zai
 
 import (
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 )
 
 // DefaultBaseURL is z.ai's Anthropic-compatible endpoint. The bigmodel.cn

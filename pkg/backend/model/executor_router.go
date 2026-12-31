@@ -2,14 +2,13 @@ package model
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // ---------------------------------------------------------------------------
@@ -27,16 +26,24 @@ import (
 // JSON text the backend's own parse already took as the answer (claw's
 // shaped-object harvest, claude_code's structuredObject) keeps those keys
 // (#3055).
-func adoptJSONObjectText(result *delegate.Result) {
+//
+// The text is read under the value contract ctx carries: under the exact
+// contract (an Exact run, ADR-181 P9b) a number keeps its lexeme, and an
+// object the exact reading cannot hold is refused
+// (delegate.ErrExactValueRefused) rather than left as a parse fallback.
+func adoptJSONObjectText(ctx context.Context, result *delegate.Result) error {
 	if !result.ParseFallback {
-		return
+		return nil
 	}
 	text, ok := result.Output["text"].(string)
 	if !ok {
-		return
+		return nil
 	}
-	var parsed map[string]any
-	if json.Unmarshal([]byte(text), &parsed) == nil && parsed != nil {
+	parsed, ok, err := delegate.ValueContractFrom(ctx).DecodeObject(ctx, []byte(text))
+	if err != nil {
+		return fmt.Errorf("model: the answer's JSON text: %w", err)
+	}
+	if ok && parsed != nil {
 		for key := range parsed {
 			if strings.HasPrefix(key, "_") {
 				delete(parsed, key)
@@ -45,6 +52,7 @@ func adoptJSONObjectText(result *delegate.Result) {
 		result.Output = parsed
 		result.ParseFallback = false
 	}
+	return nil
 }
 
 // extractJSON extracts a JSON object from text that may contain markdown
@@ -146,6 +154,8 @@ func routerRoutingInstruction(candidates []string) string {
 
 // executeLLMRouterUnified is the unified LLM router path that works with any backend.
 func (e *ClawExecutor) executeLLMRouterUnified(ctx context.Context, node *ir.RouterNode, input map[string]any) (map[string]any, error) {
+	// Routers retain their local policy and cannot inherit an agent correction owner.
+	ctx = WithoutOutputCorrectionOwnership(ctx)
 	backendName := e.resolveBackendName(node)
 
 	if e.backendRegistry == nil {
@@ -186,19 +196,19 @@ func (e *ClawExecutor) executeLLMRouterUnified(ctx context.Context, node *ir.Rou
 		}
 	}
 
-	td := TemplateDataFromContext(ctx)
+	pc := e.promptContext(node, cleanInput, TemplateDataFromContext(ctx))
 
 	// Build system prompt with routing instruction.
 	var systemText string
 	if node.SystemPrompt != "" {
 		if p, ok := e.prompts[node.SystemPrompt]; ok {
-			systemText = e.resolveTemplate(p.Body, cleanInput, td)
+			systemText = pc.render(p.Body)
 		}
 	}
 	systemText += routerRoutingInstruction(candidates)
 
 	// User message.
-	userText := e.buildUserMessage(node.UserPrompt, cleanInput, td)
+	userText := e.buildUserMessage(node.UserPrompt, pc)
 
 	// Auto-generate schema from candidates.
 	schema := buildRouterSchema(node, candidates)
@@ -268,7 +278,7 @@ func (e *ClawExecutor) executeLLMRouterUnified(ctx context.Context, node *ir.Rou
 			ReasoningEffortSource: routerEffortSource,
 			Sandbox:               e.sandbox,
 			// ProviderHint is set per-attempt by the chain walker.
-			InboxDrain: e.bindInboxDrain(ctx),
+			InboxDrain: e.bindInboxDrain(ctx, node.ID),
 			// A claude_code router keeps the CLI's native tools, background
 			// agents included: its sessions go through the run's ledger too.
 			SessionLedger:        SessionLedgerFromContext(ctx),
@@ -424,7 +434,7 @@ const (
 	EffortSourceNode = "node"
 	// EffortSourceDialPrefix opens the source of a level an operator dial
 	// supplied: the variable the node's `${VAR:-default}` read, set in the
-	// environment or the platform's bot-vars (`dial:ITERION_VIBE_EFFORT_CLAUDE`).
+	// environment or the platform's bot-vars (`dial:ITERION_RENOVACY_EFFORT_CLAUDE`).
 	EffortSourceDialPrefix = "dial:"
 	// EffortSourceBackend is the harness, below the model boundary: it sent
 	// another level than it was handed (a model's accepted set), none at all

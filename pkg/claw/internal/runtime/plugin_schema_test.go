@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/plugin"
+	"github.com/iterion-cloud/iterion/pkg/claw/plugin"
 )
 
 // Candidate witness through the REAL site (InitPlugins): a plugin tool whose

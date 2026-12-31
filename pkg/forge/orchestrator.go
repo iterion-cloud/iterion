@@ -5,23 +5,26 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"reflect"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/cloudsched"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	"github.com/SocialGouv/iterion/pkg/lease"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/cloudsched"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/dsl/secrethost"
+	"github.com/iterion-cloud/iterion/pkg/lease"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // BotForgeLookup returns a bot's declared forge requirements (its manifest
@@ -38,10 +41,9 @@ type BotForgeLookup func(ctx context.Context, teamID, botID string) (*bundle.For
 
 // BotInvocationsLookup returns a bot's manifest invocations (the typed
 // routing contract — bundle.EffectiveInvocations). Used by Provision to build
-// the webhook CommandMap. An empty slice (or a nil lookup) leaves the command
-// index empty. Same tenant contract as BotForgeLookup: the provisioned
-// CommandMap must name the commands the launched bundle declares, or a
-// `/command` routes to a bot that does not answer to it.
+// the webhook CommandMap. An empty slice declares no commands. Without
+// a lookup we keep existing routes on a same-set refresh. As with
+// BotForgeLookup, resolve the bundle the team will actually launch.
 type BotInvocationsLookup func(ctx context.Context, teamID, botID string) ([]bundle.Invocation, error)
 
 // ErrLaunchVarsDrop refuses a launch_vars write that would silently drop keys
@@ -118,6 +120,11 @@ type Orchestrator struct {
 	// pins unjudged, as the routes do with no key store wired.
 	ApiKeys secrets.ApiKeyStore
 	Sealer  secrets.Sealer
+	// Uses records each stored credential the orchestrator opens for use
+	// (a connection's token, a project bot's secret). nil records through
+	// one ledger over Connections and Secrets (CredentialUses).
+	Uses        secrets.UseRecorder
+	usesDefault secrets.UseRecorder // built by CredentialUses under defaultUsesMu
 	// Bindings, when set, gets a bot-secret binding per enabled bot pinning
 	// the managed forge token under the bot's workflow-secret name (forge_token).
 	// The webhook secret override (Tier-0) only reaches the DIRECT webhook launch
@@ -129,15 +136,20 @@ type Orchestrator struct {
 	Bindings secrets.BotSecretBindingStore
 	Bots     BotForgeLookup
 	// Invocations returns a bot's manifest invocations so Provision can build
-	// the webhook CommandMap. Optional: nil leaves CommandMap empty (the
-	// GitLab /revi special-case still works; other commands just aren't
-	// provisioned). Wired to botregistry by the server; closures in tests.
+	// the webhook CommandMap. Optional: nil provisions no new commands.
+	// Wired to botregistry by the server and closures in tests.
 	Invocations BotInvocationsLookup
 
 	// Schedules, when set (cloud mode), persists a ScheduledBot row per
 	// schedule invocation of the enabled bots so the cloud scheduler fires
 	// them. nil = no scheduling (self-hosted uses `iterion schedule`).
 	Schedules cloudsched.Store
+	// Subscriptions, when set, projects the integration's forge-bound trigger
+	// subscriptions (ADR-172): the rows the spine router matches a delivery
+	// against. It runs wherever the schedules are projected, inside the same
+	// provision fence, and from SyncSubscriptions and SetForgeRouting. nil =
+	// no projection, and no lane can be switched to the spine.
+	Subscriptions SubscriptionProjector
 	// AdminFor builds the outbound client for a connection (opens its sealed
 	// token). Injected so the orchestrator stays provider-agnostic and
 	// testable with a fake admin.
@@ -160,6 +172,10 @@ type Orchestrator struct {
 	// the iterion-bot face on every identity iterion operates. nil = no
 	// rebrand. Best-effort: a refusal lands on ProjectBot.AvatarError.
 	BotAvatar []byte
+	// ProjectBotLifetime bounds a minted project bot token's lifetime; zero
+	// is ProjectBotLifetime. Clamped to what GitLab accepts
+	// (projectBotLifetimeBound).
+	ProjectBotLifetime time.Duration
 	// ApproveTeamTokenMint, when set, is asked at the ONE line of this
 	// package that fabricates a team token — the reservation of a NEW hook
 	// identity (reserveHookIdentity → webhooks.MintToken) — and the context
@@ -237,8 +253,18 @@ func (o *Orchestrator) id() string {
 	return uuid.NewString()
 }
 
+// ProvisionExpectation binds a reviewed draft to both authoritative revisions.
+// IDs fence a replacement installation even when its initial version coincides.
+type ProvisionExpectation struct {
+	IntegrationID  string `json:"integration_id" bson:"integration_id"`
+	Version        int64  `json:"version" bson:"version"`
+	WebhookID      string `json:"webhook_id" bson:"webhook_id"`
+	WebhookVersion int64  `json:"webhook_version" bson:"webhook_version"`
+}
+
 // ProvisionRequest enables a set of bots on one repo of one connection.
 type ProvisionRequest struct {
+	Expected     *ProvisionExpectation
 	TenantID     string
 	ConnectionID string
 	RepoFullName string // "owner/repo" (GitLab: namespace/project path)
@@ -267,6 +293,11 @@ type ProvisionRequest struct {
 	// implementer. Nil means "keep what the repo already has"; a non-nil empty
 	// slice widens it back to any label — the same rule as HoldLabels.
 	LabelAllowlist []string
+	// BotTriggers is the operator's per-bot say over the issue lane (see
+	// RepoIntegration.BotTriggers). A nil map keeps what the repo already has;
+	// an entry replaces that bot's whole stored value, and a bot the map does
+	// not name keeps its own.
+	BotTriggers map[string]BotTrigger
 
 	// AutoFix opts the repo into the zero-touch lane (a red merge gate launches
 	// the repo's fixer). A nil pointer means "leave the repo's current choice
@@ -322,6 +353,10 @@ type ProvisionResult struct {
 // Mongo secret store (the provisioning route wraps it); the Memory store
 // used in tests does not need it.
 func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (ProvisionResult, error) {
+	return o.provision(ctx, req, provisionGuard{})
+}
+
+func (o *Orchestrator) provision(ctx context.Context, req ProvisionRequest, guard provisionGuard) (ProvisionResult, error) {
 	if req.TenantID == "" || req.ConnectionID == "" || strings.TrimSpace(req.RepoFullName) == "" {
 		return ProvisionResult{}, fmt.Errorf("forge: provision requires tenant, connection and repo")
 	}
@@ -346,7 +381,13 @@ func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (Pro
 	if exErr != nil && !errors.Is(exErr, ErrIntegrationNotFound) {
 		return ProvisionResult{}, exErr
 	}
+	if req.Expected != nil && (!hasExisting || existing.ID != req.Expected.IntegrationID || existing.Version != req.Expected.Version || existing.WebhookID != req.Expected.WebhookID) {
+		return ProvisionResult{}, fmt.Errorf("%w: reviewed installation changed; reload and review again", ErrIntegrationConflict)
+	}
 	reservationBase := existing
+	if err := guard.check(ctx, conn, reservationBase); err != nil {
+		return ProvisionResult{}, err
+	}
 	if existing.Retired && !existing.RetireCleanupComplete {
 		return ProvisionResult{}, fmt.Errorf("%w: finish disabling the integration before enabling it again", ErrProvisionBusy)
 	}
@@ -394,6 +435,9 @@ func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (Pro
 		}
 	}
 
+	if req.Expected != nil && (!hasPrevCfg || prevCfg.ID != req.Expected.WebhookID || prevCfg.Version != req.Expected.WebhookVersion) {
+		return ProvisionResult{}, fmt.Errorf("%w: reviewed webhook changed; reload and review again", ErrIntegrationConflict)
+	}
 	// A non-nil launch-vars map is the EXACT desired set. Two shapes are
 	// unambiguous: the EMPTY map clears every pin (nobody writes {} meaning
 	// "change one key"), and a map carrying every pinned key drops none. The
@@ -575,6 +619,10 @@ func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (Pro
 		}
 		desiredPool = existing.Pool
 	}
+	// The per-bot triggers live on the integration alone — the config holds
+	// no copy to diverge from — so they resolve from one store: the stored
+	// map with the request's entries laid over it.
+	desiredTriggers := applyBotTriggers(existing.BotTriggers, req.BotTriggers)
 
 	// Resolve every bot's forge requirements (its optional forge: block for
 	// credentials/scopes) AND its invocations (the typed routing contract).
@@ -582,29 +630,21 @@ func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (Pro
 	// forge/command invocation — the events to subscribe come from BOTH
 	// sources, so a command-only bot (no forge: block) is enable-able and
 	// its webhook subscribes to the comment event.
-	frByBot := make(map[string]*bundle.ForgeRequirements, len(desiredBots))
-	invByBot := make(map[string][]bundle.Invocation, len(desiredBots))
-	for _, b := range desiredBots {
-		fr, err := o.Bots(ctx, req.TenantID, b)
-		if err != nil {
-			return ProvisionResult{}, fmt.Errorf("forge: resolve bot %q: %w", b, err)
-		}
-		var invs []bundle.Invocation
-		if o.Invocations != nil {
-			if invs, err = o.Invocations(ctx, req.TenantID, b); err != nil {
-				return ProvisionResult{}, fmt.Errorf("forge: resolve invocations for %q: %w", b, err)
-			}
-		}
-		if fr == nil && !hasForgeReachableInvocation(invs) {
-			return ProvisionResult{}, fmt.Errorf("%w: bot %q declares neither a forge: block nor a forge/command invocation; cannot auto-provision", ErrBotNotProvisionable, b)
-		}
-		frByBot[b] = fr
-		invByBot[b] = invs
+	frByBot, invByBot, err := o.resolveBotManifests(ctx, req.TenantID, desiredBots)
+	if err != nil {
+		return ProvisionResult{}, err
 	}
 	eventsNormalized := unionAllEvents(desiredBots, frByBot, invByBot)
 	nativeEvents := ToNativeEvents(conn.Provider, eventsNormalized)
 	if len(nativeEvents) == 0 {
 		return ProvisionResult{}, fmt.Errorf("%w: bots %v declare no forge events to subscribe to", ErrBotNotProvisionable, desiredBots)
+	}
+
+	// Use the same manifest snapshot for commands, events and rules on
+	// both paths. Reject collisions before any provisioning writes.
+	commandMap, err := buildCommandMap(desiredBots, invByBot)
+	if err != nil {
+		return ProvisionResult{}, err
 	}
 
 	// The address the forge SHOULD be calling, which is not a property of the
@@ -617,6 +657,23 @@ func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (Pro
 	if hasExisting {
 		desiredHookURL = o.inboundURL(conn, existing.WebhookID)
 	}
+	// Moving a hook to another origin re-issues its durable secret: the
+	// forge sends that secret to the hook URL on every delivery (a GitLab
+	// hook in clear), so re-registering it at a new scheme or host hands
+	// the team token to whoever answers there. A hook base can be pinned
+	// on the connection, or the deployment's public URL can change, and a
+	// reconcile — which reuses the sealed secret and mints nothing — would
+	// carry the secret there on its own. So a move asks the question the
+	// mint asks (ApproveTeamTokenMint), before anything is written: a
+	// stored personal access token reconciles a hook that stays where it
+	// is, and only a credential that may mint the token may re-aim it. An
+	// integration with no recorded hook URL has no known origin to keep,
+	// and asks too.
+	if hasExisting && !sameHookOrigin(existing.HookURL, desiredHookURL) {
+		if _, err := o.approveTeamTokenMint(ctx); err != nil {
+			return ProvisionResult{}, fmt.Errorf("forge: integration %s: move its hook from %q to %q: %w", existing.ID, hookOrigin(existing.HookURL), hookOrigin(desiredHookURL), err)
+		}
+	}
 
 	// Idempotent no-op: same bots, same events AND the hook already points
 	// where it should. Still reconcile the per-bot token bindings before
@@ -624,109 +681,137 @@ func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (Pro
 	// has none, so the board-launch path can't authenticate until a
 	// re-provision backfills them. Cheap and idempotent (ensureBotBinding
 	// no-ops when the binding already matches).
-	if hasExisting && !existing.ProvisionPending && equalStringSet(existing.BotIDs, desiredBots) && equalStringSet(existing.EventsNormalized, eventsNormalized) &&
-		existing.HookURL == desiredHookURL {
-		// A project-bot repo has no team binding to backfill: its token is
-		// its own (see the binding step of the rebuild path).
-		if !conn.MintsProjectBots() {
-			for _, b := range desiredBots {
-				if err := o.ensureBotBinding(ctx, req.TenantID, b, frByBot[b].SecretName(), existing.ManagedSecretID); err != nil {
-					return ProvisionResult{}, fmt.Errorf("forge: bind %s for bot %s: %w", frByBot[b].SecretName(), b, err)
+	shortCircuit := hasExisting && !existing.ProvisionPending && equalStringSet(existing.BotIDs, desiredBots) &&
+		equalStringSet(existing.EventsNormalized, eventsNormalized) && existing.HookURL == desiredHookURL
+
+	// On an integration that routes a lane by the spine, a refused
+	// projection fails the provision. It is judged here, on the input the
+	// provision will project, before anything — config, integration, hook,
+	// binding, minted credential — is written: a refusal after those writes
+	// would leave the integration holding a bot set and bot_triggers its
+	// rows do not route.
+	if hasExisting && o.Subscriptions != nil && AnyLaneRoutesSpine(existing.ForgeRouting) {
+		in := o.provisionProjectionInput(existing, prevCfg, shortCircuit, desiredBots, desiredTriggers, frByBot, invByBot,
+			operatorVars, operatorOverlap, operatorHold, operatorLabels)
+		err := absentConfigRefusal(in)
+		if err == nil {
+			_, err = o.Subscriptions.Check(ctx, in)
+		}
+		if err != nil {
+			return ProvisionResult{}, fmt.Errorf("%w: integration %s: %w", ErrSubscriptionProjection, existing.ID, err)
+		}
+	}
+
+	if shortCircuit {
+		base := existing
+		err = guard.write(ctx, conn, base, ActivateHook, func(ctx context.Context) error {
+			existing := base
+
+			// A project-bot repo has no team binding to backfill: its token is
+			// its own (see the binding step of the rebuild path).
+			if !conn.MintsProjectBots() {
+				for _, b := range desiredBots {
+					if err := o.ensureBotBinding(ctx, req.TenantID, b, frByBot[b].SecretName(), existing.ManagedSecretID); err != nil {
+						return fmt.Errorf("forge: bind %s for bot %s: %w", frByBot[b].SecretName(), b, err)
+					}
 				}
 			}
-		}
-		// A changed operator override is a real mutation even when the bot set
-		// is not — without this the short-circuit would silently ignore it.
-		// Compared against BOTH stores, which is only sound because every field
-		// resolved above ends at the config when the integration says nothing:
-		// a silent request therefore already equals the config value and
-		// signals no difference to erase. What the config half catches is the
-		// EXPLICIT request that happens to match an empty integration while the
-		// config still enforces the old value — `label_allowlist: []` sent to
-		// widen a lane narrowed the documented way. Without it the call returns
-		// 200 having written nothing, and the operator reads an open lane back
-		// from an API whose enforcement surface still filters.
-		changed := !maps.Equal(operatorVars, existing.LaunchVars) || operatorOverlap != existing.Overlap ||
-			operatorAutoFix != existing.AutoFixOnGateFailure || !slices.Equal(operatorHold, existing.HoldLabels) ||
-			!slices.Equal(operatorLabels, existing.LabelAllowlist) ||
-			!policiesEqualRouting(desiredRouting, existing.Routing) ||
-			!desiredPool.Equal(existing.Pool)
-		if hasPrevCfg {
-			changed = changed || !slices.Equal(operatorLabels, prevCfg.LabelAllowlist) ||
-				!slices.Equal(operatorHold, prevCfg.HoldLabels) ||
-				operatorOverlap != prevCfg.Overlap ||
-				!maps.Equal(operatorVars, prevCfg.OperatorLaunchVars) ||
-				!policiesEqualRouting(desiredRouting, prevCfg.Routing) ||
-				!desiredPool.Equal(prevCfg.Pool)
-		}
-		if changed {
-			// The config is the enforcement half, so it cannot be skipped:
-			// writing only the integration would leave the repo running the
-			// previous settings while the API reports the new ones.
-			if !hasPrevCfg {
-				return ProvisionResult{}, fmt.Errorf("forge: integration %s claims webhook %q, which does not exist — cannot apply the repo's operator settings", existing.ID, existing.WebhookID)
+			// A changed operator override is a real mutation even when the bot set
+			// is not — without this the short-circuit would silently ignore it.
+			// Compared against BOTH stores, which is only sound because every field
+			// resolved above ends at the config when the integration says nothing:
+			// a silent request therefore already equals the config value and
+			// signals no difference to erase. What the config half catches is the
+			// EXPLICIT request that happens to match an empty integration while the
+			// config still enforces the old value — `label_allowlist: []` sent to
+			// widen a lane narrowed the documented way. Without it the call returns
+			// 200 having written nothing, and the operator reads an open lane back
+			// from an API whose enforcement surface still filters.
+			changed := !maps.Equal(operatorVars, existing.LaunchVars) || operatorOverlap != existing.Overlap ||
+				operatorAutoFix != existing.AutoFixOnGateFailure || !slices.Equal(operatorHold, existing.HoldLabels) ||
+				!slices.Equal(operatorLabels, existing.LabelAllowlist) ||
+				!policiesEqualRouting(desiredRouting, existing.Routing) ||
+				!desiredPool.Equal(existing.Pool) ||
+				!botTriggersEqual(desiredTriggers, existing.BotTriggers)
+			if hasPrevCfg {
+				changed = changed || !slices.Equal(operatorLabels, prevCfg.LabelAllowlist) ||
+					!slices.Equal(operatorHold, prevCfg.HoldLabels) ||
+					operatorOverlap != prevCfg.Overlap ||
+					!maps.Equal(operatorVars, prevCfg.OperatorLaunchVars) ||
+					!policiesEqualRouting(desiredRouting, prevCfg.Routing) ||
+					!desiredPool.Equal(prevCfg.Pool)
 			}
-			// Two stores, no shared transaction: the integration REPORTS the
-			// settings, the config ENFORCES them. Write the enforcement half
-			// FIRST — a failure between the two then leaves the repo applying
-			// settings the report has not caught up with, never the report
-			// certifying a configuration that is not in force — and fail
-			// loudly with ErrProvisionDiverged. Every failure mode here
-			// converges on re-run: Provision is idempotent and the changed
-			// check above compares against BOTH stores, so the same request
-			// repeats exactly the write that did not land.
-			cfg := prevCfg
-			cfg.LaunchVars = nilIfEmpty(manifestLaunchVars(desiredBots, frByBot))
-			cfg.OperatorLaunchVars = nilIfEmpty(maps.Clone(operatorVars))
-			cfg.Overlap = operatorOverlap
-			cfg.HoldLabels = operatorHold
-			cfg.LabelAllowlist = operatorLabels
-			cfg.Routing = nilIfEmptyRouting(desiredRouting)
-			cfg.Pool = desiredPool
-			cfg.UpdatedAt = o.clock()
-			if uerr := o.Webhooks.Update(ctx, cfg); uerr != nil {
-				return ProvisionResult{}, fmt.Errorf("forge: update webhook operator settings: %w", uerr)
+			if changed {
+				// The config is the enforcement half, so it cannot be skipped:
+				// writing only the integration would leave the repo running the
+				// previous settings while the API reports the new ones.
+				if !hasPrevCfg {
+					return fmt.Errorf("forge: integration %s claims webhook %q, which does not exist — cannot apply the repo's operator settings", existing.ID, existing.WebhookID)
+				}
+				// Update the config and the integration together with their projections.
+				cfg := prevCfg
+				cfg.LaunchVars = nilIfEmpty(manifestLaunchVars(desiredBots, frByBot))
+				cfg.OperatorLaunchVars = nilIfEmpty(maps.Clone(operatorVars))
+				cfg.Overlap = operatorOverlap
+				cfg.HoldLabels = operatorHold
+				cfg.LabelAllowlist = operatorLabels
+				cfg.Routing = nilIfEmptyRouting(desiredRouting)
+				cfg.Pool = desiredPool
+				cfg.UpdatedAt = o.clock()
+				if uerr := o.Webhooks.Update(ctx, cfg); uerr != nil {
+					return fmt.Errorf("forge: update webhook operator settings: %w", uerr)
+				}
+				existing.LaunchVars = operatorVars
+				existing.Overlap = operatorOverlap
+				existing.HoldLabels = operatorHold
+				existing.LabelAllowlist = operatorLabels
+				existing.AutoFixOnGateFailure = operatorAutoFix
+				existing.Routing = nilIfEmptyRouting(desiredRouting)
+				existing.Pool = desiredPool
+				existing.BotTriggers = desiredTriggers
+				existing.UpdatedAt = o.clock()
+				if uerr := o.Integrations.Update(ctx, existing); uerr != nil {
+					return fmt.Errorf("%w: the webhook config carries the new settings but the integration update failed: %v — re-run the same request, provisioning converges (%w)", ErrProvisionDiverged, uerr, ErrProvisionDivergedRetry)
+				}
+				existing.Version++
+				if verr := o.verifyOperatorSettings(ctx, existing, cfg); verr != nil {
+					return verr
+				}
 			}
-			existing.LaunchVars = operatorVars
-			existing.Overlap = operatorOverlap
-			existing.HoldLabels = operatorHold
-			existing.LabelAllowlist = operatorLabels
-			existing.AutoFixOnGateFailure = operatorAutoFix
-			existing.Routing = nilIfEmptyRouting(desiredRouting)
-			existing.Pool = desiredPool
-			existing.UpdatedAt = o.clock()
-			if uerr := o.Integrations.Update(ctx, existing); uerr != nil {
-				return ProvisionResult{}, fmt.Errorf("%w: the webhook config carries the new settings but the integration update failed: %v — re-run the same request, provisioning converges (%w)", ErrProvisionDiverged, uerr, ErrProvisionDivergedRetry)
+			// Manifests can change commands and rules without changing
+			// the event set. Refresh the config without a forge hook call.
+			if err := o.backfillBotRules(ctx, existing.WebhookID, desiredBots, frByBot, invByBot, commandMap); err != nil {
+				return err
 			}
-			existing.Version++
-			if verr := o.verifyOperatorSettings(ctx, existing, cfg); verr != nil {
-				return ProvisionResult{}, verr
+			// An explicit cron override is a schedule mutation even when the
+			// bot/event set is unchanged — without this, re-enabling with a new
+			// cadence would be silently ignored by the idempotent short-circuit.
+			// So is a changed operator override: the write above landed the new
+			// routing block (a replace or a clear) on the config and the record,
+			// and the scheduled row is the only layer a scheduled launch
+			// resolves — a sync that waited for the next cron gesture would
+			// leave the nightly enforcing the pin the record just replaced or
+			// cleared. Untouched rows survive the rebuild: the carry below
+			// re-establishes each row's operator-owned tuning — its cadence
+			// (cron or keepalive) with the stored next fire, vars, pause state,
+			// overlap/guard, retry, stale-after, ref and routing.
+			// An earlier activation may have succeeded while its projection failed.
+			// Reconcile even an otherwise identical retry; the carry preserves tuning.
+			//
+			// The subscriptions are projected here too, in the same fence: a
+			// changed per-bot trigger is a row mutation the same way a changed
+			// cron is a schedule mutation, and the already-provisioned repo
+			// reaches this path, never the rebuild.
+			projCfg, err := o.configForProjection(ctx, existing.WebhookID)
+			if err != nil {
+				return err
 			}
-		}
-		// Backfill the per-bot routing table onto a config provisioned before
-		// BotRules existed. Without this the short-circuit is exactly what
-		// keeps an already-provisioned repo on the legacy single-bot path
-		// forever: re-enabling the same bots is a no-op, so the rules would
-		// never appear in production even though every test passes. Config
-		// write only — no token mint, no forge hook call.
-		if err := o.backfillBotRules(ctx, existing.WebhookID, desiredBots, frByBot, invByBot); err != nil {
-			return ProvisionResult{}, err
-		}
-		// An explicit cron override is a schedule mutation even when the
-		// bot/event set is unchanged — without this, re-enabling with a new
-		// cadence would be silently ignored by the idempotent short-circuit.
-		// So is a changed operator override: the write above landed the new
-		// routing block (a replace or a clear) on the config and the record,
-		// and the scheduled row is the only layer a scheduled launch
-		// resolves — a sync that waited for the next cron gesture would
-		// leave the nightly enforcing the pin the record just replaced or
-		// cleared. Untouched rows survive the rebuild: the carry below
-		// re-establishes each row's operator-owned tuning — its cadence
-		// (cron or keepalive) with the stored next fire, vars, pause state,
-		// overlap/guard, retry, stale-after, ref and routing.
-		// An earlier activation may have succeeded while its projection failed.
-		// Reconcile even an otherwise identical retry; the carry preserves tuning.
-		if err := o.syncProvisionSchedules(ctx, existing, CloneURLFor(conn.BaseURL(), req.RepoFullName), invByBot, req.ScheduleCrons, req.ActorID, nilIfEmptyRouting(desiredRouting), desiredPool); err != nil {
+			if existing.Version, err = o.syncProvisionProjections(ctx, existing, projCfg, CloneURLFor(conn.BaseURL(), req.RepoFullName), desiredBots, invByBot, frByBot, req.ScheduleCrons, req.ActorID, nilIfEmptyRouting(desiredRouting), desiredPool); err != nil {
+				return err
+			}
+			return nil
+		})
+		if err != nil {
 			return ProvisionResult{}, err
 		}
 		return ProvisionResult{
@@ -745,28 +830,50 @@ func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (Pro
 	// per-repository bots, THIS repo's own minted credential, reused from
 	// the existing row and minted now otherwise. A mint that nothing commits
 	// is undone on the way out: the token revoked, the secret deleted.
+	var minted *projectBotMint
+	var managed *secrets.GenericSecret
 	var projectBot *ProjectBot
 	var managedSecretID string
 	committed := false
 	if conn.MintsProjectBots() {
+		wantLevel := projectBotAccessLevel(desiredBots, frByBot)
 		if hasExisting && existing.ProjectBot != nil && existing.ManagedSecretID != "" {
 			projectBot, managedSecretID = existing.ProjectBot, existing.ManagedSecretID
+			// A rotation keeps the bot's role, so a bot whose role no longer
+			// matches its repository's bots keeps it until it is minted again
+			// (disable and re-enable the repository).
+			if held := projectBotRecordedAccessLevel(existing.ProjectBot); held != wantLevel && o.LogWarn != nil {
+				o.LogWarn("forge: %s: the project bot holds access level %d, its bots call for %d — disable and re-enable the repository to mint it at the right role", req.RepoFullName, held, wantLevel)
+			}
 		} else {
-			pb, secID, err := o.mintProjectBot(ctx, conn, req.RepoFullName, req.ActorID)
+			minted, err = o.mintProjectBot(ctx, conn, req.RepoFullName, req.ActorID, wantLevel, func() error {
+				return guard.check(ctx, conn, reservationBase)
+			})
 			if err != nil {
 				return ProvisionResult{}, err
 			}
-			projectBot, managedSecretID = pb, secID
+			projectBot, managedSecretID = minted.bot, minted.secret.ID
 			defer func() {
 				if !committed {
-					o.undoProjectBot(ctx, conn, req.RepoFullName, pb, secID)
+					repair, cancel := repairContext(ctx)
+					defer cancel()
+					if guard.authority != nil {
+						// No local credential survived the failed transaction.
+						minted.revoke(repair)
+					} else {
+						o.undoProjectBot(repair, conn, req.RepoFullName, projectBot, managedSecretID)
+					}
 				}
 			}()
 		}
 	} else {
-		managedSecretID, err = o.ensureManagedSecret(ctx, &conn, req.ActorID)
+		managed, err = o.prepareManagedSecret(ctx, &conn, req.ActorID)
 		if err != nil {
 			return ProvisionResult{}, err
+		}
+		managedSecretID = conn.ManagedSecretID
+		if managed != nil {
+			managedSecretID = managed.ID
 		}
 	}
 
@@ -815,36 +922,10 @@ func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (Pro
 			}
 		}
 		secretOverrides[secretName] = managedSecretID
-
-		// Also bind the managed token under the bot's workflow-secret name so a
-		// board-coordinator launch (issue-labeled → Featurly/Billy) — which
-		// resolves by (tenant, bot) binding, not the webhook override — can
-		// authenticate its push/PR. A binding failure is surfaced (not masked):
-		// without it those runs silently can't open their PR, exactly the
-		// failure this closes.
-		//
-		// Not for a per-repository bot: a binding is keyed (tenant, bot,
-		// secret name) and therefore team-global, and a token minted for ONE
-		// repository cannot be the team's one answer for the bot — it would
-		// push the next repo's run at the wrong project. The webhook override
-		// above is that repo's only pin; a launch resolving by binding alone
-		// finds no token rather than another repository's.
-		if projectBot == nil {
-			if err := o.ensureBotBinding(ctx, req.TenantID, b, secretName, managedSecretID); err != nil {
-				return ProvisionResult{}, fmt.Errorf("forge: bind %s for bot %s: %w", secretName, b, err)
-			}
-		}
 	}
 
 	if authorOpen {
 		authorAllowlist = nil // a co-enabled bot reviews all authors → don't filter
-	}
-
-	// Build the command→bot route index from the co-enabled bots' command
-	// invocations. Rejects an un-disambiguated cross-bot command collision.
-	commandMap, err := o.buildCommandMap(ctx, req.TenantID, desiredBots)
-	if err != nil {
-		return ProvisionResult{}, err
 	}
 
 	botRules := resolveBotRules(desiredBots, frByBot, invByBot)
@@ -867,15 +948,45 @@ func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (Pro
 		o.LogWarn("forge: %s: bots carry merge-gate gesture scopes (approvals/merge/reviewers) — their runs may approve, arm merge-when-pipeline-succeeds and request reviewers through the publish surface; strip with the forge_publish_mutations launch pin", req.RepoFullName)
 	}
 
-	var oldConfig *webhooks.Config
-	if hasPrevCfg {
-		oldConfig = &prevCfg
-	}
-	reserved, webhookID, plaintext, err := o.reserveHookIdentity(ctx, req, conn, reservationBase, oldConfig, managedSecretID, projectBot)
+	// The credential and identity must survive a lost forge reply. Hold
+	// back team-global bot bindings until the final activation.
+	var reserved RepoIntegration
+	var webhookID, plaintext string
+	before := conn
+	err = guard.write(ctx, before, reservationBase, ReserveHook, func(ctx context.Context) error {
+		conn = before
+		if managed != nil {
+			if err := o.storeManagedSecret(ctx, &conn, *managed); err != nil {
+				return err
+			}
+			if guard.authority != nil {
+				// Update mints a write ID. Carry only the version we just
+				// wrote, observed inside this transaction.
+				stamped, err := o.Connections.Get(ctx, conn.TenantID, conn.ID)
+				if err != nil {
+					return err
+				}
+				conn = stamped
+			}
+		}
+		if minted != nil {
+			if err := o.Secrets.Create(ctx, minted.secret); err != nil {
+				return fmt.Errorf("forge: create project bot secret: %w", err)
+			}
+		}
+		var oldConfig *webhooks.Config
+		if hasPrevCfg {
+			old := prevCfg
+			oldConfig = &old
+		}
+		var e error
+		reserved, webhookID, plaintext, e = o.reserveHookIdentity(ctx, req, conn, reservationBase, oldConfig, managedSecretID, projectBot)
+		return e
+	})
 	if err != nil {
+		committed = errors.Is(err, auth.ErrCredentialNotDurable)
 		return ProvisionResult{}, err
 	}
-	// A durable retry owns this project bot even if the remote outcome is unknown.
 	committed = true
 	hash, last4, fingerprint := auth.HashRefreshToken(plaintext), secrets.Last4(plaintext), secrets.FingerprintSHA256(plaintext)
 
@@ -940,48 +1051,68 @@ func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (Pro
 	if hasPrevCfg && prevCfg.ID == webhookID {
 		currentCfg, currentErr = prevCfg, nil
 	}
-	if currentErr == nil {
-		if currentCfg.TokenHash != hash {
-			return ProvisionResult{}, errors.New("forge: reserved webhook identity does not match the stored token hash")
+	var written configWrite
+	template := cfg
+	storeConfig := func(ctx context.Context) error {
+		cfg = template
+		if currentErr == nil {
+			if currentCfg.TokenHash != hash {
+				return errors.New("forge: reserved webhook identity does not match the stored token hash")
+			}
+			cfg.Version = currentCfg.Version
+			// The carry filled Routing only when the request said nothing; an
+			// explicitly-empty block (a spoken clear) must stay empty in the
+			// store, so the collapse to nil happens HERE, after the carry had
+			// its say and before the write.
+			cfg.Routing = nilIfEmptyRouting(cfg.Routing)
+			cfg.RotatedAt = currentCfg.RotatedAt
+			if err := o.Webhooks.Update(ctx, cfg); err != nil {
+				return fmt.Errorf("forge: update webhook config: %w", err)
+			}
+			cfg.Version++
+		} else {
+			cfg.Routing = nilIfEmptyRouting(cfg.Routing)
+			if err := o.Webhooks.Create(ctx, cfg); err != nil {
+				return fmt.Errorf("forge: create webhook config: %w", err)
+			}
 		}
-		cfg.Version = currentCfg.Version
-		// The carry filled Routing only when the request said nothing; an
-		// explicitly-empty block (a spoken clear) must stay empty in the
-		// store, so the collapse to nil happens HERE, after the carry had
-		// its say and before the write.
-		cfg.Routing = nilIfEmptyRouting(cfg.Routing)
-		cfg.RotatedAt = currentCfg.RotatedAt
-		if err := o.Webhooks.Update(ctx, cfg); err != nil {
-			return ProvisionResult{}, fmt.Errorf("forge: update webhook config: %w", err)
-		}
-		cfg.Version++
-	} else {
-		cfg.Routing = nilIfEmptyRouting(cfg.Routing)
-		if err := o.Webhooks.Create(ctx, cfg); err != nil {
-			return ProvisionResult{}, fmt.Errorf("forge: create webhook config: %w", err)
-		}
-	}
 
-	// The config write above is live from here on: every step until the
-	// forge-side hook matches it returns through undoConfigWrite.
-	written := configWrite{
-		webhookID:    webhookID,
-		wroteHash:    cfg.TokenHash,
-		wroteVersion: cfg.Version,
-		hasPrev:      currentErr == nil,
-		prev:         currentCfg,
-	}
-	// The migration carry copied prev's pins into a row whose write was no
-	// CAS on prev: now that the row is stored, re-check the records they
-	// name (reconcileStoredPins). Its clear bumps the row's version, so the
-	// undo checks the version the re-check reports, on success and failure
-	// alike.
-	if hasPrevCfg && prevCfg.ID != webhookID {
-		err := o.reconcileStoredPins(ctx, &cfg)
-		written.wroteVersion = cfg.Version
-		if err != nil {
-			return ProvisionResult{}, o.undoConfigWrite(ctx, written, false, err)
+		// The config write above is live from here on: every step until the
+		// forge-side hook matches it returns through undoConfigWrite.
+		written = configWrite{
+			webhookID:    webhookID,
+			wroteHash:    cfg.TokenHash,
+			wroteVersion: cfg.Version,
+			hasPrev:      currentErr == nil,
+			prev:         currentCfg,
 		}
+		// The migration carry copied prev's pins into a row whose write was no
+		// CAS on prev: now that the row is stored, re-check the records they
+		// name (reconcileStoredPins). Its clear bumps the row's version, so the
+		// undo checks the version the re-check reports, on success and failure
+		// alike.
+		if hasPrevCfg && prevCfg.ID != webhookID {
+			err := o.reconcileStoredPins(ctx, &cfg)
+			written.wroteVersion = cfg.Version
+			if err != nil {
+				return o.undoConfigWrite(ctx, written, false, err)
+			}
+		}
+
+		return nil
+	}
+	// A candidate cannot accept deliveries until the integration selects
+	// it. An already active endpoint can, so publish its new settings
+	// only in the final standing transaction, after the remote mutation.
+	deferConfig := guard.authority != nil && webhookID == existing.WebhookID
+	if !deferConfig {
+		err = guard.write(ctx, conn, reserved, PrepareHook, storeConfig)
+	}
+	if err != nil {
+		if guard.authority != nil && minted != nil {
+			return ProvisionResult{}, o.undoLostProvision(ctx, conn, nil, existing, reserved, minted, configWrite{}, "", HookSpec{}, err)
+		}
+		return ProvisionResult{}, err
 	}
 
 	admin, err := o.AdminFor(ctx, conn)
@@ -1000,7 +1131,19 @@ func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (Pro
 	if webhookID != existing.WebhookID {
 		priorHookID = ""
 	}
-	hookID, err := o.upsertHook(ctx, admin, req.RepoFullName, priorHookID, hookURL, spec)
+	check := func() error { return guard.check(ctx, conn, reserved) }
+	var attempt hookAttempt
+	hookID, err := o.upsertHook(ctx, admin, req.RepoFullName, priorHookID, hookURL, spec, check, &attempt)
+	// A refused or lost response can conceal a successful remote write.
+	// Always ask again. The activation repeats the check in its transaction.
+	if lost := check(); lost != nil {
+		if !attempt.sent {
+			admin = nil
+		} else if hookID == "" {
+			hookID = attempt.id
+		}
+		return ProvisionResult{}, o.undoLostProvision(ctx, conn, admin, existing, reserved, minted, written, hookID, spec, lost)
+	}
 	if err != nil {
 		// Before the refusal is typed, undone and logged: a forge that quotes
 		// the request it refused hands the secret back, and this is the last
@@ -1031,6 +1174,7 @@ func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (Pro
 		AutoFixOnGateFailure: operatorAutoFix,
 		Routing:              nilIfEmptyRouting(desiredRouting),
 		Pool:                 desiredPool,
+		BotTriggers:          desiredTriggers,
 		CreatedBy:            req.ActorID,
 		CreatedAt:            now,
 		UpdatedAt:            now,
@@ -1056,15 +1200,52 @@ func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (Pro
 		ri.SyncIssuesEnabled = existing.SyncIssuesEnabled
 		ri.LastSyncedAt = existing.LastSyncedAt
 		ri.MinAuthorRole = existing.MinAuthorRole
+		// The routing switch and the projection's own stamps belong to
+		// SetForgeRouting and to the subscription sync. Dropping the switch
+		// reverts a flip to the server default with no error; dropping the
+		// adoption stamp makes the next projection adopt again, over
+		// whatever the manifests say by then.
+		ri.ForgeRouting = existing.ForgeRouting
+		ri.SpineSince = existing.SpineSince
+		ri.SubscriptionsAdoptedAt = existing.SubscriptionsAdoptedAt
+		ri.SubscriptionsSyncedAt = existing.SubscriptionsSyncedAt
+		ri.SubscriptionsSyncError = existing.SubscriptionsSyncError
 	}
-	if err := o.Integrations.Update(ctx, ri); err != nil {
-		// Same divergence as the operator-settings write: the config
-		// already carries the new settings (above), the report half
-		// failed. Typed so the route can say so; re-running the same
-		// request converges.
-		return ProvisionResult{}, fmt.Errorf("%w: the webhook config carries the new settings but integration activation failed: %w — re-read and retry (%w)", ErrProvisionDiverged, err, ErrProvisionDivergedRetry)
+	activation := ri
+	err = guard.write(ctx, conn, reserved, ActivateHook, func(ctx context.Context) error {
+		ri = activation
+		if deferConfig {
+			if err := storeConfig(ctx); err != nil {
+				return err
+			}
+		}
+		if projectBot == nil {
+			for _, b := range desiredBots {
+				name := frByBot[b].SecretName()
+				if e := o.ensureBotBinding(ctx, req.TenantID, b, name, managedSecretID); e != nil {
+					return fmt.Errorf("forge: bind %s for bot %s: %w", name, b, e)
+				}
+			}
+		}
+		if e := o.Integrations.Update(ctx, ri); e != nil {
+			return fmt.Errorf("%w: the webhook config carries the new settings but integration activation failed: %w — re-read and retry (%w)", ErrProvisionDiverged, e, ErrProvisionDivergedRetry)
+		}
+		ri.Version++
+		var e error
+		ri.Version, e = o.syncProvisionProjections(ctx, ri, cfg, CloneURLFor(conn.BaseURL(), req.RepoFullName), desiredBots, invByBot, frByBot, req.ScheduleCrons, req.ActorID, nilIfEmptyRouting(desiredRouting), desiredPool)
+		return e
+	})
+	if err != nil {
+		if deferConfig {
+			// The transaction rolled back the local config too. A
+			// concurrent edit could own the same numerical version.
+			written = configWrite{}
+		}
+		if guard.authority != nil {
+			err = o.undoLostProvision(ctx, conn, admin, existing, reserved, minted, written, hookID, spec, err)
+		}
+		return ProvisionResult{}, err
 	}
-	ri.Version++
 	// The authority now selects the new epoch. Cleanup only the captured old ID;
 	// an old config remains a verification tombstone and cannot admit deliveries.
 	if existing.WebhookID != "" && existing.WebhookID != webhookID && existing.HookID != "" {
@@ -1072,20 +1253,10 @@ func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (Pro
 			o.LogWarn("forge: retired webhook %s cleanup failed: %v", existing.WebhookID, err)
 		}
 	}
-	// The row is written: a minted bot is now recorded, and stays.
-	committed = true
-
-	// github_app: narrow the runtime forge token to the now-current provisioned
-	// repo set (least-privilege). Best-effort — see narrowGitHubAppSecret; runs
-	// after Integrations.Create so the just-provisioned repo is in the set.
-	o.narrowGitHubAppSecret(ctx, &conn)
-
-	// Materialise cloud schedules for the enabled bots' schedule invocations.
-	// The repo clone URL rides along so a stateful scheduled bot gets a git
-	// workspace (#219) — without it the run lands in the pod's bare WorkDir.
-	if err := o.syncProvisionSchedules(ctx, ri, CloneURLFor(conn.BaseURL(), req.RepoFullName), invByBot, req.ScheduleCrons, req.ActorID, nilIfEmptyRouting(desiredRouting), desiredPool); err != nil {
+	if err := o.applyProjectAvatar(ctx, guard, conn, ri, minted); err != nil {
 		return ProvisionResult{}, err
 	}
+	o.narrowAfterProvision(ctx, &conn, ri, guard)
 
 	return ProvisionResult{
 		IntegrationID:   ri.ID,
@@ -1098,15 +1269,26 @@ func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (Pro
 	}, nil
 }
 
+// A failed probe or a lost grant before sending must never trigger a
+// remote repair. Only a create can leave the attempted ID unknown.
+type hookAttempt struct {
+	sent bool
+	id   string
+}
+
 // upsertHook reuses an existing iterion hook (by stored id or by probing
 // the delivery URL) or creates a fresh one, always pushing the current
 // spec (events + secret).
-func (o *Orchestrator) upsertHook(ctx context.Context, admin Admin, repo, priorID, hookURL string, spec HookSpec) (string, error) {
+func (o *Orchestrator) upsertHook(ctx context.Context, admin Admin, repo, priorID, hookURL string, spec HookSpec, check func() error, attempt *hookAttempt) (string, error) {
 	// priorWrite is what the write attempted before the probe ended on: the
 	// probe below is a READ, so the undo of a failure there classifies on
 	// whatever this write settled (hookReadError).
 	var priorWrite error
 	if priorID != "" {
+		if e := check(); e != nil {
+			return "", e
+		}
+		*attempt = hookAttempt{sent: true, id: priorID}
 		h, err := admin.UpdateHook(ctx, repo, priorID, spec)
 		if err == nil {
 			return h.ID, nil
@@ -1118,6 +1300,10 @@ func (o *Orchestrator) upsertHook(ctx context.Context, admin Admin, repo, priorI
 		// The forge said so, which is a settled answer: it holds the hook it
 		// held, so a probe failure after this still owes the previous config.
 		priorWrite = err
+		*attempt = hookAttempt{}
+	}
+	if e := check(); e != nil {
+		return "", e
 	}
 	// GetHook answers (nil, nil) for "no hook at this URL", so an ERROR is
 	// never that: falling through to CreateHook on a failed probe registers a
@@ -1130,12 +1316,20 @@ func (o *Orchestrator) upsertHook(ctx context.Context, admin Admin, repo, priorI
 		return "", &hookReadError{op: "probe hook by URL", err: err, priorWrite: priorWrite}
 	}
 	if found != nil {
+		if e := check(); e != nil {
+			return "", e
+		}
+		*attempt = hookAttempt{sent: true, id: found.ID}
 		h, err := admin.UpdateHook(ctx, repo, found.ID, spec)
 		if err != nil {
 			return "", fmt.Errorf("forge: update hook: %w", err)
 		}
 		return h.ID, nil
 	}
+	if e := check(); e != nil {
+		return "", e
+	}
+	attempt.sent = true
 	h, err := admin.CreateHook(ctx, repo, spec)
 	if err != nil {
 		return "", fmt.Errorf("forge: create hook: %w", err)
@@ -1209,22 +1403,37 @@ func (o *Orchestrator) restoreConfig(ctx context.Context, w configWrite) error {
 	return nil
 }
 
-// forgeTokenEgressHosts returns the egress host allowlist a connection's
-// managed forge token is pinned to — the connection's forge host. The
-// secret guard's parent-domain match (host.go: "github.com" also permits
-// "api.github.com"/"codeload.github.com") means this single host covers the
-// API + git + upload subdomains a forge token legitimately needs, while
-// blocking exfiltration to any off-forge host. Without it a prompt-injected
-// bot holding the token could ship it to an arbitrary host. Empty (→ nil,
-// unrestricted) only if the connection resolves no host, which should not
-// happen.
-func forgeTokenEgressHosts(conn *Connection) []string {
-	h := conn.Host()
+// ForgeTokenEgressHosts returns the egress host allowlist a connection's
+// managed forge token is pinned to. Hosts match exactly (secrethost), so the
+// list names every host the token legitimately serves: the forge host, and
+// for github.com the API and upload hosts it publishes beside it
+// (githubDotComTokenHosts). A self-hosted forge serves its API under its own
+// host (GitHub Enterprise /api/v3, GitLab /api/v4), so its token is pinned
+// to that host alone — a subdomain of a self-hosted forge may serve user
+// content (GitHub Enterprise pages, GitLab review apps). Without the pin a
+// prompt-injected bot holding the token could ship it to an arbitrary host.
+// Empty (→ nil, unrestricted) only if the connection resolves no host,
+// which should not happen.
+func ForgeTokenEgressHosts(conn *Connection) []string {
+	// The lock names hosts: a forge on a custom port (gitlab.corp:8443) is
+	// pinned to its host, the form every writer of a host list stores.
+	h := secrethost.Canonical(conn.Host())
 	if h == "" {
 		return nil
 	}
+	if h == githubDotComHost {
+		return append([]string(nil), githubDotComTokenHosts...)
+	}
 	return []string{h}
 }
+
+const githubDotComHost = "github.com"
+
+// githubDotComTokenHosts are the github.com hosts a forge token is presented
+// to: git over HTTPS, the REST and GraphQL API (forge/github: api.github.com),
+// release asset uploads and repository archives. GitHub serves user content
+// on other domains (github.io, githubusercontent.com), never here.
+var githubDotComTokenHosts = []string{githubDotComHost, "api.github.com", "codeload.github.com", "uploads.github.com"}
 
 // narrowGitHubAppSecret best-effort re-mints a github_app connection's managed
 // forge token scoped to its now-current provisioned repo set + minimal
@@ -1236,7 +1445,14 @@ func forgeTokenEgressHosts(conn *Connection) []string {
 // no-op: the previously-stored token — already pinned to minimal permissions —
 // stays, so narrowing never blocks a provision.
 func (o *Orchestrator) narrowGitHubAppSecret(ctx context.Context, conn *Connection) {
+	o.narrowAfterProvision(ctx, conn, RepoIntegration{}, provisionGuard{})
+}
+
+func (o *Orchestrator) narrowAfterProvision(ctx context.Context, conn *Connection, ri RepoIntegration, guard provisionGuard) {
 	if conn.Kind != KindGitHubApp || o.GitHubAppMinter == nil || conn.ManagedSecretID == "" {
+		return
+	}
+	if err := guard.check(ctx, *conn, ri); err != nil {
 		return
 	}
 	out, err := o.GitHubAppMinter(ctx, *conn)
@@ -1244,19 +1460,31 @@ func (o *Orchestrator) narrowGitHubAppSecret(ctx context.Context, conn *Connecti
 	if err != nil || token == "" {
 		return
 	}
-	gs, err := o.Secrets.Get(ctx, conn.ManagedSecretID)
-	if err != nil {
-		return
+	err = guard.write(ctx, *conn, ri, NarrowRuntime, func(ctx context.Context) error {
+		gs, err := o.Secrets.Get(ctx, conn.ManagedSecretID)
+		if err != nil {
+			return err
+		}
+		sealed, err := secrets.SealGenericSecret(o.Sealer, gs.ID, []byte(token))
+		if err != nil {
+			return err
+		}
+		gs.SealedSecret = sealed
+		gs.Last4 = secrets.Last4(token)
+		gs.Fingerprint = secrets.FingerprintSHA256(token)
+		gs.ForgeTokenProof = out.TokenProof
+		gs.AllowedHosts = unionHosts(gs.AllowedHosts, ForgeTokenEgressHosts(conn))
+		return o.Secrets.Update(ctx, gs)
+	})
+	if err != nil && guard.authority != nil && !errors.Is(err, auth.ErrCredentialNotDurable) {
+		// A refused replacement must not leave the freshly minted token
+		// alive. The prior installation grant and its stored token survive.
+		repair, cancel := repairContext(ctx)
+		defer cancel()
+		if e := guard.authority.RevokeRuntime(repair, *conn, token); e != nil && o.LogWarn != nil {
+			o.LogWarn("forge: inspect unpublished installation token on connection %s after failed revocation", conn.ID)
+		}
 	}
-	sealed, err := secrets.SealGenericSecret(o.Sealer, gs.ID, []byte(token))
-	if err != nil {
-		return
-	}
-	gs.SealedSecret = sealed
-	gs.Last4 = secrets.Last4(token)
-	gs.Fingerprint = secrets.FingerprintSHA256(token)
-	gs.ForgeTokenProof = out.TokenProof
-	_ = o.Secrets.Update(ctx, gs)
 }
 
 // EnsureManagedSecret exposes ensureManagedSecret to launch-time callers
@@ -1284,6 +1512,20 @@ func (o *Orchestrator) EnsureManagedSecret(ctx context.Context, conn *Connection
 // token, stamping its id onto the connection. Reused across every repo/bot
 // of the connection; the refresh worker rewrites its plaintext on rotation.
 func (o *Orchestrator) ensureManagedSecret(ctx context.Context, conn *Connection, actor string) (string, error) {
+	gs, err := o.prepareManagedSecret(ctx, conn, actor)
+	if err != nil {
+		return "", err
+	}
+	if gs != nil {
+		if err := o.storeManagedSecret(ctx, conn, *gs); err != nil {
+			return "", err
+		}
+	}
+	return conn.ManagedSecretID, nil
+}
+
+// Opening a credential stamps its use outside the standing transaction.
+func (o *Orchestrator) prepareManagedSecret(ctx context.Context, conn *Connection, actor string) (*secrets.GenericSecret, error) {
 	// A watch-only connection has no runtime token to hand a bot: its App
 	// holds neither contents nor hooks. Refusing HERE is what makes the guard
 	// exhaustive — this is the single chokepoint every runtime path funnels
@@ -1295,23 +1537,22 @@ func (o *Orchestrator) ensureManagedSecret(ctx context.Context, conn *Connection
 	// provision that fails later would leave every repo of that bot pointing
 	// at a token that cannot push.
 	if conn.IsSecurityReadOnly() {
-		return "", fmt.Errorf("forge: connection %s is watch-only (Dependabot alerts): it holds no contents/hooks grant and has no runtime token to hand a bot — use the team's runtime connection", conn.ID)
+		return nil, fmt.Errorf("forge: connection %s is watch-only (Dependabot alerts): it holds no contents/hooks grant and has no runtime token to hand a bot — use the team's runtime connection", conn.ID)
 	}
 	if conn.ManagedSecretID != "" {
-		return conn.ManagedSecretID, nil
+		return nil, nil
 	}
-	sec, err := connection.OpenForgeCredential(o.Sealer, conn.ID, conn.SealedPayload)
+	token, err := connection.ForgeAdminToken(ctx, o.CredentialUses(), o.Sealer, *conn)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	token := sec.AdminToken()
 	if token == "" {
-		return "", fmt.Errorf("forge: connection %s holds no usable token", conn.ID)
+		return nil, fmt.Errorf("forge: connection %s holds no usable token", conn.ID)
 	}
 	secID := secrets.NewGenericSecretID()
 	sealed, err := secrets.SealGenericSecret(o.Sealer, secID, []byte(token))
 	if err != nil {
-		return "", fmt.Errorf("forge: seal managed secret: %w", err)
+		return nil, fmt.Errorf("forge: seal managed secret: %w", err)
 	}
 	now := o.clock()
 	gs := secrets.GenericSecret{
@@ -1322,19 +1563,23 @@ func (o *Orchestrator) ensureManagedSecret(ctx context.Context, conn *Connection
 		Last4:        secrets.Last4(token),
 		Fingerprint:  secrets.FingerprintSHA256(token),
 		SealedSecret: sealed,
-		AllowedHosts: forgeTokenEgressHosts(conn), // egress lock, see forgeTokenEgressHosts
+		AllowedHosts: ForgeTokenEgressHosts(conn), // egress lock, see ForgeTokenEgressHosts
 		CreatedBy:    actor,
 		CreatedAt:    now,
 	}
+	return &gs, nil
+}
+
+func (o *Orchestrator) storeManagedSecret(ctx context.Context, conn *Connection, gs secrets.GenericSecret) error {
 	if err := o.Secrets.Create(ctx, gs); err != nil {
-		return "", fmt.Errorf("forge: create managed secret: %w", err)
+		return fmt.Errorf("forge: create managed secret: %w", err)
 	}
-	conn.ManagedSecretID = secID
-	conn.UpdatedAt = now
+	conn.ManagedSecretID = gs.ID
+	conn.UpdatedAt = gs.CreatedAt.UTC().Truncate(time.Millisecond)
 	if err := o.Connections.Update(ctx, *conn); err != nil {
-		return "", fmt.Errorf("forge: stamp managed secret on connection: %w", err)
+		return fmt.Errorf("forge: stamp managed secret on connection: %w", err)
 	}
-	return secID, nil
+	return nil
 }
 
 // Deprovision removes one repo integration: the forge hook (best-effort —
@@ -1360,48 +1605,83 @@ func (o *Orchestrator) Deprovision(ctx context.Context, tenantID, integrationID 
 		return err
 	}
 	defer release()
+	conn, _ := o.Connections.Get(ctx, ri.TenantID, ri.ConnectionID)
+	if err := o.retire(ctx, &ri); err != nil {
+		return err
+	}
+	return o.finishRetirement(ctx, conn, ri)
+}
+
+// LockRetirement acquires the same lease as provisioning. Lease acquisition
+// and renewal must be outside the retryable standing transaction. Retire
+// still checks the version because an expired lease cannot fence a late reply.
+func (o *Orchestrator) LockRetirement(ctx context.Context, before RepoIntegration) (context.Context, func(), error) {
+	return o.provisionLease(ctx, before.TenantID, before.ConnectionID, before.RepoFullName)
+}
+
+// Retirement captures exactly one epoch and its original connection under
+// standing. Completion can only revoke these identities, never a successor.
+type Retirement struct {
+	conn  Connection
+	epoch RepoIntegration
+}
+
+func (o *Orchestrator) Retire(w auth.Write, conn Connection, before RepoIntegration) (Retirement, error) {
+	ctx := w.Context()
+	if before.ID == "" || conn.ID != before.ConnectionID || conn.TenantID != before.TenantID {
+		return Retirement{}, ErrIntegrationNotFound
+	}
+	live, err := o.Integrations.GetProvision(ctx, before.ID)
+	if err != nil {
+		return Retirement{}, err
+	}
+	if live.Version != before.Version || live.TenantID != conn.TenantID || live.ConnectionID != conn.ID ||
+		live.WebhookID != before.WebhookID || live.CandidateWebhookID != before.CandidateWebhookID ||
+		live.HookID != before.HookID || live.ManagedSecretID != before.ManagedSecretID {
+		return Retirement{}, ErrIntegrationConflict
+	}
+	if !live.Retired || !live.RetireCleanupComplete {
+		if err := o.retire(ctx, &live); err != nil {
+			return Retirement{}, err
+		}
+	}
+	return Retirement{conn: conn, epoch: live}, nil
+}
+
+func (o *Orchestrator) retire(ctx context.Context, ri *RepoIntegration) error {
 	// Retirement is the admission fence, before any best-effort remote cleanup.
 	// Keep the row: an old request must never find its version available again.
 	ri.Retired = true
-	if err := o.Integrations.Update(ctx, ri); err != nil {
+	if err := o.Integrations.Update(ctx, *ri); err != nil {
 		return err
 	}
 	ri.Version++
 	// Retirement waits for an earlier version-fenced projection to finish.
 	// Capture its complete rows before slow cleanup; later epochs use new IDs.
+	// The forge subscriptions go in the same fence, and at once: a retired
+	// integration admits no delivery, so no router reads its rows again, and
+	// a later activation of the row projects its own.
 	var oldSchedules []cloudsched.ScheduledBot
-	if o.Schedules != nil {
-		err = o.Integrations.WithProvisionVersion(ctx, ri.ID, ri.Version, true, func(ctx context.Context) error {
-			var err error
-			oldSchedules, err = o.Schedules.ListByIntegration(ctx, ri.TenantID, ri.ID)
-			return err
+	if o.Schedules != nil || o.Subscriptions != nil {
+		err := o.Integrations.WithProvisionVersion(ctx, ri.ID, ri.Version, true, func(ctx context.Context) error {
+			if o.Schedules != nil {
+				rows, err := o.Schedules.ListByIntegration(ctx, ri.TenantID, ri.ID)
+				if err != nil {
+					return err
+				}
+				oldSchedules = rows
+			}
+			if o.Subscriptions != nil {
+				if err := o.Subscriptions.DropIntegration(ctx, ri.TenantID, ri.ID); err != nil {
+					return fmt.Errorf("forge: drop the forge subscriptions of integration %s: %w", ri.ID, err)
+				}
+			}
+			return nil
 		})
 		if err != nil {
 			return err
 		}
 		ri.Version++
-	}
-	if ri.HookID != "" {
-		if conn, cerr := o.Connections.Get(ctx, ri.TenantID, ri.ConnectionID); cerr == nil {
-			if admin, aerr := o.AdminFor(ctx, conn); aerr == nil {
-				if derr := admin.DeleteHook(ctx, ri.RepoFullName, ri.HookID); derr != nil && !errors.Is(derr, ErrHookNotFound) {
-					return fmt.Errorf("forge: delete forge hook: %w", derr)
-				}
-			}
-		}
-	}
-	if ri.ProjectBot != nil {
-		// Revoke BEFORE deleting the secret: the self-revoke path needs the
-		// token, and a bot left alive on the forge with no secret to reach it
-		// is the orphan this exists to prevent.
-		if rerr := o.revokeProjectBot(ctx, ri); rerr != nil {
-			return fmt.Errorf("forge: revoke project bot @%s on %s: %w", ri.ProjectBot.Login, ri.RepoFullName, rerr)
-		}
-		if ri.ManagedSecretID != "" {
-			if derr := o.Secrets.Delete(ctx, ri.ManagedSecretID); derr != nil && !errors.Is(derr, secrets.ErrGenericSecretNotFound) {
-				return fmt.Errorf("forge: delete project bot secret: %w", derr)
-			}
-		}
 	}
 	for _, id := range []string{ri.WebhookID, ri.CandidateWebhookID} {
 		if id == "" {
@@ -1432,8 +1712,153 @@ func (o *Orchestrator) Deprovision(ctx context.Context, tenantID, integrationID 
 			}
 		}
 	}
+	return nil
+}
+
+// FinishRetirement runs after majority acknowledgement, outside every
+// retryable transaction. A canceled client cannot cancel the cleanup.
+func (o *Orchestrator) FinishRetirement(ctx context.Context, r Retirement) error {
+	ri := r.epoch
+	if !ri.Retired || ri.ID == "" {
+		return ErrIntegrationConflict
+	}
+	if ri.RetireCleanupComplete {
+		return nil
+	}
+	ctx, cancel := repairContext(ctx)
+	defer cancel()
+	live, err := o.Integrations.GetProvision(ctx, ri.ID)
+	if err != nil {
+		return err
+	}
+	if !live.Retired || live.Version != ri.Version {
+		return ErrIntegrationConflict
+	}
+	return o.finishRetirement(ctx, r.conn, ri)
+}
+
+func (o *Orchestrator) finishRetirement(ctx context.Context, conn Connection, ri RepoIntegration) error {
+	if ri.HookID != "" {
+		if conn.ID == ri.ConnectionID && conn.TenantID == ri.TenantID {
+			if admin, aerr := o.AdminFor(ctx, conn); aerr == nil {
+				if derr := admin.DeleteHook(ctx, ri.RepoFullName, ri.HookID); derr != nil && !errors.Is(derr, ErrHookNotFound) {
+					return fmt.Errorf("forge: delete forge hook: %w", derr)
+				}
+			}
+		}
+	}
+	if ri.ProjectBot != nil {
+		// Revoke BEFORE deleting the secret: the self-revoke path needs the
+		// token, and a bot left alive on the forge with no secret to reach it
+		// is the orphan this exists to prevent.
+		if rerr := o.revokeProjectBotFor(ctx, conn, ri); rerr != nil {
+			return fmt.Errorf("forge: revoke project bot @%s on %s: %w", ri.ProjectBot.Login, ri.RepoFullName, rerr)
+		}
+		if ri.ManagedSecretID != "" {
+			if derr := o.Secrets.Delete(ctx, ri.ManagedSecretID); derr != nil && !errors.Is(derr, secrets.ErrGenericSecretNotFound) {
+				return fmt.Errorf("forge: delete project bot secret: %w", derr)
+			}
+		}
+	}
 	ri.RetireCleanupComplete = true
 	return o.Integrations.Update(ctx, ri)
+}
+
+// syncProvisionProjections writes everything a provisioned integration
+// projects — its scheduled rows, then its forge subscriptions and the sync
+// stamp — inside ONE provision fence, and returns the version that fence
+// leaves the integration at, which the caller assigns before it writes again.
+//
+// One fence, because a fence is single-use: it compares the version and
+// advances it, so a second one on the same version, or a whole-document
+// Update inside it, answers ErrIntegrationConflict. That is also why the
+// stamp is a targeted write (StampSubscriptionSync).
+//
+// ri and cfg are the integration and its webhook config as stored now. With
+// neither a schedule store nor a projector wired there is nothing to fence,
+// and the version comes back unchanged.
+//
+// A refused subscription projection fails the provision only on an
+// integration that routes a lane by the spine: there the rows decide what a
+// delivery starts, and the fence rolls back, schedules included. Everywhere
+// else the rows are inert, so the refusal is recorded on the integration
+// (SubscriptionsSyncError), warned, and the schedules commit.
+func (o *Orchestrator) syncProvisionProjections(ctx context.Context, ri RepoIntegration, cfg webhooks.Config, repoURL string, bots []string, invByBot map[string][]bundle.Invocation, frByBot map[string]*bundle.ForgeRequirements, crons map[string]string, actor string, routing *llmroute.Policy, pool *credpool.Binding) (newVersion int64, err error) {
+	if o.Schedules == nil && o.Subscriptions == nil {
+		return ri.Version, nil
+	}
+	err = o.Integrations.WithProvisionVersion(ctx, ri.ID, ri.Version, false, func(ctx context.Context) error {
+		if err := o.syncSchedulesWithPool(ctx, ri.TenantID, ri.ID, repoURL, invByBot, crons, actor, routing, pool); err != nil {
+			return err
+		}
+		if o.Subscriptions == nil {
+			return nil
+		}
+		in := SubscriptionInput{Integration: ri, Config: cfg, Bots: bots, InvByBot: invByBot, FrByBot: frByBot}
+		_, _, err := o.projectSubscriptions(ctx, in, AnyLaneRoutesSpine(ri.ForgeRouting))
+		return err
+	})
+	if err != nil {
+		return ri.Version, err
+	}
+	return ri.Version + 1, nil
+}
+
+// provisionProjectionInput is the subscription input a provision of
+// existing will project, built before the provision writes anything: the
+// integration with the desired bots and bot_triggers, and the webhook config
+// as the provision leaves it — the stored one with the operator settings
+// laid over it on the short-circuit path, the rebuilt bot scope (the desired
+// bots, the single-bot default) otherwise. It reads only what the projection
+// reads of a config: the bot scope the legacy election runs on and the
+// launch vars the hand-pinned report compares.
+//
+// The short-circuit path projects the stored config, so a config that does
+// not exist stays absent here (a zero ID), and absentConfigRefusal refuses
+// the input as the projection would. The rebuild writes the config the
+// projection then reads, so a missing stored one is named by the
+// integration's webhook id until the rebuild writes it.
+func (o *Orchestrator) provisionProjectionInput(existing RepoIntegration, prevCfg webhooks.Config, shortCircuit bool,
+	bots []string, triggers map[string]BotTrigger, frByBot map[string]*bundle.ForgeRequirements, invByBot map[string][]bundle.Invocation,
+	operatorVars map[string]string, overlap string, hold, labels []string) SubscriptionInput {
+	ri := existing
+	ri.BotIDs = bots
+	ri.BotTriggers = triggers
+	cfg := prevCfg
+	if cfg.ID == "" && !shortCircuit {
+		cfg.ID = existing.WebhookID
+	}
+	cfg.LaunchVars = nilIfEmpty(manifestLaunchVars(bots, frByBot))
+	cfg.OperatorLaunchVars = nilIfEmpty(maps.Clone(operatorVars))
+	cfg.Overlap = overlap
+	cfg.HoldLabels = hold
+	cfg.LabelAllowlist = labels
+	if !shortCircuit {
+		cfg.BotIDs = bots
+		cfg.DefaultBotID = singleBotDefault(bots)
+		cfg.WildcardBots = false
+	}
+	return SubscriptionInput{Integration: ri, Config: cfg, Bots: bots, InvByBot: invByBot, FrByBot: frByBot}
+}
+
+// configForProjection reads the webhook config a subscription projection
+// starts from, after the writes of the path that calls it. It reads nothing
+// when no projector is wired. A config that does not exist comes back zero:
+// the projection reports it as its own refusal, under the policy of
+// syncProvisionProjections, instead of this read failing a provision whose
+// schedules can still be reconciled.
+func (o *Orchestrator) configForProjection(ctx context.Context, webhookID string) (webhooks.Config, error) {
+	if o.Subscriptions == nil {
+		return webhooks.Config{}, nil
+	}
+	cfg, err := o.Webhooks.Get(ctx, webhookID)
+	switch {
+	case err == nil:
+		return cfg, nil
+	case errors.Is(err, webhooks.ErrNotFound):
+		return webhooks.Config{}, nil
+	}
+	return webhooks.Config{}, fmt.Errorf("forge: read webhook %s before projecting its subscriptions: %w", webhookID, err)
 }
 
 // syncSchedules replaces the integration's ScheduledBot rows with one per
@@ -1451,15 +1876,6 @@ func (o *Orchestrator) Deprovision(ctx context.Context, tenantID, integrationID 
 // would silently postpone the row past the slot it is due for), the
 // keepalive silence cutoff and the pinned checkout ref.
 // No-op when no schedule store is wired.
-func (o *Orchestrator) syncProvisionSchedules(ctx context.Context, ri RepoIntegration, repoURL string, invByBot map[string][]bundle.Invocation, crons map[string]string, actor string, routing *llmroute.Policy, pool *credpool.Binding) error {
-	if o.Schedules == nil {
-		return nil
-	}
-	return o.Integrations.WithProvisionVersion(ctx, ri.ID, ri.Version, false, func(ctx context.Context) error {
-		return o.syncSchedulesWithPool(ctx, ri.TenantID, ri.ID, repoURL, invByBot, crons, actor, routing, pool)
-	})
-}
-
 func (o *Orchestrator) syncSchedules(ctx context.Context, tenantID, integrationID, repoURL string, invByBot map[string][]bundle.Invocation, crons map[string]string, actor string, integRouting *llmroute.Policy) error {
 	return o.syncSchedulesWithPool(ctx, tenantID, integrationID, repoURL, invByBot, crons, actor, integRouting, nil)
 }
@@ -1594,6 +2010,11 @@ func (o *Orchestrator) syncSchedulesWithPool(ctx context.Context, tenantID, inte
 				// is re-projected below.
 				sb.Pool = prev.Pool
 				sb.PoolFromIntegration = prev.PoolFromIntegration
+				// The row's key pins are the schedule PATCH's voice alone
+				// (the integration's pins are read live at the tick, never
+				// projected here), so they carry as they stand: a rebuild
+				// that dropped them would spend another key in silence.
+				sb.KeyOverrides = maps.Clone(prev.KeyOverrides)
 				sb.CreatedBy = prev.CreatedBy
 				sb.CreatedAt = prev.CreatedAt
 			}
@@ -1719,6 +2140,40 @@ func (o *Orchestrator) DeprovisionConnection(ctx context.Context, tenantID, conn
 			return derr
 		}
 	}
+	return o.deleteConnection(ctx, conn)
+}
+
+// Disconnect accepts only the completed epochs covered by retirement.
+// A new integration, including an unactivated reservation, stops deletion.
+func (o *Orchestrator) Disconnect(w auth.Write, conn Connection, retired []Retirement) error {
+	ctx := w.Context()
+	rows, err := o.Integrations.ListProvisionsByConnection(ctx, conn.TenantID, conn.ID)
+	if err != nil {
+		return err
+	}
+	if len(rows) != len(retired) {
+		return ErrIntegrationConflict
+	}
+	versions := make(map[string]int64, len(retired))
+	for _, r := range retired {
+		if r.conn.ID != conn.ID || r.conn.TenantID != conn.TenantID || !r.epoch.Retired {
+			return ErrIntegrationConflict
+		}
+		version := r.epoch.Version
+		if !r.epoch.RetireCleanupComplete {
+			version++
+		}
+		versions[r.epoch.ID] = version
+	}
+	for _, row := range rows {
+		if v, ok := versions[row.ID]; !ok || v != row.Version || !row.Retired || !row.RetireCleanupComplete {
+			return ErrIntegrationConflict
+		}
+	}
+	return o.deleteConnection(ctx, conn)
+}
+
+func (o *Orchestrator) deleteConnection(ctx context.Context, conn Connection) error {
 	if conn.ManagedSecretID != "" {
 		if derr := o.Secrets.Delete(ctx, conn.ManagedSecretID); derr != nil && !errors.Is(derr, secrets.ErrGenericSecretNotFound) {
 			return fmt.Errorf("forge: delete managed secret: %w", derr)
@@ -1747,7 +2202,7 @@ func (o *Orchestrator) DeprovisionConnection(ctx context.Context, tenantID, conn
 			}
 		}
 	}
-	return o.Connections.Delete(ctx, tenantID, connID)
+	return o.Connections.Delete(ctx, conn.TenantID, conn.ID)
 }
 
 // HookBaseURL is the origin every hook of this connection is registered
@@ -1775,6 +2230,33 @@ func (o *Orchestrator) inboundURL(conn Connection, webhookID string) string {
 }
 
 // ---- small helpers ----
+
+// hookOrigin is the scheme and host a hook URL delivers to, lowercased —
+// the part of the URL that decides who receives the hook's secret, as an
+// error message names it. A URL that does not parse, or names no host,
+// answers "".
+func hookOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+}
+
+// sameHookOrigin reports whether two hook URLs deliver to the same origin.
+// An empty or unparseable side has no origin to keep, so it is never the
+// same as anything.
+func sameHookOrigin(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
+}
 
 func signModeFor(p Provider) webhooks.SignatureMode {
 	switch p {
@@ -1875,6 +2357,17 @@ func carryOperatorWebhookSettings(cfg *webhooks.Config, prev webhooks.Config) {
 	// "when did this webhook last receive anything" — the one field an
 	// operator reads to tell a silent hook from an idle repo.
 	cfg.LastUsedAt = prev.LastUsedAt
+
+	// The routing switch (ADR-172 §8) is the one field here with an
+	// integration half: SetForgeRouting writes it on the integration, which
+	// owns it, and on this config, which deliveries are routed by. A
+	// provision has no opinion about it, so the rebuilt config keeps what the
+	// previous one enforces. Dropping it reverts a flipped repo to the server
+	// default with no error; dropping SpineSince makes legacy stop reading
+	// the claims the spine made, so a redelivery after a rollback launches
+	// again.
+	cfg.ForgeRouting = prev.ForgeRouting
+	cfg.SpineSince = prev.SpineSince
 
 	// Rate limit: enforced by the inbound middleware, so losing an operator's
 	// raise means deliveries silently 429 and reviews never launch — but an
@@ -2044,26 +2537,29 @@ func buildBotRules(bots []string, frByBot map[string]*bundle.ForgeRequirements, 
 	return rules
 }
 
-// backfillBotRules reconciles what a webhook config derives from its bots'
-// manifests, when the bot/event set is otherwise unchanged: the per-bot
-// routing table and whether a push must re-review. It rewrites the config
-// ONLY when something actually differs, so the common re-enable stays a true
-// no-op.
-//
-// Both reconciliations exist for the same reason — the ALREADY-provisioned
-// repo is the production case, and it reaches the short-circuit, not the full
-// path. A derivation that only runs on a fresh provision fixes nothing that
-// is already deployed.
-func (o *Orchestrator) backfillBotRules(ctx context.Context, webhookID string, bots []string, frByBot map[string]*bundle.ForgeRequirements, invByBot map[string][]bundle.Invocation) error {
+// backfillBotRules refreshes per-bot rules, commands and review on push
+// for an already provisioned repo. Re-enabling identical manifests should
+// leave the configuration version untouched.
+func (o *Orchestrator) backfillBotRules(ctx context.Context, webhookID string, bots []string,
+	frByBot map[string]*bundle.ForgeRequirements, invByBot map[string][]bundle.Invocation,
+	commands map[string][]webhooks.CommandRoute,
+) error {
 	if webhookID == "" {
 		return nil
 	}
 	want := resolveBotRules(bots, frByBot, invByBot)
 	cfg, err := o.Webhooks.Get(ctx, webhookID)
+	if errors.Is(err, webhooks.ErrNotFound) {
+		// Missing configs are handled by the surrounding projection path.
+		return nil
+	}
 	if err != nil {
-		// A missing config is reported by the surrounding provision paths; a
-		// backfill is best-effort reconciliation, not the authority on it.
-		return nil //nolint:nilerr
+		return fmt.Errorf("forge: read webhook %s to refresh bot routes: %w", webhookID, err)
+	}
+	// Without a lookup there is no evidence that a command was removed.
+	// An installed lookup returning zero commands does clear the map.
+	if o.Invocations == nil {
+		commands = cfg.CommandMap
 	}
 	// An operator pin of gate_enabled=false is an explicit per-repo decision
 	// to run without a merge gate — the "gate needs re-review-on-sync to
@@ -2076,10 +2572,12 @@ func (o *Orchestrator) backfillBotRules(ctx context.Context, webhookID string, b
 	gateOff := operatorGateDisabled(cfg.OperatorLaunchVars)
 	wantSync := anyBotGatesMerges(bots, frByBot) && !gateOff && !cfg.ReviewOnSyncPinned
 	dropSync := gateOff && cfg.ReviewOnSync && !cfg.ReviewOnSyncPinned
-	if reflect.DeepEqual(cfg.BotRules, want) && (!wantSync || cfg.ReviewOnSync) && !dropSync {
+	if reflect.DeepEqual(cfg.BotRules, want) && reflect.DeepEqual(cfg.CommandMap, commands) &&
+		(!wantSync || cfg.ReviewOnSync) && !dropSync {
 		return nil
 	}
 	cfg.BotRules = want
+	cfg.CommandMap = commands
 	// With no gate pin this only ever turns ON: an operator who deliberately
 	// disabled re-review on a repo whose bots gate must not have it silently
 	// re-enabled under them.
@@ -2163,7 +2661,7 @@ func operatorGateDisabled(vars map[string]string) bool {
 // A required check lives on ONE head SHA: if the bot does not re-run when the
 // author pushes a fix, the status is simply absent from the new head —
 // indistinguishable from "never reviewed" — and the PR is blocked with no way
-// forward but an admin bypass (observed live on SocialGouv/iterion#300). So
+// forward but an admin bypass (observed live on iterion-cloud/iterion#300). So
 // re-review on sync is not an operator preference on such a repo, it is what
 // makes the gate survivable. Derived from the DECLARED capability, never from
 // a bot id.
@@ -2280,17 +2778,10 @@ func sortedKeys(set map[string]bool) []string {
 // states (the review-pr vs revi-converse pattern); any other collision is a
 // provision error. Returns nil when no bot declares a command invocation (or
 // the Invocations lookup isn't wired), leaving Config.CommandMap unset.
-func (o *Orchestrator) buildCommandMap(ctx context.Context, teamID string, bots []string) (map[string][]webhooks.CommandRoute, error) {
-	if o.Invocations == nil {
-		return nil, nil
-	}
+func buildCommandMap(bots []string, invByBot map[string][]bundle.Invocation) (map[string][]webhooks.CommandRoute, error) {
 	out := map[string][]webhooks.CommandRoute{}
 	for _, b := range bots {
-		invs, err := o.Invocations(ctx, teamID, b)
-		if err != nil {
-			return nil, fmt.Errorf("forge: resolve invocations for %q: %w", b, err)
-		}
-		for _, inv := range invs {
+		for _, inv := range invByBot[b] {
 			if inv.Kind != bundle.InvocationKindCommand || inv.Command == nil {
 				continue
 			}
@@ -2304,7 +2795,7 @@ func (o *Orchestrator) buildCommandMap(ctx context.Context, teamID string, bots 
 				BotID:          b,
 				Mode:           string(mode),
 				ArgsVar:        inv.ArgsVar,
-				ContextVars:    inv.ContextVars,
+				ContextVars:    nilIfEmpty(inv.ContextVars),
 				Scope:          inv.Command.Scope,
 				MinReplierRole: inv.Command.MinReplierRole,
 				Disambiguator:  inv.Command.Disambiguator,
@@ -2394,14 +2885,17 @@ func (o *Orchestrator) verifyOperatorSettings(ctx context.Context, wantInteg Rep
 		!slices.Equal(integ.HoldLabels, wantInteg.HoldLabels),
 		!slices.Equal(integ.LabelAllowlist, wantInteg.LabelAllowlist),
 		!policiesEqualRouting(integ.Routing, wantInteg.Routing),
-		!integ.Pool.Equal(wantInteg.Pool):
+		!integ.Pool.Equal(wantInteg.Pool),
+		!botTriggersEqual(integ.BotTriggers, wantInteg.BotTriggers),
+		integ.ForgeRouting != wantInteg.ForgeRouting:
 		return fmt.Errorf("%w: the integration does not read back what was written — re-run the same request, provisioning converges (%w)", ErrProvisionDiverged, ErrProvisionDivergedRetry)
 	case !maps.Equal(cfg.OperatorLaunchVars, wantCfg.OperatorLaunchVars),
 		cfg.Overlap != wantCfg.Overlap,
 		!slices.Equal(cfg.HoldLabels, wantCfg.HoldLabels),
 		!slices.Equal(cfg.LabelAllowlist, wantCfg.LabelAllowlist),
 		!policiesEqualRouting(cfg.Routing, wantCfg.Routing),
-		!cfg.Pool.Equal(wantCfg.Pool):
+		!cfg.Pool.Equal(wantCfg.Pool),
+		cfg.ForgeRouting != wantCfg.ForgeRouting:
 		return fmt.Errorf("%w: the webhook config does not read back what was written — re-run the same request, provisioning converges (%w)", ErrProvisionDiverged, ErrProvisionDivergedRetry)
 	}
 	return nil
@@ -2477,4 +2971,37 @@ func nilIfEmptyRouting(p *llmroute.Policy) *llmroute.Policy {
 // verifyOperatorSettings).
 func policiesEqualRouting(a, b *llmroute.Policy) bool {
 	return reflect.DeepEqual(nilIfEmptyRouting(a), nilIfEmptyRouting(b))
+}
+
+// defaultUsesMu guards the lazily built default recorders of the forge
+// components. Package-level rather than a field: the components are struct
+// literals that callers copy, and a lock must not be copied.
+var defaultUsesMu sync.Mutex
+
+// CredentialUses is the recorder the orchestrator's openers record through:
+// Uses when wired, otherwise one ledger over the orchestrator's own stores,
+// built once.
+func (o *Orchestrator) CredentialUses() secrets.UseRecorder {
+	if o.Uses != nil {
+		return o.Uses
+	}
+	defaultUsesMu.Lock()
+	defer defaultUsesMu.Unlock()
+	if o.usesDefault == nil {
+		o.usesDefault = forgeStoresUseLedger(o.Connections, o.Secrets)
+	}
+	return o.usesDefault
+}
+
+// forgeStoresUseLedger is a ledger over a forge component's own stores: the
+// connections it opens tokens from and the generic secrets it opens.
+func forgeStoresUseLedger(conns connection.ForgeStore, gens secrets.GenericSecretStore) *secrets.UseLedger {
+	markers := map[secrets.CredentialKind]secrets.UseMarker{}
+	if conns != nil {
+		markers[secrets.CredentialForgeConn] = connection.ForgeConnUseMarker(conns)
+	}
+	if gens != nil {
+		markers[secrets.CredentialGenericSecret] = secrets.GenericSecretUseMarker(gens)
+	}
+	return secrets.NewUseLedger(nil, markers)
 }

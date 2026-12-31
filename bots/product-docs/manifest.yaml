@@ -255,6 +255,7 @@ when_to_use: |
   repos there.
 author: SocialGouv (devthejo) — product-docs/main.bot
 category: document
+tier: beta
 tags: [docs, ships-code]
 schema_version: 1
 
@@ -286,6 +287,14 @@ invocations:
     schedule: { suggested_cron: "0 5 * * 1", default_vars: { mode: incremental, open_mr: "true" } }
   - kind: board
 
+## What a run may push through the runner's git gateway: its own docs branch, never the default one.
+forge:
+  push: branches
+  token_scopes:
+    repository: write        # push the branch (through the run's git gateway)
+    pull_requests: write     # open the PR through the server (pull_open)
+    issues: write            # the back-link comment and, on a PR launch, the amend comment (issue_comment)
+
 ## Studio launch-form hierarchy: `primary` inputs render top-level in
 ## the declared order; `hidden` vars are internal plumbing kept out of
 ## the form (still settable via --var / bot_args).
@@ -299,5 +308,8 @@ launch:
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= 7.57.0"

@@ -6,17 +6,19 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/internal/storekit"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/schedgate"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/internal/storekit"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // Reasonable defaults for a new webhook (the operator can override).
@@ -38,10 +40,15 @@ func (s *Server) registerWebhookRoutes() {
 	// outlives the credential it is minted from: they go through the
 	// derivation chokepoint (auth.MintTeamToken), so the access token of a
 	// revoked session mints none (401) and a personal access token never
-	// does (403).
+	// does (403). The update asks the same question: it re-aims the delivery
+	// channel the token opened — the forge host it calls (forge_base_url),
+	// the stored keys and secrets it spends (key_overrides,
+	// secret_overrides), the connection it answers to — and each of those
+	// choices outlives the credential that writes it exactly as the token
+	// does, so a credential that may not open the channel may not re-aim it.
 	s.mux.Handle("POST /api/teams/{id}/webhooks", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleCreateWebhook))))
 	s.mux.Handle("GET /api/teams/{id}/webhooks/{webhook_id}", s.requireAuth(http.HandlerFunc(s.handleGetWebhook)))
-	s.mux.Handle("PATCH /api/teams/{id}/webhooks/{webhook_id}", s.requireAuth(http.HandlerFunc(s.handleUpdateWebhook)))
+	s.mux.Handle("PATCH /api/teams/{id}/webhooks/{webhook_id}", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleUpdateWebhook))))
 	s.mux.Handle("DELETE /api/teams/{id}/webhooks/{webhook_id}", s.requireAuth(http.HandlerFunc(s.handleDeleteWebhook)))
 	s.mux.Handle("POST /api/teams/{id}/webhooks/{webhook_id}/rotate", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleRotateWebhook))))
 	s.mux.Handle("GET /api/teams/{id}/webhooks/{webhook_id}/deliveries", s.requireAuth(http.HandlerFunc(s.handleListWebhookDeliveries)))
@@ -297,6 +304,10 @@ func (s *Server) handleListWebhooks(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []webhooks.Config{}
 	}
+	d := s.credentialDescriptorsFor(r.Context(), id, teamID)
+	for i := range list {
+		list[i] = webhookView(list[i], d)
+	}
 	writeJSON(w, struct {
 		Webhooks []webhooks.Config `json:"webhooks"`
 	}{Webhooks: list})
@@ -313,7 +324,15 @@ func (s *Server) handleGetWebhook(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, cfg)
+	writeJSON(w, webhookView(cfg, s.credentialDescriptorsFor(r.Context(), id, teamID)))
+}
+
+// webhookView is cfg as the caller whose descriptor verdict is d reads it:
+// the token's last4 and fingerprint are served only where d makes them
+// visible. A webhook is the team's, never a person's.
+func webhookView(cfg webhooks.Config, d credentialDescriptors) webhooks.Config {
+	d.apply("", &cfg.TokenLast4, &cfg.Fingerprint)
+	return cfg
 }
 
 func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
@@ -485,11 +504,18 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "%s", err.Error())
 		return
 	}
-	if err := s.validateSecretOverrides(teamTenantCtx(r.Context(), teamID), teamID, cfg.SecretOverrides); err != nil {
-		httpError(w, http.StatusBadRequest, "%s", err.Error())
+	tctx := teamTenantCtx(r.Context(), teamID)
+	if err := s.validateSecretOverrides(tctx, teamID, cfg.SecretOverrides, s.webhookOverrideLane(tctx, cfg)); err != nil {
+		httpError(w, secretOverrideStatus(err), "%s", err.Error())
 		return
 	}
-	if err := s.webhookConfigs.Create(r.Context(), cfg); err != nil {
+	// The receipt names the request as sent, its secret aside: a retry
+	// that changed any other input is another intent, not this one.
+	intent := req
+	intent.VendorSecret = nil
+	if err, answered := s.teamDoor(w, r, teamID, "create-webhook", teamID, append([]string{cfg.Name, string(cfg.Provider), rosterInput(cfg.Enabled), rosterInput(cfg.BotIDs), rosterInput(cfg.WildcardBots), cfg.DefaultBotID, rosterInput(cfg.KeyOverrides), rosterInput(cfg.SecretOverrides), cfg.ForgeBaseURL, cfg.ConnectorConnectionID}, rosterInput(intent)), func(tx context.Context) error { return s.webhookConfigs.Create(tx, cfg) }); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
@@ -504,6 +530,7 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 	defer guardCancel()
 	pins := s.reconcileLandedPins(guardCtx, teamID, cfg.KeyOverrides, cfg.SecretOverrides)
 	meta := map[string]any{"name": cfg.Name, "provider": string(cfg.Provider), "wildcard_bots": cfg.WildcardBots}
+	webhookPinAudit(cfg).put(meta, nil)
 	if len(pins.Cleared) > 0 {
 		meta["pins_cleared"] = pins.Cleared
 	}
@@ -520,7 +547,7 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 	pins.strip(cfg.KeyOverrides)
 	pins.strip(cfg.SecretOverrides)
 	w.WriteHeader(http.StatusCreated)
-	writeJSON(w, webhookWithToken{Config: cfg, Token: shown, PinsUnreconciled: pins.Unreconciled})
+	writeJSON(w, webhookWithToken{Config: webhookView(cfg, s.credentialDescriptorsFor(r.Context(), id, teamID)), Token: shown, PinsUnreconciled: pins.Unreconciled})
 }
 
 // sealWebhookHMAC is the thin wrapper around webhooks.SealHMACSecret —
@@ -580,11 +607,12 @@ func validateCredentialPinKeys(field string, pins map[string]string) error {
 // so the cross-org arm is a fail-fast UX guard, not the security boundary;
 // the spendability arm is the opposite — it is the ONLY place that arm can be
 // enforced, because an unspendable pin produces no refusal downstream at all.
-// Both machine lanes that carry pins share it: the webhook routes and the
-// trigger subscription routes.
+// Every machine lane that carries pins shares it: the webhook routes, the
+// trigger subscription routes and the schedule routes.
 //
 // actor is the identity the launch will resolve credentials under
-// (webhookActor / triggerSpineActor for the machine lanes). It fails CLOSED:
+// (webhookActor / triggerSpineActor / scheduledLaunchOwner for the machine
+// lanes). It fails CLOSED:
 // an empty actor matches no key's scope, so an unknown lane is treated as a
 // machine lane rather than skipping the arm — a credential guard with an
 // unused opt-out is a seam for the next caller's false negative.
@@ -600,51 +628,75 @@ func (s *Server) validateKeyOverrides(ctx context.Context, tenantID, actor strin
 		if err != nil {
 			return fmt.Errorf("key_overrides[%s]: api key %q not found", prov, keyID)
 		}
-		if k.TenantID != tenantID {
-			return fmt.Errorf("key_overrides[%s]: api key %q belongs to another org", prov, keyID)
-		}
-		if string(k.Provider) != prov {
-			return fmt.Errorf("key_overrides[%s]: api key %q is for provider %q", prov, keyID, k.Provider)
-		}
-		// A gateway key pins like any key of the team: the walk spends it,
-		// and the launch keeps such a pin exclusive (ADR-131 §6 — a pinned
-		// gateway key the run cannot seal refuses the launch by name,
-		// cloudpublisher's gatewayPinRefusal), so nothing here judges the
-		// provider.
-		//
-		// The one key a launch cannot spend is refused here: this lane fires
-		// under a synthetic actor no key is scoped to, so secrets.Resolve
-		// never even lists a user-scoped key as a candidate — a vendor pin is
-		// dropped and the run seals the team's default instead. Resolve
-		// cannot report it (an invisible key never reaches onWithheld, which
-		// answers for the bot and repository audiences only), so the write
-		// refuses it, and the operator's explicit choice is never replaced in
-		// silence. The secret twin below has always refused the same shape.
-		if !secrets.SpendableBy(k, tenantID, actor) {
-			return fmt.Errorf("key_overrides[%s]: api key %q is not spendable by this lane — it launches as %q, which sees only this team's org-scoped keys, so the pin would be dropped at launch; pin an org-scoped key of this team or clear the pin", prov, keyID, actor)
+		if err := keyPinFault(prov, keyID, k, tenantID, actor); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// validateSecretOverrides rejects a webhook secret override that references a
-// stored secret the webhook's tenant doesn't own at the org level. Like the
-// key-override guard, the resolver is already tenant-scoped (a foreign id
-// silently won't bind), so this is a fail-fast UX check.
-func (s *Server) validateSecretOverrides(ctx context.Context, tenantID string, overrides map[string]string) error {
+// keyPinFault judges one key pin against the key it names, read: the key
+// must be the tenant's, of the pinned provider, and spendable by the actor
+// the lane launches under. The write validator above asks it, and so does the
+// scheduled tick for the schedule's own pins (judgeScheduleKeyPins), so the
+// pin a write admitted is held to the same rule when it is spent.
+func keyPinFault(prov, keyID string, k secrets.ApiKey, tenantID, actor string) error {
+	if k.TenantID != tenantID {
+		return fmt.Errorf("key_overrides[%s]: api key %q belongs to another org", prov, keyID)
+	}
+	if string(k.Provider) != prov {
+		return fmt.Errorf("key_overrides[%s]: api key %q is for provider %q", prov, keyID, k.Provider)
+	}
+	// A gateway key pins like any key of the team: the walk spends it, and
+	// the launch keeps such a pin exclusive (ADR-131 §6 — a pinned gateway
+	// key the run cannot seal refuses the launch by name, cloudpublisher's
+	// gatewayPinRefusal), so nothing here judges the provider.
+	//
+	// The one key a launch cannot spend is refused here: a machine lane fires
+	// under a synthetic actor no key is scoped to, so secrets.Resolve never
+	// even lists a user-scoped key as a candidate — a vendor pin is dropped
+	// and the run seals the team's default instead. Resolve cannot report it
+	// (an invisible key never reaches onWithheld, which answers for the bot
+	// and repository audiences only), so the pin is refused here, and the
+	// operator's explicit choice is never replaced in silence. The secret
+	// twin below has always refused the same shape.
+	if !secrets.SpendableBy(k, tenantID, actor) {
+		return fmt.Errorf("key_overrides[%s]: api key %q is not spendable by this lane — it launches as %q, which sees only this team's org-scoped keys, so the pin would be dropped at launch; pin an org-scoped key of this team or clear the pin", prov, keyID, actor)
+	}
+	return nil
+}
+
+// validateSecretOverrides judges a machine lane's secret_overrides at write
+// time. Each pin must name an org-scoped secret of the lane's tenant (the
+// resolver is tenant-scoped anyway, so that arm is a fail-fast UX check),
+// and must pass the forge credential binding the chokepoint applies when
+// the secret is presented (judgeSecretOverrideBinding): a pin a delivery
+// would refuse is refused here, where the refusal still reaches the
+// operator. An error wrapping errForgeBindingCheck is a server fault
+// (secretOverrideStatus).
+func (s *Server) validateSecretOverrides(ctx context.Context, tenantID string, overrides map[string]string, lane secretOverrideLane) error {
 	if err := validateCredentialPinKeys("secret_overrides", overrides); err != nil {
 		return err
 	}
 	if len(overrides) == 0 || s.genericSecrets == nil {
 		return nil
 	}
-	for name, secretID := range overrides {
+	names := make([]string, 0, len(overrides))
+	for name := range overrides {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		secretID := overrides[name]
 		sec, err := s.genericSecrets.Get(ctx, secretID)
 		if err != nil {
 			return fmt.Errorf("secret_overrides[%s]: stored secret %q not found", name, secretID)
 		}
 		if sec.ScopeTeamID != tenantID || sec.ScopeUserID != "" {
 			return fmt.Errorf("secret_overrides[%s]: secret %q must be an org-scoped secret of this team", name, secretID)
+		}
+		if err := s.judgeSecretOverrideBinding(ctx, tenantID, name, secretID, lane); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -657,14 +709,26 @@ func (s *Server) handleUpdateWebhook(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "admin or owner required")
 		return
 	}
-	cfg, ok := s.webhookForTenant(w, r, teamID, r.PathValue("webhook_id"))
-	if !ok {
-		return
-	}
 	var req webhookConfigReq
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	// The receipt names the patch as sent, never the row it was merged
+	// into: a later editor's change is not a change of this intent. It is
+	// asked before the row is read, so the retry of a committed edit is
+	// answered even when the row has since gone.
+	intent := req
+	intent.VendorSecret = nil
+	receipt := []string{rosterInput(intent)}
+	starter, prepared := s.prepareTeamDoor(w, r, teamID, mfa.Manage, "update-webhook", r.PathValue("webhook_id"), receipt)
+	if !prepared {
+		return
+	}
+	cfg, ok := s.webhookForTenant(w, r, teamID, r.PathValue("webhook_id"))
+	if !ok {
+		return
+	}
+	pinsBefore := webhookPinAudit(cfg)
 	// The lane KIND is immutable on an existing config (ADR-162 decision
 	// 1). A flip would re-read every parked debounce target of the other
 	// kind through the disjointness gate — silently terminally, since the
@@ -729,6 +793,26 @@ func (s *Server) handleUpdateWebhook(w http.ResponseWriter, r *http.Request) {
 				"this org requires approval for expanding a managed integration's automation — request the change through the repo-bots API (/api/teams/{id}/forge/repo-bots), which queues it for an org admin")
 			return
 		}
+	}
+	// On a config the integration manages and routes to the spine, the
+	// config's LaunchVars must stay the manifest union (ADR-172 §6): a hand
+	// pin here would leak across bots the spine launches — the spine builds
+	// each bot's vars from its own subscription, never from this map. The
+	// pin is refused without writing, naming the keys it refuses; a managed
+	// config on full legacy still accepts it.
+	if req.LaunchVars != nil && cfg.ProvisionIntegrationID != "" &&
+		(cfg.ForgeRouting.Issues == webhooks.RoutingSpine ||
+			cfg.ForgeRouting.PullRequests == webhooks.RoutingSpine ||
+			cfg.ForgeRouting.Comments == webhooks.RoutingSpine) {
+		keys := make([]string, 0, len(req.LaunchVars))
+		for k := range req.LaunchVars {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		httpError(w, http.StatusConflict,
+			"launch_vars_on_spine: a spine-routed config's launch_vars stay the manifest union — the pins %s would leak across the bots the spine launches from their own subscriptions; set them on the integration's launch_vars (the operator layer), or in the bots' manifests",
+			strings.Join(keys, ", "))
+		return
 	}
 	if req.Name != nil {
 		cfg.Name = *req.Name
@@ -798,10 +882,6 @@ func (s *Server) handleUpdateWebhook(w http.ResponseWriter, r *http.Request) {
 		cfg.KeyOverrides = req.KeyOverrides
 	}
 	if req.SecretOverrides != nil {
-		if err := s.validateSecretOverrides(teamTenantCtx(r.Context(), teamID), teamID, req.SecretOverrides); err != nil {
-			httpError(w, http.StatusBadRequest, "%s", err.Error())
-			return
-		}
 		cfg.SecretOverrides = req.SecretOverrides
 	}
 	if req.AuthorizedRepliers != nil {
@@ -865,8 +945,23 @@ func (s *Server) handleUpdateWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		cfg.BotIDs, cfg.WildcardBots = newBotIDs, newWildcard
 	}
+	// The pins are judged on the document this edit stores, not on the
+	// request: a new forge_base_url changes what every stored pin may reach,
+	// and the bot scope (bot_ids, wildcard_bots, default_bot_id) decides the
+	// forge-secret names a managed pin may sit under, so an edit of any of
+	// them alone is judged against the pins it keeps.
+	if req.SecretOverrides != nil || req.ForgeBaseURL != nil ||
+		req.BotIDs != nil || req.WildcardBots != nil || req.DefaultBotID != nil {
+		tctx := teamTenantCtx(r.Context(), teamID)
+		if err := s.validateSecretOverrides(tctx, teamID, cfg.SecretOverrides, s.webhookOverrideLane(tctx, cfg)); err != nil {
+			httpError(w, secretOverrideStatus(err), "%s", err.Error())
+			return
+		}
+	}
 	cfg.UpdatedAt = time.Now().UTC()
-	if err := s.webhookConfigs.Update(r.Context(), cfg); err != nil {
+	if err, answered := s.commitDoor(w, r, starter, receipt, func(tx context.Context) error { return s.webhookConfigs.Update(tx, cfg) }); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, webhooks.ErrConflict) {
 			httpError(w, http.StatusConflict, "%v", err)
 			return
@@ -888,6 +983,7 @@ func (s *Server) handleUpdateWebhook(w http.ResponseWriter, r *http.Request) {
 	defer guardCancel()
 	pins := s.reconcileLandedPins(guardCtx, teamID, cfg.KeyOverrides, cfg.SecretOverrides)
 	meta := map[string]any{"name": cfg.Name, "enabled": cfg.Enabled}
+	webhookPinAudit(cfg).put(meta, pinsBefore)
 	if len(pins.Cleared) > 0 {
 		meta["pins_cleared"] = pins.Cleared
 	}
@@ -903,7 +999,7 @@ func (s *Server) handleUpdateWebhook(w http.ResponseWriter, r *http.Request) {
 	// 204 owes: answer with the row as the store now holds it.
 	pins.strip(cfg.KeyOverrides)
 	pins.strip(cfg.SecretOverrides)
-	writeJSON(w, cfg)
+	writeJSON(w, webhookView(cfg, s.credentialDescriptorsFor(r.Context(), id, teamID)))
 }
 
 func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
@@ -913,7 +1009,14 @@ func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "admin or owner required")
 		return
 	}
-	cfg, ok := s.webhookForTenant(w, r, teamID, r.PathValue("webhook_id"))
+	// The receipt is asked before the row is read: the retry of a committed
+	// deletion is answered, although the row is gone.
+	webhookID := r.PathValue("webhook_id")
+	starter, prepared := s.prepareTeamDoor(w, r, teamID, mfa.Manage, "delete-webhook", webhookID, nil)
+	if !prepared {
+		return
+	}
+	cfg, ok := s.webhookForTenant(w, r, teamID, webhookID)
 	if !ok {
 		return
 	}
@@ -921,11 +1024,24 @@ func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusConflict, "this webhook is managed by a forge integration — disable it from the Integrations tab instead")
 		return
 	}
-	if err := s.webhookConfigs.Delete(r.Context(), r.PathValue("webhook_id")); err != nil {
+	if err, answered := s.commitDoor(w, r, starter, nil, func(tx context.Context) error {
+		live, e := s.readWebhookForTenant(tx, teamID, cfg.ID)
+		if e != nil {
+			return e
+		}
+		if live.Version != cfg.Version || live.ProvisionedBy != "" {
+			return errPlatformCAS
+		}
+		return s.webhookConfigs.Delete(tx, r.PathValue("webhook_id"))
+	}); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	s.auditTenant(r, teamID, "webhook.deleted", "webhook", r.PathValue("webhook_id"), nil)
+	deleteMeta := map[string]any{"name": cfg.Name}
+	webhookPinAudit(cfg).put(deleteMeta, nil)
+	s.auditTenant(r, teamID, "webhook.deleted", "webhook", cfg.ID, deleteMeta)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -936,7 +1052,13 @@ func (s *Server) handleRotateWebhook(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "admin or owner required")
 		return
 	}
-	cfg, ok := s.webhookForTenant(w, r, teamID, r.PathValue("webhook_id"))
+	// The receipt is asked before the row is read, as for a deletion.
+	webhookID := r.PathValue("webhook_id")
+	starter, prepared := s.prepareTeamDoor(w, r, teamID, mfa.Manage, "rotate-webhook", webhookID, nil)
+	if !prepared {
+		return
+	}
+	cfg, ok := s.webhookForTenant(w, r, teamID, webhookID)
 	if !ok {
 		return
 	}
@@ -991,7 +1113,9 @@ func (s *Server) handleRotateWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		cfg.HMACSecretSealed = sealed
 	}
-	if err := s.webhookConfigs.Update(r.Context(), cfg); err != nil {
+	if err, answered := s.commitDoor(w, r, starter, nil, func(tx context.Context) error { return s.webhookConfigs.Update(tx, cfg) }); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, webhooks.ErrConflict) {
 			httpError(w, http.StatusConflict, "%v", err)
 			return
@@ -1000,7 +1124,7 @@ func (s *Server) handleRotateWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditTenant(r, teamID, "webhook.rotated", "webhook", cfg.ID, map[string]any{"name": cfg.Name})
-	writeJSON(w, webhookWithToken{Config: cfg, Token: plaintext})
+	writeJSON(w, webhookWithToken{Config: webhookView(cfg, s.credentialDescriptorsFor(r.Context(), id, teamID)), Token: plaintext})
 }
 
 func (s *Server) handleListWebhookDeliveries(w http.ResponseWriter, r *http.Request) {
@@ -1029,5 +1153,5 @@ func (s *Server) handleListWebhookDeliveries(w http.ResponseWriter, r *http.Requ
 	}
 	writeJSON(w, struct {
 		Deliveries []webhooks.Delivery `json:"deliveries"`
-	}{Deliveries: list})
+	}{Deliveries: webhooks.DeliveriesForRead(list)})
 }

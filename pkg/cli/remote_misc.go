@@ -17,6 +17,23 @@ func RemoteGetPrint(ctx context.Context, c *RemoteClient, p *Printer, path strin
 	return nil
 }
 
+// RemoteDownload streams a complete, nonempty binary GET response unchanged
+// in either output mode. HTTP errors follow the usual API path.
+func RemoteDownload(ctx context.Context, c *RemoteClient, p *Printer, path string) error {
+	out, err := p.binaryOutput()
+	if err != nil {
+		return err
+	}
+	code, body, err := c.doRequest(ctx, "GET", path, nil, "", "", out)
+	if err != nil {
+		return err
+	}
+	if code/100 != 2 {
+		return c.refuseAPI(code, "GET", path, body)
+	}
+	return nil
+}
+
 // RemoteSendPrint sends a request with an optional raw JSON body and
 // prints the response — the shared implementation for long-tail
 // mutation commands driven by --data.

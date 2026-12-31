@@ -8,14 +8,15 @@ package cloudsched
 import (
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
 	"github.com/robfig/cron/v3"
 
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/schedgate"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
 )
 
 // ScheduledBot is one cron-scheduled bot run. When RepoURL is set the cloud
@@ -87,6 +88,14 @@ type ScheduledBot struct {
 	// it came from; an operator's block (the flag false) is the more
 	// specific voice and survives until the operator speaks again.
 	RoutingFromIntegration bool `bson:"routing_from_integration,omitempty" json:"routing_from_integration,omitempty"`
+	// KeyOverrides pins a BYOK api key per LLM provider (provider name →
+	// api key id) for every run this schedule launches — the schedule's own
+	// voice, written only through the schedule routes (validated against the
+	// identity the tick launches under) and carried across an integration
+	// rebuild. A repo-bound schedule's integration pins are NOT copied here:
+	// the tick reads them live from the integration, and this map wins over
+	// them provider by provider. nil = the schedule pins nothing.
+	KeyOverrides map[string]string `bson:"key_overrides,omitempty" json:"key_overrides,omitempty"`
 
 	// NextFireAt is the next UTC instant this schedule is due. The ticker
 	// CAS-advances it the moment it claims a tick, so a second replica racing
@@ -95,9 +104,11 @@ type ScheduledBot struct {
 	NextFireAt time.Time  `bson:"next_fire_at" json:"next_fire_at"`
 	LastFireAt *time.Time `bson:"last_fire_at,omitempty" json:"last_fire_at,omitempty"`
 
-	// LastError is the verdict of the last tick that consumed a slot: empty
+	// LastError is the verdict of the last tick that consumed or held a slot
+	// (Ticker.recordLaunchVerdict names the holds that write none): empty
 	// means the launch went through, a message says why it did not (an org
-	// launch-gate denial, a run service that refused the run). LastErrorAt is
+	// launch-gate denial, recorded as its class `launch gate: <reason>`; a
+	// run service that refused the run). LastErrorAt is
 	// when that verdict was recorded. Both are rendered by
 	// GET /api/teams/{id}/schedules and `iterion remote schedules list`, so a
 	// schedule that stopped producing runs is visible to its operator instead
@@ -164,13 +175,18 @@ type Store interface {
 	// ListDue returns enabled schedules whose next_fire_at <= now (capped by
 	// limit, 0 = no cap), oldest-due first.
 	ListDue(ctx context.Context, now time.Time, limit int) ([]ScheduledBot, error)
+	// ListEnabled returns every enabled schedule of every tenant, oldest
+	// next_fire_at first (ties on the id). Uncapped: the schedule-outcome
+	// watch evaluates each row's health, and a capped listing would leave
+	// the rows past the cap unwatched.
+	ListEnabled(ctx context.Context) ([]ScheduledBot, error)
 	// ClaimTick atomically advances a schedule's next_fire_at from expectedNext
 	// to newNext (and stamps last_fire_at = firedAt), returning true only when
 	// THIS caller won the CAS. A losing replica gets (false, nil). This is the
 	// exactly-once primitive — no leader election.
 	ClaimTick(ctx context.Context, id string, expectedNext, newNext, firedAt time.Time) (bool, error)
-	// MarkLaunchError records the verdict of the tick that just consumed a
-	// slot: a non-empty message raises last_error with its instant, "" clears
+	// MarkLaunchError records the verdict of the tick that just consumed or
+	// held a slot: a non-empty message raises last_error with its instant, "" clears
 	// both. A TARGETED field write, never a read-modify-replace: the ticker
 	// holds the copy ListDue returned, and an operator retuning the schedule
 	// in between must not lose the edit to a health write.
@@ -187,8 +203,8 @@ type Store interface {
 	// no-op on the store's own equality check).
 	MarkRunOutcome(ctx context.Context, id, runID, status, errMsg, errCode string, at time.Time) error
 	// Update applies a partial mutation to an existing schedule. Only the
-	// non-nil fields of patch are written; NextFireAt is recomputed from the
-	// new Cron when Cron is set.
+	// supplied fields are written. A caller changing the cadence supplies
+	// the new NextFireAt alongside it.
 	Update(ctx context.Context, id string, patch SchedulePatch) (ScheduledBot, error)
 	Delete(ctx context.Context, id string) error
 	DeleteByIntegration(ctx context.Context, tenantID, integrationID string) error
@@ -196,8 +212,8 @@ type Store interface {
 
 // SchedulePatch describes the mutable slice of ScheduledBot the manual CRUD
 // endpoint exposes. Nil field = leave untouched. Cron carries the new
-// expression when set (already validated by ValidateCron); the store
-// recomputes NextFireAt through NextFire(cron, now).
+// expression when set (already validated by ValidateCron). The caller
+// computes NextFireAt so that an unrelated edit preserves a claimed slot.
 type SchedulePatch struct {
 	Cron            *string
 	IntervalSeconds *int
@@ -222,6 +238,9 @@ type SchedulePatch struct {
 	// together are contradictory — the route handler refuses that shape.
 	Pool      *PoolBinding
 	ClearPool bool
+	// KeyOverrides replaces the schedule's key pins wholesale: nil = leave
+	// untouched, a pointer to an empty (or nil) map clears them.
+	KeyOverrides *map[string]string
 	// Retry policy fields; nil = leave untouched. An explicit empty string
 	// (or 0) clears the field so the schedule stops overriding the bot.
 	RetryUsageWindow *string
@@ -320,6 +339,14 @@ func applySchedulePatch(sb *ScheduledBot, patch SchedulePatch) {
 	if patch.Pool != nil {
 		sb.Pool = patch.Pool
 		sb.PoolFromIntegration = false
+	}
+	if patch.KeyOverrides != nil {
+		// A cleared map is stored as no map, so the row reads the same
+		// whichever store holds it (the Mongo twin omits an empty one).
+		sb.KeyOverrides = nil
+		if len(*patch.KeyOverrides) > 0 {
+			sb.KeyOverrides = maps.Clone(*patch.KeyOverrides)
+		}
 	}
 	if patch.RetryUsageWindow != nil {
 		sb.RetryUsageWindow = *patch.RetryUsageWindow

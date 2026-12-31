@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/forge"
 )
 
 // AdminClient talks to one Forgejo/Gitea instance as one connection.
@@ -279,6 +279,13 @@ func (c *AdminClient) CreateOAuthApp(ctx context.Context, spec forge.OAuthAppSpe
 		ClientSecret:  out.ClientSecret,
 		ProviderAppID: strconv.FormatInt(out.ID, 10),
 	}, nil
+}
+
+func (c *AdminClient) DeleteOAuthApp(ctx context.Context, providerAppID int64) error {
+	if providerAppID <= 0 {
+		return fmt.Errorf("invalid OAuth application id")
+	}
+	return c.http().DoTyped(ctx, http.MethodDelete, "/user/applications/oauth2/"+strconv.FormatInt(providerAppID, 10), "delete oauth app", nil, nil)
 }
 
 var _ forge.OAuthAppProvisioner = (*AdminClient)(nil)

@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/botsource"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/botsource"
 )
 
 // The per-file routes are what a CLIENT writes a bundle through — the studio's
@@ -277,7 +277,7 @@ func TestAnIfMatchTokenOnADeletedBotIsRefusedAsGoneNotResurrected(t *testing.T) 
 	r.SetPathValue("id", "t1")
 	r.SetPathValue("slug", "ghost")
 	w := httptest.NewRecorder()
-	s.writeBotSource(w, r, "t1", "ed", botsource.BotSource{
+	s.writeBotSource(w, r, botSourceIntent{tenant: "t1", slug: "ghost", operation: "bot-source-put"}, "ed", botsource.BotSource{
 		TenantID: "t1",
 		Slug:     "ghost",
 		Files:    map[string]string{botsource.MainBotFile: testBotMain},
@@ -299,7 +299,7 @@ func TestAnIfMatchTokenOnADeletedBotIsRefusedAsGoneNotResurrected(t *testing.T) 
 
 	// …and a creation, which carries no token, still goes through.
 	w2 := httptest.NewRecorder()
-	s.writeBotSource(w2, r, "t1", "ed", botsource.BotSource{
+	s.writeBotSource(w2, r, botSourceIntent{tenant: "t1", slug: "ghost", operation: "bot-source-put"}, "ed", botsource.BotSource{
 		TenantID: "t1",
 		Slug:     "ghost",
 		Files:    map[string]string{botsource.MainBotFile: testBotMain},

@@ -5,8 +5,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
 )
 
 // buildRunInputs assembles the input map for [runtime.Engine.Run]
@@ -20,6 +20,12 @@ import (
 // in scope here. An unknown preset name returns a user-readable error
 // listing the available names, since this is a CLI argument mistake
 // the operator can correct.
+//
+// A --var is argv bytes, and a preset value is what its source decoded:
+// both are kept as given, so the engine and the executor read the same
+// bytes. The run's record reads them once, at the launch preimage
+// (store.FreezeRunLaunch), as a legacy record reads them back on a legacy
+// birth.
 func buildRunInputs(wf *ir.Workflow, presetName string, vars map[string]string, allowUnknown bool) (map[string]any, error) {
 	inputs := make(map[string]any)
 	if presetName != "" {
@@ -50,7 +56,7 @@ func buildRunInputs(wf *ir.Workflow, presetName string, vars map[string]string, 
 	// (--allow-unknown-inputs): the keys ride, said — forwarding an
 	// undeclared payload key to a subbot through {{input.*}} is their
 	// legitimate use (C149). The engine-injected names are carved out
-	// (#2416): an env-shaped bot-var dial (a provision's ITERION_VIBE_*)
+	// (#2416): an env-shaped bot-var dial (a provision's stamped ITERION_* name)
 	// names no var and is none the less a real input — and this CLI is
 	// also the detached runner's subprocess, so refusing here would kill a
 	// launch the server already admitted.

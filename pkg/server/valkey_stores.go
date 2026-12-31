@@ -6,14 +6,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native/boardops"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native/boardops"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Valkey-backed implementations of the per-pod state stores (forge CSRF state,
@@ -69,7 +70,7 @@ func (s *valkeyForgeStateStore) take(state string) (forgePending, bool) {
 		return forgePending{}, false
 	}
 	var p forgePending
-	if json.Unmarshal(b, &p) != nil {
+	if json.Unmarshal(b, &p) != nil || p.State != state || !p.live(s.ttl) {
 		return forgePending{}, false
 	}
 	return p, true
@@ -357,17 +358,43 @@ func (s *valkeyForgePublishTokenStore) updateKey(key string, fn func(*ForgePubli
 		found = err == nil
 		return err
 	}
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < grantUpdateAttempts; attempt++ {
 		err := s.rdb.Watch(ctx, txf, key)
 		if err == redis.TxFailedErr {
-			continue // the grant changed under us: read it again
+			// The grant changed under us: read it again, after a randomized
+			// pause, so a burst of writers on one grant (concurrent claims and
+			// releases of one run) spreads out instead of colliding again.
+			if !grantUpdateBackoff(ctx, attempt) {
+				break
+			}
+			continue
 		}
 		if err != nil {
 			return false, fmt.Errorf("update forge publish grant: %w", err)
 		}
 		return found, nil
 	}
-	return false, fmt.Errorf("update forge publish grant: still contended after 3 attempts")
+	return false, fmt.Errorf("update forge publish grant: still contended after %d attempts within %s", grantUpdateAttempts, valkeyOpTimeout)
+}
+
+// grantUpdateAttempts bounds a grant's optimistic read-modify-write. A claim
+// or a release that gives up leaves the grant wrong (a release lost keeps a
+// slot and turns a retriable refusal into a repeat), so the budget outlasts
+// any burst one run's calls can make; valkeyOpTimeout bounds it in time.
+const grantUpdateAttempts = 16
+
+// grantUpdateBackoff sleeps a random 0..2^min(attempt,6) ms before the next
+// attempt, and reports false once ctx's deadline leaves no room for it.
+func grantUpdateBackoff(ctx context.Context, attempt int) bool {
+	ceiling := time.Duration(1<<min(attempt, 6)) * time.Millisecond
+	t := time.NewTimer(rand.N(ceiling) + time.Millisecond)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
 }
 
 // mergeGrantJSON writes g over the stored blob raw, keeping the keys this
@@ -399,7 +426,7 @@ func mergeGrantJSON(raw []byte, g ForgePublishGrant) ([]byte, error) {
 
 // forgePublishGrantKeys are the JSON keys ForgePublishGrant owns; a test pins
 // the list to the struct's tags.
-var forgePublishGrantKeys = []string{"team_id", "connection_id", "repo", "bot", "capabilities", "dispatch_workflow", "no_pull_request", "dispatches", "verdict", "refusal", "deferred", "shared", "cut_back"}
+var forgePublishGrantKeys = []string{"team_id", "connection_id", "repo", "bot", "gate_context", "capabilities", "dispatch_workflow", "no_pull_request", "pull_number", "run_ids", "dispatches", "schedule_id", "repo_integration_id", "alert_dismissals", "review_bots", "review_launches", "verdict", "refusal", "deferred", "shared", "cut_back"}
 
 func (s *valkeyForgePublishTokenStore) lookup(token string) (ForgePublishGrant, bool) {
 	ctx, cancel := valkeyCtx()
@@ -491,9 +518,12 @@ func newValkeyAuthRateLimiter(rdb redis.UniversalClient) *valkeyAuthRateLimiter 
 	return &valkeyAuthRateLimiter{rdb: rdb, now: time.Now}
 }
 
-func (r *valkeyAuthRateLimiter) allow(key string, cfg authBucketCfg) (bool, time.Duration) {
+// allow runs the token bucket and returns Valkey's error, or a reply it
+// cannot read, as an error: the caller (Server.rateLimit) decides what an
+// unanswered limiter means, and counts it.
+func (r *valkeyAuthRateLimiter) allow(key string, cfg authBucketCfg) (bool, time.Duration, error) {
 	if cfg.rate <= 0 {
-		return true, 0
+		return true, 0, nil
 	}
 	ctx, cancel := valkeyCtx()
 	defer cancel()
@@ -502,19 +532,21 @@ func (r *valkeyAuthRateLimiter) allow(key string, cfg authBucketCfg) (bool, time
 	res, err := rateLimitScript.Run(ctx, r.rdb, []string{rateLimitKeyPrefix + key},
 		cfg.rate, cfg.burst, r.now().UnixMilli(), ttlMs).Result()
 	if err != nil {
-		// Fail-open: a Valkey blip must not lock everyone out of login.
-		return true, 0
+		return false, 0, fmt.Errorf("valkey rate limit script: %w", err)
 	}
 	arr, ok := res.([]any)
 	if !ok || len(arr) != 2 {
-		return true, 0
+		return false, 0, fmt.Errorf("valkey rate limit script: unexpected reply %T %v", res, res)
 	}
-	allowed, _ := arr[0].(int64)
-	retryMs, _ := arr[1].(int64)
+	allowed, okA := arr[0].(int64)
+	retryMs, okR := arr[1].(int64)
+	if !okA || !okR {
+		return false, 0, fmt.Errorf("valkey rate limit script: unexpected reply elements %T, %T", arr[0], arr[1])
+	}
 	if allowed == 1 {
-		return true, 0
+		return true, 0, nil
 	}
-	return false, time.Duration(retryMs) * time.Millisecond
+	return false, time.Duration(retryMs) * time.Millisecond, nil
 }
 
 // refund gives one token back to the named bucket (see refundScript). An

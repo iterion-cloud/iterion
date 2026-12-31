@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 func adminForgeReq(ctx context.Context, method, path, body, appID string) *http.Request {
@@ -26,7 +26,7 @@ func adminForgeReq(ctx context.Context, method, path, body, appID string) *http.
 func TestAdminForgeOAuthApps_PlatformRegistrationServesEveryTeam(t *testing.T) {
 	s := newForgeOAuthAppTestServer(t)
 	s.forgeConnections = connection.NewMemoryForgeStore()
-	ctx := superAdminCtx()
+	ctx := liveSuperAdminCtx(t, s)
 
 	for _, tc := range []struct{ name, body, want string }{
 		{"missing secret", `{"provider":"gitlab","client_id":"cid"}`, "client_id and client_secret"},

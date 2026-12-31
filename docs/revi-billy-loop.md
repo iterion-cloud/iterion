@@ -122,7 +122,7 @@ The webhook tail resolves everything from the PR and the repo integration:
    when he parks on a quota, the platform's pause notice. That notice is
    written for a review and currently mislabels a parked fixer ("Review
    paused … a new push restarts it sooner" — a push is exactly what NOT to
-   do while he works; SocialGouv/iterion#650). Nothing is wrong: wait for
+   do while he works; iterion-cloud/iterion#650). Nothing is wrong: wait for
    his push, or for the `pending` claim that follows it.
 
 ## Session discipline (the gotchas)
@@ -145,7 +145,7 @@ The webhook tail resolves everything from the PR and the repo integration:
   `iterion/run-<run-id>` (`final_branch` / `final_commit` on the run doc;
   the richer chain of successive attempts wins). But a **resume re-clones
   the branch head and restarts the campaign from scratch**, redoing the
-  banked work (SocialGouv/iterion#652). If the retry cannot finish in the
+  banked work (iterion-cloud/iterion#652). If the retry cannot finish in the
   budget left, deliver the banked chain by hand: fast-forward it onto the
   PR branch AFTER the full validation (`task check`, `-race`, conformance —
   a chain committed in stride is not gate-verified and can be red), say so
@@ -160,7 +160,7 @@ The webhook tail resolves everything from the PR and the repo integration:
 - **When the WEEKLY cap parks the gate**, the reset can be days out and
   the review's `pending` claim blocks the PR that long. The maintainer
   override (`/revi approve`, [merge-gate.md](merge-gate.md)) force-greens the
-  check on the current head; the admin merge-queue bypass is the last resort.
+  check on the current head; the admin bypass is the last resort.
 - **A deliberate pass still needs Billy to be able to run.** When the *weekly*
   cap is hard-blocking, the reset can be days out and the pass has no path:
   fix the findings yourself, say so on the PR against their finding ids, and
@@ -197,20 +197,22 @@ files) requires proof that the runtime token carries `workflows:write` and
 outside this GitHub permission check.
 
 The App mint response supplies the actual permission set. The server stores
-it with the sealed managed token, its full SHA256 identity and expiry;
-rotation replaces both together. The installation grant and the diagnostic
-last-minted-per-installation cache never authorize the check. The run sends
-only its token digest to the read-only, repository/team/host-scoped
-`POST /api/v1/forge/delivery-preflight` callback under its existing run grant.
-No permission is added to the App automatically.
+it with the sealed token, its full SHA256 identity and expiry; rotation
+replaces both together. The installation grant and the diagnostic
+last-minted-per-installation cache never authorize the check. The run holds no
+forge credential and sends none: it asks the read-only,
+repository/team/host-scoped `POST /api/v1/forge/delivery-preflight` callback
+about its pull request under its existing run grant, and the server answers
+about the run's own credential — the per-run installation token it minted for
+the run, the one the git gateway pushes with. No permission is added to the
+App automatically.
 
-A missing, expired, rotated or narrower proof — a refusal the server
-ANSWERED — refuses the run with `FORGE_PERMISSION_DENIED` before analysis. The operator can deliberately
-approve delivery permissions on the App, refresh its managed token and
-launch a new run. Classic PAT/OAuth tokens can instead prove `workflow` plus
-repository scopes through the actual token's GitHub `/user` response.
-Fine-grained PATs and external App tokens without managed mint evidence
-remain unverified; their permission cannot be inferred from token syntax.
+A missing, expired or narrower proof refuses the run with
+`FORGE_PERMISSION_DENIED` before analysis only when the server ANSWERED it from
+the permission map the forge recorded at mint; the per-run token carries
+`contents` and `metadata` only, so a workflow-changing diff is refused there.
+A connection that is not a GitHub App is outside this restriction and its
+delivery proceeds; the push reports its own refusal.
 A question nobody answered is a different refusal, and the only one the
 probe can reach without a well-formed answer in hand: every shape of
 no-response — a refused or dropped connection, a timeout, a status the endpoint

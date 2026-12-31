@@ -26,12 +26,14 @@ runtime. External edges address an instance's nodes via the dotted reference
 `prefix.node`.
 
 ```iter fragment
+dsl: 2
+
 group review_block(target, max_fix):
   judge check:
     model: "anthropic/claude-sonnet-4-6"
     output: verdict
   tool fix:
-    command: "echo fixing {{params.target}}"
+    command: "echo fixing {{params.target}} >&2"
     output: empty
   check -> fix when not approved
   fix -> check as fix_loop("{{params.max_fix}}")
@@ -96,6 +98,8 @@ boundaries. Bounded retries and human gates can also be inlined directly in a
 counters or resumability.
 
 ```iter fragment
+dsl: 2
+
 subbot run_ticket:
   source: "child.bot"                 # resolved relative to the parent .bot
   with { issue: "{{outputs.plan.id}}" }   # → the child's vars
@@ -126,6 +130,84 @@ workflow w:
   child the worktree its own `worktree: auto` gives it; a child declared
   without it works in the parent's tree.
 - A depth guard bounds nested subbot recursion. Diagnostic **C119** (no `source`).
+- On the cloud runner, a child refused before any child run is recorded for
+  a reason no redelivery changes — recursion past the depth guard (`subbot
+  recursion too deep`), a source found neither beside the parent nor in the
+  baked catalogue (`subbot source "…": not found beside the parent …`), a
+  child that does not compile (`compile child "…"`), a declared clone
+  credential, a landing intent the child cannot act on, a business-store
+  declaration that does not merge with the parent's (`invalid business-store
+  declaration`), a routing fold for the child that the launch screens refuse —
+  fails the subbot node with `IR_UNLOADABLE`, the refusal's words in the
+  error. That code is
+  deterministic in [`pkg/retrypolicy`](../pkg/retrypolicy/classify.go): the
+  parent ends `failed_resumable`, its delivery is acked rather than
+  redelivered until the run is `DLQ_PARKED`, the attempt's commits are
+  banked, and `run_retry_skipped` says no attempt follows. Fix the bot or
+  ship the child in the runner image, then resume. The other runners settle
+  the same refusals the same way (`runtime.SubbotChildRefusal`, shared by
+  all four): the studio's in-process runner, `iterion run` / `resume` and
+  the dispatcher's direct engine path refuse a child nested past the depth
+  guard, a child that is missing or does not compile (`compile child "…"`),
+  a landing intent the child cannot act on, and — in the studio and the CLI,
+  which merge the child's business stores — a business-store declaration
+  that does not merge with the parent's; the studio also refuses a routing
+  fold its launch screens refuse. The parent ends `failed_resumable` under
+  `IR_UNLOADABLE`, `--auto-resume` does not re-drive the run, and the
+  dispatcher, when its `failed_state` names a state, moves the ticket there
+  instead of retrying it. Two failures stay untyped, so the retry layers
+  re-drive them: on these three runners a `bot://` source that does not
+  resolve (`resolve child "…"`), because `iterion bots update` and
+  `iterion bots sync` rewrite its `bots.lock` and `.botz/` tree in place,
+  file by file, and a tree half-copied at one attempt is whole at the next;
+  and on all four a refusal whose cause carries a transient OS error
+  (`EMFILE`, `ENFILE`, `ENOMEM`, `EAGAIN`, `EINTR`, `EIO`, `ESTALE`) — in
+  its error chain, or in its text where the DSL loader (a main or fragment
+  read, `E046`) or the compiler (a prompt include, `C055`) keeps only the
+  read error's words. The chain includes the probe of the child's bundle: a
+  manifest, `skills/` or `presets/` that cannot be read for another reason
+  than its absence is the error of the bundle's opening, never a "not a
+  bundle" verdict that compiles the child without the prompts only its
+  bundle puts in scope ([bundles](bundles.md#layout)); only a permission or
+  a symlink loop above the child's own directory reads as no bundle there,
+  the shape of another user's file. The text is read where
+  a read error prints the errno — after `path: `, closing the text, the
+  error before a `; ` or a new line, or the read refusal before its ` — `
+  remedy — so an author's name that merely spells one (an include
+  `notes: input/output error.md` that does not exist) stays `IR_UNLOADABLE`.
+  A
+  routing-fold refusal
+  reads the root run's frozen policy and launch rows, the run's permission,
+  and, when neither the run nor the child's node or workflow sets a
+  permission, the runner's `ITERION_PERMISSION`. A resume replays the frozen
+  parts, the run's permission included: change the child bot, relaunch under
+  a corrected policy, rows or run-level permission, or, for a permission no
+  level sets, change the runner's `ITERION_PERMISSION`. A child's own engine
+  floor is refused the same way, under `BOT_REQUIRES_NEWER_ENGINE`
+  ([bundles](bundles.md)), and before every refusal above but the depth
+  guard, a source not found and a bundle that does not open: the floor is
+  read from the child's manifest before the child compiles, so a child
+  written for a newer engine, whose `.bot` syntax this build cannot parse, is
+  refused on its floor and never as `compile child "…"`. A manifest key or value
+  this build does not know is the exception: the strict manifest decode fails
+  while the bundle opens, before the floor can be read, and the child is
+  refused as `compile child "…"` naming the decode error. Both codes are
+  deterministic, so an operator
+  cancel or a drain that lands while the refusal is decided leaves the
+  refusal's record, not `cancelled` or `INTERRUPTED` (the exception the next
+  item states).
+- Stopping the **parent** stops the child through the context it runs under,
+  and the parent's own verdict wins: an operator cancel ends the child and
+  the parent `cancelled` (never auto-resumed), a drain ends them
+  `failed_resumable` `INTERRUPTED`, on the main loop and inside a fan-out
+  branch alike; the parent's deadline ends it `failed_resumable` `TIMEOUT`.
+  Once the parent's context has ended, the subbot node reports it typed in
+  the error chain (`runtime.SubbotStoppedError`, which unwraps to the
+  parent's context error) whatever the child answered — its own
+  cancellation, or a failure the cancel landed just after — as a trunk node
+  does, and the parent's record keeps the child's words. Only a child
+  verdict no resume can change (a deterministic code of `pkg/retrypolicy`)
+  or an undecided remote effect stays the subbot node's failure.
 - The runtime invokes a host-supplied `SubbotRunner`; both the `iterion run`
   CLI (`pkg/cli/run.go`) and the studio's in-process engine
   (`pkg/runview/subbot.go`, wired for Launch AND Resume) provide one that
@@ -151,7 +233,10 @@ On success, failure, cancellation or a human pause, the saved resource trees
 are restored before control returns. A child is published as `finished` only
 after successful restoration; a restoration failure is `failed_resumable` with
 `RESOURCE_RESTORE_FAILED`, so reattachment cannot reuse a false success.
-This code requires manual inspection rather than automatic resume.
+This code requires manual inspection rather than automatic resume. A child
+that already ended on a refused spend keeps `SPEND_REFUSED`, never
+auto-resumed either, and its error names the restoration failure: the parent
+reads the child's refusal as its own.
 If an abandoned executor ignores cancellation, cleanup drains for at most five
 seconds, reports that same failure, and retains the snapshot and workspace
 lease. Background cleanup restores the resources and releases the lease only
@@ -192,7 +277,8 @@ parent picks up its terminal output (reconstructed from the child's
 across parallel `isolated:` children, all work the same way — each pause is
 just another answerable review on the parent's card. A child that ends
 `failed`/`failed_resumable`/`cancelled` after its pause fails the parent's
-subbot node (resuming the PARENT re-runs that subbot with a fresh child).
+subbot node (resuming the PARENT re-runs that subbot with a fresh child,
+unless the child's code keeps it bound — see re-attach below).
 Runnable demo: [examples/pipeline-board-demo](../examples/pipeline-board-demo/main.bot).
 
 **Not under a parent sandbox that keeps its scratch in the container, or
@@ -214,7 +300,21 @@ loop iteration + fan-out branch) **before** running it. On a resumed
 re-execution the runner re-attaches to that same child instead of spawning a
 fresh one: a still-paused child simply re-parks, and a child answered while the
 parent was down has its terminal output picked up. A child that ended
-`failed`/`cancelled`, or one that was pruned, falls back to spawning fresh.
+`failed`/`failed_resumable`/`cancelled`, or one that was pruned, falls back to
+spawning fresh — except a child that ended `AMBIGUOUS_EFFECT`, whose effect a
+fresh child could duplicate, or `SPEND_REFUSED`, whose spend no budget counter
+held. The parent keeps that child: its subbot node fails with the child's code
+and names the child (a refused spend latches on the parent as its own). Every
+resume of the parent ends the same way for as long as the child stays as it
+ended, so resume the child first — reconciled, or with its node fixed — then
+the parent. A rewind of the parent onto its subbot node — inside a fan-out,
+onto its router (`iterion rewind --run-id <parent> --node <fan-out router>`),
+since a fan-out whose refused child ran first never reached its subbot node —
+releases the child for a fresh one, as an operator's cancel of a
+`failed_resumable` `SPEND_REFUSED` child does (a `failed` one cannot be
+cancelled); in a fan-out the rewind re-runs every item's child, and the fresh
+child of an `AMBIGUOUS_EFFECT` one performs the undecided effect again
+([resume](resume.md#an-engine-code-can-be-un-retryable-too)).
 Both the studio in-process runner and `iterion resume` share the one re-attach
 oracle, so a bot behaves identically on either. See
 [ADR-084](adr/084-subbot-reattach-across-restarts.md).
@@ -245,6 +345,8 @@ so siblings sharing one would take turns however high
 `max_parallel_branches` is.
 
 ```iter fragment
+dsl: 2
+
 router dispatch:
   mode: fan_out_each
   over: "{{outputs.plan.tickets}}"
@@ -278,6 +380,8 @@ concurrently. When each replay writes only to a **disjoint, item-keyed target**
 guard on a `fan_out_each`:
 
 ```iter fragment
+dsl: 2
+
 router keyframes_dispatch:
   mode: fan_out_each
   over: "{{outputs.prepare.keyframes}}"
@@ -407,6 +511,8 @@ The headline pattern — *map a sub-bot over a dependency DAG of work items, eac
 in its own worktree slot* — combines all of these:
 
 ```iter fragment
+dsl: 2
+
 router dispatch:
   mode: fan_out_each
   over: "{{outputs.plan.tickets}}"

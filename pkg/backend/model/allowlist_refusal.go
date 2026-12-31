@@ -3,7 +3,7 @@ package model
 import (
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // The launch-time provider vocabulary is TWO lists, one derivation (ADR-131

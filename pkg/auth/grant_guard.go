@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // grantGuard is the identity store the Service writes through: no team or
@@ -26,6 +29,24 @@ import (
 // always sees the other write.
 type grantGuard struct {
 	identity.Store
+	records bool
+	devices *deviceEnds
+	gateway *gatewayEnds
+}
+
+// DeleteOrgMembership removes the membership and the Agora devices the
+// account holds in that organisation. Every removal from an organisation
+// ends in this write.
+func (g grantGuard) DeleteOrgMembership(ctx context.Context, userID, orgID string) error {
+	return g.devices.leaving(ctx, userID, orgID, func() error { return g.Store.DeleteOrgMembership(ctx, userID, orgID) })
+}
+
+func (g grantGuard) CreateInvitation(ctx context.Context, inv identity.Invitation) error {
+	if g.records {
+		role := string(inv.Role) + "/" + string(inv.OrgRole)
+		inv.Provenance = identity.NewGrantProvenance(role, inv.CreatedAt, grantProofs(ctx))
+	}
+	return g.Store.CreateInvitation(ctx, inv)
 }
 
 // erasureCompensationKey marks the context of the erasure's own
@@ -52,6 +73,14 @@ func (g grantGuard) UpsertMembership(ctx context.Context, m identity.Membership)
 	if err := g.refuseErased(ctx, m.UserID, what); err != nil {
 		return err
 	}
+	if g.records && !isErasureCompensation(ctx) {
+		old, err := g.GetMembership(ctx, m.UserID, m.TeamID)
+		if err != nil && !errors.Is(err, identity.ErrNotFound) {
+			return err
+		}
+		anchors := mfa.Union(grantProofs(ctx), old.Provenance.Resolve(string(old.Role), nil))
+		m.Provenance = identity.NewGrantProvenance(string(m.Role), time.Now().UTC(), anchors)
+	}
 	if err := g.Store.UpsertMembership(ctx, m); err != nil {
 		return err
 	}
@@ -64,6 +93,14 @@ func (g grantGuard) UpsertOrgMembership(ctx context.Context, m identity.OrgMembe
 	what := "a membership of org " + m.OrgID
 	if err := g.refuseErased(ctx, m.UserID, what); err != nil {
 		return err
+	}
+	if g.records && !isErasureCompensation(ctx) {
+		old, err := g.GetOrgMembership(ctx, m.UserID, m.OrgID)
+		if err != nil && !errors.Is(err, identity.ErrNotFound) {
+			return err
+		}
+		anchors := mfa.Union(grantProofs(ctx), old.Provenance.Resolve(string(old.Role), nil))
+		m.Provenance = identity.NewGrantProvenance(string(m.Role), time.Now().UTC(), anchors)
 	}
 	if err := g.Store.UpsertOrgMembership(ctx, m); err != nil {
 		return err
@@ -104,7 +141,7 @@ func (g grantGuard) takeBackIfErased(ctx context.Context, userID, what string, d
 	if err != nil {
 		cause = fmt.Errorf("auth: re-read user %s after granting %s, so the grant is taken back: %w", userID, what, err)
 	}
-	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grantTakeBackTimeout)
+	dctx, cancel := context.WithTimeout(withGateway(context.WithoutCancel(ctx), gatewayTried), grantTakeBackTimeout)
 	defer cancel()
 	if derr := del(dctx); derr != nil && !errors.Is(derr, identity.ErrNotFound) {
 		return errors.Join(cause, fmt.Errorf("auth: take back %s of user %s: %w", what, userID, derr))

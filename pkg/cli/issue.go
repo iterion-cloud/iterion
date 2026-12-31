@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	forgegithub "github.com/SocialGouv/iterion/pkg/forge/github"
-	"github.com/SocialGouv/iterion/pkg/server"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	forgegithub "github.com/iterion-cloud/iterion/pkg/forge/github"
+	"github.com/iterion-cloud/iterion/pkg/server"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // IssueCommonOptions are flags shared by every `iterion issue` subcommand.
@@ -201,8 +201,10 @@ func RunIssueShow(p *Printer, opts IssueRefOptions) error {
 	if outcome := FormatRunOutcome(iss.LastRunStatus, iss.LastRunErrorCode, iss.LastRunAt); outcome != "" {
 		p.KV("Last run result", outcome)
 	}
-	if iss.LastRunError != "" {
-		p.KV("Last run error", iss.LastRunError)
+	// The error is a copy of the run's: it reads through the same mask as
+	// the --json document (native.IssueForRead), credential identities out.
+	if lastRunError := native.IssueForRead(iss).LastRunError; lastRunError != "" {
+		p.KV("Last run error", lastRunError)
 	}
 	if len(iss.Fields) > 0 {
 		data, _ := json.MarshalIndent(iss.Fields, "  ", "  ")
@@ -347,6 +349,12 @@ func RunIssueUpdate(p *Printer, opts IssueUpdateOptions) error {
 // forbidden statuses), so the discrimination that matters is dead-vs-live, not
 // terminal-vs-not. A run that cannot be read is not protected: it is already
 // gone as far as the dispatcher is concerned.
+//
+// The run is read through the read door without its write lock: nothing is
+// written to it. A run whose deletion has begun is gone, a pause included (no
+// resume can answer it), unless an engine may still work on it
+// (deletedRunMayStillWork): the dispatcher holds the ticket on such a run, and
+// the pointer is what holds it.
 func refuseClearWhileRunAlive(opts IssueCommonOptions, runID string) error {
 	if strings.TrimSpace(runID) == "" {
 		return nil
@@ -361,8 +369,14 @@ func refuseClearWhileRunAlive(opts IssueCommonOptions, runID string) error {
 		// block the escape hatch over a condition we cannot establish.
 		return nil
 	}
-	run, err := rs.LoadRun(context.Background(), runID)
-	if err != nil || run == nil {
+	ctx := context.Background()
+	_, run, err := store.ObserveRun(ctx, rs, runID, store.LockFreeObservation())
+	if errors.Is(err, store.ErrRunDeleted) && deletedRunMayStillWork(ctx, rs, runID) {
+		return fmt.Errorf(
+			"issue update: run %s is being deleted, but an engine may still work on it — clearing the pointer now would let the next dispatch start a SECOND run on this ticket; once no process executes a run that was deleted, or is being, `%s` finishes the deletions begun over an hour ago and prunes no other run; it frees the ticket once this one is that old",
+			shortID(runID), finishDeletionsCommand(rs))
+	}
+	if err != nil {
 		return nil
 	}
 	switch run.Status {
@@ -597,7 +611,7 @@ func resolveImportProjectRef(provider forge.Provider, opts IssueImportOptions) (
 	}
 	ref, err := forge.ParseProjectRef(raw)
 	if err != nil {
-		return forge.ProjectRef{}, false, fmt.Errorf("issue import: --project must be <owner>/<number> (e.g. SocialGouv/203): %w", err)
+		return forge.ProjectRef{}, false, fmt.Errorf("issue import: --project must be <owner>/<number> (e.g. iterion-cloud/1): %w", err)
 	}
 	switch kind := strings.TrimSpace(opts.ProjectOwnerKind); kind {
 	case "":

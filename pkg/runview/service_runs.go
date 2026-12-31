@@ -4,12 +4,11 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/runview/runstream"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/runview/runstream"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // resolveBundleName returns the bot/bundle label for display in the
@@ -34,23 +33,36 @@ func resolveBundleName(bundleName, bundlePath string) string {
 // callers that need tenant-scoped lookup (e.g. authorize a WS
 // subscription before upgrading) must use LoadRunCtx.
 func (s *Service) LoadRun(runID string) (*store.Run, error) {
-	return s.store.LoadRun(context.Background(), runID)
+	return s.LoadRunCtx(context.Background(), runID)
 }
 
 // LoadRunCtx is the tenant-aware variant of LoadRun: it propagates the
 // caller's ctx so the mongo store applies the tenant_id filter
 // stamped by requireAuth (store.WithIdentity). A cross-tenant ID
 // resolves to not-found instead of leaking the run document.
+//
+// The run is read through the read door (store.ObserveRunFrom, ADR-181 D8):
+// its header is observed and the record loaded under that binding, so an
+// Exact run is served and a successor born under the ID between the two is
+// refused. The read writes nothing, so it takes no run write lock
+// (store.LockFreeObservation). The binding stays here: a caller that reads
+// or writes the run next under the binding it observed reads it through the
+// door itself.
 func (s *Service) LoadRunCtx(ctx context.Context, runID string) (*store.Run, error) {
-	return s.store.LoadRun(ctx, runID)
+	_, r, err := store.ObserveRunFrom(ctx, s.store, runID, store.LockFreeObservation())
+	return r, err
 }
 
 // RenameRunCtx replaces a run's friendly Name. The run id stays
 // stable; only the human-readable label changes. The store is the
 // source of truth — clients keep their per-runId state and the next
 // snapshot push surfaces the new name.
+//
+// The run is read through the read door and saved under the binding it
+// observed: a successor born under the ID since the read is refused, never
+// renamed.
 func (s *Service) RenameRunCtx(ctx context.Context, runID, name string) (*store.Run, error) {
-	r, err := s.store.LoadRun(ctx, runID)
+	bound, r, err := store.ObserveRunFrom(ctx, s.store, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +70,7 @@ func (s *Service) RenameRunCtx(ctx context.Context, runID, name string) (*store.
 		return r, nil
 	}
 	r.Name = name
-	if err := s.store.SaveRun(ctx, r); err != nil {
+	if err := s.store.SaveRun(bound, r); err != nil {
 		return nil, err
 	}
 	return r, nil
@@ -82,15 +94,40 @@ var ErrRunNotDeletable = store.ErrRunNotDeletable
 // burning. The studio already disables delete on those; this is the
 // choke the HTTP handler and the MCP escape hatch cross, and prune
 // crosses the same guard at its own delete.
+//
+// The run is read through the read door and deleted under the binding it
+// observed: the delete removes the run the guard judged, never a successor
+// born under the ID since. A delete that stopped part-way leaves its marker
+// beside the record, and the door answers ErrRunDeleted to a retry: the retry
+// then finishes it through the store's decided-only delete
+// (store.FinishDecidedDeletion), which decides under the store's own locks
+// that the marker still stands — never through DeleteRun under the caller's
+// context, which decides again, unbound (#4479). The retry answers as a
+// finished delete when it finished the removal, and the door's ErrRunDeleted
+// when the tombstone was already complete: a run deleted long ago is gone,
+// and its repeat delete reports nothing deleted. A retry that meets the
+// cleanup in another call's hands sweeps nothing and answers the store's
+// ErrRunDeletionHeld.
 func (s *Service) DeleteRunCtx(ctx context.Context, runID string) error {
-	r, err := s.store.LoadRun(ctx, runID)
+	bound, r, err := store.ObserveRunFrom(ctx, s.store, runID)
 	if err != nil {
-		return err
+		if !errors.Is(err, store.ErrRunDeleted) {
+			return err
+		}
+		finished, ferr := store.FinishDecidedDeletion(ctx, s.store, runID)
+		switch {
+		case ferr != nil:
+			return ferr
+		case finished:
+			return nil
+		default:
+			return err
+		}
 	}
 	if err := store.RunDeletable(r); err != nil {
 		return err
 	}
-	return s.store.DeleteRun(ctx, runID)
+	return s.store.DeleteRun(bound, runID)
 }
 
 // List returns every run in the store filtered by f. The result is
@@ -107,14 +144,28 @@ func (s *Service) List(f ListFilter) ([]RunSummary, error) {
 // ListRunRecordsCtx returns the persisted runs matching f. It is the
 // tenant-aware, record-level counterpart to ListCtx: the caller's context is
 // propagated to every store operation, including the event scan used by the
-// Node filter. Results are sorted by CreatedAt descending and truncated by
-// Limit after sorting.
+// Node filter. Results are sorted by CreatedAt descending, ties by ID
+// descending, and truncated by Limit after sorting.
 //
-// A run that cannot be loaded is skipped so one corrupt run document does not
-// break the whole listing. Returning the records directly lets server-side
-// projections consume the same filtered snapshot without listing summaries
-// and loading every run a second time.
+// A store with an indexed window (store.RunWindowObservingStore) answers the
+// status, workflow and since filters — and the limit, when no other filter is
+// set — in one read; the others are evaluated here on its answer. Any other
+// store is listed id by id, each run as a listed record
+// (store.ObserveListedRun). Either way every record is read under its own
+// observation (ADR-181 D8), made without the binding ctx carries, so a
+// protocol-1 run is listed and a listing made from inside a run lists every
+// run; the node filter scans a run's events under that observation: a run
+// born again under its ID since its record was read is left out, never
+// judged on the successor's events.
+//
+// A run that cannot be read is skipped and reported (logSkippedRun) so one
+// corrupt run document does not break the whole listing. Returning the
+// records directly lets server-side projections consume the same filtered
+// snapshot without listing summaries and loading every run a second time.
 func (s *Service) ListRunRecordsCtx(ctx context.Context, f ListFilter) ([]*store.Run, error) {
+	if observer := store.AsRunWindowObservingStore(s.store); observer != nil {
+		return s.listRunRecordsWindow(ctx, observer, f)
+	}
 	ids, err := s.store.ListRuns(ctx)
 	if err != nil {
 		return nil, err
@@ -126,37 +177,65 @@ func (s *Service) ListRunRecordsCtx(ctx context.Context, f ListFilter) ([]*store
 	// here means holding every byte of every matching run for the length of the
 	// request, on a path one caller invokes with no limit at all.
 	//
-	// Records come back with SourceOmitted set, so a reader that needs the
-	// source knows to ask for the whole run rather than read an empty string as
-	// "this run recorded none".
-	load := s.store.LoadRun
-	if lister := store.AsRunListingStore(s.store); lister != nil {
-		load = lister.LoadRunForListing
-	}
+	// Records come back with SourceOmitted set (store.ListingProjection), so a
+	// reader that needs the source knows to ask for the whole run rather than
+	// read an empty string as "this run recorded none".
 	out := make([]*store.Run, 0, len(ids))
 	for _, id := range ids {
-		r, err := load(ctx, id)
+		l, err := store.ObserveListedRun(ctx, s.store, id, store.ListingProjection())
 		if err != nil {
 			// A single corrupt run.json shouldn't break the whole listing.
 			s.logSkippedRun(id, err)
 			continue
 		}
-		if !matchesFilter(r, f) {
+		if !matchesFilter(l.Run, f) {
 			continue
 		}
 		// Node filter is more expensive (loads events.jsonl for each
 		// candidate). Run it last so cheaper rejection criteria above
 		// short-circuit first.
-		if f.Node != "" && !runTouchedNode(ctx, s.store, r.ID, f.Node) {
+		if f.Node != "" && !s.listedRunTouchedNode(ctx, l, f.Node) {
 			continue
 		}
-		out = append(out, r)
+		out = append(out, l.Run)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].CreatedAt.After(out[j].CreatedAt)
-	})
+	sortNewestFirst(out)
 	if f.Limit > 0 && len(out) > f.Limit {
 		out = out[:f.Limit]
+	}
+	return out, nil
+}
+
+// listRunRecordsWindow is ListRunRecordsCtx over a store's indexed window.
+// The store evaluates the filters it can; the ones only Go can evaluate
+// (repo, bundle, match, node) thin its answer here, and while one is set the limit
+// stays here too — pushed down, the store would stop at Limit rows this loop
+// then drops, and the page would come back short.
+func (s *Service) listRunRecordsWindow(ctx context.Context, observer store.RunWindowObservingStore, f ListFilter) ([]*store.Run, error) {
+	w := store.RunWindow{Status: f.Status, Workflow: f.Workflow, Since: f.Since}
+	goOnly := hasGoOnlyFilter(f)
+	if !goOnly {
+		w.Limit = f.Limit
+	}
+	listed, skipped, err := observer.ObserveRunWindow(ctx, w)
+	if err != nil {
+		return nil, err
+	}
+	for _, sk := range skipped {
+		s.logSkippedRun(sk.ID, sk.Err)
+	}
+	out := make([]*store.Run, 0, len(listed))
+	for _, l := range listed {
+		if goOnly && !matchesGoOnlyFilter(l.Run, f) {
+			continue
+		}
+		if f.Node != "" && !s.listedRunTouchedNode(ctx, l, f.Node) {
+			continue
+		}
+		out = append(out, l.Run)
+		if goOnly && f.Limit > 0 && len(out) == f.Limit {
+			break
+		}
 	}
 	return out, nil
 }
@@ -230,8 +309,9 @@ func (s *Service) ListCtx(ctx context.Context, f ListFilter) ([]RunSummary, erro
 // ListChildren returns the summaries of every run whose ParentRunID is
 // parentRunID — a run's shard/child subtree (T4b, refs #125), ordered by
 // created_at ascending (the store guarantees the ordering). Propagates
-// the caller's ctx so the mongo tenant filter applies. A run that fails
-// to load is skipped rather than failing the whole listing.
+// the caller's ctx so the mongo tenant filter applies. Each child is read
+// as a listed record (store.ObserveListedRun). A run that fails to load is
+// skipped rather than failing the whole listing.
 func (s *Service) ListChildren(ctx context.Context, parentRunID string) ([]RunSummary, error) {
 	ids, err := s.store.ListChildRuns(ctx, parentRunID)
 	if err != nil {
@@ -239,14 +319,14 @@ func (s *Service) ListChildren(ctx context.Context, parentRunID string) ([]RunSu
 	}
 	out := make([]RunSummary, 0, len(ids))
 	for _, id := range ids {
-		r, err := s.store.LoadRun(ctx, id)
+		l, err := store.ObserveListedRun(ctx, s.store, id)
 		if err != nil {
 			if s.logger != nil {
 				s.logger.Warn("runview: skip child run %s: %v", id, err)
 			}
 			continue
 		}
-		out = append(out, s.summarize(r))
+		out = append(out, s.summarize(l.Run))
 	}
 	return out, nil
 }
@@ -263,10 +343,14 @@ func (s *Service) summarize(r *store.Run) RunSummary {
 // persisted Run into a RunSummary given a precomputed active flag. Shared
 // by the Service (which knows liveness via its manager) and the cross-store
 // read path (BuildChildrenFromStore, where runs are owned by another daemon
-// and thus never active in this process).
+// and thus never active in this process). A summary carries no credential
+// stamp, so no reader of it is shown a credential identity: its Error is the
+// run's through store.WithoutCredentialIdentities (the run's snapshot is
+// where an administrator of the run's credentials reads them).
 func summarizeRun(r *store.Run, active bool) RunSummary {
 	return RunSummary{
 		ID:                r.ID,
+		BirthID:           r.BirthID,
 		Name:              r.Name,
 		WorkflowName:      r.WorkflowName,
 		BundleName:        resolveBundleName(r.BundleName, r.BundlePath),
@@ -280,7 +364,7 @@ func summarizeRun(r *store.Run, active bool) RunSummary {
 		CreatedAt:         r.CreatedAt,
 		UpdatedAt:         r.UpdatedAt,
 		FinishedAt:        r.FinishedAt,
-		Error:             r.Error,
+		Error:             store.WithoutCredentialIdentities(r.Error),
 		PreEngineRefusal:  clonePreEngineRefusal(r.PreEngineRefusal),
 		FailureCode:       r.FailureCode,
 		EndReason:         r.EndReason,
@@ -347,8 +431,9 @@ func retryAttemptsOf(r *store.Run) int {
 // BuildChildrenFromStore returns the shard/child subtree of a run read
 // directly off an arbitrary store — the cross-store (?store=) counterpart
 // to Service.ListChildren. Runs owned by another daemon are never active in
-// this process, so their summaries carry Active=false. A child that fails to
-// load is skipped rather than failing the whole listing.
+// this process, so their summaries carry Active=false. Each child is read
+// as a listed record (store.ObserveListedRun). A child that fails to load is
+// skipped rather than failing the whole listing.
 func BuildChildrenFromStore(ctx context.Context, s store.RunStore, parentRunID string) ([]RunSummary, error) {
 	ids, err := s.ListChildRuns(ctx, parentRunID)
 	if err != nil {
@@ -356,11 +441,11 @@ func BuildChildrenFromStore(ctx context.Context, s store.RunStore, parentRunID s
 	}
 	out := make([]RunSummary, 0, len(ids))
 	for _, id := range ids {
-		r, err := s.LoadRun(ctx, id)
+		l, err := store.ObserveListedRun(ctx, s, id)
 		if err != nil {
 			continue
 		}
-		out = append(out, summarizeRun(r, false))
+		out = append(out, summarizeRun(l.Run, false))
 	}
 	return out, nil
 }
@@ -384,41 +469,86 @@ func deriveSourceKind(r *store.Run) string {
 	}
 }
 
+// listedRunTouchedNode reports whether the listed run l started nodeID
+// (runTouchedNode), its events scanned under the observation its record was
+// read under (store.ListedRun.Bind). A record whose observation cannot be
+// bound is left out and reported (logSkippedRun).
+func (s *Service) listedRunTouchedNode(ctx context.Context, l store.ListedRun, nodeID string) bool {
+	bound, err := l.Bind(ctx)
+	if err != nil {
+		s.logSkippedRun(l.Run.ID, err)
+		return false
+	}
+	return s.runTouchedNode(bound, l.Run.ID, nodeID)
+}
+
 // runTouchedNode returns true if the run's events.jsonl contains at
 // least one node_started event for nodeID. Short-circuits on first
-// match. Errors loading events are treated as "didn't touch" — a
-// run we can't read shouldn't surface as a hit.
+// match. A scan that fails before a match is treated as "didn't touch" —
+// a run we can't read shouldn't surface as a hit — and reported
+// (logSkippedRun). A match the scan delivered stands when the scan
+// reports an error after it (a journal whose corrupt lines exceed the
+// tolerated share): every event it delivered was read under ctx's
+// observation.
 //
 // Streams events through ScanEvents instead of materialising the full
 // slice via LoadEvents — long-running runs can have hundreds of MB of
 // events.jsonl, and a list filter pass that calls this for every
 // candidate run would otherwise be O(N*size) memory.
-func runTouchedNode(ctx context.Context, s store.RunStore, runID, nodeID string) bool {
+//
+// ctx is the context the run's record was read under (a listed record's
+// Bind): the scan reaches the incarnation that record belongs to, or is
+// refused.
+func (s *Service) runTouchedNode(ctx context.Context, runID, nodeID string) bool {
 	hit := false
-	_ = s.ScanEvents(ctx, runID, func(e *store.Event) bool {
+	if err := s.store.ScanEvents(ctx, runID, func(e *store.Event) bool {
 		if e.Type == store.EventNodeStarted && e.NodeID == nodeID {
 			hit = true
 			return false
 		}
 		return true
-	})
+	}); err != nil && !hit {
+		s.logSkippedRun(runID, err)
+		return false
+	}
 	return hit
 }
 
 func matchesFilter(r *store.Run, f ListFilter) bool {
+	return matchesStoreFilter(r, f) && matchesGoOnlyFilter(r, f)
+}
+
+// matchesStoreFilter is the part of ListFilter a store.RunWindow carries —
+// what an indexed window evaluates in the store.
+func matchesStoreFilter(r *store.Run, f ListFilter) bool {
 	if f.Status != "" && r.Status != f.Status {
 		return false
 	}
 	if f.Workflow != "" && r.WorkflowName != f.Workflow {
 		return false
 	}
+	if !f.Since.IsZero() && r.UpdatedAt.Before(f.Since) {
+		return false
+	}
+	return true
+}
+
+// hasGoOnlyFilter reports whether f sets a filter no store evaluates: the
+// repo, bundle and Match predicates and the node scan.
+func hasGoOnlyFilter(f ListFilter) bool {
+	return f.Repo != "" || f.Bundle != "" || f.Node != "" || f.Match != nil
+}
+
+// matchesGoOnlyFilter is the cheap part of the filters no store evaluates;
+// the node scan, which reads events, runs after it.
+func matchesGoOnlyFilter(r *store.Run, f ListFilter) bool {
 	if f.Repo != "" && r.ProjectPath != f.Repo {
 		return false
 	}
 	if f.Bundle != "" && !strings.EqualFold(resolveBundleName(r.BundleName, r.BundlePath), f.Bundle) {
 		return false
 	}
-	if !f.Since.IsZero() && r.UpdatedAt.Before(f.Since) {
+	if f.Match != nil && !f.Match(r) {
 		return false
 	}
 	return true
@@ -441,12 +571,27 @@ func (s *Service) SnapshotCtx(ctx context.Context, runID string) (*RunSnapshot, 
 	// already on the target. Best-effort, and only for "pending": "skipped"
 	// is a deliberate branch-only outcome, and failed/conflicted have their
 	// own UX.
-	if r, err := s.store.LoadRun(ctx, runID); err == nil && r.MergeStatus == store.MergeStatusPending {
+	// The run is read through the read door, and the reconciliation writes
+	// under the binding it observed. A snapshot reads far more often than it
+	// reconciles, so the observation takes no run write lock
+	// (store.LockFreeObservation): the merge write takes it, and compares
+	// the binding there.
+	if bound, r, err := store.ObserveRunFrom(ctx, s.store, runID, store.LockFreeObservation()); err == nil && r.MergeStatus == store.MergeStatusPending {
 		// The guard above admits only merge_status=pending, so that is
 		// the only state this CAS can exit from.
-		_, _ = s.reconcileOutOfBandMerge(ctx, r, mergeRepoRoot(r), "",
+		_, _ = s.reconcileOutOfBandMerge(bound, r, mergeRepoRoot(r), "",
 			[]store.MergeStatus{store.MergeStatusPending})
 	}
+	return BuildSnapshot(ctx, s.store, runID)
+}
+
+// SnapshotWithoutReconcileCtx is SnapshotCtx without the out-of-band merge
+// reconciliation, for a request that names the birth it expects: such a
+// request is an observation and does not write. The reconciliation's merge
+// write expects the birth it loaded, so a successor recreated after that
+// load is refused rather than written; every other snapshot — a run
+// socket's included — reconciles.
+func (s *Service) SnapshotWithoutReconcileCtx(ctx context.Context, runID string) (*RunSnapshot, error) {
 	return BuildSnapshot(ctx, s.store, runID)
 }
 

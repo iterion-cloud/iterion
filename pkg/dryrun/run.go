@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Options tune a dry run.
@@ -510,7 +510,37 @@ func runPass(ctx context.Context, wf *ir.Workflow, opts Options, shell ShellChec
 	}
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	runErr := eng.Run(rctx, runID, launchInputs(wf, opts.Inputs, bias))
+	// Every pass owns a disposable store and a fresh run identity, even when
+	// invoked by a parent simulation: the pass's run is a root of that store,
+	// born through the pass engine's own launch preimage under the store's
+	// birth policy (ADR-181 D5c). The binding of a parent pass's run, which
+	// the caller's context may carry, addresses another store and is
+	// dropped: no pass adopts a parent's durable store or grant.
+	rctx = store.WithoutRunDataBinding(rctx)
+	inputs := launchInputs(wf, opts.Inputs, bias)
+	var invocation store.PreparedRunInvocation
+	preimage, err := eng.LaunchPreimage(rctx, store.Run{ID: runID, Inputs: inputs})
+	if err == nil {
+		invocation, err = store.PrepareRunInvocation(rctx, st, store.LaunchBirthInvocation{Preimage: preimage})
+	}
+	if invocation.Context != nil {
+		rctx = invocation.Context
+	}
+	if err != nil {
+		err = runtime.AbortPreparedRun(rctx, st, invocation, err)
+		// A pass cancelled before its birth, or after it (the helper above
+		// then retires that birth), is still a bounded simulation result:
+		// it returns its timeout report instead of disappearing as a fatal
+		// validate --exec error.
+		if rctx.Err() != nil {
+			pass.Failure = err.Error()
+			pass.TimedOut = true
+			pass.Status = "error"
+			return pass, x, nil
+		}
+		return pass, nil, err
+	}
+	runErr := eng.RunPrepared(rctx, runID, inputs, invocation)
 	// The engine joins its branches before Run returns, but a branch the
 	// collector abandoned past its grace period may still emit: the pass is
 	// written, read and returned under the observer's lock, its lists
@@ -526,7 +556,12 @@ func runPass(ctx context.Context, wf *ir.Workflow, opts Options, shell ShellChec
 		}
 	}
 	x.fixtureKeys()
-	if run, err := st.LoadRun(ctx, runID); err == nil && run != nil {
+	// The pass's run is read through the read door (store.ObserveRunFrom),
+	// under the caller's context: rctx may have expired with the pass. A
+	// child pass is simulated under its parent's invocation context, which
+	// addresses the parent's run in the parent's store; that binding does
+	// not refuse the read of the child's own run.
+	if _, run, err := store.ObserveRunFrom(ctx, st, runID); err == nil && run != nil {
 		pass.Status = string(run.Status)
 		pass.Ceiling = ceilingOf(run.FailureCode, declineOf(runErr))
 	} else if runErr != nil {

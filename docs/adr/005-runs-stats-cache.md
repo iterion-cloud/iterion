@@ -131,8 +131,41 @@ keep it store-agnostic.
 - **"Off the actor goroutine" documented, not changed.** `ScanEvents`
   already holds no store lock and runs on the request goroutine; the
   cache's scan likewise runs outside its own mutex.
-- **Memory.** One small `map[string]float64` per terminal run, cleared on
-  project switch. Unbounded over a very long-lived single-project
+- **A failed cost scan is never silent** (#4643). Nothing is memoized
+  for a run whose scan errors, so the dashboard still answers — with what
+  the scan summed before failing — and the log says so, naming the run
+  and the cause, once per run version: a terminal run with a corrupted
+  trail is re-scanned on every load, and one line per load would bury the
+  next. A scan that fails with its context done (cancelled by a client
+  that left, or past its deadline) says nothing and marks nothing: the
+  context may be the cause, or overtake a genuine failure; the next load
+  that runs to its end says it. A scan that then succeeds ends the
+  episode, and the next failure is said anew. The memory of having
+  warned (`firstFailure`) lives beside the entries and is cleared with
+  them; without a cache nothing remembers, and every load says it.
+- **The response says it too** (#4819). `partial_cost_runs` counts the
+  runs whose cost scan failed while the response was built: each one's
+  cost is summed up to where its scan stopped, so every total it feeds —
+  the response's, a day's, a workflow's — may be short by an unknown
+  amount, and the studio's cost panel says so. Possibly by nothing: the
+  store can refuse a trail whole — a line beyond float64, malformation
+  past its tolerance — after the sum read its last cost. Counted per run,
+  never per day: a scan that stops does not say where in the run's
+  timeline it stopped, so a day-level mark would be a guess. A scan that
+  fails with the request's context done counts for nothing — that
+  response never leaves — and the count does not depend on the log: a
+  nil logger silences the warning, not the figure, and the log names a
+  run once per version while the count says it on every load. Nothing is
+  memoized for a failed scan, so every load counts the run anew until its
+  scan heals. And the count cannot see what the sum never fails on:
+  corrupt lines the store skips under its tolerance — a torn last line, a
+  few below its threshold — bring a warning of the store's own and no
+  error, and a cost the sum cannot read as a number is dropped without a
+  word, so such a run reads as whole.
+- **Memory.** One small `map[string]float64` per terminal run, and one
+  version string per run whose failed scan was said, cleared on project
+  switch.
+  Unbounded over a very long-lived single-project
   process; a soft size cap (or pruning entries not seen within the
   largest window) is a noted future safeguard, deliberately omitted for
   v1 because entries are tiny.

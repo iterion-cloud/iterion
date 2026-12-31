@@ -7,9 +7,10 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/pat"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/pat"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // authCookieName is the HttpOnly cookie carrying the access JWT for
@@ -39,6 +40,11 @@ const hostCookiePrefix = "__Host-"
 // runs once that gate has matched.
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A device token opens Agora's routes only: refused by its prefix,
+		// before any reading of the request.
+		if s.refuseDeviceToken(w, r) {
+			return
+		}
 		// A team route's {id} is the team's UUID from here on, whichever
 		// spelling the caller used (#1931) — before ANY reader below (the
 		// authz checks, teamPathTenantCtx, the stores) sees the raw value.
@@ -46,6 +52,11 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 		// are set yet, and the per-route wrap re-runs it after the mux has.
 		teamResolved := s.canonicalizeTeamPathValue(r)
 		if s.cfg.DisableAuth {
+			r, done, ok := s.prepareRequest(w, r)
+			if !ok {
+				return
+			}
+			defer done()
 			// Dev mode synthesizes a super-admin identity, so the ghost
 			// refusal of the authenticated path below applies unconditionally.
 			if !teamResolved && isStateChangingMethod(r.Method) {
@@ -102,61 +113,69 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			return
 		}
 		var id auth.Identity
-		if strings.HasPrefix(token, pat.TokenPrefix) {
-			// Personal access token path (programmatic clients). The
-			// prefix branch keeps the JWT hot path allocation-free.
-			// Fail-closed: an iap_ bearer with no PAT store is a 401,
-			// never a fall-through to JWT parsing.
-			var err error
-			id, err = s.identityFromPAT(r.Context(), token)
-			if err != nil {
-				// A row the server could not READ is its own failure, not a
-				// verdict on the credential: it answers through
-				// identityFailure (500, the generic body, the cause logged)
-				// like every other identity route. Only a refusal is a 401.
-				var failure patIdentityFailure
-				if errors.As(err, &failure) {
-					s.identityFailure(w, r, fmt.Errorf("resolve the identity of a personal access token: %w", failure.err))
-					return
-				}
-				httpError(w, http.StatusUnauthorized, "%s", err.Error())
-				return
-			}
+		if memo, ok := r.Context().Value(verifiedAccessTokenKey{}).(verifiedAccessToken); ok && memo.bearer == token {
+			id = memo.id
 		} else {
-			if s.signer == nil {
-				httpError(w, http.StatusInternalServerError, "auth not configured")
-				return
-			}
+			// The first pass authenticates the bearer alone. No owner,
+			// session, membership or platform role has been read yet.
+			personal := strings.HasPrefix(token, pat.TokenPrefix)
+			var row pat.Token
 			var err error
-			id, err = s.signer.Verify(token)
-			if err != nil {
-				switch {
-				case errors.Is(err, auth.ErrTokenExpired):
-					httpError(w, http.StatusUnauthorized, "token expired")
-				default:
-					httpError(w, http.StatusUnauthorized, "token invalid")
-				}
-				return
-			}
-			// The super-admin claim is re-derived HERE, where the identity is
-			// established (revokeSuperAdminClaim): the flag a JWT carries was
-			// minted with it and says nothing about the account now. Every
-			// reader below — the platform-admin routes, the team/org RBAC
-			// escape hatches, the org-member placement, the marketplace
-			// moderation, the global memory space, the cross-account PAT
-			// revoke, the org-SSO proof bypass — reads a flag that stands.
-			// A token that claims nothing pays nothing.
-			if id.IsSuperAdmin && id.Credential == auth.CredentialAccessToken {
-				var refusal error
-				id, refusal, err = s.revokeSuperAdminClaim(r.Context(), id)
+			if personal {
+				row, err = s.verifyPAT(r.Context(), token)
 				if err != nil {
-					s.identityFailure(w, r, fmt.Errorf("check the platform authority of %s: %w", id.UserID, err))
+					s.patAdmissionError(w, r, err)
 					return
 				}
-				if refusal != nil {
-					r = r.WithContext(withSuperAdminRefusal(r.Context(), refusal))
+			} else {
+				if s.signer == nil {
+					httpError(w, http.StatusInternalServerError, "auth not configured")
+					return
+				}
+				id, err = s.signer.Verify(token)
+				if err != nil {
+					if errors.Is(err, auth.ErrTokenExpired) {
+						httpError(w, http.StatusUnauthorized, "token expired")
+					} else {
+						httpError(w, http.StatusUnauthorized, "token invalid")
+					}
+					return
 				}
 			}
+			prepared, done, ok := s.prepareRequest(w, r)
+			if !ok {
+				return
+			}
+			defer done()
+			r = prepared
+			// A slow reader cannot hold the request between standing
+			// and the handler. Keep exactly the row whose status and
+			// authority were checked, for the later transactional write.
+			var actor identity.User
+			if personal {
+				id, actor, err = s.patStanding(r.Context(), row)
+				if err != nil {
+					s.patAdmissionError(w, r, err)
+					return
+				}
+			} else {
+				id, actor, err = s.accessTokenAdmission(r.Context(), id)
+				if err != nil {
+					s.derivationError(w, r, err)
+					return
+				}
+			}
+			ctx := auth.WithAdmission(r.Context(), actor)
+			r = r.WithContext(context.WithValue(ctx, verifiedAccessTokenKey{}, verifiedAccessToken{bearer: token, id: id}))
+		}
+		// A browser tab shares its cookies with other tabs. Bind an
+		// outstanding write to the identity that prepared it, even if a
+		// different session arrived after its last profile read. Neither
+		// precondition can supply an identity or relax admission.
+		if policy := s.requestPolicy(r); (policy.write || policy.policyEndpoint) && (!matchesExpectation(r.Header, expectedActorHeader, id.UserID) ||
+			!matchesExpectation(r.Header, expectedLineageHeader, id.SessionLineage)) {
+			s.credentialError(w, r, http.StatusConflict, "session_changed", "The active session changed. Review the action again.")
+			return
 		}
 		// Stamp both the auth identity (for handlers + RBAC checks)
 		// and the store-level tenant_id / user_id (for the Mongo
@@ -176,8 +195,51 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			ghostTeamMutatingRefusal(w, r)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(ctx))
+		routed, ok := s.targetAdmission(w, r.WithContext(ctx), id)
+		if ok {
+			next.ServeHTTP(w, routed)
+		}
 	})
+}
+
+const (
+	expectedActorHeader   = "X-Iterion-Expected-Actor"
+	expectedLineageHeader = "X-Iterion-Expected-Lineage"
+)
+
+func matchesExpectation(h http.Header, name, actual string) bool {
+	values := h.Values(name)
+	return len(values) == 0 || len(values) == 1 && actual != "" && values[0] == actual
+}
+
+func (s *Server) patAdmissionError(w http.ResponseWriter, r *http.Request, err error) {
+	var standing patStandingFailure
+	if errors.As(err, &standing) {
+		s.authError(w, r, standing.error)
+		return
+	}
+	var failure patIdentityFailure
+	if errors.As(err, &failure) {
+		s.identityFailure(w, r, fmt.Errorf("resolve the identity of a personal access token: %w", failure.err))
+		return
+	}
+	httpError(w, http.StatusUnauthorized, "%s", err.Error())
+}
+
+// verifiedAccessTokenKey carries, for the rest of one request, the bearer
+// (JWT or PAT) requireAuth verified and the identity its standing established
+// (verifiedAccessToken), so the route's own requireAuth wrap reuses them
+// instead of reading the standing a second time. The team canonicalization,
+// the run-by-id scoping and the ghost-team refusal still run on every pass:
+// they depend on the routed path, which only the second pass sees.
+type verifiedAccessTokenKey struct{}
+
+// verifiedAccessToken is the access token one requireAuth pass verified and
+// the identity its standing established. It is reused only for
+// the byte-identical bearer.
+type verifiedAccessToken struct {
+	bearer string
+	id     auth.Identity
 }
 
 // ghostTeamMutatingRefusal writes the #2046 refusal — 404 naming the
@@ -194,11 +256,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 // handlePutOrgMember states for its own 404/200 split). Read routes never
 // come here — they keep the ghost semantics #1931 preserved deliberately.
 //
-// Accepted residual: GET /api/teams/{id}/forge/connections/{conn_id}/health
-// is a READ route (never refused here) whose syncGrantedPermissions can
-// still UPDATE a legacy pre-#2046 row already keyed by a ghost spelling —
-// in place, under the same tenant. It creates no new split, so it is left
-// as is; new ghost-keyed rows are what this refusal exists to prevent.
+// The health view reads live grants. Only an explicit refresh publishes them.
 func ghostTeamMutatingRefusal(w http.ResponseWriter, r *http.Request) {
 	httpError(w, http.StatusNotFound,
 		"unknown team %q — no team has this id or slug; the mutating call was refused rather than keyed by a spelling no reader resolves", r.PathValue("id"))
@@ -227,11 +285,13 @@ func ghostTeamMutatingRefusal(w http.ResponseWriter, r *http.Request) {
 //     irrelevant there by design
 //   - /api/admin/ : super-admin surfaces (WithoutTenantFilter by design;
 //     non-admins are 403'd by requireSuperAdmin)
+//   - /api/gateway/ : the platform's administration of the LLM gateway
+//     (auth.Service.GatewayRight judges)
 //
 // Prefixes end with "/" and are matched segment-exactly below —
 // "/api/me/" must NOT admit "/api/memory/..." (tenant-scoped workspace
 // memory), which a bare HasPrefix("/api/me") would.
-var tenantFreePrefixes = []string{"/api/auth/", "/api/me/", "/api/orgs/", "/api/teams/", "/api/admin/"}
+var tenantFreePrefixes = []string{"/api/auth/", "/api/me/", "/api/orgs/", "/api/teams/", "/api/admin/", "/api/gateway/"}
 
 func tenantFreePath(p string) bool {
 	return tenantFreePathMethod("", p)
@@ -283,7 +343,7 @@ const teamPathPrefix = "/api/teams/"
 // mint a team). By-id run routes never reach here with a header that
 // matters: scopeRunByID resolved them to the resource's team upstream.
 func (s *Server) applyExplicitTeamScope(w http.ResponseWriter, r *http.Request, id auth.Identity) (auth.Identity, bool) {
-	requested := strings.TrimSpace(r.Header.Get(tenantScopeHeader))
+	requested := s.requestedTeam(r)
 	if requested == "" || requested == id.TeamID || strings.HasPrefix(r.URL.Path, teamPathPrefix) {
 		return id, true
 	}
@@ -294,6 +354,10 @@ func (s *Server) applyExplicitTeamScope(w http.ResponseWriter, r *http.Request, 
 	// the team's run lists and stats to it).
 	resolved, ok, err := s.identityInTeam(r.Context(), id, requested, false)
 	if err != nil {
+		if mapAuthErrorStatus(err) < http.StatusInternalServerError || errors.Is(err, auth.ErrMFAUnknown) {
+			s.authError(w, r.WithContext(auth.WithIdentity(r.Context(), id)), err)
+			return auth.Identity{}, false
+		}
 		httpError(w, http.StatusInternalServerError, "resolve standing in team %s: %v", requested, err)
 		return auth.Identity{}, false
 	}
@@ -325,6 +389,9 @@ func (s *Server) stampIdentity(w http.ResponseWriter, r *http.Request, id auth.I
 			return nil, false
 		}
 	}
+	if !s.allowCuratorRequest(w, r, id) {
+		return nil, false
+	}
 	ctx := auth.WithIdentity(r.Context(), id)
 	if id.TeamID == "" {
 		if !tenantFreePathMethod(r.Method, r.URL.Path) {
@@ -335,41 +402,23 @@ func (s *Server) stampIdentity(w http.ResponseWriter, r *http.Request, id auth.I
 		// No tenant to stamp: tenant-free handlers read the auth
 		// identity (or opt out via WithoutTenantFilter); any
 		// tenant-scoped store call remains guarded fail-closed.
-		return ctx, true
+	} else {
+		ctx = store.WithIdentity(ctx, id.TeamID, id.UserID)
 	}
-	return store.WithIdentity(ctx, id.TeamID, id.UserID), true
-}
-
-// isSuperAdmin reports whether the request carries a platform
-// super-admin identity. Local DisableAuth mode always passes — that is
-// the same outcome requireAuth produces there (it synthesizes a
-// super-admin identity for every request), stated directly so the
-// predicate holds even when a caller sits outside the auth middleware.
-func (s *Server) isSuperAdmin(r *http.Request) bool {
-	if s.cfg.DisableAuth {
-		return true
-	}
-	id, _ := auth.FromContext(r.Context())
-	return id.IsSuperAdmin
+	return s.admitLanding(w, r.WithContext(ctx), id)
 }
 
 // requireSuperAdmin wraps next, allowing only platform super-admins: the
 // flag was re-derived from the account when the identity was established
-// (revokeSuperAdminClaim), and a claim the standing refused is re-stated
-// here (401, the reason) so a revoked session's token reads as revoked, not
-// as merely unprivileged.
+// (accessTokenAdmission), which refused (401) a credential that no longer
+// stands before any route ran.
 func (s *Server) requireSuperAdmin(next http.Handler) http.Handler {
-	return s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if refusal := superAdminRefusal(r.Context()); refusal != nil {
-			s.derivationError(w, r, refusal)
-			return
-		}
-		if !s.isSuperAdmin(r) {
-			httpError(w, http.StatusForbidden, "super-admin only")
+	return platformHandler{s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.platformAuthority(w, r) {
 			return
 		}
 		next.ServeHTTP(w, r)
-	}))
+	}))}
 }
 
 // extractBearer pulls the access JWT from the Authorization header
@@ -416,16 +465,19 @@ func isPublicPath(path string) bool {
 	switch path {
 	case "/healthz", "/readyz",
 		"/api/auth/login",
+		"/api/auth/mfa/verify",
+		"/api/auth/mfa/email-otp",
 		"/api/auth/password/change",
 		"/api/auth/password/reset/request",
 		"/api/auth/password/reset/confirm",
+		"/api/auth/email/confirm",
 		"/api/auth/register",
 		"/api/auth/refresh",
 		"/api/auth/logout",
 		"/api/auth/providers",
 		"/api/auth/desktop/exchange",
+		"/api/auth/agora/exchange",
 		"/api/auth/invitations/lookup",
-		"/api/auth/invitations/accept",
 		// /api/server/info carries the AuthRequired flag the SPA
 		// reads before deciding whether to show Login. It must
 		// always be reachable.
@@ -467,7 +519,14 @@ func isPublicPath(path string) bool {
 	// runner-launched run carries no JWT.
 	if strings.HasPrefix(path, "/api/v1/mcp/") ||
 		path == "/api/v1/forge/publish-review" || path == "/api/v1/forge/pull-request" || path == "/api/v1/forge/delivery-preflight" ||
-		path == "/api/v1/forge/dispatch-workflow" {
+		path == "/api/v1/forge/dispatch-workflow" ||
+		path == "/api/v1/forge/security-alerts" || path == "/api/v1/forge/dismiss-alerts" ||
+		path == "/api/v1/forge/launch-review" ||
+		path == "/api/v1/forge/read-issues" || path == "/api/v1/forge/pr-thread" || path == "/api/v1/forge/gate-history" ||
+		path == "/api/v1/forge/issue-comment" || path == "/api/v1/forge/pr-thread-reply" ||
+		path == "/api/v1/forge/issue-upsert" || path == "/api/v1/forge/pull-open" ||
+		path == "/api/v1/forge/merge-now" || path == "/api/v1/forge/merge-enqueue" ||
+		path == "/api/v1/forge/merge-dequeue" || path == "/api/v1/forge/merge-disarm" {
 		return true
 	}
 	if strings.HasPrefix(path, "/assets/") || strings.HasPrefix(path, "/static/") {
@@ -559,6 +618,7 @@ func (s *Server) originGateAllows(w http.ResponseWriter, r *http.Request) bool {
 // allocates no closures.
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	authed := s.requireAuth(next)
+	agora := s.requireAgoraDevice(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Runs before the public-path bypass: login and password-reset are
 		// public but must not be cross-origin POST-able either (login CSRF
@@ -577,8 +637,25 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if isPublicPath(r.URL.Path) {
-			next.ServeHTTP(w, r)
+		// Agora's routes take a device token and no other credential; the
+		// public routes, which requireAuth does not see, take none of them.
+		if isAgoraPath(r.URL.Path) {
+			agora.ServeHTTP(w, r)
+			return
+		}
+		if s.refuseDeviceToken(w, r) {
+			return
+		}
+		p := s.requestPolicy(r)
+		if p.policyEndpoint {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		if !s.cfg.DisableAuth && s.authSvc != nil && !s.authSvc.MFAAvailable() &&
+			(!p.public && (s.extractBearer(r) != "" || !isPublicMarketplaceRead(r.Method, r.URL.Path)) ||
+				strings.HasPrefix(r.URL.Path, "/api/auth/") && r.URL.Path != "/api/auth/providers" ||
+				strings.HasPrefix(r.URL.Path, "/api/forge/") && strings.HasSuffix(r.URL.Path, "/callback")) {
+			w.Header().Set("Cache-Control", "no-store")
+			s.authError(w, r, auth.ErrMFAUnknown)
 			return
 		}
 		// Marketplace reads are public for anonymous callers (landing-page
@@ -587,9 +664,13 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		// org-scoped visibility; only the no-credential case bypasses.
 		// Dev mode (DisableAuth) keeps going through requireAuth so its
 		// synthesized super-admin identity is injected.
-		if !s.cfg.DisableAuth && s.extractBearer(r) == "" &&
-			isPublicMarketplaceRead(r.Method, r.URL.Path) {
-			next.ServeHTTP(w, r)
+		if p.public || !s.cfg.DisableAuth && s.extractBearer(r) == "" && isPublicMarketplaceRead(r.Method, r.URL.Path) {
+			prepared, done, ok := s.prepareRequest(w, r)
+			if !ok {
+				return
+			}
+			defer done()
+			next.ServeHTTP(w, prepared)
 			return
 		}
 		authed.ServeHTTP(w, r)

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func TestBuildExecutor_UsesExplicitWorkDirForRelativeClawTools(t *testing.T) {
@@ -31,13 +31,13 @@ func TestBuildExecutor_UsesExplicitWorkDirForRelativeClawTools(t *testing.T) {
 			},
 		},
 	}
-	exec, err := BuildExecutor(ExecutorSpec{
+	exec, err := BuildExecutor(preparedExecutorFixture(t, ExecutorSpec{
 		Workflow: wf,
 		Store:    st,
 		RunID:    "workspace-tools",
 		StoreDir: t.TempDir(),
 		WorkDir:  workspace,
-	})
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -683,7 +683,7 @@ deep-scan pass from 16/09 to 21/09 while every harness test stayed green —
 the harness substitutes `{{…}}` refs plainly and never had the engine rule.
 Repaired per-bot by #1473 (read the variable bare: `$RUN_ID`); the C188
 warning now names the shape at authoring time, and
-`bots/catalog_braced_env_test.go` holds every shipped workflow at zero of
+`internal/sweep/catalogcorpus/catalog_braced_env_test.go` holds every shipped workflow at zero of
 them — it compiles each one and reports the warning itself.
 
 The same expansion mangles text an author meant verbatim, because a form's
@@ -870,6 +870,26 @@ by path); a `language: py` script already runs `python3 -I`. A body that
 needs a third-party module gets it from the image's system
 site-packages, never from the workspace.
 
+### A `"` ends the shell's double-quoted program (real, observed)
+
+A `command:` is read by bash before python is. Inside the shell's double
+quotes a `"` ends the program, and the words that follow become its
+arguments — they form from the rest of the whole command, across the
+following lines.
+`adr-cartograph`'s `scan_adrs` carried one — an f-string,
+`f"{a['nnn']} …"`, inside `python3 -I -c "…"` — and from 2026-10-06 to
+2026-12-24 answered `SyntaxError: '[' was never closed` on every run. The
+recipe compiled, the parse/compile gate was green, and nothing stood the
+command up: to the guards a node that cannot run reads as a clean one (a
+run fails it). Write the string
+without a double quote (`'%s %s' % (a, b)`), or quote the program another
+way — a `script: language: py` body never passes through a shell. Two
+catalog guards now read what the SHELL hands over:
+`TestCatalogEmbeddedPythonParsesAsTheShellReadsIt` has python parse each
+embedded program, and `TestCatalogToolRecipesPrintTheirDeclaredFields`
+reads the objects a recipe prints and names the declared fields a print
+site lacks — a refusal owes them like a verdict does.
+
 ### Diagnostics
 
 If a downstream node fails with "expected object, got string" or
@@ -882,6 +902,58 @@ If a downstream node fails with "expected object, got string" or
    the PATH the engine inherits.
 3. Inspect the run's `events.jsonl` for the `tool_called` event — it
    records the resolved command string and raw stdout.
+
+### A redelivery is not a backoff
+
+A `command:` or `script:` that keeps failing the same way — same exit status,
+same output, as many executions in a row as
+`ITERION_NODE_MAX_IDENTICAL_FAILURES` allows — ends its run
+`TOOL_FAILED_PERMANENT`: the engine does not retry it again, the cloud runner
+does not redeliver it, `--auto-resume` leaves it alone, and the board
+dispatcher moves its card to `blocked` at once
+([resume.md](resume.md#a-tool-command-that-fails-the-same-way-again-is-permanent)
+has the count and what it costs in redeliveries). An operator's resume still
+re-executes the node, once.
+
+**What keeps the previous behaviour** — one in-process retry, then the
+queue's redeliveries — is a failure whose output names an outage of what the
+command talks to: a name that does not resolve, a connection or a TLS
+handshake that fails, a timeout (`timed out`), an HTTP 5xx or 429, a rate
+limit. "Names" is literal: the engine reads a list of known wordings
+(`pkg/runtime/transient_outage.go`; resume.md gives its families), so let
+the tool's own error reach stderr. A script that catches a 503 and prints
+only `publish failed` has erased the one thing that told the engine it would
+heal — and a script that arms its own alarm should say so in words the list
+knows (`did not answer within …`). A failure whose output differs between two
+executions, and one where the command never ran to an exit status of its own,
+keep the previous behaviour too.
+
+**What parks at the limit** is everything else. A refusal first: a 4xx the
+tool reports on a line of its own (`curl -f`, `gh`, urllib, npm), and a
+proxy that answers 403 to a `CONNECT` — the sandbox's own egress policy does,
+for a host the run may not reach — are decisions, not outages. One refusal
+does not park: git trails a push, a fetch or a clone refused at the RPC
+stage with `fatal: the remote end hung up unexpectedly`, an outage wording,
+so it keeps the previous behaviour whatever the status. Then a "not yet"
+that is not an outage: a gate that exits non-zero while checks are
+pending, a merge refused until a label lands, a push rejected until someone
+rebases, a poll that gives up in its own words (`http 0 after 12 tries`).
+Each used to get the queue's whole delivery bound, by accident. Put the wait
+where it is declared:
+
+- **inside the command** — poll with a bound (`for i in $(seq 1 30); do …;
+  sleep 10; done`) and exit non-zero only when the bound is spent;
+- **in the graph** — route the "not yet" answer to a bounded loop
+  (`gate -> wait_then_retry when not ready as poll(10)`), so the retry is a
+  path a reader can see and a budget can price;
+- **as an exit status the graph reads** — print the state as JSON and exit 0,
+  and let an edge decide: a non-zero status is for "this cannot work", not
+  for "not yet".
+
+A deployment that needs the old behaviour for every failure sets
+`ITERION_NODE_MAX_IDENTICAL_FAILURES=0` on its runners — runner-wide, there
+is no per-bot value — but that is no design: a backoff nobody wrote down is
+one refactor from disappearing.
 
 ### Why `command:` pins `bash` and `script:` does not
 

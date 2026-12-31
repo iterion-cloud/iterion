@@ -323,6 +323,25 @@ the label manager and the board-schema editor add
 `DELETE /labels/{label}`, and the `/board/states*`, `/board/fields*`
 and `/board/views*` routes.
 
+On MongoDB, concurrent column, field and view edits compare the board
+version they read. A conflict returns HTTP 409. Reload the board before
+retrying. `PUT /board` deliberately replaces the entire configuration and
+invalidates outstanding edits. Upgrade every writer before relying on
+this protection.
+
+Card migrations run separately from the configuration write. A rename
+selects the cards before saving the new name, then migrates them.
+A deletion migrates cards before removing the definition. Adding or
+renaming a column or field can fail if cards still use the target name.
+A concurrent schema edit during a migration can also cause a 409, even
+if the destination looks unchanged. An independent saved view can still
+be written during the walk.
+
+On a conflict, check the reported progress and inspect the affected
+cards before resuming. A combined rename and display edit can leave
+the rename in place if the display edit fails. An event recording
+failure can also follow a successful write.
+
 ## Pipeline board (the second board)
 
 The Studio also exposes a single global `/pipelines` board. This is a
@@ -440,12 +459,15 @@ Two surfaces drop the pointer, and both keep the run *history*
 
 Both **refuse while a run is still going**, and for the same reason: the
 pointer is also the sibling guard, so dropping it beside a live run lets a
-second one start on the same ticket. `fresh` refuses *before* its cancel
-sweep — nothing is cancelled, nothing is restaged, and the 409 names the run
-— which keeps it out of the window Reset's pin exists to close (Reset pins a
-still-dying run as the current attempt precisely so the relaunch waits for
-it). `fresh` reads the whole run **tree**; `--clear-last-run` reads the
-pointer run only.
+second one start on the same ticket. `--clear-last-run` refuses beside a run
+whose deletion has begun, too, while an engine may still work on it: its
+status is neither an ended nor a paused one, or its run lock is held. A run
+whose record does not parse holds nothing, deletion or not. `fresh`
+refuses *before* its cancel sweep — nothing is cancelled, nothing is
+restaged, and the 409 names the run — which keeps it out of the window
+Reset's pin exists to close (Reset pins a still-dying run as the current
+attempt precisely so the relaunch waits for it). `fresh` reads the whole run
+**tree**; `--clear-last-run` reads the pointer run only.
 
 **Closing a pipeline.** `Close` (⋯ menu, every non-terminal lane) cancels
 everything still alive under the card and files the ticket as **abandoned**
@@ -635,7 +657,7 @@ an operator clicking "add") uses the **same** contract:
 The Go package is exported:
 
 ```go
-import "github.com/SocialGouv/iterion/pkg/dispatcher/native"
+import "github.com/iterion-cloud/iterion/pkg/dispatcher/native"
 
 s, err := native.NewStore(storeDir + "/dispatcher")
 if err != nil { return err }

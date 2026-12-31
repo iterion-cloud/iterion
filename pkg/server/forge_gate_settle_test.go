@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
-	mongostore "github.com/SocialGouv/iterion/pkg/store/mongo"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // forEachSettleStore runs one row against both twins; advance moves the
@@ -275,7 +275,7 @@ func newAutofixSweepWorld(t *testing.T) autofixSweepWorld {
 	}
 	s.forgeIntegrations = ints
 	if err := s.webhookConfigs.Create(context.Background(), webhooks.Config{
-		ID: "w1", TenantID: team, BotIDs: []string{"fixer-bot"},
+		ID: "w1", TenantID: team, Enabled: true, BotIDs: []string{"fixer-bot"},
 	}); err != nil {
 		t.Fatal(err)
 	}

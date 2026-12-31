@@ -10,11 +10,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/store/storetest"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 // The subbot node's landing intent must reach the child run doc on the CLI
@@ -52,7 +52,7 @@ workflow child:
 	logger := iterlog.New(iterlog.LevelError, os.Stderr)
 	storetest.SeedParentRun(t, s, "landing-parent")
 	runner := subbotRunnerForCLI(filepath.Join(dir, "parent.bot"), storeDir, s, logger, RunOptions{NoInteractive: true})
-	if _, err := runner(context.Background(), runtime.SubbotRequest{
+	if _, err := runner(boundLegacySubbotFixture(t, context.Background(), "landing-parent"), runtime.SubbotRequest{
 		Source:        "child.bot",
 		ParentRunID:   "landing-parent",
 		NodeID:        "lot",
@@ -128,7 +128,7 @@ workflow child:
 	logger := iterlog.New(iterlog.LevelError, os.Stderr)
 	storetest.SeedParentRun(t, s, "landing-parent")
 	runner := subbotRunnerForCLI(filepath.Join(dir, "parent.bot"), storeDir, s, logger, RunOptions{NoInteractive: true})
-	_, err = runner(context.Background(), runtime.SubbotRequest{
+	_, err = runner(boundLegacySubbotFixture(t, context.Background(), "landing-parent"), runtime.SubbotRequest{
 		Source:        "child.bot",
 		ParentRunID:   "landing-parent",
 		NodeID:        "lot",

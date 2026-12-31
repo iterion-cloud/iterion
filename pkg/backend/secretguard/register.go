@@ -63,8 +63,9 @@ func (g *Guard) Register(add ...Secret) {
 				continue
 			}
 			// The raw form is one of the value's encodings: already
-			// present means this value is registered (any generation).
-			if _, known := cur.literalPlaceholder[s.Value]; known {
+			// present means this value is registered (any generation), unless
+			// it is known as an ambient one only.
+			if _, known := cur.literalPlaceholder[s.Value]; known && (s.Ambient || !cur.ambientLiteral[s.Value]) {
 				continue
 			}
 			if rem, idx, took := carryReplaced(cur.inputs, &s); took {
@@ -139,13 +140,14 @@ func carryReplaced(inputs []Secret, s *Secret) (remnant Secret, idx int, took bo
 
 // carryAttributes transports the name's declaration-level attributes from
 // the replaced registration onto s, in place: the egress scope, the sink
-// grants, the env-only and ambient classes, the placeholder and the file
-// mount belong to the NAME, not to any one generation of its value.
+// grants, the env-only class, the placeholder and the file mount belong to the
+// NAME, not to any one generation of its value. A value the run registers is
+// not ambient, even under the name of one that was.
 func carryAttributes(prev Secret, s *Secret) {
 	s.Hosts = prev.Hosts
 	s.Sinks = prev.Sinks
 	s.EnvOnly = prev.EnvOnly
-	s.Ambient = prev.Ambient
+	s.Ambient = s.Ambient && prev.Ambient
 	s.Placeholder = prev.Placeholder
 	if prev.FilePath != "" {
 		s.FilePath = prev.FilePath

@@ -219,6 +219,10 @@ export default function ApiKeysPanel({ team, platform = false }: Props) {
               value={draft.name}
               onChange={(e) => setDraft({ ...draft, name: e.target.value })}
               required
+              // A text input followed by a password input is the shape of a
+              // login form: without the hint a browser offers the saved
+              // username here.
+              autoComplete="off"
             />
           </div>
           {draft.provider === "openai_compatible" && (
@@ -236,6 +240,9 @@ export default function ApiKeysPanel({ team, platform = false }: Props) {
                 value={draft.base_url}
                 onChange={(e) => setDraft({ ...draft, base_url: e.target.value })}
                 required
+                // For a gateway key this is the input right above the secret,
+                // the place a browser takes for the username of a login form.
+                autoComplete="off"
               />
             </>
           )}
@@ -247,7 +254,10 @@ export default function ApiKeysPanel({ team, platform = false }: Props) {
             value={draft.secret}
             onChange={(e) => setDraft({ ...draft, secret: e.target.value })}
             required
-            autoComplete="off"
+            // "new-password", not "off": a browser ignores "off" on a password
+            // input and fills the saved login's password into it, which this
+            // form would then seal as the API key.
+            autoComplete="new-password"
           />
           <label className="flex items-center gap-2 text-sm">
             <Checkbox
@@ -258,7 +268,8 @@ export default function ApiKeysPanel({ team, platform = false }: Props) {
           </label>
           <div className="text-xs text-fg-muted">
             The secret is sealed at rest with the deployment master key and never returned after
-            this submission. Display surfaces show only the last four characters and a fingerprint.
+            this submission. Display surfaces show only the last four characters and a fingerprint, and
+            only to the admins of the key's scope and to its owner.
           </div>
           <Button
             variant="primary"
@@ -311,7 +322,13 @@ export default function ApiKeysPanel({ team, platform = false }: Props) {
                     </div>
                   )}
                 </Td>
-                <Td className="font-mono">{k.last4 ?? "—"}</Td>
+                <Td className="font-mono">
+                  {k.last4 ?? (
+                    <span title="A key's last 4 characters and fingerprint are shown to the admins of its scope (and to its owner) only.">
+                      hidden
+                    </span>
+                  )}
+                </Td>
                 <Td>
                   {canManage ? (
                     <Checkbox

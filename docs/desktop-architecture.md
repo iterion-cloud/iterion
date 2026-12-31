@@ -95,6 +95,14 @@ first paint) to render the [WorkspaceShell](../studio/src/workspace/WorkspaceShe
 in the main frame vs. the normal `App` (under a `wouter` base of the
 scope) in a pane.
 
+A password sign-in, a desktop SSO exchange or a re-login can return a
+second-factor challenge. The native app keeps the ticket and target in
+memory until verification, cancellation or expiry. The shell receives
+a local handle and public choices. Only a verified response can create
+a project or seed the keychain. A challenge during refresh ends renewal
+and asks for a fresh sign-in. The tunnel sets an operation id before
+forwarding a mutation and retains it through the 401 retry.
+
 Auth in a cloud pane is desktop-owned: the demux strips the request Cookie
 and injects a Bearer refreshed off the OS-held jar, so a pane never runs its
 own `/auth/refresh` (it can't — no cookie); a 401 that reaches the pane means
@@ -219,11 +227,49 @@ the GUI switches projects it attaches to or spawns the new project's
 daemon and leaves the previous daemon alive so background runs can
 continue.
 
+A daemon is stopped only on request — the quit dialog, or removing its
+project — and only while its registry entry still names a live daemon
+(pid running, port answering): a dead daemon's entry may hold a pid the
+system has since given to another process. Unix sends `SIGTERM`; Windows
+has none, so the daemon creates the named event
+`Local\iterion-desktop-daemon-stop-<pid>` before it registers, and the GUI
+sets it. Either way the daemon clears its entry first, so no GUI attaches
+to it, then waits for its server to shut down — in-flight runs turn
+`failed_resumable`, within `ITERION_SHUTDOWN_DELAY` +
+`ITERION_SHUTDOWN_TEARDOWN` — and only then exits and releases the
+project lock. On Windows a daemon without that event (started by an older
+Studio) is reported, never killed. Removing a project stops only a daemon
+whose entry records that project (two directories can share a registry
+key) and keeps the entry of a live daemon the stop did not reach. Spawns of
+one project are serialized. A child that exits before serving fails the
+open at once with its log's path, unless it found the project lock held
+(exit code 3): a daemon is then starting or draining elsewhere, and the
+GUI waits for it until its 20 s deadline.
+
 The in-process `ServerHost` path in `cmd/iterion-desktop/server_host.go`
 is now an escape hatch: set `ITERION_DESKTOP_ATTACH_DAEMON=0` (also
 `false`, `no`, or `off`) to opt out, or rely on it as the fallback when
 daemon attach/spawn fails. That path starts `cli.RunStudio` on
 `127.0.0.1` with `Port=-1` and `NoBrowser=true`.
+
+With the setting off, no path starts or attaches to a daemon: the one
+embedded server serves one project at a time — the one Studio started
+on, until a pane's project switcher (Ctrl+P) moves it, in place and on
+the same URL. Opening a project reads what the server serves now
+(`GET /api/server/info`, its `work_dir`): the project it serves opens on
+the server's current URL; any other project fails with a message that
+names the two ways out (that switcher, or the setting and a restart),
+and a run deep-link to another project's store stays on the embedded
+server. A
+restart of the embedded server (a project switch, the end of the
+first-run wizard, removing the current project) brings it back on a new
+port, so the panes registered on the stopped server leave the workspace
+registry and the project it now serves is registered on the new URL.
+
+In the workspace shell a connection being opened shows *Opening…* and
+cannot be opened twice: a second open of the same id shares the first.
+A failed open shows its reason in an alert bar under the tab strip until
+it is dismissed or that connection opens.
 
 Both the default headless daemon and the in-process fallback use
 `cli.RunStudio`, which constructs `pkg/server.Config` with
@@ -249,11 +295,12 @@ out-of-the-box. Closing the window leaves the app in the dock/taskbar
 (macOS standard) or terminates the process (Win/Linux). Tray is on the v2
 backlog.
 
-### Auto-update — Ed25519, not OS code-signing
+### Auto-update — ECDSA P-384, not OS code-signing
 
 V1 ships unsigned binaries (Gatekeeper / SmartScreen will warn the first
-time). The auto-updater ALWAYS verifies an embedded Ed25519 public key
-against signed manifests + artefacts, regardless of OS code-signing. This
+time). The auto-updater ALWAYS verifies the signed manifest against an
+embedded ECDSA P-384 public key, then each artefact against the sha256 that
+manifest carries, regardless of OS code-signing. This
 is the trust anchor for v1 and remains valid when OS signing is added later.
 
 ### Build-tag isolation
@@ -277,13 +324,14 @@ flips the right CGO/cross flags).
 | `cmd/iterion-desktop/single_instance.go` + `_unix.go` + `_windows.go` | Single-instance + IPC |
 | `cmd/iterion-desktop/server_host.go` | In-process `cli.RunStudio` fallback when daemon attach is disabled or fails |
 | `cmd/iterion-desktop/daemon_spawn.go` + `daemon_discovery.go` | Per-project studio daemon: spawn (logs to `~/.iterion/daemons/<key>.log`) + registry discovery, so a GUI pane attaches to a running `iterion studio` daemon |
+| `cmd/iterion-desktop/daemon_process_unix.go` + `_windows.go` | Daemon liveness and stop request, per platform: signal 0 and `SIGTERM` on Unix; `OpenProcess` with a zero-timeout wait and the named stop event on Windows |
 | `cmd/iterion-desktop/cloud.go` + `cloud_client.go` + `connections.go` | Multi-connection workspace: cloud-connection bindings + per-account token jar, and per-connection iframe panes served at `/x/<connID>/` |
 | `cmd/iterion-desktop/config.go` | User config (no build tag — testable) |
 | `cmd/iterion-desktop/keychain.go` | go-keyring wrapper (no build tag — testable): nothing stored reads as empty, a failed read as an error |
 | `cmd/iterion-desktop/external_cli.go` | claude/codex/git detection |
 | `cmd/iterion-desktop/path_fix_darwin.go` | macOS PATH fix |
 | `cmd/iterion-desktop/path_fix_other.go` | No-op on non-darwin |
-| `cmd/iterion-desktop/updater*.go` | Ed25519-signed auto-update |
+| `cmd/iterion-desktop/updater*.go`, `updatesig/` | ECDSA P-384-signed auto-update; `updatesig` verifies, untagged so `go test ./...` runs it |
 | `cmd/iterion-desktop/asset_proxy.go` | Wails AssetServer handler: GUI-embedded SPA/static plus `/api/*` reverse-proxy to the selected loopback server (see ADR-002) |
 | `studio/src/lib/desktopBridge.ts` | Typed `window.go.main.App.*` wrappers |
 | `studio/src/hooks/useDesktop.ts` | React hook for desktop state |

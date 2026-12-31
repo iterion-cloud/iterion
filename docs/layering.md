@@ -36,8 +36,9 @@ rule.
   four left uncompiled still ask for, ANYWHERE in the module, read off the
   listing instead of listed in the test: `desktop`, `dev`, `goldens_record`,
   `netbsd` and `openbsd` on 2026-10-30, where `pkg/botreplay`'s three edges
-  and `cmd/iterion-desktop`'s three live. That list is not the promise: a
-  file no context compiles is refused by
+  and `cmd/iterion-desktop`'s three live, and `iterion_exact`, the
+  qualification lane's `pkg/store/exact_capability_exact.go`. That list is
+  not the promise: a file no context compiles is refused by
   `TestEveryNonTestFileIsSeenByAListingContext`, and `testdata/crossbuild`
   replays both attacks on a module of its own.
 - **Which build compiles a file is the go tool's answer; whether ANY build
@@ -112,10 +113,10 @@ rule.
 The first reading of this page claimed "verified 2026-10-23 over 903
 internal import pairs: zero violations". It was not a verdict: the guard
 compared `go list`'s full import path
-(`github.com/SocialGouv/iterion/pkg/dsl/ir`) to the bare prefixes above
+(`github.com/iterion-cloud/iterion/pkg/dsl/ir`) to the bare prefixes above
 (`pkg/dsl/ir`), so no rule ever bound a package, nothing was checked, and
 the test passed over a tree that held twelve violations
-([#2829](https://github.com/SocialGouv/iterion/issues/2829)). The module
+([#2829](https://github.com/iterion-cloud/iterion/issues/2829)). The module
 prefix is now trimmed at one seam, `parseListing`, so no full path reaches
 a comparison, and six tests keep the guard honest about itself: every
 clause of every rule must bind a package of the tree — the banned side too,

@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/audit"
-	"github.com/SocialGouv/iterion/pkg/configshare"
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/audit"
+	"github.com/iterion-cloud/iterion/pkg/configshare"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // gatedAudit is the memory audit store whose Insert of one action parks
@@ -41,6 +41,7 @@ func (g *gatedAudit) Insert(ctx context.Context, e audit.Event) error {
 // keyed by an invitation id and an address the account no longer carries,
 // where no later scrub finds it.
 func TestAdminEraseUser_AnAuditLineInFlightIsScrubbed(t *testing.T) {
+	t.Parallel()
 	f := newEraseFixture(t)
 	admin := f.superAdmin(t)
 	userID := f.user.User.ID
@@ -129,9 +130,10 @@ func TestAdminEraseUser_ALostErasureLineIsReported(t *testing.T) {
 }
 
 // TestAdminEraseUser_ALiveTokenCannotRecreateAPushSubscription: an access
-// token outlives the erasure by up to its TTL; with it, the erased account
-// asks for a push subscription — endpoint, keys and user agent under the
-// pseudonym. The route refuses it and nothing is stored.
+// token minted before the erasure, still within its TTL, asks for a push
+// subscription — endpoint, keys and user agent under the pseudonym. The
+// identity middleware refuses it (the account is erased: 401) and nothing is
+// stored.
 func TestAdminEraseUser_ALiveTokenCannotRecreateAPushSubscription(t *testing.T) {
 	f := newEraseFixtureWithConfig(t, configshare.NewMemoryStore(), func(c *Config) {
 		c.WebPushVAPIDPublicKey, c.WebPushVAPIDPrivateKey = "test-public", "test-private"
@@ -144,8 +146,8 @@ func TestAdminEraseUser_ALiveTokenCannotRecreateAPushSubscription(t *testing.T) 
 	}
 	payload := `{"endpoint":"https://push.example/after-erasure","keys":{"p256dh":"k","auth":"a"}}`
 	code, _, body := f.call(t, http.MethodPost, "/api/v1/notifications/push/subscriptions", f.user.AccessToken, payload)
-	if code != http.StatusForbidden {
-		t.Fatalf("a push subscription with the erased account's live token = %d %s, want 403", code, body)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("a push subscription with the erased account's live token = %d %s, want 401", code, body)
 	}
 	subs, err := f.push.ListForUsers(context.Background(), []string{userID})
 	if err != nil || len(subs) != 0 {

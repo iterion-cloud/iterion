@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/internal/jsonl"
-	"github.com/SocialGouv/iterion/pkg/schedgate"
+	"github.com/iterion-cloud/iterion/pkg/internal/jsonl"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
 )
 
 // ---------------------------------------------------------------------------

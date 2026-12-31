@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 func quietLogger() *iterlog.Logger { return iterlog.New(iterlog.LevelError, &bytes.Buffer{}) }
@@ -71,7 +71,7 @@ func TestSweepJournalledClaims(t *testing.T) {
 	if host == "" {
 		host = "dispatcher"
 	}
-	deadMarker := host + "-999999"
+	deadMarker := host + "-" + deadMarkerPID
 	liveMarker := host + "-" + strconv.Itoa(os.Getpid())
 
 	dir := t.TempDir()

@@ -7,14 +7,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // varsGatewayWorkflow is mixedGatewayWorkflow with the gateway node's model
@@ -50,7 +50,7 @@ func TestContentBoundary_TheLadderReadsAVarsTemplatedGatewayNodeByItsRoute(t *te
 	seedKey(t, p.apiKeys, p.sealer, "team1", secrets.ProviderAnthropic, "sk-ant-team")
 	wf := varsGatewayWorkflow(false)
 	view := model.RouteViewForLaunch(wf, model.ModelOverrides{}, nil, map[string]string(nil), nil)
-	creds, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), "run-cb-vars", "", "team1", "owner1", gwBot, "", wf, nil, nil, view, nil, store.RunTrustDefault, nil, ladderPolicy(), nil, boundaryDerived)
+	creds, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), "run-cb-vars", "", "team1", "owner1", gwBot, "", wf, nil, nil, view, nil, store.RunTrustDefault, nil, ladderPolicy(), nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestContentBoundary_TheFallbackDoorReadsAVarsTemplatedGatewayNodeByItsRoute
 	tctx := secrets.WithLaunchRepo(store.WithTenant(ctx, poolTeam), gwRepo)
 	launchWF := varsGatewayWorkflow(true)
 	view := model.RouteViewForLaunch(launchWF, model.ModelOverrides{}, nil, map[string]string(nil), nil)
-	creds, err := p.resolveAndSealCredentials(tctx, "run-cb-vars-door", poolOrg, poolTeam, "owner1", gwBot, "", launchWF, nil, nil, view, nil, store.RunTrustDefault, nil, ladderPolicy(), nil, boundaryDerived)
+	creds, err := p.resolveAndSealCredentials(tctx, "run-cb-vars-door", poolOrg, poolTeam, "owner1", gwBot, "", launchWF, nil, nil, view, nil, store.RunTrustDefault, nil, ladderPolicy(), nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}

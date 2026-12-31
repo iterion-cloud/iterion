@@ -7,12 +7,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runtime/recovery"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runtime/recovery"
 )
 
 func r3Chain(errs []error) error {
@@ -108,8 +108,13 @@ func TestR3G9ProviderBadRequestTable(t *testing.T) {
 			case 2, 3, 4, 12:
 				want = runtime.ErrCodeContextLengthExceeded
 			}
+			// A spend ceiling is no sample's doing: it parks as the account
+			// refusal it is, until the budget reopens or is raised.
+			if b.kind == "billing" {
+				want = runtime.ErrCodeUsageLimitBlocked
+			}
 			wantAction := string(want) + "/RetrySameNode"
-			if want == runtime.ErrCodeProviderRequestInvalid {
+			if want == runtime.ErrCodeProviderRequestInvalid || want == runtime.ErrCodeUsageLimitBlocked {
 				wantAction = string(want) + "/FailTerminal"
 			}
 			if want == runtime.ErrCodeContextLengthExceeded {

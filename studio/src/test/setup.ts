@@ -30,3 +30,22 @@ if (typeof document !== "undefined") {
   const { configure } = await import("@testing-library/dom");
   configure({ asyncUtilTimeout: 3000 });
 }
+
+// A component that unmounts at cleanup can leave a timer behind: a Radix focus
+// scope (every Dialog, Drawer, Popover) dispatches its unmount event from a
+// setTimeout(0). After a file's last test nothing waits for it, and once
+// Vitest has torn the jsdom environment down it fires anyway: `new
+// CustomEvent` is then Node's, jsdom's dispatchEvent refuses it, and the run
+// fails on an unhandled error although every test passed (#4328). One
+// macrotask after each DOM test lets every timer of 0 ms scheduled before it
+// run while the environment is still up. Vitest runs a file's afterEach
+// hooks before this one (sequence.hooks "stack"), so it follows the file's
+// own cleanup. Under fake timers it does not wait: a real wait would never
+// end, and a fake timer left pending never fires on its own anyway.
+// teardown.dom.test.tsx holds both.
+if (typeof document !== "undefined") {
+  const { afterEach, vi } = await import("vitest");
+  afterEach(() =>
+    vi.isFakeTimers() ? undefined : new Promise<void>((resolve) => setTimeout(resolve, 0)),
+  );
+}

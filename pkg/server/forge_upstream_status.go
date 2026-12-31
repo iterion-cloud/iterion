@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/forge"
 )
 
 // forgeUpstreamStatus is THE table every forge-facing handler consults before
@@ -78,20 +78,34 @@ import (
 //	  forge.ErrOAuthAppExists              0
 //	  forge.ErrRepoExists                  0
 //	  forge.ErrFileConflict                0
+//	  forge.ErrRepoCreateRefused           0  the creation guard refused before the provider request; the route answers the unwrapped cause (ErrPlatformCAS 409, standing 401/403), never forgeUpstreamStatus
+//	  forge.ErrTokenNotInspectable         0  a pasted token the forge cannot describe; the pat routes answer 400 with the remedy
 //	  forge.ErrBoardSyncLeaseLost          0
 //	  forge.ErrAvatarUnsupported           0
 //	  forge.ErrSecurityReadMalformed       0
+//	  forge.ErrSecurityReadForeign         0  the enable route answers 409 itself
 //	  forge.ErrSecurityReadNoOrgKey        0
 //	  forge/github.ErrInstallationNotOwned  0
 //	  forge.ErrStaleHead                   0  the verdict surface reports it as a refusal, never a retry
 //	  forge.ErrNotMergeable                0  same — the forge stays authoritative on its merge state
+//	  forge.ErrUnsupportedMergeMethod      0  refused before the forge; the verdict surface reports it in band (merge_error), the board merge answers 422
 //	  forge.ErrProjectBotNotPermitted      0  the provisioning route answers 403 project_bot_not_permitted itself
 //	  forge.ErrProjectBotUnsupported       0  a configuration contradiction; the provisioning route answers 422
 //	  forge.ErrRepoNotEnabled              0  iterion's own state; the launch route and the board lane's writes answer 409
 //	  forge.ErrProvisionBusy               0  local lease contention; provisioning answers 409
 //	  forge.ErrIntegrationConflict         0  local snapshot conflict; provisioning answers 409
+//	  forge.ErrRoutingInvalid              0  the routing PUT named an unknown lane or mode; that route answers 400 itself
+//	  forge.ErrRoutingRefused              0  the switch refused the lane; that route answers 409 with the code and reason
+//	  forge.ErrSubscriptionProjection      0  a projection refused or failed; the switch answers 409/503, provisioning fails loudly
 //	  forge.ErrMintNotApproved             0  the derivation chokepoint refused the credential behind a NEW hook identity's mint; writeForgeProvisionError hands it to derivationError, which answers the credential's own 401/403
 //	  forge.ErrWorkflowNotDispatched       0  a marker beside the forge's answer; the dispatch endpoint answers 422 workflow_dispatch_refused_by_forge itself
+//	  forge.ErrSecurityAlertsUnsupported   0  no security-alert path on the connection; the alert endpoints answer 422 security_alerts_unsupported
+//	  forge.ErrIncompleteRead              0  a list not served whole; the read endpoints answer 502 security_alerts_incomplete_read / forge_read_incomplete
+//	  forge.ErrUnsupportedRead             0  a run read the provider does not serve; the run-read endpoints answer 501 forge_read_unsupported
+//	  forge.ErrUnsupportedWrite            0  a run write the provider does not serve; the run-write endpoints answer 501 forge_write_unsupported
+//	  forge.ErrAlertNotDismissed           0  a marker beside the forge's refusal; the dismissal reports security_alerts_refused_by_forge
+//	  forge.ErrAlertsNotEnabled            0  a channel fact; the read endpoint answers 422 security_alerts_producer_disabled
+//	  forge.ErrAlertNotOnDefaultBranch     0  an alert off the default branch; the alert endpoints answer 422 security_alerts_alert_not_on_default_branch
 func forgeUpstreamStatus(err error) (int, string) {
 	if err == nil {
 		return 0, ""

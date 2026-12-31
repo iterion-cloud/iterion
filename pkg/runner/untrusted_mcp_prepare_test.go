@@ -13,13 +13,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/mcp"
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/mcp"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // TestExecuteRun_TheCheckoutsMCPServersFollowTheMessagesTrust.
@@ -70,11 +70,6 @@ workflow main:
 		{"a fork's server is not loaded", store.RunTrustFork, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			ws := t.TempDir()
-			if err := os.WriteFile(filepath.Join(ws, ".mcp.json"),
-				[]byte(`{"mcpServers":{"proj":{"command":"true"}}}`), 0o600); err != nil {
-				t.Fatal(err)
-			}
 			st, err := store.New(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
@@ -84,7 +79,8 @@ workflow main:
 			if _, err := st.CreateRun(ctx, runID, "main", nil); err != nil {
 				t.Fatal(err)
 			}
-			r := &Runner{cfg: Config{Store: st, WorkDir: ws, Logger: iterlog.New(iterlog.LevelWarn, nil)}}
+			r := &Runner{cfg: Config{Store: st, WorkDir: t.TempDir(), Logger: iterlog.New(iterlog.LevelWarn, nil)},
+				runWorkspaceSeam: seedWorkspace(t, ".mcp.json", `{"mcpServers":{"proj":{"command":"true"}}}`)}
 			msg := &queue.RunMessage{RunID: runID, WorkflowName: "main", IRCompiled: body, Trust: row.trust}
 
 			execErr := r.executeRun(ctx, msg, nil, nil)

@@ -1,11 +1,12 @@
 package connection
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // The credential round-trip the #2760 contract must not break: a payload
@@ -50,7 +51,7 @@ func TestForgeCredential_SealOpenRoundTrip(t *testing.T) {
 		t.Fatal("a payload transplanted to another connection id opened")
 	}
 
-	if _, err := ForgeAdminToken(sealer, ForgeConnection{ID: "c2", SealedPayload: pair}); err != nil {
+	if _, err := ForgeAdminToken(context.Background(), &recordingUses{}, sealer, ForgeConnection{ID: "c2", SealedPayload: pair}); err != nil {
 		t.Fatalf("ForgeAdminToken: %v", err)
 	}
 }

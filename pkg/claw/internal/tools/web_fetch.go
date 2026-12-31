@@ -2,7 +2,7 @@ package tools
 
 import (
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 	"io"
 	"net/http"
 	"regexp"

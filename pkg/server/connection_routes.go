@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,11 +10,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The tenant-facing CRUD over pkg/connection records (ADR-098, #2759): how a
@@ -37,12 +39,17 @@ import (
 // connectionDTO is the API shape of one connection. Built field by field —
 // see the file comment.
 type connectionDTO struct {
-	ID            string     `json:"id"`
-	Connector     string     `json:"connector"`
-	Alias         string     `json:"alias"`
-	DisplayName   string     `json:"display_name,omitempty"`
-	BaseURL       string     `json:"base_url"`
-	SchemeID      string     `json:"scheme_id"`
+	ID          string `json:"id"`
+	Connector   string `json:"connector"`
+	Alias       string `json:"alias"`
+	DisplayName string `json:"display_name,omitempty"`
+	BaseURL     string `json:"base_url"`
+	SchemeID    string `json:"scheme_id"`
+	// SchemeKind is the kind of the credential the connection holds
+	// (spec.AuthKind: api_key, bearer, basic, oauth2, none) — the pinned
+	// placement's, the one a rotation is judged against — so a client picks
+	// the fields a rotation takes without reading Placement, which is prose.
+	SchemeKind    string     `json:"scheme_kind"`
 	Placement     string     `json:"placement"`
 	Capabilities  []string   `json:"capabilities"`
 	GrantedScopes []string   `json:"granted_scopes,omitempty"`
@@ -71,6 +78,7 @@ func connectionDTOOf(c connection.Connection) connectionDTO {
 		DisplayName:   c.DisplayName,
 		BaseURL:       c.BaseURL,
 		SchemeID:      c.SchemeID,
+		SchemeKind:    c.AuthPlacement.Kind,
 		Placement:     c.AuthPlacement.Describe(),
 		Capabilities:  caps,
 		GrantedScopes: c.GrantedScopes,
@@ -103,9 +111,13 @@ type connectionCreateReq struct {
 	SchemeID     string   `json:"scheme_id,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
 	DisplayName  string   `json:"display_name,omitempty"`
-	// Token is the credential. Write-only: it is sealed before the store sees
-	// it and never read back by any route.
-	Token string `json:"token"`
+	// Token is the credential of a token-shaped scheme (api_key, bearer,
+	// oauth2); Username and Password are HTTP basic's; a scheme of kind none
+	// takes none of them. Write-only: sealed before the store sees them and
+	// never read back by any route.
+	Token    string `json:"token,omitempty"`
+	Username string `json:"username,omitempty"`
+	Password string `json:"password,omitempty"`
 }
 
 // connectionPatchReq is the body of PATCH /api/teams/{id}/connections/{conn_id}.
@@ -123,8 +135,64 @@ type connectionPatchReq struct {
 	Status       *string `json:"status,omitempty"`
 	StatusReason *string `json:"status_reason,omitempty"`
 	// Token rotates the credential IN PLACE: a fresh value, sealed onto the
-	// same record. Omitted keeps the stored one (keptCredential).
-	Token *string `json:"token,omitempty"`
+	// same record. Omitted keeps the stored one (keptCredential). A basic
+	// connection rotates Username and Password together instead.
+	Token    *string `json:"token,omitempty"`
+	Username *string `json:"username,omitempty"`
+	Password *string `json:"password,omitempty"`
+}
+
+// sealConnectionCredential seals what a scheme of this kind presents — a
+// token, a username and password, or nothing — refusing any value the
+// scheme does not take: a token pasted for a basic scheme, or a credential
+// for one that presents none, would be sealed and never sent, or sent as
+// something it is not. The shape gate runs at the paste, like the CLI's.
+func sealConnectionCredential(sealer secrets.Sealer, connID string, kind spec.AuthKind, token, username, password string) ([]byte, error) {
+	refuse := func(format string, args ...any) ([]byte, error) {
+		return nil, &credentialRequestError{fmt.Errorf(format, args...)}
+	}
+	switch kind {
+	case spec.AuthNone:
+		if token != "" || username != "" || password != "" {
+			return refuse("scheme kind none presents no credential — send no token, username or password")
+		}
+		return connection.SealNone(sealer, connID)
+	case spec.AuthBasic:
+		if token != "" {
+			return refuse("an HTTP basic scheme takes a username and a password, not a token")
+		}
+		username = strings.TrimSpace(username)
+		if username == "" {
+			return refuse("an HTTP basic scheme needs a username")
+		}
+		if err := secrets.ValidateBasicShape(username, password); err != nil {
+			return nil, &credentialRequestError{err}
+		}
+		return connection.SealBasic(sealer, connID, username, password)
+	}
+	if username != "" || password != "" {
+		return refuse("scheme kind %s takes a token, not a username and password", kind)
+	}
+	if err := secrets.ValidateTokenShape("token", token); err != nil {
+		return nil, &credentialRequestError{err}
+	}
+	return connection.SealToken(sealer, connID, token, time.Time{})
+}
+
+// credentialRequestError is a credential the request got wrong — a 400 —
+// as opposed to the sealer failing, which is the server's.
+type credentialRequestError struct{ err error }
+
+func (e *credentialRequestError) Error() string { return e.err.Error() }
+func (e *credentialRequestError) Unwrap() error { return e.err }
+
+// credentialStatus is the status a sealConnectionCredential error answers.
+func credentialStatus(err error) int {
+	var req *credentialRequestError
+	if errors.As(err, &req) {
+		return http.StatusBadRequest
+	}
+	return http.StatusInternalServerError
 }
 
 func (s *Server) registerConnectionRoutes() {
@@ -202,13 +270,6 @@ func (s *Server) handleCreateConnection(w http.ResponseWriter, r *http.Request) 
 		httpError(w, http.StatusBadRequest, "connector is required")
 		return
 	}
-	// The credential is validated at the PASTE, like `connections add` and
-	// `secret set`: a value that could not possibly authenticate is refused
-	// here, not discovered as a provider 401 in the middle of a run.
-	if err := secrets.ValidateTokenShape("token", req.Token); err != nil {
-		httpError(w, http.StatusBadRequest, "%s", err.Error())
-		return
-	}
 	alias := strings.TrimSpace(req.Alias)
 	if alias == "" {
 		alias = "main"
@@ -229,11 +290,6 @@ func (s *Server) handleCreateConnection(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	scheme, _ := pkg.Connector.AuthScheme(schemeID)
-	if scheme.Kind == spec.AuthBasic {
-		httpError(w, http.StatusBadRequest,
-			"scheme %q of connector %q is HTTP basic, which needs a username and a password — this route seals a token only; name a token-shaped scheme in scheme_id", schemeID, pkg.Connector.ID)
-		return
-	}
 	baseURL, err := resolveConnectionBaseURL(pkg, req.BaseURL)
 	if err != nil {
 		httpError(w, http.StatusBadRequest, "%s", err.Error())
@@ -251,9 +307,13 @@ func (s *Server) handleCreateConnection(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	connID = "conn_" + connID
-	sealed, err := connection.SealToken(s.sealer, connID, req.Token, time.Time{})
+	// The credential is validated at the PASTE, like `connections add` and
+	// `secret set`: a value that could not possibly authenticate is refused
+	// here, not discovered as a provider 401 in the middle of a run — and
+	// only once the scheme says which values it takes.
+	sealed, err := sealConnectionCredential(s.sealer, connID, scheme.Kind, req.Token, req.Username, req.Password)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "%s", err.Error())
+		httpError(w, credentialStatus(err), "scheme %q of connector %q: %s", schemeID, pkg.Connector.ID, err.Error())
 		return
 	}
 
@@ -268,7 +328,13 @@ func (s *Server) handleCreateConnection(w http.ResponseWriter, r *http.Request) 
 		// same third state).
 		ScopesKnown: false,
 	}
-	if err := s.connectionStore.Create(r.Context(), conn); err != nil {
+	// The receipt names the request as sent, its credential values aside:
+	// a retry that changed any other input is another intent.
+	intent := req
+	intent.Token, intent.Password = "", ""
+	if err, answered := s.teamDoor(w, r, teamID, "create-connection", conn.Connector, []string{conn.Connector, conn.Alias, conn.DisplayName, conn.BaseURL, conn.SchemeID, rosterInput(conn.Capabilities), string(conn.Status), rosterInput(intent)}, func(tx context.Context) error { return s.connectionStore.Create(tx, conn) }); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, connection.ErrExists) {
 			httpError(w, http.StatusConflict, "a %q connection named %q already exists — revoke or rename it first", connectorID, alias)
 			return
@@ -289,12 +355,24 @@ func (s *Server) handlePatchConnection(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "admin or owner required")
 		return
 	}
-	conn, ok := s.connectionForTenant(w, r, teamID, r.PathValue("conn_id"))
-	if !ok {
-		return
-	}
 	var req connectionPatchReq
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	// The receipt names the patch as sent, its credential aside, never the
+	// row it was merged into. It is asked before the row is read, so the
+	// retry of a committed edit is answered even when the row has since
+	// gone.
+	intent := req
+	intent.Token, intent.Username, intent.Password = nil, nil, nil
+	connID := r.PathValue("conn_id")
+	receipt := []string{rosterInput(intent)}
+	starter, prepared := s.prepareTeamDoor(w, r, teamID, mfa.Manage, "update-connection", connID, receipt)
+	if !prepared {
+		return
+	}
+	conn, ok := s.connectionForTenant(w, r, teamID, connID)
+	if !ok {
 		return
 	}
 	if req.DisplayName != nil {
@@ -341,20 +419,28 @@ func (s *Server) handlePatchConnection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.Token != nil {
-		// Rotation: the same shape gate as creation, applied at the paste.
-		if err := secrets.ValidateTokenShape("token", *req.Token); err != nil {
-			httpError(w, http.StatusBadRequest, "%s", err.Error())
+	if req.Token != nil || req.Username != nil || req.Password != nil {
+		// Rotation: the same gate as creation, for the kind the connection
+		// was entrusted with.
+		kind := spec.AuthKind(conn.AuthPlacement.Kind)
+		if kind == spec.AuthNone {
+			httpError(w, http.StatusBadRequest, "connection %q presents no credential (scheme kind none), so there is nothing to rotate", conn.Alias)
 			return
 		}
-		sealed, err := connection.SealToken(s.sealer, conn.ID, *req.Token, time.Time{})
+		if kind == spec.AuthBasic && (req.Username == nil || req.Password == nil) {
+			httpError(w, http.StatusBadRequest, "connection %q is HTTP basic: rotate its username and password together", conn.Alias)
+			return
+		}
+		sealed, err := sealConnectionCredential(s.sealer, conn.ID, kind, deref(req.Token), deref(req.Username), deref(req.Password))
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, "%s", err.Error())
+			httpError(w, credentialStatus(err), "connection %q: %s", conn.Alias, err.Error())
 			return
 		}
 		conn.SealedPayload = sealed
 	}
-	if err := s.connectionStore.Update(r.Context(), conn); err != nil {
+	if err, answered := s.commitDoor(w, r, starter, receipt, func(tx context.Context) error { return s.connectionStore.Update(tx, conn) }); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, connection.ErrExists) {
 			httpError(w, http.StatusConflict, "%s", err.Error())
 			return
@@ -398,7 +484,9 @@ func (s *Server) handleDeleteConnection(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	connID := r.PathValue("conn_id")
-	if err := s.connectionStore.Delete(r.Context(), teamID, connID); err != nil {
+	if err, answered := s.teamDoor(w, r, teamID, "delete-connection", connID, nil, func(tx context.Context) error { return s.connectionStore.Delete(tx, teamID, connID) }); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, connection.ErrNotFound) {
 			httpError(w, http.StatusNotFound, "connection not found")
 			return
@@ -443,7 +531,12 @@ func resolveConnectionScheme(pkg *spec.Package, want string) (string, error) {
 // credential may be sent to is decided when it is entrusted, never re-derived
 // at call time.
 func resolveConnectionBaseURL(pkg *spec.Package, baseURL string) (string, error) {
-	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	baseURL = strings.TrimSpace(baseURL)
+	if !pkg.AddressesBaseURL() {
+		// The executor joins an operation's path after the base; a URL that
+		// IS the resource (a feed's) keeps its trailing slash.
+		baseURL = strings.TrimRight(baseURL, "/")
+	}
 	if baseURL == "" {
 		baseURL = strings.TrimRight(pkg.Connector.BaseURL.Default, "/")
 	}
@@ -459,6 +552,11 @@ func resolveConnectionBaseURL(pkg *spec.Package, baseURL string) (string, error)
 	}
 	if u.Host == "" {
 		return "", fmt.Errorf("base_url %q names no host", baseURL)
+	}
+	if u.User != nil {
+		// A credential in the URL would be stored in the clear on the record
+		// every member reads, and sent whatever the scheme says.
+		return "", fmt.Errorf("base_url names a user and password in its URL — they would be stored unsealed and sent with every call; pick the package's basic scheme and send them as username and password")
 	}
 	return baseURL, nil
 }

@@ -3,6 +3,7 @@ package platformcfg
 import (
 	"go/ast"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"io/fs"
 	"maps"
@@ -11,11 +12,12 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // TestInfraNamesCoverTheEnforcementSwitches: the operator-grade inventory
@@ -70,7 +72,7 @@ var guardNames = []string{
 	// Defaults an unpinned node inherits: its backend, and hermetic auto-memory.
 	"ITERION_DEFAULT_BACKEND", "ITERION_BACKEND_PREFERENCE", "ITERION_AUTO_MEMORY",
 	// Bounds on work that spends.
-	"ITERION_NODE_MAX_RETRIES", "ITERION_OUTPUT_CORRECTION_BUDGET",
+	"ITERION_NODE_MAX_RETRIES", "ITERION_NODE_MAX_IDENTICAL_FAILURES", "ITERION_OUTPUT_CORRECTION_BUDGET",
 	"ITERION_CLAUDE_CODE_NO_PROGRESS_TIMEOUT", "ITERION_CLAUDE_CODE_MAX_TOOL_ERRORS",
 	// Spend and quota ceilings and brakes.
 	"ITERION_FORBID_SUBSCRIPTION_OAUTH", "ITERION_OPENAI_USE_OAUTH", "ITERION_LOOP_BUDGET_GUARD",
@@ -89,13 +91,19 @@ var guardNames = []string{
 	"ITERION_BUNDLE_MAX_BYTES", "ITERION_BUNDLE_MAX_ENTRIES", "ITERION_CLAW_SLASH_COMMAND_MAX_BYTES",
 	"ITERION_ASSISTANT_AUTHORING_MAX_TOTAL_BYTES", "ITERION_ASSISTANT_EDITOR_MAX_SOURCE",
 	"ITERION_DSL_READ_ADMISSION_MAX_BYTES", "ITERION_DSL_READ_ADMISSION_WAIT", "ITERION_MEMLIMIT",
+	"ITERION_MERGE_CONFLICT_MAX_FILE_MB", "ITERION_MERGE_CONFLICT_MAX_TOTAL_MB",
+	// The run's git gateway: the largest push, and the wait on the forge's answer.
+	"ITERION_REQUEST_BODY_TIMEOUT",
+	"ITERION_GIT_GATEWAY_MAX_PACK", "ITERION_GIT_GATEWAY_RESPONSE_TIMEOUT",
+	// Credential bounds: how long a minted forge token stays valid.
+	"ITERION_FORGE_PROJECT_BOT_LIFETIME_DAYS",
 	// Workspace safety.
 	"ITERION_WORKSPACE_TRACK", "ITERION_WORKSPACE_CHECKPOINT", "ITERION_WORKSPACE_MAX_FILE_MB",
 	"ITERION_PRUNE_MIRROR_IN_CHECKOUT", "ITERION_WORKTREE_POOL_MAX", "ITERION_SCRATCH_RETENTION",
 	// Trust roots, host files, filesystem exposure.
 	"ITERION_JAVA_TRUSTSTORE", "ITERION_ENV_FILE", "ITERION_BROWSE_ROOT", "ITERION_HOME",
 	// Rollout levers.
-	"ITERION_EXECUTION_CONTEXT_POLICY", "ITERION_RELIABILITY_MODE", "ITERION_OUTCOME_ROUTER",
+	"ITERION_EXECUTION_CONTEXT_POLICY", "ITERION_RELIABILITY_MODE", "ITERION_RELIABILITY_LEGACY_TENANTS", "ITERION_OUTCOME_ROUTER",
 	"ITERION_DISPATCH_VIA_SERVICE", "ITERION_RUNS_DETACHED", "ITERION_MODE", "ITERION_BOARD_CLAIM_REAPER",
 	// Sessions, run ownership, the process.
 	"ITERION_REFRESH_TTL", "ITERION_LOCK_TTL", "ITERION_HEARTBEAT_INTERVAL", "ITERION_RUNNER_EPOCH",
@@ -227,6 +235,78 @@ var buildOutputs = []string{"../../pkg/cli/templates/dispatch_bots", "../../pkg/
 var classificationTables = map[string]string{
 	"../../internal/envtrust/operator.go":                "operatorInfra",
 	"../../pkg/sandbox/devcontainer/image_env_engine.go": "engineEnv",
+	"../../pkg/envspec/registry.go":                      "registry",
+}
+
+var (
+	envNameHead   = regexp.MustCompile(`^(ITERION_[A-Z0-9_]+)(=|$)`)
+	quotedEnvName = regexp.MustCompile(`"(ITERION_[A-Z0-9_]+)["=]`)
+)
+
+// goEnvNames reads raw and interpreted strings, skipping comments. A script
+// inside a literal can itself quote a name or an assignment.
+func goEnvNames(t *testing.T, path, src string) []string {
+	t.Helper()
+	var sc scanner.Scanner
+	file := token.NewFileSet().AddFile(path, -1, len(src))
+	sc.Init(file, []byte(src), func(pos token.Position, msg string) {
+		t.Fatalf("scan %s: %s", pos, msg)
+	}, 0)
+	var names []string
+	for {
+		pos, tok, lit := sc.Scan()
+		if tok == token.EOF {
+			return names
+		}
+		if tok != token.STRING {
+			continue
+		}
+		text, err := strconv.Unquote(lit)
+		if err != nil {
+			t.Fatalf("unquote %s: %v", file.Position(pos), err)
+		}
+		if m := envNameHead.FindStringSubmatch(text); m != nil {
+			names = append(names, m[1])
+		}
+		// Match embedded quotes in the source, as in pkg/envspec. Decoding
+		// first would turn escaped quotes in Go prose into extra names.
+		for _, m := range quotedEnvName.FindAllStringSubmatch(lit[1:len(lit)-1], -1) {
+			names = append(names, m[1])
+		}
+	}
+}
+
+func TestGoEnvNamesReadsRawAndInterpretedLiterals(t *testing.T) {
+	src := strings.Join([]string{
+		"package fixture",
+		"var _ = `ITERION_RAW`",
+		"var _ = `ITERION_RAW_ASSIGN=%d`",
+		`var _ = "ITERION_PLAIN"`,
+		`var _ = "ITERION_\x45SCAPED"`,
+		`var _ = "ITERION_ASSIGN=1"`,
+		"var _ = `process.env[\"ITERION_INDEX\"]`",
+		`var _ = "--env=\"ITERION_NESTED=1\""`,
+		"// `ITERION_RAW_COMMENT` and \"ITERION_COMMENT\"",
+		"var _ = `mentions ITERION_PROSE`",
+		`var _ = "Do not set \"ITERION_PROSE\" here."`,
+		`var _ = "ITERION_PREFIX followed by prose"`,
+	}, "\n")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "fixture.go")
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for name, files := range engineEnvNames(t, dir) {
+		if slices.Contains(files, filepath.ToSlash(path)) {
+			got = append(got, name)
+		}
+	}
+	sort.Strings(got)
+	want := []string{"ITERION_ASSIGN", "ITERION_ESCAPED", "ITERION_INDEX", "ITERION_NESTED", "ITERION_PLAIN", "ITERION_RAW", "ITERION_RAW_ASSIGN"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Go literal inventory = %v, want %v", got, want)
+	}
 }
 
 // engineEnvNames maps every ITERION_ name the engine spells to the files that
@@ -235,9 +315,8 @@ var classificationTables = map[string]string{
 // — and every name written in the manifests and scripts it embeds under pkg
 // (plugin manifests, the pi extension). The classification tables themselves
 // are cut out first, wherever they live ([classificationTables]).
-func engineEnvNames(t *testing.T) map[string][]string {
+func engineEnvNames(t *testing.T, fixtureDirs ...string) map[string][]string {
 	t.Helper()
-	literal := regexp.MustCompile(`"(ITERION_[A-Z0-9_]+)["=]`)
 	bare := regexp.MustCompile(`\bITERION_[A-Z0-9_]*[A-Z0-9]\b`)
 	seen := map[string][]string{}
 	note := func(name, path string) {
@@ -269,7 +348,8 @@ func engineEnvNames(t *testing.T) map[string][]string {
 		}
 	}
 	blanked := map[string]int{}
-	for _, dir := range []string{"../../pkg", "../../cmd", "../../internal"} {
+	dirs := append([]string{"../../pkg", "../../cmd", "../../internal"}, fixtureDirs...)
+	for _, dir := range dirs {
 		walk(dir, []string{".go"}, func(path, src string) {
 			slash := filepath.ToSlash(path)
 			if prefix, classifies := classificationTables[slash]; classifies {
@@ -277,8 +357,8 @@ func engineEnvNames(t *testing.T) map[string][]string {
 				src, cut = withoutDenyLists(t, path, src, prefix)
 				blanked[slash] += cut
 			}
-			for _, m := range literal.FindAllStringSubmatch(src, -1) {
-				note(m[1], path)
+			for _, name := range goEnvNames(t, path, src) {
+				note(name, path)
 			}
 		})
 	}

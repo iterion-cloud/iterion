@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/internal/appinfo"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 type preEngineVerdict struct {
@@ -25,8 +25,29 @@ type preEngineVerdict struct {
 
 // refuseBeforeEngine returns the identical error. Delivery classification,
 // bundle cleanup and retry ownership remain with processOne. Only callers
-// that have not entered Engine.Run/Resume use this adapter.
+// that have not entered Engine.Run/Resume use this adapter. A cause refused
+// as another incarnation (identityRefused) is not recorded, and is returned
+// as confirmRebirth judges it: a run born again under its ID since the pickup
+// is not this delivery's, and the refusal belongs to nobody on it; a refusal
+// nothing confirms is transient, and the delivery is re-offered with the run
+// untouched.
 func (r *Runner) refuseBeforeEngine(ctx context.Context, msg *queue.RunMessage, phase string, cause error) error {
+	// A model reservation can arrive after pickup. This delivery owns
+	// neither the effect nor its outcome. Only the lease-proven orphan
+	// path may settle it, and the original owner may still commit.
+	if phase == "model_effect" && runtime.IsAmbiguousEffect(cause) {
+		return errors.Join(runtime.ErrAdmissionStopped, cause)
+	}
+	if identityRefused(cause) {
+		if msg == nil {
+			return cause
+		}
+		cause = r.confirmRebirth(ctx, msg, cause)
+		if r.cfg.Logger != nil {
+			r.cfg.Logger.Warn("runner: run %s: pre-engine refusal %s not recorded: %v", msg.RunID, phase, cause)
+		}
+		return cause
+	}
 	v := preEngineVerdict{Phase: phase, Code: refusalCode(cause), Disposition: store.PreEngineRetryPending}
 	if v.Code == "" {
 		v.Code = store.FailureExecutionFailed
@@ -76,7 +97,7 @@ func (r *Runner) recordPreEngineRefusal(ctx context.Context, msg *queue.RunMessa
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 	idCtx := store.WithIdentity(wctx, msg.TenantID, msg.OwnerID)
-	q := store.PreEngineRefusalRequest{Phase: v.Phase, Code: v.Code, Message: message, Hint: v.Hint, PublishedAt: publishedAt, Disposition: v.Disposition, FinalStatus: v.FinalStatus,
+	q := store.PreEngineRefusalRequest{Phase: v.Phase, Code: v.Code, Message: message, Hint: v.Hint, PublishedAt: publishedAt, ExactQueuedAt: codemodeQuotaQueuedAt(msg), Disposition: v.Disposition, FinalStatus: v.FinalStatus,
 		LeaveQueued: v.Disposition == store.PreEngineFinalVerdict && r.releasesRefusedResumes(msg)}
 	result, err := recorder.RecordPreEngineRefusal(idCtx, msg.RunID, q)
 	if err != nil {
@@ -108,4 +129,13 @@ func (r *Runner) recordPreEngineRefusal(ctx context.Context, msg *queue.RunMessa
 	if _, err := r.cfg.Store.AppendEvent(idCtx, msg.RunID, store.Event{Type: typ, Data: data}); err != nil {
 		r.cfg.Logger.Warn("runner: run %s: could not emit %s for pre-engine refusal %s: %v", msg.RunID, typ, v.Phase, err)
 	}
+}
+
+// refuseUnpreparedInvocation reports a refusal before a run's original identity
+// could be captured. It must not retry a durable write against an unvalidated row.
+func (r *Runner) refuseUnpreparedInvocation(_ context.Context, msg *queue.RunMessage, cause error) error {
+	if r.cfg.Logger != nil && msg != nil {
+		r.cfg.Logger.Warn("runner: run %s: invocation preparation refused without mutation: %v", msg.RunID, cause)
+	}
+	return cause
 }

@@ -3,7 +3,7 @@ package runtime
 import (
 	"os"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // WorkspaceCheckpointEnabled reports whether a run's copy-based sandbox gets

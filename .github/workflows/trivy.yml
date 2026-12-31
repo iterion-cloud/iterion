@@ -5,11 +5,13 @@ name: 🛡️ Trivy
 # published to the GitHub Security tab (Code scanning) via SARIF instead of
 # failing the run.
 #
-# What DOES fail a job here: the scan not running, and its results not
-# reaching Code scanning. Both are deliberately loud — a security scan whose
-# findings stop being published is the one failure nobody would notice
-# otherwise. Only the rendered table is advisory; it is decoration, and its
-# absence says so rather than showing an empty block.
+# What DOES fail a job here: the scan not running, and, while the repository
+# is public, its results not reaching Code scanning. Both are deliberately
+# loud — a security scan whose findings stop being published is the one
+# failure nobody would notice otherwise. While the repository is private
+# (Free plan: no code scanning), the SARIF is kept as a run artifact and the
+# run summary states the findings, from the table or else from the SARIF.
+# The rendered table stays advisory.
 #
 # Triggers:
 #   - pull_request / push on main → fs-scan only (fast, source tree).
@@ -51,6 +53,17 @@ jobs:
     if: github.event_name != 'workflow_run'
     runs-on: ubuntu-latest
     steps:
+      - name: Read the repository's visibility
+        id: visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          private="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .private)"
+          case "$private" in
+            true|false) echo "private=${private}" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::cannot read whether ${GITHUB_REPOSITORY} is private (got '${private}')"; exit 1 ;;
+          esac
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Trivy filesystem scan (SARIF)
@@ -63,14 +76,31 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           trivyignores: .trivyignore
-          skip-dirs: vendor,studio/node_modules,node_modules
+          # The two e2e fixtures pin DELIBERATELY vulnerable packages: they are
+          # the secured-renovacy bot's test input (their READMEs say so, and
+          # e2e/live_bot_secured_renovacy_test.go drives them). Scanning them
+          # publishes the fixture's purpose as alerts. Any other fixture is
+          # still scanned; a new deliberately vulnerable one is listed here,
+          # named, never by a broader e2e/fixtures glob.
+          skip-dirs: vendor,studio/node_modules,node_modules,e2e/fixtures/renovacy-multi-stack,e2e/fixtures/protestware-node-ipc
 
+      # Code scanning on a private repository needs a paid plan: while the
+      # repository is private, the SARIF is kept as a run artifact and the
+      # summary table below is where a reader sees the findings.
       - name: Upload SARIF
         uses: github/codeql-action/upload-sarif@dd903d2e4f5405488e5ef1422510ee31c8b32357 # v3.36.2
-        if: always()
+        if: always() && steps.visibility.outputs.private == 'false'
         with:
           sarif_file: trivy-fs.sarif
           category: trivy-fs
+
+      - name: Keep the SARIF (private repository, no code scanning)
+        if: always() && steps.visibility.outputs.private == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: trivy-fs-sarif
+          path: trivy-fs.sarif
+          retention-days: 30
 
       - name: Trivy filesystem scan (summary)
         # A second trivy download and DB restore whose only product is a table
@@ -87,13 +117,40 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           trivyignores: .trivyignore
-          skip-dirs: vendor,studio/node_modules,node_modules
+          # Same list as the SARIF step above; the two must not diverge.
+          skip-dirs: vendor,studio/node_modules,node_modules,e2e/fixtures/renovacy-multi-stack,e2e/fixtures/protestware-node-ipc
           output: trivy-fs.txt
 
       - name: Append summary
         if: always()
         shell: bash
+        env:
+          PRIVATE: ${{ steps.visibility.outputs.private }}
         run: |
+          # The SARIF holds every severity: trivy maps HIGH and CRITICAL to
+          # level `error` (on the result, else on its rule), MEDIUM and LOW to
+          # `warning` and `note`. Only `error` is counted, as the table would.
+          sarif_line=""
+          if [ ! -s "trivy-fs.txt" ] && [ -s "trivy-fs.sarif" ]; then
+            if ! sarif_line="$(jq -r '[.runs[]
+              | (reduce (.tool.driver.rules // [])[] as $r ({}; .[$r.id] = ($r.defaultConfiguration.level // ""))) as $lv
+              | (.results // [])[]
+              | select((.level // $lv[.ruleId]) == "error")]
+            | if length == 0 then "No HIGH or CRITICAL result in the SARIF."
+              else "\(length) HIGH or CRITICAL finding(s) in the SARIF: \(map(.ruleId) | unique | join(", "))" end' "trivy-fs.sarif")"; then
+              echo "::warning::trivy-fs.sarif is not readable SARIF: the summary states no count"
+              sarif_line="The SARIF could not be read."
+            fi
+            if [ -z "${sarif_line}" ]; then
+              echo "::warning::trivy-fs.sarif holds no SARIF document: the summary states no count"
+              sarif_line="The SARIF could not be read."
+            fi
+          fi
+          if [ "${PRIVATE}" = true ]; then
+            sarif_home="the trivy-fs-sarif artifact (private repository, no code scanning)"
+          else
+            sarif_home="in the Security tab"
+          fi
           {
             echo "## Trivy filesystem scan"
             echo ""
@@ -101,6 +158,12 @@ jobs:
               echo '```'
               cat trivy-fs.txt
               echo '```'
+            elif [ -s trivy-fs.sarif ]; then
+              # No table, but the SARIF exists: its HIGH and CRITICAL findings
+              # are stated here, where the run page shows them.
+              echo "${sarif_line}"
+              echo ""
+              echo "_No table: the summary pass produced none. The SARIF is ${sarif_home}._"
             else
               # An empty code fence under a security heading reads as "nothing
               # found". Say which one it is.
@@ -124,6 +187,17 @@ jobs:
           - iterion-sandbox-slim
           - iterion-sandbox-full
     steps:
+      - name: Read the repository's visibility
+        id: visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          private="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .private)"
+          case "$private" in
+            true|false) echo "private=${private}" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::cannot read whether ${GITHUB_REPOSITORY} is private (got '${private}')"; exit 1 ;;
+          esac
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Resolve image ref
@@ -142,7 +216,60 @@ jobs:
           fi
           echo "ref=${ref}" >> "$GITHUB_OUTPUT"
 
+      # While CI runs without publication, no image exists under the
+      # organisation: a scheduled or manual scan then has nothing to scan and
+      # says so. Right after image.yml built it, a missing image is an error.
+      # An explicit image_ref is always scanned.
+      - name: Is the image published?
+        id: present
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          IMAGE: ${{ matrix.image }}
+          OVERRIDE: ${{ inputs.image_ref }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ -n "${OVERRIDE:-}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          owner_lc="$(printf '%s' "${OWNER}" | tr '[:upper:]' '[:lower:]')"
+          err="$(mktemp)"
+          if tags="$(gh api --paginate "orgs/${owner_lc}/packages/container/${IMAGE}/versions?per_page=100" \
+              --jq '.[].metadata.container.tags[]' 2>"$err")"; then
+            :
+          elif grep -q 'HTTP 404' "$err"; then
+            tags=""
+          else
+            echo "::error::cannot list the versions of ${owner_lc}/${IMAGE}: $(cat "$err")"
+            exit 1
+          fi
+          if grep -qx edge <<<"${tags}"; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # image.yml builds the iterion image only: the sandbox images come
+          # from sandbox-images.yml, so only iterion's absence contradicts the
+          # run that triggered this one.
+          if [ "${EVENT}" = workflow_run ] && [ "${IMAGE}" = iterion ]; then
+            echo "::error::${owner_lc}/${IMAGE}:edge is missing right after image.yml built it"
+            exit 1
+          fi
+          echo "::warning::${owner_lc}/${IMAGE}:edge is absent or not visible to this repository's token; nothing to scan"
+          echo "present=false" >> "$GITHUB_OUTPUT"
+
       - name: Trivy image scan (SARIF)
+        if: steps.present.outputs.present == 'true'
+        # A package of a private repository is private: trivy pulls it with
+        # the job token. GITHUB_TOKEN reaches trivy's GitHub keychain, which
+        # answers for ghcr.io only; TRIVY_USERNAME/TRIVY_PASSWORD would go to
+        # every registry the scan meets, an image_ref elsewhere included.
+        # The layer analysis (package names, versions, file paths) stays in
+        # memory: the fs scan cache sits in the cache-dir trivy-action saves
+        # with actions/cache, which pull_request runs restore.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TRIVY_CACHE_BACKEND: memory
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ steps.ref.outputs.ref }}
@@ -151,18 +278,36 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           trivyignores: .trivyignore
+          # /nix/store/<hash>-nixpkgs is the nixpkgs SOURCE tree devbox
+          # evaluates: package expressions, among them the Cargo.lock files of
+          # crates it never builds into this image. Each one reads as an
+          # installed vulnerable crate. Installed Nix packages live in their
+          # own /nix/store/<hash>-<name> paths and stay scanned.
+          skip-dirs: /nix/store/*-nixpkgs
 
       - name: Upload SARIF
         uses: github/codeql-action/upload-sarif@dd903d2e4f5405488e5ef1422510ee31c8b32357 # v3.36.2
-        if: always()
+        if: always() && steps.present.outputs.present == 'true' && steps.visibility.outputs.private == 'false'
         with:
           sarif_file: trivy-${{ matrix.image }}.sarif
           category: ${{ matrix.image }}
 
+      - name: Keep the SARIF (private repository, no code scanning)
+        if: always() && steps.present.outputs.present == 'true' && steps.visibility.outputs.private == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: trivy-${{ matrix.image }}-sarif
+          path: trivy-${{ matrix.image }}.sarif
+          retention-days: 30
+
       - name: Trivy image scan (summary)
         # Cosmetic, like its filesystem sibling: see the comment there.
         continue-on-error: true
-        if: always()
+        if: always() && steps.present.outputs.present == 'true'
+        # Same registry credentials and scan cache as the SARIF step above.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TRIVY_CACHE_BACKEND: memory
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ steps.ref.outputs.ref }}
@@ -170,15 +315,42 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           trivyignores: .trivyignore
+          # Same as the SARIF step above; the two must not diverge.
+          skip-dirs: /nix/store/*-nixpkgs
           output: trivy-${{ matrix.image }}.txt
 
       - name: Append summary
-        if: always()
+        if: always() && steps.present.outputs.present == 'true'
         shell: bash
         env:
           IMAGE: ${{ matrix.image }}
           REF: ${{ steps.ref.outputs.ref }}
+          PRIVATE: ${{ steps.visibility.outputs.private }}
         run: |
+          # The SARIF holds every severity: trivy maps HIGH and CRITICAL to
+          # level `error` (on the result, else on its rule), MEDIUM and LOW to
+          # `warning` and `note`. Only `error` is counted, as the table would.
+          sarif_line=""
+          if [ ! -s "trivy-${IMAGE}.txt" ] && [ -s "trivy-${IMAGE}.sarif" ]; then
+            if ! sarif_line="$(jq -r '[.runs[]
+              | (reduce (.tool.driver.rules // [])[] as $r ({}; .[$r.id] = ($r.defaultConfiguration.level // ""))) as $lv
+              | (.results // [])[]
+              | select((.level // $lv[.ruleId]) == "error")]
+            | if length == 0 then "No HIGH or CRITICAL result in the SARIF."
+              else "\(length) HIGH or CRITICAL finding(s) in the SARIF: \(map(.ruleId) | unique | join(", "))" end' "trivy-${IMAGE}.sarif")"; then
+              echo "::warning::trivy-${IMAGE}.sarif is not readable SARIF: the summary states no count"
+              sarif_line="The SARIF could not be read."
+            fi
+            if [ -z "${sarif_line}" ]; then
+              echo "::warning::trivy-${IMAGE}.sarif holds no SARIF document: the summary states no count"
+              sarif_line="The SARIF could not be read."
+            fi
+          fi
+          if [ "${PRIVATE}" = true ]; then
+            sarif_home="the trivy-${IMAGE}-sarif artifact (private repository, no code scanning)"
+          else
+            sarif_home="in the Security tab"
+          fi
           {
             echo "## Trivy image scan — ${IMAGE}"
             echo ""
@@ -188,6 +360,10 @@ jobs:
               echo '```'
               cat "trivy-${IMAGE}.txt"
               echo '```'
+            elif [ -s "trivy-${IMAGE}.sarif" ]; then
+              echo "${sarif_line}"
+              echo ""
+              echo "_No table: the summary pass produced none. The SARIF is ${sarif_home}._"
             else
               echo "_No table: the summary pass produced none. The SARIF scan above is this job's verdict._"
             fi

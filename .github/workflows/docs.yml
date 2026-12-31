@@ -1,9 +1,10 @@
 name: docs
 
 # Build the VitePress documentation site and deploy it to GitHub Pages.
-# Replaces the legacy Jekyll build of main:/docs. The first successful run of
-# this workflow (via actions/configure-pages) switches the Pages source to
-# "GitHub Actions", after which the legacy build no longer runs.
+# Replaces the legacy Jekyll build of main:/docs. The repository's Pages
+# source is "GitHub Actions", set in its settings: actions/configure-pages
+# only reads the Pages site (enablement off, and the job token could not
+# create one).
 
 on:
   push:
@@ -11,7 +12,7 @@ on:
     paths:
       - "docs/**"
       # CHANGELOG.md is the only path of a release commit the site depends on
-      # (docs/changelog.md includes it), so the site must rebuild on it. The
+      # (the changelog page renders it), so the site must rebuild on it. The
       # release writes three more — package.json, charts/iterion/Chart.yaml and
       # internal/mdcode's reading golden — which this site does not read; the
       # inventory of the four lives in tests.yml's push filter.
@@ -19,11 +20,17 @@ on:
       - "pnpm-workspace.yaml"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
+    inputs:
+      release_sha:
+        description: "The release commit version.yml dispatched this run for (ADR-187); the run builds the branch's tip, which must contain it. Empty for a manual run."
+        required: false
+        default: ""
 
+# Each job states its own grant: `build` runs contributor-controlled text
+# (CHANGELOG.md) through the site build and holds a read-only token; only
+# `deploy`, which builds nothing, may write to Pages and mint an OIDC token.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 # Never cancel an in-progress deploy; let it finish.
 concurrency:
@@ -33,7 +40,65 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # configure-pages reads the Pages site (GET /repos/{repo}/pages); it
+      # writes nothing.
+      pages: read
+    # GitHub Pages is unavailable on a private repository on the Free plan:
+    # while the repository is private, the site is built (the build is the
+    # check) and nothing is configured, uploaded or deployed. A site artifact
+    # per push would fill the plan's shared 500 MB storage pool, which also
+    # holds trivy's SARIF. Once public, the same run deploys, provided Pages
+    # is enabled with the "GitHub Actions" source first.
+    outputs:
+      private: ${{ steps.visibility.outputs.private }}
     steps:
+      - name: Build only a tip that contains the release dispatched
+        # version.yml dispatches this workflow on main for the release commit
+        # it wrote, since a push of the job token starts no run (ADR-187). The
+        # site is the branch's latest state, and a dispatch runs the branch's
+        # tip: the release commit itself, or a later one once a merge landed
+        # in between. That merge's own push may start no docs run (the push
+        # filter reads its paths, not the release's), so this run builds the
+        # tip when the tip contains the release commit, with a notice, and
+        # fails when it does not (a rewritten branch). GitHub's compare API
+        # answers the ancestry under the job's contents: read, with no
+        # history to fetch.
+        if: github.event_name == 'workflow_dispatch' && inputs.release_sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          # The sha check's [0-9a-f] is a byte range only in the C locale.
+          LC_ALL: C
+        run: |
+          set -euo pipefail
+          if ! [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::release_sha '${RELEASE_SHA}' is not a full commit sha"
+            exit 1
+          fi
+          if [ "$GITHUB_SHA" = "$RELEASE_SHA" ]; then
+            echo "building the release commit ${RELEASE_SHA}"
+            exit 0
+          fi
+          status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${RELEASE_SHA}...${GITHUB_SHA}" --jq .status)"
+          if [ "$status" != ahead ]; then
+            echo "::error::dispatched for the release commit ${RELEASE_SHA}, but ${GITHUB_REF_NAME} is at ${GITHUB_SHA}, which does not contain it (compare: '${status}')"
+            exit 1
+          fi
+          echo "::notice::dispatched for the release commit ${RELEASE_SHA}; ${GITHUB_REF_NAME} moved on to ${GITHUB_SHA}, which contains it: building the tip"
+
+      - name: Read the repository's visibility
+        id: visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          private="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .private)"
+          case "$private" in
+            true|false) echo "private=${private}" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::cannot read whether ${GITHUB_REPOSITORY} is private (got '${private}')"; exit 1 ;;
+          esac
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
@@ -41,6 +106,7 @@ jobs:
           node-version: 24
 
       - name: Configure GitHub Pages
+        if: steps.visibility.outputs.private == 'false'
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
 
       - name: Install dependencies
@@ -52,13 +118,18 @@ jobs:
         run: pnpm --filter @iterion/docs build
 
       - name: Upload Pages artifact
+        if: steps.visibility.outputs.private == 'false'
         uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
         with:
           path: docs/.vitepress/dist
 
   deploy:
     needs: build
+    if: needs.build.outputs.private == 'false'
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -69,8 +140,8 @@ jobs:
 
   # Publishing is this workflow's whole job, and `docs` is deliberately NOT a
   # required check — blocking a hotfix on a doc build would be the wrong
-  # trade. The consequence is that a broken publish rides main in silence: the
-  # merge queue never looks at it, so each following merge inherits a red main
+  # trade. The consequence is that a broken publish rides main in silence: no
+  # merge waits on it, so each following merge inherits a red main
   # without having caused it. Measured 2026-09-10: one wrong file extension in
   # a doc link kept the site from building across six consecutive commits and
   # ~100 minutes, noticed only because somebody read the run list by hand.
@@ -83,8 +154,10 @@ jobs:
     needs: [build, deploy]
     # `failure()` covers a skipped deploy too: when build fails, deploy never
     # runs, and the workflow is still a failed publish.
-    # Push only — a manual dispatch already has someone watching it.
-    if: failure() && github.event_name == 'push'
+    # A push, or the dispatch a release makes in place of its push
+    # (version.yml passes release_sha, ADR-187) — nobody watches either. A
+    # manual dispatch, without release_sha, already has someone watching it.
+    if: failure() && (github.event_name == 'push' || inputs.release_sha != '')
     runs-on: ubuntu-latest
     permissions:
       # Narrowed here rather than at the workflow level: `build` and `deploy`
@@ -135,7 +208,12 @@ jobs:
   # The other half: an alert nobody closes is an alert nobody reads.
   resolve:
     needs: [build, deploy]
-    if: success() && github.event_name == 'push'
+    # The issue closes on a whole publish: the build succeeded, and deploy
+    # succeeded or was skipped because the repository is private. A skipped
+    # need makes success() false, so each need's result is read; a cancelled
+    # deploy closes nothing. The runs are the alert's: a push, or the
+    # release's dispatch; a manual dispatch closes nothing.
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.deploy.result == 'success' || (needs.deploy.result == 'skipped' && needs.build.outputs.private == 'true')) && (github.event_name == 'push' || inputs.release_sha != '') }}
     runs-on: ubuntu-latest
     permissions:
       issues: write

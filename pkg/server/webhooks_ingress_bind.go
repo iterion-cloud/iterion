@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // The WRITE half of the connector ingress lane (ADR-168 §3, §6): binding an
@@ -89,7 +89,7 @@ func (s *Server) ingressPackage(ctx context.Context, teamID string, cfg *webhook
 	if pkg.Ingress == nil {
 		return nil, "", "", fmt.Errorf("%w: the %s package declares no ingress (triggers.yaml `ingress:`): it receives no delivery", errIngressRequest, conn.Connector)
 	}
-	if len(pkg.DeliverableTriggers()) == 0 {
+	if len(pkg.IngressTriggers()) == 0 {
 		// A polled trigger is fed by its poller, so a package whose only
 		// triggers are polled would filter every delivery this ingress takes.
 		return nil, "", "", fmt.Errorf("%w: the %s package declares no trigger a delivery can reach (a polled trigger is fed by its poller): every delivery would be filtered", errIngressRequest, conn.Connector)

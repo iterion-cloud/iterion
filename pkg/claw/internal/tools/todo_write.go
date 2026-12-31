@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
-	clawctx "github.com/SocialGouv/iterion/pkg/claw/internal/context"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	clawctx "github.com/iterion-cloud/iterion/pkg/claw/internal/context"
 )
 
 // The todo list is SESSION state, not project state, so it lives OUT of the
@@ -47,6 +47,22 @@ func DefaultTodosPath() string {
 		cwd = "."
 	}
 	return TodosPathForKey(clawctx.WorkspaceFingerprint(cwd))
+}
+
+// ScopedTodosPath keys the todo file by the working directory's workspace
+// fingerprint PLUS an embedder-supplied scope, so concurrent delegations in
+// one directory (an iterion fan-out's parallel branches, the rounds of a
+// loop, two runs on one checkout) never read or overwrite each other's
+// checklist. An empty scope is DefaultTodosPath.
+func ScopedTodosPath(scope string) string {
+	if scope == "" {
+		return DefaultTodosPath()
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		cwd = "."
+	}
+	return TodosPathForKey(clawctx.WorkspaceFingerprint(cwd) + "-" + scope)
 }
 
 // sanitizeTodosKey keeps keys filesystem-safe.

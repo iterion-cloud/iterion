@@ -12,16 +12,16 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 
-	"github.com/SocialGouv/iterion/pkg/cloudsched"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/internal/mongotest"
-	"github.com/SocialGouv/iterion/pkg/lease"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/schedgate"
-	"github.com/SocialGouv/iterion/pkg/store"
-	mongostore "github.com/SocialGouv/iterion/pkg/store/mongo"
+	"github.com/iterion-cloud/iterion/pkg/cloudsched"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
+	"github.com/iterion-cloud/iterion/pkg/lease"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
 )
 
 // The schedule fence's promise is about the REAL path: the publisher's
@@ -145,8 +145,8 @@ func TestScheduleFenceMongoPublisherRunStoreTransaction(t *testing.T) {
 	//    exists, nothing was published.
 	ok, err = sched.WithSchedule(base, "fence-takeover-first", func(fctx context.Context) {
 		takeOver("fence-takeover-first")
-		if err := launch(fctx, "run-fence-takeover-first"); !errors.Is(err, schedgate.ErrMaintenanceHold) {
-			t.Errorf("launch behind a stolen lease: %v, want ErrMaintenanceHold", err)
+		if err := launch(fctx, "run-fence-takeover-first"); !errors.Is(err, schedgate.ErrScheduleLeaseLost) {
+			t.Errorf("launch behind a stolen lease: %v, want ErrScheduleLeaseLost", err)
 		}
 	})
 	if err != nil || !ok {
@@ -167,8 +167,8 @@ func TestScheduleFenceMongoPublisherRunStoreTransaction(t *testing.T) {
 			return
 		}
 		takeOver("fence-commit-then-takeover")
-		if err := launch(fctx, "run-fence-refused"); !errors.Is(err, schedgate.ErrMaintenanceHold) {
-			t.Errorf("launch after the takeover: %v, want ErrMaintenanceHold", err)
+		if err := launch(fctx, "run-fence-refused"); !errors.Is(err, schedgate.ErrScheduleLeaseLost) {
+			t.Errorf("launch after the takeover: %v, want ErrScheduleLeaseLost", err)
 		}
 	})
 	if err != nil || !ok {
@@ -199,8 +199,8 @@ func TestScheduleFenceMongoPublisherRunStoreTransaction(t *testing.T) {
 			}
 			return injected
 		})
-		if !errors.Is(err, schedgate.ErrMaintenanceHold) {
-			t.Errorf("aborted persist: %v, want ErrMaintenanceHold", err)
+		if !errors.Is(err, schedgate.ErrLaunchNotPersisted) || errors.Is(err, schedgate.ErrScheduleLeaseLost) {
+			t.Errorf("aborted persist: %v, want ErrLaunchNotPersisted, not a lost lease", err)
 		}
 		// Read the receipt INSIDE the fence: its row is released with the term.
 		var leaseDoc bson.M

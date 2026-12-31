@@ -1,6 +1,6 @@
 # ADR-060 — Conversational single-agent bots: the chat loop pattern
 
-Status: **accepted** (2026-07-07, amended 2026-10-29 — the durable-brief half of the dialogue contract is withdrawn, see Amendment)
+- **Status**: Accepted (2026-07-07, amended 2026-10-29 — the durable-brief half of the dialogue contract is withdrawn, see Amendment)
 Extends ADR-058 (minimal framing — lean on the agent) from code-writing
 campaign bots to **interactive** bots. Piloted by
 rewriting `whats-next` (Nexie) v1 (form state machine, 15 nodes / 21 edges /
@@ -146,6 +146,6 @@ here says a conversational bot may NOT have durable memory. Granting one is a
 backend change on the bot (a claw turn with a `memory:` block, the shape
 `bots/evolve` carries) and it would make the promise true again — which is why
 the agreement is now a guard rather than a convention
-([`bots/durable_memory_promises_test.go`](../../bots/durable_memory_promises_test.go)):
+([`internal/sweep/catalogcorpus/durable_memory_promises_test.go`](../../internal/sweep/catalogcorpus/durable_memory_promises_test.go)):
 a bundle may sell a durable brief exactly where one of its nodes can write
 one.

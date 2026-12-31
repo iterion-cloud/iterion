@@ -40,6 +40,15 @@ and reports **C170** otherwise, and the FS adapter answers
 pass `?visibility=private`, which the cloud store serves as one more
 tenant-wide space.
 
+A `memory:` block that names no `visibility:` gets a `project` space of its
+team, keyed on the run's workspace, or on its repository with
+`project_root: true`.
+
+A cloud run works in directories of its own, so its project is named by where
+its repository is hosted, whichever URL it is cloned from: the runs of a bot on
+one repository share its memory. A subbot is in the project of the run whose
+clone it works in. A renamed repository is another project.
+
 A space's identity is `v1:<visibility>:<tenant>:<project>:<bot>:<user>:<name>`
 — deterministic; equal refs always produce equal ids
 ([pkg/knowledge/scope.go:SpaceRef.ID](../pkg/knowledge/scope.go)).
@@ -80,8 +89,15 @@ Two levels, both enforced at write:
 ([pkg/knowledge/quota.go](../pkg/knowledge/quota.go)).
 
 `GET /api/orgs/{id}/usage` surfaces the org's `memory_used_bytes`
-against `effective_memory_quota_bytes` for the org member; the per-space
-write CAS is what actually blocks an over-budget write.
+next to `effective_memory_quota_bytes` for the org member. The two are not
+comparable: `memory_used_bytes` sums the counters of every team in the org,
+while `effective_memory_quota_bytes` is the ceiling each team's counter
+meets on its own (the per-team aggregate above), so an org of several teams
+can read above the quota with no team over budget. The override reaches the
+counters of the teams that exist when it is written; a team added later
+meets the 1 GiB default until the override is written again
+([#3754](https://github.com/iterion-cloud/iterion/issues/3754)). The per-space write CAS
+is what actually blocks an over-budget write.
 
 ## REST surface
 
@@ -131,7 +147,7 @@ Query params resolve the space:
 | `name` | always | space name (single segment, no `/`, no `..`) |
 | `visibility` | optional (default `project`) | one of the values above |
 | `bot` | `visibility=bot` | bot id |
-| `project` | `visibility ∈ {bot, project}` | encoded project key (`store.EncodeWorkDirKey` of the workspace root) |
+| `project` | `visibility ∈ {bot, project}` | encoded project key (`store.EncodeWorkDirKey` of the workspace root; for a cloud run, `-<host>-<owner>-<repo>` in lower case with each `-` of these names written `~`: `-github.com-acme-my~widgets` for `github.com/Acme/My-Widgets`, or that of the runner's work directory when it has no repository) |
 
 Tenant + user are taken from the identity on the request — never a
 query param — so a member can't read another org's memory by editing
@@ -159,6 +175,26 @@ client gets `Content-Disposition: attachment; filename="memory-export.tar.gz"`.
 `?strategy=` query param picks a merge strategy from
 `knowledge.ImportStrategy`. Use the export → import pair to migrate a
 space between orgs (or environments).
+
+These commands copy a remote project space into another space.
+
+```bash
+iterion remote memory export --project demo --name notes > notes.tar.gz
+iterion remote memory import --project demo --name restored --data @notes.tar.gz --strategy rename
+```
+
+Redirect the export to a file or pipe. The CLI refuses to send binary
+data to a terminal. With or without `--json`, the export writes the exact
+archive bytes. Check that the command succeeded before importing the file.
+
+Both local and remote imports default to `skip`, which keeps existing
+documents, including ones created concurrently. Choose `overwrite` to
+replace them or `rename` to keep every copy. If `MEMORY.md` exists,
+`rename` tries `MEMORY.import.md`, then
+`MEMORY.import.2.md`, `MEMORY.import.3.md` and so on in the same directory.
+The first free name wins. If another writer takes that name before the
+import writes it, the import stops with an error naming the path. Documents
+already imported remain in the space.
 
 ## CLI (`iterion memory`)
 
@@ -192,7 +228,9 @@ cannot serve (C274), and a family rooted in such a bundle would make that
 warning unclosable.
 
 The skill documents the three tools a `memory:` block installs on a claw
-run — claw-only, which is the whole reason the family is rooted where it is:
+run — claw-only, which is the whole reason the family is rooted where it is. A
+sandboxed node gets the same ones: its runner forwards each call to the
+launcher, which holds the store.
 
 - `memory_read` — read a document from the configured space.
 - `memory_write` — write or overwrite a document.
@@ -225,6 +263,8 @@ maintain one from a prompt section plus their ordinary file tools.
 `auto_memory:` is the switch for that mechanism.
 
 ```iter fragment
+dsl: 2
+
 workflow main:
   auto_memory: off          # workflow default
 
@@ -299,7 +339,7 @@ How the backend is told splits in two, and only in two:
 | Backend | Told by |
 |---|---|
 | `claude_code` | `--settings autoMemoryDirectory` — it has auto-memory of its own, so it only needs pointing |
-| `claw`, `pi` | a rendered `# Auto memory` system-prompt section — they have no such concept, so the section IS the mechanism, and their ordinary file tools do the rest |
+| `claw`, `pi` | a rendered `# Auto memory` system-prompt section — they have no such concept, so the section IS the mechanism, and their ordinary file tools do the rest: claw's read tools take the directory as a read root when it lies outside the workspace |
 
 The section is claw's own renderer, reused rather than re-authored, so a
 wording improvement upstream reaches every backend that needs it.
@@ -339,16 +379,19 @@ Three properties worth knowing:
   running a half cycle whose only symptom is a memory that is always empty.
   Docker (bind mount) and unsandboxed runs are unaffected.
 
-  A cloud run is NOT automatically exempt, whatever the sandbox section of
-  [agents/backends](agents/backends/README.md) still
-  says about the runner pinning `ITERION_SANDBOX_OVERRIDE=none`.
-  Measured on the production instance (2026-08-05): the runner's config carries
-  `ITERION_SANDBOX_DEFAULT=auto`, `ITERION_SANDBOX_HOST_STATE=none` and an EMPTY
-  `ITERION_SANDBOX_OVERRIDE` — so a bot that does not opt out gets the
-  kubernetes sandbox and its auto-memory is refused. A cloud bot that wants
-  MEMORY.md declares `sandbox: none` (proven end to end there: one run wrote a
+  A cloud run is exempt only on the chart's default: `runner.sandbox.enabled:
+  false` renders `ITERION_SANDBOX_OVERRIDE=none`, so the agent runs in the
+  runner pod ([sandbox](sandbox.md)). Under `runner.sandbox.enabled`, or a
+  pool's own `sandbox.enabled`, the runner resolves `auto` and a bot that does
+  not opt out gets the kubernetes sandbox, so its auto-memory is refused; the
+  production instance measured on 2026-08-05 was such a deployment
+  (`ITERION_SANDBOX_DEFAULT=auto` with an EMPTY `ITERION_SANDBOX_OVERRIDE`).
+  A cloud bot that wants MEMORY.md there declares `sandbox: none` (proven end to end there: one run wrote a
   note, a second run on a different pod read it back through the store), or
   waits for a read-back seam on the copy-based drivers.
+- A sandbox image with an iterion older than the launcher's gives a claw node no
+  `memory:` tools: the node runs without its memory, and once it succeeds the
+  run's log says so.
 - `iterion fork` / `rewind` do not carry `--auto-memory`; the bot's DSL
   survives, the run-level override does not. (`run` and `resume` both carry it;
   `resume` needs it RE-STATED, since run-level overrides are not persisted on

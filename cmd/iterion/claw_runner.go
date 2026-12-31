@@ -6,18 +6,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 	"io"
 	"os"
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/acp"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/spf13/cobra"
 )
 
@@ -46,12 +48,23 @@ var clawRunnerCmd = &cobra.Command{
 	Hidden: true,
 	Args:   cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return runClawRunner(cmd.Context(), os.Stdin, os.Stdout, os.Stderr)
+		return serveClawRunner(cmd.Context(), os.Stdin, os.Stdout, os.Stderr)
 	},
 }
 
 func init() {
 	rootCmd.AddCommand(clawRunnerCmd)
+}
+
+func serveClawRunner(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) error {
+	caps, err := json.Marshal([]string{delegate.InboxRelayV1})
+	if err != nil {
+		return err
+	}
+	if err := delegate.NewEnvelopeWriter(stdout).Write(delegate.Envelope{Type: delegate.EnvelopeRunnerCapabilities, Data: caps}); err != nil {
+		return err
+	}
+	return runClawRunner(ctx, stdin, stdout, stderr)
 }
 
 // sandboxRunnerSessionID is the runID half of the (runID, session key)
@@ -73,20 +86,26 @@ func runClawRunner(ctx context.Context, stdin io.Reader, stdout, stderr io.Write
 	// store before the LLM loop starts. Anything else before the task
 	// envelope is a protocol error.
 	var (
-		ioTask          delegate.IOTask
-		replaySnapshots [][]byte
-		policyCfg       *permission.PolicyConfig
-		sawGateway      bool
-		announcedTrust  *store.RunTrust
+		ioTask             delegate.IOTask
+		replaySnapshots    [][]byte
+		policyCfg          *permission.PolicyConfig
+		sawGateway         bool
+		sawModelRelay      bool
+		sawApprovalChannel bool
+		sawCodemodeState   bool
+		announcedTrust     *store.RunTrust
 	)
 	for {
 		env, err := dispatcher.readNextEnvelope()
 		if err != nil {
-			return emitFatal(dispatcher, stderr, fmt.Errorf("read pre-task envelope: %w", err))
+			return emitFatal(dispatcher, stderr, nil, fmt.Errorf("read pre-task envelope: %w", err))
 		}
 		if env.Type == delegate.EnvelopeTask {
 			if uerr := unmarshalTaskEnvelope(env, &ioTask); uerr != nil {
-				return emitFatal(dispatcher, stderr, uerr)
+				if sawModelRelay {
+					uerr = errors.New("invalid model relay task envelope")
+				}
+				return emitFatal(dispatcher, stderr, &ioTask, uerr)
 			}
 			break
 		}
@@ -97,11 +116,42 @@ func runClawRunner(ctx context.Context, stdin io.Reader, stdout, stderr io.Write
 			replaySnapshots = append(replaySnapshots, append([]byte(nil), env.Data...))
 			continue
 		}
+		if env.Type == delegate.EnvelopeApprovalChannel {
+			// The launcher serves permission pauses for this crossing. The
+			// version rides the payload so a future revision fails closed
+			// on the version check instead of misparsing: anything that is
+			// not [delegate.ApprovalChannelV1] is a version skew, fatal
+			// before any model call.
+			var payload delegate.ApprovalChannelData
+			if uerr := json.Unmarshal(env.Data, &payload); uerr != nil {
+				return emitFatal(dispatcher, stderr, nil, fmt.Errorf("decode approval_channel envelope: %w", uerr))
+			}
+			if payload.Version != delegate.ApprovalChannelV1 {
+				return emitFatal(dispatcher, stderr, nil, fmt.Errorf("approval channel version %d, this runner speaks v%d — upgrade the host or the runner", payload.Version, delegate.ApprovalChannelV1))
+			}
+			sawApprovalChannel = true
+			continue
+		}
 		if env.Type == delegate.EnvelopeGatewayV1 {
 			// Empty capability marker: this host knows the gateway
 			// factory. Values never ride this envelope — the forwarded
 			// env carries them.
 			sawGateway = true
+			continue
+		}
+		if env.Type == delegate.EnvelopeModelRelayV1 {
+			if sawModelRelay || env.ID != "" || len(env.Data) != 0 {
+				return emitFatal(dispatcher, stderr, nil, errors.New("invalid model relay v1 capability marker"))
+			}
+			sawModelRelay = true
+			continue
+		}
+		if env.Type == delegate.EnvelopeCodemodeStateV1 {
+			if sawCodemodeState || env.ID != "" || len(env.Data) != 0 {
+				return emitFatal(dispatcher, stderr, nil, errors.New("invalid codemode state v1 capability marker"))
+			}
+			sawCodemodeState = true
+			dispatcher.reader.OmitDecodePayload()
 			continue
 		}
 		if env.Type == delegate.EnvelopeWorkspaceTrust {
@@ -111,7 +161,7 @@ func runClawRunner(ctx context.Context, stdin io.Reader, stdout, stderr io.Write
 			// know what the other means.
 			var payload delegate.WorkspaceTrustData
 			if uerr := json.Unmarshal(env.Data, &payload); uerr != nil {
-				return emitFatal(dispatcher, stderr, fmt.Errorf("decode workspace_trust envelope: %w", uerr))
+				return emitFatal(dispatcher, stderr, nil, fmt.Errorf("decode workspace_trust envelope: %w", uerr))
 			}
 			announcedTrust = &payload.WorkspaceTrust
 			continue
@@ -122,26 +172,51 @@ func runClawRunner(ctx context.Context, stdin io.Reader, stdout, stderr io.Write
 			// the author declared must never silently not exist.
 			var cfg permission.PolicyConfig
 			if uerr := json.Unmarshal(env.Data, &cfg); uerr != nil {
-				return emitFatal(dispatcher, stderr, fmt.Errorf("decode permission_policy envelope: %w", uerr))
+				return emitFatal(dispatcher, stderr, nil, fmt.Errorf("decode permission_policy envelope: %w", uerr))
 			}
 			policyCfg = &cfg
 			continue
 		}
-		return emitFatal(dispatcher, stderr, fmt.Errorf("unexpected envelope %q before task", env.Type))
+		if sawModelRelay {
+			return emitFatal(dispatcher, stderr, nil, errors.New("unexpected envelope before model relay task"))
+		}
+		return emitFatal(dispatcher, stderr, nil, fmt.Errorf("unexpected envelope %q before task", env.Type))
+	}
+
+	route := modelroute.Parse(ioTask.Model)
+	if sawModelRelay != (route.Provider == modelroute.ACP) ||
+		(sawModelRelay && (sawGateway || len(ioTask.CredentialFunds) != 0 ||
+			strings.TrimSpace(ioTask.ProviderHint) != "" || !ioTask.WorkspaceTrust.Trusted())) {
+		return emitFatal(dispatcher, stderr, &ioTask, errors.New("model relay v1 capability marker and task disagree"))
 	}
 
 	// The runner-side twin of the fail-closed position: a gateway task
 	// that arrives WITHOUT the marker comes from a host that predates the
 	// gateway — its registry would have no gateway factory either, and the
 	// failure would be an opaque unknown-provider. Name the skew instead.
-	if modelroute.Parse(ioTask.Model).Gateway() && !sawGateway {
-		return emitFatal(dispatcher, stderr, fmt.Errorf("gateway task %q received without the gateway capability marker — the host binary predates gateway support; upgrade the host", ioTask.Model))
+	if route.Gateway() && !sawGateway {
+		return emitFatal(dispatcher, stderr, &ioTask, fmt.Errorf("gateway task %q received without the gateway capability marker — the host binary predates gateway support; upgrade the host", ioTask.Model))
+	}
+
+	if sawCodemodeState != ioTask.CodemodeState || (sawCodemodeState && !ioTask.Codemode) {
+		return emitFatal(dispatcher, stderr, &ioTask, errors.New("codemode state v1 capability marker and task disagree — upgrade launcher and runner together"))
+	}
+	if sawCodemodeState {
+		ctx = model.WithCodemodeState(ctx, runnerCodemodeState{dispatcher})
+	} else {
+		ctx = model.WithCodemodeState(ctx, nil)
 	}
 
 	// start() must run AFTER the synchronous bootstrap loop above:
 	// EnvelopeReader is not goroutine-safe, so the boot loop must
 	// drain the pre-task envelopes (task + optional session_replay)
 	// before handing the reader to the background reader goroutine.
+	if ioTask.InboxRelayV1 != nil {
+		generation, cancel := context.WithCancel(ctx)
+		defer cancel()
+		ctx = generation
+		dispatcher.cancelGeneration = cancel
+	}
 	dispatcher.start()
 
 	task := delegate.FromIOTask(ioTask)
@@ -152,7 +227,7 @@ func runClawRunner(ctx context.Context, stdin io.Reader, stdout, stderr io.Write
 	// permission gate's rule, for the same reason: a floor the launcher
 	// believes it applied must never silently not exist.
 	if err := checkAnnouncedWorkspaceTrust(announcedTrust, task.WorkspaceTrust); err != nil {
-		return emitFatal(dispatcher, stderr, err)
+		return emitFatal(dispatcher, stderr, &ioTask, err)
 	}
 	// Every process this runner starts — the agent's bash, an `iterion run`
 	// it launches — inherits this environment: an untrusted task's trust
@@ -163,7 +238,7 @@ func runClawRunner(ctx context.Context, stdin io.Reader, stdout, stderr io.Write
 	if entry, ok := model.RunTrustEnvEntry(task.WorkspaceTrust); ok {
 		k, v, _ := strings.Cut(entry, "=")
 		if err := os.Setenv(k, v); err != nil {
-			return emitFatal(dispatcher, stderr, fmt.Errorf("carry the workspace trust to the processes this runner starts: %w", err))
+			return emitFatal(dispatcher, stderr, &ioTask, fmt.Errorf("carry the workspace trust to the processes this runner starts: %w", err))
 		}
 	}
 	// Rebuild the permission gate the launcher shipped pre-task, through
@@ -174,9 +249,22 @@ func runClawRunner(ctx context.Context, stdin io.Reader, stdout, stderr io.Write
 	if policyCfg != nil {
 		pol, perr := permission.NewPolicyFromConfig(*policyCfg)
 		if perr != nil {
-			return emitFatal(dispatcher, stderr, fmt.Errorf("rebuild permission policy: %w", perr))
+			return emitFatal(dispatcher, stderr, &ioTask, fmt.Errorf("rebuild permission policy: %w", perr))
 		}
 		task.Permission = pol
+		// The runner-side twin of the fail-closed position: an ask-capable
+		// policy that arrives WITHOUT the approval-channel announcement
+		// means the launcher will not serve pauses for this crossing — a
+		// host that predates the channel, or one that deliberately does not
+		// serve it (container-local asks stay refused). Running the node
+		// with every ask degraded to a denial is exactly the silent
+		// downgrade C136 refuses, so the bootstrap fails here, before any
+		// model call, and names the skew.
+		if pol.CanAsk() && !sawApprovalChannel {
+			return emitFatal(dispatcher, stderr, &ioTask, fmt.Errorf(
+				"node %q declares a permission policy that can produce an Ask decision (mode %s) but the host did not announce the approval channel — the host binary predates sandbox approvals, or declines to serve them; upgrade the host, drop the ask rules, or run the node unsandboxed",
+				ioTask.NodeID, pol.Mode))
+		}
 	}
 	// Every tool that starts a process, reaches a filesystem or opens a
 	// model-supplied URL executes LOCALLY inside the runner, so its effects
@@ -207,25 +295,24 @@ func runClawRunner(ctx context.Context, stdin io.Reader, stdout, stderr io.Write
 	// composed (ADR-161 decision 8: the keys are written by the process
 	// that built the call; the launcher relays them).
 	registry := model.NewSandboxRunnerRegistry(ioTask.CredentialFunds)
-	relayHooks := relayEventHooks(dispatcher, stderr)
-	// The scratch read roots (#2650, narrowed by #2869): the ordered list
-	// when the launcher pushes one (run family's subtree first, the shared
-	// project scratch behind it while still referenced) with the project
-	// scratch they lie beneath; ScratchDir alone for a launcher that
-	// predates the list. The run subtree is created here, once per task —
-	// a container-local scratch (kubernetes banks it instead of binding
-	// it) has none until something makes it, and the scope skips a root
-	// that does not resolve.
-	scratch := sandboxScratchScope{anchor: ioTask.ScratchAnchor, roots: ioTask.ScratchReadRoots}
-	if len(scratch.roots) == 0 && ioTask.ScratchDir != "" {
-		scratch.roots = []string{ioTask.ScratchDir}
+	if sawModelRelay {
+		client := acp.NewRelayClient(route.Wire, dispatcher.callModel)
+		if err := registry.BindModelRelay(ioTask.Model, client); err != nil {
+			return emitFatal(dispatcher, stderr, &ioTask, errors.New("invalid model relay binding"))
+		}
 	}
+	relayHooks := relayEventHooks(dispatcher, stderr)
+	// The run subtree of the scratch is created here, once per task — a
+	// container-local scratch (kubernetes banks it instead of binding it)
+	// has none until something makes it, and the scope skips a root that
+	// does not resolve.
+	scratch := sandboxScratchScopeOf(&ioTask)
 	if err := ensureSandboxScratchRoots(scratch); err != nil {
 		fmt.Fprintf(stderr, "iterion-claw-runner: %v — the root attaches once a write creates it\n", err)
 	}
 	toolDefs, toolErr := makeHybridToolDefs(ioTask.ToolDefs, dispatcher, workspace, scratch, registry, relayHooks, ioTask.SlashCommandMaxBytes, ioTask.SkillAllowlist, ioTask.SkillAllowlistArmed, ioTask.WorkspaceTrust)
 	if toolErr != nil {
-		return emitFatal(dispatcher, stderr, fmt.Errorf("build the in-container tool set: %w", toolErr))
+		return emitFatal(dispatcher, stderr, &ioTask, fmt.Errorf("build the in-container tool set: %w", toolErr))
 	}
 	task.ToolDefs = toolDefs
 
@@ -250,6 +337,20 @@ func runClawRunner(ctx context.Context, stdin io.Reader, stdout, stderr io.Write
 	}
 	captureSink := &dispatcherCaptureSink{dispatcher: dispatcher, stderr: stderr}
 	ctx = model.WithSandboxRunnerSession(ctx, sandboxRunnerSessionID, sessionStore, captureSink)
+	// The approval channel: with the announcement served, the permission
+	// gate forwards Asks across the IPC instead of pausing in-process —
+	// the runner blocks on the correlated decision, which carries the real
+	// tool result on allow (the launcher consumed the approval and
+	// executed the call host-side). The forwarder is installed only under
+	// the announcement: without it the gate keeps the in-process
+	// ErrAskUser raise, which inside this process surfaces as an opaque
+	// error — but that case never runs, because the bootstrap twin
+	// refused the ask-capable policy without the announcement.
+	if sawApprovalChannel {
+		ctx = model.WithSandboxApprovalForwarder(ctx, func(ctx context.Context, ask delegate.PermissionAskData) (delegate.PermissionDecisionData, error) {
+			return runApprovalRoundTrip(ctx, dispatcher, ask)
+		})
+	}
 	if ioTask.LauncherEndsNodeSession {
 		ctx = model.WithLauncherEndedNodeSession(ctx)
 	}
@@ -281,7 +382,20 @@ func runClawRunner(ctx context.Context, stdin io.Reader, stdout, stderr io.Write
 	// in-process path promises never fires here; when settings hooks ARE
 	// present, claw_backend merges them over a fresh default, so the
 	// safety hook holds either way.
-	backend := model.NewClawBackend(registry, relayHooks, model.RetryPolicyFromWire(ioTask.Retry),
+	var inbox model.InboxBinder
+	if window := ioTask.InboxRelayV1; window != nil {
+		if *window < 0 || task.NodeID == "" {
+			return emitFatal(dispatcher, stderr, &ioTask, errors.New("invalid inbox relay confirmation"))
+		}
+		ctx = model.WithInboxIdentity(ctx, sandboxRunnerSessionID, task.NodeID)
+		inbox = &runnerInbox{dispatcher: dispatcher, window: *window, retry: inboxRetry}
+	}
+	var memory model.MemoryRelay
+	if ioTask.HostMemory != nil {
+		task.Memory, memory = ioTask.HostMemory, dispatcher.callTool
+	}
+	backend := model.NewClawBackend(registry, relayHooks, model.RetryPolicyFromWire(ioTask.Retry), model.WithInbox(inbox),
+		model.WithMemoryRelay(memory),
 		model.WithBackendLifecycleHooks(model.NewDefaultLifecycleHooks(relayHooks)),
 		model.WithSlashCommandCeiling(ioTask.SlashCommandMaxBytes),
 		model.WithClawLogger(iterlog.NewFromEnv(stderr)))
@@ -296,7 +410,7 @@ func runClawRunner(ctx context.Context, stdin io.Reader, stdout, stderr io.Write
 	ioRes := clawRunnerResult(result, err)
 	resultEnv, marshalErr := delegate.NewResultEnvelope(ioRes)
 	if marshalErr != nil {
-		return emitFatal(dispatcher, stderr, marshalErr)
+		return emitFatal(dispatcher, stderr, &ioTask, marshalErr)
 	}
 	if writeErr := dispatcher.write(resultEnv); writeErr != nil {
 		fmt.Fprintf(stderr, "iterion-claw-runner: write result envelope: %v\n", writeErr)
@@ -360,6 +474,7 @@ func oversizedResultFallback(result delegate.IOResult, writeErr error) delegate.
 	fallback.Stderr = ""
 	fallback.PendingConversation = nil
 	fallback.PendingToolUseID = ""
+	fallback.PendingPermissionInput = nil
 	fallback.Error = oversizedResultError(result.Error, writeErr)
 	return boundOversizedResultFallback(fallback)
 }
@@ -456,9 +571,24 @@ func unmarshalTaskEnvelope(env delegate.Envelope, ioTask *delegate.IOTask) error
 
 // emitFatal writes a terminal result envelope carrying the given
 // error and returns it. Used for protocol-level failures (decode
-// errors, missing task envelope) where the runner can't continue.
-func emitFatal(dispatcher *proxyDispatcher, stderr io.Writer, err error) error {
-	resultEnv, marshalErr := delegate.NewResultEnvelope(delegate.IOResult{Error: err.Error()})
+// errors, missing task envelope, a skew with the launcher) where the
+// runner can't continue.
+//
+// task is the task the runner read before refusing, nil when it read none.
+// The refusal of a task it read carries the contract it read it under
+// (delegate.IOResult.ValueFormat), as every result its backend returns
+// does: the launcher of an Exact run reads a result without that
+// announcement as an image that predates the exact task frame, so the
+// announcement is what keeps this refusal and the exit status beside it
+// reported as they are, as a legacy run reports them. A refusal that read no
+// exact task contract — before any task, or from a frame that names none —
+// announces nothing: the runner cannot say what it would have read.
+func emitFatal(dispatcher *proxyDispatcher, stderr io.Writer, task *delegate.IOTask, err error) error {
+	var read delegate.Result
+	if task != nil {
+		read.Values = task.Values
+	}
+	resultEnv, marshalErr := delegate.NewResultEnvelope(clawRunnerResult(read, err))
 	if marshalErr != nil {
 		fmt.Fprintf(stderr, "iterion-claw-runner: marshal fatal: %v\n", marshalErr)
 		return err
@@ -470,18 +600,25 @@ func emitFatal(dispatcher *proxyDispatcher, stderr io.Writer, err error) error {
 	return err
 }
 
-// clawRunnerResult preserves the provider cause beside the diagnostic string.
-// Older launchers still read Error; newer ones never infer a refusal from it.
+// clawRunnerResult preserves the typed causes the launcher reads — an
+// undecided effect, a refused run fork replay, a provider refusal — beside the
+// diagnostic string. Older launchers still read Error; newer ones never infer
+// a refusal from it.
 func clawRunnerResult(result delegate.Result, err error) delegate.IOResult {
 	ioRes := delegate.ToIOResult(result)
 	if err != nil {
 		ioRes.Error = err.Error()
+		ioRes.AmbiguousEffect = errtrack.IsAmbiguousEffect(err)
+		ioRes.ForkReplayRefusal = string(model.ForkReplayRefusalKindOf(err))
 		var provider *api.APIError
 		if errors.As(err, &provider) {
 			ioRes.ProviderError = provider
 		} else {
 			var stream *model.APIError
-			if errors.As(err, &stream) && stream.StatusCode == 400 {
+			// A 400 and any stream error naming a deterministic refusal
+			// cross typed: the launcher reads the refusal from the type,
+			// never from the diagnostic string.
+			if errors.As(err, &stream) && (stream.StatusCode == 400 || stream.Refusal() != api.RefusalNone) {
 				ioRes.ProviderError = &api.APIError{StatusCode: stream.StatusCode, Message: stream.Message, Retryable: stream.IsRetryable}
 				ioRes.ProviderErrorStream = true
 			}

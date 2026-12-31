@@ -7,15 +7,15 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // What a claw call spent travels with its usage events (ADR-161 decision 8):
@@ -127,7 +127,7 @@ func TestARelayedStepCarriesTheContainersOwnSpend(t *testing.T) {
 
 	host := &lockedEmitter{}
 	b := NewClawBackend(NewRegistry(), NewStoreEventHooks(context.Background(), host, "run-relay", iterlog.Nop(), nil, nil), RetryPolicy{})
-	handler, _ := b.multiplexerHandler(context.Background(), delegate.Task{NodeID: "impl", Iteration: 1}, sessionSeed{})
+	handler, _ := b.multiplexerHandler(context.Background(), delegate.Task{NodeID: "impl", Iteration: 1}, sessionSeed{}, newCrossingApprovalState())
 	for _, env := range sent {
 		var wire delegate.EventData
 		if err := json.Unmarshal(env.Data, &wire); err != nil {
@@ -319,7 +319,7 @@ func TestASubagentStampsItsOwnSpendInTheContainerAndInProcess(t *testing.T) {
 
 			host := &lockedEmitter{}
 			launcher := NewClawBackend(NewRegistry(), NewStoreEventHooks(context.Background(), host, "run-sub", iterlog.Nop(), nil, nil), RetryPolicy{})
-			handler, _ := launcher.multiplexerHandler(context.Background(), delegate.Task{NodeID: "impl", Iteration: 1}, sessionSeed{})
+			handler, _ := launcher.multiplexerHandler(context.Background(), delegate.Task{NodeID: "impl", Iteration: 1}, sessionSeed{}, newCrossingApprovalState())
 			mu.Lock()
 			defer mu.Unlock()
 			for _, env := range sent {

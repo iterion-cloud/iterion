@@ -5,8 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // TestDepUpdateGuardVerdictRouting asserts the WIRING, not the strings.
@@ -22,7 +23,7 @@ import (
 // from the commit agent's own account of its work, and that each branch stamps
 // the verdict matching what it observed.
 func TestDepUpdateGuardVerdictRouting(t *testing.T) {
-	pr := parseBotUnit("dep-update-guard/main.bot")
+	pr := catalogtest.ParseBotUnit("dep-update-guard/main.bot")
 	if pr.File == nil {
 		t.Fatal("parse produced no File")
 	}
@@ -182,10 +183,24 @@ func TestDepUpdateGuardVerdictRouting(t *testing.T) {
 	// they observed: the carry edge publishes `carried`, pinned to the head
 	// prepare read, with the original audit travelling alongside; the else
 	// edge is the full audit.
-	var sawCarry, sawAudit bool
+	var sawCarry, sawAudit, sawHold, sawRepublish, sawScope bool
 	for _, e := range cr.Workflow.Edges {
 		if e.From == "prepare" && e.To == "security_audit" {
 			t.Errorf("prepare reaches security_audit directly: continuity is skipped and every rebase buys a full audit")
+		}
+		// What lies outside the audit's diff reaches the decision: prepare's
+		// own flag and list, and the no_manifest widening that empties it.
+		// Mutation: drop non_dep_files from the mapping (nothing is held).
+		if e.From == "prepare" && e.To == "continuity" {
+			mapped := map[string]string{}
+			for _, m := range e.With {
+				mapped[m.Key] = strings.Trim(m.Raw, `"`)
+			}
+			for _, key := range []string{"head_sha", "degraded", "has_non_dep_changes", "non_dep_files", "no_manifest"} {
+				if want := "{{outputs.prepare." + key + "}}"; mapped[key] != want {
+					t.Errorf("prepare -> continuity maps %s = %q, want %q", key, mapped[key], want)
+				}
+			}
 		}
 		if e.From != "continuity" {
 			continue
@@ -195,6 +210,24 @@ func TestDepUpdateGuardVerdictRouting(t *testing.T) {
 			mapped[m.Key] = strings.Trim(m.Raw, `"`)
 		}
 		switch {
+		case e.Condition == "scope_hold" && !e.Negated:
+			// A head changing files the audit never reads is held, pinned to
+			// the head prepare read, stamped with its change. Mutation: stamp
+			// a green verdict on it.
+			sawScope = true
+			for key, want := range map[string]string{
+				"verdict":     "hold_scope",
+				"audited_sha": "{{outputs.prepare.head_sha}}",
+				"head_sha":    "{{outputs.prepare.head_sha}}",
+				"head_id":     "{{outputs.continuity.change_id}}",
+			} {
+				if e.To != "post_feedback" || mapped[key] != want {
+					t.Errorf("continuity -> %s when scope_hold maps %s = %q, want post_feedback with %q", e.To, key, mapped[key], want)
+				}
+			}
+			if !strings.Contains(mapped["audit_summary"], "{{outputs.continuity.reason}}") {
+				t.Errorf("the scope hold does not publish continuity's reason, which names the files: %q", mapped["audit_summary"])
+			}
 		case e.Condition == "carry" && !e.Negated:
 			sawCarry = true
 			for key, want := range map[string]string{
@@ -207,14 +240,54 @@ func TestDepUpdateGuardVerdictRouting(t *testing.T) {
 					t.Errorf("continuity -> %s when carry maps %s = %q, want post_feedback with %q", e.To, key, mapped[key], want)
 				}
 			}
+		case e.Condition == "carry_hold" && !e.Negated:
+			// The carried hold keeps the hold's value and names its origin:
+			// post_feedback tells it from a fresh hold by that origin, and
+			// stamps the original audit, never this run, as its age.
+			// Mutation: map an empty origin_at (the clock restarts).
+			sawHold = true
+			for key, want := range map[string]string{
+				"verdict":     "hold_security",
+				"audited_sha": "{{outputs.prepare.head_sha}}",
+				"head_id":     "{{outputs.continuity.change_id}}",
+				"origin_sha":  "{{outputs.continuity.origin_sha}}",
+				"origin_at":   "{{outputs.continuity.origin_at}}",
+			} {
+				if e.To != "post_feedback" || mapped[key] != want {
+					t.Errorf("continuity -> %s when carry_hold maps %s = %q, want post_feedback with %q", e.To, key, mapped[key], want)
+				}
+			}
+		case e.Condition == "already_gated" && !e.Negated:
+			// A head already gated re-publishes the verdict on record for
+			// it — a full audit's clean or committed stays what it is —
+			// pinned to the head prepare read, its original audit
+			// travelling. Mutations: map the constant 'carried' (an
+			// upgrade-or-rename of the recorded verdict), or pin it to
+			// continuity's origin_sha (another head).
+			sawRepublish = true
+			for key, want := range map[string]string{
+				"verdict":          "{{outputs.continuity.gated_verdict}}",
+				"audited_sha":      "{{outputs.prepare.head_sha}}",
+				"head_sha":         "{{outputs.prepare.head_sha}}",
+				"head_id":          "{{outputs.continuity.change_id}}",
+				"origin_sha":       "{{outputs.continuity.origin_sha}}",
+				"origin_at":        "{{outputs.continuity.origin_at}}",
+				"republish":        "{{outputs.continuity.already_gated}}",
+				"republished_from": "{{outputs.continuity.gated_url}}",
+			} {
+				if e.To != "post_feedback" || mapped[key] != want {
+					t.Errorf("continuity -> %s when already_gated maps %s = %q, want post_feedback with %q", e.To, key, mapped[key], want)
+				}
+			}
 		case e.IsElse:
 			sawAudit = e.To == "security_audit"
 		}
 	}
-	if !sawCarry || !sawAudit {
-		t.Errorf("continuity must carry to post_feedback (%v) and fall through to security_audit (%v)", sawCarry, sawAudit)
+	if !sawCarry || !sawAudit || !sawHold || !sawRepublish || !sawScope {
+		t.Errorf("continuity must hold a head out of scope at post_feedback (%v), carry to post_feedback (%v), carry a hold there (%v), re-publish an already gated head there (%v) and fall through to security_audit (%v)", sawScope, sawCarry, sawHold, sawRepublish, sawAudit)
 	}
-	// Exactly three ways out: carry, already_gated, and the full audit.
+	// Exactly five ways out: scope_hold, carry, carry_hold, already_gated,
+	// and the full audit.
 	// A fourth — ending the run on a head that moved since prepare — leaves
 	// that head with no check and no diagnosis wherever nothing else
 	// launches on it (review_on_sync off). Mutation: route `continuity ->
@@ -226,26 +299,9 @@ func TestDepUpdateGuardVerdictRouting(t *testing.T) {
 		}
 	}
 	slices.Sort(outs)
-	if want := []string{"else -> security_audit", "when already_gated -> continuity_standby", "when carry -> post_feedback"}; !slices.Equal(outs, want) {
+	if want := []string{"else -> security_audit", "when already_gated -> post_feedback", "when carry -> post_feedback", "when carry_hold -> post_feedback", "when scope_hold -> post_feedback"}; !slices.Equal(outs, want) {
 		t.Errorf("continuity's edges are %q, want exactly %q", outs, want)
 	}
-	// The standby hands arm_automerge the verdict on record for the head — a
-	// full audit's clean or committed stays what it is. Mutation: map the
-	// constant 'carried' again.
-	standby, ok := cr.Workflow.Nodes["continuity_standby"].(*ir.ComputeNode)
-	if !ok {
-		t.Fatalf("continuity_standby is %T, want a compute node", cr.Workflow.Nodes["continuity_standby"])
-	}
-	standbyVerdict := ""
-	for _, e := range standby.Exprs {
-		if e.Key == "verdict" {
-			standbyVerdict = e.Raw
-		}
-	}
-	if standbyVerdict != "outputs.continuity.gated_verdict" {
-		t.Errorf("continuity_standby's verdict is %q, want the head's recorded verdict outputs.continuity.gated_verdict", standbyVerdict)
-	}
-
 	// The commit agent's nothing-to-commit summary is published on the clean
 	// comment, ahead of "Nothing left to align.": it has to be true on the
 	// pass whose head already carries an alignment (buildkit-operator#50).
@@ -273,7 +329,7 @@ func TestDepUpdateGuardVerdictRouting(t *testing.T) {
 // substrings. Grepping the expression proves the fields are mentioned; only
 // running it proves they combine into the right answer.
 //
-// SocialGouv/iterion#400 as it actually happened: `align` wrote the otel
+// iterion-cloud/iterion#400 as it actually happened: `align` wrote the otel
 // WithEndpointURL fix, the run died on a provider usage window before
 // `commit`, the retry re-cloned the repo, and the alignment was gone. The
 // checkpoint still replayed applied=true, the shas still showed an unmoved
@@ -282,7 +338,7 @@ func TestDepUpdateGuardVerdictRouting(t *testing.T) {
 // its fix. Whatever align_probe re-measured on the fresh clone, the fix's
 // files are ones the bump never changed: the claim is not carried.
 func TestDepUpdateGuardLostAlignmentPredicate(t *testing.T) {
-	cr := ir.Compile(parseBotUnit("dep-update-guard/main.bot").File)
+	cr := ir.Compile(catalogtest.ParseBotUnit("dep-update-guard/main.bot").File)
 	if cr.Workflow == nil {
 		t.Fatal("compile produced no Workflow")
 	}

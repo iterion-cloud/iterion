@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // newTestServer wires a Server with a temp WorkDir + StoreDir so the
@@ -37,12 +37,17 @@ func newTestServer(t *testing.T) (*Server, *httptest.Server) {
 	if srv.runs == nil {
 		t.Fatalf("expected run console service to be wired")
 	}
+	streams := &testOwnedRunStreams{Source: srv.runs.StreamSource()}
+	runview.WithStreamSource(streams)(srv.runs)
 	hs := httptest.NewServer(srv.mux)
 	t.Cleanup(func() {
 		hs.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
+		if err := streams.Close(); err != nil {
+			t.Errorf("join run streams: %v", err)
+		}
 	})
 	return srv, hs
 }

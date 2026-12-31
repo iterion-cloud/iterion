@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/operatormcp"
+	"github.com/iterion-cloud/iterion/pkg/operatormcp"
 )
 
 // driveOperator feeds JSON-RPC requests to runOperatorMCPServer and
@@ -97,6 +97,13 @@ func TestMCPOperator_ToolsCallRoundTrip(t *testing.T) {
 	})
 	if len(resps) != 2 {
 		t.Fatalf("want 2 responses, got %d", len(resps))
+	}
+	// Concurrent calls may finish in either order. Match replies by ID.
+	if resps[0]["id"] == float64(2) {
+		resps[0], resps[1] = resps[1], resps[0]
+	}
+	if resps[0]["id"] != float64(1) || resps[1]["id"] != float64(2) {
+		t.Fatalf("unexpected response IDs: %v, %v", resps[0]["id"], resps[1]["id"])
 	}
 	created := resps[0]["result"].(map[string]any)
 	if created["isError"] == true {

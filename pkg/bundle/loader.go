@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
+	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
 )
 
 // Archive magic bytes used to auto-detect the bundle container format.
@@ -47,13 +48,18 @@ func Detect(path string) (Kind, error) {
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		return KindBot, fmt.Errorf("bundle: stat %s: %w", path, err)
+		return KindBot, fmt.Errorf("bundle: %w", err)
 	}
 	if info.IsDir() {
 		// Directory bundle: look for `main.bot` at the root.
 		for _, name := range botFileNames {
-			if _, err := os.Stat(filepath.Join(path, name)); err == nil {
+			p := filepath.Join(path, name)
+			_, err := os.Stat(p)
+			if err == nil {
 				return KindBundleDir, nil
+			}
+			if !absentEntry(err) {
+				return KindBot, fmt.Errorf("bundle: %w", err)
 			}
 		}
 		return KindBot, fmt.Errorf("bundle: %s is a directory but contains no main.bot at root%s", path, noMainBotHint(path))
@@ -188,87 +194,75 @@ func Open(path, cacheRoot string) (*Bundle, func() error, error) {
 }
 
 // ExtractArchive extracts a `.botz` stream from r into dest, applying the
-// same path-traversal / size / symlink guards as Open. The container
-// format (ZIP or legacy tar.gz) is auto-detected from the leading magic
-// bytes. dest must be a directory the caller exclusively owns (it is
-// created if missing). Returns the number of regular files written.
+// same path-traversal / size / symlink guards and the same caps as Open
+// (DefaultExtractLimits). The container format (ZIP or legacy tar.gz) is
+// auto-detected from the leading magic bytes. dest must be a directory the
+// caller exclusively owns (it is created if missing). Returns the number of
+// regular files written.
 //
 // archive/zip needs a ReaderAt + size and cannot stream a pipe, so the
-// stream is read fully into memory first. Bundles are small (capped at
-// ITERION_BUNDLE_MAX_BYTES uncompressed; the compressed upload is smaller
-// still), so this is acceptable for the .botz-upload path this serves.
+// stream is read fully into memory first; a caller holding a ReaderAt
+// (a file, a multipart part) calls ExtractArchiveAt and reads nothing whole.
 //
 // Unlike Open it does NOT cache, content-hash, or validate the bundle
 // structure — callers that need a validated Bundle follow with
-// OpenDir(dest). This is the in-memory entry point behind .botz uploads,
-// where the bytes arrive over HTTP rather than from a file on disk.
+// OpenDir(dest).
 func ExtractArchive(r io.Reader, dest string) (int, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return 0, fmt.Errorf("bundle: read archive: %w", err)
 	}
-	return extractArchiveBytes(data, dest)
+	return ExtractArchiveAt(bytes.NewReader(data), int64(len(data)), dest, DefaultExtractLimits())
 }
 
-// extractArchiveFile auto-detects the container format of the bundle at
-// path and extracts it into dest. ZIP uses zip.OpenReader (a ReaderAt
-// straight off the file); tar.gz streams through gzip → tar.
-func extractArchiveFile(path, dest string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("bundle: open %s: %w", path, err)
-	}
-	defer f.Close()
-
+// ExtractArchiveAt extracts the `.botz` archive of size bytes read through
+// ra into dest under limits: the bytes and files written and the entries
+// read are counted as the extraction streams, and the first one past its cap
+// stops it with an error, so a highly compressed archive never lands more
+// than limits.MaxBytes on disk. Guards and format detection are
+// ExtractArchive's.
+func ExtractArchiveAt(ra io.ReaderAt, size int64, dest string, limits ExtractLimits) (int, error) {
 	var magic [4]byte
-	n, _ := io.ReadFull(f, magic[:])
+	n, err := ra.ReadAt(magic[:], 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return 0, fmt.Errorf("bundle: read archive header: %w", err)
+	}
 	head := magic[:n]
-
 	switch {
 	case hasPrefix(head, zipMagic):
-		zr, err := zip.OpenReader(path)
-		if err != nil {
-			return fmt.Errorf("bundle: open zip %s: %w", path, err)
-		}
-		defer zr.Close()
-		_, err = extractZip(&zr.Reader, dest)
-		return err
-	case hasPrefix(head, gzipMagic):
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return fmt.Errorf("bundle: seek %s: %w", path, err)
-		}
-		gz, err := gzip.NewReader(f)
-		if err != nil {
-			return fmt.Errorf("bundle: gzip %s: %w", path, err)
-		}
-		defer gz.Close()
-		_, err = extractTarGz(gz, dest)
-		return err
-	default:
-		return fmt.Errorf("bundle: unrecognised archive format for %s (expected zip or gzip)", path)
-	}
-}
-
-// extractArchiveBytes auto-detects the container format of the in-memory
-// bundle bytes and extracts them into dest.
-func extractArchiveBytes(data []byte, dest string) (int, error) {
-	switch {
-	case hasPrefix(data, zipMagic):
-		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+		zr, err := zip.NewReader(ra, size)
 		if err != nil {
 			return 0, fmt.Errorf("bundle: open zip: %w", err)
 		}
-		return extractZip(zr, dest)
-	case hasPrefix(data, gzipMagic):
-		gz, err := gzip.NewReader(bytes.NewReader(data))
+		return extractZip(zr, dest, limits)
+	case hasPrefix(head, gzipMagic):
+		gz, err := gzip.NewReader(io.NewSectionReader(ra, 0, size))
 		if err != nil {
 			return 0, fmt.Errorf("bundle: gzip: %w", err)
 		}
 		defer gz.Close()
-		return extractTarGz(gz, dest)
+		return extractTarGz(gz, dest, limits)
 	default:
 		return 0, fmt.Errorf("bundle: unrecognised archive format (expected zip or gzip)")
 	}
+}
+
+// extractArchiveFile extracts the bundle archive at path into dest under
+// DefaultExtractLimits.
+func extractArchiveFile(path, dest string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("bundle: %w", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("bundle: %w", err)
+	}
+	if _, err := ExtractArchiveAt(f, info.Size(), dest, DefaultExtractLimits()); err != nil {
+		return fmt.Errorf("%w (%s)", err, path)
+	}
+	return nil
 }
 
 // OpenDir resolves an already-extracted bundle directory. Used by dev
@@ -317,7 +311,7 @@ func openDir(path, mainPath, handedOver string) (*Bundle, error) {
 	}
 	info, err := os.Stat(abs)
 	if err != nil {
-		return nil, fmt.Errorf("bundle: stat %s: %w", abs, err)
+		return nil, fmt.Errorf("bundle: %w", err)
 	}
 	if !info.IsDir() {
 		return nil, fmt.Errorf("bundle: %s is not a directory", abs)
@@ -344,6 +338,14 @@ func openDir(path, mainPath, handedOver string) (*Bundle, error) {
 	return b, nil
 }
 
+// ManifestDecodeError means the bundle's manifest was read but this build
+// cannot decode or validate its contents. Retrying the same bytes on this
+// build cannot help. Preserve the parser's diagnostic and error chain.
+type ManifestDecodeError struct{ Err error }
+
+func (e *ManifestDecodeError) Error() string { return e.Err.Error() }
+func (e *ManifestDecodeError) Unwrap() error { return e.Err }
+
 // assembleBundle scans dir for the workflow source — unless mainPath hands
 // it over (OpenDirWithMain) — the manifest, and the optional resource
 // directories. Returns an error when no workflow source is present at the
@@ -355,9 +357,13 @@ func assembleBundle(dir, mainPath, handedOver string) (*Bundle, error) {
 	if b.IterPath == "" {
 		for _, name := range botFileNames {
 			p := filepath.Join(dir, name)
-			if _, err := os.Stat(p); err == nil {
+			_, err := os.Stat(p)
+			if err == nil {
 				b.IterPath = p
 				break
+			}
+			if !absentEntry(err) {
+				return nil, fmt.Errorf("bundle: %w", err)
 			}
 		}
 	}
@@ -365,7 +371,10 @@ func assembleBundle(dir, mainPath, handedOver string) (*Bundle, error) {
 		return nil, fmt.Errorf("bundle: %s contains no main.bot at root%s", dir, noMainBotHint(dir))
 	}
 	// Each layout dir resolves to its absolute path when present, "" when
-	// absent. Driven by a table so the names live only in bundle.go.
+	// absent. Driven by a table so the names live only in bundle.go. A stat
+	// that fails for another reason than absence is the open's error: read
+	// as absent, the directory's prompts or skills would vanish from the
+	// run without a word.
 	for _, d := range []struct {
 		name string
 		dst  *string
@@ -376,19 +385,26 @@ func assembleBundle(dir, mainPath, handedOver string) (*Bundle, error) {
 		{DirPresets, &b.PresetsDir},
 	} {
 		p := filepath.Join(dir, d.name)
-		if info, err := os.Stat(p); err == nil && info.IsDir() {
+		isDir, err := dirMarker(p)
+		if err != nil {
+			return nil, fmt.Errorf("bundle: %w", err)
+		}
+		if isDir {
 			*d.dst = p
 		}
 	}
 	manifest, err := LoadManifest(filepath.Join(dir, ManifestFile))
-	if err != nil {
-		return nil, err
-	}
-	if manifest == nil {
+	if err == nil && manifest == nil {
 		manifest, err = LoadManifest(filepath.Join(dir, ManifestFileAlt))
-		if err != nil {
+	}
+	if err != nil {
+		// LoadManifest wraps os.ReadFile's path error on an I/O failure.
+		// Keep it distinct from a verdict on the bytes themselves.
+		var readErr *os.PathError
+		if errors.As(err, &readErr) {
 			return nil, err
 		}
+		return nil, &ManifestDecodeError{Err: err}
 	}
 	b.Manifest = manifest
 	if manifest != nil {

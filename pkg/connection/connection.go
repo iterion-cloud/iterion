@@ -196,6 +196,10 @@ type Connection struct {
 	// SealedPayload is the credential, sealed with AAD "connection:<ID>".
 	// NEVER serialised to JSON: this struct reaches the studio.
 	SealedPayload []byte `bson:"sealed_payload,omitempty" json:"-"`
+	// LastUsedAt is when the credential was last handed out to a call
+	// (Resolver), written by Store.MarkUsed only: Update keeps the stored
+	// value, and MarkUsed leaves UpdatedAt — the record's version — alone.
+	LastUsedAt *time.Time `bson:"last_used_at,omitempty" json:"last_used_at,omitempty"`
 
 	// AuthPlacement is WHERE and HOW this credential goes on the wire, pinned
 	// from the package's scheme at creation.
@@ -334,6 +338,11 @@ func validateBaseURL(id, baseURL string) error {
 	}
 	if u.Host == "" {
 		return fmt.Errorf("connection %q: instance URL %q names no host", id, trimmed)
+	}
+	if u.User != nil {
+		// The record's URL is plaintext and readable by every member: a
+		// credential belongs in the sealed payload, under a basic scheme.
+		return fmt.Errorf("connection %q: instance URL names a user and password — a credential goes in the sealed payload (a basic scheme), never in the URL", id)
 	}
 	return nil
 }

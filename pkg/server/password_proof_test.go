@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/pat"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/pat"
 )
 
 // The current-password proof of POST /api/me/password stands in for the
@@ -61,6 +61,7 @@ func TestAPersonalAccessTokenChangesNoPassword(t *testing.T) {
 // threshold, the CORRECT password is refused at /api/auth/login until the
 // lockout lifts, and the route itself throttles (429) like the login does.
 func TestTheCurrentPasswordProofFeedsTheLoginLockout(t *testing.T) {
+	t.Parallel()
 	f := newDerivationFixture(t)
 	wrong := `{"current_password":"not-the-password","new_password":"new-password-forever-3"}`
 	for i := 0; i < auth.LockoutThreshold; i++ {

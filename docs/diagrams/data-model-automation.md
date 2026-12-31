@@ -213,9 +213,10 @@ erDiagram
         string connection_id FK "connections._id"
         string ingress_id "or poller_id - exactly one"
         string trigger_id "the package trigger the event was read as"
-        string dedup_key "digest of the authenticated material"
+        string dedup_key "digest of the authenticated material, or a polled item's id and version"
+        int64 sequence "a poller's own numbering - polled intakes only"
         bytes event "the sanitized event, as JSON"
-        string state "pending|claimed|matched|dead"
+        string state "pending|claimed|matched|dead|primed"
         int64 generation
         datetime not_before
         datetime expires_at
@@ -240,6 +241,28 @@ erDiagram
         string _id PK "idem-<uuid v5 of tenant and submission key>"
         string tenant_id FK "team id"
     }
+    connector_pollers {
+        string _id PK "pl-<digest of tenant, connection, trigger, query values>"
+        string tenant_id FK "team id"
+        string connection_id FK "connections._id"
+        string trigger_id "the polled trigger it reads"
+        int64 generation "the fence: one per tick that took it"
+        object checkpoint "timestamp or opaque token a complete scan reached, or the last instant an oldest-first scan read in full before it stopped"
+        bool primed "its first complete scan recorded what was there"
+        int64 sequence "the last number handed to an intake"
+        datetime next_tick_at
+    }
+    connector_poller_seen {
+        string _id PK "sn-<digest of poller, item id, item version>"
+        string tenant_id FK "team id - the poller's"
+        string poller_id FK "connector_pollers._id"
+        string item_id
+        string item_version
+        datetime last_observed_at "pruned past the seen retention"
+    }
+    connector_pollers ||--o{ connector_poller_seen : "poller_id - what it already accepted"
+    connector_pollers ||--o{ connector_intakes : "poller_id - each item it accepts, numbered"
+    trigger_subscriptions }o--o| connector_pollers : "poller - derived from the query; poller_since is the activation sequence"
     connector_intakes ||--o{ connector_pairs : "intake_id - one pair per candidate subscription"
     connector_pairs }o--|| trigger_subscriptions : "subscription_id"
     connector_pairs |o..o| runs : "run_id - the run id is derived from the submission key, never stored first"
@@ -249,6 +272,63 @@ erDiagram
 - **A claim is a generation, not a token.** Each claim increments `generation`, and every later write matches it with the row's id and state: a worker whose claim expired writes nothing and is told so. A claim past `not_before` is claimable by any worker, and that reclaim spends an attempt.
 - **The run is found by its key.** A pair launches as an idempotent submission keyed by (pair, `epoch`); the run id is derived from that key and the tenant, so a crash anywhere between the run's persistence and the pair's mark is answered by the run the key already names. A spent submission (`LAUNCH_FAILED`) and the replay of a launch-refused pair advance the epoch; a dead pair replays under its own key.
 - **Claims follow arrival.** A fresh row is due from its arrival (`not_before`), and pending rows and expired claims are taken in one `not_before` order, so a retry or a crashed worker's claim is never passed over by rows that came after it.
+- **A poller fences what `leases` elects.** Each tick takes the poller's next `generation` by compare-and-swap, and the sequence numbers it reserves and the checkpoint it moves name that generation: a holder that overran its lease writes nothing its successor did not. Two overlapping holders can both accept an item; the intake's derived `_id` makes that one row.
+- **Eligibility is iterion's sequence.** A polled intake is owed to the subscriptions whose `poller_since` is below its `sequence`; a poller's first scan writes `primed` intakes, matched to nothing, which only a subscription's `backfill` pairs.
+
+## Block E — the migration ledger
+
+```mermaid
+erDiagram
+    schema_migrations {
+        string _id PK "the migration step id - never a tenant"
+        string state "censused|applying|applied"
+        int64 revision "bumped by every swap"
+        object census "fingerprint, count, cutoff, notes, at, actor"
+        string claim_snapshot "the snapshot id the first claim's PreApply recorded - never replaced"
+        object apply "fingerprint, expected, token, capabilities, started_at, claim_acknowledged_at, finished_at, changed, actor"
+        object verify "remaining, at, actor"
+        array history "census|apply-start|apply-done|apply-noop|apply-failed|resume|verify - apply-start carries its snapshot"
+        datetime updated_at
+    }
+    mfa_role_snapshots {
+        string _id PK "immutable first-claim snapshot id"
+        array users "platform role holders at the claim"
+    }
+    schema_migration_aborts {
+        string _id PK "the abort's id, drawn at random by the runner"
+        string step_id "the step whose entry the abort removed"
+        datetime at "when the abort ran"
+        string actor "who ran it - binary, host, pid"
+        object removed "the schema_migrations entry it removed, history included"
+    }
+    schema_migrations |o..o| mfa_role_snapshots : "claim_snapshot for mfa-records-armed"
+    schema_migration_aborts }o..o| schema_migrations : "step_id - the entry is gone, a census inserts it anew"
+```
+
+- **One document per registered step** of `iterion migrate epoch` ([migration runner](../agents/ops/migration-runner.md)); a swap is a replace filtered on `revision`, `state` and `census.fingerprint`.
+- **The boot floor reads it**: the server and every runner pod refuse a ledger recording a step they do not know as applying or applied, or as censused after an apply, and the other refusals the [migration runner](../agents/ops/migration-runner.md#the-boot-floor) page lists. A missing collection is an empty ledger; nothing creates it until a step records.
+- **An abort leaves the ledger**: `iterion migrate epoch --abort` deletes a censused or applying entry and inserts its `schema_migration_aborts` record in one transaction ([abort](../agents/ops/migration-runner.md#abort)). The floor and the ledger's other readers never read that collection, so a record is never taken for a step; a census's insert reads it, in the insert's transaction, to store the step one `revision` past the last `removed.revision`, so a step's revisions never repeat.
+
+## Block F — the secrets key agreement
+
+```mermaid
+erDiagram
+    secrets_key_checks {
+        string _id PK "host name and a nonce drawn at boot - one per server process"
+        string host "the host name"
+        string current "the id of the process's current key"
+        object checks "key id to check value - an HMAC-SHA-384 of a fixed label, never the key"
+        array capabilities "the migrate capabilities the process compiles in"
+        datetime seen_at "the database's clock; TTL seen_at_ttl, 24 hours"
+    }
+    secrets_key_pins {
+        string _id PK "a secrets key id"
+        string check "the check value it was first booted with - never deleted"
+    }
+```
+
+- **Never a tenant, never a key**: both hold check values only ([secrets reference](../secrets-reference.md#the-key-id-pins)). A server records its row at boot and every minute; a graceful shutdown removes it, and the TTL reaps a crashed one.
+- **A pin is insert-only**: a key id names one key forever; a ring holding another key under a pinned id is refused at boot and by the password-hash tools.
 
 ## Collections
 
@@ -262,6 +342,11 @@ erDiagram
 | `board_config` | `pkg/dispatcher/boardmongo` | `configDoc` wrapping `native.Board` | the `_id` is the tenant: `<team>`, `seq:<team>`, `trigger-cursor:<team>` | the `_id` index only | file `board.json` (the seq is recovered from `events.jsonl`; the cursor has no twin) |
 | `scheduled_bots` | `pkg/cloudsched` | `ScheduledBot` | `tenant_id` — a team | none unique, none TTL | none (cloud-only) — the in-process store is test-only; `~/.iterion/schedules.yaml` is the host counterpart |
 | `schedule_launch_intents` | `pkg/cloudsched` | `LaunchIntent` | `schedule.tenant_id` — a team | unique slot `_id`; no TTL | `schedule-intents.json` beside the native board (resident trigger scheduler) |
+| `mfa_role_snapshots` | `pkg/migrate` | `roleSnapshot` | deployment-wide | `_id` only, no TTL | migration file snapshot |
+| `schema_migrations` | `pkg/store/mongo` | `migrate.Entry` | none — deployment-wide step ids | the `_id` index only | file `schema_migrations.json` under the store root (`migrate.FSLedger`) |
+| `schema_migration_aborts` | `pkg/store/mongo` | `migrate.AbortRecord` | none — deployment-wide abort ids | the `_id` index only | file `schema_migration_aborts.json` beside the ledger file (`migrate.FSLedger`) |
+| `secrets_key_checks` | `pkg/secrets/keyagreement` | `keyagreement.Record` | none — one row per server process | TTL `seen_at_ttl`, 24 hours | memory-only (`keyagreement.MemoryStore`, tests) |
+| `secrets_key_pins` | `pkg/secrets/keyagreement` | `pinDoc` | none — one row per key id | the `_id` index only | memory-only (`keyagreement.MemoryStore`, tests) |
 | `leases` | `pkg/lease` | none — `{_id, owner, expires_at, renewed_at}` | none — deployment-wide names | the `_id` index only | memory-only (which elects every process, so it is for one) |
 | `forge_board_bindings` | `pkg/forge` | `BoardBinding` | the `_id` is the team | none unique, none TTL | none (cloud-only) — the in-process store answers the OpenAPI spec generator and tests, no runtime mode |
 | `bot_sources` | `pkg/botsource` | `BotSource` | `tenant_id` — a team, or `platform:` | `tenant_slug_unique` | `memory-only` (local mode and tests); the baked catalog is the filesystem tier |
@@ -269,7 +354,9 @@ erDiagram
 | `repo_integrations` | `pkg/forge` | `RepoIntegration` | `tenant_id` — a team | `tenant_conn_repo_unique` | none (cloud-only) — same as the binding above: spec generator and tests only |
 | `runs` | `pkg/store/mongo` | `store.Run` | `tenant_id` — a team; absent on a local or resident-surface run | none unique, none TTL | file `runs/<id>/run.json` |
 | `connector_intakes` | `pkg/connector/intake` | `Intake` | `tenant_id` — a team | the derived `_id` is the dedup identity; TTL `intake_expiry` on `expires_at`, no delay | one JSON journal for both, `intake.FileStore`, for a local server (memory in tests) |
-| `connector_pairs` | `pkg/connector/intake` | `Pair` | `tenant_id` — a team | the derived `_id` is one per (intake, subscription); TTL `pair_expiry` on `expires_at`, no delay | the intakes' journal |
+| `connector_pairs` | `pkg/connector/intake` | `Pair` | `tenant_id` — a team | the derived `_id` is one per (intake, subscription); a polled pair's `item_key` is read with its subscription at launch (`pair_subscription_item_launched`, not unique); TTL `pair_expiry` on `expires_at`, no delay | the intakes' journal |
+| `connector_pollers` | `pkg/connector/poller` | `Poller` | `tenant_id` — a team (`local` on a local server) | the derived `_id` is the poller's identity; none TTL | one JSON journal for both, `poller.FileStore` (`connector/pollers.json`), for a local server (memory in tests) |
+| `connector_poller_seen` | `pkg/connector/poller` | `seenRow` | `tenant_id` — the poller's team | the derived `_id` is one per (poller, item id, item version); pruned by the poller past `ITERION_CONNECTOR_POLL_SEEN_RETENTION`, no TTL index | the pollers' journal |
 | `audit_events` | `pkg/audit` | `audit.Event` | `tenant_id` — a **team** on the `schedule.*` rows drawn here, an org on `auditOrg` rows, empty or either on `scope: platform` rows ([identity](data-model-identity.md)) | TTL `audit_ttl`, 400 days | none (cloud-only); the tick records go to the local JSONL |
 
 The three board collections share one filesystem twin, the native tracker's `<store-dir>/dispatcher/` directory (`board.json`, `issues/<id>.json`, `events.jsonl`): the same `native.Issue` and `native.Event` values, stored on both sides — under their json tags on disk, the lowercased Go field names in Mongo.

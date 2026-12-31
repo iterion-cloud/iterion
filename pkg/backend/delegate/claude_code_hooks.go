@@ -11,11 +11,11 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate/claudesdk"
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
-	"github.com/SocialGouv/iterion/pkg/backend/rewrite"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate/claudesdk"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/backend/rewrite"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
 )
 
 // askUserMCPServerName is the name under which iterion registers itself as an
@@ -691,6 +691,10 @@ func (b *ClaudeCodeBackend) wireBoardMCP(task Task, opts []claudesdk.Option, ext
 		return opts
 	}
 	if task.Sandbox == nil {
+		if task.HostBoard {
+			b.Logger.Warn("[%s#%d/claude-code] board capabilities granted, but the run's board is the host's and only a sandboxed node of this backend reaches it; board MCP server disabled for this node", task.NodeID, task.Iteration)
+			return opts
+		}
 		selfPath := proc.LocateIterionBinary()
 		if selfPath == "" {
 			b.Logger.Warn("[%s#%d/claude-code] could not resolve iterion CLI binary path; board MCP server disabled", task.NodeID, task.Iteration)

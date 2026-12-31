@@ -2,7 +2,7 @@
 # ci-build-bench.sh — factual speed comparison of buildkit-operator vs plain
 # `docker buildx` for the iterion container images, across cache states.
 #
-# It exists because the upstream operator (SocialGouv/buildkit-operator) ships a
+# It exists because the upstream operator (iterion-cloud/buildkit-operator) ships a
 # perf *methodology* (docs/performance.md) but no repeatable bench script — this
 # is that script, parameterised for the iterion image set and reusable upstream.
 #
@@ -27,7 +27,7 @@ set -eu
 
 IMAGE="bench"; RUNS=3; OUT="${TMPDIR:-/tmp}/iterion-ci-bench"
 BKO_REF="${BKO_REF:-8707e7f9d2a3baeeb5154bfbd0ae114bccfa4e58}"
-GATEWAY_HOST="${BUILDKIT_OPERATOR_GATEWAY_HOST:-bkod.fabrique.social.gouv.fr}"
+GATEWAY_HOST="${BUILDKIT_OPERATOR_GATEWAY_HOST:-bkd.fabrique.social.gouv.fr}"
 OLD_RUN=""; NEW_RUN=""
 
 mode="${1:-build}"; [ $# -gt 0 ] && shift || true
@@ -68,9 +68,9 @@ resolve_target() {
     bench) CTX="$(bench_context)"; FILE="$CTX/Dockerfile"; BUILD_ARGS="" ;;
     main)  CTX="."; FILE="Dockerfile"; BUILD_ARGS="VERSION=bench
 COMMIT=bench" ;;
-    slim)  CTX="sandbox/slim"; FILE="sandbox/slim/Dockerfile"; BUILD_ARGS="ITERION_IMAGE=ghcr.io/socialgouv/iterion:edge" ;;
-    full)  CTX="sandbox/full"; FILE="sandbox/full/Dockerfile"; BUILD_ARGS="BASE=ghcr.io/socialgouv/iterion-sandbox-slim:edge" ;;
-    sec)   CTX="sandbox/sec";  FILE="sandbox/sec/Dockerfile";  BUILD_ARGS="BASE=ghcr.io/socialgouv/iterion-sandbox-full:edge" ;;
+    slim)  CTX="sandbox/slim"; FILE="sandbox/slim/Dockerfile"; BUILD_ARGS="ITERION_IMAGE=ghcr.io/iterion-cloud/iterion:edge" ;;
+    full)  CTX="sandbox/full"; FILE="sandbox/full/Dockerfile"; BUILD_ARGS="BASE=ghcr.io/iterion-cloud/iterion-sandbox-slim:edge" ;;
+    sec)   CTX="sandbox/sec";  FILE="sandbox/sec/Dockerfile";  BUILD_ARGS="BASE=ghcr.io/iterion-cloud/iterion-sandbox-full:edge" ;;
     *) echo "unknown --image $IMAGE" >&2; exit 2 ;;
   esac
 }
@@ -87,7 +87,7 @@ baseline() { # $1=label $2=extra flags ; one build, echoes seconds
 operator() { # $1=label $2=untrusted $3=routing-name ; one build, echoes seconds
   log="$OUT/$1.log"; bs="$OUT/build.sh"
   t0="$(now)"
-  BUILD_ARGS="$BUILD_ARGS" REPO="${GITHUB_REPOSITORY:-socialgouv/iterion}" NAME="$3" ARCH=amd64 \
+  BUILD_ARGS="$BUILD_ARGS" REPO="${GITHUB_REPOSITORY:-iterion-cloud/iterion}" NAME="$3" ARCH=amd64 \
   BUILD_CONTEXT="$CTX" DOCKERFILE="$FILE" TAGS="iterion-bench:$1" PUSH=false UNTRUSTED="$2" \
   BUILDKIT_OPERATOR_GATEWAY_HOST="$GATEWAY_HOST" \
     sh "$bs" >"$log" 2>&1 || { echo "FAIL"; return 1; }
@@ -95,8 +95,11 @@ operator() { # $1=label $2=untrusted $3=routing-name ; one build, echoes seconds
 }
 fetch_build_sh() {
   bs="$OUT/build.sh"
-  if [ -n "${BKO_BUILD_SH:-}" ] && [ -f "$BKO_BUILD_SH" ]; then cp "$BKO_BUILD_SH" "$bs";
-  else curl -fsSL "https://raw.githubusercontent.com/SocialGouv/buildkit-operator/${BKO_REF}/scripts/build.sh" -o "$bs"; fi
+  if [ -n "${BKO_BUILD_SH:-}" ] && [ -f "$BKO_BUILD_SH" ]; then cp "$BKO_BUILD_SH" "$bs"; return; fi
+  # iterion-cloud/buildkit-operator is private: read it as the gh login, or
+  # point BKO_BUILD_SH at a local copy.
+  command -v gh >/dev/null 2>&1 || { echo "reading iterion-cloud/buildkit-operator (private) needs gh, logged in; or set BKO_BUILD_SH to a local build.sh" >&2; exit 1; }
+  gh api -H 'Accept: application/vnd.github.raw' "repos/iterion-cloud/buildkit-operator/contents/scripts/build.sh?ref=${BKO_REF}" >"$bs"
 }
 
 run_state() { # $1=label $2=fn $3=arg1 $4=arg2 ; appends a CSV row

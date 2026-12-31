@@ -5,9 +5,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/cli"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/clitest"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // An `iterion run` started by a node of an untrusted run — a script or an
@@ -30,7 +31,7 @@ func TestRun_ACarriedRunTrustLaunchesAnUntrustedRun(t *testing.T) {
 			dir := t.TempDir()
 			path := writeFixture(t, dir, "test.bot", minimalWorkflow)
 			storeDir := filepath.Join(dir, "store")
-			p, _ := newTestPrinter(cli.OutputHuman)
+			p, _ := clitest.NewTestPrinter(cli.OutputHuman)
 			runErr := cli.RunRun(context.Background(), cli.RunOptions{
 				File:     path,
 				StoreDir: storeDir,

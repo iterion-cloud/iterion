@@ -8,12 +8,13 @@ import (
 
 	"context"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/knowledge"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/knowledge"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // Relaunching a dead gating run closes the recovery loop the reconciler only
@@ -162,6 +163,19 @@ func (s *Server) relaunchDeadGateRun(ctx context.Context, d deadGateRun) {
 		}
 		return
 	}
+	// A run the provider refused deterministically (a model that takes no
+	// image, a schema the gateway cannot compile, a request it refuses) meets
+	// the same refusal on the same head: the relaunch buys the same answer.
+	// The status names the remedy (gateProviderRefusalRemedy). A budget
+	// refusal is not among these: it parks on its usage window, which the
+	// dead-run reading already leaves alone while its retry is armed.
+	if runtime.IsProviderRefusalCode(d.run.FailureCode) {
+		if s.logger != nil {
+			s.logger.Info("gate relaunch: run %s on %s#%d was refused by its provider (%s) — not relaunching; the same request meets the same refusal: %s",
+				d.run.ID, d.repo, d.number, d.run.FailureCode, strings.TrimSpace(d.run.Error))
+		}
+		return
+	}
 	// A SECOND death on the same budget spends the automation's whole
 	// argument. The relaunch replays the same review of the same diff under
 	// the same cap, so where a transient overrun deserved one more attempt, a
@@ -237,6 +251,12 @@ func (s *Server) relaunchDeadGateRun(ctx context.Context, d deadGateRun) {
 	}
 	cfg, err := s.webhookConfigs.Get(store.WithoutTenantFilter(ctx), integration.WebhookID)
 	if err != nil || !cfg.AllowsBot(botID) {
+		return
+	}
+	// Ingress's own liveness verdict: a disabled webhook, or one whose
+	// provisioning epoch was retired, relaunches nothing.
+	if status, why := s.webhookLiveness(ctx, cfg); status != 0 {
+		s.logWarn("gate relaunch: %s's webhook %s does not launch (%s) — not relaunching", d.repo, cfg.ID, why)
 		return
 	}
 	// The hold label is the operator's per-PR pause on ALL automation. Fails
@@ -425,7 +445,7 @@ func (s *Server) escalateDeadGateToBoard(ctx context.Context, d deadGateRun, pri
 	// then names d.run itself, and the card used to cite that one URL as both
 	// "dead run" and "relaunched run" while the original death stayed
 	// unfindable. The original's id travels on the relaunch's launch vars.
-	originalID, originalErr := d.run.ID, strings.TrimSpace(d.run.Error)
+	originalID, originalErr := d.run.ID, strings.TrimSpace(store.WithoutCredentialIdentities(d.run.Error))
 	relaunchID, relaunchErr := strings.TrimSpace(priorRelaunchRunID), ""
 	if relaunchID != "" && strings.EqualFold(relaunchID, d.run.ID) {
 		relaunchID, relaunchErr = d.run.ID, originalErr
@@ -507,11 +527,14 @@ func gateRunRef(base, runID string) string {
 // Reports ok=false when the run is unreadable, missing, or another team's —
 // the caller then drops the id entirely rather than citing a run it cannot
 // vouch for.
+//
+// The run is read through the read door (store.ObserveRunFrom), without its
+// write lock: this reads the run and writes nothing to it.
 func (s *Server) gateRunError(ctx context.Context, teamID, runID string) (string, bool) {
 	if s.cfg.Store == nil {
 		return "", false
 	}
-	r, err := s.cfg.Store.LoadRun(store.WithoutTenantFilter(ctx), runID)
+	_, r, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), s.cfg.Store, runID, store.LockFreeObservation())
 	if err != nil || r == nil {
 		return "", false
 	}
@@ -520,7 +543,7 @@ func (s *Server) gateRunError(ctx context.Context, teamID, runID string) (string
 			runID, r.TenantID, teamID)
 		return "", false
 	}
-	return strings.TrimSpace(r.Error), true
+	return strings.TrimSpace(store.WithoutCredentialIdentities(r.Error)), true
 }
 
 // orNoError renders a run error for embedding in a markdown `code span`: an
@@ -553,12 +576,18 @@ func orNoError(err string) string {
 // moves"), so it must be false only in the direction that stays quiet: an
 // unknown run — never launched, already pruned, unreadable store — is reported
 // as NOT running, which preserves the escalation this branch exists for.
+//
+// The run is read through the read door (store.ObserveRunFrom), without its
+// write lock: this reads the run and writes nothing to it.
 func (s *Server) relaunchStillRunning(ctx context.Context, runID string) (bool, string) {
 	runID = strings.TrimSpace(runID)
 	if runID == "" || s.cfg.Store == nil {
 		return false, "no run named"
 	}
-	run, err := s.cfg.Store.LoadRun(store.WithoutTenantFilter(ctx), runID)
+	_, run, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), s.cfg.Store, runID, store.LockFreeObservation())
+	if store.RunAbsent(err) {
+		return false, "run missing or deleted"
+	}
 	if err != nil || run == nil {
 		return false, "run unreadable"
 	}

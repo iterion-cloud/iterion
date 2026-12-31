@@ -7,12 +7,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/errtrack"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	natsq "github.com/SocialGouv/iterion/pkg/queue/nats"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	natsq "github.com/iterion-cloud/iterion/pkg/queue/nats"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // acquireRunLock claims the distributed run lock guarding against two
@@ -53,7 +53,7 @@ func (r *Runner) acquireRunLock(runCtx context.Context, msg *queue.RunMessage, d
 			logger.Error("runner: lock %s: %v", msg.RunID, err)
 		}
 		if max := r.maxDeliver(); max > 0 && delivery.NumDelivered() >= max {
-			r.archiveLockFailure(msg, delivery, logger, err, held)
+			r.archiveLockFailure(runCtx, msg, delivery, logger, err, held)
 		} else {
 			delay := natsq.DefaultLockTTL
 			if r.cfg.NATS != nil {
@@ -93,19 +93,40 @@ func (r *Runner) executeHoldingLease(runCtx context.Context, runCancel context.C
 	// The engine path carries the admitted identity too: a subbot child
 	// locking its own run under this one takes a lease stamped with the
 	// same admitted identity, which the distributed lock then verifies.
+	var bindErr error
+	runCtx, bindErr = store.BindRunValueFormat(runCtx, preRun)
+	if bindErr != nil {
+		return bindErr
+	}
+	if _, err := readRun(runCtx, r.cfg.Store, msg.RunID); err != nil {
+		return err
+	}
 	runCtx = store.WithLeaseIdentity(runCtx, msg.TenantID, msg.RunnerPool)
 	hold := r.startLeaseHeartbeat(runCtx, runCancel, msg.RunID, lock, delivery)
+	r.holdIRCopy(runCtx, msg, r.cfg.Logger)
 	// nil cause: the run has already returned here, so this is teardown — the
 	// engine never reads the cause. Also the panic net.
 	defer func() {
 		runCancel(nil)
 		hold.stop()
 	}()
+	// An exact delivery must prove ownership before any metadata write.
+	exact := msg.Resume != nil && msg.Resume.CodemodeQuota != nil
+	if exact {
+		if err := r.spendResumeIntent(runCtx, msg, r.cfg.Logger); err != nil {
+			return err
+		}
+	}
 	// Stamped under the lock, before any work: the pair (launcher build,
 	// runner build) is what makes a version skew readable from the run
 	// itself, and an IR that will not load must not be the first place an
 	// operator learns of one.
-	r.recordRunnerBuild(runCtx, msg, preRun)
+	if !exact {
+		r.recordRunnerBuild(runCtx, msg, preRun)
+		if err := r.spendResumeIntent(runCtx, msg, r.cfg.Logger); err != nil {
+			return err
+		}
+	}
 	return r.executeRun(runCtx, msg, usageOut, hold.engineReturned)
 }
 
@@ -275,7 +296,9 @@ func (r *Runner) heartbeat(ctx context.Context, runCancel context.CancelCauseFun
 
 // archiveLockFailure retains an exhausted delivery, not a failed execution.
 // Without the lock no writer may change the run's outcome or continuation.
-func (r *Runner) archiveLockFailure(msg *queue.RunMessage, delivery jsDelivery, logger *iterlog.Logger, lockErr error, held bool) {
+// Its audit event is written under the binding ctx's delivery picked up
+// (detachedRunContext).
+func (r *Runner) archiveLockFailure(ctx context.Context, msg *queue.RunMessage, delivery jsDelivery, logger *iterlog.Logger, lockErr error, held bool) {
 	// The operator triaging this DLQ entry decides between replay (which
 	// duplicates a live run) and discard (which destroys the last copy), so
 	// the reason must never claim more than the lock store proved. Only
@@ -285,20 +308,7 @@ func (r *Runner) archiveLockFailure(msg *queue.RunMessage, delivery jsDelivery, 
 	if held {
 		reason = fmt.Sprintf("run lock held by another runner after %d deliveries: %v; run state unchanged — inspect the owner before replaying this delivery", delivery.NumDelivered(), lockErr)
 	}
-	publishTimeout := archiveWriteTimeout
-	if r.publishTimeout > 0 {
-		publishTimeout = r.publishTimeout
-	}
-	publishCtx, publishCancel := context.WithTimeout(context.Background(), publishTimeout)
-	var err error
-	if r.lockFailureDLQ != nil {
-		err = r.lockFailureDLQ(publishCtx, delivery, reason)
-	} else if d, ok := delivery.(*natsq.Delivery); ok && r.cfg.NATS != nil {
-		err = r.cfg.NATS.PublishDLQ(publishCtx, d, reason)
-	} else {
-		err = errors.New("DLQ publisher unavailable")
-	}
-	publishCancel()
+	err := r.publishDeliveryArchive(delivery, msg, logger, reason)
 	data := map[string]any{"reason": reason, "delivered": delivery.NumDelivered(), "parked": err == nil}
 	if err != nil {
 		data["error"] = err.Error()
@@ -331,13 +341,39 @@ func (r *Runner) archiveLockFailure(msg *queue.RunMessage, delivery jsDelivery, 
 	// alert.OpsDispatcher consumes trigger.Events off the bus, filtered to
 	// KindRunFailed, which a store event never becomes. Wiring a cloud event
 	// source into the Manager would make this row a false liveness signal.
-	auditCtx, auditCancel := context.WithTimeout(context.Background(), archiveWriteTimeout)
-	defer auditCancel()
-	if _, auditErr := r.cfg.Store.AppendEvent(store.WithIdentity(auditCtx, msg.TenantID, msg.OwnerID), msg.RunID,
-		store.Event{Type: store.EventRunDeliveryExhausted, Data: data}); auditErr != nil {
+	if auditBase, auditErr := detachedRunContext(ctx, msg.RunID); auditErr != nil {
 		logger.Error("runner: record exhausted lock delivery for %s: %v", msg.RunID, auditErr)
+	} else {
+		auditCtx, auditCancel := context.WithTimeout(auditBase, archiveWriteTimeout)
+		defer auditCancel()
+		if _, auditErr := r.cfg.Store.AppendEvent(store.WithIdentity(auditCtx, msg.TenantID, msg.OwnerID), msg.RunID,
+			store.Event{Type: store.EventRunDeliveryExhausted, Data: data}); auditErr != nil {
+			logger.Error("runner: record exhausted lock delivery for %s: %v", msg.RunID, auditErr)
+		}
 	}
 	termTerminal(logger, delivery, "term-lock-exhausted", msg.RunID)
+}
+
+// publishDeliveryArchive copies delivery onto the DLQ with reason, on its
+// own deadline (archiveWriteTimeout, or the test's publishTimeout), after
+// re-referencing the IR copy msg names (referenceParkedIRCopy). The DLQ
+// publish waits for the JetStream PubAck: an error leaves the copy
+// unconfirmed, not proven absent.
+func (r *Runner) publishDeliveryArchive(delivery jsDelivery, msg *queue.RunMessage, logger *iterlog.Logger, reason string) error {
+	r.referenceParkedIRCopy(msg, logger)
+	publishTimeout := archiveWriteTimeout
+	if r.publishTimeout > 0 {
+		publishTimeout = r.publishTimeout
+	}
+	publishCtx, publishCancel := context.WithTimeout(context.Background(), publishTimeout)
+	defer publishCancel()
+	if r.dlqArchive != nil {
+		return r.dlqArchive(publishCtx, delivery, reason)
+	}
+	if d, ok := delivery.(*natsq.Delivery); ok && r.cfg.NATS != nil {
+		return r.cfg.NATS.PublishDLQ(publishCtx, d, reason)
+	}
+	return errors.New("DLQ publisher unavailable")
 }
 
 // archiveWriteTimeout bounds each of the two INDEPENDENT writes the

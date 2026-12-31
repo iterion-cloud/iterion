@@ -10,16 +10,17 @@ import (
 	"io"
 	"io/fs"
 	"maps"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/mimesniff"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // bundleMirrorMarkerDir is the sidecar directory under
@@ -897,12 +898,27 @@ var mirrorKindDirs = []string{"skills", "commands", "agents"}
 // the pass it prepares never runs. The guard lives here rather than as a
 // reorder at the call sites so every present and future caller is covered —
 // and it WARNS, so that future caller sees the skip instead of nothing.
-func ClearMirroredTierMarkers(workDir string, pass *mirrorPass, logger *iterlog.Logger) {
+//
+// On an UNTRUSTED pass it is also where the mirror sequence takes its kind
+// directories back: a `.claude/<kind>` that is not a real directory (a
+// symlink the checkout committed, or a file) is removed — the link itself,
+// never what it points at — so every tier below writes into a directory of
+// its own. A `.claude/skills` linked into the skill channel's root otherwise
+// routes every owned skill into the tree mirrorSkillChannel resets, and the
+// run serves none of them. A failed replace is returned: the sequence must
+// not run on a layout the checkout chose. A trusted pass keeps the operator's
+// arrangement and never fails here.
+func ClearMirroredTierMarkers(workDir string, pass *mirrorPass, logger *iterlog.Logger) error {
 	if err := refuseAClaudeSymlink(workDir); err != nil {
 		if logger != nil {
 			logger.Warn("runtime/mirror: %v — skipping the tier-sidecar wipe this pass", err)
 		}
-		return
+		return nil
+	}
+	if !pass.Trusted() {
+		if err := replaceNonDirMirrorKinds(workDir, pass, logger); err != nil {
+			return err
+		}
 	}
 	for _, kind := range mirrorKindDirs {
 		markerDir := filepath.Join(workDir, ".claude", kind, bundleMirrorMarkerDir)
@@ -916,6 +932,51 @@ func ClearMirroredTierMarkers(workDir string, pass *mirrorPass, logger *iterlog.
 			}
 		}
 	}
+	return nil
+}
+
+// replaceNonDirMirrorKinds replaces every `.claude/<kind>` (mirrorKindDirs)
+// that exists and is not a real directory by an empty directory, and records
+// the replacement in the mirror manifest (mirrorManifestReplacedByDir). Both
+// the probe and the removal go through the workspace handle and act on the
+// entry itself: Lstat answers a link as a link, and RemoveAll unlinks a link
+// without following it. An
+// absent kind is left for the tier that first writes it; a workspace-less
+// pass has nothing to replace.
+func replaceNonDirMirrorKinds(workDir string, pass *mirrorPass, logger *iterlog.Logger) error {
+	if workDir == "" {
+		return nil
+	}
+	wr := pass.root()
+	for _, kind := range mirrorKindDirs {
+		kindDir := filepath.Join(workDir, ".claude", kind)
+		fi, err := wr.Lstat(kindDir)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			// Absent, or `.claude` is no directory: no kind entry exists to
+			// write through, and a tier that needs one fails on its own.
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("runtime/mirror: inspect the workspace's %s: %w", kindDir, err)
+		}
+		if fi.IsDir() {
+			continue
+		}
+		if err := wr.RemoveAll(kindDir); err != nil {
+			return fmt.Errorf("runtime/mirror: replace the workspace's non-directory %s (%s): %w", kindDir, fi.Mode().Type(), err)
+		}
+		if err := wr.MkdirAll(kindDir, 0o755); err != nil {
+			return fmt.Errorf("runtime/mirror: replace the workspace's non-directory %s (%s): %w", kindDir, fi.Mode().Type(), err)
+		}
+		// The entry may be tracked: its ` D` is the engine's own act, and the
+		// finalize probes read it as noise through this record, never as the
+		// run's work to bank.
+		recordMirrorReplacedByDir(wr, mirrorManifestPath(workDir), kindDir, logger)
+		if logger != nil {
+			logger.Warn("runtime/mirror: the untrusted workspace's %s was not a directory (%s) — removed, the mirror writes its own", kindDir, fi.Mode().Type())
+		}
+	}
+	return nil
 }
 
 // pruneWorkspaceMirror removes orphan mirror files — those iterion wrote
@@ -1280,23 +1341,34 @@ func promoteBundleAttachmentDefaults(
 	for _, name := range promotable {
 		relPath := b.Manifest.Attachments[name]
 		srcPath := filepath.Join(b.AttachmentsDir, relPath)
+		// A default is a file the bundle ships: a pipe or a device at that
+		// path has no size to label it by, and opening a pipe would wait for
+		// a writer.
+		if st, err := os.Stat(srcPath); err == nil && !st.Mode().IsRegular() {
+			return fmt.Errorf("runtime/bundle: attachment %s is not a regular file (%s)", srcPath, st.Mode().Type())
+		}
 		f, err := os.Open(srcPath)
 		if err != nil {
 			return fmt.Errorf("runtime/bundle: open attachment %s: %w", srcPath, err)
 		}
-		// Sniff MIME from the first 512 bytes; reset the file before
-		// passing it to WriteAttachment so the stream starts at zero.
-		head := make([]byte, 512)
-		n, _ := f.Read(head)
-		mime := http.DetectContentType(head[:n])
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
+		// The type is read through ReadAt, which leaves the file's offset
+		// at zero for WriteAttachment.
+		info, err := f.Stat()
+		if err != nil {
 			f.Close()
-			return fmt.Errorf("runtime/bundle: rewind %s: %w", srcPath, err)
+			return fmt.Errorf("runtime/bundle: stat attachment %s: %w", srcPath, err)
 		}
+		sniffed, err := mimesniff.Detect(f, info.Size(), relPath)
+		if err != nil {
+			f.Close()
+			return fmt.Errorf("runtime/bundle: sniff attachment %s: %w", srcPath, err)
+		}
+		mime := sniffed.MIME
 		rec := store.AttachmentRecord{
 			Name:             name,
 			OriginalFilename: filepath.Base(relPath),
 			MIME:             mime,
+			Sniffed:          sniffed.Sniffed,
 		}
 		writeErr := s.WriteAttachment(ctx, runID, rec, f)
 		f.Close()

@@ -1,0 +1,23 @@
+# The tracked files that may still name iterion's former container image namespace (ghcr.io and the
+# organisation iterion has left). scripts/org-move/repoint-ghcr.sh leaves them alone and the guard
+# internal/sweep/publishedtree/ghcr_namespace_test.go does not judge them: both read this file.
+#
+# One entry per line: a file path relative to the repository root, a TAB, the reason it stays as
+# written. Every entry is a file that names the old namespace today: an entry that names nothing is
+# dropped, and a new file is never authorised in advance (no directory entries). Lines starting
+# with # and blank lines are ignored.
+#
+# Out by a fixed rule, never listed here: the generated changelogs. CHANGELOG.md is maintained by
+# release-it, and `task changelog:gen` (scripts/changelog-gen.mjs) rewrites it with the archives
+# docs/changelog/archive/vN.md and their frontmatter-only page stubs docs/changelog/vN.md. Nobody
+# hand-edits them and they quote past release notes, so a mention they quote can neither be
+# repointed nor marked, and the re-split that archives a section would leave an entry dead. The
+# rest of docs/changelog/ is hand-written and judged like any file.
+#
+# Anywhere else, a Markdown line (*.md) that names the old namespace on purpose carries
+# <!-- repoint-ghcr:keep --> instead of an entry; the marker means nothing in any other file.
+e2e/testdata/live/ledger.json	the live-proof observation: skip reasons a past run printed
+pkg/backend/backendcaps/live_seed.json	held cell for cell to the live ledger (TestLiveLedgerZeroMove)
+pkg/backend/backendcaps/testdata/registry.golden.json	the registry golden, derived from the live seed
+scripts/org-move/repoint-ghcr.sh	the repoint script names the namespace it rewrites, in shell comments
+scripts/org-move/rename-module.sh	names the old namespace, in a shell comment, to say it is out of its scope

@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/runwatch"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/runwatch"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // countingRunStore counts the store passes. ListRuns is the one call whose
@@ -43,6 +43,17 @@ func (c *countingRunStore) ListDeliverableWatchers(ctx context.Context) ([]strin
 func (c *countingRunStore) LoadRun(ctx context.Context, id string) (*store.Run, error) {
 	c.loadRun.Add(1)
 	return c.RunStore.LoadRun(ctx, id)
+}
+
+// ObserveRunDataHeader makes the counting store a RunDataHeaderStore, so a
+// read through the door (store.ObserveRun) observes the header it binds;
+// the loads it then makes are the counting store's own.
+func (c *countingRunStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	headers := store.AsRunDataHeaderStore(c.RunStore)
+	if headers == nil {
+		return store.RunDataHeader{}, store.ErrRunDataCapability
+	}
+	return headers.ObserveRunDataHeader(ctx, id)
 }
 
 // LoadRunForListing makes the counting store a RunListingStore, so a path

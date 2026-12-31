@@ -97,7 +97,7 @@ Iterion's agent-centered design spans the workflow engine, execution backends an
 
 | Dimension | What Iterion provides | What to compare in your project |
 |---|---|---|
-| 🧠 **Execution backends and models** | In-process `claw` plus Claude Code, Codex, pi, Kimi and Grok backends; selection per node. [B01–B04](feature-inventory.md#b01) | Model API selection and delegation to a coding-agent harness are different capabilities. Compare tools, session support, fallback and authentication for the exact backend. |
+| 🧠 **Execution backends and models** | In-process `claw`, the only harness; Claude Code, Codex, pi, Kimi, Grok and OpenCode remain as legacy CLI bridges until their retirement ships; selection per node. [B01–B04](feature-inventory.md#b01) | Model API selection and delegation to a coding-agent harness are different capabilities. Compare tools, session support, fallback and authentication for the exact backend. |
 | 🔀 **Custom and adaptive orchestration** | Reusable groups, sub-bots, parallel branches, data-dependent routing and loops; optional dynamic sub-agent orchestration inside supported nodes. [O04–O09](feature-inventory.md#o04), [B11](feature-inventory.md#b11) | Decide which boundaries the graph owns and which decisions agents make at runtime. Check resource contention and child-run behavior. |
 | 🔁 **Iteration and termination** | Fixed or data-resolved loop bounds, plus explicit `unbounded` loops governed by fuel and a stagnation monitor. [O06](feature-inventory.md#o06) | Separate graph iteration limits from an agent's internal tool loop; test completion, exhausted fuel and lack of progress. |
 | 💬 **Session and context control** | Fresh/inherited/forked sessions, node session persistence, artifact-only handoffs and compaction, subject to backend support. [B05–B08](feature-inventory.md#b05) | Check what is carried between steps and iterations, what gets discarded, and how much repeated context costs. |
@@ -288,7 +288,7 @@ Product logos and icons: [visual asset provenance](assets/logos/README.md).
 
 Iterion references are pinned to commit `bbc1ddc7844b81582b6dfc4d0b7f381680bb284b`, except the local connector foundation [I8], reviewed at `603d2a1e3314252dd2995e3bfaa4a7394e13093b`. Other sources were reviewed on September 11, 2026. CrewAI documentation displays version `v1.15.21`; its CodeInterpreterTool page announces deprecation while retaining historical examples, which are excluded from current capabilities here.
 
-- **Iterion**: [I1 — DSL][I1]; [I2 — current state][I2]; [I3 — recovery][I3]; [I4 — sandbox][I4]; [I5 — platform][I5]; [I6 — license][I6]. Additional detail: [I7 — output validation scope][I7]; [I8 — local connector foundation][I8]. More: [worktrees and merge](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/064-worktree-finalization-requires-delegated-authority.md), [observability](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/observability/README.md), [planned catalog](https://github.com/SocialGouv/iterion/issues/1072).
+- **Iterion**: [I1 — DSL][I1]; [I2 — current state][I2]; [I3 — recovery][I3]; [I4 — sandbox][I4]; [I5 — platform][I5]; [I6 — license][I6]. Additional detail: [I7 — output validation scope][I7]; [I8 — local connector foundation][I8]. More: [worktrees and merge](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/adr/064-worktree-finalization-requires-delegated-authority.md), [observability](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/observability/README.md), [planned catalog](https://github.com/iterion-cloud/iterion/issues/1072).
 - **n8n**: [N1 — documentation][N1]; [N2 — agents and controls][N2]; [N3 — recorded plan conditions][N3]; [N4 — Wait][N4]; [N5 — task runners][N5]; [N6 — queue mode][N6]; [N7 — license][N7]; [N12 — Community scope][N12]; [N13 — user management][N13].
 - **Make**: [M1 — recorded plan conditions][M1]; [M2 — blueprints][M2]; [M3 — AI Agents][M3]; [M15 — agent memory and knowledge][M15]; [M4 — incomplete executions][M4].
 - **Zapier**: [Z1 — recorded plan conditions][Z1]; [Z2 — replay][Z2]; [Z3 — Human in the Loop][Z3]; [Z11 — AI tools and access conditions][Z11].
@@ -301,12 +301,12 @@ Iterion references are pinned to commit `bbc1ddc7844b81582b6dfc4d0b7f381680bb284
 
 **Additional checks:** [n8n — JSON export][N8]; [Make — on-premise agent][M5]; [Zapier — support statement on on-premise][Z4]; [Zapier — SSO setup][Z5]; [Activepieces — SSO][A8]; [LangSmith — authentication][L7]; [CrewAI — Studio plan conditions][C9]; [Windmill — SSO][W9].
 
-[I1]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/dsl.md
-[I2]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/current-state.md
-[I3]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/resume.md
-[I4]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/sandbox.md
-[I5]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/cloud-overview.md
-[I6]: https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/LICENSE
+[I1]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/dsl.md
+[I2]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/current-state.md
+[I3]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/resume.md
+[I4]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/sandbox.md
+[I5]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/docs/cloud-overview.md
+[I6]: https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/LICENSE
 [N1]: https://docs.n8n.io/
 [N2]: https://docs.n8n.io/integrations/builtin/cluster-nodes/root-nodes/n8n-nodes-langchain.agent/tools-agent
 [N3]: methodology.md#conditions-n8n

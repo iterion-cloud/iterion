@@ -3,16 +3,18 @@ package runview
 import (
 	"fmt"
 	"math"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The ONE launch fold of the routing policy's override cells under the
@@ -74,6 +76,7 @@ const (
 	originPolicy overrideOrigin = "the routing policy's override cell"
 	// originLaunch marks a row the launch body itself carried.
 	originLaunch overrideOrigin = "the launch's own override row"
+	originFlag   overrideOrigin = "CLI flag"
 )
 
 // sourcedOverrideEntry is one folded entry beside the record that wrote
@@ -98,6 +101,9 @@ type sourcedOverrideEntry struct {
 // launch row by its selector; a policy cell by the selector its level
 // wrote and that level (levelName), when the snapshot records it.
 func (e sourcedOverrideEntry) describe(field string) string {
+	if e.origin == originFlag {
+		return fmt.Sprintf("the --%s flag on %q", field, e.Selector)
+	}
 	if e.origin != originPolicy || e.written == "" {
 		return fmt.Sprintf("%s %q", e.origin, e.Selector)
 	}
@@ -155,20 +161,30 @@ func FoldForSubbotChild(wf *ir.Workflow, rootPolicy *store.RunLLMRoutePolicy, ro
 	return spec.ModelOverrides, nil
 }
 
-// SubbotRootLaunchRows is the raw launch rows the root run of a subbot tree
-// recorded, the rows every child of the tree folds (FoldForSubbotChild):
-// its document's LaunchModelOverrides. A document written before that field
-// existed — a run launched, paused or queued before the deploy that added
-// it, or a fork of one — records none, and its folded ModelOverrides is
-// then its launch rows when its routing policy froze no override cell: the
-// fold of no cell is the identity. On a document that records the field,
-// the same condition leaves both lists empty. When the policy froze cells,
-// the folded list mixes them, folded for the root's own bot, with the
-// launch's rows, and the two cannot be split: the rows no cell's selector
-// explains — its written spelling or its bare target — are warned on
-// logger, naming the root run, and no row reaches a child. A launch row on
-// a selector a cell also wrote reads as that cell and goes unwarned.
+// SubbotRootLaunchRows returns the root's recorded LaunchModelOverrides
+// for a whole tree. Runners rereading the root for each child share a
+// SubbotRowReader for the duration of the root's attempt.
 func SubbotRootLaunchRows(root *store.Run, logger *iterlog.Logger) []store.RunModelOverride {
+	var reader SubbotRowReader
+	return reader.LaunchRows(root, logger)
+}
+
+// SubbotRowReader reports a legacy document once across sibling subbots,
+// even in parallel branches. Every call reads the supplied root afresh.
+type SubbotRowReader struct {
+	warned sync.Once
+}
+
+// LaunchRows returns the rows a child folds and screens (FoldForSubbotChild).
+// On an older document without raw rows, a policy with no override cells
+// leaves the root's launch rows intact in ModelOverrides. Skip only inferred
+// rows rejected today that could not pin a node under the old grammar.
+//
+// A policy with cells leaves the root's own rows mixed with those cells,
+// folded for its bot. No child inherits that list. Warn about each selector
+// unexplained by a cell's written spelling or bare target. A launch row on
+// a selector a cell also wrote reads as that cell and goes unwarned.
+func (reader *SubbotRowReader) LaunchRows(root *store.Run, logger *iterlog.Logger) []store.RunModelOverride {
 	if root == nil {
 		return nil
 	}
@@ -176,7 +192,22 @@ func SubbotRootLaunchRows(root *store.Run, logger *iterlog.Logger) []store.RunMo
 		return root.LaunchModelOverrides
 	}
 	if root.LLMRoutePolicy == nil || len(root.LLMRoutePolicy.Overrides) == 0 {
-		return root.ModelOverrides
+		var rows []store.RunModelOverride
+		var skipped []int
+		for i, r := range root.ModelOverrides {
+			if llmroute.ValidateLaunchRow(r.Selector, r.Backend, r.Provider, r.Effort) != nil && !possibleLegacyNodeGlob(r.Selector) {
+				// The error can quote arbitrary values from the old document.
+				skipped = append(skipped, i+1)
+				continue
+			}
+			rows = append(rows, r)
+		}
+		if len(skipped) > 0 && logger != nil {
+			reader.warned.Do(func() {
+				logger.Warn("subbot: root run %q has legacy model_overrides that fail current launch rules. Skipping rows %v (numbered from 1) for its subbot children", root.ID, skipped)
+			})
+		}
+		return rows
 	}
 	written := map[string]bool{}
 	for _, c := range root.LLMRoutePolicy.Overrides {
@@ -192,9 +223,43 @@ func SubbotRootLaunchRows(root *store.Run, logger *iterlog.Logger) []store.RunMo
 		}
 	}
 	if len(unsplit) > 0 && logger != nil {
-		logger.Warn("subbot: root run %q records no raw launch rows (its document predates them) and its routing policy froze override cells, so its folded rows %s cannot be told from the cells folded for its own bot — no subbot child of its tree folds them", root.ID, strings.Join(unsplit, ", "))
+		reader.warned.Do(func() {
+			logger.Warn("subbot: root run %q records no raw launch rows (its document predates them) and its routing policy froze override cells, so its folded rows %s cannot be told from the cells folded for its own bot — no subbot child of its tree folds them", root.ID, strings.Join(unsplit, ", "))
+		})
 	}
 	return nil
+}
+
+// possibleLegacyNodeGlob keeps ambiguous pins on the CLI and lets the
+// cloud and in-process folds refuse them explicitly. A slash or hash
+// outside a character class forces a literal that no node ID can hold.
+// Inside a class, [^/]* and [a#]* both reach "act". Let path.Match judge
+// the grammar and only distinguish literal separators here.
+func possibleLegacyNodeGlob(selector string) bool {
+	selector = strings.TrimSpace(selector)
+	if !strings.Contains(selector, "[") {
+		return false
+	}
+	if _, err := path.Match(selector, ""); err != nil {
+		return false
+	}
+	var inClass, escaped bool
+	for _, r := range selector {
+		if !inClass && (r == '/' || r == '#' || r == ':') {
+			return false
+		}
+		switch {
+		case escaped:
+			escaped = false
+		case r == '\\':
+			escaped = true
+		case r == '[':
+			inClass = true
+		case r == ']':
+			inClass = false
+		}
+	}
+	return true
 }
 
 // launchBotIdentity is the bot a launch folds the policy's cells for: its
@@ -504,6 +569,36 @@ func scopedTarget(selector string) bool {
 	return err == nil && sel.Class != llmroute.SelectorNode
 }
 
+// BotSelectorHint suggests a spelling only for a literal that misses every
+// bot in the caller's scope. Use the registry's normalization for advice
+// alone. A differently cased id or manifest name can be a real match.
+func BotSelectorHint(sel llmroute.Selector, bots []llmroute.BotIdentity) string {
+	if !sel.HasLiteralBot() {
+		return ""
+	}
+	key := bundle.NormalizeBotName(sel.Bot)
+	var suggestion string
+	for _, bot := range bots {
+		if sel.MatchBot(bot) != llmroute.BotMatchNone {
+			return ""
+		}
+		for _, name := range []string{bot.ID, bot.Name} {
+			if name == "" || bundle.NormalizeBotName(name) != key {
+				continue
+			}
+			// Several forks can share a name. Keep the answer stable even
+			// if the store lists the bots in a different order.
+			if suggestion == "" || name < suggestion {
+				suggestion = name
+			}
+		}
+	}
+	if suggestion == "" {
+		return ""
+	}
+	return fmt.Sprintf("did you mean %q?", suggestion)
+}
+
 // unmatchedPolicyCells lists the policy cells written for bot BY NAME — its
 // id or its manifest name — whose target reaches nothing in wf
 // (model.SelectorReaches): the zero-match warning ADR-132 §2 owes, a typo'd
@@ -541,12 +636,12 @@ func zeroMatchWarning(bot llmroute.BotIdentity, selector string) string {
 	return fmt.Sprintf("routing: override cell %q names bot %s, and its target matches no node, fallbacks: route or supervisor of that bot — the cell pins nothing (a typo, or a site the bot no longer declares)", selector, named)
 }
 
-// unreachedLaunchRowWarnings names each of a launch's own rows whose
+// UnreachedLaunchRowWarnings names each of a launch's own rows whose
 // selector reaches nothing in wf (model.SelectorReaches) — the row is
 // admitted (the grammar holds) and pins no site of the run. A workflow with
 // a subbot node folds the row into every child (FoldForSubbotChild), where
 // it pins a site the child declares; a workflow with none holds a typo.
-func unreachedLaunchRowWarnings(wf *ir.Workflow, rows []ModelOverrideEntry, bot llmroute.BotIdentity) []string {
+func UnreachedLaunchRowWarnings(wf *ir.Workflow, rows []ModelOverrideEntry, bot llmroute.BotIdentity) []string {
 	if wf == nil || len(rows) == 0 {
 		return nil
 	}

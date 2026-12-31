@@ -4,12 +4,12 @@ import (
 	"context"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 // The publisher reads ONE view for a templated program (ADR-129 §4, §7):
@@ -51,7 +51,7 @@ func TestPublisherReadsOneView(t *testing.T) {
 		t.Fatalf("pinned = %v, want none — the gateway route names no bundle slot", pinned)
 	}
 	ctx := store.WithTenant(context.Background(), "team1")
-	res, err := p.resolveAndSealCredentials(ctx, "run-view", "", "team1", "webhook:cfg-1", "", "", wf, nil, nil, view, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+	res, err := p.resolveAndSealCredentials(ctx, "run-view", "", "team1", "webhook:cfg-1", "", "", wf, nil, nil, view, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}

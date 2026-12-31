@@ -23,21 +23,21 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	anthropicprovider "github.com/SocialGouv/iterion/pkg/claw/pkg/api/providers/anthropic"
-	bedrockprovider "github.com/SocialGouv/iterion/pkg/claw/pkg/api/providers/bedrock"
-	foundryprovider "github.com/SocialGouv/iterion/pkg/claw/pkg/api/providers/foundry"
-	moonshotprovider "github.com/SocialGouv/iterion/pkg/claw/pkg/api/providers/moonshot"
-	openaiprovider "github.com/SocialGouv/iterion/pkg/claw/pkg/api/providers/openai"
-	vertexprovider "github.com/SocialGouv/iterion/pkg/claw/pkg/api/providers/vertex"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	anthropicprovider "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/providers/anthropic"
+	bedrockprovider "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/providers/bedrock"
+	foundryprovider "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/providers/foundry"
+	moonshotprovider "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/providers/moonshot"
+	openaiprovider "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/providers/openai"
+	vertexprovider "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/providers/vertex"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/backend/compatgw"
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/backend/compatgw"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // ProviderFactory creates an APIClient for a given model ID.
@@ -79,6 +79,9 @@ type Registry struct {
 	// wrote into that env (crossingFacts.funds): a sandbox runner's walk
 	// names what its calls spend through it (envSpend).
 	crossing crossingRecord
+	// relay binds a sandbox registry to one launcher-owned model. Installed
+	// before the runner builds any tools, immutable thereafter.
+	relay *relayBinding
 }
 
 // NewRegistry creates a model registry pre-loaded with built-in providers.
@@ -654,6 +657,9 @@ func (r *Registry) Register(providerName string, factory ProviderFactory) {
 // factory runs exactly once; concurrent calls for different specs run their
 // factories in parallel.
 func (r *Registry) Resolve(spec string) (api.APIClient, error) {
+	if r.relay != nil {
+		return r.relay.resolve(spec)
+	}
 	providerName, modelID, err := ParseModelSpec(spec)
 	if err != nil {
 		return nil, err
@@ -779,19 +785,26 @@ func (w anthropicEnvWalk) liveCredentials() map[string]string {
 // modelID, in the factory's own order (anthropicEnvWalk), or its typed
 // refusal: the synthesis's, or the subscription switch's.
 //
-// ANTHROPIC_BASE_URL forwards to claw the same redirect the Anthropic SDK and
-// the Claude Code CLI already honour. This is what enables `backend: claw`
-// workflows to reach z.ai's Anthropic-compatible endpoint (GLM-4.5/4.6 via
-// the Coding Plan): set ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic and
-// ANTHROPIC_AUTH_TOKEN (claw's Anthropic provider treats either
-// ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN as auth).
+// The walk reads env credentials only — claw has no login of its own — in
+// this order:
 //
-// ZAI_API_KEY env-fallback: when no Anthropic env auth is present but
-// ZAI_API_KEY is, treat the request as targeting z.ai and synthesise the
-// bearer + base URL automatically. Mirrors the Claude-Code delegate's
-// anthropicCredOptsForCLI so `backend: claw` and `backend: claude_code`
-// behave the same way for desktop users who just dropped a ZAI_API_KEY line
-// in ~/.iterion/env.
+//   - a GLM id, with ZAI_API_KEY set, goes to z.ai on that key whatever
+//     Anthropic credential the env also carries, at ANTHROPIC_BASE_URL when
+//     set, else z.ai's Anthropic-compatible endpoint (glmBaseURL);
+//   - ANTHROPIC_API_KEY is the key, sent to ANTHROPIC_BASE_URL — the
+//     redirect the Anthropic SDK and the Claude Code CLI honour, and the
+//     pair that reaches z.ai or a gateway by key — else to api.anthropic.com;
+//   - with neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN, ZAI_API_KEY
+//     becomes the key and z.ai's endpoint the destination, as in the
+//     claude_code delegate's anthropicCredEnvForCLI, so both backends serve
+//     a desktop user whose ~/.iterion/env holds only that line. A non-GLM id
+//     is refused there unless ANTHROPIC_BASE_URL names another gateway;
+//   - ANTHROPIC_AUTH_TOKEN, or this host's Claude Code credentials when the
+//     env holds none (onto the real Anthropic wire only), rides as the OAuth
+//     bearer when no key precedes it. Toward z.ai's own hosts the bearer
+//     is dropped — a vendor BYOK token is not a subscription bearer — and
+//     the call carries no credential: z.ai is reached by ZAI_API_KEY, or
+//     by ANTHROPIC_API_KEY with the base URL.
 func anthropicEnvCredentials(ctx context.Context, modelID string) (anthropicEnvWalk, error) {
 	apiKey := envGetenv(ctx, "ANTHROPIC_API_KEY")
 	baseURL := envGetenv(ctx, "ANTHROPIC_BASE_URL")
@@ -1057,9 +1070,21 @@ func (r *Registry) ResolveWithContext(ctx context.Context, spec string) (api.API
 // factory on an empty environment — comes back with the zero Spend: the arm
 // reads that as no credential.
 func (r *Registry) resolveSpend(ctx context.Context, spec string) (api.APIClient, credroute.Spend, error) {
+	if r.relay != nil {
+		client, err := r.relay.resolve(spec)
+		return client, credroute.Spend{}, err
+	}
 	providerName, modelID, err := ParseModelSpec(spec)
 	if err != nil {
 		return nil, credroute.Spend{}, err
+	}
+	if providerName == modelroute.ACP {
+		if binding, ok := ctx.Value(acpHostKey{}).(*acpBinding); ok {
+			if r.forwardedEnv {
+				return nil, credroute.Spend{}, relayUnsupported("launcher funding in the tool container")
+			}
+			return binding.resolve(ctx, modelroute.Parse(spec))
+		}
 	}
 	// `provider: "anthropic"` forces Anthropic-direct: the z.ai synthesis
 	// both factories below would apply from ZAI_API_KEY is skipped, so the

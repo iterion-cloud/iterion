@@ -4,17 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
+	"maps"
 	"time"
 
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/internal/mongoutil"
-	"github.com/SocialGouv/iterion/pkg/mail"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
+	"github.com/iterion-cloud/iterion/pkg/mail"
 )
 
 // ResetTokenPrefix marks an iterion password-reset token (one-shot,
@@ -27,8 +29,12 @@ const ResetTokenTTL = 60 * time.Minute
 // PasswordReset is one pending reset at rest. The plaintext token
 // travels only in the email; only the hash is persisted.
 type PasswordReset struct {
-	ID         string     `bson:"_id"`
-	UserID     string     `bson:"user_id"`
+	ID     string `bson:"_id"`
+	UserID string `bson:"user_id"`
+	// Email is the address the link was sent to: a reset redeems only while
+	// the account still has it. Empty on a reset minted before the field
+	// existed.
+	Email      string     `bson:"email,omitempty"`
 	TokenHash  string     `bson:"token_hash"`
 	CreatedAt  time.Time  `bson:"created_at"`
 	ExpiresAt  time.Time  `bson:"expires_at"`
@@ -51,6 +57,10 @@ type PasswordResetStore interface {
 	// at, so a later one is never undone: a confirm that claimed the link
 	// and then could not complete leaves it usable.
 	Release(ctx context.Context, id string, at time.Time) error
+	// DeleteByUser removes every reset of the account, spent or not, and
+	// answers how many: a change of the address the links were sent to ends
+	// them.
+	DeleteByUser(ctx context.Context, userID string) (int64, error)
 }
 
 // ---- Mongo store ----
@@ -60,7 +70,7 @@ const resetsCollectionName = "password_resets"
 type MongoPasswordResetStore struct{ coll *mongo.Collection }
 
 func NewMongoPasswordResetStore(db *mongo.Database) *MongoPasswordResetStore {
-	return &MongoPasswordResetStore{coll: db.Collection(resetsCollectionName)}
+	return &MongoPasswordResetStore{coll: db.Collection(resetsCollectionName, options.Collection().SetReadPreference(readpref.Primary()))}
 }
 
 func (s *MongoPasswordResetStore) EnsureSchema(ctx context.Context) error {
@@ -93,6 +103,14 @@ func (s *MongoPasswordResetStore) Release(ctx context.Context, id string, at tim
 	return nil
 }
 
+func (s *MongoPasswordResetStore) DeleteByUser(ctx context.Context, userID string) (int64, error) {
+	res, err := s.coll.DeleteMany(ctx, bson.M{"user_id": userID})
+	if err != nil {
+		return 0, fmt.Errorf("auth: delete the resets of user %s: %w", userID, err)
+	}
+	return res.DeletedCount, nil
+}
+
 func (s *MongoPasswordResetStore) Consume(ctx context.Context, id string, at time.Time) (bool, error) {
 	res, err := s.coll.UpdateOne(ctx,
 		bson.M{"_id": id, "consumed_at": bson.M{"$exists": false}},
@@ -106,26 +124,36 @@ func (s *MongoPasswordResetStore) Consume(ctx context.Context, id string, at tim
 // ---- Memory store ----
 
 type MemoryPasswordResetStore struct {
-	mu     sync.Mutex
+	coord  *credentialtx.Memory
 	byID   map[string]PasswordReset
 	byHash map[string]string
 }
 
 func NewMemoryPasswordResetStore() *MemoryPasswordResetStore {
-	return &MemoryPasswordResetStore{byID: map[string]PasswordReset{}, byHash: map[string]string{}}
+	return NewMemoryPasswordResetStoreWithCoordinator(credentialtx.SharedMemory())
 }
 
-func (s *MemoryPasswordResetStore) Create(_ context.Context, p PasswordReset) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func NewMemoryPasswordResetStoreWithCoordinator(coord *credentialtx.Memory) *MemoryPasswordResetStore {
+	return &MemoryPasswordResetStore{coord: coord, byID: map[string]PasswordReset{}, byHash: map[string]string{}}
+}
+
+func (s *MemoryPasswordResetStore) Create(ctx context.Context, p PasswordReset) error {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	s.byID[p.ID] = p
 	s.byHash[p.TokenHash] = p.ID
 	return nil
 }
 
-func (s *MemoryPasswordResetStore) GetByTokenHash(_ context.Context, hash string) (PasswordReset, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPasswordResetStore) GetByTokenHash(ctx context.Context, hash string) (PasswordReset, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return PasswordReset{}, err
+	}
+	defer unlock()
 	id, ok := s.byHash[hash]
 	if !ok {
 		return PasswordReset{}, ErrResetNotFound
@@ -133,9 +161,12 @@ func (s *MemoryPasswordResetStore) GetByTokenHash(_ context.Context, hash string
 	return s.byID[id], nil
 }
 
-func (s *MemoryPasswordResetStore) Release(_ context.Context, id string, at time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPasswordResetStore) Release(ctx context.Context, id string, at time.Time) error {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	p, ok := s.byID[id]
 	if !ok || p.ConsumedAt == nil || !p.ConsumedAt.Equal(at) {
 		return nil
@@ -145,9 +176,29 @@ func (s *MemoryPasswordResetStore) Release(_ context.Context, id string, at time
 	return nil
 }
 
-func (s *MemoryPasswordResetStore) Consume(_ context.Context, id string, at time.Time) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPasswordResetStore) DeleteByUser(ctx context.Context, userID string) (int64, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	var n int64
+	for id, p := range s.byID {
+		if p.UserID == userID {
+			delete(s.byID, id)
+			delete(s.byHash, p.TokenHash)
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (s *MemoryPasswordResetStore) Consume(ctx context.Context, id string, at time.Time) (bool, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	p, ok := s.byID[id]
 	if !ok || p.ConsumedAt != nil {
 		return false, nil
@@ -196,11 +247,32 @@ func (s *Service) RequestPasswordReset(ctx context.Context, email string) error 
 	rec := PasswordReset{
 		ID:        uuid.NewString(),
 		UserID:    u.ID,
+		Email:     u.Email,
 		TokenHash: HashRefreshToken(plaintext),
 		CreatedAt: now,
 		ExpiresAt: now.Add(ResetTokenTTL),
 	}
-	if err := s.resets.Create(ctx, rec); err != nil {
+	if s.RecordsEnabled() {
+		// Serialize this insert with address changes and the erasure mark.
+		// A request admitted before the terminal scrub must never recreate
+		// the former address after that scrub.
+		acts := s.records.acts
+		err = credentialtx.Retry(ctx, acts.timeout, func(attempt context.Context) error {
+			return acts.runner.Run(attempt, func(tx context.Context) error {
+				live, err := s.store.WriteCredential(tx, u.ID, identity.CredentialWrite{})
+				if err != nil {
+					return err
+				}
+				if live.Status.SignInRefused() || live.Email != rec.Email {
+					return ErrInvalidCredentials
+				}
+				return s.resets.Create(tx, rec)
+			})
+		})
+	} else {
+		err = s.resets.Create(ctx, rec)
+	}
+	if err != nil {
 		s.logf("auth: persist reset: %v", err)
 		return nil
 	}
@@ -240,6 +312,9 @@ func (s *Service) ConfirmPasswordReset(ctx context.Context, token, newPassword, 
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("auth: read the reset record: %w", err)
 	}
+	if s.records != nil {
+		return s.runPasswordAct(ctx, passwordAct{kind: mailPassword, user: rec.UserID, reset: rec, next: newPassword, userAgent: userAgent, ip: ip})
+	}
 	// Millisecond precision, the store's: Release matches the stamp exactly.
 	now := s.now().UTC().Truncate(time.Millisecond)
 	if now.After(rec.ExpiresAt) || rec.ConsumedAt != nil {
@@ -259,12 +334,17 @@ func (s *Service) ConfirmPasswordReset(ctx context.Context, token, newPassword, 
 			return LoginResult{}, refused(ErrInvalidCredentials, ReasonErased)
 		case u.Status.SignInRefused():
 			return LoginResult{}, refused(ErrInvalidCredentials, ReasonDisabled)
+		case rec.Email != "" && u.Email != identity.NormalizeEmail(rec.Email):
+			// The link went to an address the account has left: its holder
+			// no longer proves the account's mailbox. Refused before anything
+			// is claimed or revoked.
+			return LoginResult{}, refused(ErrInvalidCredentials, ReasonResetTokenInvalid)
 		}
 	}
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("auth: read the account of reset %s: %w", rec.ID, err)
 	}
-	hash, err := HashPassword(newPassword)
+	hash, err := s.passwords.Hash(ctx, u.ID, newPassword)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -297,15 +377,23 @@ func (s *Service) ConfirmPasswordReset(ctx context.Context, token, newPassword, 
 	// the check above wins: a token minted while the account was open must
 	// not reactivate one an admin has closed since, nor hand out a session
 	// for it. The refusal stays opaque, like the disabled check above.
-	u, err = s.store.PatchUser(ctx, u.ID, identity.UserPatch{
+	patch := identity.UserPatch{
 		PasswordHash: &hash,
 		Status:       &active,
 		Lockout:      &identity.UserLockout{},
 		LastLoginAt:  &now,
 		IfNotStatus:  identity.SignInRefusingStatuses(),
-	})
+	}
+	if rec.Email != "" {
+		// ...and an address change committed since the check above wins too.
+		patch.IfEmail = &rec.Email
+	}
+	u, err = s.store.PatchUser(ctx, u.ID, patch)
 	if errors.Is(err, identity.ErrUserStatusChanged) {
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonDisabled)
+	}
+	if errors.Is(err, identity.ErrUserEmailChanged) {
+		return LoginResult{}, refused(ErrInvalidCredentials, ReasonResetTokenInvalid)
 	}
 	if err != nil {
 		return LoginResult{}, s.commitUnconfirmed(ctx, rec.UserID, err)
@@ -341,32 +429,23 @@ func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, n
 	if len(newPassword) < MinPasswordLen {
 		return LoginResult{}, ErrPasswordWeak
 	}
+	if s.records != nil {
+		return s.runPasswordAct(ctx, passwordAct{kind: sessionPassword, user: userID, current: currentPassword, next: newPassword, userAgent: userAgent, ip: ip})
+	}
 	u, err := s.store.GetUser(ctx, userID)
 	if errors.Is(err, identity.ErrNotFound) {
-		return LoginResult{}, refused(ErrInvalidCredentials, ReasonUnknownAccount)
+		return LoginResult{}, s.refuseProof(ctx, currentPassword, refused(ErrInvalidCredentials, ReasonUnknownAccount))
 	}
 	if err == nil && u.Status != identity.UserStatusActive {
-		return LoginResult{}, refused(ErrInvalidCredentials, ReasonWrongStatus)
+		return LoginResult{}, s.refuseProof(ctx, currentPassword, refused(ErrInvalidCredentials, ReasonWrongStatus))
 	}
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("auth: read user %s: %w", userID, err)
 	}
-	// The current password is this route's proof of authority, the login's
-	// proof's twin: it is refused while the account is locked and a wrong one
-	// feeds the same brute-force counter the sign-in reads.
-	if passwordProofLocked(s.now(), u) {
-		_, _ = VerifyPassword(currentPassword, dummyHash)
-		return LoginResult{}, refused(ErrInvalidCredentials, ReasonLocked)
+	if err := s.provePassword(ctx, u, currentPassword); err != nil {
+		return LoginResult{}, err
 	}
-	ok, err := VerifyPassword(currentPassword, u.PasswordHash)
-	if err != nil {
-		return LoginResult{}, refused(ErrInvalidCredentials, ReasonCorruptPasswordHash)
-	}
-	if !ok {
-		s.countPasswordProofFailure(ctx, u)
-		return LoginResult{}, refused(ErrInvalidCredentials, ReasonBadPassword)
-	}
-	hash, err := HashPassword(newPassword)
+	hash, err := s.passwords.Hash(ctx, u.ID, newPassword)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -379,8 +458,11 @@ func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, n
 	if u, err = s.store.GetUser(ctx, userID); err != nil {
 		return LoginResult{}, fmt.Errorf("auth: read user %s: %w", userID, err)
 	}
-	if u.Status != identity.UserStatusActive || u.PasswordHash != verified {
+	if u.Status != identity.UserStatusActive {
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonCredentialReplaced)
+	}
+	if verified, err = s.stillProven(ctx, u, currentPassword, verified); err != nil {
+		return LoginResult{}, err
 	}
 	// The session's reads run before the change commits: a read that fails
 	// then leaves the password and every session as they were.
@@ -397,6 +479,7 @@ func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, n
 	// reset committed since, whose temporary password is already on its way
 	// to the account's owner out of band — and still hold the password this
 	// request verified.
+	commitAt := s.now().UTC()
 	u, err = s.store.PatchUser(ctx, u.ID, identity.UserPatch{
 		PasswordHash: &hash,
 		// The proof verified: the brute-force counter it fed clears, the
@@ -404,9 +487,15 @@ func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, n
 		Lockout:        &identity.UserLockout{},
 		IfNotStatus:    append(identity.SignInRefusingStatuses(), identity.UserStatusPendingPasswordChange),
 		IfPasswordHash: &verified,
+		// A lock landed while the current password was being checked
+		// stands: the change does not clear it.
+		IfNotLockedAt: &commitAt,
 	})
 	if errors.Is(err, identity.ErrUserPasswordChanged) {
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonCredentialReplaced)
+	}
+	if errors.Is(err, identity.ErrUserLocked) {
+		return LoginResult{}, refused(ErrInvalidCredentials, ReasonLocked)
 	}
 	if errors.Is(err, identity.ErrUserStatusChanged) {
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonWrongStatus)
@@ -442,7 +531,10 @@ func (s *Service) ResetPasswordByAdmin(ctx context.Context, userID, hash string)
 	u, err := s.store.PatchUser(ctx, userID, identity.UserPatch{
 		PasswordHash: &hash,
 		Status:       &pending,
-		IfNotStatus:  identity.SignInRefusingStatuses(),
+		// Every write that installs a new password clears the brute-force
+		// lockout: the temporary password is usable at once.
+		Lockout:     &identity.UserLockout{},
+		IfNotStatus: identity.SignInRefusingStatuses(),
 	})
 	if errors.Is(err, identity.ErrUserStatusChanged) {
 		return identity.User{}, err
@@ -456,9 +548,82 @@ func (s *Service) ResetPasswordByAdmin(ctx context.Context, userID, hash string)
 	return u, nil
 }
 
+// stillProven answers the hash a credential change commits under, re-read
+// as u after its proof verified the hash verified. The stored hash may
+// have moved meanwhile: another replica's sign-in rewrote it for the same
+// password. The same password verified against the new value carries the
+// change on, under the new value — the proof already counted, so a
+// mismatch here feeds no lockout — and any other value is a credential
+// replaced meanwhile (ReasonCredentialReplaced). A transient failure of
+// that verification is returned as it is.
+func (s *Service) stillProven(ctx context.Context, u identity.User, password, verified string) (string, error) {
+	if u.PasswordHash == verified {
+		return verified, nil
+	}
+	ok, _, err := s.passwords.Verify(ctx, u.ID, password, u.PasswordHash)
+	switch {
+	case err != nil && !errors.Is(err, errPasswordMismatch) && !errors.Is(err, ErrInvalidPasswordHash) && !errors.Is(err, ErrPasswordKeyUnavailable):
+		return "", err
+	case err != nil || !ok:
+		return "", refused(ErrInvalidCredentials, ReasonCredentialReplaced)
+	}
+	return u.PasswordHash, nil
+}
+
+// refuseProof answers refusal to a password proof after the work of every
+// refusal (PasswordHasher.Refuse), or the transient failure that work met.
+func (s *Service) refuseProof(ctx context.Context, password string, refusal error) error {
+	if err := s.passwords.Refuse(ctx, password); err != nil {
+		return err
+	}
+	return refusal
+}
+
+// provePassword checks password as the proof of authority of a route acting
+// on account u, the login's proof's twin: it is refused while the account is
+// locked, a wrong one feeds the same brute-force counter the sign-in reads,
+// and a right one is decided by claimProof before the route goes on — a
+// lock landed meanwhile refuses it. The refusals are ErrInvalidCredentials,
+// annotated with their reason.
+func (s *Service) provePassword(ctx context.Context, u identity.User, password string) error {
+	if passwordProofLocked(s.now(), u) {
+		if err := s.passwords.Refuse(ctx, password); err != nil {
+			return err
+		}
+		return refused(ErrInvalidCredentials, ReasonLocked)
+	}
+	// The failure counts as soon as the comparison failed (Login's rule).
+	v, err := s.passwords.verify(ctx, u.ID, password, u.PasswordHash, func() { s.countPasswordProofFailure(ctx, u) })
+	if err != nil {
+		return s.proofFailure(ctx, u.ID, password, err)
+	}
+	if !v.ok {
+		return refused(ErrInvalidCredentials, ReasonBadPassword)
+	}
+	_, err = s.claimProof(ctx, u, password, v)
+	if errors.Is(err, identity.ErrUserStatusChanged) {
+		return refused(ErrInvalidCredentials, ReasonWrongStatus)
+	}
+	return err
+}
+
 // logf logs through the service logger when one is wired.
 func (s *Service) logf(format string, args ...any) {
 	if s.logger != nil {
 		s.logger.Warn(format, args...)
 	}
+}
+
+func (m *MemoryPasswordResetStore) view(ctx context.Context) (*MemoryPasswordResetStore, func(), error) {
+	return credentialtx.ViewContext(ctx, m.coord, m, m.clone, m.publish)
+}
+func (m *MemoryPasswordResetStore) clone() *MemoryPasswordResetStore {
+	v := *m
+	v.byID = maps.Clone(m.byID)
+	v.byHash = maps.Clone(m.byHash)
+	return &v
+}
+func (m *MemoryPasswordResetStore) publish(v *MemoryPasswordResetStore) {
+	m.byID = v.byID
+	m.byHash = v.byHash
 }

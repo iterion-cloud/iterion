@@ -10,11 +10,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/botregistry"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // catalogSentinel stands in for a COMMITTED generated catalog rendered by
@@ -54,7 +54,7 @@ func catalogRegenWorkspace(t *testing.T, manifestNames map[string]string) (ws st
 
 	for _, o := range []struct{ name, persona string }{
 		{"whats-next", "Nexie"},
-		{"issue-triage", "Triagy"},
+		{"issue-triage", "Right Direction"},
 	} {
 		dir := filepath.Join(ws, "bots", o.name)
 		write(filepath.Join(dir, manifest(o.name)),
@@ -316,5 +316,5 @@ func personaOf(owner string) string {
 	if owner == "whats-next" {
 		return "Nexie"
 	}
-	return "Triagy"
+	return "Right Direction"
 }

@@ -3,11 +3,14 @@ package dispatcher
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/tracker"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // reconcileParked sweeps cards parked in the awaiting-input column whose
@@ -20,7 +23,9 @@ import (
 // finished → CompletedState; hard-failed (non-resumable) → FailedState.
 // Operator-owned statuses (paused_*, failed_resumable, cancelled) and in-flight
 // ones (running, queued) stay parked — the card genuinely still awaits the
-// operator. Native-tracker only (optional-interface seam, same as
+// operator. A card whose run is deleted, or being deleted, stays parked too:
+// its pointer does not say what the card waits for. Native-tracker only
+// (optional-interface seam, same as
 // stampLastRun/setAwaitingInput); every call is local disk I/O, safe on
 // the actor per the ADR-028 Step 3 boundary.
 func (c *Dispatcher) reconcileParked(ctx context.Context) {
@@ -154,7 +159,7 @@ func (c *Dispatcher) reparkClaimedIfLastRunWaiting(iss tracker.Issue) bool {
 		c.logger.Debug("dispatcher: open store for re-park check: %v", err)
 		return false
 	}
-	r, err := c.loadRunForDecision(rs, runID, "re-park check")
+	_, r, err := c.loadRunForDecision(rs, runID, "re-park check")
 	if err != nil {
 		return false
 	}
@@ -214,7 +219,12 @@ func (c *Dispatcher) reconcileStrandedPaused(ctx context.Context) {
 		if runID == "" {
 			continue
 		}
-		r, err := rs.LoadRun(ctx, runID)
+		// Read through the read door, without the run's write lock: the
+		// sweep writes the card, never the run. A run whose deletion has
+		// begun reads store.ErrRunDeleted: nobody can answer its pause, so
+		// its card is not parked on it and stays with the dispatch path,
+		// which reads the run as absent (lastRunHoldBeforeClaim).
+		_, r, err := store.ObserveRunFrom(ctx, rs, runID, store.LockFreeObservation())
 		if err != nil || !isDispatcherPausedRun(r) {
 			continue
 		}
@@ -284,8 +294,17 @@ func (c *Dispatcher) openRunStore() (*store.FilesystemRunStore, error) {
 // dispatch decision. A MISSING record stays Debug — a pruned run is
 // normal and self-describing; any other read error means the decision
 // is being taken blind, which warns once per run until it reads again.
-func (c *Dispatcher) loadRunForDecision(s *store.FilesystemRunStore, runID, what string) (*store.Run, error) {
-	r, err := s.LoadRun(context.Background(), runID)
+//
+// The run is read through the read door from a context of its own, bound to
+// no other run, and without its write lock: the reads run on the actor and
+// write nothing. The returned context carries the run's binding, for the
+// caller that goes on to promote the run it judged (promoteIfOrphaned). A run
+// whose deletion has begun is absent (store.ErrRunDeleted), unless an engine
+// may still work on it (errDeletedRunOwned): that answer is no proof of
+// absence.
+func (c *Dispatcher) loadRunForDecision(s *store.FilesystemRunStore, runID, what string) (context.Context, *store.Run, error) {
+	bound, r, err := store.ObserveRun(context.Background(), s, runID, store.LockFreeObservation())
+	err = c.deletedRunVerdict(context.Background(), s, runID, err)
 	// ONE key for the class: the episode is "run records are unreadable",
 	// not "this run's record" — a per-run key would grow the dedup map by
 	// one entry per broken run for the daemon's lifetime.
@@ -293,16 +312,81 @@ func (c *Dispatcher) loadRunForDecision(s *store.FilesystemRunStore, runID, what
 	switch {
 	case err == nil:
 		c.clearDegraded(key)
-		return r, nil
+		return bound, r, nil
 	case store.RunAbsent(err):
 		// Never existed, or deleted and tombstoned: gone either way, and a
 		// tombstone must not open an "unreadable" episode.
 		c.logger.Debug("dispatcher: run %s absent (%s): %v", runID, what, err)
-		return nil, err
+		return nil, nil, err
+	case errors.Is(err, errDeletedRunOwned):
+		// The store reads: this is no "unreadable" episode. The run is absent
+		// once its deletion finishes.
+		c.logger.Debug("dispatcher: %s: %v", what, err)
+		return nil, nil, err
 	default:
 		c.warnDegraded(key, "dispatcher: cannot read run %s (%s): %v — deciding as if it held no information", runID, what, err)
-		return nil, err
+		return nil, nil, err
 	}
+}
+
+// errDeletedRunOwned refuses a run whose deletion has begun while an engine may
+// still work on it. It is no store.RunAbsent answer.
+var errDeletedRunOwned = errors.New("the run's deletion has begun, but an engine may still work on it")
+
+// deletedRunVerdict decides the error a read of run runID returned. A run
+// deleted behind its marker (store.ErrRunDeleted) is absent unless an engine
+// may still work on it: a resume can take the run between a delete's check and
+// its marker, and reading the marker as absence there would release the card,
+// or mint a sibling, beside a working engine. Two facts tell such a run:
+//   - its record still reads as live (liveBesideItsMarker);
+//   - its run lock is held (LockRun), by an engine that has not claimed the
+//     run yet. A probe that fails for another reason proves nothing, and
+//     answers the same. This holds while the lock file stands: the store's
+//     sweep unlinks it first, held or not, and an engine that had not claimed
+//     the run by then reads as absent, its claim refused by the marker. Without
+//     the file there is no probe: it would create one beside the tombstone.
+func (c *Dispatcher) deletedRunVerdict(ctx context.Context, s *store.FilesystemRunStore, runID string, err error) error {
+	if !errors.Is(err, store.ErrRunDeleted) {
+		return err
+	}
+	if c.liveBesideItsMarker(runID) {
+		return fmt.Errorf("run %s: %w (its record does not read as ended or paused)", runID, errDeletedRunOwned)
+	}
+	if _, serr := os.Stat(filepath.Join(s.Root(), store.FSRunsDir, runID, ".lock")); errors.Is(serr, os.ErrNotExist) {
+		return err
+	}
+	lock, lerr := store.LockRunForProbe(ctx, s, runID)
+	if lerr != nil {
+		return fmt.Errorf("run %s: %w (%v)", runID, errDeletedRunOwned, lerr)
+	}
+	_ = lock.Unlock()
+	return err
+}
+
+// liveBesideItsMarker reports whether the record a deletion has not removed yet
+// is one an engine may still work on. The marker refuses every later write, a
+// resume's claim included, so the record keeps the status it had when the
+// marker was planted:
+//   - ended or paused: the engine that wrote it was done, and none can take the
+//     run again. A pause is no exception: its answer needs a resume, which the
+//     marker refuses;
+//   - anything else, a status this build does not know included: the run was
+//     claimed between the delete's check and its marker, or deleted with no
+//     check of its status, and nothing on disk tells whether its engine still
+//     works or died since. It reads as live until the deletion finishes and
+//     takes the record away.
+//
+// A record that does not read is no proof of absence: only a document that is
+// gone is.
+func (c *Dispatcher) liveBesideItsMarker(runID string) bool {
+	var record struct {
+		Status store.RunStatus `json:"status"`
+	}
+	if !c.probeRunJSON(runID, &record) {
+		_, err := os.Stat(filepath.Join(c.storeDir, store.FSRunsDir, runID, store.FSRunDocument))
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	return !record.Status.IsTerminal() && !record.Status.IsPaused()
 }
 
 // warnDegraded logs a decision-changing degradation at Warn once per
@@ -333,7 +417,7 @@ func (c *Dispatcher) clearDegraded(key string) {
 // Debug (a pruned run is normal); any other read error is a real
 // degradation and warns once per run.
 func (c *Dispatcher) runStatusFrom(s *store.FilesystemRunStore, runID string) store.RunStatus {
-	r, err := c.loadRunForDecision(s, runID, "status check")
+	_, r, err := c.loadRunForDecision(s, runID, "status check")
 	if err != nil {
 		return ""
 	}
@@ -355,7 +439,7 @@ func (c *Dispatcher) runStatusOnDisk(runID string) (status store.RunStatus, know
 	if err != nil {
 		return "", false
 	}
-	r, err := c.loadRunForDecision(s, runID, "status check")
+	_, r, err := c.loadRunForDecision(s, runID, "status check")
 	switch {
 	case err == nil:
 		return r.Status, true

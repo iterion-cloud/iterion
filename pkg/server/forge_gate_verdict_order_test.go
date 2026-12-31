@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
-	mongostore "github.com/SocialGouv/iterion/pkg/store/mongo"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
 )
 
 // hookForge runs a hook just before a status write lands: the window between
@@ -94,7 +94,7 @@ func TestTheVerdictOrderIsPerForge(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	registerPublishToken(t, w.s, "tok-2", ForgePublishGrant{TeamID: "team2", ConnectionID: "conn2", Repo: "o/r", Bot: "review-pr"})
+	registerPublishToken(t, w.s, "tok-2", ForgePublishGrant{TeamID: "team2", ConnectionID: "conn2", Repo: "o/r", Bot: "review-pr", GateContext: pCtx})
 	reset := w.now.Add(30 * time.Minute).Truncate(time.Second)
 	w.f.limitedUntil = reset
 	if r := w.publish(t, "tok-gate", pGate(0, "deadbeef")); !strings.Contains(r.GateError, "deferred") {
@@ -224,6 +224,7 @@ func TestAReplaySettlesOnlyTheRunItAnswers(t *testing.T) {
 	reset := w.now.Add(30 * time.Minute).Truncate(time.Second)
 	w.f.limitedUntil = reset
 	gate := `{"enabled":true,"context":"other/check","blocking_count":0,"threshold":"high","total_findings":0,"audited_sha":"deadbeef"}`
+	restampGateContext(t, w.s, "tok-gate", "other/check")
 	if r := w.publish(t, "tok-gate", gate); !strings.Contains(r.GateError, "deferred") {
 		t.Fatalf("the other check's verdict was not deferred: %+v", r)
 	}
@@ -258,9 +259,9 @@ func TestADeferralKeepsTheNewerOfTwoDecisions(t *testing.T) {
 	limited := func() *gateOutcome {
 		return &gateOutcome{requested: true, rateLimited: true, resetAt: reset, errText: "limited"}
 	}
-	w.s.deferGateVerdict("tok-gate", "o/r", 42, gate(3), "", newer, limited())
+	w.s.deferGateVerdict(context.Background(), "tok-gate", "o/r", 42, gate(3), "", newer, limited())
 	out := limited()
-	w.s.deferGateVerdict("tok-gate", "o/r", 42, gate(0), "", older, out)
+	w.s.deferGateVerdict(context.Background(), "tok-gate", "o/r", 42, gate(0), "", older, out)
 	if g := mustGrant(t, w.s, "tok-gate"); g.Deferred == nil || g.Deferred.Decision.ID != "newer" {
 		t.Fatalf("the grant keeps %+v, want the newer decision", g.Deferred)
 	}
@@ -286,6 +287,7 @@ func TestAVerdictOnAnotherCheckLeavesTheDeferral(t *testing.T) {
 	}
 	*w.now = reset.Add(time.Minute)
 	other := `{"enabled":true,"context":"iterion/security","blocking_count":0,"threshold":"high","total_findings":0,"audited_sha":"deadbeef"}`
+	restampGateContext(t, w.s, "tok-gate", "iterion/security")
 	if r := w.publish(t, "tok-gate", other); !r.GatePosted {
 		t.Fatalf("the second check: %+v", r)
 	}
@@ -594,13 +596,14 @@ func TestAReleasedClaimStandsForItsPredecessor(t *testing.T) {
 				t.Errorf("the predecessor re-claiming its own mark: %v (err %v)", ok, err)
 			}
 			// Releasing a decision that is not the claim's top — a's own
-			// claim is b's predecessor, not the top — is a no-op: only the
-			// top can let go.
+			// claim is b's predecessor, not the top — abandons it where it
+			// sits (gateMark.abandon): it will neither post nor wait, so the
+			// key stands for nothing once b, above it, is abandoned too.
 			if err := st.release(ctx, key, a.Decision); err != nil {
 				t.Fatal(err)
 			}
-			if m, found, _ := st.newest(ctx, key); !found || m.Decision.ID != "a" {
-				t.Errorf("after the no-op release the predecessor no longer stands: %+v (found %v)", m, found)
+			if m, found, _ := st.newest(ctx, key); found {
+				t.Errorf("after its release the predecessor still stands: %+v", m)
 			}
 		})
 	}
@@ -683,5 +686,16 @@ func TestAGrantIsKeptForARunParkedOnAnArmedRetry(t *testing.T) {
 	w.s.cutBackGrant(run, "tok-gate")
 	if g := mustGrant(t, w.s, "tok-gate"); g.CutBack {
 		t.Error("the grant of a run parked on an armed retry was cut back")
+	}
+}
+
+// restampGateContext re-stamps the context the grant behind token posts under.
+// A grant is stamped with one context at its mint (grantGateContext), so a
+// publish on another check is refused; the per-check deferral bookkeeping
+// still keys on the check, and these scenarios drive it by re-stamping.
+func restampGateContext(t *testing.T, s *Server, token, check string) {
+	t.Helper()
+	if found, err := s.forgePublishTokens.update(token, func(g *ForgePublishGrant) { g.GateContext = check }); err != nil || !found {
+		t.Fatalf("re-stamp the grant's gate context: found=%v err=%v", found, err)
 	}
 }

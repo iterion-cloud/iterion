@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -26,10 +26,16 @@ func (s *Store) RecordPreEngineRefusal(ctx context.Context, id string, q store.P
 		attempts = append(attempts, bson.M{"queued_at": bson.M{"$lte": q.PublishedAt}})
 	}
 	filter := notDeleted(withTenantFilter(ctx, bson.M{"_id": id, "status": bson.M{"$in": store.PreEngineRefusalFromStatuses(q)}, "$or": attempts}))
+	// An owner may have armed an effect since this delivery's pickup.
+	requireNoModelEffects(filter)
+	if !applyExactQueuedAt(filter, q.ExactQueuedAt) {
+		return store.PreEngineRefusalResult{}, nil
+	}
 	now := time.Now().UTC()
 	set := statusTransitionSet(q.TargetStatus(), q.Message, q.Outcome(), now)
 	if q.Disposition != store.PreEngineFinalVerdict {
 		set["continuation_state"] = "$$REMOVE"
+		set["continuation_until"] = "$$REMOVE"
 	}
 	if q.Disposition == store.PreEngineRetryPending {
 		pending := bson.M{"$eq": bson.A{"$status", string(store.RunStatusQueued)}}
@@ -51,7 +57,11 @@ func (s *Store) RecordPreEngineRefusal(ctx context.Context, id string, q store.P
 	var after struct {
 		Status store.RunStatus `bson:"status"`
 	}
-	err := s.runs.FindOneAndUpdate(ctx, filter, statusTransitionPipeline(set), options.FindOneAndUpdate().SetReturnDocument(options.After).SetProjection(bson.M{"status": 1})).Decode(&after)
+	result, err := s.findOneAndUpdateRunMetadata(ctx, id, filter, statusTransitionPipeline(set), options.FindOneAndUpdate().SetReturnDocument(options.After).SetProjection(bson.M{"status": 1}))
+	if err != nil {
+		return store.PreEngineRefusalResult{}, err
+	}
+	err = result.Decode(&after)
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return store.PreEngineRefusalResult{}, nil
 	}

@@ -9,14 +9,21 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/SocialGouv/iterion/pkg/auth/orgsso"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/mail"
+	"github.com/iterion-cloud/iterion/pkg/auth/idpbind"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
+	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/mail"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // Sentinel errors raised by Service. Handlers map them to HTTP
@@ -42,7 +49,28 @@ var (
 	ErrOrgNotFound            = errors.New("auth: org not found")
 	ErrNotAnOrgMember         = errors.New("auth: user is not a member of the org")
 	ErrNoTeamInOrg            = errors.New("auth: user has no team in the org")
+	// ErrCredentialLimit refuses a TOTP enrolment or an SSO connection on
+	// an account that already holds its cap of second factors and SSO
+	// links together (Config.MaxAccountCredentials).
+	ErrCredentialLimit = errors.New("auth: the account holds the most second factors and SSO links it may; remove one before adding another")
+	// ErrResetPathRequired refuses the first enrolment, and a link before
+	// it, of an account whose flagged link an act took without ending the
+	// protection it gave (ADR-191 §4): the administrator's reset comes first.
+	ErrResetPathRequired = errors.New("auth: this account's first two-factor enrolment waits for an administrator's reset")
 )
+
+// DefaultMaxAccountCredentials is the number of second factors and SSO
+// links one account holds together unless Config.MaxAccountCredentials
+// overrides it (ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS). Every request of a
+// session that owes a step-up runs the offer search of the ticket it
+// issues (mfa.Service.Answerable), whose evaluations grow with the cube of
+// the account's distinct credentials. At 14 TOTPs of distinct profiles
+// (beside the password, the recovery batch and the mailbox), the step-up
+// issue, the verify commit (two searches), the mailed code's send and a
+// sign-in each took at most 153 ms of wall time over five runs on a machine
+// at load 34 to 58; at 16 the verify commit reached 341 ms. Fourteen still
+// leaves ten second factors to an account with four SSO links.
+const DefaultMaxAccountCredentials = 14
 
 // LockoutThreshold is the number of consecutive failed password
 // attempts that triggers a temporary account lockout. The counter
@@ -67,17 +95,18 @@ func passwordProofLocked(now time.Time, u identity.User) bool {
 
 // countPasswordProofFailure records a failed current-password proof into the
 // account's brute-force counter and locks it at LockoutThreshold for
-// LockoutDuration. Login and ChangePassword feed the same counter, so the
-// current-password proof is no cheaper to brute-force than the sign-in it
-// stands for. The write is best-effort (the same trade the login counter
-// makes): the caller's answer does not change.
+// LockoutDuration. Login and the authenticated proofs feed the same
+// counter, so the current-password proof is no cheaper to brute-force than
+// the sign-in it stands for. The increment is atomic in the store
+// (identity.Store.RecordFailedLogin): concurrent failures all count. It is
+// written on a context detached from the request's, bounded by
+// sessionOpTimeout, so a client that hangs up once the comparison failed
+// still has its failure counted. The write is best-effort (the same trade
+// the login counter makes): the caller's answer does not change.
 func (s *Service) countPasswordProofFailure(ctx context.Context, u identity.User) {
-	lockout := identity.UserLockout{FailedLogins: u.FailedLogins + 1}
-	if lockout.FailedLogins >= LockoutThreshold {
-		lockUntil := s.now().UTC().Add(LockoutDuration)
-		lockout.LockedUntil = &lockUntil
-	}
-	if _, persistErr := s.store.PatchUser(ctx, u.ID, identity.UserPatch{Lockout: &lockout}); persistErr != nil && s.logger != nil {
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionOpTimeout)
+	defer cancel()
+	if _, persistErr := s.store.RecordFailedLogin(wctx, u.ID, LockoutThreshold, s.now().UTC().Add(LockoutDuration)); persistErr != nil && s.logger != nil {
 		s.logger.Error("auth: persist failed-login counter for %s: %v", u.ID, persistErr)
 	}
 }
@@ -122,8 +151,27 @@ const InvitationTTL = 7 * 24 * time.Hour
 // type, not directly on the Mongo stores, so tests can swap in
 // memory-backed implementations.
 type Service struct {
-	store    identity.Store
-	sessions SessionStore
+	offline                bool
+	readPAT                PATReader
+	listPAT                PATLister
+	devices                *deviceEnds
+	gateway                *gatewayEnds
+	writePAT               PATWriter
+	bootstrapAdminPassword string
+	records                *Records
+	enforcement            atomic.Pointer[enforcementObserver]
+	stepUpObserver         atomic.Pointer[enforcementObserver]
+	idpTrustObserver       atomic.Pointer[enforcementObserver]
+	// trustAudit audits a trust observer's write in its transaction
+	// (SetTrustAudit).
+	trustAudit       atomic.Pointer[TrustAudit]
+	watermarkFailure func()
+	// deploymentBindings holds each deployment connector's configured
+	// binding, by slug (SetDeploymentBindings).
+	deploymentBindings atomic.Pointer[map[string]idpbind.Binding]
+	removalCounter     func(string)
+	store              identity.Store
+	sessions           SessionStore
 	// patState reads a personal access token's row for CheckDerivation and
 	// CheckStanding (SetPATState).
 	patState   PATState
@@ -139,6 +187,11 @@ type Service struct {
 	// after a rotation the token it retired still receives its successor.
 	// Zero disables the window.
 	refreshReuseGrace time.Duration
+	// maxCredentials is the account credential cap (Config.MaxAccountCredentials).
+	maxCredentials int
+	// riskEval observes the signals of a sign-in attempt. Nil keeps
+	// every signal absent.
+	riskEval RiskEvaluator
 	// trustedAutoLinkProviders names the OIDC providers whose verified
 	// email may be used to link a fresh external identity onto an
 	// existing password-account user without an explicit "link this
@@ -165,6 +218,12 @@ type Service struct {
 	resets    PasswordResetStore
 	mailer    mail.Mailer
 	publicURL string
+	// emailChanges holds the pending self-service address changes
+	// (email_change.go); nil refuses every request.
+	emailChanges EmailChangeStore
+	// bootstrapAdminEmail is the operator-declared bootstrap admin address,
+	// normalized: an address no change moves.
+	bootstrapAdminEmail string
 	// teamGrantSweep takes the pending invitations kept on a team grant a
 	// write of this service revokes (SetTeamGrantSweep). The selection and
 	// its audit line live in pkg/server, which owns the invitation rules and
@@ -179,6 +238,9 @@ type Service struct {
 	teamRankReconcile TeamRankReconcile
 	// passes tracks the detached passes of recorded revocations (runPass).
 	passes sync.WaitGroup
+	// passwords hashes, verifies and burns every password this service
+	// handles (password_hasher.go).
+	passwords *PasswordHasher
 }
 
 // TeamGrantSweep takes the pending invitations kept on userID's grant in
@@ -223,10 +285,12 @@ func (s *Service) SetTeamRankReconcile(fn TeamRankReconcile) { s.teamRankReconci
 
 // Config wires the Service.
 type Config struct {
-	Store      identity.Store
-	Sessions   SessionStore
-	Signer     *JWTSigner
-	SignupMode SignupMode
+	BootstrapAdminPassword string
+	Records                *Records
+	Store                  identity.Store
+	Sessions               SessionStore
+	Signer                 *JWTSigner
+	SignupMode             SignupMode
 	// GitHubUngrantedPolicy controls a gated GitHub login that matches no
 	// allow-listed team: "refuse" (default) or "submitter" (teamless admit).
 	GitHubUngrantedPolicy GitHubUngrantedPolicy
@@ -256,6 +320,34 @@ type Config struct {
 	Resets    PasswordResetStore
 	Mailer    mail.Mailer
 	PublicURL string
+	// EmailChanges enables the self-service address change (with Mailer).
+	// Optional: nil refuses every request.
+	EmailChanges EmailChangeStore
+	// BootstrapAdminEmail is ITERION_BOOTSTRAP_ADMIN_EMAIL: the account
+	// holding it keeps it — its reconcile at boot is keyed on it.
+	BootstrapAdminEmail string
+	// PasswordHash tunes the Argon2id cost and the hashing memory budget;
+	// zero fields take the RFC 9106 defaults (PasswordHashConfig).
+	PasswordHash PasswordHashConfig
+	// PasswordSealer opens every sealed password hash and, once sealing is
+	// armed (Service.ArmPasswordSealing), seals every hash written, bound to
+	// its account. nil reads and writes unsealed PHC strings only: a test or
+	// an auth-disabled local process. A cloud server passes the ring
+	// (cmd/iterion buildAuthStack).
+	PasswordSealer secrets.KeyedSealer
+	// PasswordUnsealedAfterArming counts the unsealed hashes read once
+	// sealing is armed (iterion_password_hash_unsealed_after_arming_total);
+	// nil counts nothing.
+	PasswordUnsealedAfterArming prometheus.Counter
+	// Risk observes the adaptive signals of a sign-in attempt. Nil keeps
+	// every signal absent; the server wires the built-in evaluator.
+	Risk RiskEvaluator
+	// MaxAccountCredentials caps the second factors and SSO links one
+	// account holds together (ErrCredentialLimit). 0 takes
+	// DefaultMaxAccountCredentials; a negative value is refused. Above the
+	// default NewService warns: each request of a session that owes a
+	// step-up then costs more on an account at the cap.
+	MaxAccountCredentials int
 }
 
 // NewService validates the config and returns a wired Service.
@@ -278,6 +370,15 @@ func NewService(cfg Config) (*Service, error) {
 	}
 	if err := checkRefreshReuseGrace(reuseGrace, cfg.RefreshTTL); err != nil {
 		return nil, err
+	}
+	maxCredentials := cfg.MaxAccountCredentials
+	switch {
+	case maxCredentials < 0:
+		return nil, fmt.Errorf("auth: invalid account credential cap %d (want >= 0, 0 takes %d)", maxCredentials, DefaultMaxAccountCredentials)
+	case maxCredentials == 0:
+		maxCredentials = DefaultMaxAccountCredentials
+	case maxCredentials > DefaultMaxAccountCredentials && cfg.Logger != nil:
+		cfg.Logger.Warn("auth: account credential cap %d is above %d: a request of a session that owes a step-up runs an offer search whose cost grows with the cube of the account's credentials (ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS)", maxCredentials, DefaultMaxAccountCredentials)
 	}
 	if reuseGrace > LongRefreshReuseGrace && cfg.Logger != nil {
 		cfg.Logger.Warn("auth: refresh reuse grace %s is above %s: a refresh token a rotation retired keeps receiving its successor that long, while the retries the window exists for land within seconds (check the unit of ITERION_REFRESH_REUSE_GRACE)", reuseGrace, LongRefreshReuseGrace)
@@ -304,14 +405,28 @@ func NewService(cfg Config) (*Service, error) {
 			trusted[p] = struct{}{}
 		}
 	}
-	return &Service{
-		store:                    grantGuard{Store: cfg.Store},
+	passwords, err := NewPasswordHasher(PasswordHasherOptions{
+		Config:              cfg.PasswordHash,
+		Sealer:              cfg.PasswordSealer,
+		UnsealedAfterArming: cfg.PasswordUnsealedAfterArming,
+		Logger:              cfg.Logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	devices := &deviceEnds{logger: cfg.Logger}
+	gateway := &gatewayEnds{logger: cfg.Logger}
+	service := &Service{
+		records: cfg.Records, passwords: passwords, devices: devices, gateway: gateway,
+		store:                    grantGuard{Store: cfg.Store, records: cfg.Records != nil, devices: devices, gateway: gateway},
 		sessions:                 cfg.Sessions,
 		signer:                   cfg.Signer,
 		signupMode:               cfg.SignupMode,
 		githubUngrantedPolicy:    cfg.GitHubUngrantedPolicy,
 		refreshTTL:               cfg.RefreshTTL,
 		refreshReuseGrace:        reuseGrace,
+		maxCredentials:           maxCredentials,
+		riskEval:                 cfg.Risk,
 		now:                      time.Now,
 		trustedAutoLinkProviders: trusted,
 		orgSSO:                   cfg.OrgSSO,
@@ -320,7 +435,21 @@ func NewService(cfg Config) (*Service, error) {
 		resets:                   cfg.Resets,
 		mailer:                   cfg.Mailer,
 		publicURL:                strings.TrimRight(cfg.PublicURL, "/"),
-	}, nil
+		emailChanges:             cfg.EmailChanges,
+		bootstrapAdminEmail:      identity.NormalizeEmail(cfg.BootstrapAdminEmail),
+		bootstrapAdminPassword:   strings.TrimSpace(cfg.BootstrapAdminPassword),
+	}
+	if service.riskEval == nil {
+		// The built-in evaluator reads the device, failure, clone and proof
+		// stores; a nil Config.Risk selects it.
+		service.riskEval = service
+	}
+	if hooks, ok := cfg.Store.(interface {
+		SetGrantTransition(identity.GrantTransition)
+	}); ok && cfg.Records != nil {
+		hooks.SetGrantTransition(service.grantTransition)
+	}
+	return service, nil
 }
 
 // LongRefreshReuseGrace is the reuse grace window above which NewService
@@ -356,6 +485,18 @@ func (s *Service) PublicURL() string { return s.publicURL }
 // successful login or refresh. The HTTP layer translates these into
 // cookies / JSON.
 type LoginResult struct {
+	// ReplacementLineage is set only when a step-up replaces a live session.
+	ReplacementLineage string
+	Replayed           bool
+	Restricted         bool
+	// StrongProof reports that this sign-in verified a held second factor
+	// (or another non-primary strong proof) rather than skipping it under
+	// on_risk. Only such a sign-in may remember its device.
+	StrongProof bool
+	// Renewed reports that the credential continues an existing session
+	// rather than opening one: neither a remembered device nor a new-device
+	// notice follows it.
+	Renewed        bool
 	User           identity.User
 	ActiveOrgID    string
 	ActiveOrgRole  identity.OrgRole
@@ -381,7 +522,12 @@ type LoginResult struct {
 // The bson tags are the wire shape of a desktop_sso_tickets document's
 // payload (pkg/auth/desktopsso).
 type DesktopLogin struct {
-	UserID string `bson:"user_id" json:"user_id"`
+	// LinkChallengeDigest refers to the original challenge only when a linked
+	// identity answers another primary. Never persist the challenge ticket.
+	StepStartedAt       time.Time  `bson:"step_started_at,omitempty" json:"-"`
+	LinkChallengeDigest string     `bson:"link_challenge_digest,omitempty" json:"-"`
+	Primary             *mfa.Proof `bson:"primary,omitempty" json:"-"`
+	UserID              string     `bson:"user_id" json:"user_id"`
 	// Root names the lineage the session will be born under, resolved at the
 	// callback: a revoke-all landing between the callback and the redemption
 	// raises the account's generation above the one carried here, and the
@@ -403,53 +549,69 @@ type DesktopLogin struct {
 func (s *Service) Login(ctx context.Context, email, password, userAgent, ip string) (LoginResult, error) {
 	u, err := s.store.GetUserByEmail(ctx, email)
 	if errors.Is(err, identity.ErrNotFound) {
-		// Spend the same time hashing a dummy password so we don't
-		// leak account existence via response timing.
-		_, _ = VerifyPassword(password, dummyHash)
+		// Every refusal does a wrong password's work (PasswordHasher.Refuse):
+		// neither timing nor a busy answer tells whether the account exists.
+		if err := s.passwords.Refuse(ctx, password); err != nil {
+			return LoginResult{}, err
+		}
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonUnknownAccount)
 	}
 	if err != nil {
 		return LoginResult{}, err
 	}
 	if refusal := accountRefusal(u); refusal != nil {
+		if err := s.passwords.Refuse(ctx, password); err != nil {
+			return LoginResult{}, err
+		}
 		return LoginResult{}, refusal
 	}
 	if u.LockedUntil != nil && s.now().Before(*u.LockedUntil) {
-		// Spend the same argon2id cycles a real attempt would, so a
-		// network observer can't distinguish "locked" from "wrong
-		// password" by response timing. The LockoutDuration docstring
-		// promises this; the gate must honour it.
-		_, _ = VerifyPassword(password, dummyHash)
+		// Spend the work a real attempt would, so a network observer can't
+		// distinguish "locked" from "wrong password" by response timing.
+		// The LockoutDuration docstring promises this; the gate must honour
+		// it.
+		if err := s.passwords.Refuse(ctx, password); err != nil {
+			return LoginResult{}, err
+		}
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonLocked)
 	}
-	ok, err := VerifyPassword(password, u.PasswordHash)
+	// Brute-force lockout: a failed comparison increments the failed
+	// counter and locks the account when it reaches LockoutThreshold — the
+	// moment the comparison failed, before the rest of the refusal's work,
+	// so neither a busy budget nor a client hanging up skips the count. The
+	// gate at the top of Login then short-circuits subsequent attempts
+	// during LockoutDuration. The counter persistence is best-effort — a
+	// write failure logs at error but doesn't surface to the caller, since
+	// the response shape must remain indistinguishable from a non-locked
+	// invalid-credentials case (per the dummy burn above).
+	v, err := s.passwords.verify(ctx, u.ID, password, u.PasswordHash, func() { s.countPasswordProofFailure(ctx, u) })
 	if err != nil {
-		// A non-nil error from VerifyPassword is structural (corrupt
-		// stored hash, unknown algorithm prefix) — distinct from a
-		// plain mismatch. Swallowing it as ErrInvalidCredentials
-		// leaves the account permanently un-loginable with no signal
-		// for the operator. Log the failure under the user id so it
-		// surfaces in audit aggregation without leaking the hash.
-		if s.logger != nil {
-			s.logger.Error("auth: stored password hash for user %s is unparseable: %v", u.ID, err)
-		}
-		return LoginResult{}, refused(ErrInvalidCredentials, ReasonCorruptPasswordHash)
+		return LoginResult{}, s.proofFailure(ctx, u.ID, password, err)
 	}
-	if !ok {
-		// Brute-force lockout: increment the failed counter and lock
-		// the account when it reaches LockoutThreshold. The gate at
-		// the top of Login then short-circuits subsequent attempts
-		// during LockoutDuration. The counter persistence is
-		// best-effort — a write failure logs at error but doesn't
-		// surface to the caller, since the response shape must remain
-		// indistinguishable from a non-locked invalid-credentials
-		// case (per the comment on dummyHash above).
-		// The counter and the deadline it produced are one fact, and the only
-		// fact this path owns: a whole-row write would also restore the
-		// status, the privilege flag and the password hash it read.
-		s.countPasswordProofFailure(ctx, u)
+	if !v.ok {
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonBadPassword)
 	}
+	// The proof is decided here, before anything answers differently for a
+	// right password: a lock a burst landed while it was being checked
+	// refuses it as locked, after a wrong password's work.
+	claimed, err := s.claimProof(ctx, u, password, v)
+	if errors.Is(err, identity.ErrUserStatusChanged) {
+		// stampLogin's answer to a status moved since the read.
+		return LoginResult{}, ErrAccountDisabled
+	}
+	if err != nil {
+		return LoginResult{}, err
+	}
+	replacedErr := s.checkReplaced(ctx, claimed, password)
+	if replacedErr != nil && !errors.Is(replacedErr, ErrBootstrapReplaced) {
+		return LoginResult{}, replacedErr
+	}
+	if claimed.PasswordHash != u.PasswordHash {
+		// Another replica rewrote the hash meanwhile, for this password
+		// (claimProof re-verified it): nothing is left to rewrite.
+		v = verdict{ok: true}
+	}
+	u = claimed
 
 	// Password verified — but a pending_password_change status must
 	// not yield a fully-privileged session. Returning the dedicated
@@ -475,23 +637,300 @@ func (s *Service) Login(ctx context.Context, email, password, userAgent, ip stri
 	// its own, so a session minted after it would be a session on a
 	// credential the admin had already replaced — and the hash the password
 	// was verified against.
+	// The lock stays a precondition of the stamp, behind claimProof: a lock
+	// landed between the claim and the stamp stands too.
 	verified := u.PasswordHash
-	u, err = s.stampLogin(ctx, u, s.now().UTC(), identity.UserPatch{
+	stampAt := s.now().UTC()
+	patch := identity.UserPatch{
 		Lockout:        &identity.UserLockout{},
 		IfNotStatus:    append(identity.SignInRefusingStatuses(), identity.UserStatusPendingPasswordChange),
 		IfPasswordHash: &verified,
-	})
+		IfNotLockedAt:  &stampAt,
+	}
+	// The stored hash may be behind: under a lower cost (rewritten at the
+	// configured cost), or — once sealing is armed — unsealed or under an
+	// old key (sealed again at its own cost). The stamp stores the rewrite
+	// under the same precondition. The password is unchanged: no session
+	// ends, no mail goes out, no change is audited. The rewrite is
+	// optional: one that cannot be computed (the budget busy, the seal
+	// failing) leaves the hash for the next sign-in, and the verified login
+	// proceeds.
+	fresh, err := s.passwords.rewrite(ctx, u.ID, password, v)
+	switch {
+	case err != nil:
+		if s.logger != nil {
+			s.logger.Warn("auth: the password hash of user %s is not rewritten at this sign-in, the next one retries: %v", u.ID, err)
+		}
+	case fresh != "":
+		patch.PasswordHash = &fresh
+	}
+	userID := u.ID
+	u, err = s.stampPasswordLogin(ctx, u, password, patch)
+	if errors.Is(err, ErrAccountDisabled) {
+		// The stamp's first failing condition is the status: the row is read
+		// again, as claimProof does, so a lock landed meanwhile answers
+		// locked whatever else moved.
+		current, gerr := s.store.GetUser(ctx, userID)
+		if gerr != nil {
+			return LoginResult{}, fmt.Errorf("auth: re-read user %s after its sign-in stamp was refused: %w", userID, gerr)
+		}
+		if passwordProofLocked(s.now(), current) {
+			err = refused(ErrInvalidCredentials, ReasonLocked)
+		}
+	}
+	if r, _ := ReasonOf(err); r == ReasonLocked || errors.Is(err, ErrAccountDisabled) {
+		// Refused between the claim and the stamp — locked, or its status
+		// moved: answered after the complement of the verification's work,
+		// the same work as any refusal.
+		if berr := s.passwords.burnComplement(ctx, password, v); berr != nil {
+			return LoginResult{}, berr
+		}
+		return LoginResult{}, err
+	}
 	if err != nil {
 		return LoginResult{}, err
+	}
+	if v.unsealedArmed && fresh != "" && u.PasswordHash == fresh && s.logger != nil {
+		if IsUnsealedPasswordHash(fresh) {
+			s.logger.Warn("auth: the stored password hash of user %s was unsealed while sealing is armed: rehashed at the configured cost, still unsealed — the servers do not agree on the key ring, a later sign-in seals it", userID)
+		} else {
+			s.logger.Warn("auth: the stored password hash of user %s was unsealed while sealing is armed: sealed at this sign-in", userID)
+		}
 	}
 	lc, err := s.prepareLogin(ctx, u, "")
 	if err != nil {
 		return LoginResult{}, err
 	}
-	if lc, err = s.signLogin(lc, root); err != nil {
+	primary, err := s.primary(ctx, lc.user, "password")
+	if err != nil {
+		return LoginResult{}, err
+	}
+	primary.Replaced = errors.Is(replacedErr, ErrBootstrapReplaced)
+	if lc, err = s.opening(ctx, lc, root, primary); err != nil {
 		return LoginResult{}, err
 	}
 	return s.commitLogin(ctx, lc, u, userAgent, ip)
+}
+
+// claimProof commits a verified password proof of account u — the one
+// decision point every password proof passes right after the password
+// matched, before anything answers differently for a right password (the
+// pending status, a rewrite, the routes' own checks, a revocation). One
+// write, conditioned on the account not being locked now, still holding
+// the hash verified (v) and still in the status it was read in (no status
+// that refuses sign-in, nor the other of active and
+// pending_password_change), clears the brute-force counter. A lock landed
+// while the proof was being checked refuses it as locked, after the
+// complement of the verification's work (PasswordHasher.burnComplement):
+// the same work and the same answer as any refusal of a locked account —
+// whatever else moved meanwhile, since a refused claim reads the row again
+// before anything else. A status moved meanwhile is
+// identity.ErrUserStatusChanged, for the caller to answer, after the same
+// complement. A hash moved meanwhile is re-verified once (stillProven):
+// another replica's rewrite of the same password is claimed under its new
+// value; any other value is a credential replaced. It returns the row as
+// written.
+func (s *Service) claimProof(ctx context.Context, u identity.User, password string, v verdict) (identity.User, error) {
+	refusing := identity.SignInRefusingStatuses()
+	switch u.Status {
+	case identity.UserStatusActive:
+		refusing = alsoRefusing(refusing, identity.UserStatusPendingPasswordChange)
+	case identity.UserStatusPendingPasswordChange:
+		refusing = alsoRefusing(refusing, identity.UserStatusActive)
+	}
+	claim := func(row identity.User) (identity.User, error) {
+		at := s.now().UTC()
+		hash := row.PasswordHash
+		return s.store.PatchUser(ctx, row.ID, identity.UserPatch{
+			Lockout:        &identity.UserLockout{},
+			IfNotStatus:    refusing,
+			IfNotLockedAt:  &at,
+			IfPasswordHash: &hash,
+		})
+	}
+	statusMoved := func(err error) (identity.User, error) {
+		if berr := s.passwords.burnComplement(ctx, password, v); berr != nil {
+			return identity.User{}, berr
+		}
+		return identity.User{}, err
+	}
+	locked := func() (identity.User, error) {
+		if berr := s.passwords.burnComplement(ctx, password, v); berr != nil {
+			return identity.User{}, berr
+		}
+		return identity.User{}, refused(ErrInvalidCredentials, ReasonLocked)
+	}
+	claimed, err := claim(u)
+	for retried := false; errors.Is(err, identity.ErrUserPasswordChanged) || errors.Is(err, identity.ErrUserStatusChanged); retried = true {
+		// The store reports the first condition that failed (the status,
+		// then the hash, then the lock): the row is read again so a lock
+		// landed meanwhile answers locked whatever else moved, after the
+		// same work as any refusal of a locked account — on the first
+		// claim and on its retry alike.
+		current, gerr := s.store.GetUser(ctx, u.ID)
+		if gerr != nil {
+			return identity.User{}, fmt.Errorf("auth: re-read user %s after its claim was refused: %w", u.ID, gerr)
+		}
+		if passwordProofLocked(s.now(), current) {
+			return locked()
+		}
+		if errors.Is(err, identity.ErrUserStatusChanged) {
+			return statusMoved(err)
+		}
+		if retried {
+			return identity.User{}, refused(ErrInvalidCredentials, ReasonCredentialReplaced)
+		}
+		if _, perr := s.stillProven(ctx, current, password, u.PasswordHash); perr != nil {
+			return identity.User{}, perr
+		}
+		claimed, err = claim(current)
+	}
+	switch {
+	case errors.Is(err, identity.ErrUserLocked):
+		return locked()
+	case err != nil:
+		return identity.User{}, fmt.Errorf("auth: record the verified password proof of user %s: %w", u.ID, err)
+	}
+	return claimed, nil
+}
+
+// proofFailure answers a verification of account userID's password that
+// failed with err. A failed comparison whose remaining work met a busy
+// budget or an ended context (errPasswordMismatch) was already counted; it
+// answers the transient error — the same answer any request gets under
+// that load, so no oracle — annotated ReasonBadPassword, so the audit log
+// keeps the wrong guess. Anything else is storedHashRefusal's.
+func (s *Service) proofFailure(ctx context.Context, userID, password string, err error) error {
+	if errors.Is(err, errPasswordMismatch) {
+		return refused(err, ReasonBadPassword)
+	}
+	return s.storedHashRefusal(ctx, userID, password, err)
+}
+
+// storedHashRefusal answers a verification of account userID's stored hash
+// that failed. A structural failure is the operator's problem, logged
+// under the user id (never the hash) and refused as a credential with its
+// reason — a hash this server cannot parse (or none: an SSO-only account),
+// or a sealed hash no ring key opens — after the work of every refusal
+// (PasswordHasher.Refuse), which the failed verification did not do. A
+// transient one (ErrPasswordHashingBusy, the context's error) is returned
+// as it is, so the caller retries rather than reads a refusal.
+func (s *Service) storedHashRefusal(ctx context.Context, userID, password string, err error) error {
+	var reason RefusalReason
+	switch {
+	case errors.Is(err, ErrPasswordKeyUnavailable):
+		reason = ReasonPasswordKeyUnavailable
+		if s.logger != nil {
+			s.logger.Error("auth: the stored password hash of user %s cannot be opened: %v", userID, err)
+		}
+	case errors.Is(err, ErrInvalidPasswordHash):
+		reason = ReasonCorruptPasswordHash
+		if s.logger != nil {
+			s.logger.Error("auth: the stored password hash of user %s is unparseable: %v", userID, err)
+		}
+	default:
+		return err
+	}
+	if rerr := s.passwords.Refuse(ctx, password); rerr != nil {
+		return rerr
+	}
+	return refused(ErrInvalidCredentials, reason)
+}
+
+// stampPasswordLogin stamps a verified password login (stampLogin). A
+// stamp refused because the stored hash moved since it was verified is
+// answered by the row that moved it: when the same password verifies
+// against the new stored value — another replica rehashed it, the account
+// was set to the same password — the stamp is retried once under the new
+// value and the same status preconditions, without rehashing again;
+// otherwise the refusal stands (ReasonCredentialReplaced).
+func (s *Service) stampPasswordLogin(ctx context.Context, u identity.User, password string, patch identity.UserPatch) (identity.User, error) {
+	if patch.PasswordHash != nil {
+		if next := u.Provenance.Clone(); next.RebindPassword(u.PasswordHash, *patch.PasswordHash) {
+			patch.Provenance = next
+			patch.IfProvenance = &u.Provenance
+		}
+	}
+	stamped, err := s.stampLogin(ctx, u, s.now().UTC(), patch)
+	if reason, _ := ReasonOf(err); reason != ReasonCredentialReplaced {
+		return stamped, err
+	}
+	replaced := err
+	current, gerr := s.store.GetUser(ctx, u.ID)
+	if gerr != nil {
+		return identity.User{}, fmt.Errorf("auth: re-read user %s after its stored password hash moved: %w", u.ID, gerr)
+	}
+	ok, _, verr := s.passwords.Verify(ctx, current.ID, password, current.PasswordHash)
+	if verr != nil {
+		// A mismatch is known even when the work after it met a busy
+		// budget: the credential was replaced, the answer stillProven gives.
+		if errors.Is(verr, errPasswordMismatch) || errors.Is(verr, ErrInvalidPasswordHash) || errors.Is(verr, ErrPasswordKeyUnavailable) {
+			return identity.User{}, replaced
+		}
+		return identity.User{}, verr
+	}
+	if !ok {
+		return identity.User{}, replaced
+	}
+	retry := patch
+	retry.PasswordHash = nil
+	retry.Provenance = nil
+	retry.IfProvenance = nil
+	retry.IfPasswordHash = &current.PasswordHash
+	return s.stampLogin(ctx, current, s.now().UTC(), retry)
+}
+
+// HashPassword returns the value to store as account userID's password
+// hash for pw, through the service's hasher (PasswordHasher.Hash): the
+// one way a password enters the store, the admin's temporary password and
+// the bootstrap admin's declared one included.
+func (s *Service) HashPassword(ctx context.Context, userID, pw string) (string, error) {
+	return s.passwords.Hash(ctx, userID, pw)
+}
+
+// SetPasswordResealGate sets the hasher's reseal gate
+// (PasswordHasher.SetResealGate).
+func (s *Service) SetPasswordResealGate(gate func(context.Context) bool) {
+	s.passwords.SetResealGate(gate)
+}
+
+// ResealStoredPassword returns account userID's stored hash sealed again at
+// its own cost when it is behind on its seal only
+// (PasswordHasher.ResealStored), "" when nothing is to be written.
+func (s *Service) ResealStoredPassword(ctx context.Context, userID, stored string) (string, error) {
+	return s.passwords.ResealStored(ctx, userID, stored)
+}
+
+// SetPasswordSealGate sets the hasher's seal gate
+// (PasswordHasher.SetSealGate).
+func (s *Service) SetPasswordSealGate(gate func() bool) { s.passwords.SetSealGate(gate) }
+
+// ReviewPassword verifies pw against account userID's stored hash and, when
+// it matches and the hash is behind, returns what to store instead: the
+// password at the configured cost when the stored cost is lower, else the
+// stored hash sealed again at its own cost (the sign-in's rewrite). rewrite
+// is empty when nothing is to be written.
+func (s *Service) ReviewPassword(ctx context.Context, userID, pw, stored string) (ok bool, rewrite string, err error) {
+	v, err := s.passwords.verify(ctx, userID, pw, stored, nil)
+	if err != nil || !v.ok {
+		return false, "", err
+	}
+	rewrite, err = s.passwords.rewrite(ctx, userID, pw, v)
+	return true, rewrite, err
+}
+
+// ArmPasswordSealing arms the service's hasher (PasswordHasher.ArmSealing):
+// every password hash written from now on is sealed. One-way.
+func (s *Service) ArmPasswordSealing() error { return s.passwords.ArmSealing() }
+
+// PasswordSealingArmed reports whether the service seals the password
+// hashes it writes.
+func (s *Service) PasswordSealingArmed() bool { return s.passwords.SealingArmed() }
+
+// VerifyPassword checks pw against account userID's stored hash through
+// the service's hasher (PasswordHasher.Verify).
+func (s *Service) VerifyPassword(ctx context.Context, userID, pw, stored string) (ok, needsRehash bool, err error) {
+	return s.passwords.Verify(ctx, userID, pw, stored)
 }
 
 // stampLogin records a successful login on u — the last-login time, plus
@@ -525,6 +964,11 @@ func (s *Service) stampLogin(ctx context.Context, u identity.User, at time.Time,
 		// The password the caller verified was replaced while it was being
 		// checked: it no longer signs the account in.
 		return identity.User{}, refused(ErrInvalidCredentials, ReasonCredentialReplaced)
+	}
+	if errors.Is(err, identity.ErrUserLocked) {
+		// The brute-force lockout landed while the password was being
+		// checked (UserPatch.IfNotLockedAt): the lock stands.
+		return identity.User{}, refused(ErrInvalidCredentials, ReasonLocked)
 	}
 	if err != nil {
 		return u, err
@@ -569,25 +1013,30 @@ func (s *Service) ChangePasswordPending(ctx context.Context, email, currentPassw
 		// Spend the same argon2id cycles a real attempt would so a
 		// network observer can't distinguish "no such account" from
 		// "wrong temp password" by response timing (matches Login).
-		_, _ = VerifyPassword(currentPassword, dummyHash)
+		if err := s.passwords.Refuse(ctx, currentPassword); err != nil {
+			return LoginResult{}, err
+		}
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonUnknownAccount)
 	}
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("auth: look up the account whose temporary password is changed: %w", err)
 	}
+	if s.records != nil {
+		return s.runPasswordAct(ctx, passwordAct{kind: forcedPassword, user: u.ID, email: u.Email, current: currentPassword, next: newPassword, userAgent: userAgent, ip: ip})
+	}
 	if u.Status != identity.UserStatusPendingPasswordChange {
 		// Same timing-equalisation for the wrong-status branch.
-		_, _ = VerifyPassword(currentPassword, dummyHash)
+		if err := s.passwords.Refuse(ctx, currentPassword); err != nil {
+			return LoginResult{}, err
+		}
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonWrongStatus)
 	}
-	ok, err := VerifyPassword(currentPassword, u.PasswordHash)
-	if err != nil {
-		return LoginResult{}, refused(ErrInvalidCredentials, ReasonCorruptPasswordHash)
+	// The temporary password is a password proof like any other: refused
+	// while the account is locked, and a wrong one feeds the lockout.
+	if err := s.provePassword(ctx, u, currentPassword); err != nil {
+		return LoginResult{}, err
 	}
-	if !ok {
-		return LoginResult{}, refused(ErrInvalidCredentials, ReasonBadPassword)
-	}
-	hash, err := HashPassword(newPassword)
+	hash, err := s.passwords.Hash(ctx, u.ID, newPassword)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -602,8 +1051,11 @@ func (s *Service) ChangePasswordPending(ctx context.Context, email, currentPassw
 	if u, err = s.store.GetUser(ctx, u.ID); err != nil {
 		return LoginResult{}, fmt.Errorf("auth: read the account whose temporary password is changed: %w", err)
 	}
-	if u.Status != identity.UserStatusPendingPasswordChange || u.PasswordHash != verified {
+	if u.Status != identity.UserStatusPendingPasswordChange {
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonCredentialReplaced)
+	}
+	if verified, err = s.stillProven(ctx, u, currentPassword, verified); err != nil {
+		return LoginResult{}, err
 	}
 	// The session's reads run before the rotation commits: a read that fails
 	// then leaves the temporary password the holder's to use again.
@@ -635,9 +1087,15 @@ func (s *Service) ChangePasswordPending(ctx context.Context, email, currentPassw
 		LastLoginAt:    &now,
 		IfNotStatus:    append(identity.SignInRefusingStatuses(), identity.UserStatusActive),
 		IfPasswordHash: &verified,
+		// A lock landed while the temporary password was being checked
+		// stands: the rotation does not clear it.
+		IfNotLockedAt: &now,
 	})
 	if errors.Is(err, identity.ErrUserPasswordChanged) {
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonCredentialReplaced)
+	}
+	if errors.Is(err, identity.ErrUserLocked) {
+		return LoginResult{}, refused(ErrInvalidCredentials, ReasonLocked)
 	}
 	if errors.Is(err, identity.ErrUserStatusChanged) {
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonWrongStatus)
@@ -648,10 +1106,10 @@ func (s *Service) ChangePasswordPending(ctx context.Context, email, currentPassw
 	return s.openSessionAfterChange(ctx, lc, u, userAgent, ip)
 }
 
-// changeRevocationAttempts bounds the revocation a credential change runs
-// once its new password is committed (openSessionAfterChange), or may be
-// (commitUnconfirmed).
-const changeRevocationAttempts = 3
+// changeRevocationAttempts counts the tries of the revocation a credential
+// change runs once its new password is committed (openSessionAfterChange),
+// or may be (commitUnconfirmed): paced by retryAfterWrite.
+var changeRevocationAttempts = len(afterWriteBackoff) + 1
 
 // commitUnconfirmed answers a credential change whose commit was sent and
 // failed with anything but its precondition's refusal — a cancelled request,
@@ -660,12 +1118,10 @@ const changeRevocationAttempts = 3
 // sessions born since the revocation before it), and the failure is returned
 // for the caller to answer; a reset link it used is not given back.
 func (s *Service) commitUnconfirmed(ctx context.Context, userID string, cause error) error {
-	var err error
-	for attempt := 0; attempt < changeRevocationAttempts; attempt++ {
-		if _, err = s.revokeAccount(ctx, userID); err == nil {
-			break
-		}
-	}
+	err := retryAfterWrite(ctx, func() error {
+		_, err := s.revokeAccount(ctx, userID)
+		return err
+	})
 	if err != nil && s.logger != nil {
 		s.logger.Error("auth: the password change of user %s may have been saved (its commit answered: %v), and the revocation after it failed %d times (last: %v): a sign-in with the old password during the change may survive it — sign the account out everywhere", userID, cause, changeRevocationAttempts, err)
 	}
@@ -689,12 +1145,11 @@ func (s *Service) commitUnconfirmed(ctx context.Context, userID string, cause er
 func (s *Service) openSessionAfterChange(ctx context.Context, lc loginContext, u identity.User, userAgent, ip string) (LoginResult, error) {
 	changed := LoginResult{User: u}
 	var generation int64
-	var err error
-	for attempt := 0; attempt < changeRevocationAttempts; attempt++ {
-		if generation, err = s.revokeAccount(ctx, u.ID); err == nil {
-			break
-		}
-	}
+	err := retryAfterWrite(ctx, func() error {
+		var err error
+		generation, err = s.revokeAccount(ctx, u.ID)
+		return err
+	})
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Error("auth: the password of user %s is changed, but the revocation after the change failed %d times (last: %v): a sign-in with the old password during the change may survive it — sign the account out everywhere", u.ID, changeRevocationAttempts, err)
@@ -706,7 +1161,7 @@ func (s *Service) openSessionAfterChange(ctx context.Context, lc loginContext, u
 	}); err != nil {
 		return changed, passwordChangedSignIn(err)
 	}
-	if lc, err = s.signLogin(lc, RevokedAccountRoot(generation)); err != nil {
+	if lc, err = s.openPassword(ctx, lc, RevokedAccountRoot(generation)); err != nil {
 		return changed, passwordChangedSignIn(err)
 	}
 	res, err := s.commitLogin(ctx, lc, u, userAgent, ip)
@@ -721,88 +1176,54 @@ func (s *Service) openSessionAfterChange(ctx context.Context, lc loginContext, u
 // row the operation wrote — under the root the context names, which is the
 // one step after the commit; nothing is read after it.
 func (s *Service) commitLogin(ctx context.Context, lc loginContext, u identity.User, userAgent, ip string) (LoginResult, error) {
-	refresh, sess, err := IssueSession(ctx, s.sessions, lc.root, u.ID, userAgent, ip, s.refreshTTL)
+	if !s.MFAAvailable() {
+		return LoginResult{}, ErrMFAUnknown
+	}
+	refresh, sess, err := IssueSession(ctx, s.sessions, lc.root, u.ID, userAgent, ip, s.refreshTTL, lc.scope(), lc.verdict)
 	if err != nil {
 		return LoginResult{}, err
 	}
-	lc.user = u
+	if !s.MFAAvailable() {
+		return LoginResult{}, ErrMFAUnknown
+	}
 	return lc.result(refresh, sess.ExpiresAt), nil
 }
 
-// issueLoginInTeam is the shared post-authentication path of an EXISTING
-// account: every caller that has just authenticated one ends here. It picks
-// the active team — preferredTeamID when it names one of the user's
-// memberships (and its role), the DefaultTeamID/first-membership pick
-// otherwise; the per-org SSO flow uses it so a user who logs in via an
-// org's own Keycloak lands in that org rather than their stored default —
-// mints tokens, and records the refresh session.
-func (s *Service) issueLoginInTeam(ctx context.Context, u identity.User, preferredTeamID, userAgent, ip string) (LoginResult, error) {
+// finishExternalLogin binds the exact external identity and verified
+// authentication time, falling back to callback time only in its absence.
+// A desktop callback stores the proof only.
+func (s *Service) finishExternalLogin(ctx context.Context, u identity.User, root SessionRoot, preferredTeamID, userAgent, ip string, desktop *DesktopLogin, ext oidc.ExternalUser) (LoginResult, error) {
 	lc, err := s.prepareLogin(ctx, u, preferredTeamID)
 	if err != nil {
 		return LoginResult{}, err
 	}
-	root, err := NewSessionRoot(ctx, s.sessions, u.ID)
+	c, a, err := s.primaryFacts(ctx, u, identity.LinkCredentialID(ext.Provider, ext.Subject))
 	if err != nil {
 		return LoginResult{}, err
 	}
-	if lc, err = s.signLogin(lc, root); err != nil {
+	// An embedded service without records has no trust generation to assess.
+	if s.records == nil {
+		ext.Proof = nil
+	}
+	primary, err := s.linkProof(c, a.IdPTrust[c.ID], ext, s.now())
+	if err != nil {
+		return LoginResult{}, err
+	}
+	if err := s.recordCallbackEvidence(ctx, u.ID, a, primary); err != nil {
+		return LoginResult{}, err
+	}
+	if desktop != nil {
+		if !s.MFAAvailable() {
+			return LoginResult{}, ErrMFAUnknown
+		}
+		*desktop = DesktopLogin{UserID: u.ID, Root: root, PreferredTeamID: lc.teamID, Primary: &primary}
+		return LoginResult{}, nil
+	}
+	lc, err = s.opening(ctx, lc, root, primary)
+	if err != nil {
 		return LoginResult{}, err
 	}
 	return s.commitLogin(ctx, lc, u, userAgent, ip)
-}
-
-// issueNewAccountLogin is issueLoginInTeam for an account the calling flow
-// created a moment ago: its root is born under generation zero
-// (NewAccountRoot), so no session-store row of the account is read.
-func (s *Service) issueNewAccountLogin(ctx context.Context, u identity.User, preferredTeamID, userAgent, ip string) (LoginResult, error) {
-	lc, err := s.prepareLogin(ctx, u, preferredTeamID)
-	if err != nil {
-		return LoginResult{}, err
-	}
-	if lc, err = s.signLogin(lc, NewAccountRoot()); err != nil {
-		return LoginResult{}, err
-	}
-	return s.commitLogin(ctx, lc, u, userAgent, ip)
-}
-
-// finishExternalLogin ends an SSO login of an existing account — the tails
-// of LoginWithExternal and LoginWithExternalForOrg share it. With desktop nil
-// it mints and delivers the session at once (issueLoginInTeam). With one, it
-// DEFERS the mint to the desktop ticket's redemption: what redemption needs
-// is captured (the account, the lineage its session will be born under — read
-// now so a revoke-all landing meanwhile covers it — and the landing team the
-// login resolved), and nothing is signed and no session is written (#2635).
-func (s *Service) finishExternalLogin(ctx context.Context, u identity.User, preferredTeamID, userAgent, ip string, desktop *DesktopLogin) (LoginResult, error) {
-	if desktop == nil {
-		return s.issueLoginInTeam(ctx, u, preferredTeamID, userAgent, ip)
-	}
-	lc, err := s.prepareLogin(ctx, u, preferredTeamID)
-	if err != nil {
-		return LoginResult{}, err
-	}
-	root, err := NewSessionRoot(ctx, s.sessions, u.ID)
-	if err != nil {
-		return LoginResult{}, err
-	}
-	*desktop = DesktopLogin{UserID: u.ID, Root: root, PreferredTeamID: lc.teamID}
-	return LoginResult{}, nil
-}
-
-// finishNewAccountLogin is finishExternalLogin for an account the calling
-// flow created a moment ago: its deferred root is born under generation zero
-// (NewAccountRoot) — no session-store row of the account is read, and a
-// revoke-all landing once the account exists raises the generation above
-// zero, which the redemption's standing check refuses.
-func (s *Service) finishNewAccountLogin(ctx context.Context, u identity.User, preferredTeamID, userAgent, ip string, desktop *DesktopLogin) (LoginResult, error) {
-	if desktop == nil {
-		return s.issueNewAccountLogin(ctx, u, preferredTeamID, userAgent, ip)
-	}
-	lc, err := s.prepareLogin(ctx, u, preferredTeamID)
-	if err != nil {
-		return LoginResult{}, err
-	}
-	*desktop = DesktopLogin{UserID: u.ID, Root: NewAccountRoot(), PreferredTeamID: lc.teamID}
-	return LoginResult{}, nil
 }
 
 // RedeemDesktopLogin completes a desktop SSO login whose ticket the desktop
@@ -812,25 +1233,37 @@ func (s *Service) finishNewAccountLogin(ctx context.Context, u identity.User, pr
 // generation the root carries is the one the callback read) — and ONLY then
 // is the session minted. The refresh token exists from this call on and is
 // handed to the caller; before it, nothing of this login rested in any
-// store (#2635).
+// store (#2635). The lineage has no session row yet — this call writes its
+// root — so the account and the revocation records are what is asked, never
+// the row a presented access token must still hold (Service.standing).
 func (s *Service) RedeemDesktopLogin(ctx context.Context, d DesktopLogin, userAgent, ip string) (LoginResult, error) {
 	if d.UserID == "" || d.Root.ID == "" {
 		return LoginResult{}, errors.New("auth: a desktop login that names no account or no lineage")
 	}
-	u, err := s.standing(ctx, Identity{
+	pending := Identity{
 		UserID:            d.UserID,
 		Credential:        CredentialAccessToken,
 		SessionLineage:    d.Root.ID,
 		SessionGeneration: d.Root.Generation,
-	})
+	}
+	u, _, err := s.accountStanding(ctx, pending)
 	if err != nil {
 		return LoginResult{}, err
+	}
+	if err := s.sessionNotRevoked(ctx, u, pending); err != nil {
+		return LoginResult{}, err
+	}
+	if d.LinkChallengeDigest != "" {
+		return s.redeemLinkAnswer(ctx, d, userAgent, ip)
 	}
 	lc, err := s.prepareLogin(ctx, u, d.PreferredTeamID)
 	if err != nil {
 		return LoginResult{}, err
 	}
-	if lc, err = s.signLogin(lc, d.Root); err != nil {
+	if d.Primary == nil {
+		return LoginResult{}, ErrTokenInvalid
+	}
+	if lc, err = s.opening(ctx, lc, d.Root, d.Primary.Clone()); err != nil {
 		return LoginResult{}, err
 	}
 	return s.commitLogin(ctx, lc, u, userAgent, ip)
@@ -841,6 +1274,7 @@ func (s *Service) RedeemDesktopLogin(ctx context.Context, d DesktopLogin, userAg
 // lineage its session belongs to and, once signed (signLogin), the access
 // token naming it.
 type loginContext struct {
+	verdict        mfa.Verdict
 	user           identity.User
 	orgID          string
 	orgRole        identity.OrgRole
@@ -851,6 +1285,8 @@ type loginContext struct {
 	root           SessionRoot
 	access         string
 	accessExpires  time.Time
+	// renewed marks a context continued by Refresh rather than a sign-in.
+	renewed bool
 }
 
 // prepareLogin builds a login's context from reads alone, so a caller can
@@ -922,8 +1358,15 @@ func (s *Service) loginContextFromRows(u identity.User, memberships []identity.M
 // lineage its session belongs to — the root a login writes, or the lineage a
 // refresh continues — so a switch can check the token against the
 // revocations of that session.
-func (s *Service) signLogin(lc loginContext, root SessionRoot) (loginContext, error) {
-	access, exp, err := s.signer.IssueAccess(Identity{
+func (s *Service) signLogin(lc loginContext, root SessionRoot, v mfa.Verdict, use mfa.Use) (loginContext, error) {
+	if !s.MFAAvailable() {
+		return loginContext{}, ErrMFAUnknown
+	}
+	if !v.ValidFor(lc.user.ID, root.ID, use, lc.scope()) || !v.ValidGeneration(root.Generation) {
+		return loginContext{}, ErrTokenInvalid
+	}
+	lc.verdict = v
+	access, exp, err := s.signer.IssueAccessFor(Identity{
 		UserID:            lc.user.ID,
 		Email:             lc.user.Email,
 		OrgID:             lc.orgID,
@@ -933,12 +1376,13 @@ func (s *Service) signLogin(lc loginContext, root SessionRoot) (loginContext, er
 		IsSuperAdmin:      lc.user.IsSuperAdmin,
 		SessionLineage:    root.ID,
 		SessionGeneration: root.Generation,
-	})
+	}, time.Time{}, v)
 	if err != nil {
 		return loginContext{}, err
 	}
 	lc.root = root
 	lc.access, lc.accessExpires = access, exp
+	lc.renewed = use == mfa.Renew || use == mfa.Replace
 	return lc, nil
 }
 
@@ -946,6 +1390,9 @@ func (s *Service) signLogin(lc loginContext, root SessionRoot) (loginContext, er
 func (lc loginContext) result(refresh string, refreshExpires time.Time) LoginResult {
 	return LoginResult{
 		User:           lc.user,
+		Restricted:     lc.verdict.Restricted(),
+		StrongProof:    !lc.renewed && strongProofAssurance(lc.verdict.Assurance()),
+		Renewed:        lc.renewed,
 		ActiveOrgID:    lc.orgID,
 		ActiveOrgRole:  lc.orgRole,
 		ActiveTeamID:   lc.teamID,
@@ -960,9 +1407,9 @@ func (lc loginContext) result(refresh string, refreshExpires time.Time) LoginRes
 }
 
 // resolveOrgForTeam derives the active org context for a chosen team:
-// the team's parent OrgID and the user's role in that org. A super-admin
-// with no org-membership row is treated as an org admin (mirrors the
-// team-level super-admin step-in). Returns empty strings when teamID is
+// the team's parent OrgID and the user's actual grant in that org. A
+// platform administrator without a grant gets an empty role.
+// Returns empty strings when teamID is
 // empty, when the store reports the team gone, or when the team has no
 // parent org yet (pre-backfill row). A read that fails is returned: a
 // session minted without its org would be a session the store never
@@ -987,8 +1434,6 @@ func (s *Service) resolveOrgForTeam(ctx context.Context, u identity.User, teamID
 		return t.OrgID, om.Role, nil
 	case !errors.Is(err, identity.ErrNotFound):
 		return "", "", fmt.Errorf("auth: read org membership of user %s in org %s: %w", u.ID, t.OrgID, err)
-	case u.IsSuperAdmin:
-		return t.OrgID, identity.OrgRoleAdmin, nil
 	}
 	return t.OrgID, "", nil
 }
@@ -1042,16 +1487,18 @@ func (s *Service) effectiveMembership(ctx context.Context, u identity.User, team
 	if err != nil {
 		return identity.Membership{}, fmt.Errorf("auth: read team %s: %w", teamID, err)
 	}
-	if !u.IsSuperAdmin {
-		admin, err := s.orgAdminOf(ctx, u, team.OrgID)
-		if err != nil {
-			return identity.Membership{}, err
-		}
-		if !admin {
-			return identity.Membership{}, ErrNotAMember
-		}
+	admin, err := s.orgAdminOf(ctx, u, team.OrgID)
+	if err != nil {
+		return identity.Membership{}, err
 	}
-	return identity.Membership{UserID: u.ID, TeamID: team.ID, Role: identity.RoleAdmin}, nil
+	if admin {
+		return identity.Membership{UserID: u.ID, TeamID: team.ID, Role: identity.RoleAdmin}, nil
+	}
+	if !u.IsSuperAdmin {
+		return identity.Membership{}, ErrNotAMember
+	}
+	// A platform step-in chooses a destination. It confers no tenant role.
+	return identity.Membership{UserID: u.ID, TeamID: team.ID}, nil
 }
 
 // pickActiveTeam picks the JWT-stamped team based on (1) the user's
@@ -1146,7 +1593,7 @@ func (s *Service) Refresh(ctx context.Context, presented, userAgent, ip string) 
 	if err != nil {
 		return LoginResult{}, err
 	}
-	if lc, err = s.signLogin(lc, prev.root()); err != nil {
+	if lc, err = s.renew(ctx, lc, prev); err != nil {
 		return LoginResult{}, err
 	}
 	rot, successor, err := s.newRotation(presented, userAgent, ip)
@@ -1172,7 +1619,7 @@ func (s *Service) Refresh(ctx context.Context, presented, userAgent, ip string) 
 		}
 		return s.refreshRetired(ctx, cur, presented, now)
 	}
-	next, err := s.writeSuccessor(ctx, prev, successor, rotatedAt, rot)
+	next, err := s.writeSuccessor(ctx, prev, successor, rotatedAt, rot, lc.scope(), lc.verdict)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -1280,7 +1727,7 @@ func (s *Service) refreshRetired(ctx context.Context, prev Session, presented st
 	if err != nil {
 		return LoginResult{}, err
 	}
-	if lc, err = s.signLogin(lc, prev.root()); err != nil {
+	if lc, err = s.renew(ctx, lc, prev); err != nil {
 		return LoginResult{}, err
 	}
 	if written {
@@ -1288,7 +1735,7 @@ func (s *Service) refreshRetired(ctx context.Context, prev Session, presented st
 	} else {
 		// The rotation landed but its successor's write did not: this
 		// presentation completes it, as the client the rotation was for.
-		next, err = s.writeSuccessor(ctx, prev, successor, *prev.RevokedAt, prev.rotation())
+		next, err = s.writeSuccessor(ctx, prev, successor, *prev.RevokedAt, prev.rotation(), lc.scope(), lc.verdict)
 	}
 	if err != nil {
 		return LoginResult{}, err
@@ -1349,17 +1796,33 @@ const revocationTimeout = 2 * sessionOpTimeout
 // and retries the revocation. The detection is a security event, logged with
 // its outcome.
 func (s *Service) reuseDetected(ctx context.Context, prev Session) error {
+	if s.records != nil {
+		if s.logger != nil {
+			s.logger.Warn("auth: refresh reuse detected for account %s, session %s", prev.UserID, prev.ID)
+		}
+		if err := s.endLineage(ctx, prev, true); err != nil {
+			return err
+		}
+		return ErrSessionRevoked
+	}
 	if prev.LineageID == "" {
-		if _, err := s.revokeAccount(ctx, prev.UserID); err != nil {
+		// The account's sessions end with the links they wrote, the links
+		// first (endMinted), whether or not the presenter still waits.
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*sessionOpTimeout)
+		ended, err := s.endMinted(rctx, prev.UserID, SessionSSOLinks, nil)
+		cancel()
+		if !ended.Raised {
 			if s.logger != nil {
 				s.logger.Error("auth: refresh-token reuse: session %s of user %s, written before lineages, presented outside its window; revoking every session of the account failed: %v", prev.ID, prev.UserID, err)
 			}
 			return fmt.Errorf("auth: revoke every session of user %s after a refresh-token reuse: %w", prev.UserID, err)
 		}
 		if s.logger != nil {
-			s.logger.Warn("auth: refresh-token reuse: session %s of user %s, written before lineages, presented outside its window; every session of the account revoked", prev.ID, prev.UserID)
+			s.logger.Warn("auth: refresh-token reuse: session %s of user %s, written before lineages, presented outside its window; every session of the account revoked, %d SSO link(s) the sessions wrote removed", prev.ID, prev.UserID, ended.SSOLinks)
+			if err != nil {
+				s.logger.Error("auth: refresh-token reuse: removing the SSO links the sessions of user %s wrote failed: %v (they stand until sign out everywhere removes them)", prev.UserID, err)
+			}
 		}
-		s.removeReusedSSOLinks(ctx, prev.UserID, "")
 		return ErrSessionRevoked
 	}
 	if err := s.revokeLineage(ctx, prev.UserID, prev.LineageID); err != nil {
@@ -1375,12 +1838,13 @@ func (s *Service) reuseDetected(ctx context.Context, prev Session) error {
 	return ErrSessionRevoked
 }
 
-// removeReusedSSOLinks removes, after a reuse revocation landed, the SSO links
-// the revoked lineage wrote from the account settings — every link a session
-// wrote when the reused row predates lineages, which revokes the account. It
-// runs whether or not the presenter still waits, bounded by sessionOpTimeout;
-// a removal that fails is logged as the error it is: the links stand until
-// "sign out everywhere" removes them.
+// removeReusedSSOLinks removes, after a lineage's reuse revocation landed,
+// the SSO links the revoked lineage wrote from the account settings. Its
+// order against the revocation does not matter: a sign-in through such a
+// link starts a lineage of its own, which a lineage revocation never
+// covers. It runs whether or not the presenter still waits, bounded by
+// sessionOpTimeout; a removal that fails is logged as the error it is: the
+// links stand until "sign out everywhere" removes them.
 func (s *Service) removeReusedSSOLinks(ctx context.Context, userID, lineageID string) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionOpTimeout)
 	defer cancel()
@@ -1389,9 +1853,6 @@ func (s *Service) removeReusedSSOLinks(ctx context.Context, userID, lineageID st
 		return
 	}
 	scope := "lineage " + lineageID
-	if lineageID == "" {
-		scope = "every session"
-	}
 	if err != nil {
 		s.logger.Error("auth: refresh-token reuse: removing the SSO links %s of user %s wrote failed: %v (they stand until sign out everywhere removes them)", scope, userID, err)
 		return
@@ -1532,8 +1993,15 @@ func (s *Service) refreshSuccessor(presented string, rot Rotation) (string, bool
 // claimed, and the next presentation of the token completes it as it would a
 // successor never written. No refresh deletes a session it wrote, so no
 // successor another presentation was handed can disappear under it.
-func (s *Service) writeSuccessor(ctx context.Context, prev Session, successor string, rotatedAt time.Time, rot Rotation) (Session, error) {
-	next := Session{
+func (s *Service) writeSuccessor(ctx context.Context, prev Session, successor string, rotatedAt time.Time, rot Rotation, scope mfa.Scope, v mfa.Verdict) (Session, error) {
+	if !s.MFAAvailable() {
+		return Session{}, ErrMFAUnknown
+	}
+	if !v.ValidFor(prev.UserID, prev.lineage(), mfa.Renew, scope) || !v.ValidGeneration(prev.Generation) {
+		return Session{}, ErrTokenInvalid
+	}
+	proof := v.Assurance()
+	next := Session{Assurance: &proof, ProofStamp: identity.StampProvenance(rotatedAt, "session", prev.UserID, prev.lineage()),
 		ID:            uuid.NewString(),
 		UserID:        prev.UserID,
 		TokenHash:     HashRefreshToken(successor),
@@ -1626,14 +2094,13 @@ func (s *Service) confirmSuccessor(ctx context.Context, next Session) error {
 // every device: it raises the account's session generation — the
 // revocation's commit point, the one write it waits for — so every session
 // born before it is refused at its next refresh (confirmSuccessor) and every
-// access token minted before it at its next derivation (CheckDerivation),
-// and a session written while it runs is covered too. The pass that marks
-// the live rows revoked runs detached (runPass). Used by "sign out
-// everywhere", a credential change and the admin disable. An access token of
-// the account keeps the access it grants until its own expiry (at most the
-// access TTL); it mints nothing from then on. A record that fails is
-// returned, for the caller to answer as the failure it is: nothing was
-// revoked.
+// access token minted before it at its next request (CheckStanding, which
+// the identity middleware asks of every access token), and a session
+// written while it runs is covered too. The pass that marks the live rows
+// revoked runs detached (runPass). It ends the sessions alone: "sign out
+// everywhere" and the admin disable end what they minted too, around the
+// raise (EndSessionsAndWhatTheyMinted). A record that fails is returned,
+// for the caller to answer as the failure it is: nothing was revoked.
 func (s *Service) RevokeUserSessions(ctx context.Context, userID string) error {
 	_, err := s.revokeAccount(ctx, userID)
 	return err
@@ -1672,6 +2139,10 @@ func (s *Service) LogoutOf(ctx context.Context, presented, lineage string) (sign
 	if lineage != "" && sess.lineage() != lineage {
 		return false, nil
 	}
+	if s.records != nil {
+		err := s.endLineage(ctx, sess, false)
+		return err == nil || RemovalApplied(err), err
+	}
 	if err := s.revokeLineage(ctx, sess.UserID, sess.lineage()); err != nil {
 		return false, fmt.Errorf("auth: sign out the lineage of session %s: %w", sess.ID, err)
 	}
@@ -1704,7 +2175,7 @@ type SwitchResult struct {
 // default, and nothing is read after it: a failed read changes nothing, and
 // a switch that persisted its default answers with it.
 func (s *Service) SwitchTeam(ctx context.Context, presented Identity, teamID string) (SwitchResult, error) {
-	d, err := s.CheckDerivation(ctx, presented, MintAccessToken)
+	d, err := s.admitSwitch(ctx, presented)
 	if err != nil {
 		return SwitchResult{}, err
 	}
@@ -1728,7 +2199,14 @@ func (s *Service) SwitchTeam(ctx context.Context, presented Identity, teamID str
 		SessionLineage:    presented.SessionLineage,
 		SessionGeneration: presented.SessionGeneration,
 	}
-	tok, exp, err := s.signer.IssueAccessUntil(id, d.NotAfter)
+	v, err := s.rescope(ctx, presented, id)
+	if err != nil {
+		return SwitchResult{}, err
+	}
+	if !s.MFAAvailable() {
+		return SwitchResult{}, ErrMFAUnknown
+	}
+	tok, exp, err := s.signer.IssueAccessFor(id, d.NotAfter, v)
 	if err != nil {
 		return SwitchResult{}, err
 	}
@@ -1769,7 +2247,25 @@ func (s *Service) SwitchTeam(ctx context.Context, presented Identity, teamID str
 // not turn into a log line. That write is stampLogin's, and it stays fatal on
 // those sentinels.
 func (s *Service) patchBestEffort(ctx context.Context, u identity.User, patch identity.UserPatch, what string) identity.User {
-	patched, err := s.store.PatchUser(ctx, u.ID, patch)
+	var patched identity.User
+	write := func(tx context.Context) error {
+		var err error
+		patched, err = s.store.PatchUser(tx, u.ID, patch)
+		if err != nil {
+			return err
+		}
+		markPolicyWrite(tx)
+		if patch.DefaultTeamID != nil && s.listPAT != nil {
+			return s.reviewPATDeadline(tx, patched, *patch.DefaultTeamID)
+		}
+		return nil
+	}
+	var err error
+	if patch.DefaultTeamID != nil && s.listPAT != nil {
+		err = s.policyRead(ctx, write)
+	} else {
+		err = write(ctx)
+	}
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Warn("auth: %s of user %s could not be written: %v (the account and its access stand; the next sign-in resolves them again)", what, u.ID, err)
@@ -1789,7 +2285,7 @@ func (s *Service) patchBestEffort(ctx context.Context, u identity.User, patch id
 // what CheckDerivation refuses, and every read runs before the default is
 // persisted, none after.
 func (s *Service) SwitchOrg(ctx context.Context, presented Identity, orgID string) (SwitchResult, error) {
-	d, err := s.CheckDerivation(ctx, presented, MintAccessToken)
+	d, err := s.admitSwitch(ctx, presented)
 	if err != nil {
 		return SwitchResult{}, err
 	}
@@ -1806,7 +2302,7 @@ func (s *Service) SwitchOrg(ctx context.Context, presented Identity, orgID strin
 			} else if oerr != nil {
 				return SwitchResult{}, fmt.Errorf("auth: read org %s: %w", orgID, oerr)
 			}
-			orgRole = identity.OrgRoleAdmin
+			orgRole = ""
 		} else {
 			return SwitchResult{}, err
 		}
@@ -1829,7 +2325,14 @@ func (s *Service) SwitchOrg(ctx context.Context, presented Identity, orgID strin
 		SessionLineage:    presented.SessionLineage,
 		SessionGeneration: presented.SessionGeneration,
 	}
-	tok, exp, err := s.signer.IssueAccessUntil(id, d.NotAfter)
+	v, err := s.rescope(ctx, presented, id)
+	if err != nil {
+		return SwitchResult{}, err
+	}
+	if !s.MFAAvailable() {
+		return SwitchResult{}, ErrMFAUnknown
+	}
+	tok, exp, err := s.signer.IssueAccessFor(id, d.NotAfter, v)
 	if err != nil {
 		return SwitchResult{}, err
 	}
@@ -1884,6 +2387,9 @@ func (s *Service) pickActiveTeamInOrg(ctx context.Context, u identity.User, orgI
 	// principal that administers every team of the org must land on one of
 	// them rather than on an empty workspace it cannot leave.
 	if len(teams) > 0 && administers {
+		if u.IsSuperAdmin {
+			return teams[0].ID, "", nil
+		}
 		return teams[0].ID, identity.RoleAdmin, nil
 	}
 	return "", "", nil
@@ -1892,9 +2398,12 @@ func (s *Service) pickActiveTeamInOrg(ctx context.Context, u identity.User, orgI
 // Register creates a new user. When SignupMode is invite_only, an
 // invitation token must be supplied and matching the email.
 func (s *Service) Register(ctx context.Context, email, password, name, invitationToken, userAgent, ip string) (LoginResult, error) {
-	email = identity.NormalizeEmail(email)
-	if email == "" {
-		return LoginResult{}, ErrInvalidCredentials
+	// An account's address is where its password resets, invitations and
+	// notices go: one that does not parse as a single bare mailbox is refused
+	// before anything is written, as an address change refuses it.
+	email, err := identity.ValidateEmail(email)
+	if err != nil {
+		return LoginResult{}, err
 	}
 	if len(password) < MinPasswordLen {
 		return LoginResult{}, ErrPasswordWeak
@@ -1912,13 +2421,15 @@ func (s *Service) Register(ctx context.Context, email, password, name, invitatio
 }
 
 func (s *Service) registerOpen(ctx context.Context, email, password, name, userAgent, ip string) (LoginResult, error) {
-	hash, err := HashPassword(password)
+	// The id exists before the hash: a sealed hash is bound to its account.
+	id := uuid.NewString()
+	hash, err := s.passwords.Hash(ctx, id, password)
 	if err != nil {
 		return LoginResult{}, err
 	}
 	now := s.now().UTC()
 	u := identity.User{
-		ID:           uuid.NewString(),
+		ID:           id,
 		Email:        email,
 		Name:         name,
 		PasswordHash: hash,
@@ -1926,7 +2437,11 @@ func (s *Service) registerOpen(ctx context.Context, email, password, name, userA
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
-	if u, err = s.store.CreateUser(ctx, u); err != nil {
+	// After the work a taken address costs, and answered as one.
+	if err := s.refuseDeclaredRegistration(email); err != nil {
+		return LoginResult{}, err
+	}
+	if u, err = s.createWithPrimary(ctx, u, nil); err != nil {
 		return LoginResult{}, err
 	}
 	// Auto-create a personal org + team so the user has somewhere to land.
@@ -1940,7 +2455,7 @@ func (s *Service) registerOpen(ctx context.Context, email, password, name, userA
 	u = s.patchBestEffort(ctx, u, identity.UserPatch{
 		DefaultOrgID: &space.orgID, DefaultTeamID: &space.team.ID,
 	}, "the landing defaults of the new account")
-	lc, err := s.signLogin(s.loginContextFromRows(u, []identity.Membership{space.membership}, space.orgID, []identity.OrgMembership{space.orgMembership}), NewAccountRoot())
+	lc, err := s.openPassword(ctx, s.loginContextFromRows(u, []identity.Membership{space.membership}, space.orgID, []identity.OrgMembership{space.orgMembership}), NewAccountRoot())
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -1964,13 +2479,17 @@ func (s *Service) registerWithInvitation(ctx context.Context, email, password, n
 	if !inv.AddressedTo(email) {
 		return LoginResult{}, ErrInvitationMismatch
 	}
-	hash, err := HashPassword(password)
+	if err := s.mintingCredentialStands(ctx, inv); err != nil {
+		return LoginResult{}, err
+	}
+	id := uuid.NewString()
+	hash, err := s.passwords.Hash(ctx, id, password)
 	if err != nil {
 		return LoginResult{}, err
 	}
 	now := s.now().UTC()
 	u := identity.User{
-		ID:           uuid.NewString(),
+		ID:           id,
 		Email:        email,
 		Name:         name,
 		PasswordHash: hash,
@@ -1980,12 +2499,20 @@ func (s *Service) registerWithInvitation(ctx context.Context, email, password, n
 	}
 	// Every read the registration needs runs before the account is written:
 	// a read that fails leaves no account behind and the invitation unspent.
-	grant, err := s.planOrgGrantForTeam(ctx, u.ID, inv.TeamID, inv.Role, now)
+	grant, err := s.planOrgGrantForTeam(ctx, u.ID, inv.TeamID, inv.OrgRoleOnAccept(), now)
 	if err != nil {
 		return LoginResult{}, err
 	}
-	if u, err = s.store.CreateUser(ctx, u); err != nil {
+	// After the invitation's checks and the work a taken address costs,
+	// and answered as one.
+	if err := s.refuseDeclaredRegistration(email); err != nil {
 		return LoginResult{}, err
+	}
+	if u, err = s.createWithPrimary(ctx, u, nil); err != nil {
+		return LoginResult{}, err
+	}
+	if s.RecordsEnabled() {
+		ctx = invitationProofs(ctx, inv)
 	}
 	// The invitation is CLAIMED before either access row: it is this
 	// accept's authority and the one write a concurrent off-boarding can
@@ -2028,7 +2555,7 @@ func (s *Service) registerWithInvitation(ctx context.Context, email, password, n
 	if grant.write != nil {
 		orgMems = append(orgMems, *grant.write)
 	}
-	lc, err := s.signLogin(s.loginContextFromRows(u, []identity.Membership{mb}, grant.orgID, orgMems), NewAccountRoot())
+	lc, err := s.openPassword(ctx, s.loginContextFromRows(u, []identity.Membership{mb}, grant.orgID, orgMems), NewAccountRoot())
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -2069,6 +2596,15 @@ func (s *Service) registerWithInvitation(ctx context.Context, email, password, n
 // the claim answers identity.ErrEmailAlreadyTaken. Either way the invitee
 // recovers by logging in with the password they just set and accepting an
 // invitation as an existing user, not by registering again.
+//
+// The standing of the personal access token that emailed inv is read again
+// once the claim has landed (mintingCredentialStands), for the same reason:
+// the check both accept paths make before it can be overtaken by a revoke
+// of that token, whose sweep (pkg/server revokeInvitationsMintedWith) lists
+// the pending rows only AFTER the revoke is written. A claim that lands
+// after the revoke reads it here and writes no access; one that lands
+// before it is an accept the revoke came too late for, and the sweep, which
+// lists pending rows only, neither takes nor reports it.
 func (s *Service) claimInvitation(ctx context.Context, inv identity.Invitation, userID string, at time.Time) error {
 	acceptedAt := at
 	inv.AcceptedAt = &acceptedAt
@@ -2079,22 +2615,33 @@ func (s *Service) claimInvitation(ctx context.Context, inv identity.Invitation, 
 		}
 		return err
 	}
-	return nil
+	return s.mintingCredentialStands(ctx, inv)
 }
 
 // grantOrgMembershipForTeam ensures the user holds an org membership in
-// the parent org of teamID, with at least the org-role implied by their
-// team role (never downgrades an existing higher org-role). Returns the
-// resolved orgID (empty if the team has no parent org yet).
-func (s *Service) grantOrgMembershipForTeam(ctx context.Context, userID, teamID string, teamRole identity.Role, now time.Time) (string, error) {
-	grant, err := s.planOrgGrantForTeam(ctx, userID, teamID, teamRole, now)
+// the parent org of teamID, at least the one a team grant at teamRole
+// mirrors (identity.OrgRoleForTeamRole: member, whatever the team rank —
+// never downgrades an existing higher org-role). Returns the resolved orgID
+// (empty if the team has no parent org yet).
+func (s *Service) grantOrgMembershipForTeam(ctx context.Context, userID, teamID string, teamRole identity.Role, teamChanged bool, now time.Time) (string, error) {
+	grant, err := s.planOrgGrantForTeam(ctx, userID, teamID, identity.OrgRoleForTeamRole(teamRole), now)
 	if err != nil {
 		return "", err
 	}
-	if err := s.applyOrgGrant(ctx, grant); err != nil {
-		return "", err
+	return grant.orgID, s.applyTeamMirror(ctx, grant, teamChanged)
+}
+
+// A login or invitation may upgrade the team alone (W139). Bind its
+// member mirror to the new authority without rewriting a higher org role
+// or touching a grant on every subsequent login.
+func (s *Service) applyTeamMirror(ctx context.Context, grant orgGrant, teamChanged bool) error {
+	if current := grant.current; teamChanged && current != nil && current.Role == identity.OrgRoleMember && len(grantProofs(ctx)) != 0 {
+		prev := current.Provenance.Resolve(string(current.Role), nil)
+		if !prev.Equal(mfa.Union(prev, grantProofs(ctx))) {
+			grant.write = current
+		}
 	}
-	return grant.orgID, nil
+	return s.applyOrgGrant(ctx, grant)
 }
 
 // orgGrant is the org membership a team grant is mirrored up to, decided
@@ -2102,16 +2649,19 @@ func (s *Service) grantOrgMembershipForTeam(ctx context.Context, userID, teamID 
 // (empty when it has none), write the membership row to write there — nil
 // when there is nothing to write.
 type orgGrant struct {
-	orgID string
-	write *identity.OrgMembership
+	orgID   string
+	current *identity.OrgMembership // a row that already meets the requested role
+	write   *identity.OrgMembership
 }
 
-// planOrgGrantForTeam reads what mirroring a team grant in teamID up to its
-// parent org takes. An existing org role at least the one the team role
-// implies is kept, never downgraded — so a read of it that FAILS is returned,
-// never taken for "no membership": writing over a role the read could not
-// see would demote it.
-func (s *Service) planOrgGrantForTeam(ctx context.Context, userID, teamID string, teamRole identity.Role, now time.Time) (orgGrant, error) {
+// planOrgGrantForTeam reads what writing the org membership want in the
+// parent org of teamID takes, for a team grant there: want is the org role
+// the grant carries up — identity.OrgRoleForTeamRole for an SSO grant, the
+// invitation's own (identity.Invitation.OrgRoleOnAccept) for an accept. An
+// existing org role at least want is kept, never downgraded — so a read of
+// it that FAILS is returned, never taken for "no membership": writing over a
+// role the read could not see would demote it.
+func (s *Service) planOrgGrantForTeam(ctx context.Context, userID, teamID string, want identity.OrgRole, now time.Time) (orgGrant, error) {
 	t, err := s.store.GetTeam(ctx, teamID)
 	if err != nil {
 		return orgGrant{}, err
@@ -2119,7 +2669,6 @@ func (s *Service) planOrgGrantForTeam(ctx context.Context, userID, teamID string
 	if t.OrgID == "" {
 		return orgGrant{}, nil
 	}
-	want := identity.OrgRoleForTeamRole(teamRole)
 	if want == "" {
 		// A team capability outside the ladder (config_editor) confers no org
 		// membership — never mirror it up (an org-member row would pass
@@ -2130,7 +2679,7 @@ func (s *Service) planOrgGrantForTeam(ctx context.Context, userID, teamID string
 	existing, err := s.store.GetOrgMembership(ctx, userID, t.OrgID)
 	switch {
 	case err == nil && existing.Role.AtLeast(want):
-		return orgGrant{orgID: t.OrgID}, nil
+		return orgGrant{orgID: t.OrgID, current: &existing}, nil
 	case err != nil && !errors.Is(err, identity.ErrNotFound):
 		return orgGrant{}, fmt.Errorf("auth: read org membership of user %s in org %s: %w", userID, t.OrgID, err)
 	}
@@ -2165,6 +2714,37 @@ func (s *Service) applyOrgGrant(ctx context.Context, grant orgGrant) error {
 // claimInvitation documents, witnessed by
 // TestAcceptInvitationForExistingUser_AFailedReadAfterTheClaimBurnsTheLink).
 func (s *Service) AcceptInvitationForExistingUser(ctx context.Context, userID, token string) (identity.Membership, error) {
+	if !s.RecordsEnabled() {
+		return s.acceptInvitation(ctx, userID, token)
+	}
+	actor, ok := FromContext(ctx)
+	if !ok || actor.Credential != CredentialAccessToken || actor.UserID != userID {
+		return identity.Membership{}, ErrNotDerivable
+	}
+	inv, err := s.store.GetInvitationByTokenHash(ctx, hashInvitationToken(token))
+	if errors.Is(err, identity.ErrNotFound) {
+		return identity.Membership{}, ErrInvitationNotFound
+	}
+	if err != nil {
+		return identity.Membership{}, err
+	}
+	change := GrantChange{MemberID: userID, TeamID: inv.TeamID, InvitationID: inv.ID, Kind: "accept_invitation", Accept: true}
+	var result identity.Membership
+	replayed, err := s.GrantMutation(ctx, actor, change, func(tx context.Context) error {
+		var err error
+		result, err = s.acceptInvitation(tx, userID, token)
+		return err
+	})
+	if err != nil {
+		return identity.Membership{}, err
+	}
+	if replayed {
+		return identity.Membership{}, identity.ErrInvitationUsed
+	}
+	return result, nil
+}
+
+func (s *Service) acceptInvitation(ctx context.Context, userID, token string) (identity.Membership, error) {
 	inv, err := s.store.GetInvitationByTokenHash(ctx, hashInvitationToken(token))
 	if errors.Is(err, identity.ErrNotFound) {
 		return identity.Membership{}, ErrInvitationNotFound
@@ -2182,8 +2762,16 @@ func (s *Service) AcceptInvitationForExistingUser(ctx context.Context, userID, t
 	if err != nil {
 		return identity.Membership{}, err
 	}
+	// The acceptee acts on its own account: one no session may continue on
+	// (disabled, erased, pending a password change) accepts nothing.
+	if refusal := sessionRefusal(u); refusal != nil {
+		return identity.Membership{}, refusal
+	}
 	if !inv.AddressedTo(u.Email) {
 		return identity.Membership{}, ErrInvitationMismatch
+	}
+	if err := s.mintingCredentialStands(ctx, inv); err != nil {
+		return identity.Membership{}, err
 	}
 	now := s.now().UTC()
 	mb := identity.Membership{
@@ -2212,7 +2800,7 @@ func (s *Service) AcceptInvitationForExistingUser(ctx context.Context, userID, t
 		// A first grant — the accept creates it, it lowers nothing.
 	case err != nil:
 		return identity.Membership{}, err
-	case existing.Role != "" && existing.Role != identity.RoleConfigEditor && !inv.Role.AtLeast(existing.Role):
+	case existing.Role != "" && !existing.Role.IsConfigOnly() && !inv.Role.AtLeast(existing.Role):
 		// The acceptee holds a LADDER grant and the role written does not
 		// cover it — the rank falls, off the ladder (config_editor) or to a
 		// lower rung. The sibling cap's own exemptions carry over: a
@@ -2228,8 +2816,11 @@ func (s *Service) AcceptInvitationForExistingUser(ctx context.Context, userID, t
 	// here leaves the invitation unspent and every row as it was — and once
 	// again after the claim, below, which is where the boundary is decided
 	// from (see this function's own doc for the price of that second read).
-	if _, err := s.planOrgGrantForTeam(ctx, u.ID, inv.TeamID, inv.Role, now); err != nil {
+	if _, err := s.planOrgGrantForTeam(ctx, u.ID, inv.TeamID, inv.OrgRoleOnAccept(), now); err != nil {
 		return identity.Membership{}, err
+	}
+	if s.RecordsEnabled() {
+		ctx = invitationProofs(ctx, inv)
 	}
 	// The invitation is CLAIMED before either access row: it is this
 	// accept's authority and the one write a concurrent off-boarding can
@@ -2243,11 +2834,15 @@ func (s *Service) AcceptInvitationForExistingUser(ctx context.Context, userID, t
 	// back with the grant, never a grant left outside its org. A read that
 	// fails here fails the accept with the invitation spent, the price
 	// claimInvitation names.
-	grant, err := s.planOrgGrantForTeam(ctx, u.ID, inv.TeamID, inv.Role, now)
+	grant, err := s.planOrgGrantForTeam(ctx, u.ID, inv.TeamID, inv.OrgRoleOnAccept(), now)
 	if err != nil {
 		return identity.Membership{}, err
 	}
-	if err := s.applyOrgGrant(ctx, grant); err != nil {
+	mirror := ctx
+	if s.RecordsEnabled() && existing.Role != "" && inv.OrgRoleOnAccept() == identity.OrgRoleMember {
+		mirror = withGrantProofs(ctx, existing.Provenance.Resolve(string(existing.Role), nil))
+	}
+	if err := s.applyTeamMirror(mirror, grant, true); err != nil {
 		return identity.Membership{}, err
 	}
 	if err := s.store.UpsertMembership(ctx, mb); err != nil {
@@ -2268,6 +2863,53 @@ func (s *Service) AcceptInvitationForExistingUser(ctx context.Context, userID, t
 	return mb, nil
 }
 
+// GrantOfOwnAcceptedInvitation answers the team grant userID holds through
+// the invitation token names, when that invitation was accepted BY userID:
+// the acceptee opening the same link again is shown the team it joined
+// instead of a refusal. ok is false for every other case — an invitation not
+// accepted yet, accepted by another account, or whose grant was removed
+// since — so the caller answers what it would have answered without it, and
+// nobody but the acceptee learns where the invitation led. It writes
+// nothing: the invitation stays spent.
+func (s *Service) GrantOfOwnAcceptedInvitation(ctx context.Context, userID, token string) (mb identity.Membership, ok bool, err error) {
+	if userID == "" || token == "" {
+		return identity.Membership{}, false, nil
+	}
+	inv, err := s.store.GetInvitationByTokenHash(ctx, hashInvitationToken(token))
+	if errors.Is(err, identity.ErrNotFound) {
+		return identity.Membership{}, false, nil
+	}
+	if err != nil {
+		return identity.Membership{}, false, err
+	}
+	if inv.AcceptedAt == nil || inv.AcceptedBy != userID {
+		return identity.Membership{}, false, nil
+	}
+	if actor, present := FromContext(ctx); present && s.RecordsEnabled() {
+		if actor.UserID != userID || actor.Credential != CredentialAccessToken {
+			return identity.Membership{}, false, ErrNotDerivable
+		}
+		team, e := s.store.GetTeam(ctx, inv.TeamID)
+		if errors.Is(e, identity.ErrNotFound) {
+			return identity.Membership{}, false, nil
+		}
+		if e != nil {
+			return identity.Membership{}, false, e
+		}
+		if _, _, e = s.StandingAt(ctx, actor, landing(team.OrgID, team.ID), ""); e != nil {
+			return identity.Membership{}, false, e
+		}
+	}
+	mb, err = s.store.GetMembership(ctx, userID, inv.TeamID)
+	if errors.Is(err, identity.ErrNotFound) {
+		return identity.Membership{}, false, nil
+	}
+	if err != nil {
+		return identity.Membership{}, false, err
+	}
+	return mb, true, nil
+}
+
 // Store returns the underlying identity store. Server handlers
 // reach for it to perform read-only joins (e.g. resolving team
 // names from membership rows) without proxying every accessor
@@ -2282,6 +2924,24 @@ func (s *Service) Store() identity.Store { return s.store }
 // Store() keeps the grant guard under its wrapper, one that passes a bare
 // store runs without it.
 func (s *Service) SetStoreForTest(st identity.Store) { s.store = st }
+
+// OpenSessionForTest writes the root of a new session lineage of userID in
+// the service's session store, born under the account's current session
+// generation, and answers the root an access token names to stand
+// (Identity.SessionLineage, Identity.SessionGeneration). It exists for
+// tests of another package that mint an access token without a login: an
+// access token stands only while its session does (CheckStanding).
+// Production code opens sessions through a login and never calls this.
+func (s *Service) OpenSessionForTest(ctx context.Context, userID string) (SessionRoot, error) {
+	root, err := NewSessionRoot(ctx, s.sessions, userID)
+	if err != nil {
+		return SessionRoot{}, err
+	}
+	if _, _, err := IssueSession(ctx, s.sessions, root, userID, "test", "", s.refreshTTL, mfa.AccountScope(), sessionVerdictForTest(userID, root)); err != nil {
+		return SessionRoot{}, err
+	}
+	return root, nil
+}
 
 // provisionUndoTimeout bounds a compensation whose request context may
 // already be done — the provisioning often failed BECAUSE the caller went
@@ -2316,7 +2976,7 @@ func (p *provisionUndo) compensate(ctx context.Context, cause error) error {
 	if len(p.steps) == 0 {
 		return cause
 	}
-	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), provisionUndoTimeout)
+	uctx, cancel := context.WithTimeout(withGateway(context.WithoutCancel(ctx), gatewayTried), provisionUndoTimeout)
 	defer cancel()
 	var left []string
 	for i := len(p.steps) - 1; i >= 0; i-- {
@@ -2516,8 +3176,10 @@ func (s *Service) CreateOrgFor(ctx context.Context, userID, name, slug string) (
 // stores (runs, board, forge connections, SSO providers, secrets) — those
 // become orphaned and unreachable rather than deleted. Intended for
 // super-admin cleanup of empty / migrated orgs; the caller (admin route)
-// gates on super-admin and refuses to delete the caller's active org.
+// gates on super-admin and refuses to delete the caller's active org. What the
+// organization had at the LLM gateway is purged before.
 func (s *Service) DeleteOrgCascade(ctx context.Context, orgID string) error {
+	ctx = withGateway(ctx, gatewayDone)
 	if orgID == "" {
 		return fmt.Errorf("auth: org id required")
 	}
@@ -2605,6 +3267,98 @@ func (s *Service) RestoreOrg(ctx context.Context, orgID string) (identity.Org, e
 	return o, nil
 }
 
+// InvitationRequest is what an invitation is minted from: the team it joins,
+// the address it is for, the team role accepting it grants, and the org role
+// it writes in the team's parent org. OrgRole empty names an org member
+// (identity.InvitationOrgRole); a capability off the ladder (config_editor)
+// names none and refuses one (ADR-078).
+type InvitationRequest struct {
+	TeamID    string
+	Email     string
+	Role      identity.Role
+	OrgRole   identity.OrgRole
+	InvitedBy string
+}
+
+// ErrInvitationNeedsEmail refuses an invitation minted for delivery by email
+// only (CreateEmailedInvitation) on an instance that sends no email: its
+// token would reach nobody.
+var ErrInvitationNeedsEmail = errors.New("auth: this instance sends no email, so an invitation minted from a personal access token has no way to reach its address: invite from the studio (team → Members → Invite), which shows the link to hand over")
+
+// ErrInvitationCredentialGone refuses the accept of an invitation whose
+// minting personal access token no longer stands (Invitation.MintedWith):
+// revoked, disabled, expired, its row gone, or its account disabled, erased
+// or pending a password change. What a token sent ends with it — or, while
+// the token is only disabled, is refused until it is enabled again. The
+// message names no account state (it says "suspended" for a disabled token):
+// whoever holds the link learns that it does not stand, nothing more.
+var ErrInvitationCredentialGone = errors.New("auth: the personal access token that sent this invitation does not stand (revoked, suspended or expired, or its owner's account is not active right now): ask the person who invited you for a new invitation, or to put their token or account back in order")
+
+// mintingCredentialStands answers whether the personal access token that
+// minted inv (Invitation.MintedWith) still stands, by the reading every
+// request it presents is held to (standing): nil for an invitation a session
+// minted, ErrInvitationCredentialGone for a token that does not stand — its
+// row revoked, disabled, expired or gone (ErrTokenRevoked), its account gone
+// (ErrSessionNotFound), disabled or erased (ErrAccountDisabled, which an
+// erased account answers too) or pending a password change
+// (ErrSessionRevoked) — and the read's own error when its standing could not
+// be read.
+//
+// InvitationCredentialStands exports it for the anonymous lookup, so an
+// invitee hears it before filling the registration form.
+func (s *Service) InvitationCredentialStands(ctx context.Context, inv identity.Invitation) error {
+	return s.mintingCredentialStands(ctx, inv)
+}
+
+func (s *Service) mintingCredentialStands(ctx context.Context, inv identity.Invitation) error {
+	if inv.MintedWith == "" {
+		return nil
+	}
+	// The cause stays out of the answer: whoever holds the invitation link
+	// learns that it does not stand, not the state of its sender's account.
+	scope := mfa.AccountScope()
+	if inv.TeamID != "" {
+		team, err := s.store.GetTeam(ctx, inv.TeamID)
+		if errors.Is(err, identity.ErrNotFound) {
+			return ErrInvitationCredentialGone
+		}
+		if err != nil {
+			return err
+		}
+		scope = landing(team.OrgID, team.ID)
+	}
+	// This check runs both at delivery and at acceptance, when the
+	// bearer belongs to somebody else. Reconstruct the minter's pin from
+	// the named row and its own parent, never from that bearer.
+	id := Identity{UserID: inv.InvitedBy, Credential: CredentialPAT, CredentialID: inv.MintedWith}
+	if s.readPAT != nil {
+		row, err := s.readPAT(ctx, inv.MintedWith, s.now().UTC())
+		if err != nil {
+			return err
+		}
+		if row.TeamID != "" {
+			team, err := s.store.GetTeam(ctx, row.TeamID)
+			if errors.Is(err, identity.ErrNotFound) {
+				return ErrInvitationCredentialGone
+			}
+			if err != nil {
+				return err
+			}
+			id.TeamPin, id.OrgPin = row.TeamID, team.OrgID
+		}
+	}
+	_, _, err := s.StandingAt(ctx, id, scope, "")
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, ErrTokenRevoked), errors.Is(err, ErrSessionNotFound),
+		errors.Is(err, ErrSessionRevoked), errors.Is(err, ErrAccountDisabled), errors.Is(err, ErrRestricted), errors.Is(err, ErrStepUp), errors.Is(err, ErrPATPolicy), errors.Is(err, ErrNotDerivable):
+		return ErrInvitationCredentialGone
+	default:
+		return fmt.Errorf("auth: confirm the personal access token that sent invitation %s: %w", inv.ID, err)
+	}
+}
+
 // CreateInvitation issues a fresh invitation. The plaintext token is
 // returned (caller emails it) and only its hash is persisted.
 //
@@ -2612,32 +3366,152 @@ func (s *Service) RestoreOrg(ctx context.Context, orgID string) (identity.Org, e
 // credential it is minted from, so the context must carry the derivation
 // chokepoint's verdict for it — the gate stamped it after its ask granted —
 // and a call whose context carries none is refused, whatever calls this.
-func (s *Service) CreateInvitation(ctx context.Context, teamID, email string, role identity.Role, invitedBy string) (token string, inv identity.Invitation, err error) {
+func (s *Service) CreateInvitation(ctx context.Context, req InvitationRequest) (token string, inv identity.Invitation, err error) {
 	if _, err := RequireMintVerdict(ctx, MintTeamToken, "auth.Service.CreateInvitation"); err != nil {
 		return "", identity.Invitation{}, err
 	}
-	if !role.Valid() {
+	return s.mintInvitation(ctx, req, time.Time{}, "")
+}
+
+// SealedInvitation is an invitation minted for delivery by email only
+// (CreateEmailedInvitation). Its token stays in this package: the caller
+// holds the row — to confirm its caps against once it has landed — and hands
+// it to DeliverInvitation, and nothing outside pkg/auth can read the token
+// or put one in.
+type SealedInvitation struct {
+	Invitation identity.Invitation
+	seal       *invitationSeal
+}
+
+// invitationSeal is what a SealedInvitation keeps from its holder: the token
+// and the address it was minted for. Behind a pointer, a %v or %+v of the
+// sealed value prints an address rather than the token, and the delivery
+// reads the address sealed at the mint — an edit of the exported row's Email
+// redirects nothing.
+type invitationSeal struct {
+	token string
+	to    string
+}
+
+// CreateEmailedInvitation issues an invitation whose token only the invited
+// address's mailbox receives (MintEmailedInvitation): the minter gets the
+// row and never the token, and DeliverInvitation sends it. Accepting it is
+// bound to that address (identity.Invitation.AddressedTo), so the credential
+// that minted it holds nothing it could join with. It lives no longer than
+// that credential: it expires no later (FromContext's ExpiresAt; a personal
+// access token with no expiry leaves the invitation's own TTL), and the row
+// names the token (Invitation.MintedWith) so an accept refuses it once the
+// token no longer stands — revoked, expired, its account disabled
+// (mintingCredentialStands). An instance that sends no email refuses it
+// (ErrInvitationNeedsEmail).
+func (s *Service) CreateEmailedInvitation(ctx context.Context, req InvitationRequest) (SealedInvitation, error) {
+	if _, err := RequireMintVerdict(ctx, MintEmailedInvitation, "auth.Service.CreateEmailedInvitation"); err != nil {
+		return SealedInvitation{}, err
+	}
+	if !s.EmailEnabled() {
+		return SealedInvitation{}, ErrInvitationNeedsEmail
+	}
+	var notAfter time.Time
+	var mintedWith string
+	if id, ok := FromContext(ctx); ok {
+		notAfter = id.ExpiresAt
+		if id.Credential == CredentialPAT {
+			mintedWith = id.CredentialID
+		}
+	}
+	tok, inv, err := s.mintInvitation(ctx, req, notAfter, mintedWith)
+	if err != nil {
+		return SealedInvitation{}, err
+	}
+	return SealedInvitation{Invitation: inv, seal: &invitationSeal{token: tok, to: inv.Email}}, nil
+}
+
+// InvitationMail is what an invitation email names besides the invitation
+// itself: the team's and org's display names, and who invited.
+type InvitationMail struct {
+	TeamName  string
+	OrgName   string
+	InvitedBy string
+}
+
+// InvitationMessage renders the email that carries an invitation's token to
+// its address.
+func (s *Service) InvitationMessage(inv identity.Invitation, token string, d InvitationMail) mail.Message {
+	return mail.RenderInvitation(inv.Email, mail.InviteData{
+		TeamName:  d.TeamName,
+		Role:      string(inv.Role),
+		OrgName:   d.OrgName,
+		OrgRole:   string(inv.OrgRoleOnAccept()),
+		AcceptURL: s.publicURL + "/invitations/accept?token=" + token,
+		InvitedBy: d.InvitedBy,
+	})
+}
+
+// DeliverInvitation sends a sealed invitation's token to its address, and
+// answers whether the mail relay took it: an invitation it could not deliver
+// reaches nobody, so the caller takes the row back.
+func (s *Service) DeliverInvitation(ctx context.Context, sealed SealedInvitation, d InvitationMail) error {
+	if sealed.seal == nil || sealed.seal.token == "" {
+		return fmt.Errorf("auth: invitation %s carries no token to deliver: only CreateEmailedInvitation seals one", sealed.Invitation.ID)
+	}
+	if !s.EmailEnabled() {
+		return ErrInvitationNeedsEmail
+	}
+	inv := sealed.Invitation
+	inv.Email = sealed.seal.to
+	if err := s.mailer.Send(ctx, s.InvitationMessage(inv, sealed.seal.token, d)); err != nil {
+		return fmt.Errorf("auth: send invitation %s to %s: %w", inv.ID, inv.Email, err)
+	}
+	return nil
+}
+
+// mintInvitation writes the invitation req names and answers its plaintext
+// token. Its callers are the two primitives above, each of which demanded
+// its own verdict first. notAfter, when set, is the latest the invitation
+// may expire at.
+func (s *Service) mintInvitation(ctx context.Context, req InvitationRequest, notAfter time.Time, mintedWith string) (token string, inv identity.Invitation, err error) {
+	if !req.Role.Valid() {
 		return "", identity.Invitation{}, identity.ErrInvalidRole
 	}
-	if _, err := s.store.GetTeam(ctx, teamID); errors.Is(err, identity.ErrNotFound) {
+	if req.OrgRole != "" && !req.OrgRole.Valid() {
+		return "", identity.Invitation{}, fmt.Errorf("%w: org role %q", identity.ErrInvalidRole, req.OrgRole)
+	}
+	orgRole := identity.InvitationOrgRole(req.Role, req.OrgRole)
+	if req.OrgRole != "" && orgRole == "" {
+		return "", identity.Invitation{}, fmt.Errorf("%w: a %s invitation carries no org role (ADR-078), so it cannot name org %s", identity.ErrInvalidRole, req.Role, req.OrgRole)
+	}
+	// The invitation is accepted by the account holding its address, and its
+	// token may be mailed there: an address that does not parse as a single
+	// bare mailbox is one no account can hold (Register refuses it too).
+	email, err := identity.ValidateEmail(req.Email)
+	if err != nil {
+		return "", identity.Invitation{}, err
+	}
+	if _, err := s.store.GetTeam(ctx, req.TeamID); errors.Is(err, identity.ErrNotFound) {
 		return "", identity.Invitation{}, ErrTeamNotFound
 	} else if err != nil {
-		return "", identity.Invitation{}, fmt.Errorf("auth: read team %s: %w", teamID, err)
+		return "", identity.Invitation{}, fmt.Errorf("auth: read team %s: %w", req.TeamID, err)
 	}
 	tok, _, err := GenerateRandomToken(32)
 	if err != nil {
 		return "", identity.Invitation{}, err
 	}
 	now := s.now().UTC()
+	expires := now.Add(InvitationTTL)
+	if !notAfter.IsZero() && notAfter.Before(expires) {
+		expires = notAfter.UTC()
+	}
 	inv = identity.Invitation{
-		ID:        uuid.NewString(),
-		TeamID:    teamID,
-		Email:     identity.NormalizeEmail(email),
-		Role:      role,
-		TokenHash: hashInvitationToken(tok),
-		InvitedBy: invitedBy,
-		CreatedAt: now,
-		ExpiresAt: now.Add(InvitationTTL),
+		ID:         uuid.NewString(),
+		TeamID:     req.TeamID,
+		Email:      email,
+		Role:       req.Role,
+		OrgRole:    orgRole,
+		MintedWith: mintedWith,
+		TokenHash:  hashInvitationToken(tok),
+		InvitedBy:  req.InvitedBy,
+		CreatedAt:  now,
+		ExpiresAt:  expires,
 	}
 	// An invitation addressed to an account under erasure would outlive the
 	// erasure's sweep by address: refused before the write, and taken back
@@ -2648,8 +3522,13 @@ func (s *Service) CreateInvitation(ctx context.Context, teamID, email string, ro
 	if err := s.store.CreateInvitation(ctx, inv); err != nil {
 		return "", identity.Invitation{}, err
 	}
-	if err := s.refuseAddressUnderErasure(ctx, inv.Email); err != nil {
-		if derr := s.store.DeleteInvitation(ctx, inv.ID); derr != nil {
+	check, stop := invitationCheckContext(ctx)
+	err = s.refuseAddressUnderErasure(check, inv.Email)
+	stop()
+	if err != nil {
+		undo, cancel := invitationCheckContext(ctx)
+		defer cancel()
+		if derr := s.store.DeleteInvitation(undo, inv.ID); derr != nil {
 			err = errors.Join(err, fmt.Errorf("auth: take back invitation %s: %w", inv.ID, derr))
 		}
 		return "", identity.Invitation{}, err
@@ -2657,11 +3536,24 @@ func (s *Service) CreateInvitation(ctx context.Context, teamID, email string, ro
 	return tok, inv, nil
 }
 
+// A standalone insert is already visible. Its address check must survive a
+// disconnect so the server can still confirm the creator's rank. A failed
+// check gets a separate budget to withdraw the invitation. In a transaction
+// both calls keep the act's cancellation and deadline.
+func invitationCheckContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if credentialtx.InTransaction(ctx) {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), grantTakeBackTimeout)
+}
+
 // refuseAddressUnderErasure answers ErrGrantRefused when email belongs to an
 // erased account — one whose erasure has not yet anonymized the row, since
 // an anonymized row no longer carries the address.
 func (s *Service) refuseAddressUnderErasure(ctx context.Context, email string) error {
-	u, err := s.store.GetUserByEmail(ctx, email)
+	// The account holding the address, as its current one or in its history:
+	// the erasure reaches both until it frees them.
+	u, err := s.store.GetUserHoldingEmail(ctx, email)
 	if errors.Is(err, identity.ErrNotFound) {
 		return nil
 	}
@@ -2710,7 +3602,13 @@ func (s *Service) CreateUserAndPersonalTeam(ctx context.Context, email, name, pa
 		}
 		return existing, identity.Team{}, nil
 	}
-	hash, err := HashPassword(password)
+	// Only a new account is held to the address rule: an existing one is
+	// answered as it is, whatever address it was created under.
+	if _, err := identity.ValidateEmail(email); err != nil {
+		return identity.User{}, identity.Team{}, fmt.Errorf("auth: provision an account for %q: %w", email, err)
+	}
+	id := uuid.NewString()
+	hash, err := s.passwords.Hash(ctx, id, password)
 	if err != nil {
 		return identity.User{}, identity.Team{}, err
 	}
@@ -2719,7 +3617,7 @@ func (s *Service) CreateUserAndPersonalTeam(ctx context.Context, email, name, pa
 	}
 	now := s.now().UTC()
 	u := identity.User{
-		ID:           uuid.NewString(),
+		ID:           id,
 		Email:        email,
 		Name:         name,
 		PasswordHash: hash,
@@ -2758,15 +3656,12 @@ type personalSpace struct {
 // createPersonalTeam provisions a personal Org wrapping a personal Team
 // for the given user, adds owner memberships at both levels, and returns
 // what it wrote. The personal org preserves the single-user
-// UX: one org, one team, the user owns both. Slugs derive from the email
-// local-part with a numeric suffix on collision (org and team share the
-// base; the team slug is suffixed "-team" to keep the namespaces clean).
+// UX: one org, one team, the user owns both. Each slug is drawn.
 //
 // It OWNS the compensation of its four writes, as CreateOrgFor owns its own:
 // whatever committed is removed when a later write fails, so a signup that
-// cannot finish leaves no personal org and no personal team holding the
-// slugs — the orphan a retry collided with, pushing the space of the account
-// that finally registers to <base>-2. Its three callers (registerOpen, the
+// cannot finish leaves no personal org and no personal team behind,
+// owned by an account that never got them. Its three callers (registerOpen, the
 // SSO first login, the bootstrap) therefore have nothing to undo of the
 // space. What it does NOT undo is the ACCOUNT row its callers wrote before
 // it: the identity store has no account delete (#2655 R1), so the email
@@ -2789,20 +3684,12 @@ func (s *Service) createPersonalSpaceIn(ctx context.Context, u identity.User, no
 	if err != nil {
 		return personalSpace{}, err
 	}
-	base := identity.SlugifyTeamName(u.Email)
-	if base == "" {
-		base = "team"
-	}
-	for attempt := 0; attempt < 10; attempt++ {
-		slug := base
-		if attempt > 0 {
-			slug = fmt.Sprintf("%s-%d", base, attempt+1)
-		}
+	for attempt := 0; attempt < personalSlugAttempts; attempt++ {
 		t := identity.Team{
 			ID:        uuid.NewString(),
 			OrgID:     org.ID,
-			Name:      defaultPersonalTeamName(u),
-			Slug:      slug,
+			Name:      identity.PersonalSpaceName(u),
+			Slug:      identity.NewPersonalSpaceSlug(),
 			CreatedBy: u.ID,
 			CreatedAt: now,
 			UpdatedAt: now,
@@ -2836,23 +3723,15 @@ func (s *Service) createPersonalSpaceIn(ctx context.Context, u identity.User, no
 }
 
 // createPersonalOrg provisions an Org with Personal=true and an owner
-// org-membership, and returns both. Slug derives from the email local-part
-// with a numeric suffix on collision. Write phase too: each write it commits
-// pushes its undo, bounded to the org id THIS call minted.
+// org-membership, and returns both. The slug is drawn, never derived from the
+// address, and drawn again on a collision. Write phase too: each write it
+// commits pushes its undo, bounded to the org id THIS call minted.
 func (s *Service) createPersonalOrg(ctx context.Context, u identity.User, now time.Time, undo *provisionUndo) (identity.Org, identity.OrgMembership, error) {
-	base := identity.SlugifyTeamName(u.Email)
-	if base == "" {
-		base = "org"
-	}
-	for attempt := 0; attempt < 10; attempt++ {
-		slug := base
-		if attempt > 0 {
-			slug = fmt.Sprintf("%s-%d", base, attempt+1)
-		}
+	for attempt := 0; attempt < personalSlugAttempts; attempt++ {
 		o := identity.Org{
 			ID:        uuid.NewString(),
-			Name:      defaultPersonalTeamName(u),
-			Slug:      slug,
+			Name:      identity.PersonalSpaceName(u),
+			Slug:      identity.NewPersonalSpaceSlug(),
 			CreatedBy: u.ID,
 			CreatedAt: now,
 			UpdatedAt: now,
@@ -2885,13 +3764,6 @@ func (s *Service) createPersonalOrg(ctx context.Context, u identity.User, now ti
 	return identity.Org{}, identity.OrgMembership{}, errors.New("auth: could not allocate slug for personal org")
 }
 
-func defaultPersonalTeamName(u identity.User) string {
-	if u.Name != "" {
-		return u.Name + "'s team"
-	}
-	return u.Email
-}
-
 // hashInvitationToken is a thin wrapper used only to keep this
 // package self-contained without exposing the hashing scheme to
 // callers.
@@ -2899,9 +3771,8 @@ func hashInvitationToken(token string) string {
 	return HashRefreshToken(token)
 }
 
-// dummyHash is a pre-computed argon2id hash of a fixed string used
-// to spend equivalent CPU on a not-found lookup so an attacker
-// cannot enumerate accounts via timing. The plaintext is unknown to
-// VerifyPassword, so it always returns (false, nil).
-const dummyHash = "$argon2id$v=19$m=65536,t=2,p=1$YWFhYWFhYWFhYWFhYWFhYQ$" +
-	"sBzKvHEqs+sN1iUqXQU8/lLrUgnExwa3JG6lFfCh9HE"
+func sessionVerdictForTest(id string, root SessionRoot) mfa.Verdict {
+	now := time.Now().UTC()
+	c := mfa.Credential{ID: "password", Version: 1, Method: mfa.KindPassword, Level: mfa.AAL1, Anchors: mfa.Anchors{}}
+	return mfa.Evaluate(mfa.Request{AccountID: id, Root: root.ID, Generation: root.Generation, Scope: mfa.AccountScope(), Use: mfa.Open, Account: mfa.Account{Credentials: []mfa.Credential{c}}, Verified: []mfa.Proof{c.Proof(now)}, Now: now}).Verdict
+}

@@ -3,9 +3,9 @@ package runtime
 import (
 	"fmt"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ---------------------------------------------------------------------------
@@ -25,42 +25,58 @@ func unitSuffix(unit string) string {
 // a candidate. Unconditional and `else` edges always qualify — their
 // fallback role is settled later, by the selection order.
 //
-// Loop and foreach back-edges consult this BEFORE their own bookkeeping:
-// a conditional back-edge whose condition is false was never a candidate,
-// and must not be priced against the budget or reported as a loop that
-// could not be funded. The verdict matches what the selection code below
-// would conclude for the same edge, so an early skip here is the same
-// decision taken sooner.
-func (e *Engine) edgeConditionHolds(edge *ir.Edge, fromNodeID, logPrefix string, output map[string]any, rs *runState, exprCtx **expr.Context) bool {
+// Loop back-edges consult this BEFORE their own bookkeeping: a conditional
+// back-edge whose condition is false was never a candidate, and must not be
+// priced against the budget or reported as a loop that could not be funded.
+// The verdict matches what the selection code below would conclude for the
+// same edge, so an early skip here is the same decision taken sooner. A
+// `when` that fails to evaluate is no verdict: its error is returned for the
+// caller to settle as the selection settles any failed `when` (whenFailed),
+// once — the run's stop and the exact contract's refusal fail the crossing,
+// any other failure skips the edge.
+func (e *Engine) edgeConditionHolds(edge *ir.Edge, fromNodeID, logPrefix string, output map[string]any, rs *runState, exprCtx **expr.Context) (bool, error) {
 	if edge.Expression != nil {
 		if *exprCtx == nil {
 			*exprCtx = e.exprContext(rs, output)
 		}
-		ok, err := e.edgeWhenHolds(rs.ctx, edge, fromNodeID, *exprCtx)
-		if err != nil {
-			// Selection reports the failure; staying quiet here avoids
-			// logging the same broken expression twice per crossing.
-			return false
-		}
-		return ok
+		return e.edgeWhenHolds(rs.ctx, edge, fromNodeID, *exprCtx)
 	}
 	if edge.Condition == "" {
-		return true
+		return true, nil
 	}
 	val, ok := output[edge.Condition]
 	if !ok {
-		return false
+		return false, nil
 	}
 	boolVal, isBool := val.(bool)
 	if !isBool {
 		e.logger.Warn("%s: node %q: condition field %q is %T, expected bool — edge to %q skipped",
 			logPrefix, fromNodeID, edge.Condition, val, edge.To)
-		return false
+		return false, nil
 	}
 	if edge.Negated {
 		boolVal = !boolVal
 	}
-	return boolVal
+	return boolVal, nil
+}
+
+// whenFailed settles a `when` of edge that failed to evaluate. The run's stop
+// (contextStopped) and the exact contract's refusal (whenRefusal) decided
+// nothing about the edge: each is returned for the selection to fail the
+// crossing on — read as a false `when`, either would hand the crossing to a
+// sibling, an `else` or a fallback the expression never chose, and a stop
+// would then be checkpointed at that node. Any other failure is the edge's to
+// skip: logged, and nil.
+func (e *Engine) whenFailed(rs *runState, edge *ir.Edge, fromNodeID, logPrefix string, err error) error {
+	if contextStopped(rs.ctx, err) {
+		return selectionStop(rs.ctx, fromNodeID, whenSite(edge))
+	}
+	if refusal := whenRefusal(edge, fromNodeID, err); refusal != nil {
+		return refusal
+	}
+	e.logger.Warn("%s: node %q: edge `when` expression %q failed: %v — edge to %q skipped",
+		logPrefix, fromNodeID, edge.ExpressionSrc, err, edge.To)
+	return nil
 }
 
 // evaluateEdgesWithLoopsRS is the rs-aware variant: it evaluates edge `when`
@@ -111,9 +127,24 @@ func (e *Engine) evaluateEdgesWithLoopsRS(fromNodeID, logPrefix string, output m
 
 		if edge.LoopName != "" {
 			loop, ok := e.workflow.Loops[edge.LoopName]
-			if ok && e.edgeConditionHolds(edge, fromNodeID, logPrefix, output, rs, &exprCtx) {
+			holds := false
+			if ok {
+				var whenErr error
+				if holds, whenErr = e.edgeConditionHolds(edge, fromNodeID, logPrefix, output, rs, &exprCtx); whenErr != nil {
+					if failure := e.whenFailed(rs, edge, fromNodeID, logPrefix, whenErr); failure != nil {
+						return nil, failure
+					}
+					continue
+				}
+			}
+			if holds {
 				maxIter, err := e.resolveLoopMaxChecked(loop, rs)
 				if err != nil {
+					// An expression cap the run's stop interrupted did not fail
+					// to resolve: the crossing stops, whatever its fallback role.
+					if contextStopped(rs.ctx, err) {
+						return nil, selectionStop(rs.ctx, fromNodeID, fmt.Sprintf("loop %q cap", edge.LoopName))
+					}
 					capErr := &RuntimeError{Code: ErrCodeExpressionFailed, NodeID: fromNodeID, Message: err.Error(), Hint: "the loop cap must resolve to a non-negative integer at this crossing"}
 					if edge.Condition != "" || edge.Expression != nil {
 						return nil, capErr
@@ -197,7 +228,11 @@ func (e *Engine) evaluateEdgesWithLoopsRS(fromNodeID, logPrefix string, output m
 				// against what the budget has left. Skipping the back-edge
 				// hands the run to its exit path with the work it banked,
 				// where dying mid-iteration on the hard cap would strand it.
-				if v := e.loopBudgetShortfall(edge.LoopName, rs); v != nil {
+				v, err := e.loopBudgetShortfall(edge.LoopName, rs)
+				if err != nil {
+					return nil, &RuntimeError{Code: ErrCodeExpressionFailed, NodeID: fromNodeID, Message: err.Error(), Hint: inexactArithmeticHint, Cause: err}
+				}
+				if v != nil {
 					spent, remaining, _, _, unit := v.display()
 					e.logger.Warn("%s: node %q: edge to %q skipped — loop %q cannot fund another iteration (%s: %.2f%s left, last one took %.2f%s), falling through to the exit path",
 						logPrefix, fromNodeID, edge.To, edge.LoopName, v.dimension, remaining, unitSuffix(unit), spent, unitSuffix(unit))
@@ -224,7 +259,16 @@ func (e *Engine) evaluateEdgesWithLoopsRS(fromNodeID, logPrefix string, output m
 		// index+1 has reached the collection length.
 		if edge.ForeachName != "" {
 			if fe, ok := e.workflow.Foreaches[edge.ForeachName]; ok {
-				count := len(e.resolveForeachCollection(fe, rs.scope()))
+				coll, err := e.resolveForeachCollection(fe, rs.scope())
+				if err != nil {
+					// A collection the run's stop interrupted reading is no
+					// refused one: the crossing stops.
+					if contextStopped(rs.ctx, err) {
+						return nil, selectionStop(rs.ctx, fromNodeID, fmt.Sprintf("foreach %q collection", edge.ForeachName))
+					}
+					return nil, &RuntimeError{Code: ErrCodeExpressionFailed, NodeID: fromNodeID, Message: err.Error(), Hint: "the run's exact numeric contract refuses this collection's JSON text: a repeated object key or invalid Unicode", Cause: err}
+				}
+				count := len(coll)
 				if idx := rs.loopCounters[foreachCounterKey(edge.ForeachName)]; idx+1 >= count {
 					e.logger.Warn("%s: node %q: edge to %q skipped — foreach %q exhausted (%d/%d)",
 						logPrefix, fromNodeID, edge.To, edge.ForeachName, idx+1, count)
@@ -248,8 +292,9 @@ func (e *Engine) evaluateEdgesWithLoopsRS(fromNodeID, logPrefix string, output m
 			}
 			ok, err := e.edgeWhenHolds(rs.ctx, edge, fromNodeID, exprCtx)
 			if err != nil {
-				e.logger.Warn("%s: node %q: edge `when` expression %q failed: %v — edge to %q skipped",
-					logPrefix, fromNodeID, edge.ExpressionSrc, err, edge.To)
+				if failure := e.whenFailed(rs, edge, fromNodeID, logPrefix, err); failure != nil {
+					return nil, failure
+				}
 				continue
 			}
 			if ok {

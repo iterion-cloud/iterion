@@ -26,7 +26,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ClaimLease mirrors the unexported retryClaimLease of pkg/store/mongo: how

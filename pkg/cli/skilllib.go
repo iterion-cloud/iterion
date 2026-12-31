@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/plugin"
-	"github.com/SocialGouv/iterion/pkg/skilllib"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/plugin"
+	"github.com/iterion-cloud/iterion/pkg/skilllib"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // SkillOptions carries the shared inputs for the `iterion skill` subcommands.

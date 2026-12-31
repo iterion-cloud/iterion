@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func (s *Server) handlePipelineBoard(w http.ResponseWriter, r *http.Request) {
@@ -737,7 +737,7 @@ func (b *pipelineProjectionBuilder) addRootCard(root *store.Run, issue *native.I
 		WorkflowName:      root.WorkflowName,
 		BotID:             pipelineRunBotID(root),
 		Status:            root.Status,
-		Error:             root.Error,
+		Error:             store.WithoutCredentialIdentities(root.Error),
 		Failed:            pipelineRunFailed(root.Status),
 		ReservesSlot:      reserves,
 		ExecutedNodes:     rootExec,

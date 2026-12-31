@@ -8,10 +8,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
-// Review-tier tests (native:685 / SocialGouv/iterion#685): prove the
+// Review-tier tests (native:685 / iterion-cloud/iterion#685): prove the
 // `review_tier` preset (glance/guard/audit) routes review-pr's REAL
 // bots/review-pr/main.bot through the right reviewer nodes, using the
 // deterministic scenario stub (no LLM) — the DSL-level guard for the

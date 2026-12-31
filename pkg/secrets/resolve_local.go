@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // ResolveLocalCredentials resolves the named secrets from a local (file-backed)
@@ -23,7 +23,11 @@ func ResolveLocalCredentials(ctx context.Context, store GenericSecretStore, seal
 	if store == nil || sealer == nil || len(names) == 0 {
 		return creds, nil
 	}
-	resolved, err := ResolveGeneric(ctx, store, LocalScopeTeam, "", names, sealer, logger)
+	// A local launch records its uses on the store it reads; the ledger
+	// lives for this resolution only (a desktop launches rarely enough that
+	// one write per secret per launch needs no shared throttle).
+	uses := NewUseLedger(logger, map[CredentialKind]UseMarker{CredentialGenericSecret: GenericSecretUseMarker(store)})
+	resolved, err := ResolveGeneric(ctx, store, LocalScopeTeam, "", names, sealer, uses, logger)
 	if err != nil {
 		return Credentials{}, err
 	}

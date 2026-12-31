@@ -4,8 +4,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Platform LLM credentials — the DB-backed form of the runner-pod env
@@ -62,7 +62,7 @@ func (s *Server) handleAdminListPlatformApiKeys(w http.ResponseWriter, r *http.R
 	// Platform keys are always team-wide rows ("" requesting user →
 	// user-scoped rows excluded, which the create path never writes).
 	keys, err := s.apiKeys.ListByTeam(r.Context(), secrets.PlatformTenantID, "")
-	s.writeApiKeyList(w, r, keys, err)
+	s.writeApiKeyList(w, r, secrets.PlatformTenantID, keys, err)
 }
 
 func (s *Server) handleAdminCreatePlatformApiKey(w http.ResponseWriter, r *http.Request) {

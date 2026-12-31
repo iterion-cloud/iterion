@@ -2,6 +2,7 @@ package bundle
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -9,15 +10,17 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/yamlx"
+	"github.com/iterion-cloud/iterion/internal/yamlx"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // CurrentManifestSchema is the manifest schema version this build understands.
@@ -136,6 +139,13 @@ type Manifest struct {
 	// error. Normalized to lowercase-trimmed, deduped form at parse.
 	Tags []string `yaml:"tags,omitempty"`
 
+	// Tier is the bot's maturity in the CLOSED set BotTiers (stable, beta,
+	// alpha, internal) — the one seat every roster, filter and catalogue
+	// badge reads it from. An unknown value is refused at decode
+	// (UnknownTierError); an absent one loads, and bundlelint warns (C275).
+	// Normalized to lowercase-trimmed form at parse.
+	Tier string `yaml:"tier,omitempty"`
+
 	// DispatchVars maps the issue into THIS bot's input vars when the
 	// dispatcher runs it (e.g. {"feature_prompt": "{{issue.title}}\n\n
 	// {{issue.body}}"} for feature-dev, {"scope_notes": "…"} for a
@@ -180,7 +190,7 @@ type Manifest struct {
 	// machine-read routing contract consumed by the command router
 	// (pkg/webhooks), the auto-provisioner (pkg/forge), and the cloud
 	// scheduler (pkg/cloudsched). Empty = the bot is not directly
-	// triggerable on a repo (orchestrators like Nexie/Evoly). A bundle that
+	// triggerable on a repo (orchestrators like Nexie/Deep Blue). A bundle that
 	// declares only a legacy forge: block is treated as having the
 	// synthetic set from SyntheticInvocations.
 	Invocations []Invocation `yaml:"invocations,omitempty"`
@@ -650,11 +660,17 @@ const (
 	ForgeEventIssueLabeled = "issue_labeled"
 )
 
-// DefaultForgeSecretName is the workflow-secret name an integration
-// binds the connection's forge token under when a manifest's
-// forge.secret is empty. Matches the name review-pr / revi-converse
-// declare in their .bot `secrets:` block.
+// DefaultForgeSecretName is the name an integration pins the
+// connection's forge token under when a manifest's forge.secret is empty:
+// the first of secrets.CloneCredentialNames, the names the server resolves
+// a run's clone credential under.
 const DefaultForgeSecretName = "forge_token"
+
+// ErrForgeSecretNotCloneCredential identifies a manifest whose forge.secret
+// names no clone credential (secrets.CloneCredentialNames): the server
+// resolves a run's clone credential under those names only, so a pin under
+// any other name would be silently ignored.
+var ErrForgeSecretNotCloneCredential = errors.New("forge.secret is not a clone credential name")
 
 // KnownForgeEvents is the closed set of normalized event names a
 // manifest may declare in forge.events. decodeManifest rejects anything
@@ -713,6 +729,104 @@ const (
 // forge's Actions permission.
 const ForgeScopeActions = "actions"
 
+// ForgeScopeSecurityAlerts is the scope a bot declares to read a
+// repository's security alerts (code scanning, Dependabot) and, at write,
+// to dismiss them (forge.SecurityAlertClient), as ADR-177's posture bot
+// does. At read it mints the alert-read capability into the run's publish
+// grant; at write, the dismissal capability as well. Both cross the
+// deterministic publish surface, where the server mints a token per call
+// narrowed to the one repository and the one permission, and enforces the
+// dismissal policy. It never widens the run's own forge token: no run token
+// carries the forge's security_events or vulnerability_alerts permission.
+const ForgeScopeSecurityAlerts = "security_alerts"
+
+// ForgeScopeSecurityAlertsOrg is the scope a bot declares to read the
+// Dependabot alerts of a whole GitHub organization, as the vulnerability
+// sentinel does: at read or above it mints the org alert-read capability
+// into the run's publish grant. The read crosses the deterministic publish
+// surface, where the server mints a token per call from the team's GitHub
+// App connection installed on that organization with security read
+// enabled. No run holds an organization-wide token.
+const ForgeScopeSecurityAlertsOrg = "security_alerts_org"
+
+// The schedule-row vars the server reads for a bot declaring
+// ForgeScopeSecurityAlerts at write. SecurityAlertsModeVar must read
+// SecurityAlertsModeEnforce on the row that launched the run for the
+// server to make a dismissal. Any other value, or none, leaves dismissals
+// proposed. SecurityAlertsMaxDismissalsVar caps the dismissals one run's
+// grant may make. Both are an operator's, written on the schedule row by a
+// team admin. They are RESERVED names, distinct from any bot's own `mode`:
+// no manifest defaults them, whatever scope it declares
+// (validateSecurityAlertsModeDefault), because provisioning carries a row's
+// vars across versions, and a default stamped by an earlier version would
+// otherwise switch dismissals on when a later one adds the scope.
+const (
+	SecurityAlertsModeVar          = "security_alerts_mode"
+	SecurityAlertsModeEnforce      = "enforce"
+	SecurityAlertsMaxDismissalsVar = "security_alerts_max_dismissals"
+	// ReviewLaunchMaxVar caps the review launches one run's grant may make
+	// (forge.review_bots). Reserved the same way: a cap on paid runs is the
+	// team admin's, on the schedule row.
+	ReviewLaunchMaxVar = "max_review_launches"
+)
+
+// ForgeScopeRepository is the scope a bot declares to write to the
+// repository's contents; forge.push other than none requires it at write.
+const ForgeScopeRepository = "repository"
+
+// The forge.push vocabulary: what a run of the bot may push to its bound
+// repository through the runner's git gateway. The server derives the run's
+// sealed allowance from it (pkg/secrets.GitPushMode spells the same words),
+// narrowed by the launch lane's facts and the run's trust; absent is none.
+const (
+	// ForgePushNone pushes nothing.
+	ForgePushNone = "none"
+	// ForgePushBranches creates and fast-forwards any branch but the default
+	// one and the engine's own namespaces.
+	ForgePushBranches = "branches"
+	// ForgePushPRHead fast-forwards the head branch of the same-repository
+	// pull request the forge payload names — only on a lane that has one.
+	ForgePushPRHead = "pr_head"
+	// ForgePushStateRef creates and fast-forwards the bot's own state branch,
+	// refs/heads/iterion/state/<bot-slug>.
+	ForgePushStateRef = "state_ref"
+)
+
+// knownForgePush is the accepted forge.push vocabulary.
+var knownForgePush = map[string]bool{ForgePushNone: true, ForgePushBranches: true, ForgePushPRHead: true, ForgePushStateRef: true}
+
+// KnownForgePushModes lists the forge.push vocabulary, sorted.
+func KnownForgePushModes() []string {
+	out := make([]string, 0, len(knownForgePush))
+	for m := range knownForgePush {
+		out = append(out, m)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// PushMode is the manifest's forge.push, none when absent. Nil-safe.
+func (f *ForgeRequirements) PushMode() string {
+	if f == nil || strings.TrimSpace(f.Push) == "" {
+		return ForgePushNone
+	}
+	return f.Push
+}
+
+// WritesRepository reports whether the bot declares
+// token_scopes.repository at write or admin: it writes to its repository
+// (it pushes, or its runner banks the run's commits there). Nil-safe.
+func (f *ForgeRequirements) WritesRepository() bool {
+	if f == nil {
+		return false
+	}
+	switch f.TokenScopes[ForgeScopeRepository] {
+	case "write", "admin":
+		return true
+	}
+	return false
+}
+
 // DispatchWorkflowVar is the launch var naming the workflow file a bot
 // declaring ForgeScopeActions dispatches. The server binds the dispatch grant
 // to its value on the schedule row, which only an operator writes (the
@@ -731,6 +845,10 @@ var (
 		ForgeScopeMerge:     true, // auto-merge arming (the merge gate's arm)
 		ForgeScopeReviewers: true, // reviewer requests (escalation)
 		ForgeScopeActions:   true, // dispatch a repository workflow
+		// read and dismiss security alerts
+		ForgeScopeSecurityAlerts: true,
+		// read an organization's Dependabot alerts
+		ForgeScopeSecurityAlertsOrg: true,
 	}
 	knownForgeScopeLevels = map[string]bool{
 		"read":  true,
@@ -758,21 +876,32 @@ type ForgeRequirements struct {
 	// auto-created webhook to subscribe to (see KnownForgeEvents).
 	Events []string `yaml:"events,omitempty"`
 
+	// Labels are the issue labels that start a bot claiming issue_labeled
+	// through Events alone, with no kind=forge invocation of its own
+	// (ForgeIssueInvocations): an any-of set in the webhook label grammar —
+	// "*" for any label, a literal, or a leading "*" for a suffix
+	// ("*-chaos"); matching is case-insensitive. Empty declares no label of
+	// its own.
+	Labels []string `yaml:"labels,omitempty"`
+
 	// TokenScopes is a normalized permission map (key -> "read" |
 	// "write" | "admin"); keys ∈ {pull_requests, repository, issues,
-	// webhooks, statuses, approvals, merge, reviewers, actions}. The
-	// provisioner always needs webhook-admin regardless of this map —
-	// declaring it is informational, except the merge-gate scopes
-	// (statuses, approvals, merge, reviewers) and actions, which mint the
-	// matching capabilities into the bots' publish grants. Unioned across
-	// co-enabled bots to size the requested OAuth scope.
+	// webhooks, statuses, approvals, merge, reviewers, actions,
+	// security_alerts, security_alerts_org}. The provisioner always needs
+	// webhook-admin regardless of this map. Declaring it is informational,
+	// except the merge-gate scopes (statuses, approvals, merge, reviewers),
+	// actions, security_alerts and security_alerts_org, which mint the
+	// matching capabilities into the bots' publish grants. Unioned across co-enabled bots to size the requested
+	// OAuth scope.
 	TokenScopes map[string]string `yaml:"token_scopes,omitempty"`
 
-	// Secret is the workflow-secret name the bundle's main.bot
-	// `secrets:` block expects (e.g. "forge_token"). Empty defaults to
-	// DefaultForgeSecretName. The orchestrator binds the connection's
-	// managed forge token under this name; botregistry cross-references
-	// it against the parsed .bot secret names.
+	// Secret is the name the orchestrator pins the connection's managed
+	// forge token under, as a secret override of the integration's
+	// launches. Empty defaults to DefaultForgeSecretName; any other value
+	// must be one of secrets.CloneCredentialNames, the names the server
+	// resolves a run's clone credential under (refused at load otherwise:
+	// ErrForgeSecretNotCloneCredential). No workflow declares it: the token
+	// is never mounted.
 	Secret string `yaml:"secret,omitempty"`
 
 	// Webhook carries the launch-side knobs the orchestrator copies into
@@ -782,6 +911,26 @@ type ForgeRequirements struct {
 	// Rationale is free text shown verbatim in the Integrations enable
 	// dialog so the operator understands why each scope is requested.
 	Rationale string `yaml:"rationale,omitempty"`
+
+	// Push is what a run of this bot may push to its bound repository
+	// through the runner's git gateway: none, branches, pr_head or
+	// state_ref (ForgePush*). Absent is none. Anything but none requires
+	// token_scopes.repository at write. The server narrows it per launch: an
+	// untrusted run pushes nothing, pr_head only on a lane whose forge
+	// payload names a same-repository pull request head, state_ref only the
+	// bot's own refs/heads/iterion/state/<bot-slug>.
+	Push string `yaml:"push,omitempty"`
+
+	// ReviewBots names the catalogue bots (slugs) a repo-bound schedule's
+	// run of this bot may ask the server to launch on a pull request it
+	// opened (POST /api/v1/forge/launch-review): a posture bot hands each
+	// remediation PR to the bot that judges dependency PRs. Declaring it
+	// mints the review_launch capability on the schedule grant. The server
+	// launches only a listed bot that is also enabled on the repository's
+	// integration, only on a PR the run's own App identity opened on a branch
+	// under iterion/<this bot>/, once per head. It never widens the launched
+	// bot's own author filters.
+	ReviewBots []string `yaml:"review_bots,omitempty"`
 }
 
 // ForgeWebhookHints are the webhook-launch knobs an auto-provisioned
@@ -949,11 +1098,20 @@ func ResolveMode(kind InvocationKind, mode ExecutionMode, site string) (Executio
 // InvocationKey is the identity of invocations[index] within its bot's
 // manifest, intrinsic to what the invocation says: the package trigger id
 // for a connector invocation, the normalized cron for a schedule, the
-// canonical interval for a keepalive, a digest of the board block. ""
-// derives no subscription (the builders refuse it).
+// canonical interval for a keepalive, a digest of the board block, and for
+// a forge invocation its event, its sorted actions and a digest of the
+// labels that start it. "" derives no subscription (the builders refuse
+// it).
 func InvocationKey(invs []Invocation, index int) string {
 	inv := invs[index]
 	switch inv.Kind {
+	case InvocationKindForge:
+		if inv.Forge != nil {
+			labels, _ := inv.ForgeTriggerLabels()
+			return "forge:" + inv.Forge.Event +
+				"|a:" + strings.Join(sortedCopy(inv.Forge.Actions), ",") +
+				"|l:" + forgeLabelsDigest(labels)
+		}
 	case InvocationKindConnector:
 		if inv.Connector != nil {
 			return inv.Connector.Trigger
@@ -1026,6 +1184,69 @@ type InvocationForge struct {
 	// "opened","reopened" for a PR). Empty applies the handler's default
 	// reviewable-action filter.
 	Actions []string `yaml:"actions,omitempty" json:"actions,omitempty"`
+	// Labels are the issue labels that start the bot: an any-of set in the
+	// webhook label grammar — "*" for any label, a literal, or a leading "*"
+	// for a suffix ("*-chaos"); matching is case-insensitive. Honoured on
+	// event issue_labeled only, the one forge event that carries a label:
+	// any other event refuses it at parse time (ForgeLabelsError).
+	Labels []string `yaml:"labels,omitempty" json:"labels,omitempty"`
+}
+
+// ForgeTriggerLabels returns the labels that start this invocation's bot on
+// a labelled issue — its forge.labels, copied so a caller can reorder them
+// without touching the manifest. aliased reports that the labels come from a
+// key other than forge.labels: no other key is read, so it is always false,
+// and callers take both values so that reading an alias changes none of them.
+// A non-forge invocation has none.
+func (i Invocation) ForgeTriggerLabels() (labels []string, aliased bool) {
+	if i.Kind != InvocationKindForge || i.Forge == nil || len(i.Forge.Labels) == 0 {
+		return nil, false
+	}
+	return append([]string(nil), i.Forge.Labels...), false
+}
+
+// ErrForgeLabels is the class of a `labels:` declaration the manifest
+// decoder refuses: on a forge event that carries no label, or with a
+// pattern that can match nothing.
+var ErrForgeLabels = errors.New("forge labels refused")
+
+// ForgeLabelsError names the refused `labels:` declaration: where it sits in
+// the manifest, the event it is declared on when the event is the reason,
+// and why it is refused.
+type ForgeLabelsError struct {
+	// Path is the manifest path of the declaration, "invocations[2].forge.labels"
+	// or "forge.labels".
+	Path string
+	// Event is the invocation's event when labels sit on an event that
+	// carries none; "" for a refused pattern.
+	Event string
+	// Reason says what is refused.
+	Reason string
+}
+
+func (e *ForgeLabelsError) Error() string {
+	if e.Event != "" {
+		return fmt.Sprintf("%s: declared on event %q — %s", e.Path, e.Event, e.Reason)
+	}
+	return fmt.Sprintf("%s: %s", e.Path, e.Reason)
+}
+
+func (e *ForgeLabelsError) Is(target error) bool { return target == ErrForgeLabels }
+
+// validateForgeLabels refuses a label pattern that is empty or blank: the
+// webhook label matcher (webhooks.MatchLabel) trims a pattern before reading
+// it and matches no label with an empty one, so the entry would sit in the
+// manifest and claim nothing. path names the list in the manifest.
+func validateForgeLabels(path string, labels []string) error {
+	for i, label := range labels {
+		if strings.TrimSpace(label) == "" {
+			return &ForgeLabelsError{
+				Path:   fmt.Sprintf("%s[%d]", path, i),
+				Reason: `an empty pattern matches no label (want "*", a label, or a leading "*" for a suffix)`,
+			}
+		}
+	}
+	return nil
 }
 
 // InvocationCommand is the payload of a kind=command invocation.
@@ -1155,8 +1376,9 @@ var (
 // validateInvocations rejects malformed invocations at parse time so a typo
 // fails fast (same bar as forge.events). It checks the kind/mode enums, the
 // per-kind required payload + payload mutual-exclusivity, the command-name
-// shape, and intra-bot command-name uniqueness. Cross-bot command collisions
-// are a provisioning-time concern (pkg/forge), not a manifest one.
+// shape, intra-bot command-name uniqueness, and that forge.labels sits on
+// the one event that carries a label. Cross-bot command collisions are a
+// provisioning-time concern (pkg/forge), not a manifest one.
 func validateInvocations(invs []Invocation) error {
 	seenCmd := map[string]bool{}
 	seenKey := map[string]bool{}
@@ -1180,6 +1402,20 @@ func validateInvocations(invs []Invocation) error {
 			}
 			if inv.Command != nil || inv.Schedule != nil || inv.Keepalive != nil {
 				return fmt.Errorf("invocations[%d]: kind=forge must not set a command:/schedule:/keepalive: block", idx)
+			}
+			// A label starts a bot on a labelled issue and nowhere else: on
+			// any other event the list would be read by nothing, so it is
+			// refused where it is written instead of being ignored.
+			labelsPath := fmt.Sprintf("invocations[%d].forge.labels", idx)
+			if len(inv.Forge.Labels) > 0 && inv.Forge.Event != ForgeEventIssueLabeled {
+				return &ForgeLabelsError{
+					Path:   labelsPath,
+					Event:  inv.Forge.Event,
+					Reason: fmt.Sprintf("labels start a bot on event %q only", ForgeEventIssueLabeled),
+				}
+			}
+			if err := validateForgeLabels(labelsPath, inv.Forge.Labels); err != nil {
+				return err
 			}
 		case InvocationKindCommand:
 			if inv.Command == nil {
@@ -1263,7 +1499,14 @@ func validateInvocations(invs []Invocation) error {
 			}
 		}
 		// Two invocations of one kind sharing an identity derive the same
-		// subscription: one row cannot answer for both.
+		// subscription: one row cannot answer for both. A kind=forge pair is
+		// the exception: a stored manifest may declare one, and refusing it
+		// here would stop a bot that loads from loading, so the pair is
+		// warned (ForgeDuplicateKeyWarnings) and derives once
+		// (ForgeIssueInvocations) instead of failing the whole manifest.
+		if inv.Kind == InvocationKindForge {
+			continue
+		}
 		if key := InvocationKey(invs, idx); key != "" {
 			if seenKey[string(inv.Kind)+"\x00"+key] {
 				return fmt.Errorf("invocations[%d]: a second %s invocation derives the same subscription (%s %q) — two of one kind must differ", idx, inv.Kind, keyField(inv.Kind), key)
@@ -1293,6 +1536,40 @@ func sortedCopy(in []string) []string {
 	out := append([]string(nil), in...)
 	sort.Strings(out)
 	return out
+}
+
+// canonicalForgeLabels is a label set as the webhook label matcher reads
+// it: each pattern trimmed and lower-cased (the match is case-insensitive
+// and trims), the set sorted and without repeats (the match is any-of). Two
+// lists that claim the same labels have one canonical form.
+func canonicalForgeLabels(labels []string) []string {
+	out := make([]string, 0, len(labels))
+	seen := map[string]bool{}
+	for _, label := range labels {
+		label = strings.ToLower(strings.TrimSpace(label))
+		if seen[label] {
+			continue
+		}
+		seen[label] = true
+		out = append(out, label)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// forgeLabelsDigest is the 16-hex digest of a label set's canonical form.
+// Each label is hashed behind its length, so no label text — a comma, a
+// separator — makes two different sets read alike; an empty set has a
+// digest of its own, so every forge key carries the same three parts.
+func forgeLabelsDigest(labels []string) string {
+	h := sha256.New()
+	var n [8]byte
+	for _, label := range canonicalForgeLabels(labels) {
+		binary.BigEndian.PutUint64(n[:], uint64(len(label)))
+		h.Write(n[:])
+		h.Write([]byte(label))
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
 // keyField names what an invocation key is made of, for the duplicate
@@ -1440,6 +1717,13 @@ func decodeManifest(body []byte, srcLabel string) (*Manifest, error) {
 	// Uncategorized group to name — never blanked, never rejected here.
 	m.Category = normalizeBotCategory(m.Category)
 	m.Tags = normalizeBotTagList(m.Tags)
+	// The tier is a CLOSED set read by every roster: an unknown value is
+	// refused here, at the one door every manifest load goes through,
+	// rather than moving the bot between rosters in silence.
+	m.Tier = normalizeBotTier(m.Tier)
+	if err := validateBotTier(m.Tier); err != nil {
+		return nil, fmt.Errorf("bundle: manifest %s: %w", srcLabel, err)
+	}
 	// Every attachment value is later joined to the bundle's attachments/
 	// directory and opened as a file by the runtime. Reject absolute or
 	// "../"-escaping values at parse time so a hostile bundle can't turn
@@ -1455,6 +1739,9 @@ func decodeManifest(body []byte, srcLabel string) (*Manifest, error) {
 		return nil, fmt.Errorf("bundle: manifest %s: %w", srcLabel, err)
 	}
 	if err := validateInvocations(m.Invocations); err != nil {
+		return nil, fmt.Errorf("bundle: manifest %s: %w", srcLabel, err)
+	}
+	if err := validateSecurityAlertsModeDefault(&m); err != nil {
 		return nil, fmt.Errorf("bundle: manifest %s: %w", srcLabel, err)
 	}
 	if err := validateDispatchWorkflowDefault(&m); err != nil {
@@ -1662,12 +1949,12 @@ func authoringSensitivePath(path string) bool {
 	if base == ".netrc" || base == ".git-credentials" || base == "secrets.json" || base == "secrets.key" || base == "auth.json" {
 		return true
 	}
-	// The clone's own credential store holds the run's LIVE forge token in
-	// plaintext, and for a repo-targeted run the workspace scope IS the clone
-	// root — so a `{scope: workspace, path: .git/iterion-credentials}`
-	// declaration would hand the token to the authoring surface. The name
-	// comes from gitlib, where its writer reads it too; the prefix also covers
-	// the sibling the atomic replace writes first (`.tmp`, `.tmp.$$`).
+	// A clone credential store (`.git/iterion-credentials`) holds a forge
+	// token in plaintext wherever one still exists, and for a repo-targeted
+	// run the workspace scope IS the clone root — so a `{scope: workspace,
+	// path: .git/iterion-credentials}` declaration stays refused, as defense
+	// in depth. The name comes from gitlib; the prefix also covers the
+	// sibling an atomic replace writes first (`.tmp`, `.tmp.$$`).
 	if strings.HasPrefix(base, gitlib.CredentialStoreFile) {
 		return true
 	}
@@ -1734,9 +2021,8 @@ func validateRepoRequirement(r *RepoRequirement) error {
 
 // validateForgeRequirements rejects an unknown event name or a malformed
 // token-scope entry in a manifest `forge:` block at parse time, so a typo
-// fails fast (same bar as attachments:). The forge.secret cross-reference
-// against the bundle's main.bot `secrets:` block is a soft check surfaced
-// by botregistry, not enforced here — decodeManifest does not see main.bot.
+// fails fast (same bar as attachments:). forge.secret must be one of
+// secrets.CloneCredentialNames (ErrForgeSecretNotCloneCredential).
 func validateForgeRequirements(f *ForgeRequirements) error {
 	if f == nil {
 		return nil
@@ -1746,6 +2032,13 @@ func validateForgeRequirements(f *ForgeRequirements) error {
 			return fmt.Errorf("forge: unknown event %q (known: %s, %s)", ev, ForgeEventPullRequest, ForgeEventPullRequestComment)
 		}
 	}
+	if err := validateForgeLabels("forge.labels", f.Labels); err != nil {
+		return err
+	}
+	if name := strings.TrimSpace(f.Secret); name != "" && !slices.Contains(secrets.CloneCredentialNames, name) {
+		return fmt.Errorf("forge.secret %q: %w — the server seals a run's clone credential only under %s, so a pin under %q would reach no run; use forge_token, gitlab_token or github_token (or omit forge.secret: it defaults to %s)",
+			name, ErrForgeSecretNotCloneCredential, strings.Join(secrets.CloneCredentialNames, ", "), name, DefaultForgeSecretName)
+	}
 	for key, level := range f.TokenScopes {
 		if !knownForgeScopeKeys[key] {
 			return fmt.Errorf("forge.token_scopes: unknown scope %q (known: %s)", key, strings.Join(knownForgeScopeNames(), ", "))
@@ -1753,6 +2046,28 @@ func validateForgeRequirements(f *ForgeRequirements) error {
 		if !knownForgeScopeLevels[level] {
 			return fmt.Errorf("forge.token_scopes[%s]: invalid level %q (want read, write, or admin)", key, level)
 		}
+	}
+	if f.Push != "" {
+		if !knownForgePush[f.Push] {
+			return fmt.Errorf("forge.push: unknown value %q (known: %s)", f.Push, strings.Join(KnownForgePushModes(), ", "))
+		}
+		if f.Push != ForgePushNone {
+			switch f.TokenScopes[ForgeScopeRepository] {
+			case "write", "admin":
+			default:
+				return fmt.Errorf("forge.push: %s pushes to the repository, which needs token_scopes.%s: write (declared: %q)", f.Push, ForgeScopeRepository, f.TokenScopes[ForgeScopeRepository])
+			}
+		}
+	}
+	seenReview := map[string]bool{}
+	for _, slug := range f.ReviewBots {
+		if !reviewBotSlug(slug) {
+			return fmt.Errorf("forge.review_bots: %q is not a bot slug (lowercase letters, digits and dashes)", slug)
+		}
+		if seenReview[slug] {
+			return fmt.Errorf("forge.review_bots: %q is listed twice", slug)
+		}
+		seenReview[slug] = true
 	}
 	if f.Webhook != nil {
 		switch scope := strings.ToLower(strings.TrimSpace(f.Webhook.AuthorScope)); scope {
@@ -1762,6 +2077,20 @@ func validateForgeRequirements(f *ForgeRequirements) error {
 		}
 	}
 	return nil
+}
+
+// reviewBotSlug reports whether s spells a catalogue bot slug: lowercase
+// letters, digits and single dashes, starting with a letter.
+func reviewBotSlug(s string) bool {
+	if s == "" || len(s) > 64 || s[0] < 'a' || s[0] > 'z' || strings.HasSuffix(s, "-") || strings.Contains(s, "--") {
+		return false
+	}
+	for _, r := range s {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 // validateDispatchWorkflowDefault refuses an invocation default_vars naming
@@ -1789,6 +2118,32 @@ func validateDispatchWorkflowDefault(m *Manifest) error {
 		if _, ok := defaults[DispatchWorkflowVar]; ok {
 			return fmt.Errorf("invocations[%d]: default_vars names %q, the workflow the %s scope dispatches — an operator names it on the schedule row; a manifest never supplies it",
 				idx, DispatchWorkflowVar, ForgeScopeActions)
+		}
+	}
+	return nil
+}
+
+// validateSecurityAlertsModeDefault refuses an invocation default_vars that
+// names SecurityAlertsModeVar or SecurityAlertsMaxDismissalsVar, in ANY
+// manifest. Provisioning stamps a schedule invocation's default_vars onto the
+// schedule row and keeps them across later versions (mergeScheduleVars), and
+// the server reads the dismissal authority from that row. A default there,
+// even from a version that did not declare the scope yet, would let the
+// bot's author, not the team admin, switch dismissals on or raise their cap.
+func validateSecurityAlertsModeDefault(m *Manifest) error {
+	for idx, inv := range m.Invocations {
+		var defaults map[string]string
+		switch {
+		case inv.Schedule != nil:
+			defaults = inv.Schedule.DefaultVars
+		case inv.Keepalive != nil:
+			defaults = inv.Keepalive.DefaultVars
+		}
+		for _, name := range []string{SecurityAlertsModeVar, SecurityAlertsMaxDismissalsVar, ReviewLaunchMaxVar} {
+			if _, ok := defaults[name]; ok {
+				return fmt.Errorf("invocations[%d]: default_vars names %q, a schedule-row var reserved to a team admin (an authority the server reads from the row): a manifest never sets it",
+					idx, name)
+			}
 		}
 	}
 	return nil

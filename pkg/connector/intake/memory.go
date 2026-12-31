@@ -20,7 +20,13 @@ type MemoryStore struct {
 
 // NewMemoryStore returns an empty store.
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{intakes: map[string]*Intake{}, pairs: map[string]*Pair{}}
+	return NewMemoryStoreWithClock(nil)
+}
+
+// NewMemoryStoreWithClock judges intake and pair expiry on the supplied
+// clock. A nil clock uses wall time.
+func NewMemoryStoreWithClock(now func() time.Time) *MemoryStore {
+	return &MemoryStore{intakes: map[string]*Intake{}, pairs: map[string]*Pair{}, now: now}
 }
 
 // memoryState is the store's serialized form (the file store's journal).
@@ -105,6 +111,28 @@ func (m *MemoryStore) ListIntakes(_ context.Context, tenantID, state string, lim
 	sort.Slice(out, func(i, j int) bool {
 		if !out[i].ReceivedAt.Equal(out[j].ReceivedAt) {
 			return out[i].ReceivedAt.After(out[j].ReceivedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *MemoryStore) ListPollerIntakes(_ context.Context, tenantID, pollerID string, maxSeq int64, limit int) ([]Intake, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.prune()
+	var out []Intake
+	for _, in := range m.intakes {
+		if in.TenantID == tenantID && in.PollerID == pollerID && in.PollerID != "" && in.Sequence <= maxSeq {
+			out = append(out, copyIntake(*in))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Sequence != out[j].Sequence {
+			return out[i].Sequence > out[j].Sequence
 		}
 		return out[i].ID < out[j].ID
 	})
@@ -282,6 +310,46 @@ func (m *MemoryStore) ListPairs(_ context.Context, tenantID string, q PairQuery,
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+func (m *MemoryStore) LaunchedPair(_ context.Context, tenantID, subscriptionID, itemKey string) (Pair, bool, error) {
+	if err := checkItemKey(subscriptionID, itemKey); err != nil {
+		return Pair{}, false, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.prune()
+	var first *Pair
+	for _, p := range m.pairs {
+		if p.TenantID != tenantID || p.SubscriptionID != subscriptionID || p.ItemKey != itemKey || p.State != PairLaunched {
+			continue
+		}
+		if first == nil || launchedBefore(*p, *first) {
+			first = p
+		}
+	}
+	if first == nil {
+		return Pair{}, false, nil
+	}
+	return copyPair(*first), true, nil
+}
+
+// launchedBefore is LaunchedPair's order: earliest launched, then lowest
+// id. A launched pair without its instant sorts first, as Mongo sorts a
+// missing field.
+func launchedBefore(a, b Pair) bool {
+	at, bt := launchedAt(a), launchedAt(b)
+	if !at.Equal(bt) {
+		return at.Before(bt)
+	}
+	return a.ID < b.ID
+}
+
+func launchedAt(p Pair) time.Time {
+	if p.LaunchedAt == nil {
+		return time.Time{}
+	}
+	return *p.LaunchedAt
 }
 
 // pairBefore is ListPairs' order: newest intake first, then intake id, then

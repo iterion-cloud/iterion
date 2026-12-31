@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/audit"
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/audit"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 // newAdminUsageReadingsServer boots a cloud-shaped server through the real
@@ -52,11 +52,11 @@ func newAdminUsageReadingsServer(t *testing.T) (*usagecap.MemStore, audit.Store,
 	}, iterlog.New(iterlog.LevelError, nil))
 
 	seedPlatformAdmin(t, s.authStore(), "root")
-	adminTok, _, err := signer.IssueAccess(auth.Identity{UserID: "root", IsSuperAdmin: true, TeamID: "team-root"})
+	adminTok, _, err := issueLive(t, s, auth.Identity{UserID: "root", IsSuperAdmin: true, TeamID: "team-root"})
 	if err != nil {
 		t.Fatalf("issue admin token: %v", err)
 	}
-	userTok, _, err := signer.IssueAccess(auth.Identity{UserID: "u1", TeamID: "team-1", Role: identity.RoleAdmin})
+	userTok, _, err := issueLive(t, s, auth.Identity{UserID: "u1", TeamID: "team-1", Role: identity.RoleAdmin})
 	if err != nil {
 		t.Fatalf("issue user token: %v", err)
 	}
@@ -88,6 +88,12 @@ func TestAdminUsageReadings_ClearForgetsOneCredential(t *testing.T) {
 	code, body := llmDo(t, hs, "DELETE", "/api/admin/usage-readings/e4ecd2283afb305f", adminTok, "")
 	if code != 200 {
 		t.Fatalf("DELETE: %d %s", code, body)
+	}
+	var receipt struct {
+		ID string `json:"act_id"`
+	}
+	if json.Unmarshal(body, &receipt) != nil || len(receipt.ID) != 32 {
+		t.Error("missing usage receipt")
 	}
 	var view usageReadingsClearedView
 	if err := json.Unmarshal(body, &view); err != nil {

@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 )
 
 // TestOpenAIStreamUsageKnob drives the openai/ factories, not claw directly:

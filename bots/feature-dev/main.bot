@@ -124,11 +124,11 @@ vars:
   max_passes: int = 8
   ## ─── PR finalization (opt-in) ─────────────────────────────────
   ## When open_mr=true, after convergence finalize_mr pushes the run's HEAD
-  ## (the SERIES of per-slice commits) to the forge and opens a pull
-  ## request (PR; merge request on GitLab). Off by default so a plain
+  ## (the SERIES of per-slice commits) to a branch with plain git and writes
+  ## the pull request; open_pull opens it (PR; merge request on GitLab)
+  ## through the server with the run's grant. Off by default so a plain
   ## local run just leaves the commits on the storage branch (worktree
-  ## finalization). The issue-label / comment→PR triggers set this true. Requires a forge_token secret (or
-  ## host-authenticated gh/glab).
+  ## finalization). The issue-label / comment→PR triggers set this true.
   open_mr: bool = false
   ## Branch name to push + open the PR from. Empty = derive a stable name
   ## from the run (iterion/improve/<run-id>).
@@ -136,9 +136,20 @@ vars:
   ## Integration base the PR targets. Empty = the repo's default branch.
   mr_base: string = ""
   ## Optional back-link target: the source issue this run answers, as
-  ## "native:<id>" (local board) or a forge issue URL. When set,
-  ## finalize_mr posts the opened PR's URL back as a comment on it.
+  ## "native:<id>" (local board) or a forge issue URL of the same
+  ## repository. When set, the opened PR's URL is posted back on it.
   source_issue_ref: string = ""
+  ## ─── Forge grant (injected by the iterion server) ─────────────
+  ## The run grant and the endpoints the pull request is opened and the
+  ## source issue back-linked through. The server injects them at launch on
+  ## a repo-targeted run of a team with a forge connection covering the
+  ## repository; the run holds no forge credential. Empty (a local run, no
+  ## connection) means no pull request is opened: the branch is still
+  ## pushed, and open_pull says so.
+  forge_publish_token: string = ""
+  forge_pull_open_url: string = ""
+  forge_issue_comment_url: string = ""
+  forge_provider: string = ""
   ## ─── Plan phase ───────────────────────────────────────────────
   ## The plan phase itself — the AUTHORED plan the campaign implements
   ## from — runs by default, on every deployment, whatever `plan_review`
@@ -170,16 +181,6 @@ vars:
   ##     it when the window reopens (cloud: durable; local:
   ##     --auto-resume) — the deliberate-spend posture, per run.
   plan_review_policy: string [enum: "wait", "skip"] = "skip"
-
-secrets:
-  ## Forge access for push + PR creation + the issue back-link. Mounted
-  ## as a read-only file the gh/glab CLI authenticates from; never read
-  ## into a prompt. optional:true so manual/local runs that rely on
-  ## host-authenticated gh/glab still work (finalize_mr falls back to
-  ## host auth when the file is absent). See skills/forge-mr-create.md.
-  forge_token:
-    as: file
-    optional: true
 
 prompt persy_policy:
   You are Persy, a perseverance coach watching a senior engineer agent
@@ -236,8 +237,8 @@ prompt persy_policy:
 ## The operator- and host-owned vars (workspace_dir, scratch_dir,
 ## failure_context, delegation_instructions) are not inputs: they are the
 ## launch's plumbing, not what a caller asks the bot for. The PR ports are
-## `nullable`: their producer, finalize_mr, runs only when open_mr is on
-## AND a push credential exists — the one producer a finished run can skip.
+## `nullable`: their producer, open_pull, runs only when open_mr is on AND
+## the branch was pushed — the one producer a finished run can skip.
 contract featurly:
   display_name: "Featurly"
   responsibility: "Implements one feature end to end in verified, committed passes, and opens the pull request when asked"
@@ -291,19 +292,19 @@ contract featurly:
     pr_opened: bool
       description: "A pull request was opened; null when the PR tail did not run. Read it first: the two ports below are only a PR's when it is true"
       nullable: true
-      from: finalize_mr.opened
+      from: open_pull.opened
     pr_url: string
-      description: "The pull request's URL when pr_opened; otherwise what the tail reported as its deliverable (a fresh repository's web URL, or nothing); null when the PR tail did not run"
+      description: "The pull request's URL when pr_opened; otherwise empty; null when the PR tail did not run"
       nullable: true
-      from: finalize_mr.url
+      from: open_pull.url
     pr_branch: string
-      description: "The branch the tail pushed the series to — chosen before the push, so read pr_opened; null when the PR tail did not run"
+      description: "The branch the tail pushed the series to; null when the PR tail did not run"
       nullable: true
-      from: finalize_mr.branch
+      from: open_pull.branch
     pr_skipped_reason: string
-      description: "Why no pull request was opened, in the tail's own words (no push credential, nothing ahead of base, push rejected); empty when one was opened, null when the tail did not run"
+      description: "Why no pull request was opened, in the tail's own words (no run grant, a fresh repository, the server's refusal); empty when one was opened, null when the tail did not run"
       nullable: true
-      from: finalize_mr.skipped_reason
+      from: open_pull.skipped_reason
   criteria:
     feature_prompt_is_not_empty:
       kind: min_length
@@ -313,7 +314,7 @@ contract featurly:
     commits_in_a_worktree:
       description: "Commits the feature slice by slice in a per-run git worktree; the finalizer lands them on iterion/run/<name> and fast-forwards the checked-out branch when it can"
     opens_a_pull_request:
-      description: "With open_mr and a push credential: pushes the series and opens a pull request (merge request on GitLab)"
+      description: "With open_mr: pushes the series through the run's git and opens a pull request (merge request on GitLab) through the server with the run's grant"
     comments_on_the_source_issue:
       description: "With source_issue_ref: posts the pull request's URL back on the issue"
     files_findings_on_the_board:
@@ -372,8 +373,7 @@ workflow feature_dev:
   ## No `sandbox:` block (ADR-082): isolation is the platform's job —
   ## the engine sandboxes by default (`sandbox: auto` reads the target
   ## repo's devcontainer, else the default image). The bot declares only
-  ## its own toolchain in the sibling devbox.json (gh/glab for the PR
-  ## tail); the target repo's toolchain comes from the target's own
+  ## its own toolchain in the sibling devbox.json; the target repo's toolchain comes from the target's own
   ## devcontainer/devbox.json.
   budget:
     max_parallel_branches: 1
@@ -523,33 +523,59 @@ OPERATOR-APPROVED DELEGATION INSTRUCTIONS:
   gate -> mr_gate
 
   ## Converged (or capped) → optional PR path, else finish. finalize_mr pushes
-  ## the run's HEAD (the series of per-slice commits) + opens the PR and
-  ## (when source_issue_ref is set) posts the URL back. The feature prompt
-  ## rides along as the PR's scope context.
+  ## the run's HEAD (the series of per-slice commits) and writes the PR;
+  ## open_pull opens it and (when source_issue_ref is set) posts the URL
+  ## back. The feature prompt rides along as the PR's scope context.
   mr_gate -> forge_auth_probe when open_mr
 
   mr_gate -> done when not open_mr
 
-  ## Push credential present → finalize_mr pushes + opens the PR; absent →
+  ## A remote to push to → finalize_mr pushes + writes the PR; none →
   ## finish cleanly (commits are on the engine's iterion/run/<name> storage
   ## branch for a manual push) instead of paying an agent turn to rediscover it.
   forge_auth_probe -> finalize_mr when available with {
     workspace_dir: "{{vars.workspace_dir}}",
     mr_branch: "{{vars.mr_branch}}",
     mr_base: "{{vars.mr_base}}",
-    source_issue_ref: "{{vars.source_issue_ref}}",
     scope_notes: "{{vars.feature_prompt}}",
   }
 
   forge_auth_probe -> done when not available
 
-  ## PR opened → surface its URL as a headline result-link in the run summary
-  ## (deterministic stdout directive → preview_url_available kind=pr), then
-  ## finish. Nothing opened (empty diff / refused PR) → straight to done.
-  finalize_mr -> surface_pr_link when opened with {
-    url: "{{outputs.finalize_mr.url}}"
+  ## Pushed → open_pull opens the pull request through the server and
+  ## back-links a forge source issue; nothing pushed → done.
+  finalize_mr -> open_pull when pushed with {
+    workspace_dir: "{{vars.workspace_dir}}",
+    branch: "{{outputs.finalize_mr.branch}}",
+    fresh_repo: "{{outputs.finalize_mr.fresh_repo}}",
+    title: "{{outputs.finalize_mr.title}}",
+    body: "{{outputs.finalize_mr.body}}",
+    draft: "",
+    amend_pr_url: "",
+    source_issue_ref: "{{vars.source_issue_ref}}",
   }
 
-  finalize_mr -> done when not opened
+  finalize_mr -> done when not pushed
+
+  ## A native:<id> source → the board step comments the URL on the card.
+  open_pull -> board_backlink_fan when board_backlink
+
+  board_backlink_fan -> board_backlink with {
+    board_ref: "{{outputs.open_pull.board_ref}}",
+    url: "{{outputs.open_pull.url}}",
+  }
+
+  board_backlink -> board_backlink_outcome
+
+  ## PR opened → surface its URL as a headline result-link in the run summary
+  ## (deterministic stdout directive → preview_url_available kind=pr); an
+  ## empty url (nothing opened) prints nothing.
+  open_pull -> surface_pr_link when not board_backlink with {
+    url: "{{outputs.open_pull.url}}"
+  }
+
+  board_backlink_outcome -> surface_pr_link with {
+    url: "{{outputs.open_pull.url}}"
+  }
 
   surface_pr_link -> done

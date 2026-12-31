@@ -7,7 +7,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // RunMetrics holds the aggregated metrics for a single recipe run.
@@ -26,14 +27,19 @@ type RunMetrics struct {
 }
 
 // CollectMetrics extracts aggregated metrics from a run's persisted events
-// and run metadata.
+// and run metadata. The run is read through the read door
+// (store.ObserveRunFrom), without the run's write lock
+// (store.LockFreeObservation): the reader writes nothing to the run. Its
+// events are read under the binding that read observed.
 func CollectMetrics(ctx context.Context, s store.RunStore, runID, recipeName string, evalPrimary string) (*RunMetrics, error) {
-	run, err := s.LoadRun(ctx, runID)
+	bound, run, err := store.ObserveRunFrom(ctx, s, runID, store.LockFreeObservation())
 	if err != nil {
 		return nil, fmt.Errorf("benchmark: load run %s: %w", runID, err)
 	}
 
-	events, err := s.LoadEvents(ctx, runID)
+	// The usage totals sum numbers of node outputs: a number beyond float64
+	// is refused at the read rather than summed as zero.
+	events, err := s.LoadEvents(store.WithFloat64EventNumbers(bound), runID)
 	if err != nil {
 		return nil, fmt.Errorf("benchmark: load events %s: %w", runID, err)
 	}
@@ -98,15 +104,12 @@ func CollectMetrics(ctx context.Context, s store.RunStore, runID, recipeName str
 // accumulateUsage adds _tokens and _cost_usd from a data map to the metrics.
 func accumulateUsage(m *RunMetrics, data map[string]any) {
 	if v, ok := data["_tokens"]; ok {
-		switch t := v.(type) {
-		case float64:
-			m.TotalTokens += int(t)
-		case int:
+		if t, ok := runtime.NumericInt(v); ok {
 			m.TotalTokens += t
 		}
 	}
 	if v, ok := data["_cost_usd"]; ok {
-		if t, ok := v.(float64); ok {
+		if t, ok := runtime.NumericFloat(v); ok {
 			m.TotalCostUSD += t
 		}
 	}

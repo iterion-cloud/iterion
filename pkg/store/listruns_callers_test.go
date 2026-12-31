@@ -27,6 +27,8 @@ import (
 // implement the indexed questions by scanning) are listed like everyone else.
 var listRunsCallers = map[string]string{
 	"cmd/iterion/migrate.go":             "operator-driven one-off: copies every run from one backend to the other",
+	"internal/subbottest/birth.go":       "test support: a sub-bot birth scenario lists its own throw-away store to find the child it birthed",
+	"internal/subbottest/birth_exact.go": "test support: a sub-bot birth scenario lists its own throw-away store to prove a refusal birthed no child",
 	"pkg/cli/reliability.go":             "operator-driven one-off: the reliability pilot's baseline over the cloud run store (`iterion reliability report --cloud`), taken once before a promotion and once after",
 	"pkg/cli/bench.go":                   "operator-driven benchmark over the whole store",
 	"pkg/cli/inspect.go":                 "operator-driven inspection of a local store",
@@ -34,12 +36,13 @@ var listRunsCallers = map[string]string{
 	"pkg/runops/runops.go":               "operator-driven run operations over a local store",
 	"pkg/runview/pipeline_scheduler.go":  "boot-time rebuild of the pipeline queue, once per process lifetime",
 	"pkg/runview/service_lifecycle.go":   "orphan reconcile, which lists only with lock authority (a local store); the lock-less cloud server returns before the listing",
-	"pkg/runview/service_runs.go":        "the runs listing API: a request path whose filters apply after the load (#1351 made the loads projected)",
-	"pkg/runview/admin_list.go":          "the super-admin cross-org runs view (#2148): a request path an operator triggers, behind requireSuperAdmin and the audited cross-org predicate — the same projected-load walk the per-team listing runs, paginated after the sort; never a periodic worker",
+	"pkg/runview/service_runs.go":        "the runs listing API on a store with no indexed window (the filesystem store); a store with one answers through ObserveRunWindow (#3822)",
+	"pkg/runview/admin_list.go":          "the super-admin cross-org runs view (#2148) on a store with no indexed window (the filesystem store); a store with one answers through ObserveRunWindow (#3822) — behind requireSuperAdmin and the audited cross-org predicate, never a periodic worker",
 	"pkg/server/pipeline_admission.go":   "fork index memoized for a TTL and rebuilt only while a ticket is stuck, with projected loads",
 	"pkg/server/run_delegation.go":       "request path: a delegation launch looks for its prior attempts",
 	"pkg/store/store_run.go":             "the filesystem store's scan-based indexed questions (filterRunsSorted) — one process over a local tree, where the scan is the index",
 	"pkg/store/storetest/conformance.go": "the cross-backend conformance suite exercising the contract",
+	"pkg/store/warm_hold.go":             "the filesystem twin of ListWarmHolds — one process over a local tree, where the scan is the index; the Mongo twin reads the warm_hold_pool_since index",
 }
 
 // TestListRunsCallersAreOnTheLedger sweeps every non-test Go file of the

@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
 )
 
 // Permission rule-list diagnostics.
@@ -100,6 +100,11 @@ func gateModeIsKnown(mode string) bool {
 func (c *compiler) validatePermissionRules(w *Workflow) {
 	c.checkPermissionRuleSyntax(w)
 	c.checkShellClassCoverage(w)
+	c.checkRulesWithoutToolSurface(w)
+	c.checkCodemodeUnderPermissionGate(w)
+	c.checkAllowRulesWhoseScopeClimbs(w)
+	c.checkAllowRulesWhoseScopeOpensNothing(w)
+	c.checkClosingRulesWhoseScopeBitesNothing(w)
 
 	// An unresolvable mode makes every reachability verdict below rest on a
 	// run that cannot start. C110 is what the author must fix first; C111
@@ -262,9 +267,13 @@ func (c *compiler) checkPermissionRuleSyntax(w *Workflow) {
 // in every mode (an explicit ask precedes the mode default), so an asked
 // tool executes nothing unattended. An allow row bounds nothing.
 //
-// The granted half reads the same surface the run time does: a declared
-// `tools:` list contributes its shell-capable members; no declaration on
-// claw contributes the registry's full built-in set, every member included.
+// The granted half reads the surface claw serves: the node's `tools:` list
+// contributes its shell-capable members, and nothing else does. On claw the
+// list IS the surface (ClawToolSurfaceEmpty), so a node that declares none
+// holds no shell at all — there is no registry-wide set behind an absent
+// declaration, and the tools the runtime adds on its own (ask_user,
+// todo_write, the auto-memory file trio, the memory store's) are not
+// shell-capable. That node's rules are C351's subject, not this cell's.
 //
 // Coverage is at the tool level (permission.RuleCovers): a row bounds the
 // tools its matcher names, whatever (arg) pattern it carries. An argument
@@ -300,11 +309,12 @@ func (c *compiler) checkShellClassCoverage(w *Workflow) {
 		if isTool {
 			// A Verified Action's rung-4 recovery agent carries `agent_tools:`
 			// verbatim and inherits the workflow's rules — the same cell on the
-			// surface that agent will hold: a declared list is its tool set,
-			// an undeclared one the registry's ambient built-ins (the same
-			// declared/ambient split the runtime resolves, and the node's own
-			// arm below reads). Rung 3's generation holds no tools, so the
-			// rung-4 predicate — not NodeUsesLLM — decides.
+			// surface that agent will hold: the list is its whole tool set on
+			// claw, exactly as a node's `tools:` is in the arm below, and an
+			// agent that declares none holds no shell to leave uncovered —
+			// that agent is C352's subject, whatever the gate says. Rung 3's
+			// generation holds no tools, so the rung-4 predicate — not
+			// NodeUsesLLM — decides.
 			if !ToolRecoveryAgentRung(tn) {
 				continue
 			}
@@ -314,7 +324,7 @@ func (c *compiler) checkShellClassCoverage(w *Workflow) {
 			bounds := make([]string, 0, len(w.PermissionDeny)+len(w.PermissionAsk))
 			bounds = append(bounds, w.PermissionDeny...)
 			bounds = append(bounds, w.PermissionAsk...)
-			c.warnUncoveredShellTools(tn.ID, "tool", tn.Recovery.AgentTools, toolcatalog.ToolsDeclared(tn.Recovery.AgentTools), bounds, members, classRule)
+			c.warnUncoveredShellTools(tn.ID, "tool", tn.Recovery.AgentTools, bounds, members, classRule)
 			continue
 		}
 		nn, ok := n.(LLMNode)
@@ -345,7 +355,7 @@ func (c *compiler) checkShellClassCoverage(w *Workflow) {
 				bounds := make([]string, 0, len(deny)+len(ask))
 				bounds = append(bounds, deny...)
 				bounds = append(bounds, ask...)
-				c.warnUncoveredShellTools(nn.NodeID(), nn.NodeKind().String(), nn.GetTools(), toolcatalog.ToolsDeclared(nn.GetTools()), bounds, members, classRule)
+				c.warnUncoveredShellTools(nn.NodeID(), nn.NodeKind().String(), nn.GetTools(), bounds, members, classRule)
 				break
 			}
 			continue
@@ -358,20 +368,148 @@ func (c *compiler) checkShellClassCoverage(w *Workflow) {
 		bounds := make([]string, 0, len(deny)+len(ask))
 		bounds = append(bounds, deny...)
 		bounds = append(bounds, ask...)
-		c.warnUncoveredShellTools(nn.NodeID(), nn.NodeKind().String(), nn.GetTools(), toolcatalog.ToolsDeclared(nn.GetTools()), bounds, members, classRule)
+		c.warnUncoveredShellTools(nn.NodeID(), nn.NodeKind().String(), nn.GetTools(), bounds, members, classRule)
 	}
 }
 
+// checkRulesWithoutToolSurface warns (C351) on a node whose own
+// allow/ask/deny lists meet a claw route that serves the node no tool.
+//
+// On claw the declared `tools:` list IS the tool surface
+// (ClawToolSurfaceEmpty): a node that declares rules and nothing to call is
+// dispatched with nothing callable, so no rule can ever decide a call — and
+// an `allow:` row, which reads as a grant, grants nothing. The warning names
+// the route and the declaration that is missing.
+//
+// It fires only where the shape is a defect:
+//
+//   - the node declares a list of its OWN. A list it inherits from the
+//     workflow may exist for its siblings (a tool-less judge beside gated
+//     agents), and a rule that matches nothing a node can call is a no-op
+//     there by design;
+//   - a route the SOURCE sends to claw (firstClawRoute). The same node on a
+//     backend that keeps a roster of its own — claude_code, where no `tools:`
+//     line means the native roster — bounds real tools, and a route the
+//     source does not decide is the dispatch's to judge;
+//   - the surface is empty on that route.
+//
+// The gate mode is NOT asked: the defect is the surface, whatever arms the
+// rules. An off gate is C111's verdict on the same lists, with its own fix
+// (`permission:`), and following that fix alone leaves this defect standing.
+//
+// Reported once per node, against the first claw route: every route shares
+// the lists, so repeating it per route would say nothing new.
+func (c *compiler) checkRulesWithoutToolSurface(w *Workflow) {
+	for _, n := range w.Nodes {
+		nn, ok := n.(LLMNode)
+		if !ok {
+			continue
+		}
+		declared := []string{}
+		for _, kind := range permissionRuleKinds {
+			if permissionRulesDeclared(nodePermissionRules(nn, kind)) {
+				declared = append(declared, kind)
+			}
+		}
+		if len(declared) == 0 || !ClawToolSurfaceEmpty(nn, w) {
+			continue
+		}
+		route := firstClawRoute(nn, w)
+		if route == "" {
+			continue
+		}
+		surface := "no `tools:` list"
+		if toolcatalog.ToolsDeclared(nn.GetTools()) {
+			surface = "an empty `tools: []`"
+		}
+		c.warnfAtProperty(DiagPermissionRulesNoTools, nn.NodeKind().String(), nn.NodeID(), declared[0],
+			"%s %q declares %s permission rules but %s, and its %s runs on claw, where the `tools:` list IS the node's tool surface — nothing is callable there, so the rules bound nothing (a rule decides a call to a tool the node holds; `allow:` grants none)",
+			nn.NodeKind(), nn.NodeID(), joinRuleKinds(declared), surface, route)
+	}
+}
+
+// firstClawRoute names the first route of a node the SOURCE sends to claw —
+// "primary route", else the first `fallbacks:` route by its label — or ""
+// when none does. It is the reading C136 and C167 take of the same question:
+// the node's `backend:` over the workflow's `default_backend:`, a dial read
+// by its default, and each route's own `backend:`. A route the source does
+// not decide — no backend named anywhere, `auto`, a `{{vars.x}}` the launch
+// may override, a `${X}` nothing answers — names no backend here: dispatch
+// may land it on claw or on a backend that keeps its own roster, and a
+// warning on a guess is one an author learns to ignore.
+func firstClawRoute(nn LLMNode, w *Workflow) string {
+	if effectiveNodeBackend(nn.GetLLMFields().Backend, w.DefaultBackend) == clawBackendName {
+		return "primary route"
+	}
+	for _, fb := range nn.GetFallbacks() {
+		if sourceBackend.routeName(fb.Backend) == clawBackendName {
+			return "fallback route " + fallbackLabel(fb)
+		}
+	}
+	return ""
+}
+
+// ClawToolSurfaceEmpty reports whether a claw dispatch of this node serves
+// the model no tool at all, read from the node's and the workflow's own
+// declarations.
+//
+// On claw the declared list IS the surface: the executor resolves the tool
+// definitions behind a non-empty effective list and claw's wire carries
+// those definitions (pkg/backend/model: assembleEffectiveTools, buildTask,
+// ClawBackend.Execute). So only what puts a FIRST entry on that list, or a
+// tool on the wire beside it, gives the node something to call:
+//
+//   - a `tools:` entry;
+//   - `interaction:`, whose ask_user append is the one that fires on an
+//     empty list — claw carries the question through its tool loop;
+//   - `codemode: on`, the node's or the workflow's (installCodemode);
+//   - a `memory:` block that installs a store tool (installWorkspaceMemory:
+//     the read pair under `read:`, memory_write where
+//     Memory.InstallsWriteTool) — on a node with NO output schema.
+//
+// The memory arm stops at the output schema because the store's tools are
+// the only ones that do not start a tool loop (delegate.Task.NeedsToolLoop
+// asks for a tool list or codemode). A node that declares `output:` and none
+// of the three entries above answers through the structured path, whose
+// request carries the answer's own carrier and nothing the generation
+// options hold: the store's tools are installed and never sent.
+//
+// Everything else rides an already non-empty list and adds nothing to an
+// empty one: the board and runs tools of `capabilities:`, the `mcp:` servers'
+// wildcards, the `auto_memory:` file trio, ultracode's `agent`, `todo_write`.
+// A declared `tools: []` reads like no line at all here — the executor tests
+// the list's length, never the declaration.
+//
+// The reading is the authored program's, like every compile-time screen: a
+// launch-time override of codemode is the dispatch's to judge.
+// pkg/backend/model's TestClawToolSurfaceEmptyAgreesWithTheExecutor holds it
+// to the tools of the request claw sends, declaration by declaration, with
+// and without an output schema.
+func ClawToolSurfaceEmpty(nn LLMNode, w *Workflow) bool {
+	if len(nn.GetTools()) > 0 || nn.GetInteractionFields().Interaction != InteractionNone {
+		return false
+	}
+	if ResolveCodemode("", nn.GetCodemode(), w.Codemode).On {
+		return false
+	}
+	if nn.GetSchemaFields().OutputSchema != "" {
+		return true
+	}
+	m := nn.GetMemory()
+	installsStoreTool := m != nil && m.Enabled && (m.Read || m.InstallsWriteTool())
+	return !installsStoreTool
+}
+
 // warnUncoveredShellTools reports one node's uncovered shell-capable tools.
-// declaredTools marks a `tools:` list the author wrote (a declared-empty
-// list grants nothing); without it the node runs claw's ambient built-in
-// set, every member included. bounds is the effective deny AND ask rows —
-// the two kinds that stop an unattended execution.
-func (c *compiler) warnUncoveredShellTools(nodeID, kind string, tools []string, declaredTools bool, bounds []string, members []string, classRule string) {
+// tools is the list the claw route resolves its surface from — the node's
+// `tools:`, a recovery agent's `agent_tools:` — and an empty or absent one
+// grants nothing. bounds is the effective deny AND ask rows — the two kinds
+// that stop an unattended execution.
+func (c *compiler) warnUncoveredShellTools(nodeID, kind string, tools []string, bounds []string, members []string, classRule string) {
 	if len(bounds) == 0 {
 		return
 	}
-	granted := grantedShellMembers(tools, declaredTools, members)
+	granted := grantedShellMembers(tools, members)
 	if len(granted) == 0 {
 		return
 	}
@@ -386,9 +524,10 @@ func (c *compiler) warnUncoveredShellTools(nodeID, kind string, tools []string, 
 	if len(uncovered) == 0 {
 		return
 	}
-	// `tools: []` on claw is re-populated by the runtime (interaction,
-	// auto_memory); none of those appends is shell-capable today, and the
-	// declared-empty case returned above through grantedShellMembers.
+	// An empty list on claw is re-populated by the runtime under
+	// `interaction:` (ask_user, then todo_write and the auto-memory trio);
+	// none of those appends is shell-capable today, and the empty case
+	// returned above through grantedShellMembers.
 	if len(covered) == 0 {
 		c.warnfAt(DiagPermissionClassRisk, nodeID, "",
 			"%s %q can call %s — the built-ins that execute code through a shell — and no deny or ask rule bounds any of them; a rule naming a tool bounds that tool, not the others that execute code the same way (claw's repl runs python, node and shell). Deny the class instead: %q covers %s, and a built-in registering with the capability later is covered with no workflow edit",
@@ -430,14 +569,11 @@ func (c *compiler) warnAllowClassRow(w *Workflow, nn LLMNode, raw string, askRow
 		nn.NodeKind().String(), nn.NodeID(), raw)
 }
 
-// grantedShellMembers intersects a node's callable surface with the class —
-// the members the node can actually reach, sorted. A declared list
-// contributes its own entries (canonicalised); an undeclared one on claw
-// contributes the whole registry.
-func grantedShellMembers(tools []string, declared bool, members []string) []string {
-	if !declared {
-		return members
-	}
+// grantedShellMembers intersects the list a claw route resolves its surface
+// from with the class — the members the node can actually reach, sorted. The
+// list contributes its own entries (canonicalised) and an absent one
+// contributes none: claw has no surface behind a missing declaration.
+func grantedShellMembers(tools []string, members []string) []string {
 	set := map[string]bool{}
 	for _, t := range tools {
 		set[toolcatalog.CanonicalToolName(strings.TrimSpace(t))] = true
@@ -482,3 +618,333 @@ func joinRuleKinds(kinds []string) string {
 	}
 	return strings.Join(out, "/")
 }
+
+// checkCodemodeUnderPermissionGate warns (C358) where a node's authored
+// codemode resolves on and the permission gate the node runs under would not
+// let the program itself run. The verdict is the gate's own: the node's
+// effective mode and rules are handed to permission.Evaluate for the
+// `codemode` tool, the call the dispatcher makes before any program starts —
+// a prediction re-derived here from rule text would drift from it.
+func (c *compiler) checkCodemodeUnderPermissionGate(w *Workflow) {
+	for _, n := range w.Nodes {
+		nn, ok := n.(LLMNode)
+		if !ok || !ResolveCodemode("", nn.GetCodemode(), w.Codemode).On {
+			continue
+		}
+		mode := EffectivePermission(nn.GetPermission(), w.Permission)
+		if !gateModeIsOn(mode) {
+			continue
+		}
+		parsed, err := permission.ParseMode(mode)
+		if err != nil {
+			continue // C110 names an unknown mode
+		}
+		policy, err := permission.NewPolicy(parsed,
+			EffectivePermissionRules(nn.GetPermissionAllow(), w.PermissionAllow),
+			EffectivePermissionRules(nn.GetPermissionAsk(), w.PermissionAsk),
+			EffectivePermissionRules(nn.GetPermissionDeny(), w.PermissionDeny))
+		if err != nil {
+			continue // C154 names the malformed rule
+		}
+		decision, _ := policy.Evaluate(CodemodeToolName, nil)
+		switch decision {
+		case permission.Deny:
+			c.warnfAt(DiagCodemodeRefusedByPermissionGate, nn.NodeID(), "",
+				"%s %q turns codemode on, but its permission gate (%s) does not allow the `codemode` tool: every program it writes is refused before it runs",
+				nn.NodeKind().String(), nn.NodeID(), mode)
+		case permission.Ask:
+			c.warnfAt(DiagCodemodeRefusedByPermissionGate, nn.NodeID(), "",
+				"%s %q turns codemode on, but its permission gate (%s) asks about the `codemode` tool: every program it writes pauses the run for an approval",
+				nn.NodeKind().String(), nn.NodeID(), mode)
+		}
+	}
+}
+
+// checkAllowRulesWhoseScopeClimbs warns (C362) on an allow rule whose
+// argument scope is a pattern spelling a climb — `Read(../shared/**)`, the
+// same under an absolute root. #2918 fails the gate closed on a climbing
+// spelling: the opening side never rewrites a rule's text and offers a
+// pattern no path spelling that carries a `..` segment, because the text of
+// a climbing spelling names a directory the file it names is not under. Such
+// a row reads as a grant over a tree and cannot open it, silently, under
+// whatever arms the gate — the defect is the row, not the mode (the reach
+// C351 takes; an inert list is C111's verdict, and this row stays broken the
+// day --permission arms it). On a path tool the row opens nothing at all; on
+// a search tool its climb is never read as the root, though a search PATTERN
+// spelling the scope as text can still meet it — which is why the message
+// says the rule cannot open the tree it names, not that it opens nothing.
+// The verdict is the gate's own: every row goes through
+// permission.RuleScopeClimbs, which parses with the rule grammar Evaluate
+// matches with and applies the same readings the opening side withholds
+// spellings with — one re-derived here from rule text would drift from it.
+// A deny or an ask written against the climb itself keeps biting (the
+// closing side reads every spelling), so only allow lists are read; the
+// closing kinds keep their rows. Nor is a row named that can meet no
+// candidate with or without the climb (a quoted scope, a bare scope on an
+// MCP tool): the hint would not be its fix — they are
+// checkAllowRulesWhoseScopeOpensNothing's, as C363.
+//
+// Warned once per row, at the site that declares it: the message names the
+// rule, and the fix is the author's spelling to choose.
+func (c *compiler) checkAllowRulesWhoseScopeClimbs(w *Workflow) {
+	const why = " — the gate never reads a `..` segment as a path (#2918 offers a pattern no path spelling that carries one), so the rule cannot open the tree it names; write the scope from its own root, with no `..`: `shared/**` under the workspace (`path:shared/**` for a search's root), or `/srv/shared/**` for a tree outside it"
+	for _, raw := range workflowRulesOfKind(w, "allow") {
+		if permission.RuleScopeClimbs(raw) {
+			c.warnfAtProperty(DiagAllowRuleScopeClimbs, "workflow", w.Name, "allow",
+				"workflow %q: allow rule %q spells a climb in its scope"+why, w.Name, raw)
+		}
+	}
+	for _, n := range w.Nodes {
+		nn, ok := n.(LLMNode)
+		if !ok {
+			continue
+		}
+		for _, raw := range nn.GetPermissionAllow() {
+			if permission.RuleScopeClimbs(raw) {
+				c.warnfAtProperty(DiagAllowRuleScopeClimbs, nn.NodeKind().String(), nn.NodeID(), "allow",
+					"%s %q: allow rule %q spells a climb in its scope"+why, nn.NodeKind().String(), nn.NodeID(), raw)
+			}
+		}
+	}
+}
+
+// checkAllowRulesWhoseScopeOpensNothing warns (C363) on an allow rule whose
+// scope is a spelling the gate's opening side offers no candidate of its
+// tool — the row reads as a grant and opens nothing, with or without a
+// climb: a quoted scope (`Read("shared/**")`), `path:` on a tool that is no
+// search (`Read(path:shared/**)`), a WebFetch host spelled with a path
+// (`WebFetch(domain:example.com/**)`), otherwise than the fetcher reads it
+// (`WebFetch(domain:Example.com)`) or refused by it, a scope naming no
+// `name=value` on an MCP tool (`mcp__fs__read(shared/**)`). C362 names the
+// climb and stays silent on these — its remedy would not fix them — so each
+// gets its own words here (#4660); a row carrying both defects gets both
+// warnings. The verdict is the gate's own: every row goes through
+// permission.RuleScopeOpensNothing, which parses with the rule grammar
+// Evaluate matches with and reads each family the way summarize offers its
+// candidates; the spelling it hands back as the fix is one the gate honours.
+// A scope the gate reads as text is never named — a shell command, a search
+// query, a search's PATTERN: whatever it holds can be met; nor is one the
+// gate can meet as sent — a URL, a value holding a quote inside it. As with
+// C362, only allow lists are read: a deny or an ask meets more candidates
+// than an allow, so a scope inert here can still bite there — the closing
+// kinds are checkClosingRulesWhoseScopeBitesNothing's, as C364.
+//
+// Warned once per row, at the site that declares it.
+func (c *compiler) checkAllowRulesWhoseScopeOpensNothing(w *Workflow) {
+	for _, raw := range workflowRulesOfKind(w, "allow") {
+		if why, named := scopeOpensNothing(raw); named {
+			c.warnfAtProperty(DiagAllowRuleScopeOpensNothing, "workflow", w.Name, "allow",
+				"workflow %q: allow rule %q reads as a grant and opens nothing but a call that repeats its own misspelling%s", w.Name, raw, why)
+		}
+	}
+	for _, n := range w.Nodes {
+		nn, ok := n.(LLMNode)
+		if !ok {
+			continue
+		}
+		for _, raw := range nn.GetPermissionAllow() {
+			if why, named := scopeOpensNothing(raw); named {
+				c.warnfAtProperty(DiagAllowRuleScopeOpensNothing, nn.NodeKind().String(), nn.NodeID(), "allow",
+					"%s %q: allow rule %q reads as a grant and opens nothing but a call that repeats its own misspelling%s", nn.NodeKind().String(), nn.NodeID(), raw, why)
+			}
+		}
+	}
+}
+
+// scopeOpensNothing is the gate's verdict on one row, worded for C363: why
+// the scope opens nothing, and the spelling that opens where the gate hands
+// one back. The gate names the misspelling and the family; these are its
+// remedy's words. A row may carry a climb beside its misspelling — behind a
+// `path:`, inside a quoted scope: C363's hint then hands back no path (the
+// predicate's Climbs says so), and names the climb's remedy itself where C362
+// reads none — the fix of one defect is never another's. A quoted scope is
+// offered without its quotes only as a fix or as a climb's: where the gate
+// hands no spelling back — a host spelled in part, an empty scope — the
+// words say it, and send the author to no second dead spelling.
+func scopeOpensNothing(raw string) (why string, named bool) {
+	inert, named := permission.RuleScopeOpensNothing(raw)
+	if !named {
+		return "", false
+	}
+	tool, fix := raw[:strings.IndexByte(raw, '(')], ""
+	if inert.Fix != "" {
+		fix = ": `" + inert.Fix + "`"
+	}
+	climb := "" // the path the scope names spells a climb, and no path is handed back
+	if inert.Climbs {
+		climb = " — and the path it names spells a climb, which opens nothing either: write the scope from its root, with no `..`"
+	}
+	switch inert.Why {
+	case permission.ScopeQuoted:
+		why = " — a quote at an end of the scope is part of the pattern's text, and no path, host, URL or argument a call is meant to open begins or ends with one"
+		switch {
+		case inert.Climbs, inert.Fix != "":
+			// The scope without them opens the call, or is named again — with its climb.
+			why += "; write the scope without them" + fix + climb
+		case inert.HostInPart:
+			// Not read: a partial host is honoured or dead, and the gate names neither here.
+			why += "; and the scope without them spells a host only in part — a wildcard in it —, which this warning does not read further: if that is not what you meant, name the host whole (`domain:example.com`) or the URL (`https://example.com/**`)"
+		default:
+			why += "; and the scope without them is empty: name the scope the rule should grant"
+		}
+	case permission.ScopeAlienDimension:
+		switch {
+		case strings.HasPrefix(inert.Scope, "domain:") && inert.Tool == "webfetch":
+			why = " — `domain:` names no host: name the host (`domain:example.com`) or the URL (`https://example.com/x/**`)"
+		case strings.HasPrefix(inert.Scope, "domain:"):
+			why = " — `domain:` names a WebFetch host, and " + tool + " offers no such dimension"
+		case inert.Tool == "webfetch":
+			why = " — `path:` names a search's root; " + tool + " reads a URL (`https://example.com/x/**`) or a host (`domain:example.com`), never a path"
+		case inert.Joined:
+			why = " — `path:` names a search's root; the gate reads an MCP tool's call as its `name=value` arguments" + fix + climb
+		default:
+			why = " — `path:` names a search's root (Grep, Glob, workspace_grep); " + tool + " reads the path itself" + fix + climb
+		}
+	case permission.ScopeHostWithPath:
+		why = " — a host has no path: name the URL (`https://example.com/x/**`) or the host (`domain:example.com`)"
+		if fix != "" {
+			why = " — a host has no path; name the host alone" + fix + ", or the URL (`https://example.com/x/**`)"
+		}
+	case permission.ScopeHostSpelledOtherwise:
+		why = " — the gate offers a host as the fetcher reads it, and the fetcher does not read this spelling" + fix
+	case permission.ScopeHostRefused:
+		why = " — the fetcher refuses this host as written — its port is no number, or it holds a character no domain may; write the host as a URL names it: `domain:example.com`, `domain:example.com:8443`, `domain:[::1]`"
+	case permission.ScopeBareOnJoinedArguments:
+		why = " — the gate reads this tool's call as its `name=value` arguments, and a scope with no `=` names none: name the argument, as `path=shared/**` names `path`"
+	}
+	return why, true
+}
+
+// checkClosingRulesWhoseScopeBitesNothing warns (C364) on a deny or an ask
+// rule whose scope is a spelling the gate's closing side offers no candidate
+// of its tool but one that repeats the misspelling — the row reads as a
+// bound and bites nothing an author means to refuse or to pause, under
+// whatever arms the gate: a quoted scope (`deny: ["Read(\"sub/shared/**\")"]`),
+// `path:` on a file tool (`ask: ["Read(path:sub/shared/**)"]`), a WebFetch
+// host spelled with a path, a command's text naming no argument on an MCP
+// tool (`deny: ["mcp__shell__exec(git push:*)"]`). C363's twin on the closing
+// side (#4687), and it needs a predicate of its own: the closing side reads
+// more than the opening one — every path of the call, folded spellings, a
+// tree a listing walks, the URL as sent, every unread URL —, so a scope
+// inert as an allow often bites as a deny (a bare path on an MCP tool,
+// `path:` naming a tree on the listing tool, a host spelled otherwise than
+// the fetcher reads it) and is not read here. The verdict is the gate's own:
+// every row goes through permission.RuleScopeBitesNothing, which parses with
+// the rule grammar Evaluate matches with and reads each family the way
+// denyCandidates offers its candidates. Never total on WebFetch: a URL the
+// gate cannot read is met by every scoped closing rule, and the words of a
+// WebFetch row say so. The defect is the row, not the mode: as C362 and
+// C363, it is warned under no mode too.
+//
+// Warned once per row, at the site that declares it.
+func (c *compiler) checkClosingRulesWhoseScopeBitesNothing(w *Workflow) {
+	for _, kind := range []string{"deny", "ask"} {
+		claim := "reads as a refusal and refuses nothing but a call that repeats its own misspelling"
+		if kind == "ask" {
+			claim = "reads as a pause and pauses nothing but a call that repeats its own misspelling"
+		}
+		for _, raw := range workflowRulesOfKind(w, kind) {
+			if why, named := scopeBitesNothing(raw, kind); named {
+				c.warnfAtProperty(DiagClosingRuleScopeBitesNothing, "workflow", w.Name, kind,
+					"workflow %q: %s rule %q %s%s", w.Name, kind, raw, claim, why)
+			}
+		}
+		for _, n := range w.Nodes {
+			nn, ok := n.(LLMNode)
+			if !ok {
+				continue
+			}
+			var rules []string
+			if kind == "deny" {
+				rules = nn.GetPermissionDeny()
+			} else {
+				rules = nn.GetPermissionAsk()
+			}
+			for _, raw := range rules {
+				if why, named := scopeBitesNothing(raw, kind); named {
+					c.warnfAtProperty(DiagClosingRuleScopeBitesNothing, nn.NodeKind().String(), nn.NodeID(), kind,
+						"%s %q: %s rule %q %s%s", nn.NodeKind().String(), nn.NodeID(), kind, raw, claim, why)
+				}
+			}
+		}
+	}
+}
+
+// scopeBitesNothing is the gate's verdict on one row of a closing kind,
+// worded for C364: why the scope bites nothing, and the spelling that bites
+// where the gate hands one back. The words are C363's where the misspelling
+// is the same, and say what differs on this side: a climb is handed back as
+// the fix (the closing side reads a path as sent), a `path:` tree on an MCP
+// tool still bites a call rooted at or above the tree, a quoted host the
+// fetcher refuses is not handed back (named again nowhere on this side),
+// and a WebFetch row bites no readable call alone. The one case the closing
+// predicate never returns hands back no words: a host the fetcher refuses,
+// whose calls are unread and met by every scoped rule.
+func scopeBitesNothing(raw, kind string) (why string, named bool) {
+	inert, named := permission.RuleScopeBitesNothing(raw)
+	if !named {
+		return "", false
+	}
+	verb, meant, should := "refused", "of a call the rule is meant to refuse", "the rule should refuse"
+	if kind == "ask" {
+		verb, meant, should = "asked about", "of a call the rule is meant to ask about", "the rule should ask about"
+	}
+	tool, fix := raw[:strings.IndexByte(raw, '(')], ""
+	if inert.Fix != "" {
+		fix = ": `" + inert.Fix + "`"
+	}
+	switch inert.Why {
+	case permission.ScopeQuoted:
+		why = " — a quote at an end of the scope is part of the pattern's text, and no path, host, URL or argument " + meant + " begins or ends with one"
+		switch {
+		case inert.HostInPart:
+			// Not read: a partial host is honoured or dead, and the gate names neither here.
+			why += "; and the scope without them spells a host only in part — a wildcard in it —, which this warning does not read further: if that is not what you meant, name the host whole (`domain:example.com`) or the URL (`https://example.com/**`)"
+		case inert.HostRefused:
+			// Not handed back: a refused host is met by every unread URL, and is named again nowhere on this side.
+			why += "; and the scope without them names a host the fetcher refuses — its port is no number, or it holds a character no domain may; write the host as a URL names it: `domain:example.com`, `domain:example.com:8443`, `domain:[::1]`"
+		case inert.Fix != "":
+			why += "; write the scope without them" + fix
+		default:
+			why += "; and the scope without them is empty: name the scope " + should
+		}
+	case permission.ScopeAlienDimension:
+		switch {
+		case strings.HasPrefix(inert.Scope, "domain:") && inert.Tool == "webfetch":
+			why = " — `domain:` names no host: name the host (`domain:example.com`) or the URL (`https://example.com/x/**`)"
+		case strings.HasPrefix(inert.Scope, "domain:"):
+			why = " — `domain:` names a WebFetch host, and " + tool + " offers no such dimension"
+		case inert.Tool == "webfetch":
+			why = " — `path:` names a search's root; " + tool + " reads a URL (`https://example.com/x/**`) or a host (`domain:example.com`), never a path"
+		case inert.Joined:
+			why = " — `path:` names a search's root; the gate reads an MCP tool's call as its `name=value` arguments" + fix
+			if inert.Listing {
+				why += " — and a call rooted at or above the tree it names is " + verb + " all the same: a path under the tree is not"
+			}
+		default:
+			why = " — `path:` names a search's root (Grep, Glob, workspace_grep); " + tool + " reads the path itself" + fix
+		}
+	case permission.ScopeHostWithPath:
+		why = " — a host has no path: name the URL (`https://example.com/x/**`) or the host (`domain:example.com`)"
+		if fix != "" {
+			why = " — a host has no path; name the host alone" + fix + ", or the URL (`https://example.com/x/**`)"
+		}
+	case permission.ScopeHostSpelledOtherwise:
+		// A userinfo before the host, a percent-encoding net/url decodes: never
+		// offered as the URL spells it, so named here as on the opening side.
+		why = " — the gate offers a host as the fetcher reads it, and neither reading spells it so: write the host as the fetcher reads it" + fix
+	case permission.ScopeBareOnJoinedArguments:
+		why = " — the gate reads this tool's call as its `name=value` arguments, and a scope with no `=` names none: name the argument, as `cmd=git push` names `cmd`"
+	default:
+		return "", false // ScopeHostRefused alone: the calls that spell the host are unread, and every scoped rule bites them
+	}
+	if inert.Tool == "webfetch" {
+		why += " — and a URL the gate cannot read is " + verb + " all the same: every scoped rule meets it"
+	}
+	return why, true
+}
+
+// CodemodeToolName is the tool the claw route registers a node's programs
+// under. pkg/backend/model.ScriptHostToolName IS this constant, so the name
+// the gate is asked about here is the name the dispatcher asks about.
+const CodemodeToolName = "codemode"

@@ -273,8 +273,17 @@ function ScopedOAuthConnections({
             const chain = conns.filter((c) => c.kind === kind).sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0));
             const ranks = [...new Set([0, ...chain.map((c) => c.rank ?? 0)])];
             const nextRank = Math.max(...ranks) + 1;
+            // The fingerprint is served to the admins of the connection's scope
+            // only; without it, the server's same_account_ranks says which
+            // other ranks hold this account.
             const sameAccount = conn?.account_verified
-              ? chain.filter((c) => (c.rank ?? 0) !== (conn.rank ?? 0) && c.fingerprint === conn.fingerprint)
+              ? chain.filter(
+                  (c) =>
+                    (c.rank ?? 0) !== (conn.rank ?? 0) &&
+                    (conn.fingerprint
+                      ? c.fingerprint === conn.fingerprint
+                      : (conn.same_account_ranks ?? []).includes(c.rank ?? 0)),
+                )
               : [];
             const expiring = conn?.access_token_expires_at
               ? new Date(conn.access_token_expires_at).getTime() - Date.now() < 24 * 3600_000
@@ -338,9 +347,13 @@ function ScopedOAuthConnections({
                         <span className="italic">unnamed — name it so the instance says whose subscription this is</span>
                       )}
                     </span>
-                    {conn.fingerprint && (
+                    {conn.fingerprint ? (
                       <span title={conn.fingerprint}>
                         fp <code className="font-mono">{formatCredentialFingerprint(conn.fingerprint, 11)}</code>
+                      </span>
+                    ) : (
+                      <span title="A connection's fingerprint is shown to the admins of its team or org only.">
+                        fp hidden
                       </span>
                     )}
                   </div>
@@ -348,7 +361,12 @@ function ScopedOAuthConnections({
 
                 {conn?.account_verified && (
                   <div className="text-xs text-fg-muted">
-                    Verified account: <span className="text-fg-default">{conn.account_email}</span>
+                    Verified account:{" "}
+                    {conn.account_email ? (
+                      <span className="text-fg-default">{conn.account_email}</span>
+                    ) : (
+                      <span title="A connection's account email is shown to the admins of its team or org only.">hidden</span>
+                    )}
                     {conn.account_checked_at && ` · checked ${formatDateTime(conn.account_checked_at)}`}
                   </div>
                 )}

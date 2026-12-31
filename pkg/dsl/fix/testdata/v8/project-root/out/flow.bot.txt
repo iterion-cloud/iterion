@@ -1,0 +1,59 @@
+## Memory blocks of profile 1, each project_root a rewrite reads the same.
+
+dsl: 2
+
+schema out:
+  ok: bool
+
+prompt sys:
+  You keep notes.
+
+agent quiet:
+  model: "anthropic/claude-sonnet-4-5"
+  backend: claw
+  system: sys
+  user: sys
+  output: out
+  memory:
+    enabled: true
+    scope: notes
+
+agent said:
+  model: "anthropic/claude-sonnet-4-5"
+  backend: claw
+  system: sys
+  user: sys
+  output: out
+  memory:
+    enabled: true
+    scope: notes
+    # the default, said aloud
+
+judge both:
+  model: "anthropic/claude-sonnet-4-5"
+  backend: claw
+  system: sys
+  user: sys
+  output: out
+  memory:
+    enabled: true
+    scope: shared
+    visibility: project
+
+agent off:
+  model: "anthropic/claude-sonnet-4-5"
+  backend: claw
+  system: sys
+  user: sys
+  output: out
+  memory:
+    scope: notes
+
+workflow flow:
+  worktree: none
+  sandbox: none
+  entry: quiet
+  quiet -> said
+  said -> both
+  both -> off
+  off -> done

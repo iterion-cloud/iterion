@@ -3,12 +3,12 @@ package oidc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 )
 
 // GitHubConnector implements Connector against GitHub's OAuth2
@@ -29,7 +29,7 @@ func NewGitHubConnector(clientID, clientSecret, display string) *GitHubConnector
 		clientID:     clientID,
 		clientSecret: clientSecret,
 		display:      display,
-		httpClient:   &http.Client{Timeout: 10 * time.Second},
+		httpClient:   originClient(),
 	}
 }
 
@@ -194,8 +194,32 @@ func (g *GitHubConnector) fetchOrgsAndTeams(ctx context.Context, accessToken str
 	return out, nil
 }
 
+// errOffOrigin refuses a next page or a redirect off the origin first asked:
+// each request carries the client's secret or the user's access token, which
+// Go's client forwards to a subdomain of the first host.
+var errOffOrigin = errors.New("oidc/github: a next page or a redirect leaves the origin first asked")
+
+// originClient is a connector's client (transportPolicy) that follows no
+// redirect off the origin first asked.
+func originClient() *http.Client {
+	c := policyClient(nil)
+	policy := c.CheckRedirect
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := policy(req, via); err != nil {
+			return err
+		}
+		if !sameOrigin(via[0].URL, req.URL) {
+			return errOffOrigin
+		}
+		return nil
+	}
+	return c
+}
+
 // pageGitHub GETs nextURL and follows the Link-header rel="next" cursor,
-// handing each page's raw JSON body to handle. Bounded by githubMaxPages.
+// handing each page's raw JSON body to handle. Bounded by githubMaxPages. A
+// cursor off the list's origin fails the read: a list cut short would drop
+// memberships the access rules count.
 func (g *GitHubConnector) pageGitHub(ctx context.Context, nextURL, accessToken string, handle func([]byte) error) error {
 	for page := 0; nextURL != "" && page < githubMaxPages; page++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, nextURL, nil)
@@ -221,9 +245,27 @@ func (g *GitHubConnector) pageGitHub(ctx context.Context, nextURL, accessToken s
 		if err := handle(body); err != nil {
 			return err
 		}
-		nextURL = nextGitHubLink(link)
+		if nextURL = nextGitHubLink(link); nextURL == "" {
+			return nil
+		}
+		next, err := url.Parse(nextURL)
+		if err != nil || !sameOrigin(req.URL, next) {
+			return errOffOrigin
+		}
 	}
 	return nil
+}
+
+// sameOrigin reports whether two URLs share scheme, host and port, the
+// scheme's own port written or not.
+func sameOrigin(a, b *url.URL) bool {
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		return map[string]string{"https": "443", "http": "80"}[strings.ToLower(u.Scheme)]
+	}
+	return a.Hostname() != "" && strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b)
 }
 
 // nextGitHubLink extracts the rel="next" URL from a GitHub Link header.

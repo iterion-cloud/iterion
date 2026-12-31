@@ -7,12 +7,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/reviewtopology"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/reviewtopology"
 )
 
 // reviewPrWorkflow compiles Revi's whole unit — main.bot plus the lib/ files
@@ -20,7 +21,7 @@ import (
 // them.
 func reviewPrWorkflow(t *testing.T) *ir.Workflow {
 	t.Helper()
-	cr := ir.Compile(parseBotUnit(filepath.Join("review-pr", "main.bot")).File)
+	cr := ir.Compile(catalogtest.ParseBotUnit(filepath.Join("review-pr", "main.bot")).File)
 	if cr.HasErrors() {
 		t.Fatalf("review-pr does not compile: %+v", cr.Diagnostics)
 	}
@@ -83,10 +84,7 @@ func TestReviewPrHasOneMergeStepOnOneRoute(t *testing.T) {
 	if !slices.Equal(outOfMerge, []string{"pr_gate"}) {
 		t.Errorf("edges out of converge: %v — the gate is the one node the merge feeds", outOfMerge)
 	}
-	// Its own route, as dispatch reads it: claw on an `openai/…` model with
-	// no provider hint — the one combination that resolves (the
-	// auto-resolver would send it to claude_code, which does not know the
-	// prefix).
+	// The native harness is declared; deployment routing chooses the model.
 	llm, ok := wf.Nodes["converge"].(ir.LLMNode)
 	if !ok {
 		t.Fatalf("converge is %T, want an LLM node", wf.Nodes["converge"])
@@ -95,8 +93,8 @@ func TestReviewPrHasOneMergeStepOnOneRoute(t *testing.T) {
 	if got := ir.ExpandWithDefault(f.Backend, func(string) string { return "" }); got != delegate.BackendClaw {
 		t.Errorf("converge's backend default resolves to %q, want %q", got, delegate.BackendClaw)
 	}
-	if got := ir.ExpandWithDefault(f.Model, func(string) string { return "" }); !strings.HasPrefix(got, "openai/") {
-		t.Errorf("converge's model default resolves to %q — on claw the `openai/` prefix IS the route", got)
+	if got := ir.ExpandWithDefault(f.Model, func(string) string { return "" }); got != "" {
+		t.Errorf("converge pins model %q instead of inheriting routing", got)
 	}
 	if got := strings.TrimSpace(ir.ExpandWithDefault(f.Provider, func(string) string { return "" })); got != "" {
 		t.Errorf("converge carries the provider hint %q — on claw a hint describes a wire this node does not take to the credential walk", got)
@@ -369,22 +367,29 @@ func TestReviewPrSharedPromptsStateEachRoutesSurface(t *testing.T) {
 	}
 }
 
-// The merge step's `backend:` dial serves each backend it names: on claw the
-// declared list IS the node's whole surface and the board capability's append
-// rides it (model.assembleEffectiveTools), so a claw merge must hold the
-// three file tools AND its grant; on a CLI backend the same list narrows the
-// roster instead of leaving the merge listless.
+// The merge step serves each backend a routing cell can move it to: on claw,
+// its authored route, the declared list IS the node's whole surface and the
+// board capability's append rides it (model.assembleEffectiveTools), so a claw
+// merge must hold the three file tools AND its grant; on a CLI backend the
+// same list narrows the roster instead of leaving the merge listless.
 //
 // Asked of the engine, per route, never re-derived: EffectiveBackendName /
 // EffectiveToolNamesOnRoutes, and delegate.BoardToolsFor — the function the
 // append itself calls. A change that stops a route serving the declared
 // surface or the grant reddens here.
-func TestReviewPrTheEmitBackendDialServesEachBackendItNames(t *testing.T) {
-	const dial = "ITERION_VIBE_BACKEND_EMIT_GPT"
-	t.Setenv(dial, "")
-	declared := reviewPrWorkflow(t).Nodes["converge"].(ir.LLMNode).GetLLMFields().Backend
-	if !strings.Contains(declared, "${"+dial) {
-		t.Fatalf("converge declares backend %q — this guard, and the notes it certifies, are about the %s dial", declared, dial)
+func TestReviewPrTheMergeStepServesEachBackendACellCanName(t *testing.T) {
+	wf := reviewPrWorkflow(t)
+	node := wf.Nodes["converge"]
+	if node == nil {
+		t.Fatal("converge is not a node of review-pr")
+	}
+	llm, ok := node.(ir.LLMNode)
+	if !ok {
+		t.Fatalf("converge is %T, want an LLM node", node)
+	}
+	exec := model.NewProgramExecutor(wf)
+	if route := exec.EffectiveBackendName(node); route != delegate.BackendClaw {
+		t.Fatalf("converge's authored route is %q, want %s — this guard reads claw as the route whose surface is the declared list alone", route, delegate.BackendClaw)
 	}
 
 	reg := delegate.DefaultRegistry(nil)
@@ -394,39 +399,20 @@ func TestReviewPrTheEmitBackendDialServesEachBackendItNames(t *testing.T) {
 	cli := []string{delegate.BackendClaudeCode, delegate.BackendCodex, delegate.BackendPi, delegate.BackendKimi, delegate.BackendGrok, delegate.BackendOpenCode}
 	for _, name := range cli {
 		if _, err := reg.Resolve(name); err != nil {
-			t.Errorf("the merge step's dial may take %q: %v", name, err)
+			t.Errorf("a routing cell may move the merge step to %q: %v", name, err)
 		}
 	}
 
-	owed := func(t *testing.T, id string) (string, []string, []string) {
-		t.Helper()
-		wf := reviewPrWorkflow(t)
-		node := wf.Nodes[id]
-		if node == nil {
-			t.Fatalf("%s is not a node of review-pr", id)
-		}
-		llm, ok := node.(ir.LLMNode)
-		if !ok {
-			t.Fatalf("%s is %T, want an LLM node", id, node)
-		}
+	t.Run("on claw the merge holds its declared surface and its grant", func(t *testing.T) {
 		caps := llm.GetCapabilities()
 		if caps == nil {
 			caps = wf.Capabilities
 		}
 		if !delegate.HasBoardCapability(caps) {
-			t.Fatalf("%s grants no board capability — the surface this guard measures is the one that grant owes", id)
+			t.Fatal("converge grants no board capability — the surface this guard measures is the one that grant owes")
 		}
-		exec := model.NewProgramExecutor(wf)
-		route := exec.EffectiveBackendName(node)
-		return route, delegate.BoardToolsFor(caps), exec.EffectiveToolNamesOnRoutes(node, false, []string{route})
-	}
-
-	t.Run("on claw the merge holds its declared surface and its grant", func(t *testing.T) {
-		t.Setenv(dial, delegate.BackendClaw)
-		route, board, held := owed(t, "converge")
-		if route != delegate.BackendClaw {
-			t.Fatalf("the dial resolved %s, want %s — this arm measures the route the dial names", route, delegate.BackendClaw)
-		}
+		board := delegate.BoardToolsFor(caps)
+		held := exec.EffectiveToolNamesOnRoutes(node, false, []string{delegate.BackendClaw})
 		for _, want := range append([]string{"read_file", "write_file", "glob"}, board...) {
 			if !slices.Contains(held, want) {
 				t.Errorf("converge misses %s on claw (%v) — the route no longer serves the merge's own surface or its grant", want, held)
@@ -435,15 +421,9 @@ func TestReviewPrTheEmitBackendDialServesEachBackendItNames(t *testing.T) {
 	})
 
 	for _, name := range cli {
-		t.Run("the dial reaches "+name, func(t *testing.T) {
-			t.Setenv(dial, name)
-			wf := reviewPrWorkflow(t)
-			node := wf.Nodes["converge"]
-			if route := model.NewProgramExecutor(wf).EffectiveBackendName(node); route != name {
-				t.Errorf("the dial set to %q resolved %q — the note says it moves the merge between the backends", name, route)
-			}
+		t.Run("a cell moving it to "+name, func(t *testing.T) {
 			for _, want := range []string{"read_file", "write_file", "glob"} {
-				if !slices.Contains(node.(ir.LLMNode).GetTools(), want) {
+				if !slices.Contains(llm.GetTools(), want) {
 					t.Errorf("converge declares %q: false — without the three file tools a CLI route narrows past the merge's own work", want)
 				}
 			}

@@ -8,9 +8,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/deeplink"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 // listingGateClient is a fakeGateClient that can also be read from — the
@@ -40,8 +42,14 @@ func gateReconcileFixture(t *testing.T, inputs map[string]any, gc forgeGateClien
 	if _, err := st.CreateRun(context.Background(), runID, "review_pr", inputs); err != nil {
 		t.Fatalf("CreateRun: %v", err)
 	}
+	// The context the mint stamps: the run's own gate_context, else the
+	// bot's declared default — gatingInputs' iterion/review.
+	gateCtx, _ := inputs["gate_context"].(string)
+	if gateCtx == "" {
+		gateCtx = "iterion/review"
+	}
 	registerPublishToken(t, s, "tok-gate", ForgePublishGrant{
-		TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", Bot: "review-pr",
+		TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", Bot: "review-pr", GateContext: gateCtx,
 	})
 	s.forgeGateClientFor = func(context.Context, forge.Connection) (forgeGateClient, error) {
 		return gc, nil
@@ -339,6 +347,17 @@ func TestGateReconcile_ReasonStripsMechanicalWrappers(t *testing.T) {
 	}
 }
 
+// The runner names the workspace it prepares, a repository's or a run's own:
+// neither wording reaches the description.
+func TestGateReconcile_ReasonStripsBothWorkspaceWordings(t *testing.T) {
+	for _, what := range []string{"repo", "run"} {
+		got := gateInterruptedDescriptionFor(&store.Run{Error: "runner: prepare " + what + " workspace for 01a0321a-7945-7dfe-a886-0cb56054caa4: disk full"})
+		if !strings.Contains(got, "disk full") || strings.Contains(got, "workspace for") {
+			t.Errorf("%s workspace: %q", what, got)
+		}
+	}
+}
+
 // The synthetic marker must be recognized in every shape the reconciler
 // writes and must never swallow a real verdict.
 func TestGateReconcile_SyntheticMarker(t *testing.T) {
@@ -350,6 +369,7 @@ func TestGateReconcile_SyntheticMarker(t *testing.T) {
 		{"review died (budget exceeded: duration…) — push again or comment the bot's command to re-run", true},
 		{gateDLQDescription, true},
 		{gateDLQDescriptionReplay, true},
+		{gateNotPostedDescription("no forge publish grant (local run)"), true},
 		{"no blocking findings (≥high); 4 total", false},
 		{"supply-chain audit clean; nothing left to align, build verified", false},
 		{"", false},
@@ -632,5 +652,150 @@ func TestGateReconcile_AnAnsweredDeliveryDenialIsLeftAlone(t *testing.T) {
 	if gc.setCalls != 0 {
 		t.Fatalf("posted %d statuses (%q), want 0 — the bot's own verdict already answers this context",
 			gc.setCalls, gc.last.Description)
+	}
+}
+
+// A run of a bot that declares no statuses scope (gate_advisory_bot, stamped
+// at launch) owes the gate nothing: it is not relied on to replace a claim
+// with a verdict, so reading it as owed would paint a synthetic "review died" over a
+// reply run's silence and relaunch the CONVERSE bot instead of the review
+// that died. No forge traffic, no relaunch: the run returns after the grant
+// and deferral reads, without a settle mark.
+func TestGateReconcile_AdvisoryBotRunOwesNoVerdict(t *testing.T) {
+	gc := &listingGateClient{fakeGateClient: fakeGateClient{headSHA: "deadbeef"}}
+	inputs := gatingInputs()
+	inputs[gateAdvisoryBotVar] = "true"
+	s, runID := gateReconcileFixture(t, inputs, gc)
+
+	if err := s.reconcileGateForRun(context.Background(), terminalEvent(runID)); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if gc.setCalls != 0 || gc.listCalls != 0 {
+		t.Errorf("%d posts / %d reads, want none — a bot without the statuses scope owes the gate nothing", gc.setCalls, gc.listCalls)
+	}
+	run, err := s.cfg.Store.LoadRun(context.Background(), runID)
+	if err != nil {
+		t.Fatalf("load run: %v", err)
+	}
+	if runOwesGateVerdict(run) {
+		t.Error("runOwesGateVerdict is true for an advisory-bot run — the reconciler would relaunch the converse bot")
+	}
+	if runAwaitsGateRepair(run) {
+		t.Error("runAwaitsGateRepair is true for an advisory-bot run — its grant would be held for a repair that must not happen")
+	}
+}
+
+// The two launches share one head and one pinned gate context. The converse
+// launch must not take the claim (it never posts a status, so the check would
+// read "running" under a run that will never answer it), and the review that
+// dies afterwards must still be repaired on the pinned context — its own
+// claim, its own run URL, its synthetic failure. Before the advisory stamp the
+// converse claim overwrote the review's, the reconciler read "another run
+// holds the in-flight claim" and left the dead review unrepaired.
+func TestGateReconcile_ReviewDyingUnderAConverseLaunchIsRepaired(t *testing.T) {
+	gc := &listingGateClient{fakeGateClient: fakeGateClient{headSHA: "deadbeef"}}
+	s, runID := gateReconcileFixture(t, gatingInputs(), gc)
+	s.forgeOrchestrator = &forge.Orchestrator{
+		Bots: func(_ context.Context, _, botID string) (*bundle.ForgeRequirements, error) {
+			if botID == "review-pr" {
+				return &bundle.ForgeRequirements{
+					TokenScopes: map[string]string{bundle.ForgeScopeStatuses: "write"},
+				}, nil
+			}
+			return &bundle.ForgeRequirements{
+				TokenScopes: map[string]string{"pull_requests": "write"},
+			}, nil
+		},
+	}
+
+	// The review claims the head, then a review-thread reply launches the
+	// converse bot on the same revision — stamped advisory, it claims nothing.
+	s.markGateInFlight(context.Background(), "team1", "review-pr", inFlightVars(), runID)
+	converse := inFlightVars()
+	if _, _, err := s.injectForgePublishVars(context.Background(), "team1", "", "revi-converse", converse, nil, store.RunTrustDefault); err != nil {
+		t.Fatalf("inject: %v", err)
+	}
+	s.markGateInFlight(context.Background(), "team1", "revi-converse", converse, "run-converse")
+	if gc.setCalls != 1 || gc.last.TargetURL != "https://iterion.test"+deeplink.StudioBase+"/runs/"+runID {
+		t.Fatalf("after the converse launch the claim points at %q (%d posts) — the converse bot took a claim it can never answer", gc.last.TargetURL, gc.setCalls)
+	}
+
+	// The review dies. The repair must still happen, named for the review run.
+	if err := s.reconcileGateForRun(context.Background(), terminalEvent(runID)); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if gc.setCalls != 2 {
+		t.Fatalf("posted %d statuses, want 2 — a review that dies under a converse launch must get its synthetic failure", gc.setCalls)
+	}
+	if gc.last.State != forge.CommitStateFailure || !isSyntheticGateInterruption(gc.last.Description) {
+		t.Errorf("final status %s/%q, want the synthetic failure", gc.last.State, gc.last.Description)
+	}
+	if gc.last.TargetURL != "https://iterion.test"+deeplink.StudioBase+"/runs/"+runID {
+		t.Errorf("the repair points at %q, want the run that owed the verdict", gc.last.TargetURL)
+	}
+}
+
+// A bot whose verdict reached the pull request but whose status did not ends
+// on GATE_STATUS_NOT_POSTED, and the claim its launch posted is answered with
+// a status that says the verdict is THERE. The generic "review ended without
+// a verdict" would send the reader to re-run a review already answered on the
+// page; and the status is synthetic, so the auto-fix lane does not read a
+// `clean` verdict's lost status as a red verdict to fix.
+func TestGateReconcile_AVerdictWhoseStatusWasNotPostedSaysTheVerdictIsOnThePR(t *testing.T) {
+	gc := &listingGateClient{fakeGateClient: fakeGateClient{headSHA: "deadbeef"}}
+	s, runID := gateReconcileFixture(t, gatingInputs(), gc)
+	run, err := s.cfg.Store.LoadRun(context.Background(), runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.Status = store.RunStatusFailed
+	run.FailureCode = gateStatusNotPostedFailureCode
+	run.Error = "no forge publish grant (local run) - a run token cannot post a commit status; " +
+		"verdict clean, in https://github.com/o/r/pull/1#issuecomment-1"
+	if err := s.cfg.Store.SaveRun(context.Background(), run); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reconcileGateForRunID(context.Background(), runID, gateTriggerEvent); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if gc.setCalls != 1 {
+		t.Fatalf("posted %d statuses, want 1 — the launch's claim is still unanswered", gc.setCalls)
+	}
+	got := gc.last.Description
+	if !strings.HasPrefix(got, gateNotPostedDescriptionPrefix) || !strings.HasSuffix(got, gateNotPostedRemedy) {
+		t.Errorf("description = %q, want the verdict-on-the-PR form with its remedy intact", got)
+	}
+	if !strings.Contains(got, "no forge publish grant") {
+		t.Errorf("description = %q, want the bot's reason", got)
+	}
+	if got == gateInterruptedDescription || strings.HasPrefix(got, gateDiedDescriptionPrefix) {
+		t.Errorf("description = %q — the review did not die and its verdict exists", got)
+	}
+	if n := utf8.RuneCountInString(got); n > 140 {
+		t.Errorf("description is %d runes — a forge truncates at 140 and the remedy is the part that must survive", n)
+	}
+	if !isSyntheticGateInterruption(got) {
+		t.Errorf("description %q is not recognized as synthetic — the auto-fix lane would read it as a red verdict", got)
+	}
+}
+
+// The reason gives way to the 140-rune budget on a rune boundary; the prefix
+// and the remedy never do. A blank reason still names itself.
+func TestGateNotPostedDescription_BoundsTheReasonNotTheRemedy(t *testing.T) {
+	long := strings.Repeat("é", 300)
+	for _, reason := range []string{long, "", "short"} {
+		got := gateNotPostedDescription(reason)
+		if !utf8.ValidString(got) {
+			t.Fatalf("description is not valid UTF-8: %q", got)
+		}
+		if n := utf8.RuneCountInString(got); n > 140 {
+			t.Errorf("reason %q: description is %d runes, want ≤ 140", reason[:min(len(reason), 12)], n)
+		}
+		if !strings.HasPrefix(got, gateNotPostedDescriptionPrefix) || !strings.HasSuffix(got, gateNotPostedRemedy) {
+			t.Errorf("reason %q: description = %q lost its frame", reason[:min(len(reason), 12)], got)
+		}
+	}
+	if got := gateNotPostedDescription(""); !strings.Contains(got, "no reason recorded") {
+		t.Errorf("blank reason: description = %q, want it to say so", got)
 	}
 }

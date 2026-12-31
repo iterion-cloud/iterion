@@ -181,7 +181,7 @@ const (
 	// C154 is allocated from the free C154-C169 band: C113-C119 belong to the
 	// fan_out_each/groups epic and C120-C122 are taken, so the permission
 	// family cannot grow contiguously from C112.
-	DiagGatedCLIBackendSandbox DiagCode = "C136" // a gated route needs a host-side run: external-hook backend (grok/kimi) with any gate, or claw with an ask-capable policy, and the workflow does not opt out of the sandbox (warning)
+	DiagGatedCLIBackendSandbox DiagCode = "C136" // a gated route needs a host-side run: external-hook backend (grok/kimi) with any gate, or claw whose ask-capable policy can reach a container-executed tool (the approval channel serves launcher-placed asks only), and the workflow does not opt out of the sandbox (warning)
 	DiagIndexOnScalar          DiagCode = "C120" // subscript `[...]` applied to a statically-scalar value (warning) — C113-C119 taken by the fan_out_each/groups epic
 	DiagInvalidNodeTimeout     DiagCode = "C122" // LLM node `timeout:` is not a valid Go duration (error) — C121 taken, C199 is skill-ref on main
 	DiagFileFieldNotHuman      DiagCode = "C129" // `file` schema field on the output of a node that never pauses for an operator (error — no LLM can produce a binary)
@@ -382,7 +382,7 @@ const (
 	// Stage 1 changes nothing at runtime, so a deployment's pins keep
 	// working while the catalogue is de-dialled; the hard catalogue floor
 	// arrives with the last de-dialled bot group.
-	DiagEnvDialInRunSetting DiagCode = "C315" // a run setting (route field, var default, tool body) reads the process environment instead of its authored literal and the levels above it (warning)
+	DiagEnvDialInRunSetting DiagCode = "C315" // a run setting (route field incl. a supervisor's model, var default, tool body, cursor setting, budget max_duration) reads the process environment instead of its authored literal and the levels above it (warning)
 
 	// On codex a `tools:` list is not an allowlist: codex runs its built-in
 	// shell outside the SDK's per-name callbacks, so the list buys a SANDBOX
@@ -526,4 +526,102 @@ const (
 	DiagCodemodeBoundUnreadable DiagCode = "C349" // a codemode: duration that is not readable as one, or is negative — the default applies instead, which is tighter than a bound being raised and looser than one being lowered (warning)
 
 	DiagCodemodeMemoryBelowFloor DiagCode = "C350" // a codemode: memory bound below the measured floor a Go child works under — the platform raises the bound to the floor where the program is spawned (warning)
+
+	// A node's own `allow:`/`ask:`/`deny:` lists on a claw route that serves
+	// it no tool. On claw the declared `tools:` list IS the tool surface
+	// (ClawToolSurfaceEmpty), so a node that declares rules and nothing to
+	// call is dispatched with nothing callable: the rules bound nothing, and
+	// an `allow:` row — which reads as a grant — grants nothing. A warning:
+	// the node still runs, and the same shape is a real bound on a backend
+	// that keeps its own roster (claude_code), which is why only a route the
+	// source sends to claw is named.
+	DiagPermissionRulesNoTools DiagCode = "C351" // a node declares its own allow/ask/deny rules and a route the source sends to claw (primary or fallback) serves it no tool — nothing is callable there, so the rules bound nothing (warning)
+
+	// C352 joins the Verified Action family (C103-C106 and C179, ADR-044)
+	// beside C351, whose fact it shares and whose fix it does not: a tool
+	// node's rung-4 recovery agent is dispatched with `agent_tools:` as its
+	// whole tool list, so on claw a rung that declares none sends an agent
+	// with nothing to call to achieve a goal "with its tools". A warning: the
+	// node runs, and the postcondition still judges it.
+	DiagRecoveryAgentNoTools DiagCode = "C352" // policy: recover reaches rung 4 on a workflow the source routes to claw, with no recovery.agent_tools: and no workflow codemode — the recovery agent is served no tool (warning)
+
+	DiagInvalidCodemodeStoreQuota DiagCode = "C353" // codemode store quota is negative or declared at node scope (error)
+
+	DiagInvalidCodemodeDefer DiagCode = "C354" // codemode defer: value not one of on|off (error)
+
+	// The deferral's own C348: `defer: on` declared on a node whose codemode
+	// is off by its own declaration. Not an error — the node keeps its tools
+	// declared and loses nothing — but the property the author wrote bounds
+	// nothing, and C348 is the form that says so. Workflow rung exempt, for
+	// the reason C348 states: the workflow's defer is a default every node
+	// that turns codemode on itself inherits.
+	DiagCodemodeDeferWithModeOff DiagCode = "C355" // codemode defer: on declared beside `mode: off` on a node — no program runs, so the deferral is inert (warning)
+
+	// A subagents bound that cannot arm the reserve it names: an unsized
+	// reserve (no subagents_tokens) or a per-agent hold wider than the
+	// reserve it draws against. An ERROR rather than a warning — every
+	// admission would refuse, so the declaration can only describe a run
+	// that never happens; leaving it silent would read the block as armed
+	// where the door reads it as withheld.
+	DiagCodemodeSubagentsUnsized DiagCode = "C356" // codemode subagents bound arms nothing: no subagents_tokens, or a per-agent hold above the reserve (error)
+
+	// The reserve's own C348: subagents bounds declared beside `mode: off`
+	// on a node. As written no program runs and the reserve arms nothing; a
+	// launch override that turns codemode on makes it live, the same reach
+	// C348 has for the bounds and C355 for the defer. Workflow rung exempt —
+	// the workflow's reserve is a default every node that turns codemode on
+	// itself inherits.
+	DiagCodemodeSubagentsWithModeOff DiagCode = "C357" // codemode subagents reserve declared beside `mode: off` on a node — no program runs, so the reserve arms nothing (warning)
+
+	// A node whose authored codemode resolves on, under a permission gate
+	// (deny or ask) that does not allow the `codemode` tool itself: the gate
+	// judges the program's vehicle like any tool, so under deny every program
+	// is refused and under ask every program pauses the run. The nested calls
+	// are judged one by one anyway; listing "codemode" in `allow` is the
+	// author's explicit opt-in (#3647). A warning: a launch rung can still
+	// change codemode, and a grant can still change the gate.
+	DiagCodemodeRefusedByPermissionGate DiagCode = "C358" // codemode on under a deny/ask permission gate that does not allow the `codemode` tool — every program is refused (deny) or pauses the run (ask) (warning)
+
+	DiagFallbackProviderShape DiagCode = "C359" // a literal fallbacks: provider uses chain or hint:model syntax where dispatch takes one hint (warning)
+
+	DiagFanOutEachNoConvergence DiagCode = "C361" // an empty array executes the template once without an item binding (warning)
+
+	// An allow row whose scope is a pattern spelling a climb —
+	// `Read(../shared/**)`, the same under an absolute root — can open no
+	// tree: #2918 offers a pattern no path spelling that carries a `..`
+	// segment, and a rule's text is never rewritten, so the grant the author
+	// wrote is silently inert, under whatever arms the gate. The verdict is the
+	// gate's own (permission.RuleScopeClimbs). A warning: the row still
+	// compiles, and a deny or an ask written against the climb itself keeps
+	// biting — the closing side reads every spelling.
+	DiagAllowRuleScopeClimbs DiagCode = "C362" // an allow rule's scope is a pattern spelling a climb — the rule cannot open the tree it names (warning)
+
+	// An allow row whose scope is a spelling the gate's opening side offers
+	// no candidate of its tool — a quoted scope, `path:` on a tool that is
+	// no search, a WebFetch host spelled with a path, otherwise than the
+	// fetcher reads it or refused by it, a scope naming no `name=value` on
+	// an MCP tool — reads as a grant and opens nothing, silently, under
+	// whatever arms the gate. C362's twin: that one names the climb, this
+	// one a scope inert with or without one, and a row can carry both
+	// (#4660). The verdict is the gate's own
+	// (permission.RuleScopeOpensNothing). A warning: the row still
+	// compiles, and the closing kinds meet more candidates than an allow
+	// does, so a deny or an ask is not read — that is C364's.
+	DiagAllowRuleScopeOpensNothing DiagCode = "C363" // an allow rule's scope is a spelling no candidate of its tool meets — the rule opens nothing (warning)
+
+	// A deny or an ask row whose scope is a spelling the gate's closing side
+	// offers no candidate of its tool but one that repeats the misspelling —
+	// a quoted scope, `path:` on a file tool, a WebFetch host spelled with a
+	// path, a command's text naming no argument on an MCP tool — reads as a
+	// bound and bites nothing an author means to refuse or to pause, under
+	// whatever arms the gate (#4687). C363's twin on the closing side: that
+	// one reads the opening verdicts of an allow, this one the closing
+	// verdicts — and the closing side reads more, so a scope inert as an
+	// allow often bites as a deny (a bare path on an MCP tool, `path:` naming
+	// a tree on the listing tool, a host the URL as sent offers) and is not
+	// read here. The verdict is the gate's own
+	// (permission.RuleScopeBitesNothing). A warning: the row still compiles,
+	// and never total on WebFetch — a URL the gate cannot read is met by
+	// every scoped closing rule.
+	DiagClosingRuleScopeBitesNothing DiagCode = "C364" // a deny or an ask rule's scope is a spelling no candidate of its tool meets — the rule bites nothing (warning)
 )

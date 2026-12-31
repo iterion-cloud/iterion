@@ -4,15 +4,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
 )
 
 // A bundle written in profile 2 with no declared engine floor draws C252,
 // naming the files that declare the profile and, on an orderable build,
 // the value to declare; a declared floor, or profile 1, draws nothing.
 func TestProfileTwoWithoutAFloorDrawsC252(t *testing.T) {
-	m := &bundle.Manifest{Name: "probe"}
+	m := &bundle.Manifest{Tier: bundle.TierBeta, Name: "probe"}
 	diags := CheckConsistency(Input{Manifest: m, Syntax: bundle.SyntaxRequirements{Profile: 2, DeclaredBy: []string{"children/a.bot"}}, EngineBuild: "v" + parser.ProfileSince[2] + "+abc"})
 	var found *Diag
 	for i := range diags {

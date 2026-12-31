@@ -7,15 +7,16 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/store"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -47,7 +48,7 @@ type runResourceScope struct {
 	gate         *resourceGate
 	owned        map[string]string // exact bytes last mirrored by the active parent
 	setupRelease func()
-	finish       func() error
+	finish       func(end error) error
 }
 
 func retainResourceGate(path string) (*resourceGate, func()) {
@@ -95,7 +96,10 @@ func acquireResourceWriter(ctx context.Context, dir, parentID string, fallback *
 	}
 }
 
-func (e *Engine) beginRunResources(ctx context.Context, runID string, childInPlace bool) (context.Context, func() error, error) {
+// beginRunResources opens the run's resource scope. The function it returns
+// closes it, handed the run's end: the error the run returns, which carries
+// the verdict its transition writers recorded (finishRunResources).
+func (e *Engine) beginRunResources(ctx context.Context, runID string, childInPlace bool) (context.Context, func(end error) error, error) {
 	e.resourceScope = nil
 	dir, err := filepath.Abs(e.workDir)
 	if err != nil {
@@ -116,7 +120,7 @@ func (e *Engine) beginRunResources(ctx context.Context, runID string, childInPla
 		}
 	}
 	if !needed {
-		return ctx, func() error { return nil }, nil
+		return ctx, func(error) error { return nil }, nil
 	}
 	gate, release := retainResourceGate(dir)
 	gate, parent, err = acquireResourceWriter(ctx, dir, e.parentRunID, gate)
@@ -178,8 +182,8 @@ func (e *Engine) beginRunResources(ctx context.Context, runID string, childInPla
 			return ctx, nil, err
 		}
 	}
-	scope.finish = func() error {
-		return e.finishRunResources(ctx, runID, scope, backup, restore, func() { releaseWriter(); release() })
+	scope.finish = func(end error) error {
+		return e.finishRunResources(ctx, runID, scope, backup, restore, func() { releaseWriter(); release() }, end)
 	}
 
 	e.resourceScope = scope
@@ -208,12 +212,23 @@ func (e *Engine) executeWithResources(ctx context.Context, rs *runState, node ir
 		return nil, err
 	}
 	defer cancel()
+	ctx = rs.withModelEffect(ctx)
 	execute := func() (map[string]any, error) {
+		if r, routes := node.(*ir.RouterNode); !routes || r.RouterMode == ir.RouterLLM {
+			rs.beginNode() // any other router passes its input on, dispatching nothing
+		}
 		output, err := e.executor.Execute(ctx, node, input)
 		if _, tool := node.(*ir.ToolNode); tool && err != nil {
 			err = &model.ToolExecutionError{Cause: err}
 		}
-		return output, schemaExecutionError(node, err)
+		// The engine stamps, publishes and checkpoints the map a node hands
+		// back, so it takes its own: the executor's map stays the executor's.
+		// One that answers two calls with one map — a backend replaying a
+		// stored result, a fixture returning a field — would otherwise write
+		// an output the run already published, in a later call, while a
+		// sibling branch's checkpoint encodes it. The top level is enough:
+		// every engine write on a node output is a top-level key.
+		return maps.Clone(output), schemaExecutionError(node, err)
 	}
 	scope := e.resourceScope
 	if scope == nil {
@@ -230,7 +245,10 @@ func (e *Engine) executeWithResources(ctx context.Context, rs *runState, node ir
 // child in place borrows from its parent: saved when its scope opens, replaced
 // by the child's own mirror, restored on every exit. The engine-owned skills
 // copy is one of them — the child's mirror resets it wholesale, and a parent
-// reading it afterwards must find its own bundle's names and bytes.
+// reading it afterwards must find its own bundle's names and bytes. The
+// untrusted-lane skill channel (skillChannelDirName) is the same kind of
+// entry: the child's mirror resets it, and the parent's claw pins name files
+// under it, which must hold the parent's bytes again once the child is done.
 //
 // The root `.iterion-managed/` rides along: it holds the mirror manifest
 // (#1571) and the plugin-hooks sidecar, both engine-owned resource state
@@ -245,7 +263,7 @@ func (e *Engine) executeWithResources(ctx context.Context, rs *runState, node ir
 // (child_sandbox_resources.go), and the write-through that refills an adopted
 // sandbox (writeThroughMirroredSkills). An entry saved but not reset leaks the
 // parent's files to the child; reset but not saved, it destroys the parent's.
-var childResourcePaths = []string{"skills", "commands", "agents", ownedSkillsDirName, "settings.json", bundleMirrorMarkerDir}
+var childResourcePaths = []string{"skills", "commands", "agents", ownedSkillsDirName, skillChannelDirName, "settings.json", bundleMirrorMarkerDir}
 
 // Copy only the directories the resource mirrors own. Other workspace edits,
 // including code produced by the child, are deliberately outside this scope.

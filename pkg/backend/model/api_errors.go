@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/internal/strutil"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/internal/strutil"
 )
 
 // ContextOverflowError indicates the prompt exceeded the model's context window.
@@ -31,6 +31,16 @@ type APIError struct {
 
 func (e *APIError) Error() string {
 	return e.Message
+}
+
+// Refusal reports the deterministic provider refusal the stream error names
+// (api.ClassifyRefusal over its status and message), so a refusal relayed
+// mid-stream is read by every layer exactly as its HTTP form is.
+func (e *APIError) Refusal() api.RefusalKind {
+	if e == nil {
+		return api.RefusalNone
+	}
+	return api.ClassifyRefusal(e.StatusCode, e.Message, "")
 }
 
 // ClassifyStreamError parses a stream error event and returns the appropriate

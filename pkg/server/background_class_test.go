@@ -43,11 +43,14 @@ var spawnCensus = map[string]detachedSpawn{
 	"assistant_mission.go:(*Server).restartAssistantMissions":   {1, "the assistant-mission sweep loop; its done channel reaches the join as joinBackgroundWorkers' `server.assistantMissions` extra, because the shutdown cancels the coordinator by hand first and the handle lives on it"},
 	"assistant_run_watch.go:(*Server).startAssistantRunWatches": {1, "the assistant run-watch sweep loop, joined as the `server.assistantWatch` extra, same shape as the mission coordinator above"},
 	"background.go:(*Server).tryGoUntilShutdown":                {2, "the registry itself: one watcher that cancels the loop's context on the shutdown signal (it waits on two channels and writes nothing), and the registered loop, whose done channel is what the join waits for"},
+	"bot_setup_routes.go:awaitSetupStep":                        {1, "one bot-setup step's reads (or the summary's one store listing) under the step's 5 s context; the request waits for it or gives up at that deadline, so a hung driver can outlive the request — it reads stores, materializes a bot into a temp dir it removes, and writes to no store"},
 	"boarddispatch.go:(*boardDispatcher).tick":                  {1, "one board card's processing, held by d.wg: the dispatcher's drain closes s.boardDispDone and Shutdown waits on it BEFORE the join, so a write one of those cards asks for on its way out is still accepted"},
 	"gosafe.go:(*Server).tryGoSafe":                             {1, "the detached best-effort write helper behind goSafe — registered through registerBackgroundWorker, so the shutdown joins every audit insert, MarkUsed, invitation email and model-spec refresh its call sites spawn"},
 	"health.go:(*Server).handleReadyz":                          {2, "one readiness Ping per dependency plus the bounded wait that collects them; the handler gives up on a hung driver rather than hold the kubelet, so a probe can outlive its request — it pings and writes nothing"},
 	"hub.go:(*Hub).HandleWebSocket":                             {2, "the read and write pumps of one websocket client; they end with the socket, Hub.Stop releases them, and they only fan broadcast frames out"},
+	"pricefeed_sync.go:(*Server).runPriceFeedSweeps":            {1, "the lease owns a bounded number of refreshes across ticks and joins every worker before returning from its term"},
 	"projects.go:(*Server).swapWorkDir":                         {1, "the file watcher of the newly swapped workdir; Watcher.Stop ends it and fsnotify events become hub broadcasts, never store writes"},
+	"request_body.go:(*Server).readRequestBody":                 {1, "the deadline fallback for an in-process request without a transport read deadline. It only closes the body's reader and the request joins it on timeout"},
 	"runs_browser.go:(*Server).handleBrowserCDP":                {3, "the two directions of one CDP pipe bridge, plus the standing watch of the credential it was opened with; all three end when the websocket or the pipe closes (the watch on the same stop channel), and none writes to a store — the watch only READS the account its credential names"},
 	"runs_files.go:combinedFiles":                               {1, "a parallel git scan the same call reads back off its channel before returning: read-only, and joined by the request"},
 	"runs_shell.go:(*shellConn).run":                            {2, "one shell session's PTY pump and idle watchdog, released by the done channel this function closes when the socket dies; no store write"},
@@ -66,6 +69,7 @@ var spawnCensus = map[string]detachedSpawn{
 }
 
 func TestEveryGoroutineThisPackageStartsIsJoinedOrSaysWhyNot(t *testing.T) {
+	t.Parallel()
 	found, err := goroutineSpawnCensus(".")
 	if err != nil {
 		t.Fatal(err)
@@ -250,6 +254,7 @@ func TestTheSpawnPredicateFindsEverySpelling(t *testing.T) {
 // of the process. goSafe reports the refusal to no caller and tryGoSafe reports
 // only that it happened, so this is checked at the call sites.
 func TestNoDetachedWriteReleasesWhatItDidNotAcquire(t *testing.T) {
+	t.Parallel()
 	strays, err := straysInDetachedWrites(".")
 	if err != nil {
 		t.Fatal(err)

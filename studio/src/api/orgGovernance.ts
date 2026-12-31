@@ -74,6 +74,8 @@ export interface ProvisionApproval {
 
 export interface OrgSettings {
   require_provision_approval: boolean;
+  // Whether the members can approve Agora devices (ADR-194).
+  agora_enabled: boolean;
 }
 
 // The two list calls resolve to [] on servers without the feature (404)
@@ -146,6 +148,23 @@ export interface OrgTeamSummary {
   personal?: boolean;
   max_concurrent_runs?: number;
   launch_rate_per_min?: number;
+  // The platform's override of the two executor caps (#3753), set by a
+  // super-admin: when present it is the cap, whatever the team's own value.
+  max_concurrent_runs_override?: number;
+  launch_rate_per_min_override?: number;
+  // The team's ceilings under its org's monthly budget (ADR-175 D2):
+  // 0 or -1 = no ceiling of its own, the org's limit still applies.
+  monthly_run_quota?: number;
+  monthly_cost_cap_usd?: number;
+}
+
+// TeamCapsPatch carries only the fields an operator changed: the server
+// validates each submitted field against the layer above the team.
+export interface TeamCapsPatch {
+  max_concurrent_runs?: number;
+  launch_rate_per_min?: number;
+  monthly_run_quota?: number;
+  monthly_cost_cap_usd?: number;
 }
 
 export async function listOrgTeamSummaries(orgID: string): Promise<OrgTeamSummary[]> {
@@ -156,7 +175,7 @@ export async function listOrgTeamSummaries(orgID: string): Promise<OrgTeamSummar
 export async function updateOrgTeamCaps(
   orgID: string,
   teamID: string,
-  caps: { max_concurrent_runs?: number; launch_rate_per_min?: number },
+  caps: TeamCapsPatch,
 ): Promise<void> {
   await request(`/orgs/${orgID}/teams/${teamID}/caps`, {
     method: "PATCH",

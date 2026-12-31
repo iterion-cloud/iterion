@@ -1,0 +1,18 @@
+[
+  {
+    "file": "main.bot",
+    "changed": true,
+    "rewrites": [
+      {
+        "construct": "compat",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#manifest-compat",
+        "line": 6,
+        "from": "compat:",
+        "file": "manifest.yaml"
+      }
+    ],
+    "files": [
+      "manifest.yaml"
+    ]
+  }
+]

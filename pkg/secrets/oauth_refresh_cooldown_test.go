@@ -72,7 +72,7 @@ func TestRefreshRecord_AnUndatableRefreshLeavesACoolDownForEveryKind(t *testing.
 			rec := OAuthRecord{UserID: "alice", Kind: tc.kind, SealedPayload: sealed}
 
 			before := time.Now().UTC()
-			if err := RefreshRecord(context.Background(), sealer, pinnedClient(t, srv.URL), "client-id", "client-id", &rec); err != nil {
+			if err := RefreshRecord(context.Background(), sealer, &recordingUses{}, pinnedClient(t, srv.URL), "client-id", "client-id", &rec); err != nil {
 				t.Fatalf("RefreshRecord: %v", err)
 			}
 			if rec.AccessTokenExpiresAt != nil {
@@ -113,7 +113,7 @@ func TestRefreshRecord_ADatedRefreshLeavesNoCoolDown(t *testing.T) {
 		UserID: "alice", Kind: OAuthKindClaudeCode, SealedPayload: sealed,
 		AccessTokenExpiresAt: &past, RefreshNotBefore: &past,
 	}
-	if err := RefreshRecord(context.Background(), sealer, pinnedClient(t, srv.URL), "client-id", "", &rec); err != nil {
+	if err := RefreshRecord(context.Background(), sealer, &recordingUses{}, pinnedClient(t, srv.URL), "client-id", "", &rec); err != nil {
 		t.Fatalf("RefreshRecord: %v", err)
 	}
 	if rec.AccessTokenExpiresAt == nil || !rec.AccessTokenExpiresAt.After(time.Now()) {

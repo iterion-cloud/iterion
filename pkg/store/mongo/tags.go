@@ -3,13 +3,14 @@ package mongo
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The cloud (Mongo) store satisfies the run-tag seam so the studio run
@@ -31,6 +32,7 @@ type runTagsDoc struct {
 // on run_id. Re-saving replaces the prior set (never merges). tags is
 // assumed already normalized by the caller (see store.NormalizeTags).
 func (s *Store) SetRunTags(ctx context.Context, runID string, tags []string) error {
+	tags = slices.Clone(tags)
 	if tags == nil {
 		tags = []string{}
 	}
@@ -42,25 +44,34 @@ func (s *Store) SetRunTags(ctx context.Context, runID string, tags []string) err
 	if id, ok := store.TenantFromContext(ctx); ok {
 		doc.TenantID = id
 	}
-	filter := withTenantFilter(ctx, bson.M{"run_id": runID})
-	if _, err := s.runTags.ReplaceOne(ctx, filter, doc, options.Replace().SetUpsert(true)); err != nil {
-		return fmt.Errorf("store/mongo: set run tags %s: %w", runID, err)
-	}
-	return nil
+	return s.withRunMetadataWrite(ctx, runID, func(sc context.Context, _ *store.Run) error {
+		filter := withTenantFilter(sc, bson.M{"run_id": runID})
+		if _, err := s.runTags.ReplaceOne(sc, filter, doc, options.Replace().SetUpsert(true)); err != nil {
+			return fmt.Errorf("store/mongo: set run tags %s: %w", runID, err)
+		}
+		return nil
+	})
 }
 
 // GetRunTags implements store.RunTagStore: the tag set for the run, or an
-// empty slice when none was ever recorded.
+// empty slice when none was ever recorded. Under a run data binding the read
+// compares the run's durable header first (readRunScoped).
 func (s *Store) GetRunTags(ctx context.Context, runID string) ([]string, error) {
-	filter := withTenantFilter(ctx, bson.M{"run_id": runID})
 	var doc runTagsDoc
-	if err := s.runTags.FindOne(ctx, filter).Decode(&doc); err != nil {
+	found := false
+	err := s.readRunScoped(ctx, runID, func(rc context.Context) error {
+		doc, found = runTagsDoc{}, false
+		err := s.runTags.FindOne(rc, withTenantFilter(rc, bson.M{"run_id": runID})).Decode(&doc)
 		if err == mongo.ErrNoDocuments {
-			return []string{}, nil
+			return nil
 		}
+		found = err == nil
+		return err
+	})
+	if err != nil {
 		return nil, fmt.Errorf("store/mongo: get run tags %s: %w", runID, err)
 	}
-	if doc.Tags == nil {
+	if !found || doc.Tags == nil {
 		return []string{}, nil
 	}
 	return doc.Tags, nil

@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // The journey an operator makes when an account signs in and sees nothing:
@@ -118,7 +118,7 @@ func newPlacementE2E(t *testing.T) *placementE2E {
 
 func (p *placementE2E) jwt(t *testing.T, id auth.Identity) string {
 	t.Helper()
-	tok, _, err := p.signer.IssueAccess(id)
+	tok, _, err := issueLive(t, p.s, id)
 	if err != nil {
 		t.Fatalf("issue access for %s: %v", id.UserID, err)
 	}
@@ -288,7 +288,7 @@ func TestAdminPlacement_FindReadPlaceAndGainAccess(t *testing.T) {
 		// placement would not be in the causal chain. SwitchTeam reads the
 		// membership, so it refuses outright when the grant is missing, which
 		// is what makes this assertion redden if either PUT fails to persist.
-		sw, err := p.s.authSvc.SwitchTeam(context.Background(), auth.Identity{Credential: auth.CredentialAccessToken, UserID: "sub1"}, "t1")
+		sw, err := p.s.authSvc.SwitchTeam(context.Background(), withLiveSession(t, p.s, auth.Identity{UserID: "sub1"}), "t1")
 		access := sw.AccessToken
 		if err != nil {
 			t.Fatalf("SwitchTeam after placement: %v — the grant did not persist", err)

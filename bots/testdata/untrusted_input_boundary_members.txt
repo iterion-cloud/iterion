@@ -1,7 +1,7 @@
 # The untrusted-input boundary class, frozen: every acting prompt of the
 # catalogue and the reason it is in the class, one `<bundle>/<node><TAB>reason`
 # line per reason. Generated, never hand-edited — the generator is in
-# bots/untrusted_input_members_test.go, run by `task bots:boundary:gen`.
+# internal/sweep/catalogcorpus/untrusted_input_members_test.go, run by `task bots:boundary:gen`.
 #
 # A prompt in this list owes its system prompt the UNTRUSTED INPUT BOUNDARY
 # paragraph (docs/agents/bots/untrusted-input.md).
@@ -17,7 +17,6 @@ adr-rechallenge/write_addendum	tools: bash, write_file, file_edit
 app-dev/campaign	capability board.create
 app-dev/campaign	no `tools:` list declared on claude_code, the full native toolset
 app-dev/deploy	no `tools:` list declared on claude_code, the full native toolset
-app-dev/finalize_mr	capability board.comment
 app-dev/finalize_mr	tools: bash
 app-dev/interviewer	tools: bash, write_file
 app-dev/plan	no `tools:` list declared on claude_code, the full native toolset
@@ -35,7 +34,6 @@ bmady/dev	tools: bash, write_file, file_edit
 bmady/pm	tools: bash
 bmady/qa	tools: bash
 branch-improve-loop/campaign	no `tools:` list declared on claude_code, the full native toolset
-branch-improve-loop/finalize_mr	capability board.comment
 branch-improve-loop/finalize_mr	tools: bash
 branch-improve-loop/plan	no `tools:` list declared on claude_code, the full native toolset
 branch-improve-loop/plan_review	tools: bash
@@ -55,7 +53,6 @@ devbox-setup/generate_devbox	tools: write_file, bash
 docs-refresh/campaign	backend {{vars.llm_backend}} is unresolved before the run, so no route it may take bounds what the node holds
 docs-refresh/campaign	capability board.create
 docs-refresh/coverage_audit	backend {{vars.llm_backend}} is unresolved before the run, so no route it may take bounds what the node holds
-docs-refresh/finalize_mr	capability board.comment
 docs-refresh/finalize_mr	tools: bash
 e2e-coverage/campaign	no `tools:` list declared on claude_code, the full native toolset
 e2e-coverage/plan	no `tools:` list declared on claude_code, the full native toolset
@@ -87,7 +84,6 @@ examples/ultracode/sample:implementer	tools: bash, write_file, file_edit
 examples/web-search/research:researcher	tools: web_search
 feature-dev/campaign	capability board.create
 feature-dev/campaign	no `tools:` list declared on claude_code, the full native toolset
-feature-dev/finalize_mr	capability board.comment
 feature-dev/finalize_mr	tools: bash
 feature-dev/plan	no `tools:` list declared on claude_code, the full native toolset
 feature-dev/plan_review	tools: bash
@@ -108,7 +104,6 @@ golden-master/oracle_campaign	no `tools:` list declared on claude_code, the full
 golden-master/reanchor:reanchor_campaign	no `tools:` list declared on claude_code, the full native toolset
 instrument/campaign	capability board.create
 instrument/campaign	no `tools:` list declared on claude_code, the full native toolset
-instrument/finalize_mr	capability board.comment
 instrument/finalize_mr	tools: bash
 instrument/review	no `tools:` list declared on claude_code, the full native toolset
 instrument/verify_build	no `tools:` list declared on claude_code, the full native toolset
@@ -120,7 +115,6 @@ modernize/upgrade_campaign	tools: bash, write_file, file_edit, notebook_edit, ag
 product-docs/campaign	capability board.create
 product-docs/campaign	no `tools:` list declared on claude_code, the full native toolset
 product-docs/diagram	no `tools:` list declared on claude_code, the full native toolset
-product-docs/finalize_mr	capability board.comment
 product-docs/finalize_mr	tools: bash
 product-docs/publish	tools: bash
 revi-converse/converse_agent	tools: bash
@@ -133,8 +127,7 @@ review-pr/reviewer_alternate	tools: bash
 review-pr/reviewer_glance	tools: bash
 rgaa-audit/adjudicate	claude_code takes the `tools:` list as --disallowedTools over a closed native roster iterion does not own, so a declared list bounds nothing (#1652)
 rgaa-audit/refute	claude_code takes the `tools:` list as --disallowedTools over a closed native roster iterion does not own, so a declared list bounds nothing (#1652)
-scripts/adhoc/whats-next-prompts-review:review_prompts	tools: bash
-scripts/adhoc/whats-next-skills-gen:generate_skills	tools: bash, write_file
+rgaa-review/adjudicate	claude_code takes the `tools:` list as --disallowedTools over a closed native roster iterion does not own, so a declared list bounds nothing (#1652)
 sec-audit-deps/enumerate_deps	tools: bash
 sec-audit-deps/llm_review	capability board.create
 sec-audit-deps/llm_review	capability board.label
@@ -170,12 +163,10 @@ smoke/board_smoke:smoke	capability board.create
 smoke/board_smoke:smoke	capability board.move
 smoke/board_smoke:smoke	no `tools:` list declared on claude_code, the full native toolset
 supply-shield-cve/enumerate_deps	tools: bash
-supply-shield-cve/forge_report	tools: bash
 supply-shield-cve/llm_review	capability board.create
 supply-shield-cve/llm_review	capability board.label
 supply-shield-cve/llm_review	tools: bash, write_file
 supply-shield/enumerate_deps	tools: bash
-supply-shield/forge_report	tools: bash
 supply-shield/llm_review	capability board.create
 supply-shield/llm_review	capability board.label
 supply-shield/llm_review	tools: bash, write_file
@@ -186,7 +177,6 @@ test-coverage/plan_revise	no `tools:` list declared on claude_code, the full nat
 test-coverage/verify_build	no `tools:` list declared on claude_code, the full native toolset
 whats-next/nexie	tools: skill, agent
 whole-improve-loop/campaign	no `tools:` list declared on claude_code, the full native toolset
-whole-improve-loop/finalize_mr	capability board.comment
 whole-improve-loop/finalize_mr	tools: bash
 whole-improve-loop/plan	no `tools:` list declared on claude_code, the full native toolset
 whole-improve-loop/plan_review	tools: bash

@@ -5,17 +5,17 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/subbottest"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/subbottest"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func TestPodSubbotBundleResourceScope(t *testing.T) {
-	for _, kind := range []string{"bundle", "member", "bare"} {
+	for _, kind := range subbottest.BundleKinds() {
 		t.Run(kind, func(t *testing.T) {
 			f := subbottest.New(t, kind)
 			r, st := subbotTestRunner(t)
@@ -31,7 +31,7 @@ func TestPodSubbotBundleResourceScope(t *testing.T) {
 			if err := eng.Run(ctx, msg.RunID, nil); err != nil {
 				t.Fatal(err)
 			}
-			f.Assert(t, ctx, st, msg.RunID)
+			f.Assert(t, ctx, st, msg.RunID, runview.CompileBundleWorkflow, runview.SubbotChildBotIdentity)
 		})
 	}
 }

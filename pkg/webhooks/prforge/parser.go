@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/forge"
 )
 
 // Parsed is the normalized PR view the inbound handler consumes. It
@@ -58,6 +58,9 @@ type Parsed struct {
 	// review from (the "Request review" / "Re-request review" gesture).
 	// Empty on other actions and on team review requests.
 	RequestedReviewerLogin string
+	// DefaultBranch is the base repository's default branch
+	// (repository.default_branch), empty when the payload omits it.
+	DefaultBranch string
 	// UpdatedAt distinguishes successive events on one head (idempotency
 	// salt for deliberate, repeatable gestures like a review re-request).
 	UpdatedAt string
@@ -108,6 +111,7 @@ func ParsePullRequest(body []byte) (Parsed, error) {
 		RepoID:           e.Repository.ID,
 		ProjectPath:      e.Repository.FullName,
 		CloneURL:         e.Repository.CloneURL,
+		DefaultBranch:    e.Repository.DefaultBranch,
 		PRNumber:         pr.Number,
 		Action:           e.Action,
 		SourceBranch:     pr.Head.Ref,

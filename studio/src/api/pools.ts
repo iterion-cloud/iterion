@@ -60,6 +60,7 @@ export interface PoolAttachment {
 }
 
 export interface PoolAttachmentPut {
+  expected_absent?: boolean;
   pool_id: string;
   enabled?: boolean;
   mode?: string;
@@ -195,4 +196,36 @@ export async function deleteTeamPoolAttachment(teamID: string, expectedUpdatedAt
 
 export async function syncPools(): Promise<{ status?: string; verdict?: string }> {
   return request("/admin/llm/pools/sync", { method: "POST", body: JSON.stringify({}) });
+}
+
+export function getBotPoolAttachment(
+  team: string,
+  bot: string,
+): Promise<PoolAttachment> {
+  return request(
+    `/teams/${encodeURIComponent(team)}/bots/${encodeURIComponent(bot)}/pool-attachment`,
+  );
+}
+export function putBotPoolAttachment(
+  team: string,
+  bot: string,
+  body: PoolAttachmentPut,
+): Promise<PoolAttachment> {
+  return request(
+    `/teams/${encodeURIComponent(team)}/bots/${encodeURIComponent(bot)}/pool-attachment`,
+    { method: "PUT", body: JSON.stringify(body) },
+  );
+}
+export function deleteBotPoolAttachment(
+  team: string,
+  bot: string,
+  expectedUpdatedAt: string,
+): Promise<void> {
+  return request(
+    `/teams/${encodeURIComponent(team)}/bots/${encodeURIComponent(bot)}/pool-attachment`,
+    {
+      method: "DELETE",
+      body: JSON.stringify({ expected_updated_at: expectedUpdatedAt }),
+    },
+  );
 }

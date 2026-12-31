@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/detect"
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/detect"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // resolveBackendName returns the effective backend name for a node.
@@ -32,6 +32,13 @@ import (
 // Step 4 is what makes the studio's empty default template "just work" when
 // the user has any credential configured.
 func (e *ClawExecutor) resolveBackendName(node ir.Node) string {
+	return e.EffectiveBackendNameWithVars(node, e.vars)
+}
+
+// EffectiveBackendNameWithVars resolves the primary backend fields with
+// a run's variables before SetVarsUnder, retaining the executor's actual
+// default (including WithDefaultBackend) and its detection chain.
+func (e *ClawExecutor) EffectiveBackendNameWithVars(node ir.Node, vars map[string]any) string {
 	// Launch-time override wins over everything — the operator explicitly
 	// re-targeted this node at launch (studio dropdown / CLI --backend).
 	if ov := e.modelOverrides.ForNode(node.NodeID(), node.NodeKind()); ov.Backend != "" {
@@ -46,14 +53,14 @@ func (e *ClawExecutor) resolveBackendName(node ir.Node) string {
 	case *ir.RouterNode:
 		backend = n.Backend
 	}
-	backend = e.resolveRoutingField(backend)
+	backend = ResolveRoutingFieldWith(vars, nil, backend)
 	if !ir.BackendFallsThrough(backend) {
 		return backend
 	}
 	// The workflow's `default_backend:` is a routing field like a node's:
 	// the same template-then-env reading, or `{{vars.b}}` there became the
 	// backend NAME at dispatch.
-	if d := e.resolveRoutingField(e.defaultBackend); !ir.BackendFallsThrough(d) {
+	if d := ResolveRoutingFieldWith(vars, nil, e.defaultBackend); !ir.BackendFallsThrough(d) {
 		return d
 	}
 	// A PROGRAM-ONLY executor stops here. Past this point the answer comes
@@ -382,26 +389,30 @@ func (e *ClawExecutor) EffectiveFallbackBackends(node ir.Node) []string {
 }
 
 // fallbackWhenActive evaluates a route's optional `when:` gate against the
-// run's vars. The compiler guarantees the expr parses and reads only
-// vars.* (C173), so a runtime failure here is exceptional; it deactivates
-// the route WITH a warning rather than failing the node — a broken gate on
-// a fallback must not take down the primary it exists to back up.
+// run's vars, in the numeric mode of the contract they were read under
+// (chainReading.values, SetVarsUnder): an Exact run's gate compares the
+// json.Number its vars hold exactly, a legacy run's evaluates as it always
+// has. The compiler guarantees the expr parses and reads only vars.* (C173),
+// so a runtime failure here is exceptional; it deactivates the route WITH a
+// warning rather than failing the node — a broken gate on a fallback must
+// not take down the primary it exists to back up. An Exact run's gate whose
+// arithmetic the exact mode refuses (expr.ErrInexactArithmetic) is such a
+// failure.
 //
 // Its posture is DISPATCH's, not the walk's: a gate the run's vars cannot
 // answer deactivates the route, on the executor's complete reading. The
-// launch-time walk reads the same grammar through FallbackWhenActive, which
-// keeps what it cannot answer — a walk that dropped a provider the run
-// might spend would under-attribute the run's own cost.
+// launch-time walk reads the same grammar, under the same contract, through
+// FallbackWhenActive, which keeps what it cannot answer — a walk that dropped
+// a provider the run might spend would under-attribute the run's own cost.
 func (e *ClawExecutor) fallbackWhenActive(nodeID string, fb ir.Fallback) bool {
 	if strings.TrimSpace(fb.When) == "" {
 		return true
 	}
+	c := e.chainReading()
 	ast, err := expr.Parse(fb.When)
 	if err == nil {
 		var active bool
-		active, err = ast.EvalBool(&expr.Context{
-			Vars: func(path []string) any { return lookupPath(e.vars, path) },
-		})
+		active, err = evalFallbackGate(ast, c.vars, c.values)
 		if err == nil {
 			return active
 		}
@@ -413,17 +424,94 @@ func (e *ClawExecutor) fallbackWhenActive(nodeID string, fb ir.Fallback) bool {
 	return false
 }
 
+// PinnedFallback is a backend override on an authored fallback the run
+// can reach. Its site is the selector even for a positional route.
+type PinnedFallback struct {
+	Site    string
+	Route   ir.Fallback
+	decided bool
+}
+
+// PinnedFallbacks keeps an unsettled gate for diagnostics and mounts.
+// A publisher supplies only decided variables. The runner has its own
+// environment, but engine-supplied variables can still be absent.
+func (v RouteView) PinnedFallbacks(n ir.LLMNode) []PinnedFallback {
+	return v.pinnedFallbacks(n, false)
+}
+
+func (v RouteView) pinnedFallbacks(n ir.LLMNode, final bool) []PinnedFallback {
+	var out []PinnedFallback
+	for i, fb := range n.GetFallbacks() {
+		if fb.RunStageSet || fb.Policy || fb.Action == ir.FallbackActionSkip || v.Overrides.ForRoute(n.NodeID(), i, fb.Name).Backend == "" {
+			continue
+		}
+		fb = v.Overrides.EffectiveFallback(n.NodeID(), i, fb)
+		active, decided := true, true
+		if strings.TrimSpace(fb.When) != "" {
+			ast, err := expr.Parse(fb.When)
+			switch {
+			case err != nil:
+				continue // dispatch drops a malformed gate
+			case final || len(ast.Refs()) == 0:
+				active, err = evalFallbackGate(ast, v.Vars, v.Values)
+				if err != nil {
+					continue
+				}
+			default:
+				active, decided = ir.DecideOnLaunchVars(ast, v.Vars, v.Values)
+			}
+		}
+		if active || !decided {
+			out = append(out, PinnedFallback{Site: fallbackSite(n.NodeID(), i, fb.Name), Route: fb, decided: decided})
+		}
+	}
+	return out
+}
+
+// ValidatePinnedFallbackModels checks C173 after expansion. A runner
+// defers undecided gates until the engine supplies the final variables,
+// including workspace and bundle paths. Never print an expanded model.
+func (v RouteView) ValidatePinnedFallbackModels(final bool) error {
+	if v.Overrides.Empty() {
+		return nil
+	}
+	for _, site := range OverrideSites(v) {
+		n, ok := site.Node.(ir.LLMNode)
+		if !ok {
+			continue
+		}
+		for _, pin := range v.pinnedFallbacks(n, final) {
+			if pin.decided && ir.FallbackNeedsModel(pin.Route.Backend, ResolveRoutingFieldWith(v.Vars, nil, pin.Route.Model)) {
+				return fmt.Errorf("model override for fallbacks: route %q switches to backend %q without its own model — pin model on the route too", pin.Site, pin.Route.Backend)
+			}
+		}
+	}
+	return nil
+}
+
+func evalFallbackGate(ast *expr.AST, vars map[string]any, values ir.ValueContract) (bool, error) {
+	return ast.EvalBool(&expr.Context{
+		NumericMode: values.NumericMode(),
+		Vars:        func(path []string) any { return lookupPath(vars, path) },
+	})
+}
+
 // FallbackWhenActive evaluates a route's optional `when:` gate against an
 // explicit vars reading — the launch-time walk's entry to the gate, the
-// grammar `ir.DecideOnLaunchVars` answers. Its posture is the WALK's: a
-// gate the vars cannot answer (a name absent from vars, a late one, a
-// parse or evaluation failure) keeps the route ACTIVE, because the walk
-// exists to attribute spend and must never drop a provider the run might
-// spend. Dispatch's own reading is the method fallbackWhenActive, which
-// deactivates a gate it cannot evaluate WITH a warning — at runtime a
-// broken gate must not take down the primary it backs up. One grammar, two
-// named postures; warn is nil where a derivation has no logger.
-func FallbackWhenActive(vars map[string]any, nodeID string, fb ir.Fallback, warn func(format string, args ...any)) bool {
+// grammar `ir.DecideOnLaunchVars` answers — under values, the numeric
+// contract those vars were read under (RouteView.Values): the mode dispatch
+// evaluates the same gate in for the same run (fallbackWhenActive), so for
+// n = 9007199254740993 an Exact run's walk and dispatch both take
+// `vars.n > 9007199254740992` and both drop `vars.n <= 9007199254740992`.
+// Its posture is the WALK's: a gate the vars cannot answer (a name absent
+// from vars, a late one, a parse or evaluation failure, arithmetic the exact
+// mode refuses) keeps the route ACTIVE, because the walk exists to attribute
+// spend and must never drop a provider the run might spend. Dispatch's own
+// reading is the method fallbackWhenActive, which deactivates a gate it
+// cannot evaluate WITH a warning — at runtime a broken gate must not take
+// down the primary it backs up. One grammar, two named postures; warn is nil
+// where a derivation has no logger.
+func FallbackWhenActive(vars map[string]any, values ir.ValueContract, nodeID string, fb ir.Fallback, warn func(format string, args ...any)) bool {
 	if strings.TrimSpace(fb.When) == "" {
 		return true
 	}
@@ -434,7 +522,7 @@ func FallbackWhenActive(vars map[string]any, nodeID string, fb ir.Fallback, warn
 		}
 		return true
 	}
-	holds, decided := ir.DecideOnLaunchVars(ast, vars)
+	holds, decided := ir.DecideOnLaunchVars(ast, vars, values)
 	if !decided {
 		return true
 	}
@@ -638,7 +726,11 @@ func sameRoute(a, b chainElement) bool {
 //     ANTHROPIC_AUTH_TOKEN=$ZAI_API_KEY).
 //   - "moonshot" — force Moonshot routing (the Kimi family, same facade
 //     shape with MOONSHOT_BASE_URL + ANTHROPIC_AUTH_TOKEN=$MOONSHOT_API_KEY).
-//   - "openai" — for claw/OpenAI-compat: force OPENAI_API_KEY direct.
+//   - "openai" — claw routes no credential on it: its openai provider
+//     keeps its own precedence (OPENAI_API_KEY, else the ChatGPT
+//     forfait from the Codex login; ITERION_OPENAI_USE_OAUTH=1 puts the
+//     forfait first, ITERION_OPENAI_USE_OAUTH=0 or OPENAI_BASE_URL rules it
+//     out).
 //   - "auto" / "" — current process-env-driven precedence.
 func (e *ClawExecutor) resolveProvider(node ir.Node) (string, error) {
 	chain := e.resolveProviderChain(node)

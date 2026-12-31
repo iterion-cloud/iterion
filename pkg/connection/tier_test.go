@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
 )
 
 // TestTheServingTierIsNamedInTheAnswer — #2757.
@@ -176,6 +176,7 @@ func TestAMovedCredentialIsRefusedNamingTheTierThatMovedIt(t *testing.T) {
 			Catalog:  connection.NewLayeredCatalog(tiers...),
 			Store:    st,
 			Sealer:   sealer(t),
+			Uses:     &extUses{},
 			TenantID: "tenant-a",
 			Trust:    trustedRun(),
 		}
