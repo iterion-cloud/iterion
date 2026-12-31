@@ -4311,6 +4311,10 @@ func (r *Runner) executorSpec(ctx context.Context, msg *queue.RunMessage, wf *ir
 			return zero, nil, fmt.Errorf("runner: run %s: read the recorded launch vars of a resume: %w", msg.RunID, rerr)
 		}
 	}
+	projectDir, err := r.projectDir(ctx, logger, msg, resumed, workDir)
+	if err != nil {
+		return zero, nil, fmt.Errorf("runner: run %s: %w", msg.RunID, err)
+	}
 	spec := runview.ExecutorSpec{
 		Ctx:      ctx,
 		Workflow: wf,
@@ -4341,7 +4345,7 @@ func (r *Runner) executorSpec(ctx context.Context, msg *queue.RunMessage, wf *ir
 		// Claw's relative file tools and the fallback screen's sandbox probe
 		// both follow that run tree.
 		WorkDir:             workDir,
-		ProjectDir:          r.projectDir(msg, resumed, workDir),
+		ProjectDir:          projectDir,
 		SandboxProbeWorkDir: workDir,
 		BotID:               msg.BotID,
 		// The wire-carried tier (queue v28): the fallback screen's sandbox

@@ -42,6 +42,12 @@ var mirrorDir = regexp.MustCompile("/[^\"\\\\` ]*/" + automemory.StateDirName + 
 // result of the call. $DIR in args is the directory of the agent's MEMORY.md.
 func callAsAgent(t *testing.T, ctx context.Context, r *Runner, team, id, memory, tool, args string) (session, result string) {
 	t.Helper()
+	return callAsAgentIn(t, ctx, r, "", team, id, memory, tool, args)
+}
+
+// callAsAgentIn is callAsAgent in a clone of repoURL.
+func callAsAgentIn(t *testing.T, ctx context.Context, r *Runner, repoURL, team, id, memory, tool, args string) (session, result string) {
+	t.Helper()
 	ctx = store.WithLeaseIdentity(store.WithIdentity(ctx, team, "owner"), team, "")
 	client := acptest.RecordingProvider(t, func(req api.CreateMessageRequest) string {
 		if len(req.Messages) == 1 {
@@ -60,7 +66,7 @@ func callAsAgent(t *testing.T, ctx context.Context, r *Runner, team, id, memory,
 	})
 	r.cfg.ACPProvidersFor = func(string, string) ([]acp.TurnProvider, error) { return []acp.TurnProvider{*client}, nil }
 	preparedRunnerFixture(t, ctx, r, id)
-	if err := r.executeRun(ctx, &queue.RunMessage{RunID: id, TenantID: team, OwnerID: "owner", WorkflowName: "wf", BotID: "keeper",
+	if err := r.executeRun(ctx, &queue.RunMessage{RunID: id, TenantID: team, OwnerID: "owner", WorkflowName: "wf", BotID: "keeper", RepoURL: repoURL,
 		IRCompiled: marshalBot(t, fmt.Sprintf(rememberingBot, memory))}, nil, nil); err != nil {
 		t.Fatalf("a run of %s: %v", team, err)
 	}
@@ -83,6 +89,31 @@ func TestAnAgentReadsBackItsNotes(t *testing.T) {
 	callAsAgent(t, t.Context(), r, "team-a", "run-1", ownMemory, "write_file", `{"path":"$DIR/topics/deploy.md","content":"deploy on monday"}`)
 	if _, got := callAsAgent(t, t.Context(), r, "team-a", "run-2", ownMemory, "read_file", `{"path":"$DIR/topics/deploy.md"}`); !strings.Contains(got, "deploy on monday") {
 		t.Errorf("the next run reads %s", got)
+	}
+}
+
+// TestABotRemembersARepository runs one bot in fresh clones of a repository. It
+// finds the notes it kept there, whichever URL the repository is cloned from,
+// and a run without a repository does not.
+func TestABotRemembersARepository(t *testing.T) {
+	forge := noStoreForge(t)
+	r, _ := forgeRunner(t)
+	r.cfg.MemoryStore, r.cfg.SandboxOverride = memory.DefaultFSStore(), "none"
+	ctx := cloneCredCtx(t, "forge_token", forge.URL())
+	for name, m := range map[string]struct{ block, write, read, path string }{
+		"own":     {ownMemory, "write_file", "read_file", "$DIR/MEMORY.md"},
+		"space":   {"  memory:\n    enabled: true\n    scope: \"notes\"\n    write: true\n", "memory_write", "memory_read", "NOTES.md"},
+		"visible": {"  memory:\n    enabled: true\n    scope: \"notes\"\n    write: true\n    visibility: \"bot\"\n", "memory_write", "memory_read", "NOTES.md"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			callAsAgentIn(t, ctx, r, forge.URL(), "team-a", name+"-1", m.block, m.write, `{"path":"`+m.path+`","content":"deploy on monday"}`)
+			if _, got := callAsAgentIn(t, ctx, r, strings.TrimSuffix(forge.URL(), ".git"), "team-a", name+"-2", m.block, m.read, `{"path":"`+m.path+`"}`); !strings.Contains(got, "deploy on monday") {
+				t.Errorf("the next run on the repository reads %s", got)
+			}
+			if _, got := callAsAgent(t, t.Context(), r, "team-a", name+"-3", m.block, m.read, `{"path":"`+m.path+`"}`); strings.Contains(got, "deploy on monday") {
+				t.Errorf("a run without the repository reads %s", got)
+			}
+		})
 	}
 }
 

@@ -706,10 +706,10 @@ type Task struct {
 	// worktree they execute in.
 	RepoRoot string
 
-	// ProjectDir names the project of a run that has no repository, when
-	// WorkDir does not: a directory whose path is the same from one run to
-	// the next. It is an identity only (see ProjectBase); nothing reads or
-	// writes there on its account. Empty leaves WorkDir as the project.
+	// ProjectDir names the project of a run whose directories are its own: a
+	// path that is the same from one run to the next. It is an identity only
+	// (see ProjectBase); nothing reads or writes there on its account. Empty
+	// leaves WorkDir as the project.
 	ProjectDir string
 
 	// ScratchReadRoots are the run's scratch read roots as the RUNNER must

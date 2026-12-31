@@ -44,6 +44,11 @@ A `memory:` block that names no `visibility:` gets a `project` space of its
 team, keyed on the run's workspace, or on its repository with
 `project_root: true`.
 
+A cloud run works in directories of its own, so its project is named by where
+its repository is hosted, whichever URL it is cloned from: the runs of a bot on
+one repository share its memory. A subbot is in the project of the run whose
+clone it works in. A renamed repository is another project.
+
 A space's identity is `v1:<visibility>:<tenant>:<project>:<bot>:<user>:<name>`
 — deterministic; equal refs always produce equal ids
 ([pkg/knowledge/scope.go:SpaceRef.ID](../pkg/knowledge/scope.go)).
@@ -142,7 +147,7 @@ Query params resolve the space:
 | `name` | always | space name (single segment, no `/`, no `..`) |
 | `visibility` | optional (default `project`) | one of the values above |
 | `bot` | `visibility=bot` | bot id |
-| `project` | `visibility ∈ {bot, project}` | encoded project key (`store.EncodeWorkDirKey` of the workspace root; for a cloud run without a repository, of the runner's work directory) |
+| `project` | `visibility ∈ {bot, project}` | encoded project key (`store.EncodeWorkDirKey` of the workspace root; for a cloud run, `-<host>-<owner>-<repo>` in lower case with each `-` of these names written `~`: `-github.com-acme-my~widgets` for `github.com/Acme/My-Widgets`, or that of the runner's work directory when it has no repository) |
 
 Tenant + user are taken from the identity on the request — never a
 query param — so a member can't read another org's memory by editing
@@ -382,6 +387,10 @@ Three properties worth knowing:
   A cloud bot that wants MEMORY.md there declares `sandbox: none` (proven end to end there: one run wrote a
   note, a second run on a different pod read it back through the store), or
   waits for a read-back seam on the copy-based drivers.
+- The `memory:` tools of a sandboxed claw node work on the container's own
+  disk, not on the cloud store: under the kubernetes driver the node starts
+  with none, and what it writes goes with the pod. A bot that needs its notes
+  in cloud declares `sandbox: none` on its workflow.
 - `iterion fork` / `rewind` do not carry `--auto-memory`; the bot's DSL
   survives, the run-level override does not. (`run` and `resume` both carry it;
   `resume` needs it RE-STATED, since run-level overrides are not persisted on
