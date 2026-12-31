@@ -81,7 +81,7 @@ func (g *GoogleConnector) ExchangeCode(ctx context.Context, code, redirectURI, c
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	resp, err := g.httpClient.Do(req)
+	resp, err := send(g.httpClient, req)
 	if err != nil {
 		return ExternalUser{}, fmt.Errorf("oidc/google: exchange: %w", err)
 	}
@@ -112,7 +112,7 @@ func (g *GoogleConnector) ExchangeCode(ctx context.Context, code, redirectURI, c
 	}
 	uReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
 	uReq.Header.Set("Accept", "application/json")
-	uResp, err := g.httpClient.Do(uReq)
+	uResp, err := send(g.httpClient, uReq)
 	if err != nil {
 		return ExternalUser{}, fmt.Errorf("oidc/google: userinfo: %w", err)
 	}

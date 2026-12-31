@@ -19,7 +19,8 @@ func TestW146W2600PinnedInvitationUsesTheWholeProofAndCurrentRow(t *testing.T) {
 	db, _, _ := psaWithoutItsSecondary(t)
 	ctx := t.Context()
 	var log bytes.Buffer
-	svc, other, rows, signer := psaAccessFixture(t, db, &log)
+	ring, signer := accessFixtureKeys(t)
+	svc, other, rows := accessFixtureOwner(t, db, &log, ring, signer, steadyActBudget)
 	psaPATReader(svc, rows)
 	st := svc.Store()
 	u, err := st.GetUser(ctx, other.UserID)

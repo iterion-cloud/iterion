@@ -58,7 +58,7 @@ func (r *timelineRace) writes(s *Service, cause mfa.TrustCause, at time.Time, ed
 	r.Helper()
 	trust, err := s.trustRecords()
 	if err == nil {
-		err = credentialtx.Retry(r.Context(), 0, func(ctx context.Context) error {
+		err = credentialtx.Retry(r.Context(), steadyActBudget, func(ctx context.Context) error {
 			err := s.records.acts.runner.Run(ctx, func(tx context.Context) error {
 				rec, err := trust.Get(tx, r.key)
 				if err != nil {

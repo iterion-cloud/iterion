@@ -4,7 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // ErrRedirectDowngrade refuses a redirect from an https request to a
@@ -59,4 +63,32 @@ func policyClient(client *http.Client) *http.Client {
 	c := *client
 	c.CheckRedirect = transportPolicy(client.CheckRedirect)
 	return &c
+}
+
+// maxShown bounds the URL a failure repeats.
+const maxShown = 200
+
+// errBadLocation stands for the client's own error, which quotes the whole
+// Location.
+var errBadLocation = errors.New("oidc: a redirect names no valid URL")
+
+// send is client.Do for every request of a connector. Its failure names the
+// URL that failed without its query, and at a bounded length: after a redirect
+// that URL is the provider's Location, which may carry a code or a token, and
+// callers log the failure.
+func send(client *http.Client, req *http.Request) (*http.Response, error) {
+	resp, err := client.Do(req)
+	var failed *url.Error
+	if !errors.As(err, &failed) {
+		return resp, err
+	}
+	at, cause := req.URL, failed.Err
+	if u, perr := url.Parse(failed.URL); perr == nil {
+		at = u
+	}
+	if strings.HasPrefix(cause.Error(), "failed to parse Location header") {
+		cause = errBadLocation
+	}
+	shown := url.URL{Scheme: at.Scheme, Host: at.Host, Path: at.Path}
+	return resp, &url.Error{Op: failed.Op, URL: textclip.Clip(shown.String(), maxShown, "…"), Err: cause}
 }

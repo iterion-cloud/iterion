@@ -52,7 +52,7 @@ func TestStepUpOnPSA(t *testing.T) {
 		{"W2804/CrossScope", crossScopeStepUp},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			f, db := stepUpMongoPods(t, uri)
+			f, db := stepUpMongoPods(t, uri, auth.DefaultActTimeout)
 			answers := f.enroll(false)
 			f.arm()
 			barrier := func() {

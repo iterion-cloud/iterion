@@ -53,9 +53,16 @@ func TestPolicyCommit(t *testing.T) {
 type admittedPolicyAct struct {
 	auth.ActKeyRing
 	after func()
+	// outrun is set once the competitor has committed, and late counts the
+	// attempts admitted from then on.
+	outrun bool
+	late   int
 }
 
 func (a *admittedPolicyAct) CurrentKeyID() string {
+	if a.outrun {
+		a.late++
+	}
 	if run := a.after; run != nil {
 		a.after = nil
 		run()
@@ -103,8 +110,8 @@ func newPolicyRace(t *testing.T, adminTarget bool) *policyRace {
 	ring, signer := accessFixtureKeys(t)
 	f := &policyRace{T: t, bdb: otherClient(t, ctx).Database(st.DB().Name()), adm: &admittedPolicyAct{ActKeyRing: ring}}
 	var log bytes.Buffer
-	f.a, f.aRows = accessPod(t, st.DB(), &log, ring, f.adm, signer)
-	f.b, f.bRows = accessPod(t, f.bdb, &log, ring, ring, signer)
+	f.a, f.aRows = accessPod(t, st.DB(), &log, ring, f.adm, signer, steadyActBudget)
+	f.b, f.bRows = accessPod(t, f.bdb, &log, ring, ring, signer, steadyActBudget)
 	psaPATReader(f.a, f.aRows)
 	psaPATReader(f.b, f.bRows)
 	declared := map[string]bool{}
@@ -151,10 +158,9 @@ func (f *policyRace) request(id auth.Identity) context.Context {
 
 func (f *policyRace) interrupt(id string, inside bool, other func()) {
 	f.Helper()
-	fired := false
 	competitor := func() {
 		other()
-		fired = true
+		f.adm.outrun = true
 	}
 	if inside {
 		f.a.SetStoreForTest(&policyCommitStore{Store: f.a.Store(), target: id, run: competitor})
@@ -162,7 +168,7 @@ func (f *policyRace) interrupt(id string, inside bool, other func()) {
 		f.adm.after = competitor
 	}
 	f.Cleanup(func() {
-		if !fired {
+		if !f.adm.outrun {
 			f.Error("second client never committed")
 		}
 	})
@@ -255,7 +261,12 @@ func (f *policyRace) administratorAction(action, competitor string, inside bool)
 		f.Fatal("unknown action")
 	}
 	if !errors.Is(err, auth.ErrSessionRevoked) && !errors.Is(err, auth.ErrNotDerivable) {
-		f.Fatalf("standing refusal expected, got %v", err)
+		f.Fatalf("standing refusal expected, got %v after %d late admissions", err, f.adm.late)
+	}
+	// A retry reads what the competitor changed at its own admission. One
+	// admitted on the earlier facts would conflict again until its time ran out.
+	if f.adm.late != 0 {
+		f.Fatalf("%d attempts were admitted after the competitor committed", f.adm.late)
 	}
 	after, e := f.b.Store().GetUser(ctx, f.target.ID)
 	f.check(e)

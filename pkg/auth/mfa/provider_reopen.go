@@ -86,8 +86,10 @@ func ReopenWidens(before, next []ProviderReopen) []ProviderReopen {
 var reopenable = []Class{ClassClassical256, ClassEdDSA, ClassLegacy}
 
 // validateReopens judges the shape of a platform document's reopens. What
-// they bind to is the trust record's to say, in the write's transaction.
-func validateReopens(list []ProviderReopen) error {
+// they bind to is the trust record's to say, in the write's transaction. A
+// class this binary does not know stays where held reopens it, for the same
+// provider under the same binding.
+func validateReopens(list, held []ProviderReopen) error {
 	for i, r := range list {
 		if _, _, _, ok := r.Key.Parse(); !ok {
 			return fmt.Errorf("provider_classes: %q names no provider", r.Key)
@@ -98,8 +100,12 @@ func validateReopens(list []ProviderReopen) error {
 		if u, err := url.Parse(r.Issuer); err != nil || u.Scheme == "" || u.Host == "" {
 			return fmt.Errorf("provider_classes: %s names no issuer URL", r.Key)
 		}
+		var kept []Class
+		if j := slices.IndexFunc(held, func(h ProviderReopen) bool { return h.Binds(r.Key, r.Issuer, r.Epoch) }); j >= 0 {
+			kept = held[j].Classes
+		}
 		if len(r.Classes) == 0 || !slices.IsSorted(r.Classes) || len(slices.Compact(slices.Clone(r.Classes))) != len(r.Classes) ||
-			slices.ContainsFunc(r.Classes, func(c Class) bool { return !slices.Contains(reopenable, c) }) {
+			slices.ContainsFunc(r.Classes, func(c Class) bool { return !slices.Contains(reopenable, c) && !slices.Contains(kept, c) }) {
 			return fmt.Errorf("provider_classes: %s reopens classes among %v, sorted, each once", r.Key, reopenable)
 		}
 		if decisionTwo(IdPTrust{Key: r.Key, Issuer: r.Issuer}) {

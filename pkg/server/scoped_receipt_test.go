@@ -62,14 +62,14 @@ func receiptPods(t *testing.T, backend string) (*policyFixture, auth.Identity) {
 				_ = client.Disconnect(ctx)
 			})
 			users, sessions := identity.NewMongoStore(db), auth.NewMongoSessionStore(db)
-			factors, acts := mfa.NewMongoStore(db), auth.NewMongoCredentialActs(db, ring, 0, 0)
+			factors, acts := mfa.NewMongoStore(db), auth.NewMongoCredentialActs(db, ring, steadyActBudget, 0)
 			keys, generic := secrets.NewMongoApiKeyStore(db), secrets.NewMongoGenericSecretStore(db)
 			oauth := secrets.NewMongoOAuthStore(db)
 			subscriptionCheck(t, credpool.EnsureSchema(ctx, db))
 			for _, ensure := range []func(context.Context) error{users.EnsureSchema, sessions.EnsureSchema, factors.EnsureSchema, acts.EnsureSchema, keys.EnsureSchema, generic.EnsureSchema, oauth.EnsureSchema} {
 				subscriptionCheck(t, ensure(ctx))
 			}
-			records, err := auth.NewRecords(factors, ring, acts, auth.Backfill{DB: db, Sessions: sessions}, mfa.Options{})
+			records, err := auth.NewRecords(factors, ring, acts, auth.Backfill{DB: db, Sessions: sessions, Timeout: steadyActBudget}, mfa.Options{})
 			subscriptionCheck(t, err)
 			svc, err := auth.NewService(auth.Config{Store: users, Sessions: sessions, Signer: signer, SignupMode: auth.SignupOpen, Records: records, RefreshTTL: time.Hour})
 			subscriptionCheck(t, err)

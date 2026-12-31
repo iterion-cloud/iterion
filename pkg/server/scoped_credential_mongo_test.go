@@ -52,14 +52,14 @@ func TestMongoStoredCredentialActions(t *testing.T) {
 			_ = client.Disconnect(ctx)
 		})
 		users, sessions := identity.NewMongoStore(db), auth.NewMongoSessionStore(db)
-		factors, acts := mfa.NewMongoStore(db), auth.NewMongoCredentialActs(db, bindings, 0, 0)
+		factors, acts := mfa.NewMongoStore(db), auth.NewMongoCredentialActs(db, bindings, steadyActBudget, 0)
 		keys, generic := secrets.NewMongoApiKeyStore(db), secrets.NewMongoGenericSecretStore(db)
 		for _, ensure := range []func(context.Context) error{users.EnsureSchema, sessions.EnsureSchema, factors.EnsureSchema, acts.EnsureSchema, keys.EnsureSchema, generic.EnsureSchema} {
 			if err := ensure(ctx); err != nil {
 				t.Fatal("failed to prepare credential schema")
 			}
 		}
-		records, err := auth.NewRecords(factors, ring, acts, auth.Backfill{DB: db, Sessions: sessions}, mfa.Options{})
+		records, err := auth.NewRecords(factors, ring, acts, auth.Backfill{DB: db, Sessions: sessions, Timeout: steadyActBudget}, mfa.Options{})
 		if err != nil {
 			t.Fatal("records setup failed")
 		}

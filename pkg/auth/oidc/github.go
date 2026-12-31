@@ -90,7 +90,7 @@ func (g *GitHubConnector) ExchangeCode(ctx context.Context, code, redirectURI, c
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	resp, err := g.httpClient.Do(req)
+	resp, err := send(g.httpClient, req)
 	if err != nil {
 		return ExternalUser{}, fmt.Errorf("oidc/github: exchange: %w", err)
 	}
@@ -229,7 +229,7 @@ func (g *GitHubConnector) pageGitHub(ctx context.Context, nextURL, accessToken s
 		req.Header.Set("Authorization", "Bearer "+accessToken)
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-		resp, err := g.httpClient.Do(req)
+		resp, err := send(g.httpClient, req)
 		if err != nil {
 			return fmt.Errorf("oidc/github: paged fetch: %w", err)
 		}
@@ -291,7 +291,7 @@ func (g *GitHubConnector) fetchUser(ctx context.Context, accessToken string) (Ex
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	resp, err := g.httpClient.Do(req)
+	resp, err := send(g.httpClient, req)
 	if err != nil {
 		return ExternalUser{}, fmt.Errorf("oidc/github: user: %w", err)
 	}
@@ -329,7 +329,7 @@ func (g *GitHubConnector) fetchPrimaryEmail(ctx context.Context, accessToken str
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	resp, err := g.httpClient.Do(req)
+	resp, err := send(g.httpClient, req)
 	if err != nil {
 		return "", fmt.Errorf("oidc/github: emails: %w", err)
 	}

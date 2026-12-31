@@ -65,13 +65,13 @@ func newStandingPods(t *testing.T, mongoBackend bool) *standingPods {
 			_ = client.Disconnect(done)
 		})
 		ids, sess, store := identity.NewMongoStore(db), auth.NewMongoSessionStore(db), mfa.NewMongoStore(db)
-		acts = auth.NewMongoCredentialActs(db, f.hook, 0, 0)
+		acts = auth.NewMongoCredentialActs(db, f.hook, steadyActBudget, 0)
 		for _, ensure := range []func(context.Context) error{ids.EnsureSchema, sess.EnsureSchema, store.EnsureSchema, acts.EnsureSchema} {
 			subscriptionCheck(t, ensure(ctx))
 		}
 		subscriptionCheck(t, pat.EnsureSchema(ctx, db))
 		users, sessions, factors, rows = ids, sess, store, pat.NewMongoStore(db)
-		backfill = auth.Backfill{DB: db}
+		backfill = auth.Backfill{DB: db, Timeout: steadyActBudget}
 	}
 	pod := func(mode auth.SignupMode) *Server {
 		records, err := auth.NewRecords(factors, ring, acts, backfill, mfa.Options{})

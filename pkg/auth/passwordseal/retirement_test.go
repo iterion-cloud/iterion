@@ -359,13 +359,16 @@ func retirementAfterReplacement(t *testing.T, declared bool) {
 		if err != nil {
 			t.Fatal("fixture ring")
 		}
-		acts := auth.NewMongoCredentialActs(db, ring, 10*time.Second, time.Hour)
+		// Longer than a loaded machine takes: the test judges what the acts
+		// decide, never how long they took.
+		const budget = time.Minute
+		acts := auth.NewMongoCredentialActs(db, ring, budget, time.Hour)
 		for _, ensure := range []func(context.Context) error{users.EnsureSchema, sessions.EnsureSchema, factors.EnsureSchema, acts.EnsureSchema} {
 			if err := ensure(ctx); err != nil {
 				t.Fatal("fixture schema")
 			}
 		}
-		rec, err := auth.NewRecords(factors, ring, acts, auth.Backfill{DB: db, Sessions: sessions}, mfa.Options{Now: func() time.Time { return now }})
+		rec, err := auth.NewRecords(factors, ring, acts, auth.Backfill{DB: db, Sessions: sessions, Timeout: budget}, mfa.Options{Now: func() time.Time { return now }})
 		if err != nil {
 			t.Fatal("fixture records")
 		}

@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -137,5 +139,69 @@ func TestDesktopSSO_AStateReadThatFailsIsNotAConsumedState(t *testing.T) {
 	logs := f.logs.String()
 	if !strings.Contains(logs, "NOT consumed") {
 		t.Fatalf("a state read that failed left no trace in the log: %s", logs)
+	}
+}
+
+// TestOIDCCallbackLogsABoundedRefusal: the refusal's code and description are
+// the caller's words. The log keeps the start of each, on one line.
+func TestOIDCCallbackLogsABoundedRefusal(t *testing.T) {
+	f := newDerivationFixture(t)
+	logs := &bytes.Buffer{}
+	f.s.logger = iterlog.New(iterlog.LevelWarn, logs)
+	f.withStubSSO(oidc.ExternalUser{Provider: "testsso", Subject: "desk-1", Email: "desk@example.org"})
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	refusal := url.Values{"state": {"whatever"}, "error": {"access_denied\nforged line " + strings.Repeat("e", 5000)}, "error_description": {"The user said no. " + strings.Repeat("d", 5000)}}
+	cb, err := client.Get(f.srv.URL + "/api/auth/oidc/testsso/callback?" + refusal.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cb.Body.Close()
+	var logged string
+	for line := range strings.Lines(logs.String()) {
+		if strings.HasPrefix(line, "forged line") {
+			t.Fatal("the code wrote a line of its own")
+		}
+		if strings.Contains(line, "oidc callback error from testsso") {
+			logged = line
+		}
+	}
+	if !strings.Contains(logged, `code="access_denied\nforged line`) || !strings.Contains(logged, "The user said no.") || len(logged) > 800 {
+		t.Fatalf("logged %d bytes: %.900s", len(logged), logged)
+	}
+}
+
+// refusingSSO is a provider whose code exchange fails in its own words.
+type refusingSSO struct {
+	stubSSO
+	err error
+}
+
+func (c refusingSSO) ExchangeCode(context.Context, string, string, string) (oidc.ExternalUser, error) {
+	return oidc.ExternalUser{}, c.err
+}
+
+// TestOIDCCallbackLogsABoundedExchangeFailure: a failed exchange may repeat
+// what the provider answered. The log keeps its start, on one line.
+func TestOIDCCallbackLogsABoundedExchangeFailure(t *testing.T) {
+	f := newDerivationFixture(t)
+	logs := &bytes.Buffer{}
+	f.s.logger = iterlog.New(iterlog.LevelWarn, logs)
+	f.withStubSSO(oidc.ExternalUser{})
+	f.s.oidcRegistry = oidc.NewRegistry()
+	f.s.oidcRegistry.Register(refusingSSO{err: errors.New("oidc/github: bad_code: expired\nforged line " + strings.Repeat("d", 5000))})
+	if loc := f.ssoRoundTrip(t, "/api/auth/oidc/testsso/start", "", func() {}); !strings.Contains(loc, "sso_error="+ssoErrExchangeFailed) {
+		t.Fatalf("redirected to %q", loc)
+	}
+	var logged string
+	for line := range strings.Lines(logs.String()) {
+		if strings.HasPrefix(line, "forged line") {
+			t.Fatal("the provider wrote a line of its own")
+		}
+		if strings.Contains(line, "oidc exchange failed for testsso") {
+			logged = line
+		}
+	}
+	if !strings.Contains(logged, `bad_code: expired\nforged line`) || len(logged) > 800 {
+		t.Fatalf("logged %d bytes: %.900s", len(logged), logged)
 	}
 }

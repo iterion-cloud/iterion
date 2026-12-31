@@ -18,7 +18,7 @@ import (
 // leaves, retried on a conflict as every act is.
 func (w *flaggedWorld) act(s *Service) {
 	w.Helper()
-	if err := credentialtx.Retry(w.Context(), 0, func(ctx context.Context) error {
+	if err := credentialtx.Retry(w.Context(), steadyActBudget, func(ctx context.Context) error {
 		return s.records.acts.runner.Run(ctx, func(tx context.Context) error {
 			_, _, err := s.facts(tx, w.u)
 			return err

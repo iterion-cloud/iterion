@@ -154,7 +154,25 @@ func CompareAt(before, after Snapshot, scope Scope, at time.Time) ([]string, boo
 			proof = true
 		}
 	}
-	return rises, proof
+	return rises, proof || dropsUnknownRule(old.Spec, cur.Spec)
+}
+
+// dropsUnknownRule reports whether next leaves out a role's or a category's
+// rule that old holds and this binary does not know (ValidateEdit keeps the
+// others as they are). It cannot tell what the rule asks, so dropping it reads
+// as a loosening, at any level.
+func dropsUnknownRule(old, next PolicySpec) bool {
+	for k := range old.Roles {
+		if _, kept := next.Roles[k]; !kept && !slices.Contains(roleKeys, k) {
+			return true
+		}
+	}
+	for k := range old.Categories {
+		if _, kept := next.Categories[k]; !kept && !slices.Contains(categories, k) {
+			return true
+		}
+	}
+	return false
 }
 
 // ActiveHolds reports the original date for each still excluded choice.

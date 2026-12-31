@@ -86,8 +86,10 @@ func agoraMongo(t *testing.T) agoraBackend {
 	return agoraBackend{
 		name: "mongo", users: users, sessions: sessions, pats: pat.NewMongoStore(db), devices: devicetoken.NewMongoStore(db), factors: factors,
 		relay: agora.NewMongoStore(db), db: db,
-		acts:     func(ring auth.ActKeyRing) *auth.CredentialActs { return auth.NewMongoCredentialActs(db, ring, 0, 0) },
-		backfill: auth.Backfill{DB: db},
+		acts: func(ring auth.ActKeyRing) *auth.CredentialActs {
+			return auth.NewMongoCredentialActs(db, ring, steadyActBudget, 0)
+		},
+		backfill: auth.Backfill{DB: db, Timeout: steadyActBudget},
 	}
 }
 

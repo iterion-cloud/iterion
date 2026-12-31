@@ -17,6 +17,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/deeplink"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // oidcAgentBindingCookie is the per-flow HttpOnly cookie set at
@@ -479,8 +480,9 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		// short OAuth error code is sufficient for the UI; full
 		// detail (if needed) is in the server log.
 		if s.logger != nil {
-			s.logger.Warn("oidc callback error from %s: code=%s description=%q",
-				name, oauthErr, r.URL.Query().Get("error_description"))
+			// Both come from the query: anyone who holds a state writes them.
+			s.logger.Warn("oidc callback error from %s: code=%q description=%q",
+				name, textclip.Clip(oauthErr, 200, "…"), textclip.Clip(r.URL.Query().Get("error_description"), 200, "…"))
 		}
 		// The flow is over, so its state is consumed here rather than left
 		// replayable — and taking it is what tells a DESKTOP flow apart, so
@@ -615,7 +617,8 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	ext, err := c.ExchangeCode(r.Context(), code, pending.RedirectURI, pending.CodeVerifier)
 	if err != nil {
 		if s.logger != nil {
-			s.logger.Warn("oidc exchange failed for %s: %v", name, err)
+			// The provider's own words may be in it.
+			s.logger.Warn("oidc exchange failed for %s: %q", name, textclip.Clip(err.Error(), 500, "…"))
 		}
 		redirectCallbackError(w, r, pending, ssoErrExchangeFailed, provQ)
 		return

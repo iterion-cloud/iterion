@@ -21,17 +21,26 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
+// The time an act has, over its admission, its transaction and its retries.
+// A test that stalls the set waits for stalledActBudget to run out. Every other
+// one judges what the act decides, on steadyActBudget: no loaded machine gets
+// there, so running out of time never reads as a verdict.
+const (
+	stalledActBudget = 2 * time.Second
+	steadyActBudget  = time.Minute
+)
+
 func psaAccessFixture(t *testing.T, db *mongo.Database, log *bytes.Buffer) (*auth.Service, auth.Identity, *pat.MongoStore, *auth.JWTSigner) {
 	t.Helper()
 	ring, signer := accessFixtureKeys(t)
-	svc, id, pats := accessFixtureOwner(t, db, log, ring, signer)
+	svc, id, pats := accessFixtureOwner(t, db, log, ring, signer, stalledActBudget)
 	return svc, id, pats, signer
 }
 
-func accessFixtureOwner(t *testing.T, db *mongo.Database, log *bytes.Buffer, ring mfa.KeyRing, signer *auth.JWTSigner) (*auth.Service, auth.Identity, *pat.MongoStore) {
+func accessFixtureOwner(t *testing.T, db *mongo.Database, log *bytes.Buffer, ring mfa.KeyRing, signer *auth.JWTSigner, budget time.Duration) (*auth.Service, auth.Identity, *pat.MongoStore) {
 	t.Helper()
 	ctx := t.Context()
-	svc, pats := accessPod(t, db, log, ring, ring, signer)
+	svc, pats := accessPod(t, db, log, ring, ring, signer, budget)
 	login, err := svc.Register(ctx, "ending@example.test", "only-a-synthetic-fixture", "Fixture", "", "ua", "ip")
 	if err != nil {
 		t.Fatal(err)
@@ -71,12 +80,12 @@ func accessFixtureKeys(t *testing.T) (mfa.KeyRing, *auth.JWTSigner) {
 	return ring, signer
 }
 
-func accessPod(t *testing.T, db *mongo.Database, log *bytes.Buffer, ring mfa.KeyRing, actsRing auth.ActKeyRing, signer *auth.JWTSigner) (*auth.Service, *pat.MongoStore) {
+func accessPod(t *testing.T, db *mongo.Database, log *bytes.Buffer, ring mfa.KeyRing, actsRing auth.ActKeyRing, signer *auth.JWTSigner, budget time.Duration) (*auth.Service, *pat.MongoStore) {
 	t.Helper()
 	ctx := t.Context()
 	users := identity.NewMongoStore(db)
 	sessions := auth.NewMongoSessionStore(db)
-	acts := auth.NewMongoCredentialActs(db, actsRing, 2*time.Second, time.Hour)
+	acts := auth.NewMongoCredentialActs(db, actsRing, budget, time.Hour)
 	factors := mfa.NewMongoStore(db)
 	for _, ensure := range []func(context.Context) error{users.EnsureSchema, sessions.EnsureSchema, acts.EnsureSchema, factors.EnsureSchema} {
 		if err := ensure(ctx); err != nil {
@@ -87,7 +96,7 @@ func accessPod(t *testing.T, db *mongo.Database, log *bytes.Buffer, ring mfa.Key
 	if err := pat.EnsureSchema(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	records, err := auth.NewRecords(factors, ring, acts, auth.Backfill{DB: db, Sessions: sessions, Timeout: 3 * time.Second}, mfa.Options{})
+	records, err := auth.NewRecords(factors, ring, acts, auth.Backfill{DB: db, Sessions: sessions, Timeout: budget + time.Second}, mfa.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

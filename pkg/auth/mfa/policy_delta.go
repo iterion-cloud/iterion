@@ -25,9 +25,10 @@ func Compare(scope Scope, old, next PolicySpec) (rises []string, proof bool) {
 	change("passwordless_algorithms", !subset(old.PasswordlessAlgorithms, next.PasswordlessAlgorithms), !subset(next.PasswordlessAlgorithms, old.PasswordlessAlgorithms))
 	change("require_pq_transport", !*old.RequirePQTransport && *next.RequirePQTransport, *old.RequirePQTransport && !*next.RequirePQTransport)
 	proof = proof || !subset(old.Broken, next.Broken) || !subset(next.Broken, old.Broken) || *next.FloorSeconds > *old.FloorSeconds || *next.GraceSeconds > *old.GraceSeconds
-	// on_risk asks fewer challenges than every_login; removing a risk rule
-	// widens; adding one tightens without a hold.
-	if old.Mode == "every_login" && next.Mode == "on_risk" {
+	// on_risk asks fewer challenges than every_login, which a mode this binary
+	// does not know reads as; removing a risk rule widens; adding one tightens
+	// without a hold.
+	if old.Mode != "on_risk" && next.Mode == "on_risk" {
 		proof = true
 	}
 	proof = proof || !subset(old.RiskRules, next.RiskRules)
@@ -36,7 +37,10 @@ func Compare(scope Scope, old, next PolicySpec) (rises []string, proof bool) {
 		proof = true
 	}
 	for k, rule := range next.Roles {
-		prev := old.Roles[k]
+		prev, known := old.Roles[k]
+		if !known {
+			prev = defaultRole(k)
+		}
 		if *prev.Required && (!*rule.Required || rule.Minimum.rank() < prev.Minimum.rank()) ||
 			*rule.Required && !next.CanMeetAt(scope, rule.Minimum) && (len(rises) > 0 || !*prev.Required || prev.Minimum != rule.Minimum) {
 			proof = true

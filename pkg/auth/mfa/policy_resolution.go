@@ -44,6 +44,10 @@ func (s Scope) PolicyPath() []Scope {
 	return out
 }
 
+func defaultRole(key string) RoleRule {
+	return RoleRule{Required: ptr(key == "super_admin"), Minimum: AAL2}
+}
+
 func Defaults() PolicySpec {
 	p := PolicySpec{
 		Roles: map[string]RoleRule{}, Categories: map[Category]CategoryRule{}, Mode: "every_login",
@@ -53,7 +57,7 @@ func Defaults() PolicySpec {
 		PasswordlessClasses: []Class{"pq", "interim"}, PasswordlessAlgorithms: slices.Clone(publicAlgorithms), Broken: []Class{},
 		GraceSeconds: ptr(int64(7 * 24 * 60 * 60)), FloorSeconds: ptr(int64(5 * 60)), RequirePQTransport: ptr(false)}
 	for _, key := range roleKeys {
-		p.Roles[key] = RoleRule{Required: ptr(key == "super_admin"), Minimum: AAL2}
+		p.Roles[key] = defaultRole(key)
 	}
 	for _, cat := range categories {
 		age, _ := cat.MaximumAge()
@@ -72,6 +76,14 @@ func validSet[T comparable](set, valid []T) bool {
 	}
 	return true
 }
+
+// validEdit is validSet for a list whose level holds held already.
+func validEdit[T comparable](set, valid, held []T) bool {
+	return validSet(set, slices.Concat(valid, held))
+}
+
+func sameValue[T comparable](a, b *T) bool { return a == b || a != nil && b != nil && *a == *b }
+
 func subset[T comparable](a, b []T) bool {
 	for _, v := range a {
 		if !slices.Contains(b, v) {
@@ -111,7 +123,10 @@ func (p PolicySpec) Validate(scope Scope, parent PolicySpec) error {
 // the shorter durations and the stronger minimums, and a level's own
 // requirement binds under its own trust, beside the ancestor's. Judging the
 // whole document against the parent instead refused every edit of a level
-// that kept such a value, until it raised or dropped it.
+// that kept such a value, until it raised or dropped it. A value this binary
+// does not know is refused too, unless the level already held it as it is: a
+// later binary wrote it, and neither an edit of another field nor the offline
+// recovery is refused over it.
 func (p PolicySpec) ValidateEdit(scope Scope, parent, held PolicySpec) error {
 	if !scope.Valid() || scope.PolicyKey() == "" {
 		return fmt.Errorf("invalid policy scope")
@@ -120,20 +135,20 @@ func (p PolicySpec) ValidateEdit(scope Scope, parent, held PolicySpec) error {
 	if !platform && (p.GraceSeconds != nil || p.FloorSeconds != nil || p.Mode != "" || p.Primaries != nil || p.Broken != nil || p.ProviderClasses != nil) {
 		return fmt.Errorf("platform field at tenant level")
 	}
-	if err := validateReopens(p.ProviderClasses); err != nil {
+	if err := validateReopens(p.ProviderClasses, held.ProviderClasses); err != nil {
 		return err
 	}
-	if p.Mode != "" && p.Mode != "every_login" && p.Mode != "on_risk" {
+	if p.Mode != "" && p.Mode != "every_login" && p.Mode != "on_risk" && p.Mode != held.Mode {
 		return fmt.Errorf("unsupported challenge mode")
 	}
 	if !validSeconds(p.GraceSeconds) || !validSeconds(p.FloorSeconds) || !validSeconds(p.RememberSeconds) {
 		return fmt.Errorf("invalid duration")
 	}
 	classes := slices.Concat([]Class{Symmetric, SymmetricLegacy}, publicClasses)
-	if !validSet(p.Primaries, []Kind{KindPassword, KindLink}) || !validSet(p.Methods, policyMethods) ||
-		!validSet(p.Classes, classes) || !validSet(p.Broken, classes) || !validSet(p.PasswordlessClasses, publicClasses) ||
-		!validSet(p.Algorithms, secondAlgorithms) || !validSet(p.PasswordlessAlgorithms, publicAlgorithms) || !validSet(p.TOTPAlgorithms, []string{SHA512, SHA1}) ||
-		!validSet(p.RiskRules, AllRiskRules()) {
+	if !validEdit(p.Primaries, []Kind{KindPassword, KindLink}, held.Primaries) || !validEdit(p.Methods, policyMethods, held.Methods) ||
+		!validEdit(p.Classes, classes, held.Classes) || !validEdit(p.Broken, classes, held.Broken) || !validEdit(p.PasswordlessClasses, publicClasses, held.PasswordlessClasses) ||
+		!validEdit(p.Algorithms, secondAlgorithms, held.Algorithms) || !validEdit(p.PasswordlessAlgorithms, publicAlgorithms, held.PasswordlessAlgorithms) || !validEdit(p.TOTPAlgorithms, []string{SHA512, SHA1}, held.TOTPAlgorithms) ||
+		!validEdit(p.RiskRules, AllRiskRules(), held.RiskRules) {
 		return fmt.Errorf("invalid or duplicate policy choice")
 	}
 	heldClassical := held.RequirePQTransport != nil && !*held.RequirePQTransport
@@ -151,6 +166,9 @@ func (p PolicySpec) ValidateEdit(scope Scope, parent, held PolicySpec) error {
 		return fmt.Errorf("policy would override parent")
 	}
 	for k, r := range p.Roles {
+		if was, ok := held.Roles[k]; ok && !slices.Contains(roleKeys, k) && r.Minimum == was.Minimum && sameValue(r.Required, was.Required) {
+			continue
+		}
 		if !slices.Contains(roleKeys, k) || !compatibleRole(scope, k) || r.Minimum != "" && r.Minimum.rank() == 0 {
 			return fmt.Errorf("invalid policy role")
 		}
@@ -163,6 +181,9 @@ func (p PolicySpec) ValidateEdit(scope Scope, parent, held PolicySpec) error {
 	}
 	for k, c := range p.Categories {
 		prev, ok := parent.Categories[k]
+		if was, kept := held.Categories[k]; !ok && kept && c.Minimum == was.Minimum && sameValue(c.MaxAgeSeconds, was.MaxAgeSeconds) {
+			continue
+		}
 		if !ok || !validSeconds(c.MaxAgeSeconds) || c.Minimum != "" && c.Minimum.rank() == 0 {
 			return fmt.Errorf("invalid category")
 		}
@@ -258,7 +279,12 @@ func Resolve(path []Layer) PolicyView {
 			set("remember_seconds")
 		}
 		for k, rule := range r.Roles {
-			base := p.Roles[k]
+			base, known := p.Roles[k]
+			if !known {
+				// A later binary's policy may name a role this one lacks:
+				// the rule is read like any other, over the same default.
+				base = defaultRole(k)
+			}
 			prior := *base.Required
 			if rule.Required != nil && (platform || *rule.Required) {
 				base.Required = rule.Required

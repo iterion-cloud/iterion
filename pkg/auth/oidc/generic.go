@@ -193,7 +193,7 @@ func (c *GenericConnector) fetchDiscovery(ctx context.Context) (discoveryDoc, er
 		return discoveryDoc{}, fmt.Errorf("oidc/generic: build discovery req: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := c.httpClient.Do(req)
+	resp, err := send(c.httpClient, req)
 	if err != nil {
 		return discoveryDoc{}, fmt.Errorf("oidc/generic: discovery: %w", err)
 	}
@@ -365,7 +365,7 @@ func (c *GenericConnector) ExchangeCode(ctx context.Context, code, redirectURI, 
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	resp, err := c.httpClient.Do(req)
+	resp, err := send(c.httpClient, req)
 	if err != nil {
 		return ExternalUser{}, fmt.Errorf("oidc/generic: exchange: %w", err)
 	}
@@ -442,7 +442,7 @@ func (c *GenericConnector) ExchangeCode(ctx context.Context, code, redirectURI, 
 	}
 	uReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
 	uReq.Header.Set("Accept", "application/json")
-	uResp, err := c.httpClient.Do(uReq)
+	uResp, err := send(c.httpClient, uReq)
 	if err != nil {
 		return ExternalUser{}, fmt.Errorf("oidc/generic: userinfo: %w", err)
 	}

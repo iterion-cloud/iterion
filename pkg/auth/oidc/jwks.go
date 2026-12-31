@@ -426,7 +426,7 @@ func (c *jwksCache) refetchLocked(ctx context.Context) error {
 		return fmt.Errorf("oidc/jwks: build req: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := c.client.Do(req)
+	resp, err := send(c.client, req)
 	if err != nil {
 		return fmt.Errorf("oidc/jwks: fetch: %w", err)
 	}

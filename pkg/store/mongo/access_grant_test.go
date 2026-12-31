@@ -52,7 +52,7 @@ func scopedRoleWriteDuringAdminAct(t *testing.T, db, other *mongo.Database) {
 	t.Helper()
 	var log bytes.Buffer
 	ring, signer := accessFixtureKeys(t)
-	svc, owner, rows := accessFixtureOwner(t, db, &log, ring, signer)
+	svc, owner, rows := accessFixtureOwner(t, db, &log, ring, signer, steadyActBudget)
 	st := svc.Store()
 	ctx := t.Context()
 	psaPATReader(svc, rows)
@@ -110,7 +110,7 @@ func scopedRoleWriteDuringAdminAct(t *testing.T, db, other *mongo.Database) {
 	granter := svc
 	if db != other {
 		var rows *pat.MongoStore
-		granter, rows = accessPod(t, other, &log, ring, ring, signer)
+		granter, rows = accessPod(t, other, &log, ring, ring, signer, steadyActBudget)
 		if err := granter.ArmRecords(ctx, time.Now(), map[string]bool{admin.UserID: true}); err != nil {
 			t.Fatal(err)
 		}

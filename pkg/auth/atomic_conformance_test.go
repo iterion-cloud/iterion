@@ -39,6 +39,12 @@ func betweenAdmissionAndWrite(t *testing.T, s *Service, other func()) {
 	})
 }
 
+// steadyActBudget is the time the MongoDB pods give an act, its retries
+// included. These tests judge what an act decides: no loaded machine gets
+// there, so running out of time never reads as a verdict. One that judges the
+// deadline sets its own.
+const steadyActBudget = time.Minute
+
 type atomicPods func(*testing.T) (*Service, *Service, Identity, identity.User)
 
 func memoryActPods(t *testing.T) (*Service, *Service, Identity, identity.User) {
@@ -59,12 +65,12 @@ func mongoActPods(t *testing.T) (*Service, *Service, Identity, identity.User) {
 	signer := newTestService(t, SignupOpen).signer
 	pod := func() *Service {
 		users, sessions := identity.NewMongoStore(db), NewMongoSessionStore(db)
-		factors, acts := mfa.NewMongoStore(db), NewMongoCredentialActs(db, ring, 0, 0)
+		factors, acts := mfa.NewMongoStore(db), NewMongoCredentialActs(db, ring, steadyActBudget, 0)
 		resets := NewMongoPasswordResetStore(db)
 		for _, ensure := range []func(context.Context) error{users.EnsureSchema, sessions.EnsureSchema, factors.EnsureSchema, acts.EnsureSchema, resets.EnsureSchema} {
 			checkRecord(t, ensure(ctx))
 		}
-		rec, e := NewRecords(factors, ring, acts, Backfill{DB: db}, mfa.Options{})
+		rec, e := NewRecords(factors, ring, acts, Backfill{DB: db, Timeout: steadyActBudget}, mfa.Options{})
 		checkRecord(t, e)
 		s, e := NewService(Config{Store: users, Sessions: sessions, Signer: signer, SignupMode: SignupOpen, Records: rec, RefreshTTL: time.Hour})
 		checkRecord(t, e)

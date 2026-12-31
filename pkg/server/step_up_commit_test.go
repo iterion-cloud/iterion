@@ -23,9 +23,15 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
+// steadyActBudget is the time the MongoDB fixtures give an act, its retries
+// included. Their tests judge what an act decides: no loaded machine gets
+// there, so running out of time never reads as a verdict. A test that stalls
+// the set keeps the budget it waits for.
+const steadyActBudget = time.Minute
+
 // Independent clients, including the stores a callback uses in its
 // transaction. Only the issuer, key ring and pending flow backend are shared.
-func stepUpMongoPods(t *testing.T, uri string, configure ...func(*auth.Config)) (*policyFixture, *mongo.Database) {
+func stepUpMongoPods(t *testing.T, uri string, budget time.Duration, configure ...func(*auth.Config)) (*policyFixture, *mongo.Database) {
 	t.Helper()
 	ctx := t.Context()
 	name := "iterion_step_up_" + bson.NewObjectID().Hex()
@@ -52,7 +58,7 @@ func stepUpMongoPods(t *testing.T, uri string, configure ...func(*auth.Config)) 
 			}
 		})
 		users, sessions := identity.NewMongoStore(db), auth.NewMongoSessionStore(db)
-		factors, acts := mfa.NewMongoStore(db), auth.NewMongoCredentialActs(db, ring, 0, 0)
+		factors, acts := mfa.NewMongoStore(db), auth.NewMongoCredentialActs(db, ring, budget, 0)
 		connections, apps := connection.NewMongoForgeStore(db), forge.NewMongoOAuthAppStore(db)
 		if drop {
 			for _, ensure := range []func(context.Context) error{users.EnsureSchema, sessions.EnsureSchema, factors.EnsureSchema, acts.EnsureSchema, connections.EnsureSchema, apps.EnsureSchema} {
@@ -64,7 +70,7 @@ func stepUpMongoPods(t *testing.T, uri string, configure ...func(*auth.Config)) 
 				t.Fatal("participant schema setup")
 			}
 		}
-		records, e := auth.NewRecords(factors, ring, acts, auth.Backfill{DB: db, Sessions: sessions}, mfa.Options{})
+		records, e := auth.NewRecords(factors, ring, acts, auth.Backfill{DB: db, Sessions: sessions, Timeout: budget}, mfa.Options{})
 		if e != nil {
 			t.Fatal("records setup")
 		}
@@ -125,7 +131,7 @@ func stepUpMongoPods(t *testing.T, uri string, configure ...func(*auth.Config)) 
 
 func stepUpMongoForge(t *testing.T, teamRole identity.Role, personal bool, configure ...func(*auth.Config)) (*flowFixture, *mongo.Database) {
 	t.Helper()
-	f, db := stepUpMongoPods(t, matrixMongoURI(t), configure...)
+	f, db := stepUpMongoPods(t, matrixMongoURI(t), steadyActBudget, configure...)
 	if teamRole == identity.RoleMember {
 		seedOrgRow(t, f.a, f.member.User.ID, "ox", identity.OrgRoleAdmin)
 	}

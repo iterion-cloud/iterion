@@ -671,13 +671,13 @@ func mongoProvisionPods(t *testing.T, db *mongo.Database) *policyFixture {
 	ctx := t.Context()
 	pod := func() *Server {
 		users, sessions := identity.NewMongoStore(db), auth.NewMongoSessionStore(db)
-		factors, acts := mfa.NewMongoStore(db), auth.NewMongoCredentialActs(db, ring, 0, 0)
+		factors, acts := mfa.NewMongoStore(db), auth.NewMongoCredentialActs(db, ring, steadyActBudget, 0)
 		for _, ensure := range []func(context.Context) error{users.EnsureSchema, sessions.EnsureSchema, factors.EnsureSchema, acts.EnsureSchema} {
 			if ensure(ctx) != nil {
 				t.Fatal("profile test schema")
 			}
 		}
-		records, e := auth.NewRecords(factors, ring, acts, auth.Backfill{DB: db, Sessions: sessions}, mfa.Options{})
+		records, e := auth.NewRecords(factors, ring, acts, auth.Backfill{DB: db, Sessions: sessions, Timeout: steadyActBudget}, mfa.Options{})
 		if e != nil {
 			t.Fatal("records")
 		}

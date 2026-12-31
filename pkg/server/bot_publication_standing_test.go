@@ -60,14 +60,14 @@ func botEditorPods(t *testing.T, backend string, hook *interleavedActRing) (*Ser
 			_ = client.Disconnect(ctx)
 		})
 		users, sessions := identity.NewMongoStore(db), auth.NewMongoSessionStore(db)
-		factors, acts := mfa.NewMongoStore(db), auth.NewMongoCredentialActs(db, bindings, 0, 0)
+		factors, acts := mfa.NewMongoStore(db), auth.NewMongoCredentialActs(db, bindings, steadyActBudget, 0)
 		bots := botsource.NewMongoStore(db)
 		for _, ensure := range []func(context.Context) error{users.EnsureSchema, sessions.EnsureSchema, factors.EnsureSchema, acts.EnsureSchema, bots.EnsureSchema} {
 			if err := ensure(ctx); err != nil {
 				t.Fatalf("cannot prepare schema (%T)", err)
 			}
 		}
-		records, err := auth.NewRecords(factors, ring, acts, auth.Backfill{DB: db, Sessions: sessions}, mfa.Options{})
+		records, err := auth.NewRecords(factors, ring, acts, auth.Backfill{DB: db, Sessions: sessions, Timeout: steadyActBudget}, mfa.Options{})
 		if err != nil {
 			t.Fatal("cannot create records")
 		}

@@ -24,13 +24,13 @@ func mongoChallengePods(t *testing.T) (*Service, *Service, Identity, identity.Us
 	signer := newTestService(t, SignupOpen).signer
 	pod := func() *Service {
 		users, sessions, factors := identity.NewMongoStore(db), NewMongoSessionStore(db), mfa.NewMongoStore(db)
-		acts := NewMongoCredentialActs(db, ring, 10*time.Second, time.Hour)
+		acts := NewMongoCredentialActs(db, ring, steadyActBudget, time.Hour)
 		for _, ensure := range []func(context.Context) error{users.EnsureSchema, sessions.EnsureSchema, factors.EnsureSchema, acts.EnsureSchema} {
 			if err := ensure(ctx); err != nil {
 				t.Fatal(err)
 			}
 		}
-		rec, err := NewRecords(factors, ring, acts, Backfill{DB: db, Sessions: sessions}, mfa.Options{})
+		rec, err := NewRecords(factors, ring, acts, Backfill{DB: db, Sessions: sessions, Timeout: steadyActBudget}, mfa.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}

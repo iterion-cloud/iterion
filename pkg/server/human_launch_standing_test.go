@@ -150,7 +150,7 @@ func newHumanLaunchFixture(t *testing.T, mongoBackend bool) *humanLaunchFixture 
 	var db *mongo.Database
 	var err error
 	if mongoBackend {
-		f, db = stepUpMongoPods(t, matrixMongoURI(t))
+		f, db = stepUpMongoPods(t, matrixMongoURI(t), steadyActBudget)
 	} else {
 		f = &policyFixture{T: t, users: identity.NewMemoryStore(), known: true}
 		pats := pat.NewMemoryStore()

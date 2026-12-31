@@ -77,12 +77,12 @@ func newSubscriptionPods(t *testing.T, backend string) subscriptionPods {
 	signer := mustSigner(t)
 	pod := func() *Server {
 		users, session, factors := identity.NewMongoStore(db), auth.NewMongoSessionStore(db), mfa.NewMongoStore(db)
-		acts := auth.NewMongoCredentialActs(db, hook, 0, 0)
+		acts := auth.NewMongoCredentialActs(db, hook, steadyActBudget, 0)
 		oauth, pending := secrets.NewMongoOAuthStore(db), secrets.NewMongoOAuthPendingStore(db)
 		for _, ensure := range []func(context.Context) error{users.EnsureSchema, session.EnsureSchema, factors.EnsureSchema, acts.EnsureSchema, oauth.EnsureSchema, pending.EnsureSchema} {
 			subscriptionCheck(t, ensure(ctx))
 		}
-		records, err := auth.NewRecords(factors, ring, acts, auth.Backfill{DB: db, Sessions: session}, mfa.Options{})
+		records, err := auth.NewRecords(factors, ring, acts, auth.Backfill{DB: db, Sessions: session, Timeout: steadyActBudget}, mfa.Options{})
 		subscriptionCheck(t, err)
 		svc, err := auth.NewService(auth.Config{Store: users, Sessions: session, Signer: signer, SignupMode: auth.SignupOpen, Records: records, RefreshTTL: time.Hour})
 		subscriptionCheck(t, err)

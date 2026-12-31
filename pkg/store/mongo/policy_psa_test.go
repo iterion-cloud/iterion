@@ -58,7 +58,7 @@ func newPSAPolicy(t *testing.T, db *mongo.Database) *psaPolicy {
 	t.Helper()
 	ctx := t.Context()
 	ring, signer := accessFixtureKeys(t)
-	svc, member, _ := accessFixtureOwner(t, db, &bytes.Buffer{}, ring, signer)
+	svc, member, _ := accessFixtureOwner(t, db, &bytes.Buffer{}, ring, signer, stalledActBudget)
 	const password = "only-a-synthetic-fixture"
 	login, err := svc.Register(ctx, "admin@example.test", password, "Fixture", "", "ua", "ip")
 	if err != nil {
@@ -102,7 +102,7 @@ func newPSAPolicy(t *testing.T, db *mongo.Database) *psaPolicy {
 			t.Fatal("new client unavailable")
 		}
 		t.Cleanup(func() { _ = client.Disconnect(context.Background()) })
-		replica, _ := accessPod(t, client.Database(db.Name()), &bytes.Buffer{}, ring, ring, signer)
+		replica, _ := accessPod(t, client.Database(db.Name()), &bytes.Buffer{}, ring, ring, signer, steadyActBudget)
 		arm(replica)
 		return replica
 	}
@@ -193,16 +193,16 @@ func (f *psaPolicy) recover(replicated bool) {
 		}
 		grant, err := f.svc.PutMFAExemption(f.grant, f.actor, f.target, f.exemption)
 		if err != nil || grant.Replayed != again || grant.CommittedRevision != audit || grant.Revision != 1 || !grant.Active {
-			f.Fatalf("exemption after recovery replay=%v (%T)", again, err)
+			f.Fatalf("exemption after recovery replay=%v: %+v, %v", again, grant, err)
 		}
 		view, err := f.svc.PutMFAPolicy(f.edit, f.actor, mfa.PlatformScope(), f.policy)
 		if err != nil || view.Replayed != again || view.CommittedRevision != audit || view.Revision != 1 || view.Scope != "platform" {
-			f.Fatalf("edit after recovery replay=%v (%T)", again, err)
+			f.Fatalf("edit after recovery replay=%v: replayed %v, revision %d, audited %d, scope %q, %v", again, view.Replayed, view.Revision, view.CommittedRevision, view.Scope, err)
 		}
 	}
 	f.enforce()
 	if _, _, err := f.svc.StandingAt(f.Context(), f.actor, mfa.PlatformScope(), ""); err != nil {
-		f.Fatal("platform grace missing on recovery")
+		f.Fatalf("platform grace missing on recovery: %v", err)
 	}
 	if f.checkDeadline().Equal(f.deadline) != replicated {
 		f.Fatal("deadline did not follow the election outcome")

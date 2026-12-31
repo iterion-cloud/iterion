@@ -34,7 +34,8 @@ func TestW237W404W502W803W901W1201RolesDuringInterruptedRollout(t *testing.T) {
 	db, _, _ := psaWithoutItsSecondary(t)
 	ctx := t.Context()
 	var log bytes.Buffer
-	svc, owner, _, signer := psaAccessFixture(t, db, &log)
+	ring, signer := accessFixtureKeys(t)
+	svc, owner, _ := accessFixtureOwner(t, db, &log, ring, signer, steadyActBudget)
 	st := svc.Store()
 	account := func(id string) identity.User {
 		t.Helper()

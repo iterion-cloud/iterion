@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -138,5 +140,70 @@ func TestConnectorClientCensus(t *testing.T) {
 	}
 	if caller.CheckRedirect != nil {
 		t.Fatal("the caller's client was mutated")
+	}
+}
+
+// roundTrip answers a request without a network.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestSendNamesNoSecret: a failure keeps its cause and says where it happened,
+// never the query or the user info of a URL the provider chose, at a bounded
+// length.
+func TestSendNamesNoSecret(t *testing.T) {
+	const secret = "s3cr3t"
+	stops := errors.New("no route")
+	for name, tc := range map[string]struct {
+		location, shown string
+		want            error
+	}{
+		"Refused":     {"http://idp.example/next?code=" + secret + "#" + secret, "http://idp.example/next", ErrRedirectDowngrade},
+		"Unreachable": {"https://user:" + secret + "@other.example/next?token=" + secret, "https://other.example/next", stops},
+		"Unparseable": {"https://idp.example/%zz?token=" + secret, "https://idp.example/token", errBadLocation},
+		"Long":        {"https://idp.example/" + strings.Repeat("a", 5000) + "?token=" + secret, "https://idp.example/aaa", stops},
+		"Relative":    {"/next?token=" + secret, "https://idp.example/next", stops},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := policyClient(&http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != "/token" {
+					return nil, stops
+				}
+				return &http.Response{StatusCode: http.StatusTemporaryRedirect, Header: http.Header{"Location": {tc.location}}, Body: http.NoBody, Request: r}, nil
+			})})
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://idp.example/token?client="+secret, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = send(client, req)
+			if !errors.Is(err, tc.want) || !strings.Contains(err.Error(), tc.shown) || strings.Contains(err.Error(), secret) || len(err.Error()) > 2*maxShown {
+				t.Fatalf("%d bytes: %.600v", len(err.Error()), err)
+			}
+		})
+	}
+}
+
+// TestEveryRequestIsSent: a connector's request goes through send.
+func TestEveryRequestIsSent(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("read %d files: %v", len(files), err)
+	}
+	sites := 0
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(src), ".Do("); n != map[string]int{"transport.go": 1}[file] {
+			t.Errorf("%s makes %d requests of its own", file, n)
+		}
+		sites += strings.Count(string(src), "send(")
+	}
+	if sites < 10 {
+		t.Fatalf("%d requests found", sites)
 	}
 }

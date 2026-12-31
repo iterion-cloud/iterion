@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,7 +18,15 @@ type retryPoolStore struct {
 	failure error
 }
 
-func (s retryPoolStore) Put(context.Context, platformcfg.RunnerPools) error { return s.failure }
+// Put holds a conflict until the act's deadline: the act's retries then end in
+// this write, never in the receipt lookup of a further attempt, whose outcome
+// is unknown rather than a conflict.
+func (s retryPoolStore) Put(ctx context.Context, _ platformcfg.RunnerPools) error {
+	if errors.Is(s.failure, auth.ErrCredentialConflict) {
+		<-ctx.Done()
+	}
+	return s.failure
+}
 
 func TestRunnerPoolActResponses(t *testing.T) {
 	s, _, admin, _ := platformReplicas(t)

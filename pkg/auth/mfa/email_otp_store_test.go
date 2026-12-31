@@ -84,7 +84,7 @@ func (m *mailCeremony) issue(t *testing.T) Prompt {
 func (m *mailCeremony) sendAs(t *testing.T, svc *Service, ticket string, box Mailbox) (MailedCodeSend, error) {
 	t.Helper()
 	var sent MailedCodeSend
-	err := credentialtx.Retry(t.Context(), 0, func(attempt context.Context) error {
+	err := credentialtx.Retry(t.Context(), time.Minute, func(attempt context.Context) error {
 		return m.runner.Run(attempt, func(ctx context.Context) error {
 			var err error
 			sent, err = svc.MailCode(ctx, ticket, box)
