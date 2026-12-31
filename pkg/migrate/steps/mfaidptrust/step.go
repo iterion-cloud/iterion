@@ -3,10 +3,8 @@
 // provider's flag on, and the platform's allowance of the email OTP, can be
 // armed.
 //
-// The step is registered by the slice's last commit only: a binary that
-// compiles its capability vouches for every protection it arms (ADR-191
-// L2106-2108, TestIdPTrustStepShipsWithItsProtections). Until then it
-// ships here unregistered.
+// A binary that compiles its capability vouches for every protection it arms
+// (ADR-191 §9, TestIdPTrustStepShipsWithItsProtections).
 package mfaidptrust
 
 import (
@@ -38,7 +36,7 @@ type Step struct{}
 
 func (Step) ID() string { return StepID }
 func (Step) Summary() string {
-	return "write every identity provider's trust record off, so turning a provider's flag on can be armed"
+	return "write every identity provider's trust record off, so trusting a provider's second factor and allowing emailed codes can be armed"
 }
 func (Step) Requirements() migrate.Requirements {
 	return migrate.Requirements{

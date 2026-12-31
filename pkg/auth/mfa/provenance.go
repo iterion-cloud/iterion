@@ -43,6 +43,12 @@ func (a Account) Enrolled() bool {
 // reset by an administrator since, or a protection an act kept.
 func (a Account) Protected() bool { return a.Sticky || a.baseProtected() }
 
+// LinkProofsOwed reports an account whose flagged links each owe their own
+// fresh proof beside an act that enrols its first factor, writes a link or
+// takes such a link away (ADR-191 §4). A held factor stands for them, and on
+// a marked account the designated password proves the enrolment instead.
+func (a Account) LinkProofsOwed() bool { return !a.Marked && !a.Enrolled() }
+
 func (a Account) RecoveryPending() bool {
 	visited(len(a.Credentials))
 	return a.Protected() && slices.ContainsFunc(a.Credentials, func(c Credential) bool {

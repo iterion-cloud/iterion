@@ -69,15 +69,16 @@ func (s Snapshot) Replay(t *Timeline, f Facts, now, armedAt time.Time) {
 // overlayTrust is lt with the trust state st replayed onto it, built from
 // scratch: the state's standing (kept only where the current read's
 // records-armed and writer terms held), its bound issuer, binding digest,
-// epoch, family and a deep copy of its required_amr. The key, the change
-// cursor, the birth cursor and the on-history read stay the current
-// read's.
+// epoch, family, transport and a deep copy of its required_amr. The key,
+// the change cursor, the birth cursor, the on-history read and the
+// operator's word on plaintext stay the current read's.
 func overlayTrust(lt IdPTrust, st TrustState) IdPTrust {
 	return IdPTrust{
 		Key: lt.Key, ChangeSeq: lt.ChangeSeq, From: lt.From, OnHistory: lt.OnHistory, Assessable: lt.Assessable,
 		Flagged: st.Standing && lt.Assessable,
 		Issuer:  st.Binding.Issuer, Binding: st.Binding.Digest(), Epoch: st.Epoch,
 		Family: st.Family, RequiredAMR: cloneAMR(st.RequiredAMR),
+		TransportOK: BindingHTTPS(st.Binding) || lt.PlaintextAllowed, PlaintextAllowed: lt.PlaintextAllowed,
 	}
 }
 

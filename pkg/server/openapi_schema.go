@@ -109,6 +109,9 @@ func routeSchemas() map[string]routeOp {
 		strconv.Itoa(auth.DefaultMaxAccountCredentials) + " by default); remove one before adding another"
 	enrolErrors := maps.Clone(factorErrors)
 	enrolErrors[409] = "mfa_ambiguous_code, " + credentialLimit + ", or credential_change_busy"
+	enrolErrors[403] = "mfa_not_armed; step_up_required (the stepUpResponse shape); restricted_session; link_proof_required: the first enrolment owes the fresh sign-in of each link of missing (POST /api/me/mfa/link-proofs), " +
+		"or admin_reset_required: those links cannot all give it, or a protection they gave was kept"
+	linkProofErrors := map[int]string{401: "Authentication required", 403: "Insufficient permissions, a link the act does not owe, step_up_required (the stepUpResponse shape), restricted_session, mfa_pat_refused, or link_proof_required when the provider cannot be asked", 409: "session_changed", 503: "mfa_state_unknown"}
 	emailOTPErrors := map[int]string{
 		400: "ticket required or a malformed body",
 		403: "email_otp_not_offered: the challenge does not offer the mailbox (none does while the platform policy does not allow email_otp, which waits for the migration step mfa-idp-trust-armed); or a refused origin",
@@ -126,7 +129,46 @@ func routeSchemas() map[string]routeOp {
 	policyErrors := map[int]string{400: "mfa_policy_invalid", 401: "Authentication required", 403: "Insufficient permissions, restricted_session, step_up_required (the stepUpResponse shape) or mfa_policy_not_met", 409: "session_changed, mfa_policy_conflict or credential_change_busy", 422: "idempotency_key_mismatch", 503: "mfa_state_unknown or credential_not_durable"}
 	readPolicy := routeOp{response: mfa.PolicyView{}, errors: policyErrors, description: "Read this level, effective policy, sources and time-limited holds."}
 	writePolicy := routeOp{request: mfa.PolicyChange{}, response: mfa.PolicyView{}, errors: policyErrors, credentialAct: true, description: "Replace this level at its current revision. Supply an empty policy object to inherit."}
+	const ownLinkProof = "link_proof_required: the provider's flag alone protects the caller's own account, and the act owes the fresh sign-in of each link of missing (POST /api/me/mfa/link-proofs)"
+	const otherActor = "its reason is leaves_unprotected, which a super-admin lifts with as_platform=1, or tainted_grant: the caller's own access to the organization came through an identity provider, and another super-admin acts; " +
+		"administered_through_provider: the caller administers the organization through this very provider, and another administrator acts; "
+	// takesProtection is what an act that ends the trust of an org's
+	// provider asks: turning its flag off, re-pointing it, deleting it.
+	const takesProtection = "When the provider's sign-ins stand for the second factor, this ends it: the act then needs a held factor's proof or a multi-factor one where members rest on the provider, " +
+		"and a super-admin's where one of them rests on nothing else (step_up_required with required_actor super_admin). "
+	asPlatformParam := queryParam{name: "as_platform", description: "1 acts under the platform's authority rather than the caller's role in the organization. Super-admin only. It ends the protection of the members who rest on this provider alone.", schemaType: "string"}
+	editProviderErrors := map[int]string{400: "An invalid provider, or use_trust_route: its trust is changed at its own route", 401: "Authentication required",
+		403: "Insufficient permissions, mfa_pat_refused, restricted_session, step_up_required (the stepUpResponse shape), with required_actor super_admin when no proof of the caller's authorizes the change; " + otherActor + ownLinkProof,
+		404: "The organization has no team, or no such provider", 409: "provider_changed: the provider, its trust or the accounts linked to it moved since the request read them; submit anew; session_changed or credential_change_busy", 422: "idempotency_key_mismatch"}
+	readTrustErrors := map[int]string{401: "Authentication required", 403: "Insufficient permissions, or restricted_session", 404: "The organization has no team, or no such provider", 409: "session_changed", 503: "mfa_state_unknown"}
+	writeTrustErrors := map[int]string{
+		400: "trust_settings_invalid: a field is missing, repeated or unknown; invalid_issuer_family; flag_refused_provider: Google, GitHub and GitHub team gates never stand for the second factor; " +
+			"flag_needs_discovery: the provider's discovery document could not be read; flag_needs_jwks: it names no jwks_uri; flag_needs_https: a location of the provider, or a redirect to it, is not https",
+		401: "Authentication required",
+		403: "Insufficient permissions; idp_trust_not_armed: the migration step mfa-idp-trust-armed is not applied; mfa_pat_refused; restricted_session; " +
+			"step_up_required (the stepUpResponse shape), with required_actor super_admin when no proof of the caller's authorizes the change; " + otherActor + ownLinkProof,
+		404: "The organization has no team, or no such provider",
+		409: "provider_changed: the provider's trust or configuration moved since if_revision was read, or the accounts linked to it since the request read them; read it again and submit anew; session_changed or credential_change_busy",
+	}
+	writePlatformTrustErrors := maps.Clone(writeTrustErrors)
+	writePlatformTrustErrors[404] = "unknown_provider: this server is not configured with that identity provider"
+	const writeTrust = "Replace whether, and on which sign-in methods, the provider's sign-ins stand for the second factor, at the revision read. Every field is required. " +
+		"Each set of required_amr is an alternative; a set the issuer family does not admit is accepted and stands for nothing (warning required_amr_set_inert:<index>). " +
+		"A change that lets a sign-in count asks for a fresh proof made through no provider this account's access rests on. " +
+		"When the provider's configuration moved since the settings were made, the act ends them first (warning binding_voided or binding_rebound) and applies the body after. "
 	out := map[string]routeOp{
+		"GET /api/orgs/{id}/sso/providers/{provider_id}/trust": {response: auth.ProviderTrustView{}, errors: readTrustErrors,
+			description: "Read whether an organization's identity provider stands for the second factor, and what its trust is bound to. Organization admins only."},
+		"PUT /api/orgs/{id}/sso/providers/{provider_id}/trust": {request: providerTrustReq{}, response: auth.ProviderTrustView{}, errors: writeTrustErrors, credentialAct: true, replayReceipt: true,
+			description: writeTrust + takesProtection + "Organization admins only.", query: []queryParam{asPlatformParam}},
+		"PATCH /api/orgs/{id}/sso/providers/{provider_id}": {request: orgSSOProviderReq{}, response: orgSSOProviderView{}, errors: editProviderErrors, credentialAct: true, replayReceipt: true, query: []queryParam{asPlatformParam},
+			description: "Replace an identity provider's settings; an empty client_secret keeps the stored one. Moving issuer_url or client_id re-points the provider: its trust settings are cleared. " + takesProtection + "Organization admins only."},
+		"DELETE /api/orgs/{id}/sso/providers/{provider_id}": {responseStatus: 204, errors: editProviderErrors, credentialAct: true, query: []queryParam{asPlatformParam},
+			description: "Delete an identity provider. The links its sign-ins made stay on their accounts. " + takesProtection + "A repeated Idempotency-Key answers 200 with the act's receipt. Organization admins only."},
+		"GET /api/admin/sso/providers": {response: deploymentProvidersResponse{}, errors: map[int]string{401: "Authentication required", 403: "Super-admin required", 409: "session_changed", 503: "mfa_state_unknown"},
+			description: "Super-admin only. List the identity providers this server is configured with, each with its trust."},
+		"PUT /api/admin/sso/providers/{provider}/trust": {request: providerTrustReq{}, response: auth.ProviderTrustView{}, errors: writePlatformTrustErrors, credentialAct: true, replayReceipt: true,
+			description: writeTrust + "Super-admin only; {provider} is a slug of GET /api/admin/sso/providers."},
 		"POST /api/webhooks/deliveries/{id}/retry": {
 			response: webhookAcceptedResponse{}, responseStatus: 202,
 			description: "Super-admin only. Claims a launch_error delivery for retry under its original tenant and idempotency key. Bypasses the scheduled delay, never the attempt limit or a prior run.",
@@ -166,6 +208,19 @@ func routeSchemas() map[string]routeOp {
 		"GET /api/admin/mfa/inventory": {
 			response: factorInventoryResponse{}, description: "Super-admin only. Count enrolled factors and active recovery batches by method, algorithm and class.",
 			errors: map[int]string{401: "Authentication required", 403: "Super-admin required"},
+		},
+		"GET /api/me/mfa/link-proofs": {
+			response: linkProofsResponse{}, errors: linkProofErrors,
+			query: []queryParam{
+				{name: "purpose", description: "The act the proof serves: first_enrolment, link_write, unlink, sign_out_everywhere or provider_act", schemaType: "string"},
+				{name: "target", description: "The caller's user id for first_enrolment and sign_out_everywhere, the provider's slug for link_write and unlink, the key of the provider's trust for provider_act", schemaType: "string"},
+				{name: "as_platform", description: "1 for a provider_act on an organization's provider under the platform's authority, as the act itself. Super-admin only.", schemaType: "string"},
+			},
+			description: "List the trusted identity providers' links that protect this account and whose own fresh sign-in the act owes beside its step-up. satisfied_by is session or receipt once the session meets one, empty until then. by is what gives it: ask (POST this route), sign_in (the provider asserts no sign-in time: sign out, then in through it, then enrol or connect), or none (an administrator resets the account).",
+		},
+		"POST /api/me/mfa/link-proofs": {
+			request: linkProofRequest{}, response: linkAuthorization{}, errors: linkProofErrors,
+			description: "Start the fresh sign-in one owed link needs, from an entry of missing or owed. The answer is the provider's authorization URL. Its callback keeps the proof beside the session for that one act, single use, and returns to next with link_proof=done, or link_proof_error (proof_rejected when the provider's answer names no second factor or no sign-in time). The act is then submitted again.",
 		},
 		"GET /api/me/mfa": {response: factorListResponse{}, description: "List enrolled factors and unusable records. A readable recovery batch protected by an earlier key requests regeneration. No seeds, key identifiers or codes are returned."},
 		"POST /api/me/mfa/totp/begin": {

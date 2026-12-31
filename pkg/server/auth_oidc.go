@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -44,9 +45,12 @@ const (
 	ssoErrStateExpired     = "state_expired"
 	ssoErrAgentBinding     = "agent_binding"
 	ssoErrExchangeFailed   = "exchange_failed"
-	ssoErrLinkRequired     = "link_required"
-	ssoErrRestricted       = "restricted"
-	ssoErrLoginFailed      = "login_failed"
+	// ssoErrProofRejected: the provider signed the person in, but not as the
+	// flagged link's proof the act owes.
+	ssoErrProofRejected = "proof_rejected"
+	ssoErrLinkRequired  = "link_required"
+	ssoErrRestricted    = "restricted"
+	ssoErrLoginFailed   = "login_failed"
 	// ssoErrProviderUnavailable is the banner of a provider resolution that
 	// FAILED — an unreachable provider store, a secret the sealer could not
 	// open (oidc.ErrProviderUnavailable). It is distinct from
@@ -97,9 +101,16 @@ func redirectSSOError(w http.ResponseWriter, r *http.Request, code string, extra
 // (safeDesktopRedirect: http on 127.0.0.1/[::1]/localhost only, an explicit
 // port, no credentials), so this is no open redirect — it 302s only to the
 // address the desktop itself named when it began the flow. pending zero
-// (the flow could not be taken) is the SPA path.
+// (the flow could not be taken) is the SPA path. A browser's link proof
+// returns to the page that asked: its person is signed in.
 func redirectCallbackError(w http.ResponseWriter, r *http.Request, pending oidc.PendingAuth, code string, extra url.Values) {
 	if !pending.Desktop || pending.DesktopRedirect == "" {
+		if pending.Answer != nil && pending.Answer.Receipt {
+			q := url.Values{"link_proof_error": {code}}
+			maps.Copy(q, extra)
+			http.Redirect(w, r, withQuery(linkProofTarget(pending), q), http.StatusFound)
+			return
+		}
 		redirectSSOError(w, r, code, extra)
 		return
 	}
@@ -294,6 +305,10 @@ func (s *Server) beginOIDCFlow(w http.ResponseWriter, r *http.Request, name stri
 	desktopRedirect := ""
 	if linkUserID == "" {
 		if r.URL.Query().Get("desktop") == "1" {
+			if answer != nil && answer.Receipt {
+				httpError(w, http.StatusBadRequest, "a link proof is given in the browser of the session that asks for it")
+				return
+			}
 			desktopRedirect = safeDesktopRedirect(r.URL.Query().Get("next"))
 			if desktopRedirect == "" {
 				httpError(w, http.StatusBadRequest, "desktop flow requires a loopback next= URL")
@@ -520,10 +535,13 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	// A linked identity answering a challenge uses the same return channel
 	// as sign-in. The browser has a binding cookie, native clients a loopback.
+	// A link proof is kept beside the session that asked for it, with no
+	// ticket for a loopback to redeem: only that session's browser brings one
+	// back, or whoever signs in at the provider would prove for the asker.
 	if pending.Answer != nil {
 		browser := !pending.Desktop && pending.AgentBinding != ""
 		native := pending.Desktop && pending.AgentBinding == "" && safeDesktopRedirect(pending.DesktopRedirect) != ""
-		if (!browser && !native) || pending.LinkUserID != "" || pending.Answer.Provider != name || pending.TenantID != tenant || pending.OrgProviderID != provider {
+		if (!browser && !native) || pending.Answer.Receipt && !browser || pending.LinkUserID != "" || pending.Answer.Provider != name || pending.TenantID != tenant || pending.OrgProviderID != provider {
 			redirectCallbackError(w, r, pending, ssoErrStateExpired, provQ)
 			return
 		}
@@ -565,6 +583,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(ctx)
 	}
 	var proving *auth.Identity
+	var proven auth.LinkProofStart
 	if pending.Answer != nil && !pending.Answer.StartedAt.IsZero() {
 		w.Header().Set("Cache-Control", "no-store")
 		if !pending.Desktop {
@@ -579,7 +598,12 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 			}
 			proving = &actor
 		}
-		if err = s.authSvc.CheckStepUpLink(r.Context(), *pending.Answer, proving); err != nil {
+		if pending.Answer.Receipt {
+			proven, err = s.authSvc.CheckLinkProof(r.Context(), *pending.Answer, *proving)
+		} else {
+			err = s.authSvc.CheckStepUpLink(r.Context(), *pending.Answer, proving)
+		}
+		if err != nil {
 			if errors.Is(err, auth.ErrMFAUnknown) {
 				s.authError(w, r, err)
 				return
@@ -594,6 +618,10 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 			s.logger.Warn("oidc exchange failed for %s: %v", name, err)
 		}
 		redirectCallbackError(w, r, pending, ssoErrExchangeFailed, provQ)
+		return
+	}
+	if pending.Answer != nil && pending.Answer.Receipt {
+		s.finishLinkProof(w, r, pending, proven, ext, provQ)
 		return
 	}
 	// Link flow: an authenticated user is attaching this SSO identity to their
@@ -797,6 +825,8 @@ func linkErrorCode(err error) string {
 		return "credential_limit"
 	case errors.Is(err, auth.ErrResetPathRequired):
 		return "admin_reset_required"
+	case errors.Is(err, auth.ErrLinkProofRequired):
+		return "link_proof_required"
 	}
 	return "failed"
 }

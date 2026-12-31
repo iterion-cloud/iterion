@@ -271,9 +271,8 @@ const (
 // A stale observation, or a compare-and-set lost to a writer, writes
 // nothing and answers ErrObservationStale.
 //
-// No writer stores a provider reopen, so the pre-check and the transaction
-// both observe with reopened false: the pre-check opens a transaction
-// exactly when the transaction can write.
+// Both read whether a reopened class stands on the record's binding, so the
+// pre-check opens a transaction exactly when the transaction can write.
 func (s *Service) observeRecord(ctx context.Context, key mfa.ProviderKey, f oidc.Fence, live mfa.Live) (TrustObservation, error) {
 	if credentialtx.InTransaction(ctx) {
 		return TrustObservation{}, fmt.Errorf("auth: an observation of %s opens its own transaction", key)
@@ -286,12 +285,22 @@ func (s *Service) observeRecord(ctx context.Context, key mfa.ProviderKey, f oidc
 	if !ok {
 		return TrustObservation{}, fmt.Errorf("auth: %q is no provider trust key", key)
 	}
-	const reopened = false
+	// reopened is what the last decision read of the platform policy, on the
+	// record it read: whether a reopened class stands on its binding.
+	var reopened bool
 	decide := func(read context.Context) (mfa.ProviderTrust, observeVerdict, error) {
+		reopened = false
 		rec, err := trust.Get(read, key)
-		switch {
-		case err != nil:
+		if err != nil {
 			return mfa.ProviderTrust{}, observeNothing, fmt.Errorf("auth: read the trust record of %s: %w", key, err)
+		}
+		if rec.Exists() && mfa.ObserveOutcome(rec, live, false) != mfa.ObserveOutcome(rec, live, true) {
+			// Only then does the answer decide anything.
+			if reopened, err = s.reopenBinds(read, rec); err != nil {
+				return mfa.ProviderTrust{}, observeNothing, err
+			}
+		}
+		switch {
 		case !rec.Exists():
 			return rec, observeNothing, nil
 		case mfa.ObserveOutcome(rec, live, reopened).Kind == mfa.OutcomeUnchanged:

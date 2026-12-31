@@ -61,6 +61,9 @@ type Request struct {
 	TargetEnrolled   bool
 	ExcludeProviders []string
 	ExcludeAnchors   Anchors
+	// Untainted and TakesOthers are the action's (Action).
+	Untainted   bool
+	TakesOthers bool
 
 	// projection marks a trial of the offer searches: its verified proofs
 	// may carry projected evidence (evaluation.projected), which every
@@ -708,7 +711,13 @@ func (e evaluation) riskDebt(proofs []Proof) bool {
 	return skipped
 }
 
+// excluded reports a proof the request's action never counts. It is the one
+// predicate the authority, the step-up offers and the interactive offers
+// read, so an answer is never asked that would not count.
 func (e evaluation) excluded(p Proof) bool {
+	if e.Untainted && len(p.Anchors) > 0 {
+		return true
+	}
 	if p.Provider != "" && slices.Contains(e.ExcludeProviders, p.Provider) {
 		return true
 	}
@@ -721,7 +730,7 @@ func (e evaluation) excluded(p Proof) bool {
 }
 
 func (e evaluation) owed(p Proof) bool {
-	if !e.enrolled() {
+	if !e.enrolled() && !e.TakesOthers {
 		return p.Method.primary() && p.Method != KindStandIn
 	}
 	if p.Method == KindRecovery {
@@ -761,7 +770,7 @@ func (e evaluation) authorize(a Assurance) (Authority, bool) {
 			(e.Use != Enroll && e.level(p).rank() < e.Policy.Minimum.rank()) || !e.countsOnPath(p, true) {
 			continue
 		}
-		if age > 0 && (p.At.IsZero() || p.At.After(e.Now) || e.Now.Sub(p.At) > age) {
+		if age > 0 && !p.Within(age, e.Now) {
 			continue
 		}
 		if age > 0 && p.Method == KindLink && !p.AssertedTime &&
@@ -779,5 +788,12 @@ func (e evaluation) authorize(a Assurance) (Authority, bool) {
 	if e.PAT {
 		return Authority{Met: true, Proofs: a.Proofs}, true
 	}
-	return Authority{Met: true, Proofs: challengeProofs(proofs, challenge)}, true
+	group := challengeProofs(proofs, challenge)
+	if e.Use == Enroll {
+		// The mailbox's code meets no category (ADR-191 §2, Rule 6), so it
+		// authorizes no enrolment: the factor records what the proofs that do
+		// carry, as the same password alone would leave it.
+		group = slices.DeleteFunc(group, func(p Proof) bool { return e.gate.mailAnchored(p.Method) })
+	}
+	return Authority{Met: true, Proofs: group}, true
 }

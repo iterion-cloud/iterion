@@ -24,6 +24,7 @@ func (s *Server) registerAuthRoutes() {
 	if s.authLimiter == nil {
 		s.authLimiter = newAuthRateLimiter()
 	}
+	s.authSvc.SetLinkOffers(s.stepLinkAvailable)
 	// Per-route token-bucket rate limits (F-C1). Conservative bursts
 	// so a legitimate user with sticky-keyboard / multiple devices
 	// isn't surprised, but distributed brute-force is throttled.
@@ -92,6 +93,8 @@ func (s *Server) registerAuthRoutes() {
 	)
 	s.mux.Handle("POST /api/me/mfa/step-up/verify", s.requireAuth(passwordProofLimit(s.handleVerifyStepUp)))
 	s.mux.Handle("POST /api/me/mfa/step-up/email-otp", s.requireAuth(passwordProofLimit(s.handleSendStepUpEmailOTP)))
+	s.mux.Handle("GET /api/me/mfa/link-proofs", s.requireAuth(http.HandlerFunc(s.handleListLinkProofs)))
+	s.mux.Handle("POST /api/me/mfa/link-proofs", s.requireAuth(passwordProofLimit(s.handleBeginLinkProof)))
 	s.mux.Handle("GET /api/me/mfa", s.requireAuth(http.HandlerFunc(s.handleListFactors)))
 	s.mux.Handle("POST /api/me/mfa/totp/begin", s.requireAuth(passwordProofLimit(s.handleBeginTOTP)))
 	s.mux.Handle("POST /api/me/mfa/totp/finish", s.requireAuth(passwordProofLimit(s.handleFinishTOTP)))
@@ -131,6 +134,7 @@ func (s *Server) registerAuthRoutes() {
 	s.registerOrgRoutes()
 
 	s.registerMFAPolicyRoutes()
+	s.registerSSOTrustRoutes()
 
 	// Super-admin only.
 	s.mux.Handle("GET /api/admin/mfa/inventory", s.requireSuperAdmin(http.HandlerFunc(s.handleFactorInventory)))

@@ -91,6 +91,15 @@ describe("the SSO link callback banner", () => {
     history.replaceState(null, "", "/");
   });
 
+  it.each([
+    ["link_proof_required", /Sign in with it again/],
+    ["admin_reset_required", /ask an administrator to reset your account/],
+  ])("explains %s, which the provider that protects the account owes", async (code, text) => {
+    history.replaceState(null, "", "/studio/account?sso_link_error=" + code);
+    await renderProfileTab();
+    expect(screen.getByText(text)).toBeTruthy();
+  });
+
   it("explains a connection refused at the account's credential cap", async () => {
     history.replaceState(null, "", "/studio/account?sso_link_error=credential_limit");
     await renderProfileTab();

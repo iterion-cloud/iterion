@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/iterion-cloud/iterion/pkg/auth/idpbind"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 )
@@ -55,8 +56,19 @@ func (s *Service) ensureTrustCurrent(tx context.Context, key mfa.ProviderKey, li
 // when absent. A void the live configuration shows is committed first, in
 // the link's own transaction, so the link is born after it and that void
 // never takes it.
+//
+// It moves the record's link sequence, whether the flag stands or not: an
+// act that takes the flag away read the linked accounts before its
+// transaction, and a link born since refuses it (providerTaking). Google's
+// and GitHub's flag never stands, so their sign-ups share no write.
 func (s *Service) birthTrust(tx context.Context, trust mfa.TrustStore, key mfa.ProviderKey) (mfa.ProviderTrust, error) {
-	rec, err := trust.EnsureOff(tx, key, s.now().UTC())
+	var rec mfa.ProviderTrust
+	var err error
+	if mfa.FlagRefused(key, mfa.RowPresent, idpbind.Binding{}) {
+		rec, err = trust.EnsureOff(tx, key, s.now().UTC())
+	} else {
+		rec, err = trust.AdvanceLinkSeq(tx, key, s.now().UTC())
+	}
 	if err != nil {
 		return mfa.ProviderTrust{}, err
 	}
@@ -76,7 +88,7 @@ func (s *Service) birthTrust(tx context.Context, trust mfa.TrustStore, key mfa.P
 
 // trustView is what this service assesses provider trust with.
 func (s *Service) trustView() trustView {
-	return trustView{live: s.liveConfig, armed: s.records.Armed(), latch: s.IdPTrustArmed(), materialize: s.ensureTrustCurrent, kept: s.reportKept}
+	return trustView{live: s.liveConfig, armed: s.records.Armed(), latch: s.IdPTrustArmed(), plaintext: s.plaintextAllowed, materialize: s.ensureTrustCurrent, kept: s.reportKept}
 }
 
 // trustInEffect is trustView.inEffect for an act of this service.

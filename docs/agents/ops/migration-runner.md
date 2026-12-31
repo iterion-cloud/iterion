@@ -12,8 +12,7 @@ is `Boot`. An empty or missing ledger passes.
 | `password-hash-sealing` | Mongo | every bare password hash, sealed while servers run (a capability, not `Boot`: [rollout, drain order](../../cloud-admin.md#2-required-secrets-at-boot)) |
 | `pair-order` | Mongo | routing pairs, codex → claw (see package docs) |
 | `mfa-records-armed` | Mongo | [Rollout](../../cloud-admin-guide.md#delivery-and-activation-of-second-factors) and first-claim snapshot |
-| `mfa-enforcement-armed` | Mongo | [Activation](../../cloud-admin-guide.md#activate-mfa-policy-enforcement) after records |
-| `mfa-step-up-armed` | Mongo | [Action step-ups](../../cloud-admin-guide.md#activate-action-step-ups) after enforcement |
+| `mfa-enforcement-armed`, `mfa-step-up-armed`, `mfa-idp-trust-armed` | Mongo | in this order: [policies](../../cloud-admin-guide.md#activate-mfa-policy-enforcement), step-ups, then provider trust and emailed codes, a section each |
 | `exact-births` | both | none: the flip, `iterion_exact` build only ([step](../engine/exact-fleet-barrier.md#the-exact-births-step)) |
 
 ## The step contract

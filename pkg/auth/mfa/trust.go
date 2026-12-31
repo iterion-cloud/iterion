@@ -173,6 +173,15 @@ func bumpEpoch(r *ProviderTrust) {
 	r.Enabled = false
 }
 
+// Retired is r, whose flag stands, once its provider is deleted: off, in an
+// epoch where nothing stands.
+func (r ProviderTrust) Retired(at time.Time) ProviderTrust {
+	next := r.clone()
+	next.LastDisabled = at
+	bumpEpoch(&next)
+	return next
+}
+
 // AssessState is the single trust predicate's answer.
 type AssessState uint8
 
@@ -427,6 +436,12 @@ func applyOutcome(prev ProviderTrust, l Live, out BindingOutcome, now time.Time)
 func normalize(prev ProviderTrust, live Live, now time.Time) (ProviderTrust, BindingOutcome) {
 	out := decideNormalize(prev, live)
 	return applyOutcome(prev, live, out, now), out
+}
+
+// Normalize is the binding decision a trust write applies before its own
+// change, and the record it leaves.
+func Normalize(prev ProviderTrust, live Live, now time.Time) (ProviderTrust, BindingOutcome) {
+	return normalize(prev, live, now)
 }
 
 // observe is decideObserve applied: the observers' binding decision.

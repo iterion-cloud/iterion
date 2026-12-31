@@ -25,6 +25,15 @@ type Action struct {
 	AuthorityVersion int64
 	ExcludeProviders []string
 	ExcludeAnchors   Anchors
+	// Untainted counts no proof that sits on an anchor: an act that widens
+	// what a provider's ID tokens assert (ADR-191 §3). Like TakesOthers, it
+	// is stored only when set: a flow is spent by an exact match of its
+	// stored binding, which a binary without the field wrote or matches.
+	Untainted bool `bson:"untainted,omitempty"`
+	// TakesOthers marks an act that takes a source of protection from
+	// another account than the actor's: a primary credential's proof alone
+	// never makes it, whatever the actor holds (ADR-191 §3).
+	TakesOthers bool `bson:"takesothers,omitempty"`
 }
 
 // Grant names the minimum permission the operation requires. The selected
@@ -52,18 +61,45 @@ func (a Action) Clone() Action {
 	return a
 }
 
+// Exclude counts no proof made through the provider slug, nor one that sits
+// on anchor when there is one.
+func (a *Action) Exclude(slug, anchor string) {
+	a.ExcludeProviders = append(slices.Clone(a.ExcludeProviders), slug)
+	slices.Sort(a.ExcludeProviders)
+	a.ExcludeProviders = slices.Compact(a.ExcludeProviders)
+	if anchor != "" {
+		a.ExcludeAnchors = Union(a.ExcludeAnchors, Anchors{anchor})
+	}
+}
+
+// ExcludeProvider excludes the provider k names, with its anchor for an
+// org's provider, and reports whether k names one.
+func (a *Action) ExcludeProvider(k ProviderKey) bool {
+	_, slug, deployment, ok := k.Parse()
+	if !ok {
+		return false
+	}
+	anchor := string(k)
+	if deployment {
+		anchor = ""
+	}
+	a.Exclude(slug, anchor)
+	return true
+}
+
 func (a Action) Equal(b Action) bool {
 	return a.Operation == b.Operation && a.Target == b.Target && a.Scope == b.Scope &&
 		a.Destination == b.Destination && a.Use == b.Use && a.Category == b.Category &&
 		a.Act == b.Act && a.Always == b.Always && a.Grant == b.Grant && a.Authority == b.Authority &&
 		a.TeamVersion == b.TeamVersion && a.OrgVersion == b.OrgVersion && a.AuthorityVersion == b.AuthorityVersion &&
-		slices.Equal(a.ExcludeProviders, b.ExcludeProviders) && slices.Equal(a.ExcludeAnchors, b.ExcludeAnchors)
+		slices.Equal(a.ExcludeProviders, b.ExcludeProviders) && slices.Equal(a.ExcludeAnchors, b.ExcludeAnchors) &&
+		a.Untainted == b.Untainted && a.TakesOthers == b.TakesOthers
 }
 
 func (a Action) matches(r Request) bool {
 	return a.Operation != "" && a.Target != "" && a.Scope == r.Scope && a.Use == r.Use &&
 		a.Category == r.Category && a.Act == r.Act && slices.Equal(a.ExcludeProviders, r.ExcludeProviders) &&
-		slices.Equal(a.ExcludeAnchors, r.ExcludeAnchors)
+		slices.Equal(a.ExcludeAnchors, r.ExcludeAnchors) && a.Untainted == r.Untainted && a.TakesOthers == r.TakesOthers
 }
 
 // StepUpAge distinguishes a resolved zero (no age) from the absence of a

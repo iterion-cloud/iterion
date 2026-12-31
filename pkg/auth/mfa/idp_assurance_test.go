@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/auth/idpbind"
 )
 
 // mfWorld is an evaluation whose link L to the flagged provider p carries
@@ -67,6 +69,7 @@ func TestIdPEvidenceDerivedAtRead(t *testing.T) {
 			p.IdP.TrustKey = DeploymentKey("github")
 		}},
 		{"PlaintextExchange", func(_ *evaluation, p *Proof) { p.IdP.ExchangeHTTPS = false }},
+		{"PlaintextBinding", func(e *evaluation, _ *Proof) { setTrust(e, func(lt *IdPTrust) { lt.TransportOK = false }) }},
 		{"NotASigningKey", func(_ *evaluation, p *Proof) { p.IdP.KeyUse = "enc" }},
 		{"KeyUseAbsent", func(_ *evaluation, p *Proof) { p.IdP.KeyUse = "" }},
 		{"NoKeyClass", func(_ *evaluation, p *Proof) { p.IdP.KeyClasses = []Class{} }},
@@ -161,22 +164,83 @@ func TestProviderReopen(t *testing.T) {
 			t.Error("adding a reopen narrows")
 		}
 	})
-	t.Run("RefusedAtWrite", func(t *testing.T) {
-		spec := PolicySpec{ProviderClasses: []ProviderReopen{r}}
-		for _, scope := range []Scope{PlatformScope(), ScopeForOrg(idpOrg)} {
-			if err := spec.Validate(scope, PolicySpec{}); err == nil || err.Error() != "provider_classes_unsupported" {
-				t.Errorf("Validate at %v = %v, want provider_classes_unsupported", scope, err)
-			}
-			if err := spec.ValidateEdit(scope, PolicySpec{}, PolicySpec{}); err == nil || err.Error() != "provider_classes_unsupported" {
-				t.Errorf("ValidateEdit at %v = %v", scope, err)
+	t.Run("Validated", func(t *testing.T) {
+		q := ProviderReopen{Key: OrgKey(idpOrg, "q"), Issuer: "https://q.example", Classes: []Class{ClassLegacy}}
+		edited := func(edit func(*ProviderReopen)) []ProviderReopen {
+			c := q.clone()
+			edit(&c)
+			return []ProviderReopen{c}
+		}
+		for name, tc := range map[string]struct {
+			list []ProviderReopen
+			ok   bool
+		}{
+			"One":            {[]ProviderReopen{q}, true},
+			"None":           {[]ProviderReopen{}, true},
+			"Two":            {[]ProviderReopen{q, {Key: DeploymentKey("sso"), Issuer: "https://sso.example", Classes: []Class{ClassClassical256, ClassEdDSA, ClassLegacy}}}, true},
+			"Unsorted":       {[]ProviderReopen{{Key: DeploymentKey("sso"), Issuer: "https://sso.example", Classes: []Class{ClassLegacy}}, q}, false},
+			"Twice":          {[]ProviderReopen{q, q}, false},
+			"NoProvider":     {edited(func(r *ProviderReopen) { r.Key = "unknown:/q" }), false},
+			"NoIssuer":       {edited(func(r *ProviderReopen) { r.Issuer = "q.example" }), false},
+			"NoClass":        {edited(func(r *ProviderReopen) { r.Classes = nil }), false},
+			"ClassTwice":     {edited(func(r *ProviderReopen) { r.Classes = []Class{ClassLegacy, ClassLegacy} }), false},
+			"ClassesSwapped": {edited(func(r *ProviderReopen) { r.Classes = []Class{ClassLegacy, ClassClassical256} }), false},
+			"CountsAnyway":   {edited(func(r *ProviderReopen) { r.Classes = []Class{ClassInterim} }), false},
+		} {
+			if err := (PolicySpec{ProviderClasses: tc.list}).Validate(PlatformScope(), PolicySpec{}); (err == nil) != tc.ok {
+				t.Errorf("%s: %v, want accepted %t", name, err, tc.ok)
 			}
 		}
-		if err := (PolicySpec{ProviderClasses: []ProviderReopen{}}).Validate(PlatformScope(), PolicySpec{}); err == nil {
-			t.Error("an explicit empty list passes")
+		for name, list := range map[string][]ProviderReopen{
+			"GoogleConnector": edited(func(r *ProviderReopen) { r.Key = DeploymentKey("google") }),
+			"GoogleIssuer":    edited(func(r *ProviderReopen) { r.Issuer = "https://accounts.google.com" }),
+		} {
+			if err := (PolicySpec{ProviderClasses: list}).Validate(PlatformScope(), PolicySpec{}); !errors.Is(err, ErrReopenRefusedProvider) {
+				t.Errorf("%s: %v, want ErrReopenRefusedProvider", name, err)
+			}
 		}
-		var sentinel interface{ Unwrap() error }
-		if err := spec.Validate(PlatformScope(), PolicySpec{}); errors.As(err, &sentinel) {
-			t.Error("the refusal wraps a sentinel")
+		for name, list := range map[string][]ProviderReopen{"One": {q}, "Empty": {}} {
+			if err := (PolicySpec{ProviderClasses: list}).Validate(ScopeForOrg(idpOrg), PolicySpec{}); err == nil {
+				t.Errorf("an org's policy names reopens: %s", name)
+			}
+		}
+	})
+	t.Run("Widens", func(t *testing.T) {
+		legacy := ProviderReopen{Key: r.Key, Issuer: r.Issuer, Epoch: r.Epoch, Classes: []Class{ClassLegacy}}
+		moved, elsewhere := legacy, legacy
+		moved.Epoch++
+		elsewhere.Issuer = "https://other.example"
+		for name, tc := range map[string]struct {
+			before, next []ProviderReopen
+			want         int
+		}{
+			"First":       {nil, []ProviderReopen{legacy}, 1},
+			"Same":        {[]ProviderReopen{legacy}, []ProviderReopen{legacy}, 0},
+			"ClassAdded":  {[]ProviderReopen{legacy}, []ProviderReopen{r}, 1},
+			"ClassGone":   {[]ProviderReopen{r}, []ProviderReopen{legacy}, 0},
+			"Withdrawn":   {[]ProviderReopen{r}, nil, 0},
+			"EpochMoved":  {[]ProviderReopen{legacy}, []ProviderReopen{moved}, 1},
+			"IssuerMoved": {[]ProviderReopen{legacy}, []ProviderReopen{elsewhere}, 1},
+		} {
+			if got := ReopenWidens(tc.before, tc.next); len(got) != tc.want {
+				t.Errorf("%s widens %v, want %d", name, got, tc.want)
+			}
+		}
+	})
+	t.Run("OfflineEditKeeps", func(t *testing.T) {
+		required := true
+		legacy := r.clone()
+		legacy.Classes = []Class{ClassLegacy}
+		before := Revision{Policy: PolicySpec{ProviderClasses: []ProviderReopen{legacy}}}
+		change, err := OfflineChange{Role: "org:owner", Required: &required, Minimum: AAL2}.Change(before)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := change.Policy.ProviderClasses; len(got) != 1 || got[0].Key != r.Key || len(got[0].Classes) != 1 {
+			t.Fatalf("an offline edit left %v", got)
+		}
+		if err := change.Policy.ValidateEdit(PlatformScope(), Resolve(nil).Effective, before.Policy); err != nil {
+			t.Fatalf("an offline edit beside a reopen is refused: %v", err)
 		}
 	})
 	t.Run("DeepCopies", func(t *testing.T) {
@@ -200,4 +264,46 @@ func TestProviderReopen(t *testing.T) {
 			t.Fatalf("the policy reopens %+v, want the platform's only", p.reopened)
 		}
 	})
+}
+
+// TestPlaintextVouchedFor: under the operator's word on the provider's
+// plaintext path its proofs count, and what one of them lacks is lost as
+// over https (ADR-191 §6).
+func TestPlaintextVouchedFor(t *testing.T) {
+	e, p := mfWorld()
+	p.IdP.ExchangeHTTPS = false
+	setTrust(&e, func(lt *IdPTrust) { lt.PlaintextAllowed = true })
+	if !e.multiFactor(p) {
+		t.Fatal("a plaintext exchange the operator vouches for does not count")
+	}
+	lt := e.Account.IdPTrust["L"]
+	if got := EvidenceLoss(lt, *p.IdP); got != EligibilityLoss {
+		t.Fatalf("a vouched exchange is lost as %v", got)
+	}
+	lt.PlaintextAllowed = false
+	if got := EvidenceLoss(lt, *p.IdP); got != UnprovedRemoval {
+		t.Fatalf("a plaintext exchange is lost as %v", got)
+	}
+}
+
+func TestBindingHTTPS(t *testing.T) {
+	for name, tc := range map[string]struct {
+		edit func(*idpbind.Binding)
+		want bool
+	}{
+		"HTTPS":            {func(*idpbind.Binding) {}, true},
+		"HTTPIssuer":       {func(b *idpbind.Binding) { b.Issuer = "http://idp.example" }, false},
+		"SchemelessIssuer": {func(b *idpbind.Binding) { b.Issuer = "idp.example" }, false},
+		"HTTPDiscovery":    {func(b *idpbind.Binding) { b.Discovery = "http://idp.example/discovery" }, false},
+		"HTTPJWKS":         {func(b *idpbind.Binding) { b.JWKS = "http://idp.example/jwks" }, false},
+		"NoJWKS":           {func(b *idpbind.Binding) { b.JWKS = "" }, false},
+		"JWKSNotObserved":  {func(b *idpbind.Binding) { b.JWKSObserved = false }, false},
+		"Unbound":          {func(b *idpbind.Binding) { *b = idpbind.Binding{} }, false},
+	} {
+		b := replayBinding()
+		tc.edit(&b)
+		if got := BindingHTTPS(b); got != tc.want {
+			t.Errorf("%s: %t", name, got)
+		}
+	}
 }

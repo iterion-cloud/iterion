@@ -240,6 +240,50 @@ func (m *MongoStore) consumeFlow(ctx context.Context, f flow, now time.Time, mai
 	return removeRecord(ctx, m.flowCollection(f.Pending != nil), filter, ErrExpiredChallenge)
 }
 
+func (m *MongoStore) verifyFlow(ctx context.Context, f flow, receipt Proof, expires, now time.Time) error {
+	if err := inAct(ctx); err != nil {
+		return err
+	}
+	result, err := m.challenges.UpdateOne(ctx,
+		bson.M{"_id": f.ID, "receipt": bson.M{"$exists": false}, "expires_at": bson.M{"$gt": now}},
+		bson.M{"$set": bson.M{"receipt": receipt, "expires_at": expires}})
+	if err != nil {
+		return err
+	}
+	if result.MatchedCount != 1 {
+		return ErrExpiredChallenge
+	}
+	return nil
+}
+
+// receiptFilter names the receipts of one session root.
+func receiptFilter(userID, root string, generation int64) bson.M {
+	return bson.M{"binding.user_id": userID, "binding.generation": generation, "binding.root": root,
+		"receipt": bson.M{"$exists": true}}
+}
+
+func (m *MongoStore) listReceipts(ctx context.Context, userID, root string, generation int64, now time.Time) ([]flow, error) {
+	filter := receiptFilter(userID, root, generation)
+	filter["expires_at"] = bson.M{"$gt": now}
+	cur, err := m.challenges.Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}))
+	if err != nil {
+		return nil, err
+	}
+	var flows []flow
+	if err := cur.All(ctx, &flows); err != nil {
+		return nil, err
+	}
+	return flows, nil
+}
+
+func (m *MongoStore) moveReceipts(ctx context.Context, userID, from, to string, generation int64) error {
+	if err := inAct(ctx); err != nil {
+		return err
+	}
+	_, err := m.challenges.UpdateMany(ctx, receiptFilter(userID, from, generation), bson.M{"$set": bson.M{"binding.root": to}})
+	return err
+}
+
 // mailedRevision matches the mailed code revision a caller read: none yet,
 // or that exact revision.
 func mailedRevision(c *mailedCode) bson.M {
@@ -400,4 +444,15 @@ func (m *MongoStore) LinkEvidence(ctx context.Context, user string) (map[string]
 		stored[r.ID] = r
 	}
 	return linkEvidenceOf(stored, user), nil
+}
+
+// NewestLinkEvidence reads the last entry of the {trust_key, first_seen}
+// index under key.
+func (m *MongoStore) NewestLinkEvidence(ctx context.Context, key ProviderKey) (LinkEvidence, error) {
+	var row linkEvidenceRow
+	err := m.linkEvidence.FindOne(ctx, bson.M{"trust_key": key}, options.FindOne().SetSort(bson.D{{Key: "first_seen", Value: -1}})).Decode(&row)
+	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+		return LinkEvidence{}, err
+	}
+	return row.linkEvidence(), nil
 }

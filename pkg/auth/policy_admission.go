@@ -16,6 +16,10 @@ var (
 	ErrPolicyConflict = errors.New("auth: MFA policy revision changed")
 	ErrPolicyNotMet   = errors.New("auth: MFA policy cannot be met")
 	ErrPATPolicy      = errors.New("auth: this personal access token does not meet the MFA policy")
+	// ErrWideningTaintedGrant refuses to widen what a provider asserts to an
+	// actor whose grant in the provider's org, or the grant it acts under,
+	// carries an anchor (ADR-191 §3).
+	ErrWideningTaintedGrant = errors.New("auth: a grant that rests on an identity provider widens no provider's trust")
 	// ErrEmailOTPNotArmed refuses a platform policy write that allows the
 	// email OTP before this pod reads the apply record of the step that
 	// proves every pod of the fleet counts it (ADR-191 §9).
@@ -213,7 +217,7 @@ func (s *Service) StandingAt(ctx context.Context, id Identity, scope mfa.Scope, 
 		return identity.User{}, mfa.Verdict{}, err
 	}
 	if !v.Allows(op) {
-		return identity.User{}, mfa.Verdict{}, ErrRestricted
+		return identity.User{}, mfa.Verdict{}, restrictedAt{scope}
 	}
 	return u, v, nil
 }
@@ -222,6 +226,26 @@ type categoryError struct{ category mfa.Category }
 
 func (e categoryError) Error() string { return ErrStepUp.Error() }
 func (e categoryError) Unwrap() error { return ErrStepUp }
+
+// superAdminRefusal is a step-up refusal no proof of the actor lifts: only a
+// super-admin whose own access does not rest on the provider may act. It is
+// never a proofNeeded, so no challenge is issued for it.
+type superAdminRefusal struct {
+	category mfa.Category
+	cause    error
+}
+
+func (e superAdminRefusal) Error() string { return e.cause.Error() }
+func (e superAdminRefusal) Unwrap() []error {
+	return []error{categoryError{e.category}, e.cause}
+}
+
+// StepUpNeedsSuperAdmin reports a step-up refusal that another account, a
+// super-admin's, must act on.
+func StepUpNeedsSuperAdmin(err error) bool {
+	var e superAdminRefusal
+	return errors.As(err, &e)
+}
 
 func StepUpCategory(err error) mfa.Category {
 	var e categoryError

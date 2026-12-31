@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1008,6 +1009,16 @@ func (s *MongoStore) GetOIDCLink(ctx context.Context, provider, providerUserID s
 func (s *MongoStore) ListOIDCLinksByUser(ctx context.Context, userID string) ([]OIDCLink, error) {
 	return mongoutil.FindAllSorted[OIDCLink](ctx, s.oidcLinks, bson.M{"user_id": userID}, "provider",
 		"identity: list oidc links", "identity: decode oidc links")
+}
+
+// ListLinkedAccounts implements Store on the unique index's provider prefix.
+func (s *MongoStore) ListLinkedAccounts(ctx context.Context, provider string) ([]string, error) {
+	var ids []string
+	if err := s.oidcLinks.Distinct(ctx, "user_id", bson.M{"provider": provider}).Decode(&ids); err != nil {
+		return nil, fmt.Errorf("identity: list the accounts linked to %s: %w", provider, err)
+	}
+	slices.Sort(ids)
+	return ids, nil
 }
 
 func (s *MongoStore) DeleteOIDCLink(ctx context.Context, provider, providerUserID string) error {

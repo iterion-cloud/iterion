@@ -56,6 +56,7 @@ const HREFS: Record<string, string> = {
   Sandbox: "/studio/admin/settings/sandbox",
   "Run policy": "/studio/admin/settings/run-policy",
   "MFA policy": "/studio/admin/settings/mfa-policy",
+  "Identity providers": "/studio/admin/identity-providers",
   "Bot vars": "/studio/admin/settings/bot-vars",
   "Platform creds": "/studio/admin/settings/platform-credentials",
   "Bot overrides": "/studio/admin/bots",

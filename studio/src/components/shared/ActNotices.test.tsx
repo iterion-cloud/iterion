@@ -3,10 +3,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { askProof, attemptSignal, confirmRetry, leaveActContext, showNotice } from "@/api/actNotices";
 import { removalWarning } from "@/api/actID";
+import { openLinkProof } from "@/api/linkProofs";
 import ActNotices from "./ActNotices";
 
 const reauthenticate = vi.hoisted(() => vi.fn());
 vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ reauthenticate }) }));
+
+vi.mock("@/api/linkProofs", () => ({ openLinkProof: vi.fn() }));
 
 beforeEach(() => {
   sessionStorage.clear();
@@ -121,4 +124,44 @@ it.each(["proof", "resume"] as const)("restores focus to a re-enabled action aft
   await expect(result).resolves.toBe(false);
   source.disabled = false;
   await waitFor(() => expect(document.activeElement === source).toBe(true));
+});
+
+const need = { purpose: "unlink", target: "sso", link_id: "link:1", provider: "Corp", by: "ask" };
+
+it("asks each owed provider for a sign-in, once the person chooses it", async () => {
+  vi.mocked(openLinkProof).mockRejectedValueOnce(new Error("down")).mockResolvedValueOnce();
+  render(<ActNotices />);
+  act(() => showNotice({ kind: "link-proof", title: "Confirm it is you", detail: "Sign in again.", missing: [
+    need, { ...need, link_id: "link:2", provider: "Untimed", by: "sign_in" }, { ...need, link_id: "link:3", provider: "Off", by: "none" },
+  ] }));
+  expect(openLinkProof).not.toHaveBeenCalled();
+  expect(screen.getByText(/Sign out, sign in through Untimed/)).toBeTruthy();
+  expect(screen.getByText(/Off cannot confirm this now/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Sign in with (Untimed|Off)/ })).toBeNull();
+  const button = screen.getByRole("button", { name: "Sign in with Corp" });
+  fireEvent.click(button);
+  expect(await screen.findByText(/Could not reach the provider/)).toBeTruthy();
+  fireEvent.click(button);
+  await waitFor(() => expect(openLinkProof).toHaveBeenCalledTimes(2));
+  expect(openLinkProof).toHaveBeenLastCalledWith(need, "/studio/account?tab=security");
+  expect(screen.queryByText(/Could not reach the provider/)).toBeNull();
+});
+
+it.each([
+  ["link_proof=done", "Sign-in confirmed", /It has not been done yet/],
+  ["link_proof_error=proof_rejected&sso_provider=Corp", "Sign-in not confirmed", /Corp signed you in, but not in a way/],
+  ["link_proof_error=disabled&sso_provider=Corp", "Sign-in not confirmed", /Corp is turned off/],
+])("reports what came back as %s, once", (query, title, text) => {
+  window.history.replaceState(null, "", "/studio/account?tab=security&" + query);
+  render(<ActNotices />);
+  expect(screen.getByRole("dialog", { name: title })).toBeTruthy();
+  expect(screen.getByText(text)).toBeTruthy();
+  expect(window.location.search).toBe("?tab=security");
+});
+
+it("leaves the sign-in page's own parameters to it", () => {
+  window.history.replaceState(null, "", "/login?sso_error=disabled&sso_provider=Corp");
+  render(<ActNotices />);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(window.location.search).toBe("?sso_error=disabled&sso_provider=Corp");
 });

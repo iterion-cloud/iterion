@@ -172,6 +172,8 @@ func standingOutcome(t *testing.T, err error) string {
 		return "restricted"
 	case errors.Is(err, ErrResetPathRequired):
 		return "reset-path"
+	case errors.Is(err, ErrLinkProofRequired):
+		return "link-proof"
 	}
 	t.Fatalf("unexpected refusal: %v", err)
 	return ""
@@ -235,7 +237,7 @@ func TestCarriedIdPProofPaths(t *testing.T) {
 		// enrolment takes the reset path. The flag set again protects it
 		// through the link, which the replaced binding's evidence no longer
 		// proves.
-		{"Enroll", "full", "reset-path", "step-up", func(m *carriedMember) func() string {
+		{"Enroll", "full", "reset-path", "link-proof", func(m *carriedMember) func() string {
 			m.dropFactors()
 			open, err := m.a.LoginWithExternal(m.Context(), m.ext, "ua", "ip")
 			checkRecord(m.T, err)

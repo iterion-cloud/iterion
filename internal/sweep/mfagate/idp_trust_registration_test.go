@@ -16,6 +16,8 @@ const (
 	authPackage   = module + "pkg/auth"
 	idpTrustStep  = "mfa-idp-trust-armed"
 	idpTrustCapab = "mfa-idp-trust-v1"
+
+	idpTrustPackage = module + "pkg/migrate/steps/mfaidptrust"
 )
 
 // idpTrustReads are the functions of pkg/auth allowed to read each piece of
@@ -158,11 +160,11 @@ var idpTrustProtections = []protection{
 	{"P1", []target{svc("FinishTOTP"), svc("linkAct"), svc("endAccountAccess")}, svc("owedLinkProofs")},
 	{"P1", []target{svc("GrantMutation")}, svc("consumeLinkProofs")},
 	{"P2", []target{svc("linkAnchor")}, target{module + "pkg/auth/mfa", "TrustStore", "AdvanceLinkSeq"}},
-	{"P2", []target{svc("takeSources")}, target{module + "pkg/auth/mfa", "TrustStore", "Put"}},
-	{"P3", []target{svc("GrantMutation"), svc("DeploymentTrustAct")}, svc("judgeProviderSources")},
-	{"P3", []target{svc("GrantMutation"), svc("StandingWriteFor")}, svc("writeProtectionLoss")},
-	{"P4", []target{svc("PutProviderTrust"), svc("DeploymentTrustAct")}, target{module + "pkg/auth/mfa", "Action", "ExcludeProvider"}},
-	{"P4", []target{svc("PutProviderTrust"), svc("DeploymentTrustAct")}, svc("idpTrustGate")},
+	{"P2", []target{svc("takeFlag"), svc("PutProviderTrust")}, target{module + "pkg/auth/mfa", "TrustStore", "Put"}},
+	{"P3", []target{svc("GrantMutation"), svc("DeploymentTrustWrite")}, svc("judgeTaking")},
+	{"P3", []target{svc("GrantMutation"), svc("DeploymentTrustWrite")}, svc("writeProtectionLoss")},
+	{"P4", []target{svc("GrantMutation"), svc("DeploymentTrustWrite")}, target{module + "pkg/auth/mfa", "Action", "ExcludeProvider"}},
+	{"P4", []target{svc("GrantMutation"), svc("DeploymentTrustWrite"), svc("PutProviderTrust")}, svc("idpTrustGate")},
 }
 
 // registrationSites are the seven places a registration names the step or
@@ -192,19 +194,16 @@ func registrationVerdict(named map[string]bool, reaches func(from, to target) (r
 			missing = append(missing, s.site)
 		}
 	}
-	if len(at) == 0 {
-		return nil
-	}
-	if len(missing) > 0 {
+	if len(at) > 0 && len(missing) > 0 {
 		out = append(out, fmt.Sprintf("partial registration of %s: named at %s, not at %s", idpTrustStep, strings.Join(at, ", "), strings.Join(missing, ", ")))
 	}
 	for _, p := range idpTrustProtections {
 		for _, from := range p.from {
 			switch reached, found := reaches(from, p.to); {
 			case !found:
-				out = append(out, fmt.Sprintf("%s registered without protection %s: %s or %s does not exist", idpTrustStep, p.id, from, p.to))
+				out = append(out, fmt.Sprintf("%s without protection %s: %s or %s does not exist", idpTrustStep, p.id, from, p.to))
 			case !reached:
-				out = append(out, fmt.Sprintf("%s registered without protection %s: %s does not reach %s", idpTrustStep, p.id, from, p.to))
+				out = append(out, fmt.Sprintf("%s without protection %s: %s does not reach %s", idpTrustStep, p.id, from, p.to))
 			}
 		}
 	}
@@ -235,8 +234,8 @@ func lookupTarget(m *modtypes.Module, x target) *types.Func {
 }
 
 // siteNames reports whether the declaration at x names the step or its
-// capability: an expression whose constant value is either, a reference to
-// the observer's setter, or the arming's claim.
+// capability: an expression whose constant value is either, a value of the
+// step's own type, a reference to the observer's setter, or the arming's claim.
 func siteNames(m *modtypes.Module, x target) bool {
 	p := m.Package(x.pkg)
 	return p != nil && declNames(p, x)
@@ -273,6 +272,9 @@ func declNames(p *modtypes.Package, x target) bool {
 						named = true
 					}
 				}
+				if n, ok := p.Info.TypeOf(e).(*types.Named); ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == idpTrustPackage {
+					named = true
+				}
 				if sel, ok := e.(*ast.SelectorExpr); ok && (sel.Sel.Name == "SetIdPTrustObserver" || sel.Sel.Name == "idpTrustClaim") {
 					named = true
 				}
@@ -284,8 +286,8 @@ func declNames(p *modtypes.Package, x target) bool {
 }
 
 // TestIdPTrustStepShipsWithItsProtections: mfa-idp-trust-armed is
-// registered at all seven sites or none, and only by a binary whose code
-// reaches every protection it arms. Vacuous for P1-P4 while unregistered.
+// registered at all seven sites or none, by a binary whose code reaches
+// every protection it arms.
 func TestIdPTrustStepShipsWithItsProtections(t *testing.T) {
 	m := load(t)
 	named := map[string]bool{}
@@ -337,13 +339,23 @@ func TestIdPTrustStepShipsWithItsProtections(t *testing.T) {
 			t.Fatalf("the census took the deadline loss for the protection writer:\n%s", got)
 		}
 	})
-	t.Run("SelfCheck/MissingTargetsVacuous", func(t *testing.T) {
+	t.Run("SelfCheck/MissingTargets", func(t *testing.T) {
 		missing := func(from, to target) (bool, bool) { return false, false }
-		if got := registrationVerdict(map[string]bool{}, missing); len(got) != 0 {
-			t.Fatalf("an unregistered step with no protection yet: %v", got)
+		if got := registrationVerdict(map[string]bool{}, missing); len(got) == 0 || !strings.Contains(got[0], "does not exist") {
+			t.Fatalf("a step whose protections do not exist: %v", got)
 		}
-		if got := registrationVerdict(all, missing); len(got) == 0 || !strings.Contains(got[0], "does not exist") {
-			t.Fatalf("a registration whose protections do not exist: %v", got)
+	})
+	t.Run("SelfCheck/SiteSeesTheStep", func(t *testing.T) {
+		fixture, err := m.CheckSource(module+"pkg/migrate/epoch", "fixture.go", `package epoch
+import ("github.com/iterion-cloud/iterion/pkg/migrate"; "github.com/iterion-cloud/iterion/pkg/migrate/steps/mfaidptrust"; "github.com/iterion-cloud/iterion/pkg/migrate/steps/mfastepup")
+func steps() []migrate.Step { return []migrate.Step{mfastepup.Step{}, mfaidptrust.Step{}} }
+func others() []migrate.Step { return []migrate.Step{mfastepup.Step{}} }
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !declNames(fixture, target{module + "pkg/migrate/epoch", "", "steps"}) || declNames(fixture, target{module + "pkg/migrate/epoch", "", "others"}) {
+			t.Fatal("a step is not told by its own type")
 		}
 	})
 	t.Run("SelfCheck/SiteSeesTheCapability", func(t *testing.T) {

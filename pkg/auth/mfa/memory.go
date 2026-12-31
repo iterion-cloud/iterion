@@ -109,6 +109,22 @@ func (m *MemoryStore) LinkEvidence(ctx context.Context, user string) (map[string
 	defer unlock()
 	return linkEvidenceOf(view.hints, user), nil
 }
+
+func (m *MemoryStore) NewestLinkEvidence(ctx context.Context, key ProviderKey) (LinkEvidence, error) {
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return LinkEvidence{}, err
+	}
+	defer unlock()
+	var newest linkEvidenceRow
+	for _, r := range view.hints {
+		if r.TrustKey == key && (newest.ID == "" || r.FirstSeen.After(newest.FirstSeen) || r.FirstSeen.Equal(newest.FirstSeen) && r.ID < newest.ID) {
+			newest = r
+		}
+	}
+	return newest.linkEvidence(), nil
+}
+
 func (m *MemoryStore) view(ctx context.Context) (*MemoryStore, func(), error) {
 	return credentialtx.ViewContext(ctx, m.coord, m, m.clone, m.publish)
 }
@@ -257,6 +273,66 @@ func (m *MemoryStore) consumeFlow(ctx context.Context, f flow, now time.Time, ma
 		return ErrExpiredChallenge
 	}
 	delete(view.flows, f.ID)
+	return nil
+}
+func (m *MemoryStore) verifyFlow(ctx context.Context, f flow, receipt Proof, expires, now time.Time) error {
+	if err := inAct(ctx); err != nil {
+		return err
+	}
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	current, ok := view.flows[f.ID]
+	if !ok || !now.Before(current.ExpiresAt) || current.Receipt != nil {
+		return ErrExpiredChallenge
+	}
+	current = current.clone()
+	stored := storedProof(receipt)
+	current.Receipt, current.ExpiresAt = &stored, expires
+	view.flows[f.ID] = current
+	return nil
+}
+
+// holdsReceipt reports a receipt of one session root.
+func (f flow) holdsReceipt(userID, root string, generation int64) bool {
+	b := f.Binding
+	return b.UserID == userID && b.Generation == generation && b.Root == root && f.Receipt != nil
+}
+
+func (m *MemoryStore) listReceipts(ctx context.Context, userID, root string, generation int64, now time.Time) ([]flow, error) {
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	var out []flow
+	for _, f := range view.flows {
+		if f.holdsReceipt(userID, root, generation) && now.Before(f.ExpiresAt) {
+			out = append(out, f.clone())
+		}
+	}
+	slices.SortFunc(out, func(a, b flow) int { return strings.Compare(a.ID, b.ID) })
+	return out, nil
+}
+
+func (m *MemoryStore) moveReceipts(ctx context.Context, userID, from, to string, generation int64) error {
+	if err := inAct(ctx); err != nil {
+		return err
+	}
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	for id, f := range view.flows {
+		if f.holdsReceipt(userID, from, generation) {
+			f = f.clone()
+			f.Binding.Root = to
+			view.flows[id] = f
+		}
+	}
 	return nil
 }
 func (m *MemoryStore) putMailed(ctx context.Context, f flow, next mailedCode, expires, now time.Time) error {

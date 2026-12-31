@@ -20,6 +20,7 @@ type trustView struct {
 	live        func(context.Context, mfa.ProviderKey) (mfa.Live, error)
 	armed       bool
 	latch       bool
+	plaintext   func(mfa.ProviderKey) bool
 	materialize func(tx context.Context, key mfa.ProviderKey, live mfa.Live, expect mfa.ProviderTrust) (mfa.ProviderTrust, error)
 	kept        func(tx context.Context, user string)
 }

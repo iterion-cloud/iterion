@@ -2,6 +2,7 @@ package mfa
 
 import (
 	"slices"
+	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth/idpbind"
 )
@@ -55,19 +56,29 @@ func (p Policy) idpUsable(t IdPTrust, ev IdPEvidence) bool {
 
 // effectiveFamily is the provider's declared family, or the one its bound
 // issuer gives.
-func effectiveFamily(t IdPTrust) Family {
-	if t.Family != "" {
-		return t.Family
-	}
-	return DefaultFamily(t.Issuer)
-}
+func effectiveFamily(t IdPTrust) Family { return FamilyOf(t.Family, t.Issuer) }
 
 // idpStands reports evidence the flagged provider's required_amr admits:
-// the flag stands, the evidence is usable and was exchanged over https, and
-// an admitted set of the provider's required_amr is among the asserted
+// the flag stands on a binding reached over https, the evidence is usable
+// and was exchanged over https, both unless the operator vouches for the
+// plaintext path, and an admitted set of the provider's required_amr is among the asserted
 // methods.
 func (p Policy) idpStands(t IdPTrust, ev IdPEvidence) bool {
-	return t.Flagged && ev.ExchangeHTTPS && p.idpUsable(t, ev) && amrAdmitted(t, ev)
+	return t.Flagged && t.TransportOK && exchangeAdmitted(t, ev) && p.idpUsable(t, ev) && amrAdmitted(t, ev)
+}
+
+// EvidenceUsable reports evidence whose amr may count at the provider under
+// the platform's policy: asserted, exchanged over an admitted path and
+// usable (idpUsable), whatever sets required_amr asks for. It tells an
+// administrator what the provider sends; no proof is judged by it.
+func (s Snapshot) EvidenceUsable(t IdPTrust, ev IdPEvidence) bool {
+	return len(ev.AMR) > 0 && exchangeAdmitted(t, ev) && s.at(Facts{}, Timeline{}, time.Time{}).idpUsable(t, ev)
+}
+
+// exchangeAdmitted reports evidence exchanged over https, or over the
+// plaintext path the operator vouches for.
+func exchangeAdmitted(t IdPTrust, ev IdPEvidence) bool {
+	return ev.ExchangeHTTPS || t.PlaintextAllowed
 }
 
 // amrAdmitted reports evidence whose asserted methods meet the provider's
@@ -79,12 +90,12 @@ func amrAdmitted(t IdPTrust, ev IdPEvidence) bool {
 // EvidenceLoss is the cause of what an account loses when ev replaces its
 // link's evidence. Whoever answers at the provider chooses what to present
 // there, and whoever holds a plaintext leg what it delivers, so an amr short
-// of required_amr or a plaintext exchange takes away only as a removal no
+// of required_amr or an exchange no one vouches for takes away only as a removal no
 // proof authorized does: what the link met keeps binding until the deadline
 // (ADR-191 §4). Otherwise the loss is the provider's own, a signing key whose
 // class the policy refuses: like any trust change, it gets the grace.
 func EvidenceLoss(t IdPTrust, ev IdPEvidence) Loss {
-	if ev.ExchangeHTTPS && amrAdmitted(t, ev) {
+	if exchangeAdmitted(t, ev) && amrAdmitted(t, ev) {
 		return EligibilityLoss
 	}
 	return UnprovedRemoval

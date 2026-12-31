@@ -41,6 +41,10 @@ type EvidenceStore interface {
 	ObserveLinkEvidence(ctx context.Context, user, credential string, prior, next LinkEvidence) (bool, error)
 	// LinkEvidence reads a user's rows, keyed by link credential ID.
 	LinkEvidence(ctx context.Context, user string) (map[string]LinkEvidence, error)
+	// NewestLinkEvidence reads, of the rows verified at key's provider, one
+	// whose content was first seen last, whoever its account is; the zero
+	// value, which describes no provider, without a row.
+	NewestLinkEvidence(ctx context.Context, key ProviderKey) (LinkEvidence, error)
 }
 
 // linkEvidenceRow is one stored row. The ID is <user>/<credential>.

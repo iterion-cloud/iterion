@@ -22,6 +22,10 @@ const auth = {
   user: { id: "owner", email: "owner@example.test", recovery_pending: false, is_super_admin: true },
   mfaRecordsArmed: true as boolean | undefined,
   mfaRestricted: false,
+  accountRestricted: false,
+  orgs: [] as { org_id: string; org_name: string; personal?: boolean; teams: { team_id: string; team_name: string }[] }[],
+  selectTeam: vi.fn(),
+  selectOrg: vi.fn(),
   sessionLineage: "before",
   formLineage: undefined as string | undefined,
   treeStale: false,
@@ -59,7 +63,7 @@ const pending = (): Enrollment => ({
 beforeEach(() => {
   vi.resetAllMocks();
   auth.formLineage = undefined;
-  Object.assign(auth, { mfaRestricted: false, mfaRecordsArmed: true, sessionLineage: "before", treeStale: false });
+  Object.assign(auth, { accountRestricted: false, orgs: [], mfaRestricted: false, mfaRecordsArmed: true, sessionLineage: "before", treeStale: false });
   Object.assign(auth.user, { id: "owner", recovery_pending: false });
   vi.mocked(currentSessionGeneration).mockReturnValue(10);
   vi.mocked(currentFormGeneration).mockImplementation(() => currentSessionGeneration());
@@ -113,6 +117,43 @@ function hasCodes() {
 }
 
 describe("account security", () => {
+  it("offers a restricted session the teams it can still work in", async () => {
+    auth.mfaRestricted = true;
+    auth.orgs = [
+      { org_id: "o", org_name: "Acme", teams: [{ team_id: "t", team_name: "Tools" }] },
+      { org_id: "own", org_name: "Personal", personal: true, teams: [{ team_id: "mine", team_name: "My space" }] },
+      { org_id: "empty", org_name: "Bare", teams: [] },
+    ];
+    auth.selectTeam.mockRejectedValueOnce(new Error("refused for now"));
+    const { container } = mount();
+    await expectNoViolationsStrict(container, "restricted session with open teams");
+    await press("Open Acme / Tools");
+    expect(await screen.findByText("refused for now")).toBeTruthy();
+    await press("Open My space");
+    expect(auth.selectTeam.mock.calls).toEqual([["t"], ["mine"]]);
+    await press("Open Bare");
+    expect(auth.selectOrg).toHaveBeenCalledWith("empty");
+  });
+
+  it("offers no other team when none is open", () => {
+    auth.mfaRestricted = true;
+    mount();
+    expect(screen.queryByText("Work in another team")).toBeNull();
+  });
+
+  it("asks an account-restricted session to enrol without calling it restricted", async () => {
+    auth.accountRestricted = true;
+    auth.orgs = [{ org_id: "o", org_name: "Acme", teams: [{ team_id: "t", team_name: "Tools" }] }];
+    mount();
+    expect(screen.getByText("Account security")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Back" })).toBeTruthy();
+    expect(screen.getByText("Remove access by token ID")).toBeTruthy();
+    expect(screen.queryByText("Work in another team")).toBeNull();
+    expect(listFactors).not.toHaveBeenCalled();
+    await press("Add authenticator");
+    expect(beginTOTP).toHaveBeenCalledOnce();
+  });
+
   it("restricted super-admin can begin enrollment without reading inventories", async () => {
     auth.mfaRestricted = true;
     auth.mfaRecordsArmed = undefined;
@@ -385,12 +426,15 @@ it("drops a pending batch when navigation precedes identity confirmation", async
   expect(hasCodes()).toBe(false);
 });
 
-it("consumes the outer restricted callback before mounting a workspace router", () => {
+it.each([
+  ["failed", "Could not restore this sign-in identity."],
+  ["admin_reset_required", /Only a sign-in provider protects this account/],
+])("consumes the outer restricted callback (%s) before mounting a workspace router", (code, text) => {
   auth.mfaRestricted = true;
-  history.replaceState(null, "", "/studio/account?sso_link_error=failed");
+  history.replaceState(null, "", "/studio/account?sso_link_error=" + code);
   try {
     render(<QueryClientProvider client={new QueryClient()}><SecurityPage restricted /></QueryClientProvider>);
-    expect(!!screen.queryByText("Could not restore this sign-in identity.")).toBe(true);
+    expect(!!screen.queryByText(text)).toBe(true);
     expect(location.search).toBe("");
   } finally {
     history.replaceState(null, "", "/");

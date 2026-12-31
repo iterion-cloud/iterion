@@ -9,13 +9,12 @@ const (
 	RecordsStep     = "mfa-records-armed"
 	EnforcementStep = "mfa-enforcement-armed"
 	StepUpStep      = "mfa-step-up-armed"
-	// IdPTrustStep arms turning a provider's flag on and the platform's
-	// allowance of the email OTP. Slice 6's writer stamps add it once the
-	// step is registered.
+	// IdPTrustStep arms turning a provider's flag on, reopening a class of
+	// its signing keys, and the platform's allowance of the email OTP.
 	IdPTrustStep = "mfa-idp-trust-armed"
 )
 
-func WriterSteps() []string { return []string{RecordsStep, EnforcementStep, StepUpStep} }
+func WriterSteps() []string { return []string{RecordsStep, EnforcementStep, StepUpStep, IdPTrustStep} }
 
 // PolicySpec is the editable level. Null inherits. An explicitly empty
 // list allows nothing, so list fields must survive JSON and BSON round trips.
@@ -37,8 +36,7 @@ type PolicySpec struct {
 	RequirePQTransport     *bool                     `json:"require_pq_transport,omitempty" bson:"require_pq_transport,omitempty"`
 	Categories             map[Category]CategoryRule `json:"categories,omitempty" bson:"categories,omitempty"`
 	// ProviderClasses reopens refused signature classes per provider, at
-	// the platform level only (ProviderReopen); an edit naming one is
-	// refused until the reopen write path ships.
+	// the platform level only (ProviderReopen).
 	ProviderClasses []ProviderReopen `json:"provider_classes,omitempty" bson:"provider_classes,omitempty"`
 }
 type RoleRule struct {

@@ -246,7 +246,20 @@ func (s *Service) bindAction(ctx context.Context, id Identity, u identity.User, 
 		return a, nil, ErrNotDerivable
 	}
 	if a.Category == mfa.SignInConfig && slices.ContainsFunc(a.ExcludeAnchors, anchors.Contains) {
-		return a, nil, ErrNotDerivable
+		return a, nil, ErrAdminThroughProvider
+	}
+	if authority == "platform" || a.Untainted {
+		own, err := s.providerGrants(ctx, u, a.ExcludeAnchors)
+		if err != nil {
+			return a, nil, err
+		}
+		if own.changes && !a.Untainted {
+			return a, nil, ErrAdminThroughProvider
+		}
+		anchors = mfa.Union(anchors, own.anchors)
+	}
+	if a.Untainted && len(anchors) > 0 {
+		return a, nil, superAdminRefusal{a.Category, ErrWideningTaintedGrant}
 	}
 	resolved := a.Clone()
 	resolved.Scope = dest
@@ -269,6 +282,47 @@ func (s *Service) bindAction(ctx context.Context, id Identity, u identity.User, 
 		return a, nil, ErrNotDerivable
 	}
 	return resolved, anchors, nil
+}
+
+// providerGrant is what an actor's own grant in an org makes of its act on
+// the org's provider, whichever authority selects the act: the platform's
+// shows no grant.
+type providerGrant struct {
+	// anchors taint the act: it widens nothing and ends no protection
+	// (ADR-191 §2 Rule 3, §3).
+	anchors mfa.Anchors
+	// changes: the grant administers the org and carries the provider's own
+	// anchor, so it never changes that provider (ADR-191 §3).
+	changes bool
+}
+
+// providerGrants reads u's grants in the orgs of the providers excluded names.
+func (s *Service) providerGrants(ctx context.Context, u identity.User, excluded mfa.Anchors) (providerGrant, error) {
+	var out providerGrant
+	if len(excluded) == 0 {
+		return out, nil
+	}
+	writers, err := s.writerEpoch()
+	if err != nil {
+		return out, err
+	}
+	for _, anchor := range excluded {
+		org, _, deployment, ok := mfa.ProviderKey(anchor).Parse()
+		if !ok || deployment {
+			return out, ErrNotDerivable
+		}
+		g, err := s.store.GetOrgMembership(ctx, u.ID, org)
+		if errors.Is(err, identity.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return out, err
+		}
+		own := writers.grant(g.Provenance).Resolve(string(g.Role), nil)
+		out.anchors = mfa.Union(out.anchors, own)
+		out.changes = out.changes || g.Role.AtLeast(identity.OrgRoleAdmin) && own.Contains(anchor)
+	}
+	return out, nil
 }
 
 // actionRequest rechecks standing and resolves the effective category
@@ -303,6 +357,7 @@ func (s *Service) actionRequest(ctx context.Context, id Identity, a mfa.Action) 
 	}
 	r.Scope, r.Use, r.Category, r.Act = a.Scope, a.Use, a.Category, a.Act
 	r.ExcludeProviders, r.ExcludeAnchors = a.ExcludeProviders, a.ExcludeAnchors
+	r.Untainted, r.TakesOthers = a.Untainted, a.TakesOthers
 	if a.Use != mfa.StepUp && a.Use != mfa.Enroll && !scopedCheck(a) {
 		return u, empty, a, nil, ErrNotDerivable
 	}
@@ -367,7 +422,7 @@ func evaluateAction(r mfa.Request) (mfa.Verdict, error) {
 		return mfa.Verdict{}, ErrNotDerivable
 	}
 	if v.Restricted() && r.Use != mfa.Enroll {
-		return mfa.Verdict{}, ErrRestricted
+		return mfa.Verdict{}, restrictedAt{r.Scope}
 	}
 	if r.Category != "" && !v.Authority().Met {
 		return mfa.Verdict{}, ErrNotDerivable
@@ -566,10 +621,16 @@ func (s *Service) writeStarter(ctx context.Context, b Starter, inputs []string, 
 
 // authorizeAction uses the caller's primary snapshot in a transaction.
 func (s *Service) authorizeAction(ctx context.Context, id Identity, a mfa.Action) (identity.User, mfa.Verdict, error) {
+	u, _, v, err := s.authorizeRequest(ctx, id, a)
+	return u, v, err
+}
+
+// authorizeRequest is authorizeAction with the request it evaluated.
+func (s *Service) authorizeRequest(ctx context.Context, id Identity, a mfa.Action) (identity.User, mfa.Request, mfa.Verdict, error) {
 	var u identity.User
+	var r mfa.Request
 	var v mfa.Verdict
 	err := s.policyRead(ctx, func(tx context.Context) error {
-		var r mfa.Request
 		var err error
 		u, r, _, _, err = s.actionRequest(tx, id, a)
 		if err != nil {
@@ -579,13 +640,17 @@ func (s *Service) authorizeAction(ctx context.Context, id Identity, a mfa.Action
 		return err
 	})
 	if err != nil {
-		return identity.User{}, mfa.Verdict{}, err
+		return identity.User{}, mfa.Request{}, mfa.Verdict{}, err
 	}
-	return u, v, nil
+	return u, r, v, nil
 }
 
 func (s *Service) platformAction(ctx context.Context, id Identity, kind, target string) (identity.User, mfa.Verdict, error) {
-	return s.authorizeAction(ctx, id, mfa.Action{Operation: kind, Target: target, Scope: mfa.PlatformScope(), Category: mfa.Platform})
+	return s.authorizeAction(ctx, id, platformActionOf(kind, target))
+}
+
+func platformActionOf(kind, target string) mfa.Action {
+	return mfa.Action{Operation: kind, Target: target, Scope: mfa.PlatformScope(), Category: mfa.Platform}
 }
 
 func accountAction(kind, target string) mfa.Action {
@@ -595,14 +660,12 @@ func accountAction(kind, target string) mfa.Action {
 // Removing a link excludes both direct use of the provider and every
 // other proof relying on the provider's anchor.
 func excludeLink(a *mfa.Action, account mfa.Account, provider string) {
-	a.ExcludeProviders = append(a.ExcludeProviders, provider)
+	a.Exclude(provider, "")
 	for _, c := range account.Credentials {
-		if c.Provider == provider && c.ProviderAnchor != "" {
-			a.ExcludeAnchors = mfa.Union(a.ExcludeAnchors, mfa.Anchors{c.ProviderAnchor})
+		if c.Provider == provider {
+			a.Exclude(provider, c.ProviderAnchor)
 		}
 	}
-	slices.Sort(a.ExcludeProviders)
-	a.ExcludeProviders = slices.Compact(a.ExcludeProviders)
 }
 
 // CheckStarterTarget reads both the authority and the selected resource

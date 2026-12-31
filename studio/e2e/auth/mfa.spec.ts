@@ -988,15 +988,11 @@ test("emailed codes stay dormant until the server arms them", async ({ server, p
   await page.getByText(/Emailed codes cannot be allowed yet/).waitFor();
 });
 
-// fixme: an emailed-code sign-in is full in the team and restricted at the
-// account level (ADR-191 W01); GET /api/auth/me lands at the account scope,
-// so the account-level restriction under W01 hides the org tree. Slice 6b
-// resolves it before arming the method (#4612).
-test.fixme("an emailed code completes a sign-in the team requires", async ({ server, page }) => {
+// An emailed code stands in the team and not at the account level (ADR-191
+// W01): the workspace opens, and the account's own acts ask for a factor.
+test("an emailed code opens the team that accepts it, and the account asks for a factor", async ({ server, page }) => {
   await server.command("arm");
   await server.command("emailOTP");
-  await server.command("enforce");
-  await server.command("step");
   await challenge(page, server);
   await page.getByText("We email an 8-digit code to your account address.", { exact: false }).waitFor();
   expect(await button(page, "Verify").isDisabled()).toBe(true);
@@ -1009,5 +1005,16 @@ test.fixme("an emailed code completes a sign-in the team requires", async ({ ser
   const verified = await submit(page, "Verify", verify);
   expect((await verified.json()).user?.email).toBe("member@example.test");
   await page.getByText("Verify your sign-in", { exact: true }).waitFor({ state: "hidden" });
-  await profile(page, server);
+  const me = await profile(page, server);
+  expect(me.account_restricted === true && me.orgs.length > 0 && !!me.active_team_id).toBe(true);
+  await page.goto(server.origin + "/studio/account?tab=profile");
+  await page.getByText(/Changing your account needs a second factor/).waitFor();
+  const refusal = await page.request.get(server.origin + "/api/me/sso/links");
+  expect(refusal.status()).toBe(403);
+  expect((await refusal.json()).scope).toBe("account");
+  await button(page, "Open Security").click();
+  await setup(page, server);
+  await save(page, await submit(page, "Verify and add", finish));
+  expect((await profile(page, server)).account_restricted).toBeUndefined();
+  await button(page, "Regenerate recovery codes").waitFor();
 });

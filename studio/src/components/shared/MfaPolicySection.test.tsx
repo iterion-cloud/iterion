@@ -109,6 +109,22 @@ describe("policy management", () => {
     }
   });
 
+  it("lists the weaker keys accepted from providers and withdraws one", async () => {
+    const reopened = (key: string) => ({ key, issuer: "https://" + key, epoch: 1, classes: ["legacy"] });
+    policy.policy.provider_classes = [reopened("one"), reopened("two")];
+    policy.warnings = ["provider_classes_reopened"];
+    mount(platform);
+    expect(await screen.findByText(/accepts a weaker signing key from some identity providers/)).toBeTruthy();
+    fireEvent.click(button("Stop accepting weaker keys from one"));
+    fireEvent.click(button("Review changes"));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("provider_classes.one")).toBeTruthy();
+    expect(within(dialog).getByText("legacy → none")).toBeTruthy();
+    fireEvent.click(button("Acknowledge and save"));
+    await screen.findByText(/Change confirmed/);
+    expect(writes()[0]?.body).toMatchObject({ policy: { provider_classes: [reopened("two")] } });
+  });
+
   it("requires a standalone emergency change and preserves a removed age as zero", async () => {
     mount(platform);
     await screen.findByText(/from platform/);

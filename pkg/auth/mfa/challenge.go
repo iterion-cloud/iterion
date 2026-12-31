@@ -106,6 +106,8 @@ type StepBinding struct {
 	Admin         bool          `bson:"admin"`
 	ActID         string        `bson:"act_id,omitempty"`
 	First         *Proof        `bson:"first,omitempty"`
+	// For is what a ProveLink flow's proof serves, nil on every other.
+	For *LinkProofFor `bson:"for,omitempty"`
 }
 
 func (b Binding) stepAnswer() bool {
@@ -119,6 +121,10 @@ func (b Binding) clone() Binding {
 		if step.First != nil {
 			first := storedProof(*step.First)
 			step.First = &first
+		}
+		if step.For != nil {
+			serves := *step.For
+			step.For = &serves
 		}
 		step.AccessExpires = step.AccessExpires.UTC().Truncate(time.Millisecond)
 		b.Step = &step
@@ -196,8 +202,15 @@ func (b Binding) valid() bool {
 			return false
 		}
 		a := b.Step.Action
-		if !b.stepAnswer() || b.Step.MaximumAge < 0 || b.Step.AccessExpires.IsZero() ||
-			a.Operation == "" || a.Target == "" || a.Use != b.Use || a.Scope != b.Scope || a.Category != b.Category || a.Act != b.Act {
+		if b.Step.MaximumAge < 0 || b.Step.AccessExpires.IsZero() ||
+			a.Operation == "" || a.Target == "" || a.Scope != b.Scope || a.Category != b.Category || a.Act != b.Act {
+			return false
+		}
+		if b.provesLink() {
+			if b.Step.For == nil || !b.Step.For.valid() || b.Step.First != nil || b.Step.MaximumAge == 0 || a.Use != StepUp && a.Use != Enroll {
+				return false
+			}
+		} else if !b.stepAnswer() || b.Step.For != nil || a.Use != b.Use {
 			return false
 		}
 	}
@@ -212,6 +225,9 @@ func (b Binding) valid() bool {
 		}
 		_, ok := b.Category.MaximumAge()
 		return ok
+	case ProveLink:
+		_, ok := b.Category.MaximumAge()
+		return ok && b.Step != nil
 	}
 	return false
 }
@@ -387,7 +403,7 @@ func (s *Service) issue(ctx context.Context, b Binding, candidates []Credential,
 	result.Ticket = rand.Text() + "." + rand.Text()
 	now := s.now()
 	result.ExpiresAt = now.Add(s.opts.ChallengeTTL).Truncate(time.Millisecond)
-	if b.stepAnswer() && (deadline.IsZero() || b.Step.AccessExpires.Before(deadline)) {
+	if b.Step != nil && (deadline.IsZero() || b.Step.AccessExpires.Before(deadline)) {
 		deadline = b.Step.AccessExpires.UTC().Truncate(time.Millisecond)
 	}
 	if !deadline.IsZero() && result.ExpiresAt.After(deadline) {
@@ -407,6 +423,9 @@ func (s *Service) issue(ctx context.Context, b Binding, candidates []Credential,
 // false where b cannot ask c; alone marks a link the evaluation offered
 // alone.
 func (s *Service) offer(b Binding, c Credential, alone bool) (Prompt, bool) {
+	if b.provesLink() && c.Method != KindLink {
+		return Prompt{}, false
+	}
 	request := ChallengeRequest{Binding: b, Credential: c}
 	var prompt Prompt
 	var err error
@@ -414,7 +433,7 @@ func (s *Service) offer(b Binding, c Credential, alone bool) (Prompt, bool) {
 		prompt, err = method.Challenge(request)
 	} else if c.Method == KindPassword && c.ID == "password" && (b.stepAnswer() || b.Use == Open && b.Primary.Method == KindLink && b.Password == nil) {
 		prompt, err = request.prompt(KindPassword)
-	} else if c.Method == KindLink && c.Provider != "" && (b.stepAnswer() || b.opensLink(c.ID, alone)) {
+	} else if c.Method == KindLink && c.Provider != "" && (b.Step != nil || b.opensLink(c.ID, alone)) {
 		prompt, err = request.prompt(KindLink)
 	} else {
 		return Prompt{}, false
@@ -595,7 +614,7 @@ func (s *Service) LinkChallenge(ctx context.Context, ticket, factorID string) (s
 // LinkAnswerBinding resolves the reference retained in server-side OIDC
 // state. A native callback defers PrepareLink and consumption to redemption.
 func (s *Service) LinkAnswerBinding(ctx context.Context, digest, factorID string) (Binding, Choice, error) {
-	f, choice, err := s.linkChoice(ctx, digest, factorID, false, false)
+	f, choice, err := s.linkChoice(ctx, digest, factorID, false, Binding.opening)
 	if err != nil {
 		return Binding{}, Choice{}, err
 	}
@@ -614,14 +633,16 @@ func (s *Service) StepLinkChallenge(ctx context.Context, ticket, factorID string
 }
 
 func (s *Service) StepLinkBinding(ctx context.Context, id, factorID string) (Binding, Choice, error) {
-	f, choice, err := s.linkChoice(ctx, id, factorID, false, true)
+	f, choice, err := s.linkChoice(ctx, id, factorID, false, Binding.stepAnswer)
 	if err != nil {
 		return Binding{}, Choice{}, err
 	}
 	return f.Binding.clone(), choice, nil
 }
 
-func (s *Service) linkChoice(ctx context.Context, id, factorID string, attempt, step bool) (flow, Choice, error) {
+// linkChoice reads the flow id names, of the one kind accept admits: a
+// reader of one kind never takes another's answer.
+func (s *Service) linkChoice(ctx context.Context, id, factorID string, attempt bool, accept func(Binding) bool) (flow, Choice, error) {
 	if id == "" || factorID == "" || credentialtx.InTransaction(ctx) {
 		return flow{}, Choice{}, ErrExpiredChallenge
 	}
@@ -629,11 +650,11 @@ func (s *Service) linkChoice(ctx context.Context, id, factorID string, attempt, 
 	if err != nil {
 		return flow{}, Choice{}, err
 	}
-	if !f.Binding.valid() || step != f.Binding.stepAnswer() || !step && f.Binding.Use != Open {
+	if !f.Binding.valid() || !accept(f.Binding) {
 		return flow{}, Choice{}, ErrExpiredChallenge
 	}
 	choice, err := f.choice(KindLink, factorID)
-	if !step && !f.Binding.opensLink(choice.ID, choice.Alone) {
+	if f.Binding.opening() && !f.Binding.opensLink(choice.ID, choice.Alone) {
 		// A failed lookup's zero choice opens nothing beside a primary that
 		// carries no mail.
 		return flow{}, Choice{}, ErrExpiredChallenge
@@ -645,7 +666,7 @@ func (s *Service) linkChoice(ctx context.Context, id, factorID string, attempt, 
 // The service resolves the subject to the same live credential again in the
 // transaction. An identity provider supplies a primary proof here, never AMR.
 func (s *Service) PrepareLink(ctx context.Context, id, factorID string, verify func(Binding, Choice) (Proof, error)) (*PreparedVerification, error) {
-	return s.prepareLink(ctx, id, factorID, time.Time{}, verify)
+	return s.prepareLink(ctx, id, factorID, time.Time{}, Binding.opening, verify)
 }
 
 // PrepareStepLink keeps the provider request clock separate from both
@@ -654,11 +675,11 @@ func (s *Service) PrepareStepLink(ctx context.Context, id, factorID string, star
 	if started.IsZero() || started.After(s.now()) {
 		return nil, ErrExpiredChallenge
 	}
-	return s.prepareLink(ctx, id, factorID, started, verify)
+	return s.prepareLink(ctx, id, factorID, started, Binding.stepAnswer, verify)
 }
 
-func (s *Service) prepareLink(ctx context.Context, id, factorID string, started time.Time, verify func(Binding, Choice) (Proof, error)) (*PreparedVerification, error) {
-	f, choice, err := s.linkChoice(ctx, id, factorID, true, !started.IsZero())
+func (s *Service) prepareLink(ctx context.Context, id, factorID string, started time.Time, accept func(Binding) bool, verify func(Binding, Choice) (Proof, error)) (*PreparedVerification, error) {
+	f, choice, err := s.linkChoice(ctx, id, factorID, true, accept)
 	if err != nil {
 		return nil, err
 	}

@@ -91,7 +91,7 @@ Re-check: 2026-11-13; stream fixture lifecycle changes.
 
 Measured 2026-11-12 over eight consecutive runs: success at 12:31, 13:46, 14:05, 14:33, 14:48 and cancellation at 15:18, 15:19 against `timeout-minutes: 15` — the job runs at **92-99 % of its budget** and tips over on a slow runner.
 
-Infrastructure, **no test verdict** — a cancelled required check is not a pass. Nothing in the suite failed in either cancelled run. The cure is capacity, not an assertion: the store harness runs alone with its own `-timeout 15m` (its transactions and change streams saturate a shared mongod) and the job cap is `timeout-minutes: 55`, the sum of its budgets under the queue's 60. Rerun the job alone rather than the whole run
+Infrastructure, **no test verdict** — a cancelled required check is not a pass. Nothing in the suite failed in either cancelled run. The cure is capacity, not an assertion: the store harness runs alone with its own `-timeout 15m` (its transactions and change streams saturate a shared mongod) and the job cap is the sum of its budgets plus setup, `timeout-minutes: 75`. `pkg/auth` alone took 590 to 795 s in December 2026 and was cut once at 900 s with no test failed: its step has 25 minutes. Rerun the job alone rather than the whole run
 
 Re-check: At the next cancellation, with the durations above.
 

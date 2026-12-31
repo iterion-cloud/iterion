@@ -21,6 +21,7 @@ const CredentialSpendPage = lazy(() => import("@/views/admin/spend/CredentialSpe
 const BotRolesPage = lazy(() => import("@/views/admin/settings/BotRolesPage"));
 const SandboxPage = lazy(() => import("@/views/admin/settings/SandboxPage"));
 const MfaPolicyPage = lazy(() => import("@/views/admin/settings/MfaPolicyPage"));
+const IdentityProvidersPage = lazy(() => import("@/views/admin/IdentityProvidersPage"));
 const RunPolicyPage = lazy(() => import("@/views/admin/settings/RunPolicyPage"));
 const BotVarsPage = lazy(() => import("@/views/admin/settings/BotVarsPage"));
 const PlatformCredentialsSettingsPage = lazy(
@@ -42,6 +43,7 @@ const PAGES = {
   "/settings/sandbox": SandboxPage,
   "/settings/run-policy": RunPolicyPage,
   "/settings/mfa-policy": MfaPolicyPage,
+  "/identity-providers": IdentityProvidersPage,
   "/settings/bot-vars": BotVarsPage,
   "/settings/platform-credentials": PlatformCredentialsSettingsPage,
   "/bots": PlatformBotsPage,

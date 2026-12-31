@@ -169,9 +169,15 @@ type Service struct {
 	// deploymentBindings holds each deployment connector's configured
 	// binding, by slug (SetDeploymentBindings).
 	deploymentBindings atomic.Pointer[map[string]idpbind.Binding]
-	removalCounter     func(string)
-	store              identity.Store
-	sessions           SessionStore
+	// plaintextTrust is the operator's word on the generic connector's
+	// plaintext path (AllowPlaintextTrust).
+	plaintextTrust atomic.Bool
+	removalCounter func(string)
+	store          identity.Store
+	sessions       SessionStore
+	// linkOffers answers what a flagged link's proof can be asked of
+	// (SetLinkOffers).
+	linkOffers LinkCapabilities
 	// patState reads a personal access token's row for CheckDerivation and
 	// CheckStanding (SetPATState).
 	patState   PATState

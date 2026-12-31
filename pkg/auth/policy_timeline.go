@@ -36,7 +36,7 @@ func (s *Service) policyRead(ctx context.Context, read func(context.Context) err
 		return b.Transactions.Run(attempt, func(tx context.Context) error {
 			var dirty bool
 			err := read(context.WithValue(tx, policyDirtyKey{}, &dirty))
-			if errors.Is(err, ErrStepUp) || errors.Is(err, ErrRestricted) || errors.Is(err, ErrPATPolicy) || errors.Is(err, ErrResetPathRequired) {
+			if errors.Is(err, ErrStepUp) || errors.Is(err, ErrRestricted) || errors.Is(err, ErrPATPolicy) || errors.Is(err, ErrResetPathRequired) || errors.Is(err, ErrLinkProofRequired) {
 				refusal = err
 				err = nil
 			}
@@ -94,7 +94,7 @@ type policyState struct {
 	now, armedAt time.Time
 }
 
-func (s *Service) loadPolicy(tx context.Context, u identity.User, a mfa.Account, dest mfa.Scope) (policyState, error) {
+func (s *Service) loadPolicy(tx context.Context, u identity.User, a mfa.Account, dests ...mfa.Scope) (policyState, error) {
 	var state policyState
 	_, armedAt, err := s.enforcementState()
 	if err != nil {
@@ -135,9 +135,11 @@ func (s *Service) loadPolicy(tx context.Context, u identity.User, a mfa.Account,
 			}
 		}
 	}
-	for _, scope := range dest.PolicyPath() {
-		if !slices.Contains(keys, scope.PolicyKey()) {
-			keys = append(keys, scope.PolicyKey())
+	for _, dest := range dests {
+		for _, scope := range dest.PolicyPath() {
+			if !slices.Contains(keys, scope.PolicyKey()) {
+				keys = append(keys, scope.PolicyKey())
+			}
 		}
 	}
 	state.snapshot, err = s.records.store.PolicySnapshot(tx, keys, state.current.Through)
@@ -172,6 +174,22 @@ func (s *Service) loadPolicy(tx context.Context, u identity.User, a mfa.Account,
 	state.snapshot.Replay(&state.current, state.facts, state.now, armedAt)
 	return state, nil
 }
+
+// resolve gives r the policy that binds it at its scope, advancing the
+// timeline of st as that policy requires.
+func (st *policyState) resolve(r *mfa.Request) mfa.Guidance {
+	var info mfa.Guidance
+	r.StepUpArmed = st.facts.StepUpArmed
+	r.Policy, info = st.snapshot.ResolveFor(&st.current, st.facts, r.Scope, r.Category, st.now, st.armedAt)
+	if !r.RiskFixed {
+		r.Risk = r.RiskFailed || r.Signals.Matches(r.Policy.RiskRules)
+	}
+	if !r.StepUpArmed || r.Use == mfa.Enroll {
+		r.Policy.Minimum = ""
+	}
+	return info
+}
+
 func (s *Service) savePolicyState(tx context.Context, state policyState) error {
 	if reflect.DeepEqual(state.before, state.current) {
 		return nil
@@ -225,15 +243,7 @@ func (s *Service) resolvePolicy(tx context.Context, u identity.User, r *mfa.Requ
 	if err != nil {
 		return mfa.Guidance{}, err
 	}
-	var info mfa.Guidance
-	r.StepUpArmed = st.facts.StepUpArmed
-	r.Policy, info = st.snapshot.ResolveFor(&st.current, st.facts, r.Scope, r.Category, st.now, st.armedAt)
-	if !r.RiskFixed {
-		r.Risk = r.RiskFailed || r.Signals.Matches(r.Policy.RiskRules)
-	}
-	if !r.StepUpArmed || r.Use == mfa.Enroll {
-		r.Policy.Minimum = ""
-	}
+	info := st.resolve(r)
 	if len(info.Warnings) > 0 && s.listPAT != nil {
 		for _, w := range info.Warnings {
 			if slices.ContainsFunc(st.current.Warnings, func(n mfa.Notice) bool { return n.Scope == w.Scope && n.Deadline.Equal(w.Deadline) }) {
@@ -263,6 +273,9 @@ func (s *Service) policyDecision(ctx context.Context, u identity.User, r *mfa.Re
 	return d, err
 }
 
+// MyMFAPolicy is the guidance of the account behind the session: the policy of
+// the account level, and why the session is restricted, at the scope it works
+// in or, when it stands there, for its acts on the account.
 func (s *Service) MyMFAPolicy(ctx context.Context, id Identity) (mfa.Guidance, error) {
 	if id.Credential != CredentialAccessToken || s.records == nil {
 		return mfa.Guidance{}, ErrNotDerivable
@@ -285,6 +298,19 @@ func (s *Service) MyMFAPolicy(ctx context.Context, id Identity) (mfa.Guidance, e
 		info.Lineage = id.SessionLineage
 		if v.Restricted() {
 			info.Reason = req.Policy.Restriction(a)
+		}
+		// Where the session works comes first: a restriction there closes
+		// more than the account's own acts.
+		land, err := s.ProfileLanding(tx, id)
+		if err != nil || land == mfa.AccountScope() {
+			return err
+		}
+		preview, err := s.previewSession(tx, id, land)
+		if err != nil {
+			return err
+		}
+		if at, outcome := preview.at(land); outcome == mfa.Restricted {
+			info.Reason = at.Policy.Restriction(at.Account)
 		}
 		return nil
 	})

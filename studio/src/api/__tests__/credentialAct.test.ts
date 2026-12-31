@@ -188,6 +188,49 @@ describe("first send and wire classification", () => {
   });
 });
 
+describe("refusals another sign-in or another person lifts", () => {
+  const need = { purpose: "unlink", target: "sso", link_id: "link:1", provider: "sso", by: "ask" };
+
+  it("names the owed sign-ins, never what the server sent malformed", async () => {
+    server(() => json({ error_code: "link_proof_required", error: "x", missing: [need, { provider: "sso" }, null] }, 403));
+    await expect(request("/me/sso/links/sso/one", { method: "DELETE" })).rejects.toMatchObject({ errorCode: "link_proof_required" });
+    expect(currentActNotice()).toMatchObject({ kind: "link-proof", missing: [need] });
+  });
+
+  it("asks for no sign-in when none is named", async () => {
+    server(() => json({ error_code: "link_proof_required", error: "x" }, 403));
+    await expect(request("/me/sso/links/sso/one", { method: "DELETE" })).rejects.toMatchObject({ status: 403 });
+    expect(currentActNotice()).toBeNull();
+  });
+
+  it("offers no sign-in of one's own for an act only a platform administrator may make", async () => {
+    const body = { error_code: "step_up_required", required_actor: "super_admin", required_proof: "Ask.", category: "sign_in_config", maximum_age_seconds: 900 };
+    server(() => json(body, 403));
+    await expect(request("/orgs/ox/sso/providers/p", { method: "DELETE" })).rejects.toMatchObject({ status: 403, body });
+    expect(currentActNotice()).toBeNull();
+  });
+
+  it.each(["/orgs/ox/sso/providers/p/trust?as_platform=1", "/admin/sso/providers/sso/trust"])(
+    "recovers the lost answer of %s from its receipt", async (path) => {
+      let lost = true;
+      const calls = server((sent) => {
+        if (sent.path === "/api/server/info") return json(info);
+        if (sent.path === "/api/auth/me") return json(me);
+        if (lost) {
+          lost = false;
+          throw new TypeError("lost");
+        }
+        return json({ revision: 2 }, 200, { [ACT_HEADER]: sent.id });
+      });
+      const answer = request(path, { method: "PUT", body: "{}" });
+      await answerRetry();
+      await expect(answer).resolves.toEqual({ revision: 2 });
+      const sent = calls.filter((call) => call.path === "/api" + path);
+      expect(sent).toHaveLength(2);
+      expect(sent[1]!.id).toBe(sent[0]!.id);
+    });
+});
+
 describe("renewal does not authorize a write", () => {
   it.each(["refresh", "live", "stamp"])("checks the real owner on the %s replay branch", async (mode) => {
     if (mode === "live") localStorage.removeItem(SESSION_RENEWED_AT_KEY);
@@ -596,6 +639,25 @@ describe("independent tabs and replicas", () => {
     await expect(sendAuth("/me/sessions/revoke-all", { method: "POST" })).rejects.toMatchObject({ status: 403 });
     expect(restricted).toHaveBeenCalledOnce();
     expect(currentActNotice()?.detail).toContain("linked identity");
+  });
+
+  it.each([
+    ["POST", "/me/password", "account_restricted", true],
+    ["DELETE", "/me/sso/links/p/s", "account_restricted", true],
+    ["GET", "/me/sso/p/link/start", "account_restricted", true],
+    ["GET", "/me/oauth", "account_restricted", false],
+  ])("keeps the workspace over an account-level refusal of %s %s", async (method, path, reason, told) => {
+    server(() => json({ error_code: "restricted_session", scope: "account" }, 403));
+    await expect(request(path, { method })).rejects.toMatchObject({ status: 403 });
+    expect(restricted.mock.calls).toEqual([[reason]]);
+    expect(currentActNotice()?.title).toBe(told ? "Add an authenticator first" : undefined);
+  });
+
+  it("leaves the workspace over a refusal of the team", async () => {
+    server(() => json({ error_code: "restricted_session" }, 403));
+    await expect(request("/teams/one/members", { method: "GET" })).rejects.toMatchObject({ status: 403 });
+    expect(restricted.mock.calls).toEqual([[undefined]]);
+    expect(currentActNotice()).toBeNull();
   });
 });
 

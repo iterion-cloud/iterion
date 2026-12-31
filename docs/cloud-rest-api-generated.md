@@ -127,6 +127,8 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `PUT` | `/api/admin/settings/sandbox` | platform admin | yes |
 | `GET` | `/api/admin/settings/usage-caps` | platform admin | yes |
 | `PUT` | `/api/admin/settings/usage-caps` | platform admin | yes |
+| `GET` | `/api/admin/sso/providers` | platform admin | yes |
+| `PUT` | `/api/admin/sso/providers/{provider}/trust` | platform admin | yes |
 | `PUT` | `/api/admin/teams/{id}/caps-override` | platform admin | yes |
 | `PUT` | `/api/admin/teams/{id}/llm-fallback` | platform admin | yes |
 | `PUT` | `/api/admin/teams/{id}/runner-pool` | platform admin | yes |
@@ -431,6 +433,8 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `GET` | `/api/me/maintenance` | session | yes |
 | `GET` | `/api/me/mfa` | session | yes |
 | `DELETE` | `/api/me/mfa/factors/{id}` | session | yes |
+| `GET` | `/api/me/mfa/link-proofs` | session | yes |
+| `POST` | `/api/me/mfa/link-proofs` | session | yes |
 | `GET` | `/api/me/mfa/policy` | session | yes |
 | `POST` | `/api/me/mfa/recovery` | session | yes |
 | `POST` | `/api/me/mfa/step-up/email-otp` | session | yes |
@@ -600,6 +604,8 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `DELETE` | `/api/orgs/{id}/sso/providers/{provider_id}` | session | yes |
 | `PATCH` | `/api/orgs/{id}/sso/providers/{provider_id}` | session | yes |
 | `POST` | `/api/orgs/{id}/sso/providers/{provider_id}/test` | session | yes |
+| `GET` | `/api/orgs/{id}/sso/providers/{provider_id}/trust` | session | yes |
+| `PUT` | `/api/orgs/{id}/sso/providers/{provider_id}/trust` | session | yes |
 | `GET` | `/api/orgs/{id}/teams` | session | yes |
 | `POST` | `/api/orgs/{id}/teams` | session | yes |
 | `PATCH` | `/api/orgs/{id}/teams/{team_id}/caps` | session | yes |

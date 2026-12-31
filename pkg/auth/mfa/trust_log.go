@@ -42,18 +42,23 @@ func (r ProviderTrust) State() TrustState {
 	if !r.Exists() {
 		return TrustState{}
 	}
-	return TrustState{Standing: r.Stood(), Binding: r.Binding, Epoch: r.Epoch, Family: r.Family, RequiredAMR: canonicalAMR(r.RequiredAMR)}
+	return TrustState{Standing: r.Stood(), Binding: r.Binding, Epoch: r.Epoch, Family: r.Family, RequiredAMR: CanonicalRequiredAMR(r.RequiredAMR)}
 }
 
 // Equal compares two projections, the amr sets as sets of sets.
 func (s TrustState) Equal(o TrustState) bool {
 	return s.Standing == o.Standing && s.Binding == o.Binding && s.Epoch == o.Epoch && s.Family == o.Family &&
-		slices.EqualFunc(canonicalAMR(s.RequiredAMR), canonicalAMR(o.RequiredAMR), slices.Equal[[]string])
+		SameRequiredAMR(s.RequiredAMR, o.RequiredAMR)
 }
 
-// canonicalAMR sorts and deduplicates each alternative set, then the sets.
+// SameRequiredAMR compares two required_amr as sets of sets.
+func SameRequiredAMR(a, b [][]string) bool {
+	return slices.EqualFunc(CanonicalRequiredAMR(a), CanonicalRequiredAMR(b), slices.Equal[[]string])
+}
+
+// CanonicalRequiredAMR sorts and deduplicates each alternative set, then the sets.
 // No sets reads nil.
-func canonicalAMR(amr [][]string) [][]string {
+func CanonicalRequiredAMR(amr [][]string) [][]string {
 	if len(amr) == 0 {
 		return nil
 	}

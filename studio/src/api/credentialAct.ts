@@ -3,7 +3,10 @@ import { assertRunReachable } from "@/lib/lostRuns";
 import { ACT_HEADER, asActID, checkActID, newActID, removalWarning } from "./actID";
 import { attemptSignal, confirmRetry, leaveActContext, reconcileSession, showNotice } from "./actNotices";
 import { confirmResumption, requestStepUp, requirements, stepPath, validRequirements } from "./stepUp";
+import { isLinkProofNeed } from "./linkProofNeed";
 import { currentHeldIdentity, signOutInProgress } from "./signOutMachine";
+import { ACCOUNT_RESTRICTED } from "@/lib/accountRestriction";
+import { LINK_PROOF_REQUIRED } from "@/lib/linkProofText";
 
 const BASE = apiBase().replace(/\/$/, "");
 const ACTOR = "X-Iterion-Expected-Actor";
@@ -152,6 +155,7 @@ function hasReceipt(key: string, url: string): boolean {
     key === "POST /admin/forge/oauth-apps" || key === "POST /teams" || /^POST \/orgs\/[^/]+\/teams$/.test(key) ||
     /^(?:PATCH|DELETE) \/teams\/[^/]+$|^PATCH \/orgs\/[^/]+$/.test(key) ||
     /^POST \/orgs\/[^/]+\/sso\/domains\/[^/]+\/verify$/.test(key) ||
+    /^PUT \/(?:admin|orgs\/[^/]+)\/sso\/providers\/[^/]+\/trust$/.test(key) ||
     /^(?:POST|PUT|PATCH|DELETE) \/(?:teams|orgs)\/[^/]+\/(?:members|invitations|sso\/(?:domains|providers))(?:\/[^/]+)?$/.test(key) ||
     /^(?:POST|PATCH|DELETE) \/admin\/orgs(?:\/[^/]+(?:\/(?:restore|status))?)?$/.test(key) ||
     /^(?:POST|PATCH|DELETE) \/admin\/llm\/(?:api-keys(?:\/[^/]+)?|oauth\/[^/]+(?:\/credentials)?)$/.test(key) ||
@@ -186,12 +190,18 @@ function handleRefusal(r: Response, body: Envelope | undefined, key: string, wor
       currentHeldIdentity().account && !signOutInProgress()) {
     reconcileSession(code);
   } else if ((r.status === 403 && code === "restricted_session") || (r.status === 409 && code === "session_changed")) {
+    const account = code === "restricted_session" && body?.scope === "account";
     if (code === "restricted_session" && key === "POST /me/sessions/revoke-all") {
       showNotice({ kind: "warning", title: "Unable to sign out everywhere",
         detail: "Signing out everywhere could remove a linked identity. Sign in with full access or contact an administrator." });
+    } else if (account && (!key.startsWith("GET ") || key.endsWith("/link/start"))) {
+      showNotice({ kind: "warning", title: "Add an authenticator first", detail: ACCOUNT_RESTRICTED });
     }
-    reconcileSession();
-  } else if (r.status === 403 && code === "step_up_required" && body) {
+    reconcileSession(account ? "account_restricted" : undefined);
+  } else if (r.status === 403 && code === "link_proof_required" && body) {
+    const missing = Array.isArray(body.missing) ? body.missing.filter(isLinkProofNeed) : [];
+    if (missing.length) showNotice({ kind: "link-proof", title: "Confirm it is you", detail: LINK_PROOF_REQUIRED, missing });
+  } else if (r.status === 403 && code === "step_up_required" && body && body.required_actor !== "super_admin") {
     const category = typeof body.category === "string" ? " for " + body.category : "";
     const proof = typeof body.required_proof === "string" ? body.required_proof : "Sign in again to continue.";
     const age = typeof body.maximum_age_seconds === "number" ? " Maximum age: " + body.maximum_age_seconds + " seconds." : "";

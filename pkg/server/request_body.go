@@ -42,11 +42,10 @@ func admissionPolicy(method, path string) requestPolicy {
 	switch method + " " + path {
 	case "GET /api/auth/me", "GET /api/me/mfa/policy":
 		p.operation = mfa.ReadOwnProfile
-		p.landing = mfa.ScopeAccount
 	case "POST /api/me/sessions/revoke-all", "DELETE /api/me/tokens/{token_id}", "POST /api/me/tokens/{token_id}/disable", "POST /api/me/tokens/{token_id}/purge",
 		"DELETE /api/me/agora/devices/{device_id}":
 		p.operation = mfa.RevokeAccess
-	case "POST /api/me/mfa/totp/begin", "POST /api/me/mfa/totp/finish":
+	case "POST /api/me/mfa/totp/begin", "POST /api/me/mfa/totp/finish", "GET /api/me/mfa/link-proofs", "POST /api/me/mfa/link-proofs":
 		p.operation = mfa.EnrollFactor
 	case "POST /api/me/mfa/step-up/verify", "POST /api/auth/mfa/verify", "GET /api/me/sso/{provider}/link/start",
 		"POST /api/me/mfa/step-up/email-otp", "POST /api/auth/mfa/email-otp":
@@ -74,6 +73,10 @@ func admissionPolicy(method, path string) requestPolicy {
 		}
 	case "/api/me/mfa/policy":
 		p.policyEndpoint = true
+	case "/api/orgs/{id}/sso/providers/{provider_id}/trust":
+		p.policyEndpoint, p.category, p.limit = true, mfa.SignInConfig, maxTrustBodyBytes
+	case "/api/admin/sso/providers", "/api/admin/sso/providers/{provider}/trust":
+		p.policyEndpoint, p.category, p.limit = true, mfa.Platform, maxTrustBodyBytes
 	}
 	// A public caller can consume a flow or authenticate with the
 	// request itself, including on GET (and the HEAD served by it).

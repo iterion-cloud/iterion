@@ -431,22 +431,36 @@ writer pkg/server.Server.handleExchangeAgoraCode via net/http.Request.Context pk
 
 # Provider trust records (ADR-191 §6): created off with the provider in the
 # act transaction, ensured off by a link's own transaction and by the
-# backfill's staged plan; a trust change fences its key and is appended by
+# backfill's staged plan; written by a trust PUT over the record its act's
+# fence admitted; a trust change fences its key and is appended by
 # the trust store's one writer. The idp-trust step's apply inserts the
 # missing records off under an acknowledged claim (unregistered until the
 # slice's last commit).
 writer pkg/auth.Service.CreateOrgProvider via tx pkg/auth/mfa.TrustStore.EnsureOff 1
 writer pkg/auth.Service.CreateOrgProvider via tx pkg/auth/orgsso.Store.Create 1
+writer pkg/auth.Service.DeleteOrgProvider via tx pkg/auth/orgsso.Store.Delete 1
 writer pkg/auth.Service.EnsureTrustRecord via tx pkg/auth/mfa.TrustStore.EnsureOff 1
+writer pkg/auth.Service.PutProviderTrust via tx pkg/auth/mfa.TrustStore.EnsureOff 1
+writer pkg/auth.Service.PutProviderTrust via tx pkg/auth/mfa.TrustStore.Put 1
+writer pkg/auth.Service.UpdateOrgProvider via tx pkg/auth/orgsso.Store.Update 1
+writer pkg/auth.Service.birthTrust via tx pkg/auth/mfa.TrustStore.AdvanceLinkSeq 1
 writer pkg/auth.Service.observeRecord via tx pkg/auth/mfa.TrustStore.MaterializeBinding 1
+writer pkg/auth.Service.rebindTrust via tx pkg/auth/mfa.TrustStore.Put 1
+writer pkg/auth.Service.settleLosses via tx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.takeFlag via tx pkg/auth/mfa.TrustStore.Put 1
+writer pkg/auth.Service.takeSources via tx pkg/identity.Store.WriteCredential 1
 writer pkg/auth.accountPlan.resolvePrimaries via tx pkg/auth/mfa.TrustStore.EnsureOff 1
 writer pkg/auth/mfa.MemoryStore.CommitTrustChange via ctx pkg/auth/mfa.MemoryStore.FencePolicy 1
 writer pkg/auth/mfa.MongoStore.CommitTrustChange via ctx pkg/auth/mfa.MongoStore.FencePolicy 1
 writer pkg/auth/mfa.stageTrustWrite via ctx pkg/auth/mfa.TrustLog.CommitTrustChange 1
 writer pkg/migrate/steps/mfaidptrust.Step.Apply via ctx pkg/auth/mfa.MongoTrustStore.EnsureOff 1
+writer pkg/auth.fenceFlagOn via tx pkg/auth/mfa.TrustStore.AdvanceLinkSeq 1
 
 # Link evidence replacement serializes on the user without advancing its version.
 writer pkg/auth.Service.writeLinkEvidence via tx pkg/identity.Store.WriteCredential 1
+writer pkg/auth/mfa.PreparedVerification.Receipt via ctx pkg/auth/mfa.Store.verifyFlow 1
+writer pkg/auth/mfa.Service.MoveLinkReceipts via ctx pkg/auth/mfa.Store.moveReceipts 1
+writer pkg/auth/mfa.Service.SpendLinkReceipt via ctx pkg/auth/mfa.Store.consumeFlow 1
 
 # Ends of an access to the LLM gateway (ADR-196). The guard writes under its
 # caller's own context, between two calls to the gateway: it adds no authority.

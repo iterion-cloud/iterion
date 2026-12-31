@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/Button";
 import { InlineBanner } from "@/components/ui/InlineBanner";
 import { useConfirm } from "@/hooks/useConfirm";
 import { errorMessage } from "@/lib/errorHints";
+import { linkProofRefusal } from "@/lib/linkProofText";
 
 export default function SignOutEverywhereSection({ restricted = false }: { restricted?: boolean }) {
   const { signOut } = useAuth();
@@ -47,7 +48,7 @@ export default function SignOutEverywhereSection({ restricted = false }: { restr
       } else if (errorCodeOf(e) === SIGNOUT_CLEANUP_FAILED_CODE) {
         setErr(SIGNOUT_CLEANUP_FAILED_TEXT);
       } else {
-        setErr(errorMessage(e));
+        setErr(linkProofRefusal(errorCodeOf(e)) ?? errorMessage(e));
       }
     } finally {
       setBusy(false);

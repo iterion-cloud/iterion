@@ -1,6 +1,26 @@
 {
   "components": {
     "schemas": {
+      "AMRSeen": {
+        "properties": {
+          "asserted": {
+            "type": "boolean"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "usable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "at",
+          "asserted",
+          "usable"
+        ],
+        "type": "object"
+      },
       "Access": {
         "properties": {
           "accounts": {
@@ -204,6 +224,9 @@
       },
       "AuthMeResponse": {
         "properties": {
+          "account_restricted": {
+            "type": "boolean"
+          },
           "active_org_id": {
             "type": "string"
           },
@@ -4025,6 +4048,34 @@
         ],
         "type": "object"
       },
+      "GitHubTeamGrant": {
+        "properties": {
+          "github_org": {
+            "type": "string"
+          },
+          "github_org_id": {
+            "type": "integer"
+          },
+          "role": {
+            "type": "string"
+          },
+          "team_id": {
+            "type": "integer"
+          },
+          "team_slug": {
+            "type": "string"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "github_org",
+          "role",
+          "verified"
+        ],
+        "type": "object"
+      },
       "GiveUp": {
         "properties": {
           "at": {
@@ -5187,6 +5238,40 @@
         ],
         "type": "object"
       },
+      "OwedLinkProof": {
+        "properties": {
+          "as_platform": {
+            "type": "boolean"
+          },
+          "by": {
+            "type": "string"
+          },
+          "link_id": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "satisfied_by": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "purpose",
+          "target",
+          "link_id",
+          "provider",
+          "by",
+          "satisfied_by"
+        ],
+        "type": "object"
+      },
       "Page": {
         "properties": {
           "entries": {
@@ -6102,6 +6187,85 @@
           "name",
           "available",
           "source"
+        ],
+        "type": "object"
+      },
+      "ProviderTrustView": {
+        "properties": {
+          "amr_seen": {
+            "$ref": "#/components/schemas/AMRSeen"
+          },
+          "armed": {
+            "type": "boolean"
+          },
+          "effective_family": {
+            "type": "string"
+          },
+          "epoch": {
+            "type": "integer"
+          },
+          "idp_satisfies_mfa": {
+            "type": "boolean"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "issuer_family": {
+            "type": "string"
+          },
+          "jwks_uri": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "last_enabled": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_voided": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "refused": {
+            "type": "boolean"
+          },
+          "required_amr": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "idp_satisfies_mfa",
+          "required_amr",
+          "issuer_family",
+          "effective_family",
+          "state",
+          "refused",
+          "armed",
+          "revision",
+          "epoch",
+          "issuer",
+          "jwks_uri",
+          "warnings"
         ],
         "type": "object"
       },
@@ -10409,6 +10573,39 @@
         ],
         "type": "object"
       },
+      "deploymentProviderView": {
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "trust": {
+            "$ref": "#/components/schemas/ProviderTrustView"
+          }
+        },
+        "required": [
+          "provider",
+          "display_name",
+          "trust"
+        ],
+        "type": "object"
+      },
+      "deploymentProvidersResponse": {
+        "properties": {
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/deploymentProviderView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "providers"
+        ],
+        "type": "object"
+      },
       "desktopExchangeReq": {
         "properties": {
           "ticket": {
@@ -11094,6 +11291,45 @@
         ],
         "type": "object"
       },
+      "linkProofRequest": {
+        "properties": {
+          "as_platform": {
+            "type": "boolean"
+          },
+          "link_id": {
+            "type": "string"
+          },
+          "next": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "purpose",
+          "target",
+          "link_id"
+        ],
+        "type": "object"
+      },
+      "linkProofsResponse": {
+        "properties": {
+          "owed": {
+            "items": {
+              "$ref": "#/components/schemas/OwedLinkProof"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "owed"
+        ],
+        "type": "object"
+      },
       "loginReq": {
         "properties": {
           "email": {
@@ -11350,6 +11586,138 @@
         },
         "required": [
           "connections"
+        ],
+        "type": "object"
+      },
+      "orgSSOProviderReq": {
+        "properties": {
+          "auto_link_on_email": {
+            "type": "boolean"
+          },
+          "auto_provision": {
+            "type": "boolean"
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "client_secret": {
+            "type": "string"
+          },
+          "default_role": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/GitHubTeamGrant"
+            },
+            "type": "array"
+          },
+          "issuer_url": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "display_name",
+          "enabled",
+          "issuer_url",
+          "client_id",
+          "client_secret",
+          "scopes",
+          "default_role",
+          "auto_link_on_email",
+          "auto_provision",
+          "grants"
+        ],
+        "type": "object"
+      },
+      "orgSSOProviderView": {
+        "properties": {
+          "auto_link_on_email": {
+            "type": "boolean"
+          },
+          "auto_provision": {
+            "type": "boolean"
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "default_role": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/GitHubTeamGrant"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "issuer_url": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "redirect_uri": {
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "tenant_id",
+          "kind",
+          "enabled",
+          "auto_provision",
+          "created_by",
+          "created_at",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -12523,6 +12891,35 @@
           "origin",
           "feeds",
           "source_types"
+        ],
+        "type": "object"
+      },
+      "providerTrustReq": {
+        "properties": {
+          "idp_satisfies_mfa": {
+            "type": "boolean"
+          },
+          "if_revision": {
+            "type": "integer"
+          },
+          "issuer_family": {
+            "type": "string"
+          },
+          "required_amr": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "idp_satisfies_mfa",
+          "required_amr",
+          "issuer_family",
+          "if_revision"
         ],
         "type": "object"
       },
@@ -15435,6 +15832,140 @@
           }
         },
         "summary": "PUT /api/admin/settings/usage-caps",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/admin/sso/providers": {
+      "get": {
+        "description": "Super-admin only. List the identity providers this server is configured with, each with its trust.",
+        "operationId": "getAdminSsoProviders",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/deploymentProvidersResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "Authentication required. The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
+          },
+          "403": {
+            "description": "Super-admin required. The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind."
+          },
+          "409": {
+            "description": "session_changed"
+          },
+          "503": {
+            "description": "mfa_state_unknown"
+          }
+        },
+        "summary": "GET /api/admin/sso/providers",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/admin/sso/providers/{provider}/trust": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "provider",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "Replace whether, and on which sign-in methods, the provider's sign-ins stand for the second factor, at the revision read. Every field is required. Each set of required_amr is an alternative; a set the issuer family does not admit is accepted and stands for nothing (warning required_amr_set_inert:\u003cindex\u003e). A change that lets a sign-in count asks for a fresh proof made through no provider this account's access rests on. When the provider's configuration moved since the settings were made, the act ends them first (warning binding_voided or binding_rebound) and applies the body after. Super-admin only; {provider} is a slug of GET /api/admin/sso/providers.",
+        "operationId": "putAdminSsoProvidersByProviderTrust",
+        "parameters": [
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Lineage",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/providerTrustReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProviderTrustView"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ActReceipt"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "trust_settings_invalid: a field is missing, repeated or unknown; invalid_issuer_family; flag_refused_provider: Google, GitHub and GitHub team gates never stand for the second factor; flag_needs_discovery: the provider's discovery document could not be read; flag_needs_jwks: it names no jwks_uri; flag_needs_https: a location of the provider, or a redirect to it, is not https"
+          },
+          "401": {
+            "description": "Authentication required. The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
+          },
+          "403": {
+            "description": "Insufficient permissions; idp_trust_not_armed: the migration step mfa-idp-trust-armed is not applied; mfa_pat_refused; restricted_session; step_up_required (the stepUpResponse shape), with required_actor super_admin when no proof of the caller's authorizes the change; its reason is leaves_unprotected, which a super-admin lifts with as_platform=1, or tainted_grant: the caller's own access to the organization came through an identity provider, and another super-admin acts; administered_through_provider: the caller administers the organization through this very provider, and another administrator acts; link_proof_required: the provider's flag alone protects the caller's own account, and the act owes the fresh sign-in of each link of missing (POST /api/me/mfa/link-proofs). The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind."
+          },
+          "404": {
+            "description": "unknown_provider: this server is not configured with that identity provider"
+          },
+          "409": {
+            "description": "provider_changed: the provider's trust or configuration moved since if_revision was read, or the accounts linked to it since the request read them; read it again and submit anew; session_changed or credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
+          }
+        },
+        "summary": "PUT /api/admin/sso/providers/{provider}/trust",
         "tags": [
           "admin"
         ]
@@ -19347,6 +19878,111 @@
         }
       ]
     },
+    "/api/me/mfa/link-proofs": {
+      "get": {
+        "description": "List the trusted identity providers' links that protect this account and whose own fresh sign-in the act owes beside its step-up. satisfied_by is session or receipt once the session meets one, empty until then. by is what gives it: ask (POST this route), sign_in (the provider asserts no sign-in time: sign out, then in through it, then enrol or connect), or none (an administrator resets the account).",
+        "operationId": "getMeMfaLinkProofs",
+        "parameters": [
+          {
+            "description": "The act the proof serves: first_enrolment, link_write, unlink, sign_out_everywhere or provider_act",
+            "in": "query",
+            "name": "purpose",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The caller's user id for first_enrolment and sign_out_everywhere, the provider's slug for link_write and unlink, the key of the provider's trust for provider_act",
+            "in": "query",
+            "name": "target",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "1 for a provider_act on an organization's provider under the platform's authority, as the act itself. Super-admin only.",
+            "in": "query",
+            "name": "as_platform",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/linkProofsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient permissions, a link the act does not owe, step_up_required (the stepUpResponse shape), restricted_session, mfa_pat_refused, or link_proof_required when the provider cannot be asked"
+          },
+          "409": {
+            "description": "session_changed"
+          },
+          "503": {
+            "description": "mfa_state_unknown"
+          }
+        },
+        "summary": "GET /api/me/mfa/link-proofs",
+        "tags": [
+          "me"
+        ]
+      },
+      "post": {
+        "description": "Start the fresh sign-in one owed link needs, from an entry of missing or owed. The answer is the provider's authorization URL. Its callback keeps the proof beside the session for that one act, single use, and returns to next with link_proof=done, or link_proof_error (proof_rejected when the provider's answer names no second factor or no sign-in time). The act is then submitted again.",
+        "operationId": "postMeMfaLinkProofs",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/linkProofRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/linkAuthorization"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient permissions, a link the act does not owe, step_up_required (the stepUpResponse shape), restricted_session, mfa_pat_refused, or link_proof_required when the provider cannot be asked"
+          },
+          "409": {
+            "description": "session_changed"
+          },
+          "503": {
+            "description": "mfa_state_unknown"
+          }
+        },
+        "summary": "POST /api/me/mfa/link-proofs",
+        "tags": [
+          "me"
+        ]
+      }
+    },
     "/api/me/mfa/policy": {
       "get": {
         "description": "Read personal MFA requirements, registration options and deadlines, including on a restricted session.",
@@ -19638,7 +20274,7 @@
             "description": "Authentication required or mfa_invalid"
           },
           "403": {
-            "description": "mfa_not_armed, step_up_required (the stepUpResponse shape) or restricted_session"
+            "description": "mfa_not_armed; step_up_required (the stepUpResponse shape); restricted_session; link_proof_required: the first enrolment owes the fresh sign-in of each link of missing (POST /api/me/mfa/link-proofs), or admin_reset_required: those links cannot all give it, or a protection they gave was kept"
           },
           "409": {
             "description": "mfa_ambiguous_code, credential_limit_reached: the account already holds its cap of second factors and SSO links together (ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS, 14 by default); remove one before adding another, or credential_change_busy"
@@ -19712,7 +20348,7 @@
             "description": "Authentication required or mfa_invalid"
           },
           "403": {
-            "description": "mfa_not_armed, step_up_required (the stepUpResponse shape) or restricted_session"
+            "description": "mfa_not_armed; step_up_required (the stepUpResponse shape); restricted_session; link_proof_required: the first enrolment owes the fresh sign-in of each link of missing (POST /api/me/mfa/link-proofs), or admin_reset_required: those links cannot all give it, or a protection they gave was kept"
           },
           "409": {
             "description": "mfa_ambiguous_code, credential_limit_reached: the account already holds its cap of second factors and SSO links together (ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS, 14 by default); remove one before adding another, or credential_change_busy"
@@ -22491,13 +23127,71 @@
     },
     "/api/orgs/{id}/sso/providers/{provider_id}": {
       "delete": {
+        "description": "Delete an identity provider. The links its sign-ins made stay on their accounts. When the provider's sign-ins stand for the second factor, this ends it: the act then needs a held factor's proof or a multi-factor one where members rest on the provider, and a super-admin's where one of them rests on nothing else (step_up_required with required_actor super_admin). A repeated Idempotency-Key answers 200 with the act's receipt. Organization admins only.",
         "operationId": "deleteOrgsByIdSsoProvidersByProviderId",
+        "parameters": [
+          {
+            "description": "1 acts under the platform's authority rather than the caller's role in the organization. Super-admin only. It ends the protection of the members who rest on this provider alone.",
+            "in": "query",
+            "name": "as_platform",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Lineage",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "description": "An invalid provider, or use_trust_route: its trust is changed at its own route"
+          },
           "401": {
-            "description": "The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
+            "description": "Authentication required. The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
           },
           "403": {
-            "description": "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind."
+            "description": "Insufficient permissions, mfa_pat_refused, restricted_session, step_up_required (the stepUpResponse shape), with required_actor super_admin when no proof of the caller's authorizes the change; its reason is leaves_unprotected, which a super-admin lifts with as_platform=1, or tainted_grant: the caller's own access to the organization came through an identity provider, and another super-admin acts; administered_through_provider: the caller administers the organization through this very provider, and another administrator acts; link_proof_required: the provider's flag alone protects the caller's own account, and the act owes the fresh sign-in of each link of missing (POST /api/me/mfa/link-proofs). The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind."
+          },
+          "404": {
+            "description": "The organization has no team, or no such provider"
+          },
+          "409": {
+            "description": "provider_changed: the provider, its trust or the accounts linked to it moved since the request read them; submit anew; session_changed or credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
           }
         },
         "summary": "DELETE /api/orgs/{id}/sso/providers/{provider_id}",
@@ -22524,13 +23218,95 @@
         }
       ],
       "patch": {
+        "description": "Replace an identity provider's settings; an empty client_secret keeps the stored one. Moving issuer_url or client_id re-points the provider: its trust settings are cleared. When the provider's sign-ins stand for the second factor, this ends it: the act then needs a held factor's proof or a multi-factor one where members rest on the provider, and a super-admin's where one of them rests on nothing else (step_up_required with required_actor super_admin). Organization admins only.",
         "operationId": "patchOrgsByIdSsoProvidersByProviderId",
+        "parameters": [
+          {
+            "description": "1 acts under the platform's authority rather than the caller's role in the organization. Super-admin only. It ends the protection of the members who rest on this provider alone.",
+            "in": "query",
+            "name": "as_platform",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Lineage",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/orgSSOProviderReq"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/orgSSOProviderView"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ActReceipt"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "An invalid provider, or use_trust_route: its trust is changed at its own route"
+          },
           "401": {
-            "description": "The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
+            "description": "Authentication required. The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
           },
           "403": {
-            "description": "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind."
+            "description": "Insufficient permissions, mfa_pat_refused, restricted_session, step_up_required (the stepUpResponse shape), with required_actor super_admin when no proof of the caller's authorizes the change; its reason is leaves_unprotected, which a super-admin lifts with as_platform=1, or tainted_grant: the caller's own access to the organization came through an identity provider, and another super-admin acts; administered_through_provider: the caller administers the organization through this very provider, and another administrator acts; link_proof_required: the provider's flag alone protects the caller's own account, and the act owes the fresh sign-in of each link of missing (POST /api/me/mfa/link-proofs). The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind."
+          },
+          "404": {
+            "description": "The organization has no team, or no such provider"
+          },
+          "409": {
+            "description": "provider_changed: the provider, its trust or the accounts linked to it moved since the request read them; submit anew; session_changed or credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
           }
         },
         "summary": "PATCH /api/orgs/{id}/sso/providers/{provider_id}",
@@ -22566,6 +23342,158 @@
           }
         },
         "summary": "POST /api/orgs/{id}/sso/providers/{provider_id}/test",
+        "tags": [
+          "orgs"
+        ]
+      }
+    },
+    "/api/orgs/{id}/sso/providers/{provider_id}/trust": {
+      "get": {
+        "description": "Read whether an organization's identity provider stands for the second factor, and what its trust is bound to. Organization admins only.",
+        "operationId": "getOrgsByIdSsoProvidersByProviderIdTrust",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderTrustView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient permissions, or restricted_session"
+          },
+          "404": {
+            "description": "The organization has no team, or no such provider"
+          },
+          "409": {
+            "description": "session_changed"
+          },
+          "503": {
+            "description": "mfa_state_unknown"
+          }
+        },
+        "summary": "GET /api/orgs/{id}/sso/providers/{provider_id}/trust",
+        "tags": [
+          "orgs"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "provider_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "Replace whether, and on which sign-in methods, the provider's sign-ins stand for the second factor, at the revision read. Every field is required. Each set of required_amr is an alternative; a set the issuer family does not admit is accepted and stands for nothing (warning required_amr_set_inert:\u003cindex\u003e). A change that lets a sign-in count asks for a fresh proof made through no provider this account's access rests on. When the provider's configuration moved since the settings were made, the act ends them first (warning binding_voided or binding_rebound) and applies the body after. When the provider's sign-ins stand for the second factor, this ends it: the act then needs a held factor's proof or a multi-factor one where members rest on the provider, and a super-admin's where one of them rests on nothing else (step_up_required with required_actor super_admin). Organization admins only.",
+        "operationId": "putOrgsByIdSsoProvidersByProviderIdTrust",
+        "parameters": [
+          {
+            "description": "1 acts under the platform's authority rather than the caller's role in the organization. Super-admin only. It ends the protection of the members who rest on this provider alone.",
+            "in": "query",
+            "name": "as_platform",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Lineage",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/providerTrustReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProviderTrustView"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ActReceipt"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "trust_settings_invalid: a field is missing, repeated or unknown; invalid_issuer_family; flag_refused_provider: Google, GitHub and GitHub team gates never stand for the second factor; flag_needs_discovery: the provider's discovery document could not be read; flag_needs_jwks: it names no jwks_uri; flag_needs_https: a location of the provider, or a redirect to it, is not https"
+          },
+          "401": {
+            "description": "Authentication required. The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
+          },
+          "403": {
+            "description": "Insufficient permissions; idp_trust_not_armed: the migration step mfa-idp-trust-armed is not applied; mfa_pat_refused; restricted_session; step_up_required (the stepUpResponse shape), with required_actor super_admin when no proof of the caller's authorizes the change; its reason is leaves_unprotected, which a super-admin lifts with as_platform=1, or tainted_grant: the caller's own access to the organization came through an identity provider, and another super-admin acts; administered_through_provider: the caller administers the organization through this very provider, and another administrator acts; link_proof_required: the provider's flag alone protects the caller's own account, and the act owes the fresh sign-in of each link of missing (POST /api/me/mfa/link-proofs). The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind."
+          },
+          "404": {
+            "description": "The organization has no team, or no such provider"
+          },
+          "409": {
+            "description": "provider_changed: the provider's trust or configuration moved since if_revision was read, or the accounts linked to it since the request read them; read it again and submit anew; session_changed or credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
+          }
+        },
+        "summary": "PUT /api/orgs/{id}/sso/providers/{provider_id}/trust",
         "tags": [
           "orgs"
         ]

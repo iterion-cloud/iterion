@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
@@ -27,12 +28,6 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		s.identityFailure(w, r, err)
 		return
 	}
-	// A restricted session sees its own profile, no organization
-	// picker, active roles or selected tenant.
-	if restricted, _ := r.Context().Value(restrictedProfileKey{}).(bool); restricted {
-		writeJSON(w, AuthMeResponse{MFARecordsArmed: s.authSvc.RecordsArmed(), Restricted: true, User: view, Orgs: []OrgTreeView{}, SessionLineage: id.SessionLineage})
-		return
-	}
 	orgs, err := s.buildOrgTree(r.Context(), u.ID)
 	if err != nil {
 		s.identityFailure(w, r, err)
@@ -41,13 +36,19 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	resp := AuthMeResponse{
 		MFARecordsArmed: s.authSvc.RecordsArmed(),
 		User:            view,
-		Orgs:            orgs,
-		ActiveOrg:       id.OrgID,
-		ActiveOrgRole:   string(id.OrgRole),
-		ActiveTeam:      id.TeamID,
-		ActiveRole:      string(id.Role),
 		SessionLineage:  id.SessionLineage,
 	}
+	resp.Restricted, _ = r.Context().Value(restrictedProfileKey{}).(bool)
+	var elsewhere []mfa.Scope
+	if resp.Restricted {
+		elsewhere = treeScopes(orgs)
+	}
+	reach, err := s.authSvc.SessionReach(r.Context(), id, elsewhere...)
+	if err != nil {
+		s.authError(w, r, err)
+		return
+	}
+	resp.AccountRestricted = reach.AccountRestricted
 	// A credential that names a session answers that session's bound: the
 	// store read it, not the access token's exp. A read that failed is
 	// answered as the failure it is — a bound nobody could read is not a
@@ -62,7 +63,51 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 			resp.ExpiresAt = bound.Format(time.RFC3339)
 		}
 	}
+	// A restricted session sees its own profile and the teams it can leave
+	// for, no active role or selected tenant.
+	if resp.Restricted {
+		resp.Orgs = openTree(orgs, reach)
+		writeJSON(w, resp)
+		return
+	}
+	resp.Orgs = orgs
+	resp.ActiveOrg, resp.ActiveOrgRole = id.OrgID, string(id.OrgRole)
+	resp.ActiveTeam, resp.ActiveRole = id.TeamID, string(id.Role)
 	writeJSON(w, resp)
+}
+
+// treeScopes lists where a switch to an organization or a team of the tree
+// lands.
+func treeScopes(orgs []OrgTreeView) []mfa.Scope {
+	var scopes []mfa.Scope
+	for _, o := range orgs {
+		if len(o.Teams) == 0 && !o.Unavailable {
+			scopes = append(scopes, mfa.ScopeForOrg(o.OrgID))
+		}
+		for _, t := range o.Teams {
+			scopes = append(scopes, mfa.ScopeForTeam(o.OrgID, t.TeamID))
+		}
+	}
+	return scopes
+}
+
+// openTree is the tree without the teams, and the organizations without a
+// team, that reach closes.
+func openTree(orgs []OrgTreeView, reach auth.SessionReach) []OrgTreeView {
+	open := []OrgTreeView{}
+	for _, o := range orgs {
+		teams := []MembershipView{}
+		for _, t := range o.Teams {
+			if !reach.Closed[mfa.ScopeForTeam(o.OrgID, t.TeamID)] {
+				teams = append(teams, t)
+			}
+		}
+		if len(teams) > 0 || len(o.Teams) == 0 && !o.Unavailable && !reach.Closed[mfa.ScopeForOrg(o.OrgID)] {
+			o.Teams = teams
+			open = append(open, o)
+		}
+	}
+	return open
 }
 
 func (s *Server) handleSwitchTeam(w http.ResponseWriter, r *http.Request) {

@@ -12,6 +12,7 @@ import { useLocation, useSearch } from "wouter";
 import { studioRoute } from "@/lib/scope";
 import { currentSessionGeneration } from "@/api/client";
 import { PasswordUpdated } from "./factorDeliveryContext";
+import RestrictedAccountTools from "./RestrictedAccountTools";
 import SecurityPanel from "./SecurityPanel";
 import SignOutEverywhereSection from "./SignOutEverywhereSection";
 import AgoraDevicesPanel from "./AgoraDevicesPanel";
@@ -25,6 +26,7 @@ import TokensPanel from "./TokensPanel";
 import {
   ApiError,
   changeMyPassword,
+  errorCodeOf,
   listProviders,
   listSSOLinks,
   passwordChangedSignIn,
@@ -33,6 +35,8 @@ import {
   type ProvidersResponse,
   type SSOLink,
 } from "@/api/auth";
+import { ACCOUNT_RESTRICTED } from "@/lib/accountRestriction";
+import { linkProofRefusal } from "@/lib/linkProofText";
 import { consumeQueryParams } from "@/lib/queryFlash";
 import { useAuth } from "@/auth/AuthContext";
 import { useServerInfoStore } from "@/store/serverInfo";
@@ -40,8 +44,26 @@ import { useHeaderSlot } from "@/components/shared/useHeaderSlot";
 
 type Tab = "api-keys" | "gateway" | "oauth" | "shared-quota" | "tokens" | "notifications" | "security" | "profile";
 
+// The tabs judged on the account itself: they act on it, or, as the LLM
+// gateway's, read across every team of the person. API keys and notifications
+// belong to the team the session works in.
+const accountTabs = new Set<Tab>(["gateway", "oauth", "shared-quota", "tokens", "profile"]);
+
+function NeedsAuthenticator({ onOpen }: { onOpen: () => void }) {
+  return (
+    <InlineBanner
+      tone="warning"
+      layout="inline"
+      className="mb-6"
+      action={<Button size="sm" variant="secondary" onClick={onOpen}>Open Security</Button>}
+    >
+      {ACCOUNT_RESTRICTED}
+    </InlineBanner>
+  );
+}
+
 export default function SettingsPage() {
-  const { user } = useAuth();
+  const { user, accountRestricted } = useAuth();
   const serverInfo = useServerInfoStore((s) => s.info);
   const [, navigate] = useLocation();
   const search = useSearch();
@@ -98,17 +120,23 @@ export default function SettingsPage() {
 
         <div className="bg-surface-0">
           {tab === "api-keys" && <ApiKeysPanel />}
-          {tab === "oauth" && <OAuthConnections />}
-          {tab === "shared-quota" && showAuthTabs && <SharedQuota />}
-          {tab === "tokens" && showAuthTabs && (
+          {accountRestricted && accountTabs.has(tab) && <NeedsAuthenticator onOpen={() => chooseTab("security")} />}
+          {tab === "oauth" && !accountRestricted && <OAuthConnections />}
+          {tab === "shared-quota" && showAuthTabs && !accountRestricted && <SharedQuota />}
+          {tab === "tokens" && showAuthTabs && !accountRestricted && (
             <div className="space-y-6">
               <TokensPanel />
               {serverInfo?.agora_enabled && <AgoraDevicesPanel />}
             </div>
           )}
-          {tab === "gateway" && gatewayServed && <GatewayPanel />}
+          {tab === "gateway" && gatewayServed && !accountRestricted && <GatewayPanel />}
           {tab === "notifications" && serverInfo?.web_push_enabled && <NotificationsPanel />}
-          {tab === "security" && securityAvailable && <SecurityPanel />}
+          {tab === "security" && securityAvailable && (
+            <div className="space-y-6">
+              <SecurityPanel />
+              {accountRestricted && <RestrictedAccountTools />}
+            </div>
+          )}
           {tab === "profile" && (
             <div className="space-y-6">
               <section className="space-y-3 text-sm">
@@ -139,15 +167,15 @@ export default function SettingsPage() {
                   <div className="text-warning-fg">You are a platform super-admin.</div>
                 )}
               </section>
-              {showAuthTabs && (
+              {showAuthTabs && !accountRestricted && (
                 <ChangeEmailSection
                   currentEmail={user?.email}
                   emailEnabled={serverInfo?.email_enabled !== false}
                 />
               )}
-              {showAuthTabs && <ConnectedSSOSection userEmail={user?.email} />}
-              {showAuthTabs && <ChangePasswordSection />}
-              {showAuthTabs && <SignOutEverywhereSection />}
+              {showAuthTabs && !accountRestricted && <ConnectedSSOSection userEmail={user?.email} />}
+              {showAuthTabs && !accountRestricted && <ChangePasswordSection />}
+              {showAuthTabs && <SignOutEverywhereSection restricted={accountRestricted} />}
             </div>
           )}
         </div>
@@ -198,7 +226,7 @@ function ConnectedSSOSection({ userEmail }: { userEmail?: string }) {
         ? "That SSO identity is already connected to a different account."
         : error === "credential_limit"
           ? "This account already holds as many authenticators and connected SSO identities as it may. Remove one before connecting another."
-          : "Couldn't connect that SSO identity. Please try again.",
+          : linkProofRefusal(error) ?? "Couldn't connect that SSO identity. Please try again.",
     };
   });
   const { confirm, dialog } = useConfirm();
@@ -223,7 +251,7 @@ function ConnectedSSOSection({ userEmail }: { userEmail?: string }) {
       // providers are domain-derived; only the link list changed
       void queryClient.invalidateQueries({ queryKey: ["sso-links"] });
     } catch (e) {
-      setMutErr(errorMessage(e));
+      setMutErr(linkProofRefusal(errorCodeOf(e)) ?? errorMessage(e));
     }
   };
 

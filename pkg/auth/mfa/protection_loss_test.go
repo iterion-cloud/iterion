@@ -154,6 +154,53 @@ func TestAfterProtectionLossLiftedObligation(t *testing.T) {
 			t.Fatalf("a clean removal left %+v kept=%t ended=%t", got.Account.FlagKept, got.Kept, got.Ended)
 		}
 	})
+	t.Run("CleanReleasesTheLinkItEnds", func(t *testing.T) {
+		for name, taken := range map[string][]string{"Unlink": {"M"}, "SignOutEverywhere": both} {
+			got := voided.AfterProtectionLoss(ProtectionLoss{Taken: taken, Authority: clean, Cause: ProtectionUnlink}, now).Account
+			if !got.ResetPath() || got.FlagKept.Cause != ProtectionVoid || !slices.Equal(got.FlagKept.VoidLinks, []string{"L"}) || !slices.Equal(voided.FlagKept.VoidLinks, both) {
+				t.Fatalf("%s: a clean act over a link that still protected left %+v over %+v", name, got.FlagKept, voided.FlagKept)
+			}
+		}
+		got := voided.AfterProtectionLoss(ProtectionLoss{Taken: []string{"M"}, Authority: clean, Cause: ProtectionUnlink}, now).Account
+		if withFlags(got, "L").ResetPath() {
+			t.Fatal("the voided flag is on again over its link, and the obligation still waits for the one its owner removed")
+		}
+	})
+	t.Run("CleanReleasesOnlyWhatItTakes", func(t *testing.T) {
+		three := []string{"L", "M", "N"}
+		got := lossAccount(three, three).AfterProtectionLoss(void("L"), now).Account.
+			AfterProtectionLoss(ProtectionLoss{Taken: []string{"M"}, Authority: clean, Cause: ProtectionUnlink}, now).Account
+		if !slices.Equal(got.FlagKept.VoidLinks, []string{"L", "N"}) || !withFlags(got, "L").ResetPath() || withFlags(got, "L", "N").ResetPath() {
+			t.Fatalf("a clean act over one of two standing links left %+v", got.FlagKept)
+		}
+	})
+	t.Run("CleanReleasesNoVoidedLink", func(t *testing.T) {
+		got := voided.AfterProtectionLoss(ProtectionLoss{Taken: []string{"L"}, Authority: clean, Cause: ProtectionUnlink}, now).Account
+		if !got.ResetPath() || !slices.Equal(got.FlagKept.VoidLinks, both) {
+			t.Fatalf("removing the link a void took left %+v", got.FlagKept)
+		}
+	})
+	t.Run("TaintedOrGrantedReleasesNothing", func(t *testing.T) {
+		for name, l := range map[string]ProtectionLoss{
+			"Tainted": {Taken: []string{"M"}, Authority: Authority{Met: true, Proofs: []Proof{{FactorID: "P", Method: KindPassword, Anchors: Anchors{Mail}}}}, Cause: ProtectionUnlink},
+			"Granted": {Taken: []string{"M"}, Authority: clean, Grant: Anchors{"org:X/p"}, Cause: ProtectionProviderAct},
+		} {
+			if got := voided.AfterProtectionLoss(l, now).Account; !withFlags(got, "L").ResetPath() {
+				t.Fatalf("%s: the obligation lifted without the link the act took: %+v", name, got.FlagKept)
+			}
+			// On an enrolled account the act records no obligation of its own.
+			if got := withFactor(voided).AfterProtectionLoss(l, now).Account; !slices.Equal(got.FlagKept.VoidLinks, both) {
+				t.Fatalf("%s: on an enrolled account the act left %+v", name, got.FlagKept)
+			}
+		}
+	})
+	t.Run("CleanRelaxesNoOtherAct", func(t *testing.T) {
+		reused := lossAccount([]string{"K", "L"}, []string{"K", "L"}).AfterProtectionLoss(ProtectionLoss{Taken: []string{"K"}, Cause: ProtectionReuse}, now).Account
+		got := reused.AfterProtectionLoss(ProtectionLoss{Taken: []string{"L"}, Authority: clean, Cause: ProtectionUnlink}, now.Add(time.Hour)).Account
+		if k := got.FlagKept; !got.ResetPath() || k.Cause != ProtectionReuse || !k.At.Equal(now) || len(k.VoidLinks) != 0 {
+			t.Fatalf("a clean removal over the obligation of a reuse left %+v", k)
+		}
+	})
 	t.Run("MarkedNormalizedNotReset", func(t *testing.T) {
 		marked := voided
 		marked.Marked = true

@@ -313,6 +313,7 @@ func keptFlaggedRaces(t *testing.T, pods atomicPods) {
 		t.Run("VoidVsFirstEnrolment/"+order, func(t *testing.T) {
 			w, _, _ := flaggedMember(t, pods)
 			id := w.signIn(w.a, challengeFixturePassword)
+			w.proves(w.a, id, mfa.ForFirstEnrolment, id.UserID)
 			e, err := w.a.BeginTOTP(t.Context(), id, mfa.TransportPQ)
 			checkRecord(t, err)
 			code := authenticatorCode(t, e.URI, *w.now)

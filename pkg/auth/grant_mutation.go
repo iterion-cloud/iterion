@@ -1,11 +1,14 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
@@ -19,7 +22,58 @@ type GrantChange struct {
 	InvitationOrgRole                             identity.OrgRole
 	BindingFields                                 []string
 	OrgOnly, PlatformOnly, Accept, Remove, Demote bool
+	// Trust is the trust PUT of the kind provider_trust, and of no other.
+	Trust *TrustPut
+	// Repoint marks an update_provider that moves the provider's binding
+	// (RepointsProvider): it takes the flag away.
+	Repoint bool
+
+	// taking is GrantMutation's judgement of the accounts linked to the
+	// provider, on a change that may take its flag away.
+	taking *providerTaking
 }
+
+// judgeGrantTaking reads the accounts the change may take a source of protection
+// from; nil for a change that takes none. A GitHub team gate keeps no trust
+// record: only an OIDC provider's flag protects anyone.
+func (s *Service) judgeGrantTaking(ctx context.Context, c GrantChange) (*providerTaking, error) {
+	if c.Trust != nil {
+		if !c.Trust.effect().Takes {
+			return nil, nil
+		}
+		return s.judgeTaking(ctx, c.Trust.Key, c.Trust.Prev)
+	}
+	_, oidcSlug := orgsso.ParseOIDCSlug(c.Provider)
+	if takes := c.Kind == "delete_provider" || c.Kind == "update_provider" && c.Repoint; !takes || !oidcSlug {
+		return nil, nil
+	}
+	trust, err := s.trustRecords()
+	if err != nil {
+		return nil, err
+	}
+	key := mfa.OrgKey(c.OrgID, c.Provider)
+	rec, err := trust.Get(ctx, key)
+	if err != nil {
+		return nil, fmt.Errorf("auth: read the trust record of %s: %w", key, err)
+	}
+	return s.judgeTaking(ctx, key, rec)
+}
+
+// fence is the trust fence of the change's transaction; nil for one that
+// depends on no trust record.
+func (c GrantChange) fence() *actTrustFence {
+	switch {
+	case c.Trust != nil:
+		return c.Trust.fence(c.taking)
+	case c.taking != nil:
+		return c.taking.fence()
+	}
+	return nil
+}
+
+// kindProviderTrust is the act of an org's trust PUT, whatever it changes:
+// the act's identity is its request, never the state it finds.
+const kindProviderTrust = "provider_trust"
 
 type grantProofKey struct{}
 
@@ -142,15 +196,18 @@ func (s *Service) rosterAuthority(ctx context.Context, actor, org string, c Gran
 	return grant, nil, nil
 }
 
-func (s *Service) grantAuthority(ctx context.Context, actor Identity, change GrantChange) (context.Context, error) {
+// grantAuthority authorizes change in the caller's snapshot. It answers the
+// context its writes run in, and what authorized it.
+func (s *Service) grantAuthority(ctx context.Context, actor Identity, change GrantChange) (context.Context, takingVerdict, error) {
+	var none takingVerdict
 	org, team := change.OrgID, change.TeamID
 	if team != "" {
 		row, err := s.store.GetTeam(ctx, team)
 		if err != nil {
-			return nil, err
+			return nil, none, err
 		}
 		if org != "" && row.OrgID != org {
-			return nil, ErrNotDerivable
+			return nil, none, ErrNotDerivable
 		}
 		org = row.OrgID
 	}
@@ -171,14 +228,27 @@ func (s *Service) grantAuthority(ctx context.Context, actor Identity, change Gra
 	if change.OrgOnly {
 		a.Grant = mfa.ManageOrg
 	}
+	if (change.Kind == kindProviderTrust) != (change.Trust != nil) {
+		return nil, none, ErrNotDerivable
+	}
 	switch change.Kind {
-	case "create_provider", "update_provider", "delete_provider", "create_domain", "update_domain", "delete_domain":
+	case "create_provider", "update_provider", "delete_provider", "create_domain", "update_domain", "delete_domain", kindProviderTrust:
 		a.Category = mfa.SignInConfig
 		a.Scope = mfa.ScopeForOrg(org)
 		if change.Provider != "" {
 			a.Target = change.Provider
-			a.ExcludeProviders = []string{change.Provider}
-			a.ExcludeAnchors = mfa.Anchors{mfa.ProviderAnchor(org, change.Provider)}
+			if !a.ExcludeProvider(mfa.OrgKey(org, change.Provider)) {
+				return nil, none, ErrNotDerivable
+			}
+		}
+		if f := change.fence(); f != nil && f.Key != mfa.OrgKey(org, change.Provider) {
+			return nil, none, ErrNotDerivable
+		}
+		a.TakesOthers = change.taking.takesOthers(actor.UserID)
+		if change.Trust != nil {
+			if err := s.authorizeTrustPut(&a, *change.Trust); err != nil {
+				return nil, none, err
+			}
 		}
 	case "patch_org":
 		a.Category = mfa.OrgSettings
@@ -192,11 +262,11 @@ func (s *Service) grantAuthority(ctx context.Context, actor Identity, change Gra
 	}
 	if change.Accept {
 		if actor.Credential != CredentialAccessToken || actor.UserID != change.MemberID {
-			return nil, ErrNotDerivable
+			return nil, none, ErrNotDerivable
 		}
 		a.Grant = mfa.AcceptInvitation
 	}
-	var proofs mfa.Anchors
+	var out takingVerdict
 	err := s.policyRead(ctx, func(tx context.Context) error {
 		selected, parent, err := s.rosterAuthority(tx, actor.UserID, org, change, a.Grant)
 		if err != nil {
@@ -216,13 +286,13 @@ func (s *Service) grantAuthority(ctx context.Context, actor Identity, change Gra
 		if err != nil {
 			return err
 		}
-		proofs = mfa.Union(parent, anchors, mfa.ProofAnchors(v.Authority().Proofs))
+		out = takingVerdict{request: r, authority: v.Authority(), grant: mfa.Union(parent, anchors)}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, none, err
 	}
-	return withGrantProofs(ctx, proofs), nil
+	return withGrantProofs(ctx, mfa.Union(out.grant, mfa.ProofAnchors(out.authority.Proofs))), out, nil
 }
 
 // A changed target admission is permanent for this request. Reserve
@@ -245,26 +315,30 @@ func (s *Service) GrantMutation(ctx context.Context, actor Identity, change Gran
 	if actor.UserID == "" || change.Kind == "" {
 		return false, ErrNotDerivable
 	}
-	account := change.MemberID
-	if account == "" {
-		account = actor.UserID
+	account, target, inputs := change.names(actor.UserID)
+	if change.taking, err = s.judgeGrantTaking(ctx, change); err != nil {
+		return false, err
 	}
-	target := change.InvitationID
-	if target == "" {
-		target = change.TeamID
-	}
-	if target == "" {
-		target = change.OrgID
-	}
-	inputs := append([]string{change.OrgID, change.TeamID, change.MemberID, change.InvitationID}, change.BindingFields...)
 	targetChanged := false
-	do := func(tx context.Context) error {
+	do := permanentMiss(ErrProviderChanged, func(tx context.Context) error {
 		if targetChanged {
 			return errGrantChanged
 		}
-		authorized, err := s.grantAuthority(tx, actor, change)
+		if f := change.fence(); f != nil {
+			var err error
+			if tx, err = s.fenceActTrust(tx, *f); err != nil {
+				return err
+			}
+		}
+		authorized, verdict, err := s.grantAuthority(tx, actor, change)
 		if err != nil {
 			return err
+		}
+		var losses []accountLoss
+		if change.taking != nil {
+			if authorized, losses, err = s.takeSources(authorized, change.taking, verdict); err != nil {
+				return err
+			}
 		}
 		if change.MemberID != "" && !change.Accept {
 			before, ok := ctx.Value(targetKey{}).(admission)
@@ -306,11 +380,14 @@ func (s *Service) GrantMutation(ctx context.Context, actor Identity, change Gran
 		if err = write(authorized); err != nil {
 			return err
 		}
+		if err = s.settleLosses(tx, losses); err != nil {
+			return err
+		}
 		if !actor.ExpiresAt.IsZero() && !s.now().Before(actor.ExpiresAt) {
 			return ErrTokenExpired
 		}
 		return s.touch(tx, actor, identity.CredentialWrite{})
-	}
+	})
 	if change.Remove || change.Demote {
 		r := accessRemoval{actor: actor.UserID, account: account, kind: change.Kind, target: target, inputs: inputs,
 			remove: func(tx context.Context, _ time.Time) error { return do(tx) }}
@@ -326,13 +403,49 @@ func (s *Service) GrantMutation(ctx context.Context, actor Identity, change Gran
 		}
 		return s.removeAccess(ctx, r)
 	}
-	return s.records.acts.run(ctx, func(attempt context.Context) (actBinding, prepareAct, error) {
-		b := actBinding{actor: actor.UserID, target: account, kind: change.Kind, inputs: append([]string{target}, inputs...)}
-		if _, err := s.grantAuthority(attempt, actor, change); err != nil {
+	return s.records.acts.forTaking(change.taking).run(ctx, func(attempt context.Context) (actBinding, prepareAct, error) {
+		b := change.binding(actor.UserID)
+		_, verdict, err := s.grantAuthority(attempt, actor, change)
+		if err != nil {
 			return b, nil, err
+		}
+		if change.taking != nil {
+			if err := s.admitTaking(attempt, change.taking, verdict); err != nil {
+				return b, nil, err
+			}
 		}
 		return b, func(context.Context) (func(context.Context) error, error) { return do, nil }, nil
 	})
+}
+
+// names is what a change is about: the account and the target it names,
+// and the public fields that tell it from another. It is a function of the
+// request alone, never of the state it finds, so that a retry names the same
+// act.
+func (c GrantChange) names(actor string) (account, target string, inputs []string) {
+	account = cmp.Or(c.MemberID, actor)
+	target = cmp.Or(c.InvitationID, c.TeamID, c.OrgID)
+	return account, target, append([]string{c.OrgID, c.TeamID, c.MemberID, c.InvitationID}, c.BindingFields...)
+}
+
+func (c GrantChange) binding(actor string) actBinding {
+	account, target, inputs := c.names(actor)
+	return actBinding{actor: actor, target: account, kind: c.Kind, inputs: append([]string{target}, inputs...)}
+}
+
+// GrantReplay reports whether the request already committed change. It
+// answers a retry that finds nothing left to change, a provider its own act
+// deleted; a negative answer grants no authority to write.
+func (s *Service) GrantReplay(ctx context.Context, actor Identity, change GrantChange) (bool, error) {
+	if !s.RecordsEnabled() {
+		return false, nil
+	}
+	ctx, cancel := s.records.acts.bounded(ctx)
+	defer cancel()
+	if _, err := s.CheckStanding(ctx, actor); err != nil {
+		return false, err
+	}
+	return s.records.acts.prior(ctx, change.binding(actor.UserID))
 }
 
 // Sign-in grants carry the provider's anchor even when the previous

@@ -241,6 +241,7 @@ func (p *accountPlan) idpTrust(ctx context.Context, store mfa.TrustStore, key mf
 		return mfa.IdPTrust{}, err
 	}
 	rec := k.record
+	plaintext := p.trust.plaintext != nil && p.trust.plaintext(key)
 	return mfa.IdPTrust{
 		Key: key, Issuer: rec.Binding.Issuer, Binding: rec.Binding.Digest(), Epoch: rec.Epoch,
 		ChangeSeq: rec.ChangeSeq, From: from,
@@ -249,5 +250,6 @@ func (p *accountPlan) idpTrust(ctx context.Context, store mfa.TrustStore, key mf
 		OnHistory:   rec.OnHistory(),
 		Family:      rec.Family,
 		RequiredAMR: rec.RequiredAMR,
+		TransportOK: mfa.BindingHTTPS(rec.Binding) || plaintext, PlaintextAllowed: plaintext,
 	}, nil
 }

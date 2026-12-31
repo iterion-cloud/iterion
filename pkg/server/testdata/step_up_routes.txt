@@ -21,6 +21,7 @@ DELETE /api/me/mfa/factors/{id}
 DELETE /api/me/sso/links/{provider}/{subject}
 GET /api/me/sso/{provider}/link/start
 POST /api/me/email
+POST /api/me/mfa/link-proofs
 POST /api/me/mfa/recovery
 POST /api/me/mfa/totp/begin
 POST /api/me/mfa/totp/finish
@@ -410,6 +411,7 @@ GET /api/admin/settings/maintenance
 GET /api/admin/settings/platform-credentials
 GET /api/admin/settings/sandbox
 GET /api/admin/settings/usage-caps
+GET /api/admin/sso/providers
 GET /api/admin/users
 GET /api/admin/users/{id}
 GET /api/admin/users/{id}/mfa/exemption
@@ -466,6 +468,7 @@ PUT /api/admin/settings/maintenance
 PUT /api/admin/settings/platform-credentials
 PUT /api/admin/settings/sandbox
 PUT /api/admin/settings/usage-caps
+PUT /api/admin/sso/providers/{provider}/trust
 PUT /api/admin/teams/{id}/caps-override
 PUT /api/admin/teams/{id}/llm-fallback
 PUT /api/admin/teams/{id}/runner-pool
@@ -513,6 +516,7 @@ GET /api/me/gateway
 GET /api/me/github-orgs
 GET /api/me/maintenance
 GET /api/me/mfa
+GET /api/me/mfa/link-proofs
 GET /api/me/mfa/policy
 GET /api/me/oauth/connections
 GET /api/me/pool
@@ -546,6 +550,7 @@ GET /api/orgs/{id}/run-policy
 GET /api/orgs/{id}/settings
 GET /api/orgs/{id}/sso/domains
 GET /api/orgs/{id}/sso/providers
+GET /api/orgs/{id}/sso/providers/{provider_id}/trust
 GET /api/orgs/{id}/teams
 GET /api/orgs/{id}/usage
 GET /api/pools/{id}/entries
@@ -743,6 +748,7 @@ POST /api/orgs/{id}/sso/domains/{domain_id}/verify
 POST /api/orgs/{id}/sso/providers
 POST /api/orgs/{id}/sso/providers/{provider_id}/test
 PUT /api/orgs/{id}/mfa/policy
+PUT /api/orgs/{id}/sso/providers/{provider_id}/trust
 PUT /api/teams/{id}/mfa/policy
 
 [step-up]

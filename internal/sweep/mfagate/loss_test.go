@@ -58,6 +58,7 @@ var unjudgedRemovers = map[string]removal{
 // read in the same transaction, each with that read.
 var accountGiven = map[string]string{
 	"auth.Service.RemoveFactor":      "changeFactor reads it through factorAuthority in the transaction that applies the change",
+	"auth.Service.settleLosses":      "takeSources reads each account in the same transaction, before the act writes the provider's trust record",
 	"auth.Service.applyProofChanges": "the committing evaluation's account, read by the answer's own transaction",
 }
 

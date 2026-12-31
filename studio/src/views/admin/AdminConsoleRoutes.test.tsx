@@ -33,6 +33,9 @@ vi.mock("@/views/admin/settings/SandboxPage", () => ({
 vi.mock("@/views/admin/settings/MfaPolicyPage", () => ({
   default: () => <div>page:/settings/mfa-policy</div>,
 }));
+vi.mock("@/views/admin/IdentityProvidersPage", () => ({
+  default: () => <div>page:/identity-providers</div>,
+}));
 vi.mock("@/views/admin/settings/RunPolicyPage", () => ({
   default: () => <div>page:/settings/run-policy</div>,
 }));

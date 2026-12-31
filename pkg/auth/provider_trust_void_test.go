@@ -268,6 +268,7 @@ func onlyRecoveryCodes(w *flaggedWorld, id Identity) []string {
 	w.Helper()
 	ctx := w.Context()
 	*w.now = w.now.Add(time.Minute)
+	w.proves(w.a, id, mfa.ForFirstEnrolment, id.UserID)
 	offer, err := w.a.BeginTOTP(ctx, id, mfa.TransportPQ)
 	checkRecord(w.T, err)
 	res, err := w.a.FinishTOTP(ctx, id, offer.ID, offer.Ticket, authenticatorCode(w.T, offer.URI, *w.now), mfa.TransportPQ, "ua", "ip")

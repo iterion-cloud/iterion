@@ -37,11 +37,21 @@ func (s *Server) observedOrgOIDCConnector(ctx context.Context, row orgsso.OrgSSO
 	if err != nil {
 		return nil, err
 	}
-	strict := s.outboundStrict()
+	client, strict := s.orgOIDCClient()
 	return oidc.NewGenericConnectorWithSlug(
 		row.OIDCSlug(), row.IssuerURL, row.ClientID, secret, row.DisplayName, row.Scopes,
-		oidc.SafeGenericClient(strict), strict, s.orgTrustObserver(row, wrote),
+		client, strict, s.orgTrustObserver(row, wrote),
 	), nil
+}
+
+// orgOIDCClient is the HTTP client of an org provider's connector, dialing
+// through the SSRF guard, and whether its endpoints must be https.
+func (s *Server) orgOIDCClient() (client *http.Client, strict bool) {
+	strict = s.outboundStrict()
+	if s.orgOIDCHTTP != nil {
+		return s.orgOIDCHTTP, strict
+	}
+	return oidc.SafeGenericClient(strict), strict
 }
 
 // resolveConnector returns the OIDC connector for a provider slug. Global

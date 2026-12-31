@@ -20,14 +20,22 @@ import (
 // carries. /api/auth/me marks individually corrupt orgs unavailable; a read
 // it cannot complete is answered as an error, never as an empty tree.
 type AuthMeResponse struct {
-	MFARecordsArmed bool          `json:"mfa_records_armed"`
-	Restricted      bool          `json:"restricted,omitempty"`
-	User            UserView      `json:"user"`
-	Orgs            []OrgTreeView `json:"orgs"`
-	ActiveOrg       string        `json:"active_org_id,omitempty"`
-	ActiveOrgRole   string        `json:"active_org_role,omitempty"`
-	ActiveTeam      string        `json:"active_team_id,omitempty"`
-	ActiveRole      string        `json:"active_role,omitempty"`
+	MFARecordsArmed bool `json:"mfa_records_armed"`
+	// Restricted reports the session restricted where it works — its team,
+	// else its organization, else the account level —, the restriction the
+	// answer that minted it names. It then carries no active context, and
+	// Orgs lists only the teams the session can still switch to.
+	Restricted bool `json:"restricted,omitempty"`
+	// AccountRestricted reports the session restricted at the account level:
+	// the routes of the account itself (/api/me/…) wait for a factor that
+	// counts there, whatever the session may do in its team.
+	AccountRestricted bool          `json:"account_restricted,omitempty"`
+	User              UserView      `json:"user"`
+	Orgs              []OrgTreeView `json:"orgs"`
+	ActiveOrg         string        `json:"active_org_id,omitempty"`
+	ActiveOrgRole     string        `json:"active_org_role,omitempty"`
+	ActiveTeam        string        `json:"active_team_id,omitempty"`
+	ActiveRole        string        `json:"active_role,omitempty"`
 	// SessionLineage is the lineage of the refresh session the presented
 	// access token belongs to — what POST /api/auth/logout?lineage= names, so
 	// a client's pending sign-out ends that session and no other. Empty for a
@@ -361,6 +369,10 @@ func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, auth.ErrGatewayAccess):
 		s.credentialError(w, r, http.StatusServiceUnavailable, "llm_gateway_unavailable", auth.ErrGatewayAccess.Error())
 		return
+	case errors.Is(err, mfa.ErrReopenRefusedProvider):
+		// Before the policy refusal that wraps it.
+		s.credentialError(w, r, http.StatusBadRequest, "reopen_refused_provider", mfa.ErrReopenRefusedProvider.Error())
+		return
 	case errors.Is(err, auth.ErrPolicyInvalid):
 		s.credentialError(w, r, http.StatusBadRequest, "mfa_policy_invalid", auth.ErrPolicyInvalid.Error())
 		return
@@ -373,11 +385,45 @@ func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, auth.ErrEmailOTPNotArmed):
 		s.credentialError(w, r, http.StatusForbidden, "email_otp_not_armed", auth.ErrEmailOTPNotArmed.Error())
 		return
+	case errors.Is(err, auth.ErrIdPTrustNotArmed):
+		s.credentialError(w, r, http.StatusForbidden, "idp_trust_not_armed", auth.ErrIdPTrustNotArmed.Error())
+		return
+	case errors.Is(err, auth.ErrProviderChanged):
+		s.credentialError(w, r, http.StatusConflict, "provider_changed", auth.ErrProviderChanged.Error())
+		return
+	case errors.Is(err, auth.ErrProviderRebound):
+		s.credentialError(w, r, http.StatusConflict, "provider_rebound", auth.ErrProviderRebound.Error())
+		return
+	case errors.Is(err, auth.ErrFlagRefusedProvider):
+		s.credentialError(w, r, http.StatusBadRequest, "flag_refused_provider", auth.ErrFlagRefusedProvider.Error())
+		return
+	case errors.Is(err, auth.ErrInvalidIssuerFamily):
+		s.credentialError(w, r, http.StatusBadRequest, "invalid_issuer_family", err.Error())
+		return
+	case errors.Is(err, auth.ErrFlagNeedsJWKS):
+		s.credentialError(w, r, http.StatusBadRequest, "flag_needs_jwks", auth.ErrFlagNeedsJWKS.Error())
+		return
+	case errors.Is(err, auth.ErrFlagNeedsHTTPS):
+		// The two refusals of a discovery say what it met: whoever may trust
+		// the provider may test its connection.
+		s.credentialError(w, r, http.StatusBadRequest, "flag_needs_https", err.Error())
+		return
+	case errors.Is(err, auth.ErrFlagNeedsDiscovery):
+		s.credentialError(w, r, http.StatusBadRequest, "flag_needs_discovery", err.Error())
+		return
 	case errors.Is(err, auth.ErrCredentialLimit):
 		s.credentialError(w, r, http.StatusConflict, "credential_limit_reached", auth.ErrCredentialLimit.Error())
 		return
 	case errors.Is(err, auth.ErrResetPathRequired):
 		s.credentialError(w, r, http.StatusForbidden, "admin_reset_required", auth.ErrResetPathRequired.Error())
+		return
+	case errors.Is(err, auth.ErrAdminThroughProvider):
+		s.credentialError(w, r, http.StatusForbidden, "administered_through_provider", auth.ErrAdminThroughProvider.Error())
+		return
+	case errors.Is(err, auth.ErrLinkProofRequired):
+		s.reflectAllowedOrigin(w, r)
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSONStatus(w, http.StatusForbidden, linkProofRequired{ErrorCode: "link_proof_required", Error: auth.ErrLinkProofRequired.Error(), Missing: auth.LinkProofsMissing(err)})
 		return
 	case errors.Is(err, auth.ErrPATPolicy):
 		if id, ok := auth.FromContext(r.Context()); ok && id.Credential == auth.CredentialPAT {
@@ -395,7 +441,7 @@ func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	if errors.Is(err, auth.ErrRestricted) {
-		s.credentialError(w, r, http.StatusForbidden, "restricted_session", auth.ErrRestricted.Error())
+		s.restrictedSession(w, r, auth.RestrictedAtAccount(err))
 		return
 	}
 	if errors.Is(err, auth.ErrStepUp) {
@@ -428,13 +474,27 @@ func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
 			guidance = "Sign in again with an authenticator, a recovery code or a multi-factor sign-in through a trusted identity provider that counts for the account. For first enrollment, prove a primary credential that counts for the account."
 		}
 		age, _ := category.MaximumAge()
+		body := map[string]any{
+			"error_code": "step_up_required", "error": auth.ErrStepUp.Error(),
+			"category": category, "maximum_age_seconds": int(age.Seconds()), "act_id": auth.ActID(r.Context()),
+		}
+		if auth.StepUpNeedsSuperAdmin(err) {
+			body["required_actor"] = "super_admin"
+			switch {
+			case errors.Is(err, auth.ErrLeavesUnprotected):
+				// The one a super-admin lifts by acting under the platform's
+				// authority.
+				body["reason"] = "leaves_unprotected"
+				guidance = "A platform administrator makes this change, with as_platform=1: members rest on this provider alone."
+			case errors.Is(err, auth.ErrWideningTaintedGrant):
+				body["reason"] = "tainted_grant"
+				guidance = "Ask a platform administrator whose own access to this organization does not rest on an identity provider. No proof of yours authorizes this change."
+			}
+		}
+		body["required_proof"] = guidance
 		s.reflectAllowedOrigin(w, r)
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSONStatus(w, http.StatusForbidden, map[string]any{
-			"error_code": "step_up_required", "error": auth.ErrStepUp.Error(),
-			"category": category, "required_proof": guidance,
-			"maximum_age_seconds": int(age.Seconds()), "act_id": auth.ActID(r.Context()),
-		})
+		writeJSONStatus(w, http.StatusForbidden, body)
 		return
 	}
 
@@ -634,11 +694,12 @@ func mapAuthErrorStatus(err error) int {
 		return http.StatusServiceUnavailable
 	case errors.Is(err, auth.ErrPATPolicy), errors.Is(err, auth.ErrPolicyNotMet), errors.Is(err, auth.ErrEmailOTPNotArmed),
 		errors.Is(err, auth.ErrRestricted), errors.Is(err, auth.ErrStepUp), errors.Is(err, auth.ErrSecondFactor),
-		errors.Is(err, auth.ErrResetPathRequired):
+		errors.Is(err, auth.ErrResetPathRequired), errors.Is(err, auth.ErrLinkProofRequired), errors.Is(err, auth.ErrIdPTrustNotArmed), errors.Is(err, auth.ErrWideningTaintedGrant), errors.Is(err, auth.ErrLeavesUnprotected):
 		return http.StatusForbidden
-	case errors.Is(err, auth.ErrPolicyInvalid):
+	case errors.Is(err, auth.ErrPolicyInvalid), errors.Is(err, mfa.ErrReopenRefusedProvider), errors.Is(err, auth.ErrFlagRefusedProvider),
+		errors.Is(err, auth.ErrInvalidIssuerFamily), errors.Is(err, auth.ErrFlagNeedsDiscovery), errors.Is(err, auth.ErrFlagNeedsJWKS), errors.Is(err, auth.ErrFlagNeedsHTTPS):
 		return http.StatusBadRequest
-	case errors.Is(err, auth.ErrPolicyConflict), errors.Is(err, auth.ErrCredentialConflict), errors.Is(err, auth.ErrDispatchHeld), errors.Is(err, auth.ErrOAuthRefreshBusy),
+	case errors.Is(err, auth.ErrProviderChanged), errors.Is(err, auth.ErrProviderRebound), errors.Is(err, auth.ErrPolicyConflict), errors.Is(err, auth.ErrCredentialConflict), errors.Is(err, auth.ErrDispatchHeld), errors.Is(err, auth.ErrOAuthRefreshBusy),
 		errors.Is(err, auth.ErrCredentialLimit):
 		return http.StatusConflict
 	case errors.Is(err, auth.ErrCredentialNotDurable):
@@ -744,6 +805,26 @@ func (s *Server) credentialChangeError(w http.ResponseWriter, r *http.Request, e
 	default:
 		s.authError(w, r, err)
 	}
+}
+
+// restrictedSessionResponse is a restricted_session refusal. Scope "account"
+// says the account level refused an act on the account: the session may still
+// stand in its team, and a client keeps the workspace it shows.
+type restrictedSessionResponse struct {
+	ErrorCode string `json:"error_code"`
+	Error     string `json:"error"`
+	Scope     string `json:"scope,omitempty"`
+	ActID     string `json:"act_id,omitempty"`
+}
+
+func (s *Server) restrictedSession(w http.ResponseWriter, r *http.Request, account bool) {
+	body := restrictedSessionResponse{ErrorCode: "restricted_session", Error: auth.ErrRestricted.Error(), ActID: auth.ActID(r.Context())}
+	if account {
+		body.Scope = string(mfa.ScopeAccount)
+	}
+	s.reflectAllowedOrigin(w, r)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSONStatus(w, http.StatusForbidden, body)
 }
 
 func (s *Server) credentialError(w http.ResponseWriter, r *http.Request, status int, code, message string) {

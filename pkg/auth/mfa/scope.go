@@ -57,6 +57,10 @@ const (
 	Enroll  Use = "enroll"
 )
 
+// ProveLink is a flagged link's own proof beside an act's step-up. It mints
+// no verdict: its answer becomes a LinkReceipt.
+const ProveLink Use = "prove_link"
+
 type Category string
 
 const (

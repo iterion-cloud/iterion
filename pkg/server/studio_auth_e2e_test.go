@@ -171,8 +171,8 @@ func TestStudioAuthenticationServer(t *testing.T) {
 	svc.SetPATReader(nil, pats)
 	var enforced, step, idpTrust atomic.Pointer[time.Time]
 	var unknown atomic.Bool
-	// The step mfa-idp-trust-armed ships with slice 6b; the fixture reads
-	// it armed through the service's observer seam, as the route tests do.
+	// The fixture reads mfa-idp-trust-armed through the service's observer
+	// seam, as the route tests do.
 	svc.SetIdPTrustObserver(func() (time.Time, time.Time, bool) {
 		if at := idpTrust.Load(); at != nil {
 			return *at, *at, !unknown.Load()
@@ -318,9 +318,12 @@ func TestStudioAuthenticationServer(t *testing.T) {
 			states.orgNext.Store(&row)
 			value = row.TenantID
 		case "emailOTP":
-			// Arm the email OTP's allowance, allow it at the platform with
-			// no enrolment grace and require aal1 of the member's team.
+			// Arm the email OTP's allowance through its predecessors, allow
+			// it at the platform with no enrolment grace and require aal1 of
+			// the member's team.
 			at := now()
+			enforced.CompareAndSwap(nil, &at)
+			step.CompareAndSwap(nil, &at)
 			idpTrust.Store(&at)
 			session, err := svc.Login(ctx, owner.Email, adminPassword, "browser", "127.0.0.1")
 			must(err)
