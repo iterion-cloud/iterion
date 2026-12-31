@@ -244,13 +244,13 @@ func (s *Service) resolvePolicy(tx context.Context, u identity.User, r *mfa.Requ
 		return mfa.Guidance{}, err
 	}
 	info := st.resolve(r)
-	if len(info.Warnings) > 0 && s.listPAT != nil {
+	if len(info.Warnings) > 0 && s.announces() {
 		for _, w := range info.Warnings {
 			if slices.ContainsFunc(st.current.Warnings, func(n mfa.Notice) bool { return n.Scope == w.Scope && n.Deadline.Equal(w.Deadline) }) {
 				continue
 			}
 			risk, lookupErr := s.risk(tx, u, st, w)
-			if risk || lookupErr != nil {
+			if risk.any() || lookupErr != nil {
 				st.current.Schedule([]mfa.Warning{w}, st.now)
 			}
 		}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -310,8 +311,14 @@ func (b Backfill) plan(ctx context.Context, store identity.Store, id string, cla
 		if source.store == nil {
 			continue
 		}
-		rows, err := source.store.ProofRecords(ctx, id)
+		rows, err := source.store.ProofHeads(ctx, id)
 		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(rows, func(r ProofRecord) bool { return !b.writers.annotated(source.kind, r) }) {
+			continue
+		}
+		if rows, err = source.store.ProofRecords(ctx, id); err != nil {
 			return nil, err
 		}
 		for _, change := range b.writers.planProofs(source.store, source.kind, rows, standIn, claim, now) {

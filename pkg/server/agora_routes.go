@@ -50,6 +50,20 @@ func (s *Server) wireAgora() {
 	if s.authSvc == nil || s.agoraDevices == nil {
 		return
 	}
+	s.authSvc.SetDeviceLister(func(ctx context.Context, userID string, now time.Time) ([]auth.DeviceSnapshot, error) {
+		if !s.agoraOn() {
+			return nil, nil
+		}
+		rows, err := s.agoraDevices.ListByUser(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]auth.DeviceSnapshot, 0, len(rows))
+		for _, d := range rows {
+			out = append(out, s.agoraDeviceSnapshot(d, now))
+		}
+		return out, nil
+	})
 	if s.cfg.AgoraStore == nil {
 		s.authSvc.SetDeviceRevoker(s.agoraDevices)
 		return
@@ -173,25 +187,27 @@ func (s *Server) verifyAgoraToken(r *http.Request) (devicetoken.Device, error) {
 // agoraDeviceStanding asks what the row cannot say: the account, its
 // membership, its sign-outs and the organisation, as they are now.
 func (s *Server) agoraDeviceStanding(ctx context.Context, d devicetoken.Device) (identity.Org, error) {
-	return s.authSvc.DeviceStanding(ctx, auth.DeviceSnapshot{
+	return s.authSvc.DeviceStanding(ctx, s.agoraDeviceSnapshot(d, time.Now().UTC()))
+}
+
+func (s *Server) agoraDeviceSnapshot(d devicetoken.Device, now time.Time) auth.DeviceSnapshot {
+	return auth.DeviceSnapshot{
 		ID: d.ID, UserID: d.UserID, OrgID: d.OrgID, Membership: d.Membership, ProofKind: devicetoken.ProofKind,
-		Usable: d.Usable(time.Now().UTC(), s.cfg.AgoraTokenMaxTTL),
-		Floor:  d.TokenFloor, RevocationFloor: d.TokenRevocationFloor,
+		Usable: d.Usable(now, s.cfg.AgoraTokenMaxTTL), Expires: d.ExpiresAt(s.cfg.AgoraTokenMaxTTL),
+		Floor: d.TokenFloor, RevocationFloor: d.TokenRevocationFloor,
 		Assurance: d.Assurance, Stamp: d.ProofStamp,
-	})
+	}
 }
 
 // agoraDeviceAdmitted refuses a device that does not stand now, or whose
 // organisation is closed to Agora.
 func (s *Server) agoraDeviceAdmitted(ctx context.Context, d devicetoken.Device) error {
 	org, err := s.agoraDeviceStanding(ctx, d)
-	if err == nil && !agoraOpenFor(org) {
+	if err == nil && !org.AgoraOpen() {
 		err = errAgoraNotEnabled
 	}
 	return err
 }
-
-func agoraOpenFor(o identity.Org) bool { return o.AgoraEnabled && !o.Suspended() }
 
 // agoraRefusal answers a request on the relay's routes with the contract's
 // code. A read that failed is the server's fault: a client drops its token on
@@ -282,7 +298,7 @@ func (s *Server) handleListAgoraDevices(w http.ResponseWriter, r *http.Request) 
 		out.Devices = append(out.Devices, agoraDeviceView{
 			ID: d.ID, OrgID: d.OrgID, Label: d.Label, CreatedAt: d.CreatedAt, IssuedAt: d.IssuedAt,
 			ExpiresAt: d.ExpiresAt(s.cfg.AgoraTokenMaxTTL), LastUsedAt: d.LastUsedAt,
-			Active: err == nil && agoraOpenFor(org),
+			Active: err == nil && org.AgoraOpen(),
 		})
 	}
 	memberships, err := s.authStore().ListOrgMembershipsByUser(r.Context(), id.UserID)
@@ -302,7 +318,7 @@ func (s *Server) handleListAgoraDevices(w http.ResponseWriter, r *http.Request) 
 			s.identityFailure(w, r, fmt.Errorf("read an organisation of an account: %w", err))
 			return
 		}
-		if agoraOpenFor(org) {
+		if org.AgoraOpen() {
 			out.Organizations = append(out.Organizations, agoraOrgView{ID: org.ID, Name: org.Name})
 		}
 	}
@@ -344,7 +360,7 @@ func (s *Server) agoraOrgFor(ctx context.Context, userID, orgID string) (string,
 	m, err := s.authStore().IdentifyOrgMembership(ctx, userID, orgID)
 	if err == nil {
 		var org identity.Org
-		if org, err = s.authStore().GetOrg(ctx, orgID); err == nil && !agoraOpenFor(org) {
+		if org, err = s.authStore().GetOrg(ctx, orgID); err == nil && !org.AgoraOpen() {
 			err = errAgoraNotEnabled
 		}
 	}
@@ -611,7 +627,7 @@ func (s *Server) agoraApprovalStands(ctx context.Context, g devicetoken.Grant, d
 	if errors.Is(err, auth.ErrTokenRevoked) {
 		return errAgoraCode
 	}
-	if err == nil && !agoraOpenFor(org) {
+	if err == nil && !org.AgoraOpen() {
 		return errAgoraNotEnabled
 	}
 	return err

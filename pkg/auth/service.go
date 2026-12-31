@@ -154,6 +154,7 @@ type Service struct {
 	offline                bool
 	readPAT                PATReader
 	listPAT                PATLister
+	listDevices            DeviceLister
 	devices                *deviceEnds
 	gateway                *gatewayEnds
 	writePAT               PATWriter

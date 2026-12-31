@@ -609,6 +609,10 @@ func (o Org) Suspended() bool {
 	return s == TeamStatusSuspended || s == TeamStatusPendingDeletion
 }
 
+// AgoraOpen reports whether the org's Agora devices are served: its switch
+// is on and it is not suspended.
+func (o Org) AgoraOpen() bool { return o.AgoraEnabled && !o.Suspended() }
+
 // PendingDeletion reports whether the org is soft-deleted and awaiting purge.
 func (o Org) PendingDeletion() bool { return o.EffectiveStatus() == TeamStatusPendingDeletion }
 

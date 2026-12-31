@@ -24,6 +24,14 @@ func (s *MemoryStore) ProofRecords(ctx context.Context, userID string) ([]auth.P
 	return out, nil
 }
 
+func (s *MemoryStore) ProofHeads(ctx context.Context, userID string) ([]auth.ProofRecord, error) {
+	rows, err := s.ProofRecords(ctx, userID)
+	for i, r := range rows {
+		rows[i] = r.Head()
+	}
+	return rows, err
+}
+
 func (s *MemoryStore) AnnotateProof(ctx context.Context, before auth.ProofRecord, next mfa.Assurance, stamp *identity.ProvenanceStamp) error {
 	s, unlock, err := s.view(ctx)
 	if err != nil {

@@ -26,10 +26,17 @@ type DeviceSnapshot struct {
 	Membership             string // identity.OrgMembership.ID, at the approval
 	ProofKind              string
 	Usable                 bool
+	Expires                *time.Time // nil for never
 	Floor, RevocationFloor int64
 	Assurance              *mfa.Assurance
 	Stamp                  *identity.ProvenanceStamp
 }
+
+// DeviceLister answers the devices of an account, read just now.
+type DeviceLister func(ctx context.Context, userID string, now time.Time) ([]DeviceSnapshot, error)
+
+// SetDeviceLister wires the devices a policy deadline is announced for.
+func (s *Service) SetDeviceLister(list DeviceLister) { s.listDevices = list }
 
 // deviceEnds is the devices' side of what ends an account's access. The
 // service and its grant guard share it, so a revoker set after NewService
@@ -122,24 +129,14 @@ func (s *Service) DeviceStanding(ctx context.Context, row DeviceSnapshot) (ident
 		if refusal := sessionRefusal(u); refusal != nil {
 			return refuse(refusal.Error())
 		}
-		if u.TokenFloor != row.Floor || u.TokenRevocationFloor != row.RevocationFloor {
-			return refuse("its account ended the tokens given before")
-		}
-		m, err := s.store.GetOrgMembership(tx, u.ID, row.OrgID)
-		if errors.Is(err, identity.ErrNotFound) {
-			return refuse("its account is not a member of its organisation")
-		}
+		held, ended, err := s.deviceHeld(tx, u, row)
 		if err != nil {
-			return fmt.Errorf("auth: read the membership of a device's account: %w", err)
+			return err
 		}
-		if m.ID != row.Membership {
-			return refuse("the membership it was approved under ended")
+		if ended != "" {
+			return refuse(ended)
 		}
-		if org, err = s.store.GetOrg(tx, row.OrgID); errors.Is(err, identity.ErrNotFound) {
-			return refuse("its organisation no longer exists")
-		} else if err != nil {
-			return fmt.Errorf("auth: read the organisation of a device: %w", err)
-		}
+		org = held
 		u, account, err := s.facts(tx, u)
 		if err != nil {
 			return err
@@ -158,4 +155,31 @@ func (s *Service) DeviceStanding(ctx context.Context, row DeviceSnapshot) (ident
 		return identity.Org{}, err
 	}
 	return org, nil
+}
+
+// deviceHeld reads what holds a device of the account u: the account's token
+// floors, the membership it was approved under, its organisation. ended says
+// which one ended, and is empty while they all stand.
+func (s *Service) deviceHeld(tx context.Context, u identity.User, row DeviceSnapshot) (org identity.Org, ended string, err error) {
+	if u.TokenFloor != row.Floor || u.TokenRevocationFloor != row.RevocationFloor {
+		return identity.Org{}, "its account ended the tokens given before", nil
+	}
+	m, err := s.store.GetOrgMembership(tx, u.ID, row.OrgID)
+	if errors.Is(err, identity.ErrNotFound) {
+		return identity.Org{}, "its account is not a member of its organisation", nil
+	}
+	if err != nil {
+		return identity.Org{}, "", fmt.Errorf("auth: read the membership of a device's account: %w", err)
+	}
+	if m.ID != row.Membership {
+		return identity.Org{}, "the membership it was approved under ended", nil
+	}
+	org, err = s.store.GetOrg(tx, row.OrgID)
+	if errors.Is(err, identity.ErrNotFound) {
+		return identity.Org{}, "its organisation no longer exists", nil
+	}
+	if err != nil {
+		return identity.Org{}, "", fmt.Errorf("auth: read the organisation of a device: %w", err)
+	}
+	return org, "", nil
 }

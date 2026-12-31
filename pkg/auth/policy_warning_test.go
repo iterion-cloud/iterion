@@ -282,6 +282,10 @@ func TestPolicyWarnings(t *testing.T) {
 		}{
 			{"revoked", func(f *warningFixture) { f.row.Usable = false }},
 			{"standing", func(f *warningFixture) { f.row.Floor++ }},
+			{"expiring-before", func(f *warningFixture) {
+				before := f.read().Warnings[0].Deadline.Add(-time.Second)
+				f.row.Expires = &before
+			}},
 			{"different-owner", func(f *warningFixture) { f.row.UserID = "other" }},
 			{"different-pin", func(f *warningFixture) { f.row.TeamID = "other-team" }},
 			{"default-moved", func(f *warningFixture) {

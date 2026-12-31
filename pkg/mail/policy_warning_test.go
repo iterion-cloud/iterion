@@ -9,14 +9,14 @@ import (
 func TestPolicyWarningMIME(t *testing.T) {
 	due := time.UnixMilli(1800000000000)
 	const owner, setter = "private-owner", "team:private-setter"
-	m := RenderPolicyWarning("owner@example.test", owner, setter, due)
-	if m.MessageID == "" || m.MessageID != RenderPolicyWarning(m.To, owner, setter, due.UTC()).MessageID {
+	m := RenderPolicyWarning("owner@example.test", PolicyWarningData{User: owner, Scope: setter, Due: due, Tokens: true})
+	if m.MessageID == "" || m.MessageID != RenderPolicyWarning(m.To, PolicyWarningData{User: owner, Scope: setter, Due: due.UTC(), Tokens: true}).MessageID {
 		t.Fatal("delivery retries require a stable id")
 	}
 	for _, different := range []Message{
-		RenderPolicyWarning(m.To, owner, setter, due.Add(-time.Millisecond)),
-		RenderPolicyWarning(m.To, "another-owner", setter, due),
-		RenderPolicyWarning(m.To, owner, "team:another-setter", due),
+		RenderPolicyWarning(m.To, PolicyWarningData{User: owner, Scope: setter, Due: due.Add(-time.Millisecond), Tokens: true}),
+		RenderPolicyWarning(m.To, PolicyWarningData{User: "another-owner", Scope: setter, Due: due, Tokens: true}),
+		RenderPolicyWarning(m.To, PolicyWarningData{User: owner, Scope: "team:another-setter", Due: due, Tokens: true}),
 	} {
 		if m.MessageID == different.MessageID {
 			t.Fatal("delivery id shared by distinct notices")

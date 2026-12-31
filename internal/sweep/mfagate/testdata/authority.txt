@@ -774,7 +774,7 @@ authority pkg/auth.Service.removeAccountAccess pkg/identity.User.HasPlatformRole
 authority pkg/auth.Service.removeAccountAccess pkg/identity.User.IsSuperAdmin 3
 authority pkg/auth.Service.rescope pkg/auth.Identity.IsSuperAdmin 2
 authority pkg/auth.Service.rescope pkg/identity.User.IsSuperAdmin 2
-authority pkg/auth.Service.risk pkg/identity.User.IsSuperAdmin 1
+authority pkg/auth.Service.tokenAtRisk pkg/identity.User.IsSuperAdmin 1
 authority pkg/auth.Service.roleFacts pkg/identity.OrgMembership.GatewayAdmin 1
 authority pkg/auth.Service.roleFacts pkg/identity.User.HasPlatformRole 1
 authority pkg/auth.Service.selectAuthority pkg/identity.OrgMembership.GatewayAdmin 1
@@ -1402,7 +1402,7 @@ factor pkg/auth.Service.recordLink pkg/auth/mfa.Verdict.Restricted 1
 factor pkg/auth.Service.removeSessionLinks pkg/auth/mfa.Verdict.Authority 1
 factor pkg/auth.Service.rescope pkg/auth/mfa.Verdict.Restricted 1
 factor pkg/auth.Service.reset pkg/auth/mfa.Store.DeleteByUser 1
-factor pkg/auth.Service.risk pkg/auth/mfa.Evaluate 1
+factor pkg/auth.Service.endsAt pkg/auth/mfa.Evaluate 1
 factor pkg/auth.Service.selectAuthority pkg/auth/mfa.Scope.Valid 1
 factor pkg/auth.Service.signLogin pkg/auth/mfa.Verdict.ValidFor 1
 factor pkg/auth.Service.signLogin pkg/auth/mfa.Verdict.ValidGeneration 1
@@ -2969,7 +2969,7 @@ scope pkg/auth.Service.CreateTeamFor pkg/identity.Store.GetOrgMembership 1
 scope pkg/auth.Service.CreateUserAndPersonalTeam pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/auth.Service.DeleteOrgCascade pkg/identity.Store.ListMembershipsByTeam 1
 scope pkg/auth.Service.DeleteOrgCascade pkg/identity.Store.ListOrgMembershipsByOrg 1
-scope pkg/auth.Service.DeviceStanding pkg/identity.Store.GetOrgMembership 1
+scope pkg/auth.Service.deviceHeld pkg/identity.Store.GetOrgMembership 1
 scope pkg/auth.Service.EndOrgMember pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/auth.Service.EraseUser pkg/identity.Store.ListOrgMembershipsByUser 1
 scope pkg/auth.Service.RememberDuration pkg/identity.Store.ListMembershipsByUser 1
@@ -2997,8 +2997,8 @@ scope pkg/auth.Service.presentationRequest pkg/identity.Store.GetMembership 1
 scope pkg/auth.Service.providerGrants pkg/identity.Store.GetOrgMembership 1
 scope pkg/auth.Service.reconcileGitHubGrants pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/auth.Service.resolveOrgForTeam pkg/identity.Store.GetOrgMembership 1
-scope pkg/auth.Service.risk pkg/identity.Store.GetMembership 1
-scope pkg/auth.Service.risk pkg/identity.Store.ListMembershipsByUser 1
+scope pkg/auth.Service.tokenAtRisk pkg/identity.Store.GetMembership 1
+scope pkg/auth.Service.tokenAtRisk pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/auth.Service.roleFacts pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/auth.Service.roleFacts pkg/identity.Store.ListOrgMembershipsByUser 1
 scope pkg/auth.Service.rosterAuthority pkg/identity.Store.GetMembership 2
@@ -3180,8 +3180,8 @@ sink pkg/auth.Service.DeleteOrgCascade pkg/identity.Store.DeleteTeam 1
 sink pkg/auth.Service.DeleteOrgCascade pkg/identity.Store.GetOrg 1
 sink pkg/auth.Service.DeleteOrgCascade pkg/identity.Store.ListMembershipsByTeam 1
 sink pkg/auth.Service.DeleteOrgCascade pkg/identity.Store.ListTeamsByOrg 1
-sink pkg/auth.Service.DeviceStanding pkg/identity.Store.GetOrg 1
-sink pkg/auth.Service.DeviceStanding pkg/identity.Store.GetOrgMembership 1
+sink pkg/auth.Service.deviceHeld pkg/identity.Store.GetOrg 1
+sink pkg/auth.Service.deviceHeld pkg/identity.Store.GetOrgMembership 1
 sink pkg/auth.Service.EndOrgMember pkg/identity.Store.ListTeamsByOrg 1
 sink pkg/auth.Service.EraseUser pkg/auth.Service.MarkOrgForDeletion 1
 sink pkg/auth.Service.FollowAddressInPersonalSpace pkg/identity.Store.GetOrg 1

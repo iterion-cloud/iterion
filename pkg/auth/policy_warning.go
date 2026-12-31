@@ -11,11 +11,39 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/mail"
 )
 
-// A personal token at risk still works today but its frozen proofs
-// cannot satisfy the setter at the future deadline. Simulations run on
-// private copies, never opening grace for an unrelated landing.
-func (s *Service) risk(tx context.Context, u identity.User, st policyState, w mfa.Warning) (bool, error) {
-	if !st.now.Before(w.Deadline) || sessionRefusal(u) != nil || u.Email == "" || s.listPAT == nil {
+// policyRisk names what a policy's deadline will end for an account.
+type policyRisk struct{ tokens, devices bool }
+
+func (r policyRisk) any() bool { return r.tokens || r.devices }
+
+// announces reports whether this process reads a kind of credential a
+// deadline can end.
+func (s *Service) announces() bool { return s.listPAT != nil || s.listDevices != nil }
+
+// A credential at risk still works today, would live past the deadline, and
+// its frozen proofs cannot satisfy the setter then. Beside an error, risk
+// answers for the kind it could read: a row that does not decode holds back no
+// notice of the other kind. An operation MongoDB refuses ends the transaction,
+// and the worker starts again.
+func (s *Service) risk(tx context.Context, u identity.User, st policyState, w mfa.Warning) (policyRisk, error) {
+	var at policyRisk
+	if !st.now.Before(w.Deadline) || sessionRefusal(u) != nil || u.Email == "" {
+		return at, nil
+	}
+	var tokens, devices error
+	at.tokens, tokens = s.tokenAtRisk(tx, u, st, w)
+	at.devices, devices = s.deviceAtRisk(tx, u, st, w)
+	return at, errors.Join(tokens, devices)
+}
+
+// outlives reports whether a credential's own lifetime reaches a deadline. One
+// that ends before has a date of its own, which the policy does not change.
+func outlives(expires *time.Time, deadline time.Time) bool {
+	return expires == nil || !expires.Before(deadline)
+}
+
+func (s *Service) tokenAtRisk(tx context.Context, u identity.User, st policyState, w mfa.Warning) (bool, error) {
+	if s.listPAT == nil {
 		return false, nil
 	}
 	rows, err := s.listPAT(tx, u.ID, st.now)
@@ -23,7 +51,7 @@ func (s *Service) risk(tx context.Context, u identity.User, st policyState, w mf
 		return false, err
 	}
 	for _, row := range rows {
-		if !row.stands(u) || row.ID == "" {
+		if !row.stands(u) || row.ID == "" || !outlives(row.Expires, w.Deadline) {
 			continue
 		}
 		team := row.TeamID
@@ -52,21 +80,54 @@ func (s *Service) risk(tx context.Context, u identity.User, st policyState, w mf
 			}
 			scope = landing(t.OrgID, t.ID)
 		}
-		clone := st.current.Clone()
-		policy, info := st.snapshot.ResolveFor(&clone, st.facts, scope, "", st.now, st.armedAt)
-		req := mfa.Request{AccountID: u.ID, Root: row.ID, Use: mfa.Check, Scope: scope, PAT: true, Account: st.facts.Account, Policy: policy, Now: st.now, Carried: s.patProof(row, u.ID, row.ID), RecordsArmed: s.RecordsArmed(), StepUpArmed: st.facts.StepUpArmed}
-		if mfa.Evaluate(req).Outcome != mfa.Full {
-			continue
-		}
-		// One intent represents the setter and date. The required level
-		// may have changed without moving that date.
-		if slices.ContainsFunc(info.Warnings, func(cur mfa.Warning) bool {
-			return cur.Scope == w.Scope && cur.Deadline.Equal(w.Deadline) && policy.AtRisk(req, cur, st.facts)
-		}) {
+		if s.endsAt(u, st, w, row.ID, scope, s.patProof(row, u.ID, row.ID)) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+func (s *Service) deviceAtRisk(tx context.Context, u identity.User, st policyState, w mfa.Warning) (bool, error) {
+	if s.listDevices == nil {
+		return false, nil
+	}
+	rows, err := s.listDevices(tx, u.ID, st.now)
+	if err != nil {
+		return false, err
+	}
+	for _, row := range rows {
+		if !row.Usable || row.UserID != u.ID || row.ID == "" || row.OrgID == "" || !outlives(row.Expires, w.Deadline) {
+			continue
+		}
+		org, ended, err := s.deviceHeld(tx, u, row)
+		if err != nil {
+			return false, err
+		}
+		if ended != "" || !org.AgoraOpen() {
+			continue
+		}
+		if s.endsAt(u, st, w, row.ID, mfa.ScopeForOrg(row.OrgID), s.carriedProof(row.ProofKind, row.Assurance, row.Stamp, u.ID, row.ID)) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// endsAt reports whether a credential whose proofs are frozen works at scope
+// now and stops at w's deadline. The simulation runs on private copies,
+// never opening grace for an unrelated landing.
+func (s *Service) endsAt(u identity.User, st policyState, w mfa.Warning, root string, scope mfa.Scope, carried mfa.Assurance) bool {
+	clone := st.current.Clone()
+	policy, info := st.snapshot.ResolveFor(&clone, st.facts, scope, "", st.now, st.armedAt)
+	req := mfa.Request{AccountID: u.ID, Root: root, Use: mfa.Check, Scope: scope, PAT: true, Account: st.facts.Account, Policy: policy, Now: st.now, Carried: carried, RecordsArmed: s.RecordsArmed(), StepUpArmed: st.facts.StepUpArmed}
+	if mfa.Evaluate(req).Outcome != mfa.Full {
+		return false
+	}
+	// One intent represents the setter and date. The required level
+	// may have changed without moving that date.
+	return slices.ContainsFunc(info.Warnings, func(cur mfa.Warning) bool {
+		return cur.Scope == w.Scope && cur.Deadline.Equal(w.Deadline) && policy.AtRisk(req, cur, st.facts)
+	})
 }
 
 func sameWarningLease(n, lease mfa.Notice) bool {
@@ -76,10 +137,11 @@ func sameWarningLease(n, lease mfa.Notice) bool {
 // A lease reserves work, never permission to disclose it. Another pod
 // may have removed the account, changed its address or cured the risk
 // while the lease was committing. Re-read all of those facts together.
-func (s *Service) confirmWarning(ctx context.Context, id, recipient string, lease mfa.Notice) (bool, error) {
-	ready := false
+func (s *Service) confirmWarning(ctx context.Context, id, recipient string, lease mfa.Notice) (policyRisk, error) {
+	var ready policyRisk
+	var unread error
 	err := s.policyRead(ctx, func(tx context.Context) error {
-		ready = false
+		ready, unread = policyRisk{}, nil
 		u, a, err := s.facts(tx, identity.User{ID: id})
 		if errors.Is(err, identity.ErrNotFound) {
 			return nil
@@ -96,14 +158,14 @@ func (s *Service) confirmWarning(ctx context.Context, id, recipient string, leas
 			return nil
 		}
 		active, err := s.risk(tx, u, st, lease.Warning)
-		if err != nil {
+		if err != nil && !active.any() {
 			return err
 		}
-		if active && recipient == u.Email {
-			ready = true
+		if active.any() && recipient == u.Email {
+			ready, unread = active, err
 			return nil
 		}
-		if active {
+		if active.any() {
 			// Let a new dispatch establish the changed recipient.
 			st.current.Warnings[i].LeaseUntil = time.Time{}
 		} else {
@@ -112,6 +174,9 @@ func (s *Service) confirmWarning(ctx context.Context, id, recipient string, leas
 		st.current.Reschedule(st.now)
 		return s.savePolicyState(tx, st)
 	})
+	if err == nil && unread != nil && s.logger != nil {
+		s.logger.Warn("auth: the deadline notice of account %s names only the credentials that could be read: %v", id, unread)
+	}
 	return ready, err
 }
 
@@ -140,10 +205,10 @@ func (s *Service) deliverWarning(ctx context.Context, id string) error {
 			}
 			if !n.Sent && to == "" && !n.LeaseUntil.After(st.now) {
 				active, err := s.risk(tx, u, st, n.Warning)
-				if err != nil {
+				if err != nil && !active.any() {
 					return err
 				}
-				if !active {
+				if !active.any() {
 					continue
 				}
 				n.LeaseUntil = st.now.Add(2*noticeSendTimeout + time.Minute)
@@ -159,7 +224,7 @@ func (s *Service) deliverWarning(ctx context.Context, id string) error {
 		return err
 	}
 	ready, err := s.confirmWarning(ctx, id, to, lease)
-	if err != nil || !ready || !s.EmailEnabled() {
+	if err != nil || !ready.any() || !s.EmailEnabled() {
 		return err
 	}
 	if !s.MFAAvailable() {
@@ -167,7 +232,7 @@ func (s *Service) deliverWarning(ctx context.Context, id string) error {
 	}
 	send, cancel := context.WithTimeout(ctx, noticeSendTimeout)
 	defer cancel()
-	if err = s.mailer.Send(send, mail.RenderPolicyWarning(to, id, lease.Scope, lease.Deadline)); err != nil {
+	if err = s.mailer.Send(send, mail.RenderPolicyWarning(to, mail.PolicyWarningData{User: id, Scope: lease.Scope, Due: lease.Deadline, Tokens: ready.tokens, Devices: ready.devices})); err != nil {
 		return err
 	}
 	return s.policyRead(ctx, func(tx context.Context) error {
@@ -192,7 +257,7 @@ func (s *Service) deliverWarning(ctx context.Context, id string) error {
 }
 
 func (s *Service) sendWarnings(ctx context.Context) error {
-	if !s.EmailEnabled() || s.listPAT == nil || s.records == nil || !s.MFAAvailable() {
+	if !s.EmailEnabled() || !s.announces() || s.records == nil || !s.MFAAvailable() {
 		return nil
 	}
 	now, err := s.sessions.Now(ctx)

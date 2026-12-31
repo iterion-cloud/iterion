@@ -16,6 +16,7 @@ type PATSnapshot struct {
 	ID, TeamID             string
 	UserID                 string
 	Usable                 bool
+	Expires                *time.Time // nil for never
 	Floor, RevocationFloor int64
 	Assurance              *mfa.Assurance
 	Stamp                  *identity.ProvenanceStamp

@@ -69,9 +69,13 @@ func (r *electionRouter) CreateSession(ctx context.Context, s Session) error {
 	return r.SessionStore.CreateSession(ctx, s)
 }
 
-// ProofRecords and AnnotateProof make the router a ProofStore (Backfill).
+// ProofRecords, ProofHeads and AnnotateProof make the router a ProofStore (Backfill).
 func (r *electionRouter) ProofRecords(ctx context.Context, id string) ([]ProofRecord, error) {
 	return r.SessionStore.(ProofStore).ProofRecords(ctx, id)
+}
+
+func (r *electionRouter) ProofHeads(ctx context.Context, id string) ([]ProofRecord, error) {
+	return r.SessionStore.(ProofStore).ProofHeads(ctx, id)
 }
 
 func (r *electionRouter) AnnotateProof(ctx context.Context, before ProofRecord, a mfa.Assurance, s *identity.ProvenanceStamp) error {

@@ -138,12 +138,28 @@ func RenderFactorChanged(to string) Message {
 	return Message{To: to, Subject: "Your iterion sign-in settings changed", TextBody: body, HTMLBody: "<p>" + body + "</p>"}
 }
 
+// PolicyWarningData is what a sign-in policy's deadline will end for one
+// account. User and Scope only key the delivery.
+type PolicyWarningData struct {
+	User, Scope string
+	Due         time.Time
+	// Tokens and Devices say which kinds of credential stop.
+	Tokens, Devices bool
+}
+
 // RenderPolicyWarning identifies retries of one owner, setter and due
 // date without sending account, tenant or credential IDs in the message.
-func RenderPolicyWarning(to, user, scope string, due time.Time) Message {
-	key := sha512.Sum384([]byte(fmt.Sprintf("%q/%q/%d", user, scope, due.UnixMilli())))
-	body := "A personal access token on your iterion account will stop working on " + due.UTC().Format("2 January 2006 at 15:04:05 UTC") + ". Sign in, complete the required authentication and replace affected tokens before then."
-	return Message{To: to, MessageID: fmt.Sprintf("mfa-%x@iterion.invalid", key), Subject: "Review your iterion personal access tokens", TextBody: body, HTMLBody: "<p>" + body + "</p>"}
+func RenderPolicyWarning(to string, d PolicyWarningData) Message {
+	key := sha512.Sum384([]byte(fmt.Sprintf("%q/%q/%d", d.User, d.Scope, d.Due.UnixMilli())))
+	what, act, subject := "A personal access token", "replace affected tokens", "personal access tokens"
+	switch {
+	case d.Tokens && d.Devices:
+		what, act, subject = "A personal access token and an Agora device", "replace affected tokens and connect affected devices again", "personal access tokens and Agora devices"
+	case d.Devices:
+		what, act, subject = "An Agora device", "connect affected devices again", "Agora devices"
+	}
+	body := what + " on your iterion account will stop working on " + d.Due.UTC().Format("2 January 2006 at 15:04:05 UTC") + ". Sign in, complete the required authentication and " + act + " before then."
+	return Message{To: to, MessageID: fmt.Sprintf("mfa-%x@iterion.invalid", key), Subject: "Review your iterion " + subject, TextBody: body, HTMLBody: "<p>" + body + "</p>"}
 }
 
 // NewDeviceData is what a new-device notice names: when the sign-in

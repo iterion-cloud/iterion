@@ -29,6 +29,10 @@ type ProofRecord struct {
 
 type ProofStore interface {
 	ProofRecords(context.Context, string) ([]ProofRecord, error)
+	// ProofHeads is ProofRecords with each assurance cut to its version. A
+	// session row holds every proof of its lineage, so what a request reads
+	// of the account's rows must not grow with them.
+	ProofHeads(context.Context, string) ([]ProofRecord, error)
 	AnnotateProof(context.Context, ProofRecord, mfa.Assurance, *identity.ProvenanceStamp) error
 }
 
@@ -44,6 +48,14 @@ func (r ProofRecord) valid(kind string) bool {
 	return r.Assurance != nil && r.Assurance.Version == mfa.AssuranceVersion && r.ProofStamp.Matches(r.binding(kind)...)
 }
 
+// Head is the record as ProofHeads answers it.
+func (r ProofRecord) Head() ProofRecord {
+	if r.Assurance != nil {
+		r.Assurance = &mfa.Assurance{Version: r.Assurance.Version}
+	}
+	return r
+}
+
 type proofChange struct {
 	store     ProofStore
 	row       ProofRecord
@@ -57,11 +69,18 @@ type proofChange struct {
 func planProofs(store ProofStore, kind string, rows []ProofRecord, standIn mfa.Anchors, claim, now time.Time) []proofChange {
 	return writerEpoch(nil).planProofs(store, kind, rows, standIn, claim, now)
 }
+
+// annotated reports whether a row's proof stands as it is. It reads the head
+// alone, so it answers the same of a record and of its head.
+func (e writerEpoch) annotated(kind string, r ProofRecord) bool {
+	return r.valid(kind) && e.trusted(r.ProofStamp)
+}
+
 func (e writerEpoch) planProofs(store ProofStore, kind string, rows []ProofRecord, standIn mfa.Anchors, claim, now time.Time) []proofChange {
 	byLineage := map[string]mfa.Assurance{}
 	if kind == "session" {
 		for _, r := range rows {
-			if !r.valid(kind) || !e.trusted(r.ProofStamp) {
+			if !e.annotated(kind, r) {
 				continue
 			}
 			root := r.binding(kind)[2]
@@ -74,7 +93,7 @@ func (e writerEpoch) planProofs(store ProofStore, kind string, rows []ProofRecor
 	}
 	var out []proofChange
 	for _, r := range rows {
-		if r.valid(kind) && e.trusted(r.ProofStamp) {
+		if e.annotated(kind, r) {
 			continue
 		}
 		key := r.binding(kind)
@@ -103,6 +122,16 @@ func sessionProof(s Session) ProofRecord {
 }
 
 func (m *MemorySessionStore) ProofRecords(ctx context.Context, id string) ([]ProofRecord, error) {
+	return m.proofs(ctx, id, sessionProof)
+}
+
+func (m *MemorySessionStore) ProofHeads(ctx context.Context, id string) ([]ProofRecord, error) {
+	return m.proofs(ctx, id, func(s Session) ProofRecord {
+		return ProofRecord{ID: s.ID, UserID: s.UserID, Lineage: s.LineageID, IssuedAt: s.IssuedAt, Assurance: s.Assurance, ProofStamp: s.ProofStamp.Clone()}.Head()
+	})
+}
+
+func (m *MemorySessionStore) proofs(ctx context.Context, id string, project func(Session) ProofRecord) ([]ProofRecord, error) {
 	v, unlock, err := m.view(ctx)
 	if err != nil {
 		return nil, err
@@ -110,7 +139,7 @@ func (m *MemorySessionStore) ProofRecords(ctx context.Context, id string) ([]Pro
 	defer unlock()
 	var out []ProofRecord
 	for key := range v.byUserID[id] {
-		out = append(out, sessionProof(v.byID[key]))
+		out = append(out, project(v.byID[key]))
 	}
 	return out, nil
 }
@@ -135,6 +164,10 @@ func (m *MongoSessionStore) ProofRecords(ctx context.Context, id string) ([]Proo
 	return mongoProofs{m.coll, true}.ProofRecords(ctx, id)
 }
 
+func (m *MongoSessionStore) ProofHeads(ctx context.Context, id string) ([]ProofRecord, error) {
+	return mongoProofs{m.coll, true}.ProofHeads(ctx, id)
+}
+
 func (m *MongoSessionStore) AnnotateProof(ctx context.Context, before ProofRecord, a mfa.Assurance, s *identity.ProvenanceStamp) error {
 	return mongoProofs{m.coll, true}.AnnotateProof(ctx, before, a, s)
 }
@@ -149,7 +182,15 @@ type mongoProofs struct {
 }
 
 func (m mongoProofs) ProofRecords(ctx context.Context, id string) ([]ProofRecord, error) {
-	projection := bson.M{"user_id": 1, "lineage": 1, "issued_at": 1, "created_at": 1, "assurance": 1, "proof_stamp": 1}
+	return m.find(ctx, id, "assurance")
+}
+
+func (m mongoProofs) ProofHeads(ctx context.Context, id string) ([]ProofRecord, error) {
+	return m.find(ctx, id, "assurance.version")
+}
+
+func (m mongoProofs) find(ctx context.Context, id, assurance string) ([]ProofRecord, error) {
+	projection := bson.M{"user_id": 1, "lineage": 1, "issued_at": 1, "created_at": 1, assurance: 1, "proof_stamp": 1}
 	cur, err := m.collection.Find(ctx, bson.M{"user_id": id}, options.Find().SetProjection(projection))
 	if err != nil {
 		return nil, err

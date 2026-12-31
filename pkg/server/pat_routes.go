@@ -983,7 +983,7 @@ func (s *Server) wirePATState() {
 		return
 	}
 	snapshot := func(row pat.Token, now time.Time) auth.PATSnapshot {
-		return auth.PATSnapshot{ID: row.ID, TeamID: row.TeamID, UserID: row.UserID, Usable: row.Usable(now, s.cfg.PATMaxTTL), Floor: row.TokenFloor, RevocationFloor: row.TokenRevocationFloor, Assurance: row.Assurance, Stamp: row.ProofStamp}
+		return auth.PATSnapshot{ID: row.ID, TeamID: row.TeamID, UserID: row.UserID, Usable: row.Usable(now, s.cfg.PATMaxTTL), Expires: row.EffectiveExpiry(s.cfg.PATMaxTTL), Floor: row.TokenFloor, RevocationFloor: row.TokenRevocationFloor, Assurance: row.Assurance, Stamp: row.ProofStamp}
 	}
 	s.authSvc.SetPATLister(func(ctx context.Context, userID string, now time.Time) ([]auth.PATSnapshot, error) {
 		if s.pats == nil {
