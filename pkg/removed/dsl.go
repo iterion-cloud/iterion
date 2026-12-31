@@ -31,8 +31,7 @@ var dslConstructs = []Removed{
 		Name:      "project_root",
 		RemovedIn: V8,
 		Remedy: "Drop `project_root:` from the memory block: `false` is the default and `true` beside `visibility:` adds " +
-			"nothing. Where `project_root: true` stands alone, write `visibility: project`, knowing it reads the same " +
-			"tree locally and resolves the team's project space in iterion.cloud, where the legacy form is refused.",
+			"nothing. Where `project_root: true` stands alone, write `visibility: project`, which names the same space.",
 		Anchor: "memory-project_root",
 	},
 	{

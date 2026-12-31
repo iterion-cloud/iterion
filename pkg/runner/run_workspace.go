@@ -183,8 +183,11 @@ func subbotProjectDir(run *store.Run, bundleDir string) string {
 // runStateDir is where a run keeps, on this pod, what is neither its workspace
 // nor in the store: the vault of its privacy tools, the state of its CLI
 // agents and of plan mode, the tokens and tool schemas of its MCP servers. No
-// other run uses it.
+// other run uses it. A runner without a work directory has none to give.
 func (r *Runner) runStateDir(runID string) string {
+	if r.cfg.WorkDir == "" {
+		return ""
+	}
 	return filepath.Join(r.cfg.WorkDir, "state", runID)
 }
 

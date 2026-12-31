@@ -302,18 +302,11 @@ func runClawRunner(ctx context.Context, stdin io.Reader, stdout, stderr io.Write
 		}
 	}
 	relayHooks := relayEventHooks(dispatcher, stderr)
-	// The scratch read roots (#2650, narrowed by #2869): the ordered list
-	// when the launcher pushes one (run family's subtree first, the shared
-	// project scratch behind it while still referenced) with the project
-	// scratch they lie beneath; ScratchDir alone for a launcher that
-	// predates the list. The run subtree is created here, once per task —
-	// a container-local scratch (kubernetes banks it instead of binding
-	// it) has none until something makes it, and the scope skips a root
-	// that does not resolve.
-	scratch := sandboxScratchScope{anchor: ioTask.ScratchAnchor, roots: ioTask.ScratchReadRoots}
-	if len(scratch.roots) == 0 && ioTask.ScratchDir != "" {
-		scratch.roots = []string{ioTask.ScratchDir}
-	}
+	// The run subtree of the scratch is created here, once per task — a
+	// container-local scratch (kubernetes banks it instead of binding it)
+	// has none until something makes it, and the scope skips a root that
+	// does not resolve.
+	scratch := sandboxScratchScopeOf(&ioTask)
 	if err := ensureSandboxScratchRoots(scratch); err != nil {
 		fmt.Fprintf(stderr, "iterion-claw-runner: %v — the root attaches once a write creates it\n", err)
 	}

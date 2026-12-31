@@ -40,6 +40,10 @@ and reports **C170** otherwise, and the FS adapter answers
 pass `?visibility=private`, which the cloud store serves as one more
 tenant-wide space.
 
+A `memory:` block that names no `visibility:` gets a `project` space of its
+team, keyed on the run's workspace, or on its repository with
+`project_root: true`.
+
 A space's identity is `v1:<visibility>:<tenant>:<project>:<bot>:<user>:<name>`
 — deterministic; equal refs always produce equal ids
 ([pkg/knowledge/scope.go:SpaceRef.ID](../pkg/knowledge/scope.go)).
@@ -328,7 +332,7 @@ How the backend is told splits in two, and only in two:
 | Backend | Told by |
 |---|---|
 | `claude_code` | `--settings autoMemoryDirectory` — it has auto-memory of its own, so it only needs pointing |
-| `claw`, `pi` | a rendered `# Auto memory` system-prompt section — they have no such concept, so the section IS the mechanism, and their ordinary file tools do the rest |
+| `claw`, `pi` | a rendered `# Auto memory` system-prompt section — they have no such concept, so the section IS the mechanism, and their ordinary file tools do the rest: claw's read tools take the directory as a read root when it lies outside the workspace |
 
 The section is claw's own renderer, reused rather than re-authored, so a
 wording improvement upstream reaches every backend that needs it.

@@ -10,6 +10,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/backend/automemory"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
 	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/knowledge"
@@ -57,6 +58,19 @@ func TestApplyAutoMemory_OnMaterialisesADirectory(t *testing.T) {
 	}
 	if info, err := os.Stat(task.AutoMemoryDir); err != nil || !info.IsDir() {
 		t.Errorf("the directory must exist before the backend runs: %v", err)
+	}
+}
+
+// claw's read tools reach the directories of the run's own space, and nothing
+// else of a state root that other runs and other bots may share.
+func TestApplyAutoMemory_ReadRootIsTheSpace(t *testing.T) {
+	t.Setenv("ITERION_HOME", t.TempDir())
+	scope := tool.NewReadScope(t.TempDir())
+	e := &ClawExecutor{botID: "tester", wfAutoMemory: "on", readScope: scope}
+	task := delegate.Task{WorkDir: t.TempDir(), StoreDir: t.TempDir()}
+	defer applyFor(t, e, backendFields{id: "n"}, delegate.BackendClaw, &task)()
+	if got, want := scope.ExtraRoots(), []string{filepath.Dir(task.AutoMemoryDir)}; !slices.Equal(got, want) {
+		t.Errorf("the read roots are %v, want %v", got, want)
 	}
 }
 

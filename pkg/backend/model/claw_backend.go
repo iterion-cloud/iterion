@@ -1294,14 +1294,14 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 		// under the run's RepoRoot so dispatcher worktrees + Nexie share
 		// the same tree; without a repository, the base is the run's
 		// project (Task.ProjectBase). LegacyBotRef encodes that base
-		// into a bot-visibility SpaceRef pointing at the identical
+		// into a project-visibility SpaceRef pointing at the identical
 		// on-disk path the pre-knowledge layout used.
 		memBase := task.ProjectBase(m.ProjectRoot || m.Visibility != "")
+		tenant, _ := store.TenantFromContext(ctx)
 		var ref knowledge.SpaceRef
 		if m.Visibility != "" {
 			// Structured space: resolve the sharing axis against the run's
 			// identity (tenant/owner from ctx, project from memBase).
-			tenant, _ := store.TenantFromContext(ctx)
 			owner, _ := store.OwnerFromContext(ctx)
 			ref = memory.ResolveSpaceRef(knowledge.Visibility(m.Visibility), m.Scope, m.BotID, "", memory.SpaceRefInputs{
 				TenantID:  tenant,
@@ -1311,6 +1311,7 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 			})
 		} else {
 			ref = memory.LegacyBotRef(memBase, m.Scope)
+			ref.TenantID = tenant
 		}
 		var memStore = b.memStore
 		if memStore == nil {

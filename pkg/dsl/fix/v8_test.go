@@ -467,9 +467,8 @@ func TestV8ResultNamesTheDiagnosticsTheRewritesFix(t *testing.T) {
 	}
 }
 
-// project_root: true alone in an enabled block has no rewrite that reads
-// the same in iterion.cloud: it is left, and the profile with it — profile
-// 2 does not read the property.
+// project_root: true alone in an enabled block is left to its author, and the
+// profile with it — profile 2 does not read the property.
 func TestV8ProjectRootTrueAloneIsLeft(t *testing.T) {
 	_, res := runCase(t, "project-root-left")
 	if !bytes.Equal(res.Fixed, res.Original) {
