@@ -32,27 +32,38 @@
 # origin.
 set -euo pipefail
 
+# main's page, never the file of that name in the checkout the caller stands in.
+page=https://github.com/iterion-cloud/iterion/blob/main/docs/merge-policy.md#landing-the-cut
 refuse() { echo "release-land: $*" >&2; exit 2; }
 
 # Builtins only until the caller's directory is left and PATH is judged.
 if ! [[ -o privileged ]] || [ $# -lt 1 ] || [ $# -gt 2 ] || [[ $0 != /* || $1 != /* ]]; then
-  refuse "usage: /usr/bin/env -i <variables> /bin/bash -p <main's copy of scripts/ci/release-land.sh> <clone> [X.Y.Z], both paths absolute (docs/merge-policy.md#landing-the-cut)"
+  refuse "usage: /usr/bin/env -i <variables> /bin/bash -p <main's copy of scripts/ci/release-land.sh> <clone> [X.Y.Z], both paths absolute ($page)"
 fi
-# The checkouts whose files another may write: the clone's, and the one the
-# caller stands in.
-checkouts=("$1") here=$PWD
-while [[ $here == /?* && ! -e $here/.git ]]; do here=${here%/*}; done
-if [[ $here == /?* ]]; then checkouts+=("$here"); fi
+# The checkouts whose files another may write: the clone's, which may be named
+# by a directory below its top or by a link to one, and the one the caller
+# stands in, if his directory still exists.
+checkouts=()
+for here in "$1" "${PWD:-/}"; do
+  here=$(cd -P -- "$here" 2>/dev/null && pwd -P) || continue
+  while [[ $here == /?* && ! -f $here/.git && ! -e $here/.git/HEAD ]]; do here=${here%/*}; done
+  if [[ $here == /?* ]]; then checkouts+=("$here"); fi
+done
 entries=$PATH:
 while [ -n "$entries" ]; do
   [[ $entries == /* ]] || refuse "a PATH entry is not absolute: '${entries%%:*}'"
-  # By its real path and by file identity, whatever its spelling.
-  if real=$(cd -P -- "${entries%%:*}" 2>/dev/null && pwd -P); then
-    while [ -n "$real" ]; do
-      for c in "${checkouts[@]}"; do
-        if [[ $real/ -ef $c ]]; then refuse "the PATH entry '${entries%%:*}' lies in $c, whose files a pull request controls"; fi
+  # By file identity, along its real path and along the one it is spelled by: a
+  # link a checkout holds leads where the pull request says. One that leads to
+  # the nix store passes, as a devbox profile does: its checkout's devbox.json
+  # says what it holds, and the page asks for the profile of a checkout of main.
+  if real=$(cd -P -- "${entries%%:*}" 2>/dev/null && pwd -P) && [[ $real != /nix/store/* ]]; then
+    for at in "$real" "${entries%%:*}"; do
+      while [ -n "$at" ]; do
+        for c in "${checkouts[@]}"; do
+          if [[ $at/ -ef $c ]]; then refuse "the PATH entry '${entries%%:*}' lies in $c, whose files a pull request controls"; fi
+        done
+        at=${at%/*}
       done
-      real=${real%/*}
     done
   fi
   entries=${entries#*:}
@@ -79,7 +90,7 @@ git -c core.hooksPath=/dev/null clone --quiet --template= --no-checkout --refere
 # writer can push, comes before the short one.
 git -C "$dir/main" checkout --quiet --detach refs/remotes/origin/main
 [ "$(git hash-object --no-filters -- "$0")" = "$(git -C "$dir/main" rev-parse -q --verify HEAD:scripts/ci/release-land.sh)" ] ||
-  refuse "$0 is not main's scripts/ci/release-land.sh: extract it again (docs/merge-policy.md#landing-the-cut)"
+  refuse "$0 is not main's scripts/ci/release-land.sh: extract it again ($page)"
 for key in user.name user.email user.signingkey gpg.format gpg.program; do
   if value=$(git -C "$clone" config --get "$key"); then git -C "$dir/main" config "$key" "$value"; fi
 done
@@ -89,7 +100,8 @@ export GH_TOKEN
 export GITHUB_API_URL=https://api.github.com GITHUB_GRAPHQL_URL=https://api.github.com/graphql
 export GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=iterion-cloud/iterion
 cd "$dir/main"
-# No go.work of a directory above, which any user of $TMPDIR can write.
+# No go.work of a directory above, nor its version control (-buildvcs): any
+# user of $TMPDIR can write there.
 export GOWORK=off
-go build -mod=vendor -o "$dir/releaseflow" ./scripts/ci/releaseflow
+go build -mod=vendor -buildvcs=false -o "$dir/releaseflow" ./scripts/ci/releaseflow
 "$dir/releaseflow" land ${version:+-version "$version"} -latest-script scripts/ci/release-line-latest.sh -hold-script scripts/ci/release-major-hold.sh

@@ -773,6 +773,9 @@ func TestLandMergesOnlyOnGitHubActionsGreenChecks(t *testing.T) {
 		{"a cancelled check not run again", "checks-timeout", func(w *landWorld) {
 			w.json("checks.json", append(landChecks(15368, "success", landRequired[:5]...), landChecks(15368, "cancelled", "vendor-check")...))
 		}, nil},
+		{"a check run again and cancelled after a success", "checks-timeout", func(w *landWorld) {
+			w.json("checks.json", append(landChecks(15368, "success", landRequired...), landChecks(15368, "cancelled", "test")...))
+		}, nil},
 		{"an extra context not reported", "checks-timeout", func(*landWorld) {}, []string{"LAND_EXTRA_CHECKS=windows"}},
 		{"extras standing for a ruleset read short", "cannot-read-required-checks", func(w *landWorld) { w.rules("test", "brand") }, []string{"LAND_EXTRA_CHECKS=golangci fmt-check"}},
 		{"a required check red", "required-check-red", func(w *landWorld) {
@@ -1409,7 +1412,7 @@ exit 0; fi`)
 			if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || strings.Contains(out, "LAND no-merge") || strings.Contains(out, "LAND merged") {
 				t.Errorf("land = %d:\n%s", code, out)
 			}
-			if sq := w.originRef("refs/heads/main"); w.originRef("refs/heads/feat") != sq || !strings.Contains(out, "put it back with "+wayBack(sq, w.head)) {
+			if sq := w.originRef("refs/heads/main"); w.originRef("refs/heads/feat") != sq || !strings.Contains(out, "if main never takes it, put it back with "+wayBack(sq, w.head)) {
 				t.Errorf("the branch left the squash main took, or the way back is not said:\n%s", out)
 			}
 		})
@@ -1715,6 +1718,67 @@ fi
 			t.Errorf("the branch was read %d times before the next round, want 3", n)
 		}
 	})
+	t.Run("the checks are the judged head's, not the squash's", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.json("checks."+w.head+".json", landChecks(15368, "success", landRequired...))
+		w.json("checks.json", []landCheck{})
+		out, code := w.land(nil, "7")
+		w.merged(out, code, w.head, main)
+	})
+	// GitHub makes the run of a check when the jobs it needs are done: a head
+	// whose checks run again shows its former `test` until then, and a cancelled
+	// one when the next move of the branch supersedes them.
+	t.Run("the branch's move cancels a check the head was reporting again", func(t *testing.T) {
+		w := newLandWorld(t)
+		f := "checks." + w.head + ".json"
+		w.json(f, landChecks(15368, "success", landRequired...))
+		w.wrapGit(`if ` + atWithdrawing + `; then echo x >>"$d/back"; fi
+if ` + atPresenting + ` && [ -e "$d/back" ]; then jq '. + [{name: "test", status: "completed", conclusion: "cancelled", app: {id: 15368}}]' "$d/` + f + `" >"$d/c2" && mv "$d/c2" "$d/` + f + `"; fi`)
+		w.wrapGH(`if [[ $args == "pr view"*headRefOid* ]] && ` + shown + `; then args=land; fi
+` + pushOnce(`land`, "main", "b.txt", "later"))
+		out, code := w.land(nil, "7")
+		w.merged(out, code, w.head, strings.TrimSpace(string(mustRead(t, filepath.Join(w.gh, "pushed")))))
+		if n := strings.Count(string(mustRead(t, filepath.Join(w.gh, "back"))), "x"); n != 1 {
+			t.Errorf("the branch went back %d times for one move of main:\n%s", n, out)
+		}
+	})
+	// Before the move nothing of the script's cancels it. GitHub lists the last
+	// attempt of a suite alone: a red one run again, then cancelled, reads so.
+	t.Run("a check is run again and cancelled before the branch moves", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		f := "checks." + w.head + ".json"
+		w.json(f, landChecks(15368, "success", landRequired...))
+		// The probe is the first signature, the squash the second.
+		w.wrapGit(`if ` + atPresenting + `; then : >"$d/moved"; fi
+if [[ $args == *" commit-tree -S "* ]]; then echo x >>"$d/signed"; if [ "$(wc -l <"$d/signed")" -eq 2 ]; then jq '. + [{name: "test", status: "completed", conclusion: "cancelled", app: {id: 15368}}]' "$d/` + f + `" >"$d/c2" && mv "$d/c2" "$d/` + f + `"; fi; fi`)
+		out, code := w.land(nil, "7")
+		w.notMerged(out, code, "checks-timeout", main)
+		if _, err := os.Stat(filepath.Join(w.gh, "moved")); err == nil {
+			t.Errorf("the branch moved over a check to wait for:\n%s", out)
+		}
+	})
+	t.Run("a check runs again over the green that was judged", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		f := "checks." + w.head + ".json"
+		w.json(f, landChecks(15368, "success", landRequired...))
+		w.wrapGit(`if ` + atPresenting + `; then jq '. + [{name: "test", status: "in_progress", conclusion: null, app: {id: 15368}}]' "$d/` + f + `" >"$d/c2" && mv "$d/c2" "$d/` + f + `"; fi`)
+		out, code := w.land(nil, "7")
+		w.notMerged(out, code, "checks-timeout", main)
+		back(t, w, out)
+	})
+	t.Run("a check run again turns red over the green that was judged", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		f := "checks." + w.head + ".json"
+		w.json(f, landChecks(15368, "success", landRequired...))
+		w.wrapGit(`if ` + atPresenting + `; then jq '. + [{name: "test", status: "completed", conclusion: "failure", app: {id: 15368}}]' "$d/` + f + `" >"$d/c2" && mv "$d/c2" "$d/` + f + `"; fi`)
+		out, code := w.land(nil, "7")
+		w.notMerged(out, code, "required-check-red", main)
+		back(t, w, out)
+	})
 	t.Run("somebody pushes to the branch once GitHub has shown it", func(t *testing.T) {
 		w := newLandWorld(t)
 		main := w.originRef("refs/heads/main")
@@ -1725,6 +1789,15 @@ fi
 		if got, want := w.originRef("refs/heads/feat"), strings.TrimSpace(string(mustRead(t, filepath.Join(w.gh, "pushed")))); got != want {
 			t.Errorf("the branch is at %s, want the commit pushed to it %s", got, want)
 		}
+	})
+	t.Run("the branch goes back to main once GitHub has shown it", func(t *testing.T) {
+		// The squash is a fast-forward of it: without the lease, one push moves
+		// both refs, which closes the pull request unmerged.
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.wrapGit(`if ` + atLanding + `; then git --git-dir="$LAND_ORIGIN" update-ref refs/heads/feat ` + main + `; fi`)
+		out, code := w.land(nil, "7")
+		w.notMerged(out, code, "pr-not-open", main)
 	})
 	t.Run("one read of main fails once the branch is shown", func(t *testing.T) {
 		w := newLandWorld(t)
@@ -2297,14 +2370,31 @@ func TestLandJudgesAfterItsWaits(t *testing.T) {
 			w := newLandWorld(t)
 			main := w.originRef("refs/heads/main")
 			// The probe is the first signature, the squash the second.
-			w.wrapGit(`if [[ $args == *" commit-tree -S "* ]]; then echo x >>"$d/signed"; if [ "$(wc -l <"$d/signed")" -eq 2 ]; then ` + tc.bend + `; fi; fi`)
+			w.wrapGit(`if ` + atPresenting + `; then : >"$d/moved"; fi
+if [[ $args == *" commit-tree -S "* ]]; then echo x >>"$d/signed"; if [ "$(wc -l <"$d/signed")" -eq 2 ]; then ` + tc.bend + `; fi; fi`)
 			out, code := w.land(nil, "7")
 			w.notMerged(out, code, tc.verdict, main)
+			if _, err := os.Stat(filepath.Join(w.gh, "moved")); err == nil {
+				t.Errorf("the branch moved, its checks to run again, over a condition known to fail:\n%s", out)
+			}
 		})
 		t.Run(tc.name+" while the branch waits", func(t *testing.T) {
 			w := newLandWorld(t)
 			main := w.originRef("refs/heads/main")
 			w.wrapGH(`if [[ $args == "pr view"*headRefOid* ]] && ` + shown + ` && [ ! -e "$d/bent" ]; then : >"$d/bent"; ` + tc.bend + `; fi`)
+			out, code := w.land(nil, "7")
+			mustRead(t, filepath.Join(w.gh, "bent"))
+			w.notMerged(out, code, tc.verdict, main)
+			if got := w.originRef("refs/heads/feat"); got != w.head {
+				t.Errorf("the branch is at %s, not back on %s", got, w.head)
+			}
+		})
+		// The wait ends on the first read that shows the squash: what changes
+		// after it is seen by the last reads alone.
+		t.Run(tc.name+" once the branch is shown", func(t *testing.T) {
+			w := newLandWorld(t)
+			main := w.originRef("refs/heads/main")
+			w.wrapGH(`if [[ $args == "pr view"*headRefOid* ]] && ` + shown + ` && [ ! -e "$d/bent" ]; then "${0%/*}/gh.inner" "$@"; : >"$d/bent"; ` + tc.bend + `; exit 0; fi`)
 			out, code := w.land(nil, "7")
 			mustRead(t, filepath.Join(w.gh, "bent"))
 			w.notMerged(out, code, tc.verdict, main)

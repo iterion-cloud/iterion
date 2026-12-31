@@ -126,7 +126,8 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   (2026-12-30), and GitHub offers no way back.
   Whatever changed meanwhile, a moved head or `main` included, stops there: the
   branch goes back to the head that was judged, unless somebody else moved it,
-  and everything is judged again, once the checks that move restarts are green.
+  and everything is judged again. That move restarts the head's checks: one that
+  is running again is waited for, one not reported again yet counts as it was.
   The command that puts the branch back is said before it moves, for a script
   killed in between. A push of `main`
   that fails is
@@ -1091,13 +1092,15 @@ The jobs of `version.yml`:
 f=$(mktemp --suffix=-release-land.sh) && git -C <clone> fetch -q --no-tags origin +refs/heads/main:refs/remotes/origin/main &&
   git -C <clone> show refs/remotes/origin/main:scripts/ci/release-land.sh >"$f" &&
   /usr/bin/env -i HOME="$HOME" PATH=<absolute directories> XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
-    ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK="$SSH_AUTH_SOCK"} /bin/bash -p "$f" <clone> [X.Y.Z]
+    GPG_TTY="$(tty)" TERM="$TERM" ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK="$SSH_AUTH_SOCK"} /bin/bash -p "$f" <clone> [X.Y.Z]
 ```
 
 `<clone>` is the absolute path of a full clone, whatever it has checked out:
 only its origin, its objects and its git configuration are read. PATH names
-`git`, `gh`, `gpg` and `go`, none of them a pull request's. The version is
-needed only when several releases are pending. No task runs it, for the
+`git`, `gh`, `gpg` and `go`, none of them a pull request's: a devbox profile
+holds what its checkout's `devbox.json` names, which the script does not judge,
+so take it from a checkout of `main`. The version is needed only when several
+releases are pending. No task runs it, for the
 reason [`land.sh`](#the-ci-is-the-gate) has none: a command a checkout defines
 would run a pull request's code with the operator's key. The script refuses a
 copy that is not `main`'s, which catches a stale one, not a hostile one.
@@ -1142,9 +1145,8 @@ tags (the admin role), and `gh`'s login. It works in a temporary clone at
    closed under a comment naming the commit; the cut branch, deleted; and the
    done marker `refs/tags/releaseflow-done-vX.Y.Z` on the tag object.
 
-Run it in one terminal at a time. The command passes neither `GPG_TTY` nor a
-display, so `gpg-agent` may find nowhere to ask for a passphrase it does not
-hold: sign anything once in the terminal first (`gpg --clearsign </dev/null`).
+Run it in one terminal at a time, and in a terminal: `GPG_TTY` and `TERM` are
+what lets `gpg-agent` ask there for a passphrase it does not hold.
 
 Interrupted, or the outcome not known, run it again: it begins with what
 landed, and writes the rest. Once
