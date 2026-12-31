@@ -459,8 +459,9 @@ func relaySessionMirrorGap(d *proxyDispatcher, stderr io.Writer, reason string, 
 // workflow still references it (#2869). A root beneath the anchor
 // attaches nested (tool.ReadScope.AddExtraRootBeneath): other runs write
 // the shared scratch, and a link planted at runs/<id> must contain
-// nothing rather than become the root. Empty keeps the workspace-only
-// scope.
+// nothing rather than become the root. The node's own MEMORY.md directory
+// (delegate.IOTask.AutoMemoryDir), which a shared state mount puts outside the
+// workspace, attaches the same way. Empty keeps the workspace-only scope.
 //
 // bashExtraEnv is nil here on purpose: a sandboxed task carries no env
 // additions (delegate.Task.ExtraEnv is host-only, and IOTask has no such
@@ -485,6 +486,9 @@ func registerSandboxLocalTools(reg *tool.Registry, workspace string, scratch san
 		if err := readScope.AddExtraRootBeneath(scratch.anchor, root); err != nil {
 			return fmt.Errorf("scratch read root: %w", err)
 		}
+	}
+	if err := readScope.AddExtraRootBeneath(filepath.Dir(scratch.memory), scratch.memory); err != nil {
+		return fmt.Errorf("memory read root: %w", err)
 	}
 	if err := tool.RegisterClawBuiltinsWithScope(reg, readScope, nil); err != nil {
 		return err
@@ -566,10 +570,25 @@ func makeHybridToolDefs(
 
 // sandboxScratchScope is the scratch read scope a task crossed: the roots
 // in narrowing order and the project scratch they lie beneath ("" from a
-// launcher that predates the anchor — every root then attaches plain).
+// launcher that predates the anchor — every root then attaches plain), and the
+// directory of the node's MEMORY.md ("" when it keeps none).
 type sandboxScratchScope struct {
 	anchor string
 	roots  []string
+	memory string
+}
+
+// sandboxScratchScopeOf reads the scope a task crossed (#2650, narrowed by
+// #2869): the ordered list when the launcher pushes one (run family's subtree
+// first, the shared project scratch behind it while still referenced) with the
+// project scratch they lie beneath; ScratchDir alone for a launcher that
+// predates the list.
+func sandboxScratchScopeOf(task *delegate.IOTask) sandboxScratchScope {
+	scope := sandboxScratchScope{anchor: task.ScratchAnchor, roots: task.ScratchReadRoots, memory: task.AutoMemoryDir}
+	if len(scope.roots) == 0 && task.ScratchDir != "" {
+		scope.roots = []string{task.ScratchDir}
+	}
+	return scope
 }
 
 // ensureSandboxScratchRoots creates the scope's roots in the container: the

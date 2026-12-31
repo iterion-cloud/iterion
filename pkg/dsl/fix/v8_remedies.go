@@ -365,10 +365,8 @@ var projectRootLineRe = regexp.MustCompile(`^[ \t]*(project_root[ \t]*:[ \t]*(tr
 // same: `false` (the default), `true` in a memory block that is not
 // enabled, and `true` beside `visibility:` — the runtime resolves the
 // memory by the visibility alone, and the pair is refused today (C171),
-// which the drop fixes. `true` alone in an enabled block is left: the
-// local tree is the one `visibility: project` reads, but in iterion.cloud
-// the legacy form is refused for want of a tenant and `visibility:
-// project` resolves the team's space.
+// which the drop fixes. `true` alone in an enabled block is left: what
+// replaces it, `visibility: project`, is another property.
 type projectRoot struct{}
 
 func (projectRoot) Constructs() []removed.Removed { return []removed.Removed{entry("project_root")} }
@@ -399,7 +397,7 @@ func (projectRoot) Plan(src *Source) (*Plan, error) {
 		visible := m.Visibility != nil && strings.TrimSpace(*m.Visibility) != ""
 		if *m.ProjectRoot && enabled && !visible {
 			p.Left = append(p.Left, leftover("project_root", cmp.Or(line, mem.Start.Line), node,
-				"`project_root: true` alone has no rewrite that reads the same everywhere: `visibility: project` reads the same tree on a local run, but in iterion.cloud the legacy form is refused for want of a tenant while `visibility: project` resolves the team's project space"))
+				"`project_root: true` alone cannot be dropped: `visibility: project` names the same space, and is yours to write in its place"))
 			continue
 		}
 		if line == 0 {

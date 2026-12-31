@@ -1366,12 +1366,12 @@ jobs:
             -run '^(TestSnapshotOriginNativeMongo|TestMergeExpectedBirthNativeMongo|TestRunListingWindowNativeMongo)$'
           # The runner's capacity guard (ADR-167 C2) against the real ledger
           # and the one-write park, a started run's frozen program included,
-          # and the program a usage-window park records on the attempt it
-          # parks. The `/...` form keeps pkg/runner visible to
+          # the program a usage-window park records on the attempt it parks,
+          # and the memory of two teams' agents. The `/...` form keeps pkg/runner visible to
           # pkg/store/mongo's gated-package guard; -run leaves the rest of it
           # to `test`.
           go test -mod=vendor -count=1 -v -timeout 3m ./pkg/runner/... \
-            -run '^(TestCapacityTransit.*Mongo|TestUsageParkFrozenProgram.*Mongo)$'
+            -run '^(TestCapacityTransit.*Mongo|TestUsageParkFrozenProgram.*Mongo|TestMemoryOfAnAgent.*Mongo)$'
           # The password-hash sealing procedures (ADR-190) against the real
           # store: the cmd/iterion tests whose Mongo legs run through
           # podStoreSets (the bootstrap admin's reconcile, the key-ring

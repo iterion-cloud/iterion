@@ -184,6 +184,14 @@ func (e *ClawExecutor) autoMemoryLocation(ctx context.Context, task delegate.Tas
 			e.autoMemoryErr = fmt.Errorf("create %s: %w", dir, err)
 			return
 		}
+		// claw's read tools stop at the workspace, and the state root may lie
+		// outside it: the agent reads back here the notes it is told to keep.
+		if e.readScope != nil {
+			if err := e.readScope.AddExtraRootBeneath(root, dir); err != nil {
+				e.autoMemoryErr = err
+				return
+			}
+		}
 		e.autoMemoryDir = dir
 		// A node directory only survives a crash — the defer that removes it
 		// does not run on SIGKILL or an OOM. Nothing else reaps them, so

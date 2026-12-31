@@ -168,6 +168,14 @@ func TestStateGoesWithARunThatIsOver(t *testing.T) {
 	}
 }
 
+// TestStateNeedsAWorkDirectory keeps a runner without one from writing where its
+// process happens to run.
+func TestStateNeedsAWorkDirectory(t *testing.T) {
+	if dir := (&Runner{}).runStateDir("run"); dir != "" {
+		t.Errorf("the state goes to %q", dir)
+	}
+}
+
 const planningBot = `agent work:
   backend: claw
   model: "acp/test-model"
