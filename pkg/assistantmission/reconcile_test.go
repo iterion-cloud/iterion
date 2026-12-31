@@ -20,69 +20,78 @@ func TestMissionReconcileCandidates(t *testing.T) {
 				st := backend.open(t)
 				ctx := t.Context()
 				now := time.Date(2026, 9, 13, 12, 0, 0, 0, time.UTC)
-				until := now.Add(time.Hour)
-				// More than a page of both unavailable and eligible work. Insert
-				// backwards so equal update times must use the ID tie-break.
-				for i := 529; i >= 0; i-- {
-					m := reconcileMission(now, fmt.Sprintf("eligible-%03d", i))
-					m.CreatedAt = now.Add(-3*time.Hour + time.Duration(i)*time.Second)
-					m.State = []State{StateActive, StateWaitingHuman, StateCapabilityBlocked}[i%3]
-					if i >= 270 {
-						m = reconcileMission(now, fmt.Sprintf("leased-%03d", i))
-						m.CreatedAt = now.Add(-3*time.Hour + time.Duration(i)*time.Second)
-						m.UpdatedAt = now.Add(-2 * time.Hour)
-						m.LeaseOwner, m.LeaseUntil = "other-worker", &until
-					}
+				// Exercise two complete sweeps through the public store API. Both
+				// queues exceed a page, even with the smaller page used here.
+				backlog := reconcileBacklog(now, 10, 8)
+				for _, m := range backlog {
 					createReconcileMission(t, st, m)
 				}
-				seen := map[string]bool{}
-				for page := 0; page < 2; page++ {
+				// The receipt updates move 000 behind the other claims. The
+				// second sweep must reach all untouched work before renewals.
+				// Like 250, page size 7 starts that sweep in StateWaitingHuman.
+				for page, want := range [][7]int{
+					{0, 1, 2, 3, 4, 5, 6},
+					{7, 8, 9, 1, 2, 3, 4},
+				} {
 					at := now.Add(time.Duration(page) * time.Second)
-					rows, err := st.ListReconcileCandidates(ctx, "worker", at, 250)
-					if err != nil || len(rows) != 250 {
+					rows, err := st.ListReconcileCandidates(ctx, "worker", at, len(want))
+					if err != nil || len(rows) != len(want) {
 						t.Fatalf("page %d: count=%d err=%v", page, len(rows), err)
 					}
-					inPage := map[string]bool{}
 					for j, m := range rows {
-						if !strings.HasPrefix(m.ID, "eligible-") || inPage[m.ID] {
-							t.Fatalf("unavailable or duplicate candidate: %s", m.ID)
+						if id := fmt.Sprintf("eligible-%03d", want[j]); m.ID != id {
+							t.Fatalf("page %d row %d = %s, want %s", page, j, m.ID, id)
 						}
-						if page == 0 || j < 20 {
-							want := fmt.Sprintf("eligible-%03d", page*250+j)
-							if m.ID != want {
-								t.Fatalf("page %d row %d = %s, want %s", page, j, m.ID, want)
-							}
+						attemptReconcileMission(t, st, m.ID, at, j == 0)
+					}
+				}
+				checkReconcileHistory(t, st, len(backlog))
+			})
+			t.Run("full coordinator page and operator history", func(t *testing.T) {
+				st := backend.open(t)
+				ctx := t.Context()
+				now := time.Date(2026, 9, 13, 12, 0, 0, 0, time.UTC)
+				// Keep the coordinator's real page size and multi-batch reads.
+				// Seed the backlog in bulk, avoiding a full FS rewrite per row.
+				const pageSize, eligible = 250, 270
+				backlog := reconcileBacklog(now, eligible, 260)
+				switch s := st.(type) {
+				case *FSStore:
+					if err := s.withState(ctx, true, func(state *fsState) error {
+						for _, m := range backlog {
+							state.Missions[m.ID] = m
 						}
-						inPage[m.ID], seen[m.ID] = true, true
-						claimed, won, err := st.Claim(ctx, m.ID, "worker", at, 30*time.Second)
-						if err != nil || !won {
-							t.Fatalf("claim %s: won=%v err=%v", m.ID, won, err)
-						}
-						if j == 0 {
-							// One attempt can persist multiple receipt stages. Each
-							// update stays fenced and moves behind older work.
-							for stage := 1; stage <= 2; stage++ {
-								claimed.UpdatedAt = at.Add(time.Duration(stage) * time.Millisecond)
-								claimed, err = st.UpdateClaimed(ctx, claimed, "worker")
-								if err != nil {
-									t.Fatal(err)
-								}
-							}
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+				case *MongoStore:
+					for i, m := range backlog {
+						backlog[i].ActiveTargetKey = m.TenantID + "\x00" + m.TargetRunID
+					}
+					if _, err := s.missions.InsertMany(ctx, backlog); err != nil {
+						t.Fatal(err)
+					}
+				}
+				checkPage := func(limit, count, first int) {
+					t.Helper()
+					rows, err := st.ListReconcileCandidates(ctx, "worker", now, limit)
+					if err != nil || len(rows) != count {
+						t.Fatalf("limit %d: count=%d err=%v", limit, len(rows), err)
+					}
+					for i, m := range rows {
+						if want := fmt.Sprintf("eligible-%03d", (first+i)%eligible); m.ID != want {
+							t.Fatalf("row %d = %s, want %s", i, m.ID, want)
 						}
 					}
 				}
-				if len(seen) != 270 {
-					t.Fatalf("only %d of 270 eligible missions received an attempt", len(seen))
-				}
-				rows, err := st.List(ctx, Scope{TenantID: "t", OperatorID: "o"}, 0)
-				if err != nil || len(rows) != 530 {
-					t.Fatalf("operator history: count=%d err=%v", len(rows), err)
-				}
-				for i := 1; i < len(rows); i++ {
-					if !rows[i-1].CreatedAt.After(rows[i].CreatedAt) {
-						t.Fatal("operator history no longer newest-first")
-					}
-				}
+				// Claiming 000 must bring 250 onto the page, with 000
+				// still claimable by its owner at the very end of the backlog.
+				checkPage(pageSize, pageSize, 0)
+				attemptReconcileMission(t, st, "eligible-000", now, true)
+				checkPage(pageSize, pageSize, 1)
+				checkPage(0, eligible, 1)
+				checkReconcileHistory(t, st, len(backlog))
 			})
 			t.Run("lease boundary and terminal states", func(t *testing.T) {
 				st := backend.open(t)
@@ -130,6 +139,64 @@ func TestMissionReconcileCandidates(t *testing.T) {
 			})
 		})
 	}
+}
+
+func attemptReconcileMission(t *testing.T, st Store, id string, at time.Time, persistStages bool) {
+	t.Helper()
+	ctx := t.Context()
+	claimed, won, err := st.Claim(ctx, id, "worker", at, 30*time.Second)
+	if err != nil || !won {
+		t.Fatalf("claim %s: won=%v err=%v", id, won, err)
+	}
+	if !persistStages {
+		return
+	}
+	// One attempt can persist multiple receipt stages. Each update
+	// stays fenced and moves behind older work.
+	for stage := 1; stage <= 2; stage++ {
+		claimed.UpdatedAt = at.Add(time.Duration(stage) * time.Millisecond)
+		claimed, err = st.UpdateClaimed(ctx, claimed, "worker")
+		if err != nil {
+			t.Fatalf("update %s stage %d: %v", id, stage, err)
+		}
+	}
+}
+
+func checkReconcileHistory(t *testing.T, st Store, count int) {
+	t.Helper()
+	rows, err := st.List(t.Context(), Scope{TenantID: "t", OperatorID: "o"}, 0)
+	if err != nil || len(rows) != count {
+		t.Fatalf("operator history: count=%d err=%v", len(rows), err)
+	}
+	for i := 1; i < len(rows); i++ {
+		if !rows[i-1].CreatedAt.After(rows[i].CreatedAt) {
+			t.Fatal("operator history no longer newest-first")
+		}
+	}
+}
+
+func reconcileBacklog(now time.Time, eligible, leased int) []Mission {
+	until := now.Add(time.Hour)
+	missions := make([]Mission, 0, eligible+leased)
+	// Insert backwards and give ID 000 the latest creation time so neither
+	// insertion nor creation order can stand in for the ID tie-break.
+	for i := eligible + leased - 1; i >= 0; i-- {
+		m := reconcileMission(now, fmt.Sprintf("eligible-%03d", i))
+		m.State = []State{StateActive, StateWaitingHuman, StateCapabilityBlocked}[i%3]
+		if i >= eligible {
+			m = reconcileMission(now, fmt.Sprintf("leased-%03d", i))
+			m.UpdatedAt = now.Add(-2 * time.Hour)
+			m.LeaseOwner, m.LeaseUntil = "other-worker", &until
+		}
+		m.Policy = m.Policy.Canonical()
+		rank := i
+		if i == 0 {
+			rank = eligible + leased
+		}
+		m.CreatedAt = now.Add(-3*time.Hour + time.Duration(rank)*time.Second)
+		missions = append(missions, m)
+	}
+	return missions
 }
 
 func reconcileMission(now time.Time, id string) Mission {
