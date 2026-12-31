@@ -104,9 +104,8 @@ func (b *ClawBackend) memorySpace(ctx context.Context, task delegate.Task) (know
 	return b.memStore, ref
 }
 
-// hostMemory serves the memory of a sandboxed node on the launcher. What it
-// sends has the known secrets back to their placeholders: the runner holds no
-// guard to do it before its model reads them.
+// hostMemory serves the memory of a sandboxed node on the launcher. Its tools
+// run as any forwarded call does (executeForwardedCall).
 type hostMemory struct {
 	tools []delegate.ToolDef
 	load  func(context.Context) (memoryContext, error)
@@ -123,22 +122,12 @@ func (b *ClawBackend) hostMemoryOf(ctx context.Context, task delegate.Task) *hos
 		return nil
 	}
 	space, ref := b.memorySpace(ctx, task)
-	screen := func(s string) string {
-		if task.UnmaterializeSecrets != nil {
-			s = task.UnmaterializeSecrets(s)
-		}
-		return task.ScreenedModelText(s)
-	}
 	h := &hostMemory{load: func(ctx context.Context) (memoryContext, error) {
 		front, err := readMemoryContext(ctx, space, ref, task.Memory.Autoload)
-		return memoryContext{Index: task.ScreenedModelText(front.Index), Autoload: task.ScreenedModelText(front.Autoload)}, redactedThrough(screen, err)
+		return memoryContext{Index: task.ScreenedModelText(front.Index), Autoload: task.ScreenedModelText(front.Autoload)}, redactedThrough(screenForRunner(task), err)
 	}}
 	for _, t := range memoryTools(ctx, space, ref, task.Memory) {
-		h.tools = append(h.tools, delegate.ToolDef{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema,
-			Execute: func(ctx context.Context, input json.RawMessage) (string, error) {
-				out, err := t.Execute(ctx, input)
-				return screen(out), redactedThrough(screen, err)
-			}})
+		h.tools = append(h.tools, delegate.ToolDef{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, Execute: t.Execute})
 	}
 	return h
 }

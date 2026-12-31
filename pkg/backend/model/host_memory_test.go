@@ -169,13 +169,14 @@ func TestALauncherServesAMemoryWithoutTouchingItsTask(t *testing.T) {
 		UnmaterializeSecrets: guard.Unmaterialize, ScreenModelText: guard.RedactForModel}
 	b := NewClawBackend(NewRegistry(), EventHooks{}, RetryPolicy{}, WithMemoryStore(lateStore{memory.DefaultFSStore()}))
 	served := task
-	h := b.hostMemoryOf(t.Context(), task)
-	h.serve(&served)
+	serve := b.hostMemoryOf(t.Context(), task).serve(&served)
+	handler, _ := b.multiplexerHandler(t.Context(), served, sessionSeed{}, newCrossingApprovalState())
+	serve(&handler)
 	if len(served.ToolDefs) != 3 || len(task.ToolDefs) != 1 || own[:2][1].Name != "" {
 		t.Errorf("the node has %d tools, its runner %d, and the node's list holds %q", len(task.ToolDefs), len(served.ToolDefs), own[:2][1].Name)
 	}
-	_, read := served.ToolDefs[1].Execute(t.Context(), json.RawMessage(`{"path":"`+value+`.md"}`))
-	_, load := h.contextPage(t.Context(), 0)
+	_, read := handler.OnToolCall(t.Context(), MemoryReadToolName, json.RawMessage(`{"path":"`+value+`.md"}`))
+	_, load := handler.OnToolCall(t.Context(), memoryContextCall, json.RawMessage(`{"from":0}`))
 	for what, err := range map[string]error{"read": read, "start": load} {
 		if err == nil || strings.Contains(err.Error(), value) || !strings.Contains(err.Error(), "__ITERION_SECRET_deploy_") ||
 			guard.RedactForModel(err.Error()) != err.Error() || !approvedCallInterrupted(t.Context(), err) {

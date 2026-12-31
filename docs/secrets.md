@@ -513,9 +513,13 @@ form in every hook/log:
   the parent side), and the container builds no guard of its own — so the
   instruction-file block it composes in there is screened by nothing, while
   the prompts and the tool definitions it receives were screened on the
-  host before the hop. Closing
-  it means either composing that block on the host or giving the runner a
-  guard; until then a declared secret written into a workspace instruction
+  host before the hop, and so are the answers of the tools the launcher runs
+  for it: an MCP server's, or the node's memory (`executeForwardedCall`).
+  A codemode program, or a command the model writes from such an answer, works
+  on the placeholder there: nothing in the container resolves it, where an
+  unsandboxed node's program reads the value and its command receives it.
+  Closing it means either composing that block on the host or giving the
+  runner a guard; until then a declared secret written into a workspace instruction
   file is readable by the next sandboxed node on that workspace.
 - A verified action's self-repair (`policy: recover`) quotes the failing
   command and its output to a model: both in placeholder form.

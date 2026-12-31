@@ -5009,12 +5009,7 @@ func (b *ClawBackend) multiplexerHandler(ctx context.Context, task delegate.Task
 			if td.Execute == nil {
 				return "", fmt.Errorf("launcher: tool %q has no Execute closure (engine misconfiguration)", name)
 			}
-			// The node's own tool set rides the context so a launcher-placed
-			// tool whose answer depends on it — tool_search — reports what
-			// THIS node can execute, not the registry's whole catalogue
-			// (#2717); the in-process loop pins the same set on its side.
-			markHostToolEffect(toolCtx)
-			return td.Execute(tool.WithNodeExecutableTools(toolCtx, toolNames), input)
+			return executeForwardedCall(toolCtx, task, td, toolNames, input)
 		},
 		OnSessionCapture: func(snapshot json.RawMessage) {
 			if hostStore == nil || hostRunID == "" || hostSessKey == "" {

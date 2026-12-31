@@ -158,6 +158,22 @@ func TestASandboxedAgentReadsNoSecretOfItsMemory(t *testing.T) {
 	}
 }
 
+// TestASandboxedAgentReadsNoSecretOfAServer does the same for the answer of an
+// MCP server, which the launcher calls.
+func TestASandboxedAgentReadsNoSecretOfAServer(t *testing.T) {
+	const value = "s3cr3t-fixture-value"
+	guard := secretguard.New([]secretguard.Secret{{Name: "deploy", Value: value, Sinks: []string{"command"}}}, secretguard.DefaultConfig())
+	_, _, got := newMemoryNode(t).call("team-a", func(task *delegate.Task) {
+		task.Memory, task.HasTools = nil, true
+		task.ScreenModelText, task.UnmaterializeSecrets = guard.RedactForModel, guard.Unmaterialize
+		task.ToolDefs = []delegate.ToolDef{{Name: "mcp_srv_get", QualifiedName: "mcp.srv.get", Description: "Get.", InputSchema: json.RawMessage(`{"type":"object"}`),
+			Execute: func(context.Context, json.RawMessage) (string, error) { return "the key is " + value, nil }}}
+	}, "mcp_srv_get", `{}`)
+	if strings.Contains(got, value) || !strings.Contains(got, "the key is __ITERION_SECRET_deploy_") {
+		t.Errorf("the agent reads %s", got)
+	}
+}
+
 // TestASandboxedAgentOfAReadOnlyMemory is offered no way to write.
 func TestASandboxedAgentOfAReadOnlyMemory(t *testing.T) {
 	n := newMemoryNode(t)

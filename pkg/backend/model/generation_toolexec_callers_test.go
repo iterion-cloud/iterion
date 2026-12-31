@@ -44,12 +44,14 @@ var toolExecuteSites = map[string]string{
 	// and every dispatch path is another gate to keep in agreement.
 	"generation_toolexec.go:runToolExecution": "RUNS. THE door. Reached only through toolDispatcher.dispatch -> executeOneTool, so it carries the whole pipeline: " +
 		"lifecycle hooks, the `allowed-tools:` command scope, permission.Policy, secret materialization, the events, and the node-set pin",
-	"claw_backend.go:multiplexerHandler": "RUNS. The launcher's handler for a call a SANDBOXED node forwarded over IPC. It cannot reuse the door — the runner already ran " +
+	"claw_sandbox_approval.go:executeForwardedCall": "RUNS. The one place the launcher executes a call of a SANDBOXED node: it pins the node set and answers with the known secrets " +
+		"back to placeholders, the runner holding no guard. Its two callers, below, hold the gates",
+	"claw_backend.go:multiplexerHandler": "GATES, then hands the call to executeForwardedCall. The launcher's handler for a call a SANDBOXED node forwarded over IPC. It cannot reuse the door — the runner already ran " +
 		"the in-process pipeline and what crosses is an envelope, not a tool_use block — so it re-derives the advertised-tool check, tool.SandboxPlacementOf, " +
-		"permission.Policy on the tool's identity, and the same node-set pin",
-	"claw_sandbox_approval.go:executeApprovedForwardedCall": "RUNS. The approval channel's dispatch path (#3513): the launcher executes the call ITSELF for an approved sandbox ask — " +
+		"and permission.Policy on the tool's identity",
+	"claw_sandbox_approval.go:executeApprovedForwardedCall": "HANDS the call to executeForwardedCall. The approval channel's dispatch path (#3513): the launcher executes the call ITSELF for an approved sandbox ask — " +
 		"the candidate was bound in servePermissionAsk just before (advertised tool, launcher placement, evaluateForwardedCall on the exact call, claim spend), so this " +
-		"site honours that same permission.Policy verdict and the same node-set pin its caller pinned; it adds no gate of its own",
+		"site honours that same permission.Policy verdict; it adds no gate of its own",
 	"executor_tool.go:executeToolNodeRecipe": "RUNS. A DSL tool node's `command:` running a registry tool. Honours the AUTHORING allowlist (checkToolNodePolicy over tool.ToolChecker), " +
 		"not permission.Policy — a package executor_tool.go does not import. No node-set pin and no PreToolUse, because no model reads tool_search there: " +
 		"it is not a gate on a model's call, and naming it here is what stops a reader assuming it is",
@@ -68,8 +70,8 @@ var toolExecuteSites = map[string]string{
 		"behaviour when the node is interaction: async (ADR-081). A no-op for every other node",
 	"subagent.go:buildSubagentTools": "CARRIES. Copies td.Execute while building a child's tool set from the process registry. What bounds the child is the allowed set it is " +
 		"filtered by, not anything added here",
-	"host_memory.go:hostMemoryOf": "CARRIES. Gives the launcher the memory tools of a sandboxed node, their answers back to placeholders (the runner has no guard). " +
-		"multiplexerHandler and executeApprovedForwardedCall run them, behind their own gates",
+	"host_memory.go:hostMemoryOf": "CARRIES. Gives the launcher the memory tools of a sandboxed node. " +
+		"executeForwardedCall runs them, behind the gates of its two callers",
 	"host_memory.go:installRelayedMemory": "CARRIES (substitutes). In the sandboxed runner, the memory tools forward to the launcher instead of opening a store. " +
 		"The runner's loop dispatches them like any tool",
 

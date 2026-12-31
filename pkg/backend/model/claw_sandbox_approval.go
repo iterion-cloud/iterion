@@ -126,7 +126,7 @@ func (b *ClawBackend) servePermissionAsk(ctx context.Context, task delegate.Task
 	dec, rule, spelling := evaluateForwardedCall(task.Permission, forwardedToolSpellings(td), args)
 	switch dec {
 	case permission.Allow:
-		return b.executeApprovedForwardedCall(ctx, false, td, toolNames, ask)
+		return b.executeApprovedForwardedCall(ctx, false, task, td, toolNames, ask)
 	case permission.Deny:
 		return permissionDecisionDeny("%s", permission.DenyMessage(spelling, args, rule)), nil
 	}
@@ -158,7 +158,7 @@ func (b *ClawBackend) servePermissionAsk(ctx context.Context, task delegate.Task
 	// failure as AmbiguousEffect (the in-process path's
 	// approvedDispatchInterrupted semantics).
 	crossing.spent.Store(true)
-	return b.executeApprovedForwardedCall(ctx, true, td, toolNames, ask)
+	return b.executeApprovedForwardedCall(ctx, true, task, td, toolNames, ask)
 }
 
 // crossingFailureAfterSpend types the failure of a crossing whose launcher
@@ -174,17 +174,40 @@ func crossingFailureAfterSpend(runErr error, spent *atomic.Bool) error {
 	return &approvedDispatchInterrupted{cause: runErr}
 }
 
+// executeForwardedCall runs one call of a sandboxed node on the launcher. The
+// node's own tool set rides the context so a launcher-placed tool whose answer
+// depends on it — tool_search — reports what THIS node can execute, not the
+// registry's whole catalogue (#2717); the in-process loop pins the same set on
+// its side. The answer leaves as the model may read it.
+func executeForwardedCall(ctx context.Context, task delegate.Task, td delegate.ToolDef, toolNames []string, input json.RawMessage) (string, error) {
+	markHostToolEffect(ctx)
+	out, err := td.Execute(tool.WithNodeExecutableTools(ctx, toolNames), input)
+	screen := screenForRunner(task)
+	return screen(out), redactedThrough(screen, err)
+}
+
+// screenForRunner is the pass over what the launcher sends to a sandboxed
+// runner for its model: every known secret goes back to its placeholder. The
+// runner holds no guard to do it (delegate.IOTask).
+func screenForRunner(task delegate.Task) func(string) string {
+	return func(s string) string {
+		if task.UnmaterializeSecrets != nil {
+			s = task.UnmaterializeSecrets(s)
+		}
+		return task.ScreenedModelText(s)
+	}
+}
+
 // executeApprovedForwardedCall runs the call on the launcher, through the
 // same ToolDef closure a forwarded tool_call uses, and answers allow with
 // the real result - an execution failure is an allow whose deny slot
 // carries the error (the tool RAN and failed; the model reads the error
 // result either way).
-func (b *ClawBackend) executeApprovedForwardedCall(ctx context.Context, consumed bool, td delegate.ToolDef, toolNames []string, ask delegate.PermissionAskData) (delegate.PermissionDecisionData, error) {
+func (b *ClawBackend) executeApprovedForwardedCall(ctx context.Context, consumed bool, task delegate.Task, td delegate.ToolDef, toolNames []string, ask delegate.PermissionAskData) (delegate.PermissionDecisionData, error) {
 	if td.Execute == nil {
 		return permissionDecisionDeny("tool %q has no Execute closure (engine misconfiguration)", td.Name), nil
 	}
-	markHostToolEffect(ctx)
-	output, err := td.Execute(tool.WithNodeExecutableTools(ctx, toolNames), ask.Input)
+	output, err := executeForwardedCall(ctx, task, td, toolNames, ask.Input)
 	if errtrack.IsAmbiguousEffect(err) || (consumed && approvedCallInterrupted(ctx, err)) {
 		// A normal error result would let the model repeat the same effect.
 		// Stop the crossing without forwarding the tool's diagnostics.

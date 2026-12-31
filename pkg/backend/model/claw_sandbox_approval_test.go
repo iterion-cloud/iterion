@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 	"github.com/iterion-cloud/iterion/pkg/errtrack"
 )
@@ -73,6 +75,62 @@ func TestServePermissionAskStopsOnIndeterminateEffect(t *testing.T) {
 		res, err := b.servePermissionAsk(callCtx, approvalTask(t, permission.ModeAsk, !claim), tools, []string{name}, crossing, approvalAsk(name, "{}"))
 		if !errtrack.IsAmbiguousEffect(err) || strings.Contains(err.Error(), detail) || res.Decision != "" || res.Output != "" || res.Error != "" || calls != 1 || crossing.spent.Load() != claim {
 			t.Errorf("indeterminate outcome converted to a tool result, claim=%t", claim)
+		}
+	}
+}
+
+// TestAForwardedCallAnswersAsTheModelMayReadIt keeps the value of a secret out
+// of what the launcher answers a sandboxed runner, whose model reads it: called
+// outright, allowed by the policy, or approved by the operator.
+func TestAForwardedCallAnswersAsTheModelMayReadIt(t *testing.T) {
+	t.Parallel()
+	const name = "mcp_srv_greet"
+	const value = "s3cr3t-fixture-value"
+	for secret, s := range map[string]secretguard.Secret{"for any use": {}, "for commands only": {Sinks: []string{"command"}}, "ambient": {RedactOnly: true, Ambient: true}} {
+		s.Name, s.Value = "deploy", value
+		guard := secretguard.New([]secretguard.Secret{s}, secretguard.DefaultConfig())
+		for _, failure := range []error{nil, errors.New("fixture"), &delegate.ErrAskUser{Question: "fixture"}} {
+			asks := errors.As(failure, new(*delegate.ErrAskUser))
+			td := delegate.ToolDef{Name: name, Execute: func(context.Context, json.RawMessage) (string, error) {
+				if failure != nil {
+					return "", fmt.Errorf("the server says %s: %w", value, failure)
+				}
+				return "the server says " + value, nil
+			}}
+			for _, path := range []string{"called", "allowed", "approved"} {
+				task := approvalTask(t, permission.ModeAsk, path != "approved")
+				task.ToolDefs = []delegate.ToolDef{td}
+				task.UnmaterializeSecrets, task.ScreenModelText = guard.Unmaterialize, guard.RedactForModel
+				ctx := WithRunID(WithNodeID(t.Context(), "node-1"), "run-1")
+				if path == "approved" {
+					ctx = WithExactClawApproval(ctx, "run-1", "node-1", name, json.RawMessage("{}"), func(context.Context) (bool, error) { return true, nil })
+				}
+				handler, _ := NewClawBackend(NewRegistry(), EventHooks{}, RetryPolicy{}).multiplexerHandler(ctx, task, sessionSeed{}, newCrossingApprovalState())
+				var got string
+				var err error
+				if path == "called" {
+					got, err = handler.OnToolCall(ctx, name, json.RawMessage("{}"))
+					if (err != nil) != (failure != nil) || errors.As(err, new(*delegate.ErrAskUser)) != asks {
+						t.Errorf("%s, %s: the failure reads %T", secret, path, err)
+					}
+					if err != nil {
+						got = err.Error()
+					}
+				} else {
+					var res delegate.PermissionDecisionData
+					res, err = handler.OnPermissionAsk(ctx, approvalAsk(name, "{}"))
+					if errtrack.IsAmbiguousEffect(err) != (path == "approved" && asks) {
+						t.Errorf("%s, %s: the call ends with %v", secret, path, err)
+					}
+					if err != nil {
+						continue
+					}
+					got = res.Output + res.Error
+				}
+				if strings.Contains(got, value) || !strings.Contains(got, "the server says __ITERION_SECRET_deploy_") {
+					t.Errorf("%s, %s, failure %v: the runner reads %s", secret, path, failure, got)
+				}
+			}
 		}
 	}
 }
