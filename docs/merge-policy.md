@@ -115,12 +115,21 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   branch another open pull request shares is refused too: moving it would
   carry `main` into that one.
   Under a lock per user and repository that it must take, it reads the
-  state again, after the signature, and pushes: one
-  `git push --atomic` moves the pull request's branch and `main` to that
-  commit, each leased on the sha it was judged at. A head or a `main` that
-  moved meanwhile refuses both refs, and everything is judged again. Since
-  the branch's tip is then on `main`, GitHub marks the pull request merged,
-  closes the issues it names and deletes the branch. A push that fails is
+  state again, after the signature, and pushes twice: the pull request's
+  branch to that commit, leased on the head it judged; then, once GitHub
+  shows it as the pull request's head and every condition is read once more,
+  `main`, leased on the tip it judged and on the branch still being at that
+  commit. In that order GitHub marks the
+  pull request merged, closes the issues it names and deletes the branch (the
+  repository's setting). One push that moved both refs closed it unmerged
+  instead, 14 times out of 14 on a repository holding this history
+  (2026-12-30), and GitHub offers no way back.
+  Whatever changed meanwhile, a moved head or `main` included, stops there: the
+  branch goes back to the head that was judged, unless somebody else moved it,
+  and everything is judged again, once the checks that move restarts are green.
+  The command that puts the branch back is said before it moves, for a script
+  killed in between. A push of `main`
+  that fails is
   judged on `main`: holding the squash, it is followed; refused by name, it
   is no merge, said with the forge's reason; lost without an answer, the
   forge may still take it, and it exits 3 (`merge-unaccounted`) unless `main`

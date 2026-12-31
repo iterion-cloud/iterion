@@ -61,9 +61,13 @@
 # OpenPGP key, before the last reads: gpg may wait for a passphrase. That key must
 # be one main's scripts/ci/main-signers lists and carry the committer's email,
 # what GitHub and GitLab both ask of a Verified commit; it signs a probe before
-# the first wait. One atomic push then moves the pull request's branch and main
-# to that commit, each leased on the sha it was judged at: a head or a main that
-# moved since refuses both, and GitHub marks the pull request merged.
+# the first wait. Two pushes then move the pull request's branch, and main once
+# GitHub shows that commit as the pull request's head and all of the above is
+# read again, each leased on the sha it was judged at, and main's on the branch
+# still being there. In that order GitHub marks the pull request merged; moved by
+# one push, it closes it unmerged, for good. When main is known not to follow, the
+# branch goes back to the head that was judged; the command that puts it back is
+# said before it moves, for a script killed in between.
 # It names the red advisory checks at the head. With a body file, the file's
 # GATE_PENDING line becomes the gate line, written to the pull request before
 # the merge (the file keeps its template beside it, <body-file>.tmpl). It
@@ -226,6 +230,50 @@ main() {
     done
     echo "$r"
   }
+  # way_back SQUASH HEAD — the command that puts the pull request's branch back
+  # on HEAD, quoted for a shell: the branch's name is the pull request's.
+  way_back() { printf 'git push --force-with-lease=%q origin %q' "refs/heads/$br:$1" "$2:refs/heads/$br"; }
+  # present SQUASH HEAD — moves the pull request's branch from HEAD to SQUASH and
+  # waits until GitHub shows it as the open pull request's head: main reaching it
+  # is then a merge. perr says why it fails; the branch may have moved all the
+  # same. Interrupted from here to main's push, the script puts the branch back.
+  present() {
+    local i
+    back="$1 $2"
+    # Said first: a script killed from here on leaves the way back in its log.
+    say "pull request $pr's branch goes to the squash $1; if this stops before main follows, put it back with $(way_back "$1" "$2")"
+    trap 'withdraw' EXIT
+    if ! perr=$(LC_ALL=C git -C "$top" push --porcelain --no-follow-tags --force-with-lease="refs/heads/$br:$2" origin "$1:refs/heads/$br" 2>&1); then
+      perr=$(tr '\n\t' '  ' <<<"$perr"); return 1
+    fi
+    for ((i = 1; i <= 30; i++)); do
+      [ "$(pr_state)" != "OPEN $1" ] || return 0
+      sleep "$(((poll + 14) / 15))"
+    done
+    perr="GitHub does not show $1 as the head of open pull request $pr"; return 1
+  }
+  # withdraw — puts the branch present moved back on the head it judged, and
+  # waits until GitHub shows it. A branch somebody else moved or deleted since
+  # is left.
+  withdraw() {
+    local s=${back% *} h=${back#* } i at
+    trap - EXIT
+    back=""
+    LC_ALL=C git -C "$top" push -q --no-follow-tags --force-with-lease="refs/heads/$br:$s" origin "$h:refs/heads/$br" >/dev/null 2>&1
+    # ls-remote matches a name's tail: x/refs/heads/<branch> answers too.
+    at=$(git -C "$top" ls-remote origin "refs/heads/$br" | awk -F '\t' -v r="refs/heads/$br" '$2 == r { print $1 }') || at=unread
+    if [ "$at" = unread ] || [ "$at" = "$s" ]; then
+      say "pull request $pr's branch may still stand on the squash $s: put it back with $(way_back "$s" "$h")"
+      return 1
+    fi
+    case $at in
+    "$h") say "pull request $pr's branch is back on $h" ;;
+    "") say "pull request $pr's branch is gone from origin; the head that was judged is $h" ;;
+    esac
+    for ((i = 1; i <= 30; i++)); do
+      case "$(pr_state)" in "OPEN $s" | "") sleep "$(((poll + 14) / 15))" ;; *) return 0 ;; esac
+    done
+  }
   # The rules of main's rulesets this script does not hold, by type: its push
   # bypasses them all, so a rule it cannot answer for is no merge.
   unheld() {
@@ -259,6 +307,17 @@ main() {
       total=$((total + n))
     done
     echo "$total"
+  }
+
+  # stands HEAD — whether everything this round judged still holds, GitHub
+  # showing HEAD as the pull request's head: the checks are the judged head's.
+  # What no lease holds and moves fastest is read last.
+  stands() {
+    local r
+    [ "$(main_sha)" = "$M" ] &&
+      [ "$(wanted)" = "$WANT" ] && r=$(unheld) && [ -z "$r" ] && r=$(sharing) && [ -z "$r" ] &&
+      [ "$(gate "$H" "$WANT" | jq 'map(select(.conclusion=="success"))|length')" = "$NWANT" ] &&
+      [ "$(pr_state)" = "OPEN $1" ] && [ "$(release_running)" = 0 ]
   }
 
   # merged MAIN HEAD — git merge-tree's answer, the merged tree first, on
@@ -335,15 +394,16 @@ main() {
   local tmpl=""
   if [ -n "$body" ]; then tmpl="$body.tmpl"; cp -- "$body" "$tmpl" || return 2; fi
 
-  local note="" round st H WANT NWANT r c ok done_n i M B S sent="" first login id wrote an ae shared rd T n gline adv merr rerr verdict msg log subject sbody
+  local note="" round st H WANT NWANT r c ok done_n i M B S sent="" first login id wrote an ae shared rd T n gline adv merr rerr verdict msg log subject sbody back="" perr=""
   local lock="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/iterion-land-${R//\//-}.lock"
   for round in 1 2 3 4 5 6 7 8 9; do
     # A round after a push begins with what became of it: nothing below may
     # say "no merge" of a squash main took.
     if [ -n "$sent" ]; then
       r=$(held "$sent" 10 "$(((poll + 5) / 6))" settled)
-      [ "$r" != unread ] || { say "LAND merge-unaccounted: whether main took $sent, pushed by the last round, cannot be read: read main before anything else"; return 3; }
+      [ "$r" != unread ] || { say "LAND merge-unaccounted: whether main took $sent, pushed by the last round, cannot be read: read main before anything else.${back:+ Its branch waits on the squash; if main never takes it, put it back with $(way_back "$sent" "$H")}"; return 3; }
       if [ "$r" = yes ]; then say "main holds the squash the last round pushed"; watch_main "$sent" "$H" "$M" "${signed#* }"; return; fi
+      [ -z "$back" ] || withdraw
     fi
     [ "$round" -le 8 ] || { say "LAND no-merge main-kept-moving"; return 1; }
     st=$(pr_state) || { say "LAND no-merge gh-error"; return 1; }
@@ -412,7 +472,7 @@ main() {
           git -C "$top" reset -q --keep "$H"
           say "LAND no-merge rebase-not-the-merge-tree"; return 1
         fi
-        git -C "$top" push -q --force-with-lease="refs/heads/$br:$H" --force-if-includes origin "HEAD:refs/heads/$br" || {
+        git -C "$top" push -q --no-follow-tags --force-with-lease="refs/heads/$br:$H" --force-if-includes origin "HEAD:refs/heads/$br" || {
           git -C "$top" reset -q --keep "$H"
           say "LAND no-merge push-failed"; return 1
         }
@@ -464,12 +524,27 @@ main() {
       say "LAND no-merge lock-unavailable ($lock)"; return 1
     fi
     # Whatever changed since the round began is judged, and named, by the next.
-    if [ "$(main_sha)" = "$M" ] && [ "$(pr_state)" = "OPEN $H" ] &&
-      [ "$(wanted)" = "$WANT" ] && r=$(unheld) && [ -z "$r" ] && r=$(sharing) && [ -z "$r" ] &&
-      [ "$(gate "$H" "$WANT" | jq 'map(select(.conclusion=="success"))|length')" = "$NWANT" ] &&
-      [ "$(release_running)" = 0 ]; then
+    if stands "$H"; then
+      if ! present "$S" "$H"; then
+        withdraw
+        flock -u 6
+        if [ "$(main_sha)" = "$M" ] && [ "$(pr_state)" = "OPEN $H" ]; then
+          say "LAND no-merge branch-push-failed: $perr"; return 1
+        fi
+        say "main=$(main_sha) pr=$(pr_state): the branch did not take the squash, again"; continue
+      fi
+      # Nothing judged before a wait stands after it. Read once more before the
+      # branch goes back, which starts its checks again: one read may fail.
+      if ! stands "$S" && ! stands "$S"; then
+        withdraw
+        flock -u 6
+        say "main moved, a condition failed or a release run started while the branch took the squash, again"; continue
+      fi
       sent=$S
-      if merr=$(LC_ALL=C git -C "$top" push --porcelain --atomic --no-follow-tags --force-with-lease="refs/heads/$br:$H" --force-with-lease="refs/heads/main:$M" \
+      trap - EXIT
+      # The branch is named to be held, not moved: git sends nothing for a ref
+      # already there, and refuses both when it is anywhere else.
+      if merr=$(LC_ALL=C git -C "$top" push --porcelain --atomic --no-follow-tags --force-with-lease="refs/heads/$br:$S" --force-with-lease="refs/heads/main:$M" \
         origin "$S:refs/heads/$br" "$S:refs/heads/main" 2>&1); then
         flock -u 6
         watch_main "$S" "$H" "$M" "${signed#* }"; return
@@ -489,8 +564,11 @@ main() {
         say "git answered \"$merr\" but main holds the squash"; watch_main "$S" "$H" "$M" "${signed#* }"; return
       fi
       if [ "$n" != 1 ]; then
-        say "LAND merge-unaccounted: git answered \"$merr\", and whether main takes $S is not known: read main and the pull request before anything else"; return 3
+        say "LAND merge-unaccounted: git answered \"$merr\", and whether main takes $S is not known: read main and the pull request before anything else. Its branch waits on the squash; if main never takes it, put it back with $(way_back "$S" "$H")"; return 3
       fi
+      # A refusal git named of a push the forge took all the same: the branch goes
+      # back once main is read without the squash, else the next round decides.
+      if [ "$r" = no ] || [ "$(main_sha)" = "$M" ]; then withdraw; fi
       # Refused: no merge when nothing moved. Moved or unreadable, it is
       # judged again, from what became of this push.
       if [ "$(main_sha)" = "$M" ] && [ "$(pr_state)" = "OPEN $H" ]; then
