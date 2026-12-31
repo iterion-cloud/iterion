@@ -135,7 +135,7 @@ func init() {
 	f.StringVar(&resumeOpts.answersFile, "answers-file", "", "JSON file with answers")
 	f.StringArrayVar(&resumeOpts.answerFlags, "answer", nil, "Set answer (key=value, repeatable)")
 	f.StringVar(&resumeOpts.logLevel, "log-level", "", "Log verbosity: error, warn, info, debug, trace")
-	f.BoolVar(&resumeOpts.force, "force", false, "Resume even if workflow source has changed")
+	f.BoolVar(&resumeOpts.force, "force", false, "Resume even if the workflow source has changed, or steps that already ran may run again (AMBIGUOUS_EFFECT)")
 	f.BoolVar(&resumeOpts.acceptScratchLoss, "accept-scratch-loss", false, "Resume although the run's scratch does not travel (SCRATCH_NOT_PORTABLE): without it, or with an older bank — --force does not accept that")
 	f.BoolVar(&resumeOpts.forceStale, "force-stale", false, "Resume a status=running run whose engine has died (requires events.jsonl mtime ≥ 60s — server boot does this automatically)")
 	f.BoolVar(&resumeOpts.background, "background", false, "Internal: managed-runner mode for the studio server (writes .pid, suppresses interactive prompts)")

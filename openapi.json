@@ -1343,6 +1343,12 @@
           "recovery_pause": {
             "type": "boolean"
           },
+          "replay_owed": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "resume_pause_cost_readings": {
             "items": {
               "$ref": "#/components/schemas/ResumePauseCostReading"

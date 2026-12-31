@@ -93,8 +93,10 @@ const (
 	// resumes it cold.
 	EventRunWarmReleased EventType = "run_warm_released"
 	// EventRunResumeOverride is the audit marker for an explicit --force
-	// resume that accepted changed workflow or shared-bundle identity.
-	// Data: workflow_changed, bundle_changed, previous/current hashes.
+	// resume that accepted changed workflow or shared-bundle identity, or the
+	// replay of steps that may already have run (the claim erases the run's own
+	// mark of it). Data: workflow_changed, bundle_changed, replay_accepted,
+	// previous/current hashes.
 	EventRunResumeOverride EventType = "run_resume_override"
 	// EventRunSteered marks a live-steering intervention on a RUNNING
 	// run (bump_loop / raise_budget), emitted by the engine goroutine

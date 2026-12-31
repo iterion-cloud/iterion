@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -25,7 +26,8 @@ import (
 // still queued for that message. Redelivered after its claim — the run
 // running or parked again — adopted, or behind a later attempt's queued
 // flip, the message no longer carries it; so does a message whose
-// publication time cannot be read.
+// publication time cannot be read. What its --force says of nodes that may run
+// again is spent with it; the changed source --force accepts is not.
 func TestSpendScratchConsent_isSpentByTheClaimOfItsPublication(t *testing.T) {
 	published := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -59,6 +61,13 @@ func TestSpendScratchConsent_isSpentByTheClaimOfItsPublication(t *testing.T) {
 			}
 			if msg.Resume.AcceptScratchLoss != tc.kept || !msg.Resume.Force {
 				t.Fatalf("after the claim check: consent %v (want %v), force %v (want it untouched)", msg.Resume.AcceptScratchLoss, tc.kept, msg.Resume.Force)
+			}
+			alone := &queue.RunMessage{RunID: "run-consent", TenantID: "team-1", OwnerID: "u1", PublishedAtRFC: tc.published, Resume: &queue.ResumeSpec{Force: true}}
+			if err := r.spendResumeIntent(context.Background(), alone, iterlog.Nop()); err != nil {
+				t.Fatal(err)
+			}
+			if msg.Resume.ReplayConsentSpent == tc.kept || alone.Resume.ReplayConsentSpent == tc.kept {
+				t.Fatalf("after the claim check: replay consent spent %v, with --force alone %v; want %v", msg.Resume.ReplayConsentSpent, alone.Resume.ReplayConsentSpent, !tc.kept)
 			}
 		})
 	}
@@ -435,16 +444,30 @@ func TestPublishedCodemodeQuotaResumeFencesLeaseAndReceipt(t *testing.T) {
 	}
 }
 
-// An unreadable document is not evidence that a patch has been spent.
-func TestRunnerDoesNotSilentlyDropCodemodeQuotaWhenAttemptReadFails(t *testing.T) {
+// An unreadable document is not evidence that a resume's intent has been
+// spent: the delivery is re-offered with its quota patch or its consents whole.
+func TestRunnerDoesNotSpendResumeIntentWhenAttemptReadFails(t *testing.T) {
 	unavailable := errors.New("store unavailable")
 	r := &Runner{cfg: Config{Store: quotaAttemptReadErrorStore{err: unavailable}}}
-	msg := &queue.RunMessage{RunID: "run-unreadable", Resume: &queue.ResumeSpec{CodemodeQuota: &queue.CodemodeQuotaPatch{Bytes: 800}}}
-	if err := r.spendResumeIntent(context.Background(), msg, iterlog.Nop()); !errors.Is(err, unavailable) {
-		t.Fatalf("attempt error = %v, want the store error for redelivery", err)
-	}
-	if msg.Resume.CodemodeQuota == nil {
-		t.Fatal("an unreadable attempt must not spend its patch")
+	for name, spec := range map[string]queue.ResumeSpec{
+		"quota":   {CodemodeQuota: &queue.CodemodeQuotaPatch{Bytes: 800}},
+		"force":   {Force: true},
+		"scratch": {AcceptScratchLoss: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := spec
+			msg := &queue.RunMessage{RunID: "run-unreadable", Resume: &got}
+			err := r.spendResumeIntent(context.Background(), msg, iterlog.Nop())
+			if !errors.Is(err, unavailable) {
+				t.Fatalf("attempt error = %v, want the store error for redelivery", err)
+			}
+			if out := classifyExecResult(err, msg.RunID); out.action != actionNak {
+				t.Fatalf("the delivery is not offered again: %+v", out)
+			}
+			if !reflect.DeepEqual(got, spec) {
+				t.Fatalf("INTENT_SPENT_UNREAD: %+v, want %+v", got, spec)
+			}
+		})
 	}
 }
 

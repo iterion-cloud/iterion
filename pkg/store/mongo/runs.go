@@ -634,6 +634,7 @@ func (s *Store) saveRun(ctx context.Context, r *store.Run, park *store.CapacityP
 	delete(doc, "routing_policy")
 	delete(doc, pendingModelEffectsField)
 	delete(doc, "spent_tool_approvals")
+	delete(doc, "cancelled_active_execution")
 	delete(doc, "unresolved_tool_approval")
 	delete(doc, "tool_approval_claim")
 	delete(doc, "execution_epoch")
@@ -706,9 +707,14 @@ func (s *Store) saveRun(ctx context.Context, r *store.Run, park *store.CapacityP
 	computed := bson.M{
 		// The private bank is carried directly from the live document,
 		// never through this ordinary saver or its public Run projection.
-		codemodeScratchField:       bson.M{"$ifNull": bson.A{"$" + codemodeScratchField, "$$REMOVE"}},
-		pendingModelEffectsField:   bson.M{"$ifNull": bson.A{"$" + pendingModelEffectsField, "$$REMOVE"}},
-		"spent_tool_approvals":     bson.M{"$ifNull": bson.A{"$spent_tool_approvals", "$$REMOVE"}},
+		codemodeScratchField:     bson.M{"$ifNull": bson.A{"$" + codemodeScratchField, "$$REMOVE"}},
+		pendingModelEffectsField: bson.M{"$ifNull": bson.A{"$" + pendingModelEffectsField, "$$REMOVE"}},
+		"spent_tool_approvals":   bson.M{"$ifNull": bson.A{"$spent_tool_approvals", "$$REMOVE"}},
+		// A rewind names the node the run replays from: it acknowledges the
+		// replay the cancel left undecided.
+		"cancelled_active_execution": bson.M{"$cond": bson.A{
+			bson.M{"$gt": bson.A{bson.M{"$literal": r.LastRewindAt}, bson.M{"$ifNull": bson.A{"$last_rewind_at", nil}}}},
+			"$$REMOVE", bson.M{"$ifNull": bson.A{"$cancelled_active_execution", "$$REMOVE"}}}},
 		"unresolved_tool_approval": bson.M{"$ifNull": bson.A{"$unresolved_tool_approval", "$$REMOVE"}},
 		"tool_approval_claim":      bson.M{"$cond": bson.A{bson.M{"$and": bson.A{bson.M{"$eq": bson.A{"$status", store.RunStatusRunning}}, r.Status == store.RunStatusRunning}}, bson.M{"$ifNull": bson.A{"$tool_approval_claim", "$$REMOVE"}}, "$$REMOVE"}},
 		"pre_engine_refusal":       bson.M{"$cond": bson.A{keepRefusal, "$pre_engine_refusal", "$$REMOVE"}},
@@ -1632,6 +1638,33 @@ func statusTransitionSet(status store.RunStatus, runErr string, meta store.RunOu
 		set["pre_engine_refusal"] = bson.M{"$cond": bson.A{bson.M{"$or": clearRefusal}, "$$REMOVE", bson.M{"$ifNull": bson.A{"$pre_engine_refusal", "$$REMOVE"}}}}
 	}
 	set["execution_epoch"] = executionEpochExpr(bson.M{"$or": bson.A{statusChanged, status == store.RunStatusQueued}})
+	// Match transitionRunStatus against the preimage in the same write.
+	var surviving any = "$checkpoint"
+	if status == store.RunStatusCancelled && meta.PublisherCancel {
+		active := bson.M{"$and": bson.A{
+			bson.M{"$eq": bson.A{"$status", string(store.RunStatusRunning)}},
+			bson.M{"$ne": bson.A{bson.M{"$ifNull": bson.A{"$execution_grant_epoch", ""}}, ""}},
+			bson.M{"$eq": bson.A{"$execution_grant_epoch", "$execution_epoch"}},
+		}}
+		owes := bson.M{"$eq": bson.A{bson.M{"$type": "$checkpoint.replay_owed"}, "object"}}
+		set["cancelled_active_execution"] = bson.M{"$cond": bson.A{bson.M{"$or": bson.A{active, owes}}, true, bson.M{"$ifNull": bson.A{"$cancelled_active_execution", "$$REMOVE"}}}}
+		// Until the execution hands over, which its runner's death prevents.
+		surviving = bson.M{"$cond": bson.A{active,
+			bson.M{"$mergeObjects": bson.A{"$checkpoint", bson.M{"replay_owed": bson.M{"$literal": bson.M{store.ReplayOwedUnknown: ""}}}}},
+			"$checkpoint"}}
+	} else if status == store.RunStatusRunning {
+		set["cancelled_active_execution"] = "$$REMOVE"
+		// Only an acknowledged resume claims a run whose approved call is
+		// undecided. A rewrite of a running run keeps the mark its own call set.
+		set["unresolved_tool_approval"] = bson.M{"$cond": bson.A{statusChanged, "$$REMOVE", bson.M{"$ifNull": bson.A{"$unresolved_tool_approval", "$$REMOVE"}}}}
+	} else if status == store.RunStatusFailedResumable {
+		// Only an acknowledged resume queues a marked run. Parked before its
+		// claim, it is re-driven on that acknowledgement.
+		queued := bson.M{"$eq": bson.A{"$status", string(store.RunStatusQueued)}}
+		for _, mark := range []string{"cancelled_active_execution", "unresolved_tool_approval"} {
+			set[mark] = bson.M{"$cond": bson.A{queued, "$$REMOVE", bson.M{"$ifNull": bson.A{"$" + mark, "$$REMOVE"}}}}
+		}
+	}
 	// A transition ends a warm hold (ADR-183); a same-status rewrite keeps it.
 	set["warm_hold"] = bson.M{"$cond": bson.A{statusChanged, "$$REMOVE", bson.M{"$ifNull": bson.A{"$warm_hold", "$$REMOVE"}}}}
 	if status == store.RunStatusRunning {
@@ -1686,7 +1719,7 @@ func statusTransitionSet(status store.RunStatus, runErr string, meta store.RunOu
 	// empty payload in an exact one (exactConsumedInteractionQuestions),
 	// as checkpointValueDocuments and the FS twin write it.
 	if !status.CarriesPausePointer() {
-		withoutID := bson.M{"$unsetField": bson.M{"field": "interaction_id", "input": "$checkpoint"}}
+		withoutID := bson.M{"$unsetField": bson.M{"field": "interaction_id", "input": surviving}}
 		set["checkpoint"] = bson.M{"$cond": bson.A{
 			bson.M{"$eq": bson.A{bson.M{"$type": "$checkpoint"}, "object"}},
 			bson.M{"$cond": bson.A{
@@ -2188,6 +2221,8 @@ func (s *Store) flipToQueued(ctx context.Context, id string, from store.RunStatu
 	requireNoModelEffects(filter)
 	if acknowledged {
 		delete(filter, "unresolved_tool_approval")
+	} else {
+		filter["cancelled_active_execution"] = bson.M{"$ne": true}
 	}
 	if version != nil {
 		if *version == 0 {

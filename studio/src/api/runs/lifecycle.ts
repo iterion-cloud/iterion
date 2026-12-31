@@ -57,6 +57,23 @@ export function isForceResumeRequiredError(err: unknown): boolean {
   return isWorkflowSourceChangedError(err);
 }
 
+// Stable wire code of a resume refused because work that already ran may run
+// again. Its hint is present only when force accepts that replay: a model call
+// left without a durable continuation is refused with force too.
+export const AMBIGUOUS_EFFECT_ERROR_CODE = "ambiguous_effect";
+
+// isReplayConsentRequiredError: force would replay nodes that already ran.
+// Never folded into isForceResumeRequiredError, whose callers name a changed
+// workflow — an operator who accepts one has not been told of the other.
+export function isReplayConsentRequiredError(err: unknown): err is ApiError {
+  return (
+    err instanceof ApiError &&
+    err.errorCode === AMBIGUOUS_EFFECT_ERROR_CODE &&
+    typeof err.body?.hint === "string" &&
+    err.body.hint !== ""
+  );
+}
+
 // Stable wire code emitted by POST /runs/:id/resume (and the WS answer path)
 // when the run's status no longer admits a resume. A parked chat gate has two
 // legitimate resumers — the operator, and the assistant-watch coordinator

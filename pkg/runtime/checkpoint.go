@@ -65,6 +65,9 @@ func buildCheckpointWithoutParallel(rs *runState, nodeID string) *store.Checkpoi
 		SessionLedger:          snapshotSessionLedger(rs.sessionLedger),
 		BackendSessionStateRef: rs.pauseSessionRef,
 	}
+	if x := rs.execution(); x != nil {
+		cp.ReplayOwed = x.handover.owing()
+	}
 	if visit := rs.gateVisit; visit.nodeID == nodeID {
 		cp.VisitInteractionID = visit.interactionID
 	}

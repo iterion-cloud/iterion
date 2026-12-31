@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/iterion-cloud/iterion/internal/enginefixture"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -200,5 +203,63 @@ func TestCancelRunWithReason_CarriesAdmittedIdentity(t *testing.T) {
 	}
 	if gotIdent.TenantID != "team-a" || gotIdent.Pool != "pool-honorabilite" {
 		t.Fatalf("cancel stamped %+v, want the document's frozen stamp team-a/pool-honorabilite", gotIdent)
+	}
+}
+
+func TestCancelActiveGrantRequiresAcknowledgement(t *testing.T) {
+	t.Run("operator", func(t *testing.T) { checkCancelledGrant(t, (*Publisher).CancelRun) })
+	t.Run("unspecified", func(t *testing.T) {
+		checkCancelledGrant(t, func(p *Publisher, ctx context.Context, id string) error { return p.CancelRunWithReason(ctx, id, "") })
+	})
+}
+
+func checkCancelledGrant(t *testing.T, cancel func(*Publisher, context.Context, string) error) {
+	ctx := context.Background()
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const source = `agent a:
+  model: "m"
+workflow w:
+  entry: a
+  worktree: none
+  sandbox: none
+  a -> done
+`
+	wf := enginefixture.CompileBotText(t, source)
+	const id = "cancel-active"
+	prepared, err := store.PrepareRunInvocation(ctx, st, store.NewLegacyRunInvocation{Spec: store.RunCreateSpec{ID: id, WorkflowName: wf.Name}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := st.LoadRun(prepared.Context, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := st.AcquireRunExecutionIf(prepared.Context, id, store.RunExecutionExpectation{Status: r.Status, Version: r.CASVersion, Epoch: r.ExecutionEpoch, QueuedAt: r.QueuedAt}, store.ExecutionStart); err != nil || !ok {
+		t.Fatalf("acquire: %v %v", ok, err)
+	}
+	if err := st.SaveCheckpoint(ctx, id, &store.Checkpoint{NodeID: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	pub := &Publisher{store: st, cancelRun: func(string, store.LeaseIdentity) error { return nil }}
+	if err := cancel(pub, ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := runview.NewService(t.TempDir(), runview.WithStore(st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := runview.ResumeSpec{RunID: id, Source: source}
+	if err := svc.PreflightResume(ctx, spec); !runtime.IsAmbiguousEffect(err) {
+		t.Fatalf("preflight: %v", err)
+	}
+	if err := pub.SubmitResume(ctx, spec, wf, nil); !runtime.IsAmbiguousEffect(err) {
+		t.Fatalf("publisher: %v", err)
+	}
+	spec.Force = true
+	if err := svc.PreflightResume(ctx, spec); err != nil {
+		t.Fatalf("forced preflight: %v", err)
 	}
 }

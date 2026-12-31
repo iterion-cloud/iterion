@@ -50,6 +50,7 @@ func TestFork_ChildRunIsToldWhatDiedWithTheForkedTurn(t *testing.T) {
 		NodeID:        "step2",
 		Outputs:       map[string]map[string]any{"step1": {"value": "alpha"}},
 		SessionLedger: []store.SessionLedgerEntry{{SessionID: "other", Tasks: []string{"x (local_agent, t0)"}}},
+		ReplayOwed:    map[string]string{store.ReplayOwedTrunk: "cut"}, // the parent's alone
 	}
 	parent.Status = store.RunStatusCancelled
 	if err := st.SaveRun(ctx, parent); err != nil {
@@ -77,7 +78,7 @@ func TestFork_ChildRunIsToldWhatDiedWithTheForkedTurn(t *testing.T) {
 		{SessionID: "other", Tasks: []string{"x (local_agent, t0)"}},
 		{SessionID: "sess-1", Tasks: []string{"auditor (local_agent, t1)"}},
 	}
-	if child.Checkpoint == nil || !reflect.DeepEqual(child.Checkpoint.SessionLedger, want) {
+	if child.Checkpoint == nil || !reflect.DeepEqual(child.Checkpoint.SessionLedger, want) || len(child.Checkpoint.ReplayOwed) != 0 {
 		t.Fatalf("child checkpoint ledger = %+v, want %+v", child.Checkpoint, want)
 	}
 }

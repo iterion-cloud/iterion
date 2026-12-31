@@ -529,6 +529,9 @@ func (s *Service) Rewind(ctx context.Context, spec RewindSpec) (*RewindResult, e
 	run.Status = store.RunStatusCancelled
 	run.Error = ""
 	run.FailureCode = ""
+	// Shuts the hand-over of a cancelled execution's checkpoint
+	// (store.CancelledCheckpointStore): the rewind goes on from the one read.
+	run.ResumeRequiresExplicit = true
 	now := time.Now().UTC()
 	run.UpdatedAt = now
 	run.FinishedAt = &now
@@ -587,7 +590,6 @@ func (s *Service) Rewind(ctx context.Context, spec RewindSpec) (*RewindResult, e
 
 	retiredCorrections := retireOutputCorrections(run, invalidated, time.Now().UTC())
 	run.Status = store.RunStatusPausedOperator
-	run.ResumeRequiresExplicit = true
 	// Clear the stale failure message AND its typed code: the run is no
 	// longer "failed at verify", it is parked at the pivot awaiting a
 	// fresh execution — a synthetic parking carries no failure
@@ -772,6 +774,7 @@ func retireOutputCorrections(run *store.Run, invalidated []string, retiredAt tim
 func applyRewind(cp *store.Checkpoint, wf *ir.Workflow, nodeID string, dropped, invalidated []string) {
 	cp.EdgesPending = false
 	cp.NodeID = nodeID
+	cp.ReplayOwed = nil // the rewind names what runs again
 	// From this point the checkpoint's (possibly empty) revision map is an
 	// explicit post-rewind snapshot. Do not let a later resume resurrect
 	// invalidated producers through the run-level ArtifactIndex fallback.

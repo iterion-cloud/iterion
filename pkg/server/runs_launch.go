@@ -62,6 +62,10 @@ const runNotResumableErrorCode = "run_not_resumable"
 // when also_needs_force is set, force too for a change it names.
 const scratchNotPortableErrorCode = "scratch_not_portable"
 
+// ambiguousEffectErrorCode tells a client that nodes that already ran may run
+// again; the hint names the consent that accepts it, when one does.
+const ambiguousEffectErrorCode = "ambiguous_effect"
+
 // credentialAtCapacityErrorCode tells a client that the resume was refused
 // because a key the run sealed is full of other runs, or a pool entry the run
 // needs exists but is busy now (cloudpublisher.ErrCredentialAtCapacity):
@@ -1638,28 +1642,36 @@ func (s *Server) writeResumeError(w http.ResponseWriter, r *http.Request, err er
 	if s.writeCredentialAtCapacityError(w, r, "resume", err) {
 		return
 	}
-	status, code := http.StatusBadRequest, ""
-	var rt *runtime.RuntimeError
-	switch {
-	case errors.As(err, &rt) && rt.Code == runtime.ErrCodeScratchNotPortable:
-		code = scratchNotPortableErrorCode
-	case runtime.IsWorkflowSourceChanged(err):
-		code = workflowSourceChangedErrorCode
-	case errors.Is(err, runtime.ErrArtifactContractUnavailable):
-		status, code = http.StatusServiceUnavailable, artifactContractUnavailableErrorCode
-	case errors.Is(err, runtime.ErrArtifactContractIncompatible):
-		code = artifactContractIncompatibleErrorCode
-	case errors.Is(err, runview.ErrRunNotResumable):
-		status, code = http.StatusConflict, runNotResumableErrorCode
-	case errors.Is(err, runview.ErrResumeNotAdmitted):
-		status, code = http.StatusConflict, resumeNotAdmittedErrorCode
-	}
+	status, code := resumeRefusal(err)
 	body := map[string]any{"error": fmt.Sprintf("resume: %v", err)}
 	if code != "" {
 		body["error_code"] = code
 	}
 	runtime.RemedyOf(err).Record(body)
 	s.writeJSONError(w, r, status, body)
+}
+
+// resumeRefusal is the HTTP answer to a refused resume: the status, and the
+// stable code of a refusal a client can act on — empty for any other error.
+func resumeRefusal(err error) (status int, code string) {
+	var rt *runtime.RuntimeError
+	switch {
+	case errors.As(err, &rt) && rt.Code == runtime.ErrCodeScratchNotPortable:
+		return http.StatusBadRequest, scratchNotPortableErrorCode
+	case runtime.IsAmbiguousEffect(err):
+		return http.StatusBadRequest, ambiguousEffectErrorCode
+	case runtime.IsWorkflowSourceChanged(err):
+		return http.StatusBadRequest, workflowSourceChangedErrorCode
+	case errors.Is(err, runtime.ErrArtifactContractUnavailable):
+		return http.StatusServiceUnavailable, artifactContractUnavailableErrorCode
+	case errors.Is(err, runtime.ErrArtifactContractIncompatible):
+		return http.StatusBadRequest, artifactContractIncompatibleErrorCode
+	case errors.Is(err, runview.ErrRunNotResumable):
+		return http.StatusConflict, runNotResumableErrorCode
+	case errors.Is(err, runview.ErrResumeNotAdmitted):
+		return http.StatusConflict, resumeNotAdmittedErrorCode
+	}
+	return http.StatusBadRequest, ""
 }
 
 // writeCredentialAtCapacityError answers a resume the cloud publisher

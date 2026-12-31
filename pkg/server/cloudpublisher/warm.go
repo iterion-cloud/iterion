@@ -99,7 +99,7 @@ func (p *Publisher) tryWarmResume(ctx context.Context, spec runview.ResumeSpec) 
 	// The cold path's own checks before its claim, on the document the
 	// continuation binds to: a refusal leaves the run to the cold path,
 	// which refuses it in its own words.
-	if runtime.CheckApprovalReplay(prior) != nil || spec.ExpectOrigin.Verify(prior) != nil || runview.CheckResumeAdmitted(prior, spec.Admitted) != nil {
+	if runtime.CheckOperatorReplay(prior) != nil || spec.ExpectOrigin.Verify(prior) != nil || runview.CheckResumeAdmitted(prior, spec.Admitted) != nil {
 		return false, nil, nil
 	}
 	if delegate.CheckApprovalAnswer(spec.Answers, exact, interaction) != nil {

@@ -668,10 +668,20 @@ func WithRoutingPolicy(p *store.RoutingPolicy) EngineOption {
 // WithForceResume allows resuming a run even when the workflow source has
 // changed since the run was started. The hash mismatch is logged as a warning
 // instead of causing an error. It accepts a changed source (and a changed
-// artifact contract), never the loss of the run's scratch:
-// WithAcceptScratchLoss is that consent.
+// artifact contract) and acknowledges possible replay after cancellation
+// or an unresolved approved dispatch, never the loss of the run's scratch:
+// WithAcceptScratchLoss is that consent. The replay is accepted for this resume
+// alone (WithReplayConsentSpent), the source for as long as the engine lives.
 func WithForceResume(force bool) EngineOption {
 	return func(e *Engine) { e.forceResume = force }
+}
+
+// WithReplayConsentSpent says that the resume WithForceResume came with claimed
+// the run once already: the operator was shown what could run again then, not
+// what that execution left undecided since, so the resume refuses the replay
+// (AMBIGUOUS_EFFECT) as one without the flag does.
+func WithReplayConsentSpent(spent bool) EngineOption {
+	return func(e *Engine) { e.replayConsentSpent = spent }
 }
 
 // WithAcceptScratchLoss lets a resume go on although its scratch does not

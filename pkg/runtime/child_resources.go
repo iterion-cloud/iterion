@@ -214,6 +214,9 @@ func (e *Engine) executeWithResources(ctx context.Context, rs *runState, node ir
 	defer cancel()
 	ctx = rs.withModelEffect(ctx)
 	execute := func() (map[string]any, error) {
+		if r, routes := node.(*ir.RouterNode); !routes || r.RouterMode == ir.RouterLLM {
+			rs.beginNode() // any other router passes its input on, dispatching nothing
+		}
 		output, err := e.executor.Execute(ctx, node, input)
 		if _, tool := node.(*ir.ToolNode); tool && err != nil {
 			err = &model.ToolExecutionError{Cause: err}

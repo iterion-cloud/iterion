@@ -252,13 +252,22 @@ export function PipelineColumns({
     onPause: (card) => void runAction(() => pauseRun(card.run_id as string)),
     onResume: (card) =>
       void runAction(() =>
-        resumePipelineRun(card.run_id as string, () =>
-          confirm({
-            title: "Workflow changed since this run started",
-            message:
-              "Resume from the saved checkpoint using the current workflow source?",
-            confirmLabel: "Resume with updated workflow",
-          }),
+        resumePipelineRun(card.run_id as string, (reason, detail) =>
+          confirm(
+            reason === "replay"
+              ? {
+                  title: "Steps that already ran may run again",
+                  message: `Check what they changed before you accept. ${detail}`,
+                  confirmLabel: "Accept replay and resume",
+                  confirmVariant: "danger",
+                }
+              : {
+                  title: "Workflow changed since this run started",
+                  message:
+                    "Resume from the saved checkpoint using the current workflow source?",
+                  confirmLabel: "Resume with updated workflow",
+                },
+          ),
         ),
       ),
     onStop: async (card) => {

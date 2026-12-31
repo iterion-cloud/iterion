@@ -172,7 +172,7 @@ func localTools() []Tool {
     "run_id":    {"type": "string"},
     "file_path": {"type": "string", "description": "Workflow file override (defaults to the run's recorded file_path)."},
     "answers":   {"type": "object", "description": "Answers for a run paused on human input, keyed by question/field id.", "additionalProperties": {"type": "string"}},
-    "force":     {"type": "boolean", "description": "Allow resume when the .bot source changed since launch. It never accepts the loss of the run's scratch."},
+    "force":     {"type": "boolean", "description": "Allow resume when the .bot source changed since launch, or when steps that already ran may run again (AMBIGUOUS_EFFECT): give it for a replay only once the refusal was shown and accepted. It never accepts the loss of the run's scratch."},
     "accept_scratch_loss": {"type": "boolean", "description": "Allow resume although the run's scratch does not travel (SCRATCH_NOT_PORTABLE): without it, or with an older bank. Give it only once the refusal was shown and the loss accepted."}
   },
   "required": ["run_id"],

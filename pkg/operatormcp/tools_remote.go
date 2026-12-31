@@ -192,7 +192,7 @@ func remoteTools() []Tool {
   "properties": {
     "run_id":  {"type": "string"},
     "answers": {"type": "object", "description": "Answers keyed by question/field id."},
-    "force":   {"type": "boolean", "description": "Allow resume when the workflow source changed. It never accepts the loss of the run's scratch."},
+    "force":   {"type": "boolean", "description": "Allow resume when the workflow source changed, or when steps that already ran may run again (error_code ambiguous_effect): give it for a replay only once the refusal was shown and accepted. It never accepts the loss of the run's scratch."},
     "accept_scratch_loss": {"type": "boolean", "description": "Allow resume although the run's scratch does not travel (error_code scratch_not_portable): without it, or with an older bank. Give it only once the refusal was shown and the loss accepted."}
   },
   "required": ["run_id"],

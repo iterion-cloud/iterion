@@ -74,6 +74,7 @@ func (c *correctionEntry) acquired(x *correctionExecution) error {
 		return errCorrectionOwnershipLost
 	}
 	c.grant = x
+	x.handover.owe(c.observed)
 	return nil
 }
 func correctionExecutionFromContext(ctx context.Context) *correctionExecution {

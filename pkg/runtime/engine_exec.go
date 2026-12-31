@@ -38,6 +38,7 @@ func (e *Engine) execLoop(ctx context.Context, rs *runState, startNodeID string)
 	currentNodeID := startNodeID
 
 	for {
+		rs.standAt(currentNodeID)
 		select {
 		case <-ctx.Done():
 			return e.handleContextDoneWithCheckpoint(rs, currentNodeID, ctx.Err())
@@ -828,7 +829,7 @@ func (e *Engine) execLoopAfterExec(ctx context.Context, rs *runState, currentNod
 
 	// Best-effort checkpoint for resume-from-failed.
 	if !rs.modelEffectPending() {
-		if err := e.saveOwnedCheckpoint(rs.ctx, rs.runID, buildCheckpoint(rs, currentNodeID)); err != nil {
+		if err := e.saveFinishedNode(rs, currentNodeID); err != nil {
 			if errors.Is(err, errCorrectionOwnershipLost) {
 				return "", err
 			}
@@ -1205,6 +1206,7 @@ func (e *Engine) selectEdgeRS(rs *runState, fromNodeID string, output map[string
 			rs.gateVisit = gateVisit{}
 		}
 	}
+	rs.standAt(selected.To)
 	return selected.To, nil
 }
 

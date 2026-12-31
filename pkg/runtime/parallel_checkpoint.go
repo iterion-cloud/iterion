@@ -145,6 +145,9 @@ func (e *Engine) ensureParallelInvocation(rs *runState, routerNodeID string, sta
 		}
 	}
 	rs.parallel = newParallelInvocation(routerNodeID, key, starts, rs.artifactVersions)
+	// An llm router's choice is the invocation's from here on: a resume keeps it,
+	// and only a branch's node may be under way.
+	rs.endNode()
 	rs.parallel.captureBase(rs)
 	cp := buildCheckpoint(rs, routerNodeID)
 	if rs.modelEffectPending() {
@@ -205,10 +208,17 @@ type parallelExecutionState struct {
 	// before incomplete siblings resume. Completed dependencies may pass it.
 	resumeBarrier chan struct{}
 	resumePending string
-	// stands is the node each branch launched in this process stands at. Its
-	// cursor may be behind: a linear edge writes none. "" is past a node no edge
-	// left.
-	stands map[string]string
+	// stands is where each branch launched in this process stands. Its cursor on
+	// record may be behind: a linear edge writes none.
+	stands map[string]branchStand
+}
+
+// branchStand is where a branch stands: the node it took up, "" past a node no
+// edge left, and the cursor a hand-over or a sibling's pause takes it from
+// (standBranchAt), nil where neither can come.
+type branchStand struct {
+	at     string
+	cursor *store.BranchCheckpoint
 }
 
 // errFanOutCancelledBranches is the cause the engine cancels a fan-out's
@@ -553,17 +563,50 @@ func (p *parallelExecutionState) takeTurn(ctx context.Context, branchID string, 
 	return slot.acquire(ctx)
 }
 
-// standAt notes the node a branch takes up.
-func (p *parallelExecutionState) standAt(branchID, nodeID string) {
+// standAt notes the node a branch takes up, and the cursor it goes on from
+// there; nil keeps the last one.
+func (p *parallelExecutionState) standAt(branchID, nodeID string, cursor *store.BranchCheckpoint) {
 	if p == nil {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.stands == nil {
-		p.stands = make(map[string]string)
+		p.stands = make(map[string]branchStand)
 	}
-	p.stands[branchID] = nodeID
+	if cursor == nil {
+		cursor = p.stands[branchID].cursor
+	}
+	p.stands[branchID] = branchStand{nodeID, cursor}
+}
+
+// standing is the snapshot with each unfinished branch where it stands, rather
+// than at its last restart point. A gate's recorded answer is the cursor's.
+func (p *parallelExecutionState) standing() *store.ParallelCheckpoint {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.standingLocked()
+}
+
+// takeStands makes standing the state itself: a pause records what its siblings
+// finished, whoever takes the run while they still unwind.
+func (p *parallelExecutionState) takeStands() *store.ParallelCheckpoint {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.cp = p.standingLocked()
+	return cloneParallelCheckpoint(p.cp)
+}
+
+func (p *parallelExecutionState) standingLocked() *store.ParallelCheckpoint {
+	cp := cloneParallelCheckpoint(p.cp)
+	for id, stand := range p.stands {
+		if b := cp.Branches[id]; stand.cursor != nil && !b.Completed && !b.ResumeAnswered {
+			at := cloneBranchCheckpoint(stand.cursor)
+			at.CostUSD = max(at.CostUSD, b.CostUSD)
+			cp.Branches[id] = at
+		}
+	}
+	return cp
 }
 
 // standsAt is the node a branch ended at: where it stood, or, for one that never
@@ -571,8 +614,8 @@ func (p *parallelExecutionState) standAt(branchID, nodeID string) {
 func (p *parallelExecutionState) standsAt(branchID string) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if at, ok := p.stands[branchID]; ok {
-		return at
+	if stand, ok := p.stands[branchID]; ok {
+		return stand.at
 	}
 	return p.cp.Branches[branchID].CurrentNodeID
 }
@@ -771,6 +814,8 @@ func (p *parallelExecutionState) abandonResume(branch *store.BranchCheckpoint) b
 	}
 	branch.ResumeAnswers = nil
 	branch.ResumeAnswered = false
+	// The gate asks again: where the branch stood, past it, is taken by nobody.
+	p.stands[branch.BranchID] = branchStand{at: p.stands[branch.BranchID].at}
 	p.pruneArtifactAllocationsLocked(branch.BranchID)
 	p.cp.Branches[branch.BranchID] = cloneBranchCheckpoint(branch)
 	p.cp.PendingBranchID = ""

@@ -187,15 +187,16 @@ func (e *Engine) runPreparedEntry(ctx context.Context, runID string, inputs map[
 	// a child cancelled during preparation must retire its own birth, never
 	// interpret the parent's grant as a competing acquisition of that child.
 	ctx = e.beginCorrectionEntry(ctx, nil)
+	defer func() { e.handOverCheckpoint(ctx, err) }()
 	ctx = e.withPreparedQueuedStart(ctx, prepared)
 	if _, err := store.ValueFormatForWrite(ctx, runID); err != nil {
 		return e.stopPreparedEntry(ctx, runID, prepared, err, stopOptions)
 	}
-	entryCtx := ctx
-	ctx, run, err := e.runResolveDoc(ctx, runID, inputs)
+	bound, run, err := e.runResolveDoc(ctx, runID, inputs)
 	if err != nil {
-		return e.stopPreparedEntry(entryCtx, runID, prepared, err, stopOptions)
+		return e.stopPreparedEntry(ctx, runID, prepared, err, stopOptions)
 	}
+	ctx = bound
 	// The run's trust is settled here, once, before anything reads it: the
 	// document a pickup or a sub-bot child was built from may carry what no
 	// engine option said (adoptRunTrust).
@@ -404,6 +405,7 @@ func (e *Engine) runPreparedEntry(ctx context.Context, runID string, inputs map[
 	}
 
 	loopErr := e.execLoop(ctx, rs, e.workflow.Entry)
+	rs.keepStop(e.workflow.Entry)
 	e.evictRunSessions(runID, loopErr)
 
 	return loopErr

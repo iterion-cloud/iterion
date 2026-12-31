@@ -632,6 +632,7 @@ func TestASubbotChildAtItsGateHoldsTheJoin(t *testing.T) {
 		{"child", store.RunStatusPausedWaitingHuman, "", "", true},
 		{"grandchild", store.RunStatusRunning, store.RunStatusPausedWaitingHuman, "", true},
 		{"grandchild, the child cancelled", store.RunStatusCancelled, store.RunStatusPausedWaitingHuman, store.FailureCancelled, true},
+		{"grandchild, the child cancelled without a cause", store.RunStatusCancelled, store.RunStatusPausedWaitingHuman, "", true},
 		{"grandchild, the child interrupted", store.RunStatusFailedResumable, store.RunStatusPausedWaitingHuman, store.FailureInterrupted, true},
 		{"grandchild, the child stopped by its operator", store.RunStatusFailedResumable, store.RunStatusPausedWaitingHuman, store.FailureCancelled, true},
 		{"grandchild, the child failed by itself", store.RunStatusFailedResumable, store.RunStatusPausedWaitingHuman, store.FailureExecutionFailed, false},
@@ -1155,7 +1156,7 @@ workflow w:
 				Branches: map[string]*store.BranchCheckpoint{"b": {BranchID: "b", CurrentNodeID: c.cursor, EdgesPending: c.pending}},
 			})}
 			if c.at != "" {
-				rs.parallel.standAt("b", strings.TrimPrefix(c.at, "-"))
+				rs.parallel.standAt("b", strings.TrimPrefix(c.at, "-"), nil)
 			}
 			if got := e.gateHolds(rs, &branchResult{branchID: "b", err: c.err, skipped: c.skipped}, "collect", c.cut, func() (map[string][]string, error) { return nil, nil }); got != c.want {
 				t.Errorf("held=%t, want %t", got, c.want)

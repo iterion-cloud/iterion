@@ -406,6 +406,9 @@ func (e *Engine) failRunErrWithCheckpoint(rs *runState, nodeID string, origErr e
 		return e.handleContextDoneWithDetail(rs, nodeID, rs.ctx.Err(), stopDetail(origErr))
 	}
 	origErr = rs.withSpendRefusal(nodeID, origErr)
+	if x := rs.execution(); x != nil && IsAmbiguousEffect(origErr) {
+		x.handover.undecided = true
+	}
 
 	return e.withCheckpointFailureWrites(rs, origErr, func(writeCtx context.Context) error {
 		return e.publishFailureErrWithCheckpoint(writeCtx, rs, nodeID, origErr)

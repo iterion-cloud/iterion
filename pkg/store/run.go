@@ -1264,7 +1264,8 @@ type Run struct {
 	// metadata preserves it, including an existing legacy absence.
 	ExecutionEpoch string `json:"execution_epoch,omitempty" bson:"execution_epoch,omitempty"`
 	// ExecutionGrantEpoch identifies the execution that last acquired this
-	// run. Status changes keep it while rotating ExecutionEpoch.
+	// run. Status changes keep it while rotating ExecutionEpoch; a revoked
+	// execution's hand-over of its checkpoint spends it.
 	ExecutionGrantEpoch string `json:"execution_grant_epoch,omitempty" bson:"execution_grant_epoch,omitempty"`
 	FormatVersion       int    `json:"format_version" bson:"format_version"`
 	ID                  string `json:"id" bson:"_id"`
@@ -1631,8 +1632,15 @@ type Run struct {
 	SpentToolApprovals []string `json:"spent_tool_approvals,omitempty" bson:"spent_tool_approvals,omitempty"`
 	// ToolApprovalClaim binds one paused interaction to its active resume.
 	ToolApprovalClaim *ToolApprovalClaim `json:"tool_approval_claim,omitempty" bson:"tool_approval_claim,omitempty"`
+	// CancelledActiveExecution records a publisher cancellation that revoked
+	// a live grant before the engine could confirm its final checkpoint, or
+	// that stopped a run whose checkpoint owes a replay (Checkpoint.ReplayOwed).
+	// That engine's hand-over (CancelledCheckpointStore) clears the mark, or
+	// keeps it for the node the cancel cut.
+	CancelledActiveExecution bool `json:"cancelled_active_execution,omitempty" bson:"cancelled_active_execution,omitempty"`
 	// UnresolvedToolApproval survives attempt loss until a durable continuation
-	// proves the approved invocation does not need to be replayed.
+	// proves the approved invocation does not need to be replayed, or an
+	// acknowledged resume accepts its replay.
 	UnresolvedToolApproval string `json:"unresolved_tool_approval,omitempty" bson:"unresolved_tool_approval,omitempty"`
 	// PendingModelEffects records opaque, independent reservations for model
 	// work without a durable continuation. Only the store may mutate this set.
@@ -1750,7 +1758,9 @@ type Run struct {
 	EndReason     RunEndReason   `json:"end_reason,omitempty" bson:"end_reason,omitempty"`
 	Checkpoint    *Checkpoint    `json:"checkpoint,omitempty" bson:"checkpoint,omitempty"`
 	ArtifactIndex map[string]int `json:"artifact_index,omitempty" bson:"artifact_index,omitempty"` // node_id → latest version written
-	// ResumeRequiresExplicit is set by a successful rewind. It keeps the run
+	// ResumeRequiresExplicit is set by a rewind as it claims the run, which
+	// shuts out a cancelled execution's checkpoint (CancelledCheckpointStore),
+	// and kept once it succeeds. It keeps the run
 	// visibly paused while preventing a stale cloud launch delivery from
 	// synthesizing an automatic resume before an operator (or a deliberately
 	// authorized automation) asks to continue. The flag is consumed by the
@@ -2446,6 +2456,9 @@ const (
 // persist code only (continuation stays unknown until the runner
 // promotes it at the actual NAK / retry-arm / park).
 type RunOutcomeMeta struct {
+	// PublisherCancel revokes execution without waiting for the engine's
+	// checkpoint. It is independent of the optional end reason.
+	PublisherCancel bool
 	// ExactQueuedAt optionally fences the transition to a publication's
 	// marker (also on statuses past queued). It is not outcome data.
 	ExactQueuedAt time.Time
@@ -2794,6 +2807,14 @@ type Checkpoint struct {
 	// prevents a resumed branch from waiting forever on an event emitted by a
 	// sibling whose durable cursor is already Completed and will not replay.
 	FiredEvents map[string]map[string]any `json:"fired_events,omitempty" bson:"fired_events,omitempty"`
+
+	// ReplayOwed names the nodes a cancel cut and no execution has begun again,
+	// by the scope they stand in: a fan-out branch's ID, or ReplayOwedTrunk.
+	// ReplayOwedUnknown says that a cancelled execution handed nothing over: any
+	// node since the checkpoint it left may be one. Every checkpoint carries
+	// it until the node begins again, so that a cancel asks for its replay
+	// whatever ended the executions between (Run.CancelledActiveExecution).
+	ReplayOwed map[string]string `json:"replay_owed,omitempty" bson:"replay_owed,omitempty"`
 
 	// Parallel captures an in-flight fan-out invocation. The router remains
 	// the trunk checkpoint NodeID; each branch carries its own cursor and loop

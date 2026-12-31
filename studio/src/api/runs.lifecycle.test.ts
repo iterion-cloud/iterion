@@ -4,6 +4,7 @@ import { ApiError } from "./client";
 import {
   ARTIFACT_CONTRACT_INCOMPATIBLE_ERROR_CODE,
   isForceResumeRequiredError,
+  isReplayConsentRequiredError,
   isWorkflowSourceChangedError,
   mergeActionReady,
   resumeRun,
@@ -82,6 +83,30 @@ describe("resume error contract", () => {
     expect(
       isForceResumeRequiredError(
         new ApiError(400, "API error 400: resume rejected", "another_error"),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("isReplayConsentRequiredError", () => {
+  const refusal = (code: string, body?: Record<string, unknown>) =>
+    new ApiError(400, "API error 400: resume rejected", code, "rejected", body);
+
+  it("holds only for a replay force accepts, and never as a changed workflow", () => {
+    const waivable = refusal("ambiguous_effect", { hint: "resume with --force" });
+    expect(isReplayConsentRequiredError(waivable)).toBe(true);
+    expect(isForceResumeRequiredError(waivable)).toBe(false);
+  });
+
+  it("offers nothing for a replay the server refuses with force too", () => {
+    expect(isReplayConsentRequiredError(refusal("ambiguous_effect", {}))).toBe(false);
+    expect(isReplayConsentRequiredError(refusal("ambiguous_effect"))).toBe(false);
+  });
+
+  it("ignores another refusal's hint", () => {
+    expect(
+      isReplayConsentRequiredError(
+        refusal("scratch_not_portable", { hint: "accept the scratch loss" }),
       ),
     ).toBe(false);
   });

@@ -22,6 +22,16 @@ import (
 type ActionOrigin struct {
 	origin  store.RunObservation
 	checked bool
+	pause   *observedPause
+}
+
+type observedPause struct{ epoch, node, interaction string }
+
+// WithPause restricts a host delivery to the question it inspected. Resuming
+// and pausing again can restore the same status, even on the same node.
+func (a ActionOrigin) WithPause(r *store.Run) ActionOrigin {
+	a.pause = &observedPause{r.ExecutionEpoch, r.Checkpoint.NodeID, r.Checkpoint.InteractionID}
+	return a
 }
 
 // ExpectRunOrigin returns the checked ActionOrigin of an admitted
@@ -36,8 +46,11 @@ func (a ActionOrigin) Checked() bool { return a.checked }
 // Verify compares a run the service loaded by ID with the admitted origin:
 // its header (birth, format, protocol) and its stored tenant, as a bound read
 // compares them. A successor recreated under the ID answers
-// store.ErrRunDataIdentityChanged. An unchecked origin admits every run.
+// store.ErrRunDataIdentityChanged. A pause restriction applies even without a birth check.
 func (a ActionOrigin) Verify(r *store.Run) error {
+	if p := a.pause; p != nil && (r == nil || r.Status != store.RunStatusPausedWaitingHuman || r.ExecutionEpoch != p.epoch || r.Checkpoint == nil || r.Checkpoint.NodeID != p.node || r.Checkpoint.InteractionID != p.interaction) {
+		return fmt.Errorf("runview: assistant pause changed: %w", ErrRunNotResumable)
+	}
 	if !a.checked {
 		return nil
 	}
@@ -65,7 +78,7 @@ func originRefused(err error) bool {
 // verifyOrigin loads runID and verifies it against a checked origin. An
 // unchecked origin reads nothing.
 func (s *Service) verifyOrigin(ctx context.Context, runID string, origin ActionOrigin) error {
-	if !origin.Checked() {
+	if !origin.Checked() && origin.pause == nil {
 		return nil
 	}
 	_, r, err := store.LoadRunWithValueFormat(ctx, s.store, runID)

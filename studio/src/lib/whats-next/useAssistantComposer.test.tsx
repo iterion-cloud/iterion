@@ -44,6 +44,7 @@ function session(
     submitHumanAnswer: vi.fn(),
     newSession: vi.fn(),
     resume: vi.fn(),
+    replayConsentRequired: false,
     ...patch,
   };
 }

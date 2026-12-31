@@ -53,7 +53,7 @@ func TestAlsoNamingSourceChange_aGivenForceIsKept(t *testing.T) {
 	r := &store.Run{ID: "child", ParentRunID: "parent", WorkflowHash: "sha256:launch"}
 	for _, forced := range []bool{true, false} {
 		e := &Engine{workflowHash: "sha256:edited", forceResume: forced}
-		err := e.alsoNamingSourceChange(r, sharedLineage{copyBased: true, scratchContainerLocal: true}.refusalFor(r, forced, false))
+		err := e.alsoNamingForceable(r, sharedLineage{copyBased: true, scratchContainerLocal: true}.refusalFor(r, forced, false))
 		var rt *RuntimeError
 		if !errors.As(err, &rt) || !strings.Contains(rt.Message, "the workflow source has also changed") {
 			t.Fatalf("forced=%v: %v, want a refusal naming the source change", forced, err)

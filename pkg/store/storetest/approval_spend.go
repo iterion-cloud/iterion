@@ -1,6 +1,8 @@
 package storetest
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -208,4 +210,84 @@ func testToolApprovalSpend(t *testing.T, s store.RunStore) {
 	if _, won, err := flipper.FlipAcknowledgedRevisionToQueued(ctx, runID, store.RunStatusPausedWaitingHuman, time.Now(), pausedAgain.CASVersion); err != nil || !won {
 		t.Fatalf("acknowledged flip over an unresolved run: won=%v err=%v", won, err)
 	}
+	testAcknowledgedApprovalReplaySettled(t, s, spender, flipper)
+}
+
+// The acknowledged resume of an unresolved dispatch accepts its replay once:
+// its claim, or its park before that claim, settles the mark. A rewrite of
+// the running run that dispatched the tool does not.
+func testAcknowledgedApprovalReplaySettled(t *testing.T, s store.RunStore, spender store.ToolApprovalSpender, flipper store.RevisionQueuedFlipper) {
+	t.Helper()
+	ctx := testCtx()
+	for _, tc := range []struct {
+		name   string
+		settle func(id string) error
+	}{
+		{"claimed", func(id string) error { return s.UpdateRunStatus(ctx, id, store.RunStatusRunning, "") }},
+		{"parked before its claim", func(id string) error { return parkUnclaimed(s, id) }},
+	} {
+		t.Run("acknowledged replay "+tc.name, func(t *testing.T) {
+			id := "approval-replay-" + strings.ReplaceAll(tc.name, " ", "-")
+			load := func() *store.Run {
+				t.Helper()
+				_, r, err := store.ObserveRun(ctx, s, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			if _, err := s.CreateRun(ctx, id, "wf", nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.UpdateRunStatus(ctx, id, store.RunStatusRunning, ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.PauseRun(ctx, id, &store.Checkpoint{NodeID: "gate", InteractionID: "choice"}); err != nil {
+				t.Fatal(err)
+			}
+			claim, r := store.ToolApprovalClaim{InteractionID: "choice", Token: "one"}, load()
+			if ok, err := spender.ClaimToolApprovalResume(ctx, id, claim, r.Status, r.CASVersion); err != nil || !ok {
+				t.Fatalf("claim: %v %v", ok, err)
+			}
+			if ok, err := spender.SpendToolApproval(ctx, id, claim); err != nil || !ok {
+				t.Fatalf("spend: %v %v", ok, err)
+			}
+			if err := s.UpdateRunStatus(ctx, id, store.RunStatusRunning, ""); err != nil {
+				t.Fatal(err)
+			}
+			if got := load().UnresolvedToolApproval; got != "choice" {
+				t.Fatalf("a rewrite of the running run left the mark %q, want its own dispatch", got)
+			}
+			if _, err := spender.FailOwnedToolApproval(ctx, id, claim, &store.Checkpoint{NodeID: "gate"}, "interrupted", store.FailureExecutionFailed); err != nil {
+				t.Fatal(err)
+			}
+			r = load()
+			if _, ok, err := flipper.FlipToQueued(ctx, id, r.Status, time.Now()); err != nil || ok {
+				t.Fatalf("plain flip of an undecided dispatch: %v %v", ok, err)
+			}
+			if _, ok, err := flipper.FlipAcknowledgedRevisionToQueued(ctx, id, r.Status, time.Now(), r.CASVersion); err != nil || !ok {
+				t.Fatalf("acknowledged flip: %v %v", ok, err)
+			}
+			if got := load().UnresolvedToolApproval; got != "choice" {
+				t.Fatalf("the queued resume carries the mark %q: a cancel before its claim must ask again", got)
+			}
+			if err := tc.settle(id); err != nil {
+				t.Fatal(err)
+			}
+			if got := load().UnresolvedToolApproval; got != "" {
+				t.Fatalf("the accepted replay left the mark %q", got)
+			}
+		})
+	}
+}
+
+// parkUnclaimed parks a queued run on a closed usage window before any engine
+// claims it.
+func parkUnclaimed(s store.RunStore, id string) error {
+	ok, err := s.UpdateRunOutcome(testCtx(), id, store.RunStatusFailedResumable, "usage window closed",
+		store.RunOutcomeMeta{Code: store.FailureUsageLimitBlocked}, []store.RunStatus{store.RunStatusQueued})
+	if err == nil && !ok {
+		err = fmt.Errorf("run %s was not queued", id)
+	}
+	return err
 }
