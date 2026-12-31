@@ -79,11 +79,12 @@ func TestMongoWithoutAMajority(t *testing.T) {
 		t.Fatalf("suspended: %v %v", on, err)
 	}
 	all, err := m.Suspensions(ctx)
+	first.Writes = 4 // each asked for a majority, then for the primary alone
 	wantRead(t, all, err, []Suspension{first})
 	if err := m.PutKey(ctx, aKey("k1", "a")); err == nil || errors.Is(err, ErrSecretTaken) {
 		t.Fatalf("a key was issued without a majority: %v", err)
 	}
-	if err := m.Unsuspend(ctx, first.ID); err == nil {
+	if err := m.Unsuspend(ctx, first); err == nil || errors.Is(err, ErrConflict) {
 		t.Fatal("a target went back in service without a majority")
 	}
 }

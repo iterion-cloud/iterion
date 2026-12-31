@@ -12,6 +12,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secure/seal"
 )
 
 // mark is an Installation.
@@ -174,14 +175,19 @@ func TestALinkConnectsAsSoonAsItCan(t *testing.T) {
 
 func TestALinkReadsItsOptions(t *testing.T) {
 	const uri = "mongodb://iterion:hunter2@db.example.org/?replicaSet=rs0"
-	for _, c := range []struct{ uri, zone, want string }{
-		{uri, "", "TIMEZONE is required"},
-		{uri, "Mars/Olympus", "TIMEZONE"},
-		{"mongodb://iterion:hunter2@db example/%", "Europe/Paris", "MONGO_URI"},
-		{uri, "Europe/Paris", ""},
-		{"", "", ""},
+	for _, c := range []struct {
+		uri, zone string
+		sealer    seal.Sealer
+		want      string
+	}{
+		{uri, "", aSealer(t), "TIMEZONE is required"},
+		{uri, "Mars/Olympus", aSealer(t), "TIMEZONE"},
+		{uri, "Europe/Paris", nil, "SECRETS_KEY is required"},
+		{"mongodb://iterion:hunter2@db example/%", "Europe/Paris", aSealer(t), "MONGO_URI"},
+		{uri, "Europe/Paris", aSealer(t), ""},
+		{"", "", nil, ""},
 	} {
-		_, err := NewLink(LinkOptions{URI: c.uri, DB: "gateway", Zone: c.zone, Installation: &mark{}, Log: iterlog.Nop()})
+		_, err := NewLink(LinkOptions{URI: c.uri, DB: "gateway", Zone: c.zone, Sealer: c.sealer, Installation: &mark{}, Log: iterlog.Nop()})
 		if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%q in %q: %v, want %q", c.uri, c.zone, err, c.want)
 		}

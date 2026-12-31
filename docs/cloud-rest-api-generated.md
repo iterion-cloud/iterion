@@ -330,11 +330,18 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 |---|---|---|---|
 | `DELETE` | `/api/gateway` | platform admin | yes |
 | `GET` | `/api/gateway` | session | yes |
+| `GET` | `/api/gateway/catalog` | session | yes |
 | `PUT` | `/api/gateway/limits` | session | yes |
+| `PUT` | `/api/gateway/models` | session | yes |
+| `POST` | `/api/gateway/models/certify` | session | yes |
+| `PUT` | `/api/gateway/models/enabled` | session | yes |
+| `POST` | `/api/gateway/models/unsuspend` | session | yes |
 | `PUT` | `/api/gateway/orgs/{id}/limits` | session | yes |
 | `PUT` | `/api/gateway/orgs/{id}/pause` | session | yes |
 | `PUT` | `/api/gateway/orgs/{id}/top-up` | session | yes |
 | `PUT` | `/api/gateway/pause` | session | yes |
+| `PUT` | `/api/gateway/providers` | session | yes |
+| `PUT` | `/api/gateway/rate` | session | yes |
 | `PUT` | `/api/gateway/top-up` | session | yes |
 
 ## `/api/intakes` family

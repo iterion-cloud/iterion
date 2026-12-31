@@ -1,6 +1,6 @@
 # ADR-196 — The LLM gateway reserves the most a call can cost before it leaves
 
-- **Status**: Accepted — the operator approved the design on 2026-12-29, and the same day added the separation of organizations, the `gateway_admin` role and autoscaling. Built: S1, the ledger ([`pkg/llmgateway/ledger`](../../pkg/llmgateway/ledger/ledger.go)), and S2, the service ([`cmd/iterion-llm-gateway`](../../cmd/iterion-llm-gateway/main.go)).
+- **Status**: Accepted — the operator approved the design on 2026-12-29, and the same day added the separation of organizations, the `gateway_admin` role and autoscaling. Built: S1, the ledger ([`pkg/llmgateway/ledger`](../../pkg/llmgateway/ledger/ledger.go)), S2, the service ([`cmd/iterion-llm-gateway`](../../cmd/iterion-llm-gateway/main.go)), and S3, its administration ([`pkg/llmgateway/admin`](../../pkg/llmgateway/admin/admin.go)).
 - **Date**: 2026-12-29
 - **Deciders**: jo (the need, the constraints, the approval), Claude (the design), codex gpt-6-astra (the interface), codex gpt-6-sol (the adversarial reviews of the plan and of this record)
 - **Relates to**: [ADR-078](078-config-editor-role-sso-team-scoped-access.md) (a role outside the ladder) · [ADR-131](131-tenant-gateway-credential.md) (the tenant gateway key) · [ADR-139](139-language-stays-go-sidecars-for-the-rest.md) (iterion stays Go) · [ADR-155](155-reserved-capacity-is-a-durable-allocation.md) and [ADR-167](167-a-shared-gateway-bounds-its-alive-runs-through-the-run-admission-ledger.md) (reserved capacity, run admission) · [ADR-163](163-the-gateway-price-feed-syncs-into-the-database-and-rides-the-ipc.md) and [ADR-166](166-model-capabilities-ride-the-price-feed.md) (the price feed) · [ADR-175](175-the-org-is-the-envelope-of-budget-and-capacity.md) (the org's caps)
@@ -236,15 +236,36 @@ commercial edition holding back what is needed, and it stays simple to use.
     and shown.
 
 11. **iterion learns each public model.** iterion resolves price, window and
-    efforts by exact id. Saving a model therefore also writes its entry in the
-    platform's `declared` price feed. That entry answers whole, so it states
-    everything: window, output cap, efforts, capabilities, and the input, cached
-    input and output prices in dollars. A model with several targets declares the
+    efforts by exact id. Turning a model on therefore first writes its entry in a
+    `declared` price feed of the platform, which is the gateway's own and comes
+    first. That entry answers whole, so it states all that the gateway knows: window,
+    output cap, efforts, images, and the input, cached input and output prices in
+    dollars, at the rate of decision 10, rounded up. A free price is stated as a
+    millionth of a dollar per million tokens: a feed reads zero as a price nobody
+    knows. A model with several targets declares the
     smallest window and output cap, the common efforts and capabilities, and the
-    highest of each price. A run keeps the entry it was launched with, so a
+    highest of each price. The reconciliation writes the feed again when somebody
+    edited it. An organization or a team that declares the same name in a feed of its
+    own keeps its word, which changes no budget of the gateway.
+
+    A model is created off, and is turned on once its provider is, its three prices
+    and the rate are known, and its certification passed. While it is on, only its
+    prices change. A run keeps the entry it was launched with, so a
     public name does not lose capability: a change that shrinks its window, its
     output cap, its efforts or its capabilities asks for a new name, unless the
-    administrator forces it. The gateway is the authority for its budgets.
+    administrator forces it.
+
+    A certification runs in the iterion server, since the gateway may not write the
+    catalogue. The server therefore has the gateway's sealing keys, which it also
+    seals a provider's key with. What a certification may cost is computed first,
+    and the request carries the most that is allowed. It counts in no budget of the
+    gateway. The server that runs it holds a lease; if that server dies, the
+    certification is shown as interrupted, and an administrator starts another. One
+    that measures a call above its bound takes back what an earlier one proved, and
+    the model serves nothing until another passes; one that could not measure, since
+    the provider was down or the server left, takes nothing back.
+
+    The gateway is the authority for its budgets.
     iterion's caps keep their own count, and a price change reaches them at the
     run's next launch or resume.
 
@@ -421,6 +442,8 @@ Each guarantee ships with its witness, seen red on the defect it guards.
 | One MongoDB failure loses no amount | The primary-secondary-arbiter bench (`task test:mongo:psa`): secondary stopped, primary stopped, primary isolated |
 | No call leaves without a hold | A counting fake provider, with the ledger down |
 | The bound holds | The certification of decision 4, run against each target |
+| A certification costs what was allowed, and one server runs it | A cost computed before the first call; a lease that lapses, is taken or outlives its server, on a clock of the test |
+| iterion counts at the prices the gateway serves | Edits of the platform's feeds undone, two administrators at once, a free price, the entry read as iterion reads it |
 | Windows are right | Midnight, month end, both clock changes, a skewed pod clock, a primary whose clock is more than a week ahead, then behind |
 | A revoked, expired or orphaned key is refused | Revocation during a burst; every interleaving of a departure, with a death after each of its steps, and an opening; the same departure in a transaction of iterion, given up then made, on a real MongoDB |
 | No end of an access forgets the gateway | A list of every write of iterion's identity store: each is heard by the gateway, or says why not |

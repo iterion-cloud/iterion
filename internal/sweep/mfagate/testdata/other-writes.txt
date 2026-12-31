@@ -372,6 +372,10 @@ writer pkg/server.pinSweepingSecrets.Delete via ctx pkg/secrets.GenericSecretSto
 # Permanent removal of an already revoked PAT.
 writer pkg/server.Server.handlePurgePAT via net/http.Request.Context pkg/pat.Store.Purge 1
 
+# The LLM gateway's own price feed: what its models that are on cost. A gesture on
+# a model, which gatewayWrite judged, or the reconciliation; no other feed changes.
+writer pkg/llmgateway/admin.Admin.declare via ctx pkg/pricefeed.ConfigStore.PutIfUnchanged 1
+
 # Price feed refresh worker and scoped completion.
 writer pkg/server.Server.prunePriceFeedState via ctx pkg/pricefeed.StateStore.DeleteIfUnchanged 1
 writer pkg/server.Server.prunePriceFeedState via repair pkg/pricefeed.StateStore.PutIfUnchanged 1

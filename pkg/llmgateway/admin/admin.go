@@ -1,5 +1,5 @@
-// Package admin is how iterion administers the LLM gateway: who has an access,
-// and the keys (ADR-196, decision 2). It writes two databases' worth of truth
+// Package admin is how iterion administers the LLM gateway: who has an access, the
+// keys, the providers and their models (ADR-196, decisions 2 and 11). It writes two databases' worth of truth
 // into one of them, the gateway's, and judges no right: its caller does.
 //
 // An access ends by a stop on its holder, which every call asks. What ends in
@@ -19,10 +19,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
+	"sync"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/pricefeed"
+	"github.com/iterion-cloud/iterion/pkg/secure/seal"
 )
 
 var (
@@ -72,6 +77,17 @@ type Admin struct {
 	Books *ledger.Ledger
 	// Installation is iterion's, told each time the whole gateway opens.
 	Installation Installation
+	// Feeds are iterion's price feeds, told of each model that is on.
+	Feeds pricefeed.ConfigStore
+	// Sealer has the gateway's own keys, and Transport reaches the providers, for a
+	// certification.
+	Sealer    seal.Sealer
+	Transport http.RoundTripper
+	Log       *iterlog.Logger
+
+	// life ends when this server leaves, and the certifications with it.
+	life   context.Context
+	trials sync.WaitGroup
 }
 
 // member returns nil if the account is active and in the team.

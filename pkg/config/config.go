@@ -588,6 +588,15 @@ type LLMGatewayConfig struct {
 	DB  string `yaml:"db"`
 	// Timezone is where a day of the gateway's budgets starts, the gateway's own.
 	Timezone string `yaml:"timezone"`
+	// SecretsKey, or SecretsKeys and SecretsKeyID, are the gateway's own sealing
+	// keys, never iterion's: the providers' keys are sealed with them here and
+	// opened there.
+	SecretsKey   string `yaml:"secrets_key"`
+	SecretsKeys  string `yaml:"secrets_keys"`
+	SecretsKeyID string `yaml:"secrets_key_id"`
+	// AllowPrivateProviders is the gateway's own setting: a provider may be at a
+	// private address.
+	AllowPrivateProviders bool `yaml:"allow_private_providers"`
 }
 
 // S3Config holds the S3/MinIO connection settings.

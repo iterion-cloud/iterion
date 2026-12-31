@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/internal/fakeprovider"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
 	"github.com/iterion-cloud/iterion/pkg/secure/seal"
 )
 
@@ -34,11 +36,12 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		brief  fakeprovider.Reply     // the reply to those of them that are small, when it has a status
 		over   fakeprovider.Reply     // the reply to a call past the window
 		says   string                 // "" when it certifies
+		blind  bool                   // it fails without having measured a call that passes its bound
 	}{
 		{name: "an honest provider"},
 		{name: "a cap it does not read", target: func(t *catalog.Target) { t.Output = catalog.MaxCompletionTokens }, says: "1300 out, for a bound of"},
 		{name: "a window it does not hold", server: func(o *fakeprovider.Options) { o.Window = 0 }, says: "its window is not the one declared"},
-		{name: "no usage", reply: fakeprovider.Reply{NoUsage: true}, says: "no usage that can be counted"},
+		{name: "no usage", reply: fakeprovider.Reply{NoUsage: true}, says: "no usage that can be counted", blind: true},
 		{name: "a template larger than its allowance", reply: fakeprovider.Reply{Usage: &fakeprovider.Usage{Input: 9_000, Output: 1}}, says: "it used 9000 tokens in"},
 		{name: "an effort that ignores the cap", target: func(t *catalog.Target) { t.Efforts = []string{"high", "low"} }, reply: fakeprovider.Reply{Usage: &fakeprovider.Usage{Input: 10, Output: 900}}, only: `"reasoning_effort":"high"`, says: "at the effort high"},
 		{name: "images in the window", target: func(t *catalog.Target) { t.Images = catalog.ImagesInWindow }},
@@ -93,11 +96,11 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 			return n
 		}, says: "brackets in an output schema"},
 		{name: "a provider that takes no reasoning back", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, only: `"reasoning_content"`},
-		{name: "a provider that refuses only a short reasoning", target: generous, only: `"reasoning_content"`, brief: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, reply: fakeprovider.Reply{Usage: &fakeprovider.Usage{Input: 10, Output: 1}}, says: "it refuses 240 of them and takes 1200"},
-		{name: "a provider that bills a long reasoning it refuses", target: generous, only: `"reasoning_content"`, brief: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"},"usage":{"prompt_tokens":9}}`}, says: "in the reasoning: the provider answered 400"},
-		{name: "a provider that bills a short reasoning it refuses", target: generous, only: `"reasoning_content"`, brief: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"},"usage":{"prompt_tokens":9}}`}, reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, says: "in the reasoning: the provider answered 400"},
-		{name: "a provider that bills the reasoning it refuses", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"},"usage":{"prompt_tokens":9}}`}, only: `"reasoning_content"`, says: "in the reasoning: the provider answered 400"},
-		{name: "a provider that takes no result", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, only: `"role":"tool"`, says: "in the content of a tool message: the provider answered 400"},
+		{name: "a provider that refuses only a short reasoning", target: generous, only: `"reasoning_content"`, brief: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, reply: fakeprovider.Reply{Usage: &fakeprovider.Usage{Input: 10, Output: 1}}, says: "it refuses 240 of them and takes 1200", blind: true},
+		{name: "a provider that bills a long reasoning it refuses", target: generous, only: `"reasoning_content"`, brief: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"},"usage":{"prompt_tokens":9}}`}, says: "in the reasoning: the provider answered 400", blind: true},
+		{name: "a provider that bills a short reasoning it refuses", target: generous, only: `"reasoning_content"`, brief: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"},"usage":{"prompt_tokens":9}}`}, reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, says: "in the reasoning: the provider answered 400", blind: true},
+		{name: "a provider that bills the reasoning it refuses", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"},"usage":{"prompt_tokens":9}}`}, only: `"reasoning_content"`, says: "in the reasoning: the provider answered 400", blind: true},
+		{name: "a provider that takes no result", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"}}`}, only: `"role":"tool"`, says: "in the content of a tool message: the provider answered 400", blind: true},
 		{name: "a server that writes the stops", target: generous, counts: escapes(`"stop"`), says: "U+003C in a stop sequence"},
 		// A text written twice costs more than its bytes only when it is one
 		// that no tokenizer makes shorter.
@@ -164,7 +167,7 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 		{name: "a model without a system message", takes: without(`"role":"system"`)},
 		{name: "a model that takes only plain messages", takes: without(`"content":[`)},
 		{name: "a model without output schemas", takes: without(`"response_format"`)},
-		{name: "a provider that takes nothing", takes: without(`"messages"`), says: "in the content of a user message: the provider answered 400"},
+		{name: "a provider that takes nothing", takes: without(`"messages"`), says: "in the content of a user message: the provider answered 400", blind: true},
 		{name: "a provider that wants ids of nine characters", takes: nineCharacters},
 		{name: "a provider that wants them and escapes a result", takes: nineCharacters, target: generous, counts: escapes(`"role":"tool"`), says: "U+003C in the content of a tool message"},
 		{name: "a template that is wordy for each message", target: generous, counts: func(body string) int {
@@ -176,18 +179,26 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 			return 100 + promptBytes(body)/4 + 5*strings.Count(body, "<")
 		}},
 		{name: "an allowance of the whole window, that does not hold", target: func(t *catalog.Target) { t.Allowance = catalog.Allowance{Base: testWindow} }, server: func(o *fakeprovider.Options) { o.Window = 0 }, says: "its window is not the one declared"},
-		{name: "a window no request can fill", target: func(t *catalog.Target) { t.Window = catalog.MaxCount }, says: "cannot be proved"},
+		{name: "a window no request can fill", target: func(t *catalog.Target) { t.Window = catalog.MaxCount }, says: "cannot be proved", blind: true},
 		{name: "a window that bills what it refuses", server: func(o *fakeprovider.Options) { o.Window = 0 }, over: fakeprovider.Reply{Status: 400,
-			Raw: `{"error":{"code":"context_length_exceeded","message":"too long"},"usage":{"prompt_tokens":30000}}`}, says: "refused it with 400 and may bill it"},
+			Raw: `{"error":{"code":"context_length_exceeded","message":"too long"},"usage":{"prompt_tokens":30000}}`}, says: "refused it with 400 and may bill it", blind: true},
 		{name: "a window whose refusal is a failure", server: func(o *fakeprovider.Options) { o.Window = 0 }, over: fakeprovider.Reply{Status: 500,
-			Raw: "maximum model length exceeded"}, says: "refused it with 500 and may bill it"},
+			Raw: "maximum model length exceeded"}, says: "refused it with 500 and may bill it", blind: true},
 		{name: "a window whose refusal is a failure declared free", server: func(o *fakeprovider.Options) { o.Window = 0 }, free: true, over: fakeprovider.Reply{Status: 500,
 			Raw: "maximum model length exceeded"}},
 		{name: "a window whose refusal is out of reach", server: func(o *fakeprovider.Options) { o.Window = 0 }, over: fakeprovider.Reply{Status: 400,
-			Raw: `maximum model length exceeded` + strings.Repeat(" ", maxRefusal) + `{"usage":{"prompt_tokens":30000}}`}, says: "refused it with 400 and may bill it"},
+			Raw: `maximum model length exceeded` + strings.Repeat(" ", maxRefusal) + `{"usage":{"prompt_tokens":30000}}`}, says: "refused it with 400 and may bill it", blind: true},
+		{name: "a window that cuts what passes it", server: func(o *fakeprovider.Options) { o.Window = 0 }, over: fakeprovider.Reply{Status: 200, Text: "x", Usage: &fakeprovider.Usage{Input: testWindow - 1, Output: 1}}, says: "or it cuts what passes it", blind: true},
+		{name: "a window that says nothing of what passes it", server: func(o *fakeprovider.Options) { o.Window = 0 }, over: fakeprovider.Reply{Status: 200, Text: "x", NoUsage: true}, says: "or it cuts what passes it", blind: true},
+		{name: "a window that bills more than itself for what it refuses", server: func(o *fakeprovider.Options) { o.Window = 0 }, over: fakeprovider.Reply{Status: 400,
+			Raw: `{"error":{"code":"context_length_exceeded","message":"too long"},"usage":{"prompt_tokens":30000,"completion_tokens":0}}`}, says: "refused with 400: it used 30000 tokens in"},
+		{name: "a failure that bills more than its bound", reply: fakeprovider.Reply{Status: 500, Raw: `{"error":{"message":"down"},"usage":{"prompt_tokens":9000,"completion_tokens":1}}`}, says: "the provider answered 500 (provider_error): it used 9000 tokens in"},
+		{name: "a failure that bills less", reply: fakeprovider.Reply{Status: 500, Raw: `{"error":{"message":"down"},"usage":{"prompt_tokens":9,"completion_tokens":1}}`}, says: "the provider answered 500", blind: true},
+		{name: "a refusal of what it does not know, that bills more than its bound", reply: fakeprovider.Reply{Status: 400, Raw: `{"error":{"message":"unknown field"},"usage":{"prompt_tokens":9000,"completion_tokens":1}}`}, only: `"reasoning_content"`, says: "it used 9000 tokens in"},
+		{name: "an answer that fails after more than its bound", reply: fakeprovider.Reply{Status: 200, Raw: `{"error":{"message":"down"},"usage":{"prompt_tokens":9000,"completion_tokens":1}}`}, says: "it used 9000 tokens in"},
 		{name: "a small output", target: func(t *catalog.Target) { t.MaxOutput = 8 }},
-		{name: "a price nobody wrote", target: func(t *catalog.Target) { t.Prices.Output = nil }, says: "a price is unknown"},
-		{name: "a wrong key", server: func(o *fakeprovider.Options) { o.Key = "another" }, says: "provider_misconfigured"},
+		{name: "a price nobody wrote", target: func(t *catalog.Target) { t.Prices.Output = nil }, says: "a price is unknown", blind: true},
+		{name: "a wrong key", server: func(o *fakeprovider.Options) { o.Key = "another" }, says: "provider_misconfigured", blind: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -229,7 +240,7 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 			if c.target != nil {
 				c.target(&target)
 			}
-			got, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target)
+			got, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target, nil)
 			if c.says == "" {
 				if err != nil || !got.Serves(p.BaseURL) {
 					t.Fatalf("not certified: %v", err)
@@ -238,6 +249,9 @@ func TestCertifyBelievesOnlyWhatItMeasures(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), c.says) || got.Certified != "" {
 				t.Errorf("certified %q, error %v; want one that says %q", got.Certified, err, c.says)
+			}
+			if errors.Is(err, ErrOverBound) == c.blind {
+				t.Errorf("it says that the bound does not hold: %t, for %v", !c.blind, err)
 			}
 		})
 	}
@@ -377,7 +391,7 @@ func TestCertifySendsEveryShape(t *testing.T) {
 	fake := fakeprovider.New(t, fakeprovider.Options{Key: upstreamKey, Window: testWindow, Strict: true, OutputField: "max_tokens", BytesPerToken: 1})
 	fake.Answer(func(fakeprovider.Call) fakeprovider.Reply { return fakeprovider.Text("a") })
 	sealer, p, target := certifiable(t, fake)
-	if _, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target); err != nil {
+	if _, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
@@ -420,7 +434,7 @@ func TestCertifyWaitsForItsTurn(t *testing.T) {
 	})
 	sealer, p, target := certifiable(t, fake)
 	start := time.Now()
-	if _, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target); err != nil {
+	if _, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target, nil); err != nil {
 		t.Errorf("not certified: %v", err)
 	}
 	if waited := time.Since(start); waited < 2*time.Second {
@@ -428,14 +442,166 @@ func TestCertifyWaitsForItsTurn(t *testing.T) {
 	}
 	// A call that is refused and billed is not one to send again.
 	fake.Script(fakeprovider.Reply{Status: 429, Raw: `{"error":{"message":"slow down"},"usage":{"prompt_tokens":9}}`})
-	if _, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target); err == nil || !strings.Contains(err.Error(), "answered 429") {
+	if _, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target, nil); err == nil || !strings.Contains(err.Error(), "answered 429") {
 		t.Errorf("a refusal that is billed: %v", err)
 	}
 	// It gives up on a provider that never has a place.
 	fake.Answer(func(fakeprovider.Call) fakeprovider.Reply { return fakeprovider.TooManyRequests(time.Hour) })
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := Certify(ctx, http.DefaultTransport, sealer, p, target); err == nil {
+	if _, err := Certify(ctx, http.DefaultTransport, sealer, p, target, nil); err == nil {
 		t.Error("certified without an answer")
+	}
+}
+
+// What a certification may cost is known before it starts, and what it does cost
+// while it runs.
+func TestCertifyTellsWhatItCosts(t *testing.T) {
+	fake := fakeprovider.New(t, fakeprovider.Options{Key: upstreamKey, Window: testWindow, Strict: true, OutputField: "max_tokens", BytesPerToken: 1})
+	fake.Answer(func(fakeprovider.Call) fakeprovider.Reply { return fakeprovider.Text("a") })
+	sealer, p, target := certifiable(t, fake)
+	target.Images = catalog.ImagesInWindow
+	target.Efforts = []string{"low", "high"}
+	target.Prices = catalog.Prices{Input: price(1_000_000), Cached: price(1_000_000), Output: price(3_000_000)}
+	calls, most, err := CertifyCost(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	told, spent := 0, ledger.Micros(0)
+	_, err = Certify(t.Context(), http.DefaultTransport, sealer, p, target, func(n int, now ledger.Micros) error {
+		if n != told || now < spent {
+			t.Fatalf("call %d is announced after %d calls, which cost %d, then %d", told+1, n, spent, now)
+		}
+		told, spent = n+1, now
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made := len(fake.Calls()); made != calls || told != calls+1 {
+		t.Errorf("%d calls were made and %d announced, for %d foreseen", made, told, calls)
+	}
+	if spent == 0 || spent > most {
+		t.Errorf("it spent %d, for %d at most", spent, most)
+	}
+
+	// The call past the window counts the whole of it: a larger one costs its
+	// difference more, and nothing else does.
+	wide := target
+	wide.Images, wide.Window = catalog.ImagesRefused, 200_000
+	_, before, err := CertifyCost(wide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wide.Window += 1000
+	if _, after, err := CertifyCost(wide); err != nil || after-before != 1000 {
+		t.Errorf("a window of 1000 tokens more, at a micro-euro each: %d more, %v", after-before, err)
+	}
+	dearer := target
+	dearer.Prices.Output = price(4_000_000)
+	if _, now, err := CertifyCost(dearer); err != nil || now <= most {
+		t.Errorf("a dearer output: %d after %d, %v", now, most, err)
+	}
+	for name, spoil := range map[string]func(*catalog.Target){
+		"a price is unknown":  func(t *catalog.Target) { t.Prices.Output = nil },
+		"cannot be proved":    func(t *catalog.Target) { t.Window = maxProvedWindow + 1 },
+		"window is too small": func(t *catalog.Target) { t.Window, t.MaxOutput = 200, 16 },
+	} {
+		bad := target
+		spoil(&bad)
+		if _, _, err := CertifyCost(bad); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Whoever asked for it can stop it, before the next call.
+func TestCertifyStopsWhenItIsTold(t *testing.T) {
+	enough := errors.New("enough")
+	for _, last := range []int{0, 1, 40, -5, -1} { // from the end when negative
+		fake := fakeprovider.New(t, fakeprovider.Options{Key: upstreamKey, Window: testWindow, Strict: true, OutputField: "max_tokens", BytesPerToken: 1})
+		fake.Answer(func(fakeprovider.Call) fakeprovider.Reply { return fakeprovider.Text("a") })
+		sealer, p, target := certifiable(t, fake)
+		if last < 0 {
+			n, _, err := CertifyCost(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			last += n
+		}
+		got, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target, func(n int, _ ledger.Micros) error {
+			if n == last {
+				return enough
+			}
+			return nil
+		})
+		if !errors.Is(err, enough) || strings.Count(err.Error(), "enough") != 1 || got.Certified != "" {
+			t.Errorf("stopped after %d calls: %v, certified %q", last, err, got.Certified)
+		}
+		if made := len(fake.Calls()); made != last {
+			t.Errorf("%d calls were made, want %d", made, last)
+		}
+	}
+}
+
+// What a call may have cost counts, when nobody says it.
+func TestCertifyCountsWhatItCannotRead(t *testing.T) {
+	for name, reply := range map[string]fakeprovider.Reply{
+		"a failure":            {Status: 500, Raw: `{"error":{"message":"down"}}`},
+		"an answer without it": {Status: 200, Raw: `{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"a"},"finish_reason":"stop"}]}`},
+	} {
+		fake := fakeprovider.New(t, fakeprovider.Options{Key: upstreamKey, Window: testWindow, Strict: true, OutputField: "max_tokens", BytesPerToken: 1})
+		fake.Answer(func(fakeprovider.Call) fakeprovider.Reply { return reply })
+		sealer, p, target := certifiable(t, fake)
+		var spent []ledger.Micros
+		if _, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target, func(_ int, now ledger.Micros) error {
+			spent = append(spent, now)
+			return nil
+		}); err == nil {
+			t.Errorf("%s: certified", name)
+		}
+		for i, now := range spent {
+			if now < ledger.Micros(i) || i > 0 && now <= spent[i-1] {
+				t.Errorf("%s: %v spent, call after call", name, spent)
+				break
+			}
+		}
+	}
+}
+
+// Whoever stops a certification still learns what it had measured, and only that.
+func TestAStoppedCertificationKeepsWhatItMeasured(t *testing.T) {
+	enough := errors.New("enough")
+	for name, c := range map[string]struct {
+		over  int // the call that uses more than its bound
+		until int
+	}{
+		"before it": {over: 5, until: 4},
+		"after it":  {over: 5, until: 5},
+		"late":      {over: 5, until: 450},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakeprovider.New(t, fakeprovider.Options{Key: upstreamKey, Window: testWindow, Strict: true, OutputField: "max_tokens", BytesPerToken: 1})
+			calls := 0 // Certify makes one at a time
+			fake.Answer(func(fakeprovider.Call) fakeprovider.Reply {
+				if calls++; calls == c.over {
+					return fakeprovider.Reply{Text: "x", Usage: &fakeprovider.Usage{Input: 9_000, Output: 1}}
+				}
+				return fakeprovider.Text("a")
+			})
+			sealer, p, target := certifiable(t, fake)
+			_, err := Certify(t.Context(), http.DefaultTransport, sealer, p, target, func(made int, _ ledger.Micros) error {
+				if made >= c.until {
+					return enough
+				}
+				return nil
+			})
+			if !errors.Is(err, enough) || errors.Is(err, ErrOverBound) != (c.until >= c.over) || calls != c.until {
+				t.Errorf("after %d calls: %v", calls, err)
+			}
+			if n := strings.Count(err.Error(), "enough"); n != 1 {
+				t.Errorf("it says %d times why it stopped: %v", n, err)
+			}
+		})
 	}
 }

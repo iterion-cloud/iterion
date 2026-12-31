@@ -304,7 +304,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/lease` | elects one holder per named lease across the replicas of a deployment, so a periodic net runs on ONE replica instead of every one. | `Store` |
 | `pkg/legal` | the operator's legal surface: the documents a deployment publishes (legal notice, privacy policy, terms of use, accessibility statement), the contact… | — |
 | `pkg/liveledger` | keeps a committed, single-file record of the LAST run of every `task test:live:*` target. | `TB` |
-| `pkg/llmgateway/admin` | how iterion administers the LLM gateway: who has an access, and the keys (ADR-196, decision 2). | `Directory`, `Installation` |
+| `pkg/llmgateway/admin` | how iterion administers the LLM gateway: who has an access, the keys, the providers and their models (ADR-196, decisions 2 and 11). | `Directory`, `Installation` |
 | `pkg/llmgateway/catalog` | what the LLM gateway knows before a call: the providers it may call, the public models it serves and the keys it issued (ADR-196, decisions 2, 4, 9… | `Reader`, `Store` |
 | `pkg/llmgateway/ledger` | counts what LLM calls cost, before and after they leave (ADR-196). | `Store` |
 | `pkg/llmgateway/proxy` | the LLM gateway's data path: it reads a chat completion strictly, holds the most it can cost on every budget it counts against, sends it to the… | — |
