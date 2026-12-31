@@ -18,8 +18,8 @@ instead (#3551). The line is dormant until an operator creates it: no
   input picks the line. The automatic release (after a green heavy run)
   releases `main` only, whatever the input says. `scripts/ci/releaseflow`
   (built from `main`'s tree) plans the cut on the line's tip — its last
-  release, its own history — derives `chore: release vN.x.y`, commits it on
-  the line through the API, tags it and publishes its Release
+  release, its own history — and derives `chore: release vN.x.y`; the operator
+  signs it onto the line and tags it
   ([how a release is written](../../merge-policy.md#how-a-release-is-written)).
   A line release dispatches the tag's workflows only, unless a workflow's
   push filter starts on a `release/*` branch.
@@ -67,10 +67,10 @@ First, once, the repository settings — **before** any `release/*` branch
 exists, so no line is ever open to direct pushes: a `release/*` ruleset
 mirroring `main`'s (pull request, required checks, no force push, no
 deletion) plus **restrict creations**, so only an admin creates a line. The
-release commit is written through the API by the release app
-`iterion-cloud-release`, and the tag's ref by the same app (ADR-187, #4427):
-the app is the one bypass the ruleset grants `main`'s release commit, and the
-line's ruleset grants it the same. The release verifiers
+release commit and its tag are pushed by the operator (`release-land.sh`,
+[landing the cut](../../merge-policy.md#landing-the-cut)): the admin role is
+the bypass `main`'s ruleset grants the release commit, and the line's ruleset
+grants it the same. The release verifiers
 (`scripts/ci/verify-release-cli.sh`, `verify-release-image.sh`) take a
 line's tags only once their `release_lines` lists it: the pull request that
 opens the line adds `release/vN` to both, and to the list

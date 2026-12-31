@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/iterion-cloud/iterion/internal/gittest"
 )
 
 // workflowHelperCalls returns, by step id, the helper's argument list as the
@@ -76,13 +78,14 @@ func shellWords(t *testing.T, line string, env map[string]string) []string {
 
 // TestTheWorkflowsCallTheHelperItKnows drives run() — flags, environment,
 // subcommands — with the argument lists the workflows' own run steps write,
-// through a whole release against the fake GitHub: a renamed flag, a
+// through a whole release against the fake GitHub, the operator's landing
+// between the cut and the gate of its binaries: a renamed flag, a
 // dropped one or a subcommand the workflow names and the helper does not is
 // red here (S3-M3).
 //
 // Mutation seen red: `-hold-script` renamed `-hold` in main.go.
 func TestTheWorkflowsCallTheHelperItKnows(t *testing.T) {
-	w := newWorld(t)
+	w := newSignedWorld(t)
 	w.prepare("1.1.0", punctuated, nil)
 	version := workflowHelperCalls(t, "version.yml")
 	release := workflowHelperCalls(t, "release.yml")
@@ -154,14 +157,26 @@ func TestTheWorkflowsCallTheHelperItKnows(t *testing.T) {
 	if committers != 2 {
 		t.Errorf("reconcile-tag asked for the release app's token %d time(s) in all, want once more than publish", committers)
 	}
+	if refAt(w.world, "tags/v1.1.0") != "" || refAt(w.world, "heads/release-cut-v1.1.0") == "" {
+		t.Fatalf("version.yml tagged v1.1.0 (%q), or its cut is gone (%q)\n%s", refAt(w.world, "tags/v1.1.0"), refAt(w.world, "heads/release-cut-v1.1.0"), log.String())
+	}
 	newCommitter = restoreCommitter
 	t.Setenv("RELEASE_COMMIT_TOKEN", "")
 	if err := run(context.Background(), shellWords(t, version["finish"], env), io.Discard, &log); err == nil || !strings.Contains(err.Error(), "RELEASE_COMMIT_TOKEN") {
 		t.Errorf("reconcile-tag with an empty RELEASE_COMMIT_TOKEN: %v, want the missing token named", err)
 	}
+	// The operator lands it, with the arguments release-land.sh gives.
+	w.atMain(t)
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	newGitHub = func() (*client, repo, error) {
+		return w.gh.clientWith(fakeOperatorToken), repo{dir: ".", env: append(gittest.Env(), "GNUPGHOME="+w.gnupg)}, nil
+	}
+	if err := run(context.Background(), []string{"land", "-latest-script", w.latestScript, "-hold-script", w.holdScript}, io.Discard, &log); err != nil {
+		t.Fatalf("releaseflow land: %v\n%s", err, log.String())
+	}
 	sha := w.originRef("refs/tags/v1.1.0^{commit}")
-	if refAt(w, doneRef("1.1.0")) == "" {
-		t.Fatalf("no done marker after the publish step\n%s", log.String())
+	if refAt(w.world, doneRef("1.1.0")) == "" {
+		t.Fatalf("no done marker after the landing\n%s", log.String())
 	}
 	env["REF"], env["GITHUB_SHA"] = "refs/tags/v1.1.0", sha
 	step(release["ref"], "version=1.1.0\n")

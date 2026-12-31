@@ -27,8 +27,9 @@ func (r repo) cmd(args ...string) *exec.Cmd {
 	// Every git call of this program is built here: no repository hook
 	// runs (a release's checkout is the tree it releases), and the
 	// environment carries no variable that redirects git to another
-	// repository.
-	cmd := exec.Command("git", gitlib.NoRunHooks(append([]string{"-c", "maintenance.auto=false", "-c", "gc.auto=0"}, args...)...)...) // #nosec G204 -- fixed git subcommands, operands validated by callers
+	// repository. log.showSignature, which an operator may set, would print
+	// signatures into the output this program parses.
+	cmd := exec.Command("git", gitlib.NoRunHooks(append([]string{"-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "log.showSignature=false"}, args...)...)...) // #nosec G204 -- fixed git subcommands, operands validated by callers
 	cmd.Dir = r.dir
 	env := r.env
 	if env == nil {
@@ -46,8 +47,30 @@ func (r repo) cmd(args ...string) *exec.Cmd {
 
 // run returns git's stdout, or an error carrying its stderr.
 func (r repo) run(args ...string) (string, error) {
-	var stdout, stderr bytes.Buffer
+	return r.runCmd(r.cmd(args...), args)
+}
+
+// identityEnv are the variables that would sign or date a commit or a tag
+// under another identity than the operator's git configuration.
+var identityEnv = []string{
+	"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE",
+	"GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE",
+}
+
+// runAs is run with stdin, and with identity in place of whatever identity
+// variables the environment carries.
+func (r repo) runAs(identity []string, stdin string, args ...string) (string, error) {
 	cmd := r.cmd(args...)
+	cmd.Env = append(slices.DeleteFunc(slices.Clone(cmd.Env), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(identityEnv, k)
+	}), identity...)
+	cmd.Stdin = strings.NewReader(stdin)
+	return r.runCmd(cmd, args)
+}
+
+func (r repo) runCmd(cmd *exec.Cmd, args []string) (string, error) {
+	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))

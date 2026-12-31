@@ -219,7 +219,7 @@ func TestALineMissingOneOfMainsPinsIsRefusedWithTheRemedy(t *testing.T) {
 // TestANameBlockedAsADirectoryIsRefusedBeforeAnyWrite (probe df): a ref
 // below a name the release writes would fail that write after the commit.
 func TestANameBlockedAsADirectoryIsRefusedBeforeAnyWrite(t *testing.T) {
-	for _, blocker := range []string{"refs/tags/v1.1.0/x", "refs/" + doneRef("1.1.0") + "/x", "refs/" + pendingRef("1.1.0") + "/x"} {
+	for _, blocker := range []string{"refs/tags/v1.1.0/x", "refs/" + doneRef("1.1.0") + "/x", "refs/" + pendingRef("1.1.0") + "/x", "refs/heads/" + cutBranch("1.1.0") + "/x"} {
 		t.Run(blocker, func(t *testing.T) {
 			w := newWorld(t)
 			f, _ := mustFlow(t, w)

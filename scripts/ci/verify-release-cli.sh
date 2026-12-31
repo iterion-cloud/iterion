@@ -102,12 +102,11 @@ die() {
 #   - it is the release flow's commit of that version: one parent, the
 #     subject `chore: release vX.Y.Z` (scripts/ci/releaseflow writes and
 #     checks it), and package.json at X.Y.Z;
-#   - no merged pull request brought it: the flow writes its commit through
-#     the release app's bypass, never a pull request. Carried by main means
+#   - no merged pull request brought it: the flow's commit is pushed onto its
+#     line, never merged from a pull request. Carried by main means
 #     written as main's ruleset allows — a squash-merged pull request with
-#     its required checks, an admin's merge of one before them
-#     (docs/merge-policy.md), or the release app's bypass (ADR-189) — not
-#     approved by a person, so a release-shaped pull request a writer
+#     its required checks, or a push by an actor the ruleset lets bypass
+#     them (docs/merge-policy.md) — not approved by a person, so a release-shaped pull request a writer
 #     merges themself would otherwise pass. An open pull request whose
 #     branch holds the commit (the API lists those for a commit off the
 #     default branch, in no documented order) brought nothing; a full page
@@ -163,7 +162,7 @@ release_tag_on_its_line() {
 		return 1
 	fi
 	if [[ $merged != 0 ]]; then
-		echo "release-tag-on-line: ${tag} names ${commit} on ${carrier}, which a merged pull request brought (${merged}): the release flow writes its commit through the release app, never through a pull request" >&2
+		echo "release-tag-on-line: ${tag} names ${commit} on ${carrier}, which a merged pull request brought (${merged}): the release flow pushes its commit onto its line, never through a pull request" >&2
 		return 1
 	fi
 	if ! carried=$("$api" "/repos/${repo}/contents/package.json?ref=${commit}" '.content | gsub("\n"; "") | @base64d | fromjson | .version'); then

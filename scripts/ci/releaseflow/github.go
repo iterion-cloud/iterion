@@ -14,7 +14,7 @@ import (
 )
 
 // client talks to the GitHub REST and GraphQL APIs of one repository under
-// one token: the job's GITHUB_TOKEN.
+// one token: the job's GITHUB_TOKEN, or the operator's under land.
 type client struct {
 	api, graphql, repo, token string
 	http                      *http.Client
@@ -161,6 +161,11 @@ type tagObject struct {
 	Tag     string    `json:"tag"`
 	Message string    `json:"message"`
 	Object  gitObject `json:"object"`
+	// Verification is GitHub's reading of the tag's signature.
+	Verification struct {
+		Verified bool   `json:"verified"`
+		Reason   string `json:"reason"`
+	} `json:"verification"`
 }
 
 func (c *client) TagObject(ctx context.Context, sha string) (tagObject, error) {
@@ -221,14 +226,17 @@ func (c *client) DeleteRef(ctx context.Context, ref string) error {
 // the pull requests it belongs to.
 type provenance struct {
 	SignatureValid, SignedByGitHub bool
-	PullRequests                   int
+	// KeyID is the 16-digit id of the OpenPGP key that signed, "" for any
+	// other signature.
+	KeyID        string
+	PullRequests int
 }
 
 const provenanceQuery = `query($owner: String!, $name: String!, $oid: GitObjectID!) {
   repository(owner: $owner, name: $name) {
     object(oid: $oid) {
       ... on Commit {
-        signature { isValid wasSignedByGitHub }
+        signature { isValid wasSignedByGitHub ... on GpgSignature { keyId } }
         associatedPullRequests(first: 1) { totalCount }
       }
     }
@@ -241,8 +249,9 @@ func (c *client) Provenance(ctx context.Context, sha string) (provenance, error)
 		Repository struct {
 			Object *struct {
 				Signature *struct {
-					IsValid           bool `json:"isValid"`
-					WasSignedByGitHub bool `json:"wasSignedByGitHub"`
+					IsValid           bool   `json:"isValid"`
+					WasSignedByGitHub bool   `json:"wasSignedByGitHub"`
+					KeyID             string `json:"keyId"`
 				} `json:"signature"`
 				AssociatedPullRequests struct {
 					TotalCount int `json:"totalCount"`
@@ -259,9 +268,66 @@ func (c *client) Provenance(ctx context.Context, sha string) (provenance, error)
 	}
 	p := provenance{PullRequests: o.AssociatedPullRequests.TotalCount}
 	if o.Signature != nil {
-		p.SignatureValid, p.SignedByGitHub = o.Signature.IsValid, o.Signature.WasSignedByGitHub
+		p.SignatureValid, p.SignedByGitHub, p.KeyID = o.Signature.IsValid, o.Signature.WasSignedByGitHub, o.Signature.KeyID
 	}
 	return p, nil
+}
+
+// pullRequest is one pull request, as REST reports it.
+type pullRequest struct {
+	Number int `json:"number"`
+	Head   struct {
+		Ref  string `json:"ref"`
+		Repo struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
+	} `json:"head"`
+}
+
+// CommitPulls lists the pull requests a commit belongs to: the open ones,
+// for a commit the default branch does not hold.
+func (c *client) CommitPulls(ctx context.Context, sha string) ([]pullRequest, error) {
+	return c.pulls(ctx, c.repoPath("/commits/%s/pulls?per_page=100", sha))
+}
+
+// OpenPullsOf lists the open pull requests of this repository's branch head.
+func (c *client) OpenPullsOf(ctx context.Context, head string) ([]pullRequest, error) {
+	owner, _, _ := strings.Cut(c.repo, "/")
+	return c.pulls(ctx, c.repoPath("/pulls?state=open&head=%s&per_page=100", url.QueryEscape(owner+":"+head)))
+}
+
+func (c *client) pulls(ctx context.Context, path string) ([]pullRequest, error) {
+	var v []pullRequest
+	if err := c.do(ctx, http.MethodGet, path, nil, &v); err != nil {
+		return nil, err
+	}
+	if len(v) >= 100 {
+		return nil, fmt.Errorf("GET %s: a full page of pull requests: refusing a partial listing", path)
+	}
+	return v, nil
+}
+
+// Comments lists the bodies of a pull request's comments, its first 100.
+func (c *client) Comments(ctx context.Context, number int) ([]string, error) {
+	var v []struct {
+		Body string `json:"body"`
+	}
+	if err := c.do(ctx, http.MethodGet, c.repoPath("/issues/%d/comments?per_page=100", number), nil, &v); err != nil {
+		return nil, err
+	}
+	var bodies []string
+	for _, m := range v {
+		bodies = append(bodies, m.Body)
+	}
+	return bodies, nil
+}
+
+func (c *client) Comment(ctx context.Context, number int, body string) error {
+	return c.do(ctx, http.MethodPost, c.repoPath("/issues/%d/comments", number), map[string]string{"body": body}, nil)
+}
+
+func (c *client) ClosePull(ctx context.Context, number int) error {
+	return c.do(ctx, http.MethodPatch, c.repoPath("/pulls/%d", number), map[string]string{"state": "closed"}, nil)
 }
 
 // query runs a GraphQL request. An answer that carries `errors` is a
@@ -406,6 +472,46 @@ func (c *client) BranchDispatchedRuns(ctx context.Context, workflow, branch stri
 	var out []workflowRun
 	for _, r := range v.Runs {
 		if r.CreatedAt != nil && !r.CreatedAt.Before(since) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// Contains reports whether commit tip holds commit sha, itself or an
+// ancestor, as GitHub compares them; a sha it does not know is held by none.
+func (c *client) Contains(ctx context.Context, tip, sha string) (bool, error) {
+	var v struct {
+		Status string `json:"status"`
+	}
+	err := c.do(ctx, http.MethodGet, c.repoPath("/compare/%s...%s", sha, tip), nil, &v)
+	if statusIs(err, http.StatusNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	switch v.Status {
+	case "ahead", "identical":
+		return true, nil
+	case "behind", "diverged":
+		return false, nil
+	}
+	return false, fmt.Errorf("compare %s...%s answered the status %q", sha, tip, v.Status)
+}
+
+// UnfinishedRuns lists the runs of a workflow not completed yet, among its
+// newest 100.
+func (c *client) UnfinishedRuns(ctx context.Context, workflow string) ([]workflowRun, error) {
+	var v struct {
+		Runs []workflowRun `json:"workflow_runs"`
+	}
+	if err := c.do(ctx, http.MethodGet, c.repoPath("/actions/workflows/%s/runs?per_page=100", url.PathEscape(workflow)), nil, &v); err != nil {
+		return nil, err
+	}
+	var out []workflowRun
+	for _, r := range v.Runs {
+		if r.Status != "completed" {
 			out = append(out, r)
 		}
 	}

@@ -99,8 +99,8 @@ func derivedFiles(t *testing.T, w *world, f *flow) map[string][]byte {
 	return files
 }
 
-// TestTheReleaseWritesEachStageThroughTheAPI cuts a release end to end
-// against the fake GitHub: the pending marker on the base BEFORE the commit;
+// TestTheReleaseWritesEachStageThroughTheAPI cuts a release, lands it as
+// GitHub signed it (world.publish) and finishes it against the fake GitHub: the pending marker on the base BEFORE the commit;
 // the commit through createCommitOnBranch under its compare-and-swap,
 // carrying exactly the derived change; the annotated, dated tag on that
 // commit; the Release with the section as its body and an explicit
@@ -485,6 +485,9 @@ func TestTheCommitRefusesWhatItCannotProve(t *testing.T) {
 		{name: "a done release is never cut again", setup: func(t *testing.T, w *world) {
 			gittest.Run(t, w.origin, "update-ref", "refs/"+doneRef("1.1.0"), w.firstSHA)
 		}, wantErr: "refs/" + doneRef("1.1.0") + " already exists"},
+		{name: "a cut branch of the version is never written over", setup: func(t *testing.T, w *world) {
+			gittest.Run(t, w.origin, "update-ref", "refs/heads/"+cutBranch("1.1.0"), w.firstSHA)
+		}, wantErr: "refs/heads/" + cutBranch("1.1.0") + " already exists"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld(t)
@@ -501,6 +504,8 @@ func TestTheCommitRefusesWhatItCannotProve(t *testing.T) {
 			}
 			if got := refAt(w, pendingRef("1.1.0")) != ""; got != tc.wantPending {
 				t.Errorf("pending marker present = %v, want %v", got, tc.wantPending)
+			} else if cut := refAt(w, "heads/"+cutBranch("1.1.0")); !got && cut != "" && cut != w.firstSHA {
+				t.Errorf("the cut branch outlives its marker, at %s", cut)
 			}
 			if got := refAt(w, doneRef("1.1.0")) != "" && tc.name != "a done release is never cut again"; got != tc.wantDone {
 				t.Errorf("done marker present = %v, want %v", got, tc.wantDone)
@@ -904,9 +909,9 @@ func TestADocsDispatchRunsTheTipsDefinition(t *testing.T) {
 	}
 }
 
-// TestTheReleaseTagIsWrittenWithTheReleaseAppsToken: ruleset 29414691 lets
-// the release app alone create a v* tag (#4427). publish creates the tag's
-// ref with the app's token; the reconcile job, which holds no such token,
+// TestTheReleaseTagIsWrittenWithTheReleaseAppsToken: on a release commit
+// GitHub signed, the tag's ref is created with the release app's token, never
+// a job's own (#4427); the reconcile job, which holds no such token,
 // defers a pending release whose tag is missing — it writes nothing past the
 // tag, never tries the job token, and names the tag on stdout — and the
 // reconcile-tag job, with the token, finishes it.
@@ -1143,7 +1148,7 @@ func TestAReleaseCommitIsAdoptedByItsIdentity(t *testing.T) {
 
 // TestPublishStopsOnAReleaseCommitUnderAnotherIdentity: a commit GitHub
 // wrote under an identity none of releaseAuthors names stops publish right
-// after it lands, before its tag, Release and dispatches, the pending marker
+// after its cut, never announced as waiting to land, the pending marker
 // left for an operator: every later reader would refuse it.
 func TestPublishStopsOnAReleaseCommitUnderAnotherIdentity(t *testing.T) {
 	w := newWorld(t)

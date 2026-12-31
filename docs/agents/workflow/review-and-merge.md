@@ -4,8 +4,8 @@ Every change lands through a pull request whose `revi/review` gate is green.
 The documented exceptions: the admin bypass (`--admin` on a PR only), the
 **operator direct-landing lane** and the **admin
 merge a [parked gate](#a-parked-gate-is-a-rerouting-signal-not-a-wait)
-opens** (§ below), and the release bot, whose `chore: release` commits land
-on `main` with no PR and no gate. So a change is reviewed through one of
+opens** (§ below), and the release, whose commit the operator signs
+onto `main` with no PR and no gate. So a change is reviewed through one of
 three doors: a green `revi/review`; a local loop at the parity bar (the
 parked-gate merge); or the direct-landing lane — local gate and train, CI as
 witness.

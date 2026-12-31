@@ -135,7 +135,8 @@ func (f *flow) hold(event, branch, input, current, recommended string) (string, 
 // releases only when it is the commit the heavy run proved, and which
 // carries commits since its release. want, when set, is the base the gate
 // planned: publish cuts exactly that commit, and a branch that moved since
-// skips (the next run releases the new tip). The input's shape is judged
+// skips (the next run releases the new tip), and so does a cut that waits
+// for the operator's signature: one release at a time. The input's shape is judged
 // by main's major hold before anything is installed.
 func (f *flow) plan(ctx context.Context, branch, event, input, proven, want string) (cutPlan, error) {
 	p := cutPlan{Branch: branch}
@@ -150,6 +151,12 @@ func (f *flow) plan(ctx context.Context, branch, event, input, proven, want stri
 	}
 	if want != "" && !fullSHA.MatchString(want) {
 		return p, fmt.Errorf("the planned base %q is not a full commit sha", want)
+	}
+	if v, err := f.waitingCut(ctx); err != nil {
+		return p, err
+	} else if v != "" {
+		p.Skip = fmt.Sprintf("v%s is cut and waits for the operator's signature ("+landingCut+") — to drop it instead, delete the branch %s, and the next release run cuts again", v, cutBranch(v))
+		return p, nil
 	}
 	head, found, err := f.gh.Ref(ctx, "heads/"+branch)
 	if err != nil {

@@ -414,7 +414,7 @@ func TestAReRunDoesNotStrandAnHonestRelease(t *testing.T) {
 		w := newWorld(t)
 		f, log := mustFlow(t, w)
 		rc := stopAfterCommit(t, w, f)
-		at, err := f.committedAt(rc.SHA)
+		at, err := f.writtenAt(rc.SHA)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -505,7 +505,7 @@ func TestTheIntentIsJudgedOnTheAttemptThatRecordedIt(t *testing.T) {
 			w := newWorld(t)
 			f, log := mustFlow(t, w)
 			rc := stopAfterCommit(t, w, f)
-			at, err := f.committedAt(rc.SHA)
+			at, err := f.writtenAt(rc.SHA)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -522,7 +522,7 @@ func TestTheIntentIsJudgedOnTheAttemptThatRecordedIt(t *testing.T) {
 			w := newWorld(t)
 			f, log := mustFlow(t, w)
 			rc := stopAfterCommit(t, w, f)
-			at, err := f.committedAt(rc.SHA)
+			at, err := f.writtenAt(rc.SHA)
 			if err != nil {
 				t.Fatal(err)
 			}

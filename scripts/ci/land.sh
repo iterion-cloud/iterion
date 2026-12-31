@@ -82,6 +82,10 @@
 # as merged. It cancels the pull request's own runs on the squash (they ran on
 # the head it judged), and follows main's push run of tests.yml that holds the
 # squash to its end.
+# When it arms and once it has landed, it names a release that waits for the
+# operator's signature (docs/merge-policy.md#landing-the-cut), which any landing
+# makes stale. The
+# line changes no verdict.
 #
 # Output: timestamped lines on stdout. The verdict is `LAND <verdict> ...`,
 # then `MAINRUN <conclusion> <url>`. Exit status: 0 merged and main's run
@@ -391,6 +395,7 @@ main() {
     { echo "land: cannot sign main's squash with the operator's key" >&2; return 2; }
 
   say "armed (ADR-189) pr=$pr repo=$R worktree=$top branch=$br signer=${signed#* }"
+  waiting_release "$(git -C "$top" rev-parse "$tip")"
   local tmpl=""
   if [ -n "$body" ]; then tmpl="$body.tmpl"; cp -- "$body" "$tmpl" || return 2; fi
 
@@ -598,6 +603,22 @@ fill() {
   printf '%s' "$out" >"$2"
 }
 
+# waiting_release MAIN — names each release cut and not finished: one cut on
+# MAIN, main's tip, can still be signed.
+waiting_release() {
+  local refs v base
+  refs=$(gh api "repos/$R/git/matching-refs/tags/releaseflow-pending-v" --jq '.[]|(.ref|ltrimstr("refs/tags/releaseflow-pending-"))+" "+.object.sha') ||
+    { say "could not read whether a release waits for its signature"; return 0; }
+  while read -r v base; do
+    [ -n "$v" ] || continue
+    if [ "$base" = "$1" ]; then
+      say "release $v waits for its signature, which a landing makes stale: https://github.com/$R/blob/main/docs/merge-policy.md#landing-the-cut"
+    else
+      say "release $v is pending on ${base:0:9}, behind main: the next release run finishes it, or drops it and cuts again"
+    fi
+  done <<<"$refs"
+}
+
 # watch_main SQUASH HEAD MAIN SIGNER — after the push: GitHub's reading of the
 # squash and of the pull request, then main's push run of tests.yml on the
 # squash or, when a later push cancelled it (main's runs share a concurrency
@@ -626,6 +647,7 @@ watch_main() {
   [ "$r" = yes ] || { say "LAND merge-unaccounted: the push of $sq succeeded, and GitHub's main does not hold it (read: $r): is origin $R?"; return 3; }
   for ((i = 1; i <= 5; i++)); do settle && break; sleep "$((poll / 6))"; done
   say "LAND merged squash=$sq head=$H main=$M signer=$signer verified=$verified"
+  waiting_release "$sq"
   w=$sq
   for ((i = 1; i <= polls; i++)); do
     # The push moved the pull request's head as well: its workflows start

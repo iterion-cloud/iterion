@@ -21,10 +21,10 @@ import (
 	"github.com/iterion-cloud/iterion/internal/gittest"
 )
 
-// releaseWorkflowPath is the workflow that cuts every release: its commit,
-// tag and GitHub Release are written through the API — the commit and the
-// tag's ref under the release app's token, the rest under the job's (ADR-187,
-// #4427) — and the runs their pushes would start are dispatched.
+// releaseWorkflowPath is the workflow that cuts every release: it writes the
+// release commit on a branch of its own, through the API and under the
+// release app's token (ADR-187, #4427), and the operator signs and lands it
+// (scripts/ci/release-land.sh).
 const releaseWorkflowPath = "../../.github/workflows/version.yml"
 
 type releaseStep struct {

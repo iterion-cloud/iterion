@@ -5,7 +5,8 @@
 //	releaseflow reconcile -latest-script P -hold-script H        # reconcile: finish every release left pending
 //	releaseflow plan    -branch B -event E -input I -proven S -hold-script H  # gate: decide the base
 //	releaseflow intent  -dir D -base C -branch B -event E -input I -proven S -hold-script H -out F  # decide, record the intent
-//	releaseflow publish -dir D -base C -branch B -event E -input I -proven S -latest-script P -hold-script H -intent F
+//	releaseflow publish -dir D -base C -branch B -event E -input I -proven S -hold-script H -intent F  # write the cut
+//	releaseflow land [-version X.Y.Z] -latest-script P -hold-script H  # the operator signs and lands it (scripts/ci/release-land.sh)
 //	releaseflow retract -version X.Y.Z  # an operator's retraction
 //	releaseflow notes -version X.Y.Z -repo OWNER/NAME  # print the Release body of tag vX.Y.Z (no token)
 //
@@ -25,6 +26,9 @@
 // file is byte for byte what the plugin writes with main's header — and
 // computes the tree in a worktree of the base: the version in package.json
 // and Chart.yaml, the section, main's floors aligner, main's corpus re-pin.
+// publish writes that commit on a branch of its own and stops; land, on the
+// operator's machine, signs the one that lands with the same tree, author and
+// message, tags it, and writes every later stage.
 // The commit names its run (Release-Run), and the run records its intent —
 // base, version, derived change, event and input — as its release-intent
 // artifact before the commit is written; reconcile adopts, and verify-tag
@@ -42,12 +46,12 @@
 //
 // Run from the root of a checkout whose `origin` is the repository.
 // Environment: GITHUB_API_URL, GITHUB_GRAPHQL_URL, GITHUB_SERVER_URL,
-// GITHUB_REPOSITORY (set by Actions) and GH_TOKEN, for every subcommand but
+// GITHUB_REPOSITORY (set by Actions, or by scripts/ci/release-land.sh) and GH_TOKEN, for every subcommand but
 // collect, which reads the checkout only; GITHUB_RUN_ID and
 // RELEASE_COMMIT_TOKEN for publish and reconcile-tag (reconcile with the
 // token, run by the reconcile-tag job) — the release app's installation
-// token, which writes the release commit and the release tag's ref, nothing
-// else (ADR-187, #4427).
+// token, which writes the release commit on its cut branch and the tag's ref
+// of a release commit GitHub signed, nothing else (ADR-187, #4427).
 package main
 
 import (
@@ -66,8 +70,17 @@ import (
 func main() {
 	if err := run(context.Background(), os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "::error::releaseflow:", err)
-		os.Exit(1)
+		os.Exit(exitStatus(err))
 	}
+}
+
+// exitStatus is 1 for a failure, and 3 for a landing whose outcome is not
+// known, as land.sh has it.
+func exitStatus(err error) int {
+	if errors.Is(err, errLandingUnknown) {
+		return 3
+	}
+	return 1
 }
 
 // newGitHub builds the API client a subcommand runs with; tests replace it.
@@ -124,7 +137,7 @@ var (
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: releaseflow reconcile|reconcile-tag|plan|collect|intent|publish|verify-tag|retract|notes [flags]")
+		return errors.New("usage: releaseflow reconcile|reconcile-tag|plan|collect|intent|publish|land|verify-tag|retract|notes [flags]")
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("releaseflow "+sub, flag.ContinueOnError)
@@ -139,12 +152,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		"plan":          {"branch", "event", "input", "proven", "hold-script"},
 		"collect":       {"out", "recommended"},
 		"intent":        {"dir", "base", "branch", "event", "input", "proven", "hold-script", "out"},
-		"publish":       {"dir", "base", "branch", "event", "input", "proven", "latest-script", "hold-script", "intent"},
+		"publish":       {"dir", "base", "branch", "event", "input", "proven", "hold-script", "intent"},
+		"land":          {"version", "latest-script", "hold-script"},
 		"verify-tag":    {"ref", "sha", "hold-script"},
 		"retract":       {"version"},
 		"notes":         {"version", "repo"},
 	}
 	optional := map[string]bool{"input": true, "proven": true, "recommended": true}
+	if sub == "land" {
+		optional["version"] = true
+	}
 	names, ok := flags[sub]
 	if !ok {
 		return fmt.Errorf("unknown subcommand %q", sub)
@@ -205,7 +222,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		f.committer = c
 	}
-	if sub == "intent" || sub == "publish" || sub == "reconcile" || sub == "reconcile-tag" || sub == "verify-tag" {
+	if sub == "intent" || sub == "publish" || sub == "land" || sub == "reconcile" || sub == "reconcile-tag" || sub == "verify-tag" {
 		// The header is main's: the workflow runs the helper from main's
 		// checkout.
 		src, err := os.ReadFile("scripts/changelog-writer.mjs")
@@ -237,6 +254,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return f.writeIntent(ctx, get("dir"), get("branch"), get("event"), get("input"), get("proven"), get("base"), get("out"), stdout)
 	case "publish":
 		return f.publish(ctx, get("dir"), get("branch"), get("event"), get("input"), get("proven"), get("base"), get("intent"))
+	case "land":
+		f.operator = &operator{lock: landLock(f.repo), lockWait: 2 * time.Minute, settle: 2 * time.Second, answer: 10 * time.Second}
+		return f.land(ctx, get("version"))
 	case "retract":
 		return f.retract(ctx, get("version"))
 	default:
