@@ -44,9 +44,10 @@ import { useHeaderSlot } from "@/components/shared/useHeaderSlot";
 
 type Tab = "api-keys" | "gateway" | "oauth" | "shared-quota" | "tokens" | "notifications" | "security" | "profile";
 
-// The tabs that act on the account itself. API keys and notifications belong
-// to the team the session works in.
-const accountTabs = new Set<Tab>(["oauth", "shared-quota", "tokens", "profile"]);
+// The tabs judged on the account itself: they act on it, or, as the LLM
+// gateway's, read across every team of the person. API keys and notifications
+// belong to the team the session works in.
+const accountTabs = new Set<Tab>(["gateway", "oauth", "shared-quota", "tokens", "profile"]);
 
 function NeedsAuthenticator({ onOpen }: { onOpen: () => void }) {
   return (
@@ -128,7 +129,7 @@ export default function SettingsPage() {
               {serverInfo?.agora_enabled && <AgoraDevicesPanel />}
             </div>
           )}
-          {tab === "gateway" && gatewayServed && <GatewayPanel />}
+          {tab === "gateway" && gatewayServed && !accountRestricted && <GatewayPanel />}
           {tab === "notifications" && serverInfo?.web_push_enabled && <NotificationsPanel />}
           {tab === "security" && securityAvailable && (
             <div className="space-y-6">
