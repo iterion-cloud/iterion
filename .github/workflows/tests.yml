@@ -1368,12 +1368,12 @@ jobs:
           go test -mod=vendor -count=1 -v -timeout 10m ./pkg/server/ \
             -run '^Test(.*Mongo.*|AgoraConformance|BotPublicationStanding|Dispatch(Regrant|TakenAct).*|Forge(Effect|Reauth|RepoCreate|SecurityRead).*|HumanLaunch.*|OAuth.*|Round3CloudCoordinatorBusHoldRecovery|ScopedRemovalConformance|SignOutEverywhere.*|StepUp.*|RunWS_LegacyParkErrorInTheSnapshot)$'
           # BuildSnapshot's run-origin matrix, the merge doors' expected
-          # birth and the run listings' indexed window against the native
-          # Mongo store. The `/...` form keeps pkg/runview visible to
+          # birth, the run listings' indexed window and the fork of an ACP
+          # run against the native Mongo store. The `/...` form keeps pkg/runview visible to
           # pkg/store/mongo's gated-package guard; -run leaves the rest of
           # it to `test`.
           go test -mod=vendor -count=1 -v -timeout 5m ./pkg/runview/... \
-            -run '^(TestSnapshotOriginNativeMongo|TestMergeExpectedBirthNativeMongo|TestRunListingWindowNativeMongo)$'
+            -run '^(TestSnapshotOriginNativeMongo|TestMergeExpectedBirthNativeMongo|TestRunListingWindowNativeMongo|TestACPRunForkNativeMongo)$'
           # The runner's capacity guard (ADR-167 C2) against the real ledger
           # and the one-write park, a started run's frozen program included,
           # the program a usage-window park records on the attempt it parks,

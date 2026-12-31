@@ -158,7 +158,7 @@ func checkRefusedChild(t *testing.T, runs store.RunStore, childID string, resume
 	if !retrypolicy.IsDeterministic(child.FailureCode) || retrypolicy.AutoResumable(child.FailureCode) {
 		t.Errorf("refused child's code %q: deterministic=%t autoResumable=%t, want an operator's resume only", child.FailureCode, retrypolicy.IsDeterministic(child.FailureCode), retrypolicy.AutoResumable(child.FailureCode))
 	}
-	if got := acpForkToolsRun(t, runs, childID); len(got) != 0 {
+	if got := acpForkToolsRun(t, t.Context(), runs, childID); len(got) != 0 {
 		t.Errorf("the refused child ran tools %v, want none: the parent's work before the fork point was redone", got)
 	}
 	// The remedy rides every record the cloud runner and Studio read: the
@@ -168,7 +168,7 @@ func checkRefusedChild(t *testing.T, runs store.RunStore, childID string, resume
 		t.Errorf("refused child's error %q carries no remedy naming %q", child.Error, kind.remedy)
 	}
 	hint := ""
-	for _, e := range mustEvents(t, runs, childID) {
+	for _, e := range mustEvents(t, t.Context(), runs, childID) {
 		if e.Type == store.EventRunFailed {
 			hint, _ = e.Data["hint"].(string)
 		}
@@ -234,7 +234,7 @@ func TestACPRunForkRefusalLeavesTheOperatorsResumeFromThePrompt(t *testing.T) {
 			if resumed.Status != store.RunStatusFinished {
 				t.Errorf("the operator's resume: status=%s code=%q, want finished from the prompt", resumed.Status, resumed.FailureCode)
 			}
-			if tools := acpForkToolsRun(t, runs, childID); !slices.Equal(tools, []string{"write_file", "read_file"}) {
+			if tools := acpForkToolsRun(t, t.Context(), runs, childID); !slices.Equal(tools, []string{"write_file", "read_file"}) {
 				t.Errorf("the operator's resume ran tools %v, want the node from its prompt: write_file then read_file", tools)
 			}
 		})
@@ -256,7 +256,7 @@ func TestACPRunForkRefusalDoesNotWalkTheFallbackChain(t *testing.T) {
 			if len(childPeer.requests) != 0 || len(childPeerB.requests) != 0 {
 				t.Errorf("the refused child sent %d decisions to its model and %d to the fallback, want none", len(childPeer.requests), len(childPeerB.requests))
 			}
-			for _, e := range mustEvents(t, runs, childID) {
+			for _, e := range mustEvents(t, t.Context(), runs, childID) {
 				if e.Type == store.EventModelFallback {
 					t.Errorf("the refused child walked its fallback chain: %v", e.Data)
 				}
@@ -296,7 +296,7 @@ func TestACPRunForkOrdinaryFailureStillWalksTheFallbackChain(t *testing.T) {
 		t.Errorf("child: status=%s code=%q error=%q, %d decisions on the fallback; want the fallback to serve it", child.Status, child.FailureCode, child.Error, len(childPeerB.requests))
 	}
 	walked := false
-	for _, e := range mustEvents(t, runs, childID) {
+	for _, e := range mustEvents(t, t.Context(), runs, childID) {
 		walked = walked || e.Type == store.EventModelFallback
 	}
 	if !walked {
@@ -308,7 +308,7 @@ func TestACPRunForkOrdinaryFailureStillWalksTheFallbackChain(t *testing.T) {
 			t.Errorf("the fallback's first decision was handed %d messages (calls %v), want the prompt alone: the fork's pin does not reach a fallback route", len(first), acpForkCalls(first))
 		}
 	}
-	if tools := acpForkToolsRun(t, runs, childID); len(tools) == 0 || tools[0] != "write_file" {
+	if tools := acpForkToolsRun(t, t.Context(), runs, childID); len(tools) == 0 || tools[0] != "write_file" {
 		t.Errorf("the child's tools = %v, want the fallback to redo the parent's write before the fork point first", tools)
 	}
 }
@@ -368,7 +368,7 @@ func TestACPRunForkChildPeerDownThenFailureResumeReplaysConversation(t *testing.
 	if finished.Status != store.RunStatusFinished {
 		t.Errorf("second resume status = %s, want finished", finished.Status)
 	}
-	if tools := acpForkToolsRun(t, runs, childID); !slices.Equal(tools, []string{"read_file"}) {
+	if tools := acpForkToolsRun(t, t.Context(), runs, childID); !slices.Equal(tools, []string{"read_file"}) {
 		t.Errorf("child tools = %v, want only read_file", tools)
 	}
 }

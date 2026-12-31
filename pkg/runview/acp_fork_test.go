@@ -2,8 +2,10 @@ package runview
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -39,6 +41,20 @@ func TestACPRunForkHandsOffFullConversation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) { witnessACPRunFork(t, tc.model, tc.priced) })
 	}
+}
+
+// TestACPRunForkNativeMongo is TestACPRunForkHandsOffFullConversation over the
+// store of a cloud deployment, under a team; CI's mongo-conformance job supplies
+// the URI.
+func TestACPRunForkNativeMongo(t *testing.T) {
+	uri := os.Getenv("ITERION_TEST_MONGO_URI")
+	if uri == "" {
+		t.Skip("ITERION_TEST_MONGO_URI not set")
+	}
+	const model = "claude-sonnet-4-6"
+	ctx := store.WithIdentity(t.Context(), "team-a", "owner")
+	runs, root := snapshotMongoStore(t, uri, ctx), t.TempDir()
+	witnessACPRunForkOn(t, ctx, runs, root, acpForkRunner(t, ctx, runs, root, model, "write_file, read_file"), model, true, WithStore(runs))
 }
 
 const (
@@ -144,6 +160,17 @@ func acpForkFixture(t *testing.T, model string) (runs *store.FilesystemRunStore,
 // acpForkFixtureWithTools is acpForkFixture with the node's tool list.
 func acpForkFixtureWithTools(t *testing.T, model, tools string) (runs *store.FilesystemRunStore, root string, execute func(runID string, peer acp.TurnProvider, resume bool) error) {
 	t.Helper()
+	root = t.TempDir()
+	runs, err := store.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runs, root, acpForkRunner(t, t.Context(), runs, root, model, tools)
+}
+
+// acpForkRunner is the runner of acpForkFixture over a store.
+func acpForkRunner(t *testing.T, ctx context.Context, runs store.RunStore, root, model, tools string) (execute func(runID string, peer acp.TurnProvider, resume bool) error) {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("TMPDIR", t.TempDir())
 	wf := enginefixture.CompileBotText(t, `agent work:
@@ -161,16 +188,11 @@ workflow w:
     max_tokens: 10000
   work -> done
 `)
-	root = t.TempDir()
-	runs, err := store.New(root)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ws := t.TempDir()
-	execute = func(runID string, peer acp.TurnProvider, resume bool) error {
+	return func(runID string, peer acp.TurnProvider, resume bool) error {
 		t.Helper()
 		spec := preparedExecutorFixture(t, ExecutorSpec{
-			RunID: runID, Workflow: wf, Store: runs, StoreDir: root, WorkDir: ws,
+			Ctx: ctx, RunID: runID, Workflow: wf, Store: runs, StoreDir: root, WorkDir: ws,
 			ACPProviders: []acp.TurnProvider{peer}, Logger: iterlog.Nop(), BotID: "acp-fork",
 			SandboxOverride: "none", SandboxTiersKnown: true,
 		})
@@ -185,14 +207,13 @@ workflow w:
 		}
 		return eng.Run(spec.Ctx, runID, nil)
 	}
-	return runs, root, execute
 }
 
 // acpForkToolsRun names the tools runID's events record as called, in order.
-func acpForkToolsRun(t *testing.T, runs store.RunStore, runID string) []string {
+func acpForkToolsRun(t *testing.T, ctx context.Context, runs store.RunStore, runID string) []string {
 	t.Helper()
 	var names []string
-	for _, e := range mustEvents(t, runs, runID) {
+	for _, e := range mustEvents(t, ctx, runs, runID) {
 		if e.Type == store.EventToolCalled {
 			name, _ := e.Data["tool"].(string)
 			names = append(names, name)
@@ -202,9 +223,13 @@ func acpForkToolsRun(t *testing.T, runs store.RunStore, runID string) []string {
 }
 
 func witnessACPRunFork(t *testing.T, model string, priced bool) {
-	const parentID = "acp-fork-parent"
 	runs, root, execute := acpForkFixture(t, model)
-	ctx := t.Context()
+	witnessACPRunForkOn(t, t.Context(), runs, root, execute, model, priced)
+}
+
+func witnessACPRunForkOn(t *testing.T, ctx context.Context, runs store.RunStore, root string, execute func(runID string, peer acp.TurnProvider, resume bool) error, model string, priced bool, options ...ServiceOption) {
+	const parentID = "acp-fork-parent"
+	turns := store.AsTurnStore(runs)
 	callUSD := cost.EstimateUSD(model, 10, 3)
 	if priced != (callUSD > 0) {
 		t.Fatalf("model %s prices one call at %g USD, want priced=%v", model, callUSD, priced)
@@ -228,7 +253,7 @@ func witnessACPRunFork(t *testing.T, model string, priced bool) {
 	}
 	toolsRun := func(runID string) []string {
 		t.Helper()
-		return acpForkToolsRun(t, runs, runID)
+		return acpForkToolsRun(t, ctx, runs, runID)
 	}
 
 	var parentPeer acpForkPeer
@@ -246,7 +271,7 @@ func witnessACPRunFork(t *testing.T, model string, priced bool) {
 	if got := toolsRun(parentID); !slices.Equal(got, []string{"write_file", "write_file"}) {
 		t.Fatalf("parent ran tools %v", got)
 	}
-	parentTurns, err := runs.ListTurns(ctx, parentID, "work", 0)
+	parentTurns, err := turns.ListTurns(ctx, parentID, "work", 0)
 	if err != nil || len(parentTurns) != 3 {
 		t.Fatalf("parent turn checkpoints: %d, %v", len(parentTurns), err)
 	}
@@ -255,7 +280,7 @@ func witnessACPRunFork(t *testing.T, model string, priced bool) {
 			t.Fatalf("ACP decision captured as backend %q with messages %q: a fork would replay nothing", turn.Backend, turn.MessagesRef)
 		}
 	}
-	anchorMessages, err := runs.LoadTurnMessages(ctx, parentID, "work", 0, 0)
+	anchorMessages, err := turns.LoadTurnMessages(ctx, parentID, "work", 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,10 +293,10 @@ func witnessACPRunFork(t *testing.T, model string, priced bool) {
 	if len(anchor) != 3 || !isToolCall(anchor[1], "write_file", "a.txt") || anchor[2].Content[0].ToolUseID != anchor[1].Content[0].ID {
 		t.Fatalf("turn 0 holds %s", anchorMessages)
 	}
-	parentBefore := persistedRun(t, runs, parentID)
-	parentEventsBefore := len(mustEvents(t, runs, parentID))
+	parentBefore := persistedRun(t, ctx, runs, parentID)
+	parentEventsBefore := len(mustEvents(t, ctx, runs, parentID))
 
-	svc, err := NewService(root, WithLogger(iterlog.Nop()))
+	svc, err := NewService(root, append(options, WithLogger(iterlog.Nop()))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +381,7 @@ func witnessACPRunFork(t *testing.T, model string, priced bool) {
 		t.Errorf("child ran tools %v, want only its own read_file", got)
 	}
 	checkSpend("child", child.Checkpoint, 2)
-	childTurns, err := runs.ListTurns(ctx, child.ID, "work", 0)
+	childTurns, err := turns.ListTurns(ctx, child.ID, "work", 0)
 	if err != nil || len(childTurns) != 2 {
 		t.Errorf("child turn checkpoints: %d, %v", len(childTurns), err)
 	}
@@ -366,10 +391,10 @@ func witnessACPRunFork(t *testing.T, model string, priced bool) {
 		}
 	}
 	// The parent is left as it was: same record, same events.
-	if after := persistedRun(t, runs, parentID); !bytes.Equal(after, parentBefore) {
+	if after := persistedRun(t, ctx, runs, parentID); !bytes.Equal(after, parentBefore) {
 		t.Errorf("the fork or the child changed the parent's record:\nbefore %s\nafter  %s", parentBefore, after)
 	}
-	if n := len(mustEvents(t, runs, parentID)); n != parentEventsBefore {
+	if n := len(mustEvents(t, ctx, runs, parentID)); n != parentEventsBefore {
 		t.Errorf("parent events %d after the child, %d before", n, parentEventsBefore)
 	}
 	if got := toolsRun(parentID); !slices.Equal(got, []string{"write_file", "write_file"}) {
@@ -436,7 +461,7 @@ func TestACPRunForkAtTheLastToolRoundAnswersAtOnce(t *testing.T) {
 	if got, want := toolChoice(first), toolChoice(parentPeer.requests[2]); got != want {
 		t.Errorf("child's decision asked with tool_choice %q, the parent's from the same conversation %q", got, want)
 	}
-	if got := acpForkToolsRun(t, runs, res.NewRunID); len(got) != 0 {
+	if got := acpForkToolsRun(t, t.Context(), runs, res.NewRunID); len(got) != 0 {
 		t.Errorf("child ran tools %v, want none", got)
 	}
 }
@@ -508,7 +533,7 @@ func TestACPRunForkAfterARoundThatRanAndFailed(t *testing.T) {
 			if got, want := toolChoice(first), toolChoice(parentPeer.requests[1]); got != want || got != "" {
 				t.Errorf("child's decision asked with tool_choice %q, the parent's %q; want both free", got, want)
 			}
-			if got := acpForkToolsRun(t, runs, res.NewRunID); len(got) != 0 {
+			if got := acpForkToolsRun(t, t.Context(), runs, res.NewRunID); len(got) != 0 {
 				t.Errorf("child ran tools %v, want none", got)
 			}
 		})
@@ -537,7 +562,7 @@ func TestACPRunForkGetsAFreshToolBudgetFromTheForkPoint(t *testing.T) {
 	var childPeer acpForkPeer
 	readForever := func([]api.Message) string { return acpForkReadA }
 	resumeErr := execute(res.NewRunID, childPeer.provider(t, "test-model", readForever), true)
-	got := acpForkToolsRun(t, runs, res.NewRunID)
+	got := acpForkToolsRun(t, t.Context(), runs, res.NewRunID)
 	if len(got) != 6 || slices.ContainsFunc(got, func(name string) bool { return name != "read_file" }) {
 		t.Errorf("child ran tools %v (resume err %v), want six reads of its own", got, resumeErr)
 	}
@@ -558,7 +583,7 @@ func TestACPRunForkOfANodeHoldingTheCommandToolIsRefused(t *testing.T) {
 	if err := execute(parentID, parentPeer.provider(t, "test-model", acpForkParent), false); err != nil {
 		t.Fatalf("parent run: %v", err)
 	}
-	parentBefore := persistedRun(t, runs, parentID)
+	parentBefore := persistedRun(t, t.Context(), runs, parentID)
 	svc, err := NewService(root, WithLogger(iterlog.Nop()))
 	if err != nil {
 		t.Fatal(err)
@@ -581,13 +606,13 @@ func TestACPRunForkOfANodeHoldingTheCommandToolIsRefused(t *testing.T) {
 	if len(refusedPeer.requests) != 0 || len(refusedPeer.methods) != 0 {
 		t.Errorf("the refused child sent %d decisions, %d frames to the peer", len(refusedPeer.requests), len(refusedPeer.methods))
 	}
-	if got := acpForkToolsRun(t, runs, res.NewRunID); len(got) != 0 {
+	if got := acpForkToolsRun(t, t.Context(), runs, res.NewRunID); len(got) != 0 {
 		t.Errorf("the refused child ran tools %v", got)
 	}
 	if child.Checkpoint == nil || len(child.Checkpoint.BackendConversation) != 0 {
 		t.Errorf("the refused child's checkpoint keeps a conversation, want none")
 	}
-	if after := persistedRun(t, runs, parentID); !bytes.Equal(after, parentBefore) {
+	if after := persistedRun(t, t.Context(), runs, parentID); !bytes.Equal(after, parentBefore) {
 		t.Errorf("the refused child changed the parent's record")
 	}
 
@@ -598,7 +623,7 @@ func TestACPRunForkOfANodeHoldingTheCommandToolIsRefused(t *testing.T) {
 	if len(againPeer.requests) == 0 || len(againPeer.requests[0].Messages) != 1 {
 		t.Fatalf("second resume: %d decisions, want the first from the prompt alone", len(againPeer.requests))
 	}
-	if got := acpForkToolsRun(t, runs, res.NewRunID); !slices.Equal(got, []string{"write_file", "read_file"}) {
+	if got := acpForkToolsRun(t, t.Context(), runs, res.NewRunID); !slices.Equal(got, []string{"write_file", "read_file"}) {
 		t.Errorf("second resume ran tools %v, want the parent's write of a.txt redone, then the read", got)
 	}
 }
@@ -625,9 +650,9 @@ func sameCompactJSON(a, b []byte) bool {
 	return json.Compact(&ca, a) == nil && json.Compact(&cb, b) == nil && bytes.Equal(ca.Bytes(), cb.Bytes())
 }
 
-func persistedRun(t *testing.T, runs store.RunStore, id string) []byte {
+func persistedRun(t *testing.T, ctx context.Context, runs store.RunStore, id string) []byte {
 	t.Helper()
-	r, err := runs.LoadRun(t.Context(), id)
+	r, err := runs.LoadRun(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -638,9 +663,9 @@ func persistedRun(t *testing.T, runs store.RunStore, id string) []byte {
 	return b
 }
 
-func mustEvents(t *testing.T, runs store.RunStore, id string) []*store.Event {
+func mustEvents(t *testing.T, ctx context.Context, runs store.RunStore, id string) []*store.Event {
 	t.Helper()
-	events, err := runs.LoadEvents(t.Context(), id)
+	events, err := runs.LoadEvents(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
